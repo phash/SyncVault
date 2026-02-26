@@ -1,0 +1,202 @@
+// ---------------------------------------------------------------------------
+// SyncVault — Custom Error Classes
+// ---------------------------------------------------------------------------
+
+/**
+ * Base error class for all SyncVault errors.
+ * Carries a machine-readable `code` and optional structured `context`.
+ */
+export class SyncVaultError extends Error {
+  constructor(
+    message: string,
+    public readonly code: string,
+    public readonly context?: Record<string, unknown>,
+  ) {
+    super(message);
+    this.name = 'SyncVaultError';
+  }
+}
+
+/**
+ * Thrown when a file or directory path is invalid, inaccessible, or missing.
+ */
+export class InvalidPathError extends SyncVaultError {
+  constructor(path: string, reason?: string) {
+    super(
+      reason ? `Invalid path "${path}": ${reason}` : `Invalid path: "${path}"`,
+      'INVALID_PATH',
+      { path },
+    );
+    this.name = 'InvalidPathError';
+  }
+}
+
+/**
+ * Thrown when a job with the given ID cannot be found in the database.
+ */
+export class JobNotFoundError extends SyncVaultError {
+  constructor(jobId: string) {
+    super(`Job not found: "${jobId}"`, 'JOB_NOT_FOUND', { jobId });
+    this.name = 'JobNotFoundError';
+  }
+}
+
+/**
+ * Thrown when an FTP/FTPS connection fails.
+ */
+export class FtpConnectionError extends SyncVaultError {
+  constructor(host: string, reason?: string) {
+    super(
+      reason
+        ? `FTP connection to "${host}" failed: ${reason}`
+        : `FTP connection to "${host}" failed`,
+      'FTP_CONNECTION_ERROR',
+      { host },
+    );
+    this.name = 'FtpConnectionError';
+  }
+}
+
+/**
+ * Thrown when a sync run is explicitly aborted (e.g. by user cancellation).
+ */
+export class SyncAbortedError extends SyncVaultError {
+  constructor(runId: string, reason?: string) {
+    super(
+      reason
+        ? `Sync run "${runId}" aborted: ${reason}`
+        : `Sync run "${runId}" aborted`,
+      'SYNC_ABORTED',
+      { runId },
+    );
+    this.name = 'SyncAbortedError';
+  }
+}
+
+/**
+ * Thrown when a database operation fails.
+ */
+export class DatabaseError extends SyncVaultError {
+  constructor(operation: string, reason?: string) {
+    super(
+      reason
+        ? `Database error during ${operation}: ${reason}`
+        : `Database error during ${operation}`,
+      'DATABASE_ERROR',
+      { operation },
+    );
+    this.name = 'DatabaseError';
+  }
+}
+
+/**
+ * Thrown when a Volume Shadow Copy (VSS) operation fails.
+ */
+export class VSSError extends SyncVaultError {
+  constructor(operation: string, reason?: string) {
+    super(
+      reason
+        ? `VSS error during ${operation}: ${reason}`
+        : `VSS error during ${operation}`,
+      'VSS_ERROR',
+      { operation },
+    );
+    this.name = 'VSSError';
+  }
+}
+
+/**
+ * Thrown when a photo-sync operation fails (EXIF reading, organizing, etc.).
+ */
+export class PhotoSyncError extends SyncVaultError {
+  constructor(operation: string, reason?: string) {
+    super(
+      reason
+        ? `Photo sync error during ${operation}: ${reason}`
+        : `Photo sync error during ${operation}`,
+      'PHOTO_SYNC_ERROR',
+      { operation },
+    );
+    this.name = 'PhotoSyncError';
+  }
+}
+
+/**
+ * Thrown when an email / SMTP operation fails.
+ */
+export class EmailError extends SyncVaultError {
+  constructor(operation: string, reason?: string) {
+    super(
+      reason
+        ? `Email error during ${operation}: ${reason}`
+        : `Email error during ${operation}`,
+      'EMAIL_ERROR',
+      { operation },
+    );
+    this.name = 'EmailError';
+  }
+}
+
+/**
+ * Thrown when a cloud storage operation fails (S3 / B2 / OneDrive).
+ */
+export class CloudStorageError extends SyncVaultError {
+  constructor(provider: string, operation: string, reason?: string) {
+    super(
+      reason
+        ? `Cloud storage error (${provider}) during ${operation}: ${reason}`
+        : `Cloud storage error (${provider}) during ${operation}`,
+      'CLOUD_STORAGE_ERROR',
+      { provider, operation },
+    );
+    this.name = 'CloudStorageError';
+  }
+}
+
+/**
+ * Thrown when an encryption or decryption operation fails.
+ */
+export class EncryptionError extends SyncVaultError {
+  constructor(operation: string, reason?: string) {
+    super(
+      reason
+        ? `Encryption error during ${operation}: ${reason}`
+        : `Encryption error during ${operation}`,
+      'ENCRYPTION_ERROR',
+      { operation },
+    );
+    this.name = 'EncryptionError';
+  }
+}
+
+/**
+ * Thrown when a backup verification operation fails.
+ */
+export class VerificationError extends SyncVaultError {
+  constructor(operation: string, reason?: string) {
+    super(
+      reason
+        ? `Verification error during ${operation}: ${reason}`
+        : `Verification error during ${operation}`,
+      'VERIFICATION_ERROR',
+      { operation },
+    );
+    this.name = 'VerificationError';
+  }
+}
+
+/**
+ * Thrown when a Windows Registry operation fails.
+ */
+export class RegistryError extends SyncVaultError {
+  constructor(operation: string, reason?: string) {
+    super(
+      reason
+        ? `Registry error during ${operation}: ${reason}`
+        : `Registry error during ${operation}`,
+      'REGISTRY_ERROR',
+      { operation },
+    );
+    this.name = 'RegistryError';
+  }
+}

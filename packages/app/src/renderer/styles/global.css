@@ -1,0 +1,67 @@
+@import 'tailwindcss';
+@import './tokens.css';
+
+/* Base styles */
+body {
+  font-family: var(--sv-font-family);
+  font-size: var(--sv-font-size-md);
+  line-height: var(--sv-line-height-normal);
+  color: var(--sv-text-primary);
+  background: var(--sv-surface-window);
+  margin: 0;
+  overflow: hidden; /* electron window */
+  min-width: var(--sv-min-window-width, 900px);
+}
+
+/* Screen reader only */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border-width: 0;
+}
+
+/* Focus visible ring */
+:focus-visible {
+  outline: 2px solid var(--sv-border-focus);
+  outline-offset: 2px;
+}
+
+/* Remove default focus outline for mouse users */
+:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* Loading spinner (CSS-only) */
+.sv-spinner {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--sv-border-default);
+  border-top-color: var(--sv-accent);
+  border-radius: 50%;
+}
+
+/* Skip to content link for keyboard users */
+.sv-skip-link {
+  position: absolute;
+  top: -100%;
+  left: var(--sv-space-4);
+  z-index: 9999;
+  padding: var(--sv-space-2) var(--sv-space-4);
+  background: var(--sv-surface-card);
+  color: var(--sv-accent);
+  border: 2px solid var(--sv-border-focus);
+  border-radius: var(--sv-radius-sm);
+  font-size: var(--sv-font-size-md);
+  text-decoration: none;
+}
+
+.sv-skip-link:focus {
+  top: var(--sv-space-2);
+}

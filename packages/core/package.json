@@ -1,0 +1,36 @@
+{
+  "name": "@syncvault/core",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SyncVault core engine — sync logic, database, models",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "dev": "tsc -p tsconfig.build.json --watch"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.998.0",
+    "basic-ftp": "^5.2.0",
+    "better-sqlite3": "^12.6.2",
+    "chokidar": "^5.0.0",
+    "exifreader": "^4.36.2",
+    "minimatch": "^3.1.5",
+    "node-cron": "^4.2.1",
+    "ssh2": "^1.17.0",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node-cron": "^3.0.11",
+    "@types/ssh2": "^1.15.5",
+    "memfs": "^4.56.10"
+  }
+}

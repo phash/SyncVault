@@ -1,0 +1,225 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import type Database from 'better-sqlite3';
+import { createDatabase } from '../database.js';
+import { RunRepository } from './run-repository.js';
+import { JobRepository } from './job-repository.js';
+import { RunStatus, JobType, ConflictStrategy, TriggerType } from '../../models/types.js';
+import type { Job, Location, Trigger, FileFilter, JobOptions } from '../../models/types.js';
+
+function makeJobInput(): Omit<Job, 'id' | 'createdAt' | 'updatedAt'> {
+  return {
+    name: 'Test Job',
+    description: '',
+    type: JobType.Backup,
+    source: { type: 'local', path: '/src' } as Location,
+    destination: { type: 'local', path: '/dest' } as Location,
+    triggers: [{ type: TriggerType.Manual }] as Trigger[],
+    filters: { include: ['*'], exclude: [] } as FileFilter,
+    options: {
+      conflictStrategy: ConflictStrategy.NewerWins,
+      retryCount: 3,
+      retryDelayMs: 1000,
+      versionBackup: false,
+      deleteOrphans: false,
+    } as JobOptions,
+    enabled: true,
+  };
+}
+
+describe('RunRepository', () => {
+  let db: Database.Database;
+  let runRepo: RunRepository;
+  let jobRepo: JobRepository;
+  let testJobId: string;
+
+  beforeEach(() => {
+    db = createDatabase(':memory:');
+    runRepo = new RunRepository(db);
+    jobRepo = new JobRepository(db);
+    const job = jobRepo.create(makeJobInput());
+    testJobId = job.id;
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  describe('create', () => {
+    it('should create a run with running status and current timestamp', () => {
+      const run = runRepo.create({ jobId: testJobId });
+
+      expect(run.id).toBeDefined();
+      expect(run.jobId).toBe(testJobId);
+      expect(run.status).toBe(RunStatus.Running);
+      expect(run.startedAt).toBeGreaterThan(0);
+      expect(run.finishedAt).toBeNull();
+      expect(run.filesScanned).toBe(0);
+      expect(run.filesCopied).toBe(0);
+      expect(run.filesDeleted).toBe(0);
+      expect(run.filesSkipped).toBe(0);
+      expect(run.bytesTotal).toBe(0);
+      expect(run.errorMessage).toBeNull();
+    });
+  });
+
+  describe('findById', () => {
+    it('should return null for non-existent id', () => {
+      expect(runRepo.findById('nonexistent')).toBeNull();
+    });
+
+    it('should return the run with matching id', () => {
+      const created = runRepo.create({ jobId: testJobId });
+      const found = runRepo.findById(created.id);
+
+      expect(found).not.toBeNull();
+      expect(found!.id).toBe(created.id);
+    });
+  });
+
+  describe('findAll', () => {
+    it('should return empty array when no runs', () => {
+      expect(runRepo.findAll()).toEqual([]);
+    });
+
+    it('should support pagination with limit and offset', () => {
+      // Create 5 runs
+      for (let i = 0; i < 5; i++) {
+        runRepo.create({ jobId: testJobId });
+      }
+
+      const page1 = runRepo.findAll({ limit: 2, offset: 0 });
+      expect(page1).toHaveLength(2);
+
+      const page2 = runRepo.findAll({ limit: 2, offset: 2 });
+      expect(page2).toHaveLength(2);
+
+      const page3 = runRepo.findAll({ limit: 2, offset: 4 });
+      expect(page3).toHaveLength(1);
+    });
+
+    it('should use default limit when not specified', () => {
+      runRepo.create({ jobId: testJobId });
+      const runs = runRepo.findAll();
+      expect(runs).toHaveLength(1);
+    });
+  });
+
+  describe('findByJobId', () => {
+    it('should return only runs for the given job', () => {
+      const job2 = jobRepo.create({ ...makeJobInput(), name: 'Job 2' });
+      runRepo.create({ jobId: testJobId });
+      runRepo.create({ jobId: testJobId });
+      runRepo.create({ jobId: job2.id });
+
+      const runs = runRepo.findByJobId(testJobId);
+      expect(runs).toHaveLength(2);
+      for (const run of runs) {
+        expect(run.jobId).toBe(testJobId);
+      }
+    });
+
+    it('should support pagination', () => {
+      for (let i = 0; i < 5; i++) {
+        runRepo.create({ jobId: testJobId });
+      }
+
+      const page = runRepo.findByJobId(testJobId, { limit: 3, offset: 0 });
+      expect(page).toHaveLength(3);
+    });
+  });
+
+  describe('updateStatus', () => {
+    it('should update the run status', () => {
+      const run = runRepo.create({ jobId: testJobId });
+      runRepo.updateStatus(run.id, RunStatus.Success);
+
+      const updated = runRepo.findById(run.id)!;
+      expect(updated.status).toBe(RunStatus.Success);
+    });
+
+    it('should update status with error message', () => {
+      const run = runRepo.create({ jobId: testJobId });
+      runRepo.updateStatus(run.id, RunStatus.Error, 'Something went wrong');
+
+      const updated = runRepo.findById(run.id)!;
+      expect(updated.status).toBe(RunStatus.Error);
+      expect(updated.errorMessage).toBe('Something went wrong');
+    });
+  });
+
+  describe('updateStats', () => {
+    it('should update specific stats', () => {
+      const run = runRepo.create({ jobId: testJobId });
+      runRepo.updateStats(run.id, {
+        filesScanned: 100,
+        filesCopied: 50,
+        bytesTotal: 1_000_000,
+      });
+
+      const updated = runRepo.findById(run.id)!;
+      expect(updated.filesScanned).toBe(100);
+      expect(updated.filesCopied).toBe(50);
+      expect(updated.bytesTotal).toBe(1_000_000);
+      // Unchanged fields remain at defaults
+      expect(updated.filesDeleted).toBe(0);
+      expect(updated.filesSkipped).toBe(0);
+    });
+
+    it('should handle empty stats gracefully', () => {
+      const run = runRepo.create({ jobId: testJobId });
+      runRepo.updateStats(run.id, {});
+
+      const updated = runRepo.findById(run.id)!;
+      expect(updated.filesScanned).toBe(0);
+    });
+
+    it('should update all stats fields', () => {
+      const run = runRepo.create({ jobId: testJobId });
+      runRepo.updateStats(run.id, {
+        filesScanned: 200,
+        filesCopied: 150,
+        filesDeleted: 10,
+        filesSkipped: 40,
+        bytesTotal: 5_000_000,
+      });
+
+      const updated = runRepo.findById(run.id)!;
+      expect(updated.filesScanned).toBe(200);
+      expect(updated.filesCopied).toBe(150);
+      expect(updated.filesDeleted).toBe(10);
+      expect(updated.filesSkipped).toBe(40);
+      expect(updated.bytesTotal).toBe(5_000_000);
+    });
+  });
+
+  describe('markAsFinished', () => {
+    it('should set finishedAt and status', () => {
+      const run = runRepo.create({ jobId: testJobId });
+      runRepo.markAsFinished(run.id, RunStatus.Success);
+
+      const finished = runRepo.findById(run.id)!;
+      expect(finished.status).toBe(RunStatus.Success);
+      expect(finished.finishedAt).not.toBeNull();
+      expect(finished.finishedAt!).toBeGreaterThan(0);
+    });
+
+    it('should set finishedAt with error message', () => {
+      const run = runRepo.create({ jobId: testJobId });
+      runRepo.markAsFinished(run.id, RunStatus.Error, 'Disk full');
+
+      const finished = runRepo.findById(run.id)!;
+      expect(finished.status).toBe(RunStatus.Error);
+      expect(finished.errorMessage).toBe('Disk full');
+      expect(finished.finishedAt).not.toBeNull();
+    });
+  });
+
+  describe('cascade delete', () => {
+    it('should delete runs when the parent job is deleted', () => {
+      const run = runRepo.create({ jobId: testJobId });
+      jobRepo.delete(testJobId);
+
+      expect(runRepo.findById(run.id)).toBeNull();
+    });
+  });
+});

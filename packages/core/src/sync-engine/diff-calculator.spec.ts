@@ -1,0 +1,657 @@
+import { describe, it, expect } from 'vitest';
+import { DiffCalculator } from './diff-calculator.js';
+import type { FileTree, FileInfo } from '../models/types.js';
+import { JobType, ConflictStrategy } from '../models/types.js';
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function makeFileInfo(
+  relativePath: string,
+  size: number,
+  mtime: number,
+): FileInfo {
+  return { relativePath, size, mtime };
+}
+
+function buildTree(files: FileInfo[]): FileTree {
+  const tree: FileTree = new Map();
+  for (const f of files) {
+    tree.set(f.relativePath, f);
+  }
+  return tree;
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+describe('DiffCalculator', () => {
+  const calc = new DiffCalculator();
+
+  // =========================================================================
+  // Backup mode
+  // =========================================================================
+  describe('Backup mode (JobType.Backup)', () => {
+    const jobType = JobType.Backup;
+    const strategy = ConflictStrategy.SourceWins; // irrelevant for backup
+
+    it('should copy new files only in source → toCopy', () => {
+      const source = buildTree([makeFileInfo('a.txt', 100, 1000)]);
+      const dest: FileTree = new Map();
+
+      const plan = calc.calculate(source, dest, jobType, strategy);
+
+      expect(plan.toCopy).toHaveLength(1);
+      expect(plan.toCopy[0].fileInfo.relativePath).toBe('a.txt');
+      expect(plan.toDelete).toHaveLength(0);
+      expect(plan.toSkip).toHaveLength(0);
+      expect(plan.conflicts).toHaveLength(0);
+    });
+
+    it('should copy modified files (source newer mtime) → toCopy', () => {
+      const source = buildTree([makeFileInfo('a.txt', 100, 2000)]);
+      const dest = buildTree([makeFileInfo('a.txt', 100, 1000)]);
+
+      const plan = calc.calculate(source, dest, jobType, strategy);
+
+      expect(plan.toCopy).toHaveLength(1);
+      expect(plan.toCopy[0].fileInfo.relativePath).toBe('a.txt');
+      expect(plan.toCopy[0].fileInfo.mtime).toBe(2000);
+      expect(plan.toSkip).toHaveLength(0);
+    });
+
+    it('should copy modified files (different size, same mtime) → toCopy', () => {
+      const source = buildTree([makeFileInfo('a.txt', 200, 1000)]);
+      const dest = buildTree([makeFileInfo('a.txt', 100, 1000)]);
+
+      const plan = calc.calculate(source, dest, jobType, strategy);
+
+      expect(plan.toCopy).toHaveLength(1);
+      expect(plan.toCopy[0].fileInfo.size).toBe(200);
+    });
+
+    it('should skip unchanged files (same mtime and size) → toSkip', () => {
+      const source = buildTree([makeFileInfo('a.txt', 100, 1000)]);
+      const dest = buildTree([makeFileInfo('a.txt', 100, 1000)]);
+
+      const plan = calc.calculate(source, dest, jobType, strategy);
+
+      expect(plan.toSkip).toHaveLength(1);
+      expect(plan.toSkip[0].fileInfo.relativePath).toBe('a.txt');
+      expect(plan.toCopy).toHaveLength(0);
+    });
+
+    it('should skip files only in destination (backup never deletes)', () => {
+      const source: FileTree = new Map();
+      const dest = buildTree([makeFileInfo('orphan.txt', 50, 500)]);
+
+      const plan = calc.calculate(source, dest, jobType, strategy);
+
+      expect(plan.toSkip).toHaveLength(1);
+      expect(plan.toSkip[0].fileInfo.relativePath).toBe('orphan.txt');
+      expect(plan.toDelete).toHaveLength(0);
+    });
+
+    it('should return an empty plan when source is empty', () => {
+      const source: FileTree = new Map();
+      const dest: FileTree = new Map();
+
+      const plan = calc.calculate(source, dest, jobType, strategy);
+
+      expect(plan.toCopy).toHaveLength(0);
+      expect(plan.toDelete).toHaveLength(0);
+      expect(plan.toSkip).toHaveLength(0);
+      expect(plan.conflicts).toHaveLength(0);
+    });
+
+    it('should copy all source files when destination is empty', () => {
+      const source = buildTree([
+        makeFileInfo('a.txt', 100, 1000),
+        makeFileInfo('b.txt', 200, 2000),
+        makeFileInfo('c.txt', 300, 3000),
+      ]);
+      const dest: FileTree = new Map();
+
+      const plan = calc.calculate(source, dest, jobType, strategy);
+
+      expect(plan.toCopy).toHaveLength(3);
+      expect(plan.toSkip).toHaveLength(0);
+    });
+  });
+
+  // =========================================================================
+  // One-way sync mode
+  // =========================================================================
+  describe('One-way sync mode (JobType.SyncOne)', () => {
+    const jobType = JobType.SyncOne;
+    const strategy = ConflictStrategy.SourceWins; // irrelevant for one-way
+
+    it('should copy new files only in source → toCopy', () => {
+      const source = buildTree([makeFileInfo('new.txt', 100, 1000)]);
+      const dest: FileTree = new Map();
+
+      const plan = calc.calculate(source, dest, jobType, strategy);
+
+      expect(plan.toCopy).toHaveLength(1);
+      expect(plan.toCopy[0].fileInfo.relativePath).toBe('new.txt');
+    });
+
+    it('should copy modified files (source newer mtime) → toCopy', () => {
+      const source = buildTree([makeFileInfo('a.txt', 100, 2000)]);
+      const dest = buildTree([makeFileInfo('a.txt', 100, 1000)]);
+
+      const plan = calc.calculate(source, dest, jobType, strategy);
+
+      expect(plan.toCopy).toHaveLength(1);
+      expect(plan.toCopy[0].fileInfo.mtime).toBe(2000);
+    });
+
+    it('should copy modified files (different size, same mtime) → toCopy', () => {
+      const source = buildTree([makeFileInfo('a.txt', 999, 1000)]);
+      const dest = buildTree([makeFileInfo('a.txt', 100, 1000)]);
+
+      const plan = calc.calculate(source, dest, jobType, strategy);
+
+      expect(plan.toCopy).toHaveLength(1);
+      expect(plan.toCopy[0].fileInfo.size).toBe(999);
+    });
+
+    it('should skip unchanged files → toSkip', () => {
+      const source = buildTree([makeFileInfo('same.txt', 100, 1000)]);
+      const dest = buildTree([makeFileInfo('same.txt', 100, 1000)]);
+
+      const plan = calc.calculate(source, dest, jobType, strategy);
+
+      expect(plan.toSkip).toHaveLength(1);
+      expect(plan.toCopy).toHaveLength(0);
+    });
+
+    it('should delete files only in destination (mirror behavior)', () => {
+      const source: FileTree = new Map();
+      const dest = buildTree([makeFileInfo('orphan.txt', 50, 500)]);
+
+      const plan = calc.calculate(source, dest, jobType, strategy);
+
+      expect(plan.toDelete).toHaveLength(1);
+      expect(plan.toDelete[0].fileInfo.relativePath).toBe('orphan.txt');
+      expect(plan.toDelete[0].type).toBe('delete');
+      expect(plan.toDelete[0].destPath).toBe('orphan.txt');
+    });
+
+    it('should delete all dest files when source is empty', () => {
+      const source: FileTree = new Map();
+      const dest = buildTree([
+        makeFileInfo('a.txt', 100, 1000),
+        makeFileInfo('b.txt', 200, 2000),
+        makeFileInfo('c.txt', 300, 3000),
+      ]);
+
+      const plan = calc.calculate(source, dest, jobType, strategy);
+
+      expect(plan.toDelete).toHaveLength(3);
+      expect(plan.toCopy).toHaveLength(0);
+    });
+
+    it('should copy all source files when destination is empty', () => {
+      const source = buildTree([
+        makeFileInfo('a.txt', 100, 1000),
+        makeFileInfo('b.txt', 200, 2000),
+      ]);
+      const dest: FileTree = new Map();
+
+      const plan = calc.calculate(source, dest, jobType, strategy);
+
+      expect(plan.toCopy).toHaveLength(2);
+      expect(plan.toDelete).toHaveLength(0);
+    });
+  });
+
+  // =========================================================================
+  // Bidirectional sync mode
+  // =========================================================================
+  describe('Bidirectional sync mode (JobType.SyncTwo)', () => {
+    const jobType = JobType.SyncTwo;
+
+    it('should copy files only in source → toCopy', () => {
+      const source = buildTree([makeFileInfo('src-only.txt', 100, 1000)]);
+      const dest: FileTree = new Map();
+
+      const plan = calc.calculate(
+        source,
+        dest,
+        jobType,
+        ConflictStrategy.Manual,
+      );
+
+      expect(plan.toCopy).toHaveLength(1);
+      expect(plan.toCopy[0].fileInfo.relativePath).toBe('src-only.txt');
+    });
+
+    it('should copy files only in dest → toCopy (reversed)', () => {
+      const source: FileTree = new Map();
+      const dest = buildTree([makeFileInfo('dest-only.txt', 200, 2000)]);
+
+      const plan = calc.calculate(
+        source,
+        dest,
+        jobType,
+        ConflictStrategy.Manual,
+      );
+
+      expect(plan.toCopy).toHaveLength(1);
+      expect(plan.toCopy[0].fileInfo.relativePath).toBe('dest-only.txt');
+      expect(plan.toDelete).toHaveLength(0);
+    });
+
+    it('should skip same files → toSkip', () => {
+      const source = buildTree([makeFileInfo('same.txt', 100, 1000)]);
+      const dest = buildTree([makeFileInfo('same.txt', 100, 1000)]);
+
+      const plan = calc.calculate(
+        source,
+        dest,
+        jobType,
+        ConflictStrategy.Manual,
+      );
+
+      expect(plan.toSkip).toHaveLength(1);
+      expect(plan.toCopy).toHaveLength(0);
+      expect(plan.conflicts).toHaveLength(0);
+    });
+
+    describe('newer-wins strategy', () => {
+      const strategy = ConflictStrategy.NewerWins;
+
+      it('should pick the source file when source is newer', () => {
+        const source = buildTree([makeFileInfo('file.txt', 100, 2000)]);
+        const dest = buildTree([makeFileInfo('file.txt', 100, 1000)]);
+
+        const plan = calc.calculate(source, dest, jobType, strategy);
+
+        expect(plan.toCopy).toHaveLength(1);
+        expect(plan.toCopy[0].fileInfo.mtime).toBe(2000);
+        expect(plan.conflicts).toHaveLength(0);
+      });
+
+      it('should pick the dest file when dest is newer', () => {
+        const source = buildTree([makeFileInfo('file.txt', 100, 1000)]);
+        const dest = buildTree([makeFileInfo('file.txt', 100, 2000)]);
+
+        const plan = calc.calculate(source, dest, jobType, strategy);
+
+        expect(plan.toCopy).toHaveLength(1);
+        expect(plan.toCopy[0].fileInfo.mtime).toBe(2000);
+        expect(plan.conflicts).toHaveLength(0);
+      });
+
+      it('should pick the source file when mtimes are equal (source wins tie)', () => {
+        const source = buildTree([makeFileInfo('file.txt', 200, 1000)]);
+        const dest = buildTree([makeFileInfo('file.txt', 100, 1000)]);
+
+        const plan = calc.calculate(source, dest, jobType, strategy);
+
+        // Same mtime but different size → files differ; source mtime >= dest mtime
+        expect(plan.toCopy).toHaveLength(1);
+        expect(plan.toCopy[0].fileInfo.size).toBe(200);
+      });
+    });
+
+    describe('source-wins strategy', () => {
+      const strategy = ConflictStrategy.SourceWins;
+
+      it('should always pick source file in conflicts', () => {
+        const source = buildTree([makeFileInfo('file.txt', 100, 1000)]);
+        const dest = buildTree([makeFileInfo('file.txt', 200, 2000)]);
+
+        const plan = calc.calculate(source, dest, jobType, strategy);
+
+        expect(plan.toCopy).toHaveLength(1);
+        expect(plan.toCopy[0].fileInfo.relativePath).toBe('file.txt');
+        expect(plan.toCopy[0].fileInfo.size).toBe(100);
+        expect(plan.toCopy[0].fileInfo.mtime).toBe(1000);
+        expect(plan.conflicts).toHaveLength(0);
+      });
+
+      it('should pick source even when dest is newer', () => {
+        const source = buildTree([makeFileInfo('data.bin', 500, 1000)]);
+        const dest = buildTree([makeFileInfo('data.bin', 600, 9000)]);
+
+        const plan = calc.calculate(source, dest, jobType, strategy);
+
+        expect(plan.toCopy).toHaveLength(1);
+        expect(plan.toCopy[0].fileInfo.mtime).toBe(1000);
+      });
+    });
+
+    describe('manual strategy', () => {
+      const strategy = ConflictStrategy.Manual;
+
+      it('should put conflicting files in conflicts array', () => {
+        const source = buildTree([makeFileInfo('file.txt', 100, 2000)]);
+        const dest = buildTree([makeFileInfo('file.txt', 200, 1000)]);
+
+        const plan = calc.calculate(source, dest, jobType, strategy);
+
+        expect(plan.conflicts).toHaveLength(1);
+        expect(plan.toCopy).toHaveLength(0);
+
+        const conflict = plan.conflicts[0];
+        expect(conflict.type).toBe('conflict');
+        expect(conflict.conflictInfo).toBeDefined();
+        expect(conflict.conflictInfo!.sourceInfo.size).toBe(100);
+        expect(conflict.conflictInfo!.destInfo.size).toBe(200);
+      });
+
+      it('should include both source and dest info in conflictInfo', () => {
+        const source = buildTree([makeFileInfo('doc.md', 300, 5000)]);
+        const dest = buildTree([makeFileInfo('doc.md', 400, 6000)]);
+
+        const plan = calc.calculate(source, dest, jobType, strategy);
+
+        expect(plan.conflicts).toHaveLength(1);
+        const info = plan.conflicts[0].conflictInfo!;
+        expect(info.sourceInfo.mtime).toBe(5000);
+        expect(info.sourceInfo.size).toBe(300);
+        expect(info.destInfo.mtime).toBe(6000);
+        expect(info.destInfo.size).toBe(400);
+      });
+    });
+  });
+
+  // =========================================================================
+  // Edge cases
+  // =========================================================================
+  describe('Edge cases', () => {
+    it('should return empty plan when both trees are empty', () => {
+      const source: FileTree = new Map();
+      const dest: FileTree = new Map();
+
+      for (const jobType of [JobType.Backup, JobType.SyncOne, JobType.SyncTwo]) {
+        const plan = calc.calculate(
+          source,
+          dest,
+          jobType,
+          ConflictStrategy.Manual,
+        );
+
+        expect(plan.toCopy).toHaveLength(0);
+        expect(plan.toDelete).toHaveLength(0);
+        expect(plan.toSkip).toHaveLength(0);
+        expect(plan.conflicts).toHaveLength(0);
+      }
+    });
+
+    it('should treat files with same mtime but different size as modified', () => {
+      const source = buildTree([makeFileInfo('a.txt', 999, 1000)]);
+      const dest = buildTree([makeFileInfo('a.txt', 100, 1000)]);
+
+      // Backup mode
+      const backupPlan = calc.calculate(
+        source,
+        dest,
+        JobType.Backup,
+        ConflictStrategy.SourceWins,
+      );
+      expect(backupPlan.toCopy).toHaveLength(1);
+      expect(backupPlan.toSkip).toHaveLength(0);
+
+      // One-way sync
+      const syncOnePlan = calc.calculate(
+        source,
+        dest,
+        JobType.SyncOne,
+        ConflictStrategy.SourceWins,
+      );
+      expect(syncOnePlan.toCopy).toHaveLength(1);
+      expect(syncOnePlan.toSkip).toHaveLength(0);
+
+      // Bidirectional with manual → conflict
+      const syncTwoPlan = calc.calculate(
+        source,
+        dest,
+        JobType.SyncTwo,
+        ConflictStrategy.Manual,
+      );
+      expect(syncTwoPlan.conflicts).toHaveLength(1);
+      expect(syncTwoPlan.toSkip).toHaveLength(0);
+    });
+
+    it('should handle very large file trees (100+ files) correctly', () => {
+      const sourceFiles: FileInfo[] = [];
+      const destFiles: FileInfo[] = [];
+
+      // 50 files only in source
+      for (let i = 0; i < 50; i++) {
+        sourceFiles.push(makeFileInfo(`src-only/file${i}.txt`, 100 + i, 1000));
+      }
+
+      // 30 files only in dest
+      for (let i = 0; i < 30; i++) {
+        destFiles.push(makeFileInfo(`dest-only/file${i}.txt`, 200 + i, 2000));
+      }
+
+      // 40 files in both — same (unchanged)
+      for (let i = 0; i < 40; i++) {
+        const info = makeFileInfo(`shared/same${i}.txt`, 300, 3000);
+        sourceFiles.push(info);
+        destFiles.push(makeFileInfo(`shared/same${i}.txt`, 300, 3000));
+      }
+
+      // 20 files in both — modified (different mtime)
+      for (let i = 0; i < 20; i++) {
+        sourceFiles.push(
+          makeFileInfo(`shared/mod${i}.txt`, 400, 5000),
+        );
+        destFiles.push(
+          makeFileInfo(`shared/mod${i}.txt`, 400, 4000),
+        );
+      }
+
+      const source = buildTree(sourceFiles);
+      const dest = buildTree(destFiles);
+
+      // One-way sync: 50 new + 20 modified = 70 copies, 30 deletes, 40 skips
+      const plan = calc.calculate(
+        source,
+        dest,
+        JobType.SyncOne,
+        ConflictStrategy.SourceWins,
+      );
+
+      expect(plan.toCopy).toHaveLength(70);
+      expect(plan.toDelete).toHaveLength(30);
+      expect(plan.toSkip).toHaveLength(40);
+      expect(plan.conflicts).toHaveLength(0);
+    });
+
+    it('should handle large bidirectional tree with mixed strategies', () => {
+      const sourceFiles: FileInfo[] = [];
+      const destFiles: FileInfo[] = [];
+
+      // 30 files only in source
+      for (let i = 0; i < 30; i++) {
+        sourceFiles.push(makeFileInfo(`src/f${i}.txt`, 100, 1000));
+      }
+
+      // 25 files only in dest
+      for (let i = 0; i < 25; i++) {
+        destFiles.push(makeFileInfo(`dst/f${i}.txt`, 200, 2000));
+      }
+
+      // 20 unchanged files
+      for (let i = 0; i < 20; i++) {
+        sourceFiles.push(makeFileInfo(`both/same${i}.txt`, 300, 3000));
+        destFiles.push(makeFileInfo(`both/same${i}.txt`, 300, 3000));
+      }
+
+      // 15 conflicting files
+      for (let i = 0; i < 15; i++) {
+        sourceFiles.push(makeFileInfo(`both/diff${i}.txt`, 400, 4000));
+        destFiles.push(makeFileInfo(`both/diff${i}.txt`, 500, 5000));
+      }
+
+      const source = buildTree(sourceFiles);
+      const dest = buildTree(destFiles);
+
+      // Bidirectional with manual: 30 source-only + 25 dest-only = 55 copies,
+      // 20 skips, 15 conflicts
+      const plan = calc.calculate(
+        source,
+        dest,
+        JobType.SyncTwo,
+        ConflictStrategy.Manual,
+      );
+
+      expect(plan.toCopy).toHaveLength(55); // 30 + 25
+      expect(plan.toSkip).toHaveLength(20);
+      expect(plan.conflicts).toHaveLength(15);
+      expect(plan.toDelete).toHaveLength(0);
+    });
+
+    it('should handle files with matching paths in nested directories', () => {
+      const source = buildTree([
+        makeFileInfo('a/b/c/deep.txt', 100, 1000),
+        makeFileInfo('x/y.txt', 50, 500),
+      ]);
+      const dest = buildTree([
+        makeFileInfo('a/b/c/deep.txt', 100, 1000),
+        makeFileInfo('x/y.txt', 75, 500),
+      ]);
+
+      const plan = calc.calculate(
+        source,
+        dest,
+        JobType.Backup,
+        ConflictStrategy.SourceWins,
+      );
+
+      // deep.txt is identical → skip; y.txt has different size → copy
+      expect(plan.toSkip).toHaveLength(1);
+      expect(plan.toCopy).toHaveLength(1);
+      expect(plan.toCopy[0].fileInfo.relativePath).toBe('x/y.txt');
+    });
+
+    it('should not produce duplicates when a file is in both trees', () => {
+      const source = buildTree([makeFileInfo('a.txt', 100, 1000)]);
+      const dest = buildTree([makeFileInfo('a.txt', 100, 1000)]);
+
+      const plan = calc.calculate(
+        source,
+        dest,
+        JobType.SyncTwo,
+        ConflictStrategy.Manual,
+      );
+
+      const totalActions =
+        plan.toCopy.length +
+        plan.toDelete.length +
+        plan.toSkip.length +
+        plan.conflicts.length;
+      expect(totalActions).toBe(1); // just one skip
+    });
+
+    it('should copy source file when dest has older mtime in backup mode', () => {
+      const source = buildTree([makeFileInfo('report.pdf', 5000, 1000)]);
+      const dest = buildTree([makeFileInfo('report.pdf', 5000, 2000)]);
+
+      // Source is older but different mtime → still counts as modified in backup
+      const plan = calc.calculate(
+        source,
+        dest,
+        JobType.Backup,
+        ConflictStrategy.SourceWins,
+      );
+
+      expect(plan.toCopy).toHaveLength(1);
+      expect(plan.toCopy[0].fileInfo.mtime).toBe(1000);
+    });
+  });
+
+  // =========================================================================
+  // Mixed scenario integration tests
+  // =========================================================================
+  describe('Mixed scenarios', () => {
+    it('should handle a realistic backup scenario with mixed file states', () => {
+      const source = buildTree([
+        makeFileInfo('readme.md', 500, 1000),     // unchanged
+        makeFileInfo('src/app.ts', 1000, 2000),    // modified (newer)
+        makeFileInfo('src/new.ts', 300, 3000),     // new
+      ]);
+      const dest = buildTree([
+        makeFileInfo('readme.md', 500, 1000),      // unchanged
+        makeFileInfo('src/app.ts', 800, 1500),      // older version
+        makeFileInfo('old-file.txt', 100, 500),     // orphan in dest
+      ]);
+
+      const plan = calc.calculate(
+        source,
+        dest,
+        JobType.Backup,
+        ConflictStrategy.SourceWins,
+      );
+
+      expect(plan.toCopy).toHaveLength(2);  // app.ts (modified) + new.ts
+      expect(plan.toSkip).toHaveLength(2);   // readme.md (unchanged) + old-file.txt (orphan)
+      expect(plan.toDelete).toHaveLength(0); // backup never deletes
+    });
+
+    it('should handle a realistic one-way sync with deletions', () => {
+      const source = buildTree([
+        makeFileInfo('index.html', 200, 5000),
+        makeFileInfo('style.css', 400, 5000),
+      ]);
+      const dest = buildTree([
+        makeFileInfo('index.html', 200, 5000),    // same
+        makeFileInfo('style.css', 300, 4000),       // outdated
+        makeFileInfo('old-page.html', 100, 1000),   // orphan → delete
+      ]);
+
+      const plan = calc.calculate(
+        source,
+        dest,
+        JobType.SyncOne,
+        ConflictStrategy.SourceWins,
+      );
+
+      expect(plan.toCopy).toHaveLength(1);   // style.css updated
+      expect(plan.toSkip).toHaveLength(1);    // index.html same
+      expect(plan.toDelete).toHaveLength(1);  // old-page.html orphan
+      expect(plan.toDelete[0].fileInfo.relativePath).toBe('old-page.html');
+    });
+
+    it('should handle a realistic bidirectional sync with mixed conflict strategies', () => {
+      const source = buildTree([
+        makeFileInfo('shared.txt', 100, 3000),      // conflict: source newer
+        makeFileInfo('src-only.txt', 200, 1000),     // new in source
+        makeFileInfo('unchanged.txt', 300, 2000),    // same
+      ]);
+      const dest = buildTree([
+        makeFileInfo('shared.txt', 150, 2000),       // conflict: dest older
+        makeFileInfo('dest-only.txt', 250, 1500),    // new in dest
+        makeFileInfo('unchanged.txt', 300, 2000),    // same
+      ]);
+
+      // newer-wins: source wins shared.txt (3000 > 2000)
+      const plan = calc.calculate(
+        source,
+        dest,
+        JobType.SyncTwo,
+        ConflictStrategy.NewerWins,
+      );
+
+      expect(plan.toCopy).toHaveLength(3);  // shared.txt + src-only + dest-only
+      expect(plan.toSkip).toHaveLength(1);   // unchanged.txt
+      expect(plan.conflicts).toHaveLength(0);
+      expect(plan.toDelete).toHaveLength(0);
+
+      // Verify the right version of shared.txt was picked
+      const sharedAction = plan.toCopy.find(
+        (a) => a.fileInfo.relativePath === 'shared.txt',
+      );
+      expect(sharedAction).toBeDefined();
+      expect(sharedAction!.fileInfo.mtime).toBe(3000); // source is newer
+    });
+  });
+});

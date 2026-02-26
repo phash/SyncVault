@@ -1,0 +1,193 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import type Database from 'better-sqlite3';
+import { createDatabase } from '../database.js';
+import { LogRepository } from './log-repository.js';
+import { RunRepository } from './run-repository.js';
+import { JobRepository } from './job-repository.js';
+import { LogLevel, JobType, ConflictStrategy, TriggerType } from '../../models/types.js';
+import type { Job, LogEntry, Location, Trigger, FileFilter, JobOptions } from '../../models/types.js';
+
+function makeJobInput(): Omit<Job, 'id' | 'createdAt' | 'updatedAt'> {
+  return {
+    name: 'Test Job',
+    description: '',
+    type: JobType.Backup,
+    source: { type: 'local', path: '/src' } as Location,
+    destination: { type: 'local', path: '/dest' } as Location,
+    triggers: [{ type: TriggerType.Manual }] as Trigger[],
+    filters: { include: ['*'], exclude: [] } as FileFilter,
+    options: {
+      conflictStrategy: ConflictStrategy.NewerWins,
+      retryCount: 3,
+      retryDelayMs: 1000,
+      versionBackup: false,
+      deleteOrphans: false,
+    } as JobOptions,
+    enabled: true,
+  };
+}
+
+describe('LogRepository', () => {
+  let db: Database.Database;
+  let logRepo: LogRepository;
+  let runId: string;
+
+  beforeEach(() => {
+    db = createDatabase(':memory:');
+    logRepo = new LogRepository(db);
+    const jobRepo = new JobRepository(db);
+    const runRepo = new RunRepository(db);
+    const job = jobRepo.create(makeJobInput());
+    const run = runRepo.create({ jobId: job.id });
+    runId = run.id;
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  describe('create', () => {
+    it('should create a log entry with auto-incremented id', () => {
+      const entry = logRepo.create({
+        runId,
+        level: LogLevel.Info,
+        message: 'File copied successfully',
+        filePath: '/src/file.txt',
+        timestamp: Date.now(),
+      });
+
+      expect(entry.id).toBeGreaterThan(0);
+      expect(entry.runId).toBe(runId);
+      expect(entry.level).toBe(LogLevel.Info);
+      expect(entry.message).toBe('File copied successfully');
+      expect(entry.filePath).toBe('/src/file.txt');
+    });
+
+    it('should handle null filePath', () => {
+      const entry = logRepo.create({
+        runId,
+        level: LogLevel.Info,
+        message: 'General info',
+        filePath: null,
+        timestamp: Date.now(),
+      });
+
+      expect(entry.filePath).toBeNull();
+    });
+
+    it('should auto-increment ids', () => {
+      const entry1 = logRepo.create({
+        runId,
+        level: LogLevel.Info,
+        message: 'First',
+        filePath: null,
+        timestamp: Date.now(),
+      });
+      const entry2 = logRepo.create({
+        runId,
+        level: LogLevel.Info,
+        message: 'Second',
+        filePath: null,
+        timestamp: Date.now(),
+      });
+
+      expect(entry2.id).toBeGreaterThan(entry1.id);
+    });
+  });
+
+  describe('findByRunId', () => {
+    it('should return empty array when no logs exist', () => {
+      expect(logRepo.findByRunId(runId)).toEqual([]);
+    });
+
+    it('should return all logs for a given run ordered by timestamp', () => {
+      const now = Date.now();
+      logRepo.create({ runId, level: LogLevel.Info, message: 'Second', filePath: null, timestamp: now + 1 });
+      logRepo.create({ runId, level: LogLevel.Debug, message: 'First', filePath: null, timestamp: now });
+      logRepo.create({ runId, level: LogLevel.Error, message: 'Third', filePath: null, timestamp: now + 2 });
+
+      const logs = logRepo.findByRunId(runId);
+      expect(logs).toHaveLength(3);
+      expect(logs[0]!.message).toBe('First');
+      expect(logs[1]!.message).toBe('Second');
+      expect(logs[2]!.message).toBe('Third');
+    });
+
+    it('should only return logs for the specified run', () => {
+      const jobRepo = new JobRepository(db);
+      const runRepo = new RunRepository(db);
+      const job2 = jobRepo.create({ ...makeJobInput(), name: 'Job 2' });
+      const run2 = runRepo.create({ jobId: job2.id });
+
+      logRepo.create({ runId, level: LogLevel.Info, message: 'Run 1 log', filePath: null, timestamp: Date.now() });
+      logRepo.create({ runId: run2.id, level: LogLevel.Info, message: 'Run 2 log', filePath: null, timestamp: Date.now() });
+
+      const logs = logRepo.findByRunId(runId);
+      expect(logs).toHaveLength(1);
+      expect(logs[0]!.message).toBe('Run 1 log');
+    });
+  });
+
+  describe('createMany', () => {
+    it('should insert multiple entries in a single transaction', () => {
+      const now = Date.now();
+      const entries: Omit<LogEntry, 'id'>[] = [
+        { runId, level: LogLevel.Info, message: 'Msg 1', filePath: null, timestamp: now },
+        { runId, level: LogLevel.Warn, message: 'Msg 2', filePath: '/a.txt', timestamp: now + 1 },
+        { runId, level: LogLevel.Error, message: 'Msg 3', filePath: '/b.txt', timestamp: now + 2 },
+      ];
+
+      logRepo.createMany(entries);
+
+      const logs = logRepo.findByRunId(runId);
+      expect(logs).toHaveLength(3);
+      expect(logs[0]!.message).toBe('Msg 1');
+      expect(logs[1]!.message).toBe('Msg 2');
+      expect(logs[2]!.message).toBe('Msg 3');
+    });
+
+    it('should handle empty array', () => {
+      logRepo.createMany([]);
+      expect(logRepo.findByRunId(runId)).toEqual([]);
+    });
+  });
+
+  describe('deleteByRunId', () => {
+    it('should delete all logs for a run', () => {
+      logRepo.create({ runId, level: LogLevel.Info, message: 'Log 1', filePath: null, timestamp: Date.now() });
+      logRepo.create({ runId, level: LogLevel.Info, message: 'Log 2', filePath: null, timestamp: Date.now() });
+
+      logRepo.deleteByRunId(runId);
+
+      expect(logRepo.findByRunId(runId)).toEqual([]);
+    });
+
+    it('should not affect logs from other runs', () => {
+      const jobRepo = new JobRepository(db);
+      const runRepo = new RunRepository(db);
+      const job2 = jobRepo.create({ ...makeJobInput(), name: 'Job 2' });
+      const run2 = runRepo.create({ jobId: job2.id });
+
+      logRepo.create({ runId, level: LogLevel.Info, message: 'Run 1', filePath: null, timestamp: Date.now() });
+      logRepo.create({ runId: run2.id, level: LogLevel.Info, message: 'Run 2', filePath: null, timestamp: Date.now() });
+
+      logRepo.deleteByRunId(runId);
+
+      expect(logRepo.findByRunId(runId)).toEqual([]);
+      expect(logRepo.findByRunId(run2.id)).toHaveLength(1);
+    });
+  });
+
+  describe('cascade delete', () => {
+    it('should delete logs when parent run is deleted via job cascade', () => {
+      logRepo.create({ runId, level: LogLevel.Info, message: 'Test', filePath: null, timestamp: Date.now() });
+
+      // Deleting the job should cascade to runs, then to logs
+      const jobRepo = new JobRepository(db);
+      const jobs = jobRepo.findAll();
+      jobRepo.delete(jobs[0]!.id);
+
+      expect(logRepo.findByRunId(runId)).toEqual([]);
+    });
+  });
+});

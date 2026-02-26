@@ -1,0 +1,264 @@
+// ---------------------------------------------------------------------------
+// SyncVault — useServiceApi hook tests
+// ---------------------------------------------------------------------------
+
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { renderHook, act } from '@testing-library/react';
+import { JobType, ConflictStrategy } from '@syncvault/core';
+import { useServiceApi } from './useServiceApi.js';
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function mockFetch(response: Partial<Response> & { json?: () => Promise<unknown> }) {
+  const fn = vi.fn().mockResolvedValue({
+    ok: true,
+    status: 200,
+    json: () => Promise.resolve({}),
+    text: () => Promise.resolve(''),
+    ...response,
+  });
+  vi.stubGlobal('fetch', fn);
+  return fn;
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+describe('useServiceApi', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  // -- fetchJobs ------------------------------------------------------------
+
+  describe('fetchJobs', () => {
+    it('should fetch jobs from /api/jobs', async () => {
+      const jobs = [{ id: '1', name: 'Test Job' }];
+      const fetchMock = mockFetch({ json: () => Promise.resolve(jobs) });
+
+      const { result } = renderHook(() => useServiceApi());
+
+      let data: unknown;
+      await act(async () => {
+        data = await result.current.fetchJobs();
+      });
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://localhost:7432/api/jobs',
+        expect.objectContaining({
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+      expect(data).toEqual(jobs);
+    });
+
+    it('should throw ServiceApiError on non-OK response', async () => {
+      mockFetch({
+        ok: false,
+        status: 500,
+        text: () => Promise.resolve('Internal Server Error'),
+      });
+
+      const { result } = renderHook(() => useServiceApi());
+
+      await expect(result.current.fetchJobs()).rejects.toThrow('Internal Server Error');
+    });
+  });
+
+  // -- createJob ------------------------------------------------------------
+
+  describe('createJob', () => {
+    it('should POST to /api/jobs with body', async () => {
+      const newJob = { id: '2', name: 'New Job' };
+      const fetchMock = mockFetch({ json: () => Promise.resolve(newJob) });
+
+      const { result } = renderHook(() => useServiceApi());
+
+      const payload = {
+        name: 'New Job',
+        type: JobType.Backup,
+        source: { type: 'local' as const, path: '/src' },
+        destination: { type: 'local' as const, path: '/dst' },
+        triggers: [],
+        filters: {},
+        options: {
+          conflictStrategy: ConflictStrategy.NewerWins,
+          retryCount: 3,
+          retryDelayMs: 5000,
+          versionBackup: false,
+          deleteOrphans: false,
+        },
+      };
+
+      let data: unknown;
+      await act(async () => {
+        data = await result.current.createJob(payload);
+      });
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://localhost:7432/api/jobs',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      );
+      expect(data).toEqual(newJob);
+    });
+  });
+
+  // -- updateJob ------------------------------------------------------------
+
+  describe('updateJob', () => {
+    it('should PATCH to /api/jobs/:id', async () => {
+      const updated = { id: '1', name: 'Updated' };
+      const fetchMock = mockFetch({ json: () => Promise.resolve(updated) });
+
+      const { result } = renderHook(() => useServiceApi());
+
+      await act(async () => {
+        await result.current.updateJob('1', { name: 'Updated' });
+      });
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://localhost:7432/api/jobs/1',
+        expect.objectContaining({ method: 'PATCH' }),
+      );
+    });
+  });
+
+  // -- deleteJob ------------------------------------------------------------
+
+  describe('deleteJob', () => {
+    it('should DELETE to /api/jobs/:id', async () => {
+      const fetchMock = mockFetch({ status: 204, json: undefined });
+
+      const { result } = renderHook(() => useServiceApi());
+
+      await act(async () => {
+        await result.current.deleteJob('1');
+      });
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://localhost:7432/api/jobs/1',
+        expect.objectContaining({ method: 'DELETE' }),
+      );
+    });
+  });
+
+  // -- runJob ---------------------------------------------------------------
+
+  describe('runJob', () => {
+    it('should POST to /api/jobs/:id/run', async () => {
+      const runResult = { runId: 'run-1' };
+      const fetchMock = mockFetch({ json: () => Promise.resolve(runResult) });
+
+      const { result } = renderHook(() => useServiceApi());
+
+      let data: unknown;
+      await act(async () => {
+        data = await result.current.runJob('1');
+      });
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://localhost:7432/api/jobs/1/run',
+        expect.objectContaining({ method: 'POST' }),
+      );
+      expect(data).toEqual(runResult);
+    });
+  });
+
+  // -- cancelJob ------------------------------------------------------------
+
+  describe('cancelJob', () => {
+    it('should POST to /api/jobs/:id/cancel', async () => {
+      const fetchMock = mockFetch({ status: 204, json: undefined });
+
+      const { result } = renderHook(() => useServiceApi());
+
+      await act(async () => {
+        await result.current.cancelJob('1');
+      });
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://localhost:7432/api/jobs/1/cancel',
+        expect.objectContaining({ method: 'POST' }),
+      );
+    });
+  });
+
+  // -- fetchRuns ------------------------------------------------------------
+
+  describe('fetchRuns', () => {
+    it('should fetch runs from /api/runs', async () => {
+      const runs = [{ id: 'run-1', jobId: '1', status: 'success' }];
+      mockFetch({ json: () => Promise.resolve(runs) });
+
+      const { result } = renderHook(() => useServiceApi());
+
+      let data: unknown;
+      await act(async () => {
+        data = await result.current.fetchRuns();
+      });
+
+      expect(data).toEqual(runs);
+    });
+
+    it('should pass query params when options are provided', async () => {
+      const fetchMock = mockFetch({ json: () => Promise.resolve([]) });
+
+      const { result } = renderHook(() => useServiceApi());
+
+      await act(async () => {
+        await result.current.fetchRuns({ jobId: 'j1', limit: 10, offset: 20 });
+      });
+
+      const calledUrl = fetchMock.mock.calls[0]![0] as string;
+      expect(calledUrl).toContain('jobId=j1');
+      expect(calledUrl).toContain('limit=10');
+      expect(calledUrl).toContain('offset=20');
+    });
+  });
+
+  // -- fetchSettings / updateSettings ---------------------------------------
+
+  describe('settings', () => {
+    it('should fetch settings from /api/settings', async () => {
+      const settings = { language: 'de', theme: 'dark' };
+      mockFetch({ json: () => Promise.resolve(settings) });
+
+      const { result } = renderHook(() => useServiceApi());
+
+      let data: unknown;
+      await act(async () => {
+        data = await result.current.fetchSettings();
+      });
+
+      expect(data).toEqual(settings);
+    });
+
+    it('should PATCH to /api/settings', async () => {
+      const fetchMock = mockFetch({ status: 204, json: undefined });
+
+      const { result } = renderHook(() => useServiceApi());
+
+      await act(async () => {
+        await result.current.updateSettings({ language: 'en' });
+      });
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://localhost:7432/api/settings',
+        expect.objectContaining({
+          method: 'PATCH',
+          body: JSON.stringify({ language: 'en' }),
+        }),
+      );
+    });
+  });
+});

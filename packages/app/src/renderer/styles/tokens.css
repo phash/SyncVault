@@ -1,0 +1,348 @@
+/* SyncVault Design Tokens — Metallic Design System */
+:root {
+  /* === METALLIC SURFACE === */
+  --sv-surface-window: #f0f2f4;
+  --sv-surface-base: #f5f6f8;
+  --sv-surface-card: #ffffff;
+  --sv-surface-card-hover: #fafbfc;
+  --sv-surface-sidebar: rgba(240, 242, 244, 0.85);
+  --sv-surface-overlay: rgba(255, 255, 255, 0.92);
+
+  /* Metallic Gradients */
+  --sv-gradient-card: linear-gradient(160deg, #ffffff 0%, #eef0f2 100%);
+  --sv-gradient-header: linear-gradient(180deg, #f8f9fa 0%, #eaecee 100%);
+  --sv-gradient-button: linear-gradient(180deg, #ffffff 0%, #e8eaed 100%);
+  --sv-gradient-button-active: linear-gradient(180deg, #e0e3e7 0%, #d4d8dc 100%);
+
+  /* === BORDERS === */
+  --sv-border-subtle: rgba(0, 0, 0, 0.06);
+  --sv-border-default: rgba(0, 0, 0, 0.12);
+  --sv-border-strong: rgba(0, 0, 0, 0.22);
+  --sv-border-focus: #0078d4;
+
+  /* === TEXT === */
+  --sv-text-primary: #1a1c1e;
+  --sv-text-secondary: #4a5568;
+  --sv-text-muted: #718096;
+  --sv-text-disabled: #a0aec0;
+  --sv-text-on-accent: #ffffff;
+
+  /* === ACCENT === */
+  --sv-accent: #0078d4;
+  --sv-accent-hover: #106ebe;
+  --sv-accent-active: #005a9e;
+  --sv-accent-subtle: rgba(0, 120, 212, 0.08);
+  --sv-accent-subtle-hover: rgba(0, 120, 212, 0.14);
+
+  /* === STATUS === */
+  --sv-status-success: #107c10;
+  --sv-status-success-bg: rgba(16, 124, 16, 0.08);
+  --sv-status-warning: #9d5d00;
+  --sv-status-warning-bg: rgba(255, 140, 0, 0.1);
+  --sv-status-error: #c50f1f;
+  --sv-status-error-bg: rgba(197, 15, 31, 0.08);
+  --sv-status-info: #0078d4;
+  --sv-status-info-bg: rgba(0, 120, 212, 0.08);
+
+  /* === SHADOWS (Metallic Elevation) === */
+  --sv-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --sv-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.07), 0 2px 6px rgba(0, 0, 0, 0.04);
+  --sv-shadow-md: 0 2px 6px rgba(0, 0, 0, 0.08), 0 6px 20px rgba(0, 0, 0, 0.05);
+  --sv-shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.1), 0 2px 8px rgba(0, 0, 0, 0.06);
+  --sv-shadow-xl: 0 16px 48px rgba(0, 0, 0, 0.14), 0 4px 12px rgba(0, 0, 0, 0.08);
+
+  /* Metal Inset Shadow */
+  --sv-shadow-inset: inset 0 1px 3px rgba(0, 0, 0, 0.08), inset 0 0 0 1px rgba(0, 0, 0, 0.06);
+
+  /* === RADIUS === */
+  --sv-radius-sm: 4px;
+  --sv-radius-md: 8px;
+  --sv-radius-lg: 12px;
+  --sv-radius-xl: 16px;
+  --sv-radius-pill: 100px;
+
+  /* === SPACING (4px Grid) === */
+  --sv-space-1: 4px;
+  --sv-space-2: 8px;
+  --sv-space-3: 12px;
+  --sv-space-4: 16px;
+  --sv-space-5: 20px;
+  --sv-space-6: 24px;
+  --sv-space-8: 32px;
+  --sv-space-10: 40px;
+  --sv-space-12: 48px;
+
+  /* === TYPOGRAPHY === */
+  --sv-font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
+  --sv-font-size-xs: 12px;
+  --sv-font-size-sm: 13px;
+  --sv-font-size-md: 14px;
+  --sv-font-size-lg: 16px;
+  --sv-font-size-xl: 20px;
+  --sv-font-size-2xl: 24px;
+  --sv-font-size-3xl: 32px;
+  --sv-line-height-tight: 1.25;
+  --sv-line-height-normal: 1.5;
+  --sv-line-height-loose: 1.75;
+
+  /* === ANIMATION === */
+  --sv-duration-fast: 100ms;
+  --sv-duration-normal: 200ms;
+  --sv-duration-slow: 350ms;
+  --sv-ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --sv-ease-decelerate: cubic-bezier(0, 0, 0.2, 1);
+}
+
+/* Dark Mode */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --sv-surface-window: #1c1e21;
+    --sv-surface-base: #202327;
+    --sv-surface-card: #2a2d32;
+    --sv-surface-card-hover: #303438;
+    --sv-surface-sidebar: rgba(32, 35, 39, 0.85);
+    --sv-surface-overlay: rgba(42, 45, 50, 0.92);
+
+    --sv-gradient-card: linear-gradient(160deg, #2e3136 0%, #252830 100%);
+    --sv-gradient-header: linear-gradient(180deg, #2a2d32 0%, #222528 100%);
+    --sv-gradient-button: linear-gradient(180deg, #3a3d42 0%, #303338 100%);
+    --sv-gradient-button-active: linear-gradient(180deg, #282b30 0%, #222528 100%);
+
+    --sv-border-subtle: rgba(255, 255, 255, 0.05);
+    --sv-border-default: rgba(255, 255, 255, 0.1);
+    --sv-border-strong: rgba(255, 255, 255, 0.18);
+
+    --sv-text-primary: #f0f2f4;
+    --sv-text-secondary: #b0b8c4;
+    --sv-text-muted: #7a8694;
+    --sv-text-disabled: #555e6a;
+
+    --sv-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.12);
+    --sv-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.2), 0 2px 6px rgba(0, 0, 0, 0.12);
+    --sv-shadow-md: 0 2px 6px rgba(0, 0, 0, 0.3), 0 6px 20px rgba(0, 0, 0, 0.2);
+    --sv-shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.35), 0 2px 8px rgba(0, 0, 0, 0.2);
+    --sv-shadow-xl: 0 16px 48px rgba(0, 0, 0, 0.4), 0 4px 12px rgba(0, 0, 0, 0.25);
+    --sv-shadow-inset: inset 0 1px 3px rgba(0, 0, 0, 0.2), inset 0 0 0 1px rgba(0, 0, 0, 0.15);
+  }
+}
+
+/* ==========================================================================
+   6.3 — Animations (only when user has no motion preference)
+   By default NO animations play. They activate only for users who accept motion.
+   ========================================================================== */
+
+/* Keyframes — defined unconditionally (inert until referenced) */
+@keyframes sv-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes sv-slide-in-right {
+  from { opacity: 0; transform: translateX(12px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes sv-slide-in-up {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes sv-spinner {
+  to { transform: rotate(360deg); }
+}
+
+/* Utility class — only applies animations when motion is allowed */
+@media (prefers-reduced-motion: no-preference) {
+  .sv-animate {
+    animation-duration: var(--sv-duration-normal);
+    animation-timing-function: var(--sv-ease-decelerate);
+    animation-fill-mode: both;
+  }
+
+  .sv-animate--fade-in {
+    animation-name: sv-fade-in;
+  }
+
+  .sv-animate--slide-in-right {
+    animation-name: sv-slide-in-right;
+  }
+
+  .sv-animate--slide-in-up {
+    animation-name: sv-slide-in-up;
+  }
+
+  /* Page transition: subtle fade-in for page content */
+  .sv-page {
+    animation: sv-fade-in var(--sv-duration-normal) var(--sv-ease-decelerate) both;
+  }
+
+  /* Button hover lift */
+  button:not(:disabled):hover,
+  .sv-btn:not(:disabled):hover {
+    transition: background var(--sv-duration-fast) var(--sv-ease-standard),
+                box-shadow var(--sv-duration-fast) var(--sv-ease-standard),
+                transform var(--sv-duration-fast) var(--sv-ease-standard);
+    transform: translateY(-1px);
+  }
+
+  button:not(:disabled):active,
+  .sv-btn:not(:disabled):active {
+    transform: translateY(0);
+  }
+
+  /* Toast slide-in from right */
+  [role="alert"][aria-live] {
+    animation: sv-slide-in-right var(--sv-duration-slow) var(--sv-ease-decelerate) both;
+  }
+
+  /* Loading spinner */
+  .sv-spinner {
+    animation: sv-spinner 0.8s linear infinite;
+  }
+}
+
+/* Reduced Motion — kill all motion */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ==========================================================================
+   6.2 — Windows High Contrast (forced-colors)
+   ========================================================================== */
+
+@media (forced-colors: active) {
+  :root {
+    --sv-border-default: ButtonBorder;
+    --sv-border-subtle: ButtonBorder;
+    --sv-border-strong: ButtonBorder;
+    --sv-border-focus: Highlight;
+    --sv-accent: Highlight;
+    --sv-accent-hover: Highlight;
+    --sv-accent-active: Highlight;
+    --sv-text-primary: ButtonText;
+    --sv-text-secondary: ButtonText;
+    --sv-text-muted: GrayText;
+    --sv-text-disabled: GrayText;
+    --sv-text-on-accent: HighlightText;
+    --sv-surface-card: ButtonFace;
+    --sv-surface-window: Canvas;
+    --sv-surface-base: Canvas;
+    --sv-surface-sidebar: Canvas;
+    --sv-surface-overlay: Canvas;
+    --sv-status-success: ButtonText;
+    --sv-status-error: ButtonText;
+    --sv-status-warning: ButtonText;
+    --sv-status-info: ButtonText;
+  }
+
+  /* Ensure all borders remain visible in forced-colors */
+  *,
+  *::before,
+  *::after {
+    forced-color-adjust: none;
+  }
+
+  /* Restore forced-color-adjust for interactive elements that need it */
+  input, select, textarea, button {
+    forced-color-adjust: auto;
+  }
+
+  /* All card-like surfaces get explicit borders */
+  .sv-stats-card,
+  .sv-quick-run-card,
+  .sv-type-card,
+  .sv-trigger-item,
+  .sv-run-detail,
+  .sv-filter-bar,
+  .sv-email-config {
+    border: 1px solid ButtonBorder;
+  }
+
+  /* Buttons: ensure borders so they're distinguishable */
+  button,
+  .sv-btn {
+    border: 1px solid ButtonText;
+    background: transparent;
+    color: ButtonText;
+  }
+
+  button:focus-visible,
+  .sv-btn:focus-visible,
+  a:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  /* Links use LinkText */
+  a {
+    color: LinkText;
+  }
+
+  /* Active / selected items use Highlight */
+  [aria-current="page"],
+  [aria-selected="true"],
+  .sv-settings-nav__item--active {
+    border-color: Highlight;
+    color: HighlightText;
+    background: Highlight;
+  }
+
+  /* Badges — transparent bg, text border */
+  .sv-badge,
+  [role="status"] {
+    background: transparent;
+    border: 1px solid ButtonText;
+  }
+
+  /* Shadows are invisible in forced-colors — remove them */
+  * {
+    box-shadow: none !important;
+  }
+}
+
+/* ==========================================================================
+   6.4 — Responsive Layout
+   ========================================================================== */
+
+/* Minimum window width */
+:root {
+  --sv-min-window-width: 900px;
+}
+
+body {
+  min-width: var(--sv-min-window-width);
+}
+
+/* Auto-collapse sidebar below 1100px */
+@media (max-width: 1099px) {
+  [data-testid="sidebar"] {
+    width: 56px !important;
+  }
+
+  /* Keep sr-only labels visible to screen readers */
+  [data-testid="sidebar"] .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+  }
+}
+
+/* Tables scroll horizontally on narrow viewports */
+.sv-table-wrapper,
+.sv-table {
+  display: block;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+table.sv-table,
+table[role="grid"],
+table[role="table"] {
+  min-width: 640px;
+}

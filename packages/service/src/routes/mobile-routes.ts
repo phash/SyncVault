@@ -1,0 +1,176 @@
+// ---------------------------------------------------------------------------
+// SyncVault — Mobile Companion API Routes
+// Optimized for mobile clients: smaller payloads, no full job config.
+// Uses the same bearer token auth as the main API.
+// ---------------------------------------------------------------------------
+
+import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import type { Run } from '@syncvault/core';
+
+// ---------------------------------------------------------------------------
+// Param interfaces
+// ---------------------------------------------------------------------------
+
+interface IdParams {
+  id: string;
+}
+
+// ---------------------------------------------------------------------------
+// Response types (lightweight for mobile)
+// ---------------------------------------------------------------------------
+
+interface MobileJobSummary {
+  id: string;
+  name: string;
+  type: string;
+  lastRun: number | null;
+  nextRun: number | null;
+}
+
+interface MobileNotification {
+  id: string;
+  type: 'job:started' | 'job:finished' | 'job:error';
+  jobId: string;
+  runId: string;
+  message: string;
+  timestamp: number;
+}
+
+// ---------------------------------------------------------------------------
+// In-memory notification store (last 24h)
+// ---------------------------------------------------------------------------
+
+const notifications: MobileNotification[] = [];
+const MAX_NOTIFICATIONS = 200;
+const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
+
+export function addMobileNotification(notification: MobileNotification): void {
+  notifications.push(notification);
+
+  // Trim old notifications beyond the max
+  if (notifications.length > MAX_NOTIFICATIONS) {
+    notifications.splice(0, notifications.length - MAX_NOTIFICATIONS);
+  }
+}
+
+export function clearMobileNotifications(): void {
+  notifications.length = 0;
+}
+
+// ---------------------------------------------------------------------------
+// Plugin
+// ---------------------------------------------------------------------------
+
+export default function mobileRoutes(app: FastifyInstance): void {
+  const repos = app.repos;
+  const syncEngine = app.syncEngine;
+
+  // Wire up sync engine events to mobile notifications
+  syncEngine.on('job:started', ({ jobId, runId }) => {
+    const job = repos.jobs.findById(jobId);
+    addMobileNotification({
+      id: `notif-${Date.now()}`,
+      type: 'job:started',
+      jobId,
+      runId,
+      message: `Job "${job?.name ?? jobId}" started`,
+      timestamp: Date.now(),
+    });
+  });
+
+  syncEngine.on('job:finished', ({ jobId, runId, status }) => {
+    const job = repos.jobs.findById(jobId);
+    addMobileNotification({
+      id: `notif-${Date.now()}`,
+      type: 'job:finished',
+      jobId,
+      runId,
+      message: `Job "${job?.name ?? jobId}" finished with status: ${status}`,
+      timestamp: Date.now(),
+    });
+  });
+
+  syncEngine.on('job:error', ({ jobId, runId, error }) => {
+    const job = repos.jobs.findById(jobId);
+    addMobileNotification({
+      id: `notif-${Date.now()}`,
+      type: 'job:error',
+      jobId,
+      runId,
+      message: `Job "${job?.name ?? jobId}" failed: ${error}`,
+      timestamp: Date.now(),
+    });
+  });
+
+  // ── GET /mobile/status ────────────────────────────────────────────────
+  // Returns lightweight service status + active jobs.
+  app.get('/mobile/status', async (_request: FastifyRequest, reply: FastifyReply) => {
+    const runningJobs = syncEngine.getRunningJobs();
+    const allJobs = repos.jobs.findAll();
+
+    return reply.send({
+      data: {
+        status: 'ok',
+        version: '0.1.0',
+        uptime: process.uptime(),
+        activeJobs: runningJobs.length,
+        totalJobs: allJobs.length,
+        runningJobIds: runningJobs,
+      },
+    });
+  });
+
+  // ── GET /mobile/jobs ──────────────────────────────────────────────────
+  // Returns simplified job list (id, name, type, lastRun, nextRun).
+  app.get('/mobile/jobs', async (_request: FastifyRequest, reply: FastifyReply) => {
+    const jobs = repos.jobs.findAll();
+
+    const summaries: MobileJobSummary[] = jobs.map((job) => {
+      // Get the latest run for this job
+      const runs = repos.runs.findByJobId(job.id, { limit: 1, offset: 0 });
+      const lastRun: Run | undefined = runs[0];
+
+      return {
+        id: job.id,
+        name: job.name,
+        type: job.type,
+        lastRun: lastRun?.startedAt ?? null,
+        nextRun: null, // Would be computed from scheduler; null for now
+      };
+    });
+
+    return reply.send({ data: summaries });
+  });
+
+  // ── POST /mobile/jobs/:id/run ─────────────────────────────────────────
+  // Trigger a job remotely.
+  app.post<{ Params: IdParams }>('/mobile/jobs/:id/run', async (request: FastifyRequest<{ Params: IdParams }>, reply: FastifyReply) => {
+    const job = repos.jobs.findById(request.params.id);
+    if (!job) {
+      return reply.status(404).send({ error: 'Job not found' });
+    }
+
+    try {
+      const runId = syncEngine.runJob(request.params.id);
+      return reply.status(202).send({ data: { runId } });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (message.includes('already running')) {
+        return reply.status(409).send({ error: message });
+      }
+      return reply.status(500).send({ error: message });
+    }
+  });
+
+  // ── GET /mobile/notifications ─────────────────────────────────────────
+  // Returns recent events from the last 24 hours.
+  app.get('/mobile/notifications', async (_request: FastifyRequest, reply: FastifyReply) => {
+    const cutoff = Date.now() - TWENTY_FOUR_HOURS_MS;
+    const recent = notifications.filter((n) => n.timestamp >= cutoff);
+
+    return reply.send({
+      data: recent,
+      count: recent.length,
+    });
+  });
+}

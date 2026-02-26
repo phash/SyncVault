@@ -1,0 +1,68 @@
+// ---------------------------------------------------------------------------
+// SyncVault — Email Settings Routes
+// ---------------------------------------------------------------------------
+
+import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import { z } from 'zod';
+import { EmailError } from '@syncvault/core';
+import { EmailService } from '../services/email-service.js';
+
+// ---------------------------------------------------------------------------
+// Schemas
+// ---------------------------------------------------------------------------
+
+const UpdateEmailConfigSchema = z.object({
+  smtp_host: z.string().min(1),
+  smtp_port: z.number().int().min(1).max(65535),
+  smtp_user: z.string().min(1),
+  smtp_pass: z.string().min(1),
+  smtp_from: z.string().min(1),
+  notification_email: z.string().email(),
+  smtp_secure: z.boolean().optional(),
+});
+
+type UpdateEmailConfigBody = z.infer<typeof UpdateEmailConfigSchema>;
+
+// ---------------------------------------------------------------------------
+// Plugin
+// ---------------------------------------------------------------------------
+
+export default function emailRoutes(app: FastifyInstance): void {
+  const emailService = new EmailService(app.repos.settings);
+
+  // ── GET /settings/email ─────────────────────────────────────────────
+  app.get('/settings/email', async (_request: FastifyRequest, reply: FastifyReply) => {
+    const config = emailService.getConfigRedacted();
+    return reply.send({ data: config });
+  });
+
+  // ── PUT /settings/email ─────────────────────────────────────────────
+  app.put('/settings/email', async (request: FastifyRequest<{ Body: UpdateEmailConfigBody }>, reply: FastifyReply) => {
+    const parsed = UpdateEmailConfigSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({
+        error: 'Validation failed',
+        details: parsed.error.issues,
+      });
+    }
+
+    emailService.updateConfig(parsed.data);
+
+    const config = emailService.getConfigRedacted();
+    return reply.send({ data: config });
+  });
+
+  // ── POST /settings/test-email ───────────────────────────────────────
+  app.post('/settings/test-email', async (_request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      await emailService.sendTestEmail();
+      return reply.send({ data: { success: true } });
+    } catch (err: unknown) {
+      if (err instanceof EmailError) {
+        return reply.send({ data: { success: false, error: err.message } });
+      }
+      const message = err instanceof Error ? err.message : String(err);
+      return reply.send({ data: { success: false, error: message } });
+    }
+  });
+}

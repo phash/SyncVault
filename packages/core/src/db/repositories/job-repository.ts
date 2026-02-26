@@ -1,0 +1,143 @@
+import crypto from 'node:crypto';
+import type Database from 'better-sqlite3';
+import type { Job, Location, Trigger, FileFilter, JobOptions, JobType } from '../../models/types.js';
+
+interface JobRow {
+  id: string;
+  name: string;
+  description: string | null;
+  type: string;
+  source: string;
+  destination: string;
+  triggers: string;
+  filters: string;
+  options: string;
+  enabled: number;
+  created_at: number;
+  updated_at: number;
+}
+
+function rowToJob(row: JobRow): Job {
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description ?? '',
+    type: row.type as JobType,
+    source: JSON.parse(row.source) as Location,
+    destination: JSON.parse(row.destination) as Location,
+    triggers: JSON.parse(row.triggers) as Trigger[],
+    filters: JSON.parse(row.filters) as FileFilter,
+    options: JSON.parse(row.options) as JobOptions,
+    enabled: row.enabled === 1,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export class JobRepository {
+  constructor(private db: Database.Database) {}
+
+  findAll(): Job[] {
+    const rows = this.db.prepare('SELECT * FROM jobs ORDER BY created_at DESC').all() as JobRow[];
+    return rows.map(rowToJob);
+  }
+
+  findById(id: string): Job | null {
+    const row = this.db.prepare('SELECT * FROM jobs WHERE id = ?').get(id) as JobRow | undefined;
+    return row ? rowToJob(row) : null;
+  }
+
+  create(job: Omit<Job, 'id' | 'createdAt' | 'updatedAt'>): Job {
+    const id = crypto.randomUUID();
+    const now = Date.now();
+
+    this.db.prepare(`
+      INSERT INTO jobs (id, name, description, type, source, destination, triggers, filters, options, enabled, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      job.name,
+      job.description || null,
+      job.type,
+      JSON.stringify(job.source),
+      JSON.stringify(job.destination),
+      JSON.stringify(job.triggers),
+      JSON.stringify(job.filters),
+      JSON.stringify(job.options),
+      job.enabled ? 1 : 0,
+      now,
+      now,
+    );
+
+    return this.findById(id)!;
+  }
+
+  update(id: string, data: Partial<Omit<Job, 'id' | 'createdAt' | 'updatedAt'>>): Job {
+    const existing = this.findById(id);
+    if (!existing) {
+      throw new Error(`Job not found: ${id}`);
+    }
+
+    const setClauses: string[] = [];
+    const params: unknown[] = [];
+
+    if (data.name !== undefined) {
+      setClauses.push('name = ?');
+      params.push(data.name);
+    }
+    if (data.description !== undefined) {
+      setClauses.push('description = ?');
+      params.push(data.description || null);
+    }
+    if (data.type !== undefined) {
+      setClauses.push('type = ?');
+      params.push(data.type);
+    }
+    if (data.source !== undefined) {
+      setClauses.push('source = ?');
+      params.push(JSON.stringify(data.source));
+    }
+    if (data.destination !== undefined) {
+      setClauses.push('destination = ?');
+      params.push(JSON.stringify(data.destination));
+    }
+    if (data.triggers !== undefined) {
+      setClauses.push('triggers = ?');
+      params.push(JSON.stringify(data.triggers));
+    }
+    if (data.filters !== undefined) {
+      setClauses.push('filters = ?');
+      params.push(JSON.stringify(data.filters));
+    }
+    if (data.options !== undefined) {
+      setClauses.push('options = ?');
+      params.push(JSON.stringify(data.options));
+    }
+    if (data.enabled !== undefined) {
+      setClauses.push('enabled = ?');
+      params.push(data.enabled ? 1 : 0);
+    }
+
+    if (setClauses.length === 0) {
+      return existing;
+    }
+
+    const now = Date.now();
+    setClauses.push('updated_at = ?');
+    params.push(now);
+    params.push(id);
+
+    this.db.prepare(`UPDATE jobs SET ${setClauses.join(', ')} WHERE id = ?`).run(...params);
+
+    return this.findById(id)!;
+  }
+
+  delete(id: string): void {
+    this.db.prepare('DELETE FROM jobs WHERE id = ?').run(id);
+  }
+
+  findEnabled(): Job[] {
+    const rows = this.db.prepare('SELECT * FROM jobs WHERE enabled = 1 ORDER BY created_at DESC').all() as JobRow[];
+    return rows.map(rowToJob);
+  }
+}

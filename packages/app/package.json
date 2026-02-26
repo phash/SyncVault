@@ -1,0 +1,44 @@
+{
+  "name": "@syncvault/app",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SyncVault app — Electron + React UI",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "dev": "tsc -p tsconfig.build.json --watch",
+    "dist": "electron-builder --config electron-builder.yml",
+    "dist:nsis": "electron-builder --config electron-builder.yml --win nsis",
+    "dist:portable": "electron-builder --config electron-builder.yml --win portable"
+  },
+  "dependencies": {
+    "@syncvault/core": "*",
+    "@syncvault/service": "*",
+    "electron": "^40.6.1",
+    "electron-updater": "^6.8.3",
+    "i18next": "^25.8.13",
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4",
+    "react-i18next": "^16.5.4"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.2.1",
+    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/react": "^16.3.2",
+    "@testing-library/user-event": "^14.6.1",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "electron-builder": "^26.0.12",
+    "jsdom": "^28.1.0",
+    "tailwindcss": "^4.2.1",
+    "vite": "^7.3.1"
+  }
+}

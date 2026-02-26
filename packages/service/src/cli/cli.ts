@@ -1,0 +1,507 @@
+#!/usr/bin/env node
+// ---------------------------------------------------------------------------
+// SyncVault — CLI
+// ---------------------------------------------------------------------------
+
+import { Command } from 'commander';
+import chalk from 'chalk';
+import Table from 'cli-table3';
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+const API_BASE = 'http://localhost:7432';
+
+const EXIT_SUCCESS = 0;
+const EXIT_ERROR = 1;
+const EXIT_UNREACHABLE = 2;
+
+// ---------------------------------------------------------------------------
+// API helper
+// ---------------------------------------------------------------------------
+
+interface ApiResponse<T = unknown> {
+  data?: T;
+  error?: string;
+  pagination?: { limit: number; offset: number };
+}
+
+async function apiFetch<T = unknown>(
+  path: string,
+  options?: RequestInit,
+): Promise<ApiResponse<T>> {
+  const url = `${API_BASE}${path}`;
+
+  try {
+    const res = await fetch(url, {
+      ...options,
+      headers: {
+        'Content-Type': 'application/json',
+        ...options?.headers,
+      },
+    });
+
+    if (res.status === 204) {
+      return { data: undefined as T };
+    }
+
+    const json = (await res.json()) as ApiResponse<T>;
+
+    if (!res.ok) {
+      return { error: json.error ?? `HTTP ${res.status}` };
+    }
+
+    return json;
+  } catch (err: unknown) {
+    if (isConnectionError(err)) {
+      console.error(chalk.red('Error: SyncVault service is not reachable at ' + API_BASE));
+      process.exit(EXIT_UNREACHABLE);
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    return { error: message };
+  }
+}
+
+function isConnectionError(err: unknown): boolean {
+  if (err instanceof TypeError && err.message.includes('fetch failed')) return true;
+  if (err instanceof Error) {
+    const msg = err.message.toLowerCase();
+    if (msg.includes('econnrefused') || msg.includes('econnreset') || msg.includes('fetch failed')) {
+      return true;
+    }
+    // Check for cause
+    const cause = (err as Error & { cause?: Error }).cause;
+    if (cause instanceof Error) {
+      const causeMsg = cause.message.toLowerCase();
+      if (causeMsg.includes('econnrefused') || causeMsg.includes('econnreset')) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Job interfaces (for API responses)
+// ---------------------------------------------------------------------------
+
+interface JobData {
+  id: string;
+  name: string;
+  type: string;
+  enabled: boolean;
+  source: { type: string; path?: string; host?: string };
+  destination: { type: string; path?: string; host?: string };
+  createdAt: number;
+}
+
+interface RunData {
+  id: string;
+  jobId: string;
+  status: string;
+  startedAt: number;
+  finishedAt?: number;
+  filesScanned?: number;
+  filesCopied?: number;
+  filesDeleted?: number;
+  filesSkipped?: number;
+  error?: string;
+}
+
+interface LogEntryData {
+  id: string;
+  runId: string;
+  level: string;
+  message: string;
+  filePath?: string | null;
+  timestamp: number;
+}
+
+interface HealthData {
+  status: string;
+  version: string;
+  uptime: number;
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+async function listJobs(): Promise<void> {
+  const res = await apiFetch<JobData[]>('/api/jobs');
+  if (res.error) {
+    console.error(chalk.red(`Error: ${res.error}`));
+    process.exit(EXIT_ERROR);
+  }
+
+  const jobs = res.data ?? [];
+  if (jobs.length === 0) {
+    console.log(chalk.yellow('No jobs configured.'));
+    return;
+  }
+
+  const table = new Table({
+    head: ['ID', 'Name', 'Type', 'Enabled', 'Source', 'Destination'].map((h) => chalk.cyan(h)),
+    colWidths: [10, 24, 10, 9, 24, 24],
+    wordWrap: true,
+  });
+
+  for (const job of jobs) {
+    const srcLabel = job.source.type === 'local' ? (job.source.path ?? '') : (job.source.host ?? job.source.type);
+    const dstLabel = job.destination.type === 'local' ? (job.destination.path ?? '') : (job.destination.host ?? job.destination.type);
+
+    table.push([
+      job.id.slice(0, 8),
+      job.name,
+      job.type,
+      job.enabled ? chalk.green('yes') : chalk.red('no'),
+      srcLabel,
+      dstLabel,
+    ]);
+  }
+
+  console.log(table.toString());
+}
+
+async function runJob(jobId: string): Promise<void> {
+  const res = await apiFetch<{ runId: string }>(`/api/jobs/${jobId}/run`, {
+    method: 'POST',
+  });
+
+  if (res.error) {
+    console.error(chalk.red(`Error: ${res.error}`));
+    process.exit(EXIT_ERROR);
+  }
+
+  console.log(chalk.green(`Job triggered. Run ID: ${res.data?.runId ?? 'unknown'}`));
+}
+
+async function showStatus(): Promise<void> {
+  const res = await apiFetch<HealthData>('/health');
+  if (res.error) {
+    console.error(chalk.red(`Error: ${res.error}`));
+    process.exit(EXIT_ERROR);
+  }
+
+  const health = res.data;
+  if (!health) {
+    console.error(chalk.red('No status data received.'));
+    process.exit(EXIT_ERROR);
+  }
+
+  const uptimeSeconds = Math.floor(health.uptime);
+  const hours = Math.floor(uptimeSeconds / 3600);
+  const minutes = Math.floor((uptimeSeconds % 3600) / 60);
+  const seconds = uptimeSeconds % 60;
+
+  const table = new Table();
+  table.push(
+    { [chalk.cyan('Status')]: chalk.green(health.status) },
+    { [chalk.cyan('Version')]: health.version },
+    { [chalk.cyan('Uptime')]: `${hours}h ${minutes}m ${seconds}s` },
+  );
+
+  console.log(table.toString());
+}
+
+async function showLogs(opts: { job?: string; limit?: string }): Promise<void> {
+  const limit = opts.limit ? parseInt(opts.limit, 10) : 20;
+
+  if (opts.job) {
+    // Get runs for the specific job, then logs for the latest run
+    const runsRes = await apiFetch<RunData[]>(`/api/jobs/${opts.job}/runs?limit=1`);
+    if (runsRes.error) {
+      console.error(chalk.red(`Error: ${runsRes.error}`));
+      process.exit(EXIT_ERROR);
+    }
+
+    const runs = runsRes.data ?? [];
+    if (runs.length === 0) {
+      console.log(chalk.yellow('No runs found for this job.'));
+      return;
+    }
+
+    const latestRun = runs[0];
+    if (!latestRun) {
+      console.log(chalk.yellow('No runs found for this job.'));
+      return;
+    }
+
+    const runDetailRes = await apiFetch<RunData & { logs: LogEntryData[] }>(`/api/runs/${latestRun.id}`);
+    if (runDetailRes.error) {
+      console.error(chalk.red(`Error: ${runDetailRes.error}`));
+      process.exit(EXIT_ERROR);
+    }
+
+    const logs = (runDetailRes.data?.logs ?? []).slice(0, limit);
+    printLogs(logs);
+  } else {
+    // Get recent runs and their logs
+    const runsRes = await apiFetch<RunData[]>(`/api/runs?limit=5`);
+    if (runsRes.error) {
+      console.error(chalk.red(`Error: ${runsRes.error}`));
+      process.exit(EXIT_ERROR);
+    }
+
+    const runs = runsRes.data ?? [];
+    if (runs.length === 0) {
+      console.log(chalk.yellow('No runs found.'));
+      return;
+    }
+
+    const allLogs: LogEntryData[] = [];
+    for (const run of runs) {
+      const runDetailRes = await apiFetch<RunData & { logs: LogEntryData[] }>(`/api/runs/${run.id}`);
+      if (runDetailRes.data?.logs) {
+        allLogs.push(...runDetailRes.data.logs);
+      }
+    }
+
+    // Sort by timestamp descending and take limit
+    allLogs.sort((a, b) => b.timestamp - a.timestamp);
+    printLogs(allLogs.slice(0, limit));
+  }
+}
+
+function printLogs(logs: LogEntryData[]): void {
+  if (logs.length === 0) {
+    console.log(chalk.yellow('No log entries found.'));
+    return;
+  }
+
+  const table = new Table({
+    head: ['Time', 'Level', 'Message', 'File'].map((h) => chalk.cyan(h)),
+    colWidths: [22, 8, 50, 30],
+    wordWrap: true,
+  });
+
+  for (const log of logs) {
+    const time = new Date(log.timestamp).toISOString().replace('T', ' ').slice(0, 19);
+    const level = colorLevel(log.level);
+    table.push([time, level, log.message, log.filePath ?? '']);
+  }
+
+  console.log(table.toString());
+}
+
+function colorLevel(level: string): string {
+  switch (level.toLowerCase()) {
+    case 'error':
+      return chalk.red(level);
+    case 'warn':
+      return chalk.yellow(level);
+    case 'info':
+      return chalk.blue(level);
+    case 'debug':
+      return chalk.gray(level);
+    default:
+      return level;
+  }
+}
+
+async function manageService(action: string): Promise<void> {
+  switch (action) {
+    case 'status': {
+      try {
+        const res = await apiFetch<HealthData>('/health');
+        if (res.data) {
+          console.log(chalk.green('Service is running.'));
+        } else {
+          console.log(chalk.red('Service is not responding.'));
+          process.exit(EXIT_ERROR);
+        }
+      } catch {
+        console.log(chalk.red('Service is not reachable.'));
+        process.exit(EXIT_UNREACHABLE);
+      }
+      break;
+    }
+    case 'start': {
+      console.log(chalk.yellow('Starting Windows service...'));
+      try {
+        const { execFileSync } = await import('node:child_process');
+        execFileSync('net', ['start', 'SyncVault'], { stdio: 'inherit' });
+        console.log(chalk.green('Service started.'));
+      } catch {
+        console.error(chalk.red('Failed to start service. Run as Administrator.'));
+        process.exit(EXIT_ERROR);
+      }
+      break;
+    }
+    case 'stop': {
+      console.log(chalk.yellow('Stopping Windows service...'));
+      try {
+        const { execFileSync } = await import('node:child_process');
+        execFileSync('net', ['stop', 'SyncVault'], { stdio: 'inherit' });
+        console.log(chalk.green('Service stopped.'));
+      } catch {
+        console.error(chalk.red('Failed to stop service. Run as Administrator.'));
+        process.exit(EXIT_ERROR);
+      }
+      break;
+    }
+    default:
+      console.error(chalk.red(`Unknown service action: ${action}. Use start|stop|status`));
+      process.exit(EXIT_ERROR);
+  }
+}
+
+async function exportJobs(opts: { output?: string }): Promise<void> {
+  const res = await apiFetch<JobData[]>('/api/jobs');
+  if (res.error) {
+    console.error(chalk.red(`Error: ${res.error}`));
+    process.exit(EXIT_ERROR);
+  }
+
+  const jobs = res.data ?? [];
+  const json = JSON.stringify(jobs, null, 2);
+
+  if (opts.output) {
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync(opts.output, json, 'utf-8');
+    console.log(chalk.green(`Exported ${jobs.length} job(s) to ${opts.output}`));
+  } else {
+    console.log(json);
+  }
+}
+
+async function importJobs(file: string): Promise<void> {
+  const { readFileSync } = await import('node:fs');
+
+  let rawData: string;
+  try {
+    rawData = readFileSync(file, 'utf-8');
+  } catch {
+    console.error(chalk.red(`Error: Could not read file "${file}"`));
+    process.exit(EXIT_ERROR);
+  }
+
+  let jobs: unknown[];
+  try {
+    const parsed: unknown = JSON.parse(rawData);
+    if (!Array.isArray(parsed)) {
+      console.error(chalk.red('Error: File must contain a JSON array of jobs.'));
+      process.exit(EXIT_ERROR);
+    }
+    jobs = parsed;
+  } catch {
+    console.error(chalk.red('Error: File contains invalid JSON.'));
+    process.exit(EXIT_ERROR);
+  }
+
+  let imported = 0;
+  let failed = 0;
+
+  for (const job of jobs) {
+    const res = await apiFetch('/api/jobs', {
+      method: 'POST',
+      body: JSON.stringify(job),
+    });
+
+    if (res.error) {
+      failed++;
+      console.error(chalk.red(`  Failed to import job: ${res.error}`));
+    } else {
+      imported++;
+    }
+  }
+
+  console.log(chalk.green(`Imported ${imported} job(s).`) + (failed > 0 ? chalk.red(` ${failed} failed.`) : ''));
+
+  if (failed > 0) {
+    process.exit(EXIT_ERROR);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Program
+// ---------------------------------------------------------------------------
+
+export function createProgram(): Command {
+  const program = new Command();
+
+  program
+    .name('syncvault')
+    .description('SyncVault CLI — manage backup & sync jobs')
+    .version('0.1.0');
+
+  program
+    .command('list')
+    .description('List all configured jobs')
+    .action(async () => {
+      await listJobs();
+    });
+
+  program
+    .command('run')
+    .description('Trigger a job run')
+    .argument('<jobId>', 'The job ID to run')
+    .action(async (jobId: string) => {
+      await runJob(jobId);
+    });
+
+  program
+    .command('status')
+    .description('Show service status')
+    .action(async () => {
+      await showStatus();
+    });
+
+  program
+    .command('logs')
+    .description('Show recent logs')
+    .option('--job <id>', 'Filter logs by job ID')
+    .option('--limit <n>', 'Maximum number of log entries', '20')
+    .action(async (opts: { job?: string; limit?: string }) => {
+      await showLogs(opts);
+    });
+
+  program
+    .command('service')
+    .description('Manage Windows service (start|stop|status)')
+    .argument('<action>', 'Action: start, stop, or status')
+    .action(async (action: string) => {
+      await manageService(action);
+    });
+
+  program
+    .command('export')
+    .description('Export jobs as JSON')
+    .option('--output <file>', 'Output file path (stdout if omitted)')
+    .action(async (opts: { output?: string }) => {
+      await exportJobs(opts);
+    });
+
+  program
+    .command('import')
+    .description('Import jobs from a JSON file')
+    .argument('<file>', 'Path to JSON file containing jobs')
+    .action(async (file: string) => {
+      await importJobs(file);
+    });
+
+  return program;
+}
+
+// ---------------------------------------------------------------------------
+// Entry point (when run directly)
+// ---------------------------------------------------------------------------
+
+/* c8 ignore start */
+const isMain =
+  typeof process !== 'undefined' &&
+  process.argv[1] !== undefined &&
+  (process.argv[1].endsWith('cli.js') || process.argv[1].endsWith('cli.ts'));
+
+if (isMain) {
+  const program = createProgram();
+  program.parseAsync(process.argv).catch((err: unknown) => {
+    console.error(chalk.red(err instanceof Error ? err.message : String(err)));
+    process.exit(EXIT_ERROR);
+  });
+}
+/* c8 ignore stop */
+
+// Re-export EXIT codes for testing
+export { EXIT_SUCCESS, EXIT_ERROR, EXIT_UNREACHABLE };

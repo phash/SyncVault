@@ -1,0 +1,106 @@
+// ---------------------------------------------------------------------------
+// SyncVault — Settings Routes
+// ---------------------------------------------------------------------------
+
+import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import { z } from 'zod';
+
+// ---------------------------------------------------------------------------
+// Schemas
+// ---------------------------------------------------------------------------
+
+const UpdateSettingsBodySchema = z.record(z.string(), z.string());
+
+const TestFtpBodySchema = z.object({
+  host: z.string().min(1),
+  port: z.number().int().positive(),
+  username: z.string().min(1),
+  password: z.string(),
+  secure: z.boolean().default(false),
+});
+
+type UpdateSettingsBody = z.infer<typeof UpdateSettingsBodySchema>;
+type TestFtpBody = z.infer<typeof TestFtpBodySchema>;
+
+// ---------------------------------------------------------------------------
+// Plugin
+// ---------------------------------------------------------------------------
+
+export default function settingsRoutes(app: FastifyInstance): void {
+  const repos = app.repos;
+
+  // ── GET /settings ─────────────────────────────────────────────────────
+  app.get('/settings', async (_request: FastifyRequest, reply: FastifyReply) => {
+    const settings = repos.settings.getAll();
+
+    // Redact sensitive values
+    const redacted: Record<string, string> = {};
+    for (const key of Object.keys(settings)) {
+      const value = settings[key];
+      if (key === 'auth_token') {
+        redacted[key] = '***';
+      } else if (value !== undefined) {
+        redacted[key] = value;
+      }
+    }
+
+    return reply.send({ data: redacted });
+  });
+
+  // ── PUT /settings ─────────────────────────────────────────────────────
+  app.put('/settings', async (request: FastifyRequest<{ Body: UpdateSettingsBody }>, reply: FastifyReply) => {
+    const parsed = UpdateSettingsBodySchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({
+        error: 'Validation failed',
+        details: parsed.error.issues,
+      });
+    }
+
+    // Prevent overwriting auth_token via settings API
+    const entries = parsed.data;
+    if ('auth_token' in entries) {
+      return reply.status(400).send({
+        error: 'Cannot update auth_token through this endpoint',
+      });
+    }
+
+    for (const [key, value] of Object.entries(entries)) {
+      repos.settings.set(key, value);
+    }
+
+    const settings = repos.settings.getAll();
+    return reply.send({ data: settings });
+  });
+
+  // ── POST /settings/test-ftp ───────────────────────────────────────────
+  app.post('/settings/test-ftp', async (request: FastifyRequest<{ Body: TestFtpBody }>, reply: FastifyReply) => {
+    const parsed = TestFtpBodySchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({
+        error: 'Validation failed',
+        details: parsed.error.issues,
+      });
+    }
+
+    // Attempt to connect using the FTP adapter
+    try {
+      const { FtpAdapter } = await import('@syncvault/core');
+      const adapter = new FtpAdapter({
+        host: parsed.data.host,
+        port: parsed.data.port,
+        user: parsed.data.username,
+        password: parsed.data.password,
+        secure: parsed.data.secure,
+      });
+
+      await adapter.connect();
+      adapter.disconnect();
+
+      return reply.send({ data: { success: true } });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      return reply.send({ data: { success: false, error: message } });
+    }
+  });
+}

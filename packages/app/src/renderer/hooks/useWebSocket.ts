@@ -1,0 +1,164 @@
+// ---------------------------------------------------------------------------
+// SyncVault — useWebSocket hook
+// ---------------------------------------------------------------------------
+// Auto-reconnecting WebSocket connection to the SyncVault service.
+// Parses incoming events and exposes connection state + latest data.
+// ---------------------------------------------------------------------------
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { SyncProgress } from '@syncvault/core';
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+/** Discriminated union for all events the service may push over WS. */
+export type ServiceEvent =
+  | { type: 'job:progress'; payload: SyncProgress }
+  | { type: 'job:finished'; payload: { runId: string; jobId: string; status: string } }
+  | { type: 'job:started'; payload: { runId: string; jobId: string } }
+  | { type: 'job:error'; payload: { runId: string; jobId: string; message: string } }
+  | { type: 'service:status'; payload: { status: string } };
+
+export interface UseWebSocketReturn {
+  /** Most recently received event (null until first message). */
+  lastEvent: ServiceEvent | null;
+  /** Whether the WebSocket is currently connected. */
+  isConnected: boolean;
+  /** Progress state for currently running jobs, keyed by runId. */
+  jobProgress: Map<string, SyncProgress>;
+}
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+const WS_URL = 'ws://localhost:7432/ws';
+const RECONNECT_DELAY_MS = 5_000;
+const MAX_RECONNECT_DELAY_MS = 30_000;
+
+// ---------------------------------------------------------------------------
+// Hook
+// ---------------------------------------------------------------------------
+
+export function useWebSocket(): UseWebSocketReturn {
+  const [lastEvent, setLastEvent] = useState<ServiceEvent | null>(null);
+  const [isConnected, setIsConnected] = useState(false);
+  const [jobProgress, setJobProgress] = useState<Map<string, SyncProgress>>(new Map());
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectDelayRef = useRef(RECONNECT_DELAY_MS);
+  const mountedRef = useRef(true);
+
+  // -- Parse incoming message -----------------------------------------------
+
+  const handleMessage = useCallback((data: unknown) => {
+    try {
+      const parsed = typeof data === 'string' ? (JSON.parse(data) as Record<string, unknown>) : null;
+      if (!parsed || typeof parsed['type'] !== 'string') return;
+
+      const event = parsed as unknown as ServiceEvent;
+      setLastEvent(event);
+
+      if (event.type === 'job:progress') {
+        setJobProgress((prev) => {
+          const next = new Map(prev);
+          next.set(event.payload.runId, event.payload);
+          return next;
+        });
+      } else if (event.type === 'job:finished') {
+        setJobProgress((prev) => {
+          const next = new Map(prev);
+          next.delete(event.payload.runId);
+          return next;
+        });
+      }
+    } catch {
+      // Ignore malformed messages
+    }
+  }, []);
+
+  // -- Connect / reconnect -------------------------------------------------
+
+  const connect = useCallback(() => {
+    if (!mountedRef.current) return;
+
+    // Clean up previous connection
+    if (wsRef.current) {
+      wsRef.current.close();
+      wsRef.current = null;
+    }
+
+    try {
+      const ws = new WebSocket(WS_URL);
+
+      ws.addEventListener('open', () => {
+        if (!mountedRef.current) {
+          ws.close();
+          return;
+        }
+        setIsConnected(true);
+        reconnectDelayRef.current = RECONNECT_DELAY_MS; // reset backoff
+      });
+
+      ws.addEventListener('message', (event: MessageEvent<unknown>) => {
+        if (mountedRef.current) {
+          handleMessage(event.data);
+        }
+      });
+
+      ws.addEventListener('close', () => {
+        if (!mountedRef.current) return;
+        wsRef.current = null;
+        setIsConnected(false);
+        scheduleReconnect();
+      });
+
+      ws.addEventListener('error', () => {
+        // The close handler will fire after error — it handles reconnect.
+      });
+
+      wsRef.current = ws;
+    } catch {
+      scheduleReconnect();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handleMessage]);
+
+  const scheduleReconnect = useCallback(() => {
+    if (!mountedRef.current) return;
+    if (reconnectTimerRef.current !== null) return;
+
+    reconnectTimerRef.current = setTimeout(() => {
+      reconnectTimerRef.current = null;
+      // Exponential backoff capped at MAX_RECONNECT_DELAY_MS
+      reconnectDelayRef.current = Math.min(
+        reconnectDelayRef.current * 1.5,
+        MAX_RECONNECT_DELAY_MS,
+      );
+      connect();
+    }, reconnectDelayRef.current);
+  }, [connect]);
+
+  // -- Lifecycle ------------------------------------------------------------
+
+  useEffect(() => {
+    mountedRef.current = true;
+    connect();
+
+    return () => {
+      mountedRef.current = false;
+      if (reconnectTimerRef.current !== null) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+    };
+  }, [connect]);
+
+  return { lastEvent, isConnected, jobProgress };
+}

@@ -1,0 +1,75 @@
+// ---------------------------------------------------------------------------
+// SyncVault — Models barrel export
+// ---------------------------------------------------------------------------
+
+// Types & Enums
+export {
+  JobType,
+  TriggerType,
+  RunStatus,
+  LogLevel,
+  ConflictStrategy,
+  LocationType,
+} from './types.js';
+
+export type {
+  LocalLocation,
+  FtpLocation,
+  SftpLocation,
+  Location,
+  Trigger,
+  FileFilter,
+  JobOptions,
+  Job,
+  Run,
+  LogEntry,
+  UndoItem,
+  FileInfo,
+  FileTree,
+  SyncAction,
+  SyncPlan,
+  SyncResult,
+  SyncProgress,
+} from './types.js';
+
+// Zod schemas
+export {
+  JobTypeSchema,
+  TriggerTypeSchema,
+  RunStatusSchema,
+  LogLevelSchema,
+  ConflictStrategySchema,
+  LocalLocationSchema,
+  FtpLocationSchema,
+  SftpLocationSchema,
+  LocationSchema,
+  TriggerSchema,
+  FileFilterSchema,
+  JobOptionsSchema,
+  JobSchema,
+  RunSchema,
+  LogEntrySchema,
+  UndoItemSchema,
+  FileInfoSchema,
+  SyncActionSchema,
+  SyncPlanSchema,
+  SyncResultSchema,
+  SyncProgressSchema,
+} from './schemas.js';
+
+// Error classes
+export {
+  SyncVaultError,
+  InvalidPathError,
+  JobNotFoundError,
+  FtpConnectionError,
+  SyncAbortedError,
+  DatabaseError,
+  VSSError,
+  PhotoSyncError,
+  EmailError,
+  CloudStorageError,
+  EncryptionError,
+  VerificationError,
+  RegistryError,
+} from './errors.js';

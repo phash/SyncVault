@@ -1,0 +1,38 @@
+{
+  "name": "@syncvault/service",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SyncVault service — Fastify REST/WS API, Windows Service",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "dev": "tsc -p tsconfig.build.json --watch"
+  },
+  "dependencies": {
+    "@fastify/cors": "^11.2.0",
+    "@fastify/swagger": "^9.7.0",
+    "@fastify/swagger-ui": "^5.2.5",
+    "@fastify/websocket": "^11.2.0",
+    "@syncvault/core": "*",
+    "chalk": "^5.6.2",
+    "cli-table3": "^0.6.5",
+    "commander": "^14.0.3",
+    "fastify": "^5.7.4",
+    "fastify-plugin": "^5.1.0",
+    "nodemailer": "^8.0.1",
+    "ws": "^8.19.0",
+    "zod-to-json-schema": "^3.25.1"
+  },
+  "devDependencies": {
+    "@types/nodemailer": "^7.0.11",
+    "@types/ws": "^8.18.1"
+  }
+}

@@ -1,0 +1,75 @@
+export const CORE_VERSION = '0.1.0';
+
+export * from './models/index.js';
+
+export { createDatabase } from './db/index.js';
+export type { Database } from './db/index.js';
+export {
+  JobRepository,
+  RunRepository,
+  LogRepository,
+  UndoRepository,
+  SettingsRepository,
+} from './db/index.js';
+
+export { FileScanner, DiffCalculator } from './sync-engine/index.js';
+export type { ScanOptions } from './sync-engine/index.js';
+
+export { SyncExecutor } from './sync-engine/index.js';
+export type { SyncExecutorOptions } from './sync-engine/index.js';
+
+export {
+  LocalFsAdapter,
+  FtpAdapter,
+  SftpAdapter,
+  S3FileSystemAdapter,
+  OneDriveFileSystemAdapter,
+} from './adapters/index.js';
+export type {
+  FileSystemAdapter,
+  FileEntry,
+  FileStat,
+  FtpConfig,
+  SftpConfig,
+  S3AdapterConfig,
+  OneDriveAdapterConfig,
+} from './adapters/index.js';
+
+export { JobScheduler } from './scheduler/index.js';
+export type {
+  SchedulerEvents,
+  JobTriggerEvent,
+  JobStartedEvent,
+  JobFinishedEvent,
+  JobErrorEvent,
+} from './scheduler/index.js';
+
+export { VSSProvider } from './vss/index.js';
+export type { ShadowCopyInfo } from './vss/index.js';
+
+export { ExifReader, PhotoOrganizer } from './photo-sync/index.js';
+export type {
+  ExifData,
+  OrganizePlan,
+  MoveEntry,
+  DuplicateEntry,
+} from './photo-sync/index.js';
+
+export { BackupVerifier } from './verification/index.js';
+export type {
+  FileVerificationStatus,
+  FileVerificationResult,
+  VerificationReport,
+  VerificationProgress,
+  BackupVerifierEvents,
+} from './verification/index.js';
+
+export { CryptoProvider } from './encryption/index.js';
+
+export { SyncConfigManager, SyncConfigError } from './multi-sync/index.js';
+export type {
+  PortableJobConfig,
+  ExportedConfig,
+  ImportConflict,
+  ImportResult,
+} from './multi-sync/index.js';

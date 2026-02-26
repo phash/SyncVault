@@ -1,0 +1,439 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { mkdtemp, rm, mkdir, writeFile, readFile, access } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import type { SyncPlan, SyncAction, FileInfo, SyncProgress } from '../models/types.js';
+import { SyncExecutor } from './sync-executor.js';
+
+describe('SyncExecutor', () => {
+  let tempDir: string;
+  let sourceDir: string;
+  let destDir: string;
+  let undoDir: string;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(join(tmpdir(), 'syncvault-exec-test-'));
+    sourceDir = join(tempDir, 'source');
+    destDir = join(tempDir, 'dest');
+    undoDir = join(tempDir, 'undo');
+    await mkdir(sourceDir, { recursive: true });
+    await mkdir(destDir, { recursive: true });
+    await mkdir(undoDir, { recursive: true });
+  });
+
+  afterEach(async () => {
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Helpers
+  // ---------------------------------------------------------------------------
+
+  async function createSourceFile(relativePath: string, content = ''): Promise<void> {
+    const fullPath = join(sourceDir, ...relativePath.split('/'));
+    await mkdir(join(fullPath, '..'), { recursive: true });
+    await writeFile(fullPath, content, 'utf-8');
+  }
+
+  async function createDestFile(relativePath: string, content = ''): Promise<void> {
+    const fullPath = join(destDir, ...relativePath.split('/'));
+    await mkdir(join(fullPath, '..'), { recursive: true });
+    await writeFile(fullPath, content, 'utf-8');
+  }
+
+  async function fileExists(filePath: string): Promise<boolean> {
+    try {
+      await access(filePath);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function makeFileInfo(relativePath: string, size = 0, mtime = Date.now()): FileInfo {
+    return { relativePath, size, mtime };
+  }
+
+  function makeCopyAction(relativePath: string, size = 0): SyncAction {
+    return {
+      type: 'copy',
+      sourcePath: relativePath,
+      destPath: relativePath,
+      fileInfo: makeFileInfo(relativePath, size),
+    };
+  }
+
+  function makeDeleteAction(relativePath: string, size = 0): SyncAction {
+    return {
+      type: 'delete',
+      destPath: relativePath,
+      fileInfo: makeFileInfo(relativePath, size),
+    };
+  }
+
+  function emptyPlan(): SyncPlan {
+    return { toCopy: [], toDelete: [], toSkip: [], conflicts: [] };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Tests
+  // ---------------------------------------------------------------------------
+
+  it('should return SyncResult with all zeros for an empty plan', async () => {
+    const executor = new SyncExecutor();
+    const result = await executor.execute(emptyPlan(), sourceDir, destDir, 'run-empty');
+
+    expect(result.runId).toBe('run-empty');
+    expect(result.filesCopied).toBe(0);
+    expect(result.filesDeleted).toBe(0);
+    expect(result.filesSkipped).toBe(0);
+    expect(result.errors).toHaveLength(0);
+    expect(result.bytesTotal).toBe(0);
+    expect(result.startedAt).toBeLessThanOrEqual(result.finishedAt);
+  });
+
+  it('should copy new files to the destination', async () => {
+    await createSourceFile('hello.txt', 'hello world');
+    await createSourceFile('data.json', '{"key":"value"}');
+
+    const plan: SyncPlan = {
+      toCopy: [
+        makeCopyAction('hello.txt', Buffer.byteLength('hello world')),
+        makeCopyAction('data.json', Buffer.byteLength('{"key":"value"}')),
+      ],
+      toDelete: [],
+      toSkip: [],
+      conflicts: [],
+    };
+
+    const executor = new SyncExecutor();
+    const result = await executor.execute(plan, sourceDir, destDir, 'run-copy');
+
+    expect(result.filesCopied).toBe(2);
+    expect(result.errors).toHaveLength(0);
+
+    const helloContent = await readFile(join(destDir, 'hello.txt'), 'utf-8');
+    expect(helloContent).toBe('hello world');
+
+    const dataContent = await readFile(join(destDir, 'data.json'), 'utf-8');
+    expect(dataContent).toBe('{"key":"value"}');
+  });
+
+  it('should create nested directories when copying files', async () => {
+    await createSourceFile('a/b/c/deep.txt', 'deep content');
+
+    const plan: SyncPlan = {
+      toCopy: [makeCopyAction('a/b/c/deep.txt', Buffer.byteLength('deep content'))],
+      toDelete: [],
+      toSkip: [],
+      conflicts: [],
+    };
+
+    const executor = new SyncExecutor();
+    const result = await executor.execute(plan, sourceDir, destDir, 'run-mkdir');
+
+    expect(result.filesCopied).toBe(1);
+    expect(result.errors).toHaveLength(0);
+
+    const content = await readFile(join(destDir, 'a', 'b', 'c', 'deep.txt'), 'utf-8');
+    expect(content).toBe('deep content');
+  });
+
+  it('should delete files from the destination', async () => {
+    await createDestFile('old.txt', 'old content');
+    await createDestFile('stale.log', 'stale log');
+
+    const plan: SyncPlan = {
+      toCopy: [],
+      toDelete: [
+        makeDeleteAction('old.txt'),
+        makeDeleteAction('stale.log'),
+      ],
+      toSkip: [],
+      conflicts: [],
+    };
+
+    const executor = new SyncExecutor();
+    const result = await executor.execute(plan, sourceDir, destDir, 'run-delete');
+
+    expect(result.filesDeleted).toBe(2);
+    expect(result.errors).toHaveLength(0);
+
+    expect(await fileExists(join(destDir, 'old.txt'))).toBe(false);
+    expect(await fileExists(join(destDir, 'stale.log'))).toBe(false);
+  });
+
+  it('should create undo backup before overwriting an existing file', async () => {
+    const originalContent = 'original content';
+    const newContent = 'new content';
+
+    await createSourceFile('overwrite-me.txt', newContent);
+    await createDestFile('overwrite-me.txt', originalContent);
+
+    const plan: SyncPlan = {
+      toCopy: [makeCopyAction('overwrite-me.txt', Buffer.byteLength(newContent))],
+      toDelete: [],
+      toSkip: [],
+      conflicts: [],
+    };
+
+    const executor = new SyncExecutor({ undoDir });
+    const result = await executor.execute(plan, sourceDir, destDir, 'run-undo-copy');
+
+    expect(result.filesCopied).toBe(1);
+    expect(result.errors).toHaveLength(0);
+
+    // The destination should have the new content.
+    const destContent = await readFile(join(destDir, 'overwrite-me.txt'), 'utf-8');
+    expect(destContent).toBe(newContent);
+
+    // The backup should have the original content.
+    const backupPath = join(undoDir, 'run-undo-copy', 'overwrite-me.txt');
+    expect(await fileExists(backupPath)).toBe(true);
+    const backupContent = await readFile(backupPath, 'utf-8');
+    expect(backupContent).toBe(originalContent);
+  });
+
+  it('should create undo backup before deleting a file', async () => {
+    const content = 'will be deleted';
+    await createDestFile('delete-me.txt', content);
+
+    const plan: SyncPlan = {
+      toCopy: [],
+      toDelete: [makeDeleteAction('delete-me.txt')],
+      toSkip: [],
+      conflicts: [],
+    };
+
+    const executor = new SyncExecutor({ undoDir });
+    const result = await executor.execute(plan, sourceDir, destDir, 'run-undo-del');
+
+    expect(result.filesDeleted).toBe(1);
+    expect(result.errors).toHaveLength(0);
+
+    // The destination file should be gone.
+    expect(await fileExists(join(destDir, 'delete-me.txt'))).toBe(false);
+
+    // The backup should exist with the original content.
+    const backupPath = join(undoDir, 'run-undo-del', 'delete-me.txt');
+    expect(await fileExists(backupPath)).toBe(true);
+    const backupContent = await readFile(backupPath, 'utf-8');
+    expect(backupContent).toBe(content);
+  });
+
+  it('should record per-file errors and continue processing remaining files', async () => {
+    // Create only the second source file; the first will cause an error.
+    await createSourceFile('good.txt', 'good content');
+
+    const plan: SyncPlan = {
+      toCopy: [
+        makeCopyAction('missing-source.txt', 10),
+        makeCopyAction('good.txt', Buffer.byteLength('good content')),
+      ],
+      toDelete: [],
+      toSkip: [],
+      conflicts: [],
+    };
+
+    const executor = new SyncExecutor();
+    const errorEvents: Array<{ path: string; error: string }> = [];
+    executor.on('file-error', (evt: { path: string; error: string }) => {
+      errorEvents.push(evt);
+    });
+
+    const result = await executor.execute(plan, sourceDir, destDir, 'run-error');
+
+    // The good file should still have been copied.
+    expect(result.filesCopied).toBe(1);
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0].path).toBe('missing-source.txt');
+
+    // file-error event should have been emitted.
+    expect(errorEvents).toHaveLength(1);
+    expect(errorEvents[0].path).toBe('missing-source.txt');
+
+    // Verify the good file made it.
+    const goodContent = await readFile(join(destDir, 'good.txt'), 'utf-8');
+    expect(goodContent).toBe('good content');
+  });
+
+  it('should emit the correct number of progress events', async () => {
+    await createSourceFile('a.txt', 'aaa');
+    await createSourceFile('b.txt', 'bbb');
+    await createDestFile('c.txt', 'ccc');
+
+    const plan: SyncPlan = {
+      toCopy: [
+        makeCopyAction('a.txt', 3),
+        makeCopyAction('b.txt', 3),
+      ],
+      toDelete: [makeDeleteAction('c.txt')],
+      toSkip: [],
+      conflicts: [],
+    };
+
+    const executor = new SyncExecutor();
+    const progressEvents: SyncProgress[] = [];
+    executor.on('progress', (p: SyncProgress) => {
+      progressEvents.push(p);
+    });
+
+    await executor.execute(plan, sourceDir, destDir, 'run-progress');
+
+    // One progress event per file action (2 copies + 1 delete = 3).
+    expect(progressEvents).toHaveLength(3);
+
+    // All events reference the same run.
+    for (const p of progressEvents) {
+      expect(p.runId).toBe('run-progress');
+      expect(p.filesTotal).toBe(3);
+    }
+
+    // After the second copy, filesCopied should be 2.
+    expect(progressEvents[1].filesCopied).toBe(2);
+  });
+
+  it('should not copy or delete files in dry run mode but report correct counts', async () => {
+    await createSourceFile('new.txt', 'new file');
+    await createDestFile('old.txt', 'old file');
+
+    const plan: SyncPlan = {
+      toCopy: [makeCopyAction('new.txt', Buffer.byteLength('new file'))],
+      toDelete: [makeDeleteAction('old.txt')],
+      toSkip: [],
+      conflicts: [],
+    };
+
+    const executor = new SyncExecutor({ dryRun: true });
+    const result = await executor.execute(plan, sourceDir, destDir, 'run-dry');
+
+    // Counts should be reported as if the operations happened.
+    expect(result.filesCopied).toBe(1);
+    expect(result.filesDeleted).toBe(1);
+    expect(result.errors).toHaveLength(0);
+
+    // But no actual files should have been created or removed.
+    expect(await fileExists(join(destDir, 'new.txt'))).toBe(false);
+    expect(await fileExists(join(destDir, 'old.txt'))).toBe(true);
+  });
+
+  it('should handle a large plan with many files', async () => {
+    const fileCount = 100;
+    const plan: SyncPlan = {
+      toCopy: [],
+      toDelete: [],
+      toSkip: [],
+      conflicts: [],
+    };
+
+    for (let i = 0; i < fileCount; i++) {
+      const relPath = `file-${String(i).padStart(4, '0')}.txt`;
+      const content = `content-${i}`;
+      await createSourceFile(relPath, content);
+      plan.toCopy.push(makeCopyAction(relPath, Buffer.byteLength(content)));
+    }
+
+    const executor = new SyncExecutor();
+    const result = await executor.execute(plan, sourceDir, destDir, 'run-large');
+
+    expect(result.filesCopied).toBe(fileCount);
+    expect(result.errors).toHaveLength(0);
+
+    // Spot-check a few files.
+    const first = await readFile(join(destDir, 'file-0000.txt'), 'utf-8');
+    expect(first).toBe('content-0');
+
+    const last = await readFile(join(destDir, `file-${String(fileCount - 1).padStart(4, '0')}.txt`), 'utf-8');
+    expect(last).toBe(`content-${fileCount - 1}`);
+  });
+
+  it('should emit file-copied and file-deleted events', async () => {
+    await createSourceFile('copied.txt', 'data');
+    await createDestFile('deleted.txt', 'old');
+
+    const plan: SyncPlan = {
+      toCopy: [makeCopyAction('copied.txt', Buffer.byteLength('data'))],
+      toDelete: [makeDeleteAction('deleted.txt')],
+      toSkip: [],
+      conflicts: [],
+    };
+
+    const executor = new SyncExecutor();
+    const copiedEvents: Array<{ source: string; dest: string; size: number }> = [];
+    const deletedEvents: Array<{ path: string }> = [];
+
+    executor.on('file-copied', (evt: { source: string; dest: string; size: number }) => {
+      copiedEvents.push(evt);
+    });
+    executor.on('file-deleted', (evt: { path: string }) => {
+      deletedEvents.push(evt);
+    });
+
+    await executor.execute(plan, sourceDir, destDir, 'run-events');
+
+    expect(copiedEvents).toHaveLength(1);
+    expect(copiedEvents[0].source).toBe(join(sourceDir, 'copied.txt'));
+    expect(copiedEvents[0].dest).toBe(join(destDir, 'copied.txt'));
+    expect(copiedEvents[0].size).toBe(Buffer.byteLength('data'));
+
+    expect(deletedEvents).toHaveLength(1);
+    expect(deletedEvents[0].path).toBe(join(destDir, 'deleted.txt'));
+  });
+
+  it('should include skipped and conflict counts in filesScanned and filesSkipped', async () => {
+    const plan: SyncPlan = {
+      toCopy: [],
+      toDelete: [],
+      toSkip: [
+        { type: 'copy', fileInfo: makeFileInfo('skipped.txt') },
+      ],
+      conflicts: [
+        {
+          type: 'conflict',
+          fileInfo: makeFileInfo('conflict.txt'),
+          conflictInfo: {
+            sourceInfo: makeFileInfo('conflict.txt', 100, 2000),
+            destInfo: makeFileInfo('conflict.txt', 200, 1000),
+          },
+        },
+      ],
+    };
+
+    const executor = new SyncExecutor();
+    const result = await executor.execute(plan, sourceDir, destDir, 'run-skip');
+
+    expect(result.filesScanned).toBe(2);
+    expect(result.filesSkipped).toBe(2);
+    expect(result.filesCopied).toBe(0);
+    expect(result.filesDeleted).toBe(0);
+  });
+
+  it('should not create undo backup when undoDir is not set', async () => {
+    const original = 'original';
+    const updated = 'updated';
+
+    await createSourceFile('update.txt', updated);
+    await createDestFile('update.txt', original);
+
+    const plan: SyncPlan = {
+      toCopy: [makeCopyAction('update.txt', Buffer.byteLength(updated))],
+      toDelete: [],
+      toSkip: [],
+      conflicts: [],
+    };
+
+    // No undoDir
+    const executor = new SyncExecutor();
+    const result = await executor.execute(plan, sourceDir, destDir, 'run-no-undo');
+
+    expect(result.filesCopied).toBe(1);
+    expect(result.errors).toHaveLength(0);
+
+    // Destination should be overwritten.
+    const content = await readFile(join(destDir, 'update.txt'), 'utf-8');
+    expect(content).toBe(updated);
+
+    // No backup should exist.
+    expect(await fileExists(join(undoDir, 'run-no-undo', 'update.txt'))).toBe(false);
+  });
+});

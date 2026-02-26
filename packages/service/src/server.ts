@@ -1,0 +1,134 @@
+// ---------------------------------------------------------------------------
+// SyncVault — Fastify Server Factory
+// ---------------------------------------------------------------------------
+
+import Fastify from 'fastify';
+import type { FastifyInstance } from 'fastify';
+import cors from '@fastify/cors';
+import swagger from '@fastify/swagger';
+import swaggerUi from '@fastify/swagger-ui';
+import websocket from '@fastify/websocket';
+import {
+  createDatabase,
+  JobRepository,
+  RunRepository,
+  LogRepository,
+  UndoRepository,
+  SettingsRepository,
+} from '@syncvault/core';
+import { SyncEngineService } from './services/sync-engine-service.js';
+import authPlugin from './auth.js';
+import jobRoutes from './routes/job-routes.js';
+import runRoutes from './routes/run-routes.js';
+import settingsRoutes from './routes/settings-routes.js';
+import emailRoutes from './routes/email-routes.js';
+import verificationRoutes from './routes/verification-routes.js';
+import mobileRoutes from './routes/mobile-routes.js';
+import wsRoutes from './routes/ws-routes.js';
+
+// ---------------------------------------------------------------------------
+// Repositories type
+// ---------------------------------------------------------------------------
+
+export interface Repositories {
+  jobs: JobRepository;
+  runs: RunRepository;
+  logs: LogRepository;
+  undo: UndoRepository;
+  settings: SettingsRepository;
+}
+
+// ---------------------------------------------------------------------------
+// Fastify type augmentation
+// ---------------------------------------------------------------------------
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    repos: Repositories;
+    syncEngine: SyncEngineService;
+    authToken: string;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Server options
+// ---------------------------------------------------------------------------
+
+export interface ServerOptions {
+  dbPath?: string;
+  logger?: boolean;
+  enableAuth?: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Server factory
+// ---------------------------------------------------------------------------
+
+export async function createServer(options?: ServerOptions): Promise<FastifyInstance> {
+  const app = Fastify({
+    logger: options?.logger ?? true,
+  });
+
+  // Register plugins
+  await app.register(cors, { origin: true });
+  await app.register(swagger, {
+    openapi: {
+      info: {
+        title: 'SyncVault API',
+        description: 'Backup & Synchronisation API',
+        version: '0.1.0',
+      },
+    },
+  });
+  await app.register(swaggerUi, { routePrefix: '/docs' });
+  await app.register(websocket);
+
+  // Initialize database
+  const db = createDatabase(options?.dbPath ?? ':memory:');
+
+  // Create repositories
+  const repos: Repositories = {
+    jobs: new JobRepository(db),
+    runs: new RunRepository(db),
+    logs: new LogRepository(db),
+    undo: new UndoRepository(db),
+    settings: new SettingsRepository(db),
+  };
+
+  app.decorate('repos', repos);
+
+  // Create sync engine service
+  const syncEngine = new SyncEngineService(repos, app);
+  app.decorate('syncEngine', syncEngine);
+
+  // Register auth plugin (optional, enabled by default)
+  if (options?.enableAuth !== false) {
+    await app.register(authPlugin);
+  }
+
+  // Register routes
+  await app.register(jobRoutes, { prefix: '/api' });
+  await app.register(runRoutes, { prefix: '/api' });
+  await app.register(settingsRoutes, { prefix: '/api' });
+  await app.register(emailRoutes, { prefix: '/api' });
+  await app.register(verificationRoutes, { prefix: '/api' });
+  await app.register(mobileRoutes, { prefix: '/api' });
+  await app.register(wsRoutes);
+
+  // Health check endpoint
+  app.get('/health', () => {
+    return {
+      status: 'ok',
+      version: '0.1.0',
+      uptime: process.uptime(),
+    };
+  });
+
+  // Graceful shutdown
+  app.addHook('onClose', () => {
+    syncEngine.stop();
+    db.close();
+  });
+
+  return app;
+}

@@ -1,0 +1,147 @@
+# ============================================================================
+# SyncVault — electron-builder configuration
+# ============================================================================
+# Docs: https://www.electron.build/configuration
+#
+# Build targets:
+#   - NSIS installer (full install/uninstall experience)
+#   - Portable (single EXE, no installation required)
+#
+# Run `npm run dist` from packages/app (or root) to build.
+# ============================================================================
+
+appId: com.syncvault.app
+productName: SyncVault
+copyright: "Copyright (c) 2026 SyncVault Contributors"
+
+# Output directory for built installers
+directories:
+  output: dist/installer
+  buildResources: build
+
+# Application files to include
+files:
+  - dist/**/*
+  - "!dist/installer/**"
+  - node_modules/**/*
+  - package.json
+
+# Include the service package alongside the app
+extraResources:
+  - from: ../service/dist
+    to: service
+    filter:
+      - "**/*"
+  - from: ../core/dist
+    to: core
+    filter:
+      - "**/*"
+
+# Icons (placeholder paths — replace with real icons before release)
+# Required formats:
+#   - build/icon.ico   (256x256 Windows icon, multi-resolution)
+#   - build/icon.png   (512x512 PNG for Linux / generic)
+#   - build/icon.icns  (macOS icon, if ever needed)
+icon: build/icon.ico
+
+# ============================================================================
+# Windows targets: NSIS installer + Portable
+# ============================================================================
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  icon: build/icon.ico
+  # Request administrator privileges for service installation
+  requestedExecutionLevel: requireAdministrator
+
+# ----------------------------------------------------------------------------
+# NSIS Installer configuration
+# ----------------------------------------------------------------------------
+nsis:
+  oneClick: false
+  allowElevation: true
+  allowToDesktop: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: SyncVault
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+  license: ../../LICENSE
+  # Per-machine install (required for Windows Service)
+  perMachine: true
+  # Install directory
+  installerSidebar: build/installerSidebar.bmp
+  # Include custom NSIS script for service installation if needed
+  # include: build/installer.nsh
+
+# ----------------------------------------------------------------------------
+# Portable configuration
+# ----------------------------------------------------------------------------
+portable:
+  artifactName: "SyncVault-Portable-${version}.exe"
+
+# ============================================================================
+# Auto-update configuration (electron-updater)
+# ============================================================================
+publish:
+  provider: github
+  owner: syncvault
+  repo: syncvault
+  releaseType: draft
+
+# ============================================================================
+# File associations (uncomment and configure as needed)
+# ============================================================================
+# fileAssociations:
+#   - ext: svault
+#     name: SyncVault Profile
+#     description: SyncVault sync profile
+#     mimeType: application/x-syncvault
+#     icon: build/file-icon.ico
+#     role: Editor
+
+# ============================================================================
+# Protocol registration (deep links)
+# ============================================================================
+protocols:
+  - name: SyncVault
+    schemes:
+      - syncvault
+
+# ============================================================================
+# Code Signing Configuration
+# ============================================================================
+# To enable code signing, set the following environment variables:
+#
+#   CSC_LINK          — Path to .pfx/.p12 certificate file, or base64-encoded
+#                       certificate content. Can also be a URL.
+#   CSC_KEY_PASSWORD  — Password for the certificate private key.
+#
+# For EV (Extended Validation) certificates:
+#   CSC_LINK is not used. Instead, configure signtool:
+#
+#   WIN_CSC_LINK          — Path to the EV certificate .pfx file
+#   WIN_CSC_KEY_PASSWORD  — Password for the EV certificate
+#
+# Alternatively, use a custom sign tool:
+#   sign: ./scripts/sign.ts
+#
+# Certificate requirements:
+#   - Must be a valid Windows Authenticode code signing certificate
+#   - Recommended: EV Code Signing Certificate for SmartScreen reputation
+#   - Issued by a trusted CA (e.g., DigiCert, Sectigo, GlobalSign)
+#   - Must include the timestamp counter-signature
+#
+# Uncomment the following to enable signing:
+# win:
+#   signingHashAlgorithms:
+#     - sha256
+#   sign: ./scripts/sign.ts
+#   certificateSubjectName: "SyncVault"
+# ============================================================================

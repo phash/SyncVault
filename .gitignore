@@ -1,0 +1,45 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Coverage
+coverage/
+
+# Database
+*.sqlite
+*.sqlite-journal
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Electron
+out/
+release/
+
+# electron-builder output
+dist/installer/
+*.exe
+*.blockmap
+*.nupkg
+
+# Logs
+*.log
+npm-debug.log*
+
+# Misc
+*.tsbuildinfo

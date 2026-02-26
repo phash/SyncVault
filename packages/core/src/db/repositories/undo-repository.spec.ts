@@ -1,0 +1,192 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import type Database from 'better-sqlite3';
+import { createDatabase } from '../database.js';
+import { UndoRepository } from './undo-repository.js';
+import { RunRepository } from './run-repository.js';
+import { JobRepository } from './job-repository.js';
+import { JobType, ConflictStrategy, TriggerType } from '../../models/types.js';
+import type { Job, Location, Trigger, FileFilter, JobOptions } from '../../models/types.js';
+
+function makeJobInput(): Omit<Job, 'id' | 'createdAt' | 'updatedAt'> {
+  return {
+    name: 'Test Job',
+    description: '',
+    type: JobType.Backup,
+    source: { type: 'local', path: '/src' } as Location,
+    destination: { type: 'local', path: '/dest' } as Location,
+    triggers: [{ type: TriggerType.Manual }] as Trigger[],
+    filters: { include: ['*'], exclude: [] } as FileFilter,
+    options: {
+      conflictStrategy: ConflictStrategy.NewerWins,
+      retryCount: 3,
+      retryDelayMs: 1000,
+      versionBackup: false,
+      deleteOrphans: false,
+    } as JobOptions,
+    enabled: true,
+  };
+}
+
+describe('UndoRepository', () => {
+  let db: Database.Database;
+  let undoRepo: UndoRepository;
+  let runId: string;
+
+  beforeEach(() => {
+    db = createDatabase(':memory:');
+    undoRepo = new UndoRepository(db);
+    const jobRepo = new JobRepository(db);
+    const runRepo = new RunRepository(db);
+    const job = jobRepo.create(makeJobInput());
+    const run = runRepo.create({ jobId: job.id });
+    runId = run.id;
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  describe('create', () => {
+    it('should create an undo item with a generated id', () => {
+      const item = undoRepo.create({
+        runId,
+        originalPath: '/dest/file.txt',
+        backupPath: '/undo/file.txt.bak',
+        action: 'overwrite',
+        size: 1024,
+        expiresAt: Date.now() + 86_400_000,
+      });
+
+      expect(item.id).toBeDefined();
+      expect(item.id.length).toBeGreaterThan(0);
+      expect(item.runId).toBe(runId);
+      expect(item.originalPath).toBe('/dest/file.txt');
+      expect(item.backupPath).toBe('/undo/file.txt.bak');
+      expect(item.action).toBe('overwrite');
+      expect(item.size).toBe(1024);
+    });
+
+    it('should create an undo item with delete action', () => {
+      const item = undoRepo.create({
+        runId,
+        originalPath: '/dest/new-file.txt',
+        backupPath: '/undo/new-file.txt.bak',
+        action: 'delete',
+        size: 0,
+        expiresAt: Date.now() + 86_400_000,
+      });
+
+      expect(item.action).toBe('delete');
+    });
+  });
+
+  describe('findAll', () => {
+    it('should return empty array when no items', () => {
+      expect(undoRepo.findAll()).toEqual([]);
+    });
+
+    it('should return all undo items', () => {
+      undoRepo.create({
+        runId,
+        originalPath: '/a',
+        backupPath: '/b',
+        action: 'overwrite',
+        size: 100,
+        expiresAt: Date.now() + 86_400_000,
+      });
+      undoRepo.create({
+        runId,
+        originalPath: '/c',
+        backupPath: '/d',
+        action: 'delete',
+        size: 200,
+        expiresAt: Date.now() + 86_400_000,
+      });
+
+      expect(undoRepo.findAll()).toHaveLength(2);
+    });
+  });
+
+  describe('findById', () => {
+    it('should return null for non-existent id', () => {
+      expect(undoRepo.findById('nonexistent')).toBeNull();
+    });
+
+    it('should return the item with matching id', () => {
+      const created = undoRepo.create({
+        runId,
+        originalPath: '/a',
+        backupPath: '/b',
+        action: 'overwrite',
+        size: 100,
+        expiresAt: Date.now() + 86_400_000,
+      });
+
+      const found = undoRepo.findById(created.id);
+      expect(found).not.toBeNull();
+      expect(found!.id).toBe(created.id);
+    });
+  });
+
+  describe('findByRunId', () => {
+    it('should return only items for the given run', () => {
+      const jobRepo = new JobRepository(db);
+      const runRepo = new RunRepository(db);
+      const job2 = jobRepo.create({ ...makeJobInput(), name: 'Job 2' });
+      const run2 = runRepo.create({ jobId: job2.id });
+
+      undoRepo.create({ runId, originalPath: '/a', backupPath: '/b', action: 'overwrite', size: 100, expiresAt: Date.now() + 86_400_000 });
+      undoRepo.create({ runId: run2.id, originalPath: '/c', backupPath: '/d', action: 'delete', size: 200, expiresAt: Date.now() + 86_400_000 });
+
+      const items = undoRepo.findByRunId(runId);
+      expect(items).toHaveLength(1);
+      expect(items[0]!.originalPath).toBe('/a');
+    });
+  });
+
+  describe('delete', () => {
+    it('should delete the item', () => {
+      const created = undoRepo.create({
+        runId,
+        originalPath: '/a',
+        backupPath: '/b',
+        action: 'overwrite',
+        size: 100,
+        expiresAt: Date.now() + 86_400_000,
+      });
+
+      undoRepo.delete(created.id);
+      expect(undoRepo.findById(created.id)).toBeNull();
+    });
+  });
+
+  describe('deleteExpired', () => {
+    it('should delete items that have expired', () => {
+      const pastTime = Date.now() - 1000;
+      const futureTime = Date.now() + 86_400_000;
+
+      undoRepo.create({ runId, originalPath: '/expired1', backupPath: '/b1', action: 'overwrite', size: 100, expiresAt: pastTime });
+      undoRepo.create({ runId, originalPath: '/expired2', backupPath: '/b2', action: 'delete', size: 200, expiresAt: pastTime });
+      undoRepo.create({ runId, originalPath: '/valid', backupPath: '/b3', action: 'overwrite', size: 300, expiresAt: futureTime });
+
+      const deletedCount = undoRepo.deleteExpired();
+      expect(deletedCount).toBe(2);
+
+      const remaining = undoRepo.findAll();
+      expect(remaining).toHaveLength(1);
+      expect(remaining[0]!.originalPath).toBe('/valid');
+    });
+
+    it('should return 0 when no items are expired', () => {
+      const futureTime = Date.now() + 86_400_000;
+      undoRepo.create({ runId, originalPath: '/a', backupPath: '/b', action: 'overwrite', size: 100, expiresAt: futureTime });
+
+      const deletedCount = undoRepo.deleteExpired();
+      expect(deletedCount).toBe(0);
+    });
+
+    it('should return 0 when no items exist', () => {
+      expect(undoRepo.deleteExpired()).toBe(0);
+    });
+  });
+});

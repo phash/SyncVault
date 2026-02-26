@@ -1,0 +1,226 @@
+// ---------------------------------------------------------------------------
+// SyncVault — useServiceApi hook
+// ---------------------------------------------------------------------------
+// Provides typed fetch wrappers for communicating with the SyncVault service
+// REST API running on localhost:7432.
+// ---------------------------------------------------------------------------
+
+import { useCallback, useMemo } from 'react';
+import type { Job, Run, UndoItem, SyncPlan } from '@syncvault/core';
+
+// ---------------------------------------------------------------------------
+// Payload types (subset of Job used for create / update)
+// ---------------------------------------------------------------------------
+
+export interface CreateJobPayload {
+  name: string;
+  description?: string;
+  type: Job['type'];
+  source: Job['source'];
+  destination: Job['destination'];
+  triggers: Job['triggers'];
+  filters: Job['filters'];
+  options: Job['options'];
+  enabled?: boolean;
+}
+
+export type UpdateJobPayload = Partial<CreateJobPayload>;
+
+export interface FetchRunsOptions {
+  jobId?: string;
+  limit?: number;
+  offset?: number;
+  status?: string;
+  from?: number;
+  to?: number;
+}
+
+// ---------------------------------------------------------------------------
+// Internal helpers
+// ---------------------------------------------------------------------------
+
+const BASE_URL = 'http://localhost:7432';
+
+class ServiceApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+  ) {
+    super(message);
+    this.name = 'ServiceApiError';
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const url = `${BASE_URL}${path}`;
+  const response = await fetch(url, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...init?.headers,
+    },
+  });
+
+  if (!response.ok) {
+    const text = await response.text().catch(() => 'Unknown error');
+    throw new ServiceApiError(text, response.status);
+  }
+
+  // For 204 No Content responses
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  return (await response.json()) as T;
+}
+
+// ---------------------------------------------------------------------------
+// Hook
+// ---------------------------------------------------------------------------
+
+export interface ServiceApi {
+  /** Fetch all jobs. */
+  fetchJobs: () => Promise<Job[]>;
+  /** Create a new job. */
+  createJob: (data: CreateJobPayload) => Promise<Job>;
+  /** Update an existing job. */
+  updateJob: (id: string, data: UpdateJobPayload) => Promise<Job>;
+  /** Delete a job by ID. */
+  deleteJob: (id: string) => Promise<void>;
+  /** Trigger a manual run for a job. Returns the new run ID. */
+  runJob: (id: string) => Promise<{ runId: string }>;
+  /** Cancel a running job. */
+  cancelJob: (id: string) => Promise<void>;
+  /** Fetch run history with optional filters. */
+  fetchRuns: (options?: FetchRunsOptions) => Promise<Run[]>;
+  /** Fetch a single job by ID. */
+  fetchJob: (id: string) => Promise<Job>;
+  /** Fetch application settings. */
+  fetchSettings: () => Promise<Record<string, string>>;
+  /** Update application settings (partial merge). */
+  updateSettings: (data: Record<string, string>) => Promise<void>;
+  /** Fetch the compare/diff plan for a job. */
+  fetchComparePlan: (jobId: string) => Promise<SyncPlan>;
+  /** Fetch all undo/restore items. */
+  fetchUndoItems: () => Promise<UndoItem[]>;
+  /** Restore a single undo item by ID. */
+  restoreUndoItem: (id: string) => Promise<void>;
+}
+
+/**
+ * Custom hook that returns a stable set of API functions for communicating
+ * with the SyncVault background service.
+ *
+ * All functions throw `ServiceApiError` when the service responds with a
+ * non-OK status, or the native `TypeError` when the service is unreachable.
+ */
+export function useServiceApi(): ServiceApi {
+  // -- Jobs -----------------------------------------------------------------
+
+  const fetchJobs = useCallback((): Promise<Job[]> => {
+    return request<Job[]>('/api/jobs');
+  }, []);
+
+  const fetchJob = useCallback((id: string): Promise<Job> => {
+    return request<Job>(`/api/jobs/${encodeURIComponent(id)}`);
+  }, []);
+
+  const createJob = useCallback((data: CreateJobPayload): Promise<Job> => {
+    return request<Job>('/api/jobs', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }, []);
+
+  const updateJob = useCallback((id: string, data: UpdateJobPayload): Promise<Job> => {
+    return request<Job>(`/api/jobs/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  }, []);
+
+  const deleteJob = useCallback((id: string): Promise<void> => {
+    return request<void>(`/api/jobs/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }, []);
+
+  const runJob = useCallback((id: string): Promise<{ runId: string }> => {
+    return request<{ runId: string }>(`/api/jobs/${encodeURIComponent(id)}/run`, {
+      method: 'POST',
+    });
+  }, []);
+
+  const cancelJob = useCallback((id: string): Promise<void> => {
+    return request<void>(`/api/jobs/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+    });
+  }, []);
+
+  // -- Runs -----------------------------------------------------------------
+
+  const fetchRuns = useCallback((options?: FetchRunsOptions): Promise<Run[]> => {
+    const params = new URLSearchParams();
+    if (options?.jobId) params.set('jobId', options.jobId);
+    if (options?.limit !== undefined) params.set('limit', String(options.limit));
+    if (options?.offset !== undefined) params.set('offset', String(options.offset));
+    if (options?.status) params.set('status', options.status);
+    if (options?.from !== undefined) params.set('from', String(options.from));
+    if (options?.to !== undefined) params.set('to', String(options.to));
+
+    const qs = params.toString();
+    return request<Run[]>(`/api/runs${qs ? `?${qs}` : ''}`);
+  }, []);
+
+  // -- Settings -------------------------------------------------------------
+
+  const fetchSettings = useCallback((): Promise<Record<string, string>> => {
+    return request<Record<string, string>>('/api/settings');
+  }, []);
+
+  const updateSettings = useCallback((data: Record<string, string>): Promise<void> => {
+    return request<void>('/api/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  }, []);
+
+  // -- Compare / Diff -------------------------------------------------------
+
+  const fetchComparePlan = useCallback((jobId: string): Promise<SyncPlan> => {
+    return request<SyncPlan>(`/api/jobs/${encodeURIComponent(jobId)}/compare`);
+  }, []);
+
+  // -- Undo / Restore -------------------------------------------------------
+
+  const fetchUndoItems = useCallback((): Promise<UndoItem[]> => {
+    return request<UndoItem[]>('/api/undo');
+  }, []);
+
+  const restoreUndoItem = useCallback((id: string): Promise<void> => {
+    return request<void>(`/api/undo/${encodeURIComponent(id)}/restore`, {
+      method: 'POST',
+    });
+  }, []);
+
+  // -- Return stable reference ----------------------------------------------
+
+  return useMemo(
+    () => ({
+      fetchJobs,
+      fetchJob,
+      createJob,
+      updateJob,
+      deleteJob,
+      runJob,
+      cancelJob,
+      fetchRuns,
+      fetchSettings,
+      updateSettings,
+      fetchComparePlan,
+      fetchUndoItems,
+      restoreUndoItem,
+    }),
+    [fetchJobs, fetchJob, createJob, updateJob, deleteJob, runJob, cancelJob, fetchRuns, fetchSettings, updateSettings, fetchComparePlan, fetchUndoItems, restoreUndoItem],
+  );
+}
