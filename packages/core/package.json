@@ -22,7 +22,7 @@
     "better-sqlite3": "^12.6.2",
     "chokidar": "^5.0.0",
     "exifreader": "^4.36.2",
-    "minimatch": "^3.1.5",
+    "minimatch": "^10.2.4",
     "node-cron": "^4.2.1",
     "ssh2": "^1.17.0",
     "zod": "^4.3.6"
