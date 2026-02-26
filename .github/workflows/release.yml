@@ -11,13 +11,13 @@ permissions:
 jobs:
   release:
     name: Build & Release
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # Full history for changelog generation
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -42,55 +42,33 @@ jobs:
       - name: Build packages
         run: npm run build
 
-      # ── Build Electron distributables ────────────────────────────────
-      - name: Build Electron installer & portable
-        run: npm run dist -w packages/app
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Code signing (uncomment when certificate is configured):
-          # CSC_LINK: ${{ secrets.CSC_LINK }}
-          # CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-
       # ── Generate changelog from commits ──────────────────────────────
       - name: Generate changelog
         id: changelog
         shell: bash
         run: |
-          # Get the previous tag
           PREV_TAG=$(git tag --sort=-version:refname | head -n 2 | tail -n 1)
           CURRENT_TAG=${GITHUB_REF#refs/tags/}
 
           if [ -z "$PREV_TAG" ] || [ "$PREV_TAG" = "$CURRENT_TAG" ]; then
-            # First release — use all commits
             CHANGELOG=$(git log --pretty=format:"- %s (%h)" --no-merges)
           else
             CHANGELOG=$(git log "${PREV_TAG}..${CURRENT_TAG}" --pretty=format:"- %s (%h)" --no-merges)
           fi
 
-          # Write to file for the release body (handles multiline properly)
-          echo "$CHANGELOG" > RELEASE_CHANGELOG.md
-
-          # Also write a summary header
           {
             echo "## What's Changed"
             echo ""
             echo "$CHANGELOG"
-            echo ""
-            echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${CURRENT_TAG}"
           } > RELEASE_BODY.md
 
-      # ── Create GitHub Release (draft) ────────────────────────────────
+      # ── Create GitHub Release ────────────────────────────────────────
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          draft: true
           generate_release_notes: false
           body_path: RELEASE_BODY.md
           name: "SyncVault ${{ github.ref_name }}"
-          files: |
-            packages/app/dist/installer/*.exe
-            packages/app/dist/installer/*.yml
-            packages/app/dist/installer/*.yaml
-            packages/app/dist/installer/*.blockmap
+          prerelease: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

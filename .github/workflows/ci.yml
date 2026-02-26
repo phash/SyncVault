@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
-    branches: [main]
+    branches: [master]
 
 permissions:
   contents: read
@@ -12,7 +12,7 @@ permissions:
 jobs:
   ci:
     name: Lint, Typecheck, Test & Build
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
 
     strategy:
       matrix:
@@ -37,8 +37,8 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Test with coverage
-        run: npm run coverage
+      - name: Test
+        run: npm test
 
       - name: Build
         run: npm run build

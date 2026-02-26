@@ -91,8 +91,8 @@ portable:
 # ============================================================================
 publish:
   provider: github
-  owner: syncvault
-  repo: syncvault
+  owner: phash
+  repo: SyncVault
   releaseType: draft
 
 # ============================================================================
