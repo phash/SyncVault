@@ -9,9 +9,11 @@ Architecture: Windows Service (Node.js) + Electron/React GUI, communicating via 
 
 ```
 packages/
-  core/      — Sync engine, database, models (pure Node.js logic)
-  service/   — Fastify REST/WS API, Windows Service wrapper
-  app/       — Electron main process + React UI
+  core/      — Sync engine, database, models, adapters (FTP/SFTP/S3/OneDrive),
+               encryption, VSS, photo-sync, backup verification
+  service/   — Fastify REST/WS API, CLI, email service, mobile routes,
+               shell extension, Windows Service wrapper
+  app/       — Electron main process + React UI (i18n: DE/EN)
 ```
 
 ## Commands
@@ -69,7 +71,7 @@ npm run format:check     # Prettier check formatting
 ### Database Access
 
 - SQLite via `better-sqlite3`
-- Repository pattern: `JobRepository`, `RunRepository`, `LogRepository`, `UndoRepository`
+- Repository pattern: `JobRepository`, `RunRepository`, `LogRepository`, `UndoRepository`, `SettingsRepository`
 - Transactions for atomic operations
 - Tests use `:memory:` SQLite
 
@@ -116,21 +118,50 @@ chore:           dependencies, config
 | Database     | SQLite (better-sqlite3)         |
 | Validation   | Zod                             |
 | Tests        | Vitest + @testing-library/react |
-| Linting      | ESLint + Prettier               |
+| Linting      | ESLint 9 + Prettier             |
 | Service      | node-windows                    |
 | Scheduler    | node-cron                       |
 | File Watcher | chokidar                        |
 | FTP          | basic-ftp                       |
 | SFTP         | ssh2                            |
+| S3           | @aws-sdk/client-s3              |
+| Encryption   | Node.js crypto (AES-256-GCM)    |
+| Email        | nodemailer                      |
+| CLI          | commander + chalk + cli-table3  |
 | i18n         | react-i18next                   |
 | Installer    | electron-builder (NSIS)         |
+| Auto-Update  | electron-updater                |
 
 ## Current Phase
 
 **Phase 0 — Setup & Infrastructure** (complete)
-**Phase 1 — Core Engine** (complete) — 315 tests
-**Phase 2 — Service API** (complete) — 47 tests
-**Phase 3 — Electron Shell** (complete) — 18 tests
-**Phase 4 — React UI** (complete) — 126 tests (total: 489 passing)
+**Phase 1 — Core Engine** (complete)
+**Phase 2 — Service API** (complete)
+**Phase 3 — Electron Shell** (complete)
+**Phase 4 — React UI** (~90% complete)
+**Phase 5 — Advanced Features** (~70% complete)
+**Total: 760 tests passing**
 
-**Next: Phase 5 — Advanced Features**
+### What's done beyond the original roadmap
+- Adapters: SFTP, S3, OneDrive (Phase 8 items, implemented early)
+- AES-256-GCM encryption (Phase 8)
+- Backup verification with hash check (Phase 8)
+- VSS shadow copy provider (Phase 5.3)
+- Photo-sync: EXIF reader + photo organizer in core (Phase 5.4 backend)
+- Email notifications: service + routes + tests (Phase 5.5)
+- Mobile API routes (Phase 8)
+- Shell extension / registry helper (Phase 8)
+- CLI with 7 commands: list, run, status, logs, service, export, import (Phase 5.6 partial)
+
+### Open items (Phase 4 gaps)
+- Tests missing: JobEditorPage, LogsPage, Checkbox, Select, Sidebar, AppShell, Titlebar
+- Storybook not set up
+
+### Open items (Phase 5 remaining)
+- Photo-Sync UI page (core logic exists, no React page)
+- CLI shell-completion for PowerShell + bash
+
+### Next phases (not started)
+- **Phase 6** — Accessibility & Polish: axe-core, high contrast, Framer Motion, responsive
+- **Phase 7** — Installer & Distribution: icons/assets, GitHub release workflow, build verification
+- **Phase 8** — Remaining Pro Features: multi-computer sync, mobile companion app
