@@ -7,6 +7,7 @@ import { LogsPage } from './pages/LogsPage.js';
 import { SettingsPage } from './pages/SettingsPage.js';
 import { CompareViewPage } from './pages/CompareViewPage.js';
 import { UndoPage } from './pages/UndoPage.js';
+import { PhotoSyncPage } from './pages/PhotoSyncPage.js';
 
 export function App(): React.JSX.Element {
   const [currentPage, setCurrentPage] = useState<PageId>('dashboard');
@@ -23,6 +24,7 @@ export function App(): React.JSX.Element {
       {currentPage === 'settings' && <SettingsPage />}
       {currentPage === 'compare-view' && <CompareViewPage />}
       {currentPage === 'undo' && <UndoPage />}
+      {currentPage === 'photo-sync' && <PhotoSyncPage />}
     </AppShell>
   );
 }

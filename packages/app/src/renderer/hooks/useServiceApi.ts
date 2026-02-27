@@ -6,7 +6,7 @@
 // ---------------------------------------------------------------------------
 
 import { useCallback, useMemo } from 'react';
-import type { Job, Run, UndoItem, SyncPlan } from '@syncvault/core';
+import type { Job, Run, UndoItem, SyncPlan, OrganizePlan } from '@syncvault/core';
 
 // ---------------------------------------------------------------------------
 // Payload types (subset of Job used for create / update)
@@ -105,6 +105,8 @@ export interface ServiceApi {
   fetchUndoItems: () => Promise<UndoItem[]>;
   /** Restore a single undo item by ID. */
   restoreUndoItem: (id: string) => Promise<void>;
+  /** Fetch a photo organize plan for a source directory. */
+  fetchPhotoSyncPlan: (sourceDir: string, pattern: string) => Promise<OrganizePlan>;
 }
 
 /**
@@ -203,6 +205,18 @@ export function useServiceApi(): ServiceApi {
     });
   }, []);
 
+  // -- Photo Sync -----------------------------------------------------------
+
+  const fetchPhotoSyncPlan = useCallback(
+    (sourceDir: string, pattern: string): Promise<OrganizePlan> => {
+      return request<{ data: OrganizePlan }>('/api/photo-sync/plan', {
+        method: 'POST',
+        body: JSON.stringify({ sourceDir, pattern }),
+      }).then((res) => res.data);
+    },
+    [],
+  );
+
   // -- Return stable reference ----------------------------------------------
 
   return useMemo(
@@ -220,7 +234,8 @@ export function useServiceApi(): ServiceApi {
       fetchComparePlan,
       fetchUndoItems,
       restoreUndoItem,
+      fetchPhotoSyncPlan,
     }),
-    [fetchJobs, fetchJob, createJob, updateJob, deleteJob, runJob, cancelJob, fetchRuns, fetchSettings, updateSettings, fetchComparePlan, fetchUndoItems, restoreUndoItem],
+    [fetchJobs, fetchJob, createJob, updateJob, deleteJob, runJob, cancelJob, fetchRuns, fetchSettings, updateSettings, fetchComparePlan, fetchUndoItems, restoreUndoItem, fetchPhotoSyncPlan],
   );
 }

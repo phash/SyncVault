@@ -1,0 +1,241 @@
+// ---------------------------------------------------------------------------
+// SyncVault — PhotoSyncPage tests
+// ---------------------------------------------------------------------------
+
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { I18nextProvider } from 'react-i18next';
+import i18n from '../i18n/index.js';
+import { NavigationProvider } from '../context/NavigationContext.js';
+import { PhotoSyncPage } from './PhotoSyncPage.js';
+import type { OrganizePlan } from '@syncvault/core';
+
+// ---------------------------------------------------------------------------
+// Test wrapper
+// ---------------------------------------------------------------------------
+
+function Wrapper({ children }: { children: ReactNode }) {
+  return (
+    <I18nextProvider i18n={i18n}>
+      <NavigationProvider initialPage="photo-sync">
+        {children}
+      </NavigationProvider>
+    </I18nextProvider>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Sample data
+// ---------------------------------------------------------------------------
+
+const samplePlan: OrganizePlan = {
+  moves: [
+    { from: 'C:\\Photos\\img1.jpg', to: 'C:\\Sorted\\2024\\01\\img1.jpg' },
+    { from: 'C:\\Photos\\img2.jpg', to: 'C:\\Sorted\\2024\\02\\img2.jpg' },
+  ],
+  duplicates: [
+    { file: 'C:\\Photos\\copy.jpg', existingFile: 'C:\\Photos\\original.jpg' },
+  ],
+  noExif: ['C:\\Photos\\screenshot.png'],
+};
+
+const emptyPlan: OrganizePlan = {
+  moves: [],
+  duplicates: [],
+  noExif: [],
+};
+
+// ---------------------------------------------------------------------------
+// Mock fetch helpers
+// ---------------------------------------------------------------------------
+
+function createPlanFetch(plan: OrganizePlan = samplePlan) {
+  return vi.fn().mockImplementation(() =>
+    Promise.resolve({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ data: plan }),
+    }),
+  );
+}
+
+function createErrorFetch(message: string) {
+  return vi.fn().mockImplementation(() =>
+    Promise.resolve({
+      ok: false,
+      status: 500,
+      text: () => Promise.resolve(message),
+    }),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+describe('PhotoSyncPage', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  // ── Initial render ────────────────────────────────────────────────────────
+
+  it('should render the page title', () => {
+    render(<PhotoSyncPage />, { wrapper: Wrapper });
+    expect(screen.getByRole('heading', { name: /Foto-Sync/i })).toBeInTheDocument();
+  });
+
+  it('should render source dir and pattern inputs', () => {
+    render(<PhotoSyncPage />, { wrapper: Wrapper });
+    expect(screen.getByTestId('photo-source-input')).toBeInTheDocument();
+    expect(screen.getByTestId('photo-pattern-input')).toBeInTheDocument();
+  });
+
+  it('should pre-fill the pattern with a default value', () => {
+    render(<PhotoSyncPage />, { wrapper: Wrapper });
+    const patternInput = screen.getByTestId<HTMLInputElement>('photo-pattern-input');
+    expect(patternInput.value).toBe('{year}/{month}/{filename}');
+  });
+
+  it('should disable the scan button when source dir is empty', () => {
+    render(<PhotoSyncPage />, { wrapper: Wrapper });
+    const btn = screen.getByTestId('scan-button');
+    expect(btn).toBeDisabled();
+  });
+
+  it('should enable the scan button when source dir is filled', () => {
+    render(<PhotoSyncPage />, { wrapper: Wrapper });
+    fireEvent.change(screen.getByTestId('photo-source-input'), {
+      target: { value: 'C:\\Photos' },
+    });
+    expect(screen.getByTestId('scan-button')).not.toBeDisabled();
+  });
+
+  // ── Scanning ─────────────────────────────────────────────────────────────
+
+  it('should call the API with sourceDir and pattern on scan', async () => {
+    const mockFetch = createPlanFetch();
+    vi.stubGlobal('fetch', mockFetch);
+
+    render(<PhotoSyncPage />, { wrapper: Wrapper });
+    fireEvent.change(screen.getByTestId('photo-source-input'), {
+      target: { value: 'C:\\Photos' },
+    });
+    fireEvent.click(screen.getByTestId('scan-button'));
+
+    await waitFor(() => {
+      expect(mockFetch).toHaveBeenCalledWith(
+        'http://localhost:7432/api/photo-sync/plan',
+        expect.objectContaining({ method: 'POST' }),
+      );
+    });
+  });
+
+  it('should display results after a successful scan', async () => {
+    vi.stubGlobal('fetch', createPlanFetch());
+
+    render(<PhotoSyncPage />, { wrapper: Wrapper });
+    fireEvent.change(screen.getByTestId('photo-source-input'), {
+      target: { value: 'C:\\Photos' },
+    });
+    fireEvent.click(screen.getByTestId('scan-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('tab-panel-moves')).toBeInTheDocument();
+    });
+
+    // Both move entries should be visible
+    expect(screen.getByText('C:\\Photos\\img1.jpg')).toBeInTheDocument();
+    expect(screen.getByText('C:\\Photos\\img2.jpg')).toBeInTheDocument();
+  });
+
+  it('should show an error message when the API fails', async () => {
+    vi.stubGlobal('fetch', createErrorFetch('Permission denied'));
+
+    render(<PhotoSyncPage />, { wrapper: Wrapper });
+    fireEvent.change(screen.getByTestId('photo-source-input'), {
+      target: { value: 'C:\\Photos' },
+    });
+    fireEvent.click(screen.getByTestId('scan-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('error-message')).toBeInTheDocument();
+    });
+  });
+
+  // ── Tabs ──────────────────────────────────────────────────────────────────
+
+  it('should switch to duplicates tab and show duplicates', async () => {
+    vi.stubGlobal('fetch', createPlanFetch());
+
+    render(<PhotoSyncPage />, { wrapper: Wrapper });
+    fireEvent.change(screen.getByTestId('photo-source-input'), {
+      target: { value: 'C:\\Photos' },
+    });
+    fireEvent.click(screen.getByTestId('scan-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('tab-duplicates')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('tab-duplicates'));
+    expect(screen.getByTestId('tab-panel-duplicates')).toBeInTheDocument();
+    expect(screen.getByText('C:\\Photos\\copy.jpg')).toBeInTheDocument();
+  });
+
+  it('should switch to noExif tab and show files without EXIF', async () => {
+    vi.stubGlobal('fetch', createPlanFetch());
+
+    render(<PhotoSyncPage />, { wrapper: Wrapper });
+    fireEvent.change(screen.getByTestId('photo-source-input'), {
+      target: { value: 'C:\\Photos' },
+    });
+    fireEvent.click(screen.getByTestId('scan-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('tab-noExif')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('tab-noExif'));
+    expect(screen.getByTestId('tab-panel-noExif')).toBeInTheDocument();
+    expect(screen.getByText('C:\\Photos\\screenshot.png')).toBeInTheDocument();
+  });
+
+  it('should show empty messages when plan has no entries', async () => {
+    vi.stubGlobal('fetch', createPlanFetch(emptyPlan));
+
+    render(<PhotoSyncPage />, { wrapper: Wrapper });
+    fireEvent.change(screen.getByTestId('photo-source-input'), {
+      target: { value: 'C:\\Empty' },
+    });
+    fireEvent.click(screen.getByTestId('scan-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('tab-panel-moves')).toBeInTheDocument();
+    });
+
+    expect(screen.getByText(/Keine Dateien zum Organisieren/i)).toBeInTheDocument();
+  });
+
+  // ── Keyboard shortcut ─────────────────────────────────────────────────────
+
+  it('should trigger scan on Enter in source dir input', async () => {
+    const mockFetch = createPlanFetch();
+    vi.stubGlobal('fetch', mockFetch);
+
+    render(<PhotoSyncPage />, { wrapper: Wrapper });
+    fireEvent.change(screen.getByTestId('photo-source-input'), {
+      target: { value: 'C:\\Photos' },
+    });
+    fireEvent.keyDown(screen.getByTestId('photo-source-input'), { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+  });
+});

@@ -1,6 +1,6 @@
 import React, { useEffect, useCallback, useState } from 'react';
 
-export type PageId = 'dashboard' | 'jobs' | 'logs' | 'settings' | 'compare-view' | 'undo';
+export type PageId = 'dashboard' | 'jobs' | 'logs' | 'settings' | 'compare-view' | 'undo' | 'photo-sync';
 
 export interface SidebarProps {
   collapsed: boolean;
@@ -23,6 +23,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'dashboard', label: 'Dashboard', icon: '\u25A3', shortcutKey: '1' },
   { id: 'jobs', label: 'Jobs', icon: '\u21C4', shortcutKey: '2' },
   { id: 'logs', label: 'Logs', icon: '\u2630', shortcutKey: '3' },
+  { id: 'photo-sync', label: 'Photo Sync', icon: '\uD83D\uDCF7', shortcutKey: '6' },
   { id: 'undo', label: 'Undo', icon: '\u21B6', shortcutKey: '5' },
   { id: 'settings', label: 'Settings', icon: '\u2699', shortcutKey: '4' },
 ];

@@ -5,7 +5,8 @@
     "logs": "History",
     "settings": "Settings",
     "compareView": "Compare View",
-    "undo": "Undo / Restore"
+    "undo": "Undo / Restore",
+    "photoSync": "Photo Sync"
   },
   "dashboard": {
     "title": "Dashboard",
@@ -331,6 +332,31 @@
     "jobStarted": "Job started remotely.",
     "jobNotFound": "Job not found.",
     "alreadyRunning": "Job is already running."
+  },
+  "photoSync": {
+    "title": "Photo Sync",
+    "formSection": "Scan settings",
+    "sourceDir": "Source Directory",
+    "sourceDirPlaceholder": "e.g. C:\\Users\\You\\Pictures",
+    "sourceDirHint": "Absolute path to the folder containing your photos.",
+    "pattern": "Destination Pattern",
+    "patternHint": "Placeholders: {year}, {month}, {day}, {filename}. Example: {year}/{month}/{filename}",
+    "scan": "Scan",
+    "scanning": "Scanning\u2026",
+    "results": "Results",
+    "tab": {
+      "moves": "Moves",
+      "duplicates": "Duplicates",
+      "noExif": "No EXIF Date"
+    },
+    "from": "Source",
+    "to": "Destination",
+    "duplicate": "Duplicate",
+    "existingFile": "Existing File",
+    "file": "File",
+    "noMoves": "No files to organize.",
+    "noDuplicates": "No duplicates found.",
+    "noNoExif": "All files have EXIF date information."
   },
   "common": {
     "loading": "Loading\u2026",

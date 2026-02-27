@@ -5,7 +5,8 @@
     "logs": "Verlauf",
     "settings": "Einstellungen",
     "compareView": "Vergleichsansicht",
-    "undo": "Wiederherstellen"
+    "undo": "Wiederherstellen",
+    "photoSync": "Foto-Sync"
   },
   "dashboard": {
     "title": "Dashboard",
@@ -331,6 +332,31 @@
     "jobStarted": "Job aus der Ferne gestartet.",
     "jobNotFound": "Job nicht gefunden.",
     "alreadyRunning": "Job l\u00e4uft bereits."
+  },
+  "photoSync": {
+    "title": "Foto-Sync",
+    "formSection": "Scan-Einstellungen",
+    "sourceDir": "Quellverzeichnis",
+    "sourceDirPlaceholder": "z.B. C:\\Benutzer\\Ich\\Bilder",
+    "sourceDirHint": "Absoluter Pfad zum Ordner mit Ihren Fotos.",
+    "pattern": "Zielmuster",
+    "patternHint": "Platzhalter: {year}, {month}, {day}, {filename}. Beispiel: {year}/{month}/{filename}",
+    "scan": "Scannen",
+    "scanning": "Wird gescannt\u2026",
+    "results": "Ergebnisse",
+    "tab": {
+      "moves": "Verschiebungen",
+      "duplicates": "Duplikate",
+      "noExif": "Kein EXIF-Datum"
+    },
+    "from": "Quelle",
+    "to": "Ziel",
+    "duplicate": "Duplikat",
+    "existingFile": "Vorhandene Datei",
+    "file": "Datei",
+    "noMoves": "Keine Dateien zum Organisieren.",
+    "noDuplicates": "Keine Duplikate gefunden.",
+    "noNoExif": "Alle Dateien haben EXIF-Datumsinformationen."
   },
   "common": {
     "loading": "Laden\u2026",
