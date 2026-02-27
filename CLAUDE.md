@@ -142,7 +142,9 @@ chore:           dependencies, config
 **Phase 4 — React UI** ✅ complete
 **Phase 5 — Advanced Features** ✅ complete
 **Phase 6 — Accessibility & Polish** ✅ complete
-**Total: 910 tests passing**
+**Phase 7 — Installer & Distribution** ✅ complete
+**Phase 8 — Pro Features** ✅ complete
+**Total: 927 tests passing**
 
 ### Completed highlights
 - All storage adapters: Local, FTP, SFTP, S3, OneDrive
@@ -151,7 +153,7 @@ chore:           dependencies, config
 - VSS shadow copy provider (open-file backup)
 - Photo-sync: EXIF reader + organizer (core + REST API + UI page)
 - Email notifications (SMTP, test-email endpoint)
-- Mobile companion API routes
+- Mobile companion API routes + companion web app (`GET /companion`)
 - Shell extension / Windows Explorer context menu
 - CLI: 8 commands — `list`, `run`, `status`, `logs`, `service`, `export`, `import`, `completion`
 - CLI shell-completion for bash, zsh, PowerShell
@@ -159,10 +161,12 @@ chore:           dependencies, config
 - Page transitions (CSS, respects `prefers-reduced-motion`)
 - Responsive layout: sidebar auto-collapse <1100 px, min-width 900 px
 - Full i18n: English + German
+- **Phase 7**: electron-builder.yml (NSIS + Portable), icon generation script (pure Node.js),
+  GitHub release pipeline (windows-latest runner, SHA256 checksums, artifact upload)
+- **Phase 8**: Multi-computer peer sync REST API (`/api/peers/*`), job config export/import,
+  mobile companion web app served at `/companion`
 
 ### Open items
 - Storybook not set up (Phase 4 stretch goal)
-
-### Next phases
-- **Phase 7** — Installer & Distribution: app icons/assets, GitHub release workflow, build verification
-- **Phase 8** — Remaining Pro Features: multi-computer sync, mobile companion app
+- Mobile companion: native app (would require React Native / Flutter — out of scope)
+- Multi-computer sync: cloud relay server (local peer discovery implemented)

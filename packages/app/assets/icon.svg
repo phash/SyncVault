@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Background -->
+  <rect width="256" height="256" rx="40" fill="#12253e"/>
+  <!-- Vault door circle -->
+  <circle cx="128" cy="128" r="88" fill="none" stroke="#4a9eff" stroke-width="10"/>
+  <!-- Inner ring -->
+  <circle cx="128" cy="128" r="68" fill="none" stroke="#1e4080" stroke-width="6"/>
+  <!-- Sync arrows - top arc -->
+  <path d="M 68 100 A 68 68 0 0 1 188 100" fill="none" stroke="#4a9eff" stroke-width="12" stroke-linecap="round"/>
+  <!-- Arrow head top -->
+  <polygon points="188,100 172,80 204,84" fill="#4a9eff"/>
+  <!-- Sync arrows - bottom arc -->
+  <path d="M 188 156 A 68 68 0 0 1 68 156" fill="none" stroke="#4a9eff" stroke-width="12" stroke-linecap="round"/>
+  <!-- Arrow head bottom -->
+  <polygon points="68,156 84,176 52,172" fill="#4a9eff"/>
+  <!-- Center dot -->
+  <circle cx="128" cy="128" r="12" fill="#4a9eff"/>
+</svg>

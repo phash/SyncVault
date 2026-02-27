@@ -1,0 +1,166 @@
+// ---------------------------------------------------------------------------
+// SyncVault — Peer Routes
+// Multi-computer job-config sync via REST peer discovery.
+// Peers are other SyncVault instances on the local network.
+//
+// Routes:
+//   GET    /api/peers            List registered peers
+//   POST   /api/peers            Register a peer
+//   GET    /api/peers/self       Info about this instance
+//   GET    /api/peers/self/export  Export all jobs as portable config
+//   DELETE /api/peers/:id        Remove a peer
+//   GET    /api/peers/:id/jobs   Fetch jobs from a remote peer (proxied)
+// ---------------------------------------------------------------------------
+
+import { randomUUID } from 'crypto';
+import { hostname } from 'os';
+import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import { SERVICE_VERSION } from '../index.js';
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+export interface Peer {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  addedAt: number;
+  lastSeen: number | null;
+}
+
+interface RegisterPeerBody {
+  name: string;
+  host: string;
+  port?: number;
+}
+
+interface IdParams {
+  id: string;
+}
+
+// ---------------------------------------------------------------------------
+// In-memory peer store
+// ---------------------------------------------------------------------------
+
+const peers = new Map<string, Peer>();
+
+export function clearPeers(): void {
+  peers.clear();
+}
+
+// ---------------------------------------------------------------------------
+// Validation helpers
+// ---------------------------------------------------------------------------
+
+function validateRegisterBody(body: unknown): body is RegisterPeerBody {
+  if (typeof body !== 'object' || body === null) return false;
+  const b = body as Record<string, unknown>;
+  if (typeof b['name'] !== 'string' || b['name'].trim() === '') return false;
+  if (typeof b['host'] !== 'string' || b['host'].trim() === '') return false;
+  if (b['port'] !== undefined && typeof b['port'] !== 'number') return false;
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Plugin
+// ---------------------------------------------------------------------------
+
+export default function peerRoutes(app: FastifyInstance): void {
+  // ── GET /api/peers ──────────────────────────────────────────────────────
+  app.get('/peers', async (_request: FastifyRequest, reply: FastifyReply) => {
+    return reply.send({ data: Array.from(peers.values()) });
+  });
+
+  // ── POST /api/peers ─────────────────────────────────────────────────────
+  app.post('/peers', async (request: FastifyRequest, reply: FastifyReply) => {
+    if (!validateRegisterBody(request.body)) {
+      return reply.status(400).send({ error: 'name and host are required' });
+    }
+
+    const body = request.body;
+    const peer: Peer = {
+      id: randomUUID(),
+      name: body.name.trim(),
+      host: body.host.trim(),
+      port: body.port ?? 7432,
+      addedAt: Date.now(),
+      lastSeen: null,
+    };
+
+    peers.set(peer.id, peer);
+    return reply.status(201).send({ data: peer });
+  });
+
+  // ── GET /api/peers/self ─────────────────────────────────────────────────
+  // Must be registered before /api/peers/:id to avoid conflict
+  app.get('/peers/self', async (_request: FastifyRequest, reply: FastifyReply) => {
+    return reply.send({
+      data: {
+        version: SERVICE_VERSION,
+        hostname: hostname(),
+        uptime: process.uptime(),
+        platform: process.platform,
+        totalJobs: app.repos.jobs.findAll().length,
+      },
+    });
+  });
+
+  // ── GET /api/peers/self/export ──────────────────────────────────────────
+  // Returns all local jobs as a portable export (for peer import)
+  app.get('/peers/self/export', async (_request: FastifyRequest, reply: FastifyReply) => {
+    const jobs = app.repos.jobs.findAll();
+    return reply.send({
+      data: {
+        version: SERVICE_VERSION,
+        exportedAt: Date.now(),
+        sourceHostname: hostname(),
+        jobs,
+      },
+    });
+  });
+
+  // ── DELETE /api/peers/:id ───────────────────────────────────────────────
+  app.delete<{ Params: IdParams }>('/peers/:id', async (request: FastifyRequest<{ Params: IdParams }>, reply: FastifyReply) => {
+    const peer = peers.get(request.params.id);
+    if (!peer) {
+      return reply.status(404).send({ error: 'Peer not found' });
+    }
+
+    peers.delete(request.params.id);
+    return reply.status(204).send();
+  });
+
+  // ── GET /api/peers/:id/jobs ─────────────────────────────────────────────
+  // Proxy-fetches the job export from a remote peer instance.
+  app.get<{ Params: IdParams }>('/peers/:id/jobs', async (request: FastifyRequest<{ Params: IdParams }>, reply: FastifyReply) => {
+    const peer = peers.get(request.params.id);
+    if (!peer) {
+      return reply.status(404).send({ error: 'Peer not found' });
+    }
+
+    const url = `http://${peer.host}:${peer.port}/api/peers/self/export`;
+
+    try {
+      const res = await fetch(url, {
+        signal: AbortSignal.timeout(5000),
+      });
+
+      if (!res.ok) {
+        return reply.status(502).send({ error: `Peer returned HTTP ${res.status}` });
+      }
+
+      const data = (await res.json()) as unknown;
+
+      // Update lastSeen on successful contact
+      peer.lastSeen = Date.now();
+      peers.set(peer.id, peer);
+
+      return reply.send(data);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      return reply.status(502).send({ error: `Could not reach peer: ${message}` });
+    }
+  });
+}

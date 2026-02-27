@@ -15,6 +15,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "dev": "tsc -p tsconfig.build.json --watch",
+    "generate-icons": "node scripts/generate-icons.mjs",
+    "predist": "node scripts/generate-icons.mjs",
     "dist": "electron-builder --config electron-builder.yml",
     "dist:nsis": "electron-builder --config electron-builder.yml --win nsis",
     "dist:portable": "electron-builder --config electron-builder.yml --win portable"

@@ -5,3 +5,5 @@ export type { ServerOptions, Repositories } from './server.js';
 export { SyncEngineService } from './services/sync-engine-service.js';
 export type { SyncEngineEvents } from './services/sync-engine-service.js';
 export { RegistryHelper } from './shell-extension/index.js';
+export { clearPeers } from './routes/peer-routes.js';
+export type { Peer } from './routes/peer-routes.js';
