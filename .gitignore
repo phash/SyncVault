@@ -41,5 +41,11 @@ dist/installer/
 *.log
 npm-debug.log*
 
+# Certificates
+*.pfx
+
+# Storybook
+storybook-static/
+
 # Misc
 *.tsbuildinfo

@@ -48,12 +48,7 @@ export { VSSProvider } from './vss/index.js';
 export type { ShadowCopyInfo } from './vss/index.js';
 
 export { ExifReader, PhotoOrganizer } from './photo-sync/index.js';
-export type {
-  ExifData,
-  OrganizePlan,
-  MoveEntry,
-  DuplicateEntry,
-} from './photo-sync/index.js';
+export type { ExifData, OrganizePlan, MoveEntry, DuplicateEntry } from './photo-sync/index.js';
 
 export { BackupVerifier } from './verification/index.js';
 export type {
@@ -73,3 +68,6 @@ export type {
   ImportConflict,
   ImportResult,
 } from './multi-sync/index.js';
+
+export { RelayServer, RelayClient } from './relay/index.js';
+export type { RelayMessage } from './relay/index.js';

@@ -12,7 +12,7 @@
 
 appId: com.syncvault.app
 productName: SyncVault
-copyright: "Copyright (c) 2026 SyncVault Contributors"
+copyright: 'Copyright (c) 2026 SyncVault Contributors'
 
 # Output directory for built installers
 directories:
@@ -22,7 +22,7 @@ directories:
 # Application files to include
 files:
   - dist/**/*
-  - "!dist/installer/**"
+  - '!dist/installer/**'
   - node_modules/**/*
   - package.json
 
@@ -31,11 +31,11 @@ extraResources:
   - from: ../service/dist
     to: service
     filter:
-      - "**/*"
+      - '**/*'
   - from: ../core/dist
     to: core
     filter:
-      - "**/*"
+      - '**/*'
 
 # Icons (placeholder paths — replace with real icons before release)
 # Required formats:
@@ -84,7 +84,7 @@ nsis:
 # Portable configuration
 # ----------------------------------------------------------------------------
 portable:
-  artifactName: "SyncVault-Portable-${version}.exe"
+  artifactName: 'SyncVault-Portable-${version}.exe'
 
 # ============================================================================
 # Auto-update configuration (electron-updater)
@@ -145,3 +145,10 @@ protocols:
 #   sign: ./scripts/sign.ts
 #   certificateSubjectName: "SyncVault"
 # ============================================================================
+
+# ============================================================================
+# afterSign hook (optional — for macOS notarization stubs)
+# ============================================================================
+# afterSign: scripts/after-sign.js
+# Uncomment to run a post-signing script (e.g., macOS notarization).
+# For Windows, afterSign is not needed for basic Authenticode signing.

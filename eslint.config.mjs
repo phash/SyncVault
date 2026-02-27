@@ -16,7 +16,12 @@ export default tseslint.config(
     languageOptions: {
       parserOptions: {
         projectService: {
-          allowDefaultProject: ['vitest.config.ts', 'packages/*/vitest.config.ts', 'packages/*/scripts/*.ts'],
+          allowDefaultProject: [
+            'vitest.config.ts',
+            'packages/*/vitest.config.ts',
+            'packages/*/scripts/*.ts',
+            'packages/app/.storybook/*.ts',
+          ],
         },
         tsconfigRootDir: import.meta.dirname,
       },
@@ -76,6 +81,19 @@ export default tseslint.config(
     files: ['**/cli/**/*.ts'],
     rules: {
       'no-console': 'off',
+    },
+  },
+
+  // Storybook files — types may be unavailable before npm install; not compiled by app tsc
+  {
+    files: ['packages/app/.storybook/*.ts', 'packages/app/src/**/*.stories.tsx'],
+    rules: {
+      '@typescript-eslint/no-unsafe-assignment': 'off',
+      '@typescript-eslint/no-unsafe-member-access': 'off',
+      '@typescript-eslint/no-unsafe-call': 'off',
+      '@typescript-eslint/no-unsafe-argument': 'off',
+      '@typescript-eslint/no-explicit-any': 'off',
+      '@typescript-eslint/explicit-function-return-type': 'off',
     },
   },
 );

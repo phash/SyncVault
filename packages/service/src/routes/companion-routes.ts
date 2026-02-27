@@ -5,6 +5,7 @@
 // ---------------------------------------------------------------------------
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import { buildManifest, buildServiceWorkerJs } from '../companion/index.js';
 
 // ---------------------------------------------------------------------------
 // HTML companion page
@@ -161,6 +162,11 @@ function buildCompanionHTML(): string {
     .toast.success { border-color: var(--success); color: var(--success); }
     .toast.error   { border-color: var(--error); color: var(--error); }
   </style>
+  <link rel="manifest" href="/companion/manifest.webmanifest">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SyncVault">
+  <meta name="theme-color" content="#1a1a2e">
 </head>
 <body>
   <header>
@@ -168,6 +174,12 @@ function buildCompanionHTML(): string {
     <h1>SyncVault Companion</h1>
     <div id="status-dot" role="status" aria-label="Service status indicator"></div>
   </header>
+
+  <div id="install-banner" role="region" aria-label="Install app" style="display:none;background:var(--surface);border-bottom:1px solid var(--border);padding:10px 20px;align-items:center;gap:12px;flex-wrap:wrap;">
+    <span style="flex:1;font-size:13px;">Install SyncVault Companion for quick access</span>
+    <button id="install-btn" style="background:var(--accent);color:#fff;border:none;border-radius:8px;padding:6px 16px;font-size:13px;cursor:pointer;">Install</button>
+    <button id="dismiss-btn" aria-label="Dismiss install banner" style="background:transparent;border:1px solid var(--border);border-radius:8px;padding:6px 10px;color:var(--text-muted);cursor:pointer;">&#10005;</button>
+  </div>
 
   <main>
     <section aria-label="Service status">
@@ -390,6 +402,31 @@ function buildCompanionHTML(): string {
     // Initial load + auto-refresh every 30 s
     loadAll();
     setInterval(loadAll, 30000);
+
+    // Service Worker registration
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/companion/sw.js').catch(function() {});
+    }
+
+    // PWA Install prompt
+    var _deferredPrompt = null;
+    var installBanner = document.getElementById('install-banner');
+    window.addEventListener('beforeinstallprompt', function(e) {
+      e.preventDefault();
+      _deferredPrompt = e;
+      if (installBanner) installBanner.style.display = 'flex';
+    });
+    document.getElementById('install-btn').addEventListener('click', function() {
+      if (!_deferredPrompt) return;
+      _deferredPrompt.prompt();
+      _deferredPrompt.userChoice.then(function() {
+        _deferredPrompt = null;
+        if (installBanner) installBanner.style.display = 'none';
+      });
+    });
+    document.getElementById('dismiss-btn').addEventListener('click', function() {
+      if (installBanner) installBanner.style.display = 'none';
+    });
   </script>
 </body>
 </html>`;
@@ -407,5 +444,53 @@ export default function companionRoutes(app: FastifyInstance): void {
       .header('Content-Type', 'text/html; charset=utf-8')
       .header('Cache-Control', 'no-cache')
       .send(html);
+  });
+
+  // Web App Manifest
+  app.get(
+    '/companion/manifest.webmanifest',
+    async (_request: FastifyRequest, reply: FastifyReply) => {
+      return reply
+        .header('Content-Type', 'application/manifest+json')
+        .header('Cache-Control', 'public, max-age=3600')
+        .send(buildManifest());
+    },
+  );
+
+  // Service Worker
+  app.get('/companion/sw.js', async (_request: FastifyRequest, reply: FastifyReply) => {
+    return reply
+      .header('Content-Type', 'application/javascript; charset=utf-8')
+      .header('Service-Worker-Allowed', '/')
+      .header('Cache-Control', 'no-cache')
+      .send(buildServiceWorkerJs());
+  });
+
+  // Offline fallback page
+  app.get('/companion/offline.html', async (_request: FastifyRequest, reply: FastifyReply) => {
+    const offlineHtml = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SyncVault — Offline</title>
+  <style>
+    body { font-family: system-ui,sans-serif; background:#0d1f35; color:#e8edf4; display:flex; align-items:center; justify-content:center; min-height:100dvh; margin:0; }
+    .container { text-align:center; padding:24px; }
+    h1 { font-size:24px; margin-bottom:8px; }
+    p { color:#7a9bc0; font-size:14px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>You're offline</h1>
+    <p>SyncVault Companion is not available without a network connection.</p>
+  </div>
+</body>
+</html>`;
+    return reply
+      .header('Content-Type', 'text/html; charset=utf-8')
+      .header('Cache-Control', 'public, max-age=86400')
+      .send(offlineHtml);
   });
 }

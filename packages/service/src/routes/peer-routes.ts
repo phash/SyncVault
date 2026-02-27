@@ -26,6 +26,7 @@ export interface Peer {
   name: string;
   host: string;
   port: number;
+  relayUrl?: string;
   addedAt: number;
   lastSeen: number | null;
 }
@@ -34,6 +35,7 @@ interface RegisterPeerBody {
   name: string;
   host: string;
   port?: number;
+  relayUrl?: string;
 }
 
 interface IdParams {
@@ -60,6 +62,7 @@ function validateRegisterBody(body: unknown): body is RegisterPeerBody {
   if (typeof b['name'] !== 'string' || b['name'].trim() === '') return false;
   if (typeof b['host'] !== 'string' || b['host'].trim() === '') return false;
   if (b['port'] !== undefined && typeof b['port'] !== 'number') return false;
+  if (b['relayUrl'] !== undefined && typeof b['relayUrl'] !== 'string') return false;
   return true;
 }
 
@@ -85,6 +88,7 @@ export default function peerRoutes(app: FastifyInstance): void {
       name: body.name.trim(),
       host: body.host.trim(),
       port: body.port ?? 7432,
+      ...(body.relayUrl ? { relayUrl: body.relayUrl } : {}),
       addedAt: Date.now(),
       lastSeen: null,
     };
@@ -122,45 +126,51 @@ export default function peerRoutes(app: FastifyInstance): void {
   });
 
   // ── DELETE /api/peers/:id ───────────────────────────────────────────────
-  app.delete<{ Params: IdParams }>('/peers/:id', async (request: FastifyRequest<{ Params: IdParams }>, reply: FastifyReply) => {
-    const peer = peers.get(request.params.id);
-    if (!peer) {
-      return reply.status(404).send({ error: 'Peer not found' });
-    }
+  app.delete<{ Params: IdParams }>(
+    '/peers/:id',
+    async (request: FastifyRequest<{ Params: IdParams }>, reply: FastifyReply) => {
+      const peer = peers.get(request.params.id);
+      if (!peer) {
+        return reply.status(404).send({ error: 'Peer not found' });
+      }
 
-    peers.delete(request.params.id);
-    return reply.status(204).send();
-  });
+      peers.delete(request.params.id);
+      return reply.status(204).send();
+    },
+  );
 
   // ── GET /api/peers/:id/jobs ─────────────────────────────────────────────
   // Proxy-fetches the job export from a remote peer instance.
-  app.get<{ Params: IdParams }>('/peers/:id/jobs', async (request: FastifyRequest<{ Params: IdParams }>, reply: FastifyReply) => {
-    const peer = peers.get(request.params.id);
-    if (!peer) {
-      return reply.status(404).send({ error: 'Peer not found' });
-    }
-
-    const url = `http://${peer.host}:${peer.port}/api/peers/self/export`;
-
-    try {
-      const res = await fetch(url, {
-        signal: AbortSignal.timeout(5000),
-      });
-
-      if (!res.ok) {
-        return reply.status(502).send({ error: `Peer returned HTTP ${res.status}` });
+  app.get<{ Params: IdParams }>(
+    '/peers/:id/jobs',
+    async (request: FastifyRequest<{ Params: IdParams }>, reply: FastifyReply) => {
+      const peer = peers.get(request.params.id);
+      if (!peer) {
+        return reply.status(404).send({ error: 'Peer not found' });
       }
 
-      const data = (await res.json()) as unknown;
+      const url = `http://${peer.host}:${peer.port}/api/peers/self/export`;
 
-      // Update lastSeen on successful contact
-      peer.lastSeen = Date.now();
-      peers.set(peer.id, peer);
+      try {
+        const res = await fetch(url, {
+          signal: AbortSignal.timeout(5000),
+        });
 
-      return reply.send(data);
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      return reply.status(502).send({ error: `Could not reach peer: ${message}` });
-    }
-  });
+        if (!res.ok) {
+          return reply.status(502).send({ error: `Peer returned HTTP ${res.status}` });
+        }
+
+        const data = await res.json();
+
+        // Update lastSeen on successful contact
+        peer.lastSeen = Date.now();
+        peers.set(peer.id, peer);
+
+        return reply.send(data);
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        return reply.status(502).send({ error: `Could not reach peer: ${message}` });
+      }
+    },
+  );
 }

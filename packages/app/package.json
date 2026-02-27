@@ -19,7 +19,10 @@
     "predist": "node scripts/generate-icons.mjs",
     "dist": "electron-builder --config electron-builder.yml",
     "dist:nsis": "electron-builder --config electron-builder.yml --win nsis",
-    "dist:portable": "electron-builder --config electron-builder.yml --win portable"
+    "dist:portable": "electron-builder --config electron-builder.yml --win portable",
+    "setup-signing": "node scripts/setup-signing.mjs",
+    "storybook": "storybook dev -p 6006",
+    "build-storybook": "storybook build"
   },
   "dependencies": {
     "@syncvault/core": "*",
@@ -43,6 +46,12 @@
     "jest-axe": "^10.0.0",
     "jsdom": "^28.1.0",
     "tailwindcss": "^4.2.1",
-    "vite": "^7.3.1"
+    "vite": "^7.3.1",
+    "@storybook/addon-essentials": "^8.6.12",
+    "@storybook/manager-api": "^8.6.12",
+    "@storybook/react": "^8.6.12",
+    "@storybook/react-vite": "^8.6.12",
+    "@storybook/test": "^8.6.12",
+    "storybook": "^8.6.12"
   }
 }

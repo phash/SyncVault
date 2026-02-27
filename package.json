@@ -23,7 +23,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "prepare": "husky",
-    "dist": "npm run build && npm run dist -w packages/app"
+    "dist": "npm run build && npm run dist -w packages/app",
+    "storybook": "npm run storybook -w packages/app"
   },
   "engines": {
     "node": ">=20.0.0"
