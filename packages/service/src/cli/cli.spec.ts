@@ -3,7 +3,14 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { writeFileSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createProgram } from './cli.js';
+
+// Mock node:child_process for service start/stop tests
+const mockExecFileSync = vi.fn();
+vi.mock('node:child_process', () => ({ execFileSync: mockExecFileSync }));
 
 // ---------------------------------------------------------------------------
 // Mock fetch globally
@@ -115,9 +122,7 @@ describe('CLI', () => {
 
   describe('run', () => {
     it('should trigger a job and display run ID', async () => {
-      mockFetch.mockResolvedValueOnce(
-        jsonResponse(202, { data: { runId: 'run-abc123' } }),
-      );
+      mockFetch.mockResolvedValueOnce(jsonResponse(202, { data: { runId: 'run-abc123' } }));
 
       await runCommand(['run', 'job-123']);
 
@@ -130,9 +135,7 @@ describe('CLI', () => {
     });
 
     it('should handle job not found', async () => {
-      mockFetch.mockResolvedValueOnce(
-        jsonResponse(404, { error: 'Job not found' }),
-      );
+      mockFetch.mockResolvedValueOnce(jsonResponse(404, { error: 'Job not found' }));
 
       await expect(runCommand(['run', 'bad-id'])).rejects.toThrow('process.exit');
 
@@ -167,9 +170,7 @@ describe('CLI', () => {
       // First call: GET /api/runs
       mockFetch.mockResolvedValueOnce(
         jsonResponse(200, {
-          data: [
-            { id: 'run-1', jobId: 'job-1', status: 'success', startedAt: Date.now() },
-          ],
+          data: [{ id: 'run-1', jobId: 'job-1', status: 'success', startedAt: Date.now() }],
         }),
       );
 
@@ -213,9 +214,7 @@ describe('CLI', () => {
       // GET /api/jobs/:id/runs
       mockFetch.mockResolvedValueOnce(
         jsonResponse(200, {
-          data: [
-            { id: 'run-1', jobId: 'job-abc', status: 'success', startedAt: Date.now() },
-          ],
+          data: [{ id: 'run-1', jobId: 'job-abc', status: 'success', startedAt: Date.now() }],
         }),
       );
 
@@ -350,6 +349,401 @@ describe('CLI', () => {
       await expect(runCommand(['status'])).rejects.toThrow('process.exit');
 
       expect(mockExit).toHaveBeenCalledWith(2);
+    });
+
+    it('should exit with code 2 for ECONNREFUSED errors', async () => {
+      mockFetch.mockRejectedValueOnce(new Error('ECONNREFUSED 127.0.0.1:7432'));
+
+      await expect(runCommand(['status'])).rejects.toThrow('process.exit');
+
+      expect(mockExit).toHaveBeenCalledWith(2);
+    });
+
+    it('should exit with code 2 when error cause contains ECONNREFUSED', async () => {
+      const err = Object.assign(new Error('fetch failed'), {
+        cause: new Error('ECONNREFUSED 127.0.0.1:7432'),
+      });
+      mockFetch.mockRejectedValueOnce(err);
+
+      await expect(runCommand(['status'])).rejects.toThrow('process.exit');
+
+      expect(mockExit).toHaveBeenCalledWith(2);
+    });
+
+    it('should return error message for non-connection errors from fetch', async () => {
+      // A generic error that is NOT a connection error → apiFetch returns { error }
+      // and the command calls process.exit(1)
+      mockFetch.mockRejectedValueOnce(new Error('some generic error'));
+
+      await expect(runCommand(['list'])).rejects.toThrow('process.exit');
+    });
+  });
+
+  // ── list (non-local / disabled jobs) ──────────────────────────
+
+  describe('list (non-local and disabled)', () => {
+    it('should display host label for non-local source/destination', async () => {
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse(200, {
+          data: [
+            {
+              id: 'ftp-job-1234-5678-0000',
+              name: 'FTP Backup',
+              type: 'backup',
+              enabled: true,
+              source: { type: 'ftp', host: 'ftp.example.com' },
+              destination: { type: 'local', path: 'D:\\backup' },
+              createdAt: Date.now(),
+            },
+          ],
+        }),
+      );
+
+      await runCommand(['list']);
+
+      const output = consoleLogs.join('\n');
+      expect(output).toContain('FTP Backup');
+      expect(output).toContain('ftp.example.com');
+    });
+
+    it('should display fallback type when host is missing', async () => {
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse(200, {
+          data: [
+            {
+              id: 's3-job-1234-5678-0000',
+              name: 'S3 Backup',
+              type: 'backup',
+              enabled: false,
+              source: { type: 's3' },
+              destination: { type: 's3' },
+              createdAt: Date.now(),
+            },
+          ],
+        }),
+      );
+
+      await runCommand(['list']);
+
+      const output = consoleLogs.join('\n');
+      expect(output).toContain('S3 Backup');
+      // enabled=false should show 'no'
+      expect(output).toContain('no');
+    });
+  });
+
+  // ── export (--output) ──────────────────────────────────────────
+
+  describe('export --output', () => {
+    let tmpFile: string;
+
+    beforeEach(() => {
+      tmpFile = join(tmpdir(), `syncvault-test-${Date.now()}.json`);
+    });
+
+    afterEach(() => {
+      try {
+        unlinkSync(tmpFile);
+      } catch {
+        /* may already be gone */
+      }
+    });
+
+    it('should write jobs to file and log success', async () => {
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse(200, {
+          data: [{ id: 'j1', name: 'My Job', type: 'backup', enabled: true }],
+        }),
+      );
+
+      await runCommand(['export', '--output', tmpFile]);
+
+      const output = consoleLogs.join('\n');
+      expect(output).toContain('Exported 1 job(s) to');
+      expect(output).toContain(tmpFile);
+    });
+  });
+
+  // ── import (valid / invalid JSON) ─────────────────────────────
+
+  describe('import (valid JSON)', () => {
+    let tmpFile: string;
+
+    beforeEach(() => {
+      tmpFile = join(tmpdir(), `syncvault-import-${Date.now()}.json`);
+    });
+
+    afterEach(() => {
+      try {
+        unlinkSync(tmpFile);
+      } catch {
+        /* may already be gone */
+      }
+    });
+
+    it('should import all jobs successfully', async () => {
+      writeFileSync(tmpFile, JSON.stringify([{ name: 'Job A' }, { name: 'Job B' }]), 'utf-8');
+
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse(201, { data: { id: 'j1' } }))
+        .mockResolvedValueOnce(jsonResponse(201, { data: { id: 'j2' } }));
+
+      await runCommand(['import', tmpFile]);
+
+      const output = consoleLogs.join('\n');
+      expect(output).toContain('Imported 2 job(s)');
+    });
+
+    it('should report partial failures and exit with code 1', async () => {
+      writeFileSync(tmpFile, JSON.stringify([{ name: 'Job A' }, { name: 'Job B' }]), 'utf-8');
+
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse(201, { data: { id: 'j1' } }))
+        .mockResolvedValueOnce(jsonResponse(400, { error: 'Validation failed' }));
+
+      await expect(runCommand(['import', tmpFile])).rejects.toThrow('process.exit');
+
+      const errOutput = consoleErrors.join('\n');
+      expect(errOutput).toContain('Validation failed');
+      const output = consoleLogs.join('\n');
+      expect(output).toContain('1 failed');
+    });
+
+    it('should reject non-array JSON with exit code 1', async () => {
+      writeFileSync(tmpFile, JSON.stringify({ not: 'an array' }), 'utf-8');
+
+      await expect(runCommand(['import', tmpFile])).rejects.toThrow('process.exit');
+
+      const output = consoleErrors.join('\n');
+      expect(output).toContain('JSON array');
+    });
+
+    it('should reject invalid JSON with exit code 1', async () => {
+      writeFileSync(tmpFile, 'this is not json at all!!!', 'utf-8');
+
+      await expect(runCommand(['import', tmpFile])).rejects.toThrow('process.exit');
+
+      const output = consoleErrors.join('\n');
+      expect(output).toContain('invalid JSON');
+    });
+  });
+
+  // ── service start / stop ───────────────────────────────────────
+
+  describe('service start', () => {
+    it('should print success when net start succeeds', async () => {
+      mockExecFileSync.mockReturnValueOnce(undefined);
+
+      await runCommand(['service', 'start']);
+
+      const output = consoleLogs.join('\n');
+      expect(output).toContain('started');
+    });
+
+    it('should exit with code 1 when net start fails', async () => {
+      mockExecFileSync.mockImplementationOnce(() => {
+        throw new Error('Access denied');
+      });
+
+      await expect(runCommand(['service', 'start'])).rejects.toThrow('process.exit');
+
+      const output = consoleErrors.join('\n');
+      expect(output).toContain('Failed to start');
+    });
+  });
+
+  describe('service stop', () => {
+    it('should print success when net stop succeeds', async () => {
+      mockExecFileSync.mockReturnValueOnce(undefined);
+
+      await runCommand(['service', 'stop']);
+
+      const output = consoleLogs.join('\n');
+      expect(output).toContain('stopped');
+    });
+
+    it('should exit with code 1 when net stop fails', async () => {
+      mockExecFileSync.mockImplementationOnce(() => {
+        throw new Error('Service not found');
+      });
+
+      await expect(runCommand(['service', 'stop'])).rejects.toThrow('process.exit');
+
+      const output = consoleErrors.join('\n');
+      expect(output).toContain('Failed to stop');
+    });
+  });
+
+  describe('service status (not responding)', () => {
+    it('should print not responding when health returns no data', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse(200, {}));
+
+      await expect(runCommand(['service', 'status'])).rejects.toThrow('process.exit');
+
+      const output = consoleLogs.join('\n');
+      expect(output).toContain('not responding');
+    });
+  });
+
+  // ── status (no data) ──────────────────────────────────────────
+
+  describe('status (no data)', () => {
+    it('should exit with code 1 when health returns no data', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse(200, {}));
+
+      await expect(runCommand(['status'])).rejects.toThrow('process.exit');
+
+      const output = consoleErrors.join('\n');
+      expect(output).toContain('No status data');
+    });
+  });
+
+  // ── logs (edge cases) ─────────────────────────────────────────
+
+  describe('logs (edge cases)', () => {
+    it('should show message when --job flag yields no runs', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse(200, { data: [] }));
+
+      await runCommand(['logs', '--job', 'job-xyz']);
+
+      const output = consoleLogs.join('\n');
+      expect(output).toContain('No runs found');
+    });
+
+    it('should handle API error when fetching job runs', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse(500, { error: 'DB error' }));
+
+      await expect(runCommand(['logs', '--job', 'job-1'])).rejects.toThrow('process.exit');
+
+      const output = consoleErrors.join('\n');
+      expect(output).toContain('DB error');
+    });
+
+    it('should handle API error when fetching all runs', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse(500, { error: 'Server error' }));
+
+      await expect(runCommand(['logs'])).rejects.toThrow('process.exit');
+
+      const output = consoleErrors.join('\n');
+      expect(output).toContain('Server error');
+    });
+
+    it('should show no-log-entries message when run has empty logs', async () => {
+      mockFetch
+        .mockResolvedValueOnce(
+          jsonResponse(200, {
+            data: [{ id: 'run-1', jobId: 'j1', status: 'success', startedAt: Date.now() }],
+          }),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse(200, {
+            data: { id: 'run-1', jobId: 'j1', status: 'success', logs: [] },
+          }),
+        );
+
+      await runCommand(['logs']);
+
+      const output = consoleLogs.join('\n');
+      expect(output).toContain('No log entries found');
+    });
+
+    it('should colorize warn and debug log levels', async () => {
+      mockFetch
+        .mockResolvedValueOnce(
+          jsonResponse(200, {
+            data: [{ id: 'run-1', jobId: 'j1', status: 'success', startedAt: Date.now() }],
+          }),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse(200, {
+            data: {
+              id: 'run-1',
+              jobId: 'j1',
+              status: 'success',
+              logs: [
+                {
+                  id: 'l1',
+                  runId: 'run-1',
+                  level: 'warn',
+                  message: 'A warning',
+                  filePath: null,
+                  timestamp: Date.now(),
+                },
+                {
+                  id: 'l2',
+                  runId: 'run-1',
+                  level: 'debug',
+                  message: 'A debug msg',
+                  filePath: null,
+                  timestamp: Date.now(),
+                },
+                {
+                  id: 'l3',
+                  runId: 'run-1',
+                  level: 'unknown',
+                  message: 'Unknown level',
+                  filePath: null,
+                  timestamp: Date.now(),
+                },
+              ],
+            },
+          }),
+        );
+
+      await runCommand(['logs']);
+
+      const output = consoleLogs.join('\n');
+      expect(output).toContain('A warning');
+      expect(output).toContain('A debug msg');
+      expect(output).toContain('Unknown level');
+    });
+
+    it('should handle error on run detail fetch for --job flag', async () => {
+      mockFetch
+        .mockResolvedValueOnce(
+          jsonResponse(200, {
+            data: [{ id: 'run-1', jobId: 'j1', status: 'success', startedAt: Date.now() }],
+          }),
+        )
+        .mockResolvedValueOnce(jsonResponse(500, { error: 'Run detail error' }));
+
+      await expect(runCommand(['logs', '--job', 'j1'])).rejects.toThrow('process.exit');
+
+      const output = consoleErrors.join('\n');
+      expect(output).toContain('Run detail error');
+    });
+
+    it('should accept custom --limit option', async () => {
+      mockFetch
+        .mockResolvedValueOnce(
+          jsonResponse(200, {
+            data: [{ id: 'run-1', jobId: 'j1', status: 'success', startedAt: Date.now() }],
+          }),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse(200, {
+            data: {
+              id: 'run-1',
+              jobId: 'j1',
+              status: 'success',
+              logs: [
+                {
+                  id: 'l1',
+                  runId: 'run-1',
+                  level: 'info',
+                  message: 'Entry 1',
+                  filePath: null,
+                  timestamp: Date.now(),
+                },
+              ],
+            },
+          }),
+        );
+
+      await runCommand(['logs', '--limit', '5']);
+
+      const output = consoleLogs.join('\n');
+      expect(output).toContain('Entry 1');
     });
   });
 });

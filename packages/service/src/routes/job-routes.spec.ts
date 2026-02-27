@@ -151,6 +151,44 @@ describe('Job Routes', () => {
 
       expect(res.statusCode).toBe(404);
     });
+
+    it('should return 400 when update body fails validation (empty name)', async () => {
+      const createRes = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        payload: makeJobPayload(),
+      });
+      const created = createRes.json<{ data: { id: string } }>().data;
+
+      const res = await app.inject({
+        method: 'PUT',
+        url: `/api/jobs/${created.id}`,
+        payload: { name: '' }, // fails z.string().min(1).optional()
+      });
+
+      expect(res.statusCode).toBe(400);
+      const body = res.json<{ error: string }>();
+      expect(body.error).toBe('Validation failed');
+    });
+
+    it('should re-schedule with new enabled=false (skips addJobToScheduler)', async () => {
+      const createRes = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        payload: makeJobPayload(),
+      });
+      const created = createRes.json<{ data: { id: string } }>().data;
+
+      const res = await app.inject({
+        method: 'PUT',
+        url: `/api/jobs/${created.id}`,
+        payload: { enabled: false },
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = res.json<{ data: { enabled: boolean } }>();
+      expect(body.data.enabled).toBe(false);
+    });
   });
 
   // ── DELETE /api/jobs/:id ────────────────────────────────────────────
@@ -217,6 +255,28 @@ describe('Job Routes', () => {
       });
 
       expect(res.statusCode).toBe(404);
+    });
+
+    it('should return 409 when the same job is already running', async () => {
+      const createRes = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        payload: makeJobPayload(),
+      });
+      const created = createRes.json<{ data: { id: string } }>().data;
+
+      // Start the job directly via syncEngine (synchronous — adds to runningJobs immediately)
+      app.syncEngine.runJob(created.id);
+
+      // Now call the route while it's still "running"
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/jobs/${created.id}/run`,
+      });
+
+      expect(res.statusCode).toBe(409);
+      const body = res.json<{ error: string }>();
+      expect(body.error).toContain('already running');
     });
   });
 

@@ -3,7 +3,7 @@
 // Multi-computer job-config sync via REST peer discovery.
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { createTestServer, makeJobPayload } from '../test-helpers.js';
 import { clearPeers } from './peer-routes.js';
@@ -60,7 +60,9 @@ describe('Peer Routes', () => {
       });
 
       expect(res.statusCode).toBe(201);
-      const body = res.json<{ data: { id: string; name: string; host: string; port: number; addedAt: number } }>();
+      const body = res.json<{
+        data: { id: string; name: string; host: string; port: number; addedAt: number };
+      }>();
       expect(body.data.name).toBe('Desktop');
       expect(body.data.host).toBe('192.168.1.5');
       expect(body.data.port).toBe(7432);
@@ -98,6 +100,28 @@ describe('Peer Routes', () => {
       expect(res.statusCode).toBe(201);
       const body = res.json<{ data: { port: number } }>();
       expect(body.data.port).toBe(7432);
+    });
+
+    it('should accept optional relayUrl field', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/peers',
+        payload: { name: 'Relay Peer', host: '10.0.0.5', relayUrl: 'ws://relay.example.com/relay' },
+      });
+
+      expect(res.statusCode).toBe(201);
+      const body = res.json<{ data: { relayUrl?: string } }>();
+      expect(body.data.relayUrl).toBe('ws://relay.example.com/relay');
+    });
+
+    it('should return 400 when port is not a number', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/peers',
+        payload: { name: 'Bad', host: '10.0.0.1', port: 'abc' },
+      });
+
+      expect(res.statusCode).toBe(400);
     });
   });
 
@@ -162,6 +186,80 @@ describe('Peer Routes', () => {
       expect(res.statusCode).toBe(404);
       const body = res.json<{ error: string }>();
       expect(body.error).toBe('Peer not found');
+    });
+
+    it('should proxy and return the remote peer response on success', async () => {
+      const mockPayload = { data: { version: '0.1.0', jobs: [], exportedAt: 1 } };
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve(mockPayload),
+        }),
+      );
+
+      const registerRes = await app.inject({
+        method: 'POST',
+        url: '/api/peers',
+        payload: { name: 'Remote', host: '192.168.1.100', port: 7432 },
+      });
+      const peer = registerRes.json<{ data: { id: string; lastSeen: null } }>().data;
+
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/peers/${peer.id}/jobs`,
+      });
+
+      expect(res.statusCode).toBe(200);
+      vi.unstubAllGlobals();
+    });
+
+    it('should return 502 when the remote peer responds with a non-ok status', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValueOnce({
+          ok: false,
+          status: 503,
+        }),
+      );
+
+      const registerRes = await app.inject({
+        method: 'POST',
+        url: '/api/peers',
+        payload: { name: 'Down', host: '10.0.0.1', port: 7432 },
+      });
+      const peer = registerRes.json<{ data: { id: string } }>().data;
+
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/peers/${peer.id}/jobs`,
+      });
+
+      expect(res.statusCode).toBe(502);
+      const body = res.json<{ error: string }>();
+      expect(body.error).toContain('503');
+      vi.unstubAllGlobals();
+    });
+
+    it('should return 502 when fetch throws a network error', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new Error('ECONNREFUSED')));
+
+      const registerRes = await app.inject({
+        method: 'POST',
+        url: '/api/peers',
+        payload: { name: 'Unreachable', host: '10.0.0.2', port: 7432 },
+      });
+      const peer = registerRes.json<{ data: { id: string } }>().data;
+
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/peers/${peer.id}/jobs`,
+      });
+
+      expect(res.statusCode).toBe(502);
+      const body = res.json<{ error: string }>();
+      expect(body.error).toContain('ECONNREFUSED');
+      vi.unstubAllGlobals();
     });
   });
 
