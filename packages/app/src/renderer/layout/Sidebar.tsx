@@ -159,8 +159,7 @@ export function Sidebar({
   return (
     <aside
       style={sidebarStyle(isCollapsed)}
-      role="navigation"
-      aria-label="Main navigation"
+      aria-label="Sidebar"
       data-testid="sidebar"
     >
       <nav style={navStyle} aria-label="Main navigation">

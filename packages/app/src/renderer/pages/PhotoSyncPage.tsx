@@ -204,7 +204,7 @@ export function PhotoSyncPage(): React.JSX.Element {
   );
 
   return (
-    <main style={pageStyle} aria-labelledby="photo-sync-title">
+    <main style={pageStyle} className="sv-page sv-page--photo-sync" aria-labelledby="photo-sync-title">
       {/* Header */}
       <header style={headerStyle}>
         <h1 id="photo-sync-title" style={titleStyle}>
