@@ -107,61 +107,62 @@ chore:           dependencies, config
 
 ## Tech Stack
 
-| Area         | Technology                      |
-| ------------ | ------------------------------- |
-| Runtime      | Node.js 20 LTS                  |
-| Language     | TypeScript 5.x (strict)         |
-| Desktop      | Electron 33+                    |
-| UI           | React 18 + Tailwind CSS         |
-| HTTP Server  | Fastify                         |
-| WebSocket    | ws                              |
-| Database     | SQLite (better-sqlite3)         |
-| Validation   | Zod                             |
-| Tests        | Vitest + @testing-library/react |
-| Linting      | ESLint 9 + Prettier             |
-| Service      | node-windows                    |
-| Scheduler    | node-cron                       |
-| File Watcher | chokidar                        |
-| FTP          | basic-ftp                       |
-| SFTP         | ssh2                            |
-| S3           | @aws-sdk/client-s3              |
-| Encryption   | Node.js crypto (AES-256-GCM)    |
-| Email        | nodemailer                      |
-| CLI          | commander + chalk + cli-table3  |
-| i18n         | react-i18next                   |
-| Installer    | electron-builder (NSIS)         |
-| Auto-Update  | electron-updater                |
+| Area         | Technology                              |
+| ------------ | --------------------------------------- |
+| Runtime      | Node.js 20 LTS                          |
+| Language     | TypeScript 5.x (strict)                 |
+| Desktop      | Electron 33+                            |
+| UI           | React 18 + CSS custom properties        |
+| HTTP Server  | Fastify                                 |
+| WebSocket    | ws                                      |
+| Database     | SQLite (better-sqlite3)                 |
+| Validation   | Zod                                     |
+| Tests        | Vitest + @testing-library/react         |
+| A11y Tests   | jest-axe (WCAG 2.1 AA)                  |
+| Linting      | ESLint 9 + Prettier                     |
+| Service      | node-windows                            |
+| Scheduler    | node-cron                               |
+| File Watcher | chokidar                                |
+| FTP          | basic-ftp                               |
+| SFTP         | ssh2                                    |
+| S3           | @aws-sdk/client-s3                      |
+| Encryption   | Node.js crypto (AES-256-GCM)            |
+| Email        | nodemailer                              |
+| CLI          | commander + chalk + cli-table3          |
+| i18n         | react-i18next                           |
+| Installer    | electron-builder (NSIS + portable)      |
+| Auto-Update  | electron-updater                        |
 
 ## Current Phase
 
-**Phase 0 — Setup & Infrastructure** (complete)
-**Phase 1 — Core Engine** (complete)
-**Phase 2 — Service API** (complete)
-**Phase 3 — Electron Shell** (complete)
-**Phase 4 — React UI** (~90% complete)
-**Phase 5 — Advanced Features** (~70% complete)
-**Total: 760 tests passing**
+**Phase 0 — Setup & Infrastructure** ✅ complete
+**Phase 1 — Core Engine** ✅ complete
+**Phase 2 — Service API** ✅ complete
+**Phase 3 — Electron Shell** ✅ complete
+**Phase 4 — React UI** ✅ complete
+**Phase 5 — Advanced Features** ✅ complete
+**Phase 6 — Accessibility & Polish** ✅ complete
+**Total: 910 tests passing**
 
-### What's done beyond the original roadmap
-- Adapters: SFTP, S3, OneDrive (Phase 8 items, implemented early)
-- AES-256-GCM encryption (Phase 8)
-- Backup verification with hash check (Phase 8)
-- VSS shadow copy provider (Phase 5.3)
-- Photo-sync: EXIF reader + photo organizer in core (Phase 5.4 backend)
-- Email notifications: service + routes + tests (Phase 5.5)
-- Mobile API routes (Phase 8)
-- Shell extension / registry helper (Phase 8)
-- CLI with 7 commands: list, run, status, logs, service, export, import (Phase 5.6 partial)
+### Completed highlights
+- All storage adapters: Local, FTP, SFTP, S3, OneDrive
+- AES-256-GCM encryption at rest
+- Backup verification with SHA-256 hash check
+- VSS shadow copy provider (open-file backup)
+- Photo-sync: EXIF reader + organizer (core + REST API + UI page)
+- Email notifications (SMTP, test-email endpoint)
+- Mobile companion API routes
+- Shell extension / Windows Explorer context menu
+- CLI: 8 commands — `list`, `run`, `status`, `logs`, `service`, `export`, `import`, `completion`
+- CLI shell-completion for bash, zsh, PowerShell
+- Accessibility: axe-core in CI, WCAG 2.1 AA verified, Windows High Contrast CSS
+- Page transitions (CSS, respects `prefers-reduced-motion`)
+- Responsive layout: sidebar auto-collapse <1100 px, min-width 900 px
+- Full i18n: English + German
 
-### Open items (Phase 4 gaps)
-- Tests missing: JobEditorPage, LogsPage, Checkbox, Select, Sidebar, AppShell, Titlebar
-- Storybook not set up
+### Open items
+- Storybook not set up (Phase 4 stretch goal)
 
-### Open items (Phase 5 remaining)
-- Photo-Sync UI page (core logic exists, no React page)
-- CLI shell-completion for PowerShell + bash
-
-### Next phases (not started)
-- **Phase 6** — Accessibility & Polish: axe-core, high contrast, Framer Motion, responsive
-- **Phase 7** — Installer & Distribution: icons/assets, GitHub release workflow, build verification
+### Next phases
+- **Phase 7** — Installer & Distribution: app icons/assets, GitHub release workflow, build verification
 - **Phase 8** — Remaining Pro Features: multi-computer sync, mobile companion app
