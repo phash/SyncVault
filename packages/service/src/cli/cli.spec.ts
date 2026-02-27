@@ -311,6 +311,35 @@ describe('CLI', () => {
     });
   });
 
+  // ── completion ─────────────────────────────────────────────────
+
+  describe('completion', () => {
+    it('should output a bash completion script', async () => {
+      await runCommand(['completion', 'bash']);
+      const output = consoleLogs.join('\n');
+      expect(output).toContain('_syncvault()');
+      expect(output).toContain('complete -F _syncvault syncvault');
+    });
+
+    it('should output a zsh completion script', async () => {
+      await runCommand(['completion', 'zsh']);
+      const output = consoleLogs.join('\n');
+      expect(output).toContain('compdef _syncvault syncvault');
+    });
+
+    it('should output a PowerShell completion script', async () => {
+      await runCommand(['completion', 'powershell']);
+      const output = consoleLogs.join('\n');
+      expect(output).toContain('Register-ArgumentCompleter');
+    });
+
+    it('should exit with error for unknown shell', async () => {
+      await expect(runCommand(['completion', 'fish'])).rejects.toThrow('process.exit');
+      const output = consoleErrors.join('\n');
+      expect(output).toContain('Unsupported shell');
+    });
+  });
+
   // ── connection errors ──────────────────────────────────────────
 
   describe('connection errors', () => {

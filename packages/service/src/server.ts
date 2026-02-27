@@ -24,6 +24,7 @@ import settingsRoutes from './routes/settings-routes.js';
 import emailRoutes from './routes/email-routes.js';
 import verificationRoutes from './routes/verification-routes.js';
 import mobileRoutes from './routes/mobile-routes.js';
+import photoRoutes from './routes/photo-routes.js';
 import wsRoutes from './routes/ws-routes.js';
 
 // ---------------------------------------------------------------------------
@@ -113,6 +114,7 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   await app.register(emailRoutes, { prefix: '/api' });
   await app.register(verificationRoutes, { prefix: '/api' });
   await app.register(mobileRoutes, { prefix: '/api' });
+  await app.register(photoRoutes, { prefix: '/api' });
   await app.register(wsRoutes);
 
   // Health check endpoint

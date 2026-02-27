@@ -415,6 +415,101 @@ async function importJobs(file: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+// Completion
+// ---------------------------------------------------------------------------
+
+const SHELL_COMMANDS = [
+  'list',
+  'run',
+  'status',
+  'logs',
+  'service',
+  'export',
+  'import',
+  'completion',
+] as const;
+
+function generateCompletion(shell: string): void {
+  const commands = SHELL_COMMANDS.join(' ');
+
+  switch (shell) {
+    case 'bash':
+      console.log(
+        [
+          '# SyncVault bash completion',
+          '_syncvault() {',
+          '  local cur prev words cword',
+          '  _init_completion 2>/dev/null || {',
+          '    words=("${COMP_WORDS[@]}")',
+          '    cword=$COMP_CWORD',
+          '    cur="${words[$cword]}"',
+          '    prev="${words[$((cword-1))]}"',
+          '  }',
+          `  local commands="${commands}"`,
+          '  case "$prev" in',
+          '    service) COMPREPLY=($(compgen -W "start stop status" -- "$cur")) ; return ;;',
+          '    completion) COMPREPLY=($(compgen -W "bash zsh powershell" -- "$cur")) ; return ;;',
+          '  esac',
+          '  COMPREPLY=($(compgen -W "$commands" -- "$cur"))',
+          '}',
+          'complete -F _syncvault syncvault',
+        ].join('\n'),
+      );
+      break;
+
+    case 'zsh':
+      console.log(
+        [
+          '# SyncVault zsh completion',
+          '_syncvault() {',
+          '  local state',
+          "  _arguments '1:command:->command'",
+          '  case $state in',
+          '    command)',
+          '      local commands',
+          '      commands=(',
+          "        'list:List all configured jobs'",
+          "        'run:Trigger a job run'",
+          "        'status:Show service status'",
+          "        'logs:Show recent logs'",
+          "        'service:Manage Windows service'",
+          "        'export:Export jobs as JSON'",
+          "        'import:Import jobs from a JSON file'",
+          "        'completion:Output shell completion script'",
+          '      )',
+          "      _describe 'commands' commands",
+          '    ;;',
+          '  esac',
+          '}',
+          'compdef _syncvault syncvault',
+        ].join('\n'),
+      );
+      break;
+
+    case 'powershell':
+      console.log(
+        [
+          '# SyncVault PowerShell completion',
+          "Register-ArgumentCompleter -Native -CommandName @('syncvault') -ScriptBlock {",
+          '  param($wordToComplete, $commandAst, $cursorPosition)',
+          `  $commands = @('${SHELL_COMMANDS.join("', '")}')`,
+          '  $commands | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {',
+          '    [System.Management.Automation.CompletionResult]::new($_, $_, \'ParameterValue\', $_)',
+          '  }',
+          '}',
+        ].join('\n'),
+      );
+      break;
+
+    default:
+      console.error(
+        chalk.red(`Unsupported shell: '${shell}'. Supported shells: bash, zsh, powershell`),
+      );
+      process.exit(EXIT_ERROR);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Program
 // ---------------------------------------------------------------------------
 
@@ -479,6 +574,14 @@ export function createProgram(): Command {
     .argument('<file>', 'Path to JSON file containing jobs')
     .action(async (file: string) => {
       await importJobs(file);
+    });
+
+  program
+    .command('completion')
+    .description('Output shell completion script')
+    .argument('<shell>', 'Shell type: bash, zsh, or powershell')
+    .action((shell: string) => {
+      generateCompletion(shell);
     });
 
   return program;
