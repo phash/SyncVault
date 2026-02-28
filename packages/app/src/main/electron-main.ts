@@ -7,6 +7,7 @@ import { setupAutoUpdater } from './auto-updater.js';
 import { setupDeepLinks } from './deep-links.js';
 
 let mainWindow: BrowserWindow | null = null;
+let isQuitting = false;
 
 const serviceManager = new ServiceManager();
 const trayManager = new TrayManager();
@@ -67,6 +68,19 @@ function createWindow(): void {
     setupAutoUpdater(mainWindow);
   }
 
+  // Minimize → hide to tray instead of minimizing to taskbar
+  mainWindow.on('minimize', () => {
+    mainWindow?.hide();
+  });
+
+  // Close button → hide to tray; only truly close when isQuitting
+  mainWindow.on('close', (event: { preventDefault: () => void }) => {
+    if (!isQuitting) {
+      event.preventDefault();
+      mainWindow?.hide();
+    }
+  });
+
   mainWindow.on('closed', () => {
     removeIpcHandlers();
     mainWindow = null;
@@ -84,7 +98,7 @@ if (!gotLock) {
 } else {
   app.on('second-instance', (_event, _argv) => {
     if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
+      if (!mainWindow.isVisible()) mainWindow.show();
       mainWindow.focus();
     }
   });
@@ -111,6 +125,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  isQuitting = true;
   serviceManager.disconnect();
   trayManager.destroy();
 });

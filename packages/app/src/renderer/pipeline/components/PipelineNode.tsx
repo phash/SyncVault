@@ -5,11 +5,23 @@
 // connection handles, and configuration status badge.
 // ---------------------------------------------------------------------------
 
-import React, { memo } from 'react';
+import React, { createContext, memo, useContext } from 'react';
 import { Handle, Position } from '@xyflow/react';
 import type { NodeProps } from '@xyflow/react';
 import { useTranslation } from 'react-i18next';
 import type { PipelineNodeData } from '../types.js';
+
+/** Context providing pipeline-editor actions to custom node components. */
+export interface PipelineEditorContextValue {
+  onDeleteNode: (nodeId: string) => void;
+  /** Node IDs whose handles have no connected edges (shown with warning color). */
+  unconnectedNodeIds: Set<string>;
+}
+
+export const PipelineEditorContext = createContext<PipelineEditorContextValue>({
+  onDeleteNode: () => undefined,
+  unconnectedNodeIds: new Set(),
+});
 
 /** SVG icons for pipeline nodes. */
 function NodeIcon({ name }: { name: string }): React.JSX.Element {
@@ -113,6 +125,7 @@ function NodeIcon({ name }: { name: string }): React.JSX.Element {
 /** Returns the most relevant human-readable config summary for a node (path, host, etc.). */
 function getPrimaryConfigValue(data: PipelineNodeData): string {
   const { config } = data;
+  if (!config) return '';
   if (typeof config['path'] === 'string' && config['path']) return config['path'];
   if (typeof config['destPath'] === 'string' && config['destPath']) return config['destPath'];
   if (typeof config['host'] === 'string' && config['host']) {
@@ -136,21 +149,27 @@ function categoryClass(category: string): string {
   }
 }
 
-function PipelineNodeComponent({ data, selected }: NodeProps): React.JSX.Element {
+function PipelineNodeComponent({ id, data, selected }: NodeProps): React.JSX.Element {
   const { t } = useTranslation();
+  const { onDeleteNode, unconnectedNodeIds } = useContext(PipelineEditorContext);
   const nodeData = data as unknown as PipelineNodeData;
   const { category, label, icon, isConfigured } = nodeData;
+  const isUnconnected = unconnectedNodeIds.has(id);
 
   return (
     <div
-      className={`sv-pipeline-node ${categoryClass(category)}${selected ? ' sv-pipeline-node--selected' : ''}`}
+      className={`sv-pipeline-node ${categoryClass(category)}${selected ? ' sv-pipeline-node--selected' : ''}${isUnconnected ? ' sv-pipeline-node--unconnected' : ''}`}
       role="button"
       tabIndex={0}
       aria-label={`${t(label)} — ${category}`}
     >
       {/* Input handle (not on source nodes) */}
       {category !== 'source' && (
-        <Handle type="target" position={Position.Left} className="sv-pipeline-node__handle" />
+        <Handle
+          type="target"
+          position={Position.Left}
+          className={`sv-pipeline-node__handle${isUnconnected ? ' sv-pipeline-node__handle--warn' : ''}`}
+        />
       )}
 
       {/* Node header */}
@@ -176,6 +195,26 @@ function PipelineNodeComponent({ data, selected }: NodeProps): React.JSX.Element
             &#10003;
           </span>
         )}
+        {/* Delete button — visible on hover/selection */}
+        <button
+          type="button"
+          className="sv-pipeline-node__delete"
+          aria-label={t('pipeline.deleteNode')}
+          title={t('pipeline.deleteNode')}
+          onClick={(e) => {
+            e.stopPropagation();
+            onDeleteNode(id);
+          }}
+        >
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+            <path
+              d="M2 2l8 8M10 2l-8 8"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+            />
+          </svg>
+        </button>
       </div>
 
       {/* Category label */}
@@ -190,7 +229,11 @@ function PipelineNodeComponent({ data, selected }: NodeProps): React.JSX.Element
 
       {/* Output handle (not on destination nodes) */}
       {category !== 'destination' && (
-        <Handle type="source" position={Position.Right} className="sv-pipeline-node__handle" />
+        <Handle
+          type="source"
+          position={Position.Right}
+          className={`sv-pipeline-node__handle${isUnconnected ? ' sv-pipeline-node__handle--warn' : ''}`}
+        />
       )}
     </div>
   );

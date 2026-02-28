@@ -63,7 +63,7 @@ function formatDate(ts: number | null): string {
 export function DashboardPage(): React.JSX.Element {
   const { t } = useTranslation();
   const api = useServiceApi();
-  const { isConnected, lastEvent } = useWebSocket();
+  const { isConnected, lastEvent, jobProgress } = useWebSocket();
   const { navigate } = useNavigation();
 
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -168,6 +168,69 @@ export function DashboardPage(): React.JSX.Element {
           </div>
         )}
       </div>
+
+      {/* ── Running Jobs ──────────────────────────────────────── */}
+      {jobProgress.size > 0 && (
+        <div className="sv-section-card sv-section-card--running" aria-live="polite">
+          <div className="sv-section-card__header">
+            <h3 className="sv-section-card__title">
+              <span
+                className="sv-status-dot__indicator sv-status-dot--running"
+                aria-hidden="true"
+              />
+              {t('dashboard.runningJobs')}
+            </h3>
+          </div>
+          <ul className="sv-running-jobs" aria-label={t('dashboard.runningJobs')}>
+            {Array.from(jobProgress.values()).map((progress) => {
+              const job = runs
+                .map((r) => jobs.find((j) => j.id === r.jobId))
+                .find((j) => j !== undefined);
+              const jobName = runs.find((r) => r.id === progress.runId)
+                ? (jobs.find((j) => j.id === runs.find((r) => r.id === progress.runId)?.jobId)
+                    ?.name ?? t('common.unknown'))
+                : (job?.name ?? t('common.unknown'));
+              const pct =
+                progress.filesTotal > 0
+                  ? Math.round((progress.filesCopied / progress.filesTotal) * 100)
+                  : 0;
+              const bytesMb = (progress.bytesCopied / (1024 * 1024)).toFixed(1);
+              const totalMb = (progress.bytesTotal / (1024 * 1024)).toFixed(1);
+              return (
+                <li key={progress.runId} className="sv-running-job">
+                  <div className="sv-running-job__header">
+                    <span className="sv-running-job__name">{jobName}</span>
+                    <span className="sv-running-job__pct">{pct}%</span>
+                  </div>
+                  <div
+                    className="sv-running-job__bar"
+                    role="progressbar"
+                    aria-valuenow={pct}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-label={`${jobName}: ${pct}%`}
+                  >
+                    <div className="sv-running-job__bar-fill" style={{ width: `${pct}%` }} />
+                  </div>
+                  <div className="sv-running-job__stats">
+                    <span className="sv-running-job__files">
+                      {progress.filesCopied} / {progress.filesTotal} {t('dashboard.runningFiles')}
+                    </span>
+                    <span className="sv-running-job__bytes">
+                      {bytesMb} / {totalMb} MB
+                    </span>
+                  </div>
+                  {progress.currentFile && (
+                    <div className="sv-running-job__current" title={progress.currentFile}>
+                      {progress.currentFile}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
 
       {/* ── Stats Cards ────────────────────────────────────────── */}
       <div className="sv-stats-grid" role="list" aria-label={t('dashboard.stats')}>

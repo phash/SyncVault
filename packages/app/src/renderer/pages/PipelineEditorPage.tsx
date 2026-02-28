@@ -28,6 +28,7 @@ import {
   PipelineToolbar,
   NodeConfigPanel,
   SuggestionPopup,
+  PipelineEditorContext,
 } from '../pipeline/components/index.js';
 import {
   compilePipeline,
@@ -99,6 +100,10 @@ function PipelineEditorInner(): React.JSX.Element {
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   /** ID of a node that was just added but not yet confirmed via the config panel. */
   const [pendingNodeId, setPendingNodeId] = useState<string | null>(null);
+  /** ID of node pending deletion confirmation. */
+  const [deleteConfirmNodeId, setDeleteConfirmNodeId] = useState<string | null>(null);
+  /** Whether the pipeline has unsaved changes. */
+  const [isDirty, setIsDirty] = useState(false);
 
   // Load existing job for editing
   useEffect(() => {
@@ -165,6 +170,7 @@ function PipelineEditorInner(): React.JSX.Element {
       setEdges((eds) =>
         addEdge({ ...connection, type: 'pipelineEdge', data: { condition: 'always' } }, eds),
       );
+      setIsDirty(true);
     },
     [setEdges],
   );
@@ -278,6 +284,7 @@ function PipelineEditorInner(): React.JSX.Element {
         setSelectedNodeId(nodeId);
         setPendingNodeId(nodeId);
       }
+      setIsDirty(true);
     },
     [nodes, showSuggestion, setNodes, setEdges],
   );
@@ -313,6 +320,7 @@ function PipelineEditorInner(): React.JSX.Element {
       );
       // Node is now confirmed — clear pending state
       setPendingNodeId((prev) => (prev === nodeId ? null : prev));
+      setIsDirty(true);
     },
     [setNodes],
   );
@@ -351,6 +359,7 @@ function PipelineEditorInner(): React.JSX.Element {
           await api.createJob(payload);
         }
       }
+      setIsDirty(false);
       navigate('jobs');
     } catch {
       // Error handling — stay on page
@@ -384,6 +393,42 @@ function PipelineEditorInner(): React.JSX.Element {
     setSelectedNodeId(null);
   }, [pendingNodeId, setNodes, setEdges]);
 
+  // Request deletion of a node (shows confirmation)
+  const handleDeleteNodeRequest = useCallback((nodeId: string) => {
+    setDeleteConfirmNodeId(nodeId);
+  }, []);
+
+  // Confirmed deletion
+  const handleDeleteNodeConfirm = useCallback(() => {
+    if (!deleteConfirmNodeId) return;
+    const id = deleteConfirmNodeId;
+    setNodes((nds) => nds.filter((n) => n.id !== id));
+    setEdges((eds) => eds.filter((e) => e.source !== id && e.target !== id));
+    if (selectedNodeId === id) setSelectedNodeId(null);
+    setDeleteConfirmNodeId(null);
+    setIsDirty(true);
+  }, [deleteConfirmNodeId, selectedNodeId, setNodes, setEdges]);
+
+  // Compute which real nodes have at least one handle with no connected edge
+  const unconnectedNodeIds = useMemo<Set<string>>(() => {
+    const realNodes = nodes.filter((n) => n.type !== 'addNode');
+    const result = new Set<string>();
+    for (const n of realNodes) {
+      const d = n.data as PipelineNodeData;
+      const hasIncoming = d.category !== 'source';
+      const hasOutgoing = d.category !== 'destination';
+      if (hasIncoming && !edges.some((e) => e.target === n.id)) result.add(n.id);
+      if (hasOutgoing && !edges.some((e) => e.source === n.id)) result.add(n.id);
+    }
+    return result;
+  }, [nodes, edges]);
+
+  // Context value for child node components
+  const editorContextValue = useMemo(
+    () => ({ onDeleteNode: handleDeleteNodeRequest, unconnectedNodeIds }),
+    [handleDeleteNodeRequest, unconnectedNodeIds],
+  );
+
   // Selected node data for config panel
   const selectedNode = selectedNodeId ? nodes.find((n) => n.id === selectedNodeId) : undefined;
 
@@ -402,7 +447,10 @@ function PipelineEditorInner(): React.JSX.Element {
     <div className="sv-page sv-pipeline-editor" data-testid="pipeline-editor">
       <PipelineToolbar
         name={metadata.name}
-        onNameChange={(name) => setMetadata((m) => ({ ...m, name }))}
+        onNameChange={(name) => {
+          setMetadata((m) => ({ ...m, name }));
+          setIsDirty(true);
+        }}
         onSave={() => {
           void handleSave();
         }}
@@ -416,6 +464,7 @@ function PipelineEditorInner(): React.JSX.Element {
         }
         isSaving={isSaving}
         isEditing={isEditing}
+        isDirty={isDirty}
         hasErrors={
           validationErrors.length > 0 &&
           metadata.name.trim() !== '' &&
@@ -436,29 +485,71 @@ function PipelineEditorInner(): React.JSX.Element {
       </div>
 
       <div className="sv-canvas" data-testid="pipeline-canvas">
-        <ReactFlow
-          nodes={nodes}
-          edges={edges}
-          onNodesChange={onNodesChange}
-          onEdgesChange={onEdgesChange}
-          onConnect={onConnect}
-          onNodeClick={onNodeClick}
-          onEdgeClick={onEdgeClick}
-          nodeTypes={nodeTypes}
-          edgeTypes={edgeTypes}
-          fitView
-          fitViewOptions={{ padding: 0.3 }}
-          proOptions={{ hideAttribution: true }}
-          deleteKeyCode="Delete"
-        >
-          <Background
-            variant={BackgroundVariant.Dots}
-            gap={20}
-            size={1}
-            color="var(--sv-canvas-dot, rgba(255,255,255,0.06))"
-          />
-        </ReactFlow>
+        <PipelineEditorContext.Provider value={editorContextValue}>
+          <ReactFlow
+            nodes={nodes}
+            edges={edges}
+            onNodesChange={onNodesChange}
+            onEdgesChange={onEdgesChange}
+            onConnect={onConnect}
+            onNodeClick={onNodeClick}
+            onEdgeClick={onEdgeClick}
+            nodeTypes={nodeTypes}
+            edgeTypes={edgeTypes}
+            fitView
+            fitViewOptions={{ padding: 0.3 }}
+            proOptions={{ hideAttribution: true }}
+            deleteKeyCode="Delete"
+          >
+            <Background
+              variant={BackgroundVariant.Dots}
+              gap={20}
+              size={1}
+              color="var(--sv-canvas-dot, rgba(255,255,255,0.06))"
+            />
+          </ReactFlow>
+        </PipelineEditorContext.Provider>
       </div>
+
+      {/* Delete confirmation dialog */}
+      {deleteConfirmNodeId && (
+        <div
+          className="sv-confirm-dialog"
+          role="alertdialog"
+          aria-labelledby="sv-confirm-title"
+          aria-describedby="sv-confirm-desc"
+        >
+          <div
+            className="sv-confirm-dialog__backdrop"
+            onClick={() => setDeleteConfirmNodeId(null)}
+            aria-hidden="true"
+          />
+          <div className="sv-confirm-dialog__box">
+            <h4 id="sv-confirm-title" className="sv-confirm-dialog__title">
+              {t('pipeline.deleteNodeTitle')}
+            </h4>
+            <p id="sv-confirm-desc" className="sv-confirm-dialog__desc">
+              {t('pipeline.deleteNodeDesc')}
+            </p>
+            <div className="sv-confirm-dialog__actions">
+              <button
+                type="button"
+                className="sv-btn sv-btn--ghost"
+                onClick={() => setDeleteConfirmNodeId(null)}
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                className="sv-btn sv-btn--danger"
+                onClick={handleDeleteNodeConfirm}
+              >
+                {t('common.delete')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Suggestion popup */}
       {showSuggestion && (

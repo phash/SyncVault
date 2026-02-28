@@ -18,6 +18,19 @@ export interface PipelineToolbarProps {
   hasErrors?: boolean;
 }
 
+export interface PipelineToolbarProps {
+  name: string;
+  onNameChange: (name: string) => void;
+  onSave: () => void;
+  onCancel: () => void;
+  onRun?: () => void;
+  isSaving?: boolean;
+  isEditing?: boolean;
+  hasErrors?: boolean;
+  /** Whether there are unsaved changes: shows "Cancel" instead of "Close" and reveals the Save button. */
+  isDirty?: boolean;
+}
+
 export function PipelineToolbar({
   name,
   onNameChange,
@@ -27,6 +40,7 @@ export function PipelineToolbar({
   isSaving = false,
   isEditing = false,
   hasErrors = false,
+  isDirty = false,
 }: PipelineToolbarProps): React.JSX.Element {
   const { t } = useTranslation();
 
@@ -49,8 +63,9 @@ export function PipelineToolbar({
 
       {/* Actions */}
       <div className="sv-pipeline-toolbar__actions">
+        {/* Close when no changes; Cancel when dirty */}
         <button type="button" className="sv-btn sv-btn--ghost" onClick={onCancel}>
-          {t('pipeline.cancel')}
+          {isDirty ? t('pipeline.cancel') : t('pipeline.close')}
         </button>
 
         {isEditing && onRun && (
@@ -74,15 +89,18 @@ export function PipelineToolbar({
           </button>
         )}
 
-        <button
-          type="button"
-          className="sv-btn sv-btn--primary"
-          onClick={onSave}
-          disabled={isSaving || hasErrors}
-        >
-          {isSaving ? <span className="sv-spinner" aria-hidden="true" /> : null}
-          {t('pipeline.save')}
-        </button>
+        {/* Save only visible when there are unsaved changes */}
+        {isDirty && (
+          <button
+            type="button"
+            className="sv-btn sv-btn--primary"
+            onClick={onSave}
+            disabled={isSaving || hasErrors}
+          >
+            {isSaving ? <span className="sv-spinner" aria-hidden="true" /> : null}
+            {t('pipeline.save')}
+          </button>
+        )}
       </div>
     </div>
   );
