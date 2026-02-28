@@ -53,7 +53,6 @@ export function registerIpcHandlers(
 
   ipcMain.handle('dialog:openDirectory', async (event: IpcMainInvokeEvent) => {
     const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
-    win.focus();
     const result = await dialog.showOpenDialog(win, {
       properties: ['openDirectory'],
     });

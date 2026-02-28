@@ -87,9 +87,9 @@ describe('PipelineEditorPage', () => {
     expect(screen.getByTestId('pipeline-canvas')).toBeInTheDocument();
   });
 
-  it('shows "Add source" FAB button', () => {
+  it('shows "Add folder" FAB button', () => {
     renderWithProviders();
-    expect(screen.getByRole('button', { name: /Quelle hinzufügen/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Ordner hinzufügen/i })).toBeInTheDocument();
   });
 
   it('shows "Add action" FAB button', () => {
@@ -97,11 +97,10 @@ describe('PipelineEditorPage', () => {
     expect(screen.getByRole('button', { name: /Aktion hinzufügen/i })).toBeInTheDocument();
   });
 
-  it('"Add action" button opens suggestion popup when clicked', async () => {
+  it('"Add folder" button opens suggestion popup when clicked', async () => {
     renderWithProviders();
-    const addActionBtn = screen.getByRole('button', { name: /Aktion hinzufügen/i });
-    fireEvent.click(addActionBtn);
-    // Suggestion popup should appear after click
+    const addFolderBtn = screen.getByRole('button', { name: /Ordner hinzufügen/i });
+    fireEvent.click(addFolderBtn);
     await waitFor(() => {
       expect(document.querySelector('.sv-suggestion-popup')).toBeInTheDocument();
     });

@@ -673,9 +673,18 @@
 .sv-input-with-browse__btn {
   flex-shrink: 0;
   padding: var(--sv-space-2) var(--sv-space-3);
+  min-height: 38px;
   border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius-sm);
+  background: var(--sv-surface-elevated);
+  color: var(--sv-text-primary);
   font-size: var(--sv-font-size-sm);
+  cursor: pointer;
+}
+
+.sv-input-with-browse__btn:hover {
+  background: var(--sv-surface-sunken);
+  border-color: var(--sv-border-interactive);
 }
 
 .sv-select {
@@ -2324,34 +2333,37 @@
 /* ── Add-source / FAB buttons ── */
 
 .sv-pipeline-editor__add-source {
-  position: absolute;
-  top: var(--sv-space-3);
-  left: var(--sv-space-3);
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   gap: var(--sv-space-2);
-  z-index: 10;
+  padding: var(--sv-space-2) var(--sv-space-3);
+  border-bottom: 1px solid var(--sv-border-subtle);
+  background: var(--sv-surface-base);
+  flex-shrink: 0;
 }
 
 .sv-pipeline-editor__fab {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: var(--sv-space-2);
-  padding: var(--sv-space-2) var(--sv-space-3);
-  border-radius: var(--sv-radius-md);
+  padding: var(--sv-space-1) var(--sv-space-3);
+  border-radius: var(--sv-radius-sm);
+  border: 1px solid var(--sv-border-default);
   background: var(--sv-surface-elevated);
-  box-shadow: var(--sv-shadow-sm);
-  transition:
-    box-shadow var(--sv-duration-fast) ease,
-    background var(--sv-duration-fast) ease;
+  box-shadow: var(--sv-shadow-xs);
   color: var(--sv-text-primary);
   font-size: var(--sv-font-size-sm);
   white-space: nowrap;
+  cursor: pointer;
+  transition:
+    box-shadow var(--sv-duration-fast) ease,
+    background var(--sv-duration-fast) ease;
 }
 
 .sv-pipeline-editor__fab:hover:not(:disabled) {
-  background: var(--sv-surface-card-hover);
-  box-shadow: var(--sv-shadow-md);
+  background: var(--sv-surface-sunken);
+  box-shadow: var(--sv-shadow-sm);
+  border-color: var(--sv-border-interactive);
 }
 
 /* ── Canvas ── */
@@ -2852,6 +2864,19 @@
 .sv-node-config-panel__browse {
   flex-shrink: 0;
   white-space: nowrap;
+  padding: var(--sv-space-1) var(--sv-space-3);
+  min-height: 34px;
+  border: 1px solid var(--sv-border-default);
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-surface-elevated);
+  color: var(--sv-text-primary);
+  font-size: var(--sv-font-size-sm);
+  cursor: pointer;
+}
+
+.sv-node-config-panel__browse:hover {
+  background: var(--sv-surface-sunken);
+  border-color: var(--sv-border-interactive);
 }
 
 /* ── Advanced (collapsible) section ── */
