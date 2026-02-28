@@ -253,7 +253,8 @@ describe('SettingsPage', () => {
     fireEvent.click(notifTab);
 
     // Desktop notifications checkbox should be visible
-    expect(screen.getByText(/Desktop-Benachrichtigungen/i)).toBeInTheDocument();
+    const desktopNotifMatches = screen.getAllByText(/Desktop-Benachrichtigungen/i);
+    expect(desktopNotifMatches.length).toBeGreaterThanOrEqual(1);
 
     // Email config fields should be visible since enableEmail is true
     expect(screen.getByLabelText(/SMTP-Host/i)).toBeInTheDocument();

@@ -16,17 +16,17 @@ describe('Titlebar', () => {
 
     it('should render the minimize button', () => {
       render(<Titlebar />);
-      expect(screen.getByRole('button', { name: 'Minimize window' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Minimieren' })).toBeInTheDocument();
     });
 
     it('should render the maximize button', () => {
       render(<Titlebar />);
-      expect(screen.getByRole('button', { name: 'Maximize window' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Maximieren' })).toBeInTheDocument();
     });
 
     it('should render the close button', () => {
       render(<Titlebar />);
-      expect(screen.getByRole('button', { name: 'Close window' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Schließen' })).toBeInTheDocument();
     });
   });
 

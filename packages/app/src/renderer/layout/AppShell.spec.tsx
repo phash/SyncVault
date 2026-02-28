@@ -44,21 +44,25 @@ describe('AppShell', () => {
     });
 
     it('should render children inside the main area', () => {
-      render(<AppShell><div data-testid="child">Hello</div></AppShell>);
+      render(
+        <AppShell>
+          <div data-testid="child">Hello</div>
+        </AppShell>,
+      );
       const main = screen.getByRole('main');
       expect(main).toContainElement(screen.getByTestId('child'));
     });
 
     it('should render the skip-to-content link', () => {
       render(<AppShell>Content</AppShell>);
-      expect(screen.getByRole('link', { name: 'Skip to content' })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Zum Inhalt springen' })).toBeInTheDocument();
     });
   });
 
   describe('accessibility', () => {
     it('should have main landmark with aria-label', () => {
       render(<AppShell>Content</AppShell>);
-      expect(screen.getByRole('main', { name: 'Page content' })).toBeInTheDocument();
+      expect(screen.getByRole('main', { name: 'Seiteninhalt' })).toBeInTheDocument();
     });
 
     it('should have id="sv-main-content" on the main element for skip link', () => {
@@ -68,7 +72,7 @@ describe('AppShell', () => {
 
     it('should have skip link pointing to main content', () => {
       render(<AppShell>Content</AppShell>);
-      const skipLink = screen.getByRole('link', { name: 'Skip to content' });
+      const skipLink = screen.getByRole('link', { name: 'Zum Inhalt springen' });
       expect(skipLink).toHaveAttribute('href', '#sv-main-content');
     });
   });
@@ -106,7 +110,7 @@ describe('AppShell', () => {
 
     it('should pass activePage to the sidebar', () => {
       render(<AppShell activePage="settings">Content</AppShell>);
-      const settingsBtn = screen.getByRole('button', { name: /Settings/ });
+      const settingsBtn = screen.getByRole('button', { name: /Einstellungen/ });
       expect(settingsBtn).toHaveAttribute('aria-current', 'page');
     });
 

@@ -1,12 +1,12 @@
 // ---------------------------------------------------------------------------
-// SyncVault — Settings Page
-// ---------------------------------------------------------------------------
-// Sections: General, Service, Notifications, About
+// SyncVault — Settings Page (Redesigned with Tabs)
 // ---------------------------------------------------------------------------
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useServiceApi } from '../hooks/useServiceApi.js';
+import { Tabs } from '../components/ui/Tabs.js';
+import type { TabItem } from '../components/ui/Tabs.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -24,12 +24,11 @@ export function SettingsPage(): React.JSX.Element {
   const { t, i18n } = useTranslation();
   const api = useServiceApi();
 
-  // -- State ----------------------------------------------------------------
-
   const [activeSection, setActiveSection] = useState<SettingsSection>('general');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState(false);
 
   // Settings values
   const [language, setLanguage] = useState<string>(i18n.language);
@@ -44,7 +43,7 @@ export function SettingsPage(): React.JSX.Element {
   const [smtpPassword, setSmtpPassword] = useState('');
   const [emailRecipient, setEmailRecipient] = useState('');
 
-  // -- Load settings --------------------------------------------------------
+  // -- Load -----------------------------------------------------------------
 
   const loadSettings = useCallback(async () => {
     setLoading(true);
@@ -71,22 +70,23 @@ export function SettingsPage(): React.JSX.Element {
     void loadSettings();
   }, [loadSettings]);
 
-  // -- Check service status -------------------------------------------------
-
   useEffect(() => {
-    // Use the preload API if available, otherwise try fetch
     if (window.syncvault?.service) {
-      void window.syncvault.service.getStatus().then(setServiceStatus).catch(() => {
-        setServiceStatus('unknown');
-      });
+      void window.syncvault.service
+        .getStatus()
+        .then(setServiceStatus)
+        .catch(() => {
+          setServiceStatus('unknown');
+        });
     }
   }, []);
 
-  // -- Save settings --------------------------------------------------------
+  // -- Save -----------------------------------------------------------------
 
   const handleSave = useCallback(async () => {
     setSaving(true);
     setSaveMessage(null);
+    setSaveError(false);
     try {
       await api.updateSettings({
         language,
@@ -100,15 +100,14 @@ export function SettingsPage(): React.JSX.Element {
         smtpPassword,
         emailRecipient,
       });
-
-      // Apply language change immediately
       if (language !== i18n.language) {
         await i18n.changeLanguage(language);
       }
-
       setSaveMessage(t('settings.saved'));
+      setSaveError(false);
     } catch {
       setSaveMessage(t('settings.saveError'));
+      setSaveError(true);
     } finally {
       setSaving(false);
     }
@@ -143,7 +142,7 @@ export function SettingsPage(): React.JSX.Element {
     );
   }
 
-  const sections: { key: SettingsSection; label: string }[] = [
+  const tabs: TabItem[] = [
     { key: 'general', label: t('settings.general') },
     { key: 'service', label: t('settings.service') },
     { key: 'notifications', label: t('settings.notifications') },
@@ -152,49 +151,34 @@ export function SettingsPage(): React.JSX.Element {
 
   return (
     <section className="sv-page sv-page--settings" data-testid="page-settings">
-      <h2 className="sv-page__title">{t('settings.title')}</h2>
+      {/* Page header */}
+      <div className="sv-page-header">
+        <div>
+          <h2 className="sv-page__title">{t('settings.title')}</h2>
+          <p className="sv-page__subtitle">{t('settings.subtitle')}</p>
+        </div>
+      </div>
 
-      <div className="sv-settings-layout">
-        {/* ── Section tabs ───────────────────────────────────────────── */}
-        <nav className="sv-settings-nav" aria-label={t('settings.title')}>
-          <ul className="sv-settings-nav__list" role="tablist">
-            {sections.map((sec) => (
-              <li key={sec.key} role="presentation">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeSection === sec.key}
-                  aria-controls={`settings-panel-${sec.key}`}
-                  id={`settings-tab-${sec.key}`}
-                  className={`sv-settings-nav__item ${activeSection === sec.key ? 'sv-settings-nav__item--active' : ''}`}
-                  onClick={() => setActiveSection(sec.key)}
-                >
-                  {sec.label}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </nav>
-
-        {/* ── Section content ────────────────────────────────────────── */}
-        <div className="sv-settings-content">
-          {/* ── General ─────────────────────────────────────────────── */}
-          <div
-            id="settings-panel-general"
-            role="tabpanel"
-            aria-labelledby="settings-tab-general"
-            hidden={activeSection !== 'general'}
-          >
-            <h3 className="sv-section__title">{t('settings.general')}</h3>
+      {/* Tabs */}
+      <Tabs
+        tabs={tabs}
+        activeTab={activeSection}
+        onTabChange={(key) => setActiveSection(key as SettingsSection)}
+        idPrefix="settings"
+      >
+        {/* ── General ──────────────────────────────────────────── */}
+        {activeSection === 'general' && (
+          <div className="sv-section-card">
+            <h3 className="sv-section-card__title">{t('settings.general')}</h3>
 
             <div className="sv-form-group">
               <label htmlFor="settings-language" className="sv-label">
                 {t('settings.language')}
               </label>
-              {/* TODO: replace with <Select> from design system */}
               <select
                 id="settings-language"
                 className="sv-select"
+                style={{ maxWidth: 240 }}
                 value={language}
                 onChange={(e) => setLanguage(e.target.value)}
               >
@@ -205,58 +189,80 @@ export function SettingsPage(): React.JSX.Element {
 
             <div className="sv-form-group" role="radiogroup" aria-label={t('settings.theme')}>
               <span className="sv-label">{t('settings.theme')}</span>
-              {(['light', 'dark', 'system'] as const).map((themeOption) => (
-                <label key={themeOption} className="sv-radio-label">
-                  <input
-                    type="radio"
-                    name="theme"
-                    value={themeOption}
-                    checked={theme === themeOption}
-                    onChange={() => setTheme(themeOption)}
-                  />
-                  <span>{t(`settings.theme${themeOption.charAt(0).toUpperCase() + themeOption.slice(1)}`)}</span>
-                </label>
-              ))}
+              <div
+                className="sv-radio-group sv-radio-group--horizontal"
+                style={{ marginTop: 'var(--sv-space-2)' }}
+              >
+                {(['light', 'dark', 'system'] as const).map((themeOption) => (
+                  <label key={themeOption} className="sv-radio-label">
+                    <input
+                      type="radio"
+                      name="theme"
+                      value={themeOption}
+                      checked={theme === themeOption}
+                      onChange={() => setTheme(themeOption)}
+                    />
+                    <span>
+                      {t(
+                        `settings.theme${themeOption.charAt(0).toUpperCase() + themeOption.slice(1)}`,
+                      )}
+                    </span>
+                  </label>
+                ))}
+              </div>
             </div>
           </div>
+        )}
 
-          {/* ── Service ─────────────────────────────────────────────── */}
-          <div
-            id="settings-panel-service"
-            role="tabpanel"
-            aria-labelledby="settings-tab-service"
-            hidden={activeSection !== 'service'}
-          >
-            <h3 className="sv-section__title">{t('settings.service')}</h3>
+        {/* ── Service ───────────────────────────────────────────── */}
+        {activeSection === 'service' && (
+          <div className="sv-section-card">
+            <h3 className="sv-section-card__title">{t('settings.service')}</h3>
 
             <div className="sv-form-group">
               <span className="sv-label">{t('settings.serviceStatus')}</span>
-              <span
-                className={`sv-service-badge sv-service-badge--${serviceStatus}`}
-                role="status"
-              >
-                {serviceStatus === 'running' && `\u2713 ${t('settings.serviceRunning')}`}
-                {serviceStatus === 'stopped' && `\u25CB ${t('settings.serviceStopped')}`}
-                {serviceStatus === 'error' && `\u2717 ${t('settings.serviceError')}`}
-                {serviceStatus === 'unknown' && t('common.unknown')}
-              </span>
-            </div>
-
-            <div className="sv-form-group sv-btn-group">
-              {/* TODO: replace with <Button> from design system */}
-              <button type="button" className="sv-btn sv-btn--secondary" aria-label={t('settings.startService')}>
-                {t('settings.startService')}
-              </button>
-              <button type="button" className="sv-btn sv-btn--secondary" aria-label={t('settings.stopService')}>
-                {t('settings.stopService')}
-              </button>
-              <button type="button" className="sv-btn sv-btn--secondary" aria-label={t('settings.restartService')}>
-                {t('settings.restartService')}
-              </button>
+              <div style={{ marginTop: 'var(--sv-space-2)' }}>
+                <span
+                  className={`sv-service-badge sv-service-badge--${serviceStatus}`}
+                  role="status"
+                  aria-live="polite"
+                >
+                  {serviceStatus === 'running' && `\u2713 ${t('settings.serviceRunning')}`}
+                  {serviceStatus === 'stopped' && `\u25CB ${t('settings.serviceStopped')}`}
+                  {serviceStatus === 'error' && `\u2717 ${t('settings.serviceError')}`}
+                  {serviceStatus === 'unknown' && t('common.unknown')}
+                </span>
+              </div>
             </div>
 
             <div className="sv-form-group">
-              {/* TODO: replace with <Checkbox> from design system */}
+              <span className="sv-label">{t('settings.serviceActions')}</span>
+              <div className="sv-btn-group" style={{ marginTop: 'var(--sv-space-2)' }}>
+                <button
+                  type="button"
+                  className="sv-btn sv-btn--secondary"
+                  aria-label={t('settings.startService')}
+                >
+                  {t('settings.startService')}
+                </button>
+                <button
+                  type="button"
+                  className="sv-btn sv-btn--secondary"
+                  aria-label={t('settings.stopService')}
+                >
+                  {t('settings.stopService')}
+                </button>
+                <button
+                  type="button"
+                  className="sv-btn sv-btn--secondary"
+                  aria-label={t('settings.restartService')}
+                >
+                  {t('settings.restartService')}
+                </button>
+              </div>
+            </div>
+
+            <div className="sv-form-group">
               <label className="sv-checkbox-label">
                 <input
                   type="checkbox"
@@ -265,17 +271,15 @@ export function SettingsPage(): React.JSX.Element {
                 />
                 <span>{t('settings.autostart')}</span>
               </label>
+              <p className="sv-help-text">{t('settings.autostartHint')}</p>
             </div>
           </div>
+        )}
 
-          {/* ── Notifications ───────────────────────────────────────── */}
-          <div
-            id="settings-panel-notifications"
-            role="tabpanel"
-            aria-labelledby="settings-tab-notifications"
-            hidden={activeSection !== 'notifications'}
-          >
-            <h3 className="sv-section__title">{t('settings.notifications')}</h3>
+        {/* ── Notifications ─────────────────────────────────────── */}
+        {activeSection === 'notifications' && (
+          <div className="sv-section-card">
+            <h3 className="sv-section-card__title">{t('settings.notifications')}</h3>
 
             <div className="sv-form-group">
               <label className="sv-checkbox-label">
@@ -286,6 +290,7 @@ export function SettingsPage(): React.JSX.Element {
                 />
                 <span>{t('settings.enableToast')}</span>
               </label>
+              <p className="sv-help-text">{t('settings.enableToastHint')}</p>
             </div>
 
             <div className="sv-form-group">
@@ -297,11 +302,17 @@ export function SettingsPage(): React.JSX.Element {
                 />
                 <span>{t('settings.enableEmail')}</span>
               </label>
+              <p className="sv-help-text">{t('settings.enableEmailHint')}</p>
             </div>
 
             {enableEmail && (
               <fieldset className="sv-email-config">
-                <legend className="sv-sr-only">{t('settings.enableEmail')}</legend>
+                <legend
+                  className="sv-label"
+                  style={{ marginBottom: 'var(--sv-space-3)', display: 'block' }}
+                >
+                  {t('settings.smtpConfig')}
+                </legend>
 
                 <div className="sv-form-row">
                   <div className="sv-form-group sv-form-group--grow">
@@ -314,6 +325,7 @@ export function SettingsPage(): React.JSX.Element {
                       className="sv-input"
                       value={smtpHost}
                       onChange={(e) => setSmtpHost(e.target.value)}
+                      placeholder="mail.example.com"
                     />
                   </div>
                   <div className="sv-form-group">
@@ -341,6 +353,7 @@ export function SettingsPage(): React.JSX.Element {
                       className="sv-input"
                       value={smtpUser}
                       onChange={(e) => setSmtpUser(e.target.value)}
+                      autoComplete="username"
                     />
                   </div>
                   <div className="sv-form-group sv-form-group--grow">
@@ -353,6 +366,7 @@ export function SettingsPage(): React.JSX.Element {
                       className="sv-input"
                       value={smtpPassword}
                       onChange={(e) => setSmtpPassword(e.target.value)}
+                      autoComplete="current-password"
                     />
                   </div>
                 </div>
@@ -365,8 +379,10 @@ export function SettingsPage(): React.JSX.Element {
                     id="email-recipient"
                     type="email"
                     className="sv-input"
+                    style={{ maxWidth: 320 }}
                     value={emailRecipient}
                     onChange={(e) => setEmailRecipient(e.target.value)}
+                    placeholder="you@example.com"
                   />
                 </div>
 
@@ -376,16 +392,12 @@ export function SettingsPage(): React.JSX.Element {
               </fieldset>
             )}
           </div>
+        )}
 
-          {/* ── About ───────────────────────────────────────────────── */}
-          <div
-            id="settings-panel-about"
-            role="tabpanel"
-            aria-labelledby="settings-tab-about"
-            hidden={activeSection !== 'about'}
-          >
-            <h3 className="sv-section__title">{t('settings.about')}</h3>
-
+        {/* ── About ────────────────────────────────────────────── */}
+        {activeSection === 'about' && (
+          <div className="sv-section-card">
+            <h3 className="sv-section-card__title">{t('settings.about')}</h3>
             <dl className="sv-about-list">
               <div className="sv-about-list__item">
                 <dt>{t('settings.version')}</dt>
@@ -394,11 +406,7 @@ export function SettingsPage(): React.JSX.Element {
               <div className="sv-about-list__item">
                 <dt>{t('settings.website')}</dt>
                 <dd>
-                  <a
-                    href="https://syncvault.app"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
+                  <a href="https://syncvault.app" target="_blank" rel="noopener noreferrer">
                     syncvault.app
                   </a>
                 </dd>
@@ -421,18 +429,21 @@ export function SettingsPage(): React.JSX.Element {
               </div>
             </dl>
           </div>
-        </div>
-      </div>
+        )}
+      </Tabs>
 
-      {/* ── Save bar ─────────────────────────────────────────────────── */}
+      {/* ── Save bar ─────────────────────────────────────────── */}
       {activeSection !== 'about' && (
         <div className="sv-save-bar">
           {saveMessage && (
-            <span className="sv-save-bar__message" role="status" aria-live="polite">
+            <span
+              className={`sv-save-bar__message${saveError ? ' sv-save-bar__message--error' : ''}`}
+              role="status"
+              aria-live="polite"
+            >
               {saveMessage}
             </span>
           )}
-          {/* TODO: replace with <Button> from design system */}
           <button
             type="button"
             className="sv-btn sv-btn--primary"
