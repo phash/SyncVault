@@ -2,12 +2,12 @@ import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Titlebar } from './Titlebar.js';
 import { Sidebar } from './Sidebar.js';
-import type { PageId } from './Sidebar.js';
+import type { Page } from '../context/NavigationContext.js';
 
 export interface AppShellProps {
   children: React.ReactNode;
-  activePage?: PageId;
-  onNavigate?: (page: PageId) => void;
+  activePage?: Page;
+  onNavigate?: (page: Page, params?: Record<string, string>) => void;
 }
 
 export function AppShell({

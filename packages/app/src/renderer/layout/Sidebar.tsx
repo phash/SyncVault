@@ -1,22 +1,15 @@
 import React, { useEffect, useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { Page } from '../context/NavigationContext.js';
 
-export type PageId =
-  | 'dashboard'
-  | 'jobs'
-  | 'job-editor'
-  | 'logs'
-  | 'settings'
-  | 'compare-view'
-  | 'undo'
-  | 'photo-sync'
-  | 'update';
+/** @deprecated Use Page from NavigationContext instead */
+export type PageId = Page;
 
 export interface SidebarProps {
   collapsed: boolean;
   onToggle: () => void;
-  activePage?: PageId;
-  onNavigate?: (page: PageId) => void;
+  activePage?: Page;
+  onNavigate?: (page: Page, params?: Record<string, string>) => void;
 }
 
 /** Breakpoint below which the sidebar auto-collapses. */

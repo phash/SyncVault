@@ -1,6 +1,6 @@
-import React, { useState, useCallback } from 'react';
+import React from 'react';
 import { AppShell } from './layout/AppShell.js';
-import type { PageId } from './layout/Sidebar.js';
+import { useNavigation } from './context/NavigationContext.js';
 import { DashboardPage } from './pages/DashboardPage.js';
 import { JobsPage } from './pages/JobsPage.js';
 import { LogsPage } from './pages/LogsPage.js';
@@ -12,14 +12,10 @@ import { UpdatePage } from './pages/UpdatePage.js';
 import { PipelineEditorPage } from './pages/PipelineEditorPage.js';
 
 export function App(): React.JSX.Element {
-  const [currentPage, setCurrentPage] = useState<PageId>('dashboard');
-
-  const handleNavigate = useCallback((page: PageId) => {
-    setCurrentPage(page);
-  }, []);
+  const { currentPage, navigate } = useNavigation();
 
   return (
-    <AppShell activePage={currentPage} onNavigate={handleNavigate}>
+    <AppShell activePage={currentPage} onNavigate={navigate}>
       {currentPage === 'dashboard' && <DashboardPage />}
       {currentPage === 'jobs' && <JobsPage />}
       {currentPage === 'logs' && <LogsPage />}

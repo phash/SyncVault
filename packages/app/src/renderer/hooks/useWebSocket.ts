@@ -55,7 +55,8 @@ export function useWebSocket(): UseWebSocketReturn {
 
   const handleMessage = useCallback((data: unknown) => {
     try {
-      const parsed = typeof data === 'string' ? (JSON.parse(data) as Record<string, unknown>) : null;
+      const parsed =
+        typeof data === 'string' ? (JSON.parse(data) as Record<string, unknown>) : null;
       if (!parsed || typeof parsed['type'] !== 'string') return;
 
       const event = parsed as unknown as ServiceEvent;
@@ -133,10 +134,7 @@ export function useWebSocket(): UseWebSocketReturn {
     reconnectTimerRef.current = setTimeout(() => {
       reconnectTimerRef.current = null;
       // Exponential backoff capped at MAX_RECONNECT_DELAY_MS
-      reconnectDelayRef.current = Math.min(
-        reconnectDelayRef.current * 1.5,
-        MAX_RECONNECT_DELAY_MS,
-      );
+      reconnectDelayRef.current = Math.min(reconnectDelayRef.current * 1.5, MAX_RECONNECT_DELAY_MS);
       connect();
     }, reconnectDelayRef.current);
   }, [connect]);
@@ -145,10 +143,15 @@ export function useWebSocket(): UseWebSocketReturn {
 
   useEffect(() => {
     mountedRef.current = true;
-    connect();
+
+    // Defer the first connect by one tick so that React 18 StrictMode's
+    // double-invoke cleanup can cancel the timer before any WebSocket is
+    // created — avoiding the "closed before connection established" warning.
+    const initTimer = setTimeout(connect, 0);
 
     return () => {
       mountedRef.current = false;
+      clearTimeout(initTimer);
       if (reconnectTimerRef.current !== null) {
         clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;

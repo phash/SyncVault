@@ -6,7 +6,16 @@ import React, { createContext, useCallback, useContext, useMemo, useState } from
 import type { ReactNode } from 'react';
 
 /** All navigable pages in the application. */
-export type Page = 'dashboard' | 'jobs' | 'job-editor' | 'logs' | 'settings' | 'compare-view' | 'undo' | 'photo-sync';
+export type Page =
+  | 'dashboard'
+  | 'jobs'
+  | 'job-editor'
+  | 'logs'
+  | 'settings'
+  | 'compare-view'
+  | 'undo'
+  | 'photo-sync'
+  | 'update';
 
 /** Navigation context shape. */
 export interface NavigationContextValue {
