@@ -60,5 +60,17 @@ describe('Titlebar', () => {
         expect(btn).toHaveAttribute('type', 'button');
       }
     });
+
+    it('should render the logo icon with aria-hidden', () => {
+      render(<Titlebar />);
+      const logo = document.querySelector('.sv-titlebar__logo');
+      expect(logo).toBeInTheDocument();
+      expect(logo).toHaveAttribute('aria-hidden', 'true');
+    });
+
+    it('should render the brand container', () => {
+      render(<Titlebar />);
+      expect(document.querySelector('.sv-titlebar__brand')).toBeInTheDocument();
+    });
   });
 });

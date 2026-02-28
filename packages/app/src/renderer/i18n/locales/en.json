@@ -414,6 +414,7 @@
     "noConfig": "This node has no configuration options.",
     "noValidNodes": "No valid next steps available.",
     "addSource": "Add source",
+    "addAction": "Add action",
     "close": "Close",
     "advanced": "Advanced",
     "deleteNode": "Delete node",
@@ -543,5 +544,26 @@
     "minimize": "Minimize",
     "maximize": "Maximize",
     "pageContent": "Page content"
+  },
+  "ai": {
+    "title": "AI Job Assistant",
+    "unlicensedNotice": "The AI Job Assistant is a premium feature. Enter your license key to activate it.",
+    "licenseKey": "License key",
+    "licenseError": "Invalid license key. Please check your input.",
+    "activate": "Activate",
+    "noModelNotice": "Please provide the path to a GGUF model file (e.g. llama-3-8b-instruct.gguf).",
+    "modelPath": "Model path",
+    "modelError": "Failed to load model. Please check the path.",
+    "loadModel": "Load model",
+    "welcome": "Hello! I can help you create backup jobs. Just describe what you'd like to back up.",
+    "you": "You",
+    "bot": "AI",
+    "inputPlaceholder": "e.g. Back up my Documents folder to D:\\Backup daily…",
+    "inputLabel": "Type a message",
+    "send": "Send",
+    "messages": "Chat history",
+    "chatError": "Error getting AI response.",
+    "statusError": "Failed to retrieve AI status.",
+    "openAssistant": "Open AI Job Assistant"
   }
 }

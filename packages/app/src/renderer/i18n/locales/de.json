@@ -414,6 +414,7 @@
     "noConfig": "Dieser Knoten hat keine Konfigurationsoptionen.",
     "noValidNodes": "Keine g\u00fcltigen n\u00e4chsten Schritte verf\u00fcgbar.",
     "addSource": "Quelle hinzuf\u00fcgen",
+    "addAction": "Aktion hinzuf\u00fcgen",
     "close": "Schlie\u00dfen",
     "advanced": "Erweitert",
     "deleteNode": "Knoten l\u00f6schen",
@@ -543,5 +544,26 @@
     "minimize": "Minimieren",
     "maximize": "Maximieren",
     "pageContent": "Seiteninhalt"
+  },
+  "ai": {
+    "title": "KI Job-Assistent",
+    "unlicensedNotice": "Der KI Job-Assistent ist ein Premium-Feature. Bitte gib deinen Lizenzschlüssel ein, um ihn zu aktivieren.",
+    "licenseKey": "Lizenzschlüssel",
+    "licenseError": "Ungültiger Lizenzschlüssel. Bitte prüfe die Eingabe.",
+    "activate": "Aktivieren",
+    "noModelNotice": "Bitte gib den Pfad zu einer GGUF-Modelldatei an (z. B. llama-3-8b-instruct.gguf).",
+    "modelPath": "Modellpfad",
+    "modelError": "Das Modell konnte nicht geladen werden. Bitte prüfe den Pfad.",
+    "loadModel": "Modell laden",
+    "welcome": "Hallo! Ich helfe dir, Backup-Jobs zu erstellen. Beschreibe einfach, was du sichern möchtest.",
+    "you": "Du",
+    "bot": "KI",
+    "inputPlaceholder": "z. B. Täglich meine Dokumente auf D:\\Backup sichern…",
+    "inputLabel": "Nachricht eingeben",
+    "send": "Senden",
+    "messages": "Chatverlauf",
+    "chatError": "Fehler bei der KI-Antwort.",
+    "statusError": "AI-Status konnte nicht abgerufen werden.",
+    "openAssistant": "KI Job-Assistent öffnen"
   }
 }

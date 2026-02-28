@@ -1,5 +1,6 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
+import { SyncVaultIcon } from '../components/icons/SyncVaultIcon.js';
 
 export function Titlebar(): React.JSX.Element {
   const { t } = useTranslation();
@@ -8,7 +9,10 @@ export function Titlebar(): React.JSX.Element {
     <header className="sv-titlebar" role="banner" data-testid="titlebar">
       {/* Drag region (covers most of the bar) */}
       <div className="sv-titlebar__drag" aria-hidden="true">
-        <span className="sv-titlebar__title">SyncVault</span>
+        <div className="sv-titlebar__brand">
+          <SyncVaultIcon className="sv-titlebar__logo" aria-hidden="true" width={18} height={18} />
+          <span className="sv-titlebar__title">SyncVault</span>
+        </div>
       </div>
 
       {/* Window controls — no-drag region */}

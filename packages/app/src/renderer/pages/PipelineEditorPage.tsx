@@ -302,6 +302,19 @@ function PipelineEditorInner(): React.JSX.Element {
     });
   }, []);
 
+  // Add a new action node directly (not chained from canvas)
+  const addActionBtnRef = React.useRef<HTMLButtonElement>(null);
+  const handleAddAction = useCallback(() => {
+    const rect = addActionBtnRef.current?.getBoundingClientRect();
+    const x = rect ? rect.right + 8 : 200;
+    const y = rect ? rect.top : 140;
+    setShowSuggestion({
+      fromCategory: 'source',
+      position: { x, y },
+      afterNodeId: undefined,
+    });
+  }, []);
+
   const handleNodeConfigUpdate = useCallback(
     (nodeId: string, config: Record<string, unknown>) => {
       setNodes((nds) =>
@@ -476,11 +489,20 @@ function PipelineEditorInner(): React.JSX.Element {
         <button
           ref={addSourceBtnRef}
           type="button"
-          className="sv-btn sv-btn--ghost"
+          className="sv-btn sv-btn--ghost sv-pipeline-editor__fab"
           onClick={handleAddSource}
           aria-label={t('pipeline.addSource')}
         >
           + {t('pipeline.addSource')}
+        </button>
+        <button
+          ref={addActionBtnRef}
+          type="button"
+          className="sv-btn sv-btn--ghost sv-pipeline-editor__fab"
+          onClick={handleAddAction}
+          aria-label={t('pipeline.addAction')}
+        >
+          + {t('pipeline.addAction')}
         </button>
       </div>
 

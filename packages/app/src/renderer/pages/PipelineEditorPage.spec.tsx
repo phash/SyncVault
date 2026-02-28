@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { PipelineEditorPage } from './PipelineEditorPage.js';
 import { NavigationProvider } from '../context/NavigationContext.js';
 import { I18nextProvider } from 'react-i18next';
@@ -85,5 +85,25 @@ describe('PipelineEditorPage', () => {
   it('renders canvas container in create mode', () => {
     renderWithProviders();
     expect(screen.getByTestId('pipeline-canvas')).toBeInTheDocument();
+  });
+
+  it('shows "Add source" FAB button', () => {
+    renderWithProviders();
+    expect(screen.getByRole('button', { name: /Quelle hinzufügen/i })).toBeInTheDocument();
+  });
+
+  it('shows "Add action" FAB button', () => {
+    renderWithProviders();
+    expect(screen.getByRole('button', { name: /Aktion hinzufügen/i })).toBeInTheDocument();
+  });
+
+  it('"Add action" button opens suggestion popup when clicked', async () => {
+    renderWithProviders();
+    const addActionBtn = screen.getByRole('button', { name: /Aktion hinzufügen/i });
+    fireEvent.click(addActionBtn);
+    // Suggestion popup should appear after click
+    await waitFor(() => {
+      expect(document.querySelector('.sv-suggestion-popup')).toBeInTheDocument();
+    });
   });
 });
