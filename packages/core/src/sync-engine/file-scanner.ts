@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { stat, readdir, readFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
-import minimatch from 'minimatch';
+import { minimatch } from 'minimatch';
 import type { FileInfo, FileTree } from '../models/types.js';
 
 export type { FileInfo, FileTree };
@@ -139,11 +139,7 @@ export class FileScanner {
    * - Exclude patterns: if **any** match, the file is excluded.
    * - Size: must be within [minSize, maxSize] when specified.
    */
-  private matchesFilters(
-    relativePath: string,
-    size: number,
-    options: ScanOptions,
-  ): boolean {
+  private matchesFilters(relativePath: string, size: number, options: ScanOptions): boolean {
     // Include patterns — file must match at least one.
     if (options.includePatterns && options.includePatterns.length > 0) {
       const matched = options.includePatterns.some((pattern) =>
