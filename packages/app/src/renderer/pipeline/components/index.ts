@@ -1,4 +1,4 @@
-export { PipelineNode, PipelineEditorContext } from './PipelineNode.js';
+export { PipelineNode, PipelineEditorContext, NodeIcon } from './PipelineNode.js';
 export type { PipelineEditorContextValue } from './PipelineNode.js';
 export { PipelineEdge } from './PipelineEdge.js';
 export { NodeConfigPanel } from './NodeConfigPanel.js';

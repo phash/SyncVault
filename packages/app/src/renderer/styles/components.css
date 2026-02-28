@@ -2962,7 +2962,9 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 .sv-suggestion-popup__item {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--sv-space-3);
   width: 100%;
   padding: var(--sv-space-2) var(--sv-space-4);
   background: transparent;
@@ -2982,6 +2984,38 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   outline-offset: -2px;
 }
 
+.sv-suggestion-popup__item-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--sv-radius-md);
+  flex-shrink: 0;
+}
+
+.sv-suggestion-popup__item--source .sv-suggestion-popup__item-icon {
+  background: rgba(124, 58, 237, 0.12);
+  color: var(--sv-node-source, #7c3aed);
+}
+
+.sv-suggestion-popup__item--action .sv-suggestion-popup__item-icon {
+  background: rgba(59, 130, 246, 0.12);
+  color: var(--sv-node-action, #3b82f6);
+}
+
+.sv-suggestion-popup__item--destination .sv-suggestion-popup__item-icon {
+  background: rgba(16, 185, 129, 0.12);
+  color: var(--sv-node-destination, #10b981);
+}
+
+.sv-suggestion-popup__item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
 .sv-suggestion-popup__item-label {
   font-size: var(--sv-font-size-md);
   font-weight: 500;
@@ -2990,7 +3024,6 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 .sv-suggestion-popup__item-desc {
   font-size: var(--sv-font-size-xs);
   color: var(--sv-text-muted);
-  margin-top: 1px;
 }
 
 .sv-suggestion-popup__empty {

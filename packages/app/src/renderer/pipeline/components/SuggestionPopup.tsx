@@ -9,6 +9,7 @@ import React, { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { NodeCategory, NodeDefinition } from '../types.js';
 import { getValidSuccessors, getNodesByCategory } from '../node-registry.js';
+import { NodeIcon } from './PipelineNode.js';
 
 export interface SuggestionPopupProps {
   /** Category of the node from which the user wants to add a successor. */
@@ -87,12 +88,17 @@ export function SuggestionPopup({
             <button
               key={nodeDef.type}
               type="button"
-              className="sv-suggestion-popup__item"
+              className={`sv-suggestion-popup__item sv-suggestion-popup__item--${group.category}`}
               role="menuitem"
               onClick={() => onSelect(nodeDef)}
             >
-              <span className="sv-suggestion-popup__item-label">{t(nodeDef.labelKey)}</span>
-              <span className="sv-suggestion-popup__item-desc">{t(nodeDef.descriptionKey)}</span>
+              <span className="sv-suggestion-popup__item-icon" aria-hidden="true">
+                <NodeIcon name={nodeDef.icon} />
+              </span>
+              <span className="sv-suggestion-popup__item-text">
+                <span className="sv-suggestion-popup__item-label">{t(nodeDef.labelKey)}</span>
+                <span className="sv-suggestion-popup__item-desc">{t(nodeDef.descriptionKey)}</span>
+              </span>
             </button>
           ))}
         </div>

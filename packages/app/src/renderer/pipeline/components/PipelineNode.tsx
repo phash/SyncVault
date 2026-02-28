@@ -24,7 +24,7 @@ export const PipelineEditorContext = createContext<PipelineEditorContextValue>({
 });
 
 /** SVG icons for pipeline nodes. */
-function NodeIcon({ name }: { name: string }): React.JSX.Element {
+export function NodeIcon({ name }: { name: string }): React.JSX.Element {
   switch (name) {
     case 'folder':
       return (
