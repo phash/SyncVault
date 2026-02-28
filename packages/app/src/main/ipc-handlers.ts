@@ -3,10 +3,28 @@ import type { IpcMainInvokeEvent } from 'electron';
 import type { ServiceManager } from './service-manager.js';
 import { getUpdateStatus, triggerUpdateCheck, triggerInstall } from './auto-updater.js';
 
+// Idempotent re-registration — safe to call multiple times.
+const CHANNELS = [
+  'window:minimize',
+  'window:maximize',
+  'window:close',
+  'window:isMaximized',
+  'service:status',
+  'service:authToken',
+  'app:version',
+  'update:getStatus',
+  'update:check',
+  'update:install',
+  'dialog:openDirectory',
+] as const;
+
 export function registerIpcHandlers(
   mainWindow: BrowserWindow,
   serviceManager: ServiceManager,
 ): void {
+  // Remove any stale handlers first so re-registration never throws.
+  for (const ch of CHANNELS) ipcMain.removeHandler(ch);
+
   ipcMain.handle('window:minimize', () => {
     mainWindow.minimize();
   });
