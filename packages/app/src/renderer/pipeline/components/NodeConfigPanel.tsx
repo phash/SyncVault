@@ -156,9 +156,14 @@ export function NodeConfigPanel({
                       className="sv-btn sv-btn--ghost sv-node-config-panel__browse"
                       aria-label={t('pipeline.config.browse')}
                       onClick={() => {
-                        void window.syncvault.dialog.openDirectory().then((dir) => {
-                          if (dir !== null) handleChange(field.key, dir);
-                        });
+                        window.syncvault.dialog
+                          .openDirectory()
+                          .then((dir) => {
+                            if (dir !== null) handleChange(field.key, dir);
+                          })
+                          .catch((err: unknown) => {
+                            console.error('[NodeConfigPanel] openDirectory failed:', err);
+                          });
                       }}
                     >
                       …

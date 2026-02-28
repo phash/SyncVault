@@ -1,5 +1,5 @@
-import { ipcMain, app, dialog } from 'electron';
-import type { BrowserWindow } from 'electron';
+import { ipcMain, app, dialog, BrowserWindow } from 'electron';
+import type { IpcMainInvokeEvent } from 'electron';
 import type { ServiceManager } from './service-manager.js';
 import { getUpdateStatus, triggerUpdateCheck, triggerInstall } from './auto-updater.js';
 
@@ -51,8 +51,10 @@ export function registerIpcHandlers(
     triggerInstall();
   });
 
-  ipcMain.handle('dialog:openDirectory', async () => {
-    const result = await dialog.showOpenDialog(mainWindow, {
+  ipcMain.handle('dialog:openDirectory', async (event: IpcMainInvokeEvent) => {
+    const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
+    win.focus();
+    const result = await dialog.showOpenDialog(win, {
       properties: ['openDirectory'],
     });
     return result.canceled ? null : (result.filePaths[0] ?? null);
@@ -70,4 +72,5 @@ export function removeIpcHandlers(): void {
   ipcMain.removeHandler('update:getStatus');
   ipcMain.removeHandler('update:check');
   ipcMain.removeHandler('update:install');
+  ipcMain.removeHandler('dialog:openDirectory');
 }
