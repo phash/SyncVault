@@ -5,21 +5,18 @@
 
 import { EventEmitter } from 'node:events';
 import type { FastifyInstance } from 'fastify';
+import cron from 'node-cron';
 import {
   JobScheduler,
   FileScanner,
   DiffCalculator,
   SyncExecutor,
+  WorkflowExecutor,
   RunStatus,
   LogLevel,
+  TriggerType,
 } from '@syncvault/core';
-import type {
-  Job,
-  Run,
-  SyncProgress,
-  SyncResult,
-  JobTriggerEvent,
-} from '@syncvault/core';
+import type { Job, Run, SyncProgress, SyncResult, JobTriggerEvent } from '@syncvault/core';
 import type { Repositories } from '../server.js';
 
 // ---------------------------------------------------------------------------
@@ -43,16 +40,21 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   private scanner: FileScanner;
   private diffCalc: DiffCalculator;
   private runningJobs: Map<string, { runId: string; abortController: AbortController }>;
+  private workflowCronTasks: Map<string, cron.ScheduledTask[]>;
   private repos: Repositories;
   private stopped: boolean = false;
 
-  constructor(repos: Repositories, private app: FastifyInstance) {
+  constructor(
+    repos: Repositories,
+    private app: FastifyInstance,
+  ) {
     super();
     this.repos = repos;
     this.scheduler = new JobScheduler();
     this.scanner = new FileScanner();
     this.diffCalc = new DiffCalculator();
     this.runningJobs = new Map();
+    this.workflowCronTasks = new Map();
 
     // Listen for scheduler trigger events
     this.scheduler.on('job:trigger', (event: JobTriggerEvent) => {
@@ -128,16 +130,68 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   }
 
   /**
-   * Start the scheduler with all enabled jobs.
+   * Start the scheduler with all enabled jobs and workflows.
    */
   start(): void {
     const enabledJobs = this.repos.jobs.findEnabled();
     this.scheduler.start(enabledJobs);
     this.app.log.info(`Scheduler started with ${enabledJobs.length} enabled jobs`);
+
+    // Schedule enabled workflows with cron triggers
+    const allWorkflows = this.repos.workflows.findAll();
+    let workflowsScheduled = 0;
+    for (const workflow of allWorkflows) {
+      if (!workflow.enabled) continue;
+      const tasks: cron.ScheduledTask[] = [];
+      for (const trigger of workflow.triggers) {
+        if (trigger.type === TriggerType.Schedule && trigger.cron) {
+          if (!cron.validate(trigger.cron)) continue;
+          const task = cron.schedule(trigger.cron, () => {
+            void this.runWorkflow(workflow.id).catch((err: unknown) => {
+              this.app.log.error({ workflowId: workflow.id, err }, 'Workflow cron trigger error');
+            });
+          });
+          tasks.push(task);
+          workflowsScheduled++;
+        }
+      }
+      if (tasks.length > 0) {
+        this.workflowCronTasks.set(workflow.id, tasks);
+      }
+    }
+    this.app.log.info(`Workflow scheduler started with ${workflowsScheduled} cron trigger(s)`);
+
     this.emit('service:status', {
       running: true,
       activeJobs: this.getRunningJobs(),
     });
+  }
+
+  /**
+   * Run a workflow by ID using WorkflowExecutor. Returns a run ID string.
+   */
+  runWorkflow(workflowId: string): Promise<string> {
+    const workflow = this.repos.workflows.findById(workflowId);
+    if (!workflow) {
+      return Promise.reject(new Error(`Workflow not found: ${workflowId}`));
+    }
+
+    const runId = `wf-run-${Date.now()}`;
+    this.app.log.info({ workflowId, runId }, 'Starting workflow run');
+
+    const executor = new WorkflowExecutor();
+    executor.onProgress((event) => {
+      this.app.log.debug({ event }, 'workflow progress');
+    });
+    executor.onFinished((event) => {
+      this.app.log.info({ event }, 'workflow finished');
+    });
+
+    void executor.execute(workflow).catch((err: unknown) => {
+      this.app.log.error({ workflowId, runId, err }, 'Workflow execution error');
+    });
+
+    return Promise.resolve(runId);
   }
 
   /**
@@ -146,6 +200,12 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   stop(): void {
     this.stopped = true;
     this.scheduler.stop();
+
+    // Stop workflow cron tasks
+    for (const tasks of this.workflowCronTasks.values()) {
+      for (const task of tasks) void task.stop();
+    }
+    this.workflowCronTasks.clear();
 
     // Cancel all running jobs
     for (const [jobId, entry] of this.runningJobs) {
@@ -177,6 +237,43 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    */
   removeJobFromScheduler(jobId: string): void {
     this.scheduler.removeJob(jobId);
+  }
+
+  /**
+   * Add a workflow's cron triggers to the scheduler.
+   */
+  addWorkflowToScheduler(workflow: {
+    id: string;
+    enabled: boolean;
+    triggers: Array<{ type: string; cron?: string }>;
+  }): void {
+    if (!workflow.enabled) return;
+    const tasks: cron.ScheduledTask[] = [];
+    for (const trigger of workflow.triggers) {
+      if ((trigger.type as TriggerType) === TriggerType.Schedule && trigger.cron) {
+        if (!cron.validate(trigger.cron)) continue;
+        const task = cron.schedule(trigger.cron, () => {
+          void this.runWorkflow(workflow.id).catch((err: unknown) => {
+            this.app.log.error({ workflowId: workflow.id, err }, 'Workflow cron trigger error');
+          });
+        });
+        tasks.push(task);
+      }
+    }
+    if (tasks.length > 0) {
+      this.workflowCronTasks.set(workflow.id, tasks);
+    }
+  }
+
+  /**
+   * Remove a workflow's cron triggers from the scheduler.
+   */
+  removeWorkflowFromScheduler(workflowId: string): void {
+    const tasks = this.workflowCronTasks.get(workflowId);
+    if (tasks) {
+      for (const task of tasks) void task.stop();
+      this.workflowCronTasks.delete(workflowId);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -238,7 +335,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         job.options.conflictStrategy,
       );
 
-      const totalFiles = plan.toCopy.length + plan.toDelete.length + plan.toSkip.length + plan.conflicts.length;
+      const totalFiles =
+        plan.toCopy.length + plan.toDelete.length + plan.toSkip.length + plan.conflicts.length;
       this.repos.runs.updateStats(run.id, { filesScanned: totalFiles });
 
       if (signal.aborted) return;
@@ -265,9 +363,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
       // Determine final status
       const finalStatus = result.errors.length > 0 ? RunStatus.Warning : RunStatus.Success;
-      const errorMsg = result.errors.length > 0
-        ? `${result.errors.length} file(s) had errors`
-        : undefined;
+      const errorMsg =
+        result.errors.length > 0 ? `${result.errors.length} file(s) had errors` : undefined;
 
       this.repos.runs.markAsFinished(run.id, finalStatus, errorMsg);
 
