@@ -44,6 +44,11 @@ contextBridge.exposeInMainWorld('syncvault', {
     getVersion: (): Promise<string> => ipcRenderer.invoke('app:version'),
   },
 
+  // Native dialogs
+  dialog: {
+    openDirectory: (): Promise<string | null> => ipcRenderer.invoke('dialog:openDirectory'),
+  },
+
   // Event listeners — only allow whitelisted channels
   on: (channel: string, callback: (...args: unknown[]) => void): void => {
     if (isValidChannel(channel)) {

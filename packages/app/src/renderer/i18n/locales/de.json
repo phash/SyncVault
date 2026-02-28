@@ -411,6 +411,7 @@
     "configured": "Konfiguriert",
     "noConfig": "Dieser Knoten hat keine Konfigurationsoptionen.",
     "noValidNodes": "Keine g\u00fcltigen n\u00e4chsten Schritte verf\u00fcgbar.",
+    "addSource": "Quelle hinzuf\u00fcgen",
     "category": {
       "source": "Quelle",
       "action": "Aktion",
@@ -434,7 +435,17 @@
       "ftpDest": "FTP-Server",
       "ftpDestDesc": "Dateien auf einen FTP-Server hochladen.",
       "sftpDest": "SFTP-Server",
-      "sftpDestDesc": "Dateien auf einen SFTP-Server hochladen."
+      "sftpDestDesc": "Dateien auf einen SFTP-Server hochladen.",
+      "copyAction": "Kopieren",
+      "copyActionDesc": "Dateien in einen Zielordner kopieren.",
+      "moveAction": "Verschieben",
+      "moveActionDesc": "Dateien in einen Zielordner verschieben.",
+      "deleteAction": "L\u00f6schen",
+      "deleteActionDesc": "Alle Dateien in der Pipeline l\u00f6schen.",
+      "deleteConditionAction": "Bedingtes L\u00f6schen",
+      "deleteConditionActionDesc": "Dateien nach Bedingungen l\u00f6schen.",
+      "packAction": "Packen",
+      "packActionDesc": "Dateien in ein Archiv komprimieren."
     },
     "config": {
       "path": "Pfad",
@@ -448,13 +459,31 @@
       "excludePatterns": "Ausschlussmuster",
       "minSize": "Mindestgr\u00f6\u00dfe (Bytes)",
       "maxSize": "Maximalgr\u00f6\u00dfe (Bytes)",
-      "includeHidden": "Versteckte Dateien einschlie\u00dfen"
+      "includeHidden": "Versteckte Dateien einschlie\u00dfen",
+      "browse": "Durchsuchen\u2026",
+      "destPath": "Zielpfad",
+      "olderThanDays": "\u00c4lter als (Tage)",
+      "largerThanKb": "Gr\u00f6\u00dfer als (KB)",
+      "nameRegex": "Name-Regex",
+      "packFormat": "Archivformat",
+      "packFormatZip": "ZIP",
+      "packFormat7z": "7-Zip",
+      "packFormatTarGz": "TAR.GZ",
+      "packFormatTarBz2": "TAR.BZ2",
+      "outputName": "Ausgabedateiname",
+      "retryCount": "Wiederholungen",
+      "retryDelayMs": "Wiederholungsverz\u00f6gerung (ms)",
+      "edgeCondition": "Kantenbedingung",
+      "edgeConditionAlways": "Immer",
+      "edgeConditionOnSuccess": "Bei Erfolg",
+      "edgeConditionOnFailure": "Bei Fehler"
     },
     "validation": {
-      "noSource": "Die Pipeline ben\u00f6tigt einen Quellknoten.",
-      "noDestination": "Die Pipeline ben\u00f6tigt einen Zielknoten.",
+      "noSource": "Die Pipeline ben\u00f6tigt mindestens einen Quellknoten.",
+      "noDestination": "Die Pipeline ben\u00f6tigt mindestens einen Ziel- oder terminalen Aktionsknoten.",
       "unconfigured": "Einige Knoten sind nicht konfiguriert.",
-      "disconnected": "Einige Knoten sind nicht verbunden."
+      "disconnected": "Einige Knoten sind nicht verbunden.",
+      "isolatedGraph": "Einige Knoten bilden isolierte Teilgraphen, die von keiner Quelle erreichbar sind."
     }
   },
   "common": {

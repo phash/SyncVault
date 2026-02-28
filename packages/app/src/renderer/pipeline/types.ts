@@ -12,7 +12,18 @@ export type NodeCategory = 'source' | 'action' | 'destination';
 export type SourceType = 'local' | 'ftp' | 'sftp';
 
 /** Available action types (intermediate pipeline steps). */
-export type ActionType = 'filter' | 'encrypt' | 'version-backup';
+export type ActionType =
+  | 'filter'
+  | 'encrypt'
+  | 'version-backup'
+  | 'copy-action'
+  | 'move-action'
+  | 'delete-action'
+  | 'delete-condition-action'
+  | 'pack-action';
+
+/** Condition on a pipeline edge. */
+export type EdgeCondition = 'always' | 'on-success' | 'on-failure';
 
 /** Available destination types (maps to Location.type). */
 export type DestType = 'local' | 'ftp' | 'sftp';
@@ -50,9 +61,14 @@ export interface NodeDefinition {
   validSuccessors: NodeCategory[];
 }
 
+/** Data payload stored on each React Flow edge. */
+export interface PipelineEdgeData extends Record<string, unknown> {
+  condition: EdgeCondition;
+}
+
 /** Pipeline validation error. */
 export interface PipelineError {
-  type: 'no-source' | 'no-destination' | 'unconfigured' | 'disconnected';
+  type: 'no-source' | 'no-destination' | 'unconfigured' | 'disconnected' | 'isolated-graph';
   nodeId?: string;
   messageKey: string;
 }

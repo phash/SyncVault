@@ -29,7 +29,12 @@ import {
   NodeConfigPanel,
   SuggestionPopup,
 } from '../pipeline/components/index.js';
-import { compilePipeline, decompilePipeline, validatePipeline } from '../pipeline/compiler.js';
+import {
+  compilePipeline,
+  compileWorkflow,
+  decompilePipeline,
+  validatePipeline,
+} from '../pipeline/compiler.js';
 import type {
   PipelineNodeData,
   NodeDefinition,
@@ -91,6 +96,7 @@ function PipelineEditorInner(): React.JSX.Element {
   } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isLoading, setIsLoading] = useState(isEditing);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
 
   // Load existing job for editing
   useEffect(() => {
@@ -154,7 +160,27 @@ function PipelineEditorInner(): React.JSX.Element {
 
   const onConnect = useCallback(
     (connection: Connection) => {
-      setEdges((eds) => addEdge({ ...connection, type: 'pipelineEdge' }, eds));
+      setEdges((eds) =>
+        addEdge({ ...connection, type: 'pipelineEdge', data: { condition: 'always' } }, eds),
+      );
+    },
+    [setEdges],
+  );
+
+  const onEdgeClick = useCallback((_event: React.MouseEvent, edge: Edge) => {
+    setSelectedEdgeId(edge.id);
+  }, []);
+
+  const handleEdgeConditionChange = useCallback(
+    (edgeId: string, condition: 'always' | 'on-success' | 'on-failure') => {
+      setEdges((eds) =>
+        eds.map((e) =>
+          e.id === edgeId
+            ? { ...e, data: { ...((e.data as Record<string, unknown>) ?? {}), condition } }
+            : e,
+        ),
+      );
+      setSelectedEdgeId(null);
     },
     [setEdges],
   );
@@ -221,15 +247,12 @@ function PipelineEditorInner(): React.JSX.Element {
         data: makeAddNodeData(definition.category),
       };
 
-      // Only add "add node" if the new node isn't a destination
-      const updatedNodes: Node[] = [
-        ...realNodes,
-        newNode,
-        ...(definition.category !== 'destination' ? [addNode] : []),
-      ];
+      // Only add "add node" if the new node has valid successors
+      const hasSuccessors = definition.validSuccessors.length > 0;
+      const updatedNodes: Node[] = [...realNodes, newNode, ...(hasSuccessors ? [addNode] : [])];
 
-      // Connect new node to add button if not destination
-      if (definition.category !== 'destination') {
+      // Connect new node to add button if it has successors
+      if (hasSuccessors) {
         newEdges.push({
           id: `edge-${nodeId}-${addNodeBtnId}`,
           source: nodeId,
@@ -255,6 +278,18 @@ function PipelineEditorInner(): React.JSX.Element {
     [nodes, showSuggestion, setNodes, setEdges],
   );
 
+  // Add a new isolated source node (multi-source DAG support)
+  const handleAddSource = useCallback(() => {
+    const realNodes = nodes.filter((n) => n.type !== 'addNode');
+    const yOffset =
+      realNodes.filter((n) => (n.data as PipelineNodeData).category === 'source').length * 120;
+    setShowSuggestion({
+      fromCategory: null,
+      position: { x: NODE_START_X + 60, y: NODE_Y + yOffset - 20 },
+      afterNodeId: undefined,
+    });
+  }, [nodes]);
+
   const handleNodeConfigUpdate = useCallback(
     (nodeId: string, config: Record<string, unknown>) => {
       setNodes((nds) =>
@@ -277,14 +312,37 @@ function PipelineEditorInner(): React.JSX.Element {
 
   const handleSave = useCallback(async () => {
     const realNodes = nodes.filter((n) => n.type !== 'addNode') as Node<PipelineNodeData>[];
-    const payload = compilePipeline(realNodes, edges, metadata);
+
+    // Determine if we should use the Workflow API (new action types or multi-source/dest)
+    const hasWorkflowNodes = realNodes.some((n) =>
+      [
+        'copy-action',
+        'move-action',
+        'delete-action',
+        'delete-condition-action',
+        'pack-action',
+      ].includes(n.data.nodeType),
+    );
+    const sourceCount = realNodes.filter((n) => n.data.category === 'source').length;
+    const destCount = realNodes.filter((n) => n.data.category === 'destination').length;
+    const useWorkflowApi = hasWorkflowNodes || sourceCount > 1 || destCount > 1;
 
     setIsSaving(true);
     try {
-      if (isEditing && jobId) {
-        await api.updateJob(jobId, payload);
+      if (useWorkflowApi) {
+        const wfPayload = compileWorkflow(realNodes, edges, metadata);
+        if (isEditing && jobId) {
+          await api.updateWorkflow(jobId, wfPayload);
+        } else {
+          await api.createWorkflow(wfPayload);
+        }
       } else {
-        await api.createJob(payload);
+        const payload = compilePipeline(realNodes, edges, metadata);
+        if (isEditing && jobId) {
+          await api.updateJob(jobId, payload);
+        } else {
+          await api.createJob(payload);
+        }
       }
       navigate('jobs');
     } catch {
@@ -346,6 +404,17 @@ function PipelineEditorInner(): React.JSX.Element {
         }
       />
 
+      <div className="sv-pipeline-editor__add-source">
+        <button
+          type="button"
+          className="sv-btn sv-btn--ghost"
+          onClick={handleAddSource}
+          aria-label={t('pipeline.addSource')}
+        >
+          + {t('pipeline.addSource')}
+        </button>
+      </div>
+
       <div className="sv-canvas" data-testid="pipeline-canvas">
         <ReactFlow
           nodes={nodes}
@@ -354,6 +423,7 @@ function PipelineEditorInner(): React.JSX.Element {
           onEdgesChange={onEdgesChange}
           onConnect={onConnect}
           onNodeClick={onNodeClick}
+          onEdgeClick={onEdgeClick}
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
           fitView
@@ -378,6 +448,38 @@ function PipelineEditorInner(): React.JSX.Element {
           onSelect={handleAddNode}
           onClose={() => setShowSuggestion(null)}
         />
+      )}
+
+      {/* Edge condition selector */}
+      {selectedEdgeId && (
+        <div
+          className="sv-edge-condition-selector"
+          role="dialog"
+          aria-label={t('pipeline.config.edgeCondition')}
+        >
+          <div
+            className="sv-edge-condition-selector__backdrop"
+            onClick={() => setSelectedEdgeId(null)}
+            aria-hidden="true"
+          />
+          <div className="sv-edge-condition-selector__popup">
+            <p className="sv-edge-condition-selector__title">
+              {t('pipeline.config.edgeCondition')}
+            </p>
+            {(['always', 'on-success', 'on-failure'] as const).map((cond) => (
+              <button
+                key={cond}
+                type="button"
+                className={`sv-btn sv-btn--ghost sv-edge-condition-selector__option sv-edge-condition-selector__option--${cond}`}
+                onClick={() => handleEdgeConditionChange(selectedEdgeId, cond)}
+              >
+                {cond === 'always' && t('pipeline.config.edgeConditionAlways')}
+                {cond === 'on-success' && `✓ ${t('pipeline.config.edgeConditionOnSuccess')}`}
+                {cond === 'on-failure' && `✗ ${t('pipeline.config.edgeConditionOnFailure')}`}
+              </button>
+            ))}
+          </div>
+        </div>
       )}
 
       {/* Node config panel */}

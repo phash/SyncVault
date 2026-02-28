@@ -7,3 +7,5 @@ export {
   UndoRepository,
   SettingsRepository,
 } from './repositories/index.js';
+export { WorkflowRepository } from './workflow-repository.js';
+export type { CreateWorkflowData, UpdateWorkflowData } from './workflow-repository.js';

@@ -1,15 +1,14 @@
 // ---------------------------------------------------------------------------
 // SyncVault — Pipeline Compiler
 // ---------------------------------------------------------------------------
-// Converts between the visual pipeline graph and the Job API model.
-// The pipeline is a UI-only concept; the API only knows about Jobs.
+// Converts between the visual pipeline graph and the Job/Workflow API model.
 // ---------------------------------------------------------------------------
 
 import type { Node, Edge } from '@xyflow/react';
 import type { Job, Location, FileFilter, JobOptions, Trigger } from '@syncvault/core';
 import { JobType, TriggerType, ConflictStrategy } from '@syncvault/core';
-import type { PipelineNodeData, PipelineMetadata, PipelineError } from './types.js';
-import type { CreateJobPayload } from '../hooks/useServiceApi.js';
+import type { PipelineNodeData, PipelineMetadata, PipelineError, EdgeCondition } from './types.js';
+import type { CreateJobPayload, CreateWorkflowPayload } from '../hooks/useServiceApi.js';
 import { getNodeDefinition } from './node-registry.js';
 
 // ── Constants ──────────────────────────────────────────────────────────────
@@ -82,24 +81,31 @@ function buildLocation(nodeType: string, config: Record<string, unknown>): Locat
 
 // ── Validate ───────────────────────────────────────────────────────────────
 
+/** Terminal action node types that have no successors and count as end-points. */
+const TERMINAL_ACTION_TYPES = new Set(['delete-action', 'delete-condition-action']);
+
 /** Validate a pipeline graph, returning errors if any. */
 export function validatePipeline(nodes: Node<PipelineNodeData>[], edges: Edge[]): PipelineError[] {
   const errors: PipelineError[] = [];
 
-  const sourceNodes = nodes.filter((n) => n.data.category === 'source');
-  const destNodes = nodes.filter((n) => n.data.category === 'destination');
+  const realNodes = nodes.filter((n) => n.type !== 'addNode');
+  const sourceNodes = realNodes.filter((n) => n.data.category === 'source');
+  const destNodes = realNodes.filter((n) => n.data.category === 'destination');
+  const terminalActionNodes = realNodes.filter(
+    (n) => n.data.category === 'action' && TERMINAL_ACTION_TYPES.has(n.data.nodeType),
+  );
 
   if (sourceNodes.length === 0) {
     errors.push({ type: 'no-source', messageKey: 'pipeline.validation.noSource' });
   }
 
-  if (destNodes.length === 0) {
+  // Valid if there is at least one destination OR at least one terminal action node
+  if (destNodes.length === 0 && terminalActionNodes.length === 0) {
     errors.push({ type: 'no-destination', messageKey: 'pipeline.validation.noDestination' });
   }
 
   // Check all real nodes are configured (skip add-node buttons)
-  for (const node of nodes) {
-    if (node.type === 'addNode') continue;
+  for (const node of realNodes) {
     if (!node.data.isConfigured) {
       errors.push({
         type: 'unconfigured',
@@ -109,8 +115,7 @@ export function validatePipeline(nodes: Node<PipelineNodeData>[], edges: Edge[])
     }
   }
 
-  // Check all real nodes are connected
-  const realNodes = nodes.filter((n) => n.type !== 'addNode');
+  // Check all real nodes are connected (at least one edge per non-isolated node)
   if (realNodes.length > 1) {
     const connectedIds = new Set<string>();
     for (const edge of edges) {
@@ -359,4 +364,81 @@ export function decompilePipeline(job: Job): {
   };
 
   return { nodes, edges, metadata };
+}
+
+// ── Compile: Pipeline → Workflow ───────────────────────────────────────────
+
+/**
+ * Convert a visual DAG pipeline into a CreateWorkflowPayload for the
+ * SyncVault Workflow REST API.  Unlike compilePipeline() this supports
+ * multiple source nodes, multiple destination nodes, and arbitrary DAG edges.
+ */
+export function compileWorkflow(
+  nodes: Node<PipelineNodeData>[],
+  edges: Edge[],
+  metadata: PipelineMetadata,
+): CreateWorkflowPayload {
+  const realNodes = nodes.filter((n) => n.type !== 'addNode');
+
+  const steps = realNodes.map((node) => ({
+    id: node.id,
+    type: mapNodeTypeToStepType(node.data.nodeType),
+    config: node.data.config,
+    retryCount:
+      typeof node.data.config['retryCount'] === 'number' ? node.data.config['retryCount'] : 0,
+    retryDelayMs:
+      typeof node.data.config['retryDelayMs'] === 'number'
+        ? node.data.config['retryDelayMs']
+        : 5000,
+  }));
+
+  const workflowEdges = edges
+    .filter((e) => !e.target.startsWith('add-node'))
+    .map((e) => ({
+      id: e.id,
+      from: e.source,
+      to: e.target,
+      condition: (typeof e.data?.['condition'] === 'string'
+        ? e.data['condition']
+        : 'always') as EdgeCondition,
+    }));
+
+  const triggers: Trigger[] = metadata.triggers.map((t) => ({
+    type: t.type as TriggerType,
+    cron: t.cron,
+    debounceMs: t.debounceMs,
+  }));
+
+  if (triggers.length === 0) {
+    triggers.push({ type: TriggerType.Manual });
+  }
+
+  return {
+    name: metadata.name,
+    description: metadata.description,
+    steps,
+    edges: workflowEdges,
+    triggers,
+    enabled: true,
+  };
+}
+
+function mapNodeTypeToStepType(nodeType: string): string {
+  const mapping: Record<string, string> = {
+    'local-source': 'source',
+    'ftp-source': 'source',
+    'sftp-source': 'source',
+    filter: 'filter',
+    encrypt: 'filter',
+    'version-backup': 'filter',
+    'copy-action': 'copy',
+    'move-action': 'move',
+    'delete-action': 'delete',
+    'delete-condition-action': 'delete-condition',
+    'pack-action': 'pack',
+    'local-dest': 'destination',
+    'ftp-dest': 'destination',
+    'sftp-dest': 'destination',
+  };
+  return mapping[nodeType] ?? nodeType;
 }

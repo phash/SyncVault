@@ -28,6 +28,9 @@ export interface SyncVaultAPI {
   app: {
     getVersion: () => Promise<string>;
   };
+  dialog: {
+    openDirectory: () => Promise<string | null>;
+  };
   on: (channel: string, callback: (...args: unknown[]) => void) => void;
   removeAllListeners: (channel: string) => void;
 }

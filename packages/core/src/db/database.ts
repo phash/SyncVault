@@ -53,6 +53,20 @@ const TABLE_MIGRATIONS: string[] = [
   )`,
 ];
 
+const V2_MIGRATIONS: string[] = [
+  `CREATE TABLE IF NOT EXISTS workflows (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    steps_json TEXT NOT NULL,
+    edges_json TEXT NOT NULL,
+    triggers_json TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+];
+
 function runMigrations(db: Database.Database): void {
   db.transaction(() => {
     // Create schema_version tracking table
@@ -69,6 +83,14 @@ function runMigrations(db: Database.Database): void {
         db.exec(sql);
       }
       db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(1);
+    }
+
+    // Version 2: add workflows table
+    if (currentVersion < 2) {
+      for (const sql of V2_MIGRATIONS) {
+        db.exec(sql);
+      }
+      db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(2);
     }
   })();
 }

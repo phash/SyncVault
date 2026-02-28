@@ -6,7 +6,7 @@
 // ---------------------------------------------------------------------------
 
 import { useCallback, useMemo } from 'react';
-import type { Job, Run, UndoItem, SyncPlan, OrganizePlan } from '@syncvault/core';
+import type { Job, Run, UndoItem, SyncPlan, OrganizePlan, Workflow } from '@syncvault/core';
 
 // ---------------------------------------------------------------------------
 // Payload types (subset of Job used for create / update)
@@ -25,6 +25,28 @@ export interface CreateJobPayload {
 }
 
 export type UpdateJobPayload = Partial<CreateJobPayload>;
+
+export interface CreateWorkflowPayload {
+  name: string;
+  description?: string;
+  steps: Array<{
+    id: string;
+    type: string;
+    config: Record<string, unknown>;
+    retryCount: number;
+    retryDelayMs: number;
+  }>;
+  edges: Array<{
+    id: string;
+    from: string;
+    to: string;
+    condition: 'always' | 'on-success' | 'on-failure';
+  }>;
+  triggers: Job['triggers'];
+  enabled?: boolean;
+}
+
+export type UpdateWorkflowPayload = Partial<CreateWorkflowPayload>;
 
 export interface FetchRunsOptions {
   jobId?: string;
@@ -114,6 +136,16 @@ export interface ServiceApi {
   restoreUndoItem: (id: string) => Promise<void>;
   /** Fetch a photo organize plan for a source directory. */
   fetchPhotoSyncPlan: (sourceDir: string, pattern: string) => Promise<OrganizePlan>;
+  /** Fetch all workflows. */
+  fetchWorkflows: () => Promise<Workflow[]>;
+  /** Create a new workflow. */
+  createWorkflow: (data: CreateWorkflowPayload) => Promise<Workflow>;
+  /** Update an existing workflow. */
+  updateWorkflow: (id: string, data: UpdateWorkflowPayload) => Promise<Workflow>;
+  /** Delete a workflow by ID. */
+  deleteWorkflow: (id: string) => Promise<void>;
+  /** Trigger a manual run for a workflow. */
+  runWorkflow: (id: string) => Promise<{ runId: string }>;
 }
 
 /**
@@ -224,6 +256,41 @@ export function useServiceApi(): ServiceApi {
     [],
   );
 
+  // -- Workflows ------------------------------------------------------------
+
+  const fetchWorkflows = useCallback((): Promise<Workflow[]> => {
+    return request<Workflow[]>('/api/workflows');
+  }, []);
+
+  const createWorkflow = useCallback((data: CreateWorkflowPayload): Promise<Workflow> => {
+    return request<Workflow>('/api/workflows', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }, []);
+
+  const updateWorkflow = useCallback(
+    (id: string, data: UpdateWorkflowPayload): Promise<Workflow> => {
+      return request<Workflow>(`/api/workflows/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(data),
+      });
+    },
+    [],
+  );
+
+  const deleteWorkflow = useCallback((id: string): Promise<void> => {
+    return request<void>(`/api/workflows/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }, []);
+
+  const runWorkflow = useCallback((id: string): Promise<{ runId: string }> => {
+    return request<{ runId: string }>(`/api/workflows/${encodeURIComponent(id)}/run`, {
+      method: 'POST',
+    });
+  }, []);
+
   // -- Return stable reference ----------------------------------------------
 
   return useMemo(
@@ -242,6 +309,11 @@ export function useServiceApi(): ServiceApi {
       fetchUndoItems,
       restoreUndoItem,
       fetchPhotoSyncPlan,
+      fetchWorkflows,
+      createWorkflow,
+      updateWorkflow,
+      deleteWorkflow,
+      runWorkflow,
     }),
     [
       fetchJobs,
@@ -258,6 +330,11 @@ export function useServiceApi(): ServiceApi {
       fetchUndoItems,
       restoreUndoItem,
       fetchPhotoSyncPlan,
+      fetchWorkflows,
+      createWorkflow,
+      updateWorkflow,
+      deleteWorkflow,
+      runWorkflow,
     ],
   );
 }

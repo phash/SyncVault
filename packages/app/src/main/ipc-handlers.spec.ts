@@ -12,6 +12,9 @@ vi.mock('electron', () => ({
   app: {
     getVersion: vi.fn().mockReturnValue('1.0.0'),
   },
+  dialog: {
+    showOpenDialog: vi.fn().mockResolvedValue({ canceled: false, filePaths: ['/selected/path'] }),
+  },
 }));
 
 vi.mock('./auto-updater.js', () => ({
@@ -57,11 +60,11 @@ describe('registerIpcHandlers', () => {
     mockServiceManager.getAuthToken.mockReturnValue('test-token');
   });
 
-  it('registers all 10 IPC channels', async () => {
+  it('registers all 11 IPC channels', async () => {
     const { ipcMain } = await import('electron');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
     registerIpcHandlers(mockWindow as never, mockServiceManager as never);
-    expect(ipcMain.handle).toHaveBeenCalledTimes(10);
+    expect(ipcMain.handle).toHaveBeenCalledTimes(11);
   });
 
   it('window:minimize calls mainWindow.minimize', async () => {

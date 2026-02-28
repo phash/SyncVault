@@ -1,0 +1,80 @@
+// ---------------------------------------------------------------------------
+// SyncVault — Workflow Types
+// ---------------------------------------------------------------------------
+// DAG-based workflow model parallel to the Job model.
+// Supports multiple sources, multiple destinations, conditional edges,
+// and per-step retry configuration.
+// ---------------------------------------------------------------------------
+
+import type { Trigger } from '../models/types.js';
+
+/** Step types available in a workflow DAG. */
+export type WorkflowStepType =
+  | 'source'
+  | 'copy'
+  | 'move'
+  | 'delete'
+  | 'delete-condition'
+  | 'pack'
+  | 'filter'
+  | 'destination';
+
+/** Condition under which a DAG edge is followed. */
+export type EdgeCondition = 'always' | 'on-success' | 'on-failure';
+
+/** Archive formats for the pack step. */
+export type PackFormat = 'zip' | '7z' | 'tar.gz' | 'tar.bz2';
+
+/** A single step in the workflow DAG. */
+export interface WorkflowStep {
+  id: string;
+  type: WorkflowStepType;
+  /** Step-specific configuration (paths, filters, etc.) */
+  config: Record<string, unknown>;
+  /** Number of retry attempts on failure. Default 0. */
+  retryCount: number;
+  /** Delay between retries in milliseconds. Default 5000. */
+  retryDelayMs: number;
+}
+
+/** A directed edge connecting two workflow steps. */
+export interface WorkflowEdge {
+  id: string;
+  /** ID of the originating step. */
+  from: string;
+  /** ID of the target step. */
+  to: string;
+  /** When this edge is followed. Default 'always'. */
+  condition: EdgeCondition;
+}
+
+/** A complete workflow definition stored in the database. */
+export interface Workflow {
+  id: string;
+  name: string;
+  description: string;
+  steps: WorkflowStep[];
+  edges: WorkflowEdge[];
+  triggers: Trigger[];
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** Result for a single step execution. */
+export interface StepResult {
+  stepId: string;
+  success: boolean;
+  error?: string;
+  /** Files produced/touched by this step (used as input for subsequent steps). */
+  outputPaths?: string[];
+}
+
+/** Overall result of a workflow run. */
+export interface WorkflowRunResult {
+  workflowId: string;
+  success: boolean;
+  stepResults: StepResult[];
+  startedAt: number;
+  finishedAt: number;
+}

@@ -69,6 +69,17 @@ const sftpSource: NodeDefinition = {
 
 // ── Action Nodes ───────────────────────────────────────────────────────────
 
+/** Shared retry config fields added to all action nodes. */
+const RETRY_FIELDS: NodeDefinition['configFields'] = [
+  { key: 'retryCount', labelKey: 'pipeline.config.retryCount', type: 'number', defaultValue: 0 },
+  {
+    key: 'retryDelayMs',
+    labelKey: 'pipeline.config.retryDelayMs',
+    type: 'number',
+    defaultValue: 5000,
+  },
+];
+
 const filterAction: NodeDefinition = {
   type: 'filter',
   category: 'action',
@@ -96,6 +107,7 @@ const filterAction: NodeDefinition = {
       type: 'checkbox',
       defaultValue: false,
     },
+    ...RETRY_FIELDS,
   ],
   validPredecessors: ['source', 'action'],
   validSuccessors: ['action', 'destination'],
@@ -107,7 +119,89 @@ const encryptAction: NodeDefinition = {
   labelKey: 'pipeline.nodes.encrypt',
   descriptionKey: 'pipeline.nodes.encryptDesc',
   icon: 'shield',
-  configFields: [],
+  configFields: [...RETRY_FIELDS],
+  validPredecessors: ['source', 'action'],
+  validSuccessors: ['action', 'destination'],
+};
+
+const copyAction: NodeDefinition = {
+  type: 'copy-action',
+  category: 'action',
+  labelKey: 'pipeline.nodes.copyAction',
+  descriptionKey: 'pipeline.nodes.copyActionDesc',
+  icon: 'copy',
+  configFields: [
+    { key: 'destPath', labelKey: 'pipeline.config.destPath', type: 'path', required: true },
+    ...RETRY_FIELDS,
+  ],
+  validPredecessors: ['source', 'action'],
+  validSuccessors: ['action', 'destination'],
+};
+
+const moveAction: NodeDefinition = {
+  type: 'move-action',
+  category: 'action',
+  labelKey: 'pipeline.nodes.moveAction',
+  descriptionKey: 'pipeline.nodes.moveActionDesc',
+  icon: 'move',
+  configFields: [
+    { key: 'destPath', labelKey: 'pipeline.config.destPath', type: 'path', required: true },
+    ...RETRY_FIELDS,
+  ],
+  validPredecessors: ['source', 'action'],
+  validSuccessors: ['action', 'destination'],
+};
+
+const deleteAction: NodeDefinition = {
+  type: 'delete-action',
+  category: 'action',
+  labelKey: 'pipeline.nodes.deleteAction',
+  descriptionKey: 'pipeline.nodes.deleteActionDesc',
+  icon: 'trash',
+  configFields: [...RETRY_FIELDS],
+  validPredecessors: ['source', 'action'],
+  validSuccessors: [],
+};
+
+const deleteConditionAction: NodeDefinition = {
+  type: 'delete-condition-action',
+  category: 'action',
+  labelKey: 'pipeline.nodes.deleteConditionAction',
+  descriptionKey: 'pipeline.nodes.deleteConditionActionDesc',
+  icon: 'trash',
+  configFields: [
+    { key: 'olderThanDays', labelKey: 'pipeline.config.olderThanDays', type: 'number' },
+    { key: 'largerThanKb', labelKey: 'pipeline.config.largerThanKb', type: 'number' },
+    { key: 'nameRegex', labelKey: 'pipeline.config.nameRegex', type: 'text' },
+    ...RETRY_FIELDS,
+  ],
+  validPredecessors: ['source', 'action'],
+  validSuccessors: [],
+};
+
+const packAction: NodeDefinition = {
+  type: 'pack-action',
+  category: 'action',
+  labelKey: 'pipeline.nodes.packAction',
+  descriptionKey: 'pipeline.nodes.packActionDesc',
+  icon: 'archive',
+  configFields: [
+    {
+      key: 'format',
+      labelKey: 'pipeline.config.packFormat',
+      type: 'select',
+      defaultValue: 'zip',
+      options: [
+        { value: 'zip', labelKey: 'pipeline.config.packFormatZip' },
+        { value: '7z', labelKey: 'pipeline.config.packFormat7z' },
+        { value: 'tar.gz', labelKey: 'pipeline.config.packFormatTarGz' },
+        { value: 'tar.bz2', labelKey: 'pipeline.config.packFormatTarBz2' },
+      ],
+    },
+    { key: 'outputName', labelKey: 'pipeline.config.outputName', type: 'text', required: true },
+    { key: 'destPath', labelKey: 'pipeline.config.destPath', type: 'path', required: true },
+    ...RETRY_FIELDS,
+  ],
   validPredecessors: ['source', 'action'],
   validSuccessors: ['action', 'destination'],
 };
@@ -118,7 +212,7 @@ const versionBackupAction: NodeDefinition = {
   labelKey: 'pipeline.nodes.versionBackup',
   descriptionKey: 'pipeline.nodes.versionBackupDesc',
   icon: 'layers',
-  configFields: [],
+  configFields: [...RETRY_FIELDS],
   validPredecessors: ['source', 'action'],
   validSuccessors: ['action', 'destination'],
 };
@@ -196,6 +290,11 @@ export const NODE_REGISTRY: readonly NodeDefinition[] = [
   filterAction,
   encryptAction,
   versionBackupAction,
+  copyAction,
+  moveAction,
+  deleteAction,
+  deleteConditionAction,
+  packAction,
   // Destinations
   localDest,
   ftpDest,

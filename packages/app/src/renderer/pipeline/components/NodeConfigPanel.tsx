@@ -122,6 +122,29 @@ export function NodeConfigPanel({
                     </option>
                   ))}
                 </select>
+              ) : field.type === 'path' ? (
+                <div className="sv-node-config-panel__path-row">
+                  <input
+                    id={`cfg-${nodeId}-${field.key}`}
+                    className="sv-node-config-panel__input"
+                    type="text"
+                    value={configToStr(localConfig[field.key] ?? field.defaultValue)}
+                    placeholder={field.placeholder}
+                    onChange={(e) => handleChange(field.key, e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="sv-btn sv-btn--ghost sv-node-config-panel__browse"
+                    aria-label={t('pipeline.config.browse')}
+                    onClick={() => {
+                      void window.syncvault.dialog.openDirectory().then((dir) => {
+                        if (dir !== null) handleChange(field.key, dir);
+                      });
+                    }}
+                  >
+                    …
+                  </button>
+                </div>
               ) : (
                 <input
                   id={`cfg-${nodeId}-${field.key}`}

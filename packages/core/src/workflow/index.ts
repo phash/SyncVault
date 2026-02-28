@@ -1,0 +1,19 @@
+export type {
+  Workflow,
+  WorkflowStep,
+  WorkflowEdge,
+  WorkflowStepType,
+  EdgeCondition,
+  PackFormat,
+  StepResult,
+  WorkflowRunResult,
+} from './workflow-types.js';
+
+export { WorkflowExecutor } from './workflow-executor.js';
+export type { WorkflowProgressEvent, WorkflowFinishedEvent } from './workflow-executor.js';
+
+export { copyFiles } from './operations/copy.js';
+export { moveFiles } from './operations/move.js';
+export { deleteFilesConditionally } from './operations/delete-condition.js';
+export type { DeleteConditionOptions } from './operations/delete-condition.js';
+export { packFiles } from './operations/pack.js';

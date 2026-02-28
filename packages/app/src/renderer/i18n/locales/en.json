@@ -411,6 +411,7 @@
     "configured": "Configured",
     "noConfig": "This node has no configuration options.",
     "noValidNodes": "No valid next steps available.",
+    "addSource": "Add source",
     "category": {
       "source": "Source",
       "action": "Action",
@@ -434,7 +435,17 @@
       "ftpDest": "FTP Server",
       "ftpDestDesc": "Upload files to an FTP server.",
       "sftpDest": "SFTP Server",
-      "sftpDestDesc": "Upload files to an SFTP server."
+      "sftpDestDesc": "Upload files to an SFTP server.",
+      "copyAction": "Copy",
+      "copyActionDesc": "Copy files to a destination folder.",
+      "moveAction": "Move",
+      "moveActionDesc": "Move files to a destination folder.",
+      "deleteAction": "Delete",
+      "deleteActionDesc": "Delete all files in the pipeline.",
+      "deleteConditionAction": "Conditional Delete",
+      "deleteConditionActionDesc": "Delete files matching specified conditions.",
+      "packAction": "Pack",
+      "packActionDesc": "Compress files into an archive."
     },
     "config": {
       "path": "Path",
@@ -448,13 +459,31 @@
       "excludePatterns": "Exclude patterns",
       "minSize": "Minimum size (bytes)",
       "maxSize": "Maximum size (bytes)",
-      "includeHidden": "Include hidden files"
+      "includeHidden": "Include hidden files",
+      "browse": "Browse…",
+      "destPath": "Destination Path",
+      "olderThanDays": "Older than (days)",
+      "largerThanKb": "Larger than (KB)",
+      "nameRegex": "Name regex",
+      "packFormat": "Archive format",
+      "packFormatZip": "ZIP",
+      "packFormat7z": "7-Zip",
+      "packFormatTarGz": "TAR.GZ",
+      "packFormatTarBz2": "TAR.BZ2",
+      "outputName": "Output filename",
+      "retryCount": "Retry count",
+      "retryDelayMs": "Retry delay (ms)",
+      "edgeCondition": "Edge condition",
+      "edgeConditionAlways": "Always",
+      "edgeConditionOnSuccess": "On success",
+      "edgeConditionOnFailure": "On failure"
     },
     "validation": {
-      "noSource": "Pipeline requires a source node.",
-      "noDestination": "Pipeline requires a destination node.",
+      "noSource": "Pipeline requires at least one source node.",
+      "noDestination": "Pipeline requires at least one destination or terminal action node.",
       "unconfigured": "Some nodes are not configured.",
-      "disconnected": "Some nodes are not connected."
+      "disconnected": "Some nodes are not connected.",
+      "isolatedGraph": "Some nodes form isolated subgraphs that are not reachable from any source."
     }
   },
   "common": {

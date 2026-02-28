@@ -15,6 +15,7 @@ import {
   LogRepository,
   UndoRepository,
   SettingsRepository,
+  WorkflowRepository,
 } from '@syncvault/core';
 import { SyncEngineService } from './services/sync-engine-service.js';
 import authPlugin from './auth.js';
@@ -29,6 +30,7 @@ import companionRoutes from './routes/companion-routes.js';
 import peerRoutes from './routes/peer-routes.js';
 import relayRoutes from './routes/relay-routes.js';
 import wsRoutes from './routes/ws-routes.js';
+import workflowRoutes from './routes/workflow-routes.js';
 
 // ---------------------------------------------------------------------------
 // Repositories type
@@ -40,6 +42,7 @@ export interface Repositories {
   logs: LogRepository;
   undo: UndoRepository;
   settings: SettingsRepository;
+  workflows: WorkflowRepository;
 }
 
 // ---------------------------------------------------------------------------
@@ -97,6 +100,7 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     logs: new LogRepository(db),
     undo: new UndoRepository(db),
     settings: new SettingsRepository(db),
+    workflows: new WorkflowRepository(db),
   };
 
   app.decorate('repos', repos);
@@ -122,6 +126,7 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   await app.register(peerRoutes, { prefix: '/api' });
   await app.register(relayRoutes);
   await app.register(wsRoutes);
+  await app.register(workflowRoutes, { prefix: '/api' });
 
   // Health check endpoint
   app.get('/health', () => {

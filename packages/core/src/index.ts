@@ -10,7 +10,9 @@ export {
   LogRepository,
   UndoRepository,
   SettingsRepository,
+  WorkflowRepository,
 } from './db/index.js';
+export type { CreateWorkflowData, UpdateWorkflowData } from './db/index.js';
 
 export { FileScanner, DiffCalculator } from './sync-engine/index.js';
 export type { ScanOptions } from './sync-engine/index.js';
@@ -71,3 +73,23 @@ export type {
 
 export { RelayServer, RelayClient } from './relay/index.js';
 export type { RelayMessage } from './relay/index.js';
+
+export {
+  WorkflowExecutor,
+  copyFiles,
+  moveFiles,
+  deleteFilesConditionally,
+  packFiles,
+} from './workflow/index.js';
+export type {
+  Workflow,
+  WorkflowStep,
+  WorkflowEdge,
+  WorkflowStepType,
+  EdgeCondition,
+  StepResult,
+  WorkflowRunResult,
+  WorkflowProgressEvent,
+  WorkflowFinishedEvent,
+  DeleteConditionOptions,
+} from './workflow/index.js';
