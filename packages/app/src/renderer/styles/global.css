@@ -1,19 +1,28 @@
 @import 'tailwindcss';
 @import './tokens.css';
+@import './components.css';
 
-/* Base styles */
-body {
-  font-family: var(--sv-font-family);
-  font-size: var(--sv-font-size-md);
-  line-height: var(--sv-line-height-normal);
-  color: var(--sv-text-primary);
-  background: var(--sv-surface-window);
-  margin: 0;
-  overflow: hidden; /* electron window */
-  min-width: var(--sv-min-window-width, 900px);
+/* ── Base ── */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
 }
 
-/* Screen reader only */
+body {
+  font-family: var(--sv-font-family);
+  font-size: var(--sv-font-size-base);
+  line-height: var(--sv-line-height-normal);
+  color: var(--sv-text-primary);
+  background: var(--sv-surface-base);
+  margin: 0;
+  overflow: hidden;
+  min-width: var(--sv-min-window-width, 900px);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* ── Accessibility ── */
 .sr-only {
   position: absolute;
   width: 1px;
@@ -26,18 +35,17 @@ body {
   border-width: 0;
 }
 
-/* Focus visible ring */
 :focus-visible {
   outline: 2px solid var(--sv-border-focus);
   outline-offset: 2px;
+  border-radius: var(--sv-radius-xs);
 }
 
-/* Remove default focus outline for mouse users */
 :focus:not(:focus-visible) {
   outline: none;
 }
 
-/* Loading spinner (CSS-only) */
+/* ── Loading Spinner ── */
 .sv-spinner {
   display: inline-block;
   width: 16px;
@@ -45,9 +53,10 @@ body {
   border: 2px solid var(--sv-border-default);
   border-top-color: var(--sv-accent);
   border-radius: 50%;
+  flex-shrink: 0;
 }
 
-/* Skip to content link for keyboard users */
+/* ── Skip Link ── */
 .sv-skip-link {
   position: absolute;
   top: -100%;
@@ -58,10 +67,58 @@ body {
   color: var(--sv-accent);
   border: 2px solid var(--sv-border-focus);
   border-radius: var(--sv-radius-sm);
-  font-size: var(--sv-font-size-md);
+  font-size: var(--sv-font-size-base);
   text-decoration: none;
+  font-weight: 500;
 }
 
 .sv-skip-link:focus {
   top: var(--sv-space-2);
+}
+
+/* ── Scrollbars (WebKit / Electron) ── */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--sv-border-default);
+  border-radius: var(--sv-radius-pill);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--sv-border-strong);
+  background-clip: padding-box;
+}
+
+/* ── Responsive Layout ── */
+@media (max-width: 1099px) {
+  [data-testid='sidebar'] {
+    width: var(--sv-sidebar-collapsed-width) !important;
+  }
+
+  [data-testid='sidebar'] .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+  }
+}
+
+/* ── Table horizontal scroll ── */
+.sv-table-wrapper {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+table.sv-table,
+table[role='grid'],
+table[role='table'] {
+  min-width: 600px;
 }
