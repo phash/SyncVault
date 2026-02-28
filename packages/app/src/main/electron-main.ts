@@ -24,7 +24,7 @@ function createWindow(): void {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: true,
+      sandbox: false,
     },
     icon: nativeImage.createFromPath(path.join(__dirname, '../assets/icon.png')),
   });
