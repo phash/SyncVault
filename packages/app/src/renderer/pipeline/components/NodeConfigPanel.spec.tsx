@@ -320,4 +320,24 @@ describe('NodeConfigPanel', () => {
     fireEvent.keyDown(document, { key: 'Enter' });
     expect(onClose).not.toHaveBeenCalled();
   });
+
+  // ── Browse button ─────────────────────────────────────────────────────────
+
+  it('browse button has sv-btn--ghost class for path fields', () => {
+    vi.mocked(getNodeDefinition).mockReturnValue({
+      type: 'local-source',
+      category: 'source',
+      labelKey: 'pipeline.nodes.localSource',
+      icon: 'folder',
+      configFields: [
+        { key: 'path', labelKey: 'pipeline.config.path', type: 'path', required: true },
+      ],
+      validPredecessors: [],
+      validSuccessors: [],
+    });
+    render(<NodeConfigPanel {...makeProps()} />, { wrapper: Wrapper });
+    const browseBtn = document.querySelector('.sv-node-config-panel__browse');
+    expect(browseBtn).toBeInTheDocument();
+    expect(browseBtn?.classList.contains('sv-btn--ghost')).toBe(true);
+  });
 });
