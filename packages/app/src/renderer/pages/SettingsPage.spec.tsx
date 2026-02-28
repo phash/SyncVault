@@ -408,6 +408,69 @@ describe('SettingsPage', () => {
     expect((emailCheckbox as HTMLInputElement).checked).toBe(true);
   });
 
+  it('should toggle desktop-notification (toast) checkbox in Notifications section', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({}),
+      }),
+    );
+
+    render(<SettingsPage />, { wrapper: Wrapper });
+    await screen.findByText('Einstellungen');
+
+    fireEvent.click(screen.getByRole('tab', { name: /Benachrichtigungen/i }));
+
+    // The toast checkbox is the first checkbox visible in the notifications section
+    const desktopCheckbox = screen.getAllByRole('checkbox').find((cb) => {
+      const label = cb.closest('label');
+      return label?.textContent?.includes('Desktop');
+    });
+    expect(desktopCheckbox).toBeDefined();
+    // enableToast defaults to true, clicking it sets it to false
+    fireEvent.click(desktopCheckbox!);
+    expect((desktopCheckbox as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('should update SMTP fields when email config is visible', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ enableEmail: 'true' }),
+      }),
+    );
+
+    render(<SettingsPage />, { wrapper: Wrapper });
+    await screen.findByText('Einstellungen');
+
+    fireEvent.click(screen.getByRole('tab', { name: /Benachrichtigungen/i }));
+
+    // SMTP fields should be visible since enableEmail is true from loaded settings
+    const smtpHost = await screen.findByLabelText(/SMTP-Host/i);
+    fireEvent.change(smtpHost, { target: { value: 'mail.example.com' } });
+    expect((smtpHost as HTMLInputElement).value).toBe('mail.example.com');
+
+    const smtpPort = screen.getByLabelText(/SMTP-Port/i);
+    fireEvent.change(smtpPort, { target: { value: '465' } });
+    expect((smtpPort as HTMLInputElement).value).toBe('465');
+
+    const smtpUser = screen.getByLabelText(/SMTP-Benutzer/i);
+    fireEvent.change(smtpUser, { target: { value: 'user@example.com' } });
+    expect((smtpUser as HTMLInputElement).value).toBe('user@example.com');
+
+    const smtpPassword = screen.getByLabelText(/SMTP-Passwort/i);
+    fireEvent.change(smtpPassword, { target: { value: 'secret' } });
+    expect((smtpPassword as HTMLInputElement).value).toBe('secret');
+
+    const emailRecipient = screen.getByLabelText(/Empfänger/i);
+    fireEvent.change(emailRecipient, { target: { value: 'you@example.com' } });
+    expect((emailRecipient as HTMLInputElement).value).toBe('you@example.com');
+  });
+
   it('should show service status running when service.getStatus returns running', async () => {
     Object.defineProperty(window, 'syncvault', {
       value: {

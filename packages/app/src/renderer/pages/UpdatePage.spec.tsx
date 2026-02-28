@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
@@ -208,6 +208,84 @@ describe('UpdatePage', () => {
     fireEvent.click(installBtn);
 
     expect(installAndRestart).toHaveBeenCalled();
+  });
+
+  // ── IPC event callbacks ────────────────────────────────────────────────────
+
+  it('handles update:not-available IPC event and shows up-to-date state', async () => {
+    const syncvaultMock = makeSyncvaultMock({ kind: 'idle' });
+    vi.stubGlobal('syncvault', syncvaultMock);
+    render(<UpdatePage />, { wrapper: Wrapper });
+    await screen.findByRole('button', { name: /Jetzt prüfen/i });
+
+    const callback = syncvaultMock.on.mock.calls.find(
+      (c) => c[0] === 'update:not-available',
+    )?.[1] as (() => void) | undefined;
+    act(() => callback?.());
+
+    expect(await screen.findByText(/Sie sind aktuell/i)).toBeInTheDocument();
+  });
+
+  it('handles update:available IPC event and shows available state', async () => {
+    const syncvaultMock = makeSyncvaultMock({ kind: 'idle' });
+    vi.stubGlobal('syncvault', syncvaultMock);
+    render(<UpdatePage />, { wrapper: Wrapper });
+    await screen.findByRole('button', { name: /Jetzt prüfen/i });
+
+    const callback = syncvaultMock.on.mock.calls.find((c) => c[0] === 'update:available')?.[1] as
+      | ((...args: unknown[]) => void)
+      | undefined;
+    act(() => callback?.({ version: '3.0.0', releaseDate: '2026-01-01' }));
+
+    expect(await screen.findByText(/3\.0\.0/)).toBeInTheDocument();
+  });
+
+  it('handles update:download-progress IPC event and shows progress bar', async () => {
+    const syncvaultMock = makeSyncvaultMock({ kind: 'idle' });
+    vi.stubGlobal('syncvault', syncvaultMock);
+    render(<UpdatePage />, { wrapper: Wrapper });
+    await screen.findByRole('button', { name: /Jetzt prüfen/i });
+
+    const callback = syncvaultMock.on.mock.calls.find(
+      (c) => c[0] === 'update:download-progress',
+    )?.[1] as ((...args: unknown[]) => void) | undefined;
+    act(() =>
+      callback?.({ percent: 75, transferred: 750_000, total: 1_000_000, bytesPerSecond: 100_000 }),
+    );
+
+    const progressBar = await screen.findByRole('progressbar');
+    expect(progressBar).toHaveAttribute('aria-valuenow', '75');
+  });
+
+  it('handles update:downloaded IPC event and shows install button', async () => {
+    const syncvaultMock = makeSyncvaultMock({ kind: 'idle' });
+    vi.stubGlobal('syncvault', syncvaultMock);
+    render(<UpdatePage />, { wrapper: Wrapper });
+    await screen.findByRole('button', { name: /Jetzt prüfen/i });
+
+    const callback = syncvaultMock.on.mock.calls.find((c) => c[0] === 'update:downloaded')?.[1] as
+      | ((...args: unknown[]) => void)
+      | undefined;
+    act(() => callback?.({ version: '4.0.0' }));
+
+    expect(
+      await screen.findByRole('button', { name: /Installieren & Neu starten/i }),
+    ).toBeInTheDocument();
+  });
+
+  it('handles update:error IPC event and shows error state', async () => {
+    const syncvaultMock = makeSyncvaultMock({ kind: 'idle' });
+    vi.stubGlobal('syncvault', syncvaultMock);
+    render(<UpdatePage />, { wrapper: Wrapper });
+    await screen.findByRole('button', { name: /Jetzt prüfen/i });
+
+    const callback = syncvaultMock.on.mock.calls.find((c) => c[0] === 'update:error')?.[1] as
+      | ((...args: unknown[]) => void)
+      | undefined;
+    act(() => callback?.('Connection refused'));
+
+    expect(await screen.findByText('Update fehlgeschlagen')).toBeInTheDocument();
+    expect(screen.getByText('Connection refused')).toBeInTheDocument();
   });
 
   it('should remove event listeners on unmount', () => {

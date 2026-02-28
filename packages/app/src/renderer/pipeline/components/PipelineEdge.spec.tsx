@@ -1,0 +1,124 @@
+// ---------------------------------------------------------------------------
+// SyncVault — PipelineEdge component tests
+// ---------------------------------------------------------------------------
+
+import { describe, it, expect, vi } from 'vitest';
+import { render } from '@testing-library/react';
+import { PipelineEdge } from './PipelineEdge.js';
+import type { EdgeProps } from '@xyflow/react';
+import { Position } from '@xyflow/react';
+
+// ---------------------------------------------------------------------------
+// Mock @xyflow/react
+// ---------------------------------------------------------------------------
+
+vi.mock('@xyflow/react', () => ({
+  BaseEdge: vi.fn(({ id, style }: { id: string; style: React.CSSProperties }) => (
+    <path data-testid={`base-edge-${id}`} style={style} />
+  )),
+  getSmoothStepPath: vi.fn(() => ['M0,0L100,100']),
+  Position: { Left: 'Left', Right: 'Right', Top: 'Top', Bottom: 'Bottom' },
+}));
+
+import React from 'react';
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function makeEdgeProps(selected = false): EdgeProps {
+  return {
+    id: 'edge-1',
+    source: 'node-a',
+    target: 'node-b',
+    sourceX: 0,
+    sourceY: 0,
+    targetX: 100,
+    targetY: 100,
+    sourcePosition: Position.Right,
+    targetPosition: Position.Left,
+    selected,
+    animated: false,
+    data: {},
+    markerEnd: undefined,
+    markerStart: undefined,
+    style: {},
+    label: undefined,
+    labelStyle: undefined,
+    labelShowBg: false,
+    labelBgStyle: undefined,
+    labelBgPadding: undefined,
+    labelBgBorderRadius: undefined,
+    interactionWidth: 20,
+    zIndex: 0,
+  } as unknown as EdgeProps;
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+describe('PipelineEdge', () => {
+  it('renders without crashing', () => {
+    const { container } = render(
+      <svg>
+        <PipelineEdge {...makeEdgeProps()} />
+      </svg>,
+    );
+    expect(container).toBeInTheDocument();
+  });
+
+  it('renders a linearGradient with the edge id', () => {
+    const { container } = render(
+      <svg>
+        <PipelineEdge {...makeEdgeProps()} />
+      </svg>,
+    );
+    const gradient = container.querySelector('linearGradient');
+    expect(gradient).toBeInTheDocument();
+    expect(gradient?.id).toBe('edge-gradient-edge-1');
+  });
+
+  it('renders BaseEdge with gradient stroke', () => {
+    render(
+      <svg>
+        <PipelineEdge {...makeEdgeProps()} />
+      </svg>,
+    );
+    const baseEdge = document.querySelector('[data-testid="base-edge-edge-1"]');
+    expect(baseEdge).toBeInTheDocument();
+  });
+
+  it('applies thicker stroke when selected=true', () => {
+    render(
+      <svg>
+        <PipelineEdge {...makeEdgeProps(true)} />
+      </svg>,
+    );
+    const baseEdge = document.querySelector('[data-testid="base-edge-edge-1"]') as HTMLElement;
+    expect(baseEdge).toBeInTheDocument();
+    // The style should reflect strokeWidth=3 for selected
+    expect(baseEdge.style.strokeWidth).toBe('3');
+  });
+
+  it('uses default stroke width of 2 when not selected', () => {
+    render(
+      <svg>
+        <PipelineEdge {...makeEdgeProps(false)} />
+      </svg>,
+    );
+    const baseEdge = document.querySelector('[data-testid="base-edge-edge-1"]') as HTMLElement;
+    expect(baseEdge.style.strokeWidth).toBe('2');
+  });
+
+  it('renders animated flow circle', () => {
+    const { container } = render(
+      <svg>
+        <PipelineEdge {...makeEdgeProps()} />
+      </svg>,
+    );
+    const circle = container.querySelector('circle');
+    expect(circle).toBeInTheDocument();
+    expect(circle?.getAttribute('r')).toBe('3');
+  });
+});

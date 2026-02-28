@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // Mock electron
 vi.mock('electron', () => ({
@@ -8,6 +8,21 @@ vi.mock('electron', () => ({
 }));
 
 describe('deep-links', () => {
+  describe('setupDeepLinks', () => {
+    beforeEach(() => {
+      vi.resetModules();
+    });
+
+    it('registers as default protocol client without arguments in packaged mode', async () => {
+      // Simulate packaged app (process.defaultApp is falsy)
+      Object.defineProperty(process, 'defaultApp', { value: undefined, configurable: true });
+      const { app } = await import('electron');
+      const { setupDeepLinks } = await import('./deep-links.js');
+      setupDeepLinks();
+      expect(vi.mocked(app.setAsDefaultProtocolClient)).toHaveBeenCalledWith('syncvault');
+    });
+  });
+
   describe('handleDeepLink', () => {
     it('should parse a valid syncvault:// URL', async () => {
       const { handleDeepLink } = await import('./deep-links.js');

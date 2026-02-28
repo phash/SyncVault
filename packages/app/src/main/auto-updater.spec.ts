@@ -1,0 +1,201 @@
+// ---------------------------------------------------------------------------
+// SyncVault — auto-updater tests
+// ---------------------------------------------------------------------------
+
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+// ---------------------------------------------------------------------------
+// Hoist mock — accessible in both vi.mock factory and test bodies
+// ---------------------------------------------------------------------------
+
+const mockAutoUpdater = vi.hoisted(() => {
+  const listeners: Record<string, Array<(...args: unknown[]) => void>> = {};
+  return {
+    autoDownload: false,
+    autoInstallOnAppQuit: false,
+    on: vi.fn((event: string, fn: (...args: unknown[]) => void) => {
+      if (!listeners[event]) listeners[event] = [];
+      listeners[event].push(fn);
+    }),
+    checkForUpdates: vi.fn().mockResolvedValue(undefined),
+    quitAndInstall: vi.fn(),
+    /** Helper: invoke all handlers registered for an event. */
+    emit(event: string, ...args: unknown[]): void {
+      for (const fn of listeners[event] ?? []) fn(...args);
+    },
+    _listeners: listeners,
+  };
+});
+
+vi.mock('electron-updater', () => ({
+  autoUpdater: mockAutoUpdater,
+}));
+
+// ---------------------------------------------------------------------------
+// Shared mock window
+// ---------------------------------------------------------------------------
+
+const mockWindow = {
+  isDestroyed: vi.fn().mockReturnValue(false),
+  webContents: { send: vi.fn() },
+};
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+describe('auto-updater', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockWindow.isDestroyed.mockReturnValue(false);
+    // Clear accumulated event listeners between tests
+    for (const key of Object.keys(mockAutoUpdater._listeners)) {
+      mockAutoUpdater._listeners[key] = [];
+    }
+  });
+
+  // ── Exported helpers ───────────────────────────────────────────────────────
+
+  it('getUpdateStatus returns an object with a kind property', async () => {
+    const { getUpdateStatus } = await import('./auto-updater.js');
+    expect(getUpdateStatus()).toHaveProperty('kind');
+  });
+
+  it('triggerUpdateCheck calls autoUpdater.checkForUpdates', async () => {
+    const { triggerUpdateCheck } = await import('./auto-updater.js');
+    await triggerUpdateCheck();
+    expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalled();
+  });
+
+  it('triggerInstall calls autoUpdater.quitAndInstall', async () => {
+    const { triggerInstall } = await import('./auto-updater.js');
+    triggerInstall();
+    expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalled();
+  });
+
+  // ── setupAutoUpdater ──────────────────────────────────────────────────────
+
+  describe('setupAutoUpdater', () => {
+    it('sets autoDownload and autoInstallOnAppQuit to true', async () => {
+      const { setupAutoUpdater } = await import('./auto-updater.js');
+      setupAutoUpdater(mockWindow as never);
+      expect(mockAutoUpdater.autoDownload).toBe(true);
+      expect(mockAutoUpdater.autoInstallOnAppQuit).toBe(true);
+    });
+
+    it('registers all 6 event handlers', async () => {
+      const { setupAutoUpdater } = await import('./auto-updater.js');
+      setupAutoUpdater(mockWindow as never);
+      expect(mockAutoUpdater.on).toHaveBeenCalledWith('checking-for-update', expect.any(Function));
+      expect(mockAutoUpdater.on).toHaveBeenCalledWith('update-not-available', expect.any(Function));
+      expect(mockAutoUpdater.on).toHaveBeenCalledWith('update-available', expect.any(Function));
+      expect(mockAutoUpdater.on).toHaveBeenCalledWith('download-progress', expect.any(Function));
+      expect(mockAutoUpdater.on).toHaveBeenCalledWith('update-downloaded', expect.any(Function));
+      expect(mockAutoUpdater.on).toHaveBeenCalledWith('error', expect.any(Function));
+    });
+
+    it('calls checkForUpdates on startup', async () => {
+      const { setupAutoUpdater } = await import('./auto-updater.js');
+      setupAutoUpdater(mockWindow as never);
+      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalled();
+    });
+
+    // ── event handler: checking-for-update ──────────────────────────────────
+
+    it('checking-for-update sets status to checking', async () => {
+      const { setupAutoUpdater, getUpdateStatus } = await import('./auto-updater.js');
+      setupAutoUpdater(mockWindow as never);
+      mockAutoUpdater.emit('checking-for-update');
+      expect(getUpdateStatus()).toEqual({ kind: 'checking' });
+    });
+
+    // ── event handler: update-not-available ─────────────────────────────────
+
+    it('update-not-available sets status and sends IPC', async () => {
+      const { setupAutoUpdater, getUpdateStatus } = await import('./auto-updater.js');
+      setupAutoUpdater(mockWindow as never);
+      mockAutoUpdater.emit('update-not-available');
+      expect(getUpdateStatus()).toEqual({ kind: 'not-available' });
+      expect(mockWindow.webContents.send).toHaveBeenCalledWith('update:not-available');
+    });
+
+    // ── event handler: update-available ─────────────────────────────────────
+
+    it('update-available sets status and sends IPC', async () => {
+      const { setupAutoUpdater, getUpdateStatus } = await import('./auto-updater.js');
+      setupAutoUpdater(mockWindow as never);
+      mockAutoUpdater.emit('update-available', { version: '2.0.0', releaseDate: '2026-01-01' });
+      expect(getUpdateStatus()).toEqual({
+        kind: 'available',
+        version: '2.0.0',
+        releaseDate: '2026-01-01',
+      });
+      expect(mockWindow.webContents.send).toHaveBeenCalledWith('update:available', {
+        version: '2.0.0',
+        releaseDate: '2026-01-01',
+      });
+    });
+
+    // ── event handler: download-progress ────────────────────────────────────
+
+    it('download-progress sets status and sends IPC', async () => {
+      const { setupAutoUpdater, getUpdateStatus } = await import('./auto-updater.js');
+      setupAutoUpdater(mockWindow as never);
+      const progress = {
+        percent: 50,
+        transferred: 5_000_000,
+        total: 10_000_000,
+        bytesPerSecond: 1_000_000,
+      };
+      mockAutoUpdater.emit('download-progress', progress);
+      expect(getUpdateStatus()).toEqual({ kind: 'downloading', ...progress });
+      expect(mockWindow.webContents.send).toHaveBeenCalledWith(
+        'update:download-progress',
+        progress,
+      );
+    });
+
+    // ── event handler: update-downloaded ────────────────────────────────────
+
+    it('update-downloaded sets status and sends IPC', async () => {
+      const { setupAutoUpdater, getUpdateStatus } = await import('./auto-updater.js');
+      setupAutoUpdater(mockWindow as never);
+      mockAutoUpdater.emit('update-downloaded', { version: '2.0.0' });
+      expect(getUpdateStatus()).toEqual({ kind: 'ready', version: '2.0.0' });
+      expect(mockWindow.webContents.send).toHaveBeenCalledWith('update:downloaded', {
+        version: '2.0.0',
+      });
+    });
+
+    // ── event handler: error ─────────────────────────────────────────────────
+
+    it('error handler sets status and sends IPC message', async () => {
+      const { setupAutoUpdater, getUpdateStatus } = await import('./auto-updater.js');
+      setupAutoUpdater(mockWindow as never);
+      mockAutoUpdater.emit('error', new Error('Network failure'));
+      expect(getUpdateStatus()).toEqual({ kind: 'error', message: 'Network failure' });
+      expect(mockWindow.webContents.send).toHaveBeenCalledWith('update:error', 'Network failure');
+    });
+
+    // ── window destroyed guard ───────────────────────────────────────────────
+
+    it('does not send IPC when window is destroyed', async () => {
+      const { setupAutoUpdater } = await import('./auto-updater.js');
+      mockWindow.isDestroyed.mockReturnValue(true);
+      setupAutoUpdater(mockWindow as never);
+
+      mockAutoUpdater.emit('update-not-available');
+      mockAutoUpdater.emit('update-available', { version: '1.0.0', releaseDate: '2026-01-01' });
+      mockAutoUpdater.emit('download-progress', {
+        percent: 10,
+        transferred: 100,
+        total: 1000,
+        bytesPerSecond: 100,
+      });
+      mockAutoUpdater.emit('update-downloaded', { version: '1.0.0' });
+      mockAutoUpdater.emit('error', new Error('fail'));
+
+      expect(mockWindow.webContents.send).not.toHaveBeenCalled();
+    });
+  });
+});
