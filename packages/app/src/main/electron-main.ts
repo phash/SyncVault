@@ -18,6 +18,7 @@ function createWindow(): void {
     minWidth: 900,
     minHeight: 600,
     frame: false, // custom titlebar
+    backgroundColor: '#151921', // Prevent white flash while renderer loads
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
