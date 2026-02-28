@@ -1,0 +1,202 @@
+// ---------------------------------------------------------------------------
+// SyncVault — ipc-handlers tests
+// ---------------------------------------------------------------------------
+
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+vi.mock('electron', () => ({
+  ipcMain: {
+    handle: vi.fn(),
+    removeHandler: vi.fn(),
+  },
+  app: {
+    getVersion: vi.fn().mockReturnValue('1.0.0'),
+  },
+}));
+
+vi.mock('./auto-updater.js', () => ({
+  getUpdateStatus: vi.fn().mockReturnValue({ kind: 'idle' }),
+  triggerUpdateCheck: vi.fn().mockResolvedValue(undefined),
+  triggerInstall: vi.fn(),
+}));
+
+// ---------------------------------------------------------------------------
+// Shared fixtures
+// ---------------------------------------------------------------------------
+
+const mockWindow = {
+  minimize: vi.fn(),
+  maximize: vi.fn(),
+  unmaximize: vi.fn(),
+  isMaximized: vi.fn(),
+  close: vi.fn(),
+};
+
+const mockServiceManager = {
+  checkStatus: vi.fn(),
+  getAuthToken: vi.fn(),
+};
+
+/** Return the callback registered for the given IPC channel. */
+async function getHandler(channel: string): Promise<(...args: unknown[]) => unknown> {
+  const { ipcMain } = await import('electron');
+  const call = vi.mocked(ipcMain.handle).mock.calls.find((c) => c[0] === channel);
+  if (!call) throw new Error(`No handler registered for channel: ${channel}`);
+  return call[1] as (...args: unknown[]) => unknown;
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+describe('registerIpcHandlers', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockWindow.isMaximized.mockReturnValue(false);
+    mockServiceManager.checkStatus.mockResolvedValue('running');
+    mockServiceManager.getAuthToken.mockReturnValue('test-token');
+  });
+
+  it('registers all 10 IPC channels', async () => {
+    const { ipcMain } = await import('electron');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    expect(ipcMain.handle).toHaveBeenCalledTimes(10);
+  });
+
+  it('window:minimize calls mainWindow.minimize', async () => {
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    await (
+      await getHandler('window:minimize')
+    )();
+    expect(mockWindow.minimize).toHaveBeenCalled();
+  });
+
+  it('window:maximize calls maximize when not maximized', async () => {
+    mockWindow.isMaximized.mockReturnValue(false);
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    await (
+      await getHandler('window:maximize')
+    )();
+    expect(mockWindow.maximize).toHaveBeenCalled();
+    expect(mockWindow.unmaximize).not.toHaveBeenCalled();
+  });
+
+  it('window:maximize calls unmaximize when already maximized', async () => {
+    mockWindow.isMaximized.mockReturnValue(true);
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    await (
+      await getHandler('window:maximize')
+    )();
+    expect(mockWindow.unmaximize).toHaveBeenCalled();
+    expect(mockWindow.maximize).not.toHaveBeenCalled();
+  });
+
+  it('window:close calls mainWindow.close', async () => {
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    await (
+      await getHandler('window:close')
+    )();
+    expect(mockWindow.close).toHaveBeenCalled();
+  });
+
+  it('window:isMaximized returns current maximized state', async () => {
+    mockWindow.isMaximized.mockReturnValue(true);
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    const result = await (await getHandler('window:isMaximized'))();
+    expect(result).toBe(true);
+  });
+
+  it('service:status delegates to serviceManager.checkStatus', async () => {
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    await (
+      await getHandler('service:status')
+    )();
+    expect(mockServiceManager.checkStatus).toHaveBeenCalled();
+  });
+
+  it('service:authToken returns the auth token', async () => {
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    const result = await (await getHandler('service:authToken'))();
+    expect(result).toBe('test-token');
+  });
+
+  it('app:version returns the application version', async () => {
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    const result = await (await getHandler('app:version'))();
+    expect(result).toBe('1.0.0');
+  });
+
+  it('update:getStatus calls getUpdateStatus', async () => {
+    const { getUpdateStatus } = await import('./auto-updater.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    await (
+      await getHandler('update:getStatus')
+    )();
+    expect(getUpdateStatus).toHaveBeenCalled();
+  });
+
+  it('update:check calls triggerUpdateCheck', async () => {
+    const { triggerUpdateCheck } = await import('./auto-updater.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    await (
+      await getHandler('update:check')
+    )();
+    expect(triggerUpdateCheck).toHaveBeenCalled();
+  });
+
+  it('update:install calls triggerInstall', async () => {
+    const { triggerInstall } = await import('./auto-updater.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    await (
+      await getHandler('update:install')
+    )();
+    expect(triggerInstall).toHaveBeenCalled();
+  });
+});
+
+describe('removeIpcHandlers', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('removes all 10 IPC channels', async () => {
+    const { ipcMain } = await import('electron');
+    const { removeIpcHandlers } = await import('./ipc-handlers.js');
+    removeIpcHandlers();
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(10);
+  });
+
+  it('removes each expected channel', async () => {
+    const { ipcMain } = await import('electron');
+    const { removeIpcHandlers } = await import('./ipc-handlers.js');
+    removeIpcHandlers();
+    const channels = vi.mocked(ipcMain.removeHandler).mock.calls.map((c) => c[0]);
+    const expected = [
+      'window:minimize',
+      'window:maximize',
+      'window:close',
+      'window:isMaximized',
+      'service:status',
+      'service:authToken',
+      'app:version',
+      'update:getStatus',
+      'update:check',
+      'update:install',
+    ];
+    for (const ch of expected) {
+      expect(channels).toContain(ch);
+    }
+  });
+});
