@@ -107,31 +107,31 @@ chore:           dependencies, config
 
 ## Tech Stack
 
-| Area         | Technology                              |
-| ------------ | --------------------------------------- |
-| Runtime      | Node.js 20 LTS                          |
-| Language     | TypeScript 5.x (strict)                 |
-| Desktop      | Electron 33+                            |
-| UI           | React 18 + CSS custom properties        |
-| HTTP Server  | Fastify                                 |
-| WebSocket    | ws                                      |
-| Database     | SQLite (better-sqlite3)                 |
-| Validation   | Zod                                     |
-| Tests        | Vitest + @testing-library/react         |
-| A11y Tests   | jest-axe (WCAG 2.1 AA)                  |
-| Linting      | ESLint 9 + Prettier                     |
-| Service      | node-windows                            |
-| Scheduler    | node-cron                               |
-| File Watcher | chokidar                                |
-| FTP          | basic-ftp                               |
-| SFTP         | ssh2                                    |
-| S3           | @aws-sdk/client-s3                      |
-| Encryption   | Node.js crypto (AES-256-GCM)            |
-| Email        | nodemailer                              |
-| CLI          | commander + chalk + cli-table3          |
-| i18n         | react-i18next                           |
-| Installer    | electron-builder (NSIS + portable)      |
-| Auto-Update  | electron-updater                        |
+| Area         | Technology                         |
+| ------------ | ---------------------------------- |
+| Runtime      | Node.js 20 LTS                     |
+| Language     | TypeScript 5.x (strict)            |
+| Desktop      | Electron 33+                       |
+| UI           | React 18 + CSS custom properties   |
+| HTTP Server  | Fastify                            |
+| WebSocket    | ws                                 |
+| Database     | SQLite (better-sqlite3)            |
+| Validation   | Zod                                |
+| Tests        | Vitest + @testing-library/react    |
+| A11y Tests   | jest-axe (WCAG 2.1 AA)             |
+| Linting      | ESLint 9 + Prettier                |
+| Service      | node-windows                       |
+| Scheduler    | node-cron                          |
+| File Watcher | chokidar                           |
+| FTP          | basic-ftp                          |
+| SFTP         | ssh2                               |
+| S3           | @aws-sdk/client-s3                 |
+| Encryption   | Node.js crypto (AES-256-GCM)       |
+| Email        | nodemailer                         |
+| CLI          | commander + chalk + cli-table3     |
+| i18n         | react-i18next                      |
+| Installer    | electron-builder (NSIS + portable) |
+| Auto-Update  | electron-updater                   |
 
 ## Current Phase
 
@@ -147,6 +147,7 @@ chore:           dependencies, config
 **Total: 927 tests passing**
 
 ### Completed highlights
+
 - All storage adapters: Local, FTP, SFTP, S3, OneDrive
 - AES-256-GCM encryption at rest
 - Backup verification with SHA-256 hash check
@@ -167,6 +168,33 @@ chore:           dependencies, config
   mobile companion web app served at `/companion`
 
 ### Open items
+
 - Storybook not set up (Phase 4 stretch goal)
 - Mobile companion: native app (would require React Native / Flutter — out of scope)
 - Multi-computer sync: cloud relay server (local peer discovery implemented)
+
+## PindeX – Codebase Navigation
+
+Dieses Projekt ist mit PindeX indexiert.
+
+**PFLICHT-WORKFLOW** – bei jeder Codebase-Aufgabe:
+
+1. **Unbekannte Datei?** → `mcp__pindex__get_file_summary` ZUERST, dann ggf. `get_context`
+2. **Symbol suchen?** → `mcp__pindex__search_symbols` oder `find_symbol`
+3. **Abhängigkeiten?** → `mcp__pindex__get_dependencies`
+4. **Wo wird etwas verwendet?** → `mcp__pindex__find_usages`
+5. **Projekt-Überblick?** → `mcp__pindex__get_project_overview`
+
+**VERBOTEN** (solange PindeX verfügbar):
+
+- `Read` auf Quellcode-Dateien ohne vorherigen `get_file_summary`-Aufruf
+- `Glob`/`Grep` zur Symbol-Suche statt `search_symbols`
+
+**Kontext auslagern:**
+
+- Wichtige Entscheidungen / Muster → `mcp__pindex__save_context` speichern
+- Zu Sessionbeginn → `mcp__pindex__search_docs` für gespeicherten Kontext
+
+**Fallback:** Falls ein Tool `null` zurückgibt → `Read`/`Grep` als Fallback.
+
+<!-- pindex -->

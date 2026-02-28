@@ -253,9 +253,255 @@ describe('SettingsPage', () => {
     fireEvent.click(notifTab);
 
     // Desktop notifications checkbox should be visible
-    expect(screen.getByText(/Desktop-Benachrichtigungen/i)).toBeInTheDocument();
+    const desktopNotifMatches = screen.getAllByText(/Desktop-Benachrichtigungen/i);
+    expect(desktopNotifMatches.length).toBeGreaterThanOrEqual(1);
 
     // Email config fields should be visible since enableEmail is true
     expect(screen.getByLabelText(/SMTP-Host/i)).toBeInTheDocument();
+  });
+
+  it('should call updateSettings when Save button is clicked', async () => {
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === 'PATCH' || init?.method === 'PUT') {
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<SettingsPage />, { wrapper: Wrapper });
+    await screen.findByText('Einstellungen');
+
+    const saveBtn = screen.getByText('Speichern');
+    fireEvent.click(saveBtn);
+
+    await vi.waitFor(() => {
+      const settingsCalls = fetchMock.mock.calls.filter((c) =>
+        (c[0] as string).includes('/api/settings'),
+      );
+      expect(settingsCalls.length).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  it('should show save success message after successful save', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({}),
+      }),
+    );
+
+    render(<SettingsPage />, { wrapper: Wrapper });
+    await screen.findByText('Einstellungen');
+
+    fireEvent.click(screen.getByText('Speichern'));
+
+    expect(await screen.findByText(/gespeichert/i)).toBeInTheDocument();
+  });
+
+  it('should show error message when save fails', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (init?.method === 'PATCH' || init?.method === 'PUT') {
+          return Promise.resolve({
+            ok: false,
+            status: 500,
+            text: () => Promise.resolve('Internal Server Error'),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+      }),
+    );
+
+    render(<SettingsPage />, { wrapper: Wrapper });
+    await screen.findByText('Einstellungen');
+
+    fireEvent.click(screen.getByText('Speichern'));
+
+    expect(await screen.findByText(/Fehler/i)).toBeInTheDocument();
+  });
+
+  it('should change language setting when select changes', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({}),
+      }),
+    );
+
+    render(<SettingsPage />, { wrapper: Wrapper });
+    await screen.findByText('Einstellungen');
+
+    const languageSelect = screen.getByLabelText(/Sprache/i);
+    fireEvent.change(languageSelect, { target: { value: 'en' } });
+
+    expect((languageSelect as HTMLSelectElement).value).toBe('en');
+  });
+
+  it('should toggle theme when radio button is clicked', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({}),
+      }),
+    );
+
+    render(<SettingsPage />, { wrapper: Wrapper });
+    await screen.findByText('Einstellungen');
+
+    // Click the 'Dunkel' radio button
+    const darkRadio = screen.getByDisplayValue('dark');
+    fireEvent.click(darkRadio);
+    expect((darkRadio as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('should toggle autostart checkbox in Service section', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({}),
+      }),
+    );
+
+    render(<SettingsPage />, { wrapper: Wrapper });
+    await screen.findByText('Einstellungen');
+
+    fireEvent.click(screen.getByRole('tab', { name: /Dienst/i }));
+
+    const autostartCheckbox = screen.getByRole('checkbox');
+    fireEvent.click(autostartCheckbox);
+    expect((autostartCheckbox as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('should toggle email notification checkbox in Notifications section', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({}),
+      }),
+    );
+
+    render(<SettingsPage />, { wrapper: Wrapper });
+    await screen.findByText('Einstellungen');
+
+    fireEvent.click(screen.getByRole('tab', { name: /Benachrichtigungen/i }));
+
+    // Find the email checkbox by its label text
+    const emailCheckboxes = screen.getAllByRole('checkbox');
+    const emailCheckbox = emailCheckboxes.find((cb) => {
+      const label = cb.closest('label');
+      return label?.textContent?.includes('E-Mail');
+    });
+    expect(emailCheckbox).toBeDefined();
+    fireEvent.click(emailCheckbox!);
+    expect((emailCheckbox as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('should toggle desktop-notification (toast) checkbox in Notifications section', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({}),
+      }),
+    );
+
+    render(<SettingsPage />, { wrapper: Wrapper });
+    await screen.findByText('Einstellungen');
+
+    fireEvent.click(screen.getByRole('tab', { name: /Benachrichtigungen/i }));
+
+    // The toast checkbox is the first checkbox visible in the notifications section
+    const desktopCheckbox = screen.getAllByRole('checkbox').find((cb) => {
+      const label = cb.closest('label');
+      return label?.textContent?.includes('Desktop');
+    });
+    expect(desktopCheckbox).toBeDefined();
+    // enableToast defaults to true, clicking it sets it to false
+    fireEvent.click(desktopCheckbox!);
+    expect((desktopCheckbox as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('should update SMTP fields when email config is visible', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ enableEmail: 'true' }),
+      }),
+    );
+
+    render(<SettingsPage />, { wrapper: Wrapper });
+    await screen.findByText('Einstellungen');
+
+    fireEvent.click(screen.getByRole('tab', { name: /Benachrichtigungen/i }));
+
+    // SMTP fields should be visible since enableEmail is true from loaded settings
+    const smtpHost = await screen.findByLabelText(/SMTP-Host/i);
+    fireEvent.change(smtpHost, { target: { value: 'mail.example.com' } });
+    expect((smtpHost as HTMLInputElement).value).toBe('mail.example.com');
+
+    const smtpPort = screen.getByLabelText(/SMTP-Port/i);
+    fireEvent.change(smtpPort, { target: { value: '465' } });
+    expect((smtpPort as HTMLInputElement).value).toBe('465');
+
+    const smtpUser = screen.getByLabelText(/SMTP-Benutzer/i);
+    fireEvent.change(smtpUser, { target: { value: 'user@example.com' } });
+    expect((smtpUser as HTMLInputElement).value).toBe('user@example.com');
+
+    const smtpPassword = screen.getByLabelText(/SMTP-Passwort/i);
+    fireEvent.change(smtpPassword, { target: { value: 'secret' } });
+    expect((smtpPassword as HTMLInputElement).value).toBe('secret');
+
+    const emailRecipient = screen.getByLabelText(/Empfänger/i);
+    fireEvent.change(emailRecipient, { target: { value: 'you@example.com' } });
+    expect((emailRecipient as HTMLInputElement).value).toBe('you@example.com');
+  });
+
+  it('should show service status running when service.getStatus returns running', async () => {
+    Object.defineProperty(window, 'syncvault', {
+      value: {
+        service: { getStatus: vi.fn().mockResolvedValue('running') },
+        window: {
+          minimize: vi.fn(),
+          maximize: vi.fn(),
+          close: vi.fn(),
+          isMaximized: vi.fn().mockResolvedValue(false),
+        },
+        on: vi.fn(),
+        removeAllListeners: vi.fn(),
+      },
+      writable: true,
+      configurable: true,
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({}),
+      }),
+    );
+
+    render(<SettingsPage />, { wrapper: Wrapper });
+    await screen.findByText('Einstellungen');
+
+    fireEvent.click(screen.getByRole('tab', { name: /Dienst/i }));
+
+    // The service status should display running state
+    expect(await screen.findByRole('status')).toBeInTheDocument();
   });
 });

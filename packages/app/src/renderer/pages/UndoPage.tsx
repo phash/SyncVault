@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// SyncVault — Undo / Restore Page (Phase 5.2)
+// SyncVault — Undo / Restore Page (Redesigned)
 // ---------------------------------------------------------------------------
 // Lists undo history items and allows individual or batch restore.
 // Includes auto-cleanup settings for age and size limits.
@@ -38,86 +38,6 @@ function fileName(originalPath: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Styles
-// ---------------------------------------------------------------------------
-
-const pageStyle: React.CSSProperties = {
-  display: 'flex',
-  flexDirection: 'column',
-  height: '100%',
-  gap: 'var(--sv-space-4, 16px)',
-};
-
-const headerStyle: React.CSSProperties = {
-  display: 'flex',
-  justifyContent: 'space-between',
-  alignItems: 'center',
-  flexShrink: 0,
-};
-
-const tableContainerStyle: React.CSSProperties = {
-  flex: 1,
-  overflow: 'auto',
-  border: '1px solid var(--sv-border-subtle, #e5e7eb)',
-  borderRadius: 'var(--sv-radius-md, 8px)',
-};
-
-const tableStyle: React.CSSProperties = {
-  width: '100%',
-  borderCollapse: 'collapse',
-  fontSize: 'var(--sv-font-size-sm, 14px)',
-};
-
-const thStyle: React.CSSProperties = {
-  textAlign: 'left',
-  padding: 'var(--sv-space-3, 12px) var(--sv-space-4, 16px)',
-  borderBottom: '2px solid var(--sv-border-subtle, #e5e7eb)',
-  background: 'var(--sv-surface-raised, #f9fafb)',
-  fontWeight: 600,
-  fontSize: 'var(--sv-font-size-xs, 12px)',
-  textTransform: 'uppercase' as const,
-  letterSpacing: '0.05em',
-  color: 'var(--sv-text-secondary, #6b7280)',
-  position: 'sticky' as const,
-  top: 0,
-  zIndex: 1,
-};
-
-const tdStyle: React.CSSProperties = {
-  padding: 'var(--sv-space-2, 8px) var(--sv-space-4, 16px)',
-  borderBottom: '1px solid var(--sv-border-subtle, #e5e7eb)',
-};
-
-const rowStyle = (selected: boolean): React.CSSProperties => ({
-  background: selected ? 'var(--sv-accent-subtle, #e0e7ff)' : 'transparent',
-  cursor: 'pointer',
-});
-
-const toolbarStyle: React.CSSProperties = {
-  display: 'flex',
-  gap: 'var(--sv-space-3, 12px)',
-  alignItems: 'center',
-  flexShrink: 0,
-};
-
-const cleanupSectionStyle: React.CSSProperties = {
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 'var(--sv-space-3, 12px)',
-  padding: 'var(--sv-space-4, 16px)',
-  border: '1px solid var(--sv-border-subtle, #e5e7eb)',
-  borderRadius: 'var(--sv-radius-md, 8px)',
-  background: 'var(--sv-surface-raised, #f9fafb)',
-  flexShrink: 0,
-};
-
-const formRowStyle: React.CSSProperties = {
-  display: 'flex',
-  gap: 'var(--sv-space-4, 16px)',
-  alignItems: 'center',
-};
-
-// ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
 
@@ -132,7 +52,9 @@ export function UndoPage(): React.JSX.Element {
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [restoring, setRestoring] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<{ text: string; isError: boolean } | null>(
+    null,
+  );
 
   // Cleanup settings
   const [ageLimitDays, setAgeLimitDays] = useState(30);
@@ -201,7 +123,7 @@ export function UndoPage(): React.JSX.Element {
       setStatusMessage(null);
       try {
         await api.restoreUndoItem(id);
-        setStatusMessage(t('undo.restoreSuccess'));
+        setStatusMessage({ text: t('undo.restoreSuccess'), isError: false });
         setSelected((prev) => {
           const next = new Set(prev);
           next.delete(id);
@@ -209,7 +131,7 @@ export function UndoPage(): React.JSX.Element {
         });
         await loadItems();
       } catch {
-        setStatusMessage(t('undo.restoreError'));
+        setStatusMessage({ text: t('undo.restoreError'), isError: true });
       } finally {
         setRestoring(false);
       }
@@ -225,11 +147,14 @@ export function UndoPage(): React.JSX.Element {
       for (const id of selected) {
         await api.restoreUndoItem(id);
       }
-      setStatusMessage(t('undo.batchRestoreSuccess', { count: selected.size }));
+      setStatusMessage({
+        text: t('undo.batchRestoreSuccess', { count: selected.size }),
+        isError: false,
+      });
       setSelected(new Set());
       await loadItems();
     } catch {
-      setStatusMessage(t('undo.restoreError'));
+      setStatusMessage({ text: t('undo.restoreError'), isError: true });
     } finally {
       setRestoring(false);
     }
@@ -242,9 +167,9 @@ export function UndoPage(): React.JSX.Element {
         undoAgeLimitDays: String(ageLimitDays),
         undoSizeLimitMb: String(sizeLimitMb),
       });
-      setStatusMessage(t('undo.cleanupSaved'));
+      setStatusMessage({ text: t('undo.cleanupSaved'), isError: false });
     } catch {
-      setStatusMessage(t('undo.cleanupSaveError'));
+      setStatusMessage({ text: t('undo.cleanupSaveError'), isError: true });
     } finally {
       setSavingCleanup(false);
     }
@@ -252,10 +177,7 @@ export function UndoPage(): React.JSX.Element {
 
   // -- Derived data ---------------------------------------------------------
 
-  const totalSize = useMemo(
-    () => items.reduce((sum, item) => sum + item.size, 0),
-    [items],
-  );
+  const totalSize = useMemo(() => items.reduce((sum, item) => sum + item.size, 0), [items]);
 
   const allSelected = items.length > 0 && selected.size === items.length;
 
@@ -287,23 +209,63 @@ export function UndoPage(): React.JSX.Element {
   }
 
   return (
-    <section className="sv-page sv-page--undo" style={pageStyle} data-testid="page-undo">
-      {/* ── Header ──────────────────────────────────────────────────── */}
-      <div style={headerStyle}>
-        <h2 className="sv-page__title">{t('undo.title')}</h2>
-        <span className="sv-text-muted" data-testid="undo-total-size">
-          {t('undo.totalSize', { size: formatBytes(totalSize) })}
-        </span>
+    <section className="sv-page sv-page--undo" aria-labelledby="undo-title" data-testid="page-undo">
+      {/* Page header */}
+      <div className="sv-page-header">
+        <div>
+          <h2 className="sv-page__title" id="undo-title">
+            {t('undo.title')}
+          </h2>
+          <p className="sv-page__subtitle" data-testid="undo-total-size">
+            {t('undo.totalSize', { size: formatBytes(totalSize) })}
+          </p>
+        </div>
+
+        {/* Batch restore action */}
+        {items.length > 0 && (
+          <div className="sv-btn-group">
+            <span
+              className="sv-text-muted"
+              data-testid="undo-selected-count"
+              style={{ fontSize: 'var(--sv-font-size-sm)' }}
+            >
+              {t('undo.selectedCount', { count: selected.size })}
+            </span>
+            <button
+              type="button"
+              className="sv-btn sv-btn--primary"
+              onClick={() => void handleRestoreSelected()}
+              disabled={selected.size === 0 || restoring}
+              aria-label={t('undo.restoreSelected')}
+              aria-busy={restoring}
+            >
+              {restoring ? (
+                <>
+                  <span className="sv-spinner" aria-hidden="true" />
+                  {t('common.loading')}
+                </>
+              ) : (
+                t('undo.restoreSelected')
+              )}
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* ── Status message ──────────────────────────────────────────── */}
-      {statusMessage && (
-        <div role="status" aria-live="polite" className="sv-status-message" data-testid="undo-status">
-          {statusMessage}
+      {/* Status message */}
+      {statusMessage !== null && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`sv-status-message ${statusMessage.isError ? 'sv-status-message--error' : 'sv-status-message--success'}`}
+          data-testid="undo-status"
+          style={{ marginBottom: 'var(--sv-space-4)' }}
+        >
+          {statusMessage.text}
         </div>
       )}
 
-      {/* ── Table ───────────────────────────────────────────────────── */}
+      {/* Undo items table */}
       {items.length === 0 ? (
         <EmptyState
           icon={'\u21B6'}
@@ -311,143 +273,156 @@ export function UndoPage(): React.JSX.Element {
           description={t('emptyStates.noUndoDescription')}
         />
       ) : (
-        <div style={tableContainerStyle}>
-          <table style={tableStyle} role="table" aria-label={t('undo.title')}>
-            <thead>
-              <tr>
-                <th style={thStyle} scope="col">
-                  <input
-                    type="checkbox"
-                    checked={allSelected}
-                    onChange={handleSelectAll}
-                    aria-label={t('undo.selectAll')}
-                  />
-                </th>
-                <th style={thStyle} scope="col">{t('undo.fileName')}</th>
-                <th style={thStyle} scope="col">{t('undo.originalPath')}</th>
-                <th style={thStyle} scope="col">{t('undo.backupTime')}</th>
-                <th style={thStyle} scope="col">{t('undo.size')}</th>
-                <th style={thStyle} scope="col">{t('undo.action')}</th>
-                <th style={thStyle} scope="col">{t('undo.actions')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((item) => {
-                const isSelected = selected.has(item.id);
-                return (
-                  <tr
-                    key={item.id}
-                    style={rowStyle(isSelected)}
-                    aria-selected={isSelected}
-                    onClick={() => handleToggleSelect(item.id)}
-                    data-testid={`undo-row-${item.id}`}
-                  >
-                    <td style={tdStyle}>
-                      <input
-                        type="checkbox"
-                        checked={isSelected}
-                        onChange={() => handleToggleSelect(item.id)}
-                        aria-label={t('undo.selectItem', { name: fileName(item.originalPath) })}
-                        onClick={(e) => e.stopPropagation()}
-                      />
-                    </td>
-                    <td style={tdStyle}>{fileName(item.originalPath)}</td>
-                    <td style={tdStyle} title={item.originalPath}>
-                      <span style={{ fontFamily: 'monospace', fontSize: 'var(--sv-font-size-xs, 12px)' }}>
-                        {item.originalPath}
-                      </span>
-                    </td>
-                    <td style={tdStyle}>
-                      <time dateTime={new Date(item.expiresAt).toISOString()}>
-                        {formatDate(item.expiresAt)}
-                      </time>
-                    </td>
-                    <td style={tdStyle}>{formatBytes(item.size)}</td>
-                    <td style={tdStyle}>
-                      <span className={`sv-badge sv-badge--${item.action}`}>
-                        {item.action === 'overwrite'
-                          ? t('undo.actionOverwrite')
-                          : t('undo.actionDelete')}
-                      </span>
-                    </td>
-                    <td style={tdStyle}>
-                      <button
-                        type="button"
-                        className="sv-btn sv-btn--secondary sv-btn--sm"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleRestoreItem(item.id);
-                        }}
-                        disabled={restoring}
-                        aria-label={t('undo.restoreItem', { name: fileName(item.originalPath) })}
+        <div className="sv-section-card" style={{ padding: 0, overflow: 'hidden' }}>
+          <div className="sv-table-wrapper">
+            <table className="sv-table" role="table" aria-label={t('undo.title')}>
+              <thead>
+                <tr>
+                  <th className="sv-table__th" scope="col" style={{ width: '40px' }}>
+                    <input
+                      type="checkbox"
+                      checked={allSelected}
+                      onChange={handleSelectAll}
+                      aria-label={t('undo.selectAll')}
+                    />
+                  </th>
+                  <th className="sv-table__th" scope="col">
+                    {t('undo.fileName')}
+                  </th>
+                  <th className="sv-table__th" scope="col">
+                    {t('undo.originalPath')}
+                  </th>
+                  <th className="sv-table__th" scope="col">
+                    {t('undo.backupTime')}
+                  </th>
+                  <th className="sv-table__th" scope="col">
+                    {t('undo.size')}
+                  </th>
+                  <th className="sv-table__th" scope="col">
+                    {t('undo.action')}
+                  </th>
+                  <th className="sv-table__th sv-table__td--actions" scope="col">
+                    {t('undo.actions')}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((item) => {
+                  const isSelected = selected.has(item.id);
+                  return (
+                    <tr
+                      key={item.id}
+                      className={`sv-table__row sv-table__row--clickable${isSelected ? ' sv-table__row--selected' : ''}`}
+                      aria-selected={isSelected}
+                      onClick={() => handleToggleSelect(item.id)}
+                      data-testid={`undo-row-${item.id}`}
+                    >
+                      <td className="sv-table__td">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => handleToggleSelect(item.id)}
+                          aria-label={t('undo.selectItem', { name: fileName(item.originalPath) })}
+                          onClick={(e) => e.stopPropagation()}
+                        />
+                      </td>
+                      <td className="sv-table__td" style={{ fontWeight: 500 }}>
+                        {fileName(item.originalPath)}
+                      </td>
+                      <td className="sv-table__td" title={item.originalPath}>
+                        <span
+                          style={{
+                            fontFamily: 'var(--sv-font-mono)',
+                            fontSize: 'var(--sv-font-size-xs)',
+                            color: 'var(--sv-text-muted)',
+                            wordBreak: 'break-all',
+                          }}
+                        >
+                          {item.originalPath}
+                        </span>
+                      </td>
+                      <td className="sv-table__td" style={{ whiteSpace: 'nowrap' }}>
+                        <time dateTime={new Date(item.expiresAt).toISOString()}>
+                          {formatDate(item.expiresAt)}
+                        </time>
+                      </td>
+                      <td
+                        className="sv-table__td"
+                        style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}
                       >
-                        {t('undo.restore')}
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                        {formatBytes(item.size)}
+                      </td>
+                      <td className="sv-table__td">
+                        <span className={`sv-badge sv-badge--${item.action}`}>
+                          {item.action === 'overwrite'
+                            ? t('undo.actionOverwrite')
+                            : t('undo.actionDelete')}
+                        </span>
+                      </td>
+                      <td className="sv-table__td sv-table__td--actions">
+                        <button
+                          type="button"
+                          className="sv-btn sv-btn--secondary sv-btn--sm"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleRestoreItem(item.id);
+                          }}
+                          disabled={restoring}
+                          aria-label={t('undo.restoreItem', { name: fileName(item.originalPath) })}
+                        >
+                          {t('undo.restore')}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
-      {/* ── Batch actions ───────────────────────────────────────────── */}
-      {items.length > 0 && (
-        <div style={toolbarStyle}>
-          <span data-testid="undo-selected-count">
-            {t('undo.selectedCount', { count: selected.size })}
-          </span>
-          <button
-            type="button"
-            className="sv-btn sv-btn--primary"
-            onClick={() => void handleRestoreSelected()}
-            disabled={selected.size === 0 || restoring}
-            aria-label={t('undo.restoreSelected')}
-            aria-busy={restoring}
-          >
-            {restoring ? t('common.loading') : t('undo.restoreSelected')}
-          </button>
-        </div>
-      )}
-
-      {/* ── Auto-cleanup settings ───────────────────────────────────── */}
-      <div style={cleanupSectionStyle} data-testid="undo-cleanup">
-        <h3 className="sv-section__title">{t('undo.cleanupTitle')}</h3>
-
-        <div style={formRowStyle}>
-          <label htmlFor="undo-age-limit" className="sv-label">
-            {t('undo.ageLimitDays')}
-          </label>
-          <input
-            id="undo-age-limit"
-            type="number"
-            className="sv-input sv-input--narrow"
-            min={1}
-            max={365}
-            value={ageLimitDays}
-            onChange={(e) => setAgeLimitDays(Number(e.target.value))}
-            aria-label={t('undo.ageLimitDays')}
-          />
+      {/* Auto-cleanup settings */}
+      <div className="sv-section-card" data-testid="undo-cleanup">
+        <div className="sv-section-card__header">
+          <h3 className="sv-section-card__title">{t('undo.cleanupTitle')}</h3>
         </div>
 
-        <div style={formRowStyle}>
-          <label htmlFor="undo-size-limit" className="sv-label">
-            {t('undo.sizeLimitMb')}
-          </label>
-          <input
-            id="undo-size-limit"
-            type="number"
-            className="sv-input sv-input--narrow"
-            min={1}
-            max={102400}
-            value={sizeLimitMb}
-            onChange={(e) => setSizeLimitMb(Number(e.target.value))}
-            aria-label={t('undo.sizeLimitMb')}
-          />
+        <div className="sv-form-row" style={{ flexWrap: 'wrap' }}>
+          <div className="sv-form-group sv-form-group--grow">
+            <label htmlFor="undo-age-limit" className="sv-label">
+              {t('undo.ageLimitDays')}
+            </label>
+            <input
+              id="undo-age-limit"
+              type="number"
+              className="sv-input sv-input--narrow"
+              min={1}
+              max={365}
+              value={ageLimitDays}
+              onChange={(e) => setAgeLimitDays(Number(e.target.value))}
+              aria-label={t('undo.ageLimitDays')}
+            />
+          </div>
+
+          <div className="sv-form-group sv-form-group--grow">
+            <label htmlFor="undo-size-limit" className="sv-label">
+              {t('undo.sizeLimitMb')}
+            </label>
+            <input
+              id="undo-size-limit"
+              type="number"
+              className="sv-input sv-input--narrow"
+              min={1}
+              max={102400}
+              value={sizeLimitMb}
+              onChange={(e) => setSizeLimitMb(Number(e.target.value))}
+              aria-label={t('undo.sizeLimitMb')}
+            />
+          </div>
         </div>
 
-        <div>
+        <div className="sv-btn-group">
           <button
             type="button"
             className="sv-btn sv-btn--secondary"
@@ -455,7 +430,14 @@ export function UndoPage(): React.JSX.Element {
             disabled={savingCleanup}
             aria-busy={savingCleanup}
           >
-            {savingCleanup ? t('common.loading') : t('common.save')}
+            {savingCleanup ? (
+              <>
+                <span className="sv-spinner" aria-hidden="true" />
+                {t('common.loading')}
+              </>
+            ) : (
+              t('common.save')
+            )}
           </button>
         </div>
       </div>

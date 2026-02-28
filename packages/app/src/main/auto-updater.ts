@@ -1,12 +1,53 @@
 import { autoUpdater } from 'electron-updater';
 import type { BrowserWindow } from 'electron';
-import type { UpdateInfo } from 'electron-updater';
+import type { UpdateInfo, ProgressInfo } from 'electron-updater';
+
+export type UpdateStatus =
+  | { kind: 'idle' }
+  | { kind: 'checking' }
+  | { kind: 'not-available' }
+  | { kind: 'available'; version: string; releaseDate: string }
+  | {
+      kind: 'downloading';
+      percent: number;
+      transferred: number;
+      total: number;
+      bytesPerSecond: number;
+    }
+  | { kind: 'ready'; version: string }
+  | { kind: 'error'; message: string };
+
+let _status: UpdateStatus = { kind: 'idle' };
+
+export function getUpdateStatus(): UpdateStatus {
+  return _status;
+}
+
+export async function triggerUpdateCheck(): Promise<void> {
+  await autoUpdater.checkForUpdates();
+}
+
+export function triggerInstall(): void {
+  autoUpdater.quitAndInstall();
+}
 
 export function setupAutoUpdater(mainWindow: BrowserWindow): void {
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
 
+  autoUpdater.on('checking-for-update', () => {
+    _status = { kind: 'checking' };
+  });
+
+  autoUpdater.on('update-not-available', () => {
+    _status = { kind: 'not-available' };
+    if (!mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('update:not-available');
+    }
+  });
+
   autoUpdater.on('update-available', (info: UpdateInfo) => {
+    _status = { kind: 'available', version: info.version, releaseDate: info.releaseDate };
     if (!mainWindow.isDestroyed()) {
       mainWindow.webContents.send('update:available', {
         version: info.version,
@@ -15,16 +56,40 @@ export function setupAutoUpdater(mainWindow: BrowserWindow): void {
     }
   });
 
-  autoUpdater.on('update-downloaded', (_info: UpdateInfo) => {
-    // Update downloaded — will install on next app quit
+  autoUpdater.on('download-progress', (progress: ProgressInfo) => {
+    _status = {
+      kind: 'downloading',
+      percent: progress.percent,
+      transferred: progress.transferred,
+      total: progress.total,
+      bytesPerSecond: progress.bytesPerSecond,
+    };
+    if (!mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('update:download-progress', {
+        percent: progress.percent,
+        transferred: progress.transferred,
+        total: progress.total,
+        bytesPerSecond: progress.bytesPerSecond,
+      });
+    }
   });
 
-  autoUpdater.on('error', (_error: Error) => {
-    // Silent fail — updates are optional
+  autoUpdater.on('update-downloaded', (info: UpdateInfo) => {
+    _status = { kind: 'ready', version: info.version };
+    if (!mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('update:downloaded', { version: info.version });
+    }
   });
 
-  // Check for updates (silent, non-blocking)
+  autoUpdater.on('error', (error: Error) => {
+    _status = { kind: 'error', message: error.message };
+    if (!mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('update:error', error.message);
+    }
+  });
+
+  // Check on startup (silent, non-blocking)
   autoUpdater.checkForUpdates().catch(() => {
-    // Silent fail — updates are optional
+    // Silent fail in production — user can check manually via UI
   });
 }

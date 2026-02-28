@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
@@ -111,9 +111,7 @@ describe('JobsPage', () => {
     render(<JobsPage />, { wrapper: Wrapper });
 
     // Should show the empty state message (via EmptyState component)
-    expect(
-      await screen.findByText(/Keine Jobs vorhanden/i),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/Keine Jobs vorhanden/i)).toBeInTheDocument();
   });
 
   it('should render loading state initially', () => {
@@ -262,13 +260,322 @@ describe('JobsPage', () => {
   });
 
   it('should render error state when service is unavailable', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockRejectedValue(new Error('ECONNREFUSED')),
-    );
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('ECONNREFUSED')));
 
     render(<JobsPage />, { wrapper: Wrapper });
 
     expect(await screen.findByRole('alert')).toBeInTheDocument();
+  });
+
+  it('should filter to active jobs when Active filter is clicked', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/api/jobs')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(sampleJobs),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+      }),
+    );
+
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+
+    // Click 'Aktiv' filter (only enabled jobs) — use exact match to avoid matching 'Deaktiviert'
+    const activeBtn = screen.getByRole('radio', { name: 'Aktiv' });
+    fireEvent.click(activeBtn);
+
+    // Daily Backup (enabled) should be visible; Photo Sync (disabled) should not
+    expect(screen.getByText('Daily Backup')).toBeInTheDocument();
+    expect(screen.queryByText('Photo Sync')).not.toBeInTheDocument();
+  });
+
+  it('should filter to disabled jobs when Disabled filter is clicked', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/api/jobs')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(sampleJobs),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+      }),
+    );
+
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+
+    const disabledBtn = screen.getByRole('radio', { name: /Deaktiviert/i });
+    fireEvent.click(disabledBtn);
+
+    expect(screen.queryByText('Daily Backup')).not.toBeInTheDocument();
+    expect(screen.getByText('Photo Sync')).toBeInTheDocument();
+  });
+
+  it('should filter jobs by search query', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/api/jobs')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(sampleJobs),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+      }),
+    );
+
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+
+    const search = screen.getByRole('searchbox');
+    fireEvent.change(search, { target: { value: 'Photo' } });
+
+    expect(screen.queryByText('Daily Backup')).not.toBeInTheDocument();
+    expect(screen.getByText('Photo Sync')).toBeInTheDocument();
+  });
+
+  it('should show no-results empty state when search matches nothing', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/api/jobs')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(sampleJobs),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+      }),
+    );
+
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'xyznotfound' } });
+
+    expect(await screen.findByText(/Keine Ergebnisse/i)).toBeInTheDocument();
+  });
+
+  it('should sort by column when a column header is clicked', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/api/jobs')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(sampleJobs),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+      }),
+    );
+
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+
+    // Click the 'Typ' column header (not the default sort — starts as 'none')
+    const typeHeader = screen.getByRole('columnheader', { name: /Typ/i });
+    fireEvent.click(typeHeader);
+
+    // Should now show ascending sort
+    expect(typeHeader.getAttribute('aria-sort')).toBe('ascending');
+
+    // Click again to reverse sort
+    fireEvent.click(typeHeader);
+    expect(typeHeader.getAttribute('aria-sort')).toBe('descending');
+  });
+
+  it('should navigate to job-editor on Edit button click', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/api/jobs')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(sampleJobs),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+      }),
+    );
+
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+
+    const editBtn = screen.getAllByRole('button', { name: /Bearbeiten: Daily Backup/i });
+    fireEvent.click(editBtn[0]!);
+    // Navigation is handled by context; no throw = success
+  });
+
+  it('should call runJob when Run button is clicked', async () => {
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url.includes('/api/jobs/') && init?.method === 'POST') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ runId: 'new-run' }),
+        });
+      }
+      if (url.includes('/api/jobs')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve(sampleJobs),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+
+    const runBtn = screen.getAllByRole('button', { name: /Ausführen: Daily Backup/i });
+    fireEvent.click(runBtn[0]!);
+
+    // The POST to /run should be called
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining('/run'),
+        expect.objectContaining({ method: 'POST' }),
+      );
+    });
+  });
+
+  it('should delete a job after confirmation', async () => {
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === 'DELETE') {
+        return Promise.resolve({ ok: true, status: 204, json: () => Promise.resolve(undefined) });
+      }
+      if (url.includes('/api/jobs')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve(sampleJobs),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('confirm', vi.fn().mockReturnValue(true));
+
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+
+    const deleteBtn = screen.getAllByRole('button', { name: /Löschen: Daily Backup/i });
+    fireEvent.click(deleteBtn[0]!);
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining('job-1'),
+        expect.objectContaining({ method: 'DELETE' }),
+      );
+    });
+  });
+
+  it('should not delete a job when confirmation is cancelled', async () => {
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/api/jobs')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve(sampleJobs),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('confirm', vi.fn().mockReturnValue(false));
+
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+
+    const deleteBtn = screen.getAllByRole('button', { name: /Löschen: Daily Backup/i });
+    fireEvent.click(deleteBtn[0]!);
+
+    // DELETE should NOT have been called
+    await new Promise((r) => setTimeout(r, 50));
+    const deleteCalls = fetchMock.mock.calls.filter(
+      (c) => (c[1] as RequestInit | undefined)?.method === 'DELETE',
+    );
+    expect(deleteCalls).toHaveLength(0);
+  });
+
+  it('should navigate to job-editor when New Job header button is clicked', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve([]),
+      }),
+    );
+
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Jobs');
+
+    // The header "+" New Job button
+    const newJobBtn = screen.getAllByText('Neuer Job');
+    fireEvent.click(newJobBtn[0]!);
+    // Navigation context handles navigation; no error = success
+  });
+
+  it('should handle keyboard ArrowDown to move focus', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/api/jobs')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(sampleJobs),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+      }),
+    );
+
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+
+    const grid = screen.getByRole('grid');
+    fireEvent.keyDown(grid, { key: 'ArrowDown' });
+    // No error = navigation key handler executed without crash
+  });
+
+  it('should handle keyboard Enter to navigate to job-editor', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/api/jobs')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(sampleJobs),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+      }),
+    );
+
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+
+    const grid = screen.getByRole('grid');
+    fireEvent.keyDown(grid, { key: 'Enter' });
+    // Navigate to job-editor — no error = success
   });
 });

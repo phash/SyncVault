@@ -5,6 +5,10 @@ const VALID_CHANNELS = [
   'job:progress',
   'job:finished',
   'update:available',
+  'update:not-available',
+  'update:download-progress',
+  'update:downloaded',
+  'update:error',
 ] as const;
 
 type ValidChannel = (typeof VALID_CHANNELS)[number];
@@ -24,9 +28,25 @@ contextBridge.exposeInMainWorld('syncvault', {
 
   // Service connection
   service: {
-    getStatus: (): Promise<'running' | 'stopped' | 'error'> =>
-      ipcRenderer.invoke('service:status'),
+    getStatus: (): Promise<'running' | 'stopped' | 'error'> => ipcRenderer.invoke('service:status'),
     getAuthToken: (): Promise<string | null> => ipcRenderer.invoke('service:authToken'),
+  },
+
+  // Update management
+  update: {
+    getStatus: () => ipcRenderer.invoke('update:getStatus'),
+    checkForUpdates: (): Promise<void> => ipcRenderer.invoke('update:check'),
+    installAndRestart: (): Promise<void> => ipcRenderer.invoke('update:install'),
+  },
+
+  // App info
+  app: {
+    getVersion: (): Promise<string> => ipcRenderer.invoke('app:version'),
+  },
+
+  // Native dialogs
+  dialog: {
+    openDirectory: (): Promise<string | null> => ipcRenderer.invoke('dialog:openDirectory'),
   },
 
   // Event listeners — only allow whitelisted channels

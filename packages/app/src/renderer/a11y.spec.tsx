@@ -20,6 +20,7 @@ import { LogsPage } from './pages/LogsPage.js';
 import { SettingsPage } from './pages/SettingsPage.js';
 import { UndoPage } from './pages/UndoPage.js';
 import { PhotoSyncPage } from './pages/PhotoSyncPage.js';
+import { UpdatePage } from './pages/UpdatePage.js';
 
 // Layout components
 import { AppShell } from './layout/AppShell.js';
@@ -64,7 +65,9 @@ function mockFetchEmpty() {
 function Wrapper({ children, page = 'dashboard' }: { children: ReactNode; page?: string }) {
   return (
     <I18nextProvider i18n={i18n}>
-      <NavigationProvider initialPage={page as Parameters<typeof NavigationProvider>[0]['initialPage']}>
+      <NavigationProvider
+        initialPage={page as Parameters<typeof NavigationProvider>[0]['initialPage']}
+      >
         {children}
       </NavigationProvider>
     </I18nextProvider>
@@ -108,7 +111,12 @@ describe('Accessibility (axe-core / WCAG 2.1 AA)', () => {
 
     it('Sidebar should have no accessibility violations', async () => {
       const { container } = render(
-        <Sidebar collapsed={false} onToggle={vi.fn()} activePage="dashboard" onNavigate={vi.fn()} />,
+        <Sidebar
+          collapsed={false}
+          onToggle={vi.fn()}
+          activePage="dashboard"
+          onNavigate={vi.fn()}
+        />,
       );
       expect(await axe(container, axeConfig)).toHaveNoViolations();
     });
@@ -259,6 +267,15 @@ describe('Accessibility (axe-core / WCAG 2.1 AA)', () => {
       const { container } = render(
         <Wrapper page="photo-sync">
           <PhotoSyncPage />
+        </Wrapper>,
+      );
+      expect(await axe(container, axeConfig)).toHaveNoViolations();
+    });
+
+    it('UpdatePage should have no accessibility violations', async () => {
+      const { container } = render(
+        <Wrapper page="update">
+          <UpdatePage />
         </Wrapper>,
       );
       expect(await axe(container, axeConfig)).toHaveNoViolations();

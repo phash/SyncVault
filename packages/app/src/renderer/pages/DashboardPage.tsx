@@ -1,7 +1,5 @@
 // ---------------------------------------------------------------------------
-// SyncVault — Dashboard Page
-// ---------------------------------------------------------------------------
-// Displays: stats cards, recent activity feed, quick-run favourite jobs.
+// SyncVault — Dashboard Page (Redesigned)
 // ---------------------------------------------------------------------------
 
 import React, { useCallback, useEffect, useState } from 'react';
@@ -18,21 +16,35 @@ import { ErrorState } from '../components/ui/ErrorState.js';
 // Helpers
 // ---------------------------------------------------------------------------
 
-/** Very small status-to-icon mapping (text, not colour alone — WCAG). */
-function statusLabel(status: RunStatus): string {
+function statusLabel(status: RunStatus): { text: string; className: string } {
   switch (status) {
     case RunStatus.Running:
-      return '\u25B6 Running';
+      return { text: 'Running', className: 'sv-activity-feed__status--running' };
     case RunStatus.Success:
-      return '\u2713 Success';
+      return { text: 'Success', className: 'sv-activity-feed__status--success' };
     case RunStatus.Warning:
-      return '\u26A0 Warning';
+      return { text: 'Warning', className: 'sv-activity-feed__status--warning' };
     case RunStatus.Error:
-      return '\u2717 Error';
+      return { text: 'Error', className: 'sv-activity-feed__status--error' };
     case RunStatus.Cancelled:
-      return '\u2014 Cancelled';
+      return { text: 'Cancelled', className: 'sv-activity-feed__status--cancelled' };
     default:
-      return status;
+      return { text: status, className: '' };
+  }
+}
+
+function statusDotClass(status: RunStatus): string {
+  switch (status) {
+    case RunStatus.Running:
+      return 'sv-status-dot--running';
+    case RunStatus.Success:
+      return 'sv-status-dot--success';
+    case RunStatus.Warning:
+      return 'sv-status-dot--warning';
+    case RunStatus.Error:
+      return 'sv-status-dot--error';
+    default:
+      return 'sv-status-dot--idle';
   }
 }
 
@@ -54,14 +66,10 @@ export function DashboardPage(): React.JSX.Element {
   const { isConnected, lastEvent } = useWebSocket();
   const { navigate } = useNavigation();
 
-  // -- State ----------------------------------------------------------------
-
   const [jobs, setJobs] = useState<Job[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-
-  // -- Data fetching --------------------------------------------------------
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -84,15 +92,13 @@ export function DashboardPage(): React.JSX.Element {
     void loadData();
   }, [loadData]);
 
-  // Refresh when a job finishes (via WebSocket)
   useEffect(() => {
     if (lastEvent?.type === 'job:finished') {
       void loadData();
     }
   }, [lastEvent, loadData]);
 
-  // -- Derived stats --------------------------------------------------------
-
+  // Derived stats
   const activeJobs = jobs.filter((j) => j.enabled).length;
   const lastRun = runs.length > 0 ? runs[0] : null;
   const errorsToday = runs.filter((r) => {
@@ -102,20 +108,16 @@ export function DashboardPage(): React.JSX.Element {
   }).length;
   const totalFilesSynced = runs.reduce((sum, r) => sum + r.filesCopied, 0);
 
-  // -- Handlers -------------------------------------------------------------
-
   const handleQuickRun = useCallback(
     async (jobId: string) => {
       try {
         await api.runJob(jobId);
       } catch {
-        // TODO: show toast notification via design system
+        // TODO: toast notification
       }
     },
     [api],
   );
-
-  // -- Render ---------------------------------------------------------------
 
   if (loading) {
     return (
@@ -142,40 +144,182 @@ export function DashboardPage(): React.JSX.Element {
     );
   }
 
+  const enabledJobs = jobs.filter((j) => j.enabled);
+
   return (
     <section className="sv-page sv-page--dashboard">
-      <h2 className="sv-page__title">{t('dashboard.title')}</h2>
+      {/* ── Page Header ───────────────────────────────────────── */}
+      <div className="sv-page-header">
+        <div>
+          <h2 className="sv-page__title">{t('dashboard.title')}</h2>
+          <p className="sv-page__subtitle">{t('dashboard.subtitle')}</p>
+        </div>
+      </div>
 
-      {/* ── Stats Cards ─────────────────────────────────────────────── */}
-      <div className="sv-stats-grid" role="list" aria-label={t('dashboard.title')}>
-        <StatsCard label={t('dashboard.activeJobs')} value={String(activeJobs)} icon="\uD83D\uDCC1" />
+      {/* Connection warning */}
+      <div aria-live="polite">
+        {!isConnected && (
+          <div
+            className="sv-status-message sv-status-message--warning"
+            style={{ marginBottom: 'var(--sv-space-4)' }}
+          >
+            <span aria-hidden="true">⚠</span>
+            {t('common.connectionLost')}
+          </div>
+        )}
+      </div>
+
+      {/* ── Stats Cards ────────────────────────────────────────── */}
+      <div className="sv-stats-grid" role="list" aria-label={t('dashboard.stats')}>
+        <StatsCard
+          label={t('dashboard.activeJobs')}
+          value={String(activeJobs)}
+          iconColor="blue"
+          icon={
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+              <rect
+                x="2"
+                y="2"
+                width="7"
+                height="7"
+                rx="1.5"
+                stroke="currentColor"
+                strokeWidth="1.5"
+              />
+              <rect
+                x="11"
+                y="2"
+                width="7"
+                height="7"
+                rx="1.5"
+                stroke="currentColor"
+                strokeWidth="1.5"
+              />
+              <rect
+                x="2"
+                y="11"
+                width="7"
+                height="7"
+                rx="1.5"
+                stroke="currentColor"
+                strokeWidth="1.5"
+              />
+              <rect
+                x="11"
+                y="11"
+                width="7"
+                height="7"
+                rx="1.5"
+                stroke="currentColor"
+                strokeWidth="1.5"
+              />
+            </svg>
+          }
+        />
         <StatsCard
           label={t('dashboard.lastRun')}
           value={lastRun ? formatDate(lastRun.startedAt) : t('dashboard.neverRun')}
-          icon="\u23F1"
+          iconColor="green"
+          icon={
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+              <circle cx="10" cy="10" r="8" stroke="currentColor" strokeWidth="1.5" />
+              <path d="M10 6v4l3 2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+          }
         />
-        <StatsCard label={t('dashboard.errorsToday')} value={String(errorsToday)} icon="\u26A0" />
-        <StatsCard label={t('dashboard.totalFilesSynced')} value={String(totalFilesSynced)} icon="\u2713" />
+        <StatsCard
+          label={t('dashboard.errorsToday')}
+          value={String(errorsToday)}
+          iconColor="amber"
+          icon={
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+              <path
+                d="M10 3L18 17H2L10 3z"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinejoin="round"
+              />
+              <line
+                x1="10"
+                y1="9"
+                x2="10"
+                y2="13"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+              />
+              <circle cx="10" cy="15.5" r="0.75" fill="currentColor" />
+            </svg>
+          }
+        />
+        <StatsCard
+          label={t('dashboard.totalFilesSynced')}
+          value={String(totalFilesSynced)}
+          iconColor="purple"
+          icon={
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+              <path
+                d="M4 14V8a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"
+                stroke="currentColor"
+                strokeWidth="1.5"
+              />
+              <path
+                d="M8 6V4.5A1.5 1.5 0 0 1 9.5 3h1A1.5 1.5 0 0 1 12 4.5V6"
+                stroke="currentColor"
+                strokeWidth="1.5"
+              />
+              <path
+                d="M7 12l2 2 4-4"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          }
+        />
       </div>
 
-      {/* ── Recent Activity ─────────────────────────────────────────── */}
-      <section aria-label={t('dashboard.recentActivity')}>
-        <h3 className="sv-section__title">{t('dashboard.recentActivity')}</h3>
-        {/* aria-live for real-time updates via WebSocket */}
+      {/* ── Recent Activity ────────────────────────────────────── */}
+      <div className="sv-section-card">
+        <div className="sv-section-card__header">
+          <h3 className="sv-section-card__title">{t('dashboard.recentActivity')}</h3>
+        </div>
         <div aria-live="polite" aria-atomic="false">
           {runs.length === 0 ? (
             <p className="sv-empty">{t('dashboard.noActivity')}</p>
           ) : (
-            <ul className="sv-activity-feed">
+            <ul className="sv-activity-feed" aria-label={t('dashboard.recentActivity')}>
               {runs.map((run) => {
                 const job = jobs.find((j) => j.id === run.jobId);
+                const { text, className } = statusLabel(run.status);
                 return (
                   <li key={run.id} className="sv-activity-feed__item">
-                    <span className="sv-activity-feed__status" aria-label={run.status}>
-                      {statusLabel(run.status)}
+                    <span
+                      className={`sv-activity-feed__status ${className}`}
+                      aria-label={run.status}
+                    >
+                      <span
+                        className={`sv-status-dot__indicator ${statusDotClass(run.status)}`}
+                        aria-hidden="true"
+                        style={{
+                          width: 8,
+                          height: 8,
+                          borderRadius: '50%',
+                          display: 'inline-block',
+                          marginRight: 4,
+                          flexShrink: 0,
+                        }}
+                      />
+                      {text}
                     </span>
-                    <span className="sv-activity-feed__name">{job?.name ?? t('common.unknown')}</span>
-                    <time className="sv-activity-feed__time" dateTime={new Date(run.startedAt).toISOString()}>
+                    <span className="sv-activity-feed__name">
+                      {job?.name ?? t('common.unknown')}
+                    </span>
+                    <time
+                      className="sv-activity-feed__time"
+                      dateTime={new Date(run.startedAt).toISOString()}
+                    >
                       {formatDate(run.startedAt)}
                     </time>
                     <span className="sv-activity-feed__files">
@@ -187,43 +331,48 @@ export function DashboardPage(): React.JSX.Element {
             </ul>
           )}
         </div>
-      </section>
+      </div>
 
-      {/* ── Quick-Run Favourites ────────────────────────────────────── */}
-      <section aria-label={t('dashboard.quickRun')}>
-        <h3 className="sv-section__title">{t('dashboard.quickRun')}</h3>
-        {jobs.filter((j) => j.enabled).length === 0 ? (
-          <p className="sv-empty">{t('dashboard.noFavorites')}</p>
+      {/* ── Quick Run ─────────────────────────────────────────── */}
+      <div className="sv-section-card">
+        <div className="sv-section-card__header">
+          <h3 className="sv-section-card__title">{t('dashboard.quickRun')}</h3>
+          <button
+            type="button"
+            className="sv-btn sv-btn--sm sv-btn--secondary"
+            onClick={() => navigate('jobs')}
+          >
+            {t('dashboard.allJobs')}
+          </button>
+        </div>
+        {enabledJobs.length === 0 ? (
+          <EmptyState
+            icon={'\uD83D\uDCC1'}
+            title={t('emptyStates.noJobsTitle')}
+            description={t('emptyStates.noJobsDescription')}
+            actionLabel={t('jobs.newJob')}
+            onAction={() => navigate('job-editor')}
+          />
         ) : (
           <div className="sv-quick-run-grid" role="list">
-            {jobs
-              .filter((j) => j.enabled)
-              .map((job) => (
-                <div key={job.id} className="sv-quick-run-card" role="listitem">
-                  <span className="sv-quick-run-card__name">{job.name}</span>
-                  {/* TODO: replace with <Button> from design system */}
-                  <button
-                    type="button"
-                    className="sv-btn sv-btn--accent"
-                    aria-label={`${t('dashboard.runNow')}: ${job.name}`}
-                    onClick={() => void handleQuickRun(job.id)}
-                  >
-                    {t('dashboard.runNow')}
-                  </button>
-                </div>
-              ))}
+            {enabledJobs.map((job) => (
+              <div key={job.id} className="sv-quick-run-card" role="listitem">
+                <span className="sv-quick-run-card__name">{job.name}</span>
+                <button
+                  type="button"
+                  className="sv-btn sv-btn--primary sv-btn--sm"
+                  aria-label={`${t('dashboard.runNow')}: ${job.name}`}
+                  onClick={() => void handleQuickRun(job.id)}
+                >
+                  {t('dashboard.runNow')}
+                </button>
+              </div>
+            ))}
           </div>
-        )}
-      </section>
-
-      {/* ── Connection indicator (subtle, for debugging) ────────────── */}
-      <div className="sv-connection-status" aria-live="polite">
-        {!isConnected && (
-          <p className="sv-connection-status__text">{t('common.connectionLost')}</p>
         )}
       </div>
 
-      {/* CTA when no jobs exist at all — onboarding for first-time users */}
+      {/* Onboarding CTA when no jobs exist */}
       {jobs.length === 0 && (
         <EmptyState
           icon={'\uD83D\uDE80'}
@@ -238,22 +387,25 @@ export function DashboardPage(): React.JSX.Element {
 }
 
 // ---------------------------------------------------------------------------
-// Stats Card (internal sub-component)
+// Stats Card sub-component
 // ---------------------------------------------------------------------------
 
 interface StatsCardProps {
   label: string;
   value: string;
-  icon: string;
+  icon: React.ReactNode;
+  iconColor: 'blue' | 'green' | 'amber' | 'purple';
 }
 
-function StatsCard({ label, value, icon }: StatsCardProps): React.JSX.Element {
+function StatsCard({ label, value, icon, iconColor }: StatsCardProps): React.JSX.Element {
   return (
-    // TODO: replace with <Card> from design system
     <div className="sv-stats-card" role="listitem">
-      <span className="sv-stats-card__icon" aria-hidden="true">
+      <div
+        className={`sv-stats-card__icon-wrap sv-stats-card__icon-wrap--${iconColor}`}
+        aria-hidden="true"
+      >
         {icon}
-      </span>
+      </div>
       <div className="sv-stats-card__content">
         <span className="sv-stats-card__value">{value}</span>
         <span className="sv-stats-card__label">{label}</span>

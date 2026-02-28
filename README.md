@@ -8,53 +8,59 @@ SyncVault runs as a background Windows Service and provides a modern Electron/Re
 
 ## Features
 
-| Category | Capabilities |
-|---|---|
-| **Sync modes** | Backup (copy-only), One-way sync (mirror), Bidirectional sync |
-| **Storage adapters** | Local folder, FTP, SFTP, AWS S3, OneDrive |
-| **Encryption** | AES-256-GCM at rest, per-job key |
-| **Scheduling** | Cron, file watcher, drive connect, system startup, manual |
-| **Photo Sync** | EXIF-based organizer — sorts by year/month, detects duplicates |
-| **Backup verification** | SHA-256 hash read-back after every job |
-| **Open-file backup** | VSS shadow copy provider (locked files, databases) |
-| **Undo / Restore** | Per-file restore from any previous run |
-| **Notifications** | Desktop toast + email (SMTP) on job complete / error |
-| **CLI** | `syncvault` command with 8 sub-commands + shell completion |
-| **i18n** | English and German UI |
-| **Accessibility** | WCAG 2.1 AA, Windows High Contrast, keyboard navigation |
+| Category                | Capabilities                                                     |
+| ----------------------- | ---------------------------------------------------------------- |
+| **Sync modes**          | Backup (copy-only), One-way sync (mirror), Bidirectional sync    |
+| **Storage adapters**    | Local folder, FTP, SFTP, AWS S3, OneDrive                        |
+| **Encryption**          | AES-256-GCM at rest, per-job key                                 |
+| **Scheduling**          | Cron, file watcher, drive connect, system startup, manual        |
+| **Photo Sync**          | EXIF-based organizer — sorts by year/month, detects duplicates   |
+| **Backup verification** | SHA-256 hash read-back after every job                           |
+| **Open-file backup**    | VSS shadow copy provider (locked files, databases)               |
+| **Undo / Restore**      | Per-file restore from any previous run                           |
+| **Notifications**       | Desktop toast + email (SMTP) on job complete / error             |
+| **Pipeline editor**     | Visual node-based job builder (sources → actions → destinations) |
+| **Peer sync**           | Multi-computer sync via local discovery + optional relay server  |
+| **Mobile companion**    | Progressive web app (PWA) served at `/companion`                 |
+| **CLI**                 | `syncvault` command with 8 sub-commands + shell completion       |
+| **i18n**                | English and German UI                                            |
+| **Accessibility**       | WCAG 2.1 AA, Windows High Contrast, keyboard navigation          |
+| **Dark theme**          | n8n-inspired dark design system with CSS custom properties       |
 
 ---
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────┐
-│  Electron App  (packages/app)               │
-│  React 18 · CSS custom properties · i18n    │
-│  Pages: Dashboard · Jobs · Logs · Settings  │
-│         Photo Sync · Undo · Compare View    │
-└───────────────┬─────────────────────────────┘
+┌─────────────────────────────────────────────────────┐
+│  Electron App  (packages/app)                       │
+│  React 19 · CSS custom properties · i18n · Dark UI  │
+│  Pages: Dashboard · Jobs · Logs · Settings          │
+│         Photo Sync · Undo · Compare View            │
+│         Pipeline Editor · Update                    │
+└───────────────┬─────────────────────────────────────┘
                 │  REST + WebSocket
                 │  localhost:7432
-┌───────────────▼─────────────────────────────┐
-│  Windows Service  (packages/service)        │
-│  Fastify API · CLI · Email · Mobile routes  │
-└───────────────┬─────────────────────────────┘
+┌───────────────▼─────────────────────────────────────┐
+│  Windows Service  (packages/service)                │
+│  Fastify API · CLI · Email · Mobile PWA · Relay     │
+└───────────────┬─────────────────────────────────────┘
                 │  TypeScript modules
-┌───────────────▼─────────────────────────────┐
-│  Core Engine  (packages/core)               │
-│  Scanner · Diff · Executor · Adapters       │
-│  SQLite repos · Encryption · VSS · EXIF     │
-└─────────────────────────────────────────────┘
+┌───────────────▼─────────────────────────────────────┐
+│  Core Engine  (packages/core)                       │
+│  Scanner · Diff · Executor · Adapters               │
+│  SQLite repos · Encryption · VSS · EXIF             │
+│  RelayServer · RelayClient                          │
+└─────────────────────────────────────────────────────┘
 ```
 
 ### Monorepo packages
 
-| Package | Description |
-|---|---|
-| `@syncvault/core` | Sync engine, SQLite repos, adapters (FTP/SFTP/S3/OneDrive), encryption, VSS, EXIF/photo-organizer, backup verifier |
-| `@syncvault/service` | Fastify REST/WS API, Windows Service wrapper, CLI (8 commands), email service, mobile routes, shell extension |
-| `@syncvault/app` | Electron main process, React UI, tray icon, auto-updater, deep links |
+| Package              | Description                                                                                                                             |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `@syncvault/core`    | Sync engine, SQLite repos, adapters (FTP/SFTP/S3/OneDrive), encryption, VSS, EXIF/photo-organizer, backup verifier, relay server/client |
+| `@syncvault/service` | Fastify REST/WS API, Windows Service wrapper, CLI (8 commands), email service, mobile PWA routes, shell extension, relay routes         |
+| `@syncvault/app`     | Electron main process, React UI, tray icon, auto-updater, deep links, visual pipeline editor                                            |
 
 ---
 
@@ -71,7 +77,7 @@ SyncVault runs as a background Windows Service and provides a modern Electron/Re
 git clone https://github.com/your-org/syncvault.git
 cd syncvault
 npm install
-npm run dev          # starts service + Electron in watch mode
+npm run dev          # builds all packages, then starts service + Vite + Electron
 ```
 
 ### Build
@@ -80,11 +86,19 @@ npm run dev          # starts service + Electron in watch mode
 npm run build        # compiles all packages to dist/
 ```
 
-### Run the installer (production)
+### Build installer (production)
 
 ```bash
 cd packages/app
-npx electron-builder  # produces NSIS installer + portable EXE in dist/
+npm run dist         # NSIS installer + portable EXE in dist/
+npm run dist:nsis    # NSIS installer only
+npm run dist:portable # portable EXE only
+```
+
+### Storybook (UI component development)
+
+```bash
+npm run storybook    # starts Storybook on http://localhost:6006
 ```
 
 ---
@@ -108,12 +122,12 @@ npm run format:check     # Prettier check
 
 ### Test counts (Feb 2026)
 
-| Package | Tests |
-|---|---|
-| core | 452 |
-| service | 119 |
-| app | 339 |
-| **Total** | **910** |
+| Package   | Spec files | Tests     |
+| --------- | ---------- | --------- |
+| core      | 36         | ~630      |
+| service   | 22         | ~244      |
+| app       | 21         | ~372      |
+| **Total** | **79**     | **1 246** |
 
 Coverage thresholds: branches ≥ 70 %, functions ≥ 75 %, lines ≥ 70 %.
 
@@ -163,48 +177,66 @@ syncvault completion powershell    # tab completion for PowerShell
 
 The service exposes a Fastify API on `http://localhost:7432`.
 
-| Method | Path | Description |
-|---|---|---|
-| `GET` | `/api/jobs` | List all jobs |
-| `POST` | `/api/jobs` | Create job |
-| `PATCH` | `/api/jobs/:id` | Update job |
-| `DELETE` | `/api/jobs/:id` | Delete job |
-| `POST` | `/api/jobs/:id/run` | Trigger run |
-| `GET` | `/api/runs` | Run history |
-| `GET` | `/api/settings` | App settings |
-| `PATCH` | `/api/settings` | Update settings |
-| `POST` | `/api/settings/test-email` | Send test email |
-| `POST` | `/api/jobs/:id/compare` | Dry-run diff |
-| `POST` | `/api/jobs/:id/verify` | Hash verification |
-| `GET` | `/api/undo` | Undo items |
-| `POST` | `/api/undo/:id/restore` | Restore file |
-| `POST` | `/api/photo-sync/plan` | EXIF organize plan |
-| `WS` | `/ws` | Live run events |
+| Method   | Path                       | Description            |
+| -------- | -------------------------- | ---------------------- |
+| `GET`    | `/api/jobs`                | List all jobs          |
+| `POST`   | `/api/jobs`                | Create job             |
+| `PATCH`  | `/api/jobs/:id`            | Update job             |
+| `DELETE` | `/api/jobs/:id`            | Delete job             |
+| `POST`   | `/api/jobs/:id/run`        | Trigger run            |
+| `GET`    | `/api/runs`                | Run history            |
+| `GET`    | `/api/settings`            | App settings           |
+| `PATCH`  | `/api/settings`            | Update settings        |
+| `POST`   | `/api/settings/test-email` | Send test email        |
+| `POST`   | `/api/jobs/:id/compare`    | Dry-run diff           |
+| `POST`   | `/api/jobs/:id/verify`     | Hash verification      |
+| `GET`    | `/api/undo`                | Undo items             |
+| `POST`   | `/api/undo/:id/restore`    | Restore file           |
+| `POST`   | `/api/photo-sync/plan`     | EXIF organize plan     |
+| `GET`    | `/api/peers`               | Discovered peers       |
+| `POST`   | `/api/peers`               | Register peer          |
+| `GET`    | `/api/relay/status`        | Relay server status    |
+| `GET`    | `/companion`               | Mobile companion PWA   |
+| `WS`     | `/ws`                      | Live run events        |
+| `WS`     | `/relay`                   | Relay server WebSocket |
 
 ---
 
 ## Project Status
 
-| Phase | Description | Status |
-|---|---|---|
-| 0 | Setup & Infrastructure | ✅ Complete |
-| 1 | Core Engine | ✅ Complete |
-| 2 | Service API | ✅ Complete |
-| 3 | Electron Shell | ✅ Complete |
-| 4 | React UI | ✅ Complete |
-| 5 | Advanced Features | ✅ Complete |
-| 6 | Accessibility & Polish | ✅ Complete |
-| 7 | Installer & Distribution | 🔄 In progress |
-| 8 | Pro Features | 🔄 Partial (early) |
+All development phases are complete.
 
-### Phase 7 remaining
-- App icons and assets
-- GitHub Actions release workflow (tag `v*` → NSIS + portable + checksums)
-- Post-install build verification
+| Phase | Description              | Status      |
+| ----- | ------------------------ | ----------- |
+| 0     | Setup & Infrastructure   | ✅ Complete |
+| 1     | Core Engine              | ✅ Complete |
+| 2     | Service API              | ✅ Complete |
+| 3     | Electron Shell           | ✅ Complete |
+| 4     | React UI                 | ✅ Complete |
+| 5     | Advanced Features        | ✅ Complete |
+| 6     | Accessibility & Polish   | ✅ Complete |
+| 7     | Installer & Distribution | ✅ Complete |
+| 8     | Pro Features             | ✅ Complete |
 
-### Phase 8 remaining
-- Multi-computer job sync via SyncVault Cloud
-- Mobile companion app
+### Highlights
+
+- All storage adapters: Local, FTP, SFTP, S3, OneDrive
+- AES-256-GCM encryption with per-job keys
+- Backup verification with SHA-256 hash check
+- VSS shadow copy for open-file backup
+- Photo-sync: EXIF reader + date-based organizer
+- Email notifications via SMTP with test-email endpoint
+- Mobile companion PWA served at `/companion`
+- Shell extension for Windows Explorer context menu
+- CLI with 8 commands and shell completion (bash / zsh / PowerShell)
+- Visual node-based pipeline editor for building sync jobs
+- Multi-computer peer sync via local network + optional relay server
+- NSIS installer + portable EXE via electron-builder
+- GitHub Actions release workflow with SHA-256 checksums
+- Code signing support (configurable via `.env.signing.local`)
+- Storybook for UI component development (`npm run storybook`)
+- Dark theme with CSS custom properties (n8n-inspired design system)
+- WCAG 2.1 AA verified with axe-core in CI
 
 ---
 

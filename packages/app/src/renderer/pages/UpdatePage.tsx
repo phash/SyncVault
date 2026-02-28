@@ -1,0 +1,438 @@
+// ---------------------------------------------------------------------------
+// SyncVault — Update Page (Redesigned)
+// ---------------------------------------------------------------------------
+
+import React, { useState, useEffect, useCallback } from 'react';
+import { useTranslation } from 'react-i18next';
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+type UpdateStatus =
+  | { kind: 'idle' }
+  | { kind: 'checking' }
+  | { kind: 'not-available' }
+  | { kind: 'available'; version: string; releaseDate: string }
+  | {
+      kind: 'downloading';
+      percent: number;
+      transferred: number;
+      total: number;
+      bytesPerSecond: number;
+    }
+  | { kind: 'ready'; version: string }
+  | { kind: 'error'; message: string };
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function statusCardClass(status: UpdateStatus): string {
+  switch (status.kind) {
+    case 'not-available':
+    case 'ready':
+      return 'sv-update-status-card--success';
+    case 'available':
+    case 'downloading':
+      return 'sv-update-status-card--info';
+    case 'error':
+      return 'sv-update-status-card--error';
+    default:
+      return '';
+  }
+}
+
+// ---------------------------------------------------------------------------
+// SVG Icons
+// ---------------------------------------------------------------------------
+
+function IconRefresh(): React.JSX.Element {
+  return (
+    <svg
+      width="24"
+      height="24"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <polyline points="23 4 23 10 17 10" />
+      <polyline points="1 20 1 14 7 14" />
+      <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+    </svg>
+  );
+}
+
+function IconCheck(): React.JSX.Element {
+  return (
+    <svg
+      width="24"
+      height="24"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <polyline points="20 6 9 17 4 12" />
+    </svg>
+  );
+}
+
+function IconDownload(): React.JSX.Element {
+  return (
+    <svg
+      width="24"
+      height="24"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <polyline points="7 10 12 15 17 10" />
+      <line x1="12" y1="15" x2="12" y2="3" />
+    </svg>
+  );
+}
+
+function IconAlertCircle(): React.JSX.Element {
+  return (
+    <svg
+      width="24"
+      height="24"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="10" />
+      <line x1="12" y1="8" x2="12" y2="12" />
+      <line x1="12" y1="16" x2="12.01" y2="16" />
+    </svg>
+  );
+}
+
+function IconPackage(): React.JSX.Element {
+  return (
+    <svg
+      width="20"
+      height="20"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <line x1="16.5" y1="9.4" x2="7.5" y2="4.21" />
+      <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+      <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
+      <line x1="12" y1="22.08" x2="12" y2="12" />
+    </svg>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Component
+// ---------------------------------------------------------------------------
+
+export function UpdatePage(): React.JSX.Element {
+  const { t } = useTranslation();
+
+  const [status, setStatus] = useState<UpdateStatus>({ kind: 'idle' });
+  const [currentVersion, setCurrentVersion] = useState<string>('');
+
+  // -- Initialise & event wiring ------------------------------------------
+
+  useEffect(() => {
+    if (window.syncvault?.update) {
+      void window.syncvault.update.getStatus().then((s) => {
+        setStatus(s as UpdateStatus);
+      });
+    }
+    if (window.syncvault?.app) {
+      void window.syncvault.app.getVersion().then(setCurrentVersion);
+    }
+
+    const onNotAvailable = (): void => {
+      setStatus({ kind: 'not-available' });
+    };
+
+    const onAvailable = (...args: unknown[]): void => {
+      const info = args[0] as { version: string; releaseDate: string };
+      setStatus({ kind: 'available', version: info.version, releaseDate: info.releaseDate });
+    };
+
+    const onProgress = (...args: unknown[]): void => {
+      const p = args[0] as {
+        percent: number;
+        transferred: number;
+        total: number;
+        bytesPerSecond: number;
+      };
+      setStatus({
+        kind: 'downloading',
+        percent: p.percent,
+        transferred: p.transferred,
+        total: p.total,
+        bytesPerSecond: p.bytesPerSecond,
+      });
+    };
+
+    const onDownloaded = (...args: unknown[]): void => {
+      const info = args[0] as { version: string };
+      setStatus({ kind: 'ready', version: info.version });
+    };
+
+    const onError = (...args: unknown[]): void => {
+      const msg = typeof args[0] === 'string' ? args[0] : t('update.unknownError');
+      setStatus({ kind: 'error', message: msg });
+    };
+
+    window.syncvault?.on('update:not-available', onNotAvailable);
+    window.syncvault?.on('update:available', onAvailable);
+    window.syncvault?.on('update:download-progress', onProgress);
+    window.syncvault?.on('update:downloaded', onDownloaded);
+    window.syncvault?.on('update:error', onError);
+
+    return (): void => {
+      window.syncvault?.removeAllListeners('update:not-available');
+      window.syncvault?.removeAllListeners('update:available');
+      window.syncvault?.removeAllListeners('update:download-progress');
+      window.syncvault?.removeAllListeners('update:downloaded');
+      window.syncvault?.removeAllListeners('update:error');
+    };
+  }, [t]);
+
+  // -- Actions ------------------------------------------------------------
+
+  const handleCheck = useCallback(async (): Promise<void> => {
+    setStatus({ kind: 'checking' });
+    try {
+      await window.syncvault?.update?.checkForUpdates();
+    } catch {
+      setStatus({ kind: 'error', message: t('update.checkError') });
+    }
+  }, [t]);
+
+  const handleInstall = useCallback((): void => {
+    void window.syncvault?.update?.installAndRestart();
+  }, []);
+
+  // -- Render -------------------------------------------------------------
+
+  return (
+    <section
+      className="sv-page sv-page--update"
+      aria-labelledby="update-title"
+      data-testid="page-update"
+    >
+      {/* Page header */}
+      <div className="sv-page-header">
+        <div>
+          <h2 className="sv-page__title" id="update-title">
+            {t('update.title')}
+          </h2>
+          <p className="sv-page__subtitle">{t('update.subtitle')}</p>
+        </div>
+      </div>
+
+      {/* Installed version card */}
+      <div className="sv-section-card">
+        <div className="sv-section-card__header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--sv-space-3)' }}>
+            <div className="sv-stats-card__icon-wrap sv-stats-card__icon-wrap--blue">
+              <IconPackage />
+            </div>
+            <div>
+              <h3 className="sv-section-card__title">{t('update.installedVersion')}</h3>
+              <p className="sv-section-card__subtitle">SyncVault</p>
+            </div>
+          </div>
+          <span className="sv-badge sv-badge--info" data-testid="version-badge">
+            {currentVersion || t('common.unknown')}
+          </span>
+        </div>
+      </div>
+
+      {/* Dynamic status card */}
+      <div
+        className={`sv-section-card sv-update-status-card ${statusCardClass(status)}`}
+        role="status"
+        aria-live="polite"
+        aria-label={t('update.statusLabel')}
+        data-testid="update-status-card"
+      >
+        {status.kind === 'idle' && (
+          <div className="sv-update-status-content">
+            <div className="sv-update-status-icon sv-update-status-icon--neutral">
+              <IconRefresh />
+            </div>
+            <div className="sv-update-status-body">
+              <p className="sv-update-status-title">{t('update.checkTitle')}</p>
+              <p className="sv-update-status-desc">{t('update.checkDesc')}</p>
+            </div>
+            <div className="sv-btn-group">
+              <button
+                type="button"
+                className="sv-btn sv-btn--primary"
+                onClick={() => void handleCheck()}
+              >
+                {t('update.checkNow')}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {status.kind === 'checking' && (
+          <div className="sv-update-status-content">
+            <div className="sv-update-status-icon sv-update-status-icon--neutral">
+              <span
+                className="sv-spinner"
+                aria-hidden="true"
+                style={{ width: '24px', height: '24px' }}
+              />
+            </div>
+            <div className="sv-update-status-body">
+              <p className="sv-update-status-title">{t('update.checking')}</p>
+            </div>
+          </div>
+        )}
+
+        {status.kind === 'not-available' && (
+          <div className="sv-update-status-content">
+            <div className="sv-update-status-icon sv-update-status-icon--success">
+              <IconCheck />
+            </div>
+            <div className="sv-update-status-body">
+              <p className="sv-update-status-title">{t('update.upToDate')}</p>
+              <p className="sv-update-status-desc">{t('update.upToDateDesc')}</p>
+            </div>
+            <div className="sv-btn-group">
+              <button
+                type="button"
+                className="sv-btn sv-btn--secondary"
+                onClick={() => void handleCheck()}
+              >
+                {t('update.checkAgain')}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {status.kind === 'available' && (
+          <div className="sv-update-status-content">
+            <div className="sv-update-status-icon sv-update-status-icon--info">
+              <IconDownload />
+            </div>
+            <div className="sv-update-status-body">
+              <p className="sv-update-status-title">
+                {t('update.available', { version: status.version })}
+              </p>
+              <p className="sv-update-status-desc">{t('update.downloadingDesc')}</p>
+              {status.releaseDate && (
+                <p className="sv-update-status-meta">
+                  {t('update.releaseDate', {
+                    date: new Date(status.releaseDate).toLocaleDateString(),
+                  })}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {status.kind === 'downloading' && (
+          <div className="sv-update-status-content sv-update-status-content--column">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--sv-space-3)' }}>
+              <div className="sv-update-status-icon sv-update-status-icon--info">
+                <IconDownload />
+              </div>
+              <div className="sv-update-status-body">
+                <p className="sv-update-status-title">{t('update.downloading')}</p>
+              </div>
+            </div>
+            <div
+              className="sv-progress"
+              role="progressbar"
+              aria-valuenow={Math.round(status.percent)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label={t('update.downloadProgress', {
+                percent: Math.round(status.percent),
+              })}
+            >
+              <div
+                className="sv-progress__fill"
+                style={{ width: `${Math.min(100, status.percent)}%` }}
+              />
+            </div>
+            <p className="sv-update-status-meta">
+              {Math.round(status.percent)}% — {formatBytes(status.transferred)} /{' '}
+              {formatBytes(status.total)} ({formatBytes(status.bytesPerSecond)}/s)
+            </p>
+          </div>
+        )}
+
+        {status.kind === 'ready' && (
+          <div className="sv-update-status-content">
+            <div className="sv-update-status-icon sv-update-status-icon--success">
+              <IconCheck />
+            </div>
+            <div className="sv-update-status-body">
+              <p className="sv-update-status-title">
+                {t('update.ready', { version: status.version })}
+              </p>
+              <p className="sv-update-status-desc">{t('update.readyDesc')}</p>
+            </div>
+            <div className="sv-btn-group">
+              <button type="button" className="sv-btn sv-btn--primary" onClick={handleInstall}>
+                {t('update.installAndRestart')}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {status.kind === 'error' && (
+          <div className="sv-update-status-content">
+            <div className="sv-update-status-icon sv-update-status-icon--error">
+              <IconAlertCircle />
+            </div>
+            <div className="sv-update-status-body">
+              <p className="sv-update-status-title">{t('update.errorTitle')}</p>
+              <p className="sv-update-status-desc">{status.message}</p>
+            </div>
+            <div className="sv-btn-group">
+              <button
+                type="button"
+                className="sv-btn sv-btn--secondary"
+                onClick={() => void handleCheck()}
+              >
+                {t('common.retry')}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

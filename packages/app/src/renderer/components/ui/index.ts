@@ -27,3 +27,6 @@ export type { EmptyStateProps } from './EmptyState.js';
 
 export { ErrorState } from './ErrorState.js';
 export type { ErrorStateProps } from './ErrorState.js';
+
+export { Tabs } from './Tabs.js';
+export type { TabsProps, TabItem } from './Tabs.js';

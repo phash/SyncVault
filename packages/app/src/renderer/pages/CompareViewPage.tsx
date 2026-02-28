@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// SyncVault — Compare View Page (Phase 5.1)
+// SyncVault — Compare View Page (Redesigned)
 // ---------------------------------------------------------------------------
 // Split-panel source/destination file tree with colour-coded diff actions.
 // Users can de-select individual files before starting a sync.
@@ -44,14 +44,16 @@ export type FileStatus = 'new' | 'modified' | 'deleted' | 'unchanged' | 'conflic
 // Helpers
 // ---------------------------------------------------------------------------
 
-const STATUS_STYLES: Record<FileStatus, React.CSSProperties> = {
-  new: { color: 'var(--sv-status-success, #22c55e)' },
-  modified: { color: 'var(--sv-status-warning, #eab308)' },
-  deleted: { color: 'var(--sv-status-error, #ef4444)' },
-  unchanged: { color: 'var(--sv-text-muted, #9ca3af)' },
-  conflict: { color: 'var(--sv-accent, #6366f1)' },
+/** CSS class names for each file status (WCAG: not color alone). */
+const STATUS_CLASSES: Record<FileStatus, string> = {
+  new: 'sv-file-status--new',
+  modified: 'sv-file-status--modified',
+  deleted: 'sv-file-status--deleted',
+  unchanged: 'sv-file-status--unchanged',
+  conflict: 'sv-file-status--conflict',
 };
 
+/** Short label characters shown alongside status color. */
 const STATUS_ICONS: Record<FileStatus, string> = {
   new: '+',
   modified: '~',
@@ -75,7 +77,6 @@ export function buildTree(
   const root: TreeNode[] = [];
   const dirMap = new Map<string, TreeNode>();
 
-  // Sort entries for deterministic order.
   const sorted = [...entries].sort((a, b) => a.path.localeCompare(b.path));
 
   for (const entry of sorted) {
@@ -89,7 +90,6 @@ export function buildTree(
       const isLast = i === segments.length - 1;
 
       if (isLast) {
-        // Leaf node (file).
         parentChildren.push({
           path: entry.path,
           name: segment,
@@ -102,7 +102,6 @@ export function buildTree(
           depth: i,
         });
       } else {
-        // Directory node — create if it doesn't exist yet.
         let dirNode = dirMap.get(currentPath);
         if (!dirNode) {
           dirNode = {
@@ -147,7 +146,8 @@ export function planToEntries(plan: SyncPlan): {
   sourceEntries: Array<{ path: string; status: FileStatus; size: number; mtime: number }>;
   destEntries: Array<{ path: string; status: FileStatus; size: number; mtime: number }>;
 } {
-  const sourceEntries: Array<{ path: string; status: FileStatus; size: number; mtime: number }> = [];
+  const sourceEntries: Array<{ path: string; status: FileStatus; size: number; mtime: number }> =
+    [];
   const destEntries: Array<{ path: string; status: FileStatus; size: number; mtime: number }> = [];
 
   for (const action of plan.toCopy) {
@@ -210,92 +210,6 @@ export function planToEntries(plan: SyncPlan): {
 
   return { sourceEntries, destEntries };
 }
-
-// ---------------------------------------------------------------------------
-// Styles
-// ---------------------------------------------------------------------------
-
-const pageStyle: React.CSSProperties = {
-  display: 'flex',
-  flexDirection: 'column',
-  height: '100%',
-  gap: 'var(--sv-space-4, 16px)',
-};
-
-const headerStyle: React.CSSProperties = {
-  display: 'flex',
-  justifyContent: 'space-between',
-  alignItems: 'center',
-  flexShrink: 0,
-};
-
-const splitPanelStyle: React.CSSProperties = {
-  display: 'flex',
-  gap: 'var(--sv-space-4, 16px)',
-  flex: 1,
-  overflow: 'hidden',
-};
-
-const panelStyle: React.CSSProperties = {
-  flex: 1,
-  display: 'flex',
-  flexDirection: 'column',
-  border: '1px solid var(--sv-border-subtle, #e5e7eb)',
-  borderRadius: 'var(--sv-radius-md, 8px)',
-  overflow: 'hidden',
-};
-
-const panelHeaderStyle: React.CSSProperties = {
-  padding: 'var(--sv-space-3, 12px) var(--sv-space-4, 16px)',
-  fontWeight: 600,
-  borderBottom: '1px solid var(--sv-border-subtle, #e5e7eb)',
-  background: 'var(--sv-surface-raised, #f9fafb)',
-  fontSize: 'var(--sv-font-size-sm, 14px)',
-};
-
-const treeContainerStyle: React.CSSProperties = {
-  flex: 1,
-  overflow: 'auto',
-  padding: 0,
-};
-
-const treeItemStyle = (depth: number, focused: boolean): React.CSSProperties => ({
-  display: 'flex',
-  alignItems: 'center',
-  gap: 'var(--sv-space-2, 8px)',
-  padding: `var(--sv-space-1, 4px) var(--sv-space-3, 12px)`,
-  paddingLeft: `${12 + depth * 20}px`,
-  cursor: 'pointer',
-  background: focused ? 'var(--sv-accent-subtle, #e0e7ff)' : 'transparent',
-  fontSize: 'var(--sv-font-size-sm, 14px)',
-  lineHeight: '1.5',
-  minHeight: '32px',
-  outline: focused ? '2px solid var(--sv-accent, #6366f1)' : 'none',
-  outlineOffset: '-2px',
-  borderRadius: '2px',
-});
-
-const toolbarStyle: React.CSSProperties = {
-  display: 'flex',
-  gap: 'var(--sv-space-3, 12px)',
-  alignItems: 'center',
-  flexShrink: 0,
-  padding: 'var(--sv-space-3, 12px) 0',
-  borderTop: '1px solid var(--sv-border-subtle, #e5e7eb)',
-};
-
-const legendStyle: React.CSSProperties = {
-  display: 'flex',
-  gap: 'var(--sv-space-4, 16px)',
-  fontSize: 'var(--sv-font-size-xs, 12px)',
-  color: 'var(--sv-text-muted, #6b7280)',
-};
-
-const legendItemStyle: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: 'var(--sv-space-1, 4px)',
-};
 
 // ---------------------------------------------------------------------------
 // FileTreePanel sub-component
@@ -376,9 +290,9 @@ function FileTreePanel({
   );
 
   return (
-    <div style={panelStyle}>
-      <div style={panelHeaderStyle}>{label}</div>
-      <div style={treeContainerStyle}>
+    <div className="sv-file-panel">
+      <div className="sv-file-panel__header">{label}</div>
+      <div className="sv-file-panel__body">
         <ul
           ref={treeRef}
           role="tree"
@@ -393,7 +307,7 @@ function FileTreePanel({
           {flatNodes.map((node, index) => {
             const isExcluded = excluded.has(node.path);
             const isFocused = index === focusedIndex;
-            const statusStyle = STATUS_STYLES[node.status];
+            const statusClass = STATUS_CLASSES[node.status];
             const statusIcon = STATUS_ICONS[node.status];
 
             return (
@@ -404,7 +318,8 @@ function FileTreePanel({
                 aria-selected={!node.isDirectory ? !isExcluded : true}
                 aria-level={node.depth + 1}
                 aria-label={`${node.name} ${t(`compareView.status.${node.status}`)}`}
-                style={treeItemStyle(node.depth, isFocused)}
+                className={`sv-file-panel__item${isFocused ? ' sv-file-panel__item--focused' : ''}`}
+                style={{ paddingLeft: `${12 + node.depth * 20}px` }}
                 onClick={() => {
                   setFocusedIndex(index);
                   if (node.isDirectory) {
@@ -426,7 +341,9 @@ function FileTreePanel({
                 data-testid={`tree-item-${node.path}`}
               >
                 {node.isDirectory ? (
-                  <span aria-hidden="true">{node.expanded ? '\u25BE' : '\u25B8'}</span>
+                  <span className="sv-file-panel__expand-icon" aria-hidden="true">
+                    {node.expanded ? '\u25BE' : '\u25B8'}
+                  </span>
                 ) : (
                   <input
                     type="checkbox"
@@ -437,29 +354,22 @@ function FileTreePanel({
                     onClick={(e) => e.stopPropagation()}
                   />
                 )}
-                <span style={statusStyle} aria-hidden="true">
-                  [{statusIcon}]
+                <span className={`sv-file-panel__status-badge ${statusClass}`} aria-hidden="true">
+                  {statusIcon}
                 </span>
                 <span
-                  style={{
-                    flex: 1,
-                    textDecoration: isExcluded ? 'line-through' : 'none',
-                    opacity: isExcluded ? 0.5 : 1,
-                    ...statusStyle,
-                  }}
+                  className={`sv-file-panel__name ${statusClass}${isExcluded ? ' sv-file-panel__name--excluded' : ''}`}
                 >
                   {node.name}
                 </span>
                 {!node.isDirectory && (
-                  <span style={{ color: 'var(--sv-text-muted, #6b7280)', fontSize: 'var(--sv-font-size-xs, 12px)' }}>
-                    {formatBytes(node.size)}
-                  </span>
+                  <span className="sv-file-panel__size">{formatBytes(node.size)}</span>
                 )}
               </li>
             );
           })}
           {flatNodes.length === 0 && (
-            <li role="treeitem" aria-selected={false} style={{ padding: 'var(--sv-space-4, 16px)', color: 'var(--sv-text-muted, #6b7280)' }}>
+            <li role="treeitem" aria-selected={false} className="sv-file-panel__empty">
               {t('compareView.noFiles')}
             </li>
           )}
@@ -592,46 +502,44 @@ export function CompareViewPage(): React.JSX.Element {
   }
 
   return (
-    <section className="sv-page sv-page--compare" style={pageStyle} data-testid="page-compare">
-      {/* ── Header ──────────────────────────────────────────────────── */}
-      <div style={headerStyle}>
-        <h2 className="sv-page__title">{t('compareView.title')}</h2>
-        <button
-          type="button"
-          className="sv-btn sv-btn--secondary"
-          onClick={() => navigate('jobs')}
-          aria-label={t('common.cancel')}
-        >
-          {t('common.cancel')}
-        </button>
+    <section
+      className="sv-page sv-page--compare sv-page--fill"
+      aria-labelledby="compare-title"
+      data-testid="page-compare"
+    >
+      {/* Page header */}
+      <div className="sv-page-header">
+        <div>
+          <h2 className="sv-page__title" id="compare-title">
+            {t('compareView.title')}
+          </h2>
+        </div>
+        <div className="sv-btn-group">
+          <button
+            type="button"
+            className="sv-btn sv-btn--secondary"
+            onClick={() => navigate('jobs')}
+            aria-label={t('common.cancel')}
+          >
+            {t('common.cancel')}
+          </button>
+        </div>
       </div>
 
-      {/* ── Legend ───────────────────────────────────────────────────── */}
-      <div style={legendStyle} aria-label={t('compareView.legend')}>
-        <span style={legendItemStyle}>
-          <span style={STATUS_STYLES.new} aria-hidden="true">[+]</span>
-          <span>{t('compareView.status.new')}</span>
-        </span>
-        <span style={legendItemStyle}>
-          <span style={STATUS_STYLES.modified} aria-hidden="true">[~]</span>
-          <span>{t('compareView.status.modified')}</span>
-        </span>
-        <span style={legendItemStyle}>
-          <span style={STATUS_STYLES.deleted} aria-hidden="true">[-]</span>
-          <span>{t('compareView.status.deleted')}</span>
-        </span>
-        <span style={legendItemStyle}>
-          <span style={STATUS_STYLES.unchanged} aria-hidden="true">[ ]</span>
-          <span>{t('compareView.status.unchanged')}</span>
-        </span>
-        <span style={legendItemStyle}>
-          <span style={STATUS_STYLES.conflict} aria-hidden="true">[!]</span>
-          <span>{t('compareView.status.conflict')}</span>
-        </span>
+      {/* Legend */}
+      <div className="sv-compare-legend" aria-label={t('compareView.legend')}>
+        {(['new', 'modified', 'deleted', 'unchanged', 'conflict'] as FileStatus[]).map((s) => (
+          <span key={s} className="sv-compare-legend__item">
+            <span className={`sv-compare-legend__badge ${STATUS_CLASSES[s]}`} aria-hidden="true">
+              {STATUS_ICONS[s]}
+            </span>
+            <span>{t(`compareView.status.${s}`)}</span>
+          </span>
+        ))}
       </div>
 
-      {/* ── Split panels ────────────────────────────────────────────── */}
-      <div style={splitPanelStyle}>
+      {/* Split panels */}
+      <div className="sv-compare-panels">
         <FileTreePanel
           label={t('compareView.source')}
           tree={sourceTree}
@@ -648,9 +556,13 @@ export function CompareViewPage(): React.JSX.Element {
         />
       </div>
 
-      {/* ── Summary + Actions ───────────────────────────────────────── */}
-      <div style={toolbarStyle}>
-        <span aria-live="polite" data-testid="compare-summary">
+      {/* Summary + action bar */}
+      <div className="sv-compare-action-bar">
+        <span
+          className="sv-compare-action-bar__summary"
+          aria-live="polite"
+          data-testid="compare-summary"
+        >
           {t('compareView.summary', {
             copy: stats.toCopy,
             delete: stats.toDelete,
@@ -659,7 +571,6 @@ export function CompareViewPage(): React.JSX.Element {
             excluded: stats.excluded,
           })}
         </span>
-        <span style={{ flex: 1 }} />
         <button
           type="button"
           className="sv-btn sv-btn--primary"

@@ -1,75 +1,213 @@
-import { describe, it, expect, vi } from 'vitest';
+// ---------------------------------------------------------------------------
+// SyncVault — TrayManager tests
+// ---------------------------------------------------------------------------
 
-// Mock electron before importing TrayManager
-vi.mock('electron', () => {
-  const mockTrayInstance = {
-    setToolTip: vi.fn(),
-    setContextMenu: vi.fn(),
-    setImage: vi.fn(),
-    on: vi.fn(),
-    destroy: vi.fn(),
-  };
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-  // Use a regular function so it can be called with `new`
-  const TrayConstructor = vi.fn(function TrayMock(this: typeof mockTrayInstance) {
-    Object.assign(this, mockTrayInstance);
-  });
+// Hoist mock instance methods so they're accessible in both factory and tests
+const mockTrayMethods = vi.hoisted(() => ({
+  setToolTip: vi.fn(),
+  setContextMenu: vi.fn(),
+  setImage: vi.fn(),
+  on: vi.fn(),
+  destroy: vi.fn(),
+}));
 
-  return {
-    Tray: TrayConstructor,
-    Menu: {
-      buildFromTemplate: vi.fn(() => ({})),
-    },
-    nativeImage: {
-      createFromPath: vi.fn(() => ({})),
-    },
-  };
-});
+vi.mock('electron', () => ({
+  Tray: vi.fn(function TrayMock(this: object) {
+    Object.assign(this, mockTrayMethods);
+  }),
+  Menu: {
+    buildFromTemplate: vi.fn(() => ({})),
+  },
+  nativeImage: {
+    createFromPath: vi.fn(() => ({})),
+  },
+}));
+
+// ---------------------------------------------------------------------------
+// Shared mock window
+// ---------------------------------------------------------------------------
+
+const mockWindow = {
+  isVisible: vi.fn(),
+  hide: vi.fn(),
+  show: vi.fn(),
+  focus: vi.fn(),
+  destroy: vi.fn(),
+};
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
 
 describe('TrayManager', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockWindow.isVisible.mockReturnValue(true);
+  });
+
   it('should be importable and constructable', async () => {
     const { TrayManager } = await import('./tray-manager.js');
     const manager = new TrayManager();
     expect(manager).toBeInstanceOf(TrayManager);
   });
 
-  it('should create a tray with a BrowserWindow', async () => {
+  it('should create a tray icon with a BrowserWindow', async () => {
     const { Tray } = await import('electron');
     const { TrayManager } = await import('./tray-manager.js');
-
     const manager = new TrayManager();
-    const mockWindow = {
-      isVisible: vi.fn().mockReturnValue(true),
-      hide: vi.fn(),
-      show: vi.fn(),
-      focus: vi.fn(),
-      destroy: vi.fn(),
-    };
-
     manager.create(mockWindow as never);
     expect(Tray).toHaveBeenCalled();
+  });
+
+  it('should set idle tooltip on create', async () => {
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    manager.create(mockWindow as never);
+    expect(mockTrayMethods.setToolTip).toHaveBeenCalledWith('SyncVault - Idle');
+  });
+
+  it('should register a double-click handler', async () => {
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    manager.create(mockWindow as never);
+    expect(mockTrayMethods.on).toHaveBeenCalledWith('double-click', expect.any(Function));
+  });
+
+  it('double-click focuses window when it is visible', async () => {
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    mockWindow.isVisible.mockReturnValue(true);
+    manager.create(mockWindow as never);
+
+    const call = mockTrayMethods.on.mock.calls.find((c) => c[0] === 'double-click');
+    const handler = call![1] as () => void;
+    handler();
+
+    expect(mockWindow.focus).toHaveBeenCalled();
+    expect(mockWindow.show).not.toHaveBeenCalled();
+  });
+
+  it('double-click shows and focuses window when it is hidden', async () => {
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    mockWindow.isVisible.mockReturnValue(false);
+    manager.create(mockWindow as never);
+
+    const call = mockTrayMethods.on.mock.calls.find((c) => c[0] === 'double-click');
+    const handler = call![1] as () => void;
+    handler();
+
+    expect(mockWindow.show).toHaveBeenCalled();
+    expect(mockWindow.focus).toHaveBeenCalled();
+  });
+
+  it('should build a context menu on create', async () => {
+    const { Menu } = await import('electron');
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    manager.create(mockWindow as never);
+    expect(Menu.buildFromTemplate).toHaveBeenCalled();
+  });
+
+  it('context menu Show/Hide click hides window when visible', async () => {
+    const { Menu } = await import('electron');
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    mockWindow.isVisible.mockReturnValue(true);
+    manager.create(mockWindow as never);
+
+    type MenuItem = { label?: string; click?: () => void; type?: string };
+    const template = vi.mocked(Menu.buildFromTemplate).mock.calls[0]![0] as MenuItem[];
+    template.find((item) => item.label === 'Show / Hide')!.click!();
+
+    expect(mockWindow.hide).toHaveBeenCalled();
+    expect(mockWindow.show).not.toHaveBeenCalled();
+  });
+
+  it('context menu Show/Hide click shows window when hidden', async () => {
+    const { Menu } = await import('electron');
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    mockWindow.isVisible.mockReturnValue(false);
+    manager.create(mockWindow as never);
+
+    type MenuItem = { label?: string; click?: () => void; type?: string };
+    const template = vi.mocked(Menu.buildFromTemplate).mock.calls[0]![0] as MenuItem[];
+    template.find((item) => item.label === 'Show / Hide')!.click!();
+
+    expect(mockWindow.show).toHaveBeenCalled();
+    expect(mockWindow.focus).toHaveBeenCalled();
+  });
+
+  it('context menu Quit click destroys the window', async () => {
+    const { Menu } = await import('electron');
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    manager.create(mockWindow as never);
+
+    type MenuItem = { label?: string; click?: () => void; type?: string };
+    const template = vi.mocked(Menu.buildFromTemplate).mock.calls[0]![0] as MenuItem[];
+    template.find((item) => item.label === 'Quit')!.click!();
+
+    expect(mockWindow.destroy).toHaveBeenCalled();
+  });
+
+  it('updateStatus updates icon, tooltip and context menu', async () => {
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    manager.create(mockWindow as never);
+    vi.clearAllMocks();
+
+    manager.updateStatus('running', mockWindow as never);
+
+    expect(mockTrayMethods.setImage).toHaveBeenCalled();
+    expect(mockTrayMethods.setToolTip).toHaveBeenCalledWith('SyncVault - Syncing...');
+    expect(mockTrayMethods.setContextMenu).toHaveBeenCalled();
+  });
+
+  it('updateStatus with error status sets error tooltip', async () => {
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    manager.create(mockWindow as never);
+    vi.clearAllMocks();
+
+    manager.updateStatus('error', mockWindow as never);
+
+    expect(mockTrayMethods.setToolTip).toHaveBeenCalledWith('SyncVault - Error');
+  });
+
+  it('updateStatus with idle status sets idle tooltip', async () => {
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    manager.create(mockWindow as never);
+    vi.clearAllMocks();
+
+    manager.updateStatus('idle', mockWindow as never);
+
+    expect(mockTrayMethods.setToolTip).toHaveBeenCalledWith('SyncVault - Idle');
+  });
+
+  it('updateStatus is a no-op when no tray has been created', async () => {
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    // Do not call create() first
+    manager.updateStatus('running', mockWindow as never);
+    expect(mockTrayMethods.setImage).not.toHaveBeenCalled();
   });
 
   it('should handle destroy gracefully when no tray exists', async () => {
     const { TrayManager } = await import('./tray-manager.js');
     const manager = new TrayManager();
-    // Should not throw
-    manager.destroy();
+    expect(() => manager.destroy()).not.toThrow();
   });
 
-  it('should destroy the tray when one exists', async () => {
+  it('should call tray.destroy() when destroying an existing tray', async () => {
     const { TrayManager } = await import('./tray-manager.js');
     const manager = new TrayManager();
-    const mockWindow = {
-      isVisible: vi.fn().mockReturnValue(true),
-      hide: vi.fn(),
-      show: vi.fn(),
-      focus: vi.fn(),
-      destroy: vi.fn(),
-    };
-
     manager.create(mockWindow as never);
     manager.destroy();
-    // Destroy was called on the mock tray — just verify no error
+    expect(mockTrayMethods.destroy).toHaveBeenCalled();
   });
 });

@@ -1,170 +1,15 @@
 // ---------------------------------------------------------------------------
-// SyncVault — Photo Sync Page (Phase 5.4)
-// ---------------------------------------------------------------------------
-// Scans a source directory, reads EXIF metadata, and presents an organize
-// plan (moves, duplicates, files without EXIF date).
+// SyncVault — Photo Sync Page (Redesigned)
 // ---------------------------------------------------------------------------
 
 import React, { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { OrganizePlan } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
-
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
+import { Tabs } from '../components/ui/Tabs.js';
+import type { TabItem } from '../components/ui/Tabs.js';
 
 type ResultTab = 'moves' | 'duplicates' | 'noExif';
-
-// ---------------------------------------------------------------------------
-// Styles
-// ---------------------------------------------------------------------------
-
-const pageStyle: React.CSSProperties = {
-  display: 'flex',
-  flexDirection: 'column',
-  height: '100%',
-  gap: 'var(--sv-space-4, 16px)',
-};
-
-const headerStyle: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  flexShrink: 0,
-};
-
-const titleStyle: React.CSSProperties = {
-  fontSize: 'var(--sv-font-size-xl, 20px)',
-  fontWeight: 600,
-  color: 'var(--sv-text-primary)',
-  margin: 0,
-};
-
-const cardStyle: React.CSSProperties = {
-  background: 'var(--sv-surface-card)',
-  border: '1px solid var(--sv-border-subtle)',
-  borderRadius: 'var(--sv-radius-md, 8px)',
-  padding: 'var(--sv-space-4, 16px)',
-};
-
-const formRowStyle: React.CSSProperties = {
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 'var(--sv-space-2, 8px)',
-  marginBottom: 'var(--sv-space-3, 12px)',
-};
-
-const labelStyle: React.CSSProperties = {
-  fontSize: 'var(--sv-font-size-sm, 13px)',
-  fontWeight: 500,
-  color: 'var(--sv-text-primary)',
-};
-
-const inputStyle: React.CSSProperties = {
-  padding: 'var(--sv-space-2, 8px) var(--sv-space-3, 12px)',
-  border: '1px solid var(--sv-border-subtle)',
-  borderRadius: 'var(--sv-radius-sm, 4px)',
-  background: 'var(--sv-surface-input)',
-  color: 'var(--sv-text-primary)',
-  fontSize: 'var(--sv-font-size-md, 14px)',
-  fontFamily: 'var(--sv-font-family)',
-  width: '100%',
-  boxSizing: 'border-box',
-};
-
-const hintStyle: React.CSSProperties = {
-  fontSize: 'var(--sv-font-size-xs, 11px)',
-  color: 'var(--sv-text-muted)',
-};
-
-const scanButtonStyle = (disabled: boolean): React.CSSProperties => ({
-  padding: 'var(--sv-space-2, 8px) var(--sv-space-5, 20px)',
-  background: disabled ? 'var(--sv-surface-muted)' : 'var(--sv-accent)',
-  color: disabled ? 'var(--sv-text-muted)' : 'var(--sv-on-accent, #fff)',
-  border: 'none',
-  borderRadius: 'var(--sv-radius-sm, 4px)',
-  fontFamily: 'var(--sv-font-family)',
-  fontSize: 'var(--sv-font-size-md, 14px)',
-  fontWeight: 500,
-  cursor: disabled ? 'not-allowed' : 'pointer',
-  alignSelf: 'flex-start',
-});
-
-const tabBarStyle: React.CSSProperties = {
-  display: 'flex',
-  gap: 'var(--sv-space-1, 4px)',
-  borderBottom: '1px solid var(--sv-border-subtle)',
-  marginBottom: 'var(--sv-space-3, 12px)',
-};
-
-const tabStyle = (active: boolean): React.CSSProperties => ({
-  padding: 'var(--sv-space-2, 8px) var(--sv-space-4, 16px)',
-  border: 'none',
-  borderBottom: active ? '2px solid var(--sv-accent)' : '2px solid transparent',
-  background: 'transparent',
-  color: active ? 'var(--sv-accent)' : 'var(--sv-text-secondary)',
-  fontFamily: 'var(--sv-font-family)',
-  fontSize: 'var(--sv-font-size-md, 14px)',
-  fontWeight: active ? 600 : 400,
-  cursor: 'pointer',
-  marginBottom: '-1px',
-});
-
-const tableStyle: React.CSSProperties = {
-  width: '100%',
-  borderCollapse: 'collapse',
-  fontSize: 'var(--sv-font-size-sm, 13px)',
-};
-
-const thStyle: React.CSSProperties = {
-  textAlign: 'left',
-  padding: 'var(--sv-space-2, 8px)',
-  borderBottom: '1px solid var(--sv-border-subtle)',
-  color: 'var(--sv-text-muted)',
-  fontWeight: 500,
-};
-
-const tdStyle: React.CSSProperties = {
-  padding: 'var(--sv-space-2, 8px)',
-  borderBottom: '1px solid var(--sv-border-faint)',
-  color: 'var(--sv-text-primary)',
-  wordBreak: 'break-all',
-};
-
-const errorStyle: React.CSSProperties = {
-  padding: 'var(--sv-space-3, 12px)',
-  background: 'var(--sv-status-error-bg)',
-  color: 'var(--sv-status-error)',
-  borderRadius: 'var(--sv-radius-sm, 4px)',
-  fontSize: 'var(--sv-font-size-sm, 13px)',
-};
-
-const emptyStyle: React.CSSProperties = {
-  padding: 'var(--sv-space-5, 20px)',
-  textAlign: 'center',
-  color: 'var(--sv-text-muted)',
-  fontSize: 'var(--sv-font-size-sm, 13px)',
-};
-
-const badgeStyle = (count: number): React.CSSProperties => ({
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  minWidth: '18px',
-  padding: '0 5px',
-  height: '18px',
-  borderRadius: '9px',
-  background: count > 0 ? 'var(--sv-accent-subtle)' : 'var(--sv-surface-muted)',
-  color: count > 0 ? 'var(--sv-accent)' : 'var(--sv-text-muted)',
-  fontSize: '11px',
-  fontWeight: 600,
-  marginLeft: '6px',
-});
-
-// ---------------------------------------------------------------------------
-// Component
-// ---------------------------------------------------------------------------
 
 export function PhotoSyncPage(): React.JSX.Element {
   const { t } = useTranslation();
@@ -184,7 +29,6 @@ export function PhotoSyncPage(): React.JSX.Element {
     setScanning(true);
     setError(null);
     setPlan(null);
-
     try {
       const result = await api.fetchPhotoSyncPlan(sourceDir.trim(), pattern.trim());
       setPlan(result);
@@ -203,19 +47,49 @@ export function PhotoSyncPage(): React.JSX.Element {
     [handleScan],
   );
 
-  return (
-    <main style={pageStyle} className="sv-page sv-page--photo-sync" aria-labelledby="photo-sync-title">
-      {/* Header */}
-      <header style={headerStyle}>
-        <h1 id="photo-sync-title" style={titleStyle}>
-          {t('photoSync.title')}
-        </h1>
-      </header>
+  const resultTabs: TabItem[] = plan
+    ? [
+        {
+          key: 'moves',
+          label: t('photoSync.tab.moves'),
+          badge: plan.moves.length,
+          badgeLabel: `${plan.moves.length} ${t('photoSync.tab.moves')}`,
+        },
+        {
+          key: 'duplicates',
+          label: t('photoSync.tab.duplicates'),
+          badge: plan.duplicates.length,
+          badgeLabel: `${plan.duplicates.length} ${t('photoSync.tab.duplicates')}`,
+        },
+        {
+          key: 'noExif',
+          label: t('photoSync.tab.noExif'),
+          badge: plan.noExif.length,
+          badgeLabel: `${plan.noExif.length} ${t('photoSync.tab.noExif')}`,
+        },
+      ]
+    : [];
 
-      {/* Scan Form */}
-      <section style={cardStyle} aria-label={t('photoSync.formSection')}>
-        <div style={formRowStyle}>
-          <label htmlFor="photo-source-dir" style={labelStyle}>
+  return (
+    <section className="sv-page sv-page--photo-sync" aria-labelledby="photo-sync-title">
+      {/* Page header */}
+      <div className="sv-page-header">
+        <div>
+          <h2 className="sv-page__title" id="photo-sync-title">
+            {t('photoSync.title')}
+          </h2>
+          <p className="sv-page__subtitle">{t('photoSync.subtitle')}</p>
+        </div>
+      </div>
+
+      {/* Scan form */}
+      <div className="sv-section-card" aria-label={t('photoSync.formSection')}>
+        <div className="sv-section-card__header">
+          <h3 className="sv-section-card__title">{t('photoSync.scanSettings')}</h3>
+        </div>
+
+        <div className="sv-form-group">
+          <label htmlFor="photo-source-dir" className="sv-label">
             {t('photoSync.sourceDir')}
           </label>
           <input
@@ -225,17 +99,17 @@ export function PhotoSyncPage(): React.JSX.Element {
             onChange={(e) => setSourceDir(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder={t('photoSync.sourceDirPlaceholder')}
-            style={inputStyle}
+            className="sv-input"
             aria-describedby="photo-source-hint"
             data-testid="photo-source-input"
           />
-          <span id="photo-source-hint" style={hintStyle}>
+          <span id="photo-source-hint" className="sv-help-text">
             {t('photoSync.sourceDirHint')}
           </span>
         </div>
 
-        <div style={formRowStyle}>
-          <label htmlFor="photo-pattern" style={labelStyle}>
+        <div className="sv-form-group">
+          <label htmlFor="photo-pattern" className="sv-label">
             {t('photoSync.pattern')}
           </label>
           <input
@@ -245,142 +119,196 @@ export function PhotoSyncPage(): React.JSX.Element {
             onChange={(e) => setPattern(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder="{year}/{month}/{filename}"
-            style={inputStyle}
+            className="sv-input"
             aria-describedby="photo-pattern-hint"
             data-testid="photo-pattern-input"
           />
-          <span id="photo-pattern-hint" style={hintStyle}>
+          <span id="photo-pattern-hint" className="sv-help-text">
             {t('photoSync.patternHint')}
           </span>
         </div>
 
-        <button
-          type="button"
-          style={scanButtonStyle(!canScan)}
-          disabled={!canScan}
-          onClick={() => void handleScan()}
-          aria-busy={scanning}
-          data-testid="scan-button"
-        >
-          {scanning ? t('photoSync.scanning') : t('photoSync.scan')}
-        </button>
-      </section>
+        <div className="sv-btn-group" style={{ marginTop: 'var(--sv-space-2)' }}>
+          <button
+            type="button"
+            className="sv-btn sv-btn--primary"
+            disabled={!canScan}
+            onClick={() => void handleScan()}
+            aria-busy={scanning}
+            data-testid="scan-button"
+          >
+            {scanning ? (
+              <>
+                <span className="sv-spinner" aria-hidden="true" />
+                {t('photoSync.scanning')}
+              </>
+            ) : (
+              t('photoSync.scan')
+            )}
+          </button>
+        </div>
+      </div>
 
       {/* Error */}
       {error !== null && (
-        <div role="alert" style={errorStyle} data-testid="error-message">
+        <div
+          role="alert"
+          className="sv-status-message sv-status-message--error"
+          data-testid="error-message"
+          style={{ marginBottom: 'var(--sv-space-4)' }}
+        >
+          <span aria-hidden="true">⚠</span>
           {error}
         </div>
       )}
 
       {/* Results */}
       {plan !== null && (
-        <section style={cardStyle} aria-label={t('photoSync.results')}>
-          {/* Tab bar */}
-          <div style={tabBarStyle} role="tablist" aria-label={t('photoSync.results')}>
-            {(['moves', 'duplicates', 'noExif'] as ResultTab[]).map((tab) => {
-              const count =
-                tab === 'moves'
-                  ? plan.moves.length
-                  : tab === 'duplicates'
-                    ? plan.duplicates.length
-                    : plan.noExif.length;
-              return (
-                <button
-                  key={tab}
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === tab}
-                  style={tabStyle(activeTab === tab)}
-                  onClick={() => setActiveTab(tab)}
-                  data-testid={`tab-${tab}`}
-                >
-                  {t(`photoSync.tab.${tab}`)}
-                  <span style={badgeStyle(count)} aria-label={`${count} ${t(`photoSync.tab.${tab}`)}`}>
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
+        <div className="sv-section-card" aria-label={t('photoSync.results')}>
+          <div className="sv-section-card__header">
+            <h3 className="sv-section-card__title">{t('photoSync.results')}</h3>
+            <div className="sv-btn-group">
+              <span className="sv-badge sv-badge--info">
+                {plan.moves.length + plan.duplicates.length + plan.noExif.length}{' '}
+                {t('photoSync.totalFiles')}
+              </span>
+            </div>
           </div>
 
-          {/* Moves tab */}
-          {activeTab === 'moves' && (
-            <div role="tabpanel" aria-label={t('photoSync.tab.moves')} data-testid="tab-panel-moves">
-              {plan.moves.length === 0 ? (
-                <p style={emptyStyle}>{t('photoSync.noMoves')}</p>
-              ) : (
-                <table style={tableStyle} aria-label={t('photoSync.tab.moves')}>
-                  <thead>
-                    <tr>
-                      <th style={thStyle}>{t('photoSync.from')}</th>
-                      <th style={thStyle}>{t('photoSync.to')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {plan.moves.map((m, i) => (
-                      <tr key={i}>
-                        <td style={tdStyle}>{m.from}</td>
-                        <td style={tdStyle}>{m.to}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          )}
+          <Tabs
+            tabs={resultTabs}
+            activeTab={activeTab}
+            onTabChange={(key) => setActiveTab(key as ResultTab)}
+          >
+            {/* Moves */}
+            {activeTab === 'moves' && (
+              <div data-testid="tab-panel-moves">
+                {plan.moves.length === 0 ? (
+                  <p className="sv-empty">{t('photoSync.noMoves')}</p>
+                ) : (
+                  <div className="sv-table-wrapper">
+                    <table className="sv-table" aria-label={t('photoSync.tab.moves')}>
+                      <thead>
+                        <tr>
+                          <th className="sv-table__th">{t('photoSync.from')}</th>
+                          <th className="sv-table__th">{t('photoSync.to')}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {plan.moves.map((m, i) => (
+                          <tr key={i} className="sv-table__row">
+                            <td
+                              className="sv-table__td"
+                              style={{
+                                fontFamily: 'var(--sv-font-mono)',
+                                fontSize: 'var(--sv-font-size-sm)',
+                                wordBreak: 'break-all',
+                              }}
+                            >
+                              {m.from}
+                            </td>
+                            <td
+                              className="sv-table__td"
+                              style={{
+                                fontFamily: 'var(--sv-font-mono)',
+                                fontSize: 'var(--sv-font-size-sm)',
+                                wordBreak: 'break-all',
+                              }}
+                            >
+                              {m.to}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
 
-          {/* Duplicates tab */}
-          {activeTab === 'duplicates' && (
-            <div role="tabpanel" aria-label={t('photoSync.tab.duplicates')} data-testid="tab-panel-duplicates">
-              {plan.duplicates.length === 0 ? (
-                <p style={emptyStyle}>{t('photoSync.noDuplicates')}</p>
-              ) : (
-                <table style={tableStyle} aria-label={t('photoSync.tab.duplicates')}>
-                  <thead>
-                    <tr>
-                      <th style={thStyle}>{t('photoSync.duplicate')}</th>
-                      <th style={thStyle}>{t('photoSync.existingFile')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {plan.duplicates.map((d, i) => (
-                      <tr key={i}>
-                        <td style={tdStyle}>{d.file}</td>
-                        <td style={tdStyle}>{d.existingFile}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          )}
+            {/* Duplicates */}
+            {activeTab === 'duplicates' && (
+              <div data-testid="tab-panel-duplicates">
+                {plan.duplicates.length === 0 ? (
+                  <p className="sv-empty">{t('photoSync.noDuplicates')}</p>
+                ) : (
+                  <div className="sv-table-wrapper">
+                    <table className="sv-table" aria-label={t('photoSync.tab.duplicates')}>
+                      <thead>
+                        <tr>
+                          <th className="sv-table__th">{t('photoSync.duplicate')}</th>
+                          <th className="sv-table__th">{t('photoSync.existingFile')}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {plan.duplicates.map((d, i) => (
+                          <tr key={i} className="sv-table__row">
+                            <td
+                              className="sv-table__td"
+                              style={{
+                                fontFamily: 'var(--sv-font-mono)',
+                                fontSize: 'var(--sv-font-size-sm)',
+                                wordBreak: 'break-all',
+                              }}
+                            >
+                              {d.file}
+                            </td>
+                            <td
+                              className="sv-table__td"
+                              style={{
+                                fontFamily: 'var(--sv-font-mono)',
+                                fontSize: 'var(--sv-font-size-sm)',
+                                wordBreak: 'break-all',
+                              }}
+                            >
+                              {d.existingFile}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
 
-          {/* No EXIF tab */}
-          {activeTab === 'noExif' && (
-            <div role="tabpanel" aria-label={t('photoSync.tab.noExif')} data-testid="tab-panel-noExif">
-              {plan.noExif.length === 0 ? (
-                <p style={emptyStyle}>{t('photoSync.noNoExif')}</p>
-              ) : (
-                <table style={tableStyle} aria-label={t('photoSync.tab.noExif')}>
-                  <thead>
-                    <tr>
-                      <th style={thStyle}>{t('photoSync.file')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {plan.noExif.map((f, i) => (
-                      <tr key={i}>
-                        <td style={tdStyle}>{f}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          )}
-        </section>
+            {/* No EXIF */}
+            {activeTab === 'noExif' && (
+              <div data-testid="tab-panel-noExif">
+                {plan.noExif.length === 0 ? (
+                  <p className="sv-empty">{t('photoSync.noNoExif')}</p>
+                ) : (
+                  <div className="sv-table-wrapper">
+                    <table className="sv-table" aria-label={t('photoSync.tab.noExif')}>
+                      <thead>
+                        <tr>
+                          <th className="sv-table__th">{t('photoSync.file')}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {plan.noExif.map((f, i) => (
+                          <tr key={i} className="sv-table__row">
+                            <td
+                              className="sv-table__td"
+                              style={{
+                                fontFamily: 'var(--sv-font-mono)',
+                                fontSize: 'var(--sv-font-size-sm)',
+                                wordBreak: 'break-all',
+                              }}
+                            >
+                              {f}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+          </Tabs>
+        </div>
       )}
-    </main>
+    </section>
   );
 }

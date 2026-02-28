@@ -18,9 +18,7 @@ import type { UndoItem } from '@syncvault/core';
 function Wrapper({ children }: { children: ReactNode }) {
   return (
     <I18nextProvider i18n={i18n}>
-      <NavigationProvider initialPage="undo">
-        {children}
-      </NavigationProvider>
+      <NavigationProvider initialPage="undo">{children}</NavigationProvider>
     </I18nextProvider>
   );
 }
@@ -121,10 +119,7 @@ describe('UndoPage', () => {
   });
 
   it('should render error state when service is unavailable', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockRejectedValue(new Error('ECONNREFUSED')),
-    );
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('ECONNREFUSED')));
 
     render(<UndoPage />, { wrapper: Wrapper });
 
@@ -179,7 +174,7 @@ describe('UndoPage', () => {
     await screen.findByRole('heading', { name: 'Wiederherstellen' });
 
     const originalPath = screen.getByText('C:\\Users\\test\\docs\\report.pdf');
-    expect(originalPath.style.fontFamily).toContain('monospace');
+    expect(originalPath.style.fontFamily).toContain('var(--sv-font-mono)');
   });
 
   it('should render action badges (overwrite/delete)', async () => {
@@ -386,10 +381,7 @@ describe('UndoPage', () => {
   });
 
   it('should have retry button on error', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockRejectedValue(new Error('Network error')),
-    );
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Network error')));
 
     render(<UndoPage />, { wrapper: Wrapper });
 

@@ -1,3 +1,14 @@
+export interface UpdateStatusResult {
+  kind: 'idle' | 'checking' | 'not-available' | 'available' | 'downloading' | 'ready' | 'error';
+  version?: string;
+  releaseDate?: string;
+  percent?: number;
+  transferred?: number;
+  total?: number;
+  bytesPerSecond?: number;
+  message?: string;
+}
+
 export interface SyncVaultAPI {
   window: {
     minimize: () => Promise<void>;
@@ -8,6 +19,17 @@ export interface SyncVaultAPI {
   service: {
     getStatus: () => Promise<'running' | 'stopped' | 'error'>;
     getAuthToken: () => Promise<string | null>;
+  };
+  update: {
+    getStatus: () => Promise<UpdateStatusResult>;
+    checkForUpdates: () => Promise<void>;
+    installAndRestart: () => Promise<void>;
+  };
+  app: {
+    getVersion: () => Promise<string>;
+  };
+  dialog: {
+    openDirectory: () => Promise<string | null>;
   };
   on: (channel: string, callback: (...args: unknown[]) => void) => void;
   removeAllListeners: (channel: string) => void;

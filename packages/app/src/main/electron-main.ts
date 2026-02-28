@@ -18,6 +18,7 @@ function createWindow(): void {
     minWidth: 900,
     minHeight: 600,
     frame: false, // custom titlebar
+    backgroundColor: '#151921', // Prevent white flash while renderer loads
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -27,14 +28,19 @@ function createWindow(): void {
     icon: nativeImage.createFromPath(path.join(__dirname, '../assets/icon.png')),
   });
 
-  // CSP headers
+  // CSP headers (relaxed in dev for Vite HMR)
+  const isDev = process.env['NODE_ENV'] === 'development';
   mainWindow.webContents.session.webRequest.onHeadersReceived((details, callback) => {
     callback({
       responseHeaders: {
         ...details.responseHeaders,
-        'Content-Security-Policy': [
-          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://localhost:7432 http://localhost:7432",
-        ],
+        'Content-Security-Policy': isDev
+          ? [
+              "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://localhost:7432 http://localhost:7432 ws://localhost:5173 http://localhost:5173",
+            ]
+          : [
+              "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://localhost:7432 http://localhost:7432",
+            ],
       },
     });
   });

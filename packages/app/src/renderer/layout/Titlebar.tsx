@@ -1,82 +1,48 @@
 import React from 'react';
-
-const titlebarStyle = {
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  height: '32px',
-  background: 'var(--sv-gradient-header)',
-  borderBottom: '1px solid var(--sv-border-subtle)',
-  WebkitAppRegion: 'drag',
-  userSelect: 'none',
-  padding: '0 var(--sv-space-2)',
-  fontFamily: 'var(--sv-font-family)',
-  fontSize: 'var(--sv-font-size-sm)',
-  color: 'var(--sv-text-secondary)',
-  flexShrink: 0,
-} as React.CSSProperties;
-
-const titleStyle: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: 'var(--sv-space-2)',
-  fontWeight: 600,
-  color: 'var(--sv-text-primary)',
-  fontSize: 'var(--sv-font-size-sm)',
-};
-
-const controlsStyle = {
-  display: 'flex',
-  alignItems: 'center',
-  WebkitAppRegion: 'no-drag',
-} as React.CSSProperties;
-
-const windowButtonStyle: React.CSSProperties = {
-  background: 'transparent',
-  border: 'none',
-  cursor: 'pointer',
-  width: '46px',
-  height: '32px',
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  color: 'var(--sv-text-secondary)',
-  fontSize: 'var(--sv-font-size-xs)',
-  fontFamily: 'var(--sv-font-family)',
-  transition: `background var(--sv-duration-fast)`,
-};
+import { useTranslation } from 'react-i18next';
 
 export function Titlebar(): React.JSX.Element {
+  const { t } = useTranslation();
+
   return (
-    <header style={titlebarStyle} role="banner" data-testid="titlebar">
-      <div style={titleStyle}>
-        <span aria-hidden="true">{'\u26A1'}</span>
-        <span>SyncVault</span>
+    <header className="sv-titlebar" role="banner" data-testid="titlebar">
+      {/* Drag region (covers most of the bar) */}
+      <div className="sv-titlebar__drag" aria-hidden="true">
+        <span className="sv-titlebar__title">SyncVault</span>
       </div>
-      <div style={controlsStyle}>
+
+      {/* Window controls — no-drag region */}
+      <div className="sv-titlebar__controls" aria-label={t('common.windowControls')}>
         <button
-          style={windowButtonStyle}
-          aria-label="Minimize window"
+          className="sv-titlebar__btn sv-titlebar__btn--minimize"
+          aria-label={t('common.minimize')}
           type="button"
           data-testid="window-minimize"
         >
-          {'\u2500'}
+          <svg width="10" height="1" viewBox="0 0 10 1" fill="currentColor" aria-hidden="true">
+            <rect width="10" height="1" />
+          </svg>
         </button>
         <button
-          style={windowButtonStyle}
-          aria-label="Maximize window"
+          className="sv-titlebar__btn sv-titlebar__btn--maximize"
+          aria-label={t('common.maximize')}
           type="button"
           data-testid="window-maximize"
         >
-          {'\u25A1'}
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+            <rect x="0.5" y="0.5" width="9" height="9" stroke="currentColor" />
+          </svg>
         </button>
         <button
-          style={{ ...windowButtonStyle }}
-          aria-label="Close window"
+          className="sv-titlebar__btn sv-titlebar__btn--close"
+          aria-label={t('common.close')}
           type="button"
           data-testid="window-close"
         >
-          {'\u2715'}
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+            <line x1="0" y1="0" x2="10" y2="10" stroke="currentColor" strokeWidth="1.2" />
+            <line x1="10" y1="0" x2="0" y2="10" stroke="currentColor" strokeWidth="1.2" />
+          </svg>
         </button>
       </div>
     </header>

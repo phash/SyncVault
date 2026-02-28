@@ -25,8 +25,7 @@ describe('Sidebar', () => {
   describe('rendering', () => {
     it('should render the navigation landmark', () => {
       render(<Sidebar collapsed={false} onToggle={vi.fn()} />);
-      // Both the <aside> and the inner <nav> carry the label
-      const navElements = screen.getAllByRole('navigation', { name: 'Main navigation' });
+      const navElements = screen.getAllByRole('navigation', { name: 'Hauptnavigation' });
       expect(navElements.length).toBeGreaterThanOrEqual(1);
     });
 
@@ -39,19 +38,19 @@ describe('Sidebar', () => {
       render(<Sidebar collapsed={false} onToggle={vi.fn()} />);
       expect(screen.getByText('Dashboard')).toBeInTheDocument();
       expect(screen.getByText('Jobs')).toBeInTheDocument();
-      expect(screen.getByText('Logs')).toBeInTheDocument();
-      expect(screen.getByText('Settings')).toBeInTheDocument();
-      expect(screen.getByText('Undo')).toBeInTheDocument();
+      expect(screen.getByText('Verlauf')).toBeInTheDocument();
+      expect(screen.getByText('Einstellungen')).toBeInTheDocument();
+      expect(screen.getByText('Wiederherstellen')).toBeInTheDocument();
     });
 
     it('should render service status region', () => {
       render(<Sidebar collapsed={false} onToggle={vi.fn()} />);
-      expect(screen.getByRole('status', { name: 'Service status' })).toBeInTheDocument();
+      expect(screen.getByRole('status', { name: 'Dienststatus' })).toBeInTheDocument();
     });
 
-    it('should show "Service running" label when expanded', () => {
+    it('should show "Dienst läuft" label when expanded', () => {
       render(<Sidebar collapsed={false} onToggle={vi.fn()} />);
-      expect(screen.getByText('Service running')).toBeInTheDocument();
+      expect(screen.getByText('Dienst läuft')).toBeInTheDocument();
     });
 
     it('should render the toggle button', () => {
@@ -71,14 +70,18 @@ describe('Sidebar', () => {
       expect(screen.getByTestId('sidebar-toggle')).toHaveAttribute('aria-expanded', 'true');
     });
 
-    it('should show "Expand sidebar" label when collapsed', () => {
+    it('should show "Navigationsleiste aufklappen" label when collapsed', () => {
       render(<Sidebar collapsed={true} onToggle={vi.fn()} />);
-      expect(screen.getByRole('button', { name: 'Expand sidebar' })).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: 'Navigationsleiste aufklappen' }),
+      ).toBeInTheDocument();
     });
 
-    it('should show "Collapse sidebar" label when expanded', () => {
+    it('should show "Navigationsleiste einklappen" label when expanded', () => {
       render(<Sidebar collapsed={false} onToggle={vi.fn()} />);
-      expect(screen.getByRole('button', { name: 'Collapse sidebar' })).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: 'Navigationsleiste einklappen' }),
+      ).toBeInTheDocument();
     });
 
     it('should still include nav item labels in DOM when collapsed (for screen readers)', () => {
@@ -122,7 +125,7 @@ describe('Sidebar', () => {
       const user = userEvent.setup();
       const onNavigate = vi.fn();
       render(<Sidebar collapsed={false} onToggle={vi.fn()} onNavigate={onNavigate} />);
-      await user.click(screen.getByRole('button', { name: /Logs/ }));
+      await user.click(screen.getByRole('button', { name: /Verlauf/ }));
       expect(onNavigate).toHaveBeenCalledWith('logs');
     });
 

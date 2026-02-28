@@ -1,0 +1,444 @@
+// ---------------------------------------------------------------------------
+// SyncVault — Pipeline Compiler
+// ---------------------------------------------------------------------------
+// Converts between the visual pipeline graph and the Job/Workflow API model.
+// ---------------------------------------------------------------------------
+
+import type { Node, Edge } from '@xyflow/react';
+import type { Job, Location, FileFilter, JobOptions, Trigger } from '@syncvault/core';
+import { JobType, TriggerType, ConflictStrategy } from '@syncvault/core';
+import type { PipelineNodeData, PipelineMetadata, PipelineError, EdgeCondition } from './types.js';
+import type { CreateJobPayload, CreateWorkflowPayload } from '../hooks/useServiceApi.js';
+import { getNodeDefinition } from './node-registry.js';
+
+// ── Constants ──────────────────────────────────────────────────────────────
+
+const NODE_SPACING_X = 280;
+const NODE_START_X = 80;
+const NODE_Y = 200;
+
+// ── Helpers ────────────────────────────────────────────────────────────────
+
+/** Safely convert an unknown config value to string. */
+function toStr(val: unknown, fallback = ''): string {
+  return typeof val === 'string' ? val : typeof val === 'number' ? String(val) : fallback;
+}
+
+/** Walk the graph from source to destination, returning ordered nodes. */
+function walkPipeline(nodes: Node<PipelineNodeData>[], edges: Edge[]): Node<PipelineNodeData>[] {
+  // Find source node
+  const sourceNode = nodes.find((n) => n.data.category === 'source');
+  if (!sourceNode) return [];
+
+  const ordered: Node<PipelineNodeData>[] = [sourceNode];
+  const visited = new Set<string>([sourceNode.id]);
+
+  let currentId = sourceNode.id;
+  for (let i = 0; i < nodes.length; i++) {
+    const outEdge = edges.find((e) => e.source === currentId && !visited.has(e.target));
+    if (!outEdge) break;
+    const nextNode = nodes.find((n) => n.id === outEdge.target);
+    if (!nextNode) break;
+    visited.add(nextNode.id);
+    ordered.push(nextNode);
+    currentId = nextNode.id;
+  }
+
+  return ordered;
+}
+
+/** Build a Location object from node config + type. */
+function buildLocation(nodeType: string, config: Record<string, unknown>): Location {
+  const locationType = nodeType.replace('-source', '').replace('-dest', '');
+
+  if (locationType === 'local') {
+    return { type: 'local', path: toStr(config['path']) };
+  }
+
+  if (locationType === 'ftp') {
+    return {
+      type: 'ftp',
+      host: toStr(config['host']),
+      port: Number(config['port'] ?? 21),
+      username: toStr(config['username']),
+      password: toStr(config['password']),
+      path: toStr(config['path'], '/'),
+      secure: Boolean(config['secure'] ?? false),
+    };
+  }
+
+  // sftp
+  return {
+    type: 'sftp',
+    host: toStr(config['host']),
+    port: Number(config['port'] ?? 22),
+    username: toStr(config['username']),
+    password: config['password'] ? toStr(config['password']) : undefined,
+    privateKey: config['privateKey'] ? toStr(config['privateKey']) : undefined,
+    path: toStr(config['path'], '/'),
+  };
+}
+
+// ── Validate ───────────────────────────────────────────────────────────────
+
+/** Terminal action node types that have no successors and count as end-points. */
+const TERMINAL_ACTION_TYPES = new Set(['delete-action', 'delete-condition-action']);
+
+/** Validate a pipeline graph, returning errors if any. */
+export function validatePipeline(nodes: Node<PipelineNodeData>[], edges: Edge[]): PipelineError[] {
+  const errors: PipelineError[] = [];
+
+  const realNodes = nodes.filter((n) => n.type !== 'addNode');
+  const sourceNodes = realNodes.filter((n) => n.data.category === 'source');
+  const destNodes = realNodes.filter((n) => n.data.category === 'destination');
+  const terminalActionNodes = realNodes.filter(
+    (n) => n.data.category === 'action' && TERMINAL_ACTION_TYPES.has(n.data.nodeType),
+  );
+
+  if (sourceNodes.length === 0) {
+    errors.push({ type: 'no-source', messageKey: 'pipeline.validation.noSource' });
+  }
+
+  // Valid if there is at least one destination OR at least one terminal action node
+  if (destNodes.length === 0 && terminalActionNodes.length === 0) {
+    errors.push({ type: 'no-destination', messageKey: 'pipeline.validation.noDestination' });
+  }
+
+  // Check all real nodes are configured (skip add-node buttons)
+  for (const node of realNodes) {
+    if (!node.data.isConfigured) {
+      errors.push({
+        type: 'unconfigured',
+        nodeId: node.id,
+        messageKey: 'pipeline.validation.unconfigured',
+      });
+    }
+  }
+
+  // Check all real nodes are connected (at least one edge per non-isolated node)
+  if (realNodes.length > 1) {
+    const connectedIds = new Set<string>();
+    for (const edge of edges) {
+      connectedIds.add(edge.source);
+      connectedIds.add(edge.target);
+    }
+    for (const node of realNodes) {
+      if (!connectedIds.has(node.id)) {
+        errors.push({
+          type: 'disconnected',
+          nodeId: node.id,
+          messageKey: 'pipeline.validation.disconnected',
+        });
+      }
+    }
+  }
+
+  return errors;
+}
+
+// ── Compile: Pipeline → Job ────────────────────────────────────────────────
+
+/**
+ * Convert a visual pipeline (React Flow nodes + edges) into a CreateJobPayload
+ * that can be sent to the SyncVault REST API.
+ */
+export function compilePipeline(
+  nodes: Node<PipelineNodeData>[],
+  edges: Edge[],
+  metadata: PipelineMetadata,
+): CreateJobPayload {
+  const ordered = walkPipeline(nodes, edges);
+
+  let source: Location = { type: 'local', path: '' };
+  let destination: Location = { type: 'local', path: '' };
+  const filters: FileFilter = {};
+  const jobType: JobType = JobType.Backup;
+  let versionBackup = false;
+
+  for (const node of ordered) {
+    const { category, nodeType, config } = node.data;
+
+    if (category === 'source') {
+      source = buildLocation(nodeType, config);
+    } else if (category === 'destination') {
+      destination = buildLocation(nodeType, config);
+    } else if (category === 'action') {
+      if (nodeType === 'filter') {
+        if (config['include']) {
+          filters.include = toStr(config['include'])
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+        }
+        if (config['exclude']) {
+          filters.exclude = toStr(config['exclude'])
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+        }
+        if (config['minSize'] !== undefined && config['minSize'] !== '') {
+          filters.minSize = Number(config['minSize']);
+        }
+        if (config['maxSize'] !== undefined && config['maxSize'] !== '') {
+          filters.maxSize = Number(config['maxSize']);
+        }
+        if (config['includeHidden']) {
+          filters.includeHidden = true;
+        }
+      } else if (nodeType === 'version-backup') {
+        versionBackup = true;
+      }
+      // encrypt is handled at backup level, no special mapping needed
+    }
+  }
+
+  const triggers: Trigger[] = metadata.triggers.map((t) => ({
+    type: t.type as TriggerType,
+    cron: t.cron,
+    debounceMs: t.debounceMs,
+  }));
+
+  // Default to manual if no triggers specified
+  if (triggers.length === 0) {
+    triggers.push({ type: TriggerType.Manual });
+  }
+
+  const options: JobOptions = {
+    conflictStrategy: ConflictStrategy.NewerWins,
+    retryCount: 3,
+    retryDelayMs: 5000,
+    versionBackup,
+    deleteOrphans: false,
+  };
+
+  return {
+    name: metadata.name,
+    description: metadata.description,
+    type: jobType,
+    source,
+    destination,
+    triggers,
+    filters,
+    options,
+    enabled: true,
+  };
+}
+
+// ── Decompile: Job → Pipeline ──────────────────────────────────────────────
+
+/**
+ * Convert an existing Job into a visual pipeline graph (nodes + edges).
+ * Used when editing an existing job in the pipeline editor.
+ */
+export function decompilePipeline(job: Job): {
+  nodes: Node<PipelineNodeData>[];
+  edges: Edge[];
+  metadata: PipelineMetadata;
+} {
+  const nodes: Node<PipelineNodeData>[] = [];
+  const edges: Edge[] = [];
+  let nodeIndex = 0;
+
+  // Derive source node type from location type
+  const sourceNodeType = `${job.source.type}-source`;
+  const sourceDef = getNodeDefinition(sourceNodeType);
+  const sourceConfig: Record<string, unknown> = { ...job.source };
+  delete sourceConfig['type'];
+
+  const sourceId = `node-${nodeIndex++}`;
+  nodes.push({
+    id: sourceId,
+    type: 'pipelineNode',
+    position: { x: NODE_START_X, y: NODE_Y },
+    data: {
+      category: 'source',
+      nodeType: sourceNodeType,
+      label: sourceDef?.labelKey ?? 'Source',
+      icon: sourceDef?.icon ?? 'folder',
+      config: sourceConfig,
+      isConfigured: true,
+    },
+  });
+
+  let lastId = sourceId;
+
+  // Create filter action node if filters exist
+  const hasFilters =
+    (job.filters.include && job.filters.include.length > 0) ||
+    (job.filters.exclude && job.filters.exclude.length > 0) ||
+    job.filters.minSize !== undefined ||
+    job.filters.maxSize !== undefined ||
+    job.filters.includeHidden === true;
+
+  if (hasFilters) {
+    const filterId = `node-${nodeIndex++}`;
+    nodes.push({
+      id: filterId,
+      type: 'pipelineNode',
+      position: { x: NODE_START_X + NODE_SPACING_X * nodes.length, y: NODE_Y },
+      data: {
+        category: 'action',
+        nodeType: 'filter',
+        label: 'pipeline.nodes.filter',
+        icon: 'filter',
+        config: {
+          include: job.filters.include?.join(', ') ?? '',
+          exclude: job.filters.exclude?.join(', ') ?? '',
+          minSize: job.filters.minSize ?? '',
+          maxSize: job.filters.maxSize ?? '',
+          includeHidden: job.filters.includeHidden ?? false,
+        },
+        isConfigured: true,
+      },
+    });
+    edges.push({
+      id: `edge-${lastId}-${filterId}`,
+      source: lastId,
+      target: filterId,
+      type: 'pipelineEdge',
+    });
+    lastId = filterId;
+  }
+
+  // Create version-backup action node if enabled
+  if (job.options.versionBackup) {
+    const vbId = `node-${nodeIndex++}`;
+    nodes.push({
+      id: vbId,
+      type: 'pipelineNode',
+      position: { x: NODE_START_X + NODE_SPACING_X * nodes.length, y: NODE_Y },
+      data: {
+        category: 'action',
+        nodeType: 'version-backup',
+        label: 'pipeline.nodes.versionBackup',
+        icon: 'layers',
+        config: {},
+        isConfigured: true,
+      },
+    });
+    edges.push({
+      id: `edge-${lastId}-${vbId}`,
+      source: lastId,
+      target: vbId,
+      type: 'pipelineEdge',
+    });
+    lastId = vbId;
+  }
+
+  // Create destination node
+  const destNodeType = `${job.destination.type}-dest`;
+  const destDef = getNodeDefinition(destNodeType);
+  const destConfig: Record<string, unknown> = { ...job.destination };
+  delete destConfig['type'];
+
+  const destId = `node-${nodeIndex++}`;
+  nodes.push({
+    id: destId,
+    type: 'pipelineNode',
+    position: { x: NODE_START_X + NODE_SPACING_X * nodes.length, y: NODE_Y },
+    data: {
+      category: 'destination',
+      nodeType: destNodeType,
+      label: destDef?.labelKey ?? 'Destination',
+      icon: destDef?.icon ?? 'folder',
+      config: destConfig,
+      isConfigured: true,
+    },
+  });
+
+  edges.push({
+    id: `edge-${lastId}-${destId}`,
+    source: lastId,
+    target: destId,
+    type: 'pipelineEdge',
+  });
+
+  const metadata: PipelineMetadata = {
+    name: job.name,
+    description: job.description,
+    triggers: job.triggers.map((t) => ({
+      type: t.type,
+      cron: t.cron,
+      debounceMs: t.debounceMs,
+    })),
+  };
+
+  return { nodes, edges, metadata };
+}
+
+// ── Compile: Pipeline → Workflow ───────────────────────────────────────────
+
+/**
+ * Convert a visual DAG pipeline into a CreateWorkflowPayload for the
+ * SyncVault Workflow REST API.  Unlike compilePipeline() this supports
+ * multiple source nodes, multiple destination nodes, and arbitrary DAG edges.
+ */
+export function compileWorkflow(
+  nodes: Node<PipelineNodeData>[],
+  edges: Edge[],
+  metadata: PipelineMetadata,
+): CreateWorkflowPayload {
+  const realNodes = nodes.filter((n) => n.type !== 'addNode');
+
+  const steps = realNodes.map((node) => ({
+    id: node.id,
+    type: mapNodeTypeToStepType(node.data.nodeType),
+    config: node.data.config,
+    retryCount:
+      typeof node.data.config['retryCount'] === 'number' ? node.data.config['retryCount'] : 0,
+    retryDelayMs:
+      typeof node.data.config['retryDelayMs'] === 'number'
+        ? node.data.config['retryDelayMs']
+        : 5000,
+  }));
+
+  const workflowEdges = edges
+    .filter((e) => !e.target.startsWith('add-node'))
+    .map((e) => ({
+      id: e.id,
+      from: e.source,
+      to: e.target,
+      condition: (typeof e.data?.['condition'] === 'string'
+        ? e.data['condition']
+        : 'always') as EdgeCondition,
+    }));
+
+  const triggers: Trigger[] = metadata.triggers.map((t) => ({
+    type: t.type as TriggerType,
+    cron: t.cron,
+    debounceMs: t.debounceMs,
+  }));
+
+  if (triggers.length === 0) {
+    triggers.push({ type: TriggerType.Manual });
+  }
+
+  return {
+    name: metadata.name,
+    description: metadata.description,
+    steps,
+    edges: workflowEdges,
+    triggers,
+    enabled: true,
+  };
+}
+
+function mapNodeTypeToStepType(nodeType: string): string {
+  const mapping: Record<string, string> = {
+    'local-source': 'source',
+    'ftp-source': 'source',
+    'sftp-source': 'source',
+    filter: 'filter',
+    encrypt: 'filter',
+    'version-backup': 'filter',
+    'copy-action': 'copy',
+    'move-action': 'move',
+    'delete-action': 'delete',
+    'delete-condition-action': 'delete-condition',
+    'pack-action': 'pack',
+    'local-dest': 'destination',
+    'ftp-dest': 'destination',
+    'sftp-dest': 'destination',
+  };
+  return mapping[nodeType] ?? nodeType;
+}

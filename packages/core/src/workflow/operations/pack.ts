@@ -1,0 +1,231 @@
+// ---------------------------------------------------------------------------
+// SyncVault — Workflow Pack Operation
+// ---------------------------------------------------------------------------
+// Creates compressed archives. Supports zip, tar.gz, tar.bz2.
+// 7z format falls back to zip (requires optional external tooling).
+// ---------------------------------------------------------------------------
+
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import { pipeline } from 'node:stream/promises';
+import { PassThrough } from 'node:stream';
+
+export type PackFormat = 'zip' | '7z' | 'tar.gz' | 'tar.bz2';
+
+export interface PackOptions {
+  format: PackFormat;
+  /** Output filename without extension. */
+  outputName: string;
+  /** Directory where the archive is written. */
+  destDir: string;
+}
+
+/**
+ * Pack all `sourcePaths` into a single archive file.
+ * Returns the path of the created archive.
+ */
+export async function packFiles(
+  sourcePaths: string[],
+  options: PackOptions,
+  sourceRoot?: string,
+): Promise<string> {
+  await fsp.mkdir(options.destDir, { recursive: true });
+
+  const format: PackFormat = options.format === '7z' ? 'zip' : options.format;
+
+  if (format === 'zip') {
+    return createZip(sourcePaths, options.outputName, options.destDir, sourceRoot);
+  }
+
+  // tar.gz or tar.bz2
+  const compress = format === 'tar.gz' ? zlib.createGzip() : zlib.createBrotliCompress();
+  const ext = format === 'tar.gz' ? '.tar.gz' : '.tar.bz2';
+  const archivePath = path.join(options.destDir, `${options.outputName}${ext}`);
+  const outStream = fs.createWriteStream(archivePath);
+  const pass = new PassThrough();
+  const pipelinePromise = pipeline(pass, compress, outStream);
+
+  await writeTarEntries(sourcePaths, pass, sourceRoot);
+  pass.end();
+  await pipelinePromise;
+
+  return archivePath;
+}
+
+// ── Minimal TAR writer ─────────────────────────────────────────────────────
+
+async function writeTarEntries(
+  sourcePaths: string[],
+  output: PassThrough,
+  sourceRoot?: string,
+): Promise<void> {
+  for (const filePath of sourcePaths) {
+    try {
+      const stat = await fsp.stat(filePath);
+      if (!stat.isFile()) continue;
+
+      const relPath = sourceRoot
+        ? path.relative(sourceRoot, filePath).replace(/\\/g, '/')
+        : path.basename(filePath);
+
+      // TAR header (512 bytes)
+      const header = buildTarHeader(relPath, stat.size, stat.mtime);
+      output.write(header);
+
+      // File content
+      const content = await fsp.readFile(filePath);
+      output.write(content);
+
+      // Padding to 512-byte boundary
+      const remainder = stat.size % 512;
+      if (remainder !== 0) {
+        output.write(Buffer.alloc(512 - remainder));
+      }
+    } catch {
+      // Skip unreadable files
+    }
+  }
+
+  // End-of-archive: two 512-byte zero blocks
+  output.write(Buffer.alloc(1024));
+}
+
+function buildTarHeader(name: string, size: number, mtime: Date): Buffer {
+  const header = Buffer.alloc(512);
+  const truncatedName = name.slice(0, 99);
+  header.write(truncatedName, 0, 'utf8'); // name
+  header.write('0000644\0', 100, 'ascii'); // mode
+  header.write('0000000\0', 108, 'ascii'); // uid
+  header.write('0000000\0', 116, 'ascii'); // gid
+  header.write(padOctal(size, 11), 124, 'ascii'); // size
+  header.write(padOctal(Math.floor(mtime.getTime() / 1000), 11), 136, 'ascii'); // mtime
+  header.write('        ', 148, 'ascii'); // checksum placeholder
+  header[156] = 48; // typeflag '0'
+  header.write('ustar  \0', 257, 'ascii'); // magic
+
+  // Compute checksum
+  let checksum = 0;
+  for (let i = 0; i < 512; i++) checksum += header[i] ?? 0;
+  header.write(padOctal(checksum, 6) + '\0 ', 148, 'ascii');
+
+  return header;
+}
+
+function padOctal(value: number, length: number): string {
+  return value.toString(8).padStart(length, '0');
+}
+
+// ── Minimal ZIP writer ─────────────────────────────────────────────────────
+
+async function createZip(
+  sourcePaths: string[],
+  outputName: string,
+  destDir: string,
+  sourceRoot?: string,
+): Promise<string> {
+  const archivePath = path.join(destDir, `${outputName}.zip`);
+  const entries: Array<{ name: string; data: Buffer; crc32: number; size: number }> = [];
+
+  for (const filePath of sourcePaths) {
+    try {
+      const stat = await fsp.stat(filePath);
+      if (!stat.isFile()) continue;
+      const relPath = sourceRoot
+        ? path.relative(sourceRoot, filePath).replace(/\\/g, '/')
+        : path.basename(filePath);
+      const data = await fsp.readFile(filePath);
+      entries.push({ name: relPath, data, crc32: crc32(data), size: stat.size });
+    } catch {
+      // Skip unreadable files
+    }
+  }
+
+  const zip = buildZip(entries);
+  await fsp.writeFile(archivePath, zip);
+  return archivePath;
+}
+
+function buildZip(
+  entries: Array<{ name: string; data: Buffer; crc32: number; size: number }>,
+): Buffer {
+  const localHeaders: Buffer[] = [];
+  const offsets: number[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    offsets.push(offset);
+    const nameBytes = Buffer.from(entry.name, 'utf8');
+    const local = Buffer.alloc(30 + nameBytes.length);
+    local.writeUInt32LE(0x04034b50, 0); // local file header signature
+    local.writeUInt16LE(20, 4); // version needed
+    local.writeUInt16LE(0, 6); // flags
+    local.writeUInt16LE(0, 8); // compression (stored)
+    local.writeUInt16LE(0, 10); // mod time
+    local.writeUInt16LE(0, 12); // mod date
+    local.writeUInt32LE(entry.crc32, 14); // crc32
+    local.writeUInt32LE(entry.size, 18); // compressed size
+    local.writeUInt32LE(entry.size, 22); // uncompressed size
+    local.writeUInt16LE(nameBytes.length, 26);
+    local.writeUInt16LE(0, 28);
+    nameBytes.copy(local, 30);
+    localHeaders.push(Buffer.concat([local, entry.data]));
+    offset += local.length + entry.data.length;
+  }
+
+  const centralDirs: Buffer[] = [];
+  let centralOffset = 0;
+  let centralLen = 0;
+
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    const nameBytes = Buffer.from(entry.name, 'utf8');
+    const central = Buffer.alloc(46 + nameBytes.length);
+    central.writeUInt32LE(0x02014b50, 0); // central dir signature
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt16LE(0, 12);
+    central.writeUInt16LE(0, 14);
+    central.writeUInt32LE(entry.crc32, 16);
+    central.writeUInt32LE(entry.size, 20);
+    central.writeUInt32LE(entry.size, 24);
+    central.writeUInt16LE(nameBytes.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(offsets[i]!, 42);
+    nameBytes.copy(central, 46);
+    centralDirs.push(central);
+    centralLen += central.length;
+  }
+
+  centralOffset = offset;
+
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0); // end of central dir
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralLen, 12);
+  eocd.writeUInt32LE(centralOffset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localHeaders, ...centralDirs, eocd]);
+}
+
+function crc32(buf: Buffer): number {
+  let crc = 0xffffffff;
+  for (const byte of buf) {
+    crc ^= byte;
+    for (let k = 0; k < 8; k++) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}

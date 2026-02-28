@@ -79,18 +79,24 @@ describe('createDatabase', () => {
     expect(table?.name).toBe('schema_version');
   });
 
-  it('should set schema version to 1', () => {
+  it('should set schema version to 2', () => {
     const db = makeDb();
-    const row = db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number };
-    expect(row.ver).toBe(1);
+    const row = db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as {
+      ver: number;
+    };
+    expect(row.ver).toBe(2);
   });
 
   it('should be idempotent — calling createDatabase on an existing DB should not fail', () => {
     const db1 = makeDb();
     // Insert some data
-    db1.prepare(`
+    db1
+      .prepare(
+        `
       INSERT INTO settings (key, value) VALUES ('test_key', 'test_value')
-    `).run();
+    `,
+      )
+      .run();
     db1.close();
     dbs.length = 0;
 
@@ -102,10 +108,12 @@ describe('createDatabase', () => {
   it('should enforce foreign key constraints', () => {
     const db = makeDb();
     expect(() => {
-      db.prepare(`
+      db.prepare(
+        `
         INSERT INTO runs (id, job_id, status, started_at)
         VALUES ('run-1', 'nonexistent-job', 'running', ${Date.now()})
-      `).run();
+      `,
+      ).run();
     }).toThrow();
   });
 });
