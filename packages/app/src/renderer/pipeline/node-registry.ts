@@ -71,12 +71,41 @@ const sftpSource: NodeDefinition = {
 
 /** Shared retry config fields added to all action nodes. */
 const RETRY_FIELDS: NodeDefinition['configFields'] = [
-  { key: 'retryCount', labelKey: 'pipeline.config.retryCount', type: 'number', defaultValue: 0 },
+  {
+    key: 'retry',
+    labelKey: 'pipeline.config.retry',
+    type: 'checkbox',
+    defaultValue: false,
+  },
+  {
+    key: 'retryCount',
+    labelKey: 'pipeline.config.retryCount',
+    type: 'number',
+    defaultValue: 3,
+    dependsOn: { key: 'retry', value: true },
+  },
   {
     key: 'retryDelayMs',
     labelKey: 'pipeline.config.retryDelayMs',
     type: 'number',
     defaultValue: 5000,
+    dependsOn: { key: 'retry', value: true },
+  },
+];
+
+/** Conflict resolution field for file-writing nodes. */
+const CONFLICT_FIELDS: NodeDefinition['configFields'] = [
+  {
+    key: 'conflictResolution',
+    labelKey: 'pipeline.config.conflictResolution',
+    type: 'select',
+    defaultValue: 'overwrite',
+    options: [
+      { value: 'overwrite', labelKey: 'pipeline.config.conflictOverwrite' },
+      { value: 'overwrite-if-newer', labelKey: 'pipeline.config.conflictOverwriteIfNewer' },
+      { value: 'copy-with-timestamp', labelKey: 'pipeline.config.conflictCopyWithTimestamp' },
+      { value: 'skip', labelKey: 'pipeline.config.conflictSkip' },
+    ],
   },
 ];
 
@@ -132,6 +161,7 @@ const copyAction: NodeDefinition = {
   icon: 'copy',
   configFields: [
     { key: 'destPath', labelKey: 'pipeline.config.destPath', type: 'path', required: true },
+    ...CONFLICT_FIELDS,
     ...RETRY_FIELDS,
   ],
   validPredecessors: ['source', 'action'],
@@ -146,6 +176,7 @@ const moveAction: NodeDefinition = {
   icon: 'move',
   configFields: [
     { key: 'destPath', labelKey: 'pipeline.config.destPath', type: 'path', required: true },
+    ...CONFLICT_FIELDS,
     ...RETRY_FIELDS,
   ],
   validPredecessors: ['source', 'action'],
@@ -225,7 +256,10 @@ const localDest: NodeDefinition = {
   labelKey: 'pipeline.nodes.localDest',
   descriptionKey: 'pipeline.nodes.localDestDesc',
   icon: 'folder',
-  configFields: [{ key: 'path', labelKey: 'pipeline.config.path', type: 'path', required: true }],
+  configFields: [
+    { key: 'path', labelKey: 'pipeline.config.path', type: 'path', required: true },
+    ...CONFLICT_FIELDS,
+  ],
   validPredecessors: ['source', 'action'],
   validSuccessors: [],
 };
@@ -249,6 +283,7 @@ const ftpDest: NodeDefinition = {
       placeholder: '/',
     },
     { key: 'secure', labelKey: 'pipeline.config.secure', type: 'checkbox', defaultValue: false },
+    ...CONFLICT_FIELDS,
   ],
   validPredecessors: ['source', 'action'],
   validSuccessors: [],
@@ -273,6 +308,7 @@ const sftpDest: NodeDefinition = {
       required: true,
       placeholder: '/',
     },
+    ...CONFLICT_FIELDS,
   ],
   validPredecessors: ['source', 'action'],
   validSuccessors: [],

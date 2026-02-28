@@ -97,6 +97,8 @@ function PipelineEditorInner(): React.JSX.Element {
   const [isSaving, setIsSaving] = useState(false);
   const [isLoading, setIsLoading] = useState(isEditing);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  /** ID of a node that was just added but not yet confirmed via the config panel. */
+  const [pendingNodeId, setPendingNodeId] = useState<string | null>(null);
 
   // Load existing job for editing
   useEffect(() => {
@@ -186,7 +188,7 @@ function PipelineEditorInner(): React.JSX.Element {
   );
 
   const onNodeClick = useCallback(
-    (_event: React.MouseEvent, node: Node) => {
+    (event: React.MouseEvent, node: Node) => {
       if (node.type === 'addNode') {
         // Determine the category of the last real node
         const realNodes = nodes.filter((n) => n.type !== 'addNode');
@@ -195,9 +197,10 @@ function PipelineEditorInner(): React.JSX.Element {
           ? (lastReal.data as PipelineNodeData).category
           : null;
 
+        // Use screen coordinates so the popup appears at the cursor, not at canvas coords
         setShowSuggestion({
           fromCategory,
-          position: { x: node.position.x + 60, y: node.position.y - 20 },
+          position: { x: event.clientX, y: event.clientY },
           afterNodeId: lastReal?.id,
         });
       } else {
@@ -270,25 +273,27 @@ function PipelineEditorInner(): React.JSX.Element {
 
       setShowSuggestion(null);
 
-      // Open config panel if node has config fields
+      // Open config panel if node has config fields; mark as pending until confirmed
       if (definition.configFields.length > 0) {
         setSelectedNodeId(nodeId);
+        setPendingNodeId(nodeId);
       }
     },
     [nodes, showSuggestion, setNodes, setEdges],
   );
 
   // Add a new isolated source node (multi-source DAG support)
+  const addSourceBtnRef = React.useRef<HTMLButtonElement>(null);
   const handleAddSource = useCallback(() => {
-    const realNodes = nodes.filter((n) => n.type !== 'addNode');
-    const yOffset =
-      realNodes.filter((n) => (n.data as PipelineNodeData).category === 'source').length * 120;
+    const rect = addSourceBtnRef.current?.getBoundingClientRect();
+    const x = rect ? rect.right + 8 : 200;
+    const y = rect ? rect.top : 100;
     setShowSuggestion({
       fromCategory: null,
-      position: { x: NODE_START_X + 60, y: NODE_Y + yOffset - 20 },
+      position: { x, y },
       afterNodeId: undefined,
     });
-  }, [nodes]);
+  }, []);
 
   const handleNodeConfigUpdate = useCallback(
     (nodeId: string, config: Record<string, unknown>) => {
@@ -306,6 +311,8 @@ function PipelineEditorInner(): React.JSX.Element {
           };
         }),
       );
+      // Node is now confirmed — clear pending state
+      setPendingNodeId((prev) => (prev === nodeId ? null : prev));
     },
     [setNodes],
   );
@@ -365,6 +372,18 @@ function PipelineEditorInner(): React.JSX.Element {
     }
   }, [jobId, api]);
 
+  // Discard a pending node when the user cancels the config panel
+  const handleNodeConfigCancel = useCallback(() => {
+    if (pendingNodeId) {
+      setNodes((nds) => nds.filter((n) => n.id !== pendingNodeId));
+      setEdges((eds) =>
+        eds.filter((e) => e.source !== pendingNodeId && e.target !== pendingNodeId),
+      );
+      setPendingNodeId(null);
+    }
+    setSelectedNodeId(null);
+  }, [pendingNodeId, setNodes, setEdges]);
+
   // Selected node data for config panel
   const selectedNode = selectedNodeId ? nodes.find((n) => n.id === selectedNodeId) : undefined;
 
@@ -406,6 +425,7 @@ function PipelineEditorInner(): React.JSX.Element {
 
       <div className="sv-pipeline-editor__add-source">
         <button
+          ref={addSourceBtnRef}
           type="button"
           className="sv-btn sv-btn--ghost"
           onClick={handleAddSource}
@@ -489,6 +509,7 @@ function PipelineEditorInner(): React.JSX.Element {
           data={selectedNode.data as PipelineNodeData}
           onUpdate={handleNodeConfigUpdate}
           onClose={() => setSelectedNodeId(null)}
+          onCancel={pendingNodeId === selectedNode.id ? handleNodeConfigCancel : undefined}
         />
       )}
     </div>

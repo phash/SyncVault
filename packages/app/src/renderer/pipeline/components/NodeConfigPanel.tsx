@@ -20,6 +20,8 @@ export interface NodeConfigPanelProps {
   data: PipelineNodeData;
   onUpdate: (nodeId: string, config: Record<string, unknown>) => void;
   onClose: () => void;
+  /** Called when the user explicitly cancels without saving (e.g. to discard a pending new node). */
+  onCancel?: () => void;
 }
 
 export function NodeConfigPanel({
@@ -27,6 +29,7 @@ export function NodeConfigPanel({
   data,
   onUpdate,
   onClose,
+  onCancel,
 }: NodeConfigPanelProps): React.JSX.Element {
   const { t } = useTranslation();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -34,20 +37,28 @@ export function NodeConfigPanel({
   const definition = getNodeDefinition(data.nodeType);
   const fields: ConfigField[] = definition?.configFields ?? [];
 
+  const handleCancel = useCallback(() => {
+    if (onCancel) {
+      onCancel();
+    } else {
+      onClose();
+    }
+  }, [onCancel, onClose]);
+
   // Focus trap — focus first input on mount
   useEffect(() => {
     const firstInput = panelRef.current?.querySelector<HTMLElement>('input, select');
     firstInput?.focus();
   }, [nodeId]);
 
-  // Close on Escape
+  // Close on Escape → treat as cancel
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') handleCancel();
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+  }, [handleCancel]);
 
   const handleChange = useCallback((key: string, value: unknown) => {
     setLocalConfig((prev) => ({ ...prev, [key]: value }));
@@ -61,7 +72,7 @@ export function NodeConfigPanel({
   return (
     <div className="sv-node-config-panel" ref={panelRef} role="dialog" aria-label={t(data.label)}>
       {/* Backdrop */}
-      <div className="sv-node-config-panel__backdrop" onClick={onClose} aria-hidden="true" />
+      <div className="sv-node-config-panel__backdrop" onClick={handleCancel} aria-hidden="true" />
 
       {/* Panel */}
       <div className="sv-node-config-panel__content">
@@ -92,86 +103,94 @@ export function NodeConfigPanel({
 
         {/* Fields */}
         <div className="sv-node-config-panel__fields">
-          {fields.map((field) => (
-            <div key={field.key} className="sv-node-config-panel__field">
-              <label className="sv-node-config-panel__label" htmlFor={`cfg-${nodeId}-${field.key}`}>
-                {t(field.labelKey)}
-                {field.required && <span className="sv-node-config-panel__required"> *</span>}
-              </label>
-
-              {field.type === 'checkbox' ? (
-                <label className="sv-node-config-panel__checkbox">
-                  <input
-                    id={`cfg-${nodeId}-${field.key}`}
-                    type="checkbox"
-                    checked={Boolean(localConfig[field.key] ?? field.defaultValue ?? false)}
-                    onChange={(e) => handleChange(field.key, e.target.checked)}
-                  />
-                  <span>{t(field.labelKey)}</span>
-                </label>
-              ) : field.type === 'select' ? (
-                <select
-                  id={`cfg-${nodeId}-${field.key}`}
-                  className="sv-node-config-panel__input"
-                  value={configToStr(localConfig[field.key] ?? field.defaultValue)}
-                  onChange={(e) => handleChange(field.key, e.target.value)}
+          {fields
+            .filter((field) => {
+              if (!field.dependsOn) return true;
+              return localConfig[field.dependsOn.key] === field.dependsOn.value;
+            })
+            .map((field) => (
+              <div key={field.key} className="sv-node-config-panel__field">
+                <label
+                  className="sv-node-config-panel__label"
+                  htmlFor={`cfg-${nodeId}-${field.key}`}
                 >
-                  {field.options?.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {t(opt.labelKey)}
-                    </option>
-                  ))}
-                </select>
-              ) : field.type === 'path' ? (
-                <div className="sv-node-config-panel__path-row">
+                  {t(field.labelKey)}
+                  {field.required && <span className="sv-node-config-panel__required"> *</span>}
+                </label>
+
+                {field.type === 'checkbox' ? (
+                  <label className="sv-node-config-panel__checkbox">
+                    <input
+                      id={`cfg-${nodeId}-${field.key}`}
+                      type="checkbox"
+                      checked={Boolean(localConfig[field.key] ?? field.defaultValue ?? false)}
+                      onChange={(e) => handleChange(field.key, e.target.checked)}
+                    />
+                    <span>{t(field.labelKey)}</span>
+                  </label>
+                ) : field.type === 'select' ? (
+                  <select
+                    id={`cfg-${nodeId}-${field.key}`}
+                    className="sv-node-config-panel__input"
+                    value={configToStr(localConfig[field.key] ?? field.defaultValue)}
+                    onChange={(e) => handleChange(field.key, e.target.value)}
+                  >
+                    {field.options?.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {t(opt.labelKey)}
+                      </option>
+                    ))}
+                  </select>
+                ) : field.type === 'path' ? (
+                  <div className="sv-node-config-panel__path-row">
+                    <input
+                      id={`cfg-${nodeId}-${field.key}`}
+                      className="sv-node-config-panel__input"
+                      type="text"
+                      value={configToStr(localConfig[field.key] ?? field.defaultValue)}
+                      placeholder={field.placeholder}
+                      onChange={(e) => handleChange(field.key, e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="sv-btn sv-btn--ghost sv-node-config-panel__browse"
+                      aria-label={t('pipeline.config.browse')}
+                      onClick={() => {
+                        void window.syncvault.dialog.openDirectory().then((dir) => {
+                          if (dir !== null) handleChange(field.key, dir);
+                        });
+                      }}
+                    >
+                      …
+                    </button>
+                  </div>
+                ) : (
                   <input
                     id={`cfg-${nodeId}-${field.key}`}
                     className="sv-node-config-panel__input"
-                    type="text"
+                    type={
+                      field.type === 'number'
+                        ? 'number'
+                        : field.type === 'password'
+                          ? 'password'
+                          : 'text'
+                    }
                     value={configToStr(localConfig[field.key] ?? field.defaultValue)}
                     placeholder={field.placeholder}
-                    onChange={(e) => handleChange(field.key, e.target.value)}
+                    onChange={(e) =>
+                      handleChange(
+                        field.key,
+                        field.type === 'number'
+                          ? e.target.value === ''
+                            ? ''
+                            : Number(e.target.value)
+                          : e.target.value,
+                      )
+                    }
                   />
-                  <button
-                    type="button"
-                    className="sv-btn sv-btn--ghost sv-node-config-panel__browse"
-                    aria-label={t('pipeline.config.browse')}
-                    onClick={() => {
-                      void window.syncvault.dialog.openDirectory().then((dir) => {
-                        if (dir !== null) handleChange(field.key, dir);
-                      });
-                    }}
-                  >
-                    …
-                  </button>
-                </div>
-              ) : (
-                <input
-                  id={`cfg-${nodeId}-${field.key}`}
-                  className="sv-node-config-panel__input"
-                  type={
-                    field.type === 'number'
-                      ? 'number'
-                      : field.type === 'password'
-                        ? 'password'
-                        : 'text'
-                  }
-                  value={configToStr(localConfig[field.key] ?? field.defaultValue)}
-                  placeholder={field.placeholder}
-                  onChange={(e) =>
-                    handleChange(
-                      field.key,
-                      field.type === 'number'
-                        ? e.target.value === ''
-                          ? ''
-                          : Number(e.target.value)
-                        : e.target.value,
-                    )
-                  }
-                />
-              )}
-            </div>
-          ))}
+                )}
+              </div>
+            ))}
 
           {fields.length === 0 && (
             <p className="sv-node-config-panel__empty">{t('pipeline.noConfig')}</p>
@@ -180,7 +199,7 @@ export function NodeConfigPanel({
 
         {/* Actions */}
         <div className="sv-node-config-panel__actions">
-          <button type="button" className="sv-btn sv-btn--ghost" onClick={onClose}>
+          <button type="button" className="sv-btn sv-btn--ghost" onClick={handleCancel}>
             {t('common.cancel')}
           </button>
           <button type="button" className="sv-btn sv-btn--primary" onClick={handleSave}>

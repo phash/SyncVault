@@ -47,6 +47,8 @@ export interface ConfigField {
   required?: boolean;
   defaultValue?: unknown;
   options?: Array<{ value: string; labelKey: string }>;
+  /** Only render this field when another field has a specific value. */
+  dependsOn?: { key: string; value: unknown };
 }
 
 /** Definition of a node type in the registry. */

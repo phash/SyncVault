@@ -110,6 +110,18 @@ function NodeIcon({ name }: { name: string }): React.JSX.Element {
   }
 }
 
+/** Returns the most relevant human-readable config summary for a node (path, host, etc.). */
+function getPrimaryConfigValue(data: PipelineNodeData): string {
+  const { config } = data;
+  if (typeof config['path'] === 'string' && config['path']) return config['path'];
+  if (typeof config['destPath'] === 'string' && config['destPath']) return config['destPath'];
+  if (typeof config['host'] === 'string' && config['host']) {
+    const port = typeof config['port'] === 'number' ? `:${config['port']}` : '';
+    return `${config['host']}${port}`;
+  }
+  return '';
+}
+
 /** Category → accent color class suffix. */
 function categoryClass(category: string): string {
   switch (category) {
@@ -168,6 +180,13 @@ function PipelineNodeComponent({ data, selected }: NodeProps): React.JSX.Element
 
       {/* Category label */}
       <div className="sv-pipeline-node__category">{t(`pipeline.category.${category}`)}</div>
+
+      {/* Config value preview */}
+      {isConfigured && getPrimaryConfigValue(nodeData) && (
+        <div className="sv-pipeline-node__config-preview" title={getPrimaryConfigValue(nodeData)}>
+          {getPrimaryConfigValue(nodeData)}
+        </div>
+      )}
 
       {/* Output handle (not on destination nodes) */}
       {category !== 'destination' && (
