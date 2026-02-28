@@ -111,7 +111,7 @@ chore:           dependencies, config
 | ------------ | ---------------------------------- |
 | Runtime      | Node.js 20 LTS                     |
 | Language     | TypeScript 5.x (strict)            |
-| Desktop      | Electron 33+                       |
+| Desktop      | Electron 40+                       |
 | UI           | React 18 + CSS custom properties   |
 | HTTP Server  | Fastify                            |
 | WebSocket    | ws                                 |
@@ -144,7 +144,7 @@ chore:           dependencies, config
 **Phase 6 — Accessibility & Polish** ✅ complete
 **Phase 7 — Installer & Distribution** ✅ complete
 **Phase 8 — Pro Features** ✅ complete
-**Total: 927 tests passing**
+**Total: 1300 tests passing (82 spec files)**
 
 ### Completed highlights
 
@@ -166,12 +166,17 @@ chore:           dependencies, config
   GitHub release pipeline (windows-latest runner, SHA256 checksums, artifact upload)
 - **Phase 8**: Multi-computer peer sync REST API (`/api/peers/*`), job config export/import,
   mobile companion web app served at `/companion`
+- **Post-phase fixes (#24–28)**:
+  - AI job creator bot (Anthropic API chat → auto-creates jobs, premium feature)
+  - `sv-btn--ghost` CSS class added (browse buttons now visible)
+  - SyncVault logo in titlebar + pipeline FAB button redesign ("Ordner"/"Aktion hinzufügen")
+  - FotoSync: destination folder picker + `destDir` propagated through full stack
+  - Pipeline FAB layout fixed (no canvas overlap), file picker `sandbox: false` fix
 
 ### Open items
 
-- Storybook not set up (Phase 4 stretch goal)
 - Mobile companion: native app (would require React Native / Flutter — out of scope)
-- Multi-computer sync: cloud relay server (local peer discovery implemented)
+- Multi-computer sync: cloud relay server (local peer discovery + relay WS implemented)
 
 ## PindeX – Codebase Navigation
 

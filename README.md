@@ -8,24 +8,25 @@ SyncVault runs as a background Windows Service and provides a modern Electron/Re
 
 ## Features
 
-| Category                | Capabilities                                                     |
-| ----------------------- | ---------------------------------------------------------------- |
-| **Sync modes**          | Backup (copy-only), One-way sync (mirror), Bidirectional sync    |
-| **Storage adapters**    | Local folder, FTP, SFTP, AWS S3, OneDrive                        |
-| **Encryption**          | AES-256-GCM at rest, per-job key                                 |
-| **Scheduling**          | Cron, file watcher, drive connect, system startup, manual        |
-| **Photo Sync**          | EXIF-based organizer — sorts by year/month, detects duplicates   |
-| **Backup verification** | SHA-256 hash read-back after every job                           |
-| **Open-file backup**    | VSS shadow copy provider (locked files, databases)               |
-| **Undo / Restore**      | Per-file restore from any previous run                           |
-| **Notifications**       | Desktop toast + email (SMTP) on job complete / error             |
-| **Pipeline editor**     | Visual node-based job builder (sources → actions → destinations) |
-| **Peer sync**           | Multi-computer sync via local discovery + optional relay server  |
-| **Mobile companion**    | Progressive web app (PWA) served at `/companion`                 |
-| **CLI**                 | `syncvault` command with 8 sub-commands + shell completion       |
-| **i18n**                | English and German UI                                            |
-| **Accessibility**       | WCAG 2.1 AA, Windows High Contrast, keyboard navigation          |
-| **Dark theme**          | n8n-inspired dark design system with CSS custom properties       |
+| Category                | Capabilities                                                         |
+| ----------------------- | -------------------------------------------------------------------- |
+| **Sync modes**          | Backup (copy-only), One-way sync (mirror), Bidirectional sync        |
+| **Storage adapters**    | Local folder, FTP, SFTP, AWS S3, OneDrive                            |
+| **Encryption**          | AES-256-GCM at rest, per-job key                                     |
+| **Scheduling**          | Cron, file watcher, drive connect, system startup, manual            |
+| **Photo Sync**          | EXIF-based organizer — sorts by year/month into optional dest folder |
+| **Backup verification** | SHA-256 hash read-back after every job                               |
+| **Open-file backup**    | VSS shadow copy provider (locked files, databases)                   |
+| **Undo / Restore**      | Per-file restore from any previous run                               |
+| **Notifications**       | Desktop toast + email (SMTP) on job complete / error                 |
+| **Pipeline editor**     | Visual node-based job builder (sources → actions → destinations)     |
+| **Peer sync**           | Multi-computer sync via local discovery + optional relay server      |
+| **Mobile companion**    | Progressive web app (PWA) served at `/companion`                     |
+| **CLI**                 | `syncvault` command with 8 sub-commands + shell completion           |
+| **i18n**                | English and German UI                                                |
+| **Accessibility**       | WCAG 2.1 AA, Windows High Contrast, keyboard navigation              |
+| **AI job creator**      | Chat-based job builder powered by Anthropic API (premium)            |
+| **Dark theme**          | n8n-inspired dark design system with CSS custom properties           |
 
 ---
 
@@ -124,10 +125,10 @@ npm run format:check     # Prettier check
 
 | Package   | Spec files | Tests     |
 | --------- | ---------- | --------- |
-| core      | 36         | ~630      |
-| service   | 22         | ~244      |
-| app       | 21         | ~372      |
-| **Total** | **79**     | **1 246** |
+| core      | 25         | 517       |
+| service   | 19         | 235       |
+| app       | 38         | 548       |
+| **Total** | **82**     | **1 300** |
 
 Coverage thresholds: branches ≥ 70 %, functions ≥ 75 %, lines ≥ 70 %.
 
@@ -177,28 +178,37 @@ syncvault completion powershell    # tab completion for PowerShell
 
 The service exposes a Fastify API on `http://localhost:7432`.
 
-| Method   | Path                       | Description            |
-| -------- | -------------------------- | ---------------------- |
-| `GET`    | `/api/jobs`                | List all jobs          |
-| `POST`   | `/api/jobs`                | Create job             |
-| `PATCH`  | `/api/jobs/:id`            | Update job             |
-| `DELETE` | `/api/jobs/:id`            | Delete job             |
-| `POST`   | `/api/jobs/:id/run`        | Trigger run            |
-| `GET`    | `/api/runs`                | Run history            |
-| `GET`    | `/api/settings`            | App settings           |
-| `PATCH`  | `/api/settings`            | Update settings        |
-| `POST`   | `/api/settings/test-email` | Send test email        |
-| `POST`   | `/api/jobs/:id/compare`    | Dry-run diff           |
-| `POST`   | `/api/jobs/:id/verify`     | Hash verification      |
-| `GET`    | `/api/undo`                | Undo items             |
-| `POST`   | `/api/undo/:id/restore`    | Restore file           |
-| `POST`   | `/api/photo-sync/plan`     | EXIF organize plan     |
-| `GET`    | `/api/peers`               | Discovered peers       |
-| `POST`   | `/api/peers`               | Register peer          |
-| `GET`    | `/api/relay/status`        | Relay server status    |
-| `GET`    | `/companion`               | Mobile companion PWA   |
-| `WS`     | `/ws`                      | Live run events        |
-| `WS`     | `/relay`                   | Relay server WebSocket |
+| Method   | Path                       | Description                           |
+| -------- | -------------------------- | ------------------------------------- |
+| `GET`    | `/api/jobs`                | List all jobs                         |
+| `POST`   | `/api/jobs`                | Create job                            |
+| `PATCH`  | `/api/jobs/:id`            | Update job                            |
+| `DELETE` | `/api/jobs/:id`            | Delete job                            |
+| `POST`   | `/api/jobs/:id/run`        | Trigger run                           |
+| `GET`    | `/api/runs`                | Run history                           |
+| `GET`    | `/api/settings`            | App settings                          |
+| `PATCH`  | `/api/settings`            | Update settings                       |
+| `POST`   | `/api/settings/test-email` | Send test email                       |
+| `POST`   | `/api/jobs/:id/compare`    | Dry-run diff                          |
+| `POST`   | `/api/jobs/:id/verify`     | Hash verification                     |
+| `GET`    | `/api/undo`                | Undo items                            |
+| `POST`   | `/api/undo/:id/restore`    | Restore file                          |
+| `POST`   | `/api/photo-sync/plan`     | EXIF organize plan (optional destDir) |
+| `GET`    | `/api/workflows`           | List workflows                        |
+| `POST`   | `/api/workflows`           | Create workflow                       |
+| `PATCH`  | `/api/workflows/:id`       | Update workflow                       |
+| `DELETE` | `/api/workflows/:id`       | Delete workflow                       |
+| `POST`   | `/api/workflows/:id/run`   | Trigger workflow run                  |
+| `GET`    | `/api/ai/status`           | AI bot status                         |
+| `POST`   | `/api/ai/license`          | Activate AI license                   |
+| `POST`   | `/api/ai/model`            | Set GGUF model path                   |
+| `POST`   | `/api/ai/chat`             | AI job creator chat                   |
+| `GET`    | `/api/peers`               | Discovered peers                      |
+| `POST`   | `/api/peers`               | Register peer                         |
+| `GET`    | `/api/relay/status`        | Relay server status                   |
+| `GET`    | `/companion`               | Mobile companion PWA                  |
+| `WS`     | `/ws`                      | Live run events                       |
+| `WS`     | `/relay`                   | Relay server WebSocket                |
 
 ---
 
@@ -229,14 +239,17 @@ All development phases are complete.
 - Mobile companion PWA served at `/companion`
 - Shell extension for Windows Explorer context menu
 - CLI with 8 commands and shell completion (bash / zsh / PowerShell)
-- Visual node-based pipeline editor for building sync jobs
+- Visual node-based pipeline editor with source, action, and destination nodes
 - Multi-computer peer sync via local network + optional relay server
+- AI job creator bot: chat-based job building via Anthropic API (premium)
 - NSIS installer + portable EXE via electron-builder
 - GitHub Actions release workflow with SHA-256 checksums
 - Code signing support (configurable via `.env.signing.local`)
 - Storybook for UI component development (`npm run storybook`)
 - Dark theme with CSS custom properties (n8n-inspired design system)
 - WCAG 2.1 AA verified with axe-core in CI
+- FotoSync with optional destination folder picker (browse button)
+- SyncVault logo in titlebar, floating action buttons in pipeline editor
 
 ---
 
