@@ -315,7 +315,20 @@ export function JobsPage(): React.JSX.Element {
 
   return (
     <section className="sv-page sv-page--jobs" data-testid="page-jobs">
-      <h2 className="sv-page__title">{t('jobs.title')}</h2>
+      {/* Page header */}
+      <div className="sv-page-header">
+        <div>
+          <h2 className="sv-page__title">{t('jobs.title')}</h2>
+          <p className="sv-page__subtitle">{t('jobs.subtitle', { count: filteredJobs.length })}</p>
+        </div>
+        <button
+          type="button"
+          className="sv-btn sv-btn--primary"
+          onClick={() => navigate('job-editor')}
+        >
+          + {t('jobs.newJob')}
+        </button>
+      </div>
 
       {/* ── Toolbar ──────────────────────────────────────────────────── */}
       <div className="sv-toolbar" role="toolbar" aria-label={t('jobs.title')}>
@@ -348,15 +361,6 @@ export function JobsPage(): React.JSX.Element {
             </button>
           ))}
         </div>
-
-        {/* TODO: replace with <Button variant="primary"> from design system */}
-        <button
-          type="button"
-          className="sv-btn sv-btn--primary sv-toolbar__new"
-          onClick={() => navigate('job-editor')}
-        >
-          {t('jobs.newJob')}
-        </button>
       </div>
 
       {/* ── Empty state ──────────────────────────────────────────────── */}
@@ -364,145 +368,149 @@ export function JobsPage(): React.JSX.Element {
         <EmptyState
           icon={jobs.length === 0 ? '\uD83D\uDCC1' : '\uD83D\uDD0D'}
           title={jobs.length === 0 ? t('emptyStates.noJobsTitle') : t('emptyStates.noResultsTitle')}
-          description={jobs.length === 0 ? t('emptyStates.noJobsDescription') : t('emptyStates.noResultsDescription')}
+          description={
+            jobs.length === 0
+              ? t('emptyStates.noJobsDescription')
+              : t('emptyStates.noResultsDescription')
+          }
           actionLabel={jobs.length === 0 ? t('jobs.newJob') : undefined}
-          onAction={jobs.length === 0 ? () => navigate('job-editor') : undefined}
+          onAction={jobs.length === 0 ? (): void => navigate('job-editor') : undefined}
         />
       ) : (
         /* ── Job Table ─────────────────────────────────────────────── */
-        <table
-          ref={gridRef}
-          className="sv-table sv-table--jobs"
-          role="grid"
-          aria-label={t('jobs.title')}
-          aria-rowcount={filteredJobs.length}
-          onKeyDown={handleGridKeyDown}
-        >
-          <thead>
-            <tr role="row">
-              {columnHeaders.map((col) => (
-                <th
-                  key={col.key}
-                  role="columnheader"
-                  aria-sort={
-                    sortKey === col.key
-                      ? sortDir === 'asc'
-                        ? 'ascending'
-                        : 'descending'
-                      : 'none'
-                  }
-                  className="sv-table__th sv-table__th--sortable"
-                  onClick={() => handleSort(col.key)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      handleSort(col.key);
+        <div className="sv-section-card" style={{ padding: 0, overflow: 'hidden' }}>
+          <table
+            ref={gridRef}
+            className="sv-table sv-table--jobs"
+            role="grid"
+            aria-label={t('jobs.title')}
+            aria-rowcount={filteredJobs.length}
+            onKeyDown={handleGridKeyDown}
+          >
+            <thead>
+              <tr role="row">
+                {columnHeaders.map((col) => (
+                  <th
+                    key={col.key}
+                    role="columnheader"
+                    aria-sort={
+                      sortKey === col.key
+                        ? sortDir === 'asc'
+                          ? 'ascending'
+                          : 'descending'
+                        : 'none'
                     }
-                  }}
-                  tabIndex={0}
-                >
-                  {col.label}
-                  {sortKey === col.key && (
-                    <span className="sv-table__sort-icon" aria-hidden="true">
-                      {sortDir === 'asc' ? ' \u25B2' : ' \u25BC'}
-                    </span>
-                  )}
-                </th>
-              ))}
-              <th role="columnheader" className="sv-table__th">
-                {t('jobs.actions')}
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {filteredJobs.map((job, idx) => {
-              const lastRun = lastRunByJob.get(job.id);
-              const isFocused = idx === focusedRow;
-              return (
-                <tr
-                  key={job.id}
-                  role="row"
-                  tabIndex={isFocused ? 0 : -1}
-                  aria-rowindex={idx + 1}
-                  className={`sv-table__row ${isFocused ? 'sv-table__row--focused' : ''}`}
-                  onClick={() => setFocusedRow(idx)}
-                >
-                  <td role="gridcell" className="sv-table__td">
-                    {job.name}
-                  </td>
-                  <td role="gridcell" className="sv-table__td">
-                    {t(`jobs.${jobTypeKey(job.type)}`)}
-                  </td>
-                  <td role="gridcell" className="sv-table__td">
-                    <span
-                      className="sv-status"
-                      aria-label={t(`jobs.${statusI18nKey(lastRun?.status)}`)}
-                    >
-                      <span className="sv-status__icon" aria-hidden="true">
-                        {statusIcon(lastRun?.status)}
-                      </span>
-                      <span className="sv-status__text">
-                        {t(`jobs.${statusI18nKey(lastRun?.status)}`)}
-                      </span>
-                    </span>
-                  </td>
-                  <td role="gridcell" className="sv-table__td">
-                    <time
-                      dateTime={
-                        lastRun ? new Date(lastRun.startedAt).toISOString() : undefined
+                    className="sv-table__th sv-table__th--sortable"
+                    onClick={() => handleSort(col.key)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleSort(col.key);
                       }
-                    >
-                      {formatDate(lastRun?.startedAt)}
-                    </time>
-                  </td>
-                  <td role="gridcell" className="sv-table__td">
-                    {/* Next trigger calculation is a future feature */}
-                    {'\u2014'}
-                  </td>
-                  <td role="gridcell" className="sv-table__td sv-table__td--actions">
-                    {/* TODO: replace with <Button variant="icon"> from design system */}
-                    <button
-                      type="button"
-                      className="sv-btn sv-btn--icon"
-                      aria-label={`${t('jobs.run')}: ${job.name}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void api.runJob(job.id);
-                      }}
-                      title={t('jobs.run')}
-                    >
-                      {'\u25B6'}
-                    </button>
-                    <button
-                      type="button"
-                      className="sv-btn sv-btn--icon"
-                      aria-label={`${t('jobs.edit')}: ${job.name}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        navigate('job-editor', { jobId: job.id });
-                      }}
-                      title={t('jobs.edit')}
-                    >
-                      {'\u270E'}
-                    </button>
-                    <button
-                      type="button"
-                      className="sv-btn sv-btn--icon sv-btn--danger"
-                      aria-label={`${t('jobs.delete')}: ${job.name}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleDelete(job);
-                      }}
-                      title={t('jobs.delete')}
-                    >
-                      {'\u2717'}
-                    </button>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+                    }}
+                    tabIndex={0}
+                  >
+                    {col.label}
+                    {sortKey === col.key && (
+                      <span className="sv-table__sort-icon" aria-hidden="true">
+                        {sortDir === 'asc' ? ' \u25B2' : ' \u25BC'}
+                      </span>
+                    )}
+                  </th>
+                ))}
+                <th role="columnheader" className="sv-table__th">
+                  {t('jobs.actions')}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredJobs.map((job, idx) => {
+                const lastRun = lastRunByJob.get(job.id);
+                const isFocused = idx === focusedRow;
+                return (
+                  <tr
+                    key={job.id}
+                    role="row"
+                    tabIndex={isFocused ? 0 : -1}
+                    aria-rowindex={idx + 1}
+                    className={`sv-table__row ${isFocused ? 'sv-table__row--focused' : ''}`}
+                    onClick={() => setFocusedRow(idx)}
+                  >
+                    <td role="gridcell" className="sv-table__td">
+                      {job.name}
+                    </td>
+                    <td role="gridcell" className="sv-table__td">
+                      {t(`jobs.${jobTypeKey(job.type)}`)}
+                    </td>
+                    <td role="gridcell" className="sv-table__td">
+                      <span
+                        className="sv-status"
+                        aria-label={t(`jobs.${statusI18nKey(lastRun?.status)}`)}
+                      >
+                        <span className="sv-status__icon" aria-hidden="true">
+                          {statusIcon(lastRun?.status)}
+                        </span>
+                        <span className="sv-status__text">
+                          {t(`jobs.${statusI18nKey(lastRun?.status)}`)}
+                        </span>
+                      </span>
+                    </td>
+                    <td role="gridcell" className="sv-table__td">
+                      <time
+                        dateTime={lastRun ? new Date(lastRun.startedAt).toISOString() : undefined}
+                      >
+                        {formatDate(lastRun?.startedAt)}
+                      </time>
+                    </td>
+                    <td role="gridcell" className="sv-table__td">
+                      {/* Next trigger calculation is a future feature */}
+                      {'\u2014'}
+                    </td>
+                    <td role="gridcell" className="sv-table__td sv-table__td--actions">
+                      {/* TODO: replace with <Button variant="icon"> from design system */}
+                      <button
+                        type="button"
+                        className="sv-btn sv-btn--icon"
+                        aria-label={`${t('jobs.run')}: ${job.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void api.runJob(job.id);
+                        }}
+                        title={t('jobs.run')}
+                      >
+                        {'\u25B6'}
+                      </button>
+                      <button
+                        type="button"
+                        className="sv-btn sv-btn--icon"
+                        aria-label={`${t('jobs.edit')}: ${job.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigate('job-editor', { jobId: job.id });
+                        }}
+                        title={t('jobs.edit')}
+                      >
+                        {'\u270E'}
+                      </button>
+                      <button
+                        type="button"
+                        className="sv-btn sv-btn--icon sv-btn--danger"
+                        aria-label={`${t('jobs.delete')}: ${job.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleDelete(job);
+                        }}
+                        title={t('jobs.delete')}
+                      >
+                        {'\u2717'}
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
     </section>
   );

@@ -1,6 +1,7 @@
-import { ipcMain } from 'electron';
+import { ipcMain, app } from 'electron';
 import type { BrowserWindow } from 'electron';
 import type { ServiceManager } from './service-manager.js';
+import { getUpdateStatus, triggerUpdateCheck, triggerInstall } from './auto-updater.js';
 
 export function registerIpcHandlers(
   mainWindow: BrowserWindow,
@@ -33,6 +34,22 @@ export function registerIpcHandlers(
   ipcMain.handle('service:authToken', () => {
     return serviceManager.getAuthToken();
   });
+
+  ipcMain.handle('app:version', () => {
+    return app.getVersion();
+  });
+
+  ipcMain.handle('update:getStatus', () => {
+    return getUpdateStatus();
+  });
+
+  ipcMain.handle('update:check', async () => {
+    await triggerUpdateCheck();
+  });
+
+  ipcMain.handle('update:install', () => {
+    triggerInstall();
+  });
 }
 
 export function removeIpcHandlers(): void {
@@ -42,4 +59,8 @@ export function removeIpcHandlers(): void {
   ipcMain.removeHandler('window:isMaximized');
   ipcMain.removeHandler('service:status');
   ipcMain.removeHandler('service:authToken');
+  ipcMain.removeHandler('app:version');
+  ipcMain.removeHandler('update:getStatus');
+  ipcMain.removeHandler('update:check');
+  ipcMain.removeHandler('update:install');
 }

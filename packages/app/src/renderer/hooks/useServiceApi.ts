@@ -71,7 +71,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     return undefined as T;
   }
 
-  return (await response.json()) as T;
+  const json = (await response.json()) as Record<string, unknown>;
+
+  // The API wraps responses in { data: ... } — unwrap automatically
+  if (json && typeof json === 'object' && 'data' in json && !('kind' in json)) {
+    return json.data as T;
+  }
+
+  return json as T;
 }
 
 // ---------------------------------------------------------------------------
@@ -209,10 +216,10 @@ export function useServiceApi(): ServiceApi {
 
   const fetchPhotoSyncPlan = useCallback(
     (sourceDir: string, pattern: string): Promise<OrganizePlan> => {
-      return request<{ data: OrganizePlan }>('/api/photo-sync/plan', {
+      return request<OrganizePlan>('/api/photo-sync/plan', {
         method: 'POST',
         body: JSON.stringify({ sourceDir, pattern }),
-      }).then((res) => res.data);
+      });
     },
     [],
   );
@@ -236,6 +243,21 @@ export function useServiceApi(): ServiceApi {
       restoreUndoItem,
       fetchPhotoSyncPlan,
     }),
-    [fetchJobs, fetchJob, createJob, updateJob, deleteJob, runJob, cancelJob, fetchRuns, fetchSettings, updateSettings, fetchComparePlan, fetchUndoItems, restoreUndoItem, fetchPhotoSyncPlan],
+    [
+      fetchJobs,
+      fetchJob,
+      createJob,
+      updateJob,
+      deleteJob,
+      runJob,
+      cancelJob,
+      fetchRuns,
+      fetchSettings,
+      updateSettings,
+      fetchComparePlan,
+      fetchUndoItems,
+      restoreUndoItem,
+      fetchPhotoSyncPlan,
+    ],
   );
 }

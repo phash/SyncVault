@@ -49,3 +49,15 @@ storybook-static/
 
 # Misc
 *.tsbuildinfo
+
+# PindeX index data
+.pindex/
+
+# Tool configs (not project-relevant)
+.claude/
+.serena/
+.mcp.json
+
+# Screenshots / planning images
+planung/*.png
+planung/*.jpg
