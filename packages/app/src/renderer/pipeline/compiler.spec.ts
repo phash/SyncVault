@@ -198,22 +198,28 @@ describe('decompilePipeline', () => {
     updatedAt: Date.now(),
   };
 
-  it('creates source and destination nodes', () => {
+  it('creates source, action and destination nodes', () => {
     const { nodes } = decompilePipeline(baseJob);
 
-    expect(nodes.length).toBe(2);
+    // source + copy-action + destination
+    expect(nodes.length).toBe(3);
     expect(nodes[0]?.data.category).toBe('source');
     expect(nodes[0]?.data.nodeType).toBe('local-source');
-    expect(nodes[1]?.data.category).toBe('destination');
-    expect(nodes[1]?.data.nodeType).toBe('local-dest');
+    expect(nodes[1]?.data.category).toBe('action');
+    expect(nodes[1]?.data.nodeType).toBe('copy-action');
+    expect(nodes[2]?.data.category).toBe('destination');
+    expect(nodes[2]?.data.nodeType).toBe('local-dest');
   });
 
   it('creates edges connecting all nodes', () => {
     const { edges } = decompilePipeline(baseJob);
 
-    expect(edges.length).toBe(1);
+    // source → action → destination = 2 edges
+    expect(edges.length).toBe(2);
     expect(edges[0]?.source).toBe('node-0');
     expect(edges[0]?.target).toBe('node-1');
+    expect(edges[1]?.source).toBe('node-1');
+    expect(edges[1]?.target).toBe('node-2');
   });
 
   it('creates filter node when job has filters', () => {
@@ -227,10 +233,12 @@ describe('decompilePipeline', () => {
 
     const { nodes, edges } = decompilePipeline(jobWithFilters);
 
-    expect(nodes.length).toBe(3); // source + filter + dest
-    expect(nodes[1]?.data.nodeType).toBe('filter');
-    expect(nodes[1]?.data.config['include']).toBe('*.jpg');
-    expect(edges.length).toBe(2);
+    // source + copy-action + filter + dest = 4 nodes, 3 edges
+    expect(nodes.length).toBe(4);
+    const filterNode = nodes.find((n) => n.data.nodeType === 'filter');
+    expect(filterNode).toBeDefined();
+    expect(filterNode?.data.config['include']).toBe('*.jpg');
+    expect(edges.length).toBe(3);
   });
 
   it('creates version-backup node when option enabled', () => {

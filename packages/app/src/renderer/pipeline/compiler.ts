@@ -262,6 +262,49 @@ export function decompilePipeline(job: Job): {
 
   let lastId = sourceId;
 
+  // Create primary action node based on job type
+  {
+    const actionNodeType =
+      job.type === JobType.SyncTwo
+        ? 'copy-action'
+        : job.type === JobType.SyncOne
+          ? 'copy-action'
+          : 'copy-action';
+    const actionDef = getNodeDefinition(actionNodeType);
+    const actionId = `node-${nodeIndex++}`;
+    const actionLabelByType: Record<string, string> = {
+      [JobType.Backup]: 'pipeline.nodes.copyAction',
+      [JobType.SyncOne]: 'pipeline.nodes.syncOneAction',
+      [JobType.SyncTwo]: 'pipeline.nodes.syncTwoAction',
+    };
+    nodes.push({
+      id: actionId,
+      type: 'pipelineNode',
+      position: { x: NODE_START_X + NODE_SPACING_X, y: NODE_Y },
+      data: {
+        category: 'action',
+        nodeType: actionNodeType,
+        label: actionLabelByType[job.type] ?? actionDef?.labelKey ?? 'pipeline.nodes.copyAction',
+        icon: actionDef?.icon ?? 'copy',
+        config: {
+          conflictStrategy: job.options.conflictStrategy,
+          retryCount: job.options.retryCount,
+          retryDelayMs: job.options.retryDelayMs,
+          deleteOrphans: job.options.deleteOrphans,
+        },
+        isConfigured: true,
+      },
+    });
+    edges.push({
+      id: `edge-${lastId}-${actionId}`,
+      source: lastId,
+      target: actionId,
+      type: 'pipelineEdge',
+      data: { condition: 'always' },
+    });
+    lastId = actionId;
+  }
+
   // Create filter action node if filters exist
   const hasFilters =
     (job.filters.include && job.filters.include.length > 0) ||
@@ -296,6 +339,7 @@ export function decompilePipeline(job: Job): {
       source: lastId,
       target: filterId,
       type: 'pipelineEdge',
+      data: { condition: 'always' },
     });
     lastId = filterId;
   }
@@ -321,6 +365,7 @@ export function decompilePipeline(job: Job): {
       source: lastId,
       target: vbId,
       type: 'pipelineEdge',
+      data: { condition: 'always' },
     });
     lastId = vbId;
   }
@@ -436,6 +481,7 @@ function mapNodeTypeToStepType(nodeType: string): string {
     'delete-action': 'delete',
     'delete-condition-action': 'delete-condition',
     'pack-action': 'pack',
+    'compare-action': 'compare',
     'local-dest': 'destination',
     'ftp-dest': 'destination',
     'sftp-dest': 'destination',

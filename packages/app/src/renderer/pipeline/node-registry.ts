@@ -279,6 +279,29 @@ const packAction: NodeDefinition = {
   validSuccessors: ['action', 'destination'],
 };
 
+const compareAction: NodeDefinition = {
+  type: 'compare-action',
+  category: 'action',
+  labelKey: 'pipeline.nodes.compareAction',
+  descriptionKey: 'pipeline.nodes.compareActionDesc',
+  icon: 'compare',
+  configFields: [
+    {
+      key: 'mode',
+      labelKey: 'pipeline.config.compareMode',
+      type: 'select',
+      defaultValue: 'checksum',
+      options: [
+        { value: 'checksum', labelKey: 'pipeline.config.compareModeChecksum' },
+        { value: 'size-mtime', labelKey: 'pipeline.config.compareModeSizeMtime' },
+      ],
+    },
+    ...RETRY_FIELDS,
+  ],
+  validPredecessors: ['action'],
+  validSuccessors: ['action'],
+};
+
 const versionBackupAction: NodeDefinition = {
   type: 'version-backup',
   category: 'action',
@@ -373,6 +396,7 @@ export const NODE_REGISTRY: readonly NodeDefinition[] = [
   deleteAction,
   deleteConditionAction,
   packAction,
+  compareAction,
   // Destinations
   localDest,
   ftpDest,

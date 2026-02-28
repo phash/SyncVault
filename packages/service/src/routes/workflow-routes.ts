@@ -22,6 +22,7 @@ const WorkflowStepSchema = z.object({
     'delete',
     'delete-condition',
     'pack',
+    'compare',
     'filter',
     'destination',
   ]),
@@ -74,6 +75,7 @@ export default function workflowRoutes(app: FastifyInstance): void {
   app.post('/workflows', async (request: FastifyRequest, reply: FastifyReply) => {
     const body = CreateWorkflowBodySchema.parse(request.body);
     const workflow = app.repos.workflows.create(body);
+    app.syncEngine.addWorkflowToScheduler(workflow);
     return reply.status(201).send({ data: workflow });
   });
 
@@ -93,6 +95,9 @@ export default function workflowRoutes(app: FastifyInstance): void {
     const body = UpdateWorkflowBodySchema.parse(request.body);
     try {
       const updated = app.repos.workflows.update(id, body);
+      // Re-register cron triggers with updated config
+      app.syncEngine.removeWorkflowFromScheduler(id);
+      app.syncEngine.addWorkflowToScheduler(updated);
       return reply.send({ data: updated });
     } catch (err) {
       if (err instanceof Error && err.message.includes('not found')) {
@@ -109,6 +114,7 @@ export default function workflowRoutes(app: FastifyInstance): void {
     if (!deleted) {
       return reply.status(404).send({ error: 'Workflow not found' });
     }
+    app.syncEngine.removeWorkflowFromScheduler(id);
     return reply.status(204).send();
   });
 

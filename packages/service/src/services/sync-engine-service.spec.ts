@@ -347,6 +347,31 @@ describe('SyncEngineService', () => {
     });
   });
 
+  describe('runWorkflow', () => {
+    it('should throw for non-existent workflow', async () => {
+      await expect(syncEngine.runWorkflow('no-such-workflow')).rejects.toThrow(
+        'Workflow not found',
+      );
+    });
+
+    it('should return a run ID string for an existing workflow', async () => {
+      const workflow = repos.workflows.create({
+        name: 'Pack Workflow',
+        description: '',
+        steps: [
+          { id: 's1', type: 'source', config: { path: '/tmp' }, retryCount: 0, retryDelayMs: 0 },
+        ],
+        edges: [],
+        triggers: [],
+        enabled: true,
+      });
+
+      const runId = await syncEngine.runWorkflow(workflow.id);
+      expect(typeof runId).toBe('string');
+      expect(runId).toMatch(/^wf-run-/);
+    });
+  });
+
   describe('start/stop', () => {
     it('should emit service:status on start', () => {
       const events: unknown[] = [];
