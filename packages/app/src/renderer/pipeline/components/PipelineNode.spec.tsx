@@ -63,9 +63,9 @@ function makeProps(
 describe('PipelineNode', () => {
   // ── Rendering ────────────────────────────────────────────────────────────
 
-  it('renders a button role element', () => {
+  it('renders button role elements (node + delete button)', () => {
     render(<PipelineNode {...makeProps()} />, { wrapper: Wrapper });
-    expect(screen.getByRole('button')).toBeInTheDocument();
+    expect(screen.getAllByRole('button').length).toBeGreaterThanOrEqual(1);
   });
 
   it('renders configured badge when isConfigured=true', () => {

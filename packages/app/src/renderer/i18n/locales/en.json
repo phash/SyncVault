@@ -24,7 +24,9 @@
     "noFavorites": "No favorite jobs yet.",
     "runNow": "Run",
     "neverRun": "Never run",
-    "loading": "Loading dashboard\u2026"
+    "loading": "Loading dashboard\u2026",
+    "runningJobs": "Running Jobs",
+    "runningFiles": "files"
   },
   "jobs": {
     "title": "Jobs",
@@ -412,6 +414,11 @@
     "noConfig": "This node has no configuration options.",
     "noValidNodes": "No valid next steps available.",
     "addSource": "Add source",
+    "close": "Close",
+    "advanced": "Advanced",
+    "deleteNode": "Delete node",
+    "deleteNodeTitle": "Delete node?",
+    "deleteNodeDesc": "This will remove the node and all its connections. This action cannot be undone.",
     "category": {
       "source": "Source",
       "action": "Action",
@@ -479,6 +486,15 @@
       "conflictOverwriteIfNewer": "Overwrite if newer",
       "conflictCopyWithTimestamp": "Copy with timestamp (e.g. file_20240101T120000.txt)",
       "conflictSkip": "Skip",
+      "encryptKeyMode": "Key management",
+      "encryptKeyGenerateSave": "Generate and save key internally",
+      "encryptKeyGenerateExport": "Generate and export key to file",
+      "encryptKeyImport": "Import existing key from file",
+      "encryptKeyPath": "Key file path",
+      "encryptKeyExportPath": "Export key to path",
+      "encryptAlgorithm": "Algorithm",
+      "encryptAlgAes256Gcm": "AES-256-GCM (recommended)",
+      "encryptAlgAes256Cbc": "AES-256-CBC",
       "edgeCondition": "Edge condition",
       "edgeConditionAlways": "Always",
       "edgeConditionOnSuccess": "On success",

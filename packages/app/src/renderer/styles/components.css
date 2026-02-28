@@ -1197,6 +1197,85 @@
   color: var(--sv-text-muted);
 }
 
+/* ── Running jobs section ── */
+
+.sv-section-card--running {
+  border-color: var(--sv-accent);
+}
+
+.sv-running-jobs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sv-space-4);
+}
+
+.sv-running-job {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sv-space-1);
+}
+
+.sv-running-job__header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.sv-running-job__name {
+  font-weight: 500;
+  font-size: var(--sv-font-size-sm);
+  color: var(--sv-text-primary);
+}
+
+.sv-running-job__pct {
+  font-size: var(--sv-font-size-xs);
+  color: var(--sv-text-secondary);
+}
+
+.sv-running-job__bar {
+  height: 6px;
+  background: var(--sv-surface-hover);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.sv-running-job__bar-fill {
+  height: 100%;
+  background: var(--sv-accent);
+  border-radius: 3px;
+  transition: width 0.3s ease;
+  animation: sv-pulse-bar 2s ease-in-out infinite;
+}
+
+@keyframes sv-pulse-bar {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.7;
+  }
+}
+
+.sv-running-job__stats {
+  display: flex;
+  justify-content: space-between;
+  font-size: var(--sv-font-size-xs);
+  color: var(--sv-text-muted);
+}
+
+.sv-running-job__current {
+  font-size: var(--sv-font-size-xs);
+  color: var(--sv-text-secondary);
+  font-family: var(--sv-font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Status dot (colored + labeled pair — WCAG: never color alone) */
 .sv-status-dot {
   display: inline-flex;
@@ -2358,6 +2437,107 @@
   background: var(--sv-accent) !important;
 }
 
+.sv-pipeline-node__handle--warn {
+  border-color: var(--sv-danger, #ef4444) !important;
+}
+
+/* ── Delete button (visible on hover/selection) ── */
+
+.sv-pipeline-node__delete {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-left: auto;
+  padding: 0;
+  border: none;
+  border-radius: var(--sv-radius-sm);
+  background: transparent;
+  color: var(--sv-text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background var(--sv-duration-fast),
+    color var(--sv-duration-fast);
+}
+
+.sv-pipeline-node__delete:hover {
+  background: var(--sv-danger, #ef4444);
+  color: #fff;
+}
+
+.sv-pipeline-node__delete:focus-visible {
+  outline: 2px solid var(--sv-danger, #ef4444);
+  outline-offset: 1px;
+}
+
+.sv-pipeline-node:hover .sv-pipeline-node__delete,
+.sv-pipeline-node--selected .sv-pipeline-node__delete {
+  display: flex;
+}
+
+/* ── Delete / generic confirm dialog ── */
+
+.sv-confirm-dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sv-confirm-dialog__backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+}
+
+.sv-confirm-dialog__box {
+  position: relative;
+  z-index: 1;
+  background: var(--sv-surface-elevated);
+  border: 1px solid var(--sv-border-default);
+  border-radius: var(--sv-radius-lg);
+  padding: var(--sv-space-6);
+  max-width: 360px;
+  width: 90%;
+  box-shadow: var(--sv-shadow-lg);
+}
+
+.sv-confirm-dialog__title {
+  margin: 0 0 var(--sv-space-2);
+  font-size: var(--sv-font-size-base);
+  font-weight: 600;
+  color: var(--sv-text-primary);
+}
+
+.sv-confirm-dialog__desc {
+  margin: 0 0 var(--sv-space-5);
+  font-size: var(--sv-font-size-sm);
+  color: var(--sv-text-secondary);
+  line-height: 1.5;
+}
+
+.sv-confirm-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sv-space-2);
+}
+
+/* ── Danger button variant ── */
+
+.sv-btn--danger {
+  background: var(--sv-danger, #ef4444);
+  color: #fff;
+  border: none;
+}
+
+.sv-btn--danger:hover {
+  background: color-mix(in srgb, var(--sv-danger, #ef4444) 85%, black);
+}
+
 /* ── Add Node Button ── */
 
 .sv-add-node-btn {
@@ -2587,6 +2767,51 @@
 .sv-node-config-panel__browse {
   flex-shrink: 0;
   white-space: nowrap;
+}
+
+/* ── Advanced (collapsible) section ── */
+
+.sv-node-config-panel__advanced {
+  margin-top: var(--sv-space-3);
+  border: 1px solid var(--sv-border-subtle);
+  border-radius: var(--sv-radius-md);
+  overflow: hidden;
+}
+
+.sv-node-config-panel__advanced-summary {
+  padding: var(--sv-space-2) var(--sv-space-3);
+  font-size: var(--sv-font-size-sm);
+  font-weight: 500;
+  color: var(--sv-text-secondary);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sv-space-2);
+}
+
+.sv-node-config-panel__advanced-summary::-webkit-details-marker {
+  display: none;
+}
+
+.sv-node-config-panel__advanced-summary::before {
+  content: '›';
+  display: inline-block;
+  transition: transform var(--sv-duration-fast);
+}
+
+details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-summary::before {
+  transform: rotate(90deg);
+}
+
+.sv-node-config-panel__advanced-summary:hover {
+  color: var(--sv-text-primary);
+}
+
+.sv-node-config-panel__advanced-body {
+  padding: 0 var(--sv-space-3) var(--sv-space-3);
+  border-top: 1px solid var(--sv-border-subtle);
 }
 
 /* ── Suggestion Popup ── */

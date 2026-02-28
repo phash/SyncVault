@@ -73,13 +73,13 @@ describe('PipelineEditorPage', () => {
     expect(input).toBeInTheDocument();
   });
 
-  it('shows cancel and save buttons', () => {
+  it('shows close button in toolbar (no unsaved changes yet)', () => {
     renderWithProviders();
     const toolbar = screen.getByRole('toolbar');
     expect(toolbar).toBeInTheDocument();
-    // Cancel and Save buttons exist within the toolbar
+    // At minimum the Close/Cancel button exists
     const buttons = toolbar.querySelectorAll('button');
-    expect(buttons.length).toBeGreaterThanOrEqual(2);
+    expect(buttons.length).toBeGreaterThanOrEqual(1);
   });
 
   it('renders canvas container in create mode', () => {

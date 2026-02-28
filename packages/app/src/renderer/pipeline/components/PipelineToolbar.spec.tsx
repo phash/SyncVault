@@ -28,6 +28,7 @@ function makeProps(overrides: Partial<PipelineToolbarProps> = {}): PipelineToolb
     onNameChange: vi.fn(),
     onSave: vi.fn(),
     onCancel: vi.fn(),
+    isDirty: true, // show Save + "Cancel" label by default in tests
     ...overrides,
   };
 }
@@ -114,5 +115,11 @@ describe('PipelineToolbar', () => {
     render(<PipelineToolbar {...makeProps({ hasErrors: true })} />, { wrapper: Wrapper });
     const saveBtn = screen.getByRole('button', { name: /Speichern/i });
     expect(saveBtn).toBeDisabled();
+  });
+
+  it('shows Close label when isDirty=false', () => {
+    render(<PipelineToolbar {...makeProps({ isDirty: false })} />, { wrapper: Wrapper });
+    expect(screen.getByRole('button', { name: /Schlie/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Speichern/i })).not.toBeInTheDocument();
   });
 });

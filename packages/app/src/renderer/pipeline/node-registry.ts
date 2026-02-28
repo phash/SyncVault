@@ -69,13 +69,14 @@ const sftpSource: NodeDefinition = {
 
 // ── Action Nodes ───────────────────────────────────────────────────────────
 
-/** Shared retry config fields added to all action nodes. */
+/** Shared retry config fields added to all action nodes (shown in Advanced section). */
 const RETRY_FIELDS: NodeDefinition['configFields'] = [
   {
     key: 'retry',
     labelKey: 'pipeline.config.retry',
     type: 'checkbox',
     defaultValue: false,
+    section: 'advanced',
   },
   {
     key: 'retryCount',
@@ -83,6 +84,7 @@ const RETRY_FIELDS: NodeDefinition['configFields'] = [
     type: 'number',
     defaultValue: 3,
     dependsOn: { key: 'retry', value: true },
+    section: 'advanced',
   },
   {
     key: 'retryDelayMs',
@@ -90,16 +92,18 @@ const RETRY_FIELDS: NodeDefinition['configFields'] = [
     type: 'number',
     defaultValue: 5000,
     dependsOn: { key: 'retry', value: true },
+    section: 'advanced',
   },
 ];
 
-/** Conflict resolution field for file-writing nodes. */
+/** Conflict resolution field for file-writing nodes (shown in Advanced section). */
 const CONFLICT_FIELDS: NodeDefinition['configFields'] = [
   {
     key: 'conflictResolution',
     labelKey: 'pipeline.config.conflictResolution',
     type: 'select',
     defaultValue: 'overwrite',
+    section: 'advanced',
     options: [
       { value: 'overwrite', labelKey: 'pipeline.config.conflictOverwrite' },
       { value: 'overwrite-if-newer', labelKey: 'pipeline.config.conflictOverwriteIfNewer' },
@@ -148,7 +152,45 @@ const encryptAction: NodeDefinition = {
   labelKey: 'pipeline.nodes.encrypt',
   descriptionKey: 'pipeline.nodes.encryptDesc',
   icon: 'shield',
-  configFields: [...RETRY_FIELDS],
+  configFields: [
+    {
+      key: 'keyMode',
+      labelKey: 'pipeline.config.encryptKeyMode',
+      type: 'select',
+      defaultValue: 'generate-save',
+      options: [
+        { value: 'generate-save', labelKey: 'pipeline.config.encryptKeyGenerateSave' },
+        { value: 'generate-export', labelKey: 'pipeline.config.encryptKeyGenerateExport' },
+        { value: 'import', labelKey: 'pipeline.config.encryptKeyImport' },
+      ],
+    },
+    {
+      key: 'keyPath',
+      labelKey: 'pipeline.config.encryptKeyPath',
+      type: 'path',
+      required: true,
+      dependsOn: { key: 'keyMode', value: 'import' },
+    },
+    {
+      key: 'keyExportPath',
+      labelKey: 'pipeline.config.encryptKeyExportPath',
+      type: 'path',
+      required: true,
+      dependsOn: { key: 'keyMode', value: 'generate-export' },
+    },
+    {
+      key: 'algorithm',
+      labelKey: 'pipeline.config.encryptAlgorithm',
+      type: 'select',
+      defaultValue: 'aes-256-gcm',
+      section: 'advanced',
+      options: [
+        { value: 'aes-256-gcm', labelKey: 'pipeline.config.encryptAlgAes256Gcm' },
+        { value: 'aes-256-cbc', labelKey: 'pipeline.config.encryptAlgAes256Cbc' },
+      ],
+    },
+    ...RETRY_FIELDS,
+  ],
   validPredecessors: ['source', 'action'],
   validSuccessors: ['action', 'destination'],
 };

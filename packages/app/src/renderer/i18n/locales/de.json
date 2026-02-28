@@ -24,7 +24,9 @@
     "noFavorites": "Keine Favoriten-Jobs vorhanden.",
     "runNow": "Starten",
     "neverRun": "Noch nie ausgeführt",
-    "loading": "Lade Dashboard\u2026"
+    "loading": "Lade Dashboard\u2026",
+    "runningJobs": "Laufende Jobs",
+    "runningFiles": "Dateien"
   },
   "jobs": {
     "title": "Jobs",
@@ -412,6 +414,11 @@
     "noConfig": "Dieser Knoten hat keine Konfigurationsoptionen.",
     "noValidNodes": "Keine g\u00fcltigen n\u00e4chsten Schritte verf\u00fcgbar.",
     "addSource": "Quelle hinzuf\u00fcgen",
+    "close": "Schlie\u00dfen",
+    "advanced": "Erweitert",
+    "deleteNode": "Knoten l\u00f6schen",
+    "deleteNodeTitle": "Knoten l\u00f6schen?",
+    "deleteNodeDesc": "Der Knoten und alle seine Verbindungen werden entfernt. Diese Aktion kann nicht r\u00fcckg\u00e4ngig gemacht werden.",
     "category": {
       "source": "Quelle",
       "action": "Aktion",
@@ -479,6 +486,15 @@
       "conflictOverwriteIfNewer": "\u00dcberschreiben, wenn neuer",
       "conflictCopyWithTimestamp": "Mit Zeitstempel kopieren (z.\u00a0B. datei_20240101T120000.txt)",
       "conflictSkip": "Nichts tun",
+      "encryptKeyMode": "Schl\u00fcsselverwaltung",
+      "encryptKeyGenerateSave": "Schl\u00fcssel generieren und intern speichern",
+      "encryptKeyGenerateExport": "Schl\u00fcssel generieren und in Datei exportieren",
+      "encryptKeyImport": "Vorhandenen Schl\u00fcssel aus Datei importieren",
+      "encryptKeyPath": "Pfad zur Schl\u00fcsseldatei",
+      "encryptKeyExportPath": "Schl\u00fcssel exportieren nach",
+      "encryptAlgorithm": "Algorithmus",
+      "encryptAlgAes256Gcm": "AES-256-GCM (empfohlen)",
+      "encryptAlgAes256Cbc": "AES-256-CBC",
       "edgeCondition": "Kantenbedingung",
       "edgeConditionAlways": "Immer",
       "edgeConditionOnSuccess": "Bei Erfolg",

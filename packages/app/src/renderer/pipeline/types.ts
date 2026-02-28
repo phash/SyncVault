@@ -49,6 +49,8 @@ export interface ConfigField {
   options?: Array<{ value: string; labelKey: string }>;
   /** Only render this field when another field has a specific value. */
   dependsOn?: { key: string; value: unknown };
+  /** If 'advanced', the field is placed in the collapsible Advanced section. */
+  section?: 'advanced';
 }
 
 /** Definition of a node type in the registry. */

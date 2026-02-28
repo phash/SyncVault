@@ -15,6 +15,95 @@ function configToStr(val: unknown, fallback = ''): string {
   return typeof val === 'string' ? val : typeof val === 'number' ? String(val) : fallback;
 }
 
+/** Renders the input control for a single config field. */
+function renderFieldInput(
+  field: ConfigField,
+  nodeId: string,
+  localConfig: Record<string, unknown>,
+  onChange: (key: string, value: unknown) => void,
+  t: (key: string) => string,
+): React.ReactNode {
+  if (field.type === 'checkbox') {
+    return (
+      <label className="sv-node-config-panel__checkbox">
+        <input
+          id={`cfg-${nodeId}-${field.key}`}
+          type="checkbox"
+          checked={Boolean(localConfig[field.key] ?? field.defaultValue ?? false)}
+          onChange={(e) => onChange(field.key, e.target.checked)}
+        />
+        <span>{t(field.labelKey)}</span>
+      </label>
+    );
+  }
+  if (field.type === 'select') {
+    return (
+      <select
+        id={`cfg-${nodeId}-${field.key}`}
+        className="sv-node-config-panel__input"
+        value={configToStr(localConfig[field.key] ?? field.defaultValue)}
+        onChange={(e) => onChange(field.key, e.target.value)}
+      >
+        {field.options?.map((opt) => (
+          <option key={opt.value} value={opt.value}>
+            {t(opt.labelKey)}
+          </option>
+        ))}
+      </select>
+    );
+  }
+  if (field.type === 'path') {
+    return (
+      <div className="sv-node-config-panel__path-row">
+        <input
+          id={`cfg-${nodeId}-${field.key}`}
+          className="sv-node-config-panel__input"
+          type="text"
+          value={configToStr(localConfig[field.key] ?? field.defaultValue)}
+          placeholder={field.placeholder}
+          onChange={(e) => onChange(field.key, e.target.value)}
+        />
+        <button
+          type="button"
+          className="sv-btn sv-btn--ghost sv-node-config-panel__browse"
+          aria-label={t('pipeline.config.browse')}
+          onClick={() => {
+            window.syncvault.dialog
+              .openDirectory()
+              .then((dir) => {
+                if (dir !== null) onChange(field.key, dir);
+              })
+              .catch((err: unknown) => {
+                console.error('[NodeConfigPanel] openDirectory failed:', err);
+              });
+          }}
+        >
+          …
+        </button>
+      </div>
+    );
+  }
+  return (
+    <input
+      id={`cfg-${nodeId}-${field.key}`}
+      className="sv-node-config-panel__input"
+      type={field.type === 'number' ? 'number' : field.type === 'password' ? 'password' : 'text'}
+      value={configToStr(localConfig[field.key] ?? field.defaultValue)}
+      placeholder={field.placeholder}
+      onChange={(e) =>
+        onChange(
+          field.key,
+          field.type === 'number'
+            ? e.target.value === ''
+              ? ''
+              : Number(e.target.value)
+            : e.target.value,
+        )
+      }
+    />
+  );
+}
+
 export interface NodeConfigPanelProps {
   nodeId: string;
   data: PipelineNodeData;
@@ -103,102 +192,63 @@ export function NodeConfigPanel({
 
         {/* Fields */}
         <div className="sv-node-config-panel__fields">
+          {fields.length === 0 && (
+            <p className="sv-node-config-panel__empty">{t('pipeline.noConfig')}</p>
+          )}
+
+          {/* Primary fields */}
           {fields
+            .filter((f) => f.section !== 'advanced')
             .filter((field) => {
               if (!field.dependsOn) return true;
               return localConfig[field.dependsOn.key] === field.dependsOn.value;
             })
             .map((field) => (
               <div key={field.key} className="sv-node-config-panel__field">
-                <label
-                  className="sv-node-config-panel__label"
-                  htmlFor={`cfg-${nodeId}-${field.key}`}
-                >
-                  {t(field.labelKey)}
-                  {field.required && <span className="sv-node-config-panel__required"> *</span>}
-                </label>
-
-                {field.type === 'checkbox' ? (
-                  <label className="sv-node-config-panel__checkbox">
-                    <input
-                      id={`cfg-${nodeId}-${field.key}`}
-                      type="checkbox"
-                      checked={Boolean(localConfig[field.key] ?? field.defaultValue ?? false)}
-                      onChange={(e) => handleChange(field.key, e.target.checked)}
-                    />
-                    <span>{t(field.labelKey)}</span>
-                  </label>
-                ) : field.type === 'select' ? (
-                  <select
-                    id={`cfg-${nodeId}-${field.key}`}
-                    className="sv-node-config-panel__input"
-                    value={configToStr(localConfig[field.key] ?? field.defaultValue)}
-                    onChange={(e) => handleChange(field.key, e.target.value)}
+                {field.type !== 'checkbox' && (
+                  <label
+                    className="sv-node-config-panel__label"
+                    htmlFor={`cfg-${nodeId}-${field.key}`}
                   >
-                    {field.options?.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {t(opt.labelKey)}
-                      </option>
-                    ))}
-                  </select>
-                ) : field.type === 'path' ? (
-                  <div className="sv-node-config-panel__path-row">
-                    <input
-                      id={`cfg-${nodeId}-${field.key}`}
-                      className="sv-node-config-panel__input"
-                      type="text"
-                      value={configToStr(localConfig[field.key] ?? field.defaultValue)}
-                      placeholder={field.placeholder}
-                      onChange={(e) => handleChange(field.key, e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      className="sv-btn sv-btn--ghost sv-node-config-panel__browse"
-                      aria-label={t('pipeline.config.browse')}
-                      onClick={() => {
-                        window.syncvault.dialog
-                          .openDirectory()
-                          .then((dir) => {
-                            if (dir !== null) handleChange(field.key, dir);
-                          })
-                          .catch((err: unknown) => {
-                            console.error('[NodeConfigPanel] openDirectory failed:', err);
-                          });
-                      }}
-                    >
-                      …
-                    </button>
-                  </div>
-                ) : (
-                  <input
-                    id={`cfg-${nodeId}-${field.key}`}
-                    className="sv-node-config-panel__input"
-                    type={
-                      field.type === 'number'
-                        ? 'number'
-                        : field.type === 'password'
-                          ? 'password'
-                          : 'text'
-                    }
-                    value={configToStr(localConfig[field.key] ?? field.defaultValue)}
-                    placeholder={field.placeholder}
-                    onChange={(e) =>
-                      handleChange(
-                        field.key,
-                        field.type === 'number'
-                          ? e.target.value === ''
-                            ? ''
-                            : Number(e.target.value)
-                          : e.target.value,
-                      )
-                    }
-                  />
+                    {t(field.labelKey)}
+                    {field.required && <span className="sv-node-config-panel__required"> *</span>}
+                  </label>
                 )}
+                {renderFieldInput(field, nodeId, localConfig, handleChange, t)}
               </div>
             ))}
 
-          {fields.length === 0 && (
-            <p className="sv-node-config-panel__empty">{t('pipeline.noConfig')}</p>
+          {/* Advanced (collapsible) section */}
+          {fields.some((f) => f.section === 'advanced') && (
+            <details className="sv-node-config-panel__advanced">
+              <summary className="sv-node-config-panel__advanced-summary">
+                {t('pipeline.advanced')}
+              </summary>
+              <div className="sv-node-config-panel__advanced-body">
+                {fields
+                  .filter((f) => f.section === 'advanced')
+                  .filter((field) => {
+                    if (!field.dependsOn) return true;
+                    return localConfig[field.dependsOn.key] === field.dependsOn.value;
+                  })
+                  .map((field) => (
+                    <div key={field.key} className="sv-node-config-panel__field">
+                      {field.type !== 'checkbox' && (
+                        <label
+                          className="sv-node-config-panel__label"
+                          htmlFor={`cfg-${nodeId}-${field.key}`}
+                        >
+                          {t(field.labelKey)}
+                          {field.required && (
+                            <span className="sv-node-config-panel__required"> *</span>
+                          )}
+                        </label>
+                      )}
+                      {renderFieldInput(field, nodeId, localConfig, handleChange, t)}
+                    </div>
+                  ))}
+              </div>
+            </details>
           )}
         </div>
 
