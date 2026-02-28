@@ -14,7 +14,8 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "dev": "tsc -p tsconfig.build.json --watch"
+    "dev": "tsc -p tsconfig.build.json && node dist/start.js",
+    "start": "node dist/start.js"
   },
   "dependencies": {
     "@fastify/cors": "^11.2.0",

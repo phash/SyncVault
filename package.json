@@ -9,7 +9,7 @@
     "packages/app"
   ],
   "scripts": {
-    "dev": "npm run dev --workspaces --if-present",
+    "dev": "npm run build && concurrently -k -n service,vite,electron -c green,magenta,cyan \"npm run start -w packages/service\" \"npm run dev:vite -w packages/app\" \"npm run dev:electron -w packages/app\"",
     "build": "npm run build --workspaces --if-present",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -37,6 +37,8 @@
     "@types/minimatch": "^5.1.2",
     "@types/node": "^20.19.33",
     "@vitest/coverage-v8": "^4.0.18",
+    "concurrently": "^9.2.1",
+    "cross-env": "^10.1.0",
     "eslint": "^9.39.3",
     "eslint-plugin-jsx-a11y": "^6.10.2",
     "eslint-plugin-react-hooks": "^7.0.1",
