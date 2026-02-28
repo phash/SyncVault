@@ -13,6 +13,7 @@ import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
+import { AiJobChatPanel } from '../components/AiJobChat/AiJobChatPanel.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -101,6 +102,7 @@ export function JobsPage(): React.JSX.Element {
   const [sortKey, setSortKey] = useState<SortKey>('name');
   const [sortDir, setSortDir] = useState<SortDir>('asc');
   const [focusedRow, setFocusedRow] = useState(0);
+  const [showAiChat, setShowAiChat] = useState(false);
 
   const gridRef = useRef<HTMLTableElement>(null);
 
@@ -512,6 +514,21 @@ export function JobsPage(): React.JSX.Element {
           </table>
         </div>
       )}
+
+      {/* AI Job Assistant FAB */}
+      <button
+        type="button"
+        className="sv-btn sv-btn--primary sv-jobs__ai-fab"
+        onClick={() => setShowAiChat((v) => !v)}
+        aria-label={t('ai.openAssistant')}
+        aria-expanded={showAiChat}
+        data-testid="ai-fab"
+      >
+        ✦ {t('ai.openAssistant')}
+      </button>
+
+      {/* AI Chat Panel */}
+      {showAiChat && <AiJobChatPanel onClose={() => setShowAiChat(false)} />}
     </section>
   );
 }

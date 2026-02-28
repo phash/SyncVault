@@ -146,6 +146,20 @@ export interface ServiceApi {
   deleteWorkflow: (id: string) => Promise<void>;
   /** Trigger a manual run for a workflow. */
   runWorkflow: (id: string) => Promise<{ runId: string }>;
+  /** Get AI bot feature status (license, model). */
+  fetchAiStatus: () => Promise<{
+    licensed: boolean;
+    modelLoaded: boolean;
+    modelPath: string | null;
+  }>;
+  /** Activate license key for the AI bot. */
+  activateAiLicense: (key: string) => Promise<{ activated: boolean }>;
+  /** Set and load the GGUF model path. */
+  setAiModel: (modelPath: string) => Promise<{ modelLoaded: boolean; modelPath: string }>;
+  /** Send a chat message to the AI bot. */
+  aiChat: (
+    messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>,
+  ) => Promise<string>;
 }
 
 /**
@@ -291,6 +305,45 @@ export function useServiceApi(): ServiceApi {
     });
   }, []);
 
+  // -- AI Bot ---------------------------------------------------------------
+
+  const fetchAiStatus = useCallback((): Promise<{
+    licensed: boolean;
+    modelLoaded: boolean;
+    modelPath: string | null;
+  }> => {
+    return request('/api/ai/status');
+  }, []);
+
+  const activateAiLicense = useCallback((key: string): Promise<{ activated: boolean }> => {
+    return request('/api/ai/license', {
+      method: 'POST',
+      body: JSON.stringify({ key }),
+    });
+  }, []);
+
+  const setAiModel = useCallback(
+    (modelPath: string): Promise<{ modelLoaded: boolean; modelPath: string }> => {
+      return request('/api/ai/model', {
+        method: 'POST',
+        body: JSON.stringify({ modelPath }),
+      });
+    },
+    [],
+  );
+
+  const aiChat = useCallback(
+    (
+      messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>,
+    ): Promise<string> => {
+      return request<{ reply: string }>('/api/ai/chat', {
+        method: 'POST',
+        body: JSON.stringify({ messages }),
+      }).then((res) => res.reply);
+    },
+    [],
+  );
+
   // -- Return stable reference ----------------------------------------------
 
   return useMemo(
@@ -314,6 +367,10 @@ export function useServiceApi(): ServiceApi {
       updateWorkflow,
       deleteWorkflow,
       runWorkflow,
+      fetchAiStatus,
+      activateAiLicense,
+      setAiModel,
+      aiChat,
     }),
     [
       fetchJobs,
@@ -335,6 +392,10 @@ export function useServiceApi(): ServiceApi {
       updateWorkflow,
       deleteWorkflow,
       runWorkflow,
+      fetchAiStatus,
+      activateAiLicense,
+      setAiModel,
+      aiChat,
     ],
   );
 }

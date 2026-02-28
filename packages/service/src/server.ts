@@ -31,6 +31,7 @@ import peerRoutes from './routes/peer-routes.js';
 import relayRoutes from './routes/relay-routes.js';
 import wsRoutes from './routes/ws-routes.js';
 import workflowRoutes from './routes/workflow-routes.js';
+import aiRoutes from './routes/ai-routes.js';
 
 // ---------------------------------------------------------------------------
 // Repositories type
@@ -127,6 +128,7 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   await app.register(relayRoutes);
   await app.register(wsRoutes);
   await app.register(workflowRoutes, { prefix: '/api' });
+  await app.register(aiRoutes, { prefix: '/api' });
 
   // Health check endpoint
   app.get('/health', () => {
