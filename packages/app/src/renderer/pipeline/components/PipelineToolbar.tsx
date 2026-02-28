@@ -16,19 +16,12 @@ export interface PipelineToolbarProps {
   isSaving?: boolean;
   isEditing?: boolean;
   hasErrors?: boolean;
-}
-
-export interface PipelineToolbarProps {
-  name: string;
-  onNameChange: (name: string) => void;
-  onSave: () => void;
-  onCancel: () => void;
-  onRun?: () => void;
-  isSaving?: boolean;
-  isEditing?: boolean;
-  hasErrors?: boolean;
   /** Whether there are unsaved changes: shows "Cancel" instead of "Close" and reveals the Save button. */
   isDirty?: boolean;
+  /** Inline error message shown near the save button (i18n key). */
+  saveError?: string | null;
+  /** Whether the name input should be highlighted as invalid. */
+  nameError?: boolean;
 }
 
 export function PipelineToolbar({
@@ -41,6 +34,8 @@ export function PipelineToolbar({
   isEditing = false,
   hasErrors = false,
   isDirty = false,
+  saveError,
+  nameError = false,
 }: PipelineToolbarProps): React.JSX.Element {
   const { t } = useTranslation();
 
@@ -50,12 +45,23 @@ export function PipelineToolbar({
       <div className="sv-pipeline-toolbar__name">
         <input
           type="text"
-          className="sv-pipeline-toolbar__name-input"
+          className={`sv-pipeline-toolbar__name-input${nameError ? ' sv-pipeline-toolbar__name-input--error' : ''}`}
           value={name}
           onChange={(e) => onNameChange(e.target.value)}
           placeholder={t('pipeline.jobNamePlaceholder')}
           aria-label={t('pipeline.jobName')}
+          aria-invalid={nameError}
+          aria-describedby={nameError ? 'sv-toolbar-name-error' : undefined}
         />
+        {nameError && (
+          <span
+            id="sv-toolbar-name-error"
+            className="sv-pipeline-toolbar__field-error"
+            role="alert"
+          >
+            {t('pipeline.errorNoName')}
+          </span>
+        )}
       </div>
 
       {/* Spacer */}
@@ -91,15 +97,22 @@ export function PipelineToolbar({
 
         {/* Save only visible when there are unsaved changes */}
         {isDirty && (
-          <button
-            type="button"
-            className="sv-btn sv-btn--primary"
-            onClick={onSave}
-            disabled={isSaving || hasErrors}
-          >
-            {isSaving ? <span className="sv-spinner" aria-hidden="true" /> : null}
-            {t('pipeline.save')}
-          </button>
+          <div className="sv-pipeline-toolbar__save-wrap">
+            {saveError && (
+              <span className="sv-pipeline-toolbar__save-error" role="alert">
+                {t(saveError)}
+              </span>
+            )}
+            <button
+              type="button"
+              className="sv-btn sv-btn--primary"
+              onClick={onSave}
+              disabled={isSaving}
+            >
+              {isSaving ? <span className="sv-spinner" aria-hidden="true" /> : null}
+              {t('pipeline.save')}
+            </button>
+          </div>
         )}
       </div>
     </div>

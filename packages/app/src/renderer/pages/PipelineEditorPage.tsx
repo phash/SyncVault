@@ -104,6 +104,10 @@ function PipelineEditorInner(): React.JSX.Element {
   const [deleteConfirmNodeId, setDeleteConfirmNodeId] = useState<string | null>(null);
   /** Whether the pipeline has unsaved changes. */
   const [isDirty, setIsDirty] = useState(false);
+  /** Validation error shown near the Save button (i18n key or null). */
+  const [saveError, setSaveError] = useState<string | null>(null);
+  /** Whether the name field should be shown as invalid (set after a failed save attempt). */
+  const [nameErrorVisible, setNameErrorVisible] = useState(false);
 
   // Load existing job for editing
   useEffect(() => {
@@ -341,6 +345,20 @@ function PipelineEditorInner(): React.JSX.Element {
   const handleSave = useCallback(async () => {
     const realNodes = nodes.filter((n) => n.type !== 'addNode') as Node<PipelineNodeData>[];
 
+    // Guard: name required
+    if (metadata.name.trim() === '') {
+      setNameErrorVisible(true);
+      setSaveError('pipeline.errorNoName');
+      return;
+    }
+    // Guard: pipeline must be valid
+    if (realNodes.length === 0 || validationErrors.length > 0) {
+      setSaveError('pipeline.errorInvalid');
+      return;
+    }
+    setSaveError(null);
+    setNameErrorVisible(false);
+
     // Determine if we should use the Workflow API (new action types or multi-source/dest)
     const hasWorkflowNodes = realNodes.some((n) =>
       [
@@ -463,6 +481,10 @@ function PipelineEditorInner(): React.JSX.Element {
         onNameChange={(name) => {
           setMetadata((m) => ({ ...m, name }));
           setIsDirty(true);
+          if (name.trim() !== '') {
+            setNameErrorVisible(false);
+            setSaveError(null);
+          }
         }}
         onSave={() => {
           void handleSave();
@@ -478,11 +500,9 @@ function PipelineEditorInner(): React.JSX.Element {
         isSaving={isSaving}
         isEditing={isEditing}
         isDirty={isDirty}
-        hasErrors={
-          validationErrors.length > 0 &&
-          metadata.name.trim() !== '' &&
-          nodes.filter((n) => n.type !== 'addNode').length > 0
-        }
+        hasErrors={validationErrors.length > 0}
+        saveError={saveError}
+        nameError={nameErrorVisible}
       />
 
       <div className="sv-pipeline-editor__add-source">

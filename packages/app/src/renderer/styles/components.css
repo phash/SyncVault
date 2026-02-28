@@ -2704,6 +2704,21 @@
   outline: none;
 }
 
+.sv-pipeline-toolbar__name-input--error {
+  border-color: var(--sv-danger, #ef4444);
+}
+
+.sv-pipeline-toolbar__name-input--error:focus {
+  border-color: var(--sv-danger, #ef4444);
+}
+
+.sv-pipeline-toolbar__field-error {
+  display: block;
+  font-size: var(--sv-font-size-xs);
+  color: var(--sv-danger, #ef4444);
+  margin-top: var(--sv-space-1);
+}
+
 .sv-pipeline-toolbar__spacer {
   flex: 1;
 }
@@ -2712,6 +2727,19 @@
   display: flex;
   align-items: center;
   gap: var(--sv-space-2);
+}
+
+.sv-pipeline-toolbar__save-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--sv-space-1);
+}
+
+.sv-pipeline-toolbar__save-error {
+  font-size: var(--sv-font-size-xs);
+  color: var(--sv-danger, #ef4444);
+  white-space: nowrap;
 }
 
 /* ── Node Config Panel ── */

@@ -111,10 +111,30 @@ describe('PipelineToolbar', () => {
     expect(document.querySelector('.sv-spinner')).toBeInTheDocument();
   });
 
-  it('disables Save button when hasErrors=true', () => {
+  it('save button remains enabled when hasErrors=true (validation shown on click)', () => {
     render(<PipelineToolbar {...makeProps({ hasErrors: true })} />, { wrapper: Wrapper });
     const saveBtn = screen.getByRole('button', { name: /Speichern/i });
-    expect(saveBtn).toBeDisabled();
+    expect(saveBtn).not.toBeDisabled();
+  });
+
+  it('shows saveError message near save button', () => {
+    render(<PipelineToolbar {...makeProps({ saveError: 'pipeline.errorNoName' })} />, {
+      wrapper: Wrapper,
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent(/Job-Namen/i);
+  });
+
+  it('shows nameError styling and message when nameError=true', () => {
+    render(<PipelineToolbar {...makeProps({ nameError: true })} />, { wrapper: Wrapper });
+    const input = screen.getByRole('textbox');
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('alert')).toHaveTextContent(/Job-Namen/i);
+  });
+
+  it('does not show name error when nameError=false', () => {
+    render(<PipelineToolbar {...makeProps({ nameError: false })} />, { wrapper: Wrapper });
+    const input = screen.getByRole('textbox');
+    expect(input).toHaveAttribute('aria-invalid', 'false');
   });
 
   it('shows Close label when isDirty=false', () => {

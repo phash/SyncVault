@@ -105,4 +105,35 @@ describe('PipelineEditorPage', () => {
       expect(document.querySelector('.sv-suggestion-popup')).toBeInTheDocument();
     });
   });
+
+  it('shows name error alert when trying to save without a name', async () => {
+    renderWithProviders();
+    // Make the editor dirty so the save button appears (change something)
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: 'x' } });
+    fireEvent.change(input, { target: { value: '' } }); // clear name
+    const saveBtn = await screen.findByRole('button', { name: /Speichern/i });
+    fireEvent.click(saveBtn);
+    await waitFor(() => {
+      expect(screen.getAllByRole('alert').length).toBeGreaterThan(0);
+    });
+  });
+
+  it('clears name error when user types a name', async () => {
+    renderWithProviders();
+    const input = screen.getByRole('textbox');
+    // Trigger a dirty + empty-name save attempt
+    fireEvent.change(input, { target: { value: 'x' } });
+    fireEvent.change(input, { target: { value: '' } });
+    const saveBtn = await screen.findByRole('button', { name: /Speichern/i });
+    fireEvent.click(saveBtn);
+    await waitFor(() => {
+      expect(screen.getAllByRole('alert').length).toBeGreaterThan(0);
+    });
+    // Now type a name — error should clear
+    fireEvent.change(input, { target: { value: 'My Job' } });
+    await waitFor(() => {
+      expect(screen.queryAllByRole('alert')).toHaveLength(0);
+    });
+  });
 });
