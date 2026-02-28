@@ -2219,7 +2219,8 @@
     border-color var(--sv-duration-fast),
     box-shadow var(--sv-duration-fast),
     transform var(--sv-duration-fast);
-  overflow: hidden;
+  /* overflow: visible so that connection handles are not clipped */
+  overflow: visible;
 }
 
 .sv-pipeline-node:hover {
@@ -2322,11 +2323,22 @@
 }
 
 .sv-pipeline-node__category {
-  padding: var(--sv-space-1) var(--sv-space-4) var(--sv-space-3);
+  padding: var(--sv-space-1) var(--sv-space-4) var(--sv-space-1);
   font-size: var(--sv-font-size-xs);
   color: var(--sv-text-muted);
   text-transform: uppercase;
   letter-spacing: 0.05em;
+}
+
+.sv-pipeline-node__config-preview {
+  padding: 0 var(--sv-space-4) var(--sv-space-3);
+  font-size: var(--sv-font-size-xs);
+  color: var(--sv-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 200px;
+  font-family: var(--sv-font-mono);
 }
 
 /* ── Handles (connection ports) ── */
@@ -2561,11 +2573,27 @@
   border-top: 1px solid var(--sv-border-subtle);
 }
 
+.sv-node-config-panel__path-row {
+  display: flex;
+  gap: var(--sv-space-2);
+  align-items: center;
+}
+
+.sv-node-config-panel__path-row .sv-node-config-panel__input {
+  flex: 1;
+  min-width: 0;
+}
+
+.sv-node-config-panel__browse {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 /* ── Suggestion Popup ── */
 
 .sv-suggestion-popup {
-  position: absolute;
-  z-index: 50;
+  position: fixed;
+  z-index: 200;
   background: var(--sv-surface-elevated);
   border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius-lg);
