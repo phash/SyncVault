@@ -1,220 +1,202 @@
-/* SyncVault Design Tokens — Metallic Design System */
+/* SyncVault Design Tokens — Dark-First n8n-Inspired Design System */
 :root {
-  /* === METALLIC SURFACE === */
-  --sv-surface-window: #f0f2f4;
-  --sv-surface-base: #f5f6f8;
-  --sv-surface-card: #ffffff;
-  --sv-surface-card-hover: #fafbfc;
-  --sv-surface-sidebar: rgba(240, 242, 244, 0.85);
-  --sv-surface-overlay: rgba(255, 255, 255, 0.92);
+  /* === SURFACES (dark-first) === */
+  --sv-surface-window: #0f1117;
+  --sv-surface-base: #151921;
+  --sv-surface-card: #1c2030;
+  --sv-surface-card-hover: #222638;
+  --sv-surface-sidebar: #0d1017;
+  --sv-surface-sidebar-hover: rgba(255, 255, 255, 0.07);
+  --sv-surface-sidebar-active: rgba(124, 58, 237, 0.18);
+  --sv-surface-overlay: rgba(15, 17, 23, 0.96);
+  --sv-surface-elevated: #242838;
+  --sv-surface-sunken: #0b0d12;
+  --sv-surface-muted: #181c28;
 
-  /* Metallic Gradients */
-  --sv-gradient-card: linear-gradient(160deg, #ffffff 0%, #eef0f2 100%);
-  --sv-gradient-header: linear-gradient(180deg, #f8f9fa 0%, #eaecee 100%);
-  --sv-gradient-button: linear-gradient(180deg, #ffffff 0%, #e8eaed 100%);
-  --sv-gradient-button-active: linear-gradient(180deg, #e0e3e7 0%, #d4d8dc 100%);
+  /* Gradients */
+  --sv-gradient-card: linear-gradient(145deg, #1c2030 0%, #181c28 100%);
+  --sv-gradient-header: linear-gradient(180deg, #181c28 0%, #151921 100%);
+  --sv-gradient-sidebar: linear-gradient(180deg, #0d1017 0%, #090b10 100%);
+  --sv-gradient-button: linear-gradient(180deg, #2a2e3e 0%, #242838 100%);
+  --sv-gradient-button-active: linear-gradient(180deg, #1c2030 0%, #181c28 100%);
+  --sv-gradient-accent: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
 
   /* === BORDERS === */
-  --sv-border-subtle: rgba(0, 0, 0, 0.06);
-  --sv-border-default: rgba(0, 0, 0, 0.12);
-  --sv-border-strong: rgba(0, 0, 0, 0.22);
-  --sv-border-focus: #0078d4;
+  --sv-border-subtle: rgba(255, 255, 255, 0.06);
+  --sv-border-default: rgba(255, 255, 255, 0.1);
+  --sv-border-strong: rgba(255, 255, 255, 0.2);
+  --sv-border-focus: #7c3aed;
 
   /* === TEXT === */
-  --sv-text-primary: #1a1c1e;
-  --sv-text-secondary: #4a5568;
-  --sv-text-muted: #718096;
-  --sv-text-disabled: #a0aec0;
+  --sv-text-primary: #e8e8f0;
+  --sv-text-secondary: #9898b0;
+  --sv-text-muted: #6b7280;
+  --sv-text-disabled: #4b5563;
   --sv-text-on-accent: #ffffff;
+  --sv-text-sidebar: rgba(255, 255, 255, 0.72);
+  --sv-text-sidebar-active: #ffffff;
+  --sv-text-sidebar-muted: rgba(255, 255, 255, 0.4);
 
-  /* === ACCENT === */
-  --sv-accent: #0078d4;
-  --sv-accent-hover: #106ebe;
-  --sv-accent-active: #005a9e;
-  --sv-accent-subtle: rgba(0, 120, 212, 0.08);
-  --sv-accent-subtle-hover: rgba(0, 120, 212, 0.14);
+  /* === ACCENT (Violet / Purple) === */
+  --sv-accent: #7c3aed;
+  --sv-accent-hover: #8b5cf6;
+  --sv-accent-active: #6d28d9;
+  --sv-accent-subtle: rgba(124, 58, 237, 0.12);
+  --sv-accent-subtle-hover: rgba(124, 58, 237, 0.2);
 
   /* === STATUS === */
-  --sv-status-success: #107c10;
-  --sv-status-success-bg: rgba(16, 124, 16, 0.08);
-  --sv-status-warning: #9d5d00;
-  --sv-status-warning-bg: rgba(255, 140, 0, 0.1);
-  --sv-status-error: #c50f1f;
-  --sv-status-error-bg: rgba(197, 15, 31, 0.08);
-  --sv-status-info: #0078d4;
-  --sv-status-info-bg: rgba(0, 120, 212, 0.08);
+  --sv-status-success: #4ade80;
+  --sv-status-success-bg: rgba(74, 222, 128, 0.1);
+  --sv-status-success-border: rgba(74, 222, 128, 0.22);
+  --sv-status-warning: #fbbf24;
+  --sv-status-warning-bg: rgba(251, 191, 36, 0.1);
+  --sv-status-warning-border: rgba(251, 191, 36, 0.22);
+  --sv-status-error: #f87171;
+  --sv-status-error-bg: rgba(248, 113, 113, 0.1);
+  --sv-status-error-border: rgba(248, 113, 113, 0.22);
+  --sv-status-info: #60a5fa;
+  --sv-status-info-bg: rgba(96, 165, 250, 0.1);
+  --sv-status-info-border: rgba(96, 165, 250, 0.22);
 
-  /* === SHADOWS (Metallic Elevation) === */
-  --sv-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.04);
-  --sv-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.07), 0 2px 6px rgba(0, 0, 0, 0.04);
-  --sv-shadow-md: 0 2px 6px rgba(0, 0, 0, 0.08), 0 6px 20px rgba(0, 0, 0, 0.05);
-  --sv-shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.1), 0 2px 8px rgba(0, 0, 0, 0.06);
-  --sv-shadow-xl: 0 16px 48px rgba(0, 0, 0, 0.14), 0 4px 12px rgba(0, 0, 0, 0.08);
+  /* === SHADOWS (Dark Elevation) === */
+  --sv-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --sv-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.3), 0 1px 2px rgba(0, 0, 0, 0.2);
+  --sv-shadow-md: 0 4px 6px rgba(0, 0, 0, 0.35), 0 2px 4px rgba(0, 0, 0, 0.25);
+  --sv-shadow-lg: 0 10px 15px rgba(0, 0, 0, 0.4), 0 4px 6px rgba(0, 0, 0, 0.25);
+  --sv-shadow-xl: 0 20px 25px rgba(0, 0, 0, 0.5), 0 10px 10px rgba(0, 0, 0, 0.3);
+  --sv-shadow-card: 0 1px 3px rgba(0, 0, 0, 0.3), 0 1px 2px rgba(0, 0, 0, 0.2);
+  --sv-shadow-card-hover: 0 4px 12px rgba(0, 0, 0, 0.4), 0 2px 4px rgba(0, 0, 0, 0.25);
+  --sv-shadow-inset: inset 0 1px 2px rgba(0, 0, 0, 0.25);
+  --sv-shadow-sidebar: 2px 0 12px rgba(0, 0, 0, 0.5);
 
-  /* Metal Inset Shadow */
-  --sv-shadow-inset: inset 0 1px 3px rgba(0, 0, 0, 0.08), inset 0 0 0 1px rgba(0, 0, 0, 0.06);
+  /* === PIPELINE / CANVAS === */
+  --sv-canvas-dot: rgba(255, 255, 255, 0.06);
+  --sv-node-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
+  --sv-edge-color: #4f46e5;
+  --sv-node-source: #7c3aed;
+  --sv-node-action: #3b82f6;
+  --sv-node-destination: #10b981;
 
   /* === RADIUS === */
-  --sv-radius-sm: 4px;
-  --sv-radius-md: 8px;
-  --sv-radius-lg: 12px;
-  --sv-radius-xl: 16px;
+  --sv-radius-xs: 3px;
+  --sv-radius-sm: 6px;
+  --sv-radius-md: 10px;
+  --sv-radius-lg: 14px;
+  --sv-radius-xl: 20px;
   --sv-radius-pill: 100px;
 
-  /* === SPACING (4px Grid) === */
+  /* === SPACING (8px Grid) === */
   --sv-space-1: 4px;
   --sv-space-2: 8px;
   --sv-space-3: 12px;
   --sv-space-4: 16px;
   --sv-space-5: 20px;
   --sv-space-6: 24px;
+  --sv-space-7: 28px;
   --sv-space-8: 32px;
   --sv-space-10: 40px;
   --sv-space-12: 48px;
+  --sv-space-16: 64px;
 
   /* === TYPOGRAPHY === */
-  --sv-font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
-  --sv-font-size-xs: 12px;
-  --sv-font-size-sm: 13px;
-  --sv-font-size-md: 14px;
-  --sv-font-size-lg: 16px;
-  --sv-font-size-xl: 20px;
-  --sv-font-size-2xl: 24px;
-  --sv-font-size-3xl: 32px;
+  --sv-font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --sv-font-mono: 'Cascadia Code', 'Consolas', 'Fira Code', monospace;
+  --sv-font-size-xs: 11px;
+  --sv-font-size-sm: 12px;
+  --sv-font-size-md: 13px;
+  --sv-font-size-base: 14px;
+  --sv-font-size-lg: 15px;
+  --sv-font-size-xl: 18px;
+  --sv-font-size-2xl: 22px;
+  --sv-font-size-3xl: 28px;
   --sv-line-height-tight: 1.25;
+  --sv-line-height-snug: 1.375;
   --sv-line-height-normal: 1.5;
-  --sv-line-height-loose: 1.75;
+  --sv-line-height-relaxed: 1.625;
 
   /* === ANIMATION === */
-  --sv-duration-fast: 100ms;
+  --sv-duration-fast: 120ms;
   --sv-duration-normal: 200ms;
-  --sv-duration-slow: 350ms;
+  --sv-duration-slow: 300ms;
   --sv-ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
   --sv-ease-decelerate: cubic-bezier(0, 0, 0.2, 1);
+  --sv-ease-accelerate: cubic-bezier(0.4, 0, 1, 1);
+  --sv-ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  /* === LAYOUT === */
+  --sv-sidebar-width: 240px;
+  --sv-sidebar-collapsed-width: 60px;
+  --sv-titlebar-height: 36px;
+  --sv-min-window-width: 900px;
+  --sv-content-max-width: 1280px;
+  --sv-page-padding: var(--sv-space-6);
 }
 
-/* Dark Mode */
-@media (prefers-color-scheme: dark) {
-  :root {
-    --sv-surface-window: #1c1e21;
-    --sv-surface-base: #202327;
-    --sv-surface-card: #2a2d32;
-    --sv-surface-card-hover: #303438;
-    --sv-surface-sidebar: rgba(32, 35, 39, 0.85);
-    --sv-surface-overlay: rgba(42, 45, 50, 0.92);
+/* ── Light Mode Override ── */
+[data-theme='light'] {
+  --sv-surface-window: #f3f4f6;
+  --sv-surface-base: #f3f4f6;
+  --sv-surface-card: #ffffff;
+  --sv-surface-card-hover: #fafbfc;
+  --sv-surface-sidebar: #1e2330;
+  --sv-surface-sidebar-hover: rgba(255, 255, 255, 0.07);
+  --sv-surface-sidebar-active: rgba(124, 58, 237, 0.15);
+  --sv-surface-overlay: rgba(255, 255, 255, 0.96);
+  --sv-surface-elevated: #ffffff;
+  --sv-surface-sunken: #edf0f4;
+  --sv-surface-muted: #e9ecef;
 
-    --sv-gradient-card: linear-gradient(160deg, #2e3136 0%, #252830 100%);
-    --sv-gradient-header: linear-gradient(180deg, #2a2d32 0%, #222528 100%);
-    --sv-gradient-button: linear-gradient(180deg, #3a3d42 0%, #303338 100%);
-    --sv-gradient-button-active: linear-gradient(180deg, #282b30 0%, #222528 100%);
+  --sv-gradient-card: linear-gradient(145deg, #ffffff 0%, #f8f9fb 100%);
+  --sv-gradient-header: linear-gradient(180deg, #f9fafb 0%, #f0f2f4 100%);
+  --sv-gradient-sidebar: linear-gradient(180deg, #1e2330 0%, #181d28 100%);
+  --sv-gradient-button: linear-gradient(180deg, #ffffff 0%, #f0f2f4 100%);
+  --sv-gradient-button-active: linear-gradient(180deg, #e4e7eb 0%, #d8dce0 100%);
+  --sv-gradient-accent: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
 
-    --sv-border-subtle: rgba(255, 255, 255, 0.05);
-    --sv-border-default: rgba(255, 255, 255, 0.1);
-    --sv-border-strong: rgba(255, 255, 255, 0.18);
+  --sv-border-subtle: rgba(0, 0, 0, 0.07);
+  --sv-border-default: rgba(0, 0, 0, 0.13);
+  --sv-border-strong: rgba(0, 0, 0, 0.24);
+  --sv-border-focus: #7c3aed;
 
-    --sv-text-primary: #f0f2f4;
-    --sv-text-secondary: #b0b8c4;
-    --sv-text-muted: #7a8694;
-    --sv-text-disabled: #555e6a;
+  --sv-text-primary: #111827;
+  --sv-text-secondary: #4b5563;
+  --sv-text-muted: #6b7280;
+  --sv-text-disabled: #9ca3af;
 
-    --sv-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.12);
-    --sv-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.2), 0 2px 6px rgba(0, 0, 0, 0.12);
-    --sv-shadow-md: 0 2px 6px rgba(0, 0, 0, 0.3), 0 6px 20px rgba(0, 0, 0, 0.2);
-    --sv-shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.35), 0 2px 8px rgba(0, 0, 0, 0.2);
-    --sv-shadow-xl: 0 16px 48px rgba(0, 0, 0, 0.4), 0 4px 12px rgba(0, 0, 0, 0.25);
-    --sv-shadow-inset: inset 0 1px 3px rgba(0, 0, 0, 0.2), inset 0 0 0 1px rgba(0, 0, 0, 0.15);
-  }
+  --sv-accent: #7c3aed;
+  --sv-accent-hover: #6d28d9;
+  --sv-accent-active: #5b21b6;
+  --sv-accent-subtle: rgba(124, 58, 237, 0.09);
+  --sv-accent-subtle-hover: rgba(124, 58, 237, 0.15);
+
+  --sv-status-success: #16a34a;
+  --sv-status-success-bg: rgba(22, 163, 74, 0.09);
+  --sv-status-success-border: rgba(22, 163, 74, 0.25);
+  --sv-status-warning: #d97706;
+  --sv-status-warning-bg: rgba(217, 119, 6, 0.09);
+  --sv-status-warning-border: rgba(217, 119, 6, 0.25);
+  --sv-status-error: #dc2626;
+  --sv-status-error-bg: rgba(220, 38, 38, 0.08);
+  --sv-status-error-border: rgba(220, 38, 38, 0.22);
+  --sv-status-info: #3b82f6;
+  --sv-status-info-bg: rgba(59, 130, 246, 0.08);
+  --sv-status-info-border: rgba(59, 130, 246, 0.22);
+
+  --sv-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --sv-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.05);
+  --sv-shadow-md: 0 4px 6px rgba(0, 0, 0, 0.07), 0 2px 4px rgba(0, 0, 0, 0.05);
+  --sv-shadow-lg: 0 10px 15px rgba(0, 0, 0, 0.08), 0 4px 6px rgba(0, 0, 0, 0.05);
+  --sv-shadow-xl: 0 20px 25px rgba(0, 0, 0, 0.1), 0 10px 10px rgba(0, 0, 0, 0.05);
+  --sv-shadow-card: 0 1px 3px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.04);
+  --sv-shadow-card-hover: 0 4px 12px rgba(0, 0, 0, 0.1), 0 2px 4px rgba(0, 0, 0, 0.06);
+  --sv-shadow-inset: inset 0 1px 2px rgba(0, 0, 0, 0.06);
+  --sv-shadow-sidebar: 2px 0 8px rgba(0, 0, 0, 0.2);
+
+  --sv-canvas-dot: rgba(0, 0, 0, 0.06);
+  --sv-node-shadow: 0 4px 20px rgba(0, 0, 0, 0.12);
 }
 
-/* ==========================================================================
-   6.3 — Animations (only when user has no motion preference)
-   By default NO animations play. They activate only for users who accept motion.
-   ========================================================================== */
-
-/* Keyframes — defined unconditionally (inert until referenced) */
-@keyframes sv-fade-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
-@keyframes sv-slide-in-right {
-  from { opacity: 0; transform: translateX(12px); }
-  to { opacity: 1; transform: translateX(0); }
-}
-
-@keyframes sv-slide-in-up {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-@keyframes sv-spinner {
-  to { transform: rotate(360deg); }
-}
-
-/* Utility class — only applies animations when motion is allowed */
-@media (prefers-reduced-motion: no-preference) {
-  .sv-animate {
-    animation-duration: var(--sv-duration-normal);
-    animation-timing-function: var(--sv-ease-decelerate);
-    animation-fill-mode: both;
-  }
-
-  .sv-animate--fade-in {
-    animation-name: sv-fade-in;
-  }
-
-  .sv-animate--slide-in-right {
-    animation-name: sv-slide-in-right;
-  }
-
-  .sv-animate--slide-in-up {
-    animation-name: sv-slide-in-up;
-  }
-
-  /* Page transition: subtle fade-in for page content */
-  .sv-page {
-    animation: sv-fade-in var(--sv-duration-normal) var(--sv-ease-decelerate) both;
-  }
-
-  /* Button hover lift */
-  button:not(:disabled):hover,
-  .sv-btn:not(:disabled):hover {
-    transition: background var(--sv-duration-fast) var(--sv-ease-standard),
-                box-shadow var(--sv-duration-fast) var(--sv-ease-standard),
-                transform var(--sv-duration-fast) var(--sv-ease-standard);
-    transform: translateY(-1px);
-  }
-
-  button:not(:disabled):active,
-  .sv-btn:not(:disabled):active {
-    transform: translateY(0);
-  }
-
-  /* Toast slide-in from right */
-  [role="alert"][aria-live] {
-    animation: sv-slide-in-right var(--sv-duration-slow) var(--sv-ease-decelerate) both;
-  }
-
-  /* Loading spinner */
-  .sv-spinner {
-    animation: sv-spinner 0.8s linear infinite;
-  }
-}
-
-/* Reduced Motion — kill all motion */
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
-  }
-}
-
-/* ==========================================================================
-   6.2 — Windows High Contrast (forced-colors)
-   ========================================================================== */
-
+/* ── Windows High Contrast ── */
 @media (forced-colors: active) {
   :root {
     --sv-border-default: ButtonBorder;
@@ -224,11 +206,14 @@
     --sv-accent: Highlight;
     --sv-accent-hover: Highlight;
     --sv-accent-active: Highlight;
+    --sv-accent-subtle: transparent;
     --sv-text-primary: ButtonText;
     --sv-text-secondary: ButtonText;
     --sv-text-muted: GrayText;
     --sv-text-disabled: GrayText;
     --sv-text-on-accent: HighlightText;
+    --sv-text-sidebar: ButtonText;
+    --sv-text-sidebar-active: HighlightText;
     --sv-surface-card: ButtonFace;
     --sv-surface-window: Canvas;
     --sv-surface-base: Canvas;
@@ -240,30 +225,29 @@
     --sv-status-info: ButtonText;
   }
 
-  /* Ensure all borders remain visible in forced-colors */
-  *,
-  *::before,
-  *::after {
+  * {
     forced-color-adjust: none;
   }
-
-  /* Restore forced-color-adjust for interactive elements that need it */
-  input, select, textarea, button {
+  input,
+  select,
+  textarea,
+  button {
     forced-color-adjust: auto;
   }
 
-  /* All card-like surfaces get explicit borders */
+  .sv-card,
   .sv-stats-card,
   .sv-quick-run-card,
   .sv-type-card,
   .sv-trigger-item,
   .sv-run-detail,
   .sv-filter-bar,
-  .sv-email-config {
+  .sv-email-config,
+  .sv-section-card,
+  .sv-pipeline-node {
     border: 1px solid ButtonBorder;
   }
 
-  /* Buttons: ensure borders so they're distinguishable */
   button,
   .sv-btn {
     border: 1px solid ButtonText;
@@ -279,70 +263,109 @@
     outline-offset: 2px;
   }
 
-  /* Links use LinkText */
   a {
     color: LinkText;
   }
 
-  /* Active / selected items use Highlight */
-  [aria-current="page"],
-  [aria-selected="true"],
-  .sv-settings-nav__item--active {
+  [aria-current='page'],
+  [aria-selected='true'],
+  .sv-tabs__tab--active,
+  .sv-sidebar__nav-item--active {
     border-color: Highlight;
     color: HighlightText;
     background: Highlight;
   }
 
-  /* Badges — transparent bg, text border */
   .sv-badge,
-  [role="status"] {
+  [role='status'] {
     background: transparent;
     border: 1px solid ButtonText;
   }
 
-  /* Shadows are invisible in forced-colors — remove them */
   * {
     box-shadow: none !important;
   }
 }
 
-/* ==========================================================================
-   6.4 — Responsive Layout
-   ========================================================================== */
-
-/* Minimum window width */
-:root {
-  --sv-min-window-width: 900px;
-}
-
-body {
-  min-width: var(--sv-min-window-width);
-}
-
-/* Auto-collapse sidebar below 1100px */
-@media (max-width: 1099px) {
-  [data-testid="sidebar"] {
-    width: 56px !important;
+/* ── Animations ── */
+@keyframes sv-fade-in {
+  from {
+    opacity: 0;
   }
-
-  /* Keep sr-only labels visible to screen readers */
-  [data-testid="sidebar"] .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
+  to {
+    opacity: 1;
   }
 }
 
-/* Tables scroll horizontally on narrow viewports */
-.sv-table-wrapper,
-.sv-table {
-  display: block;
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
+@keyframes sv-slide-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
 }
 
-table.sv-table,
-table[role="grid"],
-table[role="table"] {
-  min-width: 640px;
+@keyframes sv-slide-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes sv-spinner {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes sv-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sv-animate {
+    animation-duration: var(--sv-duration-normal);
+    animation-timing-function: var(--sv-ease-decelerate);
+    animation-fill-mode: both;
+  }
+
+  .sv-animate--fade-in {
+    animation-name: sv-fade-in;
+  }
+  .sv-animate--slide-in-right {
+    animation-name: sv-slide-in-right;
+  }
+  .sv-animate--slide-in-up {
+    animation-name: sv-slide-in-up;
+  }
+
+  .sv-page {
+    animation: sv-fade-in var(--sv-duration-normal) var(--sv-ease-decelerate) both;
+  }
+
+  .sv-spinner {
+    animation: sv-spinner 0.75s linear infinite;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

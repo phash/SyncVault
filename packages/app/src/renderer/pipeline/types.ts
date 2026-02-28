@@ -1,0 +1,65 @@
+// ---------------------------------------------------------------------------
+// SyncVault — Pipeline Editor Data Types
+// ---------------------------------------------------------------------------
+// UI-only types for the visual node-based pipeline editor.
+// The pipeline is compiled to/from the existing Job model for API calls.
+// ---------------------------------------------------------------------------
+
+/** Category of a pipeline node. */
+export type NodeCategory = 'source' | 'action' | 'destination';
+
+/** Available source types (maps to Location.type). */
+export type SourceType = 'local' | 'ftp' | 'sftp';
+
+/** Available action types (intermediate pipeline steps). */
+export type ActionType = 'filter' | 'encrypt' | 'version-backup';
+
+/** Available destination types (maps to Location.type). */
+export type DestType = 'local' | 'ftp' | 'sftp';
+
+/** Data payload stored on each React Flow node. */
+export interface PipelineNodeData extends Record<string, unknown> {
+  category: NodeCategory;
+  nodeType: string;
+  label: string;
+  icon: string;
+  config: Record<string, unknown>;
+  isConfigured: boolean;
+}
+
+/** Configuration field definition for the node config panel. */
+export interface ConfigField {
+  key: string;
+  labelKey: string;
+  type: 'text' | 'number' | 'password' | 'checkbox' | 'select' | 'path';
+  placeholder?: string;
+  required?: boolean;
+  defaultValue?: unknown;
+  options?: Array<{ value: string; labelKey: string }>;
+}
+
+/** Definition of a node type in the registry. */
+export interface NodeDefinition {
+  type: string;
+  category: NodeCategory;
+  labelKey: string;
+  descriptionKey: string;
+  icon: string;
+  configFields: ConfigField[];
+  validPredecessors: NodeCategory[];
+  validSuccessors: NodeCategory[];
+}
+
+/** Pipeline validation error. */
+export interface PipelineError {
+  type: 'no-source' | 'no-destination' | 'unconfigured' | 'disconnected';
+  nodeId?: string;
+  messageKey: string;
+}
+
+/** Metadata for the pipeline (job name, description, triggers). */
+export interface PipelineMetadata {
+  name: string;
+  description?: string;
+  triggers: Array<{ type: string; cron?: string; debounceMs?: number }>;
+}

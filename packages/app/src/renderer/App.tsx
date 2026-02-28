@@ -8,6 +8,8 @@ import { SettingsPage } from './pages/SettingsPage.js';
 import { CompareViewPage } from './pages/CompareViewPage.js';
 import { UndoPage } from './pages/UndoPage.js';
 import { PhotoSyncPage } from './pages/PhotoSyncPage.js';
+import { UpdatePage } from './pages/UpdatePage.js';
+import { PipelineEditorPage } from './pages/PipelineEditorPage.js';
 
 export function App(): React.JSX.Element {
   const [currentPage, setCurrentPage] = useState<PageId>('dashboard');
@@ -25,6 +27,8 @@ export function App(): React.JSX.Element {
       {currentPage === 'compare-view' && <CompareViewPage />}
       {currentPage === 'undo' && <UndoPage />}
       {currentPage === 'photo-sync' && <PhotoSyncPage />}
+      {currentPage === 'update' && <UpdatePage />}
+      {currentPage === 'job-editor' && <PipelineEditorPage />}
     </AppShell>
   );
 }

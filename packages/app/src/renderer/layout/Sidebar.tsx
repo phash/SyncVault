@@ -1,6 +1,16 @@
 import React, { useEffect, useCallback, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 
-export type PageId = 'dashboard' | 'jobs' | 'logs' | 'settings' | 'compare-view' | 'undo' | 'photo-sync';
+export type PageId =
+  | 'dashboard'
+  | 'jobs'
+  | 'job-editor'
+  | 'logs'
+  | 'settings'
+  | 'compare-view'
+  | 'undo'
+  | 'photo-sync'
+  | 'update';
 
 export interface SidebarProps {
   collapsed: boolean;
@@ -14,102 +24,251 @@ const AUTO_COLLAPSE_WIDTH = 1100;
 
 interface NavItem {
   id: PageId;
-  label: string;
+  labelKey: string;
   icon: string;
   shortcutKey: string;
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { id: 'dashboard', label: 'Dashboard', icon: '\u25A3', shortcutKey: '1' },
-  { id: 'jobs', label: 'Jobs', icon: '\u21C4', shortcutKey: '2' },
-  { id: 'logs', label: 'Logs', icon: '\u2630', shortcutKey: '3' },
-  { id: 'photo-sync', label: 'Photo Sync', icon: '\uD83D\uDCF7', shortcutKey: '6' },
-  { id: 'undo', label: 'Undo', icon: '\u21B6', shortcutKey: '5' },
-  { id: 'settings', label: 'Settings', icon: '\u2699', shortcutKey: '4' },
+  { id: 'dashboard', labelKey: 'nav.dashboard', icon: 'grid', shortcutKey: '1' },
+  { id: 'jobs', labelKey: 'nav.jobs', icon: 'briefcase', shortcutKey: '2' },
+  { id: 'logs', labelKey: 'nav.logs', icon: 'list', shortcutKey: '3' },
+  { id: 'photo-sync', labelKey: 'nav.photoSync', icon: 'camera', shortcutKey: '6' },
+  { id: 'undo', labelKey: 'nav.undo', icon: 'undo', shortcutKey: '5' },
+  { id: 'settings', labelKey: 'nav.settings', icon: 'settings', shortcutKey: '4' },
+  { id: 'update', labelKey: 'nav.update', icon: 'refresh', shortcutKey: '7' },
 ];
 
-const sidebarStyle = (collapsed: boolean): React.CSSProperties => ({
-  display: 'flex',
-  flexDirection: 'column',
-  width: collapsed ? '56px' : '240px',
-  background: 'var(--sv-surface-sidebar)',
-  borderRight: '1px solid var(--sv-border-subtle)',
-  transition: `width var(--sv-duration-normal) var(--sv-ease-standard)`,
-  overflow: 'hidden',
-  flexShrink: 0,
-  fontFamily: 'var(--sv-font-family)',
-});
+/** SVG icon map — minimal, clean line icons */
+function NavIcon({ name, className }: { name: string; className?: string }): React.JSX.Element {
+  const cls = className ?? '';
+  switch (name) {
+    case 'grid':
+      return (
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 18 18"
+          fill="none"
+          aria-hidden="true"
+          className={cls}
+        >
+          <rect x="2" y="2" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.5" />
+          <rect
+            x="10"
+            y="2"
+            width="6"
+            height="6"
+            rx="1.5"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+          <rect
+            x="2"
+            y="10"
+            width="6"
+            height="6"
+            rx="1.5"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+          <rect
+            x="10"
+            y="10"
+            width="6"
+            height="6"
+            rx="1.5"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+        </svg>
+      );
+    case 'briefcase':
+      return (
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 18 18"
+          fill="none"
+          aria-hidden="true"
+          className={cls}
+        >
+          <rect x="2" y="6" width="14" height="10" rx="2" stroke="currentColor" strokeWidth="1.5" />
+          <path
+            d="M6 6V4.5A1.5 1.5 0 0 1 7.5 3h3A1.5 1.5 0 0 1 12 4.5V6"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+          <line x1="2" y1="11" x2="16" y2="11" stroke="currentColor" strokeWidth="1.5" />
+        </svg>
+      );
+    case 'list':
+      return (
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 18 18"
+          fill="none"
+          aria-hidden="true"
+          className={cls}
+        >
+          <line
+            x1="6"
+            y1="4.5"
+            x2="16"
+            y2="4.5"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          />
+          <line
+            x1="6"
+            y1="9"
+            x2="16"
+            y2="9"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          />
+          <line
+            x1="6"
+            y1="13.5"
+            x2="16"
+            y2="13.5"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          />
+          <circle cx="3" cy="4.5" r="1" fill="currentColor" />
+          <circle cx="3" cy="9" r="1" fill="currentColor" />
+          <circle cx="3" cy="13.5" r="1" fill="currentColor" />
+        </svg>
+      );
+    case 'camera':
+      return (
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 18 18"
+          fill="none"
+          aria-hidden="true"
+          className={cls}
+        >
+          <path
+            d="M2 6.5h14a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+          <path
+            d="M6 6.5l1.5-2h3L12 6.5"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinejoin="round"
+          />
+          <circle cx="9" cy="10.5" r="2.5" stroke="currentColor" strokeWidth="1.5" />
+        </svg>
+      );
+    case 'undo':
+      return (
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 18 18"
+          fill="none"
+          aria-hidden="true"
+          className={cls}
+        >
+          <path
+            d="M3 9a6 6 0 1 1 .84 3.12"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          />
+          <path
+            d="M3 5v4h4"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case 'settings':
+      return (
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 18 18"
+          fill="none"
+          aria-hidden="true"
+          className={cls}
+        >
+          <circle cx="9" cy="9" r="2.5" stroke="currentColor" strokeWidth="1.5" />
+          <path
+            d="M9 1.5a1 1 0 0 1 1 .86l.17 1.17a5.6 5.6 0 0 1 1.23.51l.97-.66a1 1 0 0 1 1.3.14l.81.81a1 1 0 0 1 .14 1.3l-.66.97c.21.38.38.8.51 1.23l1.17.17A1 1 0 0 1 16.5 9a1 1 0 0 1-.86 1l-1.17.17a5.6 5.6 0 0 1-.51 1.23l.66.97a1 1 0 0 1-.14 1.3l-.81.81a1 1 0 0 1-1.3.14l-.97-.66c-.38.21-.8.38-1.23.51l-.17 1.17A1 1 0 0 1 9 16.5a1 1 0 0 1-1-.86l-.17-1.17a5.6 5.6 0 0 1-1.23-.51l-.97.66a1 1 0 0 1-1.3-.14l-.81-.81a1 1 0 0 1-.14-1.3l.66-.97a5.6 5.6 0 0 1-.51-1.23L2.36 10A1 1 0 0 1 1.5 9a1 1 0 0 1 .86-1l1.17-.17c.13-.43.3-.85.51-1.23l-.66-.97a1 1 0 0 1 .14-1.3l.81-.81a1 1 0 0 1 1.3-.14l.97.66c.38-.21.8-.38 1.23-.51L8 2.36A1 1 0 0 1 9 1.5z"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+        </svg>
+      );
+    case 'refresh':
+      return (
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 18 18"
+          fill="none"
+          aria-hidden="true"
+          className={cls}
+        >
+          <path
+            d="M15 9A6 6 0 1 1 9 3h3.5"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          />
+          <path
+            d="M12.5 3l.5 3 3-.5"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    default:
+      return (
+        <span aria-hidden="true" className={cls}>
+          •
+        </span>
+      );
+  }
+}
 
-const navStyle: React.CSSProperties = {
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 'var(--sv-space-1)',
-  padding: 'var(--sv-space-2)',
-  flex: 1,
-};
-
-const navItemStyle = (active: boolean): React.CSSProperties => ({
-  display: 'flex',
-  alignItems: 'center',
-  gap: 'var(--sv-space-3)',
-  padding: 'var(--sv-space-2) var(--sv-space-3)',
-  borderRadius: 'var(--sv-radius-sm)',
-  border: 'none',
-  cursor: 'pointer',
-  fontFamily: 'var(--sv-font-family)',
-  fontSize: 'var(--sv-font-size-md)',
-  color: active ? 'var(--sv-accent)' : 'var(--sv-text-secondary)',
-  background: active ? 'var(--sv-accent-subtle)' : 'transparent',
-  fontWeight: active ? 600 : 400,
-  textAlign: 'left' as const,
-  whiteSpace: 'nowrap' as const,
-  overflow: 'hidden',
-  transition: `background var(--sv-duration-fast), color var(--sv-duration-fast)`,
-  minHeight: '36px',
-});
-
-const navIconStyle: React.CSSProperties = {
-  fontSize: 'var(--sv-font-size-lg)',
-  flexShrink: 0,
-  width: '20px',
-  textAlign: 'center',
-};
-
-const toggleButtonStyle: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  padding: 'var(--sv-space-2)',
-  margin: 'var(--sv-space-2)',
-  border: 'none',
-  background: 'transparent',
-  cursor: 'pointer',
-  color: 'var(--sv-text-secondary)',
-  borderRadius: 'var(--sv-radius-sm)',
-  fontSize: 'var(--sv-font-size-md)',
-  fontFamily: 'var(--sv-font-family)',
-  minHeight: '32px',
-};
-
-const statusStyle: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: 'var(--sv-space-2)',
-  padding: 'var(--sv-space-3)',
-  borderTop: '1px solid var(--sv-border-subtle)',
-  fontSize: 'var(--sv-font-size-xs)',
-  color: 'var(--sv-text-muted)',
-  whiteSpace: 'nowrap',
-  overflow: 'hidden',
-};
-
-const statusDotStyle: React.CSSProperties = {
-  width: '8px',
-  height: '8px',
-  borderRadius: '50%',
-  background: 'var(--sv-status-success)',
-  flexShrink: 0,
-};
+/** Chevron icon for collapse toggle */
+function ChevronIcon({ right }: { right: boolean }): React.JSX.Element {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+      style={{
+        transform: right ? 'rotate(0deg)' : 'rotate(180deg)',
+        transition: 'transform var(--sv-duration-normal) var(--sv-ease-standard)',
+      }}
+    >
+      <path
+        d="M6 4l4 4-4 4"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
 
 export function Sidebar({
   collapsed,
@@ -117,9 +276,9 @@ export function Sidebar({
   activePage = 'dashboard',
   onNavigate,
 }: SidebarProps): React.JSX.Element {
+  const { t } = useTranslation();
   const [autoCollapsed, setAutoCollapsed] = useState(false);
 
-  // Auto-collapse sidebar when window is narrow
   useEffect(() => {
     const mq = window.matchMedia(`(max-width: ${AUTO_COLLAPSE_WIDTH - 1}px)`);
     const handleChange = (e: MediaQueryListEvent | MediaQueryList): void => {
@@ -128,11 +287,9 @@ export function Sidebar({
         onToggle();
       }
     };
-    // Check on mount
     handleChange(mq);
     mq.addEventListener('change', handleChange);
     return () => mq.removeEventListener('change', handleChange);
-    // We intentionally only run on mount/unmount — collapsed/onToggle are stable
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -141,7 +298,6 @@ export function Sidebar({
   const handleKeyboardShortcut = useCallback(
     (e: KeyboardEvent) => {
       if (!e.ctrlKey) return;
-
       const item = NAV_ITEMS.find((nav) => nav.shortcutKey === e.key);
       if (item && onNavigate) {
         e.preventDefault();
@@ -158,44 +314,81 @@ export function Sidebar({
 
   return (
     <aside
-      style={sidebarStyle(isCollapsed)}
-      aria-label="Sidebar"
+      className={`sv-sidebar${isCollapsed ? ' sv-sidebar--collapsed' : ''}`}
+      aria-label={t('common.sidebar')}
       data-testid="sidebar"
     >
-      <nav style={navStyle} aria-label="Main navigation">
-        {NAV_ITEMS.map((item) => (
-          <button
-            key={item.id}
-            style={navItemStyle(activePage === item.id)}
-            onClick={() => onNavigate?.(item.id)}
-            aria-current={activePage === item.id ? 'page' : undefined}
-            title={isCollapsed ? `${item.label} (Ctrl+${item.shortcutKey})` : undefined}
-            type="button"
-          >
-            <span aria-hidden="true" style={navIconStyle}>
-              {item.icon}
-            </span>
-            {!isCollapsed && <span>{item.label}</span>}
-            {isCollapsed && <span className="sr-only">{item.label}</span>}
-          </button>
-        ))}
-      </nav>
-
-      <div style={statusStyle} role="status" aria-label="Service status">
-        <span style={statusDotStyle} aria-hidden="true" />
-        {!isCollapsed && <span>Service running</span>}
-        {isCollapsed && <span className="sr-only">Service running</span>}
+      {/* App brand */}
+      <div className="sv-sidebar__brand" aria-hidden={isCollapsed}>
+        <div className="sv-sidebar__brand-icon" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 22 22" fill="none">
+            <rect x="1" y="1" width="20" height="20" rx="5" fill="var(--sv-accent)" />
+            <path
+              d="M7 11l3 3 5-6"
+              stroke="white"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </div>
+        {!isCollapsed && <span className="sv-sidebar__brand-name">SyncVault</span>}
       </div>
 
+      {/* Navigation */}
+      <nav className="sv-sidebar__nav" aria-label={t('common.mainNavigation')}>
+        {NAV_ITEMS.map((item) => {
+          const isActive = activePage === item.id;
+          const label = t(item.labelKey);
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className={`sv-sidebar__nav-item${isActive ? ' sv-sidebar__nav-item--active' : ''}`}
+              onClick={() => onNavigate?.(item.id)}
+              aria-current={isActive ? 'page' : undefined}
+              title={
+                isCollapsed ? `${label} (Ctrl+${item.shortcutKey})` : `Ctrl+${item.shortcutKey}`
+              }
+            >
+              <NavIcon name={item.icon} className="sv-sidebar__nav-icon" />
+              {!isCollapsed && <span className="sv-sidebar__nav-label">{label}</span>}
+              {isCollapsed && <span className="sv-sr-only">{label}</span>}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Spacer */}
+      <div className="sv-sidebar__spacer" />
+
+      {/* Service status indicator — icon + text (WCAG: never color alone) */}
+      <div className="sv-sidebar__status" role="status" aria-label={t('common.serviceStatus')}>
+        <span
+          className="sv-sidebar__status-dot sv-sidebar__status-dot--running"
+          aria-hidden="true"
+        />
+        {!isCollapsed && (
+          <span className="sv-sidebar__status-text">{t('common.serviceRunning')}</span>
+        )}
+        {isCollapsed && <span className="sv-sr-only">{t('common.serviceRunning')}</span>}
+      </div>
+
+      {/* Collapse toggle */}
       <button
-        style={toggleButtonStyle}
+        type="button"
+        className="sv-sidebar__toggle"
         onClick={onToggle}
         aria-expanded={!isCollapsed}
-        aria-label={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-        type="button"
+        aria-label={isCollapsed ? t('common.expandSidebar') : t('common.collapseSidebar')}
         data-testid="sidebar-toggle"
       >
-        {isCollapsed ? '\u25B6' : '\u25C0'}
+        <ChevronIcon right={isCollapsed} />
+        {!isCollapsed && (
+          <span className="sv-sidebar__toggle-label" aria-hidden="true">
+            {t('common.collapse')}
+          </span>
+        )}
       </button>
     </aside>
   );
