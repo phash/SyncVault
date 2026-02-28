@@ -12,6 +12,7 @@ import { PhotoOrganizer } from '@syncvault/core';
 interface PlanBody {
   sourceDir: string;
   pattern: string;
+  destDir?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -25,7 +26,7 @@ export default function photoRoutes(app: FastifyInstance): void {
   app.post<{ Body: PlanBody }>(
     '/photo-sync/plan',
     async (request: FastifyRequest<{ Body: PlanBody }>, reply: FastifyReply) => {
-      const { sourceDir, pattern } = request.body ?? {};
+      const { sourceDir, pattern, destDir } = request.body ?? {};
 
       if (!sourceDir || typeof sourceDir !== 'string') {
         return reply.status(400).send({ error: 'sourceDir is required' });
@@ -38,7 +39,7 @@ export default function photoRoutes(app: FastifyInstance): void {
       const organizer = new PhotoOrganizer();
 
       try {
-        const plan = await organizer.organize(sourceDir, pattern);
+        const plan = await organizer.organize(sourceDir, pattern, destDir);
         return reply.status(200).send({ data: plan });
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);

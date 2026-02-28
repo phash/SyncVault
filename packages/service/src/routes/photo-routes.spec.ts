@@ -59,7 +59,11 @@ describe('photo-routes', () => {
       expect(res.statusCode).toBe(200);
       const body = res.json<{ data: typeof plan }>();
       expect(body.data).toEqual(plan);
-      expect(mockOrganize).toHaveBeenCalledWith('C:\\photos', '{year}/{month}/{filename}');
+      expect(mockOrganize).toHaveBeenCalledWith(
+        'C:\\photos',
+        '{year}/{month}/{filename}',
+        undefined,
+      );
     });
 
     it('should return 400 when sourceDir is missing', async () => {
@@ -115,6 +119,27 @@ describe('photo-routes', () => {
       expect(body.data.moves).toHaveLength(0);
       expect(body.data.duplicates).toHaveLength(0);
       expect(body.data.noExif).toHaveLength(0);
+    });
+
+    it('should pass destDir to organizer when provided', async () => {
+      mockOrganize.mockResolvedValueOnce({ moves: [], duplicates: [], noExif: [] });
+
+      const app = await buildApp();
+      await app.inject({
+        method: 'POST',
+        url: '/api/photo-sync/plan',
+        payload: {
+          sourceDir: 'C:\\photos',
+          pattern: '{year}/{month}/{filename}',
+          destDir: 'D:\\sorted',
+        },
+      });
+
+      expect(mockOrganize).toHaveBeenCalledWith(
+        'C:\\photos',
+        '{year}/{month}/{filename}',
+        'D:\\sorted',
+      );
     });
 
     it('should handle plan with duplicates and noExif entries', async () => {

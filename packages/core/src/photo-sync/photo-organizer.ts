@@ -34,15 +34,7 @@ export interface OrganizePlan {
 
 // ── Constants ───────────────────────────────────────────────────────────────
 
-const IMAGE_EXTENSIONS = new Set([
-  '.jpg',
-  '.jpeg',
-  '.png',
-  '.heic',
-  '.raw',
-  '.cr2',
-  '.nef',
-]);
+const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.heic', '.raw', '.cr2', '.nef']);
 
 // ── PhotoOrganizer ──────────────────────────────────────────────────────────
 
@@ -69,7 +61,7 @@ export class PhotoOrganizer {
    * @returns An {@link OrganizePlan} describing the proposed moves, duplicates,
    *   and files without EXIF dates.
    */
-  async organize(sourceDir: string, pattern: string): Promise<OrganizePlan> {
+  async organize(sourceDir: string, pattern: string, destDir?: string): Promise<OrganizePlan> {
     const moves: MoveEntry[] = [];
     const duplicates: DuplicateEntry[] = [];
     const noExif: string[] = [];
@@ -108,12 +100,13 @@ export class PhotoOrganizer {
 
       // Parse the EXIF date ("2024:03:15 14:30:45")
       const parsed = this.parseExifDate(exif.dateTimeOriginal);
-      const destination = this.applyPattern(pattern, {
+      const relPath = this.applyPattern(pattern, {
         year: parsed.year,
         month: parsed.month,
         day: parsed.day,
         filename: entry.name,
       });
+      const destination = destDir ? join(destDir, relPath) : relPath;
 
       moves.push({ from: filePath, to: destination });
     }

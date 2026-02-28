@@ -18,9 +18,7 @@ import type { OrganizePlan } from '@syncvault/core';
 function Wrapper({ children }: { children: ReactNode }) {
   return (
     <I18nextProvider i18n={i18n}>
-      <NavigationProvider initialPage="photo-sync">
-        {children}
-      </NavigationProvider>
+      <NavigationProvider initialPage="photo-sync">{children}</NavigationProvider>
     </I18nextProvider>
   );
 }
@@ -34,9 +32,7 @@ const samplePlan: OrganizePlan = {
     { from: 'C:\\Photos\\img1.jpg', to: 'C:\\Sorted\\2024\\01\\img1.jpg' },
     { from: 'C:\\Photos\\img2.jpg', to: 'C:\\Sorted\\2024\\02\\img2.jpg' },
   ],
-  duplicates: [
-    { file: 'C:\\Photos\\copy.jpg', existingFile: 'C:\\Photos\\original.jpg' },
-  ],
+  duplicates: [{ file: 'C:\\Photos\\copy.jpg', existingFile: 'C:\\Photos\\original.jpg' }],
   noExif: ['C:\\Photos\\screenshot.png'],
 };
 
@@ -108,12 +104,68 @@ describe('PhotoSyncPage', () => {
     expect(btn).toBeDisabled();
   });
 
+  it('should render dest dir input and browse buttons', () => {
+    render(<PhotoSyncPage />, { wrapper: Wrapper });
+    expect(screen.getByTestId('photo-dest-input')).toBeInTheDocument();
+    expect(screen.getByTestId('photo-source-browse')).toBeInTheDocument();
+    expect(screen.getByTestId('photo-dest-browse')).toBeInTheDocument();
+  });
+
   it('should enable the scan button when source dir is filled', () => {
     render(<PhotoSyncPage />, { wrapper: Wrapper });
     fireEvent.change(screen.getByTestId('photo-source-input'), {
       target: { value: 'C:\\Photos' },
     });
     expect(screen.getByTestId('scan-button')).not.toBeDisabled();
+  });
+
+  it('should set sourceDir from directory dialog on browse click', async () => {
+    const openDirectory = vi.fn().mockResolvedValue('C:\\NewSource');
+    vi.stubGlobal('syncvault', { dialog: { openDirectory } });
+
+    render(<PhotoSyncPage />, { wrapper: Wrapper });
+    fireEvent.click(screen.getByTestId('photo-source-browse'));
+
+    await waitFor(() => {
+      const input = screen.getByTestId<HTMLInputElement>('photo-source-input');
+      expect(input.value).toBe('C:\\NewSource');
+    });
+  });
+
+  it('should set destDir from directory dialog on dest browse click', async () => {
+    const openDirectory = vi.fn().mockResolvedValue('D:\\Sorted');
+    vi.stubGlobal('syncvault', { dialog: { openDirectory } });
+
+    render(<PhotoSyncPage />, { wrapper: Wrapper });
+    fireEvent.click(screen.getByTestId('photo-dest-browse'));
+
+    await waitFor(() => {
+      const input = screen.getByTestId<HTMLInputElement>('photo-dest-input');
+      expect(input.value).toBe('D:\\Sorted');
+    });
+  });
+
+  it('should pass destDir to API when provided', async () => {
+    const mockFetch = createPlanFetch();
+    vi.stubGlobal('fetch', mockFetch);
+
+    render(<PhotoSyncPage />, { wrapper: Wrapper });
+    fireEvent.change(screen.getByTestId('photo-source-input'), {
+      target: { value: 'C:\\Photos' },
+    });
+    fireEvent.change(screen.getByTestId('photo-dest-input'), {
+      target: { value: 'D:\\Sorted' },
+    });
+    fireEvent.click(screen.getByTestId('scan-button'));
+
+    await waitFor(() => {
+      const body = JSON.parse((mockFetch.mock.calls[0] as [string, { body: string }])[1].body) as {
+        sourceDir: string;
+        pattern: string;
+        destDir?: string;
+      };
+      expect(body.destDir).toBe('D:\\Sorted');
+    });
   });
 
   // ── Scanning ─────────────────────────────────────────────────────────────

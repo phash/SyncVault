@@ -110,10 +110,7 @@ describe('PhotoOrganizer', () => {
     });
 
     it('should skip directories when scanning', async () => {
-      mockReaddir.mockResolvedValue([
-        makeDirent('photo1.jpg'),
-        makeDirent('subfolder', true),
-      ]);
+      mockReaddir.mockResolvedValue([makeDirent('photo1.jpg'), makeDirent('subfolder', true)]);
 
       mockExifReadFn.mockResolvedValue(makeExifData());
 
@@ -126,18 +123,11 @@ describe('PhotoOrganizer', () => {
 
   describe('organize with EXIF dates', () => {
     it('should generate moves based on EXIF date and pattern', async () => {
-      mockReaddir.mockResolvedValue([
-        makeDirent('IMG_001.jpg'),
-      ]);
+      mockReaddir.mockResolvedValue([makeDirent('IMG_001.jpg')]);
 
-      mockExifReadFn.mockResolvedValue(
-        makeExifData({ dateTimeOriginal: '2024:03:15 14:30:45' }),
-      );
+      mockExifReadFn.mockResolvedValue(makeExifData({ dateTimeOriginal: '2024:03:15 14:30:45' }));
 
-      const plan = await organizer.organize(
-        '/photos/source',
-        '{year}/{month}/{filename}',
-      );
+      const plan = await organizer.organize('/photos/source', '{year}/{month}/{filename}');
 
       expect(plan.moves).toHaveLength(1);
       expect(plan.moves[0]).toEqual({
@@ -147,18 +137,11 @@ describe('PhotoOrganizer', () => {
     });
 
     it('should handle {year}/{month}/{day}/{filename} pattern', async () => {
-      mockReaddir.mockResolvedValue([
-        makeDirent('sunset.jpeg'),
-      ]);
+      mockReaddir.mockResolvedValue([makeDirent('sunset.jpeg')]);
 
-      mockExifReadFn.mockResolvedValue(
-        makeExifData({ dateTimeOriginal: '2023:12:25 18:00:00' }),
-      );
+      mockExifReadFn.mockResolvedValue(makeExifData({ dateTimeOriginal: '2023:12:25 18:00:00' }));
 
-      const plan = await organizer.organize(
-        '/photos/source',
-        '{year}/{month}/{day}/{filename}',
-      );
+      const plan = await organizer.organize('/photos/source', '{year}/{month}/{day}/{filename}');
 
       expect(plan.moves).toHaveLength(1);
       expect(plan.moves[0]).toEqual({
@@ -168,18 +151,11 @@ describe('PhotoOrganizer', () => {
     });
 
     it('should handle {year}-{month}/{filename} pattern', async () => {
-      mockReaddir.mockResolvedValue([
-        makeDirent('beach.heic'),
-      ]);
+      mockReaddir.mockResolvedValue([makeDirent('beach.heic')]);
 
-      mockExifReadFn.mockResolvedValue(
-        makeExifData({ dateTimeOriginal: '2024:07:04 12:00:00' }),
-      );
+      mockExifReadFn.mockResolvedValue(makeExifData({ dateTimeOriginal: '2024:07:04 12:00:00' }));
 
-      const plan = await organizer.organize(
-        '/photos/source',
-        '{year}-{month}/{filename}',
-      );
+      const plan = await organizer.organize('/photos/source', '{year}-{month}/{filename}');
 
       expect(plan.moves).toHaveLength(1);
       expect(plan.moves[0]).toEqual({
@@ -191,18 +167,11 @@ describe('PhotoOrganizer', () => {
 
   describe('files without EXIF dates', () => {
     it('should add files without EXIF date to noExif list', async () => {
-      mockReaddir.mockResolvedValue([
-        makeDirent('screenshot.png'),
-      ]);
+      mockReaddir.mockResolvedValue([makeDirent('screenshot.png')]);
 
-      mockExifReadFn.mockResolvedValue(
-        makeExifData({ dateTimeOriginal: undefined }),
-      );
+      mockExifReadFn.mockResolvedValue(makeExifData({ dateTimeOriginal: undefined }));
 
-      const plan = await organizer.organize(
-        '/photos/source',
-        '{year}/{month}/{filename}',
-      );
+      const plan = await organizer.organize('/photos/source', '{year}/{month}/{filename}');
 
       expect(plan.moves).toHaveLength(0);
       expect(plan.noExif).toContain(join('/photos/source', 'screenshot.png'));
@@ -218,10 +187,7 @@ describe('PhotoOrganizer', () => {
         .mockResolvedValueOnce(makeExifData({ dateTimeOriginal: '2024:01:01 00:00:00' }))
         .mockResolvedValueOnce(makeExifData({ dateTimeOriginal: undefined }));
 
-      const plan = await organizer.organize(
-        '/photos/source',
-        '{year}/{month}/{filename}',
-      );
+      const plan = await organizer.organize('/photos/source', '{year}/{month}/{filename}');
 
       expect(plan.moves).toHaveLength(1);
       expect(plan.noExif).toHaveLength(1);
@@ -231,22 +197,14 @@ describe('PhotoOrganizer', () => {
 
   describe('duplicate detection', () => {
     it('should detect duplicate files by SHA-256 hash', async () => {
-      mockReaddir.mockResolvedValue([
-        makeDirent('photo_a.jpg'),
-        makeDirent('photo_b.jpg'),
-      ]);
+      mockReaddir.mockResolvedValue([makeDirent('photo_a.jpg'), makeDirent('photo_b.jpg')]);
 
-      mockExifReadFn.mockResolvedValue(
-        makeExifData({ dateTimeOriginal: '2024:06:15 10:00:00' }),
-      );
+      mockExifReadFn.mockResolvedValue(makeExifData({ dateTimeOriginal: '2024:06:15 10:00:00' }));
 
       // Both files produce the same hash
       mockDigest.mockReturnValue('same-hash-value');
 
-      const plan = await organizer.organize(
-        '/photos/source',
-        '{year}/{month}/{filename}',
-      );
+      const plan = await organizer.organize('/photos/source', '{year}/{month}/{filename}');
 
       // First file goes to moves, second is a duplicate
       expect(plan.moves).toHaveLength(1);
@@ -258,37 +216,23 @@ describe('PhotoOrganizer', () => {
     });
 
     it('should not flag unique files as duplicates', async () => {
-      mockReaddir.mockResolvedValue([
-        makeDirent('photo_a.jpg'),
-        makeDirent('photo_b.jpg'),
-      ]);
+      mockReaddir.mockResolvedValue([makeDirent('photo_a.jpg'), makeDirent('photo_b.jpg')]);
 
-      mockExifReadFn.mockResolvedValue(
-        makeExifData({ dateTimeOriginal: '2024:06:15 10:00:00' }),
-      );
+      mockExifReadFn.mockResolvedValue(makeExifData({ dateTimeOriginal: '2024:06:15 10:00:00' }));
 
       // Different hashes
-      mockDigest
-        .mockReturnValueOnce('hash-1')
-        .mockReturnValueOnce('hash-2');
+      mockDigest.mockReturnValueOnce('hash-1').mockReturnValueOnce('hash-2');
 
-      const plan = await organizer.organize(
-        '/photos/source',
-        '{year}/{month}/{filename}',
-      );
+      const plan = await organizer.organize('/photos/source', '{year}/{month}/{filename}');
 
       expect(plan.moves).toHaveLength(2);
       expect(plan.duplicates).toHaveLength(0);
     });
 
     it('should use SHA-256 algorithm for hashing', async () => {
-      mockReaddir.mockResolvedValue([
-        makeDirent('photo.jpg'),
-      ]);
+      mockReaddir.mockResolvedValue([makeDirent('photo.jpg')]);
 
-      mockExifReadFn.mockResolvedValue(
-        makeExifData({ dateTimeOriginal: '2024:01:01 00:00:00' }),
-      );
+      mockExifReadFn.mockResolvedValue(makeExifData({ dateTimeOriginal: '2024:01:01 00:00:00' }));
 
       await organizer.organize('/photos/source', '{year}/{month}/{filename}');
 
@@ -300,10 +244,7 @@ describe('PhotoOrganizer', () => {
     it('should return a complete OrganizePlan object', async () => {
       mockReaddir.mockResolvedValue([]);
 
-      const plan = await organizer.organize(
-        '/photos/source',
-        '{year}/{month}/{filename}',
-      );
+      const plan = await organizer.organize('/photos/source', '{year}/{month}/{filename}');
 
       expect(plan).toEqual<OrganizePlan>({
         moves: [],
@@ -314,8 +255,8 @@ describe('PhotoOrganizer', () => {
 
     it('should handle a mix of moves, duplicates, and noExif files', async () => {
       mockReaddir.mockResolvedValue([
-        makeDirent('photo1.jpg'),    // has EXIF, unique
-        makeDirent('photo2.jpg'),    // has EXIF, duplicate of photo1
+        makeDirent('photo1.jpg'), // has EXIF, unique
+        makeDirent('photo2.jpg'), // has EXIF, duplicate of photo1
         makeDirent('screenshot.png'), // no EXIF
       ]);
 
@@ -325,18 +266,40 @@ describe('PhotoOrganizer', () => {
         .mockResolvedValueOnce(makeExifData({ dateTimeOriginal: undefined }));
 
       // photo1 and photo2 have same hash
-      mockDigest
-        .mockReturnValueOnce('same-hash')
-        .mockReturnValueOnce('same-hash');
+      mockDigest.mockReturnValueOnce('same-hash').mockReturnValueOnce('same-hash');
 
-      const plan = await organizer.organize(
-        '/photos/source',
-        '{year}/{month}/{filename}',
-      );
+      const plan = await organizer.organize('/photos/source', '{year}/{month}/{filename}');
 
       expect(plan.moves).toHaveLength(1);
       expect(plan.duplicates).toHaveLength(1);
       expect(plan.noExif).toHaveLength(1);
+    });
+  });
+
+  describe('destDir parameter', () => {
+    it('should prefix destination with destDir when provided', async () => {
+      mockReaddir.mockResolvedValue([makeDirent('IMG_001.jpg')]);
+      mockExifReadFn.mockResolvedValue(makeExifData({ dateTimeOriginal: '2024:03:15 14:30:45' }));
+
+      const plan = await organizer.organize(
+        '/photos/source',
+        '{year}/{month}/{filename}',
+        '/photos/dest',
+      );
+
+      expect(plan.moves[0]).toEqual({
+        from: join('/photos/source', 'IMG_001.jpg'),
+        to: join('/photos/dest', '2024/03/IMG_001.jpg'),
+      });
+    });
+
+    it('should use relative paths when destDir is not provided', async () => {
+      mockReaddir.mockResolvedValue([makeDirent('IMG_001.jpg')]);
+      mockExifReadFn.mockResolvedValue(makeExifData({ dateTimeOriginal: '2024:03:15 14:30:45' }));
+
+      const plan = await organizer.organize('/photos/source', '{year}/{month}/{filename}');
+
+      expect(plan.moves[0]?.to).toBe('2024/03/IMG_001.jpg');
     });
   });
 

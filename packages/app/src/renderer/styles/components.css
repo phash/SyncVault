@@ -660,6 +660,24 @@
   flex: 1;
 }
 
+.sv-input-with-browse {
+  display: flex;
+  gap: var(--sv-space-2);
+  align-items: center;
+}
+
+.sv-input-with-browse .sv-input {
+  flex: 1;
+}
+
+.sv-input-with-browse__btn {
+  flex-shrink: 0;
+  padding: var(--sv-space-2) var(--sv-space-3);
+  border: 1px solid var(--sv-border-default);
+  border-radius: var(--sv-radius-sm);
+  font-size: var(--sv-font-size-sm);
+}
+
 .sv-select {
   padding: var(--sv-space-2) var(--sv-space-3);
   border: 1px solid var(--sv-border-default);

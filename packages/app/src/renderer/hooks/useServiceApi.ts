@@ -135,7 +135,11 @@ export interface ServiceApi {
   /** Restore a single undo item by ID. */
   restoreUndoItem: (id: string) => Promise<void>;
   /** Fetch a photo organize plan for a source directory. */
-  fetchPhotoSyncPlan: (sourceDir: string, pattern: string) => Promise<OrganizePlan>;
+  fetchPhotoSyncPlan: (
+    sourceDir: string,
+    pattern: string,
+    destDir?: string,
+  ) => Promise<OrganizePlan>;
   /** Fetch all workflows. */
   fetchWorkflows: () => Promise<Workflow[]>;
   /** Create a new workflow. */
@@ -261,10 +265,10 @@ export function useServiceApi(): ServiceApi {
   // -- Photo Sync -----------------------------------------------------------
 
   const fetchPhotoSyncPlan = useCallback(
-    (sourceDir: string, pattern: string): Promise<OrganizePlan> => {
+    (sourceDir: string, pattern: string, destDir?: string): Promise<OrganizePlan> => {
       return request<OrganizePlan>('/api/photo-sync/plan', {
         method: 'POST',
-        body: JSON.stringify({ sourceDir, pattern }),
+        body: JSON.stringify({ sourceDir, pattern, ...(destDir ? { destDir } : {}) }),
       });
     },
     [],

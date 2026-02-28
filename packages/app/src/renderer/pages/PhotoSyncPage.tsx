@@ -16,6 +16,7 @@ export function PhotoSyncPage(): React.JSX.Element {
   const api = useServiceApi();
 
   const [sourceDir, setSourceDir] = useState('');
+  const [destDir, setDestDir] = useState('');
   const [pattern, setPattern] = useState('{year}/{month}/{filename}');
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -24,13 +25,39 @@ export function PhotoSyncPage(): React.JSX.Element {
 
   const canScan = sourceDir.trim().length > 0 && pattern.trim().length > 0 && !scanning;
 
+  const handleBrowseSource = useCallback(() => {
+    window.syncvault.dialog
+      .openDirectory()
+      .then((dir) => {
+        if (dir !== null) setSourceDir(dir);
+      })
+      .catch((err: unknown) => {
+        console.error('[PhotoSyncPage] openDirectory failed:', err);
+      });
+  }, []);
+
+  const handleBrowseDest = useCallback(() => {
+    window.syncvault.dialog
+      .openDirectory()
+      .then((dir) => {
+        if (dir !== null) setDestDir(dir);
+      })
+      .catch((err: unknown) => {
+        console.error('[PhotoSyncPage] openDirectory failed:', err);
+      });
+  }, []);
+
   const handleScan = useCallback(async () => {
     if (!canScan) return;
     setScanning(true);
     setError(null);
     setPlan(null);
     try {
-      const result = await api.fetchPhotoSyncPlan(sourceDir.trim(), pattern.trim());
+      const result = await api.fetchPhotoSyncPlan(
+        sourceDir.trim(),
+        pattern.trim(),
+        destDir.trim() || undefined,
+      );
       setPlan(result);
       setActiveTab('moves');
     } catch (err: unknown) {
@@ -38,7 +65,7 @@ export function PhotoSyncPage(): React.JSX.Element {
     } finally {
       setScanning(false);
     }
-  }, [api, canScan, sourceDir, pattern]);
+  }, [api, canScan, sourceDir, destDir, pattern]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -92,19 +119,60 @@ export function PhotoSyncPage(): React.JSX.Element {
           <label htmlFor="photo-source-dir" className="sv-label">
             {t('photoSync.sourceDir')}
           </label>
-          <input
-            id="photo-source-dir"
-            type="text"
-            value={sourceDir}
-            onChange={(e) => setSourceDir(e.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder={t('photoSync.sourceDirPlaceholder')}
-            className="sv-input"
-            aria-describedby="photo-source-hint"
-            data-testid="photo-source-input"
-          />
+          <div className="sv-input-with-browse">
+            <input
+              id="photo-source-dir"
+              type="text"
+              value={sourceDir}
+              onChange={(e) => setSourceDir(e.target.value)}
+              onKeyDown={handleKeyDown}
+              placeholder={t('photoSync.sourceDirPlaceholder')}
+              className="sv-input"
+              aria-describedby="photo-source-hint"
+              data-testid="photo-source-input"
+            />
+            <button
+              type="button"
+              className="sv-btn sv-btn--ghost sv-input-with-browse__btn"
+              aria-label={t('photoSync.browse')}
+              onClick={handleBrowseSource}
+              data-testid="photo-source-browse"
+            >
+              {t('photoSync.browse')}
+            </button>
+          </div>
           <span id="photo-source-hint" className="sv-help-text">
             {t('photoSync.sourceDirHint')}
+          </span>
+        </div>
+
+        <div className="sv-form-group">
+          <label htmlFor="photo-dest-dir" className="sv-label">
+            {t('photoSync.destDir')}
+          </label>
+          <div className="sv-input-with-browse">
+            <input
+              id="photo-dest-dir"
+              type="text"
+              value={destDir}
+              onChange={(e) => setDestDir(e.target.value)}
+              placeholder={t('photoSync.destDirPlaceholder')}
+              className="sv-input"
+              aria-describedby="photo-dest-hint"
+              data-testid="photo-dest-input"
+            />
+            <button
+              type="button"
+              className="sv-btn sv-btn--ghost sv-input-with-browse__btn"
+              aria-label={t('photoSync.browse')}
+              onClick={handleBrowseDest}
+              data-testid="photo-dest-browse"
+            >
+              {t('photoSync.browse')}
+            </button>
+          </div>
+          <span id="photo-dest-hint" className="sv-help-text">
+            {t('photoSync.destDirHint')}
           </span>
         </div>
 
