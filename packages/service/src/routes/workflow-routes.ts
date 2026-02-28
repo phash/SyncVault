@@ -22,6 +22,7 @@ const WorkflowStepSchema = z.object({
     'delete',
     'delete-condition',
     'pack',
+    'compare',
     'filter',
     'destination',
   ]),

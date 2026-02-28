@@ -33,29 +33,18 @@ export function PipelineEdge({
 
   // Color-code edges by condition
   const strokeColor =
-    condition === 'on-success'
-      ? '#22c55e'
-      : condition === 'on-failure'
-        ? '#ef4444'
-        : 'var(--sv-edge-color, #4f46e5)';
-
-  const gradientId = `edge-gradient-${id}`;
+    condition === 'on-success' ? '#22c55e' : condition === 'on-failure' ? '#ef4444' : '#6d28d9';
 
   return (
     <>
-      <defs>
-        <linearGradient id={gradientId} x1="0%" y1="0%" x2="100%" y2="0%">
-          <stop offset="0%" stopColor="var(--sv-accent)" stopOpacity="0.6" />
-          <stop offset="100%" stopColor={strokeColor} stopOpacity="1" />
-        </linearGradient>
-      </defs>
       <BaseEdge
         id={id}
         path={edgePath}
         style={{
-          stroke: `url(#${gradientId})`,
+          stroke: strokeColor,
           strokeWidth: selected ? 3 : 2,
-          filter: selected ? 'drop-shadow(0 0 4px var(--sv-accent))' : undefined,
+          opacity: selected ? 1 : 0.75,
+          filter: selected ? `drop-shadow(0 0 4px ${strokeColor})` : undefined,
         }}
       />
       {/* Animated flow dot */}

@@ -113,6 +113,57 @@ function NodeIcon({ name }: { name: string }): React.JSX.Element {
           />
         </svg>
       );
+    case 'compare':
+      return (
+        <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path d="M4 4h5v12H4z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+          <path d="M11 4h5v12h-5z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+          <path d="M9 10h2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
+      );
+    case 'archive':
+      return (
+        <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <rect x="3" y="4" width="14" height="3" rx="1" stroke="currentColor" strokeWidth="1.5" />
+          <path d="M4 7v8a1 1 0 001 1h10a1 1 0 001-1V7" stroke="currentColor" strokeWidth="1.5" />
+          <path d="M8 11h4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
+      );
+    case 'copy':
+      return (
+        <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <rect x="7" y="3" width="10" height="12" rx="1" stroke="currentColor" strokeWidth="1.5" />
+          <path
+            d="M4 6H3a1 1 0 00-1 1v10a1 1 0 001 1h10a1 1 0 001-1v-1"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+        </svg>
+      );
+    case 'move':
+      return (
+        <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path
+            d="M4 10h12M12 6l4 4-4 4"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case 'trash':
+      return (
+        <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path
+            d="M3 6h14M8 6V4h4v2M5 6l1 11h8l1-11"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
     default:
       return (
         <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">

@@ -16,6 +16,7 @@ export type WorkflowStepType =
   | 'delete'
   | 'delete-condition'
   | 'pack'
+  | 'compare'
   | 'filter'
   | 'destination';
 

@@ -68,25 +68,31 @@ describe('PipelineEdge', () => {
     expect(container).toBeInTheDocument();
   });
 
-  it('renders a linearGradient with the edge id', () => {
-    const { container } = render(
-      <svg>
-        <PipelineEdge {...makeEdgeProps()} />
-      </svg>,
-    );
-    const gradient = container.querySelector('linearGradient');
-    expect(gradient).toBeInTheDocument();
-    expect(gradient?.id).toBe('edge-gradient-edge-1');
-  });
-
-  it('renders BaseEdge with gradient stroke', () => {
+  it('renders BaseEdge with a solid stroke color', () => {
     render(
       <svg>
         <PipelineEdge {...makeEdgeProps()} />
       </svg>,
     );
-    const baseEdge = document.querySelector('[data-testid="base-edge-edge-1"]');
+    const baseEdge = document.querySelector('[data-testid="base-edge-edge-1"]') as HTMLElement;
     expect(baseEdge).toBeInTheDocument();
+    // Solid stroke — no url() gradient reference
+    expect(baseEdge.style.stroke).not.toContain('url(');
+  });
+
+  it('uses green stroke for on-success condition', () => {
+    const props = {
+      ...makeEdgeProps(),
+      data: { condition: 'on-success' },
+    } as unknown as Parameters<typeof PipelineEdge>[0];
+    render(
+      <svg>
+        <PipelineEdge {...props} />
+      </svg>,
+    );
+    const baseEdge = document.querySelector('[data-testid="base-edge-edge-1"]') as HTMLElement;
+    // Browser normalises hex to rgb()
+    expect(baseEdge.style.stroke).toMatch(/22c55e|rgb\(34,\s*197,\s*94\)/);
   });
 
   it('applies thicker stroke when selected=true', () => {

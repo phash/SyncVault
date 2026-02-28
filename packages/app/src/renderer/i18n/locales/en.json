@@ -452,7 +452,13 @@
       "deleteConditionAction": "Conditional Delete",
       "deleteConditionActionDesc": "Delete files matching specified conditions.",
       "packAction": "Pack",
-      "packActionDesc": "Compress files into an archive."
+      "packActionDesc": "Compress files into an archive.",
+      "compareAction": "Compare",
+      "compareActionDesc": "Compare files between two locations and route based on result.",
+      "syncOneAction": "Sync (one-way)",
+      "syncOneActionDesc": "Mirror source to destination; delete orphaned destination files.",
+      "syncTwoAction": "Sync (two-way)",
+      "syncTwoActionDesc": "Bidirectional sync; resolve conflicts by strategy."
     },
     "config": {
       "path": "Path",
@@ -478,6 +484,9 @@
       "packFormatTarGz": "TAR.GZ",
       "packFormatTarBz2": "TAR.BZ2",
       "outputName": "Output filename",
+      "compareMode": "Comparison method",
+      "compareModeChecksum": "SHA-256 checksum",
+      "compareModeSizeMtime": "Size + modification time",
       "retry": "Retry on error",
       "retryCount": "Number of retries",
       "retryDelayMs": "Retry delay (ms)",

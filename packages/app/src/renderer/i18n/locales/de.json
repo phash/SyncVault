@@ -452,7 +452,13 @@
       "deleteConditionAction": "Bedingtes L\u00f6schen",
       "deleteConditionActionDesc": "Dateien nach Bedingungen l\u00f6schen.",
       "packAction": "Packen",
-      "packActionDesc": "Dateien in ein Archiv komprimieren."
+      "packActionDesc": "Dateien in ein Archiv komprimieren.",
+      "compareAction": "Vergleichen",
+      "compareActionDesc": "Dateien zwischen zwei Orten vergleichen und Ergebnis weiterleiten.",
+      "syncOneAction": "Sync (einweg)",
+      "syncOneActionDesc": "Quelle spiegeln; verwaiste Dateien im Ziel löschen.",
+      "syncTwoAction": "Sync (zweiweg)",
+      "syncTwoActionDesc": "Bidirektionaler Sync; Konflikte nach Strategie auflösen."
     },
     "config": {
       "path": "Pfad",
@@ -478,6 +484,9 @@
       "packFormatTarGz": "TAR.GZ",
       "packFormatTarBz2": "TAR.BZ2",
       "outputName": "Ausgabedateiname",
+      "compareMode": "Vergleichsmethode",
+      "compareModeChecksum": "SHA-256 Prüfsumme",
+      "compareModeSizeMtime": "Größe + Änderungsdatum",
       "retry": "Bei Fehler wiederholen",
       "retryCount": "Anzahl der Wiederholungen",
       "retryDelayMs": "Wiederholungsverz\u00f6gerung (ms)",
