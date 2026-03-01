@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next';
 import type { FileFilter, Job, JobOptions, Location, Trigger } from '@syncvault/core';
 import { ConflictStrategy, JobType, TriggerType } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
+import { SchedulePicker } from '../components/SchedulePicker.js';
 import { useNavigation } from '../context/NavigationContext.js';
 
 // ---------------------------------------------------------------------------
@@ -281,7 +282,10 @@ export function JobEditorPage({ jobId: propJobId }: JobEditorPageProps): React.J
       </h2>
 
       {/* ── Step Indicator ──────────────────────────────────────────── */}
-      <nav className="sv-step-indicator" aria-label={t('jobEditor.step', { current: step, total: TOTAL_STEPS })}>
+      <nav
+        className="sv-step-indicator"
+        aria-label={t('jobEditor.step', { current: step, total: TOTAL_STEPS })}
+      >
         <ol className="sv-step-indicator__list">
           {[1, 2, 3, 4, 5].map((s) => {
             const stepTitles = [
@@ -308,10 +312,12 @@ export function JobEditorPage({ jobId: propJobId }: JobEditorPageProps): React.J
       </nav>
 
       {/* ── Step Content ────────────────────────────────────────────── */}
-      <div className="sv-wizard-content" role="group" aria-label={t('jobEditor.step', { current: step, total: TOTAL_STEPS })}>
-        {step === 1 && (
-          <Step1JobType form={form} patch={patch} errors={errors} />
-        )}
+      <div
+        className="sv-wizard-content"
+        role="group"
+        aria-label={t('jobEditor.step', { current: step, total: TOTAL_STEPS })}
+      >
+        {step === 1 && <Step1JobType form={form} patch={patch} errors={errors} />}
         {step === 2 && (
           <Step2SourceDest
             form={form}
@@ -320,43 +326,27 @@ export function JobEditorPage({ jobId: propJobId }: JobEditorPageProps): React.J
             errors={errors}
           />
         )}
-        {step === 3 && (
-          <Step3Trigger form={form} setForm={setForm} errors={errors} />
-        )}
-        {step === 4 && (
-          <Step4Filters form={form} patch={patch} setForm={setForm} />
-        )}
+        {step === 3 && <Step3Trigger form={form} setForm={setForm} errors={errors} />}
+        {step === 4 && <Step4Filters form={form} patch={patch} setForm={setForm} />}
         {step === 5 && <Step5Summary form={form} />}
       </div>
 
       {/* ── Navigation Buttons ──────────────────────────────────────── */}
       <div className="sv-wizard-nav" role="navigation" aria-label="Wizard navigation">
         {/* TODO: replace with <Button> from design system */}
-        <button
-          type="button"
-          className="sv-btn sv-btn--secondary"
-          onClick={handleCancel}
-        >
+        <button type="button" className="sv-btn sv-btn--secondary" onClick={handleCancel}>
           {t('jobEditor.cancel')}
         </button>
 
         <div className="sv-wizard-nav__right">
           {step > 1 && (
-            <button
-              type="button"
-              className="sv-btn sv-btn--secondary"
-              onClick={handleBack}
-            >
+            <button type="button" className="sv-btn sv-btn--secondary" onClick={handleBack}>
               {t('jobEditor.back')}
             </button>
           )}
 
           {step < TOTAL_STEPS ? (
-            <button
-              type="button"
-              className="sv-btn sv-btn--primary"
-              onClick={handleNext}
-            >
+            <button type="button" className="sv-btn sv-btn--primary" onClick={handleNext}>
               {t('jobEditor.next')}
             </button>
           ) : (
@@ -394,9 +384,21 @@ function Step1JobType({ form, patch, errors }: Step1Props): React.JSX.Element {
   const { t } = useTranslation();
 
   const typeOptions: { value: JobType; label: string; desc: string }[] = [
-    { value: JobType.Backup, label: t('jobEditor.step1.backup'), desc: t('jobEditor.step1.backupDesc') },
-    { value: JobType.SyncOne, label: t('jobEditor.step1.syncOne'), desc: t('jobEditor.step1.syncOneDesc') },
-    { value: JobType.SyncTwo, label: t('jobEditor.step1.syncTwo'), desc: t('jobEditor.step1.syncTwoDesc') },
+    {
+      value: JobType.Backup,
+      label: t('jobEditor.step1.backup'),
+      desc: t('jobEditor.step1.backupDesc'),
+    },
+    {
+      value: JobType.SyncOne,
+      label: t('jobEditor.step1.syncOne'),
+      desc: t('jobEditor.step1.syncOneDesc'),
+    },
+    {
+      value: JobType.SyncTwo,
+      label: t('jobEditor.step1.syncTwo'),
+      desc: t('jobEditor.step1.syncTwoDesc'),
+    },
   ];
 
   return (
@@ -481,12 +483,21 @@ function Step1JobType({ form, patch, errors }: Step1Props): React.JSX.Element {
 
 interface Step2Props {
   form: JobFormState;
-  updateLocation: (target: 'source' | 'destination', field: string, value: string | number | boolean) => void;
+  updateLocation: (
+    target: 'source' | 'destination',
+    field: string,
+    value: string | number | boolean,
+  ) => void;
   setLocationType: (target: 'source' | 'destination', locType: 'local' | 'ftp' | 'sftp') => void;
   errors: StepErrors;
 }
 
-function Step2SourceDest({ form, updateLocation, setLocationType, errors }: Step2Props): React.JSX.Element {
+function Step2SourceDest({
+  form,
+  updateLocation,
+  setLocationType,
+  errors,
+}: Step2Props): React.JSX.Element {
   const { t } = useTranslation();
 
   return (
@@ -498,9 +509,7 @@ function Step2SourceDest({ form, updateLocation, setLocationType, errors }: Step
         const loc = form[target];
         return (
           <div key={target} className="sv-form-section">
-            <h4 className="sv-form-section__title">
-              {t(`jobEditor.step2.${target}`)}
-            </h4>
+            <h4 className="sv-form-section__title">{t(`jobEditor.step2.${target}`)}</h4>
 
             {/* Location type selector */}
             <div className="sv-form-group">
@@ -577,7 +586,9 @@ function Step2SourceDest({ form, updateLocation, setLocationType, errors }: Step
                       type="number"
                       className="sv-input sv-input--narrow"
                       value={loc.port}
-                      onChange={(e) => updateLocation(target, 'port', parseInt(e.target.value, 10) || 21)}
+                      onChange={(e) =>
+                        updateLocation(target, 'port', parseInt(e.target.value, 10) || 21)
+                      }
                     />
                   </div>
                 </div>
@@ -659,7 +670,9 @@ function Step2SourceDest({ form, updateLocation, setLocationType, errors }: Step
                       type="number"
                       className="sv-input sv-input--narrow"
                       value={loc.port}
-                      onChange={(e) => updateLocation(target, 'port', parseInt(e.target.value, 10) || 22)}
+                      onChange={(e) =>
+                        updateLocation(target, 'port', parseInt(e.target.value, 10) || 22)
+                      }
                     />
                   </div>
                 </div>
@@ -741,9 +754,7 @@ function Step3Trigger({ form, setForm, errors }: Step3Props): React.JSX.Element 
   const updateTriggerField = (type: TriggerType, field: string, value: string | number) => {
     setForm((prev) => ({
       ...prev,
-      triggers: prev.triggers.map((tr) =>
-        tr.type === type ? { ...tr, [field]: value } : tr,
-      ),
+      triggers: prev.triggers.map((tr) => (tr.type === type ? { ...tr, [field]: value } : tr)),
     }));
   };
 
@@ -772,20 +783,10 @@ function Step3Trigger({ form, setForm, errors }: Step3Props): React.JSX.Element 
               {/* Extra fields for schedule trigger */}
               {isActive && opt.value === TriggerType.Schedule && trigger && (
                 <div className="sv-trigger-detail">
-                  <label htmlFor="cron-expr" className="sv-label">
-                    {t('jobEditor.step3.cronExpression')}
-                  </label>
-                  <input
-                    id="cron-expr"
-                    type="text"
-                    className="sv-input"
-                    value={trigger.cron ?? ''}
-                    onChange={(e) => updateTriggerField(TriggerType.Schedule, 'cron', e.target.value)}
-                    aria-describedby="cron-help"
+                  <SchedulePicker
+                    cron={trigger.cron ?? '0 2 * * *'}
+                    onChange={(cron) => updateTriggerField(TriggerType.Schedule, 'cron', cron)}
                   />
-                  <p id="cron-help" className="sv-help-text">
-                    {t('jobEditor.step3.cronHelp')}
-                  </p>
                 </div>
               )}
 

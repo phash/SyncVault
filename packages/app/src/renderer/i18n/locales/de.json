@@ -7,7 +7,8 @@
     "compareView": "Vergleichsansicht",
     "undo": "Wiederherstellen",
     "photoSync": "Foto-Sync",
-    "update": "Updates"
+    "update": "Updates",
+    "help": "Hilfe"
   },
   "dashboard": {
     "title": "Dashboard",
@@ -19,10 +20,16 @@
     "totalFilesSynced": "Dateien synchronisiert",
     "recentActivity": "Letzte Aktivität",
     "noActivity": "Keine aktuelle Aktivität.",
-    "quickRun": "Schnellstart",
+    "jobs": "Jobs",
     "allJobs": "Alle Jobs",
-    "noFavorites": "Keine Favoriten-Jobs vorhanden.",
     "runNow": "Starten",
+    "jobSchedule": "Zeitplan",
+    "logConsole": "Protokoll",
+    "noLogs": "Noch keine Ereignisse.",
+    "jobStarted": "\"{{name}}\" gestartet",
+    "jobFinished": "\"{{name}}\" abgeschlossen ({{duration}}, {{files}} Dateien)",
+    "jobError": "\"{{name}}\" fehlgeschlagen: {{message}}",
+    "pipelineView": "Pipeline",
     "neverRun": "Noch nie ausgeführt",
     "loading": "Lade Dashboard…",
     "runningJobs": "Laufende Jobs",
@@ -568,6 +575,49 @@
     "fileWatcher": "Dateiüberwachung",
     "driveConnect": "Laufwerk verbunden",
     "systemStart": "Systemstart"
+  },
+  "schedule": {
+    "frequency": "Häufigkeit",
+    "daily": "Täglich",
+    "weekly": "Wöchentlich",
+    "monthly": "Monatlich",
+    "time": "Uhrzeit",
+    "dayOfWeek": "Wochentag",
+    "dayOfMonth": "Tag im Monat",
+    "summary": "Zusammenfassung",
+    "advanced": "Erweitert (Cron)",
+    "simpleMode": "Einfache Ansicht",
+    "complexCron": "Komplexer Cron-Ausdruck — manuell bearbeiten",
+    "days": {
+      "mon": "Mo",
+      "tue": "Di",
+      "wed": "Mi",
+      "thu": "Do",
+      "fri": "Fr",
+      "sat": "Sa",
+      "sun": "So"
+    },
+    "descDaily": "Täglich um {{time}}",
+    "descWeekly": "Jeden {{day}} um {{time}}",
+    "descMonthly": "Monatlich am {{day}}. um {{time}}"
+  },
+  "help": {
+    "title": "Benutzerhandbuch",
+    "subtitle": "Die vollständige Anleitung für SyncVault",
+    "openInBrowser": "Im Browser öffnen",
+    "toc": "Inhaltsverzeichnis",
+    "sections": {
+      "intro": "Einführung",
+      "dashboard": "Dashboard",
+      "jobs": "Jobs verwalten",
+      "createJob": "Einen Job erstellen",
+      "pipeline": "Pipeline-Editor",
+      "logs": "Verlauf & Protokoll",
+      "settings": "Einstellungen",
+      "photoSync": "Foto-Synchronisierung",
+      "aiAssistant": "KI-Job-Assistent",
+      "keyboard": "Tastaturkürzel"
+    }
   },
   "ai": {
     "title": "KI Job-Assistent",

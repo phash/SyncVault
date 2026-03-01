@@ -1,0 +1,134 @@
+// ---------------------------------------------------------------------------
+// SyncVault — SchedulePicker unit tests
+// ---------------------------------------------------------------------------
+
+import React from 'react';
+import { render, screen, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi } from 'vitest';
+import { I18nextProvider } from 'react-i18next';
+import i18n from '../i18n/index.js';
+import { SchedulePicker } from './SchedulePicker.js';
+
+// ---------------------------------------------------------------------------
+// Helper
+// ---------------------------------------------------------------------------
+
+function renderPicker(cron: string, onChange = vi.fn()) {
+  return {
+    onChange,
+    ...render(
+      <I18nextProvider i18n={i18n}>
+        <SchedulePicker cron={cron} onChange={onChange} />
+      </I18nextProvider>,
+    ),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+describe('SchedulePicker', () => {
+  it('renders the visual picker for a simple daily cron', () => {
+    renderPicker('0 2 * * *');
+    expect(screen.getByTestId('schedule-picker')).toBeInTheDocument();
+    expect(screen.getByTestId('schedule-frequency')).toBeInTheDocument();
+    expect(screen.getByTestId('schedule-time')).toBeInTheDocument();
+  });
+
+  it('renders frequency select with correct value', () => {
+    renderPicker('0 2 * * *');
+    const select = screen.getByTestId('schedule-frequency');
+    expect(select.value).toBe('daily');
+  });
+
+  it('renders time input with correct value', () => {
+    renderPicker('30 14 * * *');
+    const input = screen.getByTestId('schedule-time');
+    expect(input.value).toBe('14:30');
+  });
+
+  it('shows day-of-week buttons when frequency is weekly', () => {
+    renderPicker('0 8 * * 1');
+    // Should show day buttons
+    expect(screen.getByTestId('schedule-dow-mon')).toBeInTheDocument();
+    expect(screen.getByTestId('schedule-dow-sun')).toBeInTheDocument();
+  });
+
+  it('shows day-of-month input when frequency is monthly', () => {
+    renderPicker('0 2 15 * *');
+    const dom = screen.getByTestId('schedule-dom');
+    expect(dom.value).toBe('15');
+  });
+
+  it('shows day buttons when changing frequency to weekly', () => {
+    renderPicker('0 2 * * *');
+    fireEvent.change(screen.getByTestId('schedule-frequency'), {
+      target: { value: 'weekly' },
+    });
+    expect(screen.getByTestId('schedule-dow-mon')).toBeInTheDocument();
+  });
+
+  it('shows day-of-month input when changing frequency to monthly', () => {
+    renderPicker('0 2 * * *');
+    fireEvent.change(screen.getByTestId('schedule-frequency'), {
+      target: { value: 'monthly' },
+    });
+    expect(screen.getByTestId('schedule-dom')).toBeInTheDocument();
+  });
+
+  it('calls onChange with a valid cron when frequency changes', () => {
+    const onChange = vi.fn();
+    renderPicker('0 2 * * *', onChange);
+    fireEvent.change(screen.getByTestId('schedule-frequency'), {
+      target: { value: 'weekly' },
+    });
+    expect(onChange).toHaveBeenCalledWith(expect.stringMatching(/^\d+ \d+ \* \* \d+$/));
+  });
+
+  it('calls onChange when time changes', () => {
+    const onChange = vi.fn();
+    renderPicker('0 2 * * *', onChange);
+    fireEvent.change(screen.getByTestId('schedule-time'), {
+      target: { value: '08:30' },
+    });
+    expect(onChange).toHaveBeenCalledWith('30 8 * * *');
+  });
+
+  it('shows raw input fallback for complex cron expressions', () => {
+    renderPicker('*/5 * * * *');
+    expect(screen.getByTestId('schedule-raw-input')).toBeInTheDocument();
+    expect(screen.getByTestId('complex-cron-hint')).toBeInTheDocument();
+  });
+
+  it('renders summary line', () => {
+    renderPicker('0 2 * * *');
+    expect(screen.getByTestId('schedule-summary')).toBeInTheDocument();
+  });
+
+  it('renders advanced toggle button', () => {
+    renderPicker('0 2 * * *');
+    expect(screen.getByTestId('schedule-toggle-advanced')).toBeInTheDocument();
+  });
+
+  it('switches to raw input when toggle is clicked', () => {
+    renderPicker('0 2 * * *');
+    fireEvent.click(screen.getByTestId('schedule-toggle-advanced'));
+    expect(screen.getByTestId('schedule-raw-input')).toBeInTheDocument();
+  });
+
+  it('calls onChange with raw cron value in advanced mode', () => {
+    const onChange = vi.fn();
+    renderPicker('*/5 * * * *', onChange);
+    fireEvent.change(screen.getByTestId('schedule-raw-input'), {
+      target: { value: '0 3 * * *' },
+    });
+    expect(onChange).toHaveBeenCalledWith('0 3 * * *');
+  });
+
+  it('highlights the active day-of-week button', () => {
+    renderPicker('0 8 * * 3');
+    const wedBtn = screen.getByTestId('schedule-dow-wed');
+    expect(wedBtn.getAttribute('aria-checked')).toBe('true');
+  });
+});

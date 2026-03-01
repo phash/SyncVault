@@ -8,11 +8,9 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import type { PipelineMetadata } from '../types.js';
+import { SchedulePicker } from '../../components/SchedulePicker.js';
 
 type Trigger = PipelineMetadata['triggers'][number];
-
-const CRON_REGEX =
-  /^(\*|[0-9,\-*/]+)\s+(\*|[0-9,\-*/]+)\s+(\*|[0-9,\-*/]+)\s+(\*|[0-9,\-*/]+)\s+(\*|[0-9,\-*/]+)$/;
 
 const TRIGGER_TYPES = ['manual', 'schedule', 'fileWatcher', 'driveConnect', 'systemStart'] as const;
 
@@ -59,7 +57,6 @@ export function TriggerEditor({ triggers, onChange }: TriggerEditorProps): React
       <ul className="sv-trigger-editor__list">
         {triggers.map((trigger, idx) => {
           const isSchedule = trigger.type === 'schedule';
-          const cronInvalid = isSchedule && trigger.cron ? !CRON_REGEX.test(trigger.cron) : false;
 
           return (
             <li key={idx} className="sv-trigger-editor__item">
@@ -94,24 +91,10 @@ export function TriggerEditor({ triggers, onChange }: TriggerEditorProps): React
 
               {isSchedule && (
                 <div className="sv-trigger-editor__cron-row">
-                  <label htmlFor={`trigger-cron-${idx}`} className="sv-label sv-label--sm">
-                    {t('jobEditor.step3.cronExpression')}
-                  </label>
-                  <input
-                    id={`trigger-cron-${idx}`}
-                    type="text"
-                    className={`sv-input sv-trigger-editor__cron-input${cronInvalid ? ' sv-input--error' : ''}`}
-                    value={trigger.cron ?? ''}
-                    onChange={(e) => updateTrigger(idx, { ...trigger, cron: e.target.value })}
-                    placeholder={t('jobEditor.step3.cronHelp')}
-                    aria-describedby={cronInvalid ? `cron-error-${idx}` : undefined}
-                    data-testid={`trigger-cron-${idx}`}
+                  <SchedulePicker
+                    cron={trigger.cron ?? '0 2 * * *'}
+                    onChange={(cron) => updateTrigger(idx, { ...trigger, cron })}
                   />
-                  {cronInvalid && (
-                    <span id={`cron-error-${idx}`} className="sv-field-error" role="alert">
-                      {t('jobEditor.validation.invalidCron')}
-                    </span>
-                  )}
                 </div>
               )}
             </li>

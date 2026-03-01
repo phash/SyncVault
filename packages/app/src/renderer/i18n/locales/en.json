@@ -7,7 +7,8 @@
     "compareView": "Compare View",
     "undo": "Undo / Restore",
     "photoSync": "Photo Sync",
-    "update": "Updates"
+    "update": "Updates",
+    "help": "Help"
   },
   "dashboard": {
     "title": "Dashboard",
@@ -19,10 +20,16 @@
     "totalFilesSynced": "Files Synced",
     "recentActivity": "Recent Activity",
     "noActivity": "No recent activity.",
-    "quickRun": "Quick Run",
+    "jobs": "Jobs",
     "allJobs": "All Jobs",
-    "noFavorites": "No favorite jobs yet.",
     "runNow": "Run",
+    "jobSchedule": "Schedule",
+    "logConsole": "Log",
+    "noLogs": "No events yet.",
+    "jobStarted": "\"{{name}}\" started",
+    "jobFinished": "\"{{name}}\" completed ({{duration}}, {{files}} files)",
+    "jobError": "\"{{name}}\" failed: {{message}}",
+    "pipelineView": "Pipeline",
     "neverRun": "Never run",
     "loading": "Loading dashboard…",
     "runningJobs": "Running Jobs",
@@ -568,6 +575,49 @@
     "fileWatcher": "File watcher",
     "driveConnect": "Drive connected",
     "systemStart": "System startup"
+  },
+  "schedule": {
+    "frequency": "Frequency",
+    "daily": "Daily",
+    "weekly": "Weekly",
+    "monthly": "Monthly",
+    "time": "Time",
+    "dayOfWeek": "Day of week",
+    "dayOfMonth": "Day of month",
+    "summary": "Summary",
+    "advanced": "Advanced (Cron)",
+    "simpleMode": "Simple view",
+    "complexCron": "Complex cron expression — edit manually",
+    "days": {
+      "mon": "Mon",
+      "tue": "Tue",
+      "wed": "Wed",
+      "thu": "Thu",
+      "fri": "Fri",
+      "sat": "Sat",
+      "sun": "Sun"
+    },
+    "descDaily": "Daily at {{time}}",
+    "descWeekly": "Every {{day}} at {{time}}",
+    "descMonthly": "Monthly on the {{day}}. at {{time}}"
+  },
+  "help": {
+    "title": "User Manual",
+    "subtitle": "Complete guide to SyncVault",
+    "openInBrowser": "Open in Browser",
+    "toc": "Table of Contents",
+    "sections": {
+      "intro": "Introduction",
+      "dashboard": "Dashboard",
+      "jobs": "Managing Jobs",
+      "createJob": "Creating a Job",
+      "pipeline": "Pipeline Editor",
+      "logs": "History & Logs",
+      "settings": "Settings",
+      "photoSync": "Photo Sync",
+      "aiAssistant": "AI Job Assistant",
+      "keyboard": "Keyboard Shortcuts"
+    }
   },
   "ai": {
     "title": "AI Job Assistant",

@@ -3479,3 +3479,257 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   align-self: flex-end;
   flex-shrink: 0;
 }
+
+/* ===========================================================================
+   HelpPage Layout
+   =========================================================================== */
+
+.sv-titlebar__btn--help {
+  width: 36px;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  margin-right: 4px;
+}
+
+.sv-help-layout {
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  gap: var(--sv-space-6);
+  align-items: start;
+}
+
+.sv-help-toc {
+  position: sticky;
+  top: var(--sv-space-4);
+  background: var(--sv-surface-sidebar);
+  border-radius: var(--sv-radius-md);
+  padding: var(--sv-space-4);
+}
+
+.sv-help-toc__list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.sv-help-toc__link {
+  display: block;
+  padding: var(--sv-space-1) var(--sv-space-2);
+  border-radius: var(--sv-radius-sm);
+  color: var(--sv-text-muted);
+  text-decoration: none;
+  font-size: var(--sv-font-size-sm);
+}
+
+.sv-help-toc__link:hover,
+.sv-help-toc__link:focus-visible {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--sv-text);
+}
+
+.sv-help-article {
+  min-width: 0;
+}
+
+.sv-help-figure {
+  margin: var(--sv-space-6) 0;
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-md);
+  overflow: hidden;
+}
+
+.sv-help-figure img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.sv-help-figure figcaption {
+  padding: var(--sv-space-2) var(--sv-space-4);
+  background: var(--sv-surface-sidebar);
+  font-size: var(--sv-font-size-sm);
+  color: var(--sv-text-muted);
+}
+
+@media (max-width: 1100px) {
+  .sv-help-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .sv-help-toc {
+    position: static;
+  }
+}
+
+/* ==========================================================================
+   SchedulePicker (#33)
+   ========================================================================== */
+
+.sv-schedule-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sv-space-3);
+}
+
+.sv-schedule-picker__row {
+  display: flex;
+  gap: var(--sv-space-3);
+  align-items: center;
+}
+
+.sv-schedule-picker__day-btns {
+  display: flex;
+  gap: var(--sv-space-1);
+}
+
+.sv-schedule-picker__day-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--sv-radius-sm);
+  border: 1px solid var(--sv-border);
+  background: transparent;
+  color: var(--sv-text-muted);
+  cursor: pointer;
+  font-size: var(--sv-font-size-sm);
+  transition:
+    background 0.15s,
+    color 0.15s,
+    border-color 0.15s;
+}
+
+.sv-schedule-picker__day-btn:hover {
+  border-color: var(--sv-accent);
+  color: var(--sv-text);
+}
+
+.sv-schedule-picker__day-btn--active {
+  background: var(--sv-accent);
+  color: #fff;
+  border-color: var(--sv-accent);
+}
+
+.sv-schedule-picker__summary {
+  font-size: var(--sv-font-size-sm);
+  color: var(--sv-text-muted);
+  padding: var(--sv-space-2);
+  background: var(--sv-surface-sidebar);
+  border-radius: var(--sv-radius-sm);
+}
+
+.sv-schedule-picker__advanced-toggle {
+  font-size: var(--sv-font-size-xs);
+  color: var(--sv-accent);
+  background: none;
+  border: none;
+  cursor: pointer;
+  text-align: left;
+  padding: 0;
+}
+
+.sv-schedule-picker__advanced-toggle:hover {
+  text-decoration: underline;
+}
+
+/* ==========================================================================
+   Dashboard Job List (#40)
+   ========================================================================== */
+
+.sv-dashboard-jobs {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.sv-dashboard-job {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto auto;
+  gap: var(--sv-space-3);
+  align-items: center;
+  padding: var(--sv-space-3) var(--sv-space-4);
+  border-bottom: 1px solid var(--sv-border);
+}
+
+.sv-dashboard-job:last-child {
+  border-bottom: none;
+}
+
+.sv-dashboard-job__name {
+  font-weight: 500;
+}
+
+.sv-dashboard-job__schedule {
+  color: var(--sv-text-muted);
+  font-size: var(--sv-font-size-sm);
+}
+
+.sv-dashboard-job__last-run {
+  color: var(--sv-text-muted);
+  font-size: var(--sv-font-size-sm);
+}
+
+/* ==========================================================================
+   Log Console (#40)
+   ========================================================================== */
+
+.sv-log-console {
+  background: #0d1117;
+  border-radius: var(--sv-radius-md);
+  padding: var(--sv-space-3);
+  max-height: 240px;
+  overflow-y: auto;
+  font-family: 'Consolas', 'Monaco', monospace;
+  font-size: 12px;
+}
+
+.sv-log-console__line {
+  padding: 2px 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.sv-log-console__line--info {
+  color: #8b949e;
+}
+
+.sv-log-console__line--success {
+  color: #3fb950;
+}
+
+.sv-log-console__line--warning {
+  color: #d29922;
+}
+
+.sv-log-console__line--error {
+  color: #f85149;
+}
+
+.sv-log-console__timestamp {
+  color: #484f58;
+  margin-right: 8px;
+}
+
+/* ==========================================================================
+   Mini Pipeline (#40)
+   ========================================================================== */
+
+.sv-mini-pipeline {
+  height: 60px;
+  border-radius: var(--sv-radius-md);
+  overflow: hidden;
+  margin-top: var(--sv-space-2);
+}
+
+.sv-mini-pipeline__node--active {
+  animation: sv-pulse-border 2s ease-in-out infinite;
+}
+
+@keyframes sv-pulse-border {
+  0%,
+  100% {
+    stroke-width: 2;
+    filter: none;
+  }
+  50% {
+    stroke-width: 3;
+    filter: drop-shadow(0 0 4px rgba(74, 158, 255, 0.4));
+  }
+}

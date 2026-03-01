@@ -1,0 +1,239 @@
+// ---------------------------------------------------------------------------
+// SyncVault — SchedulePicker
+// ---------------------------------------------------------------------------
+// User-friendly schedule editor that replaces raw cron input.
+// Supports daily / weekly / monthly with time + day selection.
+// Falls back to raw cron input for complex expressions.
+// ---------------------------------------------------------------------------
+
+import React, { useCallback, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { parseCron, toCron, describeSchedule } from '../utils/cron-utils.js';
+import type { Frequency, ScheduleConfig } from '../utils/cron-utils.js';
+
+// ---------------------------------------------------------------------------
+// Props
+// ---------------------------------------------------------------------------
+
+export interface SchedulePickerProps {
+  cron: string;
+  onChange: (cron: string) => void;
+}
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+const FREQUENCIES: Frequency[] = ['daily', 'weekly', 'monthly'];
+
+/** Day-of-week buttons: index = cron value (0=Sun) */
+const DOW_KEYS = [
+  { value: 1, key: 'mon' },
+  { value: 2, key: 'tue' },
+  { value: 3, key: 'wed' },
+  { value: 4, key: 'thu' },
+  { value: 5, key: 'fri' },
+  { value: 6, key: 'sat' },
+  { value: 0, key: 'sun' },
+] as const;
+
+// ---------------------------------------------------------------------------
+// Component
+// ---------------------------------------------------------------------------
+
+export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.JSX.Element {
+  const { t } = useTranslation();
+
+  const parsed = useMemo(() => parseCron(cron), [cron]);
+  const [advancedMode, setAdvancedMode] = useState(parsed === null);
+  const [rawCron, setRawCron] = useState(cron);
+
+  // Local state for the visual picker — derived from parsed cron
+  const [frequency, setFrequency] = useState<Frequency>(parsed?.frequency ?? 'daily');
+  const [time, setTime] = useState(parsed?.time ?? '02:00');
+  const [dayOfWeek, setDayOfWeek] = useState(parsed?.dayOfWeek ?? 1);
+  const [dayOfMonth, setDayOfMonth] = useState(parsed?.dayOfMonth ?? 1);
+
+  // Build config from local state and emit
+  const emitChange = useCallback(
+    (f: Frequency, t_: string, dow: number, dom: number) => {
+      const config: ScheduleConfig = { frequency: f, time: t_ };
+      if (f === 'weekly') config.dayOfWeek = dow;
+      if (f === 'monthly') config.dayOfMonth = dom;
+      const cronStr = toCron(config);
+      setRawCron(cronStr);
+      onChange(cronStr);
+    },
+    [onChange],
+  );
+
+  const handleFrequencyChange = (f: Frequency): void => {
+    setFrequency(f);
+    emitChange(f, time, dayOfWeek, dayOfMonth);
+  };
+
+  const handleTimeChange = (t_: string): void => {
+    setTime(t_);
+    emitChange(frequency, t_, dayOfWeek, dayOfMonth);
+  };
+
+  const handleDayOfWeekChange = (dow: number): void => {
+    setDayOfWeek(dow);
+    emitChange(frequency, time, dow, dayOfMonth);
+  };
+
+  const handleDayOfMonthChange = (dom: number): void => {
+    const clamped = Math.max(1, Math.min(31, dom));
+    setDayOfMonth(clamped);
+    emitChange(frequency, time, dayOfWeek, clamped);
+  };
+
+  const handleRawChange = (value: string): void => {
+    setRawCron(value);
+    onChange(value);
+  };
+
+  const toggleAdvanced = (): void => {
+    if (advancedMode) {
+      // Switching back to simple mode — re-parse
+      const p = parseCron(rawCron);
+      if (p) {
+        setFrequency(p.frequency);
+        setTime(p.time);
+        if (p.dayOfWeek !== undefined) setDayOfWeek(p.dayOfWeek);
+        if (p.dayOfMonth !== undefined) setDayOfMonth(p.dayOfMonth);
+        setAdvancedMode(false);
+      }
+      // If parsing fails, stay in advanced mode
+      return;
+    }
+    setAdvancedMode(true);
+  };
+
+  // Build current config for the summary
+  const currentConfig: ScheduleConfig = { frequency, time };
+  if (frequency === 'weekly') currentConfig.dayOfWeek = dayOfWeek;
+  if (frequency === 'monthly') currentConfig.dayOfMonth = dayOfMonth;
+
+  return (
+    <div className="sv-schedule-picker" data-testid="schedule-picker">
+      {advancedMode ? (
+        /* ── Advanced / Raw Cron ─────────────────────────── */
+        <div className="sv-schedule-picker__advanced">
+          {parsed === null && (
+            <p className="sv-help-text" data-testid="complex-cron-hint">
+              {t('schedule.complexCron')}
+            </p>
+          )}
+          <input
+            type="text"
+            className="sv-input"
+            value={rawCron}
+            onChange={(e) => handleRawChange(e.target.value)}
+            placeholder="0 2 * * *"
+            data-testid="schedule-raw-input"
+          />
+        </div>
+      ) : (
+        /* ── Visual Picker ───────────────────────────────── */
+        <>
+          {/* Frequency */}
+          <div className="sv-schedule-picker__row">
+            <label htmlFor="schedule-frequency" className="sv-label sv-label--sm">
+              {t('schedule.frequency')}
+            </label>
+            <select
+              id="schedule-frequency"
+              className="sv-select"
+              value={frequency}
+              onChange={(e) => handleFrequencyChange(e.target.value as Frequency)}
+              data-testid="schedule-frequency"
+            >
+              {FREQUENCIES.map((f) => (
+                <option key={f} value={f}>
+                  {t(`schedule.${f}`)}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Time */}
+          <div className="sv-schedule-picker__row">
+            <label htmlFor="schedule-time" className="sv-label sv-label--sm">
+              {t('schedule.time')}
+            </label>
+            <input
+              id="schedule-time"
+              type="time"
+              className="sv-input"
+              value={time}
+              onChange={(e) => handleTimeChange(e.target.value)}
+              data-testid="schedule-time"
+            />
+          </div>
+
+          {/* Day-of-week buttons (weekly) */}
+          {frequency === 'weekly' && (
+            <div className="sv-schedule-picker__row">
+              <span className="sv-label sv-label--sm">{t('schedule.dayOfWeek')}</span>
+              <div
+                className="sv-schedule-picker__day-btns"
+                role="radiogroup"
+                aria-label={t('schedule.dayOfWeek')}
+              >
+                {DOW_KEYS.map(({ value, key }) => (
+                  <button
+                    key={key}
+                    type="button"
+                    role="radio"
+                    aria-checked={dayOfWeek === value}
+                    className={`sv-schedule-picker__day-btn${dayOfWeek === value ? ' sv-schedule-picker__day-btn--active' : ''}`}
+                    onClick={() => handleDayOfWeekChange(value)}
+                    data-testid={`schedule-dow-${key}`}
+                  >
+                    {t(`schedule.days.${key}`)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Day-of-month input (monthly) */}
+          {frequency === 'monthly' && (
+            <div className="sv-schedule-picker__row">
+              <label htmlFor="schedule-dom" className="sv-label sv-label--sm">
+                {t('schedule.dayOfMonth')}
+              </label>
+              <input
+                id="schedule-dom"
+                type="number"
+                className="sv-input"
+                min={1}
+                max={31}
+                value={dayOfMonth}
+                onChange={(e) => handleDayOfMonthChange(Number(e.target.value))}
+                style={{ width: 80 }}
+                data-testid="schedule-dom"
+              />
+            </div>
+          )}
+
+          {/* Summary */}
+          <div className="sv-schedule-picker__summary" data-testid="schedule-summary">
+            {describeSchedule(currentConfig, t)}
+          </div>
+        </>
+      )}
+
+      {/* Toggle */}
+      <button
+        type="button"
+        className="sv-schedule-picker__advanced-toggle"
+        onClick={toggleAdvanced}
+        data-testid="schedule-toggle-advanced"
+      >
+        {advancedMode ? t('schedule.simpleMode') : t('schedule.advanced')}
+      </button>
+    </div>
+  );
+}

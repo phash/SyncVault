@@ -5,12 +5,15 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Job, Run } from '@syncvault/core';
-import { RunStatus } from '@syncvault/core';
+import { RunStatus, TriggerType } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useWebSocket } from '../hooks/useWebSocket.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
+import { LogConsole } from '../components/LogConsole.js';
+import { MiniPipelineView } from '../components/MiniPipelineView.js';
+import { parseCron, describeSchedule } from '../utils/cron-utils.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -144,8 +147,6 @@ export function DashboardPage(): React.JSX.Element {
     );
   }
 
-  const enabledJobs = jobs.filter((j) => j.enabled);
-
   return (
     <section className="sv-page sv-page--dashboard">
       {/* ── Page Header ───────────────────────────────────────── */}
@@ -225,6 +226,15 @@ export function DashboardPage(): React.JSX.Element {
                       {progress.currentFile}
                     </div>
                   )}
+                  {/* Mini pipeline visualization */}
+                  {(() => {
+                    const runForProgress = runs.find((r) => r.id === progress.runId);
+                    const progressJobId = runForProgress?.jobId;
+                    if (progressJobId) {
+                      return <MiniPipelineView jobId={progressJobId} progress={progress} />;
+                    }
+                    return null;
+                  })()}
                 </li>
               );
             })}
@@ -396,10 +406,10 @@ export function DashboardPage(): React.JSX.Element {
         </div>
       </div>
 
-      {/* ── Quick Run ─────────────────────────────────────────── */}
+      {/* ── Jobs ────────────────────────────────────────────── */}
       <div className="sv-section-card">
         <div className="sv-section-card__header">
-          <h3 className="sv-section-card__title">{t('dashboard.quickRun')}</h3>
+          <h3 className="sv-section-card__title">{t('dashboard.jobs')}</h3>
           <button
             type="button"
             className="sv-btn sv-btn--sm sv-btn--secondary"
@@ -408,7 +418,7 @@ export function DashboardPage(): React.JSX.Element {
             {t('dashboard.allJobs')}
           </button>
         </div>
-        {enabledJobs.length === 0 ? (
+        {jobs.length === 0 ? (
           <EmptyState
             icon={'\uD83D\uDCC1'}
             title={t('emptyStates.noJobsTitle')}
@@ -417,23 +427,62 @@ export function DashboardPage(): React.JSX.Element {
             onAction={() => navigate('job-editor')}
           />
         ) : (
-          <div className="sv-quick-run-grid" role="list">
-            {enabledJobs.map((job) => (
-              <div key={job.id} className="sv-quick-run-card" role="listitem">
-                <span className="sv-quick-run-card__name">{job.name}</span>
-                <button
-                  type="button"
-                  className="sv-btn sv-btn--primary sv-btn--sm"
-                  aria-label={`${t('dashboard.runNow')}: ${job.name}`}
-                  onClick={() => void handleQuickRun(job.id)}
-                >
-                  {t('dashboard.runNow')}
-                </button>
-              </div>
-            ))}
-          </div>
+          <ul className="sv-dashboard-jobs" aria-label={t('dashboard.jobs')}>
+            {jobs.map((job) => {
+              const lastJobRun = runs.find((r) => r.jobId === job.id);
+              const lastStatus = lastJobRun?.status;
+              const dotClass = lastStatus ? statusDotClass(lastStatus) : 'sv-status-dot--idle';
+              const isRunning = Array.from(jobProgress.values()).some((p) => {
+                const run = runs.find((r) => r.id === p.runId);
+                return run?.jobId === job.id;
+              });
+
+              // Schedule label from first schedule trigger
+              const scheduleTrigger = job.triggers.find(
+                (tr) => tr.type === TriggerType.Schedule && (tr as { cron?: string }).cron,
+              );
+              const cronStr = (scheduleTrigger as { cron?: string } | undefined)?.cron;
+              const scheduleConfig = cronStr ? parseCron(cronStr) : null;
+              const scheduleLabel = scheduleConfig
+                ? describeSchedule(scheduleConfig, t)
+                : (cronStr ?? '\u2014');
+
+              return (
+                <li key={job.id} className="sv-dashboard-job">
+                  <span
+                    className={`sv-status-dot__indicator ${dotClass}`}
+                    aria-hidden="true"
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: '50%',
+                      display: 'inline-block',
+                      flexShrink: 0,
+                    }}
+                  />
+                  <span className="sv-dashboard-job__name">{job.name}</span>
+                  <span className="sv-dashboard-job__schedule">{scheduleLabel}</span>
+                  <span className="sv-dashboard-job__last-run">
+                    {formatDate(lastJobRun?.startedAt ?? null)}
+                  </span>
+                  <button
+                    type="button"
+                    className="sv-btn sv-btn--primary sv-btn--sm"
+                    aria-label={`${t('dashboard.runNow')}: ${job.name}`}
+                    onClick={() => void handleQuickRun(job.id)}
+                    disabled={isRunning || !job.enabled}
+                  >
+                    {t('dashboard.runNow')}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
         )}
       </div>
+
+      {/* ── Log Console ──────────────────────────────────────── */}
+      <LogConsole lastEvent={lastEvent} jobs={jobs} />
 
       {/* Onboarding CTA when no jobs exist */}
       {jobs.length === 0 && (
