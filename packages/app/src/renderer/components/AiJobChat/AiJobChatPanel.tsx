@@ -19,7 +19,7 @@ interface ChatMessage {
 }
 
 type PanelState = 'loading' | 'not-configured' | 'unlicensed' | 'no-model' | 'ready' | 'error';
-type AiBackend = 'ollama' | 'anthropic';
+type AiBackend = 'ollama' | 'anthropic' | 'openai' | 'mistral' | 'gemini' | 'custom';
 
 // ---------------------------------------------------------------------------
 // Component
@@ -69,9 +69,24 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
         setPanelState(ollamaStatus.running ? 'ready' : 'error');
         return;
       }
-
       if (resolvedBackend === 'anthropic') {
         setPanelState(ollamaStatus.anthropicKeySet ? 'ready' : 'not-configured');
+        return;
+      }
+      if (resolvedBackend === 'openai') {
+        setPanelState(ollamaStatus.openaiKeySet ? 'ready' : 'not-configured');
+        return;
+      }
+      if (resolvedBackend === 'mistral') {
+        setPanelState(ollamaStatus.mistralKeySet ? 'ready' : 'not-configured');
+        return;
+      }
+      if (resolvedBackend === 'gemini') {
+        setPanelState(ollamaStatus.geminiKeySet ? 'ready' : 'not-configured');
+        return;
+      }
+      if (resolvedBackend === 'custom') {
+        setPanelState(ollamaStatus.customUrl ? 'ready' : 'not-configured');
         return;
       }
 
@@ -135,12 +150,7 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
     setIsSending(true);
 
     try {
-      const reply =
-        backend === 'ollama'
-          ? await api.ollamaChat(newMessages, ollamaModel)
-          : backend === 'anthropic'
-            ? await api.anthropicChat(newMessages)
-            : await api.aiChat(newMessages);
+      const reply = await api.providerChat(newMessages);
       setMessages((prev) => [...prev, { role: 'assistant', content: reply }]);
     } catch (err) {
       setMessages((prev) => [
@@ -154,7 +164,7 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
       setIsSending(false);
       inputRef.current?.focus();
     }
-  }, [api, backend, input, isSending, messages, ollamaModel, t]);
+  }, [api, input, isSending, messages, t]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -169,11 +179,11 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
   // ── Close on Escape ──────────────────────────────────────────────────
 
   useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
+    const handler = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') onClose();
     };
     document.addEventListener('keydown', handler);
-    return () => document.removeEventListener('keydown', handler);
+    return (): void => document.removeEventListener('keydown', handler);
   }, [onClose]);
 
   // ── Render ───────────────────────────────────────────────────────────
@@ -191,7 +201,17 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
         <span className="sv-ai-chat__title">{t('ai.title')}</span>
         {panelState === 'ready' && (
           <span className="sv-ai-chat__backend-badge" aria-label={t('ai.backend')}>
-            {backend === 'ollama' ? `Ollama · ${ollamaModel}` : t('ai.anthropic')}
+            {backend === 'ollama'
+              ? `Ollama · ${ollamaModel}`
+              : backend === 'anthropic'
+                ? 'Anthropic'
+                : backend === 'openai'
+                  ? 'OpenAI'
+                  : backend === 'mistral'
+                    ? 'Mistral'
+                    : backend === 'gemini'
+                      ? 'Gemini'
+                      : t('ai.customEndpoint')}
           </span>
         )}
         <button
@@ -233,15 +253,25 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
                   setSetupPulling(true);
                   setSetupPullDone(false);
                   void api
-                    .pullOllamaModel(ollamaModel)
-                    .then(() => {
-                      setSetupPullDone(true);
-                      void checkStatus();
+                    .startOllamaPull(ollamaModel)
+                    .then(({ pullId }) => {
+                      const poll = (): void => {
+                        void api
+                          .getPullStatus(pullId)
+                          .then((prog) => {
+                            if (prog.done) {
+                              setSetupPullDone(true);
+                              setSetupPulling(false);
+                              void checkStatus();
+                            } else {
+                              setTimeout(poll, 500);
+                            }
+                          })
+                          .catch(() => setSetupPulling(false));
+                      };
+                      poll();
                     })
-                    .catch(() => {
-                      /* ignore — user can retry in settings */
-                    })
-                    .finally(() => setSetupPulling(false));
+                    .catch(() => setSetupPulling(false));
                 }}
                 disabled={setupPulling}
               >

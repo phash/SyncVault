@@ -2,12 +2,20 @@
 // SyncVault — Ollama Service
 // ---------------------------------------------------------------------------
 // HTTP client for a locally running Ollama instance (http://127.0.0.1:11434).
-// Provides status check, model pull, and chat completion.
+// Provides status check, model pull (with progress + cancellation), and chat.
 // ---------------------------------------------------------------------------
 
 export interface OllamaChatMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
+}
+
+export interface OllamaPullProgress {
+  status: string;
+  completed?: number;
+  total?: number;
+  /** 0–100 percentage; undefined when total is not yet known. */
+  percent?: number;
 }
 
 const OLLAMA_BASE = 'http://127.0.0.1:11434';
@@ -32,17 +40,19 @@ export async function listOllamaModels(): Promise<string[]> {
 
 /**
  * Pulls a model from Ollama registry.
- * Streams progress lines and calls `onProgress` with each status message.
- * Resolves when the pull is complete.
+ * Streams NDJSON progress lines; calls `onProgress` with each event.
+ * Pass an `AbortSignal` to cancel mid-download.
  */
 export async function pullOllamaModel(
   model: string,
-  onProgress?: (status: string) => void,
+  onProgress?: (evt: OllamaPullProgress) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
   const res = await fetch(`${OLLAMA_BASE}/api/pull`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: model, stream: true }),
+    signal,
   });
   if (!res.ok) throw new Error(`Ollama pull failed: ${res.status}`);
 
@@ -52,21 +62,35 @@ export async function pullOllamaModel(
   const decoder = new TextDecoder();
   let buffer = '';
 
-  while (true) {
-    const chunk = await (reader as ReadableStreamDefaultReader<Uint8Array>).read();
-    if (chunk.done) break;
-    buffer += decoder.decode(chunk.value, { stream: true });
-    const lines = buffer.split('\n');
-    buffer = lines.pop() ?? '';
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      try {
-        const obj = JSON.parse(line) as { status?: string };
-        if (obj.status && onProgress) onProgress(obj.status);
-      } catch {
-        // skip malformed lines
+  try {
+    while (true) {
+      const chunk = await (reader as ReadableStreamDefaultReader<Uint8Array>).read();
+      if (chunk.done) break;
+      buffer += decoder.decode(chunk.value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        try {
+          const obj = JSON.parse(line) as {
+            status?: string;
+            completed?: number;
+            total?: number;
+          };
+          if (obj.status && onProgress) {
+            const percent =
+              obj.total && obj.total > 0
+                ? Math.round(((obj.completed ?? 0) / obj.total) * 100)
+                : undefined;
+            onProgress({ status: obj.status, completed: obj.completed, total: obj.total, percent });
+          }
+        } catch {
+          // skip malformed lines
+        }
       }
     }
+  } finally {
+    reader.releaseLock();
   }
 }
 

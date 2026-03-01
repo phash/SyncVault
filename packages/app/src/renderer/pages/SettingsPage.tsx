@@ -44,12 +44,17 @@ export function SettingsPage(): React.JSX.Element {
   const [emailRecipient, setEmailRecipient] = useState('');
 
   // AI settings
-  const [aiBackend, setAiBackend] = useState<'ollama' | 'anthropic'>('ollama');
+  type AiBackend = 'ollama' | 'anthropic' | 'openai' | 'mistral' | 'gemini' | 'custom';
+  const [aiBackend, setAiBackend] = useState<AiBackend>('ollama');
   const [ollamaModel, setOllamaModel] = useState('phi3:mini');
   const [ollamaRunning, setOllamaRunning] = useState(false);
   const [ollamaModels, setOllamaModels] = useState<string[]>([]);
   const [ollamaPulling, setOllamaPulling] = useState(false);
   const [ollamaPullDone, setOllamaPullDone] = useState(false);
+  const [pullId, setPullId] = useState<string | null>(null);
+  const [pullPercent, setPullPercent] = useState(0);
+  const [pullStatus, setPullStatus] = useState('');
+  const [pullError, setPullError] = useState('');
   const [aiSaving, setAiSaving] = useState(false);
   // Anthropic settings
   const [anthropicKey, setAnthropicKey] = useState('');
@@ -58,6 +63,31 @@ export function SettingsPage(): React.JSX.Element {
   const [anthropicKeySet, setAnthropicKeySet] = useState(false);
   const [anthropicTesting, setAnthropicTesting] = useState(false);
   const [anthropicKeyValid, setAnthropicKeyValid] = useState<boolean | null>(null);
+  // OpenAI settings
+  const [openaiKey, setOpenaiKey] = useState('');
+  const [openaiModel, setOpenaiModel] = useState('gpt-4o-mini');
+  const [openaiKeySet, setOpenaiKeySet] = useState(false);
+  const [openaiTesting, setOpenaiTesting] = useState(false);
+  const [openaiValid, setOpenaiValid] = useState<boolean | null>(null);
+  // Mistral settings
+  const [mistralKey, setMistralKey] = useState('');
+  const [mistralModel, setMistralModel] = useState('mistral-small-latest');
+  const [mistralKeySet, setMistralKeySet] = useState(false);
+  const [mistralTesting, setMistralTesting] = useState(false);
+  const [mistralValid, setMistralValid] = useState<boolean | null>(null);
+  // Gemini settings
+  const [geminiKey, setGeminiKey] = useState('');
+  const [geminiModel, setGeminiModel] = useState('gemini-2.0-flash');
+  const [geminiKeySet, setGeminiKeySet] = useState(false);
+  const [geminiTesting, setGeminiTesting] = useState(false);
+  const [geminiValid, setGeminiValid] = useState<boolean | null>(null);
+  // Custom endpoint settings
+  const [customUrl, setCustomUrl] = useState('');
+  const [customKey, setCustomKey] = useState('');
+  const [customModel, setCustomModel] = useState('');
+  const [customKeySet, setCustomKeySet] = useState(false);
+  const [customTesting, setCustomTesting] = useState(false);
+  const [customValid, setCustomValid] = useState<boolean | null>(null);
 
   // -- Load -----------------------------------------------------------------
 
@@ -78,13 +108,22 @@ export function SettingsPage(): React.JSX.Element {
       // AI settings
       const ollamaStatus = await api.fetchOllamaStatus().catch(() => null);
       if (ollamaStatus) {
-        setAiBackend(ollamaStatus.backend ?? 'ollama');
+        setAiBackend((ollamaStatus.backend ?? 'ollama') as AiBackend);
         setOllamaModel(ollamaStatus.ollamaModel ?? 'phi3:mini');
         setOllamaRunning(ollamaStatus.running ?? false);
         setOllamaModels(ollamaStatus.models ?? []);
         setAnthropicKeySet(ollamaStatus.anthropicKeySet ?? false);
         setAnthropicModel(ollamaStatus.anthropicModel ?? 'claude-haiku-4-5-20251001');
         setAnthropicModels(ollamaStatus.availableAnthropicModels ?? []);
+        setOpenaiKeySet(ollamaStatus.openaiKeySet ?? false);
+        setOpenaiModel(ollamaStatus.openaiModel ?? 'gpt-4o-mini');
+        setMistralKeySet(ollamaStatus.mistralKeySet ?? false);
+        setMistralModel(ollamaStatus.mistralModel ?? 'mistral-small-latest');
+        setGeminiKeySet(ollamaStatus.geminiKeySet ?? false);
+        setGeminiModel(ollamaStatus.geminiModel ?? 'gemini-2.0-flash');
+        setCustomUrl(ollamaStatus.customUrl ?? '');
+        setCustomKeySet(ollamaStatus.customKeySet ?? false);
+        setCustomModel(ollamaStatus.customModel ?? '');
       }
     } catch {
       // Service unavailable — use defaults
@@ -177,6 +216,15 @@ export function SettingsPage(): React.JSX.Element {
         ollamaModel,
         ...(anthropicKey ? { anthropicKey } : {}),
         anthropicModel,
+        ...(openaiKey ? { openaiKey } : {}),
+        openaiModel,
+        ...(mistralKey ? { mistralKey } : {}),
+        mistralModel,
+        ...(geminiKey ? { geminiKey } : {}),
+        geminiModel,
+        customUrl,
+        ...(customKey ? { customKey } : {}),
+        customModel,
       });
     } finally {
       setAiSaving(false);
@@ -189,7 +237,7 @@ export function SettingsPage(): React.JSX.Element {
     setAnthropicTesting(true);
     setAnthropicKeyValid(null);
     try {
-      const result = await api.testAnthropicKey(key);
+      const result = await api.testProvider({ provider: 'anthropic', apiKey: key, model: anthropicModel });
       setAnthropicKeyValid(result.valid);
     } catch {
       setAnthropicKeyValid(false);
@@ -198,16 +246,61 @@ export function SettingsPage(): React.JSX.Element {
     }
   };
 
+  const makeTestHandler = (
+    provider: 'openai' | 'mistral' | 'gemini' | 'custom',
+    apiKey: string,
+    model: string,
+    setTesting: (v: boolean) => void,
+    setValid: (v: boolean | null) => void,
+  ) => async (): Promise<void> => {
+    if (!apiKey.trim() && provider !== 'custom') return;
+    if (provider === 'custom' && !customUrl.trim()) return;
+    setTesting(true);
+    setValid(null);
+    try {
+      const result = await api.testProvider({
+        provider,
+        apiKey: apiKey.trim() || undefined,
+        baseUrl: provider === 'custom' ? customUrl.trim() : undefined,
+        model: model || undefined,
+      });
+      setValid(result.valid);
+    } catch {
+      setValid(false);
+    } finally {
+      setTesting(false);
+    }
+  };
+
   const handlePullModel = async (): Promise<void> => {
     setOllamaPulling(true);
     setOllamaPullDone(false);
+    setPullPercent(0);
+    setPullStatus('');
+    setPullError('');
     try {
-      await api.pullOllamaModel(ollamaModel);
-      setOllamaPullDone(true);
-      // Refresh model list
-      const status = await api.fetchOllamaStatus();
-      setOllamaModels(status.models);
-    } finally {
+      const { pullId: newId } = await api.startOllamaPull(ollamaModel);
+      setPullId(newId);
+      // Polling loop
+      const poll = async (): Promise<void> => {
+        const prog = await api.getPullStatus(newId).catch(() => null);
+        if (!prog) return;
+        setPullPercent(prog.percent);
+        setPullStatus(prog.status);
+        if (prog.error) { setPullError(prog.error); setPullId(null); setOllamaPulling(false); return; }
+        if (prog.done) {
+          setPullId(null);
+          setOllamaPullDone(true);
+          setOllamaPulling(false);
+          const status = await api.fetchOllamaStatus().catch(() => null);
+          if (status) setOllamaModels(status.models);
+          return;
+        }
+        setTimeout(() => void poll(), 500);
+      };
+      void poll();
+    } catch (err) {
+      setPullError(err instanceof Error ? err.message : 'Pull failed');
       setOllamaPulling(false);
     }
   };
@@ -470,11 +563,20 @@ export function SettingsPage(): React.JSX.Element {
           <div className="sv-section-card">
             <h3 className="sv-section-card__title">{t('ai.sectionTitle')}</h3>
 
-            {/* Backend toggle */}
+            {/* Backend selection */}
             <div className="sv-form-group">
               <label className="sv-label">{t('ai.backend')}</label>
               <div className="sv-toolbar__filters" role="radiogroup" aria-label={t('ai.backend')}>
-                {(['ollama', 'anthropic'] as const).map((b) => (
+                {(
+                  [
+                    ['ollama', t('ai.local')],
+                    ['anthropic', 'Anthropic'],
+                    ['openai', 'OpenAI'],
+                    ['mistral', 'Mistral'],
+                    ['gemini', 'Gemini'],
+                    ['custom', t('ai.customEndpoint')],
+                  ] as [AiBackend, string][]
+                ).map(([b, label]) => (
                   <button
                     key={b}
                     type="button"
@@ -483,7 +585,7 @@ export function SettingsPage(): React.JSX.Element {
                     className={`sv-btn sv-btn--filter ${aiBackend === b ? 'sv-btn--filter-active' : ''}`}
                     onClick={() => setAiBackend(b)}
                   >
-                    {b === 'ollama' ? t('ai.local') : t('ai.anthropic')}
+                    {label}
                   </button>
                 ))}
               </div>
@@ -495,7 +597,7 @@ export function SettingsPage(): React.JSX.Element {
                 <div className="sv-form-group">
                   <p className="sv-help-text">
                     {ollamaRunning ? (
-                      <span style={{ color: 'var(--sv-status-success)' }}>● Ollama läuft</span>
+                      <span style={{ color: 'var(--sv-status-success)' }}>● {t('ai.ollamaRunning')}</span>
                     ) : (
                       <>
                         <span style={{ color: 'var(--sv-status-error)' }}>
@@ -538,20 +640,50 @@ export function SettingsPage(): React.JSX.Element {
                 </div>
 
                 <div className="sv-form-group">
-                  <button
-                    type="button"
-                    className="sv-btn sv-btn--secondary"
-                    onClick={() => void handlePullModel()}
-                    disabled={ollamaPulling || !ollamaRunning}
-                    title={!ollamaRunning ? t('ai.ollamaNotRunning') : undefined}
-                  >
-                    {ollamaPulling ? t('ai.ollamaDownloading') : t('ai.ollamaDownload')}
-                  </button>
+                  <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      className="sv-btn sv-btn--secondary"
+                      onClick={() => void handlePullModel()}
+                      disabled={ollamaPulling || !ollamaRunning}
+                      title={!ollamaRunning ? t('ai.ollamaNotRunning') : undefined}
+                    >
+                      {ollamaPulling ? t('ai.ollamaDownloading') : t('ai.ollamaDownload')}
+                    </button>
+                    {ollamaPulling && pullId && (
+                      <button
+                        type="button"
+                        className="sv-btn sv-btn--ghost"
+                        onClick={() => {
+                          void api.cancelOllamaPull(pullId).catch(() => undefined);
+                          setPullId(null);
+                          setOllamaPulling(false);
+                        }}
+                      >
+                        {t('ai.cancelDownload')}
+                      </button>
+                    )}
+                  </div>
                   {ollamaPulling && (
-                    <span className="sv-spinner sv-spinner--sm" aria-hidden="true" />
+                    <div style={{ marginTop: 'var(--sv-space-2)' }}>
+                      <progress
+                        value={pullPercent}
+                        max={100}
+                        style={{ width: '100%', maxWidth: 300 }}
+                        aria-label={`${pullPercent}%`}
+                      />
+                      <p className="sv-help-text" aria-live="polite">
+                        {pullPercent}% — {pullStatus}
+                      </p>
+                    </div>
+                  )}
+                  {pullError && (
+                    <p className="sv-help-text" style={{ color: 'var(--sv-status-error)' }}>
+                      {pullError}
+                    </p>
                   )}
                   {ollamaPullDone && (
-                    <span style={{ color: 'var(--sv-status-success)', marginLeft: '0.5rem' }}>
+                    <span style={{ color: 'var(--sv-status-success)' }}>
                       ✓ {t('ai.ollamaDone')}
                     </span>
                   )}
@@ -626,6 +758,302 @@ export function SettingsPage(): React.JSX.Element {
                       </option>
                     ))}
                   </select>
+                </div>
+              </>
+            )}
+
+            {/* OpenAI-specific settings */}
+            {aiBackend === 'openai' && (
+              <>
+                <div className="sv-form-group">
+                  <label htmlFor="openai-key" className="sv-label">
+                    {t('ai.openaiKey')}
+                  </label>
+                  <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                    <input
+                      id="openai-key"
+                      type="password"
+                      className="sv-input"
+                      style={{ maxWidth: 340 }}
+                      value={openaiKey}
+                      onChange={(e) => {
+                        setOpenaiKey(e.target.value);
+                        setOpenaiValid(null);
+                      }}
+                      placeholder={openaiKeySet ? '••••••••••••••••' : 'sk-…'}
+                      autoComplete="off"
+                    />
+                    <button
+                      type="button"
+                      className="sv-btn sv-btn--secondary"
+                      onClick={() =>
+                        void makeTestHandler(
+                          'openai',
+                          openaiKey,
+                          openaiModel,
+                          setOpenaiTesting,
+                          setOpenaiValid,
+                        )()
+                      }
+                      disabled={openaiTesting || !openaiKey.trim()}
+                    >
+                      {openaiTesting ? t('ai.openaiTesting') : t('ai.openaiTest')}
+                    </button>
+                  </div>
+                  {openaiKeySet && !openaiKey && (
+                    <p className="sv-help-text" style={{ color: 'var(--sv-status-success)' }}>
+                      ✓ {t('ai.openaiKeyStored')}
+                    </p>
+                  )}
+                  {openaiValid === true && (
+                    <p className="sv-help-text" style={{ color: 'var(--sv-status-success)' }}>
+                      ✓ {t('ai.openaiKeyValid')}
+                    </p>
+                  )}
+                  {openaiValid === false && (
+                    <p className="sv-help-text" style={{ color: 'var(--sv-status-error)' }}>
+                      ✗ {t('ai.openaiKeyInvalid')}
+                    </p>
+                  )}
+                </div>
+                <div className="sv-form-group">
+                  <label htmlFor="openai-model" className="sv-label">
+                    {t('ai.openaiModel')}
+                  </label>
+                  <input
+                    id="openai-model"
+                    type="text"
+                    className="sv-input"
+                    style={{ maxWidth: 240 }}
+                    value={openaiModel}
+                    onChange={(e) => setOpenaiModel(e.target.value)}
+                    placeholder="gpt-4o-mini"
+                  />
+                </div>
+              </>
+            )}
+
+            {/* Mistral-specific settings */}
+            {aiBackend === 'mistral' && (
+              <>
+                <div className="sv-form-group">
+                  <label htmlFor="mistral-key" className="sv-label">
+                    {t('ai.mistralKey')}
+                  </label>
+                  <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                    <input
+                      id="mistral-key"
+                      type="password"
+                      className="sv-input"
+                      style={{ maxWidth: 340 }}
+                      value={mistralKey}
+                      onChange={(e) => {
+                        setMistralKey(e.target.value);
+                        setMistralValid(null);
+                      }}
+                      placeholder={mistralKeySet ? '••••••••••••••••' : '…'}
+                      autoComplete="off"
+                    />
+                    <button
+                      type="button"
+                      className="sv-btn sv-btn--secondary"
+                      onClick={() =>
+                        void makeTestHandler(
+                          'mistral',
+                          mistralKey,
+                          mistralModel,
+                          setMistralTesting,
+                          setMistralValid,
+                        )()
+                      }
+                      disabled={mistralTesting || !mistralKey.trim()}
+                    >
+                      {mistralTesting ? t('ai.mistralTesting') : t('ai.mistralTest')}
+                    </button>
+                  </div>
+                  {mistralKeySet && !mistralKey && (
+                    <p className="sv-help-text" style={{ color: 'var(--sv-status-success)' }}>
+                      ✓ {t('ai.mistralKeyStored')}
+                    </p>
+                  )}
+                  {mistralValid === true && (
+                    <p className="sv-help-text" style={{ color: 'var(--sv-status-success)' }}>
+                      ✓ {t('ai.mistralKeyValid')}
+                    </p>
+                  )}
+                  {mistralValid === false && (
+                    <p className="sv-help-text" style={{ color: 'var(--sv-status-error)' }}>
+                      ✗ {t('ai.mistralKeyInvalid')}
+                    </p>
+                  )}
+                </div>
+                <div className="sv-form-group">
+                  <label htmlFor="mistral-model" className="sv-label">
+                    {t('ai.mistralModel')}
+                  </label>
+                  <input
+                    id="mistral-model"
+                    type="text"
+                    className="sv-input"
+                    style={{ maxWidth: 240 }}
+                    value={mistralModel}
+                    onChange={(e) => setMistralModel(e.target.value)}
+                    placeholder="mistral-small-latest"
+                  />
+                </div>
+              </>
+            )}
+
+            {/* Gemini-specific settings */}
+            {aiBackend === 'gemini' && (
+              <>
+                <div className="sv-form-group">
+                  <label htmlFor="gemini-key" className="sv-label">
+                    {t('ai.geminiKey')}
+                  </label>
+                  <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                    <input
+                      id="gemini-key"
+                      type="password"
+                      className="sv-input"
+                      style={{ maxWidth: 340 }}
+                      value={geminiKey}
+                      onChange={(e) => {
+                        setGeminiKey(e.target.value);
+                        setGeminiValid(null);
+                      }}
+                      placeholder={geminiKeySet ? '••••••••••••••••' : 'AIza…'}
+                      autoComplete="off"
+                    />
+                    <button
+                      type="button"
+                      className="sv-btn sv-btn--secondary"
+                      onClick={() =>
+                        void makeTestHandler(
+                          'gemini',
+                          geminiKey,
+                          geminiModel,
+                          setGeminiTesting,
+                          setGeminiValid,
+                        )()
+                      }
+                      disabled={geminiTesting || !geminiKey.trim()}
+                    >
+                      {geminiTesting ? t('ai.geminiTesting') : t('ai.geminiTest')}
+                    </button>
+                  </div>
+                  {geminiKeySet && !geminiKey && (
+                    <p className="sv-help-text" style={{ color: 'var(--sv-status-success)' }}>
+                      ✓ {t('ai.geminiKeyStored')}
+                    </p>
+                  )}
+                  {geminiValid === true && (
+                    <p className="sv-help-text" style={{ color: 'var(--sv-status-success)' }}>
+                      ✓ {t('ai.geminiKeyValid')}
+                    </p>
+                  )}
+                  {geminiValid === false && (
+                    <p className="sv-help-text" style={{ color: 'var(--sv-status-error)' }}>
+                      ✗ {t('ai.geminiKeyInvalid')}
+                    </p>
+                  )}
+                </div>
+                <div className="sv-form-group">
+                  <label htmlFor="gemini-model" className="sv-label">
+                    {t('ai.geminiModel')}
+                  </label>
+                  <input
+                    id="gemini-model"
+                    type="text"
+                    className="sv-input"
+                    style={{ maxWidth: 240 }}
+                    value={geminiModel}
+                    onChange={(e) => setGeminiModel(e.target.value)}
+                    placeholder="gemini-2.0-flash"
+                  />
+                </div>
+              </>
+            )}
+
+            {/* Custom endpoint settings */}
+            {aiBackend === 'custom' && (
+              <>
+                <div className="sv-form-group">
+                  <label htmlFor="custom-url" className="sv-label">
+                    {t('ai.customUrl')}
+                  </label>
+                  <input
+                    id="custom-url"
+                    type="url"
+                    className="sv-input"
+                    value={customUrl}
+                    onChange={(e) => setCustomUrl(e.target.value)}
+                    placeholder="http://localhost:8080/v1"
+                  />
+                </div>
+                <div className="sv-form-group">
+                  <label htmlFor="custom-key" className="sv-label">
+                    {t('ai.customKey')}
+                  </label>
+                  <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                    <input
+                      id="custom-key"
+                      type="password"
+                      className="sv-input"
+                      style={{ maxWidth: 340 }}
+                      value={customKey}
+                      onChange={(e) => {
+                        setCustomKey(e.target.value);
+                        setCustomValid(null);
+                      }}
+                      placeholder={customKeySet ? '••••••••••••••••' : '…'}
+                      autoComplete="off"
+                    />
+                    <button
+                      type="button"
+                      className="sv-btn sv-btn--secondary"
+                      onClick={() =>
+                        void makeTestHandler(
+                          'custom',
+                          customKey,
+                          customModel,
+                          setCustomTesting,
+                          setCustomValid,
+                        )()
+                      }
+                      disabled={customTesting || !customUrl.trim()}
+                    >
+                      {customTesting ? t('ai.customTesting') : t('ai.customTest')}
+                    </button>
+                  </div>
+                  {customKeySet && !customKey && (
+                    <p className="sv-help-text" style={{ color: 'var(--sv-status-success)' }}>
+                      ✓ {t('ai.customKeyStored')}
+                    </p>
+                  )}
+                  {customValid === true && (
+                    <p className="sv-help-text" style={{ color: 'var(--sv-status-success)' }}>
+                      ✓ {t('ai.customKeyValid')}
+                    </p>
+                  )}
+                  {customValid === false && (
+                    <p className="sv-help-text" style={{ color: 'var(--sv-status-error)' }}>
+                      ✗ {t('ai.customKeyInvalid')}
+                    </p>
+                  )}
+                </div>
+                <div className="sv-form-group">
+                  <label htmlFor="custom-model" className="sv-label">
+                    {t('ai.customModel')}
+                  </label>
+                  <input
+                    id="custom-model"
+                    type="text"
+                    className="sv-input"
+                    style={{ maxWidth: 240 }}
+                    value={customModel}
+                    onChange={(e) => setCustomModel(e.target.value)}
+                  />
                 </div>
               </>
             )}

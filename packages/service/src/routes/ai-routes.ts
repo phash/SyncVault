@@ -1,17 +1,24 @@
 // ---------------------------------------------------------------------------
-// SyncVault — AI Job Creator Routes (Premium — Local Bot)
+// SyncVault — AI Routes
 // ---------------------------------------------------------------------------
-// Requires a valid one-time license key, validated offline via HMAC-SHA256.
-// Inference is performed by a locally installed GGUF model via node-llama-cpp.
-//
 // Routes:
-//   GET  /api/ai/status          Feature status (licensed, model loaded, etc.)
-//   POST /api/ai/license         Activate license key
-//   POST /api/ai/model           Set & load GGUF model path
-//   POST /api/ai/chat            Chat completion (job creator assistant)
+//   GET  /api/ai/status                 Legacy GGUF feature status
+//   POST /api/ai/license                Activate GGUF license key
+//   POST /api/ai/model                  Set GGUF model path
+//   POST /api/ai/chat                   GGUF chat completion
+//   GET  /api/ai/ollama/status          Full AI provider status
+//   POST /api/ai/ollama/pull/start      Start model download → { pullId }
+//   GET  /api/ai/ollama/pull/:id        Poll download progress
+//   DELETE /api/ai/ollama/pull/:id      Cancel download
+//   POST /api/ai/ollama/chat            Ollama chat
+//   POST /api/ai/provider/chat          Unified chat (all backends)
+//   POST /api/ai/provider/test          Test any provider connection
+//   PATCH /api/ai/settings              Save AI settings (encrypted keys)
 // ---------------------------------------------------------------------------
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import { randomUUID } from 'crypto';
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'crypto';
 import { z } from 'zod';
 import { validateLicenseKey } from '../services/license-service.js';
 import { LlamaCppLlmService } from '../services/llm-service.js';
@@ -22,31 +29,32 @@ import {
   pullOllamaModel,
   ollamaChat,
 } from '../services/ollama-service.js';
+import type { OllamaPullProgress } from '../services/ollama-service.js';
+import {
+  openAiCompatibleChat,
+  testOpenAiCompatible,
+  anthropicProviderChat,
+  testAnthropicProvider,
+  PROVIDER_BASE_URLS,
+  PROVIDER_DEFAULT_MODELS,
+  ANTHROPIC_MODELS,
+  SYNCVAULT_SYSTEM_PROMPT,
+} from '../services/ai-providers.js';
+import type { AiProviderType, AiChatMessage } from '../services/ai-providers.js';
 
 // ---------------------------------------------------------------------------
 // Schemas
 // ---------------------------------------------------------------------------
 
-const ActivateLicenseBody = z.object({
-  key: z.string().min(1),
-});
-
-const SetModelBody = z.object({
-  modelPath: z.string().min(1),
-});
-
+const ActivateLicenseBody = z.object({ key: z.string().min(1) });
+const SetModelBody = z.object({ modelPath: z.string().min(1) });
 const ChatBody = z.object({
   messages: z
-    .array(
-      z.object({
-        role: z.enum(['user', 'assistant', 'system']),
-        content: z.string(),
-      }),
-    )
+    .array(z.object({ role: z.enum(['user', 'assistant', 'system']), content: z.string() }))
     .min(1),
 });
 
-const OllamaPullBody = z.object({ model: z.string().min(1) });
+const OllamaPullStartBody = z.object({ model: z.string().min(1) });
 const OllamaChatBody = z.object({
   messages: z
     .array(z.object({ role: z.enum(['user', 'assistant', 'system']), content: z.string() }))
@@ -54,34 +62,44 @@ const OllamaChatBody = z.object({
   model: z.string().optional(),
 });
 
-const AnthropicTestBody = z.object({ key: z.string().min(1) });
-const AnthropicChatBody = z.object({
+const ProviderChatBody = z.object({
   messages: z
     .array(z.object({ role: z.enum(['user', 'assistant', 'system']), content: z.string() }))
     .min(1),
+});
+
+const ProviderTestBody = z.object({
+  provider: z.enum(['ollama', 'anthropic', 'openai', 'mistral', 'gemini', 'custom']),
+  apiKey: z.string().optional(),
+  baseUrl: z.string().optional(),
   model: z.string().optional(),
 });
 
-type OllamaPullBodyType = z.infer<typeof OllamaPullBody>;
-type OllamaChatBodyType = z.infer<typeof OllamaChatBody>;
-type AnthropicTestBodyType = z.infer<typeof AnthropicTestBody>;
-type AnthropicChatBodyType = z.infer<typeof AnthropicChatBody>;
+const AiSettingsBody = z.object({
+  backend: z
+    .enum(['ollama', 'anthropic', 'openai', 'mistral', 'gemini', 'custom'])
+    .optional(),
+  ollamaModel: z.string().optional(),
+  anthropicKey: z.string().optional(),
+  anthropicModel: z.string().optional(),
+  openaiKey: z.string().optional(),
+  openaiModel: z.string().optional(),
+  mistralKey: z.string().optional(),
+  mistralModel: z.string().optional(),
+  geminiKey: z.string().optional(),
+  geminiModel: z.string().optional(),
+  customUrl: z.string().optional(),
+  customKey: z.string().optional(),
+  customModel: z.string().optional(),
+});
 
 type ActivateLicenseBodyType = z.infer<typeof ActivateLicenseBody>;
 type SetModelBodyType = z.infer<typeof SetModelBody>;
 type ChatBodyType = z.infer<typeof ChatBody>;
-
-// ---------------------------------------------------------------------------
-// Module-level LLM service instance (singleton per server process)
-// ---------------------------------------------------------------------------
-
-/** Exported for testing — allows resetting between test runs. */
-export let llmService = new LlamaCppLlmService();
-
-/** Replace the LLM service (for testing). */
-export function setLlmService(svc: LlamaCppLlmService): void {
-  llmService = svc;
-}
+type OllamaChatBodyType = z.infer<typeof OllamaChatBody>;
+type ProviderChatBodyType = z.infer<typeof ProviderChatBody>;
+type ProviderTestBodyType = z.infer<typeof ProviderTestBody>;
+type AiSettingsBodyType = z.infer<typeof AiSettingsBody>;
 
 // ---------------------------------------------------------------------------
 // Settings keys
@@ -91,54 +109,152 @@ const SETTINGS_LICENSE_KEY = 'ai_license_key';
 const SETTINGS_MODEL_PATH = 'ai_model_path';
 const SETTINGS_AI_BACKEND = 'ai_backend';
 const SETTINGS_OLLAMA_MODEL = 'ai_ollama_model';
+
+// API keys (stored encrypted as base64)
 const SETTINGS_ANTHROPIC_KEY = 'ai_anthropic_key';
 const SETTINGS_ANTHROPIC_MODEL = 'ai_anthropic_model';
-const OLLAMA_SYSTEM_PROMPT =
-  'You are a helpful assistant embedded in SyncVault, a Windows desktop file backup and synchronization application. ' +
-  'Help users configure backup jobs, sync pipelines, triggers, filters, and storage adapters (Local, FTP, SFTP, S3, OneDrive). ' +
-  'Keep answers concise and focused on SyncVault features.';
+const SETTINGS_OPENAI_KEY = 'ai_openai_key';
+const SETTINGS_OPENAI_MODEL = 'ai_openai_model';
+const SETTINGS_MISTRAL_KEY = 'ai_mistral_key';
+const SETTINGS_MISTRAL_MODEL = 'ai_mistral_model';
+const SETTINGS_GEMINI_KEY = 'ai_gemini_key';
+const SETTINGS_GEMINI_MODEL = 'ai_gemini_model';
+const SETTINGS_CUSTOM_URL = 'ai_custom_url';
+const SETTINGS_CUSTOM_KEY = 'ai_custom_key';
+const SETTINGS_CUSTOM_MODEL = 'ai_custom_model';
 
 // ---------------------------------------------------------------------------
-// Anthropic API helpers (native fetch, no SDK needed)
+// API key encryption (AES-256-GCM, key derived from app secret + hostname)
 // ---------------------------------------------------------------------------
+// Protects against someone copying the SQLite DB to another machine or reading
+// it with a DB browser. Uses hostname-based key derivation so keys only work
+// on the original machine without needing a separate key file.
 
-const ANTHROPIC_API_URL = 'https://api.anthropic.com/v1/messages';
-const ANTHROPIC_VERSION = '2023-06-01';
-const ANTHROPIC_MODELS = ['claude-haiku-4-5-20251001', 'claude-sonnet-4-6', 'claude-opus-4-6'];
+const _ENC_SALT = Buffer.from('syncvault-ai-v1', 'utf8');
+const _ENC_PASSWORD =
+  'sv-ai-' + (process.env['COMPUTERNAME'] ?? process.env['HOSTNAME'] ?? 'local');
+const _ENC_KEY = scryptSync(_ENC_PASSWORD, _ENC_SALT, 32);
 
-async function anthropicChat(
-  apiKey: string,
-  model: string,
-  messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>,
-): Promise<string> {
-  // Extract system prompt if present
-  const systemMessages = messages.filter((m) => m.role === 'system');
-  const chatMessages = messages.filter((m) => m.role !== 'system');
-  const system =
-    systemMessages.length > 0
-      ? systemMessages.map((m) => m.content).join('\n')
-      : OLLAMA_SYSTEM_PROMPT;
+function encryptApiKey(plaintext: string): string {
+  if (!plaintext) return '';
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', _ENC_KEY, iv);
+  const ct = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  // Format: <12 iv><16 tag><ciphertext> → base64
+  return Buffer.concat([iv, tag, ct]).toString('base64');
+}
 
-  const response = await fetch(ANTHROPIC_API_URL, {
-    method: 'POST',
-    headers: {
-      'x-api-key': apiKey,
-      'anthropic-version': ANTHROPIC_VERSION,
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify({ model, max_tokens: 1024, system, messages: chatMessages }),
-  });
-
-  if (!response.ok) {
-    const text = await response.text().catch(() => 'Anthropic API error');
-    throw new Error(`Anthropic API error ${response.status}: ${text}`);
+function decryptApiKey(encrypted: string): string {
+  if (!encrypted) return '';
+  try {
+    const buf = Buffer.from(encrypted, 'base64');
+    if (buf.length < 29) return ''; // too short to be valid
+    const iv = buf.subarray(0, 12);
+    const tag = buf.subarray(12, 28);
+    const ct = buf.subarray(28);
+    const decipher = createDecipheriv('aes-256-gcm', _ENC_KEY, iv);
+    decipher.setAuthTag(tag);
+    return decipher.update(ct).toString('utf8') + decipher.final('utf8');
+  } catch {
+    return ''; // corrupted or from a different machine
   }
+}
 
-  const data = (await response.json()) as {
-    content: Array<{ type: string; text: string }>;
+// ---------------------------------------------------------------------------
+// Active pull tracking (in-memory, per-process)
+// ---------------------------------------------------------------------------
+
+interface ActivePull {
+  model: string;
+  status: string;
+  percent: number;
+  done: boolean;
+  error?: string;
+  abort: AbortController;
+}
+
+const activePulls = new Map<string, ActivePull>();
+
+// ---------------------------------------------------------------------------
+// Module-level LLM service instance (singleton per server process)
+// ---------------------------------------------------------------------------
+
+export let llmService = new LlamaCppLlmService();
+
+export function setLlmService(svc: LlamaCppLlmService): void {
+  llmService = svc;
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function getDecryptedKey(settings: Record<string, string>, settingsKey: string): string {
+  const raw = settings[settingsKey] ?? '';
+  // Try to decrypt; if it fails (plaintext legacy value), return as-is
+  const dec = decryptApiKey(raw);
+  return dec || raw;
+}
+
+function buildProviderConfig(settings: Record<string, string>): Record<string, string> {
+  return {
+    anthropicKey: getDecryptedKey(settings, SETTINGS_ANTHROPIC_KEY),
+    anthropicModel: settings[SETTINGS_ANTHROPIC_MODEL] ?? ANTHROPIC_MODELS[0],
+    openaiKey: getDecryptedKey(settings, SETTINGS_OPENAI_KEY),
+    openaiModel: settings[SETTINGS_OPENAI_MODEL] ?? PROVIDER_DEFAULT_MODELS.openai,
+    mistralKey: getDecryptedKey(settings, SETTINGS_MISTRAL_KEY),
+    mistralModel: settings[SETTINGS_MISTRAL_MODEL] ?? PROVIDER_DEFAULT_MODELS.mistral,
+    geminiKey: getDecryptedKey(settings, SETTINGS_GEMINI_KEY),
+    geminiModel: settings[SETTINGS_GEMINI_MODEL] ?? PROVIDER_DEFAULT_MODELS.gemini,
+    customUrl: settings[SETTINGS_CUSTOM_URL] ?? '',
+    customKey: getDecryptedKey(settings, SETTINGS_CUSTOM_KEY),
+    customModel: settings[SETTINGS_CUSTOM_MODEL] ?? '',
   };
-  const textBlock = data.content.find((c) => c.type === 'text');
-  return textBlock?.text ?? '';
+}
+
+async function runProviderChat(
+  provider: AiProviderType,
+  cfg: ReturnType<typeof buildProviderConfig>,
+  messages: AiChatMessage[],
+): Promise<string> {
+  switch (provider) {
+    case 'anthropic':
+      return anthropicProviderChat(cfg.anthropicKey, cfg.anthropicModel ?? '', messages);
+    case 'openai':
+      return openAiCompatibleChat(
+        PROVIDER_BASE_URLS.openai!,
+        cfg.openaiKey,
+        cfg.openaiModel ?? '',
+        messages,
+      );
+    case 'mistral':
+      return openAiCompatibleChat(
+        PROVIDER_BASE_URLS.mistral!,
+        cfg.mistralKey,
+        cfg.mistralModel ?? '',
+        messages,
+      );
+    case 'gemini':
+      return openAiCompatibleChat(
+        PROVIDER_BASE_URLS.gemini!,
+        cfg.geminiKey,
+        cfg.geminiModel ?? '',
+        messages,
+      );
+    case 'custom':
+      return openAiCompatibleChat(cfg.customUrl, cfg.customKey, cfg.customModel, messages);
+    case 'ollama':
+    default: {
+      const settings = cfg as unknown as Record<string, string>;
+      const model = (settings['ollamaModel'] as string | undefined) ?? 'phi3:mini';
+      const messagesWithSystem = [
+        { role: 'system' as const, content: SYNCVAULT_SYSTEM_PROMPT },
+        ...messages.filter((m) => m.role !== 'system'),
+      ];
+      return ollamaChat(model, messagesWithSystem);
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -149,12 +265,12 @@ export default function aiRoutes(app: FastifyInstance): void {
   const repos = app.repos;
 
   // ── GET /api/ai/status ────────────────────────────────────────────────
+  // Legacy GGUF feature status (kept for backward compatibility).
 
   app.get('/ai/status', async (_req: FastifyRequest, reply: FastifyReply) => {
     const settings = repos.settings.getAll();
     const storedKey = settings[SETTINGS_LICENSE_KEY];
     const licensed = storedKey !== undefined && validateLicenseKey(storedKey);
-
     return reply.send({
       data: {
         licensed,
@@ -173,13 +289,10 @@ export default function aiRoutes(app: FastifyInstance): void {
       if (!parsed.success) {
         return reply.status(400).send({ error: 'Invalid request', details: parsed.error.issues });
       }
-
-      const { key } = parsed.data;
-      if (!validateLicenseKey(key)) {
+      if (!validateLicenseKey(parsed.data.key)) {
         return reply.status(422).send({ error: 'Invalid license key' });
       }
-
-      repos.settings.set(SETTINGS_LICENSE_KEY, key);
+      repos.settings.set(SETTINGS_LICENSE_KEY, parsed.data.key);
       return reply.send({ data: { activated: true } });
     },
   );
@@ -193,29 +306,25 @@ export default function aiRoutes(app: FastifyInstance): void {
       if (!parsed.success) {
         return reply.status(400).send({ error: 'Invalid request', details: parsed.error.issues });
       }
-
-      // Check license first
       const settings = repos.settings.getAll();
       const storedKey = settings[SETTINGS_LICENSE_KEY];
       if (!storedKey || !validateLicenseKey(storedKey)) {
         return reply.status(403).send({ error: 'AI Bot license not activated' });
       }
-
       const { modelPath } = parsed.data;
       repos.settings.set(SETTINGS_MODEL_PATH, modelPath);
-
       try {
         await llmService.loadModel(modelPath);
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Failed to load model';
         return reply.status(500).send({ error: `Model load failed: ${message}` });
       }
-
       return reply.send({ data: { modelLoaded: true, modelPath } });
     },
   );
 
   // ── POST /api/ai/chat ─────────────────────────────────────────────────
+  // Legacy GGUF chat endpoint.
 
   app.post(
     '/ai/chat',
@@ -224,36 +333,25 @@ export default function aiRoutes(app: FastifyInstance): void {
       if (!parsed.success) {
         return reply.status(400).send({ error: 'Invalid request', details: parsed.error.issues });
       }
-
-      // Validate license
       const settings = repos.settings.getAll();
       const storedKey = settings[SETTINGS_LICENSE_KEY];
       if (!storedKey || !validateLicenseKey(storedKey)) {
         return reply.status(403).send({ error: 'AI Bot license not activated' });
       }
-
-      // Check model readiness
       if (!llmService.isReady()) {
         const savedModelPath = settings[SETTINGS_MODEL_PATH];
         if (savedModelPath) {
-          // Attempt lazy load
           try {
             await llmService.loadModel(savedModelPath);
           } catch {
-            return reply
-              .status(503)
-              .send({ error: 'AI model failed to load. Check the model path in Settings.' });
+            return reply.status(503).send({ error: 'AI model failed to load.' });
           }
         } else {
-          return reply
-            .status(503)
-            .send({ error: 'No AI model configured. Set a model path first.' });
+          return reply.status(503).send({ error: 'No AI model configured.' });
         }
       }
-
       try {
-        const messages = parsed.data.messages as ChatMessage[];
-        const reply_text = await llmService.chat(messages);
+        const reply_text = await llmService.chat(parsed.data.messages as ChatMessage[]);
         return reply.send({ data: { reply: reply_text } });
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Inference failed';
@@ -269,21 +367,45 @@ export default function aiRoutes(app: FastifyInstance): void {
       const running = await isOllamaRunning();
       const models = running ? await listOllamaModels() : [];
       const settings = repos.settings.getAll();
-      const backend = (settings[SETTINGS_AI_BACKEND] ?? 'ollama') as 'ollama' | 'anthropic';
-      const anthropicKeySet = Boolean(settings[SETTINGS_ANTHROPIC_KEY]);
+      const backend = (settings[SETTINGS_AI_BACKEND] ?? 'ollama') as AiProviderType;
+      const cfg = buildProviderConfig(settings);
+
+      const keySet: Partial<Record<AiProviderType, boolean>> = {
+        anthropic: Boolean(cfg.anthropicKey),
+        openai: Boolean(cfg.openaiKey),
+        mistral: Boolean(cfg.mistralKey),
+        gemini: Boolean(cfg.geminiKey),
+        custom: Boolean(cfg.customUrl),
+      };
+
       const configured =
         (backend === 'ollama' && (running || models.length > 0)) ||
-        (backend === 'anthropic' && anthropicKeySet);
+        (backend !== 'ollama' && Boolean(keySet[backend]));
+
       return reply.send({
         data: {
           running,
           models,
           backend,
           ollamaModel: settings[SETTINGS_OLLAMA_MODEL] ?? 'phi3:mini',
-          anthropicKeySet,
-          anthropicModel: settings[SETTINGS_ANTHROPIC_MODEL] ?? ANTHROPIC_MODELS[0],
-          configured,
+          // Anthropic
+          anthropicKeySet: keySet.anthropic,
+          anthropicModel: cfg.anthropicModel,
           availableAnthropicModels: ANTHROPIC_MODELS,
+          // OpenAI
+          openaiKeySet: keySet.openai,
+          openaiModel: cfg.openaiModel,
+          // Mistral
+          mistralKeySet: keySet.mistral,
+          mistralModel: cfg.mistralModel,
+          // Gemini
+          geminiKeySet: keySet.gemini,
+          geminiModel: cfg.geminiModel,
+          // Custom
+          customUrl: cfg.customUrl,
+          customKeySet: keySet.custom,
+          customModel: cfg.customModel,
+          configured,
         },
       });
     } catch (err) {
@@ -292,23 +414,88 @@ export default function aiRoutes(app: FastifyInstance): void {
     }
   });
 
-  // ── POST /api/ai/ollama/pull ──────────────────────────────────────────
+  // ── POST /api/ai/ollama/pull/start ────────────────────────────────────
+  // Starts an async model download. Returns { pullId } immediately.
+  // Client polls GET /api/ai/ollama/pull/:id for progress.
 
   app.post(
-    '/ai/ollama/pull',
-    async (request: FastifyRequest<{ Body: OllamaPullBodyType }>, reply: FastifyReply) => {
-      const parsed = OllamaPullBody.safeParse(request.body);
+    '/ai/ollama/pull/start',
+    async (request: FastifyRequest<{ Body: z.infer<typeof OllamaPullStartBody> }>, reply) => {
+      const parsed = OllamaPullStartBody.safeParse(request.body);
       if (!parsed.success) {
-        return reply.status(400).send({ error: 'Invalid request', details: parsed.error.issues });
+        return reply.status(400).send({ error: 'Invalid request' });
       }
-      try {
-        await pullOllamaModel(parsed.data.model);
-        repos.settings.set(SETTINGS_OLLAMA_MODEL, parsed.data.model);
-        return reply.send({ data: { done: true } });
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Pull failed';
-        return reply.status(500).send({ error: message });
-      }
+      const { model } = parsed.data;
+      const pullId = randomUUID();
+      const abort = new AbortController();
+
+      const pullState: ActivePull = {
+        model,
+        status: 'starting',
+        percent: 0,
+        done: false,
+        abort,
+      };
+      activePulls.set(pullId, pullState);
+
+      // Run pull in background
+      pullOllamaModel(
+        model,
+        (evt: OllamaPullProgress) => {
+          pullState.status = evt.status;
+          if (evt.percent !== undefined) pullState.percent = evt.percent;
+        },
+        abort.signal,
+      )
+        .then(() => {
+          pullState.done = true;
+          pullState.status = 'success';
+          pullState.percent = 100;
+          repos.settings.set(SETTINGS_OLLAMA_MODEL, model);
+          // Clean up after 5 min
+          setTimeout(() => activePulls.delete(pullId), 5 * 60 * 1000);
+        })
+        .catch((err: unknown) => {
+          pullState.done = true;
+          pullState.error = err instanceof Error ? err.message : 'Pull failed';
+          setTimeout(() => activePulls.delete(pullId), 60_000);
+        });
+
+      return reply.send({ data: { pullId } });
+    },
+  );
+
+  // ── GET /api/ai/ollama/pull/:id ───────────────────────────────────────
+  // Poll pull progress. Returns { status, percent, done, error? }.
+
+  app.get(
+    '/ai/ollama/pull/:id',
+    async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+      const state = activePulls.get(request.params.id);
+      if (!state) return reply.status(404).send({ error: 'Pull not found' });
+      return reply.send({
+        data: {
+          model: state.model,
+          status: state.status,
+          percent: state.percent,
+          done: state.done,
+          error: state.error,
+        },
+      });
+    },
+  );
+
+  // ── DELETE /api/ai/ollama/pull/:id ────────────────────────────────────
+  // Cancel an in-progress pull.
+
+  app.delete(
+    '/ai/ollama/pull/:id',
+    async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+      const state = activePulls.get(request.params.id);
+      if (!state) return reply.status(404).send({ error: 'Pull not found' });
+      state.abort.abort();
+      activePulls.delete(request.params.id);
+      return reply.send({ data: { cancelled: true } });
     },
   );
 
@@ -324,7 +511,7 @@ export default function aiRoutes(app: FastifyInstance): void {
       const settings = repos.settings.getAll();
       const model = parsed.data.model ?? settings[SETTINGS_OLLAMA_MODEL] ?? 'phi3:mini';
       const messagesWithSystem = [
-        { role: 'system' as const, content: OLLAMA_SYSTEM_PROMPT },
+        { role: 'system' as const, content: SYNCVAULT_SYSTEM_PROMPT },
         ...parsed.data.messages,
       ];
       try {
@@ -337,86 +524,134 @@ export default function aiRoutes(app: FastifyInstance): void {
     },
   );
 
+  // ── POST /api/ai/provider/chat ────────────────────────────────────────
+  // Unified chat endpoint — routes to the configured backend automatically.
+
+  app.post(
+    '/ai/provider/chat',
+    async (request: FastifyRequest<{ Body: ProviderChatBodyType }>, reply: FastifyReply) => {
+      const parsed = ProviderChatBody.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Invalid request' });
+      }
+      const settings = repos.settings.getAll();
+      const backend = (settings[SETTINGS_AI_BACKEND] ?? 'ollama') as AiProviderType;
+      const cfg = buildProviderConfig(settings);
+
+      // For Ollama, pass the model separately
+      const ollamaCfg = { ...cfg, ollamaModel: settings[SETTINGS_OLLAMA_MODEL] ?? 'phi3:mini' };
+
+      try {
+        const text = await runProviderChat(
+          backend,
+          ollamaCfg as unknown as ReturnType<typeof buildProviderConfig>,
+          parsed.data.messages as AiChatMessage[],
+        );
+        return reply.send({ data: { reply: text } });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Chat failed';
+        return reply.status(500).send({ error: message });
+      }
+    },
+  );
+
+  // ── POST /api/ai/provider/test ────────────────────────────────────────
+  // Test any provider connection.
+
+  app.post(
+    '/ai/provider/test',
+    async (request: FastifyRequest<{ Body: ProviderTestBodyType }>, reply: FastifyReply) => {
+      const parsed = ProviderTestBody.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Invalid request' });
+      }
+      const { provider, apiKey = '', baseUrl = '', model = '' } = parsed.data;
+      let valid = false;
+      try {
+        if (provider === 'ollama') {
+          valid = await isOllamaRunning();
+        } else if (provider === 'anthropic') {
+          valid = await testAnthropicProvider(apiKey, model || (ANTHROPIC_MODELS[0] as string));
+        } else if (provider === 'custom') {
+          valid = await testOpenAiCompatible(baseUrl, apiKey, model);
+        } else {
+          // openai / mistral / gemini
+          const url = PROVIDER_BASE_URLS[provider] ?? baseUrl;
+          const defaultModel = PROVIDER_DEFAULT_MODELS[provider] ?? model;
+          valid = await testOpenAiCompatible(url, apiKey, defaultModel);
+        }
+      } catch {
+        valid = false;
+      }
+      return reply.send({ data: { valid } });
+    },
+  );
+
   // ── PATCH /api/ai/settings ────────────────────────────────────────────
-  // Saves ai_backend and ai_ollama_model settings.
+  // Persists AI settings; API keys are encrypted before storing.
 
   app.patch(
     '/ai/settings',
-    async (
-      request: FastifyRequest<{
-        Body: {
-          backend?: string;
-          ollamaModel?: string;
-          anthropicKey?: string;
-          anthropicModel?: string;
-        };
-      }>,
-      reply: FastifyReply,
-    ) => {
-      const body = request.body as {
-        backend?: string;
-        ollamaModel?: string;
-        anthropicKey?: string;
-        anthropicModel?: string;
-      };
-      if (body.backend === 'ollama' || body.backend === 'anthropic') {
-        repos.settings.set(SETTINGS_AI_BACKEND, body.backend);
+    async (request: FastifyRequest<{ Body: AiSettingsBodyType }>, reply: FastifyReply) => {
+      const parsed = AiSettingsBody.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Invalid request', details: parsed.error.issues });
       }
-      if (typeof body.ollamaModel === 'string' && body.ollamaModel) {
-        repos.settings.set(SETTINGS_OLLAMA_MODEL, body.ollamaModel);
-      }
-      if (typeof body.anthropicKey === 'string' && body.anthropicKey) {
-        repos.settings.set(SETTINGS_ANTHROPIC_KEY, body.anthropicKey);
-      }
-      if (typeof body.anthropicModel === 'string' && body.anthropicModel) {
-        repos.settings.set(SETTINGS_ANTHROPIC_MODEL, body.anthropicModel);
-      }
+      const body = parsed.data;
+
+      if (body.backend) repos.settings.set(SETTINGS_AI_BACKEND, body.backend);
+      if (body.ollamaModel) repos.settings.set(SETTINGS_OLLAMA_MODEL, body.ollamaModel);
+
+      if (body.anthropicKey !== undefined)
+        repos.settings.set(SETTINGS_ANTHROPIC_KEY, encryptApiKey(body.anthropicKey));
+      if (body.anthropicModel) repos.settings.set(SETTINGS_ANTHROPIC_MODEL, body.anthropicModel);
+
+      if (body.openaiKey !== undefined)
+        repos.settings.set(SETTINGS_OPENAI_KEY, encryptApiKey(body.openaiKey));
+      if (body.openaiModel) repos.settings.set(SETTINGS_OPENAI_MODEL, body.openaiModel);
+
+      if (body.mistralKey !== undefined)
+        repos.settings.set(SETTINGS_MISTRAL_KEY, encryptApiKey(body.mistralKey));
+      if (body.mistralModel) repos.settings.set(SETTINGS_MISTRAL_MODEL, body.mistralModel);
+
+      if (body.geminiKey !== undefined)
+        repos.settings.set(SETTINGS_GEMINI_KEY, encryptApiKey(body.geminiKey));
+      if (body.geminiModel) repos.settings.set(SETTINGS_GEMINI_MODEL, body.geminiModel);
+
+      if (body.customUrl !== undefined) repos.settings.set(SETTINGS_CUSTOM_URL, body.customUrl);
+      if (body.customKey !== undefined)
+        repos.settings.set(SETTINGS_CUSTOM_KEY, encryptApiKey(body.customKey));
+      if (body.customModel) repos.settings.set(SETTINGS_CUSTOM_MODEL, body.customModel);
+
       return reply.send({ data: { ok: true } });
     },
   );
 
-  // ── POST /api/ai/anthropic/test ───────────────────────────────────────
-  // Validates an Anthropic API key by making a minimal API call.
+  // ── POST /api/ai/anthropic/test (legacy) ─────────────────────────────
 
   app.post(
     '/ai/anthropic/test',
-    async (request: FastifyRequest<{ Body: AnthropicTestBodyType }>, reply: FastifyReply) => {
-      const parsed = AnthropicTestBody.safeParse(request.body);
-      if (!parsed.success) {
-        return reply.status(400).send({ error: 'Invalid request' });
-      }
-      try {
-        await anthropicChat(parsed.data.key, ANTHROPIC_MODELS[0]!, [
-          { role: 'user', content: 'Hi' },
-        ]);
-        return reply.send({ data: { valid: true } });
-      } catch {
-        return reply.send({ data: { valid: false } });
-      }
+    async (request: FastifyRequest<{ Body: { key: string } }>, reply: FastifyReply) => {
+      const key = (request.body as { key?: string }).key ?? '';
+      const valid = await testAnthropicProvider(key, ANTHROPIC_MODELS[0] as string);
+      return reply.send({ data: { valid } });
     },
   );
 
-  // ── POST /api/ai/anthropic/chat ───────────────────────────────────────
+  // ── POST /api/ai/anthropic/chat (legacy) ─────────────────────────────
 
   app.post(
     '/ai/anthropic/chat',
-    async (request: FastifyRequest<{ Body: AnthropicChatBodyType }>, reply: FastifyReply) => {
-      const parsed = AnthropicChatBody.safeParse(request.body);
-      if (!parsed.success) {
-        return reply.status(400).send({ error: 'Invalid request', details: parsed.error.issues });
+    async (request: FastifyRequest<{ Body: { messages: AiChatMessage[]; model?: string } }>, reply: FastifyReply) => {
+      const body = request.body as { messages?: AiChatMessage[]; model?: string };
+      if (!body.messages?.length) {
+        return reply.status(400).send({ error: 'messages required' });
       }
       const settings = repos.settings.getAll();
-      const apiKey = settings[SETTINGS_ANTHROPIC_KEY];
-      if (!apiKey) {
-        return reply.status(403).send({ error: 'Anthropic API key not configured' });
-      }
-      const model = parsed.data.model ?? settings[SETTINGS_ANTHROPIC_MODEL] ?? ANTHROPIC_MODELS[0]!;
-      const messagesWithSystem = [
-        { role: 'system' as const, content: OLLAMA_SYSTEM_PROMPT },
-        ...parsed.data.messages,
-      ];
+      const cfg = buildProviderConfig(settings);
+      const model = body.model ?? cfg.anthropicModel ?? (ANTHROPIC_MODELS[0] as string);
       try {
-        const text = await anthropicChat(apiKey, model, messagesWithSystem);
+        const text = await anthropicProviderChat(cfg.anthropicKey, model, body.messages);
         return reply.send({ data: { reply: text } });
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Anthropic chat failed';

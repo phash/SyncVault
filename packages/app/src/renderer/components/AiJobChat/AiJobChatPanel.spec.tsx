@@ -19,9 +19,11 @@ const mockActivateAiLicense = vi.fn();
 const mockSetAiModel = vi.fn();
 const mockAiChat = vi.fn();
 const mockFetchOllamaStatus = vi.fn();
-const mockAnthropicChat = vi.fn();
-const mockPullOllamaModel = vi.fn();
-const mockOllamaChat = vi.fn();
+const mockProviderChat = vi.fn();
+const mockStartOllamaPull = vi.fn();
+const mockGetPullStatus = vi.fn();
+const mockCancelOllamaPull = vi.fn();
+const mockTestProvider = vi.fn();
 
 // Stable reference — returned from useServiceApi on every call.
 const stableMockApi = {
@@ -30,9 +32,11 @@ const stableMockApi = {
   setAiModel: mockSetAiModel,
   aiChat: mockAiChat,
   fetchOllamaStatus: mockFetchOllamaStatus,
-  anthropicChat: mockAnthropicChat,
-  pullOllamaModel: mockPullOllamaModel,
-  ollamaChat: mockOllamaChat,
+  providerChat: mockProviderChat,
+  startOllamaPull: mockStartOllamaPull,
+  getPullStatus: mockGetPullStatus,
+  cancelOllamaPull: mockCancelOllamaPull,
+  testProvider: mockTestProvider,
 };
 
 vi.mock('../../hooks/useServiceApi.js', () => ({
@@ -129,9 +133,15 @@ describe('AiJobChatPanel', () => {
     });
   });
 
-  it('calls pullOllamaModel when download button is clicked', async () => {
+  it('calls startOllamaPull when download button is clicked', async () => {
     mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ configured: false }));
-    mockPullOllamaModel.mockResolvedValue({ done: true });
+    mockStartOllamaPull.mockResolvedValue({ pullId: 'pull-123' });
+    mockGetPullStatus.mockResolvedValue({
+      model: 'phi3:mini',
+      status: 'success',
+      percent: 100,
+      done: true,
+    });
     // After pull, re-check shows configured + running
     mockFetchOllamaStatus
       .mockResolvedValueOnce(ollamaStatus({ configured: false }))
@@ -151,7 +161,7 @@ describe('AiJobChatPanel', () => {
     fireEvent.click(downloadBtn);
 
     await waitFor(() => {
-      expect(mockPullOllamaModel).toHaveBeenCalled();
+      expect(mockStartOllamaPull).toHaveBeenCalled();
     });
   });
 
@@ -178,7 +188,7 @@ describe('AiJobChatPanel', () => {
 
   it('sends a message via ollama and shows AI reply', async () => {
     mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ running: true }));
-    mockOllamaChat.mockResolvedValue('Sure! Here is your job config…');
+    mockProviderChat.mockResolvedValue('Sure! Here is your job config…');
 
     render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
 
@@ -192,14 +202,14 @@ describe('AiJobChatPanel', () => {
     fireEvent.click(screen.getByTestId('ai-chat-send'));
 
     await waitFor(() => {
-      expect(mockOllamaChat).toHaveBeenCalled();
+      expect(mockProviderChat).toHaveBeenCalled();
       expect(screen.getByText('Sure! Here is your job config…')).toBeInTheDocument();
     });
   });
 
   it('sends message on Enter key', async () => {
     mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ running: true }));
-    mockOllamaChat.mockResolvedValue('Got it!');
+    mockProviderChat.mockResolvedValue('Got it!');
 
     render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
 
@@ -212,7 +222,7 @@ describe('AiJobChatPanel', () => {
     fireEvent.keyDown(input, { key: 'Enter', shiftKey: false });
 
     await waitFor(() => {
-      expect(mockOllamaChat).toHaveBeenCalled();
+      expect(mockProviderChat).toHaveBeenCalled();
     });
   });
 
@@ -228,7 +238,7 @@ describe('AiJobChatPanel', () => {
     fireEvent.change(input, { target: { value: 'Hello' } });
     fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
 
-    expect(mockOllamaChat).not.toHaveBeenCalled();
+    expect(mockProviderChat).not.toHaveBeenCalled();
   });
 
   // ── Anthropic backend ────────────────────────────────────────────────
@@ -249,7 +259,7 @@ describe('AiJobChatPanel', () => {
     mockFetchOllamaStatus.mockResolvedValue(
       ollamaStatus({ backend: 'anthropic', anthropicKeySet: true }),
     );
-    mockAnthropicChat.mockResolvedValue('Here is a backup plan…');
+    mockProviderChat.mockResolvedValue('Here is a backup plan…');
 
     render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
 
@@ -263,7 +273,7 @@ describe('AiJobChatPanel', () => {
     fireEvent.click(screen.getByTestId('ai-chat-send'));
 
     await waitFor(() => {
-      expect(mockAnthropicChat).toHaveBeenCalled();
+      expect(mockProviderChat).toHaveBeenCalled();
       expect(screen.getByText('Here is a backup plan…')).toBeInTheDocument();
     });
   });

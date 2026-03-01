@@ -164,37 +164,74 @@ export interface ServiceApi {
   aiChat: (
     messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>,
   ) => Promise<string>;
-  /** Fetch Ollama/AI status (running, available models, current backend setting). */
+  /** Fetch full AI provider status. */
   fetchOllamaStatus: () => Promise<{
     running: boolean;
     models: string[];
-    backend: 'ollama' | 'anthropic';
+    backend: 'ollama' | 'anthropic' | 'openai' | 'mistral' | 'gemini' | 'custom';
     ollamaModel: string;
     anthropicKeySet: boolean;
     anthropicModel: string;
     configured: boolean;
     availableAnthropicModels: string[];
+    openaiKeySet: boolean;
+    openaiModel: string;
+    mistralKeySet: boolean;
+    mistralModel: string;
+    geminiKeySet: boolean;
+    geminiModel: string;
+    customUrl: string;
+    customKeySet: boolean;
+    customModel: string;
   }>;
-  /** Pull an Ollama model. */
-  pullOllamaModel: (model: string) => Promise<{ done: boolean }>;
+  /** Start an async Ollama model download. Returns a pullId for polling. */
+  startOllamaPull: (model: string) => Promise<{ pullId: string }>;
+  /** Poll download progress by pullId. */
+  getPullStatus: (pullId: string) => Promise<{
+    model: string;
+    status: string;
+    percent: number;
+    done: boolean;
+    error?: string;
+  }>;
+  /** Cancel an in-progress download. */
+  cancelOllamaPull: (pullId: string) => Promise<void>;
   /** Chat via local Ollama. */
   ollamaChat: (
     messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>,
     model?: string,
   ) => Promise<string>;
-  /** Chat via Anthropic API. */
+  /** Unified chat — routes to the configured backend. */
+  providerChat: (
+    messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>,
+  ) => Promise<string>;
+  /** Chat via Anthropic API (direct). */
   anthropicChat: (
     messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>,
     model?: string,
   ) => Promise<string>;
-  /** Test an Anthropic API key. */
-  testAnthropicKey: (key: string) => Promise<{ valid: boolean }>;
-  /** Save AI backend settings. */
+  /** Test any provider connection. */
+  testProvider: (opts: {
+    provider: 'ollama' | 'anthropic' | 'openai' | 'mistral' | 'gemini' | 'custom';
+    apiKey?: string;
+    baseUrl?: string;
+    model?: string;
+  }) => Promise<{ valid: boolean }>;
+  /** Save AI settings (all providers, keys are encrypted server-side). */
   updateAiSettings: (settings: {
-    backend?: 'ollama' | 'anthropic';
+    backend?: 'ollama' | 'anthropic' | 'openai' | 'mistral' | 'gemini' | 'custom';
     ollamaModel?: string;
     anthropicKey?: string;
     anthropicModel?: string;
+    openaiKey?: string;
+    openaiModel?: string;
+    mistralKey?: string;
+    mistralModel?: string;
+    geminiKey?: string;
+    geminiModel?: string;
+    customUrl?: string;
+    customKey?: string;
+    customModel?: string;
   }) => Promise<void>;
 }
 
@@ -380,25 +417,50 @@ export function useServiceApi(): ServiceApi {
     [],
   );
 
-  // -- Ollama ---------------------------------------------------------------
+  // -- AI / Providers -------------------------------------------------------
 
-  const fetchOllamaStatus = useCallback((): Promise<{
-    running: boolean;
-    models: string[];
-    backend: 'ollama' | 'anthropic';
-    ollamaModel: string;
-    anthropicKeySet: boolean;
-    anthropicModel: string;
-    configured: boolean;
-    availableAnthropicModels: string[];
-  }> => {
-    return request('/api/ai/ollama/status');
+  const fetchOllamaStatus = useCallback(() => {
+    return request<{
+      running: boolean;
+      models: string[];
+      backend: 'ollama' | 'anthropic' | 'openai' | 'mistral' | 'gemini' | 'custom';
+      ollamaModel: string;
+      anthropicKeySet: boolean;
+      anthropicModel: string;
+      configured: boolean;
+      availableAnthropicModels: string[];
+      openaiKeySet: boolean;
+      openaiModel: string;
+      mistralKeySet: boolean;
+      mistralModel: string;
+      geminiKeySet: boolean;
+      geminiModel: string;
+      customUrl: string;
+      customKeySet: boolean;
+      customModel: string;
+    }>('/api/ai/ollama/status');
   }, []);
 
-  const pullOllamaModel = useCallback((model: string): Promise<{ done: boolean }> => {
-    return request('/api/ai/ollama/pull', {
+  const startOllamaPull = useCallback((model: string): Promise<{ pullId: string }> => {
+    return request('/api/ai/ollama/pull/start', {
       method: 'POST',
       body: JSON.stringify({ model }),
+    });
+  }, []);
+
+  const getPullStatus = useCallback((pullId: string): Promise<{
+    model: string;
+    status: string;
+    percent: number;
+    done: boolean;
+    error?: string;
+  }> => {
+    return request(`/api/ai/ollama/pull/${encodeURIComponent(pullId)}`);
+  }, []);
+
+  const cancelOllamaPull = useCallback((pullId: string): Promise<void> => {
+    return request<void>(`/api/ai/ollama/pull/${encodeURIComponent(pullId)}`, {
+      method: 'DELETE',
     });
   }, []);
 
@@ -415,17 +477,14 @@ export function useServiceApi(): ServiceApi {
     [],
   );
 
-  const updateAiSettings = useCallback(
-    (settings: {
-      backend?: 'ollama' | 'anthropic';
-      ollamaModel?: string;
-      anthropicKey?: string;
-      anthropicModel?: string;
-    }): Promise<void> => {
-      return request<void>('/api/ai/settings', {
-        method: 'PATCH',
-        body: JSON.stringify(settings),
-      });
+  const providerChat = useCallback(
+    (
+      messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>,
+    ): Promise<string> => {
+      return request<{ reply: string }>('/api/ai/provider/chat', {
+        method: 'POST',
+        body: JSON.stringify({ messages }),
+      }).then((res) => res.reply);
     },
     [],
   );
@@ -443,10 +502,50 @@ export function useServiceApi(): ServiceApi {
     [],
   );
 
+  const testProvider = useCallback(
+    (opts: {
+      provider: 'ollama' | 'anthropic' | 'openai' | 'mistral' | 'gemini' | 'custom';
+      apiKey?: string;
+      baseUrl?: string;
+      model?: string;
+    }): Promise<{ valid: boolean }> => {
+      return request('/api/ai/provider/test', {
+        method: 'POST',
+        body: JSON.stringify(opts),
+      });
+    },
+    [],
+  );
+
+  const updateAiSettings = useCallback(
+    (settings: {
+      backend?: 'ollama' | 'anthropic' | 'openai' | 'mistral' | 'gemini' | 'custom';
+      ollamaModel?: string;
+      anthropicKey?: string;
+      anthropicModel?: string;
+      openaiKey?: string;
+      openaiModel?: string;
+      mistralKey?: string;
+      mistralModel?: string;
+      geminiKey?: string;
+      geminiModel?: string;
+      customUrl?: string;
+      customKey?: string;
+      customModel?: string;
+    }): Promise<void> => {
+      return request<void>('/api/ai/settings', {
+        method: 'PATCH',
+        body: JSON.stringify(settings),
+      });
+    },
+    [],
+  );
+
+  // Keep legacy testAnthropicKey as alias of testProvider
   const testAnthropicKey = useCallback((key: string): Promise<{ valid: boolean }> => {
-    return request('/api/ai/anthropic/test', {
+    return request('/api/ai/provider/test', {
       method: 'POST',
-      body: JSON.stringify({ key }),
+      body: JSON.stringify({ provider: 'anthropic', apiKey: key }),
     });
   }, []);
 
@@ -478,11 +577,15 @@ export function useServiceApi(): ServiceApi {
       setAiModel,
       aiChat,
       fetchOllamaStatus,
-      pullOllamaModel,
+      startOllamaPull,
+      getPullStatus,
+      cancelOllamaPull,
       ollamaChat,
-      updateAiSettings,
+      providerChat,
       anthropicChat,
+      testProvider,
       testAnthropicKey,
+      updateAiSettings,
     }),
     [
       fetchJobs,
@@ -509,11 +612,15 @@ export function useServiceApi(): ServiceApi {
       setAiModel,
       aiChat,
       fetchOllamaStatus,
-      pullOllamaModel,
+      startOllamaPull,
+      getPullStatus,
+      cancelOllamaPull,
       ollamaChat,
-      updateAiSettings,
+      providerChat,
       anthropicChat,
+      testProvider,
       testAnthropicKey,
+      updateAiSettings,
     ],
   );
 }

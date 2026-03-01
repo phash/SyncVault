@@ -1,0 +1,160 @@
+// ---------------------------------------------------------------------------
+// SyncVault — AI Provider Abstraction
+// ---------------------------------------------------------------------------
+// Unified interface for all supported LLM backends:
+//   ollama      — local Ollama instance
+//   anthropic   — Anthropic Claude API
+//   openai      — OpenAI API
+//   mistral     — Mistral AI API
+//   gemini      — Google Gemini (via OpenAI-compatible endpoint)
+//   custom      — Any OpenAI-compatible endpoint
+// ---------------------------------------------------------------------------
+
+export type AiProviderType = 'ollama' | 'anthropic' | 'openai' | 'mistral' | 'gemini' | 'custom';
+
+export const AI_PROVIDER_TYPES: AiProviderType[] = [
+  'ollama',
+  'anthropic',
+  'openai',
+  'mistral',
+  'gemini',
+  'custom',
+];
+
+export interface AiChatMessage {
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+}
+
+/** Base URLs for cloud providers */
+export const PROVIDER_BASE_URLS: Partial<Record<AiProviderType, string>> = {
+  openai: 'https://api.openai.com/v1',
+  mistral: 'https://api.mistral.ai/v1',
+  gemini: 'https://generativelanguage.googleapis.com/v1beta/openai',
+};
+
+/** Suggested default models per provider */
+export const PROVIDER_DEFAULT_MODELS: Partial<Record<AiProviderType, string>> = {
+  anthropic: 'claude-haiku-4-5-20251001',
+  openai: 'gpt-4o-mini',
+  mistral: 'mistral-small-latest',
+  gemini: 'gemini-2.0-flash',
+  ollama: 'phi3:mini',
+  custom: '',
+};
+
+/** Available Anthropic models */
+export const ANTHROPIC_MODELS = [
+  'claude-haiku-4-5-20251001',
+  'claude-sonnet-4-6',
+  'claude-opus-4-6',
+] as const;
+
+/** SyncVault system prompt injected into all provider requests */
+export const SYNCVAULT_SYSTEM_PROMPT =
+  'You are a helpful assistant embedded in SyncVault, a Windows desktop file backup and ' +
+  'synchronization application. Help users configure backup jobs, sync pipelines, triggers, ' +
+  'filters, and storage adapters (Local, FTP, SFTP, S3, OneDrive). ' +
+  'Keep answers concise and focused on SyncVault features.';
+
+// ---------------------------------------------------------------------------
+// OpenAI-compatible chat (OpenAI / Mistral / Gemini / Custom)
+// ---------------------------------------------------------------------------
+
+/**
+ * Chat via any OpenAI-compatible REST endpoint.
+ * Covers OpenAI, Mistral, Gemini (v1beta/openai), and self-hosted LLMs.
+ */
+export async function openAiCompatibleChat(
+  baseUrl: string,
+  apiKey: string,
+  model: string,
+  messages: AiChatMessage[],
+): Promise<string> {
+  const chatMessages = [
+    { role: 'system' as const, content: SYNCVAULT_SYSTEM_PROMPT },
+    ...messages.filter((m) => m.role !== 'system'),
+  ];
+
+  const res = await fetch(`${baseUrl}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ model, messages: chatMessages }),
+  });
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => 'API error');
+    throw new Error(`Provider API error ${res.status}: ${text}`);
+  }
+
+  const data = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  return data.choices?.[0]?.message?.content ?? '';
+}
+
+/**
+ * Test any OpenAI-compatible API key + endpoint with a minimal request.
+ * Returns true if the request succeeds.
+ */
+export async function testOpenAiCompatible(
+  baseUrl: string,
+  apiKey: string,
+  model: string,
+): Promise<boolean> {
+  try {
+    await openAiCompatibleChat(baseUrl, apiKey, model, [{ role: 'user', content: 'Say "ok"' }]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Anthropic chat
+// ---------------------------------------------------------------------------
+
+const ANTHROPIC_API_URL = 'https://api.anthropic.com/v1/messages';
+const ANTHROPIC_VERSION = '2023-06-01';
+
+export async function anthropicProviderChat(
+  apiKey: string,
+  model: string,
+  messages: AiChatMessage[],
+): Promise<string> {
+  const chatMessages = messages.filter((m) => m.role !== 'system');
+  const res = await fetch(ANTHROPIC_API_URL, {
+    method: 'POST',
+    headers: {
+      'x-api-key': apiKey,
+      'anthropic-version': ANTHROPIC_VERSION,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      model,
+      max_tokens: 1024,
+      system: SYNCVAULT_SYSTEM_PROMPT,
+      messages: chatMessages,
+    }),
+  });
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => 'Anthropic API error');
+    throw new Error(`Anthropic API error ${res.status}: ${text}`);
+  }
+
+  const data = (await res.json()) as { content: Array<{ type: string; text: string }> };
+  return data.content.find((c) => c.type === 'text')?.text ?? '';
+}
+
+export async function testAnthropicProvider(apiKey: string, model: string): Promise<boolean> {
+  try {
+    await anthropicProviderChat(apiKey, model, [{ role: 'user', content: 'Hi' }]);
+    return true;
+  } catch {
+    return false;
+  }
+}
