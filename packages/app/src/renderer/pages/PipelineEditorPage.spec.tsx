@@ -10,6 +10,9 @@ import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
 
 // Mock the service API
+const mockCreateJob = vi.fn().mockResolvedValue({ id: 'new-job' });
+const mockUpdateJob = vi.fn().mockResolvedValue({ id: 'job-1' });
+
 vi.mock('../hooks/useServiceApi.js', () => ({
   useServiceApi: () => ({
     fetchJob: vi.fn().mockResolvedValue({
@@ -32,8 +35,8 @@ vi.mock('../hooks/useServiceApi.js', () => ({
       createdAt: Date.now(),
       updatedAt: Date.now(),
     }),
-    createJob: vi.fn().mockResolvedValue({ id: 'new-job' }),
-    updateJob: vi.fn().mockResolvedValue({ id: 'job-1' }),
+    createJob: mockCreateJob,
+    updateJob: mockUpdateJob,
     runJob: vi.fn().mockResolvedValue({ runId: 'run-1' }),
   }),
 }));
@@ -119,6 +122,19 @@ describe('PipelineEditorPage', () => {
     });
   });
 
+  it('shows API save error alert when createJob rejects', async () => {
+    mockCreateJob.mockRejectedValueOnce(new Error('Network error'));
+    renderWithProviders();
+    const input = screen.getByRole('textbox');
+    // Set a name so validation passes
+    fireEvent.change(input, { target: { value: 'My Job' } });
+    const saveBtn = await screen.findByRole('button', { name: /Speichern/i });
+    fireEvent.click(saveBtn);
+    await waitFor(() => {
+      expect(screen.getAllByRole('alert').length).toBeGreaterThan(0);
+    });
+  });
+
   it('clears name error when user types a name', async () => {
     renderWithProviders();
     const input = screen.getByRole('textbox');
@@ -130,10 +146,13 @@ describe('PipelineEditorPage', () => {
     await waitFor(() => {
       expect(screen.getAllByRole('alert').length).toBeGreaterThan(0);
     });
-    // Now type a name — error should clear
+    //     // Now type a name — name-specific error should clear
     fireEvent.change(input, { target: { value: 'My Job' } });
     await waitFor(() => {
-      expect(screen.queryAllByRole('alert')).toHaveLength(0);
+      // aria-invalid cleared on the input
+      expect(input.getAttribute('aria-invalid')).toBe('false');
+      // name error span is gone
+      expect(document.getElementById('sv-toolbar-name-error')).not.toBeInTheDocument();
     });
   });
 });

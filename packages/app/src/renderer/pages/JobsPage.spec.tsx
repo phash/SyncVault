@@ -211,11 +211,14 @@ describe('JobsPage', () => {
             json: () => Promise.resolve(sampleJobs),
           });
         }
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: () => Promise.resolve(sampleRuns),
-        });
+        if (url.includes('/api/runs')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(sampleRuns),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
       }),
     );
 
@@ -238,11 +241,14 @@ describe('JobsPage', () => {
             json: () => Promise.resolve(sampleJobs),
           });
         }
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: () => Promise.resolve(sampleRuns),
-        });
+        if (url.includes('/api/runs')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(sampleRuns),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
       }),
     );
 
@@ -278,7 +284,14 @@ describe('JobsPage', () => {
             json: () => Promise.resolve(sampleJobs),
           });
         }
-        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+        if (url.includes('/api/runs')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(sampleRuns),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
       }),
     );
 
@@ -305,7 +318,14 @@ describe('JobsPage', () => {
             json: () => Promise.resolve(sampleJobs),
           });
         }
-        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+        if (url.includes('/api/runs')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(sampleRuns),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
       }),
     );
 
@@ -330,7 +350,14 @@ describe('JobsPage', () => {
             json: () => Promise.resolve(sampleJobs),
           });
         }
-        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+        if (url.includes('/api/runs')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(sampleRuns),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
       }),
     );
 
@@ -355,7 +382,14 @@ describe('JobsPage', () => {
             json: () => Promise.resolve(sampleJobs),
           });
         }
-        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+        if (url.includes('/api/runs')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(sampleRuns),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
       }),
     );
 
@@ -378,7 +412,14 @@ describe('JobsPage', () => {
             json: () => Promise.resolve(sampleJobs),
           });
         }
-        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+        if (url.includes('/api/runs')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(sampleRuns),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
       }),
     );
 
@@ -408,7 +449,14 @@ describe('JobsPage', () => {
             json: () => Promise.resolve(sampleJobs),
           });
         }
-        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+        if (url.includes('/api/runs')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(sampleRuns),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
       }),
     );
 
@@ -436,7 +484,10 @@ describe('JobsPage', () => {
           json: () => Promise.resolve(sampleJobs),
         });
       }
-      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+      if (url.includes('/api/runs')) {
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
     });
     vi.stubGlobal('fetch', fetchMock);
 
@@ -467,7 +518,10 @@ describe('JobsPage', () => {
           json: () => Promise.resolve(sampleJobs),
         });
       }
-      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+      if (url.includes('/api/runs')) {
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
     });
     vi.stubGlobal('fetch', fetchMock);
     vi.stubGlobal('confirm', vi.fn().mockReturnValue(true));
@@ -495,7 +549,10 @@ describe('JobsPage', () => {
           json: () => Promise.resolve(sampleJobs),
         });
       }
-      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+      if (url.includes('/api/runs')) {
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
     });
     vi.stubGlobal('fetch', fetchMock);
     vi.stubGlobal('confirm', vi.fn().mockReturnValue(false));
@@ -544,7 +601,14 @@ describe('JobsPage', () => {
             json: () => Promise.resolve(sampleJobs),
           });
         }
-        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+        if (url.includes('/api/runs')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(sampleRuns),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
       }),
     );
 
@@ -567,7 +631,14 @@ describe('JobsPage', () => {
             json: () => Promise.resolve(sampleJobs),
           });
         }
-        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(sampleRuns) });
+        if (url.includes('/api/runs')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(sampleRuns),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
       }),
     );
 

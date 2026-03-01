@@ -92,6 +92,7 @@ describe('SettingsPage', () => {
     expect(screen.getByRole('tab', { name: /Dienst/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /Benachrichtigungen/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /Info/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /KI/i })).toBeInTheDocument();
   });
 
   it('should show General section by default', async () => {
@@ -229,7 +230,7 @@ describe('SettingsPage', () => {
     expect(tablist).toBeInTheDocument();
 
     const tabs = screen.getAllByRole('tab');
-    expect(tabs.length).toBe(4);
+    expect(tabs.length).toBe(5);
 
     // First tab should be selected by default
     expect(tabs[0]!.getAttribute('aria-selected')).toBe('true');

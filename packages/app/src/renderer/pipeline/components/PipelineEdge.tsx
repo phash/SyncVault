@@ -2,10 +2,11 @@
 // SyncVault — Pipeline Edge Component
 // ---------------------------------------------------------------------------
 // Custom React Flow edge with animated gradient stroke and condition labels.
+// Includes a hover delete button via EdgeLabelRenderer.
 // ---------------------------------------------------------------------------
 
-import React from 'react';
-import { BaseEdge, getSmoothStepPath } from '@xyflow/react';
+import React, { useState } from 'react';
+import { BaseEdge, EdgeLabelRenderer, getSmoothStepPath, useReactFlow } from '@xyflow/react';
 import type { EdgeProps } from '@xyflow/react';
 
 export function PipelineEdge({
@@ -19,6 +20,9 @@ export function PipelineEdge({
   selected,
   data,
 }: EdgeProps): React.JSX.Element {
+  const { deleteElements } = useReactFlow();
+  const [hovered, setHovered] = useState(false);
+
   const [edgePath, labelX, labelY] = getSmoothStepPath({
     sourceX,
     sourceY,
@@ -35,8 +39,23 @@ export function PipelineEdge({
   const strokeColor =
     condition === 'on-success' ? '#22c55e' : condition === 'on-failure' ? '#ef4444' : '#6d28d9';
 
+  const handleDelete = (e: React.MouseEvent): void => {
+    e.stopPropagation();
+    void deleteElements({ edges: [{ id }] });
+  };
+
   return (
     <>
+      {/* Wider invisible hit area for hover detection */}
+      <path
+        d={edgePath}
+        fill="none"
+        stroke="transparent"
+        strokeWidth={20}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        data-testid={`edge-hit-${id}`}
+      />
       <BaseEdge
         id={id}
         path={edgePath}
@@ -68,6 +87,25 @@ export function PipelineEdge({
           </span>
         </foreignObject>
       )}
+      {/* Delete button — shown on hover */}
+      <EdgeLabelRenderer>
+        <button
+          type="button"
+          className={`sv-pipeline-edge__delete-btn${hovered || selected ? ' sv-pipeline-edge__delete-btn--visible' : ''}`}
+          style={{
+            position: 'absolute',
+            transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px)`,
+            pointerEvents: 'all',
+          }}
+          aria-label="Delete edge"
+          data-testid={`edge-delete-${id}`}
+          onClick={handleDelete}
+          onMouseEnter={() => setHovered(true)}
+          onMouseLeave={() => setHovered(false)}
+        >
+          ×
+        </button>
+      </EdgeLabelRenderer>
     </>
   );
 }

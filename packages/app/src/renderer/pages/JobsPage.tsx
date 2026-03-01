@@ -7,7 +7,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { Job, Run } from '@syncvault/core';
+import type { Job, Run, Workflow } from '@syncvault/core';
 import { JobType, RunStatus } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useNavigation } from '../context/NavigationContext.js';
@@ -22,8 +22,21 @@ import { AiJobChatPanel } from '../components/AiJobChat/AiJobChatPanel.js';
 type SortKey = 'name' | 'type' | 'status' | 'lastRun' | 'nextTrigger';
 type SortDir = 'asc' | 'desc';
 
-/** Map JobType enum to i18n key suffix. */
-function jobTypeKey(type: JobType): string {
+/** Unified display row — covers both Job and Workflow entries. */
+interface DisplayJob {
+  id: string;
+  name: string;
+  description: string;
+  type: JobType | 'workflow';
+  enabled: boolean;
+  /** Only present for real Job rows */
+  _job?: Job;
+  /** Only present for Workflow rows */
+  _workflow?: Workflow;
+}
+
+/** Map JobType enum (or 'workflow') to i18n key suffix. */
+function jobTypeKey(type: JobType | 'workflow'): string {
   switch (type) {
     case JobType.Backup:
       return 'backup';
@@ -31,9 +44,33 @@ function jobTypeKey(type: JobType): string {
       return 'syncOne';
     case JobType.SyncTwo:
       return 'syncTwo';
+    case 'workflow':
+      return 'workflow';
     default:
       return 'backup';
   }
+}
+
+function workflowToDisplay(w: Workflow): DisplayJob {
+  return {
+    id: w.id,
+    name: w.name,
+    description: w.description,
+    type: 'workflow',
+    enabled: w.enabled,
+    _workflow: w,
+  };
+}
+
+function jobToDisplay(j: Job): DisplayJob {
+  return {
+    id: j.id,
+    name: j.name,
+    description: j.description,
+    type: j.type,
+    enabled: j.enabled,
+    _job: j,
+  };
 }
 
 /** Status icon + text (accessibility: never colour alone). */
@@ -93,6 +130,7 @@ export function JobsPage(): React.JSX.Element {
   // -- State ----------------------------------------------------------------
 
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -112,11 +150,13 @@ export function JobsPage(): React.JSX.Element {
     setLoading(true);
     setError(null);
     try {
-      const [fetchedJobs, fetchedRuns] = await Promise.all([
+      const [fetchedJobs, fetchedRuns, fetchedWorkflows] = await Promise.all([
         api.fetchJobs(),
         api.fetchRuns({ limit: 100 }),
+        api.fetchWorkflows(),
       ]);
       setJobs(fetchedJobs);
+      setWorkflows(fetchedWorkflows);
       setRuns(fetchedRuns);
     } catch {
       setError(t('common.serviceUnavailable'));
@@ -145,7 +185,9 @@ export function JobsPage(): React.JSX.Element {
   // -- Filtering & sorting --------------------------------------------------
 
   const filteredJobs = useMemo(() => {
-    let result = [...jobs];
+    const all: DisplayJob[] = [...jobs.map(jobToDisplay), ...workflows.map(workflowToDisplay)];
+
+    let result = all;
 
     // Text search
     if (searchQuery.trim()) {
@@ -167,7 +209,7 @@ export function JobsPage(): React.JSX.Element {
           cmp = a.name.localeCompare(b.name);
           break;
         case 'type':
-          cmp = a.type.localeCompare(b.type);
+          cmp = String(a.type).localeCompare(String(b.type));
           break;
         case 'status': {
           const sA = lastRunByJob.get(a.id)?.status ?? '';
@@ -182,7 +224,6 @@ export function JobsPage(): React.JSX.Element {
           break;
         }
         case 'nextTrigger':
-          // No next-trigger data available yet — sort by name as fallback
           cmp = a.name.localeCompare(b.name);
           break;
       }
@@ -190,7 +231,7 @@ export function JobsPage(): React.JSX.Element {
     });
 
     return result;
-  }, [jobs, searchQuery, filter, sortKey, sortDir, lastRunByJob]);
+  }, [jobs, workflows, searchQuery, filter, sortKey, sortDir, lastRunByJob]);
 
   // -- Column sort handler --------------------------------------------------
 
@@ -233,20 +274,21 @@ export function JobsPage(): React.JSX.Element {
         case ' ':
         case 'Spacebar': {
           e.preventDefault();
-          const job = filteredJobs[focusedRow];
-          if (job) void api.runJob(job.id);
+          const item = filteredJobs[focusedRow];
+          if (item?._job) void api.runJob(item.id);
+          else if (item?._workflow) void api.runWorkflow(item.id);
           break;
         }
         case 'Enter': {
           e.preventDefault();
-          const job = filteredJobs[focusedRow];
-          if (job) navigate('job-editor', { jobId: job.id });
+          const item = filteredJobs[focusedRow];
+          if (item?._job) navigate('job-editor', { jobId: item.id });
           break;
         }
         case 'Delete': {
           e.preventDefault();
-          const job = filteredJobs[focusedRow];
-          if (job) void handleDelete(job);
+          const item = filteredJobs[focusedRow];
+          if (item?._job) void handleDelete(item._job);
           break;
         }
       }
@@ -429,6 +471,7 @@ export function JobsPage(): React.JSX.Element {
               {filteredJobs.map((job, idx) => {
                 const lastRun = lastRunByJob.get(job.id);
                 const isFocused = idx === focusedRow;
+                const isWorkflow = job.type === 'workflow';
                 return (
                   <tr
                     key={job.id}
@@ -469,43 +512,47 @@ export function JobsPage(): React.JSX.Element {
                       {'\u2014'}
                     </td>
                     <td role="gridcell" className="sv-table__td sv-table__td--actions">
-                      {/* TODO: replace with <Button variant="icon"> from design system */}
                       <button
                         type="button"
                         className="sv-btn sv-btn--icon"
                         aria-label={`${t('jobs.run')}: ${job.name}`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          void api.runJob(job.id);
+                          if (isWorkflow) void api.runWorkflow(job.id);
+                          else void api.runJob(job.id);
                         }}
                         title={t('jobs.run')}
                       >
                         {'\u25B6'}
                       </button>
-                      <button
-                        type="button"
-                        className="sv-btn sv-btn--icon"
-                        aria-label={`${t('jobs.edit')}: ${job.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          navigate('job-editor', { jobId: job.id });
-                        }}
-                        title={t('jobs.edit')}
-                      >
-                        {'\u270E'}
-                      </button>
-                      <button
-                        type="button"
-                        className="sv-btn sv-btn--icon sv-btn--danger"
-                        aria-label={`${t('jobs.delete')}: ${job.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleDelete(job);
-                        }}
-                        title={t('jobs.delete')}
-                      >
-                        {'\u2717'}
-                      </button>
+                      {!isWorkflow && (
+                        <button
+                          type="button"
+                          className="sv-btn sv-btn--icon"
+                          aria-label={`${t('jobs.edit')}: ${job.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            navigate('job-editor', { jobId: job.id });
+                          }}
+                          title={t('jobs.edit')}
+                        >
+                          {'\u270E'}
+                        </button>
+                      )}
+                      {!isWorkflow && (
+                        <button
+                          type="button"
+                          className="sv-btn sv-btn--icon sv-btn--danger"
+                          aria-label={`${t('jobs.delete')}: ${job.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (job._job) void handleDelete(job._job);
+                          }}
+                          title={t('jobs.delete')}
+                        >
+                          {'\u2717'}
+                        </button>
+                      )}
                     </td>
                   </tr>
                 );

@@ -164,6 +164,38 @@ export interface ServiceApi {
   aiChat: (
     messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>,
   ) => Promise<string>;
+  /** Fetch Ollama/AI status (running, available models, current backend setting). */
+  fetchOllamaStatus: () => Promise<{
+    running: boolean;
+    models: string[];
+    backend: 'ollama' | 'anthropic';
+    ollamaModel: string;
+    anthropicKeySet: boolean;
+    anthropicModel: string;
+    configured: boolean;
+    availableAnthropicModels: string[];
+  }>;
+  /** Pull an Ollama model. */
+  pullOllamaModel: (model: string) => Promise<{ done: boolean }>;
+  /** Chat via local Ollama. */
+  ollamaChat: (
+    messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>,
+    model?: string,
+  ) => Promise<string>;
+  /** Chat via Anthropic API. */
+  anthropicChat: (
+    messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>,
+    model?: string,
+  ) => Promise<string>;
+  /** Test an Anthropic API key. */
+  testAnthropicKey: (key: string) => Promise<{ valid: boolean }>;
+  /** Save AI backend settings. */
+  updateAiSettings: (settings: {
+    backend?: 'ollama' | 'anthropic';
+    ollamaModel?: string;
+    anthropicKey?: string;
+    anthropicModel?: string;
+  }) => Promise<void>;
 }
 
 /**
@@ -348,6 +380,76 @@ export function useServiceApi(): ServiceApi {
     [],
   );
 
+  // -- Ollama ---------------------------------------------------------------
+
+  const fetchOllamaStatus = useCallback((): Promise<{
+    running: boolean;
+    models: string[];
+    backend: 'ollama' | 'anthropic';
+    ollamaModel: string;
+    anthropicKeySet: boolean;
+    anthropicModel: string;
+    configured: boolean;
+    availableAnthropicModels: string[];
+  }> => {
+    return request('/api/ai/ollama/status');
+  }, []);
+
+  const pullOllamaModel = useCallback((model: string): Promise<{ done: boolean }> => {
+    return request('/api/ai/ollama/pull', {
+      method: 'POST',
+      body: JSON.stringify({ model }),
+    });
+  }, []);
+
+  const ollamaChat = useCallback(
+    (
+      messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>,
+      model?: string,
+    ): Promise<string> => {
+      return request<{ reply: string }>('/api/ai/ollama/chat', {
+        method: 'POST',
+        body: JSON.stringify({ messages, ...(model ? { model } : {}) }),
+      }).then((res) => res.reply);
+    },
+    [],
+  );
+
+  const updateAiSettings = useCallback(
+    (settings: {
+      backend?: 'ollama' | 'anthropic';
+      ollamaModel?: string;
+      anthropicKey?: string;
+      anthropicModel?: string;
+    }): Promise<void> => {
+      return request<void>('/api/ai/settings', {
+        method: 'PATCH',
+        body: JSON.stringify(settings),
+      });
+    },
+    [],
+  );
+
+  const anthropicChat = useCallback(
+    (
+      messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>,
+      model?: string,
+    ): Promise<string> => {
+      return request<{ reply: string }>('/api/ai/anthropic/chat', {
+        method: 'POST',
+        body: JSON.stringify({ messages, ...(model ? { model } : {}) }),
+      }).then((res) => res.reply);
+    },
+    [],
+  );
+
+  const testAnthropicKey = useCallback((key: string): Promise<{ valid: boolean }> => {
+    return request('/api/ai/anthropic/test', {
+      method: 'POST',
+      body: JSON.stringify({ key }),
+    });
+  }, []);
+
   // -- Return stable reference ----------------------------------------------
 
   return useMemo(
@@ -375,6 +477,12 @@ export function useServiceApi(): ServiceApi {
       activateAiLicense,
       setAiModel,
       aiChat,
+      fetchOllamaStatus,
+      pullOllamaModel,
+      ollamaChat,
+      updateAiSettings,
+      anthropicChat,
+      testAnthropicKey,
     }),
     [
       fetchJobs,
@@ -400,6 +508,12 @@ export function useServiceApi(): ServiceApi {
       activateAiLicense,
       setAiModel,
       aiChat,
+      fetchOllamaStatus,
+      pullOllamaModel,
+      ollamaChat,
+      updateAiSettings,
+      anthropicChat,
+      testAnthropicKey,
     ],
   );
 }

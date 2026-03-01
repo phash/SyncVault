@@ -11,6 +11,7 @@ import {
   ReactFlowProvider,
   useNodesState,
   useEdgesState,
+  useReactFlow,
   addEdge,
   Background,
   BackgroundVariant,
@@ -30,6 +31,8 @@ import {
   SuggestionPopup,
   PipelineEditorContext,
 } from '../pipeline/components/index.js';
+import { ValidationErrorPanel } from '../pipeline/components/ValidationErrorPanel.js';
+import { TriggerEditor } from '../pipeline/components/TriggerEditor.js';
 import {
   compilePipeline,
   compileWorkflow,
@@ -79,6 +82,7 @@ function PipelineEditorInner(): React.JSX.Element {
   const { t } = useTranslation();
   const api = useServiceApi();
   const { params, navigate } = useNavigation();
+  const { fitView } = useReactFlow();
   const jobId = params['jobId'];
   const isEditing = Boolean(jobId);
 
@@ -393,7 +397,7 @@ function PipelineEditorInner(): React.JSX.Element {
       setIsDirty(false);
       navigate('jobs');
     } catch {
-      // Error handling — stay on page
+      setSaveError('pipeline.errorSave');
     } finally {
       setIsSaving(false);
     }
@@ -402,6 +406,13 @@ function PipelineEditorInner(): React.JSX.Element {
   const handleCancel = useCallback(() => {
     navigate('jobs');
   }, [navigate]);
+
+  const handleNodeFocus = useCallback(
+    (nodeId: string) => {
+      void fitView({ nodes: [{ id: nodeId }], duration: 300, padding: 0.5 });
+    },
+    [fitView],
+  );
 
   const handleRun = useCallback(async () => {
     if (!jobId) return;
@@ -505,6 +516,8 @@ function PipelineEditorInner(): React.JSX.Element {
         nameError={nameErrorVisible}
       />
 
+      <ValidationErrorPanel errors={validationErrors} onNodeFocus={handleNodeFocus} />
+
       <div className="sv-pipeline-editor__add-source">
         <button
           ref={addSourceBtnRef}
@@ -552,6 +565,15 @@ function PipelineEditorInner(): React.JSX.Element {
           </ReactFlow>
         </PipelineEditorContext.Provider>
       </div>
+
+      {/* Trigger editor */}
+      <TriggerEditor
+        triggers={metadata.triggers}
+        onChange={(triggers) => {
+          setMetadata((m) => ({ ...m, triggers }));
+          setIsDirty(true);
+        }}
+      />
 
       {/* Delete confirmation dialog */}
       {deleteConfirmNodeId && (

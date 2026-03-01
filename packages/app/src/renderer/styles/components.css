@@ -2498,6 +2498,16 @@
   border: 1px solid var(--sv-status-warning-border);
 }
 
+.sv-pipeline-node__badge--terminal {
+  background: rgba(249, 115, 22, 0.12);
+  color: #f97316;
+  border: 1px solid rgba(249, 115, 22, 0.3);
+  font-size: 8px;
+  width: auto;
+  padding: 0 4px;
+  border-radius: var(--sv-radius-sm);
+}
+
 .sv-pipeline-node__category {
   padding: var(--sv-space-1) var(--sv-space-4) var(--sv-space-1);
   font-size: var(--sv-font-size-xs);
@@ -2572,6 +2582,160 @@
 .sv-pipeline-node:hover .sv-pipeline-node__delete,
 .sv-pipeline-node--selected .sv-pipeline-node__delete {
   display: flex;
+}
+
+/* ── Trigger Editor ── */
+
+.sv-trigger-editor {
+  padding: var(--sv-space-3) var(--sv-space-5);
+  background: var(--sv-surface-card);
+  border-top: 1px solid var(--sv-border-subtle);
+}
+
+.sv-trigger-editor__header {
+  display: flex;
+  align-items: center;
+  gap: var(--sv-space-3);
+  margin-bottom: var(--sv-space-2);
+}
+
+.sv-trigger-editor__add-btn {
+  font-size: var(--sv-font-size-sm);
+  padding: var(--sv-space-1) var(--sv-space-3);
+}
+
+.sv-trigger-editor__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sv-space-2);
+}
+
+.sv-trigger-editor__item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sv-space-1);
+}
+
+.sv-trigger-editor__row {
+  display: flex;
+  align-items: center;
+  gap: var(--sv-space-2);
+}
+
+.sv-trigger-editor__type-select {
+  max-width: 240px;
+}
+
+.sv-trigger-editor__cron-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sv-space-1);
+  padding-left: var(--sv-space-2);
+}
+
+.sv-trigger-editor__cron-input {
+  max-width: 320px;
+}
+
+.sv-trigger-editor__empty {
+  font-size: var(--sv-font-size-sm);
+  color: var(--sv-text-muted);
+  margin: 0;
+}
+
+/* ── Validation Error Panel ── */
+
+.sv-validation-error-panel {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sv-space-2);
+  padding: var(--sv-space-2) var(--sv-space-4);
+  background: var(--sv-status-warning-bg, rgba(234, 179, 8, 0.1));
+  border-bottom: 1px solid var(--sv-status-warning, #eab308);
+  font-size: var(--sv-font-size-sm);
+  color: var(--sv-text-primary);
+}
+
+.sv-validation-error-panel__icon {
+  flex-shrink: 0;
+  color: var(--sv-status-warning, #eab308);
+  font-size: var(--sv-font-size-base);
+  line-height: 1.4;
+}
+
+.sv-validation-error-panel__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sv-space-1) var(--sv-space-4);
+}
+
+.sv-validation-error-panel__item {
+  display: flex;
+  align-items: center;
+}
+
+.sv-validation-error-panel__link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--sv-accent);
+  font-size: var(--sv-font-size-sm);
+  text-decoration: underline;
+  cursor: pointer;
+  text-underline-offset: 2px;
+}
+
+.sv-validation-error-panel__link:hover {
+  color: var(--sv-accent-hover, var(--sv-accent));
+}
+
+.sv-validation-error-panel__link:focus-visible {
+  outline: 2px solid var(--sv-border-focus);
+  outline-offset: 2px;
+}
+
+/* ── Pipeline Edge Delete Button ── */
+
+.sv-pipeline-edge__delete-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid var(--sv-border-default);
+  background: var(--sv-surface-elevated);
+  color: var(--sv-text-secondary);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity var(--sv-duration-fast),
+    background var(--sv-duration-fast);
+  z-index: 10;
+}
+
+.sv-pipeline-edge__delete-btn--visible {
+  opacity: 1;
+}
+
+.sv-pipeline-edge__delete-btn:hover {
+  background: var(--sv-danger, #ef4444);
+  border-color: var(--sv-danger, #ef4444);
+  color: #fff;
+}
+
+.sv-pipeline-edge__delete-btn:focus-visible {
+  outline: 2px solid var(--sv-danger, #ef4444);
+  outline-offset: 2px;
+  opacity: 1;
 }
 
 /* ── Delete / generic confirm dialog ── */
@@ -2965,6 +3129,57 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   max-width: 320px;
   overflow: hidden;
   animation: sv-slide-in-up var(--sv-duration-normal) var(--sv-ease-decelerate) both;
+}
+
+.sv-suggestion-popup__drag-handle {
+  display: flex;
+  align-items: center;
+  gap: var(--sv-space-2);
+  padding: var(--sv-space-2) var(--sv-space-4);
+  font-size: var(--sv-font-size-sm);
+  font-weight: 600;
+  color: var(--sv-text-primary);
+  border-bottom: 1px solid var(--sv-border-subtle);
+  cursor: move;
+  user-select: none;
+  background: var(--sv-surface-elevated);
+}
+
+.sv-suggestion-popup__drag-dots {
+  color: var(--sv-text-muted);
+  font-size: 16px;
+  line-height: 1;
+}
+
+.sv-suggestion-popup__body {
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.sv-suggestion-popup__category--toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--sv-space-2);
+  width: 100%;
+  padding: var(--sv-space-2) var(--sv-space-4) var(--sv-space-1);
+  font-size: var(--sv-font-size-xs);
+  font-weight: 600;
+  color: var(--sv-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  background: transparent;
+  border: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sv-suggestion-popup__category--toggle:hover {
+  color: var(--sv-text-secondary);
+}
+
+.sv-suggestion-popup__category--toggle:focus-visible {
+  outline: 2px solid var(--sv-border-focus);
+  outline-offset: -2px;
 }
 
 .sv-suggestion-popup__header {

@@ -5,7 +5,7 @@
 // on empty space. Shows valid next nodes grouped by category.
 // ---------------------------------------------------------------------------
 
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { NodeCategory, NodeDefinition } from '../types.js';
 import { getValidSuccessors, getNodesByCategory } from '../node-registry.js';
@@ -33,6 +33,12 @@ export function SuggestionPopup({
   const { t } = useTranslation();
   const ref = useRef<HTMLDivElement>(null);
 
+  // Drag state
+  const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
+  const [collapsed, setCollapsed] = useState<Set<NodeCategory>>(new Set());
+  const dragging = useRef(false);
+  const dragStart = useRef({ x: 0, y: 0 });
+
   // Close on outside click
   useEffect(() => {
     const handleClick = (e: MouseEvent): void => {
@@ -55,8 +61,41 @@ export function SuggestionPopup({
 
   // Focus first button on mount
   useEffect(() => {
-    const firstBtn = ref.current?.querySelector<HTMLElement>('button');
+    const firstBtn = ref.current?.querySelector<HTMLElement>(
+      'button:not(.sv-suggestion-popup__drag-handle)',
+    );
     firstBtn?.focus();
+  }, []);
+
+  // Drag logic
+  const handleDragStart = useCallback(
+    (e: React.MouseEvent) => {
+      e.preventDefault();
+      dragging.current = true;
+      dragStart.current = { x: e.clientX - dragOffset.x, y: e.clientY - dragOffset.y };
+
+      const move = (ev: MouseEvent): void => {
+        if (!dragging.current) return;
+        setDragOffset({ x: ev.clientX - dragStart.current.x, y: ev.clientY - dragStart.current.y });
+      };
+      const up = (): void => {
+        dragging.current = false;
+        document.removeEventListener('mousemove', move);
+        document.removeEventListener('mouseup', up);
+      };
+      document.addEventListener('mousemove', move);
+      document.addEventListener('mouseup', up);
+    },
+    [dragOffset],
+  );
+
+  const toggleCollapsed = useCallback((cat: NodeCategory) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(cat)) next.delete(cat);
+      else next.add(cat);
+      return next;
+    });
   }, []);
 
   // Get available nodes based on fromCategory
@@ -74,38 +113,62 @@ export function SuggestionPopup({
     <div
       ref={ref}
       className="sv-suggestion-popup"
-      style={{ left: position.x, top: position.y }}
+      style={{ left: position.x + dragOffset.x, top: position.y + dragOffset.y }}
       role="menu"
       aria-label={t('pipeline.addNode')}
     >
-      <div className="sv-suggestion-popup__header">{t('pipeline.addNode')}</div>
-      {grouped.map((group) => (
-        <div key={group.category} className="sv-suggestion-popup__group">
-          <div className="sv-suggestion-popup__category">
-            {t(`pipeline.category.${group.category}`)}
-          </div>
-          {group.nodes.map((nodeDef) => (
+      {/* Drag handle */}
+      <div
+        className="sv-suggestion-popup__drag-handle"
+        onMouseDown={handleDragStart}
+        aria-hidden="true"
+        title={t('pipeline.addNode')}
+      >
+        <span className="sv-suggestion-popup__drag-dots" aria-hidden="true">
+          ⠿
+        </span>
+        <span>{t('pipeline.addNode')}</span>
+      </div>
+
+      {/* Scrollable content */}
+      <div className="sv-suggestion-popup__body">
+        {grouped.map((group) => (
+          <div key={group.category} className="sv-suggestion-popup__group">
             <button
-              key={nodeDef.type}
               type="button"
-              className={`sv-suggestion-popup__item sv-suggestion-popup__item--${group.category}`}
-              role="menuitem"
-              onClick={() => onSelect(nodeDef)}
+              className="sv-suggestion-popup__category sv-suggestion-popup__category--toggle"
+              onClick={() => toggleCollapsed(group.category)}
+              aria-expanded={!collapsed.has(group.category)}
             >
-              <span className="sv-suggestion-popup__item-icon" aria-hidden="true">
-                <NodeIcon name={nodeDef.icon} />
-              </span>
-              <span className="sv-suggestion-popup__item-text">
-                <span className="sv-suggestion-popup__item-label">{t(nodeDef.labelKey)}</span>
-                <span className="sv-suggestion-popup__item-desc">{t(nodeDef.descriptionKey)}</span>
-              </span>
+              <span aria-hidden="true">{collapsed.has(group.category) ? '▶' : '▼'}</span>
+              {t(`pipeline.category.${group.category}`)}
             </button>
-          ))}
-        </div>
-      ))}
-      {availableNodes.length === 0 && (
-        <div className="sv-suggestion-popup__empty">{t('pipeline.noValidNodes')}</div>
-      )}
+            {!collapsed.has(group.category) &&
+              group.nodes.map((nodeDef) => (
+                <button
+                  key={nodeDef.type}
+                  type="button"
+                  className={`sv-suggestion-popup__item sv-suggestion-popup__item--${group.category}`}
+                  role="menuitem"
+                  onClick={() => onSelect(nodeDef)}
+                >
+                  <span className="sv-suggestion-popup__item-icon" aria-hidden="true">
+                    <NodeIcon name={nodeDef.icon} />
+                  </span>
+                  <span className="sv-suggestion-popup__item-text">
+                    <span className="sv-suggestion-popup__item-label">{t(nodeDef.labelKey)}</span>
+                    <span className="sv-suggestion-popup__item-desc">
+                      {t(nodeDef.descriptionKey)}
+                    </span>
+                  </span>
+                </button>
+              ))}
+          </div>
+        ))}
+        {availableNodes.length === 0 && (
+          <div className="sv-suggestion-popup__empty">{t('pipeline.noValidNodes')}</div>
+        )}
+      </div>
     </div>
   );
 }

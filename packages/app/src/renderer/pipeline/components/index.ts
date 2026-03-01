@@ -8,3 +8,5 @@ export type { SuggestionPopupProps } from './SuggestionPopup.js';
 export { AddNodeButton } from './AddNodeButton.js';
 export { PipelineToolbar } from './PipelineToolbar.js';
 export type { PipelineToolbarProps } from './PipelineToolbar.js';
+export { ValidationErrorPanel } from './ValidationErrorPanel.js';
+export type { ValidationErrorPanelProps } from './ValidationErrorPanel.js';

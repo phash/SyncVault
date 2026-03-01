@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi } from 'vitest';
-import { render } from '@testing-library/react';
+import { render, fireEvent } from '@testing-library/react';
 import { PipelineEdge } from './PipelineEdge.js';
 import type { EdgeProps } from '@xyflow/react';
 import { Position } from '@xyflow/react';
@@ -12,11 +12,15 @@ import { Position } from '@xyflow/react';
 // Mock @xyflow/react
 // ---------------------------------------------------------------------------
 
+const mockDeleteElements = vi.fn().mockResolvedValue(undefined);
+
 vi.mock('@xyflow/react', () => ({
   BaseEdge: vi.fn(({ id, style }: { id: string; style: React.CSSProperties }) => (
     <path data-testid={`base-edge-${id}`} style={style} />
   )),
-  getSmoothStepPath: vi.fn(() => ['M0,0L100,100']),
+  EdgeLabelRenderer: vi.fn(({ children }: { children: React.ReactNode }) => <>{children}</>),
+  getSmoothStepPath: vi.fn(() => ['M0,0L100,100', 50, 50]),
+  useReactFlow: vi.fn(() => ({ deleteElements: mockDeleteElements })),
   Position: { Left: 'Left', Right: 'Right', Top: 'Top', Bottom: 'Bottom' },
 }));
 
@@ -126,5 +130,26 @@ describe('PipelineEdge', () => {
     const circle = container.querySelector('circle');
     expect(circle).toBeInTheDocument();
     expect(circle?.getAttribute('r')).toBe('3');
+  });
+
+  it('renders delete button via EdgeLabelRenderer', () => {
+    render(
+      <svg>
+        <PipelineEdge {...makeEdgeProps()} />
+      </svg>,
+    );
+    const deleteBtn = document.querySelector('[data-testid="edge-delete-edge-1"]');
+    expect(deleteBtn).toBeInTheDocument();
+  });
+
+  it('calls deleteElements when delete button is clicked', () => {
+    render(
+      <svg>
+        <PipelineEdge {...makeEdgeProps()} />
+      </svg>,
+    );
+    const deleteBtn = document.querySelector('[data-testid="edge-delete-edge-1"]') as Element;
+    fireEvent.click(deleteBtn);
+    expect(mockDeleteElements).toHaveBeenCalledWith({ edges: [{ id: 'edge-1' }] });
   });
 });

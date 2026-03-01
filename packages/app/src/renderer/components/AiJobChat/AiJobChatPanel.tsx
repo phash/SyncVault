@@ -18,7 +18,8 @@ interface ChatMessage {
   content: string;
 }
 
-type PanelState = 'loading' | 'unlicensed' | 'no-model' | 'ready' | 'error';
+type PanelState = 'loading' | 'not-configured' | 'unlicensed' | 'no-model' | 'ready' | 'error';
+type AiBackend = 'ollama' | 'anthropic';
 
 // ---------------------------------------------------------------------------
 // Component
@@ -40,6 +41,10 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
   const [licenseError, setLicenseError] = useState('');
   const [modelPath, setModelPath] = useState('');
   const [modelError, setModelError] = useState('');
+  const [backend, setBackend] = useState<AiBackend>('ollama');
+  const [ollamaModel, setOllamaModel] = useState('phi3:mini');
+  const [setupPulling, setSetupPulling] = useState(false);
+  const [setupPullDone, setSetupPullDone] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -48,6 +53,29 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
 
   const checkStatus = useCallback(async () => {
     try {
+      const ollamaStatus = await api.fetchOllamaStatus().catch(() => null);
+      const resolvedBackend: AiBackend =
+        (ollamaStatus?.backend as AiBackend | undefined) ?? 'ollama';
+      setBackend(resolvedBackend);
+      if (ollamaStatus?.ollamaModel) setOllamaModel(ollamaStatus.ollamaModel);
+
+      // Not configured: no backend properly set up yet
+      if (!ollamaStatus?.configured) {
+        setPanelState('not-configured');
+        return;
+      }
+
+      if (resolvedBackend === 'ollama') {
+        setPanelState(ollamaStatus.running ? 'ready' : 'error');
+        return;
+      }
+
+      if (resolvedBackend === 'anthropic') {
+        setPanelState(ollamaStatus.anthropicKeySet ? 'ready' : 'not-configured');
+        return;
+      }
+
+      // Legacy cloud/llama.cpp path
       const status = await api.fetchAiStatus();
       if (!status.licensed) {
         setPanelState('unlicensed');
@@ -107,7 +135,12 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
     setIsSending(true);
 
     try {
-      const reply = await api.aiChat(newMessages);
+      const reply =
+        backend === 'ollama'
+          ? await api.ollamaChat(newMessages, ollamaModel)
+          : backend === 'anthropic'
+            ? await api.anthropicChat(newMessages)
+            : await api.aiChat(newMessages);
       setMessages((prev) => [...prev, { role: 'assistant', content: reply }]);
     } catch (err) {
       setMessages((prev) => [
@@ -121,7 +154,7 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
       setIsSending(false);
       inputRef.current?.focus();
     }
-  }, [api, input, isSending, messages, t]);
+  }, [api, backend, input, isSending, messages, ollamaModel, t]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -156,6 +189,11 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
       {/* Header */}
       <div className="sv-ai-chat__header">
         <span className="sv-ai-chat__title">{t('ai.title')}</span>
+        {panelState === 'ready' && (
+          <span className="sv-ai-chat__backend-badge" aria-label={t('ai.backend')}>
+            {backend === 'ollama' ? `Ollama · ${ollamaModel}` : t('ai.anthropic')}
+          </span>
+        )}
         <button
           type="button"
           className="sv-btn sv-btn--ghost sv-btn--icon"
@@ -174,6 +212,52 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
       {panelState === 'loading' && (
         <div className="sv-ai-chat__body sv-ai-chat__body--centered">
           <span className="sv-spinner" aria-hidden="true" />
+        </div>
+      )}
+
+      {/* Not configured — show inline setup */}
+      {panelState === 'not-configured' && (
+        <div className="sv-ai-chat__body sv-ai-chat__body--centered">
+          <div className="sv-ai-chat__setup">
+            <p className="sv-ai-chat__setup-title">{t('ai.setupTitle')}</p>
+            <p className="sv-ai-chat__notice">{t('ai.notConfiguredHint')}</p>
+
+            {/* Quick Ollama setup */}
+            <div className="sv-ai-chat__setup-option">
+              <p className="sv-ai-chat__setup-option-label">{t('ai.setupOllama')}</p>
+              <p className="sv-help-text">{t('ai.ollamaModelDefault')}</p>
+              <button
+                type="button"
+                className="sv-btn sv-btn--primary"
+                onClick={() => {
+                  setSetupPulling(true);
+                  setSetupPullDone(false);
+                  void api
+                    .pullOllamaModel(ollamaModel)
+                    .then(() => {
+                      setSetupPullDone(true);
+                      void checkStatus();
+                    })
+                    .catch(() => {
+                      /* ignore — user can retry in settings */
+                    })
+                    .finally(() => setSetupPulling(false));
+                }}
+                disabled={setupPulling}
+              >
+                {setupPulling ? t('ai.ollamaDownloading') : t('ai.ollamaDownload')}
+              </button>
+              {setupPulling && <span className="sv-spinner sv-spinner--sm" aria-hidden="true" />}
+              {setupPullDone && (
+                <span style={{ color: 'var(--sv-status-success)', marginLeft: '0.5rem' }}>
+                  ✓ {t('ai.ollamaDone')}
+                </span>
+              )}
+            </div>
+
+            <p className="sv-ai-chat__setup-divider">{t('ai.setupOr')}</p>
+            <p className="sv-help-text">{t('ai.goToSettingsHint')}</p>
+          </div>
         </div>
       )}
 

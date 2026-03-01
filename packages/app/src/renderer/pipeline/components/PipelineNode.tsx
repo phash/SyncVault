@@ -200,12 +200,23 @@ function categoryClass(category: string): string {
   }
 }
 
+// Terminal node type sets (mirrors compiler.ts logic)
+const ALWAYS_TERMINAL = new Set(['delete-action', 'delete-condition-action']);
+const DEST_PATH_TERMINAL = new Set(['copy-action', 'move-action', 'pack-action']);
+
 function PipelineNodeComponent({ id, data, selected }: NodeProps): React.JSX.Element {
   const { t } = useTranslation();
   const { onDeleteNode, unconnectedNodeIds } = useContext(PipelineEditorContext);
   const nodeData = data as unknown as PipelineNodeData;
   const { category, label, icon, isConfigured } = nodeData;
   const isUnconnected = unconnectedNodeIds.has(id);
+
+  const isTerminal =
+    category === 'action' &&
+    (ALWAYS_TERMINAL.has(nodeData.nodeType) ||
+      (DEST_PATH_TERMINAL.has(nodeData.nodeType) &&
+        isConfigured &&
+        Boolean(nodeData.config?.['destPath'])));
 
   return (
     <div
@@ -246,6 +257,15 @@ function PipelineNodeComponent({ id, data, selected }: NodeProps): React.JSX.Ele
             &#10003;
           </span>
         )}
+        {isTerminal && (
+          <span
+            className="sv-pipeline-node__badge sv-pipeline-node__badge--terminal"
+            aria-label={t('pipeline.node.endBadge')}
+            title={t('pipeline.node.endBadge')}
+          >
+            ■
+          </span>
+        )}
         {/* Delete button — visible on hover/selection */}
         <button
           type="button"
@@ -278,14 +298,19 @@ function PipelineNodeComponent({ id, data, selected }: NodeProps): React.JSX.Ele
         </div>
       )}
 
-      {/* Output handle (not on destination nodes) */}
-      {category !== 'destination' && (
-        <Handle
-          type="source"
-          position={Position.Right}
-          className={`sv-pipeline-node__handle${isUnconnected ? ' sv-pipeline-node__handle--warn' : ''}`}
-        />
-      )}
+      {/* Output handle (not on destination nodes, and not on terminal actions with destPath) */}
+      {category !== 'destination' &&
+        !(
+          ['copy-action', 'move-action', 'pack-action'].includes(nodeData.nodeType) &&
+          isConfigured &&
+          Boolean(nodeData.config?.['destPath'])
+        ) && (
+          <Handle
+            type="source"
+            position={Position.Right}
+            className={`sv-pipeline-node__handle${isUnconnected ? ' sv-pipeline-node__handle--warn' : ''}`}
+          />
+        )}
     </div>
   );
 }

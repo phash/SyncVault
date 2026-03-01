@@ -81,8 +81,17 @@ function buildLocation(nodeType: string, config: Record<string, unknown>): Locat
 
 // ── Validate ───────────────────────────────────────────────────────────────
 
-/** Terminal action node types that have no successors and count as end-points. */
-const TERMINAL_ACTION_TYPES = new Set(['delete-action', 'delete-condition-action']);
+/** Action types that are always terminal (no output). */
+const ALWAYS_TERMINAL = new Set(['delete-action', 'delete-condition-action']);
+/** Action types that become terminal when a destPath is configured. */
+const DEST_PATH_TERMINAL = new Set(['copy-action', 'move-action', 'pack-action']);
+
+/** Returns true if the node is a terminal action (no downstream node needed). */
+function isTerminalAction(n: Node<PipelineNodeData>): boolean {
+  if (n.data.category !== 'action') return false;
+  if (ALWAYS_TERMINAL.has(n.data.nodeType)) return true;
+  return DEST_PATH_TERMINAL.has(n.data.nodeType) && Boolean(n.data.config?.['destPath']);
+}
 
 /** Validate a pipeline graph, returning errors if any. */
 export function validatePipeline(nodes: Node<PipelineNodeData>[], edges: Edge[]): PipelineError[] {
@@ -91,9 +100,7 @@ export function validatePipeline(nodes: Node<PipelineNodeData>[], edges: Edge[])
   const realNodes = nodes.filter((n) => n.type !== 'addNode');
   const sourceNodes = realNodes.filter((n) => n.data.category === 'source');
   const destNodes = realNodes.filter((n) => n.data.category === 'destination');
-  const terminalActionNodes = realNodes.filter(
-    (n) => n.data.category === 'action' && TERMINAL_ACTION_TYPES.has(n.data.nodeType),
-  );
+  const terminalActionNodes = realNodes.filter(isTerminalAction);
 
   if (sourceNodes.length === 0) {
     errors.push({ type: 'no-source', messageKey: 'pipeline.validation.noSource' });

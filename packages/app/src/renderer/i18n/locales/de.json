@@ -52,6 +52,7 @@
     "backup": "Backup",
     "syncOne": "Einweg-Sync",
     "syncTwo": "Bidirektional",
+    "workflow": "Workflow",
     "enabled": "Aktiviert",
     "disabled": "Deaktiviert",
     "running": "Läuft",
@@ -522,7 +523,11 @@
       "isolatedGraph": "Einige Knoten bilden isolierte Teilgraphen, die von keiner Quelle erreichbar sind."
     },
     "errorNoName": "Bitte einen Job-Namen eingeben.",
-    "errorInvalid": "Die Pipeline enthält Fehler. Bitte zuerst beheben."
+    "errorInvalid": "Die Pipeline enthält Fehler. Bitte zuerst beheben.",
+    "errorSave": "Fehler beim Speichern. Bitte erneut versuchen.",
+    "node": {
+      "endBadge": "Ende"
+    }
   },
   "common": {
     "loading": "Laden…",
@@ -530,6 +535,7 @@
     "retry": "Erneut versuchen",
     "cancel": "Abbrechen",
     "save": "Speichern",
+    "saving": "Speichern…",
     "delete": "Löschen",
     "close": "Schließen",
     "confirm": "Bestätigen",
@@ -551,6 +557,18 @@
     "maximize": "Maximieren",
     "pageContent": "Seiteninhalt"
   },
+  "trigger": {
+    "title": "Trigger",
+    "addTrigger": "Trigger hinzufügen",
+    "removeTrigger": "Trigger entfernen",
+    "type": "Trigger-Typ",
+    "noTriggers": "Keine Trigger konfiguriert. Job kann nur manuell ausgeführt werden.",
+    "manual": "Manuell",
+    "schedule": "Zeitplan (Cron)",
+    "fileWatcher": "Dateiüberwachung",
+    "driveConnect": "Laufwerk verbunden",
+    "systemStart": "Systemstart"
+  },
   "ai": {
     "title": "KI Job-Assistent",
     "unlicensedNotice": "Der KI Job-Assistent ist ein Premium-Feature. Bitte gib deinen Lizenzschlüssel ein, um ihn zu aktivieren.",
@@ -570,6 +588,31 @@
     "messages": "Chatverlauf",
     "chatError": "Fehler bei der KI-Antwort.",
     "statusError": "AI-Status konnte nicht abgerufen werden.",
-    "openAssistant": "KI Job-Assistent öffnen"
+    "openAssistant": "KI Job-Assistent öffnen",
+    "sectionTitle": "KI-Assistent",
+    "backend": "KI-Backend",
+    "anthropic": "Anthropic API",
+    "cloud": "Cloud (Anthropic)",
+    "local": "Lokal (Ollama)",
+    "ollamaNotRunning": "Ollama läuft nicht.",
+    "ollamaInstallHint": "Installiere Ollama unter ollama.com",
+    "ollamaModel": "Modell",
+    "ollamaModelDefault": "phi3:mini (~2 GB)",
+    "ollamaDownload": "Modell herunterladen",
+    "ollamaDownloading": "Wird heruntergeladen…",
+    "ollamaDone": "Modell bereit",
+    "ollamaModels": "Verfügbare Modelle",
+    "anthropicKey": "API-Schlüssel",
+    "anthropicKeyStored": "API-Schlüssel gespeichert",
+    "anthropicModel": "Modell",
+    "anthropicTest": "Verbindung testen",
+    "anthropicTesting": "Teste…",
+    "anthropicKeyValid": "API-Schlüssel gültig",
+    "anthropicKeyInvalid": "API-Schlüssel ungültig",
+    "setupTitle": "KI-Assistent einrichten",
+    "notConfiguredHint": "Konfiguriere den KI-Assistenten in den Einstellungen oder lade direkt ein lokales Modell herunter.",
+    "setupOllama": "Lokales Modell (Ollama) herunterladen",
+    "setupOr": "— oder —",
+    "goToSettingsHint": "Öffne Einstellungen → KI, um Anthropic API oder andere Modelle zu konfigurieren."
   }
 }

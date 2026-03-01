@@ -22,6 +22,7 @@ export function Titlebar(): React.JSX.Element {
           aria-label={t('common.minimize')}
           type="button"
           data-testid="window-minimize"
+          onClick={() => void window.syncvault.window.minimize()}
         >
           <svg width="10" height="1" viewBox="0 0 10 1" fill="currentColor" aria-hidden="true">
             <rect width="10" height="1" />
@@ -32,6 +33,7 @@ export function Titlebar(): React.JSX.Element {
           aria-label={t('common.maximize')}
           type="button"
           data-testid="window-maximize"
+          onClick={() => void window.syncvault.window.maximize()}
         >
           <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
             <rect x="0.5" y="0.5" width="9" height="9" stroke="currentColor" />
@@ -42,6 +44,7 @@ export function Titlebar(): React.JSX.Element {
           aria-label={t('common.close')}
           type="button"
           data-testid="window-close"
+          onClick={() => void window.syncvault.window.close()}
         >
           <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
             <line x1="0" y1="0" x2="10" y2="10" stroke="currentColor" strokeWidth="1.2" />

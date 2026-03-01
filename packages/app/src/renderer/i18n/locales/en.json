@@ -52,6 +52,7 @@
     "backup": "Backup",
     "syncOne": "One-way Sync",
     "syncTwo": "Bidirectional",
+    "workflow": "Workflow",
     "enabled": "Enabled",
     "disabled": "Disabled",
     "running": "Running",
@@ -522,7 +523,11 @@
       "isolatedGraph": "Some nodes form isolated subgraphs that are not reachable from any source."
     },
     "errorNoName": "Please enter a job name.",
-    "errorInvalid": "The pipeline has errors. Please fix them first."
+    "errorInvalid": "The pipeline has errors. Please fix them first.",
+    "errorSave": "Save failed. Please try again.",
+    "node": {
+      "endBadge": "End"
+    }
   },
   "common": {
     "loading": "Loading…",
@@ -530,6 +535,7 @@
     "retry": "Retry",
     "cancel": "Cancel",
     "save": "Save",
+    "saving": "Saving…",
     "delete": "Delete",
     "close": "Close",
     "confirm": "Confirm",
@@ -551,6 +557,18 @@
     "maximize": "Maximize",
     "pageContent": "Page content"
   },
+  "trigger": {
+    "title": "Triggers",
+    "addTrigger": "Add trigger",
+    "removeTrigger": "Remove trigger",
+    "type": "Trigger type",
+    "noTriggers": "No triggers configured. Job can only be run manually.",
+    "manual": "Manual",
+    "schedule": "Schedule (cron)",
+    "fileWatcher": "File watcher",
+    "driveConnect": "Drive connected",
+    "systemStart": "System startup"
+  },
   "ai": {
     "title": "AI Job Assistant",
     "unlicensedNotice": "The AI Job Assistant is a premium feature. Enter your license key to activate it.",
@@ -570,6 +588,31 @@
     "messages": "Chat history",
     "chatError": "Error getting AI response.",
     "statusError": "Failed to retrieve AI status.",
-    "openAssistant": "Open AI Job Assistant"
+    "openAssistant": "Open AI Job Assistant",
+    "sectionTitle": "AI Assistant",
+    "backend": "AI Backend",
+    "anthropic": "Anthropic API",
+    "cloud": "Cloud (Anthropic)",
+    "local": "Local (Ollama)",
+    "ollamaNotRunning": "Ollama is not running.",
+    "ollamaInstallHint": "Install Ollama at ollama.com",
+    "ollamaModel": "Model",
+    "ollamaModelDefault": "phi3:mini (~2 GB)",
+    "ollamaDownload": "Download model",
+    "ollamaDownloading": "Downloading…",
+    "ollamaDone": "Model ready",
+    "ollamaModels": "Available models",
+    "anthropicKey": "API Key",
+    "anthropicKeyStored": "API key stored",
+    "anthropicModel": "Model",
+    "anthropicTest": "Test connection",
+    "anthropicTesting": "Testing…",
+    "anthropicKeyValid": "API key is valid",
+    "anthropicKeyInvalid": "API key is invalid",
+    "setupTitle": "Set up AI Assistant",
+    "notConfiguredHint": "Configure the AI assistant in settings or download a local model directly.",
+    "setupOllama": "Download local model (Ollama)",
+    "setupOr": "— or —",
+    "goToSettingsHint": "Open Settings → AI to configure Anthropic API or other models."
   }
 }

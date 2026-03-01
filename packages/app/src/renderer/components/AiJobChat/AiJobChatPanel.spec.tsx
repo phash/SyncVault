@@ -18,6 +18,10 @@ const mockFetchAiStatus = vi.fn();
 const mockActivateAiLicense = vi.fn();
 const mockSetAiModel = vi.fn();
 const mockAiChat = vi.fn();
+const mockFetchOllamaStatus = vi.fn();
+const mockAnthropicChat = vi.fn();
+const mockPullOllamaModel = vi.fn();
+const mockOllamaChat = vi.fn();
 
 // Stable reference — returned from useServiceApi on every call.
 const stableMockApi = {
@@ -25,6 +29,10 @@ const stableMockApi = {
   activateAiLicense: mockActivateAiLicense,
   setAiModel: mockSetAiModel,
   aiChat: mockAiChat,
+  fetchOllamaStatus: mockFetchOllamaStatus,
+  anthropicChat: mockAnthropicChat,
+  pullOllamaModel: mockPullOllamaModel,
+  ollamaChat: mockOllamaChat,
 };
 
 vi.mock('../../hooks/useServiceApi.js', () => ({
@@ -33,6 +41,24 @@ vi.mock('../../hooks/useServiceApi.js', () => ({
 
 // jsdom doesn't implement scrollIntoView — polyfill it.
 window.HTMLElement.prototype.scrollIntoView = vi.fn();
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function ollamaStatus(overrides?: Record<string, unknown>) {
+  return {
+    running: false,
+    models: [],
+    backend: 'ollama' as const,
+    ollamaModel: 'phi3:mini',
+    configured: true,
+    anthropicKeySet: false,
+    anthropicModel: 'claude-haiku-4-5-20251001',
+    availableAnthropicModels: [],
+    ...overrides,
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Wrapper
@@ -51,119 +77,88 @@ describe('AiJobChatPanel', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // Default: ollama backend, configured, not running → 'error' state.
+    mockFetchOllamaStatus.mockResolvedValue(ollamaStatus());
   });
 
   // ── Rendering ────────────────────────────────────────────────────────
 
   it('renders the dialog with testid', async () => {
-    mockFetchAiStatus.mockResolvedValue({ licensed: false, modelLoaded: false, modelPath: null });
     render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
     expect(screen.getByTestId('ai-chat-panel')).toBeInTheDocument();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 
   it('shows close button', async () => {
-    mockFetchAiStatus.mockResolvedValue({ licensed: false, modelLoaded: false, modelPath: null });
     render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
     expect(screen.getByTestId('ai-chat-close')).toBeInTheDocument();
   });
 
   it('calls onClose when close button clicked', async () => {
-    mockFetchAiStatus.mockResolvedValue({ licensed: false, modelLoaded: false, modelPath: null });
     render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
     fireEvent.click(screen.getByTestId('ai-chat-close'));
     expect(onClose).toHaveBeenCalled();
   });
 
   it('calls onClose when Escape key is pressed', async () => {
-    mockFetchAiStatus.mockResolvedValue({ licensed: false, modelLoaded: false, modelPath: null });
     render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(onClose).toHaveBeenCalled();
   });
 
-  // ── Unlicensed state ─────────────────────────────────────────────────
+  // ── Not-configured state ─────────────────────────────────────────────
 
-  it('shows license activation UI when unlicensed', async () => {
-    mockFetchAiStatus.mockResolvedValue({ licensed: false, modelLoaded: false, modelPath: null });
+  it('shows setup UI when not configured', async () => {
+    mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ configured: false }));
     render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
 
     await waitFor(() => {
-      expect(screen.getByTestId('ai-license-input')).toBeInTheDocument();
+      // Chat interface should NOT be visible — we're in setup mode
+      expect(screen.queryByTestId('ai-chat-input')).not.toBeInTheDocument();
     });
-    expect(screen.getByTestId('ai-license-activate')).toBeInTheDocument();
   });
 
-  it('activate button is disabled when license input is empty', async () => {
-    mockFetchAiStatus.mockResolvedValue({ licensed: false, modelLoaded: false, modelPath: null });
+  it('shows download button when not configured', async () => {
+    mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ configured: false }));
     render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
 
     await waitFor(() => {
-      expect(screen.getByTestId('ai-license-activate')).toBeDisabled();
+      // Download button should be visible
+      const btns = screen.getAllByRole('button');
+      expect(btns.length).toBeGreaterThan(1); // close + download
     });
   });
 
-  it('calls activateAiLicense when activate button is clicked', async () => {
-    // First status check: unlicensed; second (after activation): still unlicensed (simplest flow)
-    mockFetchAiStatus.mockResolvedValue({ licensed: false, modelLoaded: false, modelPath: null });
-    mockActivateAiLicense.mockResolvedValue({ activated: true });
-
-    render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
-
-    await waitFor(() => {
-      expect(screen.getByTestId('ai-license-input')).toBeInTheDocument();
-    });
-
-    fireEvent.change(screen.getByTestId('ai-license-input'), {
-      target: { value: 'AAAAA-BBBBB-CCCCC-DDDDD' },
-    });
-    fireEvent.click(screen.getByTestId('ai-license-activate'));
-
-    await waitFor(() => {
-      expect(mockActivateAiLicense).toHaveBeenCalledWith('AAAAA-BBBBB-CCCCC-DDDDD');
-    });
-  });
-
-  it('shows error message when license activation fails', async () => {
-    mockFetchAiStatus.mockResolvedValue({ licensed: false, modelLoaded: false, modelPath: null });
-    mockActivateAiLicense.mockRejectedValue(new Error('Invalid license key'));
+  it('calls pullOllamaModel when download button is clicked', async () => {
+    mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ configured: false }));
+    mockPullOllamaModel.mockResolvedValue({ done: true });
+    // After pull, re-check shows configured + running
+    mockFetchOllamaStatus
+      .mockResolvedValueOnce(ollamaStatus({ configured: false }))
+      .mockResolvedValue(ollamaStatus({ running: true }));
 
     render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
 
     await waitFor(() => {
-      expect(screen.getByTestId('ai-license-input')).toBeInTheDocument();
+      const btns = screen.getAllByRole('button');
+      expect(btns.length).toBeGreaterThan(1);
     });
 
-    fireEvent.change(screen.getByTestId('ai-license-input'), {
-      target: { value: 'BAD-KEY-HERE-AAAA' },
-    });
-    fireEvent.click(screen.getByTestId('ai-license-activate'));
+    // Find the download/setup button (not the close button)
+    const downloadBtn = screen
+      .getAllByRole('button')
+      .find((b) => b !== screen.getByTestId('ai-chat-close'))!;
+    fireEvent.click(downloadBtn);
 
     await waitFor(() => {
-      expect(screen.getByRole('alert')).toBeInTheDocument();
+      expect(mockPullOllamaModel).toHaveBeenCalled();
     });
   });
 
-  // ── No-model state ───────────────────────────────────────────────────
+  // ── Ollama ready state ───────────────────────────────────────────────
 
-  it('shows model path UI when licensed but no model', async () => {
-    mockFetchAiStatus.mockResolvedValue({ licensed: true, modelLoaded: false, modelPath: null });
-    render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
-
-    await waitFor(() => {
-      expect(screen.getByTestId('ai-model-path-input')).toBeInTheDocument();
-    });
-    expect(screen.getByTestId('ai-model-load')).toBeInTheDocument();
-  });
-
-  // ── Ready / chat state ───────────────────────────────────────────────
-
-  it('shows chat interface when licensed and model ready', async () => {
-    mockFetchAiStatus.mockResolvedValue({
-      licensed: true,
-      modelLoaded: true,
-      modelPath: '/m.gguf',
-    });
+  it('shows chat interface when ollama is running', async () => {
+    mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ running: true }));
     render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
 
     await waitFor(() => {
@@ -173,11 +168,7 @@ describe('AiJobChatPanel', () => {
   });
 
   it('send button disabled when input is empty', async () => {
-    mockFetchAiStatus.mockResolvedValue({
-      licensed: true,
-      modelLoaded: true,
-      modelPath: '/m.gguf',
-    });
+    mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ running: true }));
     render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
 
     await waitFor(() => {
@@ -185,13 +176,9 @@ describe('AiJobChatPanel', () => {
     });
   });
 
-  it('sends a message and shows AI reply', async () => {
-    mockFetchAiStatus.mockResolvedValue({
-      licensed: true,
-      modelLoaded: true,
-      modelPath: '/m.gguf',
-    });
-    mockAiChat.mockResolvedValue('Sure! Here is your job config…');
+  it('sends a message via ollama and shows AI reply', async () => {
+    mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ running: true }));
+    mockOllamaChat.mockResolvedValue('Sure! Here is your job config…');
 
     render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
 
@@ -205,18 +192,14 @@ describe('AiJobChatPanel', () => {
     fireEvent.click(screen.getByTestId('ai-chat-send'));
 
     await waitFor(() => {
-      expect(mockAiChat).toHaveBeenCalled();
+      expect(mockOllamaChat).toHaveBeenCalled();
       expect(screen.getByText('Sure! Here is your job config…')).toBeInTheDocument();
     });
   });
 
   it('sends message on Enter key', async () => {
-    mockFetchAiStatus.mockResolvedValue({
-      licensed: true,
-      modelLoaded: true,
-      modelPath: '/m.gguf',
-    });
-    mockAiChat.mockResolvedValue('Got it!');
+    mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ running: true }));
+    mockOllamaChat.mockResolvedValue('Got it!');
 
     render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
 
@@ -229,16 +212,12 @@ describe('AiJobChatPanel', () => {
     fireEvent.keyDown(input, { key: 'Enter', shiftKey: false });
 
     await waitFor(() => {
-      expect(mockAiChat).toHaveBeenCalled();
+      expect(mockOllamaChat).toHaveBeenCalled();
     });
   });
 
   it('does not send on Shift+Enter', async () => {
-    mockFetchAiStatus.mockResolvedValue({
-      licensed: true,
-      modelLoaded: true,
-      modelPath: '/m.gguf',
-    });
+    mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ running: true }));
     render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
 
     await waitFor(() => {
@@ -249,6 +228,55 @@ describe('AiJobChatPanel', () => {
     fireEvent.change(input, { target: { value: 'Hello' } });
     fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
 
-    expect(mockAiChat).not.toHaveBeenCalled();
+    expect(mockOllamaChat).not.toHaveBeenCalled();
+  });
+
+  // ── Anthropic backend ────────────────────────────────────────────────
+
+  it('shows chat interface when anthropic key is set', async () => {
+    mockFetchOllamaStatus.mockResolvedValue(
+      ollamaStatus({ backend: 'anthropic', anthropicKeySet: true }),
+    );
+    render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('ai-chat-input')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('ai-chat-send')).toBeInTheDocument();
+  });
+
+  it('sends a message via anthropic and shows AI reply', async () => {
+    mockFetchOllamaStatus.mockResolvedValue(
+      ollamaStatus({ backend: 'anthropic', anthropicKeySet: true }),
+    );
+    mockAnthropicChat.mockResolvedValue('Here is a backup plan…');
+
+    render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('ai-chat-input')).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByTestId('ai-chat-input'), {
+      target: { value: 'Help me back up my photos' },
+    });
+    fireEvent.click(screen.getByTestId('ai-chat-send'));
+
+    await waitFor(() => {
+      expect(mockAnthropicChat).toHaveBeenCalled();
+      expect(screen.getByText('Here is a backup plan…')).toBeInTheDocument();
+    });
+  });
+
+  it('shows not-configured when anthropic key is missing', async () => {
+    mockFetchOllamaStatus.mockResolvedValue(
+      ollamaStatus({ backend: 'anthropic', anthropicKeySet: false }),
+    );
+    render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
+
+    await waitFor(() => {
+      // Setup UI should appear — no chat input
+      expect(screen.queryByTestId('ai-chat-input')).not.toBeInTheDocument();
+    });
   });
 });

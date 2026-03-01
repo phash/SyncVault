@@ -12,7 +12,7 @@ import type { TabItem } from '../components/ui/Tabs.js';
 // Types
 // ---------------------------------------------------------------------------
 
-type SettingsSection = 'general' | 'service' | 'notifications' | 'about';
+type SettingsSection = 'general' | 'service' | 'notifications' | 'ai' | 'about';
 type Theme = 'light' | 'dark' | 'system';
 type ServiceStatus = 'running' | 'stopped' | 'error' | 'unknown';
 
@@ -43,6 +43,22 @@ export function SettingsPage(): React.JSX.Element {
   const [smtpPassword, setSmtpPassword] = useState('');
   const [emailRecipient, setEmailRecipient] = useState('');
 
+  // AI settings
+  const [aiBackend, setAiBackend] = useState<'ollama' | 'anthropic'>('ollama');
+  const [ollamaModel, setOllamaModel] = useState('phi3:mini');
+  const [ollamaRunning, setOllamaRunning] = useState(false);
+  const [ollamaModels, setOllamaModels] = useState<string[]>([]);
+  const [ollamaPulling, setOllamaPulling] = useState(false);
+  const [ollamaPullDone, setOllamaPullDone] = useState(false);
+  const [aiSaving, setAiSaving] = useState(false);
+  // Anthropic settings
+  const [anthropicKey, setAnthropicKey] = useState('');
+  const [anthropicModel, setAnthropicModel] = useState('claude-haiku-4-5-20251001');
+  const [anthropicModels, setAnthropicModels] = useState<string[]>([]);
+  const [anthropicKeySet, setAnthropicKeySet] = useState(false);
+  const [anthropicTesting, setAnthropicTesting] = useState(false);
+  const [anthropicKeyValid, setAnthropicKeyValid] = useState<boolean | null>(null);
+
   // -- Load -----------------------------------------------------------------
 
   const loadSettings = useCallback(async () => {
@@ -59,6 +75,17 @@ export function SettingsPage(): React.JSX.Element {
       if (settings['smtpUser']) setSmtpUser(settings['smtpUser']);
       if (settings['smtpPassword']) setSmtpPassword(settings['smtpPassword']);
       if (settings['emailRecipient']) setEmailRecipient(settings['emailRecipient']);
+      // AI settings
+      const ollamaStatus = await api.fetchOllamaStatus().catch(() => null);
+      if (ollamaStatus) {
+        setAiBackend(ollamaStatus.backend ?? 'ollama');
+        setOllamaModel(ollamaStatus.ollamaModel ?? 'phi3:mini');
+        setOllamaRunning(ollamaStatus.running ?? false);
+        setOllamaModels(ollamaStatus.models ?? []);
+        setAnthropicKeySet(ollamaStatus.anthropicKeySet ?? false);
+        setAnthropicModel(ollamaStatus.anthropicModel ?? 'claude-haiku-4-5-20251001');
+        setAnthropicModels(ollamaStatus.availableAnthropicModels ?? []);
+      }
     } catch {
       // Service unavailable — use defaults
     } finally {
@@ -142,10 +169,54 @@ export function SettingsPage(): React.JSX.Element {
     );
   }
 
+  const handleSaveAiSettings = async (): Promise<void> => {
+    setAiSaving(true);
+    try {
+      await api.updateAiSettings({
+        backend: aiBackend,
+        ollamaModel,
+        ...(anthropicKey ? { anthropicKey } : {}),
+        anthropicModel,
+      });
+    } finally {
+      setAiSaving(false);
+    }
+  };
+
+  const handleTestAnthropicKey = async (): Promise<void> => {
+    const key = anthropicKey.trim();
+    if (!key) return;
+    setAnthropicTesting(true);
+    setAnthropicKeyValid(null);
+    try {
+      const result = await api.testAnthropicKey(key);
+      setAnthropicKeyValid(result.valid);
+    } catch {
+      setAnthropicKeyValid(false);
+    } finally {
+      setAnthropicTesting(false);
+    }
+  };
+
+  const handlePullModel = async (): Promise<void> => {
+    setOllamaPulling(true);
+    setOllamaPullDone(false);
+    try {
+      await api.pullOllamaModel(ollamaModel);
+      setOllamaPullDone(true);
+      // Refresh model list
+      const status = await api.fetchOllamaStatus();
+      setOllamaModels(status.models);
+    } finally {
+      setOllamaPulling(false);
+    }
+  };
+
   const tabs: TabItem[] = [
     { key: 'general', label: t('settings.general') },
     { key: 'service', label: t('settings.service') },
     { key: 'notifications', label: t('settings.notifications') },
+    { key: 'ai', label: t('ai.backend') },
     { key: 'about', label: t('settings.about') },
   ];
 
@@ -391,6 +462,184 @@ export function SettingsPage(): React.JSX.Element {
                 </button>
               </fieldset>
             )}
+          </div>
+        )}
+
+        {/* ── AI-Assistent ─────────────────────────────────────── */}
+        {activeSection === 'ai' && (
+          <div className="sv-section-card">
+            <h3 className="sv-section-card__title">{t('ai.sectionTitle')}</h3>
+
+            {/* Backend toggle */}
+            <div className="sv-form-group">
+              <label className="sv-label">{t('ai.backend')}</label>
+              <div className="sv-toolbar__filters" role="radiogroup" aria-label={t('ai.backend')}>
+                {(['ollama', 'anthropic'] as const).map((b) => (
+                  <button
+                    key={b}
+                    type="button"
+                    role="radio"
+                    aria-checked={aiBackend === b}
+                    className={`sv-btn sv-btn--filter ${aiBackend === b ? 'sv-btn--filter-active' : ''}`}
+                    onClick={() => setAiBackend(b)}
+                  >
+                    {b === 'ollama' ? t('ai.local') : t('ai.anthropic')}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Ollama-specific settings */}
+            {aiBackend === 'ollama' && (
+              <>
+                <div className="sv-form-group">
+                  <p className="sv-help-text">
+                    {ollamaRunning ? (
+                      <span style={{ color: 'var(--sv-status-success)' }}>● Ollama läuft</span>
+                    ) : (
+                      <>
+                        <span style={{ color: 'var(--sv-status-error)' }}>
+                          ● {t('ai.ollamaNotRunning')}
+                        </span>{' '}
+                        — {t('ai.ollamaInstallHint')}
+                      </>
+                    )}
+                  </p>
+                </div>
+
+                <div className="sv-form-group">
+                  <label htmlFor="ollama-model" className="sv-label">
+                    {t('ai.ollamaModel')}
+                  </label>
+                  {ollamaModels.length > 0 ? (
+                    <select
+                      id="ollama-model"
+                      className="sv-input"
+                      value={ollamaModel}
+                      onChange={(e) => setOllamaModel(e.target.value)}
+                    >
+                      {ollamaModels.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      id="ollama-model"
+                      type="text"
+                      className="sv-input"
+                      value={ollamaModel}
+                      onChange={(e) => setOllamaModel(e.target.value)}
+                      placeholder={t('ai.ollamaModelDefault')}
+                    />
+                  )}
+                  <p className="sv-help-text">{t('ai.ollamaModelDefault')}</p>
+                </div>
+
+                <div className="sv-form-group">
+                  <button
+                    type="button"
+                    className="sv-btn sv-btn--secondary"
+                    onClick={() => void handlePullModel()}
+                    disabled={ollamaPulling || !ollamaRunning}
+                    title={!ollamaRunning ? t('ai.ollamaNotRunning') : undefined}
+                  >
+                    {ollamaPulling ? t('ai.ollamaDownloading') : t('ai.ollamaDownload')}
+                  </button>
+                  {ollamaPulling && (
+                    <span className="sv-spinner sv-spinner--sm" aria-hidden="true" />
+                  )}
+                  {ollamaPullDone && (
+                    <span style={{ color: 'var(--sv-status-success)', marginLeft: '0.5rem' }}>
+                      ✓ {t('ai.ollamaDone')}
+                    </span>
+                  )}
+                </div>
+              </>
+            )}
+
+            {/* Anthropic-specific settings */}
+            {aiBackend === 'anthropic' && (
+              <>
+                <div className="sv-form-group">
+                  <label htmlFor="anthropic-key" className="sv-label">
+                    {t('ai.anthropicKey')}
+                  </label>
+                  <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                    <input
+                      id="anthropic-key"
+                      type="password"
+                      className="sv-input"
+                      style={{ maxWidth: 340 }}
+                      value={anthropicKey}
+                      onChange={(e) => {
+                        setAnthropicKey(e.target.value);
+                        setAnthropicKeyValid(null);
+                      }}
+                      placeholder={anthropicKeySet ? '••••••••••••••••' : 'sk-ant-…'}
+                      autoComplete="off"
+                    />
+                    <button
+                      type="button"
+                      className="sv-btn sv-btn--secondary"
+                      onClick={() => void handleTestAnthropicKey()}
+                      disabled={anthropicTesting || !anthropicKey.trim()}
+                    >
+                      {anthropicTesting ? t('ai.anthropicTesting') : t('ai.anthropicTest')}
+                    </button>
+                  </div>
+                  {anthropicKeySet && !anthropicKey && (
+                    <p className="sv-help-text" style={{ color: 'var(--sv-status-success)' }}>
+                      ✓ {t('ai.anthropicKeyStored')}
+                    </p>
+                  )}
+                  {anthropicKeyValid === true && (
+                    <p className="sv-help-text" style={{ color: 'var(--sv-status-success)' }}>
+                      ✓ {t('ai.anthropicKeyValid')}
+                    </p>
+                  )}
+                  {anthropicKeyValid === false && (
+                    <p className="sv-help-text" style={{ color: 'var(--sv-status-error)' }}>
+                      ✗ {t('ai.anthropicKeyInvalid')}
+                    </p>
+                  )}
+                </div>
+
+                <div className="sv-form-group">
+                  <label htmlFor="anthropic-model" className="sv-label">
+                    {t('ai.anthropicModel')}
+                  </label>
+                  <select
+                    id="anthropic-model"
+                    className="sv-input"
+                    style={{ maxWidth: 280 }}
+                    value={anthropicModel}
+                    onChange={(e) => setAnthropicModel(e.target.value)}
+                  >
+                    {(anthropicModels.length > 0
+                      ? anthropicModels
+                      : ['claude-haiku-4-5-20251001', 'claude-sonnet-4-6', 'claude-opus-4-6']
+                    ).map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            )}
+
+            <div className="sv-form-actions">
+              <button
+                type="button"
+                className="sv-btn sv-btn--primary"
+                onClick={() => void handleSaveAiSettings()}
+                disabled={aiSaving}
+              >
+                {aiSaving ? t('common.saving') : t('common.save')}
+              </button>
+            </div>
           </div>
         )}
 
