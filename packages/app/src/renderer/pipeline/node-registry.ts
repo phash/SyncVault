@@ -526,7 +526,7 @@ export function getRelevanceScore(fromType: string, toType: string): number {
  * and optionally filters out advanced nodes.
  */
 export function getSuggestedSuccessors(
-  fromType: string,
+  _fromType: string,
   fromCategory: 'source' | 'action' | 'destination',
   options?: { hideAdvanced?: boolean },
 ): NodeDefinition[] {
