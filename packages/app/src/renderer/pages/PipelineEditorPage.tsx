@@ -21,6 +21,8 @@ import '@xyflow/react/dist/style.css';
 import { useTranslation } from 'react-i18next';
 import type { Job, Workflow } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
+import { useWebSocket } from '../hooks/useWebSocket.js';
+import { useWorkflowProgress } from '../hooks/useWorkflowProgress.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import {
   PipelineNode,
@@ -30,6 +32,7 @@ import {
   NodeConfigPanel,
   SuggestionPopup,
   PipelineEditorContext,
+  NodeSidebar,
 } from '../pipeline/components/index.js';
 import { ValidationErrorPanel } from '../pipeline/components/ValidationErrorPanel.js';
 import { TriggerEditor } from '../pipeline/components/TriggerEditor.js';
@@ -40,6 +43,7 @@ import {
   decompileWorkflow,
   validatePipeline,
 } from '../pipeline/compiler.js';
+import { getNodeDefinition } from '../pipeline/node-registry.js';
 import type {
   PipelineNodeData,
   NodeDefinition,
@@ -84,7 +88,7 @@ function PipelineEditorInner(): React.JSX.Element {
   const { t } = useTranslation();
   const api = useServiceApi();
   const { params, navigate } = useNavigation();
-  const { fitView } = useReactFlow();
+  const { fitView, screenToFlowPosition } = useReactFlow();
   const jobId = params['jobId'];
   const workflowId = params['workflowId'];
   const editId = jobId ?? workflowId;
@@ -117,6 +121,42 @@ function PipelineEditorInner(): React.JSX.Element {
   const [saveError, setSaveError] = useState<string | null>(null);
   /** Whether the name field should be shown as invalid (set after a failed save attempt). */
   const [nameErrorVisible, setNameErrorVisible] = useState(false);
+
+  // ── Live run status via WebSocket ──────────────────────────────────────────
+  const { lastEvent } = useWebSocket();
+  const { handleEvent, runs } = useWorkflowProgress();
+
+  useEffect(() => {
+    if (lastEvent) handleEvent(lastEvent);
+  }, [lastEvent, handleEvent]);
+
+  // Find the most recent run for this job/workflow and apply step statuses to nodes
+  const activeRunId = editId
+    ? Array.from(runs.keys()).find((rId) => {
+        const run = runs.get(rId);
+        return run?.isRunning;
+      })
+    : undefined;
+
+  useEffect(() => {
+    if (!activeRunId) return;
+    const run = runs.get(activeRunId);
+    if (!run) return;
+
+    setNodes((nds) =>
+      nds.map((n) => {
+        if (n.type === 'addNode') return n;
+        const stepProgress = run.steps.get(n.id);
+        const prevData = n.data as PipelineNodeData;
+        const newStatus = stepProgress?.status;
+        if (prevData.runStatus === newStatus) return n;
+        return {
+          ...n,
+          data: { ...prevData, runStatus: newStatus } satisfies PipelineNodeData,
+        };
+      }),
+    );
+  }, [activeRunId, runs, setNodes]);
 
   // Load existing job or workflow for editing
   useEffect(() => {
@@ -453,6 +493,49 @@ function PipelineEditorInner(): React.JSX.Element {
     setSelectedNodeId(null);
   }, [pendingNodeId, setNodes, setEdges]);
 
+  // Handle drop from NodeSidebar
+  const onDragOver = useCallback((event: React.DragEvent) => {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+  }, []);
+
+  const onDrop = useCallback(
+    (event: React.DragEvent) => {
+      event.preventDefault();
+      const nodeType = event.dataTransfer.getData('application/syncvault-node-type');
+      if (!nodeType) return;
+
+      const definition = getNodeDefinition(nodeType);
+      if (!definition) return;
+
+      const position = screenToFlowPosition({ x: event.clientX, y: event.clientY });
+      const nodeId = `node-${Date.now()}`;
+      const newNode: Node = {
+        id: nodeId,
+        type: 'pipelineNode',
+        position,
+        data: {
+          category: definition.category,
+          nodeType: definition.type,
+          label: definition.labelKey,
+          icon: definition.icon,
+          config: {},
+          isConfigured: definition.configFields.length === 0,
+        } satisfies PipelineNodeData,
+      };
+
+      setNodes((nds) => [...nds, newNode]);
+      setIsDirty(true);
+
+      // Open config panel if node has config fields
+      if (definition.configFields.length > 0) {
+        setSelectedNodeId(nodeId);
+        setPendingNodeId(nodeId);
+      }
+    },
+    [screenToFlowPosition, setNodes],
+  );
+
   // Request deletion of a node (shows confirmation)
   const handleDeleteNodeRequest = useCallback((nodeId: string) => {
     setDeleteConfirmNodeId(nodeId);
@@ -557,31 +640,39 @@ function PipelineEditorInner(): React.JSX.Element {
         </button>
       </div>
 
-      <div className="sv-canvas" data-testid="pipeline-canvas">
-        <PipelineEditorContext.Provider value={editorContextValue}>
-          <ReactFlow
-            nodes={nodes}
-            edges={edges}
-            onNodesChange={onNodesChange}
-            onEdgesChange={onEdgesChange}
-            onConnect={onConnect}
-            onNodeClick={onNodeClick}
-            onEdgeClick={onEdgeClick}
-            nodeTypes={nodeTypes}
-            edgeTypes={edgeTypes}
-            fitView
-            fitViewOptions={{ padding: 0.3 }}
-            proOptions={{ hideAttribution: true }}
-            deleteKeyCode="Delete"
-          >
-            <Background
-              variant={BackgroundVariant.Dots}
-              gap={20}
-              size={1}
-              color="var(--sv-canvas-dot, rgba(255,255,255,0.06))"
-            />
-          </ReactFlow>
-        </PipelineEditorContext.Provider>
+      <div className="sv-pipeline-editor__workspace">
+        <NodeSidebar />
+        <div
+          className="sv-canvas"
+          data-testid="pipeline-canvas"
+          onDragOver={onDragOver}
+          onDrop={onDrop}
+        >
+          <PipelineEditorContext.Provider value={editorContextValue}>
+            <ReactFlow
+              nodes={nodes}
+              edges={edges}
+              onNodesChange={onNodesChange}
+              onEdgesChange={onEdgesChange}
+              onConnect={onConnect}
+              onNodeClick={onNodeClick}
+              onEdgeClick={onEdgeClick}
+              nodeTypes={nodeTypes}
+              edgeTypes={edgeTypes}
+              fitView
+              fitViewOptions={{ padding: 0.3 }}
+              proOptions={{ hideAttribution: true }}
+              deleteKeyCode="Delete"
+            >
+              <Background
+                variant={BackgroundVariant.Dots}
+                gap={20}
+                size={1}
+                color="var(--sv-canvas-dot, rgba(255,255,255,0.06))"
+              />
+            </ReactFlow>
+          </PipelineEditorContext.Provider>
+        </div>
       </div>
 
       {/* Trigger editor */}
@@ -673,10 +764,14 @@ function PipelineEditorInner(): React.JSX.Element {
             ))}
 
             {/* Edge trigger section */}
-            <hr style={{ border: 'none', borderTop: '1px solid var(--sv-border-subtle)', margin: '8px 0' }} />
-            <p className="sv-edge-condition-selector__title">
-              {t('trigger.title')}
-            </p>
+            <hr
+              style={{
+                border: 'none',
+                borderTop: '1px solid var(--sv-border-subtle)',
+                margin: '8px 0',
+              }}
+            />
+            <p className="sv-edge-condition-selector__title">{t('trigger.title')}</p>
             {(() => {
               const selectedEdge = edges.find((e) => e.id === selectedEdgeId);
               const currentTrigger = selectedEdge?.data?.['trigger'] as EdgeTrigger | undefined;
@@ -700,7 +795,10 @@ function PipelineEditorInner(): React.JSX.Element {
                             if (opt.type === '') {
                               delete data['trigger'];
                             } else {
-                              data['trigger'] = { type: opt.type, cron: opt.type === 'schedule' ? '0 2 * * *' : undefined };
+                              data['trigger'] = {
+                                type: opt.type,
+                                cron: opt.type === 'schedule' ? '0 2 * * *' : undefined,
+                              };
                             }
                             return { ...e, data };
                           }),

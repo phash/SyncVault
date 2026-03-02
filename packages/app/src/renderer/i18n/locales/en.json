@@ -550,7 +550,8 @@
       "emailModeNotification": "Notification only",
       "emailModeAttachment": "Send files as attachments",
       "emailSubject": "Subject",
-      "emailBody": "Body (supports {filename}, {date}, {time})"
+      "emailBody": "Body (supports {filename}, {date}, {time})",
+      "required": "This field is required."
     },
     "group": {
       "fileOps": "File Operations",

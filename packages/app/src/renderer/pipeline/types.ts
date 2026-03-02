@@ -28,6 +28,9 @@ export type EdgeCondition = 'always' | 'on-success' | 'on-failure';
 /** Available destination types (maps to Location.type). */
 export type DestType = 'local' | 'ftp' | 'sftp';
 
+/** Live run status for pipeline nodes (set during workflow execution). */
+export type NodeRunStatus = 'pending' | 'running' | 'success' | 'error';
+
 /** Data payload stored on each React Flow node. */
 export interface PipelineNodeData extends Record<string, unknown> {
   category: NodeCategory;
@@ -36,6 +39,8 @@ export interface PipelineNodeData extends Record<string, unknown> {
   icon: string;
   config: Record<string, unknown>;
   isConfigured: boolean;
+  /** Live run status — set during workflow execution, undefined when idle. */
+  runStatus?: NodeRunStatus;
 }
 
 /** Configuration field definition for the node config panel. */

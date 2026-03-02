@@ -10,3 +10,4 @@ export { PipelineToolbar } from './PipelineToolbar.js';
 export type { PipelineToolbarProps } from './PipelineToolbar.js';
 export { ValidationErrorPanel } from './ValidationErrorPanel.js';
 export type { ValidationErrorPanelProps } from './ValidationErrorPanel.js';
+export { NodeSidebar } from './NodeSidebar.js';

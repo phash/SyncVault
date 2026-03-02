@@ -5,7 +5,7 @@
 // Dynamic form fields are driven by the node registry.
 // ---------------------------------------------------------------------------
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { PipelineNodeData, ConfigField } from '../types.js';
 import { getNodeDefinition } from '../node-registry.js';
@@ -22,7 +22,9 @@ function renderFieldInput(
   localConfig: Record<string, unknown>,
   onChange: (key: string, value: unknown) => void,
   t: (key: string) => string,
+  hasError = false,
 ): React.ReactNode {
+  const errorCls = hasError ? ' sv-node-config-panel__input--error' : '';
   if (field.type === 'checkbox') {
     return (
       <label className="sv-node-config-panel__checkbox">
@@ -40,7 +42,7 @@ function renderFieldInput(
     return (
       <select
         id={`cfg-${nodeId}-${field.key}`}
-        className="sv-node-config-panel__input"
+        className={`sv-node-config-panel__input${errorCls}`}
         value={configToStr(localConfig[field.key] ?? field.defaultValue)}
         onChange={(e) => onChange(field.key, e.target.value)}
       >
@@ -57,7 +59,7 @@ function renderFieldInput(
       <div className="sv-node-config-panel__path-row">
         <input
           id={`cfg-${nodeId}-${field.key}`}
-          className="sv-node-config-panel__input"
+          className={`sv-node-config-panel__input${errorCls}`}
           type="text"
           value={configToStr(localConfig[field.key] ?? field.defaultValue)}
           placeholder={field.placeholder}
@@ -86,7 +88,7 @@ function renderFieldInput(
   return (
     <input
       id={`cfg-${nodeId}-${field.key}`}
-      className="sv-node-config-panel__input"
+      className={`sv-node-config-panel__input${errorCls}`}
       type={field.type === 'number' ? 'number' : field.type === 'password' ? 'password' : 'text'}
       value={configToStr(localConfig[field.key] ?? field.defaultValue)}
       placeholder={field.placeholder}
@@ -124,7 +126,12 @@ export function NodeConfigPanel({
   const panelRef = useRef<HTMLDivElement>(null);
   const [localConfig, setLocalConfig] = useState<Record<string, unknown>>({ ...data.config });
   const definition = getNodeDefinition(data.nodeType);
-  const fields: ConfigField[] = definition?.configFields ?? [];
+  const fields = useMemo<ConfigField[]>(() => definition?.configFields ?? [], [definition]);
+
+  /** Set of field keys that failed validation on last save attempt. */
+  const [validationErrors, setValidationErrors] = useState<Set<string>>(new Set());
+
+  const requiredFields = useMemo(() => fields.filter((f) => f.required), [fields]);
 
   const handleCancel = useCallback(() => {
     if (onCancel) {
@@ -151,19 +158,34 @@ export function NodeConfigPanel({
 
   const handleChange = useCallback((key: string, value: unknown) => {
     setLocalConfig((prev) => ({ ...prev, [key]: value }));
+    setValidationErrors((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
   }, []);
 
   const handleSave = useCallback(() => {
+    // Inline validation — check required fields
+    const errors = new Set<string>();
+    for (const f of requiredFields) {
+      const val = localConfig[f.key];
+      if (val === undefined || val === null || val === '') {
+        errors.add(f.key);
+      }
+    }
+    if (errors.size > 0) {
+      setValidationErrors(errors);
+      return;
+    }
+    setValidationErrors(new Set());
     onUpdate(nodeId, localConfig);
     onClose();
-  }, [nodeId, localConfig, onUpdate, onClose]);
+  }, [nodeId, localConfig, requiredFields, onUpdate, onClose]);
 
   return (
     <div className="sv-node-config-panel" ref={panelRef} role="dialog" aria-label={t(data.label)}>
-      {/* Backdrop */}
-      <div className="sv-node-config-panel__backdrop" onClick={handleCancel} aria-hidden="true" />
-
-      {/* Panel */}
       <div className="sv-node-config-panel__content">
         {/* Header */}
         <div className="sv-node-config-panel__header">
@@ -203,20 +225,28 @@ export function NodeConfigPanel({
               if (!field.dependsOn) return true;
               return localConfig[field.dependsOn.key] === field.dependsOn.value;
             })
-            .map((field) => (
-              <div key={field.key} className="sv-node-config-panel__field">
-                {field.type !== 'checkbox' && (
-                  <label
-                    className="sv-node-config-panel__label"
-                    htmlFor={`cfg-${nodeId}-${field.key}`}
-                  >
-                    {t(field.labelKey)}
-                    {field.required && <span className="sv-node-config-panel__required"> *</span>}
-                  </label>
-                )}
-                {renderFieldInput(field, nodeId, localConfig, handleChange, t)}
-              </div>
-            ))}
+            .map((field) => {
+              const hasError = validationErrors.has(field.key);
+              return (
+                <div key={field.key} className="sv-node-config-panel__field">
+                  {field.type !== 'checkbox' && (
+                    <label
+                      className="sv-node-config-panel__label"
+                      htmlFor={`cfg-${nodeId}-${field.key}`}
+                    >
+                      {t(field.labelKey)}
+                      {field.required && <span className="sv-node-config-panel__required"> *</span>}
+                    </label>
+                  )}
+                  {renderFieldInput(field, nodeId, localConfig, handleChange, t, hasError)}
+                  {hasError && (
+                    <span className="sv-node-config-panel__error" role="alert">
+                      {t('pipeline.config.required')}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
 
           {/* Advanced (collapsible) section */}
           {fields.some((f) => f.section === 'advanced') && (
@@ -231,22 +261,30 @@ export function NodeConfigPanel({
                     if (!field.dependsOn) return true;
                     return localConfig[field.dependsOn.key] === field.dependsOn.value;
                   })
-                  .map((field) => (
-                    <div key={field.key} className="sv-node-config-panel__field">
-                      {field.type !== 'checkbox' && (
-                        <label
-                          className="sv-node-config-panel__label"
-                          htmlFor={`cfg-${nodeId}-${field.key}`}
-                        >
-                          {t(field.labelKey)}
-                          {field.required && (
-                            <span className="sv-node-config-panel__required"> *</span>
-                          )}
-                        </label>
-                      )}
-                      {renderFieldInput(field, nodeId, localConfig, handleChange, t)}
-                    </div>
-                  ))}
+                  .map((field) => {
+                    const hasError = validationErrors.has(field.key);
+                    return (
+                      <div key={field.key} className="sv-node-config-panel__field">
+                        {field.type !== 'checkbox' && (
+                          <label
+                            className="sv-node-config-panel__label"
+                            htmlFor={`cfg-${nodeId}-${field.key}`}
+                          >
+                            {t(field.labelKey)}
+                            {field.required && (
+                              <span className="sv-node-config-panel__required"> *</span>
+                            )}
+                          </label>
+                        )}
+                        {renderFieldInput(field, nodeId, localConfig, handleChange, t, hasError)}
+                        {hasError && (
+                          <span className="sv-node-config-panel__error" role="alert">
+                            {t('pipeline.config.required')}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
               </div>
             </details>
           )}

@@ -299,14 +299,6 @@ describe('NodeConfigPanel', () => {
     expect(onClose).toHaveBeenCalled();
   });
 
-  it('calls onClose when backdrop is clicked', () => {
-    const onClose = vi.fn();
-    render(<NodeConfigPanel {...makeProps({ onClose })} />, { wrapper: Wrapper });
-    const backdrop = document.querySelector('.sv-node-config-panel__backdrop');
-    fireEvent.click(backdrop!);
-    expect(onClose).toHaveBeenCalled();
-  });
-
   it('calls onClose when Escape key is pressed', () => {
     const onClose = vi.fn();
     render(<NodeConfigPanel {...makeProps({ onClose })} />, { wrapper: Wrapper });
@@ -339,5 +331,28 @@ describe('NodeConfigPanel', () => {
     const browseBtn = document.querySelector('.sv-node-config-panel__browse');
     expect(browseBtn).toBeInTheDocument();
     expect(browseBtn?.classList.contains('sv-btn--ghost')).toBe(true);
+  });
+
+  // ── Inline validation ──────────────────────────────────────────────────────
+
+  it('shows inline error when required field is empty on save', () => {
+    vi.mocked(getNodeDefinition).mockReturnValue({
+      type: 'local-source',
+      category: 'source',
+      labelKey: 'pipeline.nodes.localSource',
+      icon: 'folder',
+      configFields: [
+        { key: 'path', labelKey: 'pipeline.config.path', type: 'path', required: true },
+      ],
+      validPredecessors: [],
+      validSuccessors: [],
+    });
+    const onUpdate = vi.fn();
+    render(<NodeConfigPanel {...makeProps({ onUpdate })} />, { wrapper: Wrapper });
+    fireEvent.click(screen.getByText('Übernehmen'));
+    // Should NOT call onUpdate because required field is empty
+    expect(onUpdate).not.toHaveBeenCalled();
+    // Error message should be shown
+    expect(screen.getByRole('alert')).toHaveTextContent('Dieses Feld ist erforderlich.');
   });
 });

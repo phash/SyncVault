@@ -550,7 +550,8 @@
       "emailModeNotification": "Nur Benachrichtigung",
       "emailModeAttachment": "Dateien als Anhang senden",
       "emailSubject": "Betreff",
-      "emailBody": "Text (unterstützt {filename}, {date}, {time})"
+      "emailBody": "Text (unterstützt {filename}, {date}, {time})",
+      "required": "Dieses Feld ist erforderlich."
     },
     "group": {
       "fileOps": "Dateioperationen",

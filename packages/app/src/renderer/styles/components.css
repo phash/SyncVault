@@ -2376,6 +2376,15 @@
   border-color: var(--sv-border-interactive);
 }
 
+/* ── Workspace (sidebar + canvas) ── */
+
+.sv-pipeline-editor__workspace {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
 /* ── Canvas ── */
 
 .sv-canvas {
@@ -2429,6 +2438,23 @@
 .sv-pipeline-node:focus-visible {
   outline: 2px solid var(--sv-border-focus);
   outline-offset: 2px;
+}
+
+/* Run status indicators */
+.sv-pipeline-node--running {
+  animation: sv-pulse 1.5s ease-in-out infinite;
+  border-color: var(--sv-accent);
+  box-shadow: 0 0 12px rgba(124, 58, 237, 0.4);
+}
+
+.sv-pipeline-node--success {
+  border-color: var(--sv-status-success, #10b981);
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.3);
+}
+
+.sv-pipeline-node--error {
+  border-color: var(--sv-status-error, #ef4444);
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.3);
 }
 
 /* Category accent stripe on top */
@@ -2938,22 +2964,22 @@
 
 .sv-node-config-panel {
   position: fixed;
-  inset: 0;
+  top: var(--sv-titlebar-height, 36px);
+  right: 0;
+  bottom: 0;
   z-index: 100;
   display: flex;
   justify-content: flex-end;
+  pointer-events: none;
 }
 
 .sv-node-config-panel__backdrop {
-  position: absolute;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.4);
+  display: none;
 }
 
 .sv-node-config-panel__content {
   position: relative;
-  width: 360px;
-  max-width: 90vw;
+  width: min(400px, 40vw);
   background: var(--sv-surface-elevated);
   border-left: 1px solid var(--sv-border-subtle);
   box-shadow: var(--sv-shadow-xl);
@@ -2961,6 +2987,7 @@
   flex-direction: column;
   animation: sv-slide-in-right var(--sv-duration-normal) var(--sv-ease-decelerate) both;
   overflow-y: auto;
+  pointer-events: auto;
 }
 
 .sv-node-config-panel__header {
@@ -3044,6 +3071,16 @@
 .sv-node-config-panel__input:focus {
   border-color: var(--sv-accent);
   outline: none;
+}
+
+.sv-node-config-panel__input--error {
+  border-color: var(--sv-status-error);
+}
+
+.sv-node-config-panel__error {
+  font-size: var(--sv-font-size-xs, 0.75rem);
+  color: var(--sv-status-error);
+  margin-top: var(--sv-space-1);
 }
 
 .sv-node-config-panel__checkbox {

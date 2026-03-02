@@ -168,14 +168,34 @@ export function NodeIcon({ name }: { name: string }): React.JSX.Element {
       return (
         <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
           <circle cx="10" cy="10" r="7" stroke="currentColor" strokeWidth="1.5" />
-          <path d="M10 6v4l3 2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          <path
+            d="M10 6v4l3 2"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
         </svg>
       );
     case 'email':
       return (
         <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <rect x="2" y="4" width="16" height="12" rx="1.5" stroke="currentColor" strokeWidth="1.5" />
-          <path d="M2 6l8 5 8-5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          <rect
+            x="2"
+            y="4"
+            width="16"
+            height="12"
+            rx="1.5"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+          <path
+            d="M2 6l8 5 8-5"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
         </svg>
       );
     default:
@@ -222,7 +242,7 @@ function PipelineNodeComponent({ id, data, selected }: NodeProps): React.JSX.Ele
   const { onDeleteNode, unconnectedNodeIds } = useContext(PipelineEditorContext);
   const nodeRef = useRef<HTMLDivElement>(null);
   const nodeData = data as unknown as PipelineNodeData;
-  const { category, label, icon, isConfigured } = nodeData;
+  const { category, label, icon, isConfigured, runStatus } = nodeData;
   const isUnconnected = unconnectedNodeIds.has(id);
 
   const isTerminal = category === 'action' && ALWAYS_TERMINAL.has(nodeData.nodeType);
@@ -237,7 +257,7 @@ function PipelineNodeComponent({ id, data, selected }: NodeProps): React.JSX.Ele
   return (
     <div
       ref={nodeRef}
-      className={`sv-pipeline-node ${categoryClass(category)}${selected ? ' sv-pipeline-node--selected' : ''}${isUnconnected ? ' sv-pipeline-node--unconnected' : ''}`}
+      className={`sv-pipeline-node ${categoryClass(category)}${selected ? ' sv-pipeline-node--selected' : ''}${isUnconnected ? ' sv-pipeline-node--unconnected' : ''}${runStatus ? ` sv-pipeline-node--${runStatus}` : ''}`}
       role="button"
       tabIndex={0}
       aria-label={`${t(label)} — ${category}`}
@@ -317,12 +337,12 @@ function PipelineNodeComponent({ id, data, selected }: NodeProps): React.JSX.Ele
 
       {/* Output handle (not on destination nodes, not on always-terminal actions) */}
       {category !== 'destination' && !isTerminal && (
-          <Handle
-            type="source"
-            position={Position.Right}
-            className={`sv-pipeline-node__handle${isUnconnected ? ' sv-pipeline-node__handle--warn' : ''}`}
-          />
-        )}
+        <Handle
+          type="source"
+          position={Position.Right}
+          className={`sv-pipeline-node__handle${isUnconnected ? ' sv-pipeline-node__handle--warn' : ''}`}
+        />
+      )}
     </div>
   );
 }
