@@ -5,6 +5,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useServiceApi } from '../hooks/useServiceApi.js';
+import { usePipelineSettings } from '../hooks/usePipelineSettings.js';
 import { Tabs } from '../components/ui/Tabs.js';
 import type { TabItem } from '../components/ui/Tabs.js';
 
@@ -12,7 +13,7 @@ import type { TabItem } from '../components/ui/Tabs.js';
 // Types
 // ---------------------------------------------------------------------------
 
-type SettingsSection = 'general' | 'service' | 'notifications' | 'ai' | 'about';
+type SettingsSection = 'general' | 'service' | 'notifications' | 'ai' | 'pipeline' | 'about';
 type Theme = 'light' | 'dark' | 'system';
 type ServiceStatus = 'running' | 'stopped' | 'error' | 'unknown';
 
@@ -23,6 +24,7 @@ type ServiceStatus = 'running' | 'stopped' | 'error' | 'unknown';
 export function SettingsPage(): React.JSX.Element {
   const { t, i18n } = useTranslation();
   const api = useServiceApi();
+  const pipelineSettings = usePipelineSettings();
 
   const [activeSection, setActiveSection] = useState<SettingsSection>('general');
   const [loading, setLoading] = useState(true);
@@ -237,7 +239,11 @@ export function SettingsPage(): React.JSX.Element {
     setAnthropicTesting(true);
     setAnthropicKeyValid(null);
     try {
-      const result = await api.testProvider({ provider: 'anthropic', apiKey: key, model: anthropicModel });
+      const result = await api.testProvider({
+        provider: 'anthropic',
+        apiKey: key,
+        model: anthropicModel,
+      });
       setAnthropicKeyValid(result.valid);
     } catch {
       setAnthropicKeyValid(false);
@@ -246,31 +252,33 @@ export function SettingsPage(): React.JSX.Element {
     }
   };
 
-  const makeTestHandler = (
-    provider: 'openai' | 'mistral' | 'gemini' | 'custom',
-    apiKey: string,
-    model: string,
-    setTesting: (v: boolean) => void,
-    setValid: (v: boolean | null) => void,
-  ) => async (): Promise<void> => {
-    if (!apiKey.trim() && provider !== 'custom') return;
-    if (provider === 'custom' && !customUrl.trim()) return;
-    setTesting(true);
-    setValid(null);
-    try {
-      const result = await api.testProvider({
-        provider,
-        apiKey: apiKey.trim() || undefined,
-        baseUrl: provider === 'custom' ? customUrl.trim() : undefined,
-        model: model || undefined,
-      });
-      setValid(result.valid);
-    } catch {
-      setValid(false);
-    } finally {
-      setTesting(false);
-    }
-  };
+  const makeTestHandler =
+    (
+      provider: 'openai' | 'mistral' | 'gemini' | 'custom',
+      apiKey: string,
+      model: string,
+      setTesting: (v: boolean) => void,
+      setValid: (v: boolean | null) => void,
+    ) =>
+    async (): Promise<void> => {
+      if (!apiKey.trim() && provider !== 'custom') return;
+      if (provider === 'custom' && !customUrl.trim()) return;
+      setTesting(true);
+      setValid(null);
+      try {
+        const result = await api.testProvider({
+          provider,
+          apiKey: apiKey.trim() || undefined,
+          baseUrl: provider === 'custom' ? customUrl.trim() : undefined,
+          model: model || undefined,
+        });
+        setValid(result.valid);
+      } catch {
+        setValid(false);
+      } finally {
+        setTesting(false);
+      }
+    };
 
   const handlePullModel = async (): Promise<void> => {
     setOllamaPulling(true);
@@ -287,7 +295,12 @@ export function SettingsPage(): React.JSX.Element {
         if (!prog) return;
         setPullPercent(prog.percent);
         setPullStatus(prog.status);
-        if (prog.error) { setPullError(prog.error); setPullId(null); setOllamaPulling(false); return; }
+        if (prog.error) {
+          setPullError(prog.error);
+          setPullId(null);
+          setOllamaPulling(false);
+          return;
+        }
         if (prog.done) {
           setPullId(null);
           setOllamaPullDone(true);
@@ -310,6 +323,7 @@ export function SettingsPage(): React.JSX.Element {
     { key: 'service', label: t('settings.service') },
     { key: 'notifications', label: t('settings.notifications') },
     { key: 'ai', label: t('ai.backend') },
+    { key: 'pipeline', label: t('settings.pipelineSection') },
     { key: 'about', label: t('settings.about') },
   ];
 
@@ -597,7 +611,9 @@ export function SettingsPage(): React.JSX.Element {
                 <div className="sv-form-group">
                   <p className="sv-help-text">
                     {ollamaRunning ? (
-                      <span style={{ color: 'var(--sv-status-success)' }}>● {t('ai.ollamaRunning')}</span>
+                      <span style={{ color: 'var(--sv-status-success)' }}>
+                        ● {t('ai.ollamaRunning')}
+                      </span>
                     ) : (
                       <>
                         <span style={{ color: 'var(--sv-status-error)' }}>
@@ -1067,6 +1083,47 @@ export function SettingsPage(): React.JSX.Element {
               >
                 {aiSaving ? t('common.saving') : t('common.save')}
               </button>
+            </div>
+          </div>
+        )}
+
+        {/* ── Pipeline ──────────────────────────────────────────── */}
+        {activeSection === 'pipeline' && (
+          <div className="sv-settings__section" data-testid="settings-pipeline">
+            <h3 className="sv-settings__section-title">{t('settings.pipelineSection')}</h3>
+
+            <div className="sv-settings__field">
+              {}
+              <label className="sv-settings__toggle-row">
+                <input
+                  type="checkbox"
+                  aria-label={t('settings.showAdvancedTriggers')}
+                  checked={pipelineSettings.showAdvancedTriggers}
+                  onChange={(e) => pipelineSettings.setShowAdvancedTriggers(e.target.checked)}
+                />
+                <span>
+                  <strong>{t('settings.showAdvancedTriggers')}</strong>
+                  <br />
+                  <span className="sv-text-muted">{t('settings.showAdvancedTriggersDesc')}</span>
+                </span>
+              </label>
+            </div>
+
+            <div className="sv-settings__field">
+              {}
+              <label className="sv-settings__toggle-row">
+                <input
+                  type="checkbox"
+                  aria-label={t('settings.showAdvancedActions')}
+                  checked={pipelineSettings.showAdvancedActions}
+                  onChange={(e) => pipelineSettings.setShowAdvancedActions(e.target.checked)}
+                />
+                <span>
+                  <strong>{t('settings.showAdvancedActions')}</strong>
+                  <br />
+                  <span className="sv-text-muted">{t('settings.showAdvancedActionsDesc')}</span>
+                </span>
+              </label>
             </div>
           </div>
         )}

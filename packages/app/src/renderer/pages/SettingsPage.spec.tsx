@@ -230,7 +230,7 @@ describe('SettingsPage', () => {
     expect(tablist).toBeInTheDocument();
 
     const tabs = screen.getAllByRole('tab');
-    expect(tabs.length).toBe(5);
+    expect(tabs.length).toBe(6);
 
     // First tab should be selected by default
     expect(tabs[0]!.getAttribute('aria-selected')).toBe('true');
