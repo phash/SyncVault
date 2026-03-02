@@ -2622,6 +2622,23 @@
   display: flex;
 }
 
+/* ── Expanded node — inline config ── */
+
+.sv-pipeline-node--expanded {
+  min-width: 320px;
+  z-index: 10;
+}
+.sv-pipeline-node__inline-config {
+  padding: var(--sv-space-3) var(--sv-space-4);
+  border-top: 1px solid var(--sv-border);
+}
+.sv-node-config-fields--compact .sv-node-config-panel__field {
+  margin-bottom: var(--sv-space-2);
+}
+.sv-node-config-fields--compact .sv-node-config-panel__actions {
+  padding-top: var(--sv-space-2);
+}
+
 /* ── Trigger Editor ── */
 
 .sv-trigger-editor {

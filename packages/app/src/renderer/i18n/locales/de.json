@@ -556,7 +556,8 @@
       "emailModeAttachment": "Dateien als Anhang senden",
       "emailSubject": "Betreff",
       "emailBody": "Text (unterstützt {filename}, {date}, {time})",
-      "required": "Dieses Feld ist erforderlich."
+      "required": "Dieses Feld ist erforderlich.",
+      "noConfig": "Keine Konfiguration"
     },
     "group": {
       "fileOps": "Dateioperationen",
@@ -576,6 +577,9 @@
     "errorSave": "Fehler beim Speichern. Bitte erneut versuchen.",
     "recommended": "Empfohlen",
     "moreNodes": "Weitere",
+    "autoLayout": "Auto-Anordnen",
+    "undo": "Rückgängig",
+    "redo": "Wiederholen",
     "node": {
       "endBadge": "Ende"
     }
@@ -606,7 +610,8 @@
     "windowControls": "Fenstersteuerung",
     "minimize": "Minimieren",
     "maximize": "Maximieren",
-    "pageContent": "Seiteninhalt"
+    "pageContent": "Seiteninhalt",
+    "apply": "Übernehmen"
   },
   "trigger": {
     "title": "Trigger",

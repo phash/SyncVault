@@ -1,0 +1,250 @@
+// ---------------------------------------------------------------------------
+// SyncVault — NodeConfigFields (reusable field renderer)
+// ---------------------------------------------------------------------------
+// Renders dynamic config fields for a pipeline node based on the node
+// registry definition. Extracted from NodeConfigPanel so it can be reused
+// in inline / compact contexts (e.g. SuggestionPopup quick-config).
+// ---------------------------------------------------------------------------
+
+import React, { useCallback, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import type { ConfigField } from '../types.js';
+import { getNodeDefinition } from '../node-registry.js';
+
+/** Safely convert an unknown config value to string for form fields. */
+function configToStr(val: unknown, fallback = ''): string {
+  return typeof val === 'string' ? val : typeof val === 'number' ? String(val) : fallback;
+}
+
+/** Renders the input control for a single config field. */
+function renderFieldInput(
+  field: ConfigField,
+  nodeId: string,
+  config: Record<string, unknown>,
+  onChange: (key: string, value: unknown) => void,
+  t: (key: string) => string,
+  hasError = false,
+): React.ReactNode {
+  const errorCls = hasError ? ' sv-node-config-panel__input--error' : '';
+  if (field.type === 'checkbox') {
+    return (
+      <label className="sv-node-config-panel__checkbox">
+        <input
+          id={`cfg-${nodeId}-${field.key}`}
+          type="checkbox"
+          checked={Boolean(config[field.key] ?? field.defaultValue ?? false)}
+          onChange={(e) => onChange(field.key, e.target.checked)}
+        />
+        <span>{t(field.labelKey)}</span>
+      </label>
+    );
+  }
+  if (field.type === 'select') {
+    return (
+      <select
+        id={`cfg-${nodeId}-${field.key}`}
+        className={`sv-node-config-panel__input${errorCls}`}
+        value={configToStr(config[field.key] ?? field.defaultValue)}
+        onChange={(e) => onChange(field.key, e.target.value)}
+      >
+        {field.options?.map((opt) => (
+          <option key={opt.value} value={opt.value}>
+            {t(opt.labelKey)}
+          </option>
+        ))}
+      </select>
+    );
+  }
+  if (field.type === 'path') {
+    return (
+      <div className="sv-node-config-panel__path-row">
+        <input
+          id={`cfg-${nodeId}-${field.key}`}
+          className={`sv-node-config-panel__input${errorCls}`}
+          type="text"
+          value={configToStr(config[field.key] ?? field.defaultValue)}
+          placeholder={field.placeholder}
+          onChange={(e) => onChange(field.key, e.target.value)}
+        />
+        <button
+          type="button"
+          className="sv-btn sv-btn--ghost sv-node-config-panel__browse"
+          aria-label={t('pipeline.config.browse')}
+          onClick={() => {
+            window.syncvault?.dialog
+              ?.openDirectory?.()
+              ?.then((dir) => {
+                if (dir !== null) onChange(field.key, dir);
+              })
+              ?.catch((err: unknown) => {
+                console.error('[NodeConfigFields] openDirectory failed:', err);
+              });
+          }}
+        >
+          …
+        </button>
+      </div>
+    );
+  }
+  return (
+    <input
+      id={`cfg-${nodeId}-${field.key}`}
+      className={`sv-node-config-panel__input${errorCls}`}
+      type={field.type === 'number' ? 'number' : field.type === 'password' ? 'password' : 'text'}
+      value={configToStr(config[field.key] ?? field.defaultValue)}
+      placeholder={field.placeholder}
+      onChange={(e) =>
+        onChange(
+          field.key,
+          field.type === 'number'
+            ? e.target.value === ''
+              ? ''
+              : Number(e.target.value)
+            : e.target.value,
+        )
+      }
+    />
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Props
+// ---------------------------------------------------------------------------
+
+export interface NodeConfigFieldsProps {
+  nodeId: string;
+  nodeType: string;
+  config: Record<string, unknown>;
+  onChange: (key: string, value: unknown) => void;
+  onSave: (config: Record<string, unknown>) => void;
+  onCancel: () => void;
+  /** When true, action buttons (Cancel / Apply) are hidden. */
+  hideButtons?: boolean;
+  /** When true, use the compact CSS class variant. */
+  compact?: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Component
+// ---------------------------------------------------------------------------
+
+export function NodeConfigFields({
+  nodeId,
+  nodeType,
+  config,
+  onChange,
+  onSave,
+  onCancel,
+  hideButtons,
+  compact,
+}: NodeConfigFieldsProps): React.JSX.Element {
+  const { t } = useTranslation();
+  const definition = getNodeDefinition(nodeType);
+  const fields = useMemo<ConfigField[]>(() => definition?.configFields ?? [], [definition]);
+
+  /** Set of field keys that failed validation on last save attempt. */
+  const [validationErrors, setValidationErrors] = useState<Set<string>>(new Set());
+
+  const requiredFields = useMemo(() => fields.filter((f) => f.required), [fields]);
+
+  const handleChange = useCallback(
+    (key: string, value: unknown) => {
+      onChange(key, value);
+      setValidationErrors((prev) => {
+        if (!prev.has(key)) return prev;
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
+    },
+    [onChange],
+  );
+
+  const handleSave = useCallback(() => {
+    // Inline validation — check required fields
+    const errors = new Set<string>();
+    for (const f of requiredFields) {
+      const val = config[f.key];
+      if (val === undefined || val === null || val === '') {
+        errors.add(f.key);
+      }
+    }
+    if (errors.size > 0) {
+      setValidationErrors(errors);
+      return;
+    }
+    setValidationErrors(new Set());
+    onSave(config);
+  }, [config, requiredFields, onSave]);
+
+  const rootCls = compact ? 'sv-node-config-fields--compact' : 'sv-node-config-fields';
+
+  /** Renders a single field row (label + input + error). */
+  const renderField = (field: ConfigField): React.ReactNode => {
+    const hasError = validationErrors.has(field.key);
+    return (
+      <div key={field.key} className="sv-node-config-panel__field">
+        {field.type !== 'checkbox' && (
+          <label className="sv-node-config-panel__label" htmlFor={`cfg-${nodeId}-${field.key}`}>
+            {t(field.labelKey)}
+            {field.required && <span className="sv-node-config-panel__required"> *</span>}
+          </label>
+        )}
+        {renderFieldInput(field, nodeId, config, handleChange, t, hasError)}
+        {hasError && (
+          <span className="sv-node-config-panel__error" role="alert">
+            {t('pipeline.config.required')}
+          </span>
+        )}
+      </div>
+    );
+  };
+
+  /** Check if a dependsOn condition is met. */
+  const isDependencyMet = (field: ConfigField): boolean => {
+    if (!field.dependsOn) return true;
+    return config[field.dependsOn.key] === field.dependsOn.value;
+  };
+
+  const primaryFields = fields.filter((f) => f.section !== 'advanced').filter(isDependencyMet);
+
+  const advancedFields = fields.filter((f) => f.section === 'advanced').filter(isDependencyMet);
+
+  return (
+    <div className={rootCls}>
+      {/* Fields */}
+      <div className="sv-node-config-panel__fields">
+        {fields.length === 0 && (
+          <p className="sv-node-config-panel__empty">{t('pipeline.noConfig')}</p>
+        )}
+
+        {/* Primary fields */}
+        {primaryFields.map(renderField)}
+
+        {/* Advanced (collapsible) section */}
+        {advancedFields.length > 0 && (
+          <details className="sv-node-config-panel__advanced">
+            <summary className="sv-node-config-panel__advanced-summary">
+              {t('pipeline.advanced')}
+            </summary>
+            <div className="sv-node-config-panel__advanced-body">
+              {advancedFields.map(renderField)}
+            </div>
+          </details>
+        )}
+      </div>
+
+      {/* Actions */}
+      {!hideButtons && (
+        <div className="sv-node-config-panel__actions">
+          <button type="button" className="sv-btn sv-btn--ghost" onClick={onCancel}>
+            {t('common.cancel')}
+          </button>
+          <button type="button" className="sv-btn sv-btn--primary" onClick={handleSave}>
+            {t('pipeline.apply')}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -556,7 +556,8 @@
       "emailModeAttachment": "Send files as attachments",
       "emailSubject": "Subject",
       "emailBody": "Body (supports {filename}, {date}, {time})",
-      "required": "This field is required."
+      "required": "This field is required.",
+      "noConfig": "No configuration"
     },
     "group": {
       "fileOps": "File Operations",
@@ -576,6 +577,9 @@
     "errorSave": "Save failed. Please try again.",
     "recommended": "Recommended",
     "moreNodes": "More",
+    "autoLayout": "Auto Layout",
+    "undo": "Undo",
+    "redo": "Redo",
     "node": {
       "endBadge": "End"
     }
@@ -606,7 +610,8 @@
     "windowControls": "Window controls",
     "minimize": "Minimize",
     "maximize": "Maximize",
-    "pageContent": "Page content"
+    "pageContent": "Page content",
+    "apply": "Apply"
   },
   "trigger": {
     "title": "Triggers",

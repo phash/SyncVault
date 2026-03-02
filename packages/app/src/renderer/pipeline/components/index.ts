@@ -3,6 +3,8 @@ export type { PipelineEditorContextValue } from './PipelineNode.js';
 export { PipelineEdge } from './PipelineEdge.js';
 export { NodeConfigPanel } from './NodeConfigPanel.js';
 export type { NodeConfigPanelProps } from './NodeConfigPanel.js';
+export { NodeConfigFields } from './NodeConfigFields.js';
+export type { NodeConfigFieldsProps } from './NodeConfigFields.js';
 export { SuggestionPopup } from './SuggestionPopup.js';
 export type { SuggestionPopupProps } from './SuggestionPopup.js';
 export { AddNodeButton } from './AddNodeButton.js';

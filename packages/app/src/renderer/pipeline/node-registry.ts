@@ -522,6 +522,35 @@ export function getRelevanceScore(fromType: string, toType: string): number {
 }
 
 /**
+ * Maps action types to their valid file-watcher events.
+ * Used to filter trigger options based on pipeline context.
+ */
+export const VALID_TRIGGER_EVENTS: Record<string, string[]> = {
+  'copy-action': ['on-create', 'on-change'],
+  'move-action': ['on-create'],
+  'delete-action': ['on-delete'],
+  'delete-condition-action': ['on-delete'],
+  'pack-action': ['on-create', 'on-change'],
+  encrypt: ['on-create', 'on-change'],
+  'version-backup': ['on-change'],
+  filter: ['on-create', 'on-change', 'on-delete'],
+  'compare-action': ['on-create', 'on-change'],
+  'wait-action': ['on-create', 'on-change', 'on-delete'],
+  'email-action': ['on-create', 'on-change', 'on-delete'],
+};
+
+/** Get valid file-watcher events for a set of action types in a pipeline. */
+export function getValidTriggerEvents(actionTypes: string[]): string[] {
+  if (actionTypes.length === 0) return ['on-create', 'on-change', 'on-delete'];
+  const union = new Set<string>();
+  for (const type of actionTypes) {
+    const events = VALID_TRIGGER_EVENTS[type];
+    if (events) events.forEach((e) => union.add(e));
+  }
+  return union.size > 0 ? Array.from(union) : ['on-create', 'on-change', 'on-delete'];
+}
+
+/**
  * Like getValidSuccessors, but accepts the specific node type (not just category)
  * and optionally filters out advanced nodes.
  */
