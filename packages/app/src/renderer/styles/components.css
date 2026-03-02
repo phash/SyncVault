@@ -3354,6 +3354,33 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   font-size: var(--sv-font-size-sm);
 }
 
+/* Suggestion popup — smart sections */
+.sv-suggestion-popup__section {
+  border-bottom: 1px solid var(--sv-border);
+}
+.sv-suggestion-popup__section:last-child {
+  border-bottom: none;
+}
+.sv-suggestion-popup__section-label {
+  padding: 0.375rem 0.75rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--sv-text-muted);
+}
+
+/* Settings — toggle row */
+.sv-settings__toggle-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  cursor: pointer;
+}
+.sv-settings__toggle-row input[type='checkbox'] {
+  margin-top: 0.25rem;
+}
+
 /* ==========================================================================
    JOBS PAGE — AI FAB
    ========================================================================== */
