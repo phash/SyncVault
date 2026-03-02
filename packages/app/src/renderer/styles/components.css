@@ -4049,3 +4049,191 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   grid-template-columns: repeat(auto-fill, minmax(400px, 1fr));
   gap: var(--sv-space-4);
 }
+
+/* ==========================================================================
+   NODE SIDEBAR (Drag & Drop)
+   ========================================================================== */
+
+.sv-node-sidebar {
+  width: 220px;
+  min-width: 200px;
+  border-right: 1px solid var(--sv-border);
+  background: var(--sv-surface-sidebar);
+  padding: var(--sv-space-3);
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+
+.sv-node-sidebar__title {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--sv-text-primary);
+  margin: 0 0 var(--sv-space-1);
+}
+
+.sv-node-sidebar__hint {
+  font-size: 0.75rem;
+  color: var(--sv-text-muted);
+  margin: 0 0 var(--sv-space-3);
+}
+
+.sv-node-sidebar__group {
+  margin-bottom: var(--sv-space-3);
+}
+
+.sv-node-sidebar__group-title {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--sv-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin: 0 0 var(--sv-space-1);
+}
+
+.sv-node-sidebar__item {
+  display: flex;
+  align-items: center;
+  gap: var(--sv-space-2);
+  padding: var(--sv-space-1) var(--sv-space-2);
+  border-radius: var(--sv-radius);
+  cursor: grab;
+  font-size: 0.8125rem;
+  color: var(--sv-text-primary);
+  transition: background 0.15s;
+}
+
+.sv-node-sidebar__item:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.sv-node-sidebar__item:active {
+  cursor: grabbing;
+}
+
+.sv-node-sidebar__icon {
+  flex-shrink: 0;
+  font-size: 1rem;
+}
+
+.sv-node-sidebar__label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Pipeline editor layout with sidebar */
+.sv-pipeline-editor-layout {
+  display: flex;
+  flex: 1;
+  overflow: hidden;
+}
+
+/* ==========================================================================
+   WORKFLOW WIZARD
+   ========================================================================== */
+
+.sv-wizard-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.6);
+  backdrop-filter: blur(4px);
+}
+
+.sv-wizard {
+  background: var(--sv-surface-card, #1e2430);
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-lg, 12px);
+  width: min(600px, 90vw);
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.sv-wizard__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--sv-space-3) var(--sv-space-4);
+  border-bottom: 1px solid var(--sv-border);
+}
+
+.sv-wizard__title {
+  font-size: 1.125rem;
+  font-weight: 600;
+  margin: 0;
+  color: var(--sv-text-primary);
+}
+
+.sv-wizard__body {
+  padding: var(--sv-space-4);
+  overflow-y: auto;
+  flex: 1;
+}
+
+.sv-wizard__subtitle {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--sv-text-secondary);
+  margin: 0 0 var(--sv-space-3);
+}
+
+.sv-wizard__templates {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: var(--sv-space-3);
+}
+
+.sv-wizard__template-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sv-space-1);
+  padding: var(--sv-space-3);
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-md);
+  background: transparent;
+  color: var(--sv-text-primary);
+  cursor: pointer;
+  text-align: center;
+  transition:
+    border-color 0.2s,
+    background 0.2s;
+}
+
+.sv-wizard__template-card:hover {
+  border-color: var(--sv-color-accent, #7c3aed);
+  background: rgba(124, 58, 237, 0.08);
+}
+
+.sv-wizard__template-icon {
+  font-size: 1.5rem;
+}
+
+.sv-wizard__template-name {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.sv-wizard__template-desc {
+  font-size: 0.75rem;
+  color: var(--sv-text-muted);
+}
+
+.sv-wizard__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sv-space-3);
+}
+
+.sv-wizard__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sv-space-2);
+  padding-top: var(--sv-space-3);
+  border-top: 1px solid var(--sv-border);
+}
