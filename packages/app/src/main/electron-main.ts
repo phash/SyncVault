@@ -1,5 +1,6 @@
-import { app, BrowserWindow, nativeImage } from 'electron';
+import { app, BrowserWindow, dialog, nativeImage } from 'electron';
 import path from 'node:path';
+import { appendFileSync } from 'node:fs';
 import { ServiceManager } from './service-manager.js';
 import { TrayManager } from './tray-manager.js';
 import { registerIpcHandlers, removeIpcHandlers } from './ipc-handlers.js';
@@ -14,17 +15,52 @@ let embeddedServer: any = null;
 const serviceManager = new ServiceManager();
 const trayManager = new TrayManager();
 
-async function startEmbeddedService(): Promise<void> {
-  if (process.env['NODE_ENV'] === 'development') return;
+function logServiceError(message: string, err: unknown): void {
+  const logPath = path.join(app.getPath('userData'), 'service-error.log');
+  const timestamp = new Date().toISOString();
+  const errorStr = err instanceof Error ? `${err.message}\n${err.stack ?? ''}` : String(err);
+  try {
+    appendFileSync(logPath, `[${timestamp}] ${message}: ${errorStr}\n`);
+  } catch {
+    // Logging itself failed — nothing we can do
+  }
+}
+
+async function startEmbeddedService(): Promise<{ success: boolean; error?: string }> {
+  if (process.env['NODE_ENV'] === 'development') return { success: true };
   try {
     const { createServer } = await import('@syncvault/service');
     const dbPath = path.join(app.getPath('userData'), 'syncvault.db');
     embeddedServer = await createServer({ dbPath, enableAuth: false, logger: false });
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
     await embeddedServer.listen({ port: 7432, host: '127.0.0.1' });
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
     embeddedServer.syncEngine.start();
-    console.log('Embedded service started on :7432');
+    return { success: true };
   } catch (err) {
+    // Check if port is already in use — another service instance may be running
+    const isAddrInUse =
+      err instanceof Error &&
+      ('code' in err
+        ? (err as NodeJS.ErrnoException).code === 'EADDRINUSE'
+        : err.message.includes('EADDRINUSE'));
+
+    if (isAddrInUse) {
+      try {
+        const res = await fetch('http://127.0.0.1:7432/health');
+        if (res.ok) {
+          // External service already running, use it
+          return { success: true };
+        }
+      } catch {
+        // External service not reachable either
+      }
+    }
+
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    logServiceError('Failed to start embedded service', err);
     console.error('Failed to start embedded service:', err);
+    return { success: false, error: errorMsg };
   }
 }
 
@@ -120,7 +156,15 @@ if (!gotLock) {
   });
 
   void app.whenReady().then(async () => {
-    await startEmbeddedService();
+    const result = await startEmbeddedService();
+
+    if (!result.success) {
+      dialog.showErrorBox(
+        'SyncVault — Service-Fehler',
+        `Der eingebettete Service konnte nicht gestartet werden.\n\n${result.error ?? 'Unbekannter Fehler'}\n\nDetails: ${app.getPath('userData')}\\service-error.log\n\nDie App wird trotzdem geöffnet. Der Service kann ggf. manuell gestartet werden.`,
+      );
+    }
+
     createWindow();
 
     app.on('activate', () => {
@@ -146,6 +190,7 @@ app.on('before-quit', () => {
   serviceManager.disconnect();
   trayManager.destroy();
   if (embeddedServer) {
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
     void embeddedServer.close();
   }
 });

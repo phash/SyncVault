@@ -1,4 +1,7 @@
 {
-  "*.{ts,tsx}": ["npx eslint --fix", "npx prettier --write"],
-  "*.{json,md,yml,yaml,css}": ["npx prettier --write"]
+  "*.{ts,tsx}": [
+    "node node_modules/eslint/bin/eslint.js --fix",
+    "node node_modules/prettier/bin/prettier.cjs --write"
+  ],
+  "*.{json,md,yml,yaml,css}": ["node node_modules/prettier/bin/prettier.cjs --write"]
 }

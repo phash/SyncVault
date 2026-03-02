@@ -105,7 +105,8 @@ export function DashboardPage(): React.JSX.Element {
   }, [lastEvent, loadData]);
 
   // Derived stats (jobs + workflows)
-  const activeJobs = jobs.filter((j) => j.enabled).length + workflows.filter((w) => w.enabled).length;
+  const activeJobs =
+    jobs.filter((j) => j.enabled).length + workflows.filter((w) => w.enabled).length;
   const lastRun = runs.length > 0 ? runs[0] : null;
   const errorsToday = runs.filter((r) => {
     const today = new Date();
@@ -363,7 +364,7 @@ export function DashboardPage(): React.JSX.Element {
                 const job = jobs.find((j) => j.id === run.jobId);
                 const { text, className } = statusLabel(run.status);
                 return (
-                  {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-to-interactive-role -- li acts as clickable list entry with full keyboard support */}
+                  /* eslint-disable jsx-a11y/no-noninteractive-element-to-interactive-role */
                   <li
                     key={run.id}
                     className="sv-activity-feed__item sv-activity-feed__item--clickable"
@@ -378,10 +379,8 @@ export function DashboardPage(): React.JSX.Element {
                     }}
                     aria-label={`${job?.name ?? t('common.unknown')} — ${text}`}
                   >
-                    <span
-                      className={`sv-activity-feed__status ${className}`}
-                      aria-hidden="true"
-                    >
+                    {/* eslint-enable jsx-a11y/no-noninteractive-element-to-interactive-role */}
+                    <span className={`sv-activity-feed__status ${className}`} aria-hidden="true">
                       <span
                         className={`sv-status-dot__indicator ${statusDotClass(run.status)}`}
                         aria-hidden="true"
