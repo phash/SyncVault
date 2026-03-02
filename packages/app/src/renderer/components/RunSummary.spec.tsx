@@ -1,0 +1,56 @@
+import { describe, it, expect, vi } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import { RunSummary } from './RunSummary.js';
+import type { RunSummaryEvent } from '@syncvault/core';
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (k: string) => k }),
+}));
+
+describe('RunSummary', () => {
+  const baseSummary: RunSummaryEvent = {
+    runId: 'r1',
+    workflowId: 'wf1',
+    success: true,
+    durationMs: 60000,
+    filesScanned: 100,
+    filesCopied: 80,
+    bytesTransferred: 1024 * 1024 * 50,
+    errors: 0,
+    skipped: 20,
+    stepResults: [],
+  };
+
+  it('renders summary data', () => {
+    render(<RunSummary summary={baseSummary} />);
+    expect(screen.getByText('liveLog.success')).toBeInTheDocument();
+    expect(screen.getByText('100')).toBeInTheDocument();
+    expect(screen.getByText('80')).toBeInTheDocument();
+  });
+
+  it('renders failed state', () => {
+    render(<RunSummary summary={{ ...baseSummary, success: false }} />);
+    expect(screen.getByText('liveLog.failed')).toBeInTheDocument();
+  });
+
+  it('formats bytes correctly', () => {
+    render(<RunSummary summary={baseSummary} />);
+    expect(screen.getByText('50.0 MB')).toBeInTheDocument();
+  });
+
+  it('formats duration correctly', () => {
+    render(<RunSummary summary={baseSummary} />);
+    expect(screen.getByText('1m 0s')).toBeInTheDocument();
+  });
+
+  it('renders all summary labels', () => {
+    render(<RunSummary summary={baseSummary} />);
+    expect(screen.getByText('liveLog.result')).toBeInTheDocument();
+    expect(screen.getByText('liveLog.duration')).toBeInTheDocument();
+    expect(screen.getByText('liveLog.filesScanned')).toBeInTheDocument();
+    expect(screen.getByText('liveLog.filesCopied')).toBeInTheDocument();
+    expect(screen.getByText('liveLog.bytesTransferred')).toBeInTheDocument();
+    expect(screen.getByText('liveLog.errors')).toBeInTheDocument();
+    expect(screen.getByText('liveLog.skipped')).toBeInTheDocument();
+  });
+});
