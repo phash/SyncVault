@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next';
 import { TriggerType } from '@syncvault/core';
 import type { PipelineMetadata } from '../types.js';
 import { SchedulePicker } from '../../components/SchedulePicker.js';
+import { usePipelineSettings } from '../../hooks/usePipelineSettings.js';
 
 type Trigger = PipelineMetadata['triggers'][number];
 
@@ -23,6 +24,13 @@ const TRIGGER_TYPES: TriggerType[] = [
   TriggerType.SystemStart,
 ];
 
+const ADVANCED_TRIGGERS = new Set<TriggerType>([
+  TriggerType.FileAdded,
+  TriggerType.FileDeleted,
+  TriggerType.DriveConnect,
+  TriggerType.SystemStart,
+]);
+
 export interface TriggerEditorProps {
   triggers: Trigger[];
   onChange: (triggers: Trigger[]) => void;
@@ -30,6 +38,11 @@ export interface TriggerEditorProps {
 
 export function TriggerEditor({ triggers, onChange }: TriggerEditorProps): React.JSX.Element {
   const { t } = useTranslation();
+  const { showAdvancedTriggers } = usePipelineSettings();
+
+  const visibleTriggers = showAdvancedTriggers
+    ? TRIGGER_TYPES
+    : TRIGGER_TYPES.filter((tt) => !ADVANCED_TRIGGERS.has(tt));
 
   const addTrigger = (): void => {
     onChange([...triggers, { type: 'manual' }]);
@@ -80,7 +93,7 @@ export function TriggerEditor({ triggers, onChange }: TriggerEditorProps): React
                   onChange={(e) => updateTrigger(idx, { type: e.target.value })}
                   data-testid={`trigger-type-${idx}`}
                 >
-                  {TRIGGER_TYPES.map((type) => (
+                  {visibleTriggers.map((type) => (
                     <option key={type} value={type}>
                       {t(`trigger.${type}`)}
                     </option>
