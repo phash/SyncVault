@@ -98,4 +98,58 @@ for (const dep of OVERRIDE_DEPS) {
   }
 }
 
+// --- Copy native modules that need @electron/rebuild ---
+// Native modules hoisted to root node_modules/ are not found by
+// @electron/rebuild when it runs in packages/app/. Copy them locally
+// so the rebuild targets the correct location.
+const NATIVE_MODULES = ['better-sqlite3', 'cpu-features'];
+
+for (const mod of NATIVE_MODULES) {
+  const rootSrc = join(ROOT_DIR, 'node_modules', mod);
+  const localDest = join(LOCAL_NM, mod);
+
+  if (!existsSync(rootSrc)) {
+    console.log(`  ⚠ ${mod} not found in root node_modules (skipping)`);
+    continue;
+  }
+
+  // Remove existing local copy (might be a symlink or stale)
+  if (existsSync(localDest)) {
+    rmSync(localDest, { recursive: true, force: true });
+  }
+
+  cpSync(rootSrc, localDest, { recursive: true });
+  console.log(`  ✓ ${mod} → app/node_modules/${mod}/ (native, for @electron/rebuild)`);
+}
+
+// --- Rebuild native modules against Electron's Node ABI ---
+// @electron/rebuild doesn't reliably rebuild hoisted workspace native modules.
+// We use node-gyp directly with Electron headers.
+import { execSync } from 'child_process';
+
+// electron may be hoisted to root node_modules
+const electronPkgPath = existsSync(join(LOCAL_NM, 'electron', 'package.json'))
+  ? join(LOCAL_NM, 'electron', 'package.json')
+  : join(ROOT_DIR, 'node_modules', 'electron', 'package.json');
+const electronPkg = JSON.parse(readFileSync(electronPkgPath, 'utf8'));
+const electronVersion = electronPkg.version;
+console.log(`\nRebuilding native modules for Electron ${electronVersion}...`);
+
+for (const mod of NATIVE_MODULES) {
+  const modDir = join(LOCAL_NM, mod);
+  if (!existsSync(join(modDir, 'binding.gyp'))) {
+    console.log(`  ⏭ ${mod} — no binding.gyp, skipping rebuild`);
+    continue;
+  }
+  try {
+    execSync(
+      `npx node-gyp rebuild --target=${electronVersion} --arch=x64 --dist-url=https://electronjs.org/headers --runtime=electron --build-from-source`,
+      { cwd: modDir, stdio: 'pipe', timeout: 120_000 },
+    );
+    console.log(`  ✓ ${mod} — rebuilt for Electron ${electronVersion}`);
+  } catch (err) {
+    console.error(`  ✗ ${mod} — rebuild failed:`, err.stderr?.toString().slice(-200) || err.message);
+  }
+}
+
 console.log('\nWorkspace deps physically copied for electron-builder.');

@@ -15,6 +15,7 @@ productName: SyncVault
 electronVersion: '40.6.1'
 copyright: 'Copyright (c) 2026 SyncVault Contributors'
 asar: false
+npmRebuild: false
 
 # Output directory for built installers
 directories:
