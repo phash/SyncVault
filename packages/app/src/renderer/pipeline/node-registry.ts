@@ -204,10 +204,7 @@ const copyAction: NodeDefinition = {
   descriptionKey: 'pipeline.nodes.copyActionDesc',
   icon: 'copy',
   group: 'fileOps',
-  configFields: [
-    ...CONFLICT_FIELDS,
-    ...RETRY_FIELDS,
-  ],
+  configFields: [...CONFLICT_FIELDS, ...RETRY_FIELDS],
   validPredecessors: ['source', 'action'],
   validSuccessors: ['action', 'destination'],
 };
@@ -219,10 +216,7 @@ const moveAction: NodeDefinition = {
   descriptionKey: 'pipeline.nodes.moveActionDesc',
   icon: 'move',
   group: 'fileOps',
-  configFields: [
-    ...CONFLICT_FIELDS,
-    ...RETRY_FIELDS,
-  ],
+  configFields: [...CONFLICT_FIELDS, ...RETRY_FIELDS],
   validPredecessors: ['source', 'action'],
   validSuccessors: ['action', 'destination'],
 };
@@ -246,6 +240,7 @@ const deleteConditionAction: NodeDefinition = {
   descriptionKey: 'pipeline.nodes.deleteConditionActionDesc',
   icon: 'trash',
   group: 'fileOps',
+  advanced: true,
   configFields: [
     { key: 'olderThanDays', labelKey: 'pipeline.config.olderThanDays', type: 'number' },
     { key: 'largerThanKb', labelKey: 'pipeline.config.largerThanKb', type: 'number' },
@@ -290,6 +285,7 @@ const compareAction: NodeDefinition = {
   descriptionKey: 'pipeline.nodes.compareActionDesc',
   icon: 'compare',
   group: 'transforms',
+  advanced: true,
   configFields: [
     {
       key: 'mode',
@@ -326,6 +322,7 @@ const waitAction: NodeDefinition = {
   descriptionKey: 'pipeline.nodes.waitActionDesc',
   icon: 'clock',
   group: 'flow',
+  advanced: true,
   configFields: [
     {
       key: 'waitMode',
@@ -485,6 +482,60 @@ export const NODE_REGISTRY: readonly NodeDefinition[] = [
   ftpDest,
   sftpDest,
 ] as const;
+
+/**
+ * Static relevance scores: for each node type, maps successor types to a
+ * relevance score (0–1). Higher = more likely the user wants this next.
+ * Used by the SuggestionPopup to rank "Empfohlen" vs "Weitere".
+ */
+export const RELEVANCE_MAP: Record<string, Record<string, number>> = {
+  'local-source': {
+    filter: 1.0,
+    'copy-action': 0.8,
+    'move-action': 0.6,
+    encrypt: 0.5,
+    'local-dest': 0.4,
+    'version-backup': 0.4,
+  },
+  'ftp-source': { filter: 1.0, 'copy-action': 0.8, 'local-dest': 0.6, encrypt: 0.5 },
+  'sftp-source': { filter: 1.0, 'copy-action': 0.8, 'local-dest': 0.6, encrypt: 0.5 },
+  filter: {
+    'copy-action': 1.0,
+    'move-action': 0.8,
+    encrypt: 0.7,
+    'pack-action': 0.6,
+    'local-dest': 0.5,
+  },
+  encrypt: { 'copy-action': 0.9, 'local-dest': 0.8, 'ftp-dest': 0.6, 'sftp-dest': 0.6 },
+  'copy-action': { 'local-dest': 1.0, 'ftp-dest': 0.8, 'sftp-dest': 0.8, 'email-action': 0.4 },
+  'move-action': { 'local-dest': 1.0, 'ftp-dest': 0.8, 'sftp-dest': 0.8 },
+  'pack-action': { 'copy-action': 0.9, 'local-dest': 0.8, 'ftp-dest': 0.6, encrypt: 0.5 },
+  'version-backup': { 'copy-action': 0.9, 'local-dest': 0.8, 'email-action': 0.4 },
+  'compare-action': { 'copy-action': 0.9, 'move-action': 0.7, 'delete-action': 0.5 },
+  'email-action': { 'local-dest': 0.5, 'ftp-dest': 0.4 },
+  'wait-action': { 'copy-action': 0.8, 'move-action': 0.7, 'email-action': 0.5 },
+};
+
+/** Get the static relevance score for a from→to node type pair. */
+export function getRelevanceScore(fromType: string, toType: string): number {
+  return RELEVANCE_MAP[fromType]?.[toType] ?? 0.1;
+}
+
+/**
+ * Like getValidSuccessors, but accepts the specific node type (not just category)
+ * and optionally filters out advanced nodes.
+ */
+export function getSuggestedSuccessors(
+  fromType: string,
+  fromCategory: 'source' | 'action' | 'destination',
+  options?: { hideAdvanced?: boolean },
+): NodeDefinition[] {
+  let successors = NODE_REGISTRY.filter((n) => n.validPredecessors.includes(fromCategory));
+  if (options?.hideAdvanced) {
+    successors = successors.filter((n) => !n.advanced);
+  }
+  return successors;
+}
 
 /** Look up a node definition by type string. */
 export function getNodeDefinition(type: string): NodeDefinition | undefined {

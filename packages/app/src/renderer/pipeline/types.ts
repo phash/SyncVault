@@ -70,6 +70,8 @@ export interface NodeDefinition {
   validSuccessors: NodeCategory[];
   /** Group name for organizing in suggestion popup (e.g. 'fileOps', 'transforms', 'flow', 'notify'). */
   group?: string;
+  /** If true, this node is hidden unless "Show advanced actions" is enabled. */
+  advanced?: boolean;
 }
 
 /** Trigger configuration stored on an edge. */
