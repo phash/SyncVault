@@ -8,25 +8,26 @@ SyncVault runs as a background Windows Service and provides a modern Electron/Re
 
 ## Features
 
-| Category                | Capabilities                                                         |
-| ----------------------- | -------------------------------------------------------------------- |
-| **Sync modes**          | Backup (copy-only), One-way sync (mirror), Bidirectional sync        |
-| **Storage adapters**    | Local folder, FTP, SFTP, AWS S3, OneDrive                            |
-| **Encryption**          | AES-256-GCM at rest, per-job key                                     |
-| **Scheduling**          | Cron, file watcher, drive connect, system startup, manual            |
-| **Photo Sync**          | EXIF-based organizer — sorts by year/month into optional dest folder |
-| **Backup verification** | SHA-256 hash read-back after every job                               |
-| **Open-file backup**    | VSS shadow copy provider (locked files, databases)                   |
-| **Undo / Restore**      | Per-file restore from any previous run                               |
-| **Notifications**       | Desktop toast + email (SMTP) on job complete / error                 |
-| **Pipeline editor**     | Visual node-based job builder (sources → actions → destinations)     |
-| **Peer sync**           | Multi-computer sync via local discovery + optional relay server      |
-| **Mobile companion**    | Progressive web app (PWA) served at `/companion`                     |
-| **CLI**                 | `syncvault` command with 8 sub-commands + shell completion           |
-| **i18n**                | English and German UI                                                |
-| **Accessibility**       | WCAG 2.1 AA, Windows High Contrast, keyboard navigation              |
-| **AI job creator**      | Chat-based job builder powered by Anthropic API (premium)            |
-| **Dark theme**          | n8n-inspired dark design system with CSS custom properties           |
+| Category                | Capabilities                                                             |
+| ----------------------- | ------------------------------------------------------------------------ |
+| **Sync modes**          | Backup (copy-only), One-way sync (mirror), Bidirectional sync            |
+| **Storage adapters**    | Local folder, FTP, SFTP, AWS S3, OneDrive                                |
+| **Encryption**          | AES-256-GCM at rest, per-job key                                         |
+| **Scheduling**          | Cron, file watcher, drive connect, system startup, manual                |
+| **Photo Sync**          | EXIF-based organizer — sorts by year/month into optional dest folder     |
+| **Backup verification** | SHA-256 hash read-back after every job                                   |
+| **Open-file backup**    | VSS shadow copy provider (locked files, databases)                       |
+| **Undo / Restore**      | Per-file restore from any previous run                                   |
+| **Notifications**       | Desktop toast + email (SMTP) on job complete / error                     |
+| **Pipeline editor**     | Visual node-based job builder with inline config, auto-layout, undo/redo |
+| **Peer sync**           | Multi-computer sync via local discovery + optional relay server          |
+| **Mobile companion**    | Progressive web app (PWA) served at `/companion`                         |
+| **CLI**                 | `syncvault` command with 8 sub-commands + shell completion               |
+| **i18n**                | English and German UI                                                    |
+| **Accessibility**       | WCAG 2.1 AA, Windows High Contrast, keyboard navigation                  |
+| **Run-log viewer**      | Per-run log modal with per-file entries, error highlighting              |
+| **AI job creator**      | Chat-based job builder powered by Anthropic API (premium)                |
+| **Dark theme**          | n8n-inspired dark design system with CSS custom properties               |
 
 ---
 
@@ -121,14 +122,14 @@ npm run format           # Prettier
 npm run format:check     # Prettier check
 ```
 
-### Test counts (Feb 2026)
+### Test counts (Mar 2026)
 
 | Package   | Spec files | Tests     |
 | --------- | ---------- | --------- |
 | core      | 25         | 517       |
-| service   | 19         | 235       |
-| app       | 38         | 548       |
-| **Total** | **82**     | **1 300** |
+| service   | 19+        | 250+      |
+| app       | 60+        | 720+      |
+| **Total** | **104**    | **1 489** |
 
 Coverage thresholds: branches ≥ 70 %, functions ≥ 75 %, lines ≥ 70 %.
 
@@ -186,6 +187,7 @@ The service exposes a Fastify API on `http://localhost:7432`.
 | `DELETE` | `/api/jobs/:id`            | Delete job                            |
 | `POST`   | `/api/jobs/:id/run`        | Trigger run                           |
 | `GET`    | `/api/runs`                | Run history                           |
+| `GET`    | `/api/runs/:id`            | Run details with per-file logs        |
 | `GET`    | `/api/settings`            | App settings                          |
 | `PATCH`  | `/api/settings`            | Update settings                       |
 | `POST`   | `/api/settings/test-email` | Send test email                       |
@@ -239,7 +241,8 @@ All development phases are complete.
 - Mobile companion PWA served at `/companion`
 - Shell extension for Windows Explorer context menu
 - CLI with 8 commands and shell completion (bash / zsh / PowerShell)
-- Visual node-based pipeline editor with source, action, and destination nodes
+- Visual pipeline editor with inline node config, grid snap, auto-layout (dagre), undo/redo
+- Per-run log modal with file-level entries and error highlighting
 - Multi-computer peer sync via local network + optional relay server
 - AI job creator bot: chat-based job building via Anthropic API (premium)
 - NSIS installer + portable EXE via electron-builder

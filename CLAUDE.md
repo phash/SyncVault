@@ -144,7 +144,7 @@ chore:           dependencies, config
 **Phase 6 — Accessibility & Polish** ✅ complete
 **Phase 7 — Installer & Distribution** ✅ complete
 **Phase 8 — Pro Features** ✅ complete
-**Total: 1300 tests passing (82 spec files)**
+**Total: 1489 tests passing (104 spec files)**
 
 ### Completed highlights
 
@@ -172,9 +172,14 @@ chore:           dependencies, config
   - SyncVault logo in titlebar + pipeline FAB button redesign ("Ordner"/"Aktion hinzufügen")
   - FotoSync: destination folder picker + `destDir` propagated through full stack
   - Pipeline FAB layout fixed (no canvas overlap), file picker `sandbox: false` fix
+- **Pipeline Editor Upgrade (#50–#53)**: Inline node config, grid snap, auto-layout (dagre),
+  undo/redo, trigger filtering, edge conditions, smart suggestions
+- **Run-Log Modal (#54)**: Per-run log viewer with log icon buttons on Dashboard + LogsPage
+- **Silent Job Skip (#55)**: Duplicate-run emits `job:skipped` event instead of throwing
 
 ### Open items
 
+- Issue #56: AI ChatBot comprehensive testing
 - Mobile companion: native app (would require React Native / Flutter — out of scope)
 - Multi-computer sync: cloud relay server (local peer discovery + relay WS implemented)
 
