@@ -11,6 +11,7 @@ import { TriggerType } from '@syncvault/core';
 import type { PipelineMetadata } from '../types.js';
 import { SchedulePicker } from '../../components/SchedulePicker.js';
 import { usePipelineSettings } from '../../hooks/usePipelineSettings.js';
+import { getValidTriggerEvents } from '../node-registry.js';
 
 type Trigger = PipelineMetadata['triggers'][number];
 
@@ -34,15 +35,35 @@ const ADVANCED_TRIGGERS = new Set<TriggerType>([
 export interface TriggerEditorProps {
   triggers: Trigger[];
   onChange: (triggers: Trigger[]) => void;
+  /** Action types present in the pipeline, used to filter file-watcher sub-events. */
+  actionTypes?: string[];
 }
 
-export function TriggerEditor({ triggers, onChange }: TriggerEditorProps): React.JSX.Element {
+export function TriggerEditor({
+  triggers,
+  onChange,
+  actionTypes,
+}: TriggerEditorProps): React.JSX.Element {
   const { t } = useTranslation();
   const { showAdvancedTriggers } = usePipelineSettings();
+  const validFileWatcherEvents = getValidTriggerEvents(actionTypes ?? []);
 
-  const visibleTriggers = showAdvancedTriggers
-    ? TRIGGER_TYPES
-    : TRIGGER_TYPES.filter((tt) => !ADVANCED_TRIGGERS.has(tt));
+  // Map file-watcher trigger types to their event equivalents for filtering
+  const FILE_WATCHER_EVENT_MAP: Partial<Record<TriggerType, string>> = {
+    [TriggerType.FileWatcher]: 'on-change',
+    [TriggerType.FileAdded]: 'on-create',
+    [TriggerType.FileDeleted]: 'on-delete',
+  };
+
+  const visibleTriggers = (
+    showAdvancedTriggers ? TRIGGER_TYPES : TRIGGER_TYPES.filter((tt) => !ADVANCED_TRIGGERS.has(tt))
+  ).filter((tt) => {
+    const eventKey = FILE_WATCHER_EVENT_MAP[tt];
+    // Non-file-watcher triggers are always shown
+    if (!eventKey) return true;
+    // File-watcher triggers are only shown if the event is valid for current actions
+    return validFileWatcherEvents.includes(eventKey);
+  });
 
   const addTrigger = (): void => {
     onChange([...triggers, { type: 'manual' }]);

@@ -30,7 +30,6 @@ import {
   PipelineEdge,
   AddNodeButton,
   PipelineToolbar,
-  NodeConfigPanel,
   SuggestionPopup,
   PipelineEditorContext,
   NodeSidebar,
@@ -45,6 +44,8 @@ import {
   validatePipeline,
 } from '../pipeline/compiler.js';
 import { getNodeDefinition } from '../pipeline/node-registry.js';
+import { computeLayout } from '../pipeline/auto-layout.js';
+import { useUndoRedo } from '../hooks/useUndoRedo.js';
 import type {
   PipelineNodeData,
   NodeDefinition,
@@ -103,7 +104,7 @@ function PipelineEditorInner(): React.JSX.Element {
     name: '',
     triggers: [],
   });
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [expandedNodeId, setExpandedNodeId] = useState<string | null>(null);
   const [showSuggestion, setShowSuggestion] = useState<{
     fromCategory: NodeCategory | null;
     fromNodeType?: string;
@@ -123,6 +124,9 @@ function PipelineEditorInner(): React.JSX.Element {
   const [saveError, setSaveError] = useState<string | null>(null);
   /** Whether the name field should be shown as invalid (set after a failed save attempt). */
   const [nameErrorVisible, setNameErrorVisible] = useState(false);
+
+  // ── Undo / Redo ────────────────────────────────────────────────────────────
+  const history = useUndoRedo<{ nodes: Node[]; edges: Edge[] }>();
 
   // ── Live run status via WebSocket ──────────────────────────────────────────
   const { recordEdge } = useNodeFrequency();
@@ -232,12 +236,13 @@ function PipelineEditorInner(): React.JSX.Element {
 
   const onConnect = useCallback(
     (connection: Connection) => {
+      history.push({ nodes: [...nodes], edges: [...edges] });
       setEdges((eds) =>
         addEdge({ ...connection, type: 'pipelineEdge', data: { condition: 'always' } }, eds),
       );
       setIsDirty(true);
     },
-    [setEdges],
+    [setEdges, nodes, edges, history],
   );
 
   const onEdgeClick = useCallback((_event: React.MouseEvent, edge: Edge) => {
@@ -276,7 +281,7 @@ function PipelineEditorInner(): React.JSX.Element {
           afterNodeId: lastReal?.id,
         });
       } else {
-        setSelectedNodeId(node.id);
+        setExpandedNodeId((prev) => (prev === node.id ? null : node.id));
       }
     },
     [nodes],
@@ -284,6 +289,7 @@ function PipelineEditorInner(): React.JSX.Element {
 
   const handleAddNode = useCallback(
     (definition: NodeDefinition) => {
+      history.push({ nodes: [...nodes], edges: [...edges] });
       const nodeId = `node-${Date.now()}`;
       const realNodes = nodes.filter((n) => n.type !== 'addNode');
       const xPos = NODE_START_X + NODE_SPACING_X * realNodes.length;
@@ -350,14 +356,14 @@ function PipelineEditorInner(): React.JSX.Element {
         recordEdge(showSuggestion.fromNodeType, definition.type);
       }
 
-      // Open config panel if node has config fields; mark as pending until confirmed
+      // Open inline config if node has config fields; mark as pending until confirmed
       if (definition.configFields.length > 0) {
-        setSelectedNodeId(nodeId);
+        setExpandedNodeId(nodeId);
         setPendingNodeId(nodeId);
       }
       setIsDirty(true);
     },
-    [nodes, showSuggestion, setNodes, setEdges, recordEdge],
+    [nodes, edges, showSuggestion, setNodes, setEdges, recordEdge, history],
   );
 
   // Add a new isolated source node (multi-source DAG support)
@@ -404,6 +410,7 @@ function PipelineEditorInner(): React.JSX.Element {
       );
       // Node is now confirmed — clear pending state
       setPendingNodeId((prev) => (prev === nodeId ? null : prev));
+      setExpandedNodeId(null);
       setIsDirty(true);
     },
     [setNodes],
@@ -490,17 +497,19 @@ function PipelineEditorInner(): React.JSX.Element {
     }
   }, [editId, isWorkflowEdit, api]);
 
-  // Discard a pending node when the user cancels the config panel
-  const handleNodeConfigCancel = useCallback(() => {
-    if (pendingNodeId) {
-      setNodes((nds) => nds.filter((n) => n.id !== pendingNodeId));
-      setEdges((eds) =>
-        eds.filter((e) => e.source !== pendingNodeId && e.target !== pendingNodeId),
-      );
-      setPendingNodeId(null);
-    }
-    setSelectedNodeId(null);
-  }, [pendingNodeId, setNodes, setEdges]);
+  // Discard a pending node when the user cancels the inline config
+  const handleNodeConfigCancel = useCallback(
+    (nodeId: string) => {
+      // If this is a pendingNodeId (just added, no config yet), delete it
+      if (pendingNodeId === nodeId) {
+        setNodes((nds) => nds.filter((n) => n.id !== nodeId));
+        setEdges((eds) => eds.filter((e) => e.source !== nodeId && e.target !== nodeId));
+        setPendingNodeId(null);
+      }
+      setExpandedNodeId(null);
+    },
+    [pendingNodeId, setNodes, setEdges],
+  );
 
   // Handle drop from NodeSidebar
   const onDragOver = useCallback((event: React.DragEvent) => {
@@ -536,9 +545,9 @@ function PipelineEditorInner(): React.JSX.Element {
       setNodes((nds) => [...nds, newNode]);
       setIsDirty(true);
 
-      // Open config panel if node has config fields
+      // Open inline config if node has config fields
       if (definition.configFields.length > 0) {
-        setSelectedNodeId(nodeId);
+        setExpandedNodeId(nodeId);
         setPendingNodeId(nodeId);
       }
     },
@@ -553,13 +562,59 @@ function PipelineEditorInner(): React.JSX.Element {
   // Confirmed deletion
   const handleDeleteNodeConfirm = useCallback(() => {
     if (!deleteConfirmNodeId) return;
+    history.push({ nodes: [...nodes], edges: [...edges] });
     const id = deleteConfirmNodeId;
     setNodes((nds) => nds.filter((n) => n.id !== id));
     setEdges((eds) => eds.filter((e) => e.source !== id && e.target !== id));
-    if (selectedNodeId === id) setSelectedNodeId(null);
+    if (expandedNodeId === id) setExpandedNodeId(null);
     setDeleteConfirmNodeId(null);
     setIsDirty(true);
-  }, [deleteConfirmNodeId, selectedNodeId, setNodes, setEdges]);
+  }, [deleteConfirmNodeId, expandedNodeId, nodes, edges, history, setNodes, setEdges]);
+
+  // ── Auto-layout ────────────────────────────────────────────────────────────
+  const handleAutoLayout = useCallback(() => {
+    history.push({ nodes: [...nodes], edges: [...edges] });
+    const realNodes = nodes.filter((n) => n.type !== 'addNode');
+    const realEdges = edges.filter(
+      (e) => !e.source.startsWith('add-node') && !e.target.startsWith('add-node'),
+    );
+    const layouted = computeLayout(realNodes, realEdges);
+    setNodes([...layouted, ...nodes.filter((n) => n.type === 'addNode')]);
+    setIsDirty(true);
+  }, [nodes, edges, history, setNodes]);
+
+  // ── Undo / Redo handlers ──────────────────────────────────────────────────
+  const handleUndo = useCallback(() => {
+    const state = history.undo();
+    if (state) {
+      setNodes(state.nodes);
+      setEdges(state.edges);
+    }
+  }, [history, setNodes, setEdges]);
+
+  const handleRedo = useCallback(() => {
+    const state = history.redo();
+    if (state) {
+      setNodes(state.nodes);
+      setEdges(state.edges);
+    }
+  }, [history, setNodes, setEdges]);
+
+  // Keyboard shortcuts: Ctrl+Z = undo, Ctrl+Shift+Z / Ctrl+Y = redo
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      }
+      if ((e.ctrlKey || e.metaKey) && ((e.key === 'z' && e.shiftKey) || e.key === 'y')) {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+    document.addEventListener('keydown', handler);
+    return () => document.removeEventListener('keydown', handler);
+  }, [handleUndo, handleRedo]);
 
   // Compute which real nodes have at least one handle with no connected edge
   const unconnectedNodeIds = useMemo<Set<string>>(() => {
@@ -575,14 +630,33 @@ function PipelineEditorInner(): React.JSX.Element {
     return result;
   }, [nodes, edges]);
 
+  // Compute action types for trigger event filtering
+  const actionTypes = useMemo(() => {
+    return nodes
+      .filter((n) => n.type !== 'addNode')
+      .map((n) => n.data as PipelineNodeData)
+      .filter((d) => d.category === 'action')
+      .map((d) => d.nodeType);
+  }, [nodes]);
+
   // Context value for child node components
   const editorContextValue = useMemo(
-    () => ({ onDeleteNode: handleDeleteNodeRequest, unconnectedNodeIds }),
-    [handleDeleteNodeRequest, unconnectedNodeIds],
+    () => ({
+      onDeleteNode: handleDeleteNodeRequest,
+      unconnectedNodeIds,
+      expandedNodeId,
+      onExpandNode: setExpandedNodeId,
+      onNodeConfigUpdate: handleNodeConfigUpdate,
+      onNodeConfigCancel: handleNodeConfigCancel,
+    }),
+    [
+      handleDeleteNodeRequest,
+      unconnectedNodeIds,
+      expandedNodeId,
+      handleNodeConfigUpdate,
+      handleNodeConfigCancel,
+    ],
   );
-
-  // Selected node data for config panel
-  const selectedNode = selectedNodeId ? nodes.find((n) => n.id === selectedNodeId) : undefined;
 
   if (isLoading) {
     return (
@@ -624,6 +698,11 @@ function PipelineEditorInner(): React.JSX.Element {
         hasErrors={validationErrors.length > 0}
         saveError={saveError}
         nameError={nameErrorVisible}
+        onAutoLayout={handleAutoLayout}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        canUndo={history.canUndo}
+        canRedo={history.canRedo}
       />
 
       <ValidationErrorPanel errors={validationErrors} onNodeFocus={handleNodeFocus} />
@@ -668,6 +747,8 @@ function PipelineEditorInner(): React.JSX.Element {
               onEdgeClick={onEdgeClick}
               nodeTypes={nodeTypes}
               edgeTypes={edgeTypes}
+              snapToGrid
+              snapGrid={[20, 20]}
               fitView
               fitViewOptions={{ padding: 0.3 }}
               proOptions={{ hideAttribution: true }}
@@ -691,6 +772,7 @@ function PipelineEditorInner(): React.JSX.Element {
           setMetadata((m) => ({ ...m, triggers }));
           setIsDirty(true);
         }}
+        actionTypes={actionTypes}
       />
 
       {/* Delete confirmation dialog */}
@@ -824,17 +906,6 @@ function PipelineEditorInner(): React.JSX.Element {
             })()}
           </div>
         </div>
-      )}
-
-      {/* Node config panel */}
-      {selectedNode && selectedNode.type !== 'addNode' && (
-        <NodeConfigPanel
-          nodeId={selectedNode.id}
-          data={selectedNode.data as PipelineNodeData}
-          onUpdate={handleNodeConfigUpdate}
-          onClose={() => setSelectedNodeId(null)}
-          onCancel={pendingNodeId === selectedNode.id ? handleNodeConfigCancel : undefined}
-        />
       )}
     </div>
   );

@@ -10,17 +10,30 @@ import { Handle, Position } from '@xyflow/react';
 import type { NodeProps } from '@xyflow/react';
 import { useTranslation } from 'react-i18next';
 import type { PipelineNodeData } from '../types.js';
+import { NodeConfigFields } from './NodeConfigFields.js';
 
 /** Context providing pipeline-editor actions to custom node components. */
 export interface PipelineEditorContextValue {
   onDeleteNode: (nodeId: string) => void;
   /** Node IDs whose handles have no connected edges (shown with warning color). */
   unconnectedNodeIds: Set<string>;
+  /** ID of the currently expanded (inline-config) node, or null. */
+  expandedNodeId: string | null;
+  /** Expand or collapse a node's inline config. Pass null to collapse. */
+  onExpandNode: (nodeId: string | null) => void;
+  /** Save updated config for a node from inline editing. */
+  onNodeConfigUpdate: (nodeId: string, config: Record<string, unknown>) => void;
+  /** Cancel inline config editing for a node. */
+  onNodeConfigCancel: (nodeId: string) => void;
 }
 
 export const PipelineEditorContext = createContext<PipelineEditorContextValue>({
   onDeleteNode: () => undefined,
   unconnectedNodeIds: new Set(),
+  expandedNodeId: null,
+  onExpandNode: () => undefined,
+  onNodeConfigUpdate: () => undefined,
+  onNodeConfigCancel: () => undefined,
 });
 
 /** SVG icons for pipeline nodes. */
@@ -239,11 +252,18 @@ const ALWAYS_TERMINAL = new Set(['delete-action', 'delete-condition-action']);
 
 function PipelineNodeComponent({ id, data, selected }: NodeProps): React.JSX.Element {
   const { t } = useTranslation();
-  const { onDeleteNode, unconnectedNodeIds } = useContext(PipelineEditorContext);
+  const {
+    onDeleteNode,
+    unconnectedNodeIds,
+    expandedNodeId,
+    onNodeConfigUpdate,
+    onNodeConfigCancel,
+  } = useContext(PipelineEditorContext);
   const nodeRef = useRef<HTMLDivElement>(null);
   const nodeData = data as unknown as PipelineNodeData;
   const { category, label, icon, isConfigured, runStatus } = nodeData;
   const isUnconnected = unconnectedNodeIds.has(id);
+  const isExpanded = expandedNodeId === id;
 
   const isTerminal = category === 'action' && ALWAYS_TERMINAL.has(nodeData.nodeType);
 
@@ -257,7 +277,7 @@ function PipelineNodeComponent({ id, data, selected }: NodeProps): React.JSX.Ele
   return (
     <div
       ref={nodeRef}
-      className={`sv-pipeline-node ${categoryClass(category)}${selected ? ' sv-pipeline-node--selected' : ''}${isUnconnected ? ' sv-pipeline-node--unconnected' : ''}${runStatus ? ` sv-pipeline-node--${runStatus}` : ''}`}
+      className={`sv-pipeline-node ${categoryClass(category)}${selected ? ' sv-pipeline-node--selected' : ''}${isUnconnected ? ' sv-pipeline-node--unconnected' : ''}${isExpanded ? ' sv-pipeline-node--expanded' : ''}${runStatus ? ` sv-pipeline-node--${runStatus}` : ''}`}
       role="button"
       tabIndex={0}
       aria-label={`${t(label)} — ${category}`}
@@ -332,6 +352,21 @@ function PipelineNodeComponent({ id, data, selected }: NodeProps): React.JSX.Ele
       {isConfigured && getPrimaryConfigValue(nodeData) && (
         <div className="sv-pipeline-node__config-preview" title={getPrimaryConfigValue(nodeData)}>
           {getPrimaryConfigValue(nodeData)}
+        </div>
+      )}
+
+      {/* Inline config fields (expanded mode) */}
+      {isExpanded && (
+        <div className="sv-pipeline-node__inline-config">
+          <NodeConfigFields
+            nodeId={id}
+            nodeType={nodeData.nodeType}
+            config={nodeData.config}
+            compact
+            onChange={() => {}}
+            onSave={(cfg) => onNodeConfigUpdate(id, cfg)}
+            onCancel={() => onNodeConfigCancel(id)}
+          />
         </div>
       )}
 

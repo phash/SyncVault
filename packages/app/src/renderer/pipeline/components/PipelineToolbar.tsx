@@ -22,6 +22,16 @@ export interface PipelineToolbarProps {
   saveError?: string | null;
   /** Whether the name input should be highlighted as invalid. */
   nameError?: boolean;
+  /** Auto-layout callback. */
+  onAutoLayout?: () => void;
+  /** Undo callback. */
+  onUndo?: () => void;
+  /** Redo callback. */
+  onRedo?: () => void;
+  /** Whether undo is available. */
+  canUndo?: boolean;
+  /** Whether redo is available. */
+  canRedo?: boolean;
 }
 
 export function PipelineToolbar({
@@ -36,6 +46,11 @@ export function PipelineToolbar({
   isDirty = false,
   saveError,
   nameError = false,
+  onAutoLayout,
+  onUndo,
+  onRedo,
+  canUndo = false,
+  canRedo = false,
 }: PipelineToolbarProps): React.JSX.Element {
   const { t } = useTranslation();
 
@@ -66,6 +81,42 @@ export function PipelineToolbar({
 
       {/* Spacer */}
       <div className="sv-pipeline-toolbar__spacer" />
+
+      {/* Layout & History */}
+      {onAutoLayout && (
+        <button
+          type="button"
+          className="sv-btn sv-btn--ghost"
+          onClick={onAutoLayout}
+          title={t('pipeline.autoLayout')}
+        >
+          &#8862; {t('pipeline.autoLayout')}
+        </button>
+      )}
+      {onUndo && (
+        <button
+          type="button"
+          className="sv-btn sv-btn--ghost"
+          onClick={onUndo}
+          disabled={!canUndo}
+          title={t('pipeline.undo')}
+          aria-label={t('pipeline.undo')}
+        >
+          &#8630;
+        </button>
+      )}
+      {onRedo && (
+        <button
+          type="button"
+          className="sv-btn sv-btn--ghost"
+          onClick={onRedo}
+          disabled={!canRedo}
+          title={t('pipeline.redo')}
+          aria-label={t('pipeline.redo')}
+        >
+          &#8631;
+        </button>
+      )}
 
       {/* Actions */}
       <div className="sv-pipeline-toolbar__actions">
