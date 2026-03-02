@@ -340,6 +340,7 @@ describe('NodeConfigPanel', () => {
       type: 'local-source',
       category: 'source',
       labelKey: 'pipeline.nodes.localSource',
+      descriptionKey: 'pipeline.nodes.localSourceDesc',
       icon: 'folder',
       configFields: [
         { key: 'path', labelKey: 'pipeline.config.path', type: 'path', required: true },

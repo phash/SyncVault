@@ -50,7 +50,7 @@ describe('WorkflowWizard', () => {
     render(<WorkflowWizard open={true} onClose={noop} onSave={noop} onOpenEditor={onOpenEditor} />);
     await userEvent.click(screen.getByText('wizard.templateBlank'));
     expect(onOpenEditor).toHaveBeenCalledTimes(1);
-    expect(onOpenEditor.mock.calls[0][0].id).toBe('blank');
+    expect((onOpenEditor.mock.calls[0] as unknown[])[0]).toHaveProperty('id', 'blank');
   });
 
   it('calls onClose when close button clicked', async () => {
