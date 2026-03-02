@@ -17,7 +17,18 @@ import {
   LogLevel,
   TriggerType,
 } from '@syncvault/core';
-import type { Job, Run, SyncProgress, SyncResult, JobTriggerEvent } from '@syncvault/core';
+import type {
+  Job,
+  Run,
+  SyncProgress,
+  SyncResult,
+  JobTriggerEvent,
+  StepStartedEvent,
+  StepProgressEvent,
+  StepCompletedEvent,
+  StepLogEvent,
+  RunSummaryEvent,
+} from '@syncvault/core';
 import type { Repositories } from '../server.js';
 
 // ---------------------------------------------------------------------------
@@ -30,6 +41,11 @@ export interface SyncEngineEvents {
   'job:finished': [{ jobId: string; runId: string; status: RunStatus; result?: SyncResult }];
   'job:error': [{ jobId: string; runId: string; error: string }];
   'service:status': [{ running: boolean; activeJobs: string[] }];
+  'step:started': [StepStartedEvent];
+  'step:progress': [StepProgressEvent];
+  'step:completed': [StepCompletedEvent];
+  'step:log': [StepLogEvent];
+  'run:summary': [RunSummaryEvent];
 }
 
 // ---------------------------------------------------------------------------
@@ -181,6 +197,23 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         { workflowId, runId, event },
         `Workflow "${workflow.name}" ${event.success ? 'completed successfully' : 'finished with errors'}`,
       );
+    });
+
+    // Forward step-level events to WebSocket clients
+    executor.on('step:started', (event: StepStartedEvent) => {
+      this.emit('step:started', event);
+    });
+    executor.on('step:progress', (event: StepProgressEvent) => {
+      this.emit('step:progress', event);
+    });
+    executor.on('step:completed', (event: StepCompletedEvent) => {
+      this.emit('step:completed', event);
+    });
+    executor.on('step:log', (event: StepLogEvent) => {
+      this.emit('step:log', event);
+    });
+    executor.on('run:summary', (event: RunSummaryEvent) => {
+      this.emit('run:summary', event);
     });
 
     void executor.execute(workflow, runId).catch((err: unknown) => {

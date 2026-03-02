@@ -55,6 +55,23 @@ export default function wsRoutes(app: FastifyInstance): void {
     broadcast({ type: 'service:status', payload: status });
   });
 
+  // Forward step-level workflow events
+  syncEngine.on('step:started', (event) => {
+    broadcast({ type: 'step:started', payload: event });
+  });
+  syncEngine.on('step:progress', (event) => {
+    broadcast({ type: 'step:progress', payload: event });
+  });
+  syncEngine.on('step:completed', (event) => {
+    broadcast({ type: 'step:completed', payload: event });
+  });
+  syncEngine.on('step:log', (event) => {
+    broadcast({ type: 'step:log', payload: event });
+  });
+  syncEngine.on('run:summary', (event) => {
+    broadcast({ type: 'run:summary', payload: event });
+  });
+
   // Register WebSocket endpoint
   app.get('/ws', { websocket: true }, (socket: WebSocket) => {
     clients.add(socket);
@@ -62,13 +79,15 @@ export default function wsRoutes(app: FastifyInstance): void {
     app.log.info(`WebSocket client connected (total: ${clients.size})`);
 
     // Send current status on connect
-    socket.send(JSON.stringify({
-      type: 'service:status',
-      payload: {
-        running: true,
-        activeJobs: syncEngine.getRunningJobs(),
-      },
-    }));
+    socket.send(
+      JSON.stringify({
+        type: 'service:status',
+        payload: {
+          running: true,
+          activeJobs: syncEngine.getRunningJobs(),
+        },
+      }),
+    );
 
     socket.on('message', (raw: Buffer) => {
       try {

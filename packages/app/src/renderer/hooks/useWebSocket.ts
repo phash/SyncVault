@@ -6,7 +6,14 @@
 // ---------------------------------------------------------------------------
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { SyncProgress } from '@syncvault/core';
+import type {
+  SyncProgress,
+  StepStartedEvent,
+  StepProgressEvent,
+  StepCompletedEvent,
+  StepLogEvent,
+  RunSummaryEvent,
+} from '@syncvault/core';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -18,7 +25,12 @@ export type ServiceEvent =
   | { type: 'job:finished'; payload: { runId: string; jobId: string; status: string } }
   | { type: 'job:started'; payload: { runId: string; jobId: string } }
   | { type: 'job:error'; payload: { runId: string; jobId: string; message: string } }
-  | { type: 'service:status'; payload: { status: string } };
+  | { type: 'service:status'; payload: { status: string } }
+  | { type: 'step:started'; payload: StepStartedEvent }
+  | { type: 'step:progress'; payload: StepProgressEvent }
+  | { type: 'step:completed'; payload: StepCompletedEvent }
+  | { type: 'step:log'; payload: StepLogEvent }
+  | { type: 'run:summary'; payload: RunSummaryEvent };
 
 export interface UseWebSocketReturn {
   /** Most recently received event (null until first message). */
