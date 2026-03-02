@@ -1108,6 +1108,16 @@
   background: var(--sv-surface-sunken);
 }
 
+.sv-activity-feed__item--clickable {
+  cursor: pointer;
+}
+
+.sv-activity-feed__item--clickable:focus-visible {
+  outline: 2px solid var(--sv-accent, #4a9eff);
+  outline-offset: -2px;
+  border-radius: var(--sv-radius-sm, 4px);
+}
+
 .sv-activity-feed__status {
   display: inline-flex;
   align-items: center;
@@ -2409,6 +2419,8 @@
 
 .sv-pipeline-node--selected {
   border-color: var(--sv-accent);
+  outline: 2px solid var(--sv-border-focus, var(--sv-accent));
+  outline-offset: 2px;
   box-shadow:
     var(--sv-node-shadow, 0 4px 20px rgba(0, 0, 0, 0.4)),
     0 0 0 2px var(--sv-accent);
@@ -2736,6 +2748,22 @@
   outline: 2px solid var(--sv-danger, #ef4444);
   outline-offset: 2px;
   opacity: 1;
+}
+
+/* ── Edge Trigger Icon ── */
+
+.sv-pipeline-edge__trigger-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  font-size: 14px;
+  background: var(--sv-surface-card, #1a1a2e);
+  border: 1px solid var(--sv-accent, #6d28d9);
+  border-radius: 50%;
+  cursor: pointer;
+  user-select: none;
 }
 
 /* ── Delete / generic confirm dialog ── */
@@ -3269,6 +3297,19 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   color: var(--sv-text-muted);
 }
 
+.sv-suggestion-popup__subgroup {
+  margin-bottom: var(--sv-space-1);
+}
+
+.sv-suggestion-popup__subgroup-label {
+  padding: var(--sv-space-1) var(--sv-space-3);
+  font-size: var(--sv-font-size-xs);
+  font-weight: 600;
+  color: var(--sv-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
 .sv-suggestion-popup__empty {
   padding: var(--sv-space-4);
   text-align: center;
@@ -3664,6 +3705,21 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 .sv-dashboard-job__last-run {
   color: var(--sv-text-muted);
   font-size: var(--sv-font-size-sm);
+}
+
+.sv-dashboard-job__badge {
+  display: inline-block;
+  margin-left: var(--sv-space-2, 8px);
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--sv-accent, #4a9eff);
+  background: rgba(74, 158, 255, 0.12);
+  border: 1px solid rgba(74, 158, 255, 0.25);
+  border-radius: var(--sv-radius-sm, 4px);
+  vertical-align: middle;
+  text-transform: uppercase;
 }
 
 /* ==========================================================================

@@ -63,11 +63,21 @@ export interface NodeDefinition {
   configFields: ConfigField[];
   validPredecessors: NodeCategory[];
   validSuccessors: NodeCategory[];
+  /** Group name for organizing in suggestion popup (e.g. 'fileOps', 'transforms', 'flow', 'notify'). */
+  group?: string;
+}
+
+/** Trigger configuration stored on an edge. */
+export interface EdgeTrigger {
+  type: string;
+  cron?: string;
+  debounceMs?: number;
 }
 
 /** Data payload stored on each React Flow edge. */
 export interface PipelineEdgeData extends Record<string, unknown> {
   condition: EdgeCondition;
+  trigger?: EdgeTrigger;
 }
 
 /** Pipeline validation error. */

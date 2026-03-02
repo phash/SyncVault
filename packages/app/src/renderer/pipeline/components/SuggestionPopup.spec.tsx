@@ -39,6 +39,7 @@ const mockAction: NodeDefinition = {
   labelKey: 'pipeline.nodes.filter',
   descriptionKey: 'pipeline.nodes.filterDesc',
   icon: 'filter',
+  group: 'transforms',
   configFields: [],
   validPredecessors: ['source'],
   validSuccessors: ['destination'],

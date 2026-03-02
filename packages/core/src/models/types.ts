@@ -13,6 +13,8 @@ export enum JobType {
 export enum TriggerType {
   Schedule = 'schedule',
   FileWatcher = 'file-watcher',
+  FileAdded = 'file-added',
+  FileDeleted = 'file-deleted',
   DriveConnect = 'drive-connect',
   SystemStart = 'system-start',
   Manual = 'manual',

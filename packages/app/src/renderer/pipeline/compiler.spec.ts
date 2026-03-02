@@ -370,40 +370,19 @@ describe('validatePipeline', () => {
     expect(errors).toEqual([]);
   });
 
-  it('copy-action with destPath counts as terminal — no destination needed', () => {
+  it('copy-action with destination node passes validation', () => {
     const nodes = [
       makeNode('s1', 'source', 'local-source', { path: '/in' }),
-      makeNode('a1', 'action', 'copy-action', { destPath: 'D:\\Backup' }),
+      makeNode('a1', 'action', 'copy-action', {}),
+      makeNode('d1', 'destination', 'local-dest', { path: '/out' }),
     ];
-    const edges = [makeEdge('s1', 'a1')];
+    const edges = [makeEdge('s1', 'a1'), makeEdge('a1', 'd1')];
     const errors = validatePipeline(nodes, edges);
 
     expect(errors.some((e) => e.type === 'no-destination')).toBe(false);
   });
 
-  it('move-action with destPath counts as terminal — no destination needed', () => {
-    const nodes = [
-      makeNode('s1', 'source', 'local-source', { path: '/in' }),
-      makeNode('a1', 'action', 'move-action', { destPath: 'D:\\Moved' }),
-    ];
-    const edges = [makeEdge('s1', 'a1')];
-    const errors = validatePipeline(nodes, edges);
-
-    expect(errors.some((e) => e.type === 'no-destination')).toBe(false);
-  });
-
-  it('pack-action with destPath counts as terminal — no destination needed', () => {
-    const nodes = [
-      makeNode('s1', 'source', 'local-source', { path: '/in' }),
-      makeNode('a1', 'action', 'pack-action', { destPath: 'D:\\Archive.zip' }),
-    ];
-    const edges = [makeEdge('s1', 'a1')];
-    const errors = validatePipeline(nodes, edges);
-
-    expect(errors.some((e) => e.type === 'no-destination')).toBe(false);
-  });
-
-  it('copy-action WITHOUT destPath still requires destination node', () => {
+  it('copy-action WITHOUT destination requires destination node', () => {
     const nodes = [
       makeNode('s1', 'source', 'local-source', { path: '/in' }),
       makeNode('a1', 'action', 'copy-action', {}),

@@ -6,6 +6,7 @@
 import { EventEmitter } from 'node:events';
 import type { FastifyInstance } from 'fastify';
 import cron from 'node-cron';
+import { watch, type FSWatcher } from 'chokidar';
 import {
   JobScheduler,
   FileScanner,
@@ -41,6 +42,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   private diffCalc: DiffCalculator;
   private runningJobs: Map<string, { runId: string; abortController: AbortController }>;
   private workflowCronTasks: Map<string, cron.ScheduledTask[]>;
+  private workflowWatchers: Map<string, FSWatcher[]>;
   private repos: Repositories;
   private stopped: boolean = false;
 
@@ -55,6 +57,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     this.diffCalc = new DiffCalculator();
     this.runningJobs = new Map();
     this.workflowCronTasks = new Map();
+    this.workflowWatchers = new Map();
 
     // Listen for scheduler trigger events
     this.scheduler.on('job:trigger', (event: JobTriggerEvent) => {
@@ -137,29 +140,15 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     this.scheduler.start(enabledJobs);
     this.app.log.info(`Scheduler started with ${enabledJobs.length} enabled jobs`);
 
-    // Schedule enabled workflows with cron triggers
+    // Schedule enabled workflows with all trigger types
     const allWorkflows = this.repos.workflows.findAll();
     let workflowsScheduled = 0;
     for (const workflow of allWorkflows) {
       if (!workflow.enabled) continue;
-      const tasks: cron.ScheduledTask[] = [];
-      for (const trigger of workflow.triggers) {
-        if (trigger.type === TriggerType.Schedule && trigger.cron) {
-          if (!cron.validate(trigger.cron)) continue;
-          const task = cron.schedule(trigger.cron, () => {
-            void this.runWorkflow(workflow.id).catch((err: unknown) => {
-              this.app.log.error({ workflowId: workflow.id, err }, 'Workflow cron trigger error');
-            });
-          });
-          tasks.push(task);
-          workflowsScheduled++;
-        }
-      }
-      if (tasks.length > 0) {
-        this.workflowCronTasks.set(workflow.id, tasks);
-      }
+      this.addWorkflowToScheduler(workflow);
+      workflowsScheduled++;
     }
-    this.app.log.info(`Workflow scheduler started with ${workflowsScheduled} cron trigger(s)`);
+    this.app.log.info(`Workflow scheduler started with ${workflowsScheduled} workflow(s)`);
 
     this.emit('service:status', {
       running: true,
@@ -169,6 +158,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
   /**
    * Run a workflow by ID using WorkflowExecutor. Returns a run ID string.
+   * Note: Workflow runs are tracked via logs only (no FK to jobs table).
    */
   runWorkflow(workflowId: string): Promise<string> {
     const workflow = this.repos.workflows.findById(workflowId);
@@ -181,10 +171,16 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
     const executor = new WorkflowExecutor();
     executor.onProgress((event) => {
-      this.app.log.debug({ event }, 'workflow progress');
+      this.app.log.info(
+        { workflowId, runId, event },
+        `Workflow step ${event.stepId} (${event.stepType}): ${event.status}`,
+      );
     });
     executor.onFinished((event) => {
-      this.app.log.info({ event }, 'workflow finished');
+      this.app.log.info(
+        { workflowId, runId, event },
+        `Workflow "${workflow.name}" ${event.success ? 'completed successfully' : 'finished with errors'}`,
+      );
     });
 
     void executor.execute(workflow).catch((err: unknown) => {
@@ -206,6 +202,12 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       for (const task of tasks) void task.stop();
     }
     this.workflowCronTasks.clear();
+
+    // Close workflow file watchers
+    for (const watchers of this.workflowWatchers.values()) {
+      for (const w of watchers) void w.close();
+    }
+    this.workflowWatchers.clear();
 
     // Cancel all running jobs
     for (const [jobId, entry] of this.runningJobs) {
@@ -240,17 +242,22 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   }
 
   /**
-   * Add a workflow's cron triggers to the scheduler.
+   * Add a workflow's triggers (cron + file-watcher) to the scheduler.
    */
   addWorkflowToScheduler(workflow: {
     id: string;
     enabled: boolean;
-    triggers: Array<{ type: string; cron?: string }>;
+    triggers: Array<{ type: string; cron?: string; debounceMs?: number }>;
+    steps: Array<{ type: string; config: Record<string, unknown> }>;
   }): void {
     if (!workflow.enabled) return;
     const tasks: cron.ScheduledTask[] = [];
+    const watchers: FSWatcher[] = [];
+
     for (const trigger of workflow.triggers) {
-      if ((trigger.type as TriggerType) === TriggerType.Schedule && trigger.cron) {
+      const triggerType = trigger.type as TriggerType;
+
+      if (triggerType === TriggerType.Schedule && trigger.cron) {
         if (!cron.validate(trigger.cron)) continue;
         const task = cron.schedule(trigger.cron, () => {
           void this.runWorkflow(workflow.id).catch((err: unknown) => {
@@ -259,20 +266,73 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         });
         tasks.push(task);
       }
+
+      if (
+        triggerType === TriggerType.FileWatcher ||
+        triggerType === TriggerType.FileAdded ||
+        triggerType === TriggerType.FileDeleted
+      ) {
+        // Find a local source step to determine the watch path
+        const sourceStep = workflow.steps.find(
+          (s) => s.type === 'source' && typeof s.config['path'] === 'string',
+        );
+        const watchPath = sourceStep ? String(sourceStep.config['path']) : '';
+        if (!watchPath) continue;
+
+        const debounceMs = trigger.debounceMs ?? 30_000;
+        const watcher = watch(watchPath, { ignoreInitial: true, persistent: true });
+        let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+        const debouncedRun = (): void => {
+          if (debounceTimer !== null) clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(() => {
+            debounceTimer = null;
+            void this.runWorkflow(workflow.id).catch((err: unknown) => {
+              this.app.log.error({ workflowId: workflow.id, err }, 'Workflow file-watcher trigger error');
+            });
+          }, debounceMs);
+        };
+
+        if (triggerType === TriggerType.FileWatcher) {
+          watcher.on('add', debouncedRun);
+          watcher.on('change', debouncedRun);
+          watcher.on('unlink', debouncedRun);
+        } else if (triggerType === TriggerType.FileAdded) {
+          watcher.on('add', debouncedRun);
+        } else if (triggerType === TriggerType.FileDeleted) {
+          watcher.on('unlink', debouncedRun);
+        }
+
+        watcher.on('error', (err: unknown) => {
+          const message = err instanceof Error ? err.message : String(err);
+          this.app.log.error({ workflowId: workflow.id, error: message }, 'Workflow file watcher error');
+        });
+
+        watchers.push(watcher);
+      }
     }
+
     if (tasks.length > 0) {
       this.workflowCronTasks.set(workflow.id, tasks);
+    }
+    if (watchers.length > 0) {
+      this.workflowWatchers.set(workflow.id, watchers);
     }
   }
 
   /**
-   * Remove a workflow's cron triggers from the scheduler.
+   * Remove a workflow's triggers from the scheduler.
    */
   removeWorkflowFromScheduler(workflowId: string): void {
     const tasks = this.workflowCronTasks.get(workflowId);
     if (tasks) {
       for (const task of tasks) void task.stop();
       this.workflowCronTasks.delete(workflowId);
+    }
+    const watchers = this.workflowWatchers.get(workflowId);
+    if (watchers) {
+      for (const w of watchers) void w.close();
+      this.workflowWatchers.delete(workflowId);
     }
   }
 

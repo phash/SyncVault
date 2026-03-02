@@ -5,7 +5,7 @@
 // ---------------------------------------------------------------------------
 
 import type { Node, Edge } from '@xyflow/react';
-import type { Job, Location, FileFilter, JobOptions, Trigger } from '@syncvault/core';
+import type { Job, Location, FileFilter, JobOptions, Trigger, Workflow } from '@syncvault/core';
 import { JobType, TriggerType, ConflictStrategy } from '@syncvault/core';
 import type { PipelineNodeData, PipelineMetadata, PipelineError, EdgeCondition } from './types.js';
 import type { CreateJobPayload, CreateWorkflowPayload } from '../hooks/useServiceApi.js';
@@ -83,15 +83,6 @@ function buildLocation(nodeType: string, config: Record<string, unknown>): Locat
 
 /** Action types that are always terminal (no output). */
 const ALWAYS_TERMINAL = new Set(['delete-action', 'delete-condition-action']);
-/** Action types that become terminal when a destPath is configured. */
-const DEST_PATH_TERMINAL = new Set(['copy-action', 'move-action', 'pack-action']);
-
-/** Returns true if the node is a terminal action (no downstream node needed). */
-function isTerminalAction(n: Node<PipelineNodeData>): boolean {
-  if (n.data.category !== 'action') return false;
-  if (ALWAYS_TERMINAL.has(n.data.nodeType)) return true;
-  return DEST_PATH_TERMINAL.has(n.data.nodeType) && Boolean(n.data.config?.['destPath']);
-}
 
 /** Validate a pipeline graph, returning errors if any. */
 export function validatePipeline(nodes: Node<PipelineNodeData>[], edges: Edge[]): PipelineError[] {
@@ -100,13 +91,15 @@ export function validatePipeline(nodes: Node<PipelineNodeData>[], edges: Edge[])
   const realNodes = nodes.filter((n) => n.type !== 'addNode');
   const sourceNodes = realNodes.filter((n) => n.data.category === 'source');
   const destNodes = realNodes.filter((n) => n.data.category === 'destination');
-  const terminalActionNodes = realNodes.filter(isTerminalAction);
+  const terminalActionNodes = realNodes.filter(
+    (n) => n.data.category === 'action' && ALWAYS_TERMINAL.has(n.data.nodeType),
+  );
 
   if (sourceNodes.length === 0) {
     errors.push({ type: 'no-source', messageKey: 'pipeline.validation.noSource' });
   }
 
-  // Valid if there is at least one destination OR at least one terminal action node
+  // Valid if there is at least one destination OR at least one always-terminal action
   if (destNodes.length === 0 && terminalActionNodes.length === 0) {
     errors.push({ type: 'no-destination', messageKey: 'pipeline.validation.noDestination' });
   }
@@ -418,6 +411,125 @@ export function decompilePipeline(job: Job): {
   return { nodes, edges, metadata };
 }
 
+// ── Decompile: Workflow → Pipeline ─────────────────────────────────────
+
+/** Map workflow step type back to pipeline node type. */
+function mapStepTypeToNodeType(stepType: string, config: Record<string, unknown>): string {
+  switch (stepType) {
+    case 'source': {
+      const locType = typeof config['type'] === 'string' ? config['type'] : 'local';
+      return `${locType}-source`;
+    }
+    case 'copy':
+      return 'copy-action';
+    case 'move':
+      return 'move-action';
+    case 'delete':
+      return 'delete-action';
+    case 'delete-condition':
+      return 'delete-condition-action';
+    case 'pack':
+      return 'pack-action';
+    case 'compare':
+      return 'compare-action';
+    case 'wait':
+      return 'wait-action';
+    case 'email':
+      return 'email-action';
+    case 'filter':
+      return 'filter';
+    case 'destination': {
+      const locType = typeof config['type'] === 'string' ? config['type'] : 'local';
+      return `${locType}-dest`;
+    }
+    default:
+      return stepType;
+  }
+}
+
+/** Determine the node category from the step type. */
+function stepTypeToCategory(stepType: string): 'source' | 'action' | 'destination' {
+  if (stepType === 'source') return 'source';
+  if (stepType === 'destination') return 'destination';
+  return 'action';
+}
+
+/**
+ * Convert a Workflow into a visual pipeline graph (nodes + edges).
+ * Used when editing an existing workflow in the pipeline editor.
+ */
+export function decompileWorkflow(workflow: Workflow): {
+  nodes: Node<PipelineNodeData>[];
+  edges: Edge[];
+  metadata: PipelineMetadata;
+} {
+  const nodes: Node<PipelineNodeData>[] = [];
+  const edges: Edge[] = [];
+
+  // Topological sort for X positions
+  const incomingSet = new Set(workflow.edges.map((e) => e.to));
+  const rootIds = workflow.steps.filter((s) => !incomingSet.has(s.id)).map((s) => s.id);
+
+  // BFS to assign levels (X positions)
+  const levelMap = new Map<string, number>();
+  const queue = rootIds.map((id) => ({ id, level: 0 }));
+  while (queue.length > 0) {
+    const { id, level } = queue.shift()!;
+    if (levelMap.has(id)) continue;
+    levelMap.set(id, level);
+    for (const edge of workflow.edges) {
+      if (edge.from === id && !levelMap.has(edge.to)) {
+        queue.push({ id: edge.to, level: level + 1 });
+      }
+    }
+  }
+
+  // Build nodes
+  for (const step of workflow.steps) {
+    const nodeType = mapStepTypeToNodeType(step.type, step.config);
+    const category = stepTypeToCategory(step.type);
+    const def = getNodeDefinition(nodeType);
+    const level = levelMap.get(step.id) ?? 0;
+
+    nodes.push({
+      id: step.id,
+      type: 'pipelineNode',
+      position: { x: NODE_START_X + NODE_SPACING_X * level, y: NODE_Y },
+      data: {
+        category,
+        nodeType,
+        label: def?.labelKey ?? `pipeline.nodes.${step.type}`,
+        icon: def?.icon ?? 'folder',
+        config: step.config,
+        isConfigured: true,
+      },
+    });
+  }
+
+  // Build edges
+  for (const wfEdge of workflow.edges) {
+    edges.push({
+      id: wfEdge.id,
+      source: wfEdge.from,
+      target: wfEdge.to,
+      type: 'pipelineEdge',
+      data: { condition: wfEdge.condition ?? 'always' },
+    });
+  }
+
+  const metadata: PipelineMetadata = {
+    name: workflow.name,
+    description: workflow.description,
+    triggers: workflow.triggers.map((t) => ({
+      type: t.type,
+      cron: t.cron,
+      debounceMs: t.debounceMs,
+    })),
+  };
+
+  return { nodes, edges, metadata };
+}
+
 // ── Compile: Pipeline → Workflow ───────────────────────────────────────────
 
 /**
@@ -446,20 +558,38 @@ export function compileWorkflow(
 
   const workflowEdges = edges
     .filter((e) => !e.target.startsWith('add-node'))
-    .map((e) => ({
-      id: e.id,
-      from: e.source,
-      to: e.target,
-      condition: (typeof e.data?.['condition'] === 'string'
+    .map((e) => {
+      const condition = (typeof e.data?.['condition'] === 'string'
         ? e.data['condition']
-        : 'always') as EdgeCondition,
-    }));
+        : 'always') as EdgeCondition;
 
+      const edgeTrigger = e.data?.['trigger'] as Record<string, unknown> | undefined;
+      const trigger =
+        edgeTrigger && typeof edgeTrigger === 'object' && edgeTrigger['type']
+          ? (edgeTrigger as { type: string; cron?: string; debounceMs?: number })
+          : undefined;
+
+      return { id: e.id, from: e.source, to: e.target, condition, ...(trigger ? { trigger } : {}) };
+    });
+
+  // Collect triggers: from metadata (global) + edge triggers
   const triggers: Trigger[] = metadata.triggers.map((t) => ({
     type: t.type as TriggerType,
     cron: t.cron,
     debounceMs: t.debounceMs,
   }));
+
+  // Also include edge triggers in the workflow-level triggers list
+  for (const e of edges) {
+    const edgeTrigger = e.data?.['trigger'] as Record<string, unknown> | undefined;
+    if (edgeTrigger && typeof edgeTrigger === 'object' && edgeTrigger['type']) {
+      triggers.push({
+        type: edgeTrigger['type'] as TriggerType,
+        cron: typeof edgeTrigger['cron'] === 'string' ? edgeTrigger['cron'] : undefined,
+        debounceMs: typeof edgeTrigger['debounceMs'] === 'number' ? edgeTrigger['debounceMs'] : undefined,
+      });
+    }
+  }
 
   if (triggers.length === 0) {
     triggers.push({ type: TriggerType.Manual });
@@ -489,6 +619,8 @@ function mapNodeTypeToStepType(nodeType: string): string {
     'delete-condition-action': 'delete-condition',
     'pack-action': 'pack',
     'compare-action': 'compare',
+    'wait-action': 'wait',
+    'email-action': 'email',
     'local-dest': 'destination',
     'ftp-dest': 'destination',
     'sftp-dest': 'destination',

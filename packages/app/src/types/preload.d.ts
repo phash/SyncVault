@@ -27,6 +27,10 @@ export interface SyncVaultAPI {
   };
   app: {
     getVersion: () => Promise<string>;
+    getDocsPath: () => Promise<string>;
+  };
+  shell: {
+    openExternal: (url: string) => Promise<void>;
   };
   dialog: {
     openDirectory: () => Promise<string | null>;

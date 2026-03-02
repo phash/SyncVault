@@ -4,7 +4,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { Job, Run } from '@syncvault/core';
+import type { Job, Run, Workflow } from '@syncvault/core';
 import { RunStatus, TriggerType } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useWebSocket } from '../hooks/useWebSocket.js';
@@ -70,6 +70,7 @@ export function DashboardPage(): React.JSX.Element {
   const { navigate } = useNavigation();
 
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -78,12 +79,14 @@ export function DashboardPage(): React.JSX.Element {
     setLoading(true);
     setError(null);
     try {
-      const [fetchedJobs, fetchedRuns] = await Promise.all([
+      const [fetchedJobs, fetchedRuns, fetchedWorkflows] = await Promise.all([
         api.fetchJobs(),
         api.fetchRuns({ limit: 10 }),
+        api.fetchWorkflows(),
       ]);
       setJobs(fetchedJobs);
       setRuns(fetchedRuns);
+      setWorkflows(fetchedWorkflows);
     } catch {
       setError(t('common.serviceUnavailable'));
     } finally {
@@ -101,8 +104,8 @@ export function DashboardPage(): React.JSX.Element {
     }
   }, [lastEvent, loadData]);
 
-  // Derived stats
-  const activeJobs = jobs.filter((j) => j.enabled).length;
+  // Derived stats (jobs + workflows)
+  const activeJobs = jobs.filter((j) => j.enabled).length + workflows.filter((w) => w.enabled).length;
   const lastRun = runs.length > 0 ? runs[0] : null;
   const errorsToday = runs.filter((r) => {
     const today = new Date();
@@ -112,9 +115,13 @@ export function DashboardPage(): React.JSX.Element {
   const totalFilesSynced = runs.reduce((sum, r) => sum + r.filesCopied, 0);
 
   const handleQuickRun = useCallback(
-    async (jobId: string) => {
+    async (id: string, isWorkflow: boolean) => {
       try {
-        await api.runJob(jobId);
+        if (isWorkflow) {
+          await api.runWorkflow(id);
+        } else {
+          await api.runJob(id);
+        }
       } catch {
         // TODO: toast notification
       }
@@ -184,13 +191,9 @@ export function DashboardPage(): React.JSX.Element {
           </div>
           <ul className="sv-running-jobs" aria-label={t('dashboard.runningJobs')}>
             {Array.from(jobProgress.values()).map((progress) => {
-              const job = runs
-                .map((r) => jobs.find((j) => j.id === r.jobId))
-                .find((j) => j !== undefined);
-              const jobName = runs.find((r) => r.id === progress.runId)
-                ? (jobs.find((j) => j.id === runs.find((r) => r.id === progress.runId)?.jobId)
-                    ?.name ?? t('common.unknown'))
-                : (job?.name ?? t('common.unknown'));
+              const run = runs.find((r) => r.id === progress.runId);
+              const job = run ? jobs.find((j) => j.id === run.jobId) : undefined;
+              const name = job?.name ?? t('common.unknown');
               const pct =
                 progress.filesTotal > 0
                   ? Math.round((progress.filesCopied / progress.filesTotal) * 100)
@@ -200,7 +203,7 @@ export function DashboardPage(): React.JSX.Element {
               return (
                 <li key={progress.runId} className="sv-running-job">
                   <div className="sv-running-job__header">
-                    <span className="sv-running-job__name">{jobName}</span>
+                    <span className="sv-running-job__name">{name}</span>
                     <span className="sv-running-job__pct">{pct}%</span>
                   </div>
                   <div
@@ -209,7 +212,7 @@ export function DashboardPage(): React.JSX.Element {
                     aria-valuenow={pct}
                     aria-valuemin={0}
                     aria-valuemax={100}
-                    aria-label={`${jobName}: ${pct}%`}
+                    aria-label={`${name}: ${pct}%`}
                   >
                     <div className="sv-running-job__bar-fill" style={{ width: `${pct}%` }} />
                   </div>
@@ -227,14 +230,7 @@ export function DashboardPage(): React.JSX.Element {
                     </div>
                   )}
                   {/* Mini pipeline visualization */}
-                  {(() => {
-                    const runForProgress = runs.find((r) => r.id === progress.runId);
-                    const progressJobId = runForProgress?.jobId;
-                    if (progressJobId) {
-                      return <MiniPipelineView jobId={progressJobId} progress={progress} />;
-                    }
-                    return null;
-                  })()}
+                  {job && <MiniPipelineView jobId={job.id} progress={progress} />}
                 </li>
               );
             })}
@@ -367,10 +363,24 @@ export function DashboardPage(): React.JSX.Element {
                 const job = jobs.find((j) => j.id === run.jobId);
                 const { text, className } = statusLabel(run.status);
                 return (
-                  <li key={run.id} className="sv-activity-feed__item">
+                  {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-to-interactive-role -- li acts as clickable list entry with full keyboard support */}
+                  <li
+                    key={run.id}
+                    className="sv-activity-feed__item sv-activity-feed__item--clickable"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => navigate('logs')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        navigate('logs');
+                      }
+                    }}
+                    aria-label={`${job?.name ?? t('common.unknown')} — ${text}`}
+                  >
                     <span
                       className={`sv-activity-feed__status ${className}`}
-                      aria-label={run.status}
+                      aria-hidden="true"
                     >
                       <span
                         className={`sv-status-dot__indicator ${statusDotClass(run.status)}`}
@@ -406,7 +416,7 @@ export function DashboardPage(): React.JSX.Element {
         </div>
       </div>
 
-      {/* ── Jobs ────────────────────────────────────────────── */}
+      {/* ── Jobs & Workflows ────────────────────────────────── */}
       <div className="sv-section-card">
         <div className="sv-section-card__header">
           <h3 className="sv-section-card__title">{t('dashboard.jobs')}</h3>
@@ -418,7 +428,7 @@ export function DashboardPage(): React.JSX.Element {
             {t('dashboard.allJobs')}
           </button>
         </div>
-        {jobs.length === 0 ? (
+        {jobs.length === 0 && workflows.length === 0 ? (
           <EmptyState
             icon={'\uD83D\uDCC1'}
             title={t('emptyStates.noJobsTitle')}
@@ -469,8 +479,50 @@ export function DashboardPage(): React.JSX.Element {
                     type="button"
                     className="sv-btn sv-btn--primary sv-btn--sm"
                     aria-label={`${t('dashboard.runNow')}: ${job.name}`}
-                    onClick={() => void handleQuickRun(job.id)}
+                    onClick={() => void handleQuickRun(job.id, false)}
                     disabled={isRunning || !job.enabled}
+                  >
+                    {t('dashboard.runNow')}
+                  </button>
+                </li>
+              );
+            })}
+            {workflows.map((wf) => {
+              // Schedule label from first schedule trigger
+              const scheduleTrigger = wf.triggers.find(
+                (tr) => tr.type === TriggerType.Schedule && (tr as { cron?: string }).cron,
+              );
+              const cronStr = (scheduleTrigger as { cron?: string } | undefined)?.cron;
+              const scheduleConfig = cronStr ? parseCron(cronStr) : null;
+              const scheduleLabel = scheduleConfig
+                ? describeSchedule(scheduleConfig, t)
+                : (cronStr ?? '\u2014');
+
+              return (
+                <li key={wf.id} className="sv-dashboard-job">
+                  <span
+                    className="sv-status-dot__indicator sv-status-dot--idle"
+                    aria-hidden="true"
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: '50%',
+                      display: 'inline-block',
+                      flexShrink: 0,
+                    }}
+                  />
+                  <span className="sv-dashboard-job__name">
+                    {wf.name}
+                    <span className="sv-dashboard-job__badge">{t('jobs.workflow')}</span>
+                  </span>
+                  <span className="sv-dashboard-job__schedule">{scheduleLabel}</span>
+                  <span className="sv-dashboard-job__last-run">{'\u2014'}</span>
+                  <button
+                    type="button"
+                    className="sv-btn sv-btn--primary sv-btn--sm"
+                    aria-label={`${t('dashboard.runNow')}: ${wf.name}`}
+                    onClick={() => void handleQuickRun(wf.id, true)}
+                    disabled={!wf.enabled}
                   >
                     {t('dashboard.runNow')}
                   </button>
@@ -484,8 +536,8 @@ export function DashboardPage(): React.JSX.Element {
       {/* ── Log Console ──────────────────────────────────────── */}
       <LogConsole lastEvent={lastEvent} jobs={jobs} />
 
-      {/* Onboarding CTA when no jobs exist */}
-      {jobs.length === 0 && (
+      {/* Onboarding CTA when no jobs or workflows exist */}
+      {jobs.length === 0 && workflows.length === 0 && (
         <EmptyState
           icon={'\uD83D\uDE80'}
           title={t('emptyStates.onboardingTitle')}

@@ -8,6 +8,12 @@
 import React, { useState } from 'react';
 import { BaseEdge, EdgeLabelRenderer, getSmoothStepPath, useReactFlow } from '@xyflow/react';
 import type { EdgeProps } from '@xyflow/react';
+import type { EdgeTrigger } from '../types.js';
+
+/** Context for edge trigger clicks — provided by PipelineEditorPage. */
+export interface PipelineEdgeContextValue {
+  onEdgeTriggerClick?: (edgeId: string) => void;
+}
 
 export function PipelineEdge({
   id,
@@ -34,6 +40,7 @@ export function PipelineEdge({
   });
 
   const condition = data?.['condition'] as string | undefined;
+  const trigger = data?.['trigger'] as EdgeTrigger | undefined;
 
   // Color-code edges by condition
   const strokeColor =
@@ -43,6 +50,19 @@ export function PipelineEdge({
     e.stopPropagation();
     void deleteElements({ edges: [{ id }] });
   };
+
+  // Trigger icon label
+  const triggerLabel = trigger
+    ? trigger.type === 'schedule'
+      ? '⏱'
+      : trigger.type === 'file-watcher'
+        ? '⚡'
+        : trigger.type === 'file-added'
+          ? '📥'
+          : trigger.type === 'file-deleted'
+            ? '🗑'
+            : '⏱'
+    : null;
 
   return (
     <>
@@ -84,6 +104,24 @@ export function PipelineEdge({
             aria-label={condition === 'on-success' ? 'On success' : 'On failure'}
           >
             {condition === 'on-success' ? '✓' : '✗'}
+          </span>
+        </foreignObject>
+      )}
+      {/* Trigger icon on edge */}
+      {triggerLabel && (
+        <foreignObject
+          x={labelX - 12}
+          y={labelY - 28}
+          width={24}
+          height={24}
+          style={{ overflow: 'visible' }}
+        >
+          <span
+            className="sv-pipeline-edge__trigger-icon"
+            title={trigger?.type ?? 'Trigger'}
+            aria-label={`Trigger: ${trigger?.type ?? ''}`}
+          >
+            {triggerLabel}
           </span>
         </foreignObject>
       )}

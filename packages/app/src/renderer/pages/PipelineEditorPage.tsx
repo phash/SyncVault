@@ -19,7 +19,7 @@ import {
 import type { Node, Edge, Connection, NodeTypes, EdgeTypes } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { useTranslation } from 'react-i18next';
-import type { Job } from '@syncvault/core';
+import type { Job, Workflow } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import {
@@ -37,6 +37,7 @@ import {
   compilePipeline,
   compileWorkflow,
   decompilePipeline,
+  decompileWorkflow,
   validatePipeline,
 } from '../pipeline/compiler.js';
 import type {
@@ -44,6 +45,7 @@ import type {
   NodeDefinition,
   NodeCategory,
   PipelineMetadata,
+  EdgeTrigger,
 } from '../pipeline/types.js';
 
 // ── Constants ──────────────────────────────────────────────────────────────
@@ -84,7 +86,10 @@ function PipelineEditorInner(): React.JSX.Element {
   const { params, navigate } = useNavigation();
   const { fitView } = useReactFlow();
   const jobId = params['jobId'];
-  const isEditing = Boolean(jobId);
+  const workflowId = params['workflowId'];
+  const editId = jobId ?? workflowId;
+  const isEditing = Boolean(editId);
+  const isWorkflowEdit = Boolean(workflowId);
 
   // State
   const [nodes, setNodes, onNodesChange] = useNodesState([] as Node[]);
@@ -113,18 +118,27 @@ function PipelineEditorInner(): React.JSX.Element {
   /** Whether the name field should be shown as invalid (set after a failed save attempt). */
   const [nameErrorVisible, setNameErrorVisible] = useState(false);
 
-  // Load existing job for editing
+  // Load existing job or workflow for editing
   useEffect(() => {
-    if (!jobId) return;
+    if (!editId) return;
 
     let cancelled = false;
     setIsLoading(true);
 
-    api
-      .fetchJob(jobId)
-      .then((job: Job) => {
-        if (cancelled) return;
-        const { nodes: pNodes, edges: pEdges, metadata: pMeta } = decompilePipeline(job);
+    const loadPromise = isWorkflowEdit
+      ? api.fetchWorkflow(editId).then((workflow: Workflow) => {
+          if (cancelled) return;
+          return decompileWorkflow(workflow);
+        })
+      : api.fetchJob(editId).then((job: Job) => {
+          if (cancelled) return;
+          return decompilePipeline(job);
+        });
+
+    loadPromise
+      .then((result) => {
+        if (cancelled || !result) return;
+        const { nodes: pNodes, edges: pEdges, metadata: pMeta } = result;
 
         // Add the "add node" button at the end
         const addNodeId = 'add-node';
@@ -149,7 +163,7 @@ function PipelineEditorInner(): React.JSX.Element {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [jobId]);
+  }, [editId]);
 
   // Set up empty canvas for new job
   useEffect(() => {
@@ -379,17 +393,17 @@ function PipelineEditorInner(): React.JSX.Element {
 
     setIsSaving(true);
     try {
-      if (useWorkflowApi) {
+      if (useWorkflowApi || isWorkflowEdit) {
         const wfPayload = compileWorkflow(realNodes, edges, metadata);
-        if (isEditing && jobId) {
-          await api.updateWorkflow(jobId, wfPayload);
+        if (isEditing && editId) {
+          await api.updateWorkflow(editId, wfPayload);
         } else {
           await api.createWorkflow(wfPayload);
         }
       } else {
         const payload = compilePipeline(realNodes, edges, metadata);
-        if (isEditing && jobId) {
-          await api.updateJob(jobId, payload);
+        if (isEditing && editId) {
+          await api.updateJob(editId, payload);
         } else {
           await api.createJob(payload);
         }
@@ -401,7 +415,7 @@ function PipelineEditorInner(): React.JSX.Element {
     } finally {
       setIsSaving(false);
     }
-  }, [nodes, edges, metadata, isEditing, jobId, api, navigate]);
+  }, [nodes, edges, metadata, isEditing, isWorkflowEdit, editId, api, navigate]);
 
   const handleCancel = useCallback(() => {
     navigate('jobs');
@@ -415,13 +429,17 @@ function PipelineEditorInner(): React.JSX.Element {
   );
 
   const handleRun = useCallback(async () => {
-    if (!jobId) return;
+    if (!editId) return;
     try {
-      await api.runJob(jobId);
+      if (isWorkflowEdit) {
+        await api.runWorkflow(editId);
+      } else {
+        await api.runJob(editId);
+      }
     } catch {
       // ignore
     }
-  }, [jobId, api]);
+  }, [editId, isWorkflowEdit, api]);
 
   // Discard a pending node when the user cancels the config panel
   const handleNodeConfigCancel = useCallback(() => {
@@ -625,7 +643,7 @@ function PipelineEditorInner(): React.JSX.Element {
         />
       )}
 
-      {/* Edge condition selector */}
+      {/* Edge condition + trigger selector */}
       {selectedEdgeId && (
         <div
           className="sv-edge-condition-selector"
@@ -653,6 +671,49 @@ function PipelineEditorInner(): React.JSX.Element {
                 {cond === 'on-failure' && `✗ ${t('pipeline.config.edgeConditionOnFailure')}`}
               </button>
             ))}
+
+            {/* Edge trigger section */}
+            <hr style={{ border: 'none', borderTop: '1px solid var(--sv-border-subtle)', margin: '8px 0' }} />
+            <p className="sv-edge-condition-selector__title">
+              {t('trigger.title')}
+            </p>
+            {(() => {
+              const selectedEdge = edges.find((e) => e.id === selectedEdgeId);
+              const currentTrigger = selectedEdge?.data?.['trigger'] as EdgeTrigger | undefined;
+              return (
+                <>
+                  {[
+                    { type: '', label: t('trigger.noTriggerOnEdge', 'Kein Trigger') },
+                    { type: 'manual', label: t('trigger.manual') },
+                    { type: 'schedule', label: t('trigger.schedule') },
+                    { type: 'file-watcher', label: t('trigger.file-watcher') },
+                  ].map((opt) => (
+                    <button
+                      key={opt.type}
+                      type="button"
+                      className={`sv-btn sv-btn--ghost sv-edge-condition-selector__option${currentTrigger?.type === opt.type || (!currentTrigger && opt.type === '') ? ' sv-edge-condition-selector__option--active' : ''}`}
+                      onClick={() => {
+                        setEdges((eds) =>
+                          eds.map((e) => {
+                            if (e.id !== selectedEdgeId) return e;
+                            const data = { ...((e.data as Record<string, unknown>) ?? {}) };
+                            if (opt.type === '') {
+                              delete data['trigger'];
+                            } else {
+                              data['trigger'] = { type: opt.type, cron: opt.type === 'schedule' ? '0 2 * * *' : undefined };
+                            }
+                            return { ...e, data };
+                          }),
+                        );
+                        setIsDirty(true);
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </>
+              );
+            })()}
           </div>
         </div>
       )}

@@ -5,7 +5,7 @@
 // connection handles, and configuration status badge.
 // ---------------------------------------------------------------------------
 
-import React, { createContext, memo, useContext } from 'react';
+import React, { createContext, memo, useContext, useEffect, useRef } from 'react';
 import { Handle, Position } from '@xyflow/react';
 import type { NodeProps } from '@xyflow/react';
 import { useTranslation } from 'react-i18next';
@@ -164,6 +164,20 @@ export function NodeIcon({ name }: { name: string }): React.JSX.Element {
           />
         </svg>
       );
+    case 'clock':
+      return (
+        <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <circle cx="10" cy="10" r="7" stroke="currentColor" strokeWidth="1.5" />
+          <path d="M10 6v4l3 2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case 'email':
+      return (
+        <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <rect x="2" y="4" width="16" height="12" rx="1.5" stroke="currentColor" strokeWidth="1.5" />
+          <path d="M2 6l8 5 8-5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
     default:
       return (
         <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -200,26 +214,29 @@ function categoryClass(category: string): string {
   }
 }
 
-// Terminal node type sets (mirrors compiler.ts logic)
+// Terminal node type sets (only always-terminal actions — no more destPath terminal)
 const ALWAYS_TERMINAL = new Set(['delete-action', 'delete-condition-action']);
-const DEST_PATH_TERMINAL = new Set(['copy-action', 'move-action', 'pack-action']);
 
 function PipelineNodeComponent({ id, data, selected }: NodeProps): React.JSX.Element {
   const { t } = useTranslation();
   const { onDeleteNode, unconnectedNodeIds } = useContext(PipelineEditorContext);
+  const nodeRef = useRef<HTMLDivElement>(null);
   const nodeData = data as unknown as PipelineNodeData;
   const { category, label, icon, isConfigured } = nodeData;
   const isUnconnected = unconnectedNodeIds.has(id);
 
-  const isTerminal =
-    category === 'action' &&
-    (ALWAYS_TERMINAL.has(nodeData.nodeType) ||
-      (DEST_PATH_TERMINAL.has(nodeData.nodeType) &&
-        isConfigured &&
-        Boolean(nodeData.config?.['destPath'])));
+  const isTerminal = category === 'action' && ALWAYS_TERMINAL.has(nodeData.nodeType);
+
+  // Focus the DOM element when selected so focus-visible outline appears
+  useEffect(() => {
+    if (selected) {
+      nodeRef.current?.focus();
+    }
+  }, [selected]);
 
   return (
     <div
+      ref={nodeRef}
       className={`sv-pipeline-node ${categoryClass(category)}${selected ? ' sv-pipeline-node--selected' : ''}${isUnconnected ? ' sv-pipeline-node--unconnected' : ''}`}
       role="button"
       tabIndex={0}
@@ -298,13 +315,8 @@ function PipelineNodeComponent({ id, data, selected }: NodeProps): React.JSX.Ele
         </div>
       )}
 
-      {/* Output handle (not on destination nodes, and not on terminal actions with destPath) */}
-      {category !== 'destination' &&
-        !(
-          ['copy-action', 'move-action', 'pack-action'].includes(nodeData.nodeType) &&
-          isConfigured &&
-          Boolean(nodeData.config?.['destPath'])
-        ) && (
+      {/* Output handle (not on destination nodes, not on always-terminal actions) */}
+      {category !== 'destination' && !isTerminal && (
           <Handle
             type="source"
             position={Position.Right}

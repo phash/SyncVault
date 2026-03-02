@@ -282,13 +282,15 @@ export function JobsPage(): React.JSX.Element {
         case 'Enter': {
           e.preventDefault();
           const item = filteredJobs[focusedRow];
-          if (item?._job) navigate('job-editor', { jobId: item.id });
+          if (item?._workflow) navigate('job-editor', { workflowId: item.id });
+          else if (item?._job) navigate('job-editor', { jobId: item.id });
           break;
         }
         case 'Delete': {
           e.preventDefault();
           const item = filteredJobs[focusedRow];
           if (item?._job) void handleDelete(item._job);
+          else if (item?._workflow) void handleDeleteWorkflow(item._workflow);
           break;
         }
       }
@@ -313,6 +315,20 @@ export function JobsPage(): React.JSX.Element {
       try {
         await api.deleteJob(job.id);
         setJobs((prev) => prev.filter((j) => j.id !== job.id));
+      } catch {
+        // TODO: show toast via design system
+      }
+    },
+    [api, t],
+  );
+
+  const handleDeleteWorkflow = useCallback(
+    async (workflow: Workflow) => {
+      const confirmed = window.confirm(t('jobs.confirmDelete', { name: workflow.name }));
+      if (!confirmed) return;
+      try {
+        await api.deleteWorkflow(workflow.id);
+        setWorkflows((prev) => prev.filter((w) => w.id !== workflow.id));
       } catch {
         // TODO: show toast via design system
       }
@@ -525,34 +541,35 @@ export function JobsPage(): React.JSX.Element {
                       >
                         {'\u25B6'}
                       </button>
-                      {!isWorkflow && (
-                        <button
-                          type="button"
-                          className="sv-btn sv-btn--icon"
-                          aria-label={`${t('jobs.edit')}: ${job.name}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
+                      <button
+                        type="button"
+                        className="sv-btn sv-btn--icon"
+                        aria-label={`${t('jobs.edit')}: ${job.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (isWorkflow) {
+                            navigate('job-editor', { workflowId: job.id });
+                          } else {
                             navigate('job-editor', { jobId: job.id });
-                          }}
-                          title={t('jobs.edit')}
-                        >
-                          {'\u270E'}
-                        </button>
-                      )}
-                      {!isWorkflow && (
-                        <button
-                          type="button"
-                          className="sv-btn sv-btn--icon sv-btn--danger"
-                          aria-label={`${t('jobs.delete')}: ${job.name}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (job._job) void handleDelete(job._job);
-                          }}
-                          title={t('jobs.delete')}
-                        >
-                          {'\u2717'}
-                        </button>
-                      )}
+                          }
+                        }}
+                        title={t('jobs.edit')}
+                      >
+                        {'\u270E'}
+                      </button>
+                      <button
+                        type="button"
+                        className="sv-btn sv-btn--icon sv-btn--danger"
+                        aria-label={`${t('jobs.delete')}: ${job.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (job._job) void handleDelete(job._job);
+                          else if (job._workflow) void handleDeleteWorkflow(job._workflow);
+                        }}
+                        title={t('jobs.delete')}
+                      >
+                        {'\u2717'}
+                      </button>
                     </td>
                   </tr>
                 );

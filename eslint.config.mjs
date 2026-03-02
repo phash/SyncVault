@@ -6,7 +6,7 @@ import reactHooks from 'eslint-plugin-react-hooks';
 export default tseslint.config(
   // Global ignores
   {
-    ignores: ['**/dist/**', '**/node_modules/**', '**/coverage/**', '**/*.js', '**/*.mjs', '**/scripts/**', 'showcase/**', '**/vite.config.ts'],
+    ignores: ['**/dist/**', '**/node_modules/**', '**/coverage/**', '**/*.js', '**/*.mjs', '**/scripts/**', 'showcase/**', '**/vite.config.ts', '**/e2e/**'],
   },
 
   // Base config for all TS files

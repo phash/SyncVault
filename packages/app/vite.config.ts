@@ -4,6 +4,7 @@ import path from 'node:path';
 
 export default defineConfig({
   root: __dirname,
+  base: './',
   plugins: [tailwindcss()],
   server: {
     port: 5173,

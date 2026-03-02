@@ -1,0 +1,140 @@
+// ---------------------------------------------------------------------------
+// SyncVault — HelpPage unit tests
+// ---------------------------------------------------------------------------
+
+import React from 'react';
+import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi, beforeAll } from 'vitest';
+import { I18nextProvider } from 'react-i18next';
+import i18n from '../i18n/index.js';
+import { NavigationProvider } from '../context/NavigationContext.js';
+import { HelpPage } from './HelpPage.js';
+
+// ---------------------------------------------------------------------------
+// Mocks
+// ---------------------------------------------------------------------------
+
+// Mock Vite ?url imports (placeholder PNGs)
+vi.mock('../../../docs/manual/screenshots/screen-01-dashboard.png?url', () => ({
+  default: 'screen-01-dashboard.png',
+}));
+vi.mock('../../../docs/manual/screenshots/screen-02-jobs.png?url', () => ({
+  default: 'screen-02-jobs.png',
+}));
+vi.mock('../../../docs/manual/screenshots/screen-03-pipeline-empty.png?url', () => ({
+  default: 'screen-03-pipeline-empty.png',
+}));
+vi.mock('../../../docs/manual/screenshots/screen-04-pipeline-node.png?url', () => ({
+  default: 'screen-04-pipeline-node.png',
+}));
+vi.mock('../../../docs/manual/screenshots/screen-05-pipeline-save.png?url', () => ({
+  default: 'screen-05-pipeline-save.png',
+}));
+vi.mock('../../../docs/manual/screenshots/screen-06-logs.png?url', () => ({
+  default: 'screen-06-logs.png',
+}));
+vi.mock('../../../docs/manual/screenshots/screen-07-settings.png?url', () => ({
+  default: 'screen-07-settings.png',
+}));
+vi.mock('../../../docs/manual/screenshots/screen-08-photo-sync.png?url', () => ({
+  default: 'screen-08-photo-sync.png',
+}));
+vi.mock('../../../docs/manual/screenshots/screen-09-ai-chat.png?url', () => ({
+  default: 'screen-09-ai-chat.png',
+}));
+
+// Mock Electron IPC bridge
+beforeAll(() => {
+  Object.defineProperty(window, 'syncvault', {
+    value: {
+      app: {
+        getVersion: vi.fn().mockResolvedValue('1.0.0'),
+        getDocsPath: vi.fn().mockResolvedValue('file:///docs/manual/index.html'),
+      },
+      shell: {
+        openExternal: vi.fn().mockResolvedValue(undefined),
+      },
+    },
+    writable: true,
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Test wrapper
+// ---------------------------------------------------------------------------
+
+function renderHelp() {
+  return render(
+    <I18nextProvider i18n={i18n}>
+      <NavigationProvider>
+        <HelpPage />
+      </NavigationProvider>
+    </I18nextProvider>,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+describe('HelpPage', () => {
+  it('renders the page container with correct testid', () => {
+    renderHelp();
+    expect(screen.getByTestId('page-help')).toBeInTheDocument();
+  });
+
+  it('renders h2 with the help title', () => {
+    renderHelp();
+    // Default locale is German → "Benutzerhandbuch"
+    const heading = screen.getByRole('heading', { level: 2, name: /benutzerhandbuch/i });
+    expect(heading).toBeInTheDocument();
+  });
+
+  it('renders "Open in Browser" button', () => {
+    renderHelp();
+    expect(screen.getByTestId('help-open-browser')).toBeInTheDocument();
+  });
+
+  it('renders TOC nav with aria-label', () => {
+    renderHelp();
+    // Default locale is German → "Inhaltsverzeichnis"
+    const nav = screen.getByRole('navigation', { name: /inhaltsverzeichnis/i });
+    expect(nav).toBeInTheDocument();
+  });
+
+  it('renders all section headings', () => {
+    renderHelp();
+    // Default locale is German
+    const expectedSections = [
+      /einführung/i,
+      /dashboard/i,
+      /jobs verwalten/i,
+      /einen job erstellen/i,
+      /pipeline-editor/i,
+      /verlauf/i,
+      /einstellungen/i,
+      /foto-synchronisierung/i,
+      /ki-job-assistent/i,
+      /tastaturkürzel/i,
+    ];
+    for (const name of expectedSections) {
+      expect(screen.getByRole('heading', { name })).toBeInTheDocument();
+    }
+  });
+
+  it('all screenshots have non-empty alt attributes', () => {
+    renderHelp();
+    const images = screen.getAllByRole('img');
+    expect(images.length).toBeGreaterThan(0);
+    for (const img of images) {
+      expect(img).toHaveAttribute('alt');
+      expect(img.getAttribute('alt')).not.toBe('');
+    }
+  });
+
+  it('renders keyboard shortcuts table', () => {
+    renderHelp();
+    const table = screen.getByRole('table', { name: /keyboard shortcuts/i });
+    expect(table).toBeInTheDocument();
+  });
+});

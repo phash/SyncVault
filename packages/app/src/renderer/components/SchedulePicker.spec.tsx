@@ -96,7 +96,7 @@ describe('SchedulePicker', () => {
   });
 
   it('shows raw input fallback for complex cron expressions', () => {
-    renderPicker('*/5 * * * *');
+    renderPicker('5,10,15 * * * *');
     expect(screen.getByTestId('schedule-raw-input')).toBeInTheDocument();
     expect(screen.getByTestId('complex-cron-hint')).toBeInTheDocument();
   });
@@ -119,7 +119,7 @@ describe('SchedulePicker', () => {
 
   it('calls onChange with raw cron value in advanced mode', () => {
     const onChange = vi.fn();
-    renderPicker('*/5 * * * *', onChange);
+    renderPicker('5,10,15 * * * *', onChange);
     fireEvent.change(screen.getByTestId('schedule-raw-input'), {
       target: { value: '0 3 * * *' },
     });

@@ -471,7 +471,11 @@
       "syncOneAction": "Sync (one-way)",
       "syncOneActionDesc": "Mirror source to destination; delete orphaned destination files.",
       "syncTwoAction": "Sync (two-way)",
-      "syncTwoActionDesc": "Bidirectional sync; resolve conflicts by strategy."
+      "syncTwoActionDesc": "Bidirectional sync; resolve conflicts by strategy.",
+      "waitAction": "Wait",
+      "waitActionDesc": "Pause the pipeline for a specified duration.",
+      "emailAction": "Email Notification",
+      "emailActionDesc": "Send an email notification with optional attachments."
     },
     "config": {
       "path": "Path",
@@ -520,7 +524,23 @@
       "edgeCondition": "Edge condition",
       "edgeConditionAlways": "Always",
       "edgeConditionOnSuccess": "On success",
-      "edgeConditionOnFailure": "On failure"
+      "edgeConditionOnFailure": "On failure",
+      "waitMode": "Wait mode",
+      "waitModeTime": "Wait for a duration",
+      "waitModeTriggers": "Wait for triggers",
+      "waitMinutes": "Wait time (minutes)",
+      "waitTriggerCount": "Number of triggers to wait for",
+      "emailMode": "Email mode",
+      "emailModeNotification": "Notification only",
+      "emailModeAttachment": "Send files as attachments",
+      "emailSubject": "Subject",
+      "emailBody": "Body (supports {filename}, {date}, {time})"
+    },
+    "group": {
+      "fileOps": "File Operations",
+      "transforms": "Transforms",
+      "flow": "Flow Control",
+      "notifications": "Notifications"
     },
     "validation": {
       "noSource": "Pipeline requires at least one source node.",
@@ -570,17 +590,24 @@
     "removeTrigger": "Remove trigger",
     "type": "Trigger type",
     "noTriggers": "No triggers configured. Job can only be run manually.",
+    "noTriggerOnEdge": "No trigger",
     "manual": "Manual",
     "schedule": "Schedule (cron)",
-    "fileWatcher": "File watcher",
-    "driveConnect": "Drive connected",
-    "systemStart": "System startup"
+    "file-watcher": "File watcher",
+    "file-added": "File added",
+    "file-deleted": "File deleted",
+    "drive-connect": "Drive connected",
+    "system-start": "System startup"
   },
   "schedule": {
     "frequency": "Frequency",
+    "secondly": "Every N seconds",
+    "minutely": "Every N minutes",
+    "hourly": "Every N hours",
     "daily": "Daily",
     "weekly": "Weekly",
     "monthly": "Monthly",
+    "interval": "Interval",
     "time": "Time",
     "dayOfWeek": "Day of week",
     "dayOfMonth": "Day of month",
@@ -597,6 +624,9 @@
       "sat": "Sat",
       "sun": "Sun"
     },
+    "descSecondly": "Every {{interval}} seconds",
+    "descMinutely": "Every {{interval}} minutes",
+    "descHourly": "Every {{interval}} hours",
     "descDaily": "Daily at {{time}}",
     "descWeekly": "Every {{day}} at {{time}}",
     "descMonthly": "Monthly on the {{day}}. at {{time}}"

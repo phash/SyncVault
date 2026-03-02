@@ -6,7 +6,6 @@
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
-import { WorkflowExecutor } from '@syncvault/core';
 import { TriggerSchema } from '@syncvault/core';
 
 // ---------------------------------------------------------------------------
@@ -24,6 +23,8 @@ const WorkflowStepSchema = z.object({
     'pack',
     'compare',
     'filter',
+    'wait',
+    'email',
     'destination',
   ]),
   config: z.record(z.string(), z.unknown()).default({}),
@@ -36,6 +37,13 @@ const WorkflowEdgeSchema = z.object({
   from: z.string(),
   to: z.string(),
   condition: z.enum(['always', 'on-success', 'on-failure']).default('always'),
+  trigger: z
+    .object({
+      type: z.string(),
+      cron: z.string().optional(),
+      debounceMs: z.number().int().min(0).optional(),
+    })
+    .optional(),
 });
 
 const CreateWorkflowBodySchema = z.object({
@@ -73,8 +81,11 @@ export default function workflowRoutes(app: FastifyInstance): void {
 
   // ── POST /workflows ─────────────────────────────────────────────────────
   app.post('/workflows', async (request: FastifyRequest, reply: FastifyReply) => {
-    const body = CreateWorkflowBodySchema.parse(request.body);
-    const workflow = app.repos.workflows.create(body);
+    const parsed = CreateWorkflowBodySchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: 'Invalid workflow data', details: parsed.error.issues });
+    }
+    const workflow = app.repos.workflows.create(parsed.data);
     app.syncEngine.addWorkflowToScheduler(workflow);
     return reply.status(201).send({ data: workflow });
   });
@@ -92,9 +103,12 @@ export default function workflowRoutes(app: FastifyInstance): void {
   // ── PATCH /workflows/:id ────────────────────────────────────────────────
   app.patch('/workflows/:id', async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = request.params as IdParams;
-    const body = UpdateWorkflowBodySchema.parse(request.body);
+    const parsed = UpdateWorkflowBodySchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: 'Invalid workflow data', details: parsed.error.issues });
+    }
     try {
-      const updated = app.repos.workflows.update(id, body);
+      const updated = app.repos.workflows.update(id, parsed.data);
       // Re-register cron triggers with updated config
       app.syncEngine.removeWorkflowFromScheduler(id);
       app.syncEngine.addWorkflowToScheduler(updated);
@@ -126,25 +140,8 @@ export default function workflowRoutes(app: FastifyInstance): void {
       return reply.status(404).send({ error: 'Workflow not found' });
     }
 
-    const executor = new WorkflowExecutor();
-
-    executor.onProgress((event) => {
-      app.log.debug({ event }, 'workflow progress');
-    });
-
-    executor.onFinished((event) => {
-      app.log.info({ event }, 'workflow finished');
-    });
-
-    const runId = `wf-run-${Date.now()}`;
-
-    // Run in background; return 202 immediately
-    setImmediate(() => {
-      void executor.execute(workflow).catch((err: unknown) => {
-        app.log.error({ runId, err }, 'workflow executor error');
-      });
-    });
-
+    // Delegate to the SyncEngine which creates a DB run entry and manages execution
+    const runId = await app.syncEngine.runWorkflow(id);
     return reply.status(202).send({ data: { runId } });
   });
 }

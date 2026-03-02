@@ -92,6 +92,13 @@ describe('DashboardPage', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/api/workflows')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve([]),
+          });
+        }
         if (url.includes('/api/jobs')) {
           return Promise.resolve({
             ok: true,
@@ -106,7 +113,7 @@ describe('DashboardPage', () => {
             json: () => Promise.resolve(runs),
           });
         }
-        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
       }),
     );
 

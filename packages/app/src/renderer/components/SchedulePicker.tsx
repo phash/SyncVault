@@ -24,7 +24,7 @@ export interface SchedulePickerProps {
 // Constants
 // ---------------------------------------------------------------------------
 
-const FREQUENCIES: Frequency[] = ['daily', 'weekly', 'monthly'];
+const FREQUENCIES: Frequency[] = ['secondly', 'minutely', 'hourly', 'daily', 'weekly', 'monthly'];
 
 /** Day-of-week buttons: index = cron value (0=Sun) */
 const DOW_KEYS = [
@@ -53,13 +53,15 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
   const [time, setTime] = useState(parsed?.time ?? '02:00');
   const [dayOfWeek, setDayOfWeek] = useState(parsed?.dayOfWeek ?? 1);
   const [dayOfMonth, setDayOfMonth] = useState(parsed?.dayOfMonth ?? 1);
+  const [interval, setInterval_] = useState(parsed?.interval ?? 1);
 
   // Build config from local state and emit
   const emitChange = useCallback(
-    (f: Frequency, t_: string, dow: number, dom: number) => {
+    (f: Frequency, t_: string, dow: number, dom: number, intv: number) => {
       const config: ScheduleConfig = { frequency: f, time: t_ };
       if (f === 'weekly') config.dayOfWeek = dow;
       if (f === 'monthly') config.dayOfMonth = dom;
+      if (f === 'secondly' || f === 'minutely' || f === 'hourly') config.interval = intv;
       const cronStr = toCron(config);
       setRawCron(cronStr);
       onChange(cronStr);
@@ -69,23 +71,29 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
 
   const handleFrequencyChange = (f: Frequency): void => {
     setFrequency(f);
-    emitChange(f, time, dayOfWeek, dayOfMonth);
+    emitChange(f, time, dayOfWeek, dayOfMonth, interval);
   };
 
   const handleTimeChange = (t_: string): void => {
     setTime(t_);
-    emitChange(frequency, t_, dayOfWeek, dayOfMonth);
+    emitChange(frequency, t_, dayOfWeek, dayOfMonth, interval);
   };
 
   const handleDayOfWeekChange = (dow: number): void => {
     setDayOfWeek(dow);
-    emitChange(frequency, time, dow, dayOfMonth);
+    emitChange(frequency, time, dow, dayOfMonth, interval);
   };
 
   const handleDayOfMonthChange = (dom: number): void => {
     const clamped = Math.max(1, Math.min(31, dom));
     setDayOfMonth(clamped);
-    emitChange(frequency, time, dayOfWeek, clamped);
+    emitChange(frequency, time, dayOfWeek, clamped, interval);
+  };
+
+  const handleIntervalChange = (n: number): void => {
+    const clamped = Math.max(1, Math.min(59, n));
+    setInterval_(clamped);
+    emitChange(frequency, time, dayOfWeek, dayOfMonth, clamped);
   };
 
   const handleRawChange = (value: string): void => {
@@ -102,6 +110,7 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
         setTime(p.time);
         if (p.dayOfWeek !== undefined) setDayOfWeek(p.dayOfWeek);
         if (p.dayOfMonth !== undefined) setDayOfMonth(p.dayOfMonth);
+        if (p.interval !== undefined) setInterval_(p.interval);
         setAdvancedMode(false);
       }
       // If parsing fails, stay in advanced mode
@@ -114,6 +123,7 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
   const currentConfig: ScheduleConfig = { frequency, time };
   if (frequency === 'weekly') currentConfig.dayOfWeek = dayOfWeek;
   if (frequency === 'monthly') currentConfig.dayOfMonth = dayOfMonth;
+  if (frequency === 'secondly' || frequency === 'minutely' || frequency === 'hourly') currentConfig.interval = interval;
 
   return (
     <div className="sv-schedule-picker" data-testid="schedule-picker">
@@ -157,7 +167,28 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
             </select>
           </div>
 
-          {/* Time */}
+          {/* Interval (for secondly/minutely/hourly) */}
+          {(frequency === 'secondly' || frequency === 'minutely' || frequency === 'hourly') && (
+            <div className="sv-schedule-picker__row">
+              <label htmlFor="schedule-interval" className="sv-label sv-label--sm">
+                {t('schedule.interval')}
+              </label>
+              <input
+                id="schedule-interval"
+                type="number"
+                className="sv-input"
+                min={1}
+                max={59}
+                value={interval}
+                onChange={(e) => handleIntervalChange(Number(e.target.value))}
+                style={{ width: 80 }}
+                data-testid="schedule-interval"
+              />
+            </div>
+          )}
+
+          {/* Time (only for daily/weekly/monthly) */}
+          {(frequency === 'daily' || frequency === 'weekly' || frequency === 'monthly') && (
           <div className="sv-schedule-picker__row">
             <label htmlFor="schedule-time" className="sv-label sv-label--sm">
               {t('schedule.time')}
@@ -171,6 +202,7 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
               data-testid="schedule-time"
             />
           </div>
+          )}
 
           {/* Day-of-week buttons (weekly) */}
           {frequency === 'weekly' && (

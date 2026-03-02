@@ -18,6 +18,8 @@ export type WorkflowStepType =
   | 'pack'
   | 'compare'
   | 'filter'
+  | 'wait'
+  | 'email'
   | 'destination';
 
 /** Condition under which a DAG edge is followed. */
@@ -47,6 +49,12 @@ export interface WorkflowEdge {
   to: string;
   /** When this edge is followed. Default 'always'. */
   condition: EdgeCondition;
+  /** Optional trigger on this edge (controls when processing starts). */
+  trigger?: {
+    type: string;
+    cron?: string;
+    debounceMs?: number;
+  };
 }
 
 /** A complete workflow definition stored in the database. */

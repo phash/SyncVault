@@ -149,7 +149,13 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
             this.setupCronTrigger(job, trigger);
             break;
           case TriggerType.FileWatcher:
-            this.setupFileWatcher(job, trigger);
+            this.setupFileWatcher(job, trigger, ['add', 'change', 'unlink']);
+            break;
+          case TriggerType.FileAdded:
+            this.setupFileWatcher(job, trigger, ['add']);
+            break;
+          case TriggerType.FileDeleted:
+            this.setupFileWatcher(job, trigger, ['unlink']);
             break;
           case TriggerType.SystemStart:
             this.setupSystemStartTrigger(job);
@@ -197,7 +203,11 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
     }
   }
 
-  private setupFileWatcher(job: Job, trigger: Trigger): void {
+  private setupFileWatcher(
+    job: Job,
+    trigger: Trigger,
+    events: Array<'add' | 'change' | 'unlink'>,
+  ): void {
     // Determine the path to watch from the job source
     if (job.source.type !== 'local') {
       this.emit('job:error', {
@@ -230,9 +240,9 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
       }, debounceMs);
     };
 
-    watcher.on('add', debouncedTrigger);
-    watcher.on('change', debouncedTrigger);
-    watcher.on('unlink', debouncedTrigger);
+    for (const event of events) {
+      watcher.on(event, debouncedTrigger);
+    }
 
     watcher.on('error', (err: unknown) => {
       const message = err instanceof Error ? err.message : String(err);

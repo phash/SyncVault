@@ -471,7 +471,11 @@
       "syncOneAction": "Sync (einweg)",
       "syncOneActionDesc": "Quelle spiegeln; verwaiste Dateien im Ziel löschen.",
       "syncTwoAction": "Sync (zweiweg)",
-      "syncTwoActionDesc": "Bidirektionaler Sync; Konflikte nach Strategie auflösen."
+      "syncTwoActionDesc": "Bidirektionaler Sync; Konflikte nach Strategie auflösen.",
+      "waitAction": "Warten",
+      "waitActionDesc": "Pipeline für eine festgelegte Dauer pausieren.",
+      "emailAction": "E-Mail-Benachrichtigung",
+      "emailActionDesc": "E-Mail-Benachrichtigung mit optionalen Anhängen senden."
     },
     "config": {
       "path": "Pfad",
@@ -520,7 +524,23 @@
       "edgeCondition": "Kantenbedingung",
       "edgeConditionAlways": "Immer",
       "edgeConditionOnSuccess": "Bei Erfolg",
-      "edgeConditionOnFailure": "Bei Fehler"
+      "edgeConditionOnFailure": "Bei Fehler",
+      "waitMode": "Wartemodus",
+      "waitModeTime": "Auf Zeitdauer warten",
+      "waitModeTriggers": "Auf Trigger warten",
+      "waitMinutes": "Wartezeit (Minuten)",
+      "waitTriggerCount": "Anzahl der Trigger zum Warten",
+      "emailMode": "E-Mail-Modus",
+      "emailModeNotification": "Nur Benachrichtigung",
+      "emailModeAttachment": "Dateien als Anhang senden",
+      "emailSubject": "Betreff",
+      "emailBody": "Text (unterstützt {filename}, {date}, {time})"
+    },
+    "group": {
+      "fileOps": "Dateioperationen",
+      "transforms": "Transformationen",
+      "flow": "Flusskontrolle",
+      "notifications": "Benachrichtigungen"
     },
     "validation": {
       "noSource": "Die Pipeline benötigt mindestens einen Quellknoten.",
@@ -570,17 +590,24 @@
     "removeTrigger": "Trigger entfernen",
     "type": "Trigger-Typ",
     "noTriggers": "Keine Trigger konfiguriert. Job kann nur manuell ausgeführt werden.",
+    "noTriggerOnEdge": "Kein Trigger",
     "manual": "Manuell",
     "schedule": "Zeitplan (Cron)",
-    "fileWatcher": "Dateiüberwachung",
-    "driveConnect": "Laufwerk verbunden",
-    "systemStart": "Systemstart"
+    "file-watcher": "Dateiüberwachung",
+    "file-added": "Datei hinzugefügt",
+    "file-deleted": "Datei gelöscht",
+    "drive-connect": "Laufwerk verbunden",
+    "system-start": "Systemstart"
   },
   "schedule": {
     "frequency": "Häufigkeit",
+    "secondly": "Sekündlich",
+    "minutely": "Minütlich",
+    "hourly": "Stündlich",
     "daily": "Täglich",
     "weekly": "Wöchentlich",
     "monthly": "Monatlich",
+    "interval": "Intervall",
     "time": "Uhrzeit",
     "dayOfWeek": "Wochentag",
     "dayOfMonth": "Tag im Monat",
@@ -597,6 +624,9 @@
       "sat": "Sa",
       "sun": "So"
     },
+    "descSecondly": "Alle {{interval}} Sekunden",
+    "descMinutely": "Alle {{interval}} Minuten",
+    "descHourly": "Alle {{interval}} Stunden",
     "descDaily": "Täglich um {{time}}",
     "descWeekly": "Jeden {{day}} um {{time}}",
     "descMonthly": "Monatlich am {{day}}. um {{time}}"

@@ -254,4 +254,31 @@ const png16 = createPNG(16, 16, (x, y) => {
 writeFileSync(join(BUILD_DIR, 'icon-16.png'), png16);
 console.log(`  ✓ build/icon-16.png (${png16.length} bytes)`);
 
+// ---------------------------------------------------------------------------
+// Tray icons (16×16) — idle (blue), running (green), error (red)
+// ---------------------------------------------------------------------------
+
+const ASSETS_DIR = join(__dirname, '..', 'assets');
+mkdirSync(ASSETS_DIR, { recursive: true });
+
+const TRAY_COLORS = {
+  idle:    [74, 158, 255],   // #4a9eff — blue
+  running: [76, 175, 80],    // #4caf50 — green
+  error:   [244, 67, 54],    // #f44336 — red
+};
+
+for (const [status, color] of Object.entries(TRAY_COLORS)) {
+  const trayPng = createPNG(16, 16, (x, y) => {
+    const cx = 8, cy = 8;
+    if (inCircle(x, y, cx, cy, 7)) {
+      if (inArc(x, y, cx, cy, 4, 7, 0, 2 * Math.PI)) return color;
+      if (inCircle(x, y, cx, cy, 2)) return color;
+      return BG;
+    }
+    return [0, 0, 0]; // transparent-ish black outside
+  });
+  writeFileSync(join(ASSETS_DIR, `tray-${status}.png`), trayPng);
+  console.log(`  ✓ assets/tray-${status}.png (${trayPng.length} bytes)`);
+}
+
 console.log('\nIcon generation complete.');

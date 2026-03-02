@@ -24,6 +24,15 @@ export interface SuggestionPopupProps {
 
 const CATEGORY_ORDER: NodeCategory[] = ['source', 'action', 'destination'];
 
+/** Sub-group display order for action nodes. */
+const ACTION_GROUP_ORDER = ['fileOps', 'transforms', 'flow', 'notifications'] as const;
+const ACTION_GROUP_LABELS: Record<string, string> = {
+  fileOps: 'pipeline.group.fileOps',
+  transforms: 'pipeline.group.transforms',
+  flow: 'pipeline.group.flow',
+  notifications: 'pipeline.group.notifications',
+};
+
 export function SuggestionPopup({
   fromCategory,
   position,
@@ -132,39 +141,80 @@ export function SuggestionPopup({
 
       {/* Scrollable content */}
       <div className="sv-suggestion-popup__body">
-        {grouped.map((group) => (
-          <div key={group.category} className="sv-suggestion-popup__group">
-            <button
-              type="button"
-              className="sv-suggestion-popup__category sv-suggestion-popup__category--toggle"
-              onClick={() => toggleCollapsed(group.category)}
-              aria-expanded={!collapsed.has(group.category)}
-            >
-              <span aria-hidden="true">{collapsed.has(group.category) ? '▶' : '▼'}</span>
-              {t(`pipeline.category.${group.category}`)}
-            </button>
-            {!collapsed.has(group.category) &&
-              group.nodes.map((nodeDef) => (
-                <button
-                  key={nodeDef.type}
-                  type="button"
-                  className={`sv-suggestion-popup__item sv-suggestion-popup__item--${group.category}`}
-                  role="menuitem"
-                  onClick={() => onSelect(nodeDef)}
-                >
-                  <span className="sv-suggestion-popup__item-icon" aria-hidden="true">
-                    <NodeIcon name={nodeDef.icon} />
-                  </span>
-                  <span className="sv-suggestion-popup__item-text">
-                    <span className="sv-suggestion-popup__item-label">{t(nodeDef.labelKey)}</span>
-                    <span className="sv-suggestion-popup__item-desc">
-                      {t(nodeDef.descriptionKey)}
-                    </span>
-                  </span>
-                </button>
-              ))}
-          </div>
-        ))}
+        {grouped.map((group) => {
+          const isAction = group.category === 'action';
+          const isCollapsed = collapsed.has(group.category);
+
+          // Sub-group actions by their group field
+          const subGroups = isAction
+            ? ACTION_GROUP_ORDER
+                .map((g) => ({
+                  key: g,
+                  label: ACTION_GROUP_LABELS[g] ?? g,
+                  nodes: group.nodes.filter((n) => n.group === g),
+                }))
+                .filter((sg) => sg.nodes.length > 0)
+            : null;
+
+          return (
+            <div key={group.category} className="sv-suggestion-popup__group">
+              <button
+                type="button"
+                className="sv-suggestion-popup__category sv-suggestion-popup__category--toggle"
+                onClick={() => toggleCollapsed(group.category)}
+                aria-expanded={!isCollapsed}
+              >
+                <span aria-hidden="true">{isCollapsed ? '▶' : '▼'}</span>
+                {t(`pipeline.category.${group.category}`)}
+              </button>
+              {!isCollapsed && subGroups
+                ? subGroups.map((sg) => (
+                    <div key={sg.key} className="sv-suggestion-popup__subgroup">
+                      <div className="sv-suggestion-popup__subgroup-label">{t(sg.label)}</div>
+                      {sg.nodes.map((nodeDef) => (
+                        <button
+                          key={nodeDef.type}
+                          type="button"
+                          className={`sv-suggestion-popup__item sv-suggestion-popup__item--${group.category}`}
+                          role="menuitem"
+                          onClick={() => onSelect(nodeDef)}
+                        >
+                          <span className="sv-suggestion-popup__item-icon" aria-hidden="true">
+                            <NodeIcon name={nodeDef.icon} />
+                          </span>
+                          <span className="sv-suggestion-popup__item-text">
+                            <span className="sv-suggestion-popup__item-label">{t(nodeDef.labelKey)}</span>
+                            <span className="sv-suggestion-popup__item-desc">
+                              {t(nodeDef.descriptionKey)}
+                            </span>
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  ))
+                : !isCollapsed &&
+                  group.nodes.map((nodeDef) => (
+                    <button
+                      key={nodeDef.type}
+                      type="button"
+                      className={`sv-suggestion-popup__item sv-suggestion-popup__item--${group.category}`}
+                      role="menuitem"
+                      onClick={() => onSelect(nodeDef)}
+                    >
+                      <span className="sv-suggestion-popup__item-icon" aria-hidden="true">
+                        <NodeIcon name={nodeDef.icon} />
+                      </span>
+                      <span className="sv-suggestion-popup__item-text">
+                        <span className="sv-suggestion-popup__item-label">{t(nodeDef.labelKey)}</span>
+                        <span className="sv-suggestion-popup__item-desc">
+                          {t(nodeDef.descriptionKey)}
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+            </div>
+          );
+        })}
         {availableNodes.length === 0 && (
           <div className="sv-suggestion-popup__empty">{t('pipeline.noValidNodes')}</div>
         )}

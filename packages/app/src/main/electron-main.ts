@@ -8,9 +8,25 @@ import { setupDeepLinks } from './deep-links.js';
 
 let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let embeddedServer: any = null;
 
 const serviceManager = new ServiceManager();
 const trayManager = new TrayManager();
+
+async function startEmbeddedService(): Promise<void> {
+  if (process.env['NODE_ENV'] === 'development') return;
+  try {
+    const { createServer } = await import('@syncvault/service');
+    const dbPath = path.join(app.getPath('userData'), 'syncvault.db');
+    embeddedServer = await createServer({ dbPath, enableAuth: false, logger: false });
+    await embeddedServer.listen({ port: 7432, host: '127.0.0.1' });
+    embeddedServer.syncEngine.start();
+    console.log('Embedded service started on :7432');
+  } catch (err) {
+    console.error('Failed to start embedded service:', err);
+  }
+}
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
@@ -103,7 +119,8 @@ if (!gotLock) {
     }
   });
 
-  void app.whenReady().then(() => {
+  void app.whenReady().then(async () => {
+    await startEmbeddedService();
     createWindow();
 
     app.on('activate', () => {
@@ -128,4 +145,7 @@ app.on('before-quit', () => {
   isQuitting = true;
   serviceManager.disconnect();
   trayManager.destroy();
+  if (embeddedServer) {
+    void embeddedServer.close();
+  }
 });

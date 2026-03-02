@@ -8,6 +8,7 @@
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { minimatch } from 'minimatch';
 import type { Workflow, WorkflowStep, StepResult, WorkflowRunResult } from './workflow-types.js';
 import { copyFiles } from './operations/copy.js';
 import { moveFiles } from './operations/move.js';
@@ -115,7 +116,7 @@ export class WorkflowExecutor extends EventEmitter {
       });
 
       try {
-        const outputPaths = await this.runStep(step, inputPaths);
+        const outputPaths = await this.runStep(step, inputPaths, workflow);
         outputs.set(step.id, outputPaths);
         results.set(step.id, { stepId: step.id, success: true, outputPaths });
 
@@ -180,7 +181,30 @@ export class WorkflowExecutor extends EventEmitter {
     }
   }
 
-  private async runStep(step: WorkflowStep, inputPaths: string[]): Promise<string[]> {
+  /**
+   * Resolve destination path for an action step by looking at the successor
+   * destination node in the DAG.  Falls back to the step's own `destPath` config
+   * for backward compatibility with older workflows.
+   */
+  private resolveDestPath(step: WorkflowStep, workflow: Workflow): string {
+    // 1. Check step's own config (legacy / migration)
+    const own = cfgStr(step.config['destPath']);
+    if (own) return own;
+
+    // 2. Walk outgoing edges to find a successor destination step
+    const outEdges = workflow.edges.filter((e) => e.from === step.id);
+    for (const edge of outEdges) {
+      const successor = workflow.steps.find((s) => s.id === edge.to);
+      if (successor && successor.type === 'destination') {
+        const destPath = cfgStr(successor.config['path']);
+        if (destPath) return destPath;
+      }
+    }
+
+    return '';
+  }
+
+  private async runStep(step: WorkflowStep, inputPaths: string[], workflow: Workflow): Promise<string[]> {
     const cfg = step.config;
 
     switch (step.type) {
@@ -191,13 +215,13 @@ export class WorkflowExecutor extends EventEmitter {
       }
 
       case 'copy': {
-        const destPath = cfgStr(cfg['destPath']);
+        const destPath = this.resolveDestPath(step, workflow);
         if (!destPath || inputPaths.length === 0) return inputPaths;
         return copyFiles(inputPaths, destPath);
       }
 
       case 'move': {
-        const destPath = cfgStr(cfg['destPath']);
+        const destPath = this.resolveDestPath(step, workflow);
         if (!destPath || inputPaths.length === 0) return inputPaths;
         return moveFiles(inputPaths, destPath);
       }
@@ -228,7 +252,7 @@ export class WorkflowExecutor extends EventEmitter {
       }
 
       case 'pack': {
-        const destPath = cfgStr(cfg['destPath']);
+        const destPath = this.resolveDestPath(step, workflow);
         const outputName = cfgStr(cfg['outputName']) || 'archive';
         const format = (typeof cfg['format'] === 'string' ? cfg['format'] : 'zip') as PackFormat;
         if (!destPath || inputPaths.length === 0) return inputPaths;
@@ -241,6 +265,70 @@ export class WorkflowExecutor extends EventEmitter {
       }
 
       case 'filter': {
+        let filtered = [...inputPaths];
+
+        // Include patterns (comma-separated globs)
+        const includeRaw = cfgStr(cfg['include']);
+        if (includeRaw) {
+          const patterns = includeRaw.split(',').map((s) => s.trim()).filter(Boolean);
+          if (patterns.length > 0) {
+            filtered = filtered.filter((p) => {
+              const basename = path.basename(p);
+              return patterns.some((pat) => minimatch(basename, pat, { nocase: true }));
+            });
+          }
+        }
+
+        // Exclude patterns
+        const excludeRaw = cfgStr(cfg['exclude']);
+        if (excludeRaw) {
+          const patterns = excludeRaw.split(',').map((s) => s.trim()).filter(Boolean);
+          if (patterns.length > 0) {
+            filtered = filtered.filter((p) => {
+              const basename = path.basename(p);
+              return !patterns.some((pat) => minimatch(basename, pat, { nocase: true }));
+            });
+          }
+        }
+
+        // Size filters
+        const minSize = typeof cfg['minSize'] === 'number' ? cfg['minSize'] : undefined;
+        const maxSize = typeof cfg['maxSize'] === 'number' ? cfg['maxSize'] : undefined;
+        if (minSize !== undefined || maxSize !== undefined) {
+          const sizeFiltered: string[] = [];
+          for (const p of filtered) {
+            try {
+              const stat = await fs.stat(p);
+              if (minSize !== undefined && stat.size < minSize) continue;
+              if (maxSize !== undefined && stat.size > maxSize) continue;
+              sizeFiltered.push(p);
+            } catch {
+              // Skip inaccessible files
+            }
+          }
+          filtered = sizeFiltered;
+        }
+
+        // Hidden files filter
+        const includeHidden = Boolean(cfg['includeHidden']);
+        if (!includeHidden) {
+          filtered = filtered.filter((p) => !path.basename(p).startsWith('.'));
+        }
+
+        return filtered;
+      }
+
+      case 'wait': {
+        const waitMinutes = typeof cfg['waitMinutes'] === 'number' ? cfg['waitMinutes'] : 5;
+        await sleep(waitMinutes * 60_000);
+        return inputPaths;
+      }
+
+      case 'email': {
+        // Email action is a pass-through — it sends a notification but does
+        // not modify the file list.  The actual sending is delegated to the
+        // service layer (EmailService) which is not available inside the
+        // executor.  We emit a progress event so the service can pick it up.
         return inputPaths;
       }
 

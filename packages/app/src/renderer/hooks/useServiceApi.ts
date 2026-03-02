@@ -41,6 +41,7 @@ export interface CreateWorkflowPayload {
     from: string;
     to: string;
     condition: 'always' | 'on-success' | 'on-failure';
+    trigger?: { type: string; cron?: string; debounceMs?: number };
   }>;
   triggers: Job['triggers'];
   enabled?: boolean;
@@ -140,6 +141,8 @@ export interface ServiceApi {
     pattern: string,
     destDir?: string,
   ) => Promise<OrganizePlan>;
+  /** Fetch a single workflow by ID. */
+  fetchWorkflow: (id: string) => Promise<Workflow>;
   /** Fetch all workflows. */
   fetchWorkflows: () => Promise<Workflow[]>;
   /** Create a new workflow. */
@@ -344,6 +347,10 @@ export function useServiceApi(): ServiceApi {
   );
 
   // -- Workflows ------------------------------------------------------------
+
+  const fetchWorkflow = useCallback((id: string): Promise<Workflow> => {
+    return request<Workflow>(`/api/workflows/${encodeURIComponent(id)}`);
+  }, []);
 
   const fetchWorkflows = useCallback((): Promise<Workflow[]> => {
     return request<Workflow[]>('/api/workflows');
@@ -567,6 +574,7 @@ export function useServiceApi(): ServiceApi {
       fetchUndoItems,
       restoreUndoItem,
       fetchPhotoSyncPlan,
+      fetchWorkflow,
       fetchWorkflows,
       createWorkflow,
       updateWorkflow,
@@ -602,6 +610,7 @@ export function useServiceApi(): ServiceApi {
       fetchUndoItems,
       restoreUndoItem,
       fetchPhotoSyncPlan,
+      fetchWorkflow,
       fetchWorkflows,
       createWorkflow,
       updateWorkflow,

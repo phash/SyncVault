@@ -47,6 +47,9 @@ npm-debug.log*
 # Storybook
 storybook-static/
 
+# Test results
+test-results/
+
 # Misc
 *.tsbuildinfo
 

@@ -200,13 +200,13 @@ function getDecryptedKey(settings: Record<string, string>, settingsKey: string):
 function buildProviderConfig(settings: Record<string, string>): Record<string, string> {
   return {
     anthropicKey: getDecryptedKey(settings, SETTINGS_ANTHROPIC_KEY),
-    anthropicModel: settings[SETTINGS_ANTHROPIC_MODEL] ?? ANTHROPIC_MODELS[0],
+    anthropicModel: settings[SETTINGS_ANTHROPIC_MODEL] ?? ANTHROPIC_MODELS[0] ?? '',
     openaiKey: getDecryptedKey(settings, SETTINGS_OPENAI_KEY),
-    openaiModel: settings[SETTINGS_OPENAI_MODEL] ?? PROVIDER_DEFAULT_MODELS.openai,
+    openaiModel: settings[SETTINGS_OPENAI_MODEL] ?? PROVIDER_DEFAULT_MODELS.openai ?? '',
     mistralKey: getDecryptedKey(settings, SETTINGS_MISTRAL_KEY),
-    mistralModel: settings[SETTINGS_MISTRAL_MODEL] ?? PROVIDER_DEFAULT_MODELS.mistral,
+    mistralModel: settings[SETTINGS_MISTRAL_MODEL] ?? PROVIDER_DEFAULT_MODELS.mistral ?? '',
     geminiKey: getDecryptedKey(settings, SETTINGS_GEMINI_KEY),
-    geminiModel: settings[SETTINGS_GEMINI_MODEL] ?? PROVIDER_DEFAULT_MODELS.gemini,
+    geminiModel: settings[SETTINGS_GEMINI_MODEL] ?? PROVIDER_DEFAULT_MODELS.gemini ?? '',
     customUrl: settings[SETTINGS_CUSTOM_URL] ?? '',
     customKey: getDecryptedKey(settings, SETTINGS_CUSTOM_KEY),
     customModel: settings[SETTINGS_CUSTOM_MODEL] ?? '',
@@ -220,30 +220,30 @@ async function runProviderChat(
 ): Promise<string> {
   switch (provider) {
     case 'anthropic':
-      return anthropicProviderChat(cfg.anthropicKey, cfg.anthropicModel ?? '', messages);
+      return anthropicProviderChat(cfg['anthropicKey'] ?? '', cfg['anthropicModel'] ?? '', messages);
     case 'openai':
       return openAiCompatibleChat(
-        PROVIDER_BASE_URLS.openai!,
-        cfg.openaiKey,
-        cfg.openaiModel ?? '',
+        PROVIDER_BASE_URLS.openai ?? '',
+        cfg['openaiKey'] ?? '',
+        cfg['openaiModel'] ?? '',
         messages,
       );
     case 'mistral':
       return openAiCompatibleChat(
-        PROVIDER_BASE_URLS.mistral!,
-        cfg.mistralKey,
-        cfg.mistralModel ?? '',
+        PROVIDER_BASE_URLS.mistral ?? '',
+        cfg['mistralKey'] ?? '',
+        cfg['mistralModel'] ?? '',
         messages,
       );
     case 'gemini':
       return openAiCompatibleChat(
-        PROVIDER_BASE_URLS.gemini!,
-        cfg.geminiKey,
-        cfg.geminiModel ?? '',
+        PROVIDER_BASE_URLS.gemini ?? '',
+        cfg['geminiKey'] ?? '',
+        cfg['geminiModel'] ?? '',
         messages,
       );
     case 'custom':
-      return openAiCompatibleChat(cfg.customUrl, cfg.customKey, cfg.customModel, messages);
+      return openAiCompatibleChat(cfg['customUrl'] ?? '', cfg['customKey'] ?? '', cfg['customModel'] ?? '', messages);
     case 'ollama':
     default: {
       const settings = cfg as unknown as Record<string, string>;
@@ -651,7 +651,7 @@ export default function aiRoutes(app: FastifyInstance): void {
       const cfg = buildProviderConfig(settings);
       const model = body.model ?? cfg.anthropicModel ?? (ANTHROPIC_MODELS[0] as string);
       try {
-        const text = await anthropicProviderChat(cfg.anthropicKey, model, body.messages);
+        const text = await anthropicProviderChat(cfg['anthropicKey'] ?? '', model, body.messages);
         return reply.send({ data: { reply: text } });
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Anthropic chat failed';

@@ -4,7 +4,7 @@ import path from 'node:path';
 
 export type TrayStatus = 'idle' | 'running' | 'error';
 
-const ICON_DIR = path.join(__dirname, '../assets');
+const ICON_DIR = path.join(__dirname, '../../assets');
 
 function getIconPath(status: TrayStatus): string {
   switch (status) {

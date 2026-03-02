@@ -7,12 +7,21 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
+import { TriggerType } from '@syncvault/core';
 import type { PipelineMetadata } from '../types.js';
 import { SchedulePicker } from '../../components/SchedulePicker.js';
 
 type Trigger = PipelineMetadata['triggers'][number];
 
-const TRIGGER_TYPES = ['manual', 'schedule', 'fileWatcher', 'driveConnect', 'systemStart'] as const;
+const TRIGGER_TYPES: TriggerType[] = [
+  TriggerType.Manual,
+  TriggerType.Schedule,
+  TriggerType.FileWatcher,
+  TriggerType.FileAdded,
+  TriggerType.FileDeleted,
+  TriggerType.DriveConnect,
+  TriggerType.SystemStart,
+];
 
 export interface TriggerEditorProps {
   triggers: Trigger[];

@@ -1,1 +1,2 @@
-npx lint-staged
+export COMSPEC="C:/WINDOWS/system32/cmd.exe"
+npx lint-staged --concurrent false

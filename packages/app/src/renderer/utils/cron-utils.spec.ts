@@ -46,8 +46,20 @@ describe('parseCron', () => {
     });
   });
 
-  it('returns null for complex expressions (step)', () => {
-    expect(parseCron('*/5 * * * *')).toBeNull();
+  it('parses minutely step expression', () => {
+    expect(parseCron('*/5 * * * *')).toEqual({
+      frequency: 'minutely',
+      time: '00:00',
+      interval: 5,
+    });
+  });
+
+  it('parses hourly step expression', () => {
+    expect(parseCron('0 */2 * * *')).toEqual({
+      frequency: 'hourly',
+      time: '00:00',
+      interval: 2,
+    });
   });
 
   it('returns null for complex expressions (range)', () => {

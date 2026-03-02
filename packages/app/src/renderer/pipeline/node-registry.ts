@@ -119,6 +119,7 @@ const filterAction: NodeDefinition = {
   labelKey: 'pipeline.nodes.filter',
   descriptionKey: 'pipeline.nodes.filterDesc',
   icon: 'filter',
+  group: 'transforms',
   configFields: [
     {
       key: 'include',
@@ -152,6 +153,7 @@ const encryptAction: NodeDefinition = {
   labelKey: 'pipeline.nodes.encrypt',
   descriptionKey: 'pipeline.nodes.encryptDesc',
   icon: 'shield',
+  group: 'transforms',
   configFields: [
     {
       key: 'keyMode',
@@ -201,8 +203,8 @@ const copyAction: NodeDefinition = {
   labelKey: 'pipeline.nodes.copyAction',
   descriptionKey: 'pipeline.nodes.copyActionDesc',
   icon: 'copy',
+  group: 'fileOps',
   configFields: [
-    { key: 'destPath', labelKey: 'pipeline.config.destPath', type: 'path', required: true },
     ...CONFLICT_FIELDS,
     ...RETRY_FIELDS,
   ],
@@ -216,8 +218,8 @@ const moveAction: NodeDefinition = {
   labelKey: 'pipeline.nodes.moveAction',
   descriptionKey: 'pipeline.nodes.moveActionDesc',
   icon: 'move',
+  group: 'fileOps',
   configFields: [
-    { key: 'destPath', labelKey: 'pipeline.config.destPath', type: 'path', required: true },
     ...CONFLICT_FIELDS,
     ...RETRY_FIELDS,
   ],
@@ -231,6 +233,7 @@ const deleteAction: NodeDefinition = {
   labelKey: 'pipeline.nodes.deleteAction',
   descriptionKey: 'pipeline.nodes.deleteActionDesc',
   icon: 'trash',
+  group: 'fileOps',
   configFields: [...RETRY_FIELDS],
   validPredecessors: ['source', 'action'],
   validSuccessors: [],
@@ -242,6 +245,7 @@ const deleteConditionAction: NodeDefinition = {
   labelKey: 'pipeline.nodes.deleteConditionAction',
   descriptionKey: 'pipeline.nodes.deleteConditionActionDesc',
   icon: 'trash',
+  group: 'fileOps',
   configFields: [
     { key: 'olderThanDays', labelKey: 'pipeline.config.olderThanDays', type: 'number' },
     { key: 'largerThanKb', labelKey: 'pipeline.config.largerThanKb', type: 'number' },
@@ -258,6 +262,7 @@ const packAction: NodeDefinition = {
   labelKey: 'pipeline.nodes.packAction',
   descriptionKey: 'pipeline.nodes.packActionDesc',
   icon: 'archive',
+  group: 'transforms',
   configFields: [
     {
       key: 'format',
@@ -272,7 +277,6 @@ const packAction: NodeDefinition = {
       ],
     },
     { key: 'outputName', labelKey: 'pipeline.config.outputName', type: 'text', required: true },
-    { key: 'destPath', labelKey: 'pipeline.config.destPath', type: 'path', required: true },
     ...RETRY_FIELDS,
   ],
   validPredecessors: ['source', 'action'],
@@ -285,6 +289,7 @@ const compareAction: NodeDefinition = {
   labelKey: 'pipeline.nodes.compareAction',
   descriptionKey: 'pipeline.nodes.compareActionDesc',
   icon: 'compare',
+  group: 'transforms',
   configFields: [
     {
       key: 'mode',
@@ -308,7 +313,83 @@ const versionBackupAction: NodeDefinition = {
   labelKey: 'pipeline.nodes.versionBackup',
   descriptionKey: 'pipeline.nodes.versionBackupDesc',
   icon: 'layers',
+  group: 'transforms',
   configFields: [...RETRY_FIELDS],
+  validPredecessors: ['source', 'action'],
+  validSuccessors: ['action', 'destination'],
+};
+
+const waitAction: NodeDefinition = {
+  type: 'wait-action',
+  category: 'action',
+  labelKey: 'pipeline.nodes.waitAction',
+  descriptionKey: 'pipeline.nodes.waitActionDesc',
+  icon: 'clock',
+  group: 'flow',
+  configFields: [
+    {
+      key: 'waitMode',
+      labelKey: 'pipeline.config.waitMode',
+      type: 'select',
+      defaultValue: 'time',
+      options: [
+        { value: 'time', labelKey: 'pipeline.config.waitModeTime' },
+        { value: 'triggers', labelKey: 'pipeline.config.waitModeTriggers' },
+      ],
+    },
+    {
+      key: 'waitMinutes',
+      labelKey: 'pipeline.config.waitMinutes',
+      type: 'number',
+      defaultValue: 5,
+      dependsOn: { key: 'waitMode', value: 'time' },
+    },
+    {
+      key: 'waitTriggerCount',
+      labelKey: 'pipeline.config.waitTriggerCount',
+      type: 'number',
+      defaultValue: 1,
+      dependsOn: { key: 'waitMode', value: 'triggers' },
+    },
+    ...RETRY_FIELDS,
+  ],
+  validPredecessors: ['source', 'action'],
+  validSuccessors: ['action', 'destination'],
+};
+
+const emailAction: NodeDefinition = {
+  type: 'email-action',
+  category: 'action',
+  labelKey: 'pipeline.nodes.emailAction',
+  descriptionKey: 'pipeline.nodes.emailActionDesc',
+  icon: 'email',
+  group: 'notifications',
+  configFields: [
+    {
+      key: 'emailMode',
+      labelKey: 'pipeline.config.emailMode',
+      type: 'select',
+      defaultValue: 'notification',
+      options: [
+        { value: 'notification', labelKey: 'pipeline.config.emailModeNotification' },
+        { value: 'attachment', labelKey: 'pipeline.config.emailModeAttachment' },
+      ],
+    },
+    {
+      key: 'subject',
+      labelKey: 'pipeline.config.emailSubject',
+      type: 'text',
+      required: true,
+      placeholder: 'SyncVault — {filename}',
+    },
+    {
+      key: 'body',
+      labelKey: 'pipeline.config.emailBody',
+      type: 'text',
+      placeholder: 'Backed up {filename} on {date} at {time}',
+    },
+    ...RETRY_FIELDS,
+  ],
   validPredecessors: ['source', 'action'],
   validSuccessors: ['action', 'destination'],
 };
@@ -397,6 +478,8 @@ export const NODE_REGISTRY: readonly NodeDefinition[] = [
   deleteConditionAction,
   packAction,
   compareAction,
+  waitAction,
+  emailAction,
   // Destinations
   localDest,
   ftpDest,
