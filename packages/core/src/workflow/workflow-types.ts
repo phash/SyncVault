@@ -17,6 +17,8 @@ export type WorkflowStepType =
   | 'delete-condition'
   | 'pack'
   | 'compare'
+  | 'encrypt'
+  | 'version-backup'
   | 'filter'
   | 'wait'
   | 'email'

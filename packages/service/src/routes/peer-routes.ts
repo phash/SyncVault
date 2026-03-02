@@ -56,6 +56,36 @@ export function clearPeers(): void {
 // Validation helpers
 // ---------------------------------------------------------------------------
 
+/**
+ * Checks whether a host string is a private/local network address.
+ * Prevents SSRF by rejecting public IPs in the peer proxy.
+ */
+function isPrivateHost(host: string): boolean {
+  const h = host.trim().toLowerCase();
+
+  // Localhost variants
+  if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return true;
+
+  // IPv4 private ranges: 10.x.x.x, 172.16-31.x.x, 192.168.x.x
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (ipv4Match) {
+    const [, a, b] = ipv4Match.map(Number) as [number, number, number, number, number];
+    if (a === 10) return true;
+    if (a === 172 && b !== undefined && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 127) return true;
+    return false;
+  }
+
+  // IPv6 link-local (fe80::)
+  if (h.startsWith('fe80:')) return true;
+
+  // .local mDNS names
+  if (h.endsWith('.local')) return true;
+
+  return false;
+}
+
 function validateRegisterBody(body: unknown): body is RegisterPeerBody {
   if (typeof body !== 'object' || body === null) return false;
   const b = body as Record<string, unknown>;
@@ -83,6 +113,10 @@ export default function peerRoutes(app: FastifyInstance): void {
     }
 
     const body = request.body;
+
+    if (!isPrivateHost(body.host)) {
+      return reply.status(400).send({ error: 'Only private/local network hosts are allowed' });
+    }
     const peer: Peer = {
       id: randomUUID(),
       name: body.name.trim(),
@@ -147,6 +181,11 @@ export default function peerRoutes(app: FastifyInstance): void {
       const peer = peers.get(request.params.id);
       if (!peer) {
         return reply.status(404).send({ error: 'Peer not found' });
+      }
+
+      // Validate host is still private before proxying (defense in depth)
+      if (!isPrivateHost(peer.host)) {
+        return reply.status(400).send({ error: 'Peer host is not a private network address' });
       }
 
       const url = `http://${peer.host}:${peer.port}/api/peers/self/export`;

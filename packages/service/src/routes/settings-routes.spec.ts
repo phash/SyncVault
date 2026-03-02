@@ -112,7 +112,7 @@ describe('Settings Routes', () => {
         },
       });
 
-      expect(res.statusCode).toBe(200);
+      expect(res.statusCode).toBe(422);
       const body = res.json<{ data: { success: boolean; error?: string } }>();
       expect(body.data.success).toBe(false);
       expect(body.data.error).toBeDefined();

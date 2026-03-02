@@ -116,7 +116,7 @@ describe('useServiceApi', () => {
   // -- updateJob ------------------------------------------------------------
 
   describe('updateJob', () => {
-    it('should PATCH to /api/jobs/:id', async () => {
+    it('should PUT to /api/jobs/:id', async () => {
       const updated = { id: '1', name: 'Updated' };
       const fetchMock = mockFetch({ json: () => Promise.resolve(updated) });
 
@@ -128,7 +128,7 @@ describe('useServiceApi', () => {
 
       expect(fetchMock).toHaveBeenCalledWith(
         'http://localhost:7432/api/jobs/1',
-        expect.objectContaining({ method: 'PATCH' }),
+        expect.objectContaining({ method: 'PUT' }),
       );
     });
   });
@@ -210,7 +210,7 @@ describe('useServiceApi', () => {
       expect(data).toEqual(runs);
     });
 
-    it('should pass query params when options are provided', async () => {
+    it('should pass only limit and offset query params (backend-supported)', async () => {
       const fetchMock = mockFetch({ json: () => Promise.resolve([]) });
 
       const { result } = renderHook(() => useServiceApi());
@@ -220,7 +220,8 @@ describe('useServiceApi', () => {
       });
 
       const calledUrl = fetchMock.mock.calls[0]![0] as string;
-      expect(calledUrl).toContain('jobId=j1');
+      // jobId, status, from, to are NOT sent — client-side filtering in LogsPage
+      expect(calledUrl).not.toContain('jobId=');
       expect(calledUrl).toContain('limit=10');
       expect(calledUrl).toContain('offset=20');
     });
@@ -243,7 +244,7 @@ describe('useServiceApi', () => {
       expect(data).toEqual(settings);
     });
 
-    it('should PATCH to /api/settings', async () => {
+    it('should PUT to /api/settings', async () => {
       const fetchMock = mockFetch({ status: 204, json: undefined });
 
       const { result } = renderHook(() => useServiceApi());
@@ -255,7 +256,7 @@ describe('useServiceApi', () => {
       expect(fetchMock).toHaveBeenCalledWith(
         'http://localhost:7432/api/settings',
         expect.objectContaining({
-          method: 'PATCH',
+          method: 'PUT',
           body: JSON.stringify({ language: 'en' }),
         }),
       );

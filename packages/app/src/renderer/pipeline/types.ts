@@ -20,7 +20,10 @@ export type ActionType =
   | 'move-action'
   | 'delete-action'
   | 'delete-condition-action'
-  | 'pack-action';
+  | 'pack-action'
+  | 'compare-action'
+  | 'wait-action'
+  | 'email-action';
 
 /** Condition on a pipeline edge. */
 export type EdgeCondition = 'always' | 'on-success' | 'on-failure';
@@ -67,6 +70,7 @@ export interface NodeDefinition {
   icon: string;
   configFields: ConfigField[];
   validPredecessors: NodeCategory[];
+  /** Currently informational only — not enforced by getValidSuccessors(). */
   validSuccessors: NodeCategory[];
   /** Group name for organizing in suggestion popup (e.g. 'fileOps', 'transforms', 'flow', 'notify'). */
   group?: string;
@@ -89,6 +93,7 @@ export interface PipelineEdgeData extends Record<string, unknown> {
 
 /** Pipeline validation error. */
 export interface PipelineError {
+  /** Note: 'isolated-graph' is reserved for future use — not currently produced by validatePipeline(). */
   type: 'no-source' | 'no-destination' | 'unconfigured' | 'disconnected' | 'isolated-graph';
   nodeId?: string;
   messageKey: string;

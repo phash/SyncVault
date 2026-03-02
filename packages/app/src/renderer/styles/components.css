@@ -1337,6 +1337,16 @@
   color: var(--sv-text-muted);
 }
 
+.sv-running-job__files {
+  color: var(--sv-text-secondary);
+  font-size: var(--sv-font-sm);
+}
+
+.sv-running-job__bytes {
+  color: var(--sv-text-secondary);
+  font-size: var(--sv-font-sm);
+}
+
 .sv-running-job__current {
   font-size: var(--sv-font-size-xs);
   color: var(--sv-text-secondary);

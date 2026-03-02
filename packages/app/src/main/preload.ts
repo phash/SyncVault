@@ -42,6 +42,12 @@ contextBridge.exposeInMainWorld('syncvault', {
   // App info
   app: {
     getVersion: (): Promise<string> => ipcRenderer.invoke('app:version'),
+    getDocsPath: (): Promise<string> => ipcRenderer.invoke('app:getDocsPath'),
+  },
+
+  // Shell integration
+  shell: {
+    openExternal: (url: string): Promise<void> => ipcRenderer.invoke('shell:openExternal', url),
   },
 
   // Native dialogs

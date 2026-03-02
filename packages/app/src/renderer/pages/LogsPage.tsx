@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import type { Job, Run } from '@syncvault/core';
 import { RunStatus } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
+import { useWebSocket } from '../hooks/useWebSocket.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
 
@@ -80,6 +81,7 @@ function formatBytes(bytes: number): string {
 export function LogsPage(): React.JSX.Element {
   const { t } = useTranslation();
   const api = useServiceApi();
+  const { lastEvent } = useWebSocket();
 
   const [runs, setRuns] = useState<Run[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -100,16 +102,28 @@ export function LogsPage(): React.JSX.Element {
     try {
       const [fetchedJobs, fetchedRuns] = await Promise.all([
         api.fetchJobs(),
-        api.fetchRuns({
-          jobId: filterJobId || undefined,
-          status: filterStatus || undefined,
-          from: filterFrom ? new Date(filterFrom).getTime() : undefined,
-          to: filterTo ? new Date(filterTo).getTime() : undefined,
-          limit: 200,
-        }),
+        api.fetchRuns({ limit: 200 }),
       ]);
       setJobs(fetchedJobs);
-      setRuns(fetchedRuns);
+
+      // Client-side filtering — backend only supports limit/offset query params
+      let filtered = fetchedRuns;
+      if (filterJobId) {
+        filtered = filtered.filter((r) => r.jobId === filterJobId);
+      }
+      if (filterStatus) {
+        filtered = filtered.filter((r) => String(r.status) === filterStatus);
+      }
+      if (filterFrom) {
+        const fromTs = new Date(filterFrom).getTime();
+        filtered = filtered.filter((r) => r.startedAt >= fromTs);
+      }
+      if (filterTo) {
+        const toTs = new Date(filterTo).getTime() + 86_400_000; // end of day
+        filtered = filtered.filter((r) => r.startedAt < toTs);
+      }
+
+      setRuns(filtered);
       setPage(0);
     } catch {
       setError(t('common.serviceUnavailable'));
@@ -121,6 +135,13 @@ export function LogsPage(): React.JSX.Element {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  // Refresh data when a job finishes or errors (via WebSocket)
+  useEffect(() => {
+    if (lastEvent?.type === 'job:finished' || lastEvent?.type === 'job:error') {
+      void loadData();
+    }
+  }, [lastEvent, loadData]);
 
   const totalPages = Math.max(1, Math.ceil(runs.length / PAGE_SIZE));
   const paginatedRuns = useMemo(

@@ -75,10 +75,19 @@ const ProviderTestBody = z.object({
   model: z.string().optional(),
 });
 
+const LegacyAnthropicTestBody = z.object({
+  key: z.string().min(1),
+});
+
+const LegacyAnthropicChatBody = z.object({
+  messages: z
+    .array(z.object({ role: z.enum(['user', 'assistant', 'system']), content: z.string() }))
+    .min(1),
+  model: z.string().optional(),
+});
+
 const AiSettingsBody = z.object({
-  backend: z
-    .enum(['ollama', 'anthropic', 'openai', 'mistral', 'gemini', 'custom'])
-    .optional(),
+  backend: z.enum(['ollama', 'anthropic', 'openai', 'mistral', 'gemini', 'custom']).optional(),
   ollamaModel: z.string().optional(),
   anthropicKey: z.string().optional(),
   anthropicModel: z.string().optional(),
@@ -220,7 +229,11 @@ async function runProviderChat(
 ): Promise<string> {
   switch (provider) {
     case 'anthropic':
-      return anthropicProviderChat(cfg['anthropicKey'] ?? '', cfg['anthropicModel'] ?? '', messages);
+      return anthropicProviderChat(
+        cfg['anthropicKey'] ?? '',
+        cfg['anthropicModel'] ?? '',
+        messages,
+      );
     case 'openai':
       return openAiCompatibleChat(
         PROVIDER_BASE_URLS.openai ?? '',
@@ -243,11 +256,15 @@ async function runProviderChat(
         messages,
       );
     case 'custom':
-      return openAiCompatibleChat(cfg['customUrl'] ?? '', cfg['customKey'] ?? '', cfg['customModel'] ?? '', messages);
+      return openAiCompatibleChat(
+        cfg['customUrl'] ?? '',
+        cfg['customKey'] ?? '',
+        cfg['customModel'] ?? '',
+        messages,
+      );
     case 'ollama':
     default: {
-      const settings = cfg as unknown as Record<string, string>;
-      const model = (settings['ollamaModel'] as string | undefined) ?? 'phi3:mini';
+      const model = cfg['ollamaModel'] ?? 'phi3:mini';
       const messagesWithSystem = [
         { role: 'system' as const, content: SYNCVAULT_SYSTEM_PROMPT },
         ...messages.filter((m) => m.role !== 'system'),
@@ -426,6 +443,20 @@ export default function aiRoutes(app: FastifyInstance): void {
         return reply.status(400).send({ error: 'Invalid request' });
       }
       const { model } = parsed.data;
+
+      // Limit concurrent pulls
+      const activeCount = Array.from(activePulls.values()).filter((p) => !p.done).length;
+      if (activeCount >= 3) {
+        return reply.status(429).send({ error: 'Too many concurrent pulls. Maximum 3.' });
+      }
+
+      // Check if the same model is already being pulled
+      for (const [, pull] of activePulls) {
+        if (pull.model === model && !pull.done) {
+          return reply.status(409).send({ error: `Model "${model}" is already being pulled.` });
+        }
+      }
+
       const pullId = randomUUID();
       const abort = new AbortController();
 
@@ -539,12 +570,15 @@ export default function aiRoutes(app: FastifyInstance): void {
       const cfg = buildProviderConfig(settings);
 
       // For Ollama, pass the model separately
-      const ollamaCfg = { ...cfg, ollamaModel: settings[SETTINGS_OLLAMA_MODEL] ?? 'phi3:mini' };
+      const ollamaCfg: Record<string, string> = {
+        ...cfg,
+        ollamaModel: settings[SETTINGS_OLLAMA_MODEL] ?? 'phi3:mini',
+      };
 
       try {
         const text = await runProviderChat(
           backend,
-          ollamaCfg as unknown as ReturnType<typeof buildProviderConfig>,
+          ollamaCfg,
           parsed.data.messages as AiChatMessage[],
         );
         return reply.send({ data: { reply: text } });
@@ -629,34 +663,35 @@ export default function aiRoutes(app: FastifyInstance): void {
 
   // ── POST /api/ai/anthropic/test (legacy) ─────────────────────────────
 
-  app.post(
-    '/ai/anthropic/test',
-    async (request: FastifyRequest<{ Body: { key: string } }>, reply: FastifyReply) => {
-      const key = (request.body as { key?: string }).key ?? '';
-      const valid = await testAnthropicProvider(key, ANTHROPIC_MODELS[0] as string);
-      return reply.send({ data: { valid } });
-    },
-  );
+  app.post('/ai/anthropic/test', async (request: FastifyRequest, reply: FastifyReply) => {
+    const parsed = LegacyAnthropicTestBody.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: 'Invalid request', details: parsed.error.issues });
+    }
+    const valid = await testAnthropicProvider(parsed.data.key, ANTHROPIC_MODELS[0] as string);
+    return reply.send({ data: { valid } });
+  });
 
   // ── POST /api/ai/anthropic/chat (legacy) ─────────────────────────────
 
-  app.post(
-    '/ai/anthropic/chat',
-    async (request: FastifyRequest<{ Body: { messages: AiChatMessage[]; model?: string } }>, reply: FastifyReply) => {
-      const body = request.body as { messages?: AiChatMessage[]; model?: string };
-      if (!body.messages?.length) {
-        return reply.status(400).send({ error: 'messages required' });
-      }
-      const settings = repos.settings.getAll();
-      const cfg = buildProviderConfig(settings);
-      const model = body.model ?? cfg.anthropicModel ?? (ANTHROPIC_MODELS[0] as string);
-      try {
-        const text = await anthropicProviderChat(cfg['anthropicKey'] ?? '', model, body.messages);
-        return reply.send({ data: { reply: text } });
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Anthropic chat failed';
-        return reply.status(500).send({ error: message });
-      }
-    },
-  );
+  app.post('/ai/anthropic/chat', async (request: FastifyRequest, reply: FastifyReply) => {
+    const parsed = LegacyAnthropicChatBody.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: 'Invalid request', details: parsed.error.issues });
+    }
+    const settings = repos.settings.getAll();
+    const cfg = buildProviderConfig(settings);
+    const model = parsed.data.model ?? cfg.anthropicModel ?? (ANTHROPIC_MODELS[0] as string);
+    try {
+      const text = await anthropicProviderChat(
+        cfg['anthropicKey'] ?? '',
+        model,
+        parsed.data.messages as AiChatMessage[],
+      );
+      return reply.send({ data: { reply: text } });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Anthropic chat failed';
+      return reply.status(500).send({ error: message });
+    }
+  });
 }

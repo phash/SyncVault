@@ -102,6 +102,7 @@ export async function ollamaChat(model: string, messages: OllamaChatMessage[]): 
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ model, messages, stream: false }),
+    signal: AbortSignal.timeout(120_000),
   });
   if (!res.ok) throw new Error(`Ollama chat failed: ${res.status}`);
   const json = (await res.json()) as { message?: { content?: string } };

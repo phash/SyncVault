@@ -25,7 +25,7 @@ export type ServiceEvent =
   | { type: 'job:finished'; payload: { runId: string; jobId: string; status: string } }
   | { type: 'job:started'; payload: { runId: string; jobId: string } }
   | { type: 'job:error'; payload: { runId: string; jobId: string; message: string } }
-  | { type: 'service:status'; payload: { status: string } }
+  | { type: 'service:status'; payload: { running: boolean; activeJobs: string[] } }
   | { type: 'step:started'; payload: StepStartedEvent }
   | { type: 'step:progress'; payload: StepProgressEvent }
   | { type: 'step:completed'; payload: StepCompletedEvent }

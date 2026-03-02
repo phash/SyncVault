@@ -514,6 +514,10 @@ export const RELEVANCE_MAP: Record<string, Record<string, number>> = {
   'compare-action': { 'copy-action': 0.9, 'move-action': 0.7, 'delete-action': 0.5 },
   'email-action': { 'local-dest': 0.5, 'ftp-dest': 0.4 },
   'wait-action': { 'copy-action': 0.8, 'move-action': 0.7, 'email-action': 0.5 },
+  'delete-action': {}, // terminal — no successors
+  'delete-condition-action': {}, // terminal — no successors
+  'ftp-dest': {}, // terminal — destination
+  'sftp-dest': {}, // terminal — destination
 };
 
 /** Get the static relevance score for a from→to node type pair. */

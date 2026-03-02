@@ -41,12 +41,6 @@ export enum ConflictStrategy {
   Manual = 'manual',
 }
 
-export enum LocationType {
-  Local = 'local',
-  Ftp = 'ftp',
-  Sftp = 'sftp',
-}
-
 // ── Location (discriminated union on `type`) ───────────────────────────────
 
 export interface LocalLocation {

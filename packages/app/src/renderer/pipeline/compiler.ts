@@ -203,8 +203,29 @@ export function compilePipeline(
     triggers.push({ type: TriggerType.Manual });
   }
 
+  // Read conflictResolution from any action/destination node that carries it,
+  // falling back to NewerWins when no node specifies it.
+  let conflictStrategy: ConflictStrategy = ConflictStrategy.NewerWins;
+  for (const node of ordered) {
+    const cr = node.data.config['conflictResolution'];
+    if (typeof cr === 'string' && cr !== '') {
+      // Map UI values (from node-registry CONFLICT_FIELDS) to ConflictStrategy enum
+      const uiToEnum: Record<string, ConflictStrategy> = {
+        overwrite: ConflictStrategy.SourceWins,
+        'source-wins': ConflictStrategy.SourceWins,
+        'overwrite-if-newer': ConflictStrategy.NewerWins,
+        'newer-wins': ConflictStrategy.NewerWins,
+        skip: ConflictStrategy.NewerWins, // closest match — skip has no enum equivalent
+        'copy-with-timestamp': ConflictStrategy.NewerWins, // closest match
+        manual: ConflictStrategy.Manual,
+      };
+      conflictStrategy = uiToEnum[cr] ?? ConflictStrategy.NewerWins;
+      break;
+    }
+  }
+
   const options: JobOptions = {
-    conflictStrategy: ConflictStrategy.NewerWins,
+    conflictStrategy,
     retryCount: 3,
     retryDelayMs: 5000,
     versionBackup,
@@ -264,12 +285,10 @@ export function decompilePipeline(job: Job): {
 
   // Create primary action node based on job type
   {
-    const actionNodeType =
-      job.type === JobType.SyncTwo
-        ? 'copy-action'
-        : job.type === JobType.SyncOne
-          ? 'copy-action'
-          : 'copy-action';
+    // TODO: When sync-one-action / sync-two-action node types are added to the
+    // registry, map JobType.SyncOne and JobType.SyncTwo to the corresponding
+    // node types here. For now, all job types decompile to 'copy-action'.
+    const actionNodeType = 'copy-action';
     const actionDef = getNodeDefinition(actionNodeType);
     const actionId = `node-${nodeIndex++}`;
     const actionLabelByType: Record<string, string> = {
@@ -557,11 +576,11 @@ export function compileWorkflow(
   }));
 
   const workflowEdges = edges
-    .filter((e) => !e.target.startsWith('add-node'))
+    .filter((e) => !e.target.startsWith('add-node') && !e.source.startsWith('add-node'))
     .map((e) => {
-      const condition = (typeof e.data?.['condition'] === 'string'
-        ? e.data['condition']
-        : 'always') as EdgeCondition;
+      const condition = (
+        typeof e.data?.['condition'] === 'string' ? e.data['condition'] : 'always'
+      ) as EdgeCondition;
 
       const edgeTrigger = e.data?.['trigger'] as Record<string, unknown> | undefined;
       const trigger =
@@ -586,7 +605,8 @@ export function compileWorkflow(
       triggers.push({
         type: edgeTrigger['type'] as TriggerType,
         cron: typeof edgeTrigger['cron'] === 'string' ? edgeTrigger['cron'] : undefined,
-        debounceMs: typeof edgeTrigger['debounceMs'] === 'number' ? edgeTrigger['debounceMs'] : undefined,
+        debounceMs:
+          typeof edgeTrigger['debounceMs'] === 'number' ? edgeTrigger['debounceMs'] : undefined,
       });
     }
   }
@@ -611,8 +631,8 @@ function mapNodeTypeToStepType(nodeType: string): string {
     'ftp-source': 'source',
     'sftp-source': 'source',
     filter: 'filter',
-    encrypt: 'filter',
-    'version-backup': 'filter',
+    encrypt: 'encrypt',
+    'version-backup': 'version-backup',
     'copy-action': 'copy',
     'move-action': 'move',
     'delete-action': 'delete',

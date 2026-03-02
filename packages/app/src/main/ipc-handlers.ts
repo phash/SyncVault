@@ -1,5 +1,6 @@
-import { ipcMain, app, dialog, BrowserWindow } from 'electron';
+import { ipcMain, app, dialog, shell, BrowserWindow } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
+import path from 'node:path';
 import type { ServiceManager } from './service-manager.js';
 import { getUpdateStatus, triggerUpdateCheck, triggerInstall } from './auto-updater.js';
 
@@ -12,6 +13,8 @@ const CHANNELS = [
   'service:status',
   'service:authToken',
   'app:version',
+  'app:getDocsPath',
+  'shell:openExternal',
   'update:getStatus',
   'update:check',
   'update:install',
@@ -69,6 +72,14 @@ export function registerIpcHandlers(
     triggerInstall();
   });
 
+  ipcMain.handle('shell:openExternal', async (_event, url: string) => {
+    await shell.openExternal(url);
+  });
+
+  ipcMain.handle('app:getDocsPath', () => {
+    return path.join(app.getAppPath(), 'docs', 'manual', 'index.html');
+  });
+
   ipcMain.handle('dialog:openDirectory', async (event: IpcMainInvokeEvent) => {
     const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
     const result = await dialog.showOpenDialog(win, {
@@ -86,6 +97,8 @@ export function removeIpcHandlers(): void {
   ipcMain.removeHandler('service:status');
   ipcMain.removeHandler('service:authToken');
   ipcMain.removeHandler('app:version');
+  ipcMain.removeHandler('app:getDocsPath');
+  ipcMain.removeHandler('shell:openExternal');
   ipcMain.removeHandler('update:getStatus');
   ipcMain.removeHandler('update:check');
   ipcMain.removeHandler('update:install');

@@ -119,7 +119,7 @@ export interface ServiceApi {
   deleteJob: (id: string) => Promise<void>;
   /** Trigger a manual run for a job. Returns the new run ID. */
   runJob: (id: string) => Promise<{ runId: string }>;
-  /** Cancel a running job. */
+  /** Cancel a running job. Backend returns { cancelled: true } but value is unused. */
   cancelJob: (id: string) => Promise<void>;
   /** Fetch run history with optional filters. */
   fetchRuns: (options?: FetchRunsOptions) => Promise<Run[]>;
@@ -265,7 +265,7 @@ export function useServiceApi(): ServiceApi {
 
   const updateJob = useCallback((id: string, data: UpdateJobPayload): Promise<Job> => {
     return request<Job>(`/api/jobs/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
+      method: 'PUT',
       body: JSON.stringify(data),
     });
   }, []);
@@ -291,13 +291,11 @@ export function useServiceApi(): ServiceApi {
   // -- Runs -----------------------------------------------------------------
 
   const fetchRuns = useCallback((options?: FetchRunsOptions): Promise<Run[]> => {
+    // Only `limit` and `offset` are supported by the backend GET /api/runs.
+    // Other filters (jobId, status, from, to) are applied client-side in LogsPage.
     const params = new URLSearchParams();
-    if (options?.jobId) params.set('jobId', options.jobId);
     if (options?.limit !== undefined) params.set('limit', String(options.limit));
     if (options?.offset !== undefined) params.set('offset', String(options.offset));
-    if (options?.status) params.set('status', options.status);
-    if (options?.from !== undefined) params.set('from', String(options.from));
-    if (options?.to !== undefined) params.set('to', String(options.to));
 
     const qs = params.toString();
     return request<Run[]>(`/api/runs${qs ? `?${qs}` : ''}`);
@@ -311,7 +309,7 @@ export function useServiceApi(): ServiceApi {
 
   const updateSettings = useCallback((data: Record<string, string>): Promise<void> => {
     return request<void>('/api/settings', {
-      method: 'PATCH',
+      method: 'PUT',
       body: JSON.stringify(data),
     });
   }, []);
@@ -455,15 +453,20 @@ export function useServiceApi(): ServiceApi {
     });
   }, []);
 
-  const getPullStatus = useCallback((pullId: string): Promise<{
-    model: string;
-    status: string;
-    percent: number;
-    done: boolean;
-    error?: string;
-  }> => {
-    return request(`/api/ai/ollama/pull/${encodeURIComponent(pullId)}`);
-  }, []);
+  const getPullStatus = useCallback(
+    (
+      pullId: string,
+    ): Promise<{
+      model: string;
+      status: string;
+      percent: number;
+      done: boolean;
+      error?: string;
+    }> => {
+      return request(`/api/ai/ollama/pull/${encodeURIComponent(pullId)}`);
+    },
+    [],
+  );
 
   const cancelOllamaPull = useCallback((pullId: string): Promise<void> => {
     return request<void>(`/api/ai/ollama/pull/${encodeURIComponent(pullId)}`, {
@@ -548,14 +551,6 @@ export function useServiceApi(): ServiceApi {
     [],
   );
 
-  // Keep legacy testAnthropicKey as alias of testProvider
-  const testAnthropicKey = useCallback((key: string): Promise<{ valid: boolean }> => {
-    return request('/api/ai/provider/test', {
-      method: 'POST',
-      body: JSON.stringify({ provider: 'anthropic', apiKey: key }),
-    });
-  }, []);
-
   // -- Return stable reference ----------------------------------------------
 
   return useMemo(
@@ -592,7 +587,6 @@ export function useServiceApi(): ServiceApi {
       providerChat,
       anthropicChat,
       testProvider,
-      testAnthropicKey,
       updateAiSettings,
     }),
     [
@@ -628,7 +622,6 @@ export function useServiceApi(): ServiceApi {
       providerChat,
       anthropicChat,
       testProvider,
-      testAnthropicKey,
       updateAiSettings,
     ],
   );

@@ -4,6 +4,7 @@
 // Uses the same bearer token auth as the main API.
 // ---------------------------------------------------------------------------
 
+import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { Run } from '@syncvault/core';
 
@@ -69,7 +70,7 @@ export default function mobileRoutes(app: FastifyInstance): void {
   syncEngine.on('job:started', ({ jobId, runId }) => {
     const job = repos.jobs.findById(jobId);
     addMobileNotification({
-      id: `notif-${Date.now()}`,
+      id: randomUUID(),
       type: 'job:started',
       jobId,
       runId,
@@ -81,7 +82,7 @@ export default function mobileRoutes(app: FastifyInstance): void {
   syncEngine.on('job:finished', ({ jobId, runId, status }) => {
     const job = repos.jobs.findById(jobId);
     addMobileNotification({
-      id: `notif-${Date.now()}`,
+      id: randomUUID(),
       type: 'job:finished',
       jobId,
       runId,
@@ -93,7 +94,7 @@ export default function mobileRoutes(app: FastifyInstance): void {
   syncEngine.on('job:error', ({ jobId, runId, error }) => {
     const job = repos.jobs.findById(jobId);
     addMobileNotification({
-      id: `notif-${Date.now()}`,
+      id: randomUUID(),
       type: 'job:error',
       jobId,
       runId,
@@ -144,23 +145,26 @@ export default function mobileRoutes(app: FastifyInstance): void {
 
   // ── POST /mobile/jobs/:id/run ─────────────────────────────────────────
   // Trigger a job remotely.
-  app.post<{ Params: IdParams }>('/mobile/jobs/:id/run', async (request: FastifyRequest<{ Params: IdParams }>, reply: FastifyReply) => {
-    const job = repos.jobs.findById(request.params.id);
-    if (!job) {
-      return reply.status(404).send({ error: 'Job not found' });
-    }
-
-    try {
-      const runId = syncEngine.runJob(request.params.id);
-      return reply.status(202).send({ data: { runId } });
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (message.includes('already running')) {
-        return reply.status(409).send({ error: message });
+  app.post<{ Params: IdParams }>(
+    '/mobile/jobs/:id/run',
+    async (request: FastifyRequest<{ Params: IdParams }>, reply: FastifyReply) => {
+      const job = repos.jobs.findById(request.params.id);
+      if (!job) {
+        return reply.status(404).send({ error: 'Job not found' });
       }
-      return reply.status(500).send({ error: message });
-    }
-  });
+
+      try {
+        const runId = syncEngine.runJob(request.params.id);
+        return reply.status(202).send({ data: { runId } });
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (message.includes('already running')) {
+          return reply.status(409).send({ error: message });
+        }
+        return reply.status(500).send({ error: message });
+      }
+    },
+  );
 
   // ── GET /mobile/notifications ─────────────────────────────────────────
   // Returns recent events from the last 24 hours.

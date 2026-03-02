@@ -9,6 +9,16 @@ import { z } from 'zod';
 // Schemas
 // ---------------------------------------------------------------------------
 
+const SENSITIVE_KEYS = new Set([
+  'auth_token',
+  'smtp_pass',
+  'ai_anthropic_key',
+  'ai_openai_key',
+  'ai_mistral_key',
+  'ai_gemini_key',
+  'ai_custom_key',
+]);
+
 const UpdateSettingsBodySchema = z.record(z.string(), z.string());
 
 const TestFtpBodySchema = z.object({
@@ -37,7 +47,7 @@ export default function settingsRoutes(app: FastifyInstance): void {
     const redacted: Record<string, string> = {};
     for (const key of Object.keys(settings)) {
       const value = settings[key];
-      if (key === 'auth_token') {
+      if (SENSITIVE_KEYS.has(key)) {
         redacted[key] = '***';
       } else if (value !== undefined) {
         redacted[key] = value;
@@ -48,59 +58,77 @@ export default function settingsRoutes(app: FastifyInstance): void {
   });
 
   // ── PUT /settings ─────────────────────────────────────────────────────
-  app.put('/settings', async (request: FastifyRequest<{ Body: UpdateSettingsBody }>, reply: FastifyReply) => {
-    const parsed = UpdateSettingsBodySchema.safeParse(request.body);
-    if (!parsed.success) {
-      return reply.status(400).send({
-        error: 'Validation failed',
-        details: parsed.error.issues,
-      });
-    }
+  app.put(
+    '/settings',
+    async (request: FastifyRequest<{ Body: UpdateSettingsBody }>, reply: FastifyReply) => {
+      const parsed = UpdateSettingsBodySchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({
+          error: 'Validation failed',
+          details: parsed.error.issues,
+        });
+      }
 
-    // Prevent overwriting auth_token via settings API
-    const entries = parsed.data;
-    if ('auth_token' in entries) {
-      return reply.status(400).send({
-        error: 'Cannot update auth_token through this endpoint',
-      });
-    }
+      // Prevent overwriting auth_token via settings API
+      const entries = parsed.data;
+      if ('auth_token' in entries) {
+        return reply.status(400).send({
+          error: 'Cannot update auth_token through this endpoint',
+        });
+      }
 
-    for (const [key, value] of Object.entries(entries)) {
-      repos.settings.set(key, value);
-    }
+      for (const [key, value] of Object.entries(entries)) {
+        repos.settings.set(key, value);
+      }
 
-    const settings = repos.settings.getAll();
-    return reply.send({ data: settings });
-  });
+      const settings = repos.settings.getAll();
+
+      // Redact sensitive values in response
+      const redacted: Record<string, string> = {};
+      for (const key of Object.keys(settings)) {
+        const value = settings[key];
+        if (SENSITIVE_KEYS.has(key)) {
+          redacted[key] = '***';
+        } else if (value !== undefined) {
+          redacted[key] = value;
+        }
+      }
+
+      return reply.send({ data: redacted });
+    },
+  );
 
   // ── POST /settings/test-ftp ───────────────────────────────────────────
-  app.post('/settings/test-ftp', async (request: FastifyRequest<{ Body: TestFtpBody }>, reply: FastifyReply) => {
-    const parsed = TestFtpBodySchema.safeParse(request.body);
-    if (!parsed.success) {
-      return reply.status(400).send({
-        error: 'Validation failed',
-        details: parsed.error.issues,
-      });
-    }
+  app.post(
+    '/settings/test-ftp',
+    async (request: FastifyRequest<{ Body: TestFtpBody }>, reply: FastifyReply) => {
+      const parsed = TestFtpBodySchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({
+          error: 'Validation failed',
+          details: parsed.error.issues,
+        });
+      }
 
-    // Attempt to connect using the FTP adapter
-    try {
-      const { FtpAdapter } = await import('@syncvault/core');
-      const adapter = new FtpAdapter({
-        host: parsed.data.host,
-        port: parsed.data.port,
-        user: parsed.data.username,
-        password: parsed.data.password,
-        secure: parsed.data.secure,
-      });
+      // Attempt to connect using the FTP adapter
+      try {
+        const { FtpAdapter } = await import('@syncvault/core');
+        const adapter = new FtpAdapter({
+          host: parsed.data.host,
+          port: parsed.data.port,
+          user: parsed.data.username,
+          password: parsed.data.password,
+          secure: parsed.data.secure,
+        });
 
-      await adapter.connect();
-      adapter.disconnect();
+        await adapter.connect();
+        adapter.disconnect();
 
-      return reply.send({ data: { success: true } });
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      return reply.send({ data: { success: false, error: message } });
-    }
-  });
+        return reply.send({ data: { success: true } });
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        return reply.status(422).send({ data: { success: false, error: message } });
+      }
+    },
+  );
 }

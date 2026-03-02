@@ -2,7 +2,7 @@
 // SyncVault — Bearer Token Auth Plugin
 // ---------------------------------------------------------------------------
 
-import crypto from 'node:crypto';
+import crypto, { timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import fp from 'fastify-plugin';
 
@@ -49,7 +49,9 @@ function authPlugin(app: FastifyInstance): void {
     }
 
     const currentToken = repos.settings.get(AUTH_TOKEN_KEY);
-    if (parts[1] !== currentToken) {
+    const provided = Buffer.from(parts[1] ?? '', 'utf8');
+    const actual = Buffer.from(currentToken ?? '', 'utf8');
+    if (provided.length !== actual.length || !timingSafeEqual(provided, actual)) {
       return reply.status(401).send({ error: 'Invalid token' });
     }
   });

@@ -73,7 +73,19 @@ export default function wsRoutes(app: FastifyInstance): void {
   });
 
   // Register WebSocket endpoint
-  app.get('/ws', { websocket: true }, (socket: WebSocket) => {
+  // Auth: WebSocket connections cannot pass custom headers easily, so we
+  // accept the auth token via the `?token=` query parameter. The token is
+  // validated against the same value used by the REST API bearer auth.
+  app.get('/ws', { websocket: true }, (socket: WebSocket, request) => {
+    const url = new URL(request.url ?? '/', 'http://localhost');
+    const token = url.searchParams.get('token');
+    const currentToken = app.repos.settings.get('auth_token');
+
+    if (currentToken && (!token || token !== currentToken)) {
+      socket.close(4401, 'Unauthorized');
+      return;
+    }
+
     clients.add(socket);
 
     app.log.info(`WebSocket client connected (total: ${clients.size})`);

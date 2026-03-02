@@ -3,14 +3,7 @@
 // ---------------------------------------------------------------------------
 
 // Types & Enums
-export {
-  JobType,
-  TriggerType,
-  RunStatus,
-  LogLevel,
-  ConflictStrategy,
-  LocationType,
-} from './types.js';
+export { JobType, TriggerType, RunStatus, LogLevel, ConflictStrategy } from './types.js';
 
 export type {
   LocalLocation,

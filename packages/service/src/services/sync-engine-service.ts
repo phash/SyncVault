@@ -122,8 +122,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       throw new Error(`Job "${jobId}" is not running`);
     }
 
+    // Signal abort but do NOT delete from runningJobs here — let executeSync
+    // handle cleanup when it detects the aborted signal.  This avoids a race
+    // where executeSync might still be between abort-checks and would later
+    // overwrite the cancelled status or fail to clean up.
     entry.abortController.abort();
-    this.runningJobs.delete(jobId);
 
     this.repos.runs.markAsFinished(entry.runId, RunStatus.Cancelled, 'Cancelled by user');
     this.repos.logs.create({
@@ -180,6 +183,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     const workflow = this.repos.workflows.findById(workflowId);
     if (!workflow) {
       return Promise.reject(new Error(`Workflow not found: ${workflowId}`));
+    }
+
+    // Prevent duplicate concurrent runs of the same workflow
+    if (this.runningJobs.has(workflowId)) {
+      return Promise.reject(new Error(`Workflow "${workflowId}" is already running`));
     }
 
     const runId = `wf-run-${Date.now()}`;
@@ -381,7 +389,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
   private async executeSync(job: Job, run: Run, signal: AbortSignal): Promise<void> {
     try {
-      if (signal.aborted || this.stopped) return;
+      if (signal.aborted || this.stopped) {
+        this.runningJobs.delete(job.id);
+        return;
+      }
 
       this.repos.logs.create({
         runId: run.id,
@@ -397,16 +408,24 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
       if (!sourceRoot || !destRoot) {
         // For FTP/SFTP we would need adapters; for now, only local-to-local is supported
-        this.repos.logs.create({
+        this.repos.runs.markAsFinished(
+          run.id,
+          RunStatus.Error,
+          'Only local-to-local sync is currently supported',
+        );
+        this.runningJobs.delete(job.id);
+        this.emit('job:error', {
+          jobId: job.id,
           runId: run.id,
-          level: LogLevel.Warn,
-          message: 'Only local-to-local sync is currently supported in the service layer',
-          filePath: null,
-          timestamp: Date.now(),
+          error: 'Only local-to-local sync is currently supported',
         });
+        return;
       }
 
-      if (signal.aborted) return;
+      if (signal.aborted) {
+        this.runningJobs.delete(job.id);
+        return;
+      }
 
       // Scan source
       const scanOptions = {
@@ -419,12 +438,18 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
       const sourceTree = await this.scanner.scan(sourceRoot, scanOptions);
 
-      if (signal.aborted) return;
+      if (signal.aborted) {
+        this.runningJobs.delete(job.id);
+        return;
+      }
 
       // Scan destination
       const destTree = await this.scanner.scan(destRoot, scanOptions);
 
-      if (signal.aborted) return;
+      if (signal.aborted) {
+        this.runningJobs.delete(job.id);
+        return;
+      }
 
       // Calculate diff
       const plan = this.diffCalc.calculate(
@@ -438,7 +463,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         plan.toCopy.length + plan.toDelete.length + plan.toSkip.length + plan.conflicts.length;
       this.repos.runs.updateStats(run.id, { filesScanned: totalFiles });
 
-      if (signal.aborted) return;
+      if (signal.aborted) {
+        this.runningJobs.delete(job.id);
+        return;
+      }
 
       // Execute the plan
       const executor = new SyncExecutor({ dryRun: false });
@@ -449,7 +477,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
       const result = await executor.execute(plan, sourceRoot, destRoot, run.id);
 
-      if (signal.aborted) return;
+      // If cancelled while executing, clean up and return without overwriting status
+      if (signal.aborted) {
+        this.runningJobs.delete(job.id);
+        return;
+      }
 
       // Update run stats
       this.repos.runs.updateStats(run.id, {
@@ -498,6 +530,12 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // If the service has been stopped, the DB may be closed. Silently
       // discard errors that occur after shutdown.
       if (this.stopped) {
+        this.runningJobs.delete(job.id);
+        return;
+      }
+
+      // If the job was cancelled, don't overwrite the cancelled status
+      if (signal.aborted) {
         this.runningJobs.delete(job.id);
         return;
       }

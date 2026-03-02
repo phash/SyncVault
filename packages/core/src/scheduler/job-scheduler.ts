@@ -262,6 +262,6 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
 
   private setupSystemStartTrigger(job: Job): void {
     // System-start triggers fire immediately when the scheduler starts.
-    this.emit('job:trigger', { jobId: job.id, triggerType: 'system-start' as TriggerType });
+    this.emit('job:trigger', { jobId: job.id, triggerType: TriggerType.SystemStart });
   }
 }

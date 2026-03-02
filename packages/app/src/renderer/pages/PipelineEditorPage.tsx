@@ -345,7 +345,9 @@ function PipelineEditorInner(): React.JSX.Element {
       setNodes(updatedNodes);
       setEdges((prev) => {
         // Remove edges to old add-node buttons
-        const filtered = prev.filter((e) => !e.target.startsWith('add-node'));
+        const filtered = prev.filter(
+          (e) => !e.target.startsWith('add-node') && !e.source.startsWith('add-node'),
+        );
         return [...filtered, ...newEdges];
       });
 

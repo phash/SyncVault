@@ -55,8 +55,8 @@ export interface WorkflowExecutorEvents {
 // ── Executor ──────────────────────────────────────────────────────────────
 
 export class WorkflowExecutor extends EventEmitter {
-  /** Internal tracking for step durations (stepId -> startTime) */
-  private stepTimings: Map<string, number> = new Map();
+  /** Internal tracking for step durations (stepId -> { start, end }) */
+  private stepTimings: Map<string, { start: number; end: number }> = new Map();
 
   emitProgress(data: WorkflowProgressEvent): void {
     this.emit('progress', data);
@@ -126,8 +126,8 @@ export class WorkflowExecutor extends EventEmitter {
       for (const step of workflow.steps) {
         const sr = stepResults.get(step.id);
         if (!sr) continue;
-        const stepStart = this.stepTimings.get(step.id);
-        const durationMs = stepStart ? finishedAt - stepStart : 0;
+        const timing = this.stepTimings.get(step.id);
+        const durationMs = timing ? timing.end - timing.start : 0;
         summaryStepResults.push({
           stepId: step.id,
           stepType: step.type,
@@ -174,7 +174,7 @@ export class WorkflowExecutor extends EventEmitter {
     runId: string,
   ): Promise<void> {
     const stepStartTime = Date.now();
-    this.stepTimings.set(step.id, stepStartTime);
+    this.stepTimings.set(step.id, { start: stepStartTime, end: stepStartTime });
 
     // Emit step:started before the retry loop
     if (runId) {
@@ -214,6 +214,7 @@ export class WorkflowExecutor extends EventEmitter {
         const outputPaths = await this.runStep(step, inputPaths, workflow, runId);
         outputs.set(step.id, outputPaths);
         results.set(step.id, { stepId: step.id, success: true, outputPaths });
+        this.stepTimings.set(step.id, { start: stepStartTime, end: Date.now() });
 
         this.emitProgress({
           workflowId: workflow.id,
@@ -240,6 +241,7 @@ export class WorkflowExecutor extends EventEmitter {
         if (attempt >= maxAttempts) {
           const error = err instanceof Error ? err.message : String(err);
           results.set(step.id, { stepId: step.id, success: false, error });
+          this.stepTimings.set(step.id, { start: stepStartTime, end: Date.now() });
 
           this.emitProgress({
             workflowId: workflow.id,
@@ -496,6 +498,36 @@ export class WorkflowExecutor extends EventEmitter {
         const waitMinutes = typeof cfg['waitMinutes'] === 'number' ? cfg['waitMinutes'] : 5;
         this.emitStepLog(runId, step.id, `Waiting ${waitMinutes} minute(s)`);
         await sleep(waitMinutes * 60_000);
+        return inputPaths;
+      }
+
+      case 'compare': {
+        this.emitStepLog(
+          runId,
+          step.id,
+          'Compare step is not yet fully implemented — passing files through',
+          'warn',
+        );
+        return inputPaths;
+      }
+
+      case 'encrypt': {
+        this.emitStepLog(
+          runId,
+          step.id,
+          'Encryption in workflow mode is not yet implemented — passing files through',
+          'warn',
+        );
+        return inputPaths;
+      }
+
+      case 'version-backup': {
+        this.emitStepLog(
+          runId,
+          step.id,
+          'Version-backup in workflow mode is not yet implemented — passing files through',
+          'warn',
+        );
         return inputPaths;
       }
 

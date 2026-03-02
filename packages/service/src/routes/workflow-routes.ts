@@ -83,7 +83,9 @@ export default function workflowRoutes(app: FastifyInstance): void {
   app.post('/workflows', async (request: FastifyRequest, reply: FastifyReply) => {
     const parsed = CreateWorkflowBodySchema.safeParse(request.body);
     if (!parsed.success) {
-      return reply.status(400).send({ error: 'Invalid workflow data', details: parsed.error.issues });
+      return reply
+        .status(400)
+        .send({ error: 'Invalid workflow data', details: parsed.error.issues });
     }
     const workflow = app.repos.workflows.create(parsed.data);
     app.syncEngine.addWorkflowToScheduler(workflow);
@@ -103,22 +105,24 @@ export default function workflowRoutes(app: FastifyInstance): void {
   // ── PATCH /workflows/:id ────────────────────────────────────────────────
   app.patch('/workflows/:id', async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = request.params as IdParams;
+
+    const existing = app.repos.workflows.findById(id);
+    if (!existing) {
+      return reply.status(404).send({ error: 'Workflow not found' });
+    }
+
     const parsed = UpdateWorkflowBodySchema.safeParse(request.body);
     if (!parsed.success) {
-      return reply.status(400).send({ error: 'Invalid workflow data', details: parsed.error.issues });
+      return reply
+        .status(400)
+        .send({ error: 'Invalid workflow data', details: parsed.error.issues });
     }
-    try {
-      const updated = app.repos.workflows.update(id, parsed.data);
-      // Re-register cron triggers with updated config
-      app.syncEngine.removeWorkflowFromScheduler(id);
-      app.syncEngine.addWorkflowToScheduler(updated);
-      return reply.send({ data: updated });
-    } catch (err) {
-      if (err instanceof Error && err.message.includes('not found')) {
-        return reply.status(404).send({ error: 'Workflow not found' });
-      }
-      throw err;
-    }
+
+    const updated = app.repos.workflows.update(id, parsed.data);
+    // Re-register cron triggers with updated config
+    app.syncEngine.removeWorkflowFromScheduler(id);
+    app.syncEngine.addWorkflowToScheduler(updated);
+    return reply.send({ data: updated });
   });
 
   // ── DELETE /workflows/:id ───────────────────────────────────────────────
@@ -140,8 +144,13 @@ export default function workflowRoutes(app: FastifyInstance): void {
       return reply.status(404).send({ error: 'Workflow not found' });
     }
 
-    // Delegate to the SyncEngine which creates a DB run entry and manages execution
-    const runId = await app.syncEngine.runWorkflow(id);
-    return reply.status(202).send({ data: { runId } });
+    try {
+      // Delegate to the SyncEngine which creates a DB run entry and manages execution
+      const runId = await app.syncEngine.runWorkflow(id);
+      return reply.status(202).send({ data: { runId } });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      return reply.status(500).send({ error: message });
+    }
   });
 }

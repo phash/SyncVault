@@ -11,6 +11,10 @@ vi.mock('electron', () => ({
   },
   app: {
     getVersion: vi.fn().mockReturnValue('1.0.0'),
+    getAppPath: vi.fn().mockReturnValue('/mock/app/path'),
+  },
+  shell: {
+    openExternal: vi.fn().mockResolvedValue(undefined),
   },
   dialog: {
     showOpenDialog: vi.fn().mockResolvedValue({ canceled: false, filePaths: ['/selected/path'] }),
@@ -60,11 +64,11 @@ describe('registerIpcHandlers', () => {
     mockServiceManager.getAuthToken.mockReturnValue('test-token');
   });
 
-  it('registers all 11 IPC channels', async () => {
+  it('registers all 13 IPC channels', async () => {
     const { ipcMain } = await import('electron');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
     registerIpcHandlers(mockWindow as never, mockServiceManager as never);
-    expect(ipcMain.handle).toHaveBeenCalledTimes(11);
+    expect(ipcMain.handle).toHaveBeenCalledTimes(13);
   });
 
   it('window:minimize calls mainWindow.minimize', async () => {
@@ -174,11 +178,11 @@ describe('removeIpcHandlers', () => {
     vi.clearAllMocks();
   });
 
-  it('removes all 11 IPC channels', async () => {
+  it('removes all 13 IPC channels', async () => {
     const { ipcMain } = await import('electron');
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(11);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(13);
   });
 
   it('removes each expected channel', async () => {
@@ -194,6 +198,8 @@ describe('removeIpcHandlers', () => {
       'service:status',
       'service:authToken',
       'app:version',
+      'app:getDocsPath',
+      'shell:openExternal',
       'update:getStatus',
       'update:check',
       'update:install',
