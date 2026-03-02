@@ -1,55 +1,29 @@
 // ---------------------------------------------------------------------------
-// SyncVault — Jobs Page
+// SyncVault — Jobs Page (Card Grid)
 // ---------------------------------------------------------------------------
-// Displays: toolbar (search, filter, "New Job"), job table with keyboard
-// navigation, sort-by-column, status icons, empty state.
+// Displays: toolbar (search, filter, "New Job"), job card grid with
+// live workflow monitoring, empty state, AI assistant panel.
 // ---------------------------------------------------------------------------
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Job, Run, Workflow } from '@syncvault/core';
-import { JobType, RunStatus } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useNavigation } from '../context/NavigationContext.js';
+import { useWorkflowProgress } from '../hooks/useWorkflowProgress.js';
+import { useWebSocket } from '../hooks/useWebSocket.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
+import { JobCard } from '../components/JobCard.js';
+import type { DisplayJob } from '../components/JobCard.js';
 import { AiJobChatPanel } from '../components/AiJobChat/AiJobChatPanel.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-type SortKey = 'name' | 'type' | 'status' | 'lastRun' | 'nextTrigger';
+type SortKey = 'name' | 'type' | 'status' | 'lastRun';
 type SortDir = 'asc' | 'desc';
-
-/** Unified display row — covers both Job and Workflow entries. */
-interface DisplayJob {
-  id: string;
-  name: string;
-  description: string;
-  type: JobType | 'workflow';
-  enabled: boolean;
-  /** Only present for real Job rows */
-  _job?: Job;
-  /** Only present for Workflow rows */
-  _workflow?: Workflow;
-}
-
-/** Map JobType enum (or 'workflow') to i18n key suffix. */
-function jobTypeKey(type: JobType | 'workflow'): string {
-  switch (type) {
-    case JobType.Backup:
-      return 'backup';
-    case JobType.SyncOne:
-      return 'syncOne';
-    case JobType.SyncTwo:
-      return 'syncTwo';
-    case 'workflow':
-      return 'workflow';
-    default:
-      return 'backup';
-  }
-}
 
 function workflowToDisplay(w: Workflow): DisplayJob {
   return {
@@ -73,49 +47,6 @@ function jobToDisplay(j: Job): DisplayJob {
   };
 }
 
-/** Status icon + text (accessibility: never colour alone). */
-function statusIcon(status: string | undefined): string {
-  switch (status) {
-    case RunStatus.Running:
-      return '\u25B6';
-    case RunStatus.Success:
-      return '\u2713';
-    case RunStatus.Warning:
-      return '\u26A0';
-    case RunStatus.Error:
-      return '\u2717';
-    case RunStatus.Cancelled:
-      return '\u2014';
-    default:
-      return '\u25CB'; // idle/unknown
-  }
-}
-
-function statusI18nKey(status: string | undefined): string {
-  switch (status) {
-    case RunStatus.Running:
-      return 'running';
-    case RunStatus.Success:
-      return 'success';
-    case RunStatus.Warning:
-      return 'warning';
-    case RunStatus.Error:
-      return 'error';
-    case RunStatus.Cancelled:
-      return 'cancelled';
-    default:
-      return 'idle';
-  }
-}
-
-function formatDate(ts: number | null | undefined): string {
-  if (!ts) return '\u2014';
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(new Date(ts));
-}
-
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
@@ -126,6 +57,13 @@ export function JobsPage(): React.JSX.Element {
   const { t } = useTranslation();
   const api = useServiceApi();
   const { navigate } = useNavigation();
+  const { runs: workflowRuns, handleEvent } = useWorkflowProgress();
+  const { lastEvent } = useWebSocket();
+
+  // Wire WebSocket events into the workflow progress tracker
+  useEffect(() => {
+    if (lastEvent) handleEvent(lastEvent);
+  }, [lastEvent, handleEvent]);
 
   // -- State ----------------------------------------------------------------
 
@@ -139,10 +77,7 @@ export function JobsPage(): React.JSX.Element {
   const [filter, setFilter] = useState<FilterMode>('all');
   const [sortKey, setSortKey] = useState<SortKey>('name');
   const [sortDir, setSortDir] = useState<SortDir>('asc');
-  const [focusedRow, setFocusedRow] = useState(0);
   const [showAiChat, setShowAiChat] = useState(false);
-
-  const gridRef = useRef<HTMLTableElement>(null);
 
   // -- Data fetching --------------------------------------------------------
 
@@ -223,9 +158,6 @@ export function JobsPage(): React.JSX.Element {
           cmp = tA - tB;
           break;
         }
-        case 'nextTrigger':
-          cmp = a.name.localeCompare(b.name);
-          break;
       }
       return sortDir === 'asc' ? cmp : -cmp;
     });
@@ -233,7 +165,7 @@ export function JobsPage(): React.JSX.Element {
     return result;
   }, [jobs, workflows, searchQuery, filter, sortKey, sortDir, lastRunByJob]);
 
-  // -- Column sort handler --------------------------------------------------
+  // -- Sort handler ---------------------------------------------------------
 
   const handleSort = useCallback(
     (key: SortKey) => {
@@ -246,65 +178,6 @@ export function JobsPage(): React.JSX.Element {
     },
     [sortKey],
   );
-
-  // -- Keyboard navigation (role="grid") ------------------------------------
-
-  const handleGridKeyDown = useCallback(
-    (e: React.KeyboardEvent) => {
-      const rowCount = filteredJobs.length;
-      if (rowCount === 0) return;
-
-      switch (e.key) {
-        case 'ArrowDown':
-          e.preventDefault();
-          setFocusedRow((r) => Math.min(r + 1, rowCount - 1));
-          break;
-        case 'ArrowUp':
-          e.preventDefault();
-          setFocusedRow((r) => Math.max(r - 1, 0));
-          break;
-        case 'Home':
-          e.preventDefault();
-          setFocusedRow(0);
-          break;
-        case 'End':
-          e.preventDefault();
-          setFocusedRow(rowCount - 1);
-          break;
-        case ' ':
-        case 'Spacebar': {
-          e.preventDefault();
-          const item = filteredJobs[focusedRow];
-          if (item?._job) void api.runJob(item.id);
-          else if (item?._workflow) void api.runWorkflow(item.id);
-          break;
-        }
-        case 'Enter': {
-          e.preventDefault();
-          const item = filteredJobs[focusedRow];
-          if (item?._workflow) navigate('job-editor', { workflowId: item.id });
-          else if (item?._job) navigate('job-editor', { jobId: item.id });
-          break;
-        }
-        case 'Delete': {
-          e.preventDefault();
-          const item = filteredJobs[focusedRow];
-          if (item?._job) void handleDelete(item._job);
-          else if (item?._workflow) void handleDeleteWorkflow(item._workflow);
-          break;
-        }
-      }
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [filteredJobs, focusedRow, api, navigate],
-  );
-
-  // Focus the active row when focusedRow changes
-  useEffect(() => {
-    if (!gridRef.current) return;
-    const rows = gridRef.current.querySelectorAll<HTMLElement>('tbody tr[role="row"]');
-    rows[focusedRow]?.focus();
-  }, [focusedRow]);
 
   // -- Actions --------------------------------------------------------------
 
@@ -336,6 +209,49 @@ export function JobsPage(): React.JSX.Element {
     [api, t],
   );
 
+  // -- Card action handlers -------------------------------------------------
+
+  const handleStart = useCallback(
+    (id: string, isWorkflow: boolean) => {
+      if (isWorkflow) void api.runWorkflow(id);
+      else void api.runJob(id);
+    },
+    [api],
+  );
+
+  const handleEdit = useCallback(
+    (id: string, isWorkflow: boolean) => {
+      if (isWorkflow) navigate('job-editor', { workflowId: id });
+      else navigate('job-editor', { jobId: id });
+    },
+    [navigate],
+  );
+
+  const handleCardDelete = useCallback(
+    (id: string, isWorkflow: boolean) => {
+      if (isWorkflow) {
+        const wf = workflows.find((w) => w.id === id);
+        if (wf) void handleDeleteWorkflow(wf);
+      } else {
+        const job = jobs.find((j) => j.id === id);
+        if (job) void handleDelete(job);
+      }
+    },
+    [jobs, workflows, handleDelete, handleDeleteWorkflow],
+  );
+
+  // -- Find matching workflow run progress ----------------------------------
+
+  const getRunProgress = useCallback(
+    (jobId: string) => {
+      for (const [, run] of workflowRuns) {
+        if (run.workflowId === jobId) return run;
+      }
+      return undefined;
+    },
+    [workflowRuns],
+  );
+
   // -- Render: loading / error ----------------------------------------------
 
   if (loading) {
@@ -363,15 +279,16 @@ export function JobsPage(): React.JSX.Element {
     );
   }
 
-  // -- Render: main content -------------------------------------------------
+  // -- Sort buttons (compact) -----------------------------------------------
 
-  const columnHeaders: { key: SortKey; label: string }[] = [
+  const sortButtons: { key: SortKey; label: string }[] = [
     { key: 'name', label: t('jobs.name') },
     { key: 'type', label: t('jobs.type') },
     { key: 'status', label: t('jobs.status') },
     { key: 'lastRun', label: t('jobs.lastRun') },
-    { key: 'nextTrigger', label: t('jobs.nextTrigger') },
   ];
+
+  // -- Render: main content -------------------------------------------------
 
   return (
     <section className="sv-page sv-page--jobs" data-testid="page-jobs">
@@ -390,12 +307,11 @@ export function JobsPage(): React.JSX.Element {
         </button>
       </div>
 
-      {/* ── Toolbar ──────────────────────────────────────────────────── */}
+      {/* Toolbar */}
       <div className="sv-toolbar" role="toolbar" aria-label={t('jobs.title')}>
         <label className="sv-sr-only" htmlFor="job-search">
           {t('jobs.search')}
         </label>
-        {/* TODO: replace with <Input> from design system */}
         <input
           id="job-search"
           type="search"
@@ -421,9 +337,27 @@ export function JobsPage(): React.JSX.Element {
             </button>
           ))}
         </div>
+
+        {/* Sort selector */}
+        <div className="sv-toolbar__sort" role="group" aria-label={t('jobs.sort', 'Sortieren')}>
+          {sortButtons.map((s) => (
+            <button
+              key={s.key}
+              type="button"
+              className={`sv-btn sv-btn--ghost sv-btn--sm ${sortKey === s.key ? 'sv-btn--filter-active' : ''}`}
+              onClick={() => handleSort(s.key)}
+              aria-pressed={sortKey === s.key}
+            >
+              {s.label}
+              {sortKey === s.key && (
+                <span aria-hidden="true">{sortDir === 'asc' ? ' \u25B2' : ' \u25BC'}</span>
+              )}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {/* ── Empty state ──────────────────────────────────────────────── */}
+      {/* Empty state */}
       {filteredJobs.length === 0 ? (
         <EmptyState
           icon={jobs.length === 0 ? '\uD83D\uDCC1' : '\uD83D\uDD0D'}
@@ -437,145 +371,24 @@ export function JobsPage(): React.JSX.Element {
           onAction={jobs.length === 0 ? (): void => navigate('job-editor') : undefined}
         />
       ) : (
-        /* ── Job Table ─────────────────────────────────────────────── */
-        <div className="sv-section-card" style={{ padding: 0, overflow: 'hidden' }}>
-          <table
-            ref={gridRef}
-            className="sv-table sv-table--jobs"
-            role="grid"
-            aria-label={t('jobs.title')}
-            aria-rowcount={filteredJobs.length}
-            onKeyDown={handleGridKeyDown}
-          >
-            <thead>
-              <tr role="row">
-                {columnHeaders.map((col) => (
-                  <th
-                    key={col.key}
-                    role="columnheader"
-                    aria-sort={
-                      sortKey === col.key
-                        ? sortDir === 'asc'
-                          ? 'ascending'
-                          : 'descending'
-                        : 'none'
-                    }
-                    className="sv-table__th sv-table__th--sortable"
-                    onClick={() => handleSort(col.key)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        handleSort(col.key);
-                      }
-                    }}
-                    tabIndex={0}
-                  >
-                    {col.label}
-                    {sortKey === col.key && (
-                      <span className="sv-table__sort-icon" aria-hidden="true">
-                        {sortDir === 'asc' ? ' \u25B2' : ' \u25BC'}
-                      </span>
-                    )}
-                  </th>
-                ))}
-                <th role="columnheader" className="sv-table__th">
-                  {t('jobs.actions')}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredJobs.map((job, idx) => {
-                const lastRun = lastRunByJob.get(job.id);
-                const isFocused = idx === focusedRow;
-                const isWorkflow = job.type === 'workflow';
-                return (
-                  <tr
-                    key={job.id}
-                    role="row"
-                    tabIndex={isFocused ? 0 : -1}
-                    aria-rowindex={idx + 1}
-                    className={`sv-table__row ${isFocused ? 'sv-table__row--focused' : ''}`}
-                    onClick={() => setFocusedRow(idx)}
-                  >
-                    <td role="gridcell" className="sv-table__td">
-                      {job.name}
-                    </td>
-                    <td role="gridcell" className="sv-table__td">
-                      {t(`jobs.${jobTypeKey(job.type)}`)}
-                    </td>
-                    <td role="gridcell" className="sv-table__td">
-                      <span
-                        className="sv-status"
-                        aria-label={t(`jobs.${statusI18nKey(lastRun?.status)}`)}
-                      >
-                        <span className="sv-status__icon" aria-hidden="true">
-                          {statusIcon(lastRun?.status)}
-                        </span>
-                        <span className="sv-status__text">
-                          {t(`jobs.${statusI18nKey(lastRun?.status)}`)}
-                        </span>
-                      </span>
-                    </td>
-                    <td role="gridcell" className="sv-table__td">
-                      <time
-                        dateTime={lastRun ? new Date(lastRun.startedAt).toISOString() : undefined}
-                      >
-                        {formatDate(lastRun?.startedAt)}
-                      </time>
-                    </td>
-                    <td role="gridcell" className="sv-table__td">
-                      {/* Next trigger calculation is a future feature */}
-                      {'\u2014'}
-                    </td>
-                    <td role="gridcell" className="sv-table__td sv-table__td--actions">
-                      <button
-                        type="button"
-                        className="sv-btn sv-btn--icon"
-                        aria-label={`${t('jobs.run')}: ${job.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (isWorkflow) void api.runWorkflow(job.id);
-                          else void api.runJob(job.id);
-                        }}
-                        title={t('jobs.run')}
-                      >
-                        {'\u25B6'}
-                      </button>
-                      <button
-                        type="button"
-                        className="sv-btn sv-btn--icon"
-                        aria-label={`${t('jobs.edit')}: ${job.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (isWorkflow) {
-                            navigate('job-editor', { workflowId: job.id });
-                          } else {
-                            navigate('job-editor', { jobId: job.id });
-                          }
-                        }}
-                        title={t('jobs.edit')}
-                      >
-                        {'\u270E'}
-                      </button>
-                      <button
-                        type="button"
-                        className="sv-btn sv-btn--icon sv-btn--danger"
-                        aria-label={`${t('jobs.delete')}: ${job.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (job._job) void handleDelete(job._job);
-                          else if (job._workflow) void handleDeleteWorkflow(job._workflow);
-                        }}
-                        title={t('jobs.delete')}
-                      >
-                        {'\u2717'}
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+        /* Card Grid */
+        <div className="sv-job-grid" role="list" aria-label={t('jobs.title')}>
+          {filteredJobs.map((job) => {
+            const lastRun = lastRunByJob.get(job.id);
+            const runProgress = getRunProgress(job.id);
+            return (
+              <JobCard
+                key={job.id}
+                job={job}
+                lastRun={lastRun}
+                workflow={job._workflow}
+                runProgress={runProgress}
+                onStart={handleStart}
+                onEdit={handleEdit}
+                onDelete={handleCardDelete}
+              />
+            );
+          })}
         </div>
       )}
 
