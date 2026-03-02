@@ -24,6 +24,7 @@ import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useWebSocket } from '../hooks/useWebSocket.js';
 import { useWorkflowProgress } from '../hooks/useWorkflowProgress.js';
 import { useNavigation } from '../context/NavigationContext.js';
+import { useNodeFrequency } from '../hooks/useNodeFrequency.js';
 import {
   PipelineNode,
   PipelineEdge,
@@ -105,6 +106,7 @@ function PipelineEditorInner(): React.JSX.Element {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [showSuggestion, setShowSuggestion] = useState<{
     fromCategory: NodeCategory | null;
+    fromNodeType?: string;
     position: { x: number; y: number };
     afterNodeId?: string;
   } | null>(null);
@@ -123,6 +125,7 @@ function PipelineEditorInner(): React.JSX.Element {
   const [nameErrorVisible, setNameErrorVisible] = useState(false);
 
   // ── Live run status via WebSocket ──────────────────────────────────────────
+  const { recordEdge } = useNodeFrequency();
   const { lastEvent } = useWebSocket();
   const { handleEvent, runs } = useWorkflowProgress();
 
@@ -268,6 +271,7 @@ function PipelineEditorInner(): React.JSX.Element {
         // Use screen coordinates so the popup appears at the cursor, not at canvas coords
         setShowSuggestion({
           fromCategory,
+          fromNodeType: lastReal ? (lastReal.data as PipelineNodeData).nodeType : undefined,
           position: { x: event.clientX, y: event.clientY },
           afterNodeId: lastReal?.id,
         });
@@ -341,6 +345,11 @@ function PipelineEditorInner(): React.JSX.Element {
 
       setShowSuggestion(null);
 
+      // Record edge frequency for smart suggestions
+      if (showSuggestion?.fromNodeType) {
+        recordEdge(showSuggestion.fromNodeType, definition.type);
+      }
+
       // Open config panel if node has config fields; mark as pending until confirmed
       if (definition.configFields.length > 0) {
         setSelectedNodeId(nodeId);
@@ -348,7 +357,7 @@ function PipelineEditorInner(): React.JSX.Element {
       }
       setIsDirty(true);
     },
-    [nodes, showSuggestion, setNodes, setEdges],
+    [nodes, showSuggestion, setNodes, setEdges, recordEdge],
   );
 
   // Add a new isolated source node (multi-source DAG support)
@@ -728,6 +737,7 @@ function PipelineEditorInner(): React.JSX.Element {
       {showSuggestion && (
         <SuggestionPopup
           fromCategory={showSuggestion.fromCategory}
+          fromNodeType={showSuggestion.fromNodeType}
           position={showSuggestion.position}
           onSelect={handleAddNode}
           onClose={() => setShowSuggestion(null)}
