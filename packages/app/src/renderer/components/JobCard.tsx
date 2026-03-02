@@ -1,0 +1,192 @@
+import React, { useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import type { Run, Workflow } from '@syncvault/core';
+import { RunStatus } from '@syncvault/core';
+import { LivePipelineGraph } from './LivePipelineGraph.js';
+import { LiveLog } from './LiveLog.js';
+import { RunSummary } from './RunSummary.js';
+import type { WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
+
+export interface DisplayJob {
+  id: string;
+  name: string;
+  description: string;
+  type: string;
+  enabled: boolean;
+  _job?: unknown;
+  _workflow?: Workflow;
+}
+
+interface JobCardProps {
+  job: DisplayJob;
+  lastRun?: Run;
+  workflow?: Workflow;
+  runProgress?: WorkflowRunProgress;
+  onStart: (id: string, isWorkflow: boolean) => void;
+  onEdit: (id: string, isWorkflow: boolean) => void;
+  onDelete: (id: string, isWorkflow: boolean) => void;
+}
+
+function formatDate(ts: number | null | undefined): string {
+  if (!ts) return '\u2014';
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(new Date(ts));
+}
+
+function getStatusClass(lastRun: Run | undefined, isRunning: boolean): string {
+  if (isRunning) return 'running';
+  if (!lastRun) return 'idle';
+  switch (lastRun.status) {
+    case RunStatus.Success:
+      return 'success';
+    case RunStatus.Error:
+      return 'error';
+    case RunStatus.Running:
+      return 'running';
+    default:
+      return 'idle';
+  }
+}
+
+function getStatusKey(lastRun: Run | undefined, isRunning: boolean): string {
+  if (isRunning) return 'jobs.cardRunning';
+  if (!lastRun) return 'jobs.cardIdle';
+  switch (lastRun.status) {
+    case RunStatus.Success:
+      return 'jobs.cardSuccess';
+    case RunStatus.Error:
+      return 'jobs.cardError';
+    case RunStatus.Running:
+      return 'jobs.cardRunning';
+    default:
+      return 'jobs.cardIdle';
+  }
+}
+
+export function JobCard({
+  job,
+  lastRun,
+  workflow,
+  runProgress,
+  onStart,
+  onEdit,
+  onDelete,
+}: JobCardProps): React.JSX.Element {
+  const { t } = useTranslation();
+  const isWorkflow = job.type === 'workflow';
+  const isRunning = runProgress?.isRunning ?? lastRun?.status === RunStatus.Running;
+  const [expanded, setExpanded] = useState(false);
+
+  const showExpanded = expanded || isRunning;
+  const statusClass = getStatusClass(lastRun, isRunning ?? false);
+
+  // Collect all logs from all steps for the live log view
+  const allLogs = runProgress
+    ? Array.from(runProgress.steps.values())
+        .flatMap((s) => s.logs)
+        .sort((a, b) => a.timestamp - b.timestamp)
+    : [];
+
+  return (
+    <div
+      className={`sv-job-card${showExpanded ? ' sv-job-card--expanded' : ''}`}
+      role="listitem"
+      aria-label={job.name}
+    >
+      {/* Header */}
+      <div
+        className="sv-job-card__header"
+        onClick={() => setExpanded(!expanded)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setExpanded(!expanded);
+          }
+        }}
+        tabIndex={0}
+        role="button"
+        aria-expanded={showExpanded}
+      >
+        <span
+          className={`sv-job-card__status sv-job-card__status--${statusClass}`}
+          aria-label={t(getStatusKey(lastRun, isRunning ?? false))}
+        />
+        <span className="sv-job-card__name">{job.name}</span>
+
+        {/* Quick actions */}
+        {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions, jsx-a11y/click-events-have-key-events */}
+        <div className="sv-job-card__actions" onClick={(e) => e.stopPropagation()}>
+          {isRunning ? (
+            <button
+              className="sv-btn sv-btn--ghost sv-btn--sm"
+              aria-label={t('jobs.cardStop')}
+              title={t('jobs.cardStop')}
+            >
+              &#x25A0;
+            </button>
+          ) : (
+            <button
+              className="sv-btn sv-btn--ghost sv-btn--sm"
+              onClick={() => onStart(job.id, isWorkflow)}
+              aria-label={t('jobs.cardStart')}
+              title={t('jobs.cardStart')}
+            >
+              &#x25B6;
+            </button>
+          )}
+          <button
+            className="sv-btn sv-btn--ghost sv-btn--sm"
+            onClick={() => onEdit(job.id, isWorkflow)}
+            aria-label={t('jobs.cardEdit')}
+            title={t('jobs.cardEdit')}
+          >
+            &#x270E;
+          </button>
+          <button
+            className="sv-btn sv-btn--ghost sv-btn--sm"
+            onClick={() => onDelete(job.id, isWorkflow)}
+            aria-label={t('jobs.cardDelete')}
+            title={t('jobs.cardDelete')}
+          >
+            &#x2715;
+          </button>
+        </div>
+      </div>
+
+      {/* Meta row */}
+      <div className="sv-job-card__meta">
+        <span>{t(`jobs.${job.type}`, job.type)}</span>
+        {lastRun && (
+          <span>
+            {t('jobs.cardLastRun')}: {formatDate(lastRun.startedAt)}
+          </span>
+        )}
+        {!job.enabled && <span>{t('jobs.cardDisabled')}</span>}
+      </div>
+
+      {/* Expanded body */}
+      <div className="sv-job-card__body">
+        {/* Live pipeline graph */}
+        {workflow && (
+          <LivePipelineGraph
+            steps={workflow.steps}
+            edges={workflow.edges}
+            stepStatuses={
+              runProgress?.steps
+                ? new Map(Array.from(runProgress.steps.entries()).map(([k, v]) => [k, v.status]))
+                : new Map()
+            }
+          />
+        )}
+
+        {/* Live log */}
+        {allLogs.length > 0 && <LiveLog logs={allLogs} maxHeight={160} />}
+
+        {/* Run summary */}
+        {runProgress?.summary && <RunSummary summary={runProgress.summary} />}
+      </div>
+    </div>
+  );
+}

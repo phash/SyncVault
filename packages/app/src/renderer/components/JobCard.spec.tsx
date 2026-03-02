@@ -1,0 +1,108 @@
+import { describe, it, expect, vi } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { JobCard } from './JobCard.js';
+import type { DisplayJob } from './JobCard.js';
+import type { Run } from '@syncvault/core';
+import { RunStatus } from '@syncvault/core';
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (k: string) => k }),
+}));
+
+const baseJob: DisplayJob = {
+  id: 'j1',
+  name: 'Test Backup',
+  description: 'A test job',
+  type: 'backup',
+  enabled: true,
+};
+
+const lastRun: Run = {
+  id: 'r1',
+  jobId: 'j1',
+  status: RunStatus.Success,
+  startedAt: 1709300000000,
+  finishedAt: 1709300060000,
+  filesScanned: 100,
+  filesCopied: 50,
+  filesDeleted: 0,
+  filesSkipped: 50,
+  bytesTotal: 1024,
+  errorMessage: null,
+};
+
+const noop = () => {};
+
+describe('JobCard', () => {
+  it('renders job name', () => {
+    render(<JobCard job={baseJob} onStart={noop} onEdit={noop} onDelete={noop} />);
+    expect(screen.getByText('Test Backup')).toBeInTheDocument();
+  });
+
+  it('shows status dot with idle class when no run', () => {
+    const { container } = render(
+      <JobCard job={baseJob} onStart={noop} onEdit={noop} onDelete={noop} />,
+    );
+    expect(container.querySelector('.sv-job-card__status--idle')).toBeInTheDocument();
+  });
+
+  it('shows success status when last run succeeded', () => {
+    const { container } = render(
+      <JobCard job={baseJob} lastRun={lastRun} onStart={noop} onEdit={noop} onDelete={noop} />,
+    );
+    expect(container.querySelector('.sv-job-card__status--success')).toBeInTheDocument();
+  });
+
+  it('calls onStart when start button clicked', async () => {
+    const onStart = vi.fn();
+    render(<JobCard job={baseJob} onStart={onStart} onEdit={noop} onDelete={noop} />);
+    const startBtn = screen.getByLabelText('jobs.cardStart');
+    await userEvent.click(startBtn);
+    expect(onStart).toHaveBeenCalledWith('j1', false);
+  });
+
+  it('calls onEdit when edit button clicked', async () => {
+    const onEdit = vi.fn();
+    render(<JobCard job={baseJob} onStart={noop} onEdit={onEdit} onDelete={noop} />);
+    const editBtn = screen.getByLabelText('jobs.cardEdit');
+    await userEvent.click(editBtn);
+    expect(onEdit).toHaveBeenCalledWith('j1', false);
+  });
+
+  it('calls onDelete when delete button clicked', async () => {
+    const onDelete = vi.fn();
+    render(<JobCard job={baseJob} onStart={noop} onEdit={noop} onDelete={onDelete} />);
+    const deleteBtn = screen.getByLabelText('jobs.cardDelete');
+    await userEvent.click(deleteBtn);
+    expect(onDelete).toHaveBeenCalledWith('j1', false);
+  });
+
+  it('expands when header clicked', async () => {
+    const { container } = render(
+      <JobCard job={baseJob} onStart={noop} onEdit={noop} onDelete={noop} />,
+    );
+    expect(container.querySelector('.sv-job-card--expanded')).toBeNull();
+    const header = screen.getByRole('button', { name: /Test Backup/i });
+    await userEvent.click(header);
+    expect(container.querySelector('.sv-job-card--expanded')).toBeInTheDocument();
+  });
+
+  it('shows disabled badge when job is disabled', () => {
+    render(
+      <JobCard job={{ ...baseJob, enabled: false }} onStart={noop} onEdit={noop} onDelete={noop} />,
+    );
+    expect(screen.getByText('jobs.cardDisabled')).toBeInTheDocument();
+  });
+
+  it('passes isWorkflow=true for workflow jobs', async () => {
+    const onStart = vi.fn();
+    const workflowJob: DisplayJob = {
+      ...baseJob,
+      type: 'workflow',
+    };
+    render(<JobCard job={workflowJob} onStart={onStart} onEdit={noop} onDelete={noop} />);
+    await userEvent.click(screen.getByLabelText('jobs.cardStart'));
+    expect(onStart).toHaveBeenCalledWith('j1', true);
+  });
+});
