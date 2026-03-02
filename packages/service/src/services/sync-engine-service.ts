@@ -183,7 +183,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       );
     });
 
-    void executor.execute(workflow).catch((err: unknown) => {
+    void executor.execute(workflow, runId).catch((err: unknown) => {
       this.app.log.error({ workflowId, runId, err }, 'Workflow execution error');
     });
 
@@ -288,7 +288,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           debounceTimer = setTimeout(() => {
             debounceTimer = null;
             void this.runWorkflow(workflow.id).catch((err: unknown) => {
-              this.app.log.error({ workflowId: workflow.id, err }, 'Workflow file-watcher trigger error');
+              this.app.log.error(
+                { workflowId: workflow.id, err },
+                'Workflow file-watcher trigger error',
+              );
             });
           }, debounceMs);
         };
@@ -305,7 +308,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
         watcher.on('error', (err: unknown) => {
           const message = err instanceof Error ? err.message : String(err);
-          this.app.log.error({ workflowId: workflow.id, error: message }, 'Workflow file watcher error');
+          this.app.log.error(
+            { workflowId: workflow.id, error: message },
+            'Workflow file watcher error',
+          );
         });
 
         watchers.push(watcher);

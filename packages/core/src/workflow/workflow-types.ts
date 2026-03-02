@@ -87,3 +87,61 @@ export interface WorkflowRunResult {
   startedAt: number;
   finishedAt: number;
 }
+
+// ── Step-level event types ──────────────────────────────────────────────────
+
+/** Emitted when a step begins execution. */
+export interface StepStartedEvent {
+  runId: string;
+  workflowId: string;
+  stepId: string;
+  stepType: WorkflowStepType;
+  stepIndex: number;
+  totalSteps: number;
+}
+
+/** Emitted periodically during file-processing steps. */
+export interface StepProgressEvent {
+  runId: string;
+  stepId: string;
+  filesCopied: number;
+  filesTotal: number;
+  currentFile: string;
+}
+
+/** Emitted when a step finishes (success or final failure). */
+export interface StepCompletedEvent {
+  runId: string;
+  stepId: string;
+  status: 'success' | 'error';
+  durationMs: number;
+  error?: string;
+}
+
+/** Per-step log line emitted during execution. */
+export interface StepLogEvent {
+  runId: string;
+  stepId: string;
+  timestamp: number;
+  message: string;
+  level: 'info' | 'warn' | 'error';
+}
+
+/** Emitted once after all steps have finished. */
+export interface RunSummaryEvent {
+  runId: string;
+  workflowId: string;
+  success: boolean;
+  durationMs: number;
+  filesScanned: number;
+  filesCopied: number;
+  bytesTransferred: number;
+  errors: number;
+  skipped: number;
+  stepResults: Array<{
+    stepId: string;
+    stepType: string;
+    status: 'success' | 'error';
+    durationMs: number;
+  }>;
+}

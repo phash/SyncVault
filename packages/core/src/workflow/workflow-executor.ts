@@ -9,7 +9,17 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { minimatch } from 'minimatch';
-import type { Workflow, WorkflowStep, StepResult, WorkflowRunResult } from './workflow-types.js';
+import type {
+  Workflow,
+  WorkflowStep,
+  StepResult,
+  WorkflowRunResult,
+  StepStartedEvent,
+  StepProgressEvent,
+  StepCompletedEvent,
+  StepLogEvent,
+  RunSummaryEvent,
+} from './workflow-types.js';
 import { copyFiles } from './operations/copy.js';
 import { moveFiles } from './operations/move.js';
 import { deleteFilesConditionally } from './operations/delete-condition.js';
@@ -35,11 +45,19 @@ export interface WorkflowFinishedEvent {
 export interface WorkflowExecutorEvents {
   progress: (event: WorkflowProgressEvent) => void;
   finished: (event: WorkflowFinishedEvent) => void;
+  'step:started': (event: StepStartedEvent) => void;
+  'step:progress': (event: StepProgressEvent) => void;
+  'step:completed': (event: StepCompletedEvent) => void;
+  'step:log': (event: StepLogEvent) => void;
+  'run:summary': (event: RunSummaryEvent) => void;
 }
 
 // ── Executor ──────────────────────────────────────────────────────────────
 
 export class WorkflowExecutor extends EventEmitter {
+  /** Internal tracking for step durations (stepId -> startTime) */
+  private stepTimings: Map<string, number> = new Map();
+
   emitProgress(data: WorkflowProgressEvent): void {
     this.emit('progress', data);
   }
@@ -56,7 +74,7 @@ export class WorkflowExecutor extends EventEmitter {
     return this.on('finished', listener as (...args: unknown[]) => void);
   }
 
-  async execute(workflow: Workflow): Promise<WorkflowRunResult> {
+  async execute(workflow: Workflow, runId: string = ''): Promise<WorkflowRunResult> {
     const startedAt = Date.now();
     const stepResults = new Map<string, StepResult>();
     // Map from step ID to list of output paths it produced
@@ -67,13 +85,70 @@ export class WorkflowExecutor extends EventEmitter {
     const rootSteps = workflow.steps.filter((s) => !incomingEdges.has(s.id));
 
     // Execute all roots and propagate through the DAG
-    await this.executeSteps(rootSteps, workflow, stepResults, stepOutputs);
+    await this.executeSteps(rootSteps, workflow, stepResults, stepOutputs, runId);
 
     const results = Array.from(stepResults.values());
     const success = results.every((r) => r.success);
     const finishedAt = Date.now();
 
     this.emitFinished({ workflowId: workflow.id, success, stepResults: results });
+
+    // Emit run:summary
+    if (runId) {
+      // Gather aggregate stats from step outputs
+      let filesScanned = 0;
+      let filesCopied = 0;
+      let skipped = 0;
+      const errorCount = results.filter((r) => !r.success).length;
+
+      // Count outputs per step type for rough stats
+      for (const step of workflow.steps) {
+        const stepResult = stepResults.get(step.id);
+        const outputCount = stepOutputs.get(step.id)?.length ?? 0;
+        if (step.type === 'source') {
+          filesScanned += outputCount;
+        } else if (step.type === 'copy' || step.type === 'destination') {
+          filesCopied += outputCount;
+        } else if (step.type === 'filter') {
+          // Files removed by filtering are "skipped"
+          const inEdges = workflow.edges.filter((e) => e.to === step.id);
+          let inputCount = 0;
+          for (const edge of inEdges) {
+            inputCount += stepOutputs.get(edge.from)?.length ?? 0;
+          }
+          skipped += Math.max(0, inputCount - outputCount);
+        }
+        // If step failed and had no result, skip timing
+        if (!stepResult) continue;
+      }
+
+      const summaryStepResults: RunSummaryEvent['stepResults'] = [];
+      for (const step of workflow.steps) {
+        const sr = stepResults.get(step.id);
+        if (!sr) continue;
+        const stepStart = this.stepTimings.get(step.id);
+        const durationMs = stepStart ? finishedAt - stepStart : 0;
+        summaryStepResults.push({
+          stepId: step.id,
+          stepType: step.type,
+          status: sr.success ? 'success' : 'error',
+          durationMs,
+        });
+      }
+
+      this.emit('run:summary', {
+        runId,
+        workflowId: workflow.id,
+        success,
+        durationMs: finishedAt - startedAt,
+        filesScanned,
+        filesCopied,
+        bytesTransferred: 0, // Not tracked at this level
+        errors: errorCount,
+        skipped,
+        stepResults: summaryStepResults,
+      } satisfies RunSummaryEvent);
+    }
 
     return { workflowId: workflow.id, success, stepResults: results, startedAt, finishedAt };
   }
@@ -83,9 +158,12 @@ export class WorkflowExecutor extends EventEmitter {
     workflow: Workflow,
     results: Map<string, StepResult>,
     outputs: Map<string, string[]>,
+    runId: string,
   ): Promise<void> {
     // Execute steps in parallel within the same "level"
-    await Promise.all(steps.map((step) => this.executeStep(step, workflow, results, outputs)));
+    await Promise.all(
+      steps.map((step) => this.executeStep(step, workflow, results, outputs, runId)),
+    );
   }
 
   private async executeStep(
@@ -93,7 +171,24 @@ export class WorkflowExecutor extends EventEmitter {
     workflow: Workflow,
     results: Map<string, StepResult>,
     outputs: Map<string, string[]>,
+    runId: string,
   ): Promise<void> {
+    const stepStartTime = Date.now();
+    this.stepTimings.set(step.id, stepStartTime);
+
+    // Emit step:started before the retry loop
+    if (runId) {
+      const stepIndex = workflow.steps.indexOf(step);
+      this.emit('step:started', {
+        runId,
+        workflowId: workflow.id,
+        stepId: step.id,
+        stepType: step.type,
+        stepIndex,
+        totalSteps: workflow.steps.length,
+      } satisfies StepStartedEvent);
+    }
+
     // Collect input paths from predecessor steps
     const inEdges = workflow.edges.filter((e) => e.to === step.id);
     const inputPaths: string[] = [];
@@ -116,7 +211,7 @@ export class WorkflowExecutor extends EventEmitter {
       });
 
       try {
-        const outputPaths = await this.runStep(step, inputPaths, workflow);
+        const outputPaths = await this.runStep(step, inputPaths, workflow, runId);
         outputs.set(step.id, outputPaths);
         results.set(step.id, { stepId: step.id, success: true, outputPaths });
 
@@ -128,8 +223,18 @@ export class WorkflowExecutor extends EventEmitter {
           attempt,
         });
 
+        // Emit step:completed with success
+        if (runId) {
+          this.emit('step:completed', {
+            runId,
+            stepId: step.id,
+            status: 'success',
+            durationMs: Date.now() - stepStartTime,
+          } satisfies StepCompletedEvent);
+        }
+
         // Follow outgoing edges on success
-        await this.followEdges(step.id, true, workflow, results, outputs);
+        await this.followEdges(step.id, true, workflow, results, outputs, runId);
         return;
       } catch (err) {
         if (attempt >= maxAttempts) {
@@ -144,8 +249,19 @@ export class WorkflowExecutor extends EventEmitter {
             attempt,
           });
 
+          // Emit step:completed with error
+          if (runId) {
+            this.emit('step:completed', {
+              runId,
+              stepId: step.id,
+              status: 'error',
+              durationMs: Date.now() - stepStartTime,
+              error,
+            } satisfies StepCompletedEvent);
+          }
+
           // Follow outgoing edges on failure
-          await this.followEdges(step.id, false, workflow, results, outputs);
+          await this.followEdges(step.id, false, workflow, results, outputs, runId);
           return;
         }
 
@@ -161,6 +277,7 @@ export class WorkflowExecutor extends EventEmitter {
     workflow: Workflow,
     results: Map<string, StepResult>,
     outputs: Map<string, string[]>,
+    runId: string,
   ): Promise<void> {
     const outEdges = workflow.edges.filter((e) => {
       if (e.from !== fromStepId) return false;
@@ -177,7 +294,7 @@ export class WorkflowExecutor extends EventEmitter {
       .filter((s) => !results.has(s.id));
 
     if (nextSteps.length > 0) {
-      await this.executeSteps(nextSteps, workflow, results, outputs);
+      await this.executeSteps(nextSteps, workflow, results, outputs, runId);
     }
   }
 
@@ -204,36 +321,74 @@ export class WorkflowExecutor extends EventEmitter {
     return '';
   }
 
-  private async runStep(step: WorkflowStep, inputPaths: string[], workflow: Workflow): Promise<string[]> {
+  /** Emit a step:log event. */
+  private emitStepLog(
+    runId: string,
+    stepId: string,
+    message: string,
+    level: 'info' | 'warn' | 'error' = 'info',
+  ): void {
+    if (!runId) return;
+    this.emit('step:log', {
+      runId,
+      stepId,
+      timestamp: Date.now(),
+      message,
+      level,
+    } satisfies StepLogEvent);
+  }
+
+  private async runStep(
+    step: WorkflowStep,
+    inputPaths: string[],
+    workflow: Workflow,
+    runId: string,
+  ): Promise<string[]> {
     const cfg = step.config;
 
     switch (step.type) {
       case 'source': {
         const sourcePath = cfgStr(cfg['path'] ?? cfg['localPath']);
         if (!sourcePath) return [];
-        return scanDirectory(sourcePath);
+        this.emitStepLog(runId, step.id, `Scanning source directory: ${sourcePath}`);
+        const files = await scanDirectory(sourcePath);
+        this.emitStepLog(runId, step.id, `Found ${files.length} file(s) in source`);
+        return files;
       }
 
       case 'copy': {
         const destPath = this.resolveDestPath(step, workflow);
         if (!destPath || inputPaths.length === 0) return inputPaths;
-        return copyFiles(inputPaths, destPath);
+        this.emitStepLog(runId, step.id, `Copying ${inputPaths.length} file(s) to ${destPath}`);
+        const result = await copyFiles(inputPaths, destPath);
+        this.emitStepLog(runId, step.id, `Copied ${result.length} file(s)`);
+        return result;
       }
 
       case 'move': {
         const destPath = this.resolveDestPath(step, workflow);
         if (!destPath || inputPaths.length === 0) return inputPaths;
-        return moveFiles(inputPaths, destPath);
+        this.emitStepLog(runId, step.id, `Moving ${inputPaths.length} file(s) to ${destPath}`);
+        const result = await moveFiles(inputPaths, destPath);
+        this.emitStepLog(runId, step.id, `Moved ${result.length} file(s)`);
+        return result;
       }
 
       case 'delete': {
+        this.emitStepLog(runId, step.id, `Deleting ${inputPaths.length} file(s)`);
         for (const p of inputPaths) {
           await fs.unlink(p).catch(() => undefined);
         }
+        this.emitStepLog(runId, step.id, `Deleted ${inputPaths.length} file(s)`);
         return [];
       }
 
       case 'delete-condition': {
+        this.emitStepLog(
+          runId,
+          step.id,
+          `Applying conditional delete on ${inputPaths.length} file(s)`,
+        );
         await deleteFilesConditionally(inputPaths, {
           olderThanDays:
             typeof cfg['olderThanDays'] === 'number' ? cfg['olderThanDays'] : undefined,
@@ -248,6 +403,11 @@ export class WorkflowExecutor extends EventEmitter {
             .catch(() => false);
           if (exists) remaining.push(p);
         }
+        this.emitStepLog(
+          runId,
+          step.id,
+          `${inputPaths.length - remaining.length} file(s) deleted, ${remaining.length} remaining`,
+        );
         return remaining;
       }
 
@@ -256,21 +416,27 @@ export class WorkflowExecutor extends EventEmitter {
         const outputName = cfgStr(cfg['outputName']) || 'archive';
         const format = (typeof cfg['format'] === 'string' ? cfg['format'] : 'zip') as PackFormat;
         if (!destPath || inputPaths.length === 0) return inputPaths;
+        this.emitStepLog(runId, step.id, `Packing ${inputPaths.length} file(s) as ${format}`);
         const archivePath = await packFiles(inputPaths, {
           format,
           outputName,
           destDir: destPath,
         });
+        this.emitStepLog(runId, step.id, `Created archive: ${archivePath}`);
         return [archivePath];
       }
 
       case 'filter': {
+        this.emitStepLog(runId, step.id, `Filtering ${inputPaths.length} file(s)`);
         let filtered = [...inputPaths];
 
         // Include patterns (comma-separated globs)
         const includeRaw = cfgStr(cfg['include']);
         if (includeRaw) {
-          const patterns = includeRaw.split(',').map((s) => s.trim()).filter(Boolean);
+          const patterns = includeRaw
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
           if (patterns.length > 0) {
             filtered = filtered.filter((p) => {
               const basename = path.basename(p);
@@ -282,7 +448,10 @@ export class WorkflowExecutor extends EventEmitter {
         // Exclude patterns
         const excludeRaw = cfgStr(cfg['exclude']);
         if (excludeRaw) {
-          const patterns = excludeRaw.split(',').map((s) => s.trim()).filter(Boolean);
+          const patterns = excludeRaw
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
           if (patterns.length > 0) {
             filtered = filtered.filter((p) => {
               const basename = path.basename(p);
@@ -315,11 +484,17 @@ export class WorkflowExecutor extends EventEmitter {
           filtered = filtered.filter((p) => !path.basename(p).startsWith('.'));
         }
 
+        this.emitStepLog(
+          runId,
+          step.id,
+          `Filter result: ${filtered.length} of ${inputPaths.length} file(s) passed`,
+        );
         return filtered;
       }
 
       case 'wait': {
         const waitMinutes = typeof cfg['waitMinutes'] === 'number' ? cfg['waitMinutes'] : 5;
+        this.emitStepLog(runId, step.id, `Waiting ${waitMinutes} minute(s)`);
         await sleep(waitMinutes * 60_000);
         return inputPaths;
       }
@@ -329,13 +504,21 @@ export class WorkflowExecutor extends EventEmitter {
         // not modify the file list.  The actual sending is delegated to the
         // service layer (EmailService) which is not available inside the
         // executor.  We emit a progress event so the service can pick it up.
+        this.emitStepLog(runId, step.id, 'Email notification step (pass-through)');
         return inputPaths;
       }
 
       case 'destination': {
         const destPath = cfgStr(cfg['path']);
         if (!destPath || inputPaths.length === 0) return inputPaths;
-        return copyFiles(inputPaths, destPath);
+        this.emitStepLog(
+          runId,
+          step.id,
+          `Copying ${inputPaths.length} file(s) to destination: ${destPath}`,
+        );
+        const result = await copyFiles(inputPaths, destPath);
+        this.emitStepLog(runId, step.id, `Copied ${result.length} file(s) to destination`);
+        return result;
       }
 
       default:

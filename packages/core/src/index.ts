@@ -91,5 +91,11 @@ export type {
   WorkflowRunResult,
   WorkflowProgressEvent,
   WorkflowFinishedEvent,
+  WorkflowExecutorEvents,
+  StepStartedEvent,
+  StepProgressEvent,
+  StepCompletedEvent,
+  StepLogEvent,
+  RunSummaryEvent,
   DeleteConditionOptions,
 } from './workflow/index.js';
