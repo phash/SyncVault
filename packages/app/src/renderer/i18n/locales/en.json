@@ -259,7 +259,12 @@
     "saved": "Settings saved.",
     "saveError": "Error saving settings.",
     "save": "Save changes",
-    "loading": "Loading settings…"
+    "loading": "Loading settings…",
+    "pipelineSection": "Pipeline",
+    "showAdvancedTriggers": "Show advanced triggers",
+    "showAdvancedTriggersDesc": "Shows additional trigger types like file added, drive connected, system start.",
+    "showAdvancedActions": "Show advanced actions",
+    "showAdvancedActionsDesc": "Shows additional pipeline actions like wait, compare, conditional delete."
   },
   "compareView": {
     "title": "Compare View",
@@ -569,6 +574,8 @@
     "errorNoName": "Please enter a job name.",
     "errorInvalid": "The pipeline has errors. Please fix them first.",
     "errorSave": "Save failed. Please try again.",
+    "recommended": "Recommended",
+    "moreNodes": "More",
     "node": {
       "endBadge": "End"
     }

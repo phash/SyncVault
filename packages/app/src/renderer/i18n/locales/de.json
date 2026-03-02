@@ -259,7 +259,12 @@
     "saved": "Einstellungen gespeichert.",
     "saveError": "Fehler beim Speichern.",
     "save": "Speichern",
-    "loading": "Lade Einstellungen…"
+    "loading": "Lade Einstellungen…",
+    "pipelineSection": "Pipeline",
+    "showAdvancedTriggers": "Erweiterte Trigger anzeigen",
+    "showAdvancedTriggersDesc": "Zeigt zusätzliche Trigger-Typen wie Datei hinzugefügt, Laufwerk verbunden, Systemstart.",
+    "showAdvancedActions": "Erweiterte Aktionen anzeigen",
+    "showAdvancedActionsDesc": "Zeigt zusätzliche Pipeline-Aktionen wie Warten, Vergleichen, Bedingte Löschung."
   },
   "compareView": {
     "title": "Vergleichsansicht",
@@ -569,6 +574,8 @@
     "errorNoName": "Bitte einen Job-Namen eingeben.",
     "errorInvalid": "Die Pipeline enthält Fehler. Bitte zuerst beheben.",
     "errorSave": "Fehler beim Speichern. Bitte erneut versuchen.",
+    "recommended": "Empfohlen",
+    "moreNodes": "Weitere",
     "node": {
       "endBadge": "Ende"
     }
