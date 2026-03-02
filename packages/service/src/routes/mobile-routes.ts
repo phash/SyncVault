@@ -155,12 +155,12 @@ export default function mobileRoutes(app: FastifyInstance): void {
 
       try {
         const runId = syncEngine.runJob(request.params.id);
+        if (!runId) {
+          return reply.status(409).send({ error: `Job "${request.params.id}" is already running` });
+        }
         return reply.status(202).send({ data: { runId } });
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
-        if (message.includes('already running')) {
-          return reply.status(409).send({ error: message });
-        }
         return reply.status(500).send({ error: message });
       }
     },

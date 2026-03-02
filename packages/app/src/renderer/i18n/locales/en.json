@@ -33,7 +33,8 @@
     "neverRun": "Never run",
     "loading": "Loading dashboard…",
     "runningJobs": "Running Jobs",
-    "runningFiles": "files"
+    "runningFiles": "files",
+    "jobSkipped": "Skipped: still running"
   },
   "jobs": {
     "title": "Jobs",
@@ -216,6 +217,13 @@
     "previous": "Previous",
     "next": "Next",
     "page": "Page {{current}} of {{total}}"
+  },
+  "runLog": {
+    "title": "Run Log",
+    "noLogs": "No log entries available",
+    "close": "Close",
+    "loading": "Loading log…",
+    "error": "Failed to load log"
   },
   "settings": {
     "title": "Settings",

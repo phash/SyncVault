@@ -40,6 +40,7 @@ export interface SyncEngineEvents {
   'job:progress': [SyncProgress];
   'job:finished': [{ jobId: string; runId: string; status: RunStatus; result?: SyncResult }];
   'job:error': [{ jobId: string; runId: string; error: string }];
+  'job:skipped': [{ jobId: string; reason: string }];
   'service:status': [{ running: boolean; activeJobs: string[] }];
   'step:started': [StepStartedEvent];
   'step:progress': [StepProgressEvent];
@@ -95,9 +96,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       throw new Error(`Job not found: ${jobId}`);
     }
 
-    // Prevent duplicate runs of the same job
+    // Prevent duplicate runs of the same job — silent skip instead of exception
     if (this.runningJobs.has(jobId)) {
-      throw new Error(`Job "${jobId}" is already running`);
+      this.emit('job:skipped', { jobId, reason: 'already-running' });
+      return '';
     }
 
     // Create a new run record
@@ -185,9 +187,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       return Promise.reject(new Error(`Workflow not found: ${workflowId}`));
     }
 
-    // Prevent duplicate concurrent runs of the same workflow
+    // Prevent duplicate concurrent runs of the same workflow — silent skip
     if (this.runningJobs.has(workflowId)) {
-      return Promise.reject(new Error(`Workflow "${workflowId}" is already running`));
+      this.emit('job:skipped', { jobId: workflowId, reason: 'already-running' });
+      return Promise.resolve('');
     }
 
     const runId = `wf-run-${Date.now()}`;
@@ -475,6 +478,41 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         this.emit('job:progress', progress);
       });
 
+      // Buffer per-file logs for batch insert
+      const fileLogBuffer: Array<{
+        runId: string;
+        level: LogLevel;
+        message: string;
+        filePath: string | null;
+        timestamp: number;
+      }> = [];
+
+      executor.on('file-copied', (event: { source: string; dest: string; size: number }) => {
+        fileLogBuffer.push({
+          runId: run.id,
+          level: LogLevel.Info,
+          message: `${event.source} → ${event.dest}`,
+          filePath: event.source,
+          timestamp: Date.now(),
+        });
+        if (fileLogBuffer.length >= 100) {
+          this.repos.logs.createMany(fileLogBuffer.splice(0));
+        }
+      });
+
+      executor.on('file-deleted', (event: { path: string }) => {
+        fileLogBuffer.push({
+          runId: run.id,
+          level: LogLevel.Info,
+          message: `${event.path} [gelöscht]`,
+          filePath: event.path,
+          timestamp: Date.now(),
+        });
+        if (fileLogBuffer.length >= 100) {
+          this.repos.logs.createMany(fileLogBuffer.splice(0));
+        }
+      });
+
       const result = await executor.execute(plan, sourceRoot, destRoot, run.id);
 
       // If cancelled while executing, clean up and return without overwriting status
@@ -498,6 +536,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         result.errors.length > 0 ? `${result.errors.length} file(s) had errors` : undefined;
 
       this.repos.runs.markAsFinished(run.id, finalStatus, errorMsg);
+
+      // Flush remaining buffered file logs
+      if (fileLogBuffer.length > 0) {
+        this.repos.logs.createMany(fileLogBuffer.splice(0));
+      }
 
       // Log errors
       for (const err of result.errors) {

@@ -1,0 +1,126 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useServiceApi } from '../hooks/useServiceApi.js';
+import { LogLevel } from '@syncvault/core';
+import type { LogEntry } from '@syncvault/core';
+
+interface RunWithLogs {
+  id: string;
+  startedAt?: number;
+  logs: LogEntry[];
+}
+
+export interface RunLogModalProps {
+  runId: string;
+  jobName: string;
+  onClose: () => void;
+}
+
+export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): React.JSX.Element {
+  const { t } = useTranslation();
+  const api = useServiceApi();
+  const [run, setRun] = useState<RunWithLogs | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
+
+  const fetchIdRef = useRef(0);
+
+  useEffect(() => {
+    const fetchId = ++fetchIdRef.current;
+
+    api
+      .fetchRunDetails(runId)
+      .then((data) => {
+        if (fetchId === fetchIdRef.current) {
+          setRun(data as RunWithLogs);
+          setLoading(false);
+        }
+      })
+      .catch(() => {
+        if (fetchId === fetchIdRef.current) {
+          setError(true);
+          setLoading(false);
+        }
+      });
+  }, [runId, api]);
+
+  // Close on Escape
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return (): void => document.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
+  const handleBackdropClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (e.target === e.currentTarget) onClose();
+    },
+    [onClose],
+  );
+
+  const formatTime = (ts: number): string => {
+    const d = new Date(ts);
+    return d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  };
+
+  const runDate = run?.startedAt
+    ? new Date(run.startedAt).toLocaleDateString('de-DE', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+      })
+    : '';
+
+  return (
+    <div className="sv-modal-backdrop" role="presentation" onClick={handleBackdropClick}>
+      <div className="sv-modal" role="dialog" aria-label={t('runLog.title')}>
+        <div className="sv-modal__header">
+          <div>
+            <h3 className="sv-modal__title">
+              {t('runLog.title')}: {jobName}
+            </h3>
+            {runDate && <p className="sv-modal__subtitle">{runDate}</p>}
+          </div>
+          <button
+            type="button"
+            className="sv-modal__close"
+            onClick={onClose}
+            aria-label={t('runLog.close')}
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M4 4l8 8M12 4l-8 8"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+              />
+            </svg>
+          </button>
+        </div>
+
+        <div className="sv-modal__body">
+          {loading && <p className="sv-run-log__empty">{t('runLog.loading')}</p>}
+          {error && <p className="sv-run-log__empty">{t('runLog.error')}</p>}
+          {!loading && !error && run && run.logs.length === 0 && (
+            <p className="sv-run-log__empty">{t('runLog.noLogs')}</p>
+          )}
+          {!loading && !error && run && run.logs.length > 0 && (
+            <ul className="sv-run-log" aria-label={t('runLog.title')}>
+              {run.logs.map((entry) => (
+                <li
+                  key={entry.id}
+                  className={`sv-run-log__entry${entry.level === LogLevel.Warn ? ' sv-run-log__entry--warn' : ''}${entry.level === LogLevel.Error ? ' sv-run-log__entry--error' : ''}`}
+                >
+                  <span className="sv-run-log__time">{formatTime(entry.timestamp)}</span>
+                  <span className="sv-run-log__message">{entry.message}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

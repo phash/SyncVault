@@ -86,7 +86,8 @@ describe('SyncEngineService', () => {
       });
 
       syncEngine.runJob(job.id);
-      expect(() => syncEngine.runJob(job.id)).toThrow('already running');
+      const result = syncEngine.runJob(job.id);
+      expect(result).toBe('');
     });
   });
 

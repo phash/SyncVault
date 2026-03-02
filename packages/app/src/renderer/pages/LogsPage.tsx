@@ -10,6 +10,7 @@ import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useWebSocket } from '../hooks/useWebSocket.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
+import { RunLogModal } from '../components/RunLogModal.js';
 
 const PAGE_SIZE = 20;
 
@@ -95,6 +96,8 @@ export function LogsPage(): React.JSX.Element {
 
   const [page, setPage] = useState(0);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [logModalRunId, setLogModalRunId] = useState<string | null>(null);
+  const [logModalJobName, setLogModalJobName] = useState('');
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -344,6 +347,9 @@ export function LogsPage(): React.JSX.Element {
                   <th className="sv-table__th">{t('logs.finishedAt')}</th>
                   <th className="sv-table__th">{t('logs.filesCopied')}</th>
                   <th className="sv-table__th">{t('logs.bytesTotal')}</th>
+                  <th className="sv-table__th" style={{ width: 48 }}>
+                    {/* Log */}
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -401,6 +407,39 @@ export function LogsPage(): React.JSX.Element {
                       </td>
                       <td className="sv-table__td" style={{ fontVariantNumeric: 'tabular-nums' }}>
                         {formatBytes(run.bytesTotal)}
+                      </td>
+                      <td className="sv-table__td">
+                        <button
+                          type="button"
+                          className="sv-log-icon-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setLogModalRunId(run.id);
+                            setLogModalJobName(job?.name ?? run.jobId);
+                          }}
+                          aria-label={t('runLog.title')}
+                          title={t('runLog.title')}
+                        >
+                          <svg
+                            width="14"
+                            height="14"
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M3 2h7l3 3v9a1 1 0 01-1 1H3a1 1 0 01-1-1V3a1 1 0 011-1z"
+                              stroke="currentColor"
+                              strokeWidth="1.2"
+                            />
+                            <path
+                              d="M5 7h6M5 9.5h6M5 12h4"
+                              stroke="currentColor"
+                              strokeWidth="1"
+                              strokeLinecap="round"
+                            />
+                          </svg>
+                        </button>
                       </td>
                     </tr>
                   );
@@ -498,6 +537,14 @@ export function LogsPage(): React.JSX.Element {
             {t('logs.noLogEntries')}
           </p>
         </div>
+      )}
+
+      {logModalRunId && (
+        <RunLogModal
+          runId={logModalRunId}
+          jobName={logModalJobName}
+          onClose={() => setLogModalRunId(null)}
+        />
       )}
     </section>
   );

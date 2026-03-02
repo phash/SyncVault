@@ -4328,3 +4328,168 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   padding-top: var(--sv-space-3);
   border-top: 1px solid var(--sv-border);
 }
+
+/* ---------------------------------------------------------------------------
+   Run-Log Modal
+   --------------------------------------------------------------------------- */
+
+.sv-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+  animation: sv-fade-in 0.15s ease;
+}
+
+@keyframes sv-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.sv-modal {
+  background: var(--sv-bg-primary);
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-lg);
+  box-shadow: var(--sv-shadow-lg);
+  width: min(720px, 90vw);
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+  animation: sv-slide-up 0.15s ease;
+}
+
+@keyframes sv-slide-up {
+  from {
+    transform: translateY(12px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.sv-modal__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--sv-space-md) var(--sv-space-lg);
+  border-bottom: 1px solid var(--sv-border);
+  flex-shrink: 0;
+}
+
+.sv-modal__title {
+  font-size: var(--sv-font-lg);
+  font-weight: 600;
+  margin: 0;
+}
+
+.sv-modal__subtitle {
+  font-size: var(--sv-font-sm);
+  color: var(--sv-text-secondary);
+  margin: 0;
+  margin-top: 2px;
+}
+
+.sv-modal__close {
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--sv-text-secondary);
+  padding: var(--sv-space-xs);
+  border-radius: var(--sv-radius-sm);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sv-modal__close:hover {
+  background: var(--sv-bg-secondary);
+  color: var(--sv-text-primary);
+}
+
+.sv-modal__body {
+  padding: var(--sv-space-md) var(--sv-space-lg);
+  overflow-y: auto;
+  flex: 1;
+}
+
+/* Run log entries */
+
+.sv-run-log {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.sv-run-log__entry {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sv-space-sm);
+  padding: var(--sv-space-xs) 0;
+  border-bottom: 1px solid var(--sv-border-light, rgba(255, 255, 255, 0.06));
+  font-size: var(--sv-font-sm);
+  font-family: var(--sv-font-mono, 'Cascadia Code', 'Fira Code', monospace);
+}
+
+.sv-run-log__entry:last-child {
+  border-bottom: none;
+}
+
+.sv-run-log__entry--warn {
+  color: var(--sv-warning);
+}
+
+.sv-run-log__entry--error {
+  color: var(--sv-error);
+}
+
+.sv-run-log__time {
+  color: var(--sv-text-secondary);
+  flex-shrink: 0;
+  min-width: 70px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sv-run-log__message {
+  flex: 1;
+  word-break: break-word;
+}
+
+.sv-run-log__empty {
+  text-align: center;
+  color: var(--sv-text-secondary);
+  padding: var(--sv-space-xl) 0;
+}
+
+/* Log icon button (used on job cards + activity list) */
+
+.sv-log-icon-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--sv-text-secondary);
+  padding: 2px 4px;
+  border-radius: var(--sv-radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.sv-log-icon-btn:hover {
+  color: var(--sv-accent);
+  background: var(--sv-bg-secondary);
+}
+
+.sv-log-icon-btn:focus-visible {
+  outline: 2px solid var(--sv-accent);
+  outline-offset: 1px;
+}

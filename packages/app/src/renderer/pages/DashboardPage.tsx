@@ -13,6 +13,7 @@ import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
 import { LogConsole } from '../components/LogConsole.js';
 import { MiniPipelineView } from '../components/MiniPipelineView.js';
+import { RunLogModal } from '../components/RunLogModal.js';
 import { parseCron, describeSchedule } from '../utils/cron-utils.js';
 
 // ---------------------------------------------------------------------------
@@ -74,6 +75,8 @@ export function DashboardPage(): React.JSX.Element {
   const [runs, setRuns] = useState<Run[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [logModalRunId, setLogModalRunId] = useState<string | null>(null);
+  const [logModalJobName, setLogModalJobName] = useState('');
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -128,6 +131,28 @@ export function DashboardPage(): React.JSX.Element {
       }
     },
     [api],
+  );
+
+  const openLogForJob = useCallback(
+    (jobId: string): void => {
+      const lastRun = runs.find((r) => r.jobId === jobId);
+      const job = jobs.find((j) => j.id === jobId);
+      if (lastRun) {
+        setLogModalRunId(lastRun.id);
+        setLogModalJobName(job?.name ?? '');
+      }
+    },
+    [runs, jobs],
+  );
+
+  const openLogForRun = useCallback(
+    (runId: string): void => {
+      const run = runs.find((r) => r.id === runId);
+      const job = run ? jobs.find((j) => j.id === run.jobId) : undefined;
+      setLogModalRunId(runId);
+      setLogModalJobName(job?.name ?? '');
+    },
+    [runs, jobs],
   );
 
   if (loading) {
@@ -407,6 +432,36 @@ export function DashboardPage(): React.JSX.Element {
                     <span className="sv-activity-feed__files">
                       {run.filesCopied} / {run.filesScanned}
                     </span>
+                    <button
+                      type="button"
+                      className="sv-log-icon-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openLogForRun(run.id);
+                      }}
+                      aria-label={t('runLog.title')}
+                      title={t('runLog.title')}
+                    >
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M3 2h7l3 3v9a1 1 0 01-1 1H3a1 1 0 01-1-1V3a1 1 0 011-1z"
+                          stroke="currentColor"
+                          strokeWidth="1.2"
+                        />
+                        <path
+                          d="M5 7h6M5 9.5h6M5 12h4"
+                          stroke="currentColor"
+                          strokeWidth="1"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    </button>
                   </li>
                 );
               })}
@@ -483,6 +538,35 @@ export function DashboardPage(): React.JSX.Element {
                   >
                     {t('dashboard.runNow')}
                   </button>
+                  {lastJobRun && (
+                    <button
+                      type="button"
+                      className="sv-log-icon-btn"
+                      onClick={() => openLogForJob(job.id)}
+                      aria-label={t('runLog.title')}
+                      title={t('runLog.title')}
+                    >
+                      <svg
+                        width="16"
+                        height="16"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M3 2h7l3 3v9a1 1 0 01-1 1H3a1 1 0 01-1-1V3a1 1 0 011-1z"
+                          stroke="currentColor"
+                          strokeWidth="1.2"
+                        />
+                        <path
+                          d="M5 7h6M5 9.5h6M5 12h4"
+                          stroke="currentColor"
+                          strokeWidth="1"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    </button>
+                  )}
                 </li>
               );
             })}
@@ -543,6 +627,14 @@ export function DashboardPage(): React.JSX.Element {
           description={t('emptyStates.onboardingDescription')}
           actionLabel={t('jobs.newJob')}
           onAction={() => navigate('job-editor')}
+        />
+      )}
+
+      {logModalRunId && (
+        <RunLogModal
+          runId={logModalRunId}
+          jobName={logModalJobName}
+          onClose={() => setLogModalRunId(null)}
         />
       )}
     </section>

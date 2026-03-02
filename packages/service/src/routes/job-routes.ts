@@ -62,19 +62,22 @@ export default function jobRoutes(app: FastifyInstance): void {
   });
 
   // ── POST /jobs ────────────────────────────────────────────────────────
-  app.post('/jobs', async (request: FastifyRequest<{ Body: CreateJobBody }>, reply: FastifyReply) => {
-    const parsed = CreateJobBodySchema.safeParse(request.body);
-    if (!parsed.success) {
-      return reply.status(400).send({
-        error: 'Validation failed',
-        details: parsed.error.issues,
-      });
-    }
+  app.post(
+    '/jobs',
+    async (request: FastifyRequest<{ Body: CreateJobBody }>, reply: FastifyReply) => {
+      const parsed = CreateJobBodySchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({
+          error: 'Validation failed',
+          details: parsed.error.issues,
+        });
+      }
 
-    const job = repos.jobs.create(parsed.data);
-    syncEngine.addJobToScheduler(job);
-    return reply.status(201).send({ data: job });
-  });
+      const job = repos.jobs.create(parsed.data);
+      syncEngine.addJobToScheduler(job);
+      return reply.status(201).send({ data: job });
+    },
+  );
 
   // ── GET /jobs/:id ─────────────────────────────────────────────────────
   app.get<{ Params: IdParams }>('/jobs/:id', async (request, reply) => {
@@ -132,12 +135,12 @@ export default function jobRoutes(app: FastifyInstance): void {
 
     try {
       const runId = syncEngine.runJob(request.params.id);
+      if (!runId) {
+        return reply.status(409).send({ error: `Job "${request.params.id}" is already running` });
+      }
       return reply.status(202).send({ data: { runId } });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      if (message.includes('already running')) {
-        return reply.status(409).send({ error: message });
-      }
       return reply.status(500).send({ error: message });
     }
   });

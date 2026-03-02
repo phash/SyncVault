@@ -30,7 +30,8 @@ export type ServiceEvent =
   | { type: 'step:progress'; payload: StepProgressEvent }
   | { type: 'step:completed'; payload: StepCompletedEvent }
   | { type: 'step:log'; payload: StepLogEvent }
-  | { type: 'run:summary'; payload: RunSummaryEvent };
+  | { type: 'run:summary'; payload: RunSummaryEvent }
+  | { type: 'job:skipped'; payload: { jobId: string; reason: string } };
 
 export interface UseWebSocketReturn {
   /** Most recently received event (null until first message). */

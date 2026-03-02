@@ -6,7 +6,15 @@
 // ---------------------------------------------------------------------------
 
 import { useCallback, useMemo } from 'react';
-import type { Job, Run, UndoItem, SyncPlan, OrganizePlan, Workflow } from '@syncvault/core';
+import type {
+  Job,
+  Run,
+  LogEntry,
+  UndoItem,
+  SyncPlan,
+  OrganizePlan,
+  Workflow,
+} from '@syncvault/core';
 
 // ---------------------------------------------------------------------------
 // Payload types (subset of Job used for create / update)
@@ -123,6 +131,8 @@ export interface ServiceApi {
   cancelJob: (id: string) => Promise<void>;
   /** Fetch run history with optional filters. */
   fetchRuns: (options?: FetchRunsOptions) => Promise<Run[]>;
+  /** Fetch a single run with its log entries. */
+  fetchRunDetails: (runId: string) => Promise<Run & { logs: LogEntry[] }>;
   /** Fetch a single job by ID. */
   fetchJob: (id: string) => Promise<Job>;
   /** Fetch application settings. */
@@ -300,6 +310,12 @@ export function useServiceApi(): ServiceApi {
     const qs = params.toString();
     return request<Run[]>(`/api/runs${qs ? `?${qs}` : ''}`);
   }, []);
+
+  const fetchRunDetails = useCallback(
+    (runId: string): Promise<Run & { logs: LogEntry[] }> =>
+      request<Run & { logs: LogEntry[] }>(`/api/runs/${encodeURIComponent(runId)}`),
+    [],
+  );
 
   // -- Settings -------------------------------------------------------------
 
@@ -563,6 +579,7 @@ export function useServiceApi(): ServiceApi {
       runJob,
       cancelJob,
       fetchRuns,
+      fetchRunDetails,
       fetchSettings,
       updateSettings,
       fetchComparePlan,
@@ -598,6 +615,7 @@ export function useServiceApi(): ServiceApi {
       runJob,
       cancelJob,
       fetchRuns,
+      fetchRunDetails,
       fetchSettings,
       updateSettings,
       fetchComparePlan,

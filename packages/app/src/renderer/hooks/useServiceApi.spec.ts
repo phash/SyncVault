@@ -227,6 +227,46 @@ describe('useServiceApi', () => {
     });
   });
 
+  // -- fetchRunDetails -------------------------------------------------------
+
+  describe('fetchRunDetails', () => {
+    it('should fetch run details with logs from /api/runs/:id', async () => {
+      const runWithLogs = {
+        data: {
+          id: 'run-1',
+          jobId: 'job-1',
+          status: 'success',
+          startedAt: 1709380392000,
+          finishedAt: 1709380394000,
+          logs: [
+            {
+              id: 1,
+              runId: 'run-1',
+              level: 'info',
+              message: 'Sync started',
+              filePath: null,
+              timestamp: 1709380392000,
+            },
+          ],
+        },
+      };
+      const fetchMock = mockFetch({ json: () => Promise.resolve(runWithLogs) });
+
+      const { result } = renderHook(() => useServiceApi());
+
+      let data: unknown;
+      await act(async () => {
+        data = await result.current.fetchRunDetails('run-1');
+      });
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://localhost:7432/api/runs/run-1',
+        expect.objectContaining({ headers: expect.any(Object) }),
+      );
+      expect((data as { logs: unknown[] }).logs).toHaveLength(1);
+    });
+  });
+
   // -- fetchSettings / updateSettings ---------------------------------------
 
   describe('settings', () => {

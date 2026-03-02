@@ -33,7 +33,8 @@
     "neverRun": "Noch nie ausgeführt",
     "loading": "Lade Dashboard…",
     "runningJobs": "Laufende Jobs",
-    "runningFiles": "Dateien"
+    "runningFiles": "Dateien",
+    "jobSkipped": "Übersprungen: läuft noch"
   },
   "jobs": {
     "title": "Jobs",
@@ -216,6 +217,13 @@
     "previous": "Zurück",
     "next": "Weiter",
     "page": "Seite {{current}} von {{total}}"
+  },
+  "runLog": {
+    "title": "Ausführungslog",
+    "noLogs": "Keine Log-Einträge vorhanden",
+    "close": "Schließen",
+    "loading": "Log wird geladen…",
+    "error": "Log konnte nicht geladen werden"
   },
   "settings": {
     "title": "Einstellungen",
