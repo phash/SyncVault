@@ -55,6 +55,7 @@
     "edit": "Bearbeiten",
     "delete": "Löschen",
     "confirmDelete": "Job \"{{name}}\" wirklich löschen?",
+    "deleteFailed": "Job \"{{name}}\" konnte nicht gelöscht werden: {{error}}",
     "deleteSuccess": "Job gelöscht.",
     "runStarted": "Job gestartet.",
     "backup": "Backup",

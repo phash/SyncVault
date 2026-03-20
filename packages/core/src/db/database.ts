@@ -53,6 +53,23 @@ const TABLE_MIGRATIONS: string[] = [
   )`,
 ];
 
+const V3_MIGRATIONS: string[] = [
+  // Recreate undo_items with ON DELETE CASCADE on run_id
+  // (original table was missing CASCADE, causing FK violations when deleting jobs)
+  `CREATE TABLE IF NOT EXISTS undo_items_new (
+    id TEXT PRIMARY KEY,
+    run_id TEXT REFERENCES runs(id) ON DELETE CASCADE,
+    original_path TEXT NOT NULL,
+    backup_path TEXT NOT NULL,
+    action TEXT CHECK(action IN ('overwrite','delete')),
+    size INTEGER,
+    expires_at INTEGER NOT NULL
+  )`,
+  `INSERT OR IGNORE INTO undo_items_new SELECT * FROM undo_items`,
+  `DROP TABLE IF EXISTS undo_items`,
+  `ALTER TABLE undo_items_new RENAME TO undo_items`,
+];
+
 const V2_MIGRATIONS: string[] = [
   `CREATE TABLE IF NOT EXISTS workflows (
     id TEXT PRIMARY KEY,
@@ -91,6 +108,14 @@ function runMigrations(db: Database.Database): void {
         db.exec(sql);
       }
       db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(2);
+    }
+
+    // Version 3: fix undo_items FK — add ON DELETE CASCADE for run_id
+    if (currentVersion < 3) {
+      for (const sql of V3_MIGRATIONS) {
+        db.exec(sql);
+      }
+      db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(3);
     }
   })();
 }

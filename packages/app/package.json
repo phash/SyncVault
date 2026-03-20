@@ -1,6 +1,6 @@
 {
   "name": "@syncvault/app",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "private": true,
   "description": "SyncVault app — Electron + React UI",
   "author": "SyncVault",

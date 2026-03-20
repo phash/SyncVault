@@ -79,12 +79,12 @@ describe('createDatabase', () => {
     expect(table?.name).toBe('schema_version');
   });
 
-  it('should set schema version to 2', () => {
+  it('should set schema version to 3', () => {
     const db = makeDb();
     const row = db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as {
       ver: number;
     };
-    expect(row.ver).toBe(2);
+    expect(row.ver).toBe(3);
   });
 
   it('should be idempotent — calling createDatabase on an existing DB should not fail', () => {
@@ -115,5 +115,37 @@ describe('createDatabase', () => {
       `,
       ).run();
     }).toThrow();
+  });
+
+  it('should cascade-delete runs and undo_items when a job is deleted', () => {
+    const db = makeDb();
+    const now = Date.now();
+
+    // Create job, run, and undo_item
+    db.prepare(
+      `INSERT INTO jobs (id,name,type,source,destination,triggers,filters,options,enabled,created_at,updated_at)
+       VALUES ('j1','Test','backup','{}','{}','[]','{}','{}',1,?,?)`,
+    ).run(now, now);
+
+    db.prepare(`INSERT INTO runs (id,job_id,status,started_at) VALUES ('r1','j1','success',?)`).run(
+      now,
+    );
+
+    db.prepare(
+      `INSERT INTO undo_items (id,run_id,original_path,backup_path,action,size,expires_at)
+       VALUES ('u1','r1','/a','/b','overwrite',100,?)`,
+    ).run(now + 86400000);
+
+    // Deleting the job should cascade to runs and undo_items
+    expect(() => {
+      db.prepare('DELETE FROM jobs WHERE id = ?').run('j1');
+    }).not.toThrow();
+
+    expect(db.prepare('SELECT COUNT(*) AS c FROM runs WHERE job_id = ?').get('j1')).toEqual({
+      c: 0,
+    });
+    expect(db.prepare('SELECT COUNT(*) AS c FROM undo_items WHERE run_id = ?').get('r1')).toEqual({
+      c: 0,
+    });
   });
 });

@@ -188,8 +188,9 @@ export function JobsPage(): React.JSX.Element {
       try {
         await api.deleteJob(job.id);
         setJobs((prev) => prev.filter((j) => j.id !== job.id));
-      } catch {
-        // TODO: show toast via design system
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        window.alert(t('jobs.deleteFailed', { name: job.name, error: msg }));
       }
     },
     [api, t],
@@ -202,8 +203,9 @@ export function JobsPage(): React.JSX.Element {
       try {
         await api.deleteWorkflow(workflow.id);
         setWorkflows((prev) => prev.filter((w) => w.id !== workflow.id));
-      } catch {
-        // TODO: show toast via design system
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        window.alert(t('jobs.deleteFailed', { name: workflow.name, error: msg }));
       }
     },
     [api, t],

@@ -55,6 +55,7 @@
     "edit": "Edit",
     "delete": "Delete",
     "confirmDelete": "Really delete job \"{{name}}\"?",
+    "deleteFailed": "Failed to delete job \"{{name}}\": {{error}}",
     "deleteSuccess": "Job deleted.",
     "runStarted": "Job started.",
     "backup": "Backup",
