@@ -254,6 +254,19 @@
   font-weight: 500;
 }
 
+/* Version */
+.sv-sidebar__version {
+  padding: 0 var(--sv-space-4);
+  margin-bottom: var(--sv-space-2);
+}
+
+.sv-sidebar__version-text {
+  font-size: 0.7rem;
+  color: var(--sv-text-sidebar-muted);
+  opacity: 0.6;
+  white-space: nowrap;
+}
+
 /* Collapse toggle */
 .sv-sidebar__toggle {
   display: flex;

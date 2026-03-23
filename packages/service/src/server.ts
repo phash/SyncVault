@@ -18,6 +18,7 @@ import {
   WorkflowRepository,
 } from '@syncvault/core';
 import { SyncEngineService } from './services/sync-engine-service.js';
+import { initFileLogger, getFileLogger } from './logger.js';
 import authPlugin from './auth.js';
 import jobRoutes from './routes/job-routes.js';
 import runRoutes from './routes/run-routes.js';
@@ -66,6 +67,7 @@ export interface ServerOptions {
   dbPath?: string;
   logger?: boolean;
   enableAuth?: boolean;
+  logDir?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -76,6 +78,25 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   const app = Fastify({
     logger: options?.logger ?? true,
   });
+
+  // Tolerate empty body with Content-Type: application/json (e.g. DELETE requests)
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
+    if (typeof body === 'string' && body.length === 0) {
+      done(null, undefined);
+      return;
+    }
+    try {
+      done(null, JSON.parse(body as string));
+    } catch (err) {
+      done(err as Error, undefined);
+    }
+  });
+
+  // Initialise file logger (when logDir is provided)
+  if (options?.logDir) {
+    initFileLogger(options.logDir);
+    getFileLogger().info('SyncVault service starting');
+  }
 
   // Register plugins
   await app.register(cors, {
@@ -143,6 +164,7 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
 
   // Graceful shutdown
   app.addHook('onClose', () => {
+    getFileLogger().info('SyncVault service shutting down');
     syncEngine.stop();
     db.close();
   });

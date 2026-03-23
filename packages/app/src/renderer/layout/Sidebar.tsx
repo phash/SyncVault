@@ -271,6 +271,13 @@ export function Sidebar({
 }: SidebarProps): React.JSX.Element {
   const { t } = useTranslation();
   const [autoCollapsed, setAutoCollapsed] = useState(false);
+  const [version, setVersion] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (window.syncvault?.app?.getVersion) {
+      void window.syncvault.app.getVersion().then(setVersion);
+    }
+  }, []);
 
   useEffect(() => {
     const mq = window.matchMedia(`(max-width: ${AUTO_COLLAPSE_WIDTH - 1}px)`);
@@ -366,6 +373,13 @@ export function Sidebar({
         )}
         {isCollapsed && <span className="sv-sr-only">{t('common.serviceRunning')}</span>}
       </div>
+
+      {/* Version */}
+      {version && (
+        <div className="sv-sidebar__version" aria-label={`${t('settings.version')} ${version}`}>
+          {!isCollapsed && <span className="sv-sidebar__version-text">v{version}</span>}
+        </div>
+      )}
 
       {/* Collapse toggle */}
       <button
