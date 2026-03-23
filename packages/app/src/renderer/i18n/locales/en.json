@@ -69,6 +69,8 @@
     "warning": "Warning",
     "error": "Error",
     "cancelled": "Cancelled",
+    "skipped": "Skipped",
+    "paused": "Paused",
     "idle": "Idle",
     "loading": "Loading jobs…",
     "sortAsc": "Sort ascending",
@@ -667,7 +669,27 @@
     "descHourly": "Every {{interval}} hours",
     "descDaily": "Daily at {{time}}",
     "descWeekly": "Every {{day}} at {{time}}",
-    "descMonthly": "Monthly on the {{day}}. at {{time}}"
+    "descMonthly": "Monthly on the {{day}}. at {{time}}",
+    "groupMinutely": "Minutely",
+    "groupHourly": "Hourly",
+    "groupDaily": "Daily",
+    "groupWeekly": "Weekly",
+    "groupMonthly": "Monthly",
+    "groupManual": "Manual / No Schedule",
+    "groupSecondly": "Every Second",
+    "jobCount": "{{count}} jobs",
+    "sortBySchedule": "By Schedule"
+  },
+  "nextJobs": {
+    "title": "Next Scheduled Jobs",
+    "in": "in {{time}}",
+    "estimatedDuration": "~{{duration}}",
+    "noEstimate": "No estimate",
+    "durationSeconds": "{{seconds}} sec",
+    "durationMinutes": "{{minutes}} min",
+    "durationMinutesSeconds": "{{minutes}} min {{seconds}} sec",
+    "durationHours": "{{hours}} h",
+    "durationHoursMinutes": "{{hours}} h {{minutes}} min"
   },
   "help": {
     "title": "User Manual",

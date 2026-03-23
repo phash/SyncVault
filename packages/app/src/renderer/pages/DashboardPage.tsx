@@ -2,7 +2,7 @@
 // SyncVault — Dashboard Page (Redesigned)
 // ---------------------------------------------------------------------------
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Job, Run, Workflow } from '@syncvault/core';
 import { RunStatus, TriggerType } from '@syncvault/core';
@@ -14,7 +14,13 @@ import { ErrorState } from '../components/ui/ErrorState.js';
 import { LogConsole } from '../components/LogConsole.js';
 import { MiniPipelineView } from '../components/MiniPipelineView.js';
 import { RunLogModal } from '../components/RunLogModal.js';
-import { parseCron, describeSchedule } from '../utils/cron-utils.js';
+import {
+  parseCron,
+  describeSchedule,
+  getNextCronDate,
+  getMedianDuration,
+  formatEstimatedDuration,
+} from '../utils/cron-utils.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -32,6 +38,10 @@ function statusLabel(status: RunStatus): { text: string; className: string } {
       return { text: 'Error', className: 'sv-activity-feed__status--error' };
     case RunStatus.Cancelled:
       return { text: 'Cancelled', className: 'sv-activity-feed__status--cancelled' };
+    case RunStatus.Skipped:
+      return { text: 'Skipped', className: 'sv-activity-feed__status--skipped' };
+    case RunStatus.Paused:
+      return { text: 'Paused', className: 'sv-activity-feed__status--paused' };
     default:
       return { text: status, className: '' };
   }
@@ -47,6 +57,10 @@ function statusDotClass(status: RunStatus): string {
       return 'sv-status-dot--warning';
     case RunStatus.Error:
       return 'sv-status-dot--error';
+    case RunStatus.Skipped:
+      return 'sv-status-dot--skipped';
+    case RunStatus.Paused:
+      return 'sv-status-dot--paused';
     default:
       return 'sv-status-dot--idle';
   }
@@ -84,7 +98,7 @@ export function DashboardPage(): React.JSX.Element {
     try {
       const [fetchedJobs, fetchedRuns, fetchedWorkflows] = await Promise.all([
         api.fetchJobs(),
-        api.fetchRuns({ limit: 10 }),
+        api.fetchRuns({ limit: 200 }),
         api.fetchWorkflows(),
       ]);
       setJobs(fetchedJobs);
@@ -102,7 +116,12 @@ export function DashboardPage(): React.JSX.Element {
   }, [loadData]);
 
   useEffect(() => {
-    if (lastEvent?.type === 'job:finished') {
+    if (
+      lastEvent?.type === 'job:finished' ||
+      lastEvent?.type === 'job:skipped' ||
+      lastEvent?.type === 'job:paused' ||
+      lastEvent?.type === 'job:resumed'
+    ) {
       void loadData();
     }
   }, [lastEvent, loadData]);
@@ -117,6 +136,60 @@ export function DashboardPage(): React.JSX.Element {
     return r.status === RunStatus.Error && r.startedAt >= today.getTime();
   }).length;
   const totalFilesSynced = runs.reduce((sum, r) => sum + r.filesCopied, 0);
+
+  const nextScheduledJobs = useMemo(() => {
+    const now = new Date();
+    type NextJobEntry = {
+      id: string;
+      name: string;
+      description: string;
+      nextRun: Date;
+      medianDuration: number | null;
+    };
+
+    const entries: NextJobEntry[] = [];
+
+    for (const job of jobs) {
+      if (!job.enabled) continue;
+      const scheduleTrigger = job.triggers.find(
+        (tr) => tr.type === TriggerType.Schedule && (tr as { cron?: string }).cron,
+      );
+      if (!scheduleTrigger) continue;
+      const cronStr = (scheduleTrigger as { cron: string }).cron;
+      const nextRun = getNextCronDate(cronStr, now);
+      if (!nextRun) continue;
+      const jobRuns = runs.filter((r) => r.jobId === job.id);
+      entries.push({
+        id: job.id,
+        name: job.name,
+        description: job.description,
+        nextRun,
+        medianDuration: getMedianDuration(jobRuns),
+      });
+    }
+
+    for (const wf of workflows) {
+      if (!wf.enabled) continue;
+      const scheduleTrigger = wf.triggers.find(
+        (tr) => tr.type === TriggerType.Schedule && (tr as { cron?: string }).cron,
+      );
+      if (!scheduleTrigger) continue;
+      const cronStr = (scheduleTrigger as { cron: string }).cron;
+      const nextRun = getNextCronDate(cronStr, now);
+      if (!nextRun) continue;
+      const wfRuns = runs.filter((r) => r.jobId === wf.id);
+      entries.push({
+        id: wf.id,
+        name: wf.name,
+        description: wf.description,
+        nextRun,
+        medianDuration: getMedianDuration(wfRuns),
+      });
+    }
+
+    entries.sort((a, b) => a.nextRun.getTime() - b.nextRun.getTime());
+    return entries.slice(0, 3);
+  }, [jobs, workflows, runs]);
 
   const handleQuickRun = useCallback(
     async (id: string, isWorkflow: boolean) => {
@@ -374,6 +447,53 @@ export function DashboardPage(): React.JSX.Element {
           }
         />
       </div>
+
+      {/* ── Next Scheduled Jobs ──────────────────────────────── */}
+      {nextScheduledJobs.length > 0 && (
+        <div className="sv-section-card">
+          <div className="sv-section-card__header">
+            <h3 className="sv-section-card__title">{t('nextJobs.title')}</h3>
+          </div>
+          <div className="sv-next-jobs">
+            {nextScheduledJobs.map((entry) => {
+              const timeStr = new Intl.DateTimeFormat(undefined, {
+                hour: '2-digit',
+                minute: '2-digit',
+              }).format(entry.nextRun);
+              const diffMs = entry.nextRun.getTime() - Date.now();
+              const diffMin = Math.max(1, Math.round(diffMs / 60000));
+              const relativeStr =
+                diffMin < 60
+                  ? t('nextJobs.in', { time: `${diffMin} Min` })
+                  : diffMin < 1440
+                    ? t('nextJobs.in', { time: `${Math.round(diffMin / 60)} Std` })
+                    : t('nextJobs.in', { time: `${Math.round(diffMin / 1440)} Tage` });
+
+              const durationStr =
+                entry.medianDuration !== null
+                  ? t('nextJobs.estimatedDuration', {
+                      duration: formatEstimatedDuration(entry.medianDuration, t),
+                    })
+                  : t('nextJobs.noEstimate');
+
+              return (
+                <div key={entry.id} className="sv-next-job-card">
+                  <span className="sv-next-job-card__name">{entry.name}</span>
+                  {entry.description && (
+                    <span className="sv-next-job-card__desc">{entry.description}</span>
+                  )}
+                  <div className="sv-next-job-card__meta">
+                    <span className="sv-next-job-card__time">
+                      {timeStr} ({relativeStr})
+                    </span>
+                    <span className="sv-next-job-card__duration">{durationStr}</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* ── Recent Activity ────────────────────────────────────── */}
       <div className="sv-section-card">

@@ -69,6 +69,8 @@
     "warning": "Warnung",
     "error": "Fehler",
     "cancelled": "Abgebrochen",
+    "skipped": "Übersprungen",
+    "paused": "Pausiert",
     "idle": "Bereit",
     "loading": "Lade Jobs…",
     "sortAsc": "Aufsteigend sortieren",
@@ -667,7 +669,27 @@
     "descHourly": "Alle {{interval}} Stunden",
     "descDaily": "Täglich um {{time}}",
     "descWeekly": "Jeden {{day}} um {{time}}",
-    "descMonthly": "Monatlich am {{day}}. um {{time}}"
+    "descMonthly": "Monatlich am {{day}}. um {{time}}",
+    "groupMinutely": "Minütlich",
+    "groupHourly": "Stündlich",
+    "groupDaily": "Täglich",
+    "groupWeekly": "Wöchentlich",
+    "groupMonthly": "Monatlich",
+    "groupManual": "Manuell / Kein Zeitplan",
+    "groupSecondly": "Sekündlich",
+    "jobCount": "{{count}} Jobs",
+    "sortBySchedule": "Nach Zeit"
+  },
+  "nextJobs": {
+    "title": "Nächste geplante Jobs",
+    "in": "in {{time}}",
+    "estimatedDuration": "~{{duration}}",
+    "noEstimate": "Keine Schätzung",
+    "durationSeconds": "{{seconds}} Sek",
+    "durationMinutes": "{{minutes}} Min",
+    "durationMinutesSeconds": "{{minutes}} Min {{seconds}} Sek",
+    "durationHours": "{{hours}} Std",
+    "durationHoursMinutes": "{{hours}} Std {{minutes}} Min"
   },
   "help": {
     "title": "Benutzerhandbuch",

@@ -8,6 +8,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Job, Run, Workflow } from '@syncvault/core';
+import { TriggerType } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { useWorkflowProgress } from '../hooks/useWorkflowProgress.js';
@@ -17,12 +18,15 @@ import { ErrorState } from '../components/ui/ErrorState.js';
 import { JobCard } from '../components/JobCard.js';
 import type { DisplayJob } from '../components/JobCard.js';
 import { AiJobChatPanel } from '../components/AiJobChat/AiJobChatPanel.js';
+import { parseCron, getNextCronDate } from '../utils/cron-utils.js';
+import type { Frequency } from '../utils/cron-utils.js';
+import type { TFunction } from 'i18next';
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-type SortKey = 'name' | 'type' | 'status' | 'lastRun';
+type SortKey = 'name' | 'type' | 'status' | 'lastRun' | 'schedule';
 type SortDir = 'asc' | 'desc';
 
 function workflowToDisplay(w: Workflow): DisplayJob {
@@ -45,6 +49,59 @@ function jobToDisplay(j: Job): DisplayJob {
     enabled: j.enabled,
     _job: j,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Schedule grouping helpers
+// ---------------------------------------------------------------------------
+
+type ScheduleGroup = Frequency | 'manual';
+
+const SCHEDULE_GROUP_ORDER: ScheduleGroup[] = [
+  'secondly',
+  'minutely',
+  'hourly',
+  'daily',
+  'weekly',
+  'monthly',
+  'manual',
+];
+
+const FREQUENCY_RANK: Record<Frequency, number> = {
+  secondly: 0,
+  minutely: 1,
+  hourly: 2,
+  daily: 3,
+  weekly: 4,
+  monthly: 5,
+};
+
+function getScheduleGroup(triggers: Job['triggers']): ScheduleGroup {
+  let bestGroup: ScheduleGroup = 'manual';
+  let bestRank = Infinity;
+  for (const tr of triggers) {
+    if (tr.type !== TriggerType.Schedule || !(tr as { cron?: string }).cron) continue;
+    const cron = (tr as { cron?: string }).cron!;
+    const parsed = parseCron(cron);
+    if (!parsed) continue;
+    const rank = FREQUENCY_RANK[parsed.frequency];
+    if (rank < bestRank) {
+      bestRank = rank;
+      bestGroup = parsed.frequency;
+    }
+  }
+  return bestGroup;
+}
+
+function getScheduleGroupLabel(group: ScheduleGroup, t: TFunction): string {
+  const key = `schedule.group${group.charAt(0).toUpperCase() + group.slice(1)}`;
+  return t(key);
+}
+
+function getTriggersFromDisplay(dj: DisplayJob): Job['triggers'] {
+  if (dj._workflow) return dj._workflow.triggers;
+  if (dj._job) return (dj._job as Job).triggers;
+  return [];
 }
 
 // ---------------------------------------------------------------------------
@@ -164,6 +221,46 @@ export function JobsPage(): React.JSX.Element {
 
     return result;
   }, [jobs, workflows, searchQuery, filter, sortKey, sortDir, lastRunByJob]);
+
+  // -- Schedule grouping (for "Nach Zeit" sort) ------------------------------
+
+  const groupedJobs = useMemo(() => {
+    if (sortKey !== 'schedule') return null;
+
+    const groups = new Map<ScheduleGroup, DisplayJob[]>();
+    for (const job of filteredJobs) {
+      const triggers = getTriggersFromDisplay(job);
+      const group = getScheduleGroup(triggers);
+      const arr = groups.get(group) ?? [];
+      arr.push(job);
+      groups.set(group, arr);
+    }
+
+    for (const [, jobsInGroup] of groups) {
+      jobsInGroup.sort((a, b) => {
+        const triggersA = getTriggersFromDisplay(a);
+        const triggersB = getTriggersFromDisplay(b);
+        const cronA = triggersA.find(
+          (tr) => tr.type === TriggerType.Schedule && (tr as { cron?: string }).cron,
+        );
+        const cronB = triggersB.find(
+          (tr) => tr.type === TriggerType.Schedule && (tr as { cron?: string }).cron,
+        );
+        const nextA = cronA
+          ? (getNextCronDate((cronA as { cron: string }).cron)?.getTime() ?? Infinity)
+          : Infinity;
+        const nextB = cronB
+          ? (getNextCronDate((cronB as { cron: string }).cron)?.getTime() ?? Infinity)
+          : Infinity;
+        return nextA - nextB;
+      });
+    }
+
+    return SCHEDULE_GROUP_ORDER.filter((g) => groups.has(g)).map((g) => ({
+      group: g,
+      jobs: groups.get(g)!,
+    }));
+  }, [sortKey, filteredJobs]);
 
   // -- Sort handler ---------------------------------------------------------
 
@@ -288,6 +385,7 @@ export function JobsPage(): React.JSX.Element {
     { key: 'type', label: t('jobs.type') },
     { key: 'status', label: t('jobs.status') },
     { key: 'lastRun', label: t('jobs.lastRun') },
+    { key: 'schedule', label: t('schedule.sortBySchedule') },
   ];
 
   // -- Render: main content -------------------------------------------------
@@ -372,6 +470,38 @@ export function JobsPage(): React.JSX.Element {
           actionLabel={jobs.length === 0 ? t('jobs.newJob') : undefined}
           onAction={jobs.length === 0 ? (): void => navigate('job-editor') : undefined}
         />
+      ) : sortKey === 'schedule' && groupedJobs ? (
+        /* Grouped schedule view */
+        <div className="sv-schedule-groups" role="list" aria-label={t('jobs.title')}>
+          {groupedJobs.map(({ group, jobs: groupJobs }) => (
+            <div key={group} className="sv-schedule-group" role="listitem">
+              <div className="sv-schedule-group__header">
+                <h3 className="sv-schedule-group__title">{getScheduleGroupLabel(group, t)}</h3>
+                <span className="sv-schedule-group__count">
+                  ({t('schedule.jobCount', { count: groupJobs.length })})
+                </span>
+              </div>
+              <div className="sv-schedule-group__jobs">
+                {groupJobs.map((job) => {
+                  const lastRun = lastRunByJob.get(job.id);
+                  const runProgress = getRunProgress(job.id);
+                  return (
+                    <JobCard
+                      key={job.id}
+                      job={job}
+                      lastRun={lastRun}
+                      workflow={job._workflow}
+                      runProgress={runProgress}
+                      onStart={handleStart}
+                      onEdit={handleEdit}
+                      onDelete={handleCardDelete}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
       ) : (
         /* Card Grid */
         <div className="sv-job-grid" role="list" aria-label={t('jobs.title')}>

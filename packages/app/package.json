@@ -1,6 +1,6 @@
 {
   "name": "@syncvault/app",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "private": true,
   "description": "SyncVault app — Electron + React UI",
   "author": "SyncVault",
@@ -31,6 +31,7 @@
     "@syncvault/core": "*",
     "@syncvault/service": "*",
     "@xyflow/react": "^12.10.1",
+    "cron-parser": "^5.5.0",
     "electron-updater": "^6.8.3",
     "i18next": "^25.8.13",
     "react": "^19.2.4",

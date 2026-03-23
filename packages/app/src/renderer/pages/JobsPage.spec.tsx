@@ -405,4 +405,78 @@ describe('JobsPage', () => {
     fireEvent.keyDown(header, { key: 'Enter' });
     // Expanded view should show — no error = success
   });
+
+  // -------------------------------------------------------------------------
+  // Schedule grouping ("Nach Zeit") tests
+  // -------------------------------------------------------------------------
+
+  // Additional sample data for schedule grouping
+  const scheduledJobs = [
+    {
+      ...sampleJobs[0],
+      id: 'job-daily',
+      name: 'Daily Backup',
+      triggers: [{ type: 'schedule', cron: '0 2 * * *' }],
+      enabled: true,
+    },
+    {
+      ...sampleJobs[0],
+      id: 'job-hourly',
+      name: 'Hourly Sync',
+      triggers: [{ type: 'schedule', cron: '0 */1 * * *' }],
+      enabled: true,
+    },
+    {
+      ...sampleJobs[0],
+      id: 'job-manual',
+      name: 'Manual Job',
+      triggers: [{ type: 'manual' }],
+      enabled: true,
+    },
+  ];
+
+  function stubFetchScheduledJobs(): void {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/api/jobs'))
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(scheduledJobs),
+          });
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
+      }),
+    );
+  }
+
+  it('should show "Nach Zeit" sort button', async () => {
+    stubFetchScheduledJobs();
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    const sortGroup = screen.getByRole('group', { name: /Sortieren/i });
+    expect(within(sortGroup).getByText('Nach Zeit')).toBeInTheDocument();
+  });
+
+  it('should render schedule group headings when "Nach Zeit" is selected', async () => {
+    stubFetchScheduledJobs();
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    const sortBtn = screen.getByRole('button', { name: /Nach Zeit/i });
+    fireEvent.click(sortBtn);
+    expect(await screen.findByText(/Täglich/)).toBeInTheDocument();
+    expect(screen.getByText(/Stündlich/)).toBeInTheDocument();
+    expect(screen.getByText(/Manuell/)).toBeInTheDocument();
+  });
+
+  it('should not show empty schedule groups', async () => {
+    stubFetchScheduledJobs();
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    const sortBtn = screen.getByRole('button', { name: /Nach Zeit/i });
+    fireEvent.click(sortBtn);
+    await screen.findByText(/Täglich/);
+    expect(screen.queryByText(/Minütlich/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Wöchentlich/)).not.toBeInTheDocument();
+  });
 });

@@ -1249,6 +1249,12 @@
 .sv-status--error {
   color: var(--sv-status-error);
 }
+.sv-status--skipped {
+  color: var(--sv-text-muted);
+}
+.sv-status--paused {
+  color: var(--sv-status-warning);
+}
 
 /* Activity feed status colors */
 .sv-activity-feed__status--running {
@@ -1265,6 +1271,12 @@
 }
 .sv-activity-feed__status--cancelled {
   color: var(--sv-text-muted);
+}
+.sv-activity-feed__status--skipped {
+  color: var(--sv-text-muted);
+}
+.sv-activity-feed__status--paused {
+  color: var(--sv-status-warning);
 }
 
 /* ── Running jobs section ── */
@@ -1381,6 +1393,12 @@
 }
 .sv-status-dot--error .sv-status-dot__indicator {
   background: var(--sv-status-error);
+}
+.sv-status-dot--skipped .sv-status-dot__indicator {
+  background: var(--sv-text-muted);
+}
+.sv-status-dot--paused .sv-status-dot__indicator {
+  background: var(--sv-status-warning);
 }
 .sv-status-dot--idle .sv-status-dot__indicator {
   background: var(--sv-text-muted);
@@ -4492,4 +4510,114 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 .sv-log-icon-btn:focus-visible {
   outline: 2px solid var(--sv-accent);
   outline-offset: 1px;
+}
+
+/* ==========================================================================
+   SCHEDULE GROUP VIEW (Jobs Page)
+   ========================================================================== */
+
+.sv-schedule-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sv-space-6);
+}
+
+.sv-schedule-group__header {
+  display: flex;
+  align-items: center;
+  gap: var(--sv-space-3);
+  padding-bottom: var(--sv-space-2);
+  border-bottom: 1px solid var(--sv-border);
+}
+
+.sv-schedule-group__title {
+  font-size: var(--sv-text-base);
+  font-weight: 600;
+  color: var(--sv-text-primary);
+  margin: 0;
+}
+
+.sv-schedule-group__count {
+  font-size: var(--sv-text-sm);
+  color: var(--sv-text-secondary);
+  font-weight: 400;
+}
+
+.sv-schedule-group__jobs {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: var(--sv-space-4);
+  padding-top: var(--sv-space-3);
+}
+
+/* ==========================================================================
+   NEXT SCHEDULED JOBS WIDGET (Dashboard)
+   ========================================================================== */
+
+.sv-next-jobs {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: var(--sv-space-4);
+}
+
+.sv-next-job-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sv-space-2);
+  padding: var(--sv-space-4);
+  background: var(--sv-surface-card);
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-lg);
+  transition: border-color 0.15s ease;
+}
+
+.sv-next-job-card:hover {
+  border-color: var(--sv-primary);
+}
+
+.sv-next-job-card__name {
+  font-weight: 600;
+  font-size: var(--sv-text-base);
+  color: var(--sv-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sv-next-job-card__desc {
+  font-size: var(--sv-text-sm);
+  color: var(--sv-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.4;
+}
+
+.sv-next-job-card__meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--sv-space-3);
+  margin-top: var(--sv-space-1);
+}
+
+.sv-next-job-card__time {
+  font-size: var(--sv-text-sm);
+  font-weight: 500;
+  color: var(--sv-primary);
+}
+
+.sv-next-job-card__duration {
+  font-size: var(--sv-text-xs);
+  color: var(--sv-text-secondary);
+  font-style: italic;
+}
+
+@media (forced-colors: active) {
+  .sv-next-job-card {
+    border: 1px solid ButtonText;
+  }
+  .sv-schedule-group__header {
+    border-bottom-color: ButtonText;
+  }
 }
