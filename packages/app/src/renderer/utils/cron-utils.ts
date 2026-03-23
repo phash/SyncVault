@@ -6,6 +6,8 @@
 // ---------------------------------------------------------------------------
 
 import type { TFunction } from 'i18next';
+import type { Run } from '@syncvault/core';
+import { CronExpressionParser } from 'cron-parser';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -31,13 +33,13 @@ export interface ScheduleConfig {
 
 const SIMPLE_CRON = /^(\d{1,2})\s+(\d{1,2})\s+(\*|\d{1,2})\s+\*\s+(\*|\d{1,2})$/;
 
-/** Matches secondly patterns: `*​/N * * * * *` (6-field node-cron) */
+/** Matches secondly patterns: star-slash-N for 6-field node-cron */
 const SECONDLY_CRON = /^\*\/(\d{1,2})\s+\*\s+\*\s+\*\s+\*\s+\*$/;
 
-/** Matches minutely patterns: `*​/N * * * *` */
+/** Matches minutely patterns: star-slash-N for 5-field cron */
 const MINUTELY_CRON = /^\*\/(\d{1,2})\s+\*\s+\*\s+\*\s+\*$/;
 
-/** Matches hourly patterns: `0 *​/N * * *` */
+/** Matches hourly patterns: 0 star-slash-N for 5-field cron */
 const HOURLY_CRON = /^0\s+\*\/(\d{1,2})\s+\*\s+\*\s+\*$/;
 
 /**
@@ -168,4 +170,74 @@ export function describeSchedule(config: ScheduleConfig, t: TFunction): string {
     case 'monthly':
       return t('schedule.descMonthly', { day: config.dayOfMonth ?? 1, time: config.time });
   }
+}
+
+// ---------------------------------------------------------------------------
+// getNextCronDate
+// ---------------------------------------------------------------------------
+
+/**
+ * Calculate the next occurrence of a cron expression after the given date.
+ * Supports 5-field (standard) and 6-field (node-cron secondly) expressions.
+ * Returns `null` for invalid expressions.
+ */
+export function getNextCronDate(cron: string, from?: Date): Date | null {
+  const trimmed = cron.trim();
+  if (!trimmed) return null;
+
+  // 6-field node-cron (seconds field) → strip to 5-field
+  const fields = trimmed.split(/\s+/);
+  const expr = fields.length === 6 ? fields.slice(1).join(' ') : trimmed;
+
+  try {
+    const interval = CronExpressionParser.parse(expr, {
+      currentDate: from ?? new Date(),
+    });
+    return interval.next().toDate();
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// getMedianDuration
+// ---------------------------------------------------------------------------
+
+/**
+ * Calculate the median duration (in ms) from the last 10 completed runs.
+ * Returns `null` if no runs have a finishedAt timestamp.
+ */
+export function getMedianDuration(runs: Run[]): number | null {
+  const sorted = [...runs].sort((a, b) => b.startedAt - a.startedAt).slice(0, 10);
+  const durations = sorted
+    .filter((r): r is Run & { finishedAt: number } => r.finishedAt !== null)
+    .map((r) => r.finishedAt - r.startedAt)
+    .sort((a, b) => a - b);
+
+  if (durations.length === 0) return null;
+  const mid = Math.floor(durations.length / 2);
+  if (durations.length % 2 === 0) {
+    return (durations[mid - 1]! + durations[mid]!) / 2;
+  }
+  return durations[mid]!;
+}
+
+// ---------------------------------------------------------------------------
+// formatEstimatedDuration
+// ---------------------------------------------------------------------------
+
+/**
+ * Format a duration in ms into a human-readable string using i18n.
+ */
+export function formatEstimatedDuration(ms: number, t: TFunction): string {
+  const totalSeconds = Math.round(ms / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+
+  if (hours > 0 && minutes > 0) return t('nextJobs.durationHoursMinutes', { hours, minutes });
+  if (hours > 0) return t('nextJobs.durationHours', { hours });
+  if (minutes > 0 && seconds > 0) return t('nextJobs.durationMinutesSeconds', { minutes, seconds });
+  if (minutes > 0) return t('nextJobs.durationMinutes', { minutes });
+  return t('nextJobs.durationSeconds', { seconds });
 }

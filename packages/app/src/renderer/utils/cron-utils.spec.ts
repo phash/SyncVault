@@ -1,6 +1,14 @@
 import { describe, it, expect } from 'vitest';
-import { parseCron, toCron, describeSchedule } from './cron-utils.js';
+import {
+  parseCron,
+  toCron,
+  describeSchedule,
+  getNextCronDate,
+  getMedianDuration,
+  formatEstimatedDuration,
+} from './cron-utils.js';
 import type { ScheduleConfig } from './cron-utils.js';
+import type { Run } from '@syncvault/core';
 
 // ---------------------------------------------------------------------------
 // parseCron
@@ -196,5 +204,179 @@ describe('describeSchedule', () => {
     expect(describeSchedule({ frequency: 'monthly', time: '00:00', dayOfMonth: 15 }, t)).toBe(
       'Monatlich am 15. um 00:00',
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// getNextCronDate
+// ---------------------------------------------------------------------------
+
+describe('getNextCronDate', () => {
+  const baseDate = new Date('2026-03-23T10:00:00');
+
+  it('returns next occurrence for minutely cron', () => {
+    const next = getNextCronDate('*/5 * * * *', baseDate);
+    expect(next).not.toBeNull();
+    expect(next!.getTime()).toBeGreaterThan(baseDate.getTime());
+    expect(next!.getMinutes() % 5).toBe(0);
+  });
+
+  it('returns next occurrence for hourly cron', () => {
+    const next = getNextCronDate('0 */2 * * *', baseDate);
+    expect(next).not.toBeNull();
+    expect(next!.getTime()).toBeGreaterThan(baseDate.getTime());
+  });
+
+  it('returns next occurrence for daily cron', () => {
+    const next = getNextCronDate('0 14 * * *', baseDate);
+    expect(next).not.toBeNull();
+    expect(next!.getHours()).toBe(14);
+    expect(next!.getMinutes()).toBe(0);
+  });
+
+  it('returns next day for daily cron when time has passed', () => {
+    const next = getNextCronDate('0 8 * * *', baseDate);
+    expect(next).not.toBeNull();
+    expect(next!.getDate()).toBe(24);
+    expect(next!.getHours()).toBe(8);
+  });
+
+  it('returns next occurrence for weekly cron', () => {
+    const next = getNextCronDate('0 9 * * 1', baseDate);
+    expect(next).not.toBeNull();
+    expect(next!.getDay()).toBe(1);
+  });
+
+  it('returns next occurrence for monthly cron', () => {
+    const next = getNextCronDate('0 0 1 * *', baseDate);
+    expect(next).not.toBeNull();
+    expect(next!.getDate()).toBe(1);
+    expect(next!.getMonth()).toBe(3);
+  });
+
+  it('returns null for invalid cron expression', () => {
+    expect(getNextCronDate('invalid', baseDate)).toBeNull();
+  });
+
+  it('returns null for empty string', () => {
+    expect(getNextCronDate('', baseDate)).toBeNull();
+  });
+
+  it('uses current date when no base date provided', () => {
+    const next = getNextCronDate('*/1 * * * *');
+    expect(next).not.toBeNull();
+    expect(next!.getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it('handles 6-field secondly cron by stripping first field', () => {
+    expect(() => getNextCronDate('*/30 * * * * *', baseDate)).not.toThrow();
+  });
+
+  it('handles midnight rollover correctly', () => {
+    const lateNight = new Date('2026-03-23T23:58:00');
+    const next = getNextCronDate('59 23 * * *', lateNight);
+    expect(next).not.toBeNull();
+    expect(next!.getDate()).toBe(23);
+    expect(next!.getHours()).toBe(23);
+    expect(next!.getMinutes()).toBe(59);
+  });
+
+  it('rolls to next day after midnight cron has passed', () => {
+    const afterMidnight = new Date('2026-03-23T00:05:00');
+    const next = getNextCronDate('0 0 * * *', afterMidnight);
+    expect(next).not.toBeNull();
+    expect(next!.getDate()).toBe(24);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// getMedianDuration
+// ---------------------------------------------------------------------------
+
+describe('getMedianDuration', () => {
+  function makeRun(startedAt: number, finishedAt: number | null): Run {
+    return {
+      id: `run-${startedAt}`,
+      jobId: 'j1',
+      status: 'success' as Run['status'],
+      startedAt,
+      finishedAt,
+      filesScanned: 0,
+      filesCopied: 0,
+      filesDeleted: 0,
+      filesSkipped: 0,
+      bytesTotal: 0,
+      errorMessage: null,
+      remainingPlan: null,
+    };
+  }
+
+  it('returns null for empty array', () => {
+    expect(getMedianDuration([])).toBeNull();
+  });
+
+  it('returns null when no runs have finishedAt', () => {
+    expect(getMedianDuration([makeRun(1000, null), makeRun(2000, null)])).toBeNull();
+  });
+
+  it('returns duration for single completed run', () => {
+    expect(getMedianDuration([makeRun(1000, 6000)])).toBe(5000);
+  });
+
+  it('returns median for odd number of runs', () => {
+    const runs = [makeRun(0, 3000), makeRun(0, 1000), makeRun(0, 5000)];
+    expect(getMedianDuration(runs)).toBe(3000);
+  });
+
+  it('returns median for even number of runs', () => {
+    const runs = [makeRun(0, 2000), makeRun(0, 4000), makeRun(0, 6000), makeRun(0, 8000)];
+    expect(getMedianDuration(runs)).toBe(5000);
+  });
+
+  it('filters out runs without finishedAt', () => {
+    const runs = [makeRun(0, 2000), makeRun(0, null), makeRun(0, 6000)];
+    expect(getMedianDuration(runs)).toBe(4000);
+  });
+
+  it('only considers last 10 runs', () => {
+    const runs: Run[] = [];
+    for (let i = 1; i <= 12; i++) {
+      runs.push(makeRun(i * 100, i * 100 + i * 1000));
+    }
+    const result = getMedianDuration(runs);
+    expect(result).toBe(7500);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// formatEstimatedDuration
+// ---------------------------------------------------------------------------
+
+describe('formatEstimatedDuration', () => {
+  const t = ((key: string, opts?: Record<string, unknown>) => {
+    if (key === 'nextJobs.durationSeconds') return `${String(opts?.seconds)} Sek`;
+    if (key === 'nextJobs.durationMinutes') return `${String(opts?.minutes)} Min`;
+    if (key === 'nextJobs.durationMinutesSeconds')
+      return `${String(opts?.minutes)} Min ${String(opts?.seconds)} Sek`;
+    if (key === 'nextJobs.durationHours') return `${String(opts?.hours)} Std`;
+    if (key === 'nextJobs.durationHoursMinutes')
+      return `${String(opts?.hours)} Std ${String(opts?.minutes)} Min`;
+    return key;
+  }) as unknown as import('i18next').TFunction;
+
+  it('formats seconds only', () => {
+    expect(formatEstimatedDuration(45000, t)).toBe('45 Sek');
+  });
+  it('formats minutes only', () => {
+    expect(formatEstimatedDuration(180000, t)).toBe('3 Min');
+  });
+  it('formats minutes and seconds', () => {
+    expect(formatEstimatedDuration(135000, t)).toBe('2 Min 15 Sek');
+  });
+  it('formats hours only', () => {
+    expect(formatEstimatedDuration(7200000, t)).toBe('2 Std');
+  });
+  it('formats hours and minutes', () => {
+    expect(formatEstimatedDuration(5400000, t)).toBe('1 Std 30 Min');
   });
 });
