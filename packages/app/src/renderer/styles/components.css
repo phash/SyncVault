@@ -4526,6 +4526,68 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 /* ==========================================================================
+   CONFIRM DIALOG
+   ========================================================================== */
+
+.sv-confirm-dialog {
+  background: var(--sv-bg-primary);
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-lg);
+  box-shadow: var(--sv-shadow-lg);
+  width: min(420px, 90vw);
+  padding: var(--sv-space-6);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: var(--sv-space-3);
+  animation: sv-slide-up 0.15s ease;
+}
+
+.sv-confirm-dialog__icon {
+  color: var(--sv-text-secondary);
+  margin-bottom: var(--sv-space-1);
+}
+
+.sv-confirm-dialog__icon svg {
+  width: 36px;
+  height: 36px;
+}
+
+.sv-confirm-dialog__title {
+  font-size: var(--sv-text-lg, 1.1rem);
+  font-weight: 600;
+  color: var(--sv-text-primary);
+  margin: 0;
+}
+
+.sv-confirm-dialog__message {
+  font-size: var(--sv-text-sm);
+  color: var(--sv-text-secondary);
+  margin: 0;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.sv-confirm-dialog__actions {
+  display: flex;
+  gap: var(--sv-space-3);
+  margin-top: var(--sv-space-3);
+  width: 100%;
+  justify-content: center;
+}
+
+.sv-confirm-dialog__actions .sv-btn {
+  min-width: 100px;
+}
+
+@media (forced-colors: active) {
+  .sv-confirm-dialog {
+    border: 2px solid ButtonText;
+  }
+}
+
+/* ==========================================================================
    SCHEDULE GROUP VIEW (Jobs Page)
    ========================================================================== */
 

@@ -1,0 +1,122 @@
+// ---------------------------------------------------------------------------
+// SyncVault — ConfirmDialog (styled replacement for window.confirm/alert)
+// ---------------------------------------------------------------------------
+
+import React, { useCallback, useEffect, useRef } from 'react';
+
+export interface ConfirmDialogProps {
+  /** Dialog title */
+  title: string;
+  /** Dialog message / description */
+  message: string;
+  /** Label for the confirm button */
+  confirmLabel: string;
+  /** Label for the cancel button (omit for alert-style single-button dialog) */
+  cancelLabel?: string;
+  /** Visual variant — "danger" makes confirm button red */
+  variant?: 'default' | 'danger';
+  /** Called when user confirms */
+  onConfirm: () => void;
+  /** Called when user cancels or presses Escape */
+  onCancel: () => void;
+}
+
+export function ConfirmDialog({
+  title,
+  message,
+  confirmLabel,
+  cancelLabel,
+  variant = 'default',
+  onConfirm,
+  onCancel,
+}: ConfirmDialogProps): React.JSX.Element {
+  const confirmRef = useRef<HTMLButtonElement>(null);
+
+  // Focus the confirm button on mount
+  useEffect(() => {
+    confirmRef.current?.focus();
+  }, []);
+
+  // Close on Escape
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') onCancel();
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return (): void => document.removeEventListener('keydown', handleKeyDown);
+  }, [onCancel]);
+
+  const handleBackdropClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (e.target === e.currentTarget) onCancel();
+    },
+    [onCancel],
+  );
+
+  const confirmBtnClass = variant === 'danger' ? 'sv-btn sv-btn--danger' : 'sv-btn sv-btn--primary';
+
+  return (
+    <div className="sv-modal-backdrop" role="presentation" onClick={handleBackdropClick}>
+      <div
+        className="sv-confirm-dialog"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="sv-confirm-title"
+        aria-describedby="sv-confirm-message"
+      >
+        <div className="sv-confirm-dialog__icon" aria-hidden="true">
+          {variant === 'danger' ? (
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <path
+                d="M12 3L21 20H3L12 3z"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinejoin="round"
+              />
+              <line
+                x1="12"
+                y1="10"
+                x2="12"
+                y2="14"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+              />
+              <circle cx="12" cy="17" r="0.75" fill="currentColor" />
+            </svg>
+          ) : (
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="1.5" />
+              <line
+                x1="12"
+                y1="8"
+                x2="12"
+                y2="13"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+              />
+              <circle cx="12" cy="16" r="0.75" fill="currentColor" />
+            </svg>
+          )}
+        </div>
+        <h3 id="sv-confirm-title" className="sv-confirm-dialog__title">
+          {title}
+        </h3>
+        <p id="sv-confirm-message" className="sv-confirm-dialog__message">
+          {message}
+        </p>
+        <div className="sv-confirm-dialog__actions">
+          {cancelLabel && (
+            <button type="button" className="sv-btn sv-btn--ghost" onClick={onCancel}>
+              {cancelLabel}
+            </button>
+          )}
+          <button type="button" className={confirmBtnClass} onClick={onConfirm} ref={confirmRef}>
+            {confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -337,9 +337,8 @@ describe('JobsPage', () => {
     });
   });
 
-  it('should delete a job after confirmation', async () => {
+  it('should show confirm dialog and delete job after confirmation', async () => {
     const fetchMock = stubFetchJobsAndRuns();
-    vi.stubGlobal('confirm', vi.fn().mockReturnValue(true));
 
     render(<JobsPage />, { wrapper: Wrapper });
     await screen.findByText('Daily Backup');
@@ -347,6 +346,15 @@ describe('JobsPage', () => {
     const card = screen.getByRole('listitem', { name: 'Daily Backup' });
     const deleteBtn = within(card).getByRole('button', { name: /Löschen/i });
     fireEvent.click(deleteBtn);
+
+    // Confirm dialog should appear
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toBeInTheDocument();
+    expect(screen.getByText(/Job "Daily Backup" wirklich löschen/)).toBeInTheDocument();
+
+    // Click confirm button in dialog (the danger-styled one)
+    const confirmBtn = within(dialog).getByRole('button', { name: 'Löschen' });
+    fireEvent.click(confirmBtn);
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -358,7 +366,6 @@ describe('JobsPage', () => {
 
   it('should not delete a job when confirmation is cancelled', async () => {
     const fetchMock = stubFetchJobsAndRuns();
-    vi.stubGlobal('confirm', vi.fn().mockReturnValue(false));
 
     render(<JobsPage />, { wrapper: Wrapper });
     await screen.findByText('Daily Backup');
@@ -367,8 +374,17 @@ describe('JobsPage', () => {
     const deleteBtn = within(card).getByRole('button', { name: /Löschen/i });
     fireEvent.click(deleteBtn);
 
+    // Confirm dialog should appear
+    const dialog = await screen.findByRole('alertdialog');
+
+    // Click cancel button
+    const cancelBtn = within(dialog).getByText('Abbrechen');
+    fireEvent.click(cancelBtn);
+
+    // Dialog should close
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+
     // DELETE should NOT have been called
-    await new Promise((r) => setTimeout(r, 50));
     const deleteCalls = fetchMock.mock.calls.filter(
       (c) => (c[1] as RequestInit | undefined)?.method === 'DELETE',
     );

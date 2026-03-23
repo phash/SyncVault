@@ -18,6 +18,7 @@ import { ErrorState } from '../components/ui/ErrorState.js';
 import { JobCard } from '../components/JobCard.js';
 import type { DisplayJob } from '../components/JobCard.js';
 import { AiJobChatPanel } from '../components/AiJobChat/AiJobChatPanel.js';
+import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import { parseCron, getNextCronDate } from '../utils/cron-utils.js';
 import type { Frequency } from '../utils/cron-utils.js';
 import type { TFunction } from 'i18next';
@@ -135,6 +136,14 @@ export function JobsPage(): React.JSX.Element {
   const [sortKey, setSortKey] = useState<SortKey>('name');
   const [sortDir, setSortDir] = useState<SortDir>('asc');
   const [showAiChat, setShowAiChat] = useState(false);
+
+  // -- Confirm dialog state -------------------------------------------------
+
+  const [confirmDialog, setConfirmDialog] = useState<{
+    name: string;
+    onConfirm: () => void;
+  } | null>(null);
+  const [errorDialog, setErrorDialog] = useState<string | null>(null);
 
   // -- Data fetching --------------------------------------------------------
 
@@ -278,34 +287,56 @@ export function JobsPage(): React.JSX.Element {
 
   // -- Actions --------------------------------------------------------------
 
-  const handleDelete = useCallback(
+  const executeDeleteJob = useCallback(
     async (job: Job) => {
-      const confirmed = window.confirm(t('jobs.confirmDelete', { name: job.name }));
-      if (!confirmed) return;
       try {
         await api.deleteJob(job.id);
         setJobs((prev) => prev.filter((j) => j.id !== job.id));
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
-        window.alert(t('jobs.deleteFailed', { name: job.name, error: msg }));
+        setErrorDialog(t('jobs.deleteFailed', { name: job.name, error: msg }));
+      }
+    },
+    [api, t],
+  );
+
+  const handleDelete = useCallback(
+    (job: Job) => {
+      setConfirmDialog({
+        name: job.name,
+        onConfirm: () => {
+          setConfirmDialog(null);
+          void executeDeleteJob(job);
+        },
+      });
+    },
+    [executeDeleteJob],
+  );
+
+  const executeDeleteWorkflow = useCallback(
+    async (workflow: Workflow) => {
+      try {
+        await api.deleteWorkflow(workflow.id);
+        setWorkflows((prev) => prev.filter((w) => w.id !== workflow.id));
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setErrorDialog(t('jobs.deleteFailed', { name: workflow.name, error: msg }));
       }
     },
     [api, t],
   );
 
   const handleDeleteWorkflow = useCallback(
-    async (workflow: Workflow) => {
-      const confirmed = window.confirm(t('jobs.confirmDelete', { name: workflow.name }));
-      if (!confirmed) return;
-      try {
-        await api.deleteWorkflow(workflow.id);
-        setWorkflows((prev) => prev.filter((w) => w.id !== workflow.id));
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        window.alert(t('jobs.deleteFailed', { name: workflow.name, error: msg }));
-      }
+    (workflow: Workflow) => {
+      setConfirmDialog({
+        name: workflow.name,
+        onConfirm: () => {
+          setConfirmDialog(null);
+          void executeDeleteWorkflow(workflow);
+        },
+      });
     },
-    [api, t],
+    [executeDeleteWorkflow],
   );
 
   // -- Card action handlers -------------------------------------------------
@@ -538,6 +569,30 @@ export function JobsPage(): React.JSX.Element {
 
       {/* AI Chat Panel */}
       {showAiChat && <AiJobChatPanel onClose={() => setShowAiChat(false)} />}
+
+      {/* Delete Confirm Dialog */}
+      {confirmDialog && (
+        <ConfirmDialog
+          title={t('jobs.delete')}
+          message={t('jobs.confirmDelete', { name: confirmDialog.name })}
+          confirmLabel={t('jobs.delete')}
+          cancelLabel={t('common.cancel')}
+          variant="danger"
+          onConfirm={confirmDialog.onConfirm}
+          onCancel={() => setConfirmDialog(null)}
+        />
+      )}
+
+      {/* Error Dialog */}
+      {errorDialog && (
+        <ConfirmDialog
+          title={t('common.error')}
+          message={errorDialog}
+          confirmLabel={t('common.close')}
+          onConfirm={() => setErrorDialog(null)}
+          onCancel={() => setErrorDialog(null)}
+        />
+      )}
     </section>
   );
 }
