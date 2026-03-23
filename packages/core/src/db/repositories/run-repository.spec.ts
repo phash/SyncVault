@@ -214,6 +214,43 @@ describe('RunRepository', () => {
     });
   });
 
+  describe('createSkipped', () => {
+    it('should create a run with skipped status and reason', () => {
+      const run = runRepo.createSkipped({ jobId: testJobId, reason: 'Job läuft bereits' });
+
+      expect(run.id).toBeDefined();
+      expect(run.jobId).toBe(testJobId);
+      expect(run.status).toBe(RunStatus.Skipped);
+      expect(run.startedAt).toBeGreaterThan(0);
+      expect(run.finishedAt).toBe(run.startedAt);
+      expect(run.errorMessage).toBe('Job läuft bereits');
+    });
+  });
+
+  describe('markAsPaused', () => {
+    it('should set status to paused and store remaining plan', () => {
+      const run = runRepo.create({ jobId: testJobId });
+      const plan = JSON.stringify({ toCopy: [], toDelete: [], toSkip: [], conflicts: [] });
+      runRepo.markAsPaused(run.id, plan);
+
+      const updated = runRepo.findById(run.id)!;
+      expect(updated.status).toBe(RunStatus.Paused);
+      expect(updated.remainingPlan).toBe(plan);
+    });
+  });
+
+  describe('clearRemainingPlan', () => {
+    it('should set remaining_plan to null', () => {
+      const run = runRepo.create({ jobId: testJobId });
+      const plan = JSON.stringify({ toCopy: [{ type: 'copy' }] });
+      runRepo.markAsPaused(run.id, plan);
+
+      runRepo.clearRemainingPlan(run.id);
+      const updated = runRepo.findById(run.id)!;
+      expect(updated.remainingPlan).toBeNull();
+    });
+  });
+
   describe('cascade delete', () => {
     it('should delete runs when the parent job is deleted', () => {
       const run = runRepo.create({ jobId: testJobId });

@@ -12,11 +12,13 @@ import {
   FileScanner,
   DiffCalculator,
   SyncExecutor,
+  PauseController,
   WorkflowExecutor,
   RunStatus,
   LogLevel,
   TriggerType,
 } from '@syncvault/core';
+import type { SyncPlan } from '@syncvault/core';
 import type {
   Job,
   Run,
@@ -30,6 +32,7 @@ import type {
   RunSummaryEvent,
 } from '@syncvault/core';
 import type { Repositories } from '../server.js';
+import { getFileLogger } from '../logger.js';
 
 // ---------------------------------------------------------------------------
 // Event types
@@ -41,6 +44,8 @@ export interface SyncEngineEvents {
   'job:finished': [{ jobId: string; runId: string; status: RunStatus; result?: SyncResult }];
   'job:error': [{ jobId: string; runId: string; error: string }];
   'job:skipped': [{ jobId: string; reason: string }];
+  'job:paused': [{ jobId: string; runId: string }];
+  'job:resumed': [{ jobId: string; runId: string }];
   'service:status': [{ running: boolean; activeJobs: string[] }];
   'step:started': [StepStartedEvent];
   'step:progress': [StepProgressEvent];
@@ -57,7 +62,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   private scheduler: JobScheduler;
   private scanner: FileScanner;
   private diffCalc: DiffCalculator;
-  private runningJobs: Map<string, { runId: string; abortController: AbortController }>;
+  private runningJobs: Map<
+    string,
+    { runId: string; abortController: AbortController; pauseController: PauseController }
+  >;
   private workflowCronTasks: Map<string, cron.ScheduledTask[]>;
   private workflowWatchers: Map<string, FSWatcher[]>;
   private repos: Repositories;
@@ -78,10 +86,14 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
     // Listen for scheduler trigger events
     this.scheduler.on('job:trigger', (event: JobTriggerEvent) => {
+      getFileLogger().info(`Scheduler triggered job "${event.jobId}"`, { jobId: event.jobId });
       void this.runJob(event.jobId);
     });
 
     this.scheduler.on('job:error', (event) => {
+      getFileLogger().error(`Scheduler error for job "${event.jobId}": ${event.error}`, {
+        jobId: event.jobId,
+      });
       this.app.log.error({ jobId: event.jobId, error: event.error }, 'Scheduler error');
     });
   }
@@ -98,6 +110,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
     // Prevent duplicate runs of the same job — silent skip instead of exception
     if (this.runningJobs.has(jobId)) {
+      getFileLogger().info(`Job "${job.name}" (${jobId}) skipped: already running`);
+      this.repos.runs.createSkipped({ jobId, reason: 'Job läuft bereits' });
       this.emit('job:skipped', { jobId, reason: 'already-running' });
       return '';
     }
@@ -105,8 +119,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // Create a new run record
     const run = this.repos.runs.create({ jobId });
     const abortController = new AbortController();
-    this.runningJobs.set(jobId, { runId: run.id, abortController });
+    const pauseController = new PauseController();
+    this.runningJobs.set(jobId, { runId: run.id, abortController, pauseController });
 
+    getFileLogger().info(`Job "${job.name}" started (run: ${run.id})`, { jobId, runId: run.id });
     this.emit('job:started', { jobId, runId: run.id });
 
     // Execute the sync asynchronously
@@ -130,6 +146,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // overwrite the cancelled status or fail to clean up.
     entry.abortController.abort();
 
+    getFileLogger().info(`Job "${jobId}" cancelled by user (run: ${entry.runId})`, {
+      jobId,
+      runId: entry.runId,
+    });
     this.repos.runs.markAsFinished(entry.runId, RunStatus.Cancelled, 'Cancelled by user');
     this.repos.logs.create({
       runId: entry.runId,
@@ -147,6 +167,73 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   }
 
   /**
+   * Pause a running job. The executor finishes the current file, then stops.
+   * The remaining plan is persisted so the job can be resumed later.
+   */
+  pauseJob(jobId: string): void {
+    const entry = this.runningJobs.get(jobId);
+    if (!entry) {
+      throw new Error(`Job "${jobId}" is not running`);
+    }
+
+    getFileLogger().info(`Job "${jobId}" pause requested (run: ${entry.runId})`, {
+      jobId,
+      runId: entry.runId,
+    });
+    entry.pauseController.pause();
+    // The actual pause handling happens in executeSync when the executor returns
+  }
+
+  /**
+   * Resume a paused job. Loads the remaining plan from the DB and continues.
+   */
+  resumeJob(jobId: string): string {
+    const job = this.repos.jobs.findById(jobId);
+    if (!job) {
+      throw new Error(`Job not found: ${jobId}`);
+    }
+
+    // Prevent resuming if already running
+    if (this.runningJobs.has(jobId)) {
+      throw new Error(`Job "${jobId}" is already running`);
+    }
+
+    // Find the paused run
+    const runs = this.repos.runs.findByJobId(jobId, { limit: 1 });
+    const pausedRun = runs.find((r) => r.status === RunStatus.Paused);
+    if (!pausedRun || !pausedRun.remainingPlan) {
+      throw new Error(`No paused run found for job "${jobId}"`);
+    }
+
+    const remainingPlan: SyncPlan = JSON.parse(pausedRun.remainingPlan) as SyncPlan;
+
+    // Mark run as running again
+    this.repos.runs.updateStatus(pausedRun.id, RunStatus.Running);
+    this.repos.runs.clearRemainingPlan(pausedRun.id);
+
+    const abortController = new AbortController();
+    const pauseController = new PauseController();
+    this.runningJobs.set(jobId, { runId: pausedRun.id, abortController, pauseController });
+
+    getFileLogger().info(`Job "${job.name}" resumed (run: ${pausedRun.id})`, {
+      jobId,
+      runId: pausedRun.id,
+    });
+    this.emit('job:resumed', { jobId, runId: pausedRun.id });
+
+    // Continue execution with the remaining plan
+    void this.executeSyncResume(
+      job,
+      pausedRun,
+      remainingPlan,
+      abortController.signal,
+      pauseController,
+    );
+
+    return pausedRun.id;
+  }
+
+  /**
    * Get list of currently running job IDs.
    */
   getRunningJobs(): string[] {
@@ -159,6 +246,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   start(): void {
     const enabledJobs = this.repos.jobs.findEnabled();
     this.scheduler.start(enabledJobs);
+    getFileLogger().info(`Scheduler started with ${enabledJobs.length} enabled job(s)`);
     this.app.log.info(`Scheduler started with ${enabledJobs.length} enabled jobs`);
 
     // Schedule enabled workflows with all trigger types
@@ -169,6 +257,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       this.addWorkflowToScheduler(workflow);
       workflowsScheduled++;
     }
+    getFileLogger().info(`Workflow scheduler started with ${workflowsScheduled} workflow(s)`);
     this.app.log.info(`Workflow scheduler started with ${workflowsScheduled} workflow(s)`);
 
     this.emit('service:status', {
@@ -189,6 +278,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
     // Prevent duplicate concurrent runs of the same workflow — silent skip
     if (this.runningJobs.has(workflowId)) {
+      getFileLogger().info(`Workflow "${workflow.name}" (${workflowId}) skipped: already running`);
+      // No run record for workflows (no FK to jobs table)
       this.emit('job:skipped', { jobId: workflowId, reason: 'already-running' });
       return Promise.resolve('');
     }
@@ -239,6 +330,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    */
   stop(): void {
     this.stopped = true;
+    getFileLogger().info('Scheduler stopping');
     this.scheduler.stop();
 
     // Stop workflow cron tasks
@@ -513,12 +605,24 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         }
       });
 
-      const result = await executor.execute(plan, sourceRoot, destRoot, run.id);
+      const entry = this.runningJobs.get(job.id);
+      const result = await executor.execute(
+        plan,
+        sourceRoot,
+        destRoot,
+        run.id,
+        entry?.pauseController,
+      );
 
       // If cancelled while executing, clean up and return without overwriting status
       if (signal.aborted) {
         this.runningJobs.delete(job.id);
         return;
+      }
+
+      // Flush remaining buffered file logs
+      if (fileLogBuffer.length > 0) {
+        this.repos.logs.createMany(fileLogBuffer.splice(0));
       }
 
       // Update run stats
@@ -530,6 +634,27 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         bytesTotal: result.bytesTotal,
       });
 
+      // Handle pause
+      if (result.paused && result.remainingPlan) {
+        this.repos.runs.markAsPaused(run.id, JSON.stringify(result.remainingPlan));
+        this.repos.logs.create({
+          runId: run.id,
+          level: LogLevel.Info,
+          message: `Job paused: ${result.filesCopied} copied so far, ${result.remainingPlan.toCopy.length + result.remainingPlan.toDelete.length} remaining`,
+          filePath: null,
+          timestamp: Date.now(),
+        });
+
+        getFileLogger().info(
+          `Job "${job.name}" paused — ${result.filesCopied} copied, ${result.remainingPlan.toCopy.length} files remaining`,
+          { jobId: job.id, runId: run.id },
+        );
+
+        this.runningJobs.delete(job.id);
+        this.emit('job:paused', { jobId: job.id, runId: run.id });
+        return;
+      }
+
       // Determine final status
       const finalStatus = result.errors.length > 0 ? RunStatus.Warning : RunStatus.Success;
       const errorMsg =
@@ -537,10 +662,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
       this.repos.runs.markAsFinished(run.id, finalStatus, errorMsg);
 
-      // Flush remaining buffered file logs
-      if (fileLogBuffer.length > 0) {
-        this.repos.logs.createMany(fileLogBuffer.splice(0));
-      }
+      getFileLogger().info(
+        `Job "${job.name}" finished: ${finalStatus} — ${result.filesCopied} copied, ${result.filesDeleted} deleted, ${result.filesSkipped} skipped, ${result.errors.length} error(s)`,
+        { jobId: job.id, runId: run.id, status: finalStatus },
+      );
 
       // Log errors
       for (const err of result.errors) {
@@ -585,6 +710,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
       const message = err instanceof Error ? err.message : String(err);
 
+      getFileLogger().error(`Job "${job.name}" failed: ${message}`, {
+        jobId: job.id,
+        runId: run.id,
+      });
+
       try {
         this.repos.runs.markAsFinished(run.id, RunStatus.Error, message);
         this.repos.logs.create({
@@ -605,6 +735,181 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         runId: run.id,
         error: message,
       });
+    }
+  }
+
+  /**
+   * Resume execution of a paused job with the remaining plan.
+   * Skips scan/diff — goes straight to executor.
+   */
+  private async executeSyncResume(
+    job: Job,
+    run: Run,
+    remainingPlan: SyncPlan,
+    signal: AbortSignal,
+    pauseController: PauseController,
+  ): Promise<void> {
+    try {
+      const sourceRoot = job.source.type === 'local' ? job.source.path : '';
+      const destRoot = job.destination.type === 'local' ? job.destination.path : '';
+
+      this.repos.logs.create({
+        runId: run.id,
+        level: LogLevel.Info,
+        message: `Resuming sync for job "${job.name}" — ${remainingPlan.toCopy.length} files to copy, ${remainingPlan.toDelete.length} to delete`,
+        filePath: null,
+        timestamp: Date.now(),
+      });
+
+      const executor = new SyncExecutor({ dryRun: false });
+
+      executor.on('progress', (progress: SyncProgress) => {
+        this.emit('job:progress', progress);
+      });
+
+      const fileLogBuffer: Array<{
+        runId: string;
+        level: LogLevel;
+        message: string;
+        filePath: string | null;
+        timestamp: number;
+      }> = [];
+
+      executor.on('file-copied', (event: { source: string; dest: string; size: number }) => {
+        fileLogBuffer.push({
+          runId: run.id,
+          level: LogLevel.Info,
+          message: `${event.source} → ${event.dest}`,
+          filePath: event.source,
+          timestamp: Date.now(),
+        });
+        if (fileLogBuffer.length >= 100) {
+          this.repos.logs.createMany(fileLogBuffer.splice(0));
+        }
+      });
+
+      executor.on('file-deleted', (event: { path: string }) => {
+        fileLogBuffer.push({
+          runId: run.id,
+          level: LogLevel.Info,
+          message: `${event.path} [gelöscht]`,
+          filePath: event.path,
+          timestamp: Date.now(),
+        });
+        if (fileLogBuffer.length >= 100) {
+          this.repos.logs.createMany(fileLogBuffer.splice(0));
+        }
+      });
+
+      const result = await executor.execute(
+        remainingPlan,
+        sourceRoot,
+        destRoot,
+        run.id,
+        pauseController,
+      );
+
+      if (signal.aborted) {
+        this.runningJobs.delete(job.id);
+        return;
+      }
+
+      if (fileLogBuffer.length > 0) {
+        this.repos.logs.createMany(fileLogBuffer.splice(0));
+      }
+
+      // Accumulate stats from the resumed run
+      const prevCopied = run.filesCopied;
+      const prevDeleted = run.filesDeleted;
+      const prevBytes = run.bytesTotal;
+
+      this.repos.runs.updateStats(run.id, {
+        filesCopied: prevCopied + result.filesCopied,
+        filesDeleted: prevDeleted + result.filesDeleted,
+        bytesTotal: prevBytes + result.bytesTotal,
+      });
+
+      // Handle re-pause
+      if (result.paused && result.remainingPlan) {
+        this.repos.runs.markAsPaused(run.id, JSON.stringify(result.remainingPlan));
+        this.repos.logs.create({
+          runId: run.id,
+          level: LogLevel.Info,
+          message: `Job paused again: ${prevCopied + result.filesCopied} copied total, ${result.remainingPlan.toCopy.length + result.remainingPlan.toDelete.length} remaining`,
+          filePath: null,
+          timestamp: Date.now(),
+        });
+        getFileLogger().info(`Job "${job.name}" paused again`, { jobId: job.id, runId: run.id });
+        this.runningJobs.delete(job.id);
+        this.emit('job:paused', { jobId: job.id, runId: run.id });
+        return;
+      }
+
+      const finalStatus = result.errors.length > 0 ? RunStatus.Warning : RunStatus.Success;
+      const errorMsg =
+        result.errors.length > 0 ? `${result.errors.length} file(s) had errors` : undefined;
+
+      this.repos.runs.markAsFinished(run.id, finalStatus, errorMsg);
+
+      getFileLogger().info(`Job "${job.name}" resumed and finished: ${finalStatus}`, {
+        jobId: job.id,
+        runId: run.id,
+        status: finalStatus,
+      });
+
+      for (const err of result.errors) {
+        this.repos.logs.create({
+          runId: run.id,
+          level: LogLevel.Error,
+          message: err.error,
+          filePath: err.path,
+          timestamp: Date.now(),
+        });
+      }
+
+      this.repos.logs.create({
+        runId: run.id,
+        level: LogLevel.Info,
+        message: `Sync completed (resumed): ${prevCopied + result.filesCopied} copied total, ${prevDeleted + result.filesDeleted} deleted total`,
+        filePath: null,
+        timestamp: Date.now(),
+      });
+
+      this.runningJobs.delete(job.id);
+
+      this.emit('job:finished', {
+        jobId: job.id,
+        runId: run.id,
+        status: finalStatus,
+        result,
+      });
+    } catch (err: unknown) {
+      if (this.stopped || signal.aborted) {
+        this.runningJobs.delete(job.id);
+        return;
+      }
+
+      const message = err instanceof Error ? err.message : String(err);
+      getFileLogger().error(`Job "${job.name}" resume failed: ${message}`, {
+        jobId: job.id,
+        runId: run.id,
+      });
+
+      try {
+        this.repos.runs.markAsFinished(run.id, RunStatus.Error, message);
+        this.repos.logs.create({
+          runId: run.id,
+          level: LogLevel.Error,
+          message: `Resume failed: ${message}`,
+          filePath: null,
+          timestamp: Date.now(),
+        });
+      } catch {
+        // DB may be closed
+      }
+
+      this.runningJobs.delete(job.id);
+      this.emit('job:error', { jobId: job.id, runId: run.id, error: message });
     }
   }
 }

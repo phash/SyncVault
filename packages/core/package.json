@@ -1,6 +1,6 @@
 {
   "name": "@syncvault/core",
-  "version": "0.1.7",
+  "version": "0.1.9",
   "private": true,
   "description": "SyncVault core engine — sync logic, database, models",
   "type": "module",

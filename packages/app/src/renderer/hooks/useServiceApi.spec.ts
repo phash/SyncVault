@@ -53,7 +53,7 @@ describe('useServiceApi', () => {
       expect(fetchMock).toHaveBeenCalledWith(
         'http://localhost:7432/api/jobs',
         expect.objectContaining({
-          headers: { 'Content-Type': 'application/json' },
+          headers: {},
         }),
       );
       expect(data).toEqual(jobs);

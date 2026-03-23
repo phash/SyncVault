@@ -145,10 +145,7 @@ describe('SyncExecutor', () => {
 
     const plan: SyncPlan = {
       toCopy: [],
-      toDelete: [
-        makeDeleteAction('old.txt'),
-        makeDeleteAction('stale.log'),
-      ],
+      toDelete: [makeDeleteAction('old.txt'), makeDeleteAction('stale.log')],
       toSkip: [],
       conflicts: [],
     };
@@ -263,10 +260,7 @@ describe('SyncExecutor', () => {
     await createDestFile('c.txt', 'ccc');
 
     const plan: SyncPlan = {
-      toCopy: [
-        makeCopyAction('a.txt', 3),
-        makeCopyAction('b.txt', 3),
-      ],
+      toCopy: [makeCopyAction('a.txt', 3), makeCopyAction('b.txt', 3)],
       toDelete: [makeDeleteAction('c.txt')],
       toSkip: [],
       conflicts: [],
@@ -343,7 +337,10 @@ describe('SyncExecutor', () => {
     const first = await readFile(join(destDir, 'file-0000.txt'), 'utf-8');
     expect(first).toBe('content-0');
 
-    const last = await readFile(join(destDir, `file-${String(fileCount - 1).padStart(4, '0')}.txt`), 'utf-8');
+    const last = await readFile(
+      join(destDir, `file-${String(fileCount - 1).padStart(4, '0')}.txt`),
+      'utf-8',
+    );
     expect(last).toBe(`content-${fileCount - 1}`);
   });
 
@@ -384,9 +381,7 @@ describe('SyncExecutor', () => {
     const plan: SyncPlan = {
       toCopy: [],
       toDelete: [],
-      toSkip: [
-        { type: 'copy', fileInfo: makeFileInfo('skipped.txt') },
-      ],
+      toSkip: [{ type: 'copy', fileInfo: makeFileInfo('skipped.txt') }],
       conflicts: [
         {
           type: 'conflict',
@@ -435,5 +430,64 @@ describe('SyncExecutor', () => {
 
     // No backup should exist.
     expect(await fileExists(join(undoDir, 'run-no-undo', 'update.txt'))).toBe(false);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Pause support
+  // ---------------------------------------------------------------------------
+
+  it('should stop after current file when paused and return remaining plan', async () => {
+    // Create 5 files
+    for (let i = 0; i < 5; i++) {
+      await createSourceFile(`file${i}.txt`, `content-${i}`);
+    }
+
+    const plan: SyncPlan = {
+      toCopy: Array.from({ length: 5 }, (_, i) => makeCopyAction(`file${i}.txt`, 10)),
+      toDelete: [],
+      toSkip: [],
+      conflicts: [],
+    };
+
+    const { PauseController } = await import('./pause-controller.js');
+    const pc = new PauseController();
+    const executor = new SyncExecutor({ dryRun: false });
+
+    let filesCopiedBeforePause = 0;
+    executor.on('file-copied', () => {
+      filesCopiedBeforePause++;
+      // Pause after copying 2 files
+      if (filesCopiedBeforePause === 2) {
+        pc.pause();
+      }
+    });
+
+    const result = await executor.execute(plan, sourceDir, destDir, 'run-pause', pc);
+
+    expect(result.paused).toBe(true);
+    expect(result.filesCopied).toBe(2);
+    expect(result.remainingPlan).toBeDefined();
+    expect(result.remainingPlan!.toCopy).toHaveLength(3);
+  });
+
+  it('should complete normally when not paused', async () => {
+    await createSourceFile('a.txt', 'hello');
+
+    const plan: SyncPlan = {
+      toCopy: [makeCopyAction('a.txt', 5)],
+      toDelete: [],
+      toSkip: [],
+      conflicts: [],
+    };
+
+    const { PauseController } = await import('./pause-controller.js');
+    const pc = new PauseController();
+    const executor = new SyncExecutor({ dryRun: false });
+
+    const result = await executor.execute(plan, sourceDir, destDir, 'run-no-pause', pc);
+
+    expect(result.paused).toBe(false);
+    expect(result.filesCopied).toBe(1);
+    expect(result.remainingPlan).toBeUndefined();
   });
 });

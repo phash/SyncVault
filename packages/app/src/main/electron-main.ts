@@ -31,7 +31,8 @@ async function startEmbeddedService(): Promise<{ success: boolean; error?: strin
   try {
     const { createServer } = await import('@syncvault/service');
     const dbPath = path.join(app.getPath('userData'), 'syncvault.db');
-    embeddedServer = await createServer({ dbPath, enableAuth: false, logger: false });
+    const logDir = path.join(app.getPath('userData'), 'logs');
+    embeddedServer = await createServer({ dbPath, enableAuth: false, logger: false, logDir });
     // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
     await embeddedServer.listen({ port: 7432, host: '127.0.0.1' });
     // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access

@@ -158,4 +158,32 @@ export default function jobRoutes(app: FastifyInstance): void {
       return reply.status(500).send({ error: message });
     }
   });
+
+  // ── POST /jobs/:id/pause ──────────────────────────────────────────────
+  app.post<{ Params: IdParams }>('/jobs/:id/pause', async (request, reply) => {
+    try {
+      syncEngine.pauseJob(request.params.id);
+      return reply.send({ data: { paused: true } });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (message.includes('not running')) {
+        return reply.status(409).send({ error: message });
+      }
+      return reply.status(500).send({ error: message });
+    }
+  });
+
+  // ── POST /jobs/:id/resume ─────────────────────────────────────────────
+  app.post<{ Params: IdParams }>('/jobs/:id/resume', async (request, reply) => {
+    try {
+      const runId = syncEngine.resumeJob(request.params.id);
+      return reply.status(202).send({ data: { runId } });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (message.includes('No paused run') || message.includes('already running')) {
+        return reply.status(409).send({ error: message });
+      }
+      return reply.status(500).send({ error: message });
+    }
+  });
 }

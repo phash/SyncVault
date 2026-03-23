@@ -26,6 +26,10 @@ function statusIcon(status: RunStatus): string {
       return '\u2717';
     case RunStatus.Cancelled:
       return '\u2014';
+    case RunStatus.Skipped:
+      return '\u21B7';
+    case RunStatus.Paused:
+      return '\u23F8';
     default:
       return '\u25CB';
   }
@@ -43,6 +47,10 @@ function statusI18nKey(status: RunStatus): string {
       return 'error';
     case RunStatus.Cancelled:
       return 'cancelled';
+    case RunStatus.Skipped:
+      return 'skipped';
+    case RunStatus.Paused:
+      return 'paused';
     default:
       return 'idle';
   }
@@ -58,6 +66,10 @@ function statusColorClass(status: RunStatus): string {
       return 'sv-status--warning';
     case RunStatus.Error:
       return 'sv-status--error';
+    case RunStatus.Skipped:
+      return 'sv-status--skipped';
+    case RunStatus.Paused:
+      return 'sv-status--paused';
     default:
       return '';
   }
@@ -141,7 +153,13 @@ export function LogsPage(): React.JSX.Element {
 
   // Refresh data when a job finishes or errors (via WebSocket)
   useEffect(() => {
-    if (lastEvent?.type === 'job:finished' || lastEvent?.type === 'job:error') {
+    if (
+      lastEvent?.type === 'job:finished' ||
+      lastEvent?.type === 'job:error' ||
+      lastEvent?.type === 'job:skipped' ||
+      lastEvent?.type === 'job:paused' ||
+      lastEvent?.type === 'job:resumed'
+    ) {
       void loadData();
     }
   }, [lastEvent, loadData]);

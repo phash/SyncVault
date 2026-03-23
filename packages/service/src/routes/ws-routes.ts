@@ -55,6 +55,14 @@ export default function wsRoutes(app: FastifyInstance): void {
     broadcast({ type: 'job:skipped', payload: event });
   });
 
+  syncEngine.on('job:paused', (event) => {
+    broadcast({ type: 'job:paused', payload: event });
+  });
+
+  syncEngine.on('job:resumed', (event) => {
+    broadcast({ type: 'job:resumed', payload: event });
+  });
+
   syncEngine.on('service:status', (status) => {
     broadcast({ type: 'service:status', payload: status });
   });

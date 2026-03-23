@@ -84,12 +84,13 @@ class ServiceApiError extends Error {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const url = `${BASE_URL}${path}`;
+  const headers: Record<string, string> = { ...(init?.headers as Record<string, string>) };
+  if (init?.body) {
+    headers['Content-Type'] = 'application/json';
+  }
   const response = await fetch(url, {
     ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...init?.headers,
-    },
+    headers,
   });
 
   if (!response.ok) {
@@ -129,6 +130,10 @@ export interface ServiceApi {
   runJob: (id: string) => Promise<{ runId: string }>;
   /** Cancel a running job. Backend returns { cancelled: true } but value is unused. */
   cancelJob: (id: string) => Promise<void>;
+  /** Pause a running job. */
+  pauseJob: (id: string) => Promise<void>;
+  /** Resume a paused job. */
+  resumeJob: (id: string) => Promise<{ runId: string }>;
   /** Fetch run history with optional filters. */
   fetchRuns: (options?: FetchRunsOptions) => Promise<Run[]>;
   /** Fetch a single run with its log entries. */
@@ -294,6 +299,18 @@ export function useServiceApi(): ServiceApi {
 
   const cancelJob = useCallback((id: string): Promise<void> => {
     return request<void>(`/api/jobs/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+    });
+  }, []);
+
+  const pauseJob = useCallback((id: string): Promise<void> => {
+    return request<void>(`/api/jobs/${encodeURIComponent(id)}/pause`, {
+      method: 'POST',
+    });
+  }, []);
+
+  const resumeJob = useCallback((id: string): Promise<{ runId: string }> => {
+    return request<{ runId: string }>(`/api/jobs/${encodeURIComponent(id)}/resume`, {
       method: 'POST',
     });
   }, []);
@@ -578,6 +595,8 @@ export function useServiceApi(): ServiceApi {
       deleteJob,
       runJob,
       cancelJob,
+      pauseJob,
+      resumeJob,
       fetchRuns,
       fetchRunDetails,
       fetchSettings,
@@ -614,6 +633,8 @@ export function useServiceApi(): ServiceApi {
       deleteJob,
       runJob,
       cancelJob,
+      pauseJob,
+      resumeJob,
       fetchRuns,
       fetchRunDetails,
       fetchSettings,

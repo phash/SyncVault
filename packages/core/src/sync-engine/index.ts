@@ -4,3 +4,4 @@ export { DiffCalculator } from './diff-calculator.js';
 
 export { SyncExecutor } from './sync-executor.js';
 export type { SyncExecutorOptions } from './sync-executor.js';
+export { PauseController } from './pause-controller.js';

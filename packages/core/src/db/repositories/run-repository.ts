@@ -15,6 +15,7 @@ interface RunRow {
   files_skipped: number;
   bytes_total: number;
   error_message: string | null;
+  remaining_plan: string | null;
 }
 
 function rowToRun(row: RunRow): Run {
@@ -30,6 +31,7 @@ function rowToRun(row: RunRow): Run {
     filesSkipped: row.files_skipped,
     bytesTotal: row.bytes_total,
     errorMessage: row.error_message,
+    remainingPlan: row.remaining_plan,
   };
 }
 
@@ -63,17 +65,39 @@ export class RunRepository {
     const id = crypto.randomUUID();
     const now = Date.now();
 
-    this.db.prepare(`
+    this.db
+      .prepare(
+        `
       INSERT INTO runs (id, job_id, status, started_at)
       VALUES (?, ?, ?, ?)
-    `).run(id, data.jobId, RunStatus.Running, now);
+    `,
+      )
+      .run(id, data.jobId, RunStatus.Running, now);
+
+    return this.findById(id)!;
+  }
+
+  createSkipped(data: { jobId: string; reason: string }): Run {
+    const id = crypto.randomUUID();
+    const now = Date.now();
+
+    this.db
+      .prepare(
+        `
+      INSERT INTO runs (id, job_id, status, started_at, finished_at, error_message)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `,
+      )
+      .run(id, data.jobId, RunStatus.Skipped, now, now, data.reason);
 
     return this.findById(id)!;
   }
 
   updateStatus(id: string, status: RunStatus, errorMessage?: string): void {
     if (errorMessage !== undefined) {
-      this.db.prepare('UPDATE runs SET status = ?, error_message = ? WHERE id = ?').run(status, errorMessage, id);
+      this.db
+        .prepare('UPDATE runs SET status = ?, error_message = ? WHERE id = ?')
+        .run(status, errorMessage, id);
     } else {
       this.db.prepare('UPDATE runs SET status = ? WHERE id = ?').run(status, id);
     }
@@ -132,5 +156,15 @@ export class RunRepository {
         .prepare('UPDATE runs SET status = ?, finished_at = ? WHERE id = ?')
         .run(status, now, id);
     }
+  }
+
+  markAsPaused(id: string, remainingPlan: string): void {
+    this.db
+      .prepare('UPDATE runs SET status = ?, remaining_plan = ? WHERE id = ?')
+      .run(RunStatus.Paused, remainingPlan, id);
+  }
+
+  clearRemainingPlan(id: string): void {
+    this.db.prepare('UPDATE runs SET remaining_plan = NULL WHERE id = ?').run(id);
   }
 }

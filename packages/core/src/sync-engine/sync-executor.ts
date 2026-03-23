@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { copyFile, mkdir, rm, stat, rename } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { SyncPlan, SyncProgress, SyncResult } from '../models/types.js';
+import type { PauseController } from './pause-controller.js';
 
 // ---------------------------------------------------------------------------
 // Options
@@ -40,17 +41,20 @@ export class SyncExecutor extends EventEmitter {
   /**
    * Execute the given sync plan.
    *
-   * @param plan       — The plan produced by DiffCalculator.
-   * @param sourceRoot — Absolute path to the source directory.
-   * @param destRoot   — Absolute path to the destination directory.
-   * @param runId      — Unique identifier for this run.
-   * @returns A `SyncResult` summarising the run.
+   * @param plan            — The plan produced by DiffCalculator.
+   * @param sourceRoot      — Absolute path to the source directory.
+   * @param destRoot        — Absolute path to the destination directory.
+   * @param runId           — Unique identifier for this run.
+   * @param pauseController — Optional controller to pause execution after the current file.
+   * @returns A `SyncResult` summarising the run. If paused, `result.paused` is true
+   *          and `result.remainingPlan` contains the unfinished work.
    */
   async execute(
     plan: SyncPlan,
     sourceRoot: string,
     destRoot: string,
     runId: string,
+    pauseController?: PauseController,
   ): Promise<SyncResult> {
     const startedAt = Date.now();
     const errors: Array<{ path: string; error: string }> = [];
@@ -59,25 +63,26 @@ export class SyncExecutor extends EventEmitter {
     let filesCopied = 0;
     let filesDeleted = 0;
     let bytesCopied = 0;
+    let copyIndex = 0;
+    let deleteIndex = 0;
 
     // -- Copy actions -------------------------------------------------------
 
-    for (const action of plan.toCopy) {
+    for (; copyIndex < plan.toCopy.length; copyIndex++) {
+      // Check pause signal before starting next file
+      if (pauseController?.isPaused) break;
+
+      const action = plan.toCopy[copyIndex]!;
       const relPath = action.fileInfo.relativePath;
       const sourcePath = join(sourceRoot, relPath);
       const destPath = join(destRoot, relPath);
 
       try {
         if (!this.options.dryRun) {
-          // Backup existing file at destination before overwrite.
           if (this.options.undoDir) {
             await this.backupIfExists(destPath, relPath, runId);
           }
-
-          // Ensure target directory exists.
           await mkdir(dirname(destPath), { recursive: true });
-
-          // Copy the file.
           await copyFile(sourcePath, destPath);
         }
 
@@ -100,33 +105,39 @@ export class SyncExecutor extends EventEmitter {
 
     // -- Delete actions -----------------------------------------------------
 
-    for (const action of plan.toDelete) {
-      const relPath = action.fileInfo.relativePath;
-      const destPath = join(destRoot, relPath);
+    if (!pauseController?.isPaused) {
+      for (; deleteIndex < plan.toDelete.length; deleteIndex++) {
+        if (pauseController?.isPaused) break;
 
-      try {
-        if (!this.options.dryRun) {
-          // Backup before delete.
-          if (this.options.undoDir) {
-            await this.backupIfExists(destPath, relPath, runId);
+        const action = plan.toDelete[deleteIndex]!;
+        const relPath = action.fileInfo.relativePath;
+        const destPath = join(destRoot, relPath);
+
+        try {
+          if (!this.options.dryRun) {
+            if (this.options.undoDir) {
+              await this.backupIfExists(destPath, relPath, runId);
+            }
+            await rm(destPath, { force: true });
           }
 
-          await rm(destPath, { force: true });
+          filesDeleted++;
+          this.emit('file-deleted', { path: destPath });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          errors.push({ path: relPath, error: message });
+          this.emit('file-error', { path: relPath, error: message });
         }
 
-        filesDeleted++;
-
-        this.emit('file-deleted', { path: destPath });
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        errors.push({ path: relPath, error: message });
-        this.emit('file-error', { path: relPath, error: message });
+        this.emitProgress(runId, relPath, filesTotal, filesCopied, bytesCopied);
       }
-
-      this.emitProgress(runId, relPath, filesTotal, filesCopied, bytesCopied);
     }
 
     // -- Build result -------------------------------------------------------
+
+    const paused =
+      pauseController?.isPaused === true &&
+      (copyIndex < plan.toCopy.length || deleteIndex < plan.toDelete.length);
 
     const finishedAt = Date.now();
 
@@ -140,6 +151,15 @@ export class SyncExecutor extends EventEmitter {
       bytesTotal: bytesCopied,
       startedAt,
       finishedAt,
+      paused,
+      remainingPlan: paused
+        ? {
+            toCopy: plan.toCopy.slice(copyIndex),
+            toDelete: plan.toDelete.slice(deleteIndex),
+            toSkip: [],
+            conflicts: [],
+          }
+        : undefined,
     };
 
     return result;

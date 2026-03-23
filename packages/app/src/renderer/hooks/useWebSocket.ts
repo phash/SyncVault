@@ -31,7 +31,9 @@ export type ServiceEvent =
   | { type: 'step:completed'; payload: StepCompletedEvent }
   | { type: 'step:log'; payload: StepLogEvent }
   | { type: 'run:summary'; payload: RunSummaryEvent }
-  | { type: 'job:skipped'; payload: { jobId: string; reason: string } };
+  | { type: 'job:skipped'; payload: { jobId: string; reason: string } }
+  | { type: 'job:paused'; payload: { jobId: string; runId: string } }
+  | { type: 'job:resumed'; payload: { jobId: string; runId: string } };
 
 export interface UseWebSocketReturn {
   /** Most recently received event (null until first message). */

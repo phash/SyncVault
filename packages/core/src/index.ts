@@ -17,7 +17,7 @@ export type { CreateWorkflowData, UpdateWorkflowData } from './db/index.js';
 export { FileScanner, DiffCalculator } from './sync-engine/index.js';
 export type { ScanOptions } from './sync-engine/index.js';
 
-export { SyncExecutor } from './sync-engine/index.js';
+export { SyncExecutor, PauseController } from './sync-engine/index.js';
 export type { SyncExecutorOptions } from './sync-engine/index.js';
 
 export {

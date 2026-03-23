@@ -26,6 +26,8 @@ export enum RunStatus {
   Warning = 'warning',
   Error = 'error',
   Cancelled = 'cancelled',
+  Skipped = 'skipped',
+  Paused = 'paused',
 }
 
 export enum LogLevel {
@@ -129,6 +131,7 @@ export interface Run {
   filesSkipped: number;
   bytesTotal: number;
   errorMessage: string | null;
+  remainingPlan: string | null;
 }
 
 // ── Log Entry ──────────────────────────────────────────────────────────────
@@ -199,6 +202,8 @@ export interface SyncResult {
   bytesTotal: number;
   startedAt: number;
   finishedAt: number;
+  paused?: boolean;
+  remainingPlan?: SyncPlan;
 }
 
 // ── Sync Progress ──────────────────────────────────────────────────────────

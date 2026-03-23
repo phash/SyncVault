@@ -84,6 +84,49 @@ const V2_MIGRATIONS: string[] = [
   )`,
 ];
 
+const V4_MIGRATIONS: string[] = [
+  // Add 'skipped' to runs status CHECK constraint
+  // SQLite doesn't support ALTER CHECK, so recreate the table
+  `CREATE TABLE IF NOT EXISTS runs_new (
+    id TEXT PRIMARY KEY,
+    job_id TEXT REFERENCES jobs(id) ON DELETE CASCADE,
+    status TEXT CHECK(status IN ('running','success','warning','error','cancelled','skipped')),
+    started_at INTEGER NOT NULL,
+    finished_at INTEGER,
+    files_scanned INTEGER DEFAULT 0,
+    files_copied INTEGER DEFAULT 0,
+    files_deleted INTEGER DEFAULT 0,
+    files_skipped INTEGER DEFAULT 0,
+    bytes_total INTEGER DEFAULT 0,
+    error_message TEXT
+  )`,
+  `INSERT OR IGNORE INTO runs_new SELECT * FROM runs`,
+  `DROP TABLE IF EXISTS runs`,
+  `ALTER TABLE runs_new RENAME TO runs`,
+];
+
+const V5_MIGRATIONS: string[] = [
+  // Add 'paused' to runs status CHECK + remaining_plan column
+  `CREATE TABLE IF NOT EXISTS runs_new (
+    id TEXT PRIMARY KEY,
+    job_id TEXT REFERENCES jobs(id) ON DELETE CASCADE,
+    status TEXT CHECK(status IN ('running','success','warning','error','cancelled','skipped','paused')),
+    started_at INTEGER NOT NULL,
+    finished_at INTEGER,
+    files_scanned INTEGER DEFAULT 0,
+    files_copied INTEGER DEFAULT 0,
+    files_deleted INTEGER DEFAULT 0,
+    files_skipped INTEGER DEFAULT 0,
+    bytes_total INTEGER DEFAULT 0,
+    error_message TEXT,
+    remaining_plan TEXT
+  )`,
+  `INSERT OR IGNORE INTO runs_new (id,job_id,status,started_at,finished_at,files_scanned,files_copied,files_deleted,files_skipped,bytes_total,error_message)
+   SELECT id,job_id,status,started_at,finished_at,files_scanned,files_copied,files_deleted,files_skipped,bytes_total,error_message FROM runs`,
+  `DROP TABLE IF EXISTS runs`,
+  `ALTER TABLE runs_new RENAME TO runs`,
+];
+
 function runMigrations(db: Database.Database): void {
   db.transaction(() => {
     // Create schema_version tracking table
@@ -116,6 +159,22 @@ function runMigrations(db: Database.Database): void {
         db.exec(sql);
       }
       db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(3);
+    }
+
+    // Version 4: add 'skipped' to runs status CHECK constraint
+    if (currentVersion < 4) {
+      for (const sql of V4_MIGRATIONS) {
+        db.exec(sql);
+      }
+      db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(4);
+    }
+
+    // Version 5: add 'paused' to runs status CHECK + remaining_plan column
+    if (currentVersion < 5) {
+      for (const sql of V5_MIGRATIONS) {
+        db.exec(sql);
+      }
+      db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(5);
     }
   })();
 }

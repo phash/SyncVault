@@ -79,12 +79,12 @@ describe('createDatabase', () => {
     expect(table?.name).toBe('schema_version');
   });
 
-  it('should set schema version to 3', () => {
+  it('should set schema version to 5', () => {
     const db = makeDb();
     const row = db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as {
       ver: number;
     };
-    expect(row.ver).toBe(3);
+    expect(row.ver).toBe(5);
   });
 
   it('should be idempotent — calling createDatabase on an existing DB should not fail', () => {
