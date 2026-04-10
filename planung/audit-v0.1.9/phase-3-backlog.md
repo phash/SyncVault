@@ -10,8 +10,9 @@ Issues deferred from Phase 1 + 2 of the v0.1.9 audit. Each entry has its origina
 
 ## Engine bugs discovered by Welle E real-sync e2e tests
 
-### ENGINE-B1 — sync-two reverse copy is a no-op (bidirectional sync broken)
+### ✅ ENGINE-B1 — sync-two reverse copy is a no-op (bidirectional sync broken) — FIXED
 
+**Status:** Closed by commit `914101e` on the `audit-v0.1.9-phase-3-complete` branch (PR #73).
 **Priority:** HIGH — bidirectional sync silently loses data in both directions
 **Effort:** M (~4-6h including regression tests)
 **Location:** `packages/core/src/sync-engine/sync-executor.ts:77-78` and `packages/core/src/sync-engine/diff-calculator.ts:177-184`
