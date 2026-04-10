@@ -77,8 +77,8 @@ SyncVault runs as a background service and provides a modern Electron/React GUI 
 
 - **Node.js 22.12 or newer** (required for stable `require(esm)` support;
   older versions fail at Electron launch)
-- **Windows 10 / 11** — primary target, Windows Service + VSS shadow copy
-  - shell extension work here
+- **Windows 10 / 11** — primary target (Windows Service, VSS shadow copy,
+  Explorer shell extension all work here)
 - **Linux** (beta target) — any reasonably recent glibc distro for AppImage,
   or Debian/Ubuntu x86_64 for the `.deb` package. `libsecret-1-0` required
   for the keytar-backed secret store.
