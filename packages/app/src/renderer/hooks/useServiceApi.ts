@@ -82,11 +82,23 @@ class ServiceApiError extends Error {
   }
 }
 
+async function getAuthToken(): Promise<string | null> {
+  try {
+    return (await window.syncvault?.service?.getAuthToken?.()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const url = `${BASE_URL}${path}`;
   const headers: Record<string, string> = { ...(init?.headers as Record<string, string>) };
   if (init?.body) {
     headers['Content-Type'] = 'application/json';
+  }
+  const token = await getAuthToken();
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
   }
   const response = await fetch(url, {
     ...init,

@@ -8,6 +8,21 @@ import { JobType, ConflictStrategy } from '@syncvault/core';
 import { useServiceApi } from './useServiceApi.js';
 
 // ---------------------------------------------------------------------------
+// Auth token mock helpers
+// ---------------------------------------------------------------------------
+
+function mockAuthToken(token: string | null): void {
+  vi.stubGlobal('window', {
+    ...globalThis.window,
+    syncvault: {
+      service: {
+        getAuthToken: vi.fn().mockResolvedValue(token),
+      },
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
@@ -301,5 +316,68 @@ describe('useServiceApi', () => {
         }),
       );
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Auth header attachment
+// ---------------------------------------------------------------------------
+
+describe('useServiceApi — auth header', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('attaches Authorization header when a token is available', async () => {
+    mockAuthToken('test-token-abc');
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve([]),
+      text: () => Promise.resolve(''),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { result } = renderHook(() => useServiceApi());
+
+    await act(async () => {
+      await result.current.fetchJobs();
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://localhost:7432/api/jobs',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: 'Bearer test-token-abc',
+        }),
+      }),
+    );
+  });
+
+  it('sends request without Authorization header when no token is available', async () => {
+    mockAuthToken(null);
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve([]),
+      text: () => Promise.resolve(''),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { result } = renderHook(() => useServiceApi());
+
+    await act(async () => {
+      await result.current.fetchJobs();
+    });
+
+    const calledHeaders = (fetchMock.mock.calls[0]![1] as RequestInit).headers as Record<
+      string,
+      string
+    >;
+    expect(calledHeaders['Authorization']).toBeUndefined();
   });
 });

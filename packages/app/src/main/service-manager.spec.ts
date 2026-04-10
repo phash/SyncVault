@@ -68,72 +68,62 @@ describe('ServiceManager', () => {
     });
   });
 
-  describe('getAuthToken', () => {
-    it('should return token from service', async () => {
-      vi.stubGlobal(
-        'fetch',
-        vi.fn().mockResolvedValue({
-          ok: true,
-          json: () => Promise.resolve({ token: 'test-token-123' }),
-        }),
-      );
+  describe('tokenProvider', () => {
+    it('should use the token from the provider when connecting WebSocket', () => {
+      const tokenProvider = vi.fn().mockReturnValue('provider-token-123');
+      const managerWithToken = new ServiceManager('http://localhost:7432', tokenProvider);
 
-      const token = await manager.getAuthToken();
-      expect(token).toBe('test-token-123');
-    });
-
-    it('should cache token on subsequent calls', async () => {
-      const fetchMock = vi.fn().mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve({ token: 'cached-token' }),
+      const mockWs = createMockWs();
+      const WsSpy = vi.fn(function MockWS(this: object) {
+        Object.assign(this, mockWs);
       });
-      vi.stubGlobal('fetch', fetchMock);
+      vi.stubGlobal('WebSocket', WsSpy);
 
-      await manager.getAuthToken();
-      await manager.getAuthToken();
+      managerWithToken.connectWebSocket();
 
-      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(WsSpy).toHaveBeenCalledWith('ws://localhost:7432/ws?token=provider-token-123');
+      vi.unstubAllGlobals();
+      managerWithToken.disconnect();
     });
 
-    it('should return null when service is unavailable', async () => {
-      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('ECONNREFUSED')));
+    it('should defer connection (no WebSocket created) when provider returns null', () => {
+      vi.useFakeTimers();
+      const tokenProvider = vi.fn().mockReturnValue(null);
+      const managerWithNullToken = new ServiceManager('http://localhost:7432', tokenProvider);
 
-      const token = await manager.getAuthToken();
-      expect(token).toBeNull();
-    });
+      const mockWs = createMockWs();
+      const WsSpy = vi.fn(function MockWS(this: object) {
+        Object.assign(this, mockWs);
+      });
+      vi.stubGlobal('WebSocket', WsSpy);
 
-    it('should return null when service responds with error', async () => {
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 401 }));
+      managerWithNullToken.connectWebSocket();
 
-      const token = await manager.getAuthToken();
-      expect(token).toBeNull();
+      // No immediate connection — deferred until token is available
+      expect(WsSpy).not.toHaveBeenCalled();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      managerWithNullToken.disconnect();
     });
   });
 
   describe('disconnect', () => {
-    it('should clear auth token on disconnect', async () => {
+    it('should close WebSocket and clear reconnect timer on disconnect', () => {
+      const mockWs = createMockWs();
       vi.stubGlobal(
-        'fetch',
-        vi.fn().mockResolvedValue({
-          ok: true,
-          json: () => Promise.resolve({ token: 'will-be-cleared' }),
+        'WebSocket',
+        vi.fn(function MockWS(this: object) {
+          Object.assign(this, mockWs);
         }),
       );
 
-      await manager.getAuthToken();
-      manager.disconnect();
+      // Use a manager with a token so the connection happens immediately
+      const managerWithToken = new ServiceManager('http://localhost:7432', () => 'test-token');
+      managerWithToken.connectWebSocket();
+      managerWithToken.disconnect();
 
-      // After disconnect, the cached token should be cleared
-      // so the next call should attempt to fetch again
-      const fetchMock = vi.fn().mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve({ token: 'new-token' }),
-      });
-      vi.stubGlobal('fetch', fetchMock);
-
-      const token = await manager.getAuthToken();
-      expect(token).toBe('new-token');
-      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(mockWs.close).toHaveBeenCalled();
+      vi.unstubAllGlobals();
     });
   });
 
@@ -160,7 +150,9 @@ describe('ServiceManager', () => {
         isDestroyed: vi.fn().mockReturnValue(false),
         webContents: { send: vi.fn() },
       };
-      manager.setMainWindow(win as never);
+      // Use a manager with a token so the connection happens immediately
+      const managerWithToken = new ServiceManager('http://localhost:7432', () => 'test-token');
+      managerWithToken.setMainWindow(win as never);
 
       const mockWs = createMockWs();
       vi.stubGlobal(
@@ -169,10 +161,11 @@ describe('ServiceManager', () => {
           Object.assign(this, mockWs);
         }),
       );
-      manager.connectWebSocket();
+      managerWithToken.connectWebSocket();
       mockWs.emit('open');
       expect(win.webContents.send).toHaveBeenCalledWith('service:status-changed', 'running');
       vi.unstubAllGlobals();
+      managerWithToken.disconnect();
     });
   });
 
@@ -181,6 +174,8 @@ describe('ServiceManager', () => {
   describe('connectWebSocket', () => {
     let mockWs: MockWs;
     let WsSpy: ReturnType<typeof vi.fn>;
+    // Use a manager with a token so connections happen immediately (not deferred)
+    let tokenManager: ServiceManager;
 
     beforeEach(() => {
       vi.useFakeTimers();
@@ -189,17 +184,29 @@ describe('ServiceManager', () => {
         Object.assign(this, mockWs);
       });
       vi.stubGlobal('WebSocket', WsSpy);
+      tokenManager = new ServiceManager('http://localhost:7432', () => 'test-token');
     });
 
     afterEach(() => {
       vi.useRealTimers();
       vi.unstubAllGlobals();
       manager.disconnect();
+      tokenManager.disconnect();
     });
 
-    it('creates a WebSocket connection', () => {
+    it('defers connection and retries when token is not yet available (1D fix)', async () => {
+      // manager has no token provider — token() returns null
       manager.connectWebSocket();
-      expect(WsSpy).toHaveBeenCalledWith('ws://localhost:7432/ws');
+      // Should NOT connect immediately
+      expect(WsSpy).not.toHaveBeenCalled();
+      // After 100ms it retries; still no token → defers again
+      await vi.advanceTimersByTimeAsync(100);
+      expect(WsSpy).not.toHaveBeenCalled();
+    });
+
+    it('creates a WebSocket connection with token in URL', () => {
+      tokenManager.connectWebSocket();
+      expect(WsSpy).toHaveBeenCalledWith('ws://localhost:7432/ws?token=test-token');
     });
 
     it('notifies renderer with "running" when WebSocket opens', () => {
@@ -207,8 +214,8 @@ describe('ServiceManager', () => {
         isDestroyed: vi.fn().mockReturnValue(false),
         webContents: { send: vi.fn() },
       };
-      manager.setMainWindow(win as never);
-      manager.connectWebSocket();
+      tokenManager.setMainWindow(win as never);
+      tokenManager.connectWebSocket();
       mockWs.emit('open');
       expect(win.webContents.send).toHaveBeenCalledWith('service:status-changed', 'running');
     });
@@ -218,8 +225,8 @@ describe('ServiceManager', () => {
         isDestroyed: vi.fn().mockReturnValue(false),
         webContents: { send: vi.fn() },
       };
-      manager.setMainWindow(win as never);
-      manager.connectWebSocket();
+      tokenManager.setMainWindow(win as never);
+      tokenManager.connectWebSocket();
       mockWs.emit('close');
       expect(win.webContents.send).toHaveBeenCalledWith('service:status-changed', 'stopped');
     });
@@ -229,8 +236,8 @@ describe('ServiceManager', () => {
         isDestroyed: vi.fn().mockReturnValue(false),
         webContents: { send: vi.fn() },
       };
-      manager.setMainWindow(win as never);
-      manager.connectWebSocket();
+      tokenManager.setMainWindow(win as never);
+      tokenManager.connectWebSocket();
       const payload = { jobId: 'j1', runId: 'r1' };
       mockWs.emit('message', { data: JSON.stringify({ type: 'job:progress', payload }) });
       expect(win.webContents.send).toHaveBeenCalledWith('job:progress', payload);
@@ -241,8 +248,8 @@ describe('ServiceManager', () => {
         isDestroyed: vi.fn().mockReturnValue(false),
         webContents: { send: vi.fn() },
       };
-      manager.setMainWindow(win as never);
-      manager.connectWebSocket();
+      tokenManager.setMainWindow(win as never);
+      tokenManager.connectWebSocket();
       const payload = { jobId: 'j1', runId: 'r1', status: 'success' };
       mockWs.emit('message', {
         data: JSON.stringify({ type: 'job:finished', payload }),
@@ -255,8 +262,8 @@ describe('ServiceManager', () => {
         isDestroyed: vi.fn().mockReturnValue(false),
         webContents: { send: vi.fn() },
       };
-      manager.setMainWindow(win as never);
-      manager.connectWebSocket();
+      tokenManager.setMainWindow(win as never);
+      tokenManager.connectWebSocket();
       mockWs.emit('message', { data: 'not valid json {{{' });
       // Only the "open" notification should not have been sent; no crash
       expect(win.webContents.send).not.toHaveBeenCalled();
@@ -267,15 +274,15 @@ describe('ServiceManager', () => {
         isDestroyed: vi.fn().mockReturnValue(false),
         webContents: { send: vi.fn() },
       };
-      manager.setMainWindow(win as never);
-      manager.connectWebSocket();
+      tokenManager.setMainWindow(win as never);
+      tokenManager.connectWebSocket();
       mockWs.emit('message', { data: JSON.stringify({ noType: true }) });
       expect(win.webContents.send).not.toHaveBeenCalled();
     });
 
     it('does not send IPC when mainWindow is null', () => {
-      // manager has no window set
-      manager.connectWebSocket();
+      // tokenManager has no window set
+      tokenManager.connectWebSocket();
       mockWs.emit('open'); // no crash expected
       mockWs.emit('message', {
         data: JSON.stringify({ type: 'job:progress', payload: {} }),
@@ -287,8 +294,8 @@ describe('ServiceManager', () => {
         isDestroyed: vi.fn().mockReturnValue(true),
         webContents: { send: vi.fn() },
       };
-      manager.setMainWindow(win as never);
-      manager.connectWebSocket();
+      tokenManager.setMainWindow(win as never);
+      tokenManager.connectWebSocket();
       mockWs.emit('open');
       mockWs.emit('message', {
         data: JSON.stringify({ type: 'job:progress', payload: {} }),
@@ -297,7 +304,7 @@ describe('ServiceManager', () => {
     });
 
     it('closes existing connection before creating a new one', () => {
-      manager.connectWebSocket();
+      tokenManager.connectWebSocket();
       const firstClose = mockWs.close;
 
       // Create a fresh mock for second connection
@@ -306,12 +313,12 @@ describe('ServiceManager', () => {
         Object.assign(this, mockWs);
       });
 
-      manager.connectWebSocket();
+      tokenManager.connectWebSocket();
       expect(firstClose).toHaveBeenCalled();
     });
 
     it('schedules reconnect after close', async () => {
-      manager.connectWebSocket();
+      tokenManager.connectWebSocket();
       expect(WsSpy).toHaveBeenCalledTimes(1);
 
       mockWs.emit('close');

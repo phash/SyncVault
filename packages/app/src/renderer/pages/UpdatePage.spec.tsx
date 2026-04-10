@@ -31,6 +31,7 @@ function makeSyncvaultMock(
     update: {
       getStatus: vi.fn().mockResolvedValue(statusResult),
       checkForUpdates: vi.fn().mockResolvedValue(undefined),
+      downloadUpdate: vi.fn().mockResolvedValue(undefined),
       installAndRestart: vi.fn().mockResolvedValue(undefined),
       ...((extraProps['update'] as Record<string, unknown> | undefined) ?? {}),
     },
@@ -134,7 +135,8 @@ describe('UpdatePage', () => {
     );
     render(<UpdatePage />, { wrapper: Wrapper });
     expect(await screen.findByText(/3\.1\.0/)).toBeInTheDocument();
-    expect(screen.getByText(/heruntergeladen/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Herunterladen/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Später/i })).toBeInTheDocument();
   });
 
   // ── Interactions ──────────────────────────────────────────────────────────
@@ -185,6 +187,80 @@ describe('UpdatePage', () => {
     });
   });
 
+  it('should call downloadUpdate when Download button is clicked', async () => {
+    const downloadUpdate = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal(
+      'syncvault',
+      makeSyncvaultMock(
+        { kind: 'available', version: '2.0.0', releaseDate: '2026-01-01' },
+        {
+          update: {
+            getStatus: vi.fn().mockResolvedValue({
+              kind: 'available',
+              version: '2.0.0',
+              releaseDate: '2026-01-01',
+            }),
+            checkForUpdates: vi.fn(),
+            downloadUpdate,
+            installAndRestart: vi.fn(),
+          },
+        },
+      ),
+    );
+    render(<UpdatePage />, { wrapper: Wrapper });
+
+    const downloadBtn = await screen.findByRole('button', { name: /Herunterladen/i });
+    fireEvent.click(downloadBtn);
+
+    await waitFor(() => {
+      expect(downloadUpdate).toHaveBeenCalled();
+    });
+  });
+
+  it('shows a download error when downloadUpdate rejects', async () => {
+    vi.stubGlobal(
+      'syncvault',
+      makeSyncvaultMock(
+        { kind: 'available', version: '0.2.0', releaseDate: '2026-04-10' },
+        {
+          update: {
+            getStatus: vi.fn().mockResolvedValue({
+              kind: 'available',
+              version: '0.2.0',
+              releaseDate: '2026-04-10',
+            }),
+            checkForUpdates: vi.fn(),
+            downloadUpdate: vi.fn().mockRejectedValue(new Error('network down')),
+            installAndRestart: vi.fn(),
+          },
+        },
+      ),
+    );
+    render(<UpdatePage />, { wrapper: Wrapper });
+
+    const downloadBtn = await screen.findByRole('button', { name: /Herunterladen/i });
+    fireEvent.click(downloadBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Update-Download fehlgeschlagen/i)).toBeInTheDocument();
+    });
+  });
+
+  it('should hide available banner when Später button is clicked', async () => {
+    vi.stubGlobal(
+      'syncvault',
+      makeSyncvaultMock({ kind: 'available', version: '2.0.0', releaseDate: '2026-01-01' }),
+    );
+    render(<UpdatePage />, { wrapper: Wrapper });
+
+    const laterBtn = await screen.findByRole('button', { name: /Später/i });
+    fireEvent.click(laterBtn);
+
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /Herunterladen/i })).not.toBeInTheDocument();
+    });
+  });
+
   it('should call installAndRestart when install button is clicked', async () => {
     const installAndRestart = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal(
@@ -226,7 +302,7 @@ describe('UpdatePage', () => {
     expect(await screen.findByText(/Sie sind aktuell/i)).toBeInTheDocument();
   });
 
-  it('handles update:available IPC event and shows available state', async () => {
+  it('handles update:available IPC event and shows available state with Download button', async () => {
     const syncvaultMock = makeSyncvaultMock({ kind: 'idle' });
     vi.stubGlobal('syncvault', syncvaultMock);
     render(<UpdatePage />, { wrapper: Wrapper });
@@ -238,6 +314,8 @@ describe('UpdatePage', () => {
     act(() => callback?.({ version: '3.0.0', releaseDate: '2026-01-01' }));
 
     expect(await screen.findByText(/3\.0\.0/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Herunterladen/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Später/i })).toBeInTheDocument();
   });
 
   it('handles update:download-progress IPC event and shows progress bar', async () => {

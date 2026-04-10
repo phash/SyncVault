@@ -2,7 +2,7 @@
 // SyncVault — auto-updater tests
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // ---------------------------------------------------------------------------
 // Hoist mock — accessible in both vi.mock factory and test bodies
@@ -18,6 +18,7 @@ const mockAutoUpdater = vi.hoisted(() => {
       listeners[event].push(fn);
     }),
     checkForUpdates: vi.fn().mockResolvedValue(undefined),
+    downloadUpdate: vi.fn().mockResolvedValue(undefined),
     quitAndInstall: vi.fn(),
     /** Helper: invoke all handlers registered for an event. */
     emit(event: string, ...args: unknown[]): void {
@@ -29,6 +30,12 @@ const mockAutoUpdater = vi.hoisted(() => {
 
 vi.mock('electron-updater', () => ({
   autoUpdater: mockAutoUpdater,
+}));
+
+vi.mock('electron', () => ({
+  app: {
+    getPath: vi.fn().mockReturnValue('/tmp/test-userdata'),
+  },
 }));
 
 // ---------------------------------------------------------------------------
@@ -54,6 +61,10 @@ describe('auto-updater', () => {
     }
   });
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   // ── Exported helpers ───────────────────────────────────────────────────────
 
   it('getUpdateStatus returns an object with a kind property', async () => {
@@ -73,13 +84,19 @@ describe('auto-updater', () => {
     expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalled();
   });
 
+  it('triggerUpdateDownload calls autoUpdater.downloadUpdate', async () => {
+    const { triggerUpdateDownload } = await import('./auto-updater.js');
+    await triggerUpdateDownload();
+    expect(mockAutoUpdater.downloadUpdate).toHaveBeenCalled();
+  });
+
   // ── setupAutoUpdater ──────────────────────────────────────────────────────
 
   describe('setupAutoUpdater', () => {
-    it('sets autoDownload and autoInstallOnAppQuit to true', async () => {
+    it('keeps autoDownload = false (user-consent gate, SEC-C7) and sets autoInstallOnAppQuit = true', async () => {
       const { setupAutoUpdater } = await import('./auto-updater.js');
       setupAutoUpdater(mockWindow as never);
-      expect(mockAutoUpdater.autoDownload).toBe(true);
+      expect(mockAutoUpdater.autoDownload).toBe(false);
       expect(mockAutoUpdater.autoInstallOnAppQuit).toBe(true);
     });
 
@@ -94,10 +111,16 @@ describe('auto-updater', () => {
       expect(mockAutoUpdater.on).toHaveBeenCalledWith('error', expect.any(Function));
     });
 
-    it('calls checkForUpdates on startup', async () => {
+    it('calls checkForUpdates after 30 s startup delay (debounced)', async () => {
+      vi.useFakeTimers();
       const { setupAutoUpdater } = await import('./auto-updater.js');
       setupAutoUpdater(mockWindow as never);
-      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalled();
+      // Not called immediately
+      expect(mockAutoUpdater.checkForUpdates).not.toHaveBeenCalled();
+      // Advance past the 30-second delay — last-check file throws ENOENT so
+      // the interval guard passes and the check fires.
+      vi.advanceTimersByTime(30_001);
+      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledOnce();
     });
 
     // ── event handler: checking-for-update ──────────────────────────────────

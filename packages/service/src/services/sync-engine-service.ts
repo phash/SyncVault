@@ -17,6 +17,8 @@ import {
   RunStatus,
   LogLevel,
   TriggerType,
+  parseAllowedRootsFromSettings,
+  resolveSafePath,
 } from '@syncvault/core';
 import type { SyncPlan } from '@syncvault/core';
 import type {
@@ -198,10 +200,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       throw new Error(`Job "${jobId}" is already running`);
     }
 
-    // Find the paused run
-    const runs = this.repos.runs.findByJobId(jobId, { limit: 1 });
-    const pausedRun = runs.find((r) => r.status === RunStatus.Paused);
-    if (!pausedRun || !pausedRun.remainingPlan) {
+    // Find the paused run — use a status-filtered query so a later skipped run
+    // (inserted by the silent-skip logic from issue #55) cannot mask it.
+    const pausedRun = this.repos.runs.findLatestByJobIdAndStatus(jobId, RunStatus.Paused);
+    if (!pausedRun?.remainingPlan) {
       throw new Error(`No paused run found for job "${jobId}"`);
     }
 
@@ -287,7 +289,14 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     const runId = `wf-run-${Date.now()}`;
     this.app.log.info({ workflowId, runId }, 'Starting workflow run');
 
-    const executor = new WorkflowExecutor();
+    // SEC-C2: load the user-configured path allowlist from settings.
+    // `parseAllowedRootsFromSettings` handles malformed/wrong-shape JSON safely
+    // and returns undefined in failure cases (= skip allowlist, backward compat).
+    const allowedRoots = parseAllowedRootsFromSettings(
+      this.repos.settings.get('file_path_allowed_roots'),
+    );
+
+    const executor = new WorkflowExecutor(allowedRoots);
     executor.onProgress((event) => {
       this.app.log.info(
         { workflowId, runId, event },
@@ -383,7 +392,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   addWorkflowToScheduler(workflow: {
     id: string;
     enabled: boolean;
-    triggers: Array<{ type: string; cron?: string; debounceMs?: number }>;
+    triggers: import('@syncvault/core').Trigger[];
     steps: Array<{ type: string; config: Record<string, unknown> }>;
   }): void {
     if (!workflow.enabled) return;
@@ -391,9 +400,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     const watchers: FSWatcher[] = [];
 
     for (const trigger of workflow.triggers) {
-      const triggerType = trigger.type as TriggerType;
-
-      if (triggerType === TriggerType.Schedule && trigger.cron) {
+      if (trigger.type === TriggerType.Schedule) {
         if (!cron.validate(trigger.cron)) continue;
         const task = cron.schedule(trigger.cron, () => {
           void this.runWorkflow(workflow.id).catch((err: unknown) => {
@@ -404,9 +411,9 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       }
 
       if (
-        triggerType === TriggerType.FileWatcher ||
-        triggerType === TriggerType.FileAdded ||
-        triggerType === TriggerType.FileDeleted
+        trigger.type === TriggerType.FileWatcher ||
+        trigger.type === TriggerType.FileAdded ||
+        trigger.type === TriggerType.FileDeleted
       ) {
         // Find a local source step to determine the watch path
         const sourceStep = workflow.steps.find(
@@ -432,13 +439,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           }, debounceMs);
         };
 
-        if (triggerType === TriggerType.FileWatcher) {
+        if (trigger.type === TriggerType.FileWatcher) {
           watcher.on('add', debouncedRun);
           watcher.on('change', debouncedRun);
           watcher.on('unlink', debouncedRun);
-        } else if (triggerType === TriggerType.FileAdded) {
+        } else if (trigger.type === TriggerType.FileAdded) {
           watcher.on('add', debouncedRun);
-        } else if (triggerType === TriggerType.FileDeleted) {
+        } else if (trigger.type === TriggerType.FileDeleted) {
           watcher.on('unlink', debouncedRun);
         }
 
@@ -514,6 +521,24 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           runId: run.id,
           error: 'Only local-to-local sync is currently supported',
         });
+        return;
+      }
+
+      // SEC-C2 (review): enforce path allowlist at run time, not just create time.
+      // The schema-level refine catches structural issues at job CREATE time but
+      // an attacker who edits the DB directly (or whose config is loaded at run
+      // time) bypasses that check.  Validate both roots here before touching FS.
+      const allowedRoots = parseAllowedRootsFromSettings(
+        this.repos.settings.get('file_path_allowed_roots'),
+      );
+      try {
+        resolveSafePath(sourceRoot, { allowedRoots });
+        resolveSafePath(destRoot, { allowedRoots });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Path not allowed by FilePathPolicy';
+        this.repos.runs.markAsFinished(run.id, RunStatus.Error, msg);
+        this.runningJobs.delete(job.id);
+        this.emit('job:error', { jobId: job.id, runId: run.id, error: msg });
         return;
       }
 
@@ -753,6 +778,21 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       const sourceRoot = job.source.type === 'local' ? job.source.path : '';
       const destRoot = job.destination.type === 'local' ? job.destination.path : '';
 
+      // SEC-C2 (review): same runtime allowlist check as executeSync.
+      const resumeAllowedRoots = parseAllowedRootsFromSettings(
+        this.repos.settings.get('file_path_allowed_roots'),
+      );
+      try {
+        resolveSafePath(sourceRoot, { allowedRoots: resumeAllowedRoots });
+        resolveSafePath(destRoot, { allowedRoots: resumeAllowedRoots });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Path not allowed by FilePathPolicy';
+        this.repos.runs.markAsFinished(run.id, RunStatus.Error, msg);
+        this.runningJobs.delete(job.id);
+        this.emit('job:error', { jobId: job.id, runId: run.id, error: msg });
+        return;
+      }
+
       this.repos.logs.create({
         runId: run.id,
         level: LogLevel.Info,
@@ -821,11 +861,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // Accumulate stats from the resumed run
       const prevCopied = run.filesCopied;
       const prevDeleted = run.filesDeleted;
+      const prevSkipped = run.filesSkipped;
       const prevBytes = run.bytesTotal;
 
       this.repos.runs.updateStats(run.id, {
         filesCopied: prevCopied + result.filesCopied,
         filesDeleted: prevDeleted + result.filesDeleted,
+        filesSkipped: prevSkipped + result.filesSkipped,
         bytesTotal: prevBytes + result.bytesTotal,
       });
 
@@ -877,11 +919,22 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
       this.runningJobs.delete(job.id);
 
+      // Build a cumulative result so WS consumers see the full run statistics
+      // (not just the resumed portion — CODE-H4 fix).
+      // errors intentionally not merged — logs table holds the full history; WS payload is display-only
+      const cumulativeResult: SyncResult = {
+        ...result,
+        filesCopied: prevCopied + result.filesCopied,
+        filesDeleted: prevDeleted + result.filesDeleted,
+        filesSkipped: prevSkipped + result.filesSkipped,
+        bytesTotal: prevBytes + result.bytesTotal,
+      };
+
       this.emit('job:finished', {
         jobId: job.id,
         runId: run.id,
         status: finalStatus,
-        result,
+        result: cumulativeResult,
       });
     } catch (err: unknown) {
       if (this.stopped || signal.aborted) {

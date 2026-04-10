@@ -270,4 +270,64 @@ describe('useWebSocket', () => {
     unmount();
     expect(mockWs.close).toHaveBeenCalled();
   });
+
+  // -------------------------------------------------------------------------
+  // Auth token — appended as ?token=... query param to the WebSocket URL
+  // -------------------------------------------------------------------------
+
+  describe('auth token', () => {
+    afterEach(() => {
+      // Remove the window.syncvault stub between tests
+      // (vi.unstubAllGlobals() in the outer afterEach already handles this,
+      //  but be explicit to guard against leakage.)
+      delete (globalThis as unknown as { window?: unknown }).window;
+    });
+
+    it('appends token query param to WS URL when getAuthToken resolves', async () => {
+      vi.stubGlobal('window', {
+        syncvault: {
+          service: {
+            getAuthToken: vi.fn().mockResolvedValue('test-ws-token'),
+          },
+        },
+      });
+
+      renderHook(() => useWebSocket());
+      await act(() => vi.runAllTimersAsync());
+
+      expect(WsSpy).toHaveBeenCalledWith('ws://localhost:7432/ws?token=test-ws-token');
+    });
+
+    it('opens WS without token when getAuthToken returns null', async () => {
+      vi.stubGlobal('window', {
+        syncvault: {
+          service: {
+            getAuthToken: vi.fn().mockResolvedValue(null),
+          },
+        },
+      });
+
+      renderHook(() => useWebSocket());
+      await act(() => vi.runAllTimersAsync());
+
+      expect(WsSpy).toHaveBeenCalledWith('ws://localhost:7432/ws');
+    });
+
+    it('URL-encodes the token before appending', async () => {
+      vi.stubGlobal('window', {
+        syncvault: {
+          service: {
+            getAuthToken: vi.fn().mockResolvedValue('token with spaces&symbols'),
+          },
+        },
+      });
+
+      renderHook(() => useWebSocket());
+      await act(() => vi.runAllTimersAsync());
+
+      expect(WsSpy).toHaveBeenCalledWith(
+        'ws://localhost:7432/ws?token=token%20with%20spaces%26symbols',
+      );
+    });
+  });
 });

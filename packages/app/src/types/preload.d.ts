@@ -19,15 +19,18 @@ export interface SyncVaultAPI {
   service: {
     getStatus: () => Promise<'running' | 'stopped' | 'error'>;
     getAuthToken: () => Promise<string | null>;
+    waitReady: () => Promise<{ success: boolean; error?: string }>;
   };
   update: {
     getStatus: () => Promise<UpdateStatusResult>;
     checkForUpdates: () => Promise<void>;
+    downloadUpdate: () => Promise<void>;
     installAndRestart: () => Promise<void>;
   };
   app: {
     getVersion: () => Promise<string>;
     getDocsPath: () => Promise<string>;
+    openDocs: () => Promise<{ success: boolean; error?: string }>;
   };
   shell: {
     openExternal: (url: string) => Promise<void>;

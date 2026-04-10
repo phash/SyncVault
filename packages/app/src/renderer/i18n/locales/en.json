@@ -77,6 +77,8 @@
     "sortDesc": "Sort descending",
     "cardStart": "Start",
     "cardStop": "Stop",
+    "cardPause": "Pause",
+    "cardResume": "Resume",
     "cardEdit": "Edit",
     "cardDelete": "Delete",
     "cardIdle": "Idle",
@@ -432,8 +434,14 @@
     "upToDate": "You’re up to date",
     "upToDateDesc": "SyncVault is running the latest version.",
     "checkAgain": "Check again",
-    "available": "Version {{version}} available",
-    "downloadingDesc": "Downloading update in the background…",
+    "available": {
+      "title": "Update available",
+      "version": "Version {{version}}",
+      "releaseNotes": "Release Notes",
+      "downloadButton": "Download",
+      "later": "Later"
+    },
+    "downloadingDesc": "Downloading update…",
     "downloading": "Downloading update…",
     "releaseDate": "Released: {{date}}",
     "downloadProgress": "{{percent}}% downloaded",
@@ -442,6 +450,7 @@
     "installAndRestart": "Install & Restart",
     "errorTitle": "Update failed",
     "checkError": "Unable to check for updates.",
+    "downloadError": "Update download failed",
     "unknownError": "An unknown error occurred."
   },
   "pipeline": {

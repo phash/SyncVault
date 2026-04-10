@@ -3,10 +3,9 @@
 // ---------------------------------------------------------------------------
 
 import Fastify from 'fastify';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyServerOptions } from 'fastify';
 import cors from '@fastify/cors';
-import swagger from '@fastify/swagger';
-import swaggerUi from '@fastify/swagger-ui';
+import rateLimit from '@fastify/rate-limit';
 import websocket from '@fastify/websocket';
 import {
   createDatabase,
@@ -16,6 +15,7 @@ import {
   UndoRepository,
   SettingsRepository,
   WorkflowRepository,
+  KnownHostsRepository,
 } from '@syncvault/core';
 import { SyncEngineService } from './services/sync-engine-service.js';
 import { initFileLogger, getFileLogger } from './logger.js';
@@ -32,7 +32,9 @@ import peerRoutes from './routes/peer-routes.js';
 import relayRoutes from './routes/relay-routes.js';
 import wsRoutes from './routes/ws-routes.js';
 import workflowRoutes from './routes/workflow-routes.js';
-import aiRoutes from './routes/ai-routes.js';
+import aiRoutes, { migrateAiKeysToKeytar } from './routes/ai-routes.js';
+import pathPolicyRoutes from './routes/path-policy-routes.js';
+import knownHostsRoutes from './routes/known-hosts-routes.js';
 
 // ---------------------------------------------------------------------------
 // Repositories type
@@ -45,6 +47,7 @@ export interface Repositories {
   undo: UndoRepository;
   settings: SettingsRepository;
   workflows: WorkflowRepository;
+  knownHosts: KnownHostsRepository;
 }
 
 // ---------------------------------------------------------------------------
@@ -65,9 +68,21 @@ declare module 'fastify' {
 
 export interface ServerOptions {
   dbPath?: string;
-  logger?: boolean;
+  /**
+   * Fastify logger configuration. Pass `false` to disable (default for the
+   * embedded Electron server) or a Pino config object to customize serializers
+   * / levels. A plain `true` enables the default Pino logger.
+   */
+  logger?: FastifyServerOptions['logger'];
   enableAuth?: boolean;
   logDir?: string;
+  /**
+   * Enable Swagger/OpenAPI docs at `/docs`. Defaults to `true` in development
+   * (NODE_ENV !== 'production') and `false` in production. Pass `false`
+   * explicitly in the embedded Electron server to avoid loading the swagger
+   * packages in packaged builds.
+   */
+  enableDocs?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -100,18 +115,38 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
 
   // Register plugins
   await app.register(cors, {
-    origin: ['http://localhost:7432', 'http://127.0.0.1:7432', 'file://'],
+    origin: ['http://localhost:7432', 'http://127.0.0.1:7432'],
   });
-  await app.register(swagger, {
-    openapi: {
-      info: {
-        title: 'SyncVault API',
-        description: 'Backup & Synchronisation API',
-        version: '0.1.0',
+  await app.register(rateLimit, {
+    global: true,
+    max: 100,
+    timeWindow: 60_000,
+    errorResponseBuilder: (_req, context) => ({
+      statusCode: 429,
+      error: 'Too Many Requests',
+      message: `Rate limit exceeded. Retry after ${Math.ceil(context.ttl / 1000)}s.`,
+    }),
+  });
+  // Load Swagger/OpenAPI docs only when enabled (dev by default, disabled in
+  // production builds via explicit enableDocs: false). Dynamic imports keep
+  // the swagger packages out of the require-time module graph so they can be
+  // safely excluded from the packaged Electron ASAR.
+  if (options?.enableDocs ?? process.env['NODE_ENV'] !== 'production') {
+    const [{ default: swagger }, { default: swaggerUi }] = await Promise.all([
+      import('@fastify/swagger'),
+      import('@fastify/swagger-ui'),
+    ]);
+    await app.register(swagger, {
+      openapi: {
+        info: {
+          title: 'SyncVault API',
+          description: 'Backup & Synchronisation API',
+          version: '0.1.0',
+        },
       },
-    },
-  });
-  await app.register(swaggerUi, { routePrefix: '/docs' });
+    });
+    await app.register(swaggerUi, { routePrefix: '/docs' });
+  }
   await app.register(websocket);
 
   // Initialize database
@@ -125,9 +160,20 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     undo: new UndoRepository(db),
     settings: new SettingsRepository(db),
     workflows: new WorkflowRepository(db),
+    knownHosts: new KnownHostsRepository(db),
   };
 
   app.decorate('repos', repos);
+
+  // One-shot migration: move any scrypt-encrypted AI keys to OS keyring (SEC-H3).
+  // No-op after first pass (already-migrated entries are '***').
+  // Skip in tests — test DBs don't contain legacy encrypted keys and real
+  // keytar calls would hit the OS keyring during test runs.
+  if (options?.dbPath !== ':memory:') {
+    migrateAiKeysToKeytar(repos).catch((err: unknown) => {
+      console.warn('[server] AI key migration failed (non-fatal):', err);
+    });
+  }
 
   // Create sync engine service
   const syncEngine = new SyncEngineService(repos, app);
@@ -138,20 +184,25 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     await app.register(authPlugin);
   }
 
-  // Register routes
-  await app.register(jobRoutes, { prefix: '/api' });
-  await app.register(runRoutes, { prefix: '/api' });
-  await app.register(settingsRoutes, { prefix: '/api' });
-  await app.register(emailRoutes, { prefix: '/api' });
-  await app.register(verificationRoutes, { prefix: '/api' });
-  await app.register(mobileRoutes, { prefix: '/api' });
-  await app.register(photoRoutes, { prefix: '/api' });
-  await app.register(companionRoutes);
-  await app.register(peerRoutes, { prefix: '/api' });
-  await app.register(relayRoutes);
-  await app.register(wsRoutes);
-  await app.register(workflowRoutes, { prefix: '/api' });
-  await app.register(aiRoutes, { prefix: '/api' });
+  // Register routes in parallel — order within this batch is not significant
+  // (auth plugin is already registered above, so all hooks are in place).
+  await Promise.all([
+    app.register(jobRoutes, { prefix: '/api' }),
+    app.register(runRoutes, { prefix: '/api' }),
+    app.register(settingsRoutes, { prefix: '/api' }),
+    app.register(emailRoutes, { prefix: '/api' }),
+    app.register(verificationRoutes, { prefix: '/api' }),
+    app.register(mobileRoutes, { prefix: '/api' }),
+    app.register(photoRoutes, { prefix: '/api' }),
+    app.register(companionRoutes),
+    app.register(peerRoutes, { prefix: '/api' }),
+    app.register(relayRoutes),
+    app.register(wsRoutes),
+    app.register(workflowRoutes, { prefix: '/api' }),
+    app.register(aiRoutes, { prefix: '/api' }),
+    app.register(pathPolicyRoutes, { prefix: '/api' }),
+    app.register(knownHostsRoutes, { prefix: '/api' }),
+  ]);
 
   // Health check endpoint
   app.get('/health', () => {

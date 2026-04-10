@@ -9,12 +9,39 @@
 // ---------------------------------------------------------------------------
 
 import { deflateSync } from 'zlib';
-import { writeFileSync, mkdirSync } from 'fs';
+import { writeFileSync, mkdirSync, statSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const BUILD_DIR = join(__dirname, '..', 'build');
+const ASSETS_DIR_EARLY = join(__dirname, '..', 'assets');
+
+// ---------------------------------------------------------------------------
+// Early-exit cache check — skip if all outputs are newer than this script
+// ---------------------------------------------------------------------------
+
+function shouldSkip() {
+  const scriptMtime = statSync(fileURLToPath(import.meta.url)).mtimeMs;
+  const outputs = [
+    join(BUILD_DIR, 'icon.png'),
+    join(BUILD_DIR, 'icon.ico'),
+    join(BUILD_DIR, 'icon-16.png'),
+    join(ASSETS_DIR_EARLY, 'tray-idle.png'),
+    join(ASSETS_DIR_EARLY, 'tray-running.png'),
+    join(ASSETS_DIR_EARLY, 'tray-error.png'),
+  ];
+  for (const out of outputs) {
+    if (!existsSync(out)) return false;
+    if (statSync(out).mtimeMs < scriptMtime) return false;
+  }
+  return true;
+}
+
+if (shouldSkip()) {
+  console.log('[generate-icons] All outputs up to date, skipping.');
+  process.exit(0);
+}
 
 // ---------------------------------------------------------------------------
 // CRC32 (required by PNG format)

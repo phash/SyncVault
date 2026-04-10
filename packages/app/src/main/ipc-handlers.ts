@@ -1,8 +1,20 @@
 import { ipcMain, app, dialog, shell, BrowserWindow } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { readFileSync } from 'node:fs';
 import type { ServiceManager } from './service-manager.js';
-import { getUpdateStatus, triggerUpdateCheck, triggerInstall } from './auto-updater.js';
+import { getEmbeddedAuthToken } from './auth-state.js';
+import { waitForService } from './service-state.js';
+import {
+  getUpdateStatus,
+  triggerUpdateCheck,
+  triggerInstall,
+  triggerUpdateDownload,
+} from './auto-updater.js';
+
+// Allowlist for shell.openExternal — only safe URL schemes are permitted.
+const ALLOWED_EXTERNAL_SCHEMES = new Set(['https:', 'http:', 'mailto:']);
 
 // Idempotent re-registration — safe to call multiple times.
 const CHANNELS = [
@@ -12,11 +24,14 @@ const CHANNELS = [
   'window:isMaximized',
   'service:status',
   'service:authToken',
+  'service:waitReady',
   'app:version',
   'app:getDocsPath',
+  'app:openDocs',
   'shell:openExternal',
   'update:getStatus',
   'update:check',
+  'update:download',
   'update:install',
   'dialog:openDirectory',
 ] as const;
@@ -53,7 +68,24 @@ export function registerIpcHandlers(
   });
 
   ipcMain.handle('service:authToken', () => {
-    return serviceManager.getAuthToken();
+    // Production: embedded server
+    const embedded = getEmbeddedAuthToken();
+    if (embedded) return embedded;
+
+    // Development: read sidecar file written by the external dev service
+    if (process.env['NODE_ENV'] === 'development') {
+      try {
+        const tokenPath = path.join(app.getPath('userData'), 'dev-auth-token');
+        return readFileSync(tokenPath, 'utf8').trim();
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  });
+
+  ipcMain.handle('service:waitReady', async () => {
+    return waitForService();
   });
 
   ipcMain.handle('app:version', () => {
@@ -68,16 +100,57 @@ export function registerIpcHandlers(
     await triggerUpdateCheck();
   });
 
+  ipcMain.handle('update:download', async () => {
+    await triggerUpdateDownload();
+  });
+
   ipcMain.handle('update:install', () => {
     triggerInstall();
   });
 
   ipcMain.handle('shell:openExternal', async (_event, url: string) => {
-    await shell.openExternal(url);
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      console.warn(`Blocked shell.openExternal with invalid URL: ${url}`);
+      return;
+    }
+    if (!ALLOWED_EXTERNAL_SCHEMES.has(parsed.protocol)) {
+      console.warn(`Blocked shell.openExternal with disallowed scheme: ${parsed.protocol}`);
+      return;
+    }
+    await shell.openExternal(parsed.toString());
   });
 
+  // Resolve the absolute filesystem path (or file:// URL) of the manual.
+  // With asar: true, app.getAppPath() returns `.../resources/app.asar`, but
+  // docs/manual/** is declared in asarUnpack so the real file lives in
+  // `.../resources/app.asar.unpacked/docs/manual/index.html`.
+  function resolveManualPath(): string {
+    const appPath = app.getAppPath();
+    const base = appPath.endsWith('.asar') ? `${appPath}.unpacked` : appPath;
+    return path.join(base, 'docs', 'manual', 'index.html');
+  }
+
   ipcMain.handle('app:getDocsPath', () => {
-    return path.join(app.getAppPath(), 'docs', 'manual', 'index.html');
+    // Return a file:// URL for display / export purposes.
+    return pathToFileURL(resolveManualPath()).toString();
+  });
+
+  // Dedicated channel for opening the manual in the user's default browser.
+  // Uses shell.openPath (trusted internal filesystem path) rather than
+  // shell.openExternal (which allowlists only https/http/mailto schemes for
+  // security — SEC-H2). This lets Task 2.5's strict allowlist stay strict
+  // while keeping the Help → "Benutzerhandbuch öffnen" button functional.
+  ipcMain.handle('app:openDocs', async () => {
+    const manualPath = resolveManualPath();
+    const err = await shell.openPath(manualPath);
+    if (err) {
+      console.warn(`Failed to open manual at ${manualPath}: ${err}`);
+      return { success: false, error: err };
+    }
+    return { success: true };
   });
 
   ipcMain.handle('dialog:openDirectory', async (event: IpcMainInvokeEvent) => {
@@ -90,17 +163,8 @@ export function registerIpcHandlers(
 }
 
 export function removeIpcHandlers(): void {
-  ipcMain.removeHandler('window:minimize');
-  ipcMain.removeHandler('window:maximize');
-  ipcMain.removeHandler('window:close');
-  ipcMain.removeHandler('window:isMaximized');
-  ipcMain.removeHandler('service:status');
-  ipcMain.removeHandler('service:authToken');
-  ipcMain.removeHandler('app:version');
-  ipcMain.removeHandler('app:getDocsPath');
-  ipcMain.removeHandler('shell:openExternal');
-  ipcMain.removeHandler('update:getStatus');
-  ipcMain.removeHandler('update:check');
-  ipcMain.removeHandler('update:install');
-  ipcMain.removeHandler('dialog:openDirectory');
+  // Single source of truth: iterate the CHANNELS array so new channels
+  // only need to be added in one place. Fixes pattern 2F from the final
+  // code review (parallel hand-maintained lists).
+  for (const ch of CHANNELS) ipcMain.removeHandler(ch);
 }

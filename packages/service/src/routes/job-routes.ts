@@ -127,23 +127,27 @@ export default function jobRoutes(app: FastifyInstance): void {
   });
 
   // ── POST /jobs/:id/run ────────────────────────────────────────────────
-  app.post<{ Params: IdParams }>('/jobs/:id/run', async (request, reply) => {
-    const job = repos.jobs.findById(request.params.id);
-    if (!job) {
-      return reply.status(404).send({ error: 'Job not found' });
-    }
-
-    try {
-      const runId = syncEngine.runJob(request.params.id);
-      if (!runId) {
-        return reply.status(409).send({ error: `Job "${request.params.id}" is already running` });
+  app.post<{ Params: IdParams }>(
+    '/jobs/:id/run',
+    { config: { rateLimit: { max: 20, timeWindow: 60_000 } } },
+    async (request, reply) => {
+      const job = repos.jobs.findById(request.params.id);
+      if (!job) {
+        return reply.status(404).send({ error: 'Job not found' });
       }
-      return reply.status(202).send({ data: { runId } });
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      return reply.status(500).send({ error: message });
-    }
-  });
+
+      try {
+        const runId = syncEngine.runJob(request.params.id);
+        if (!runId) {
+          return reply.status(409).send({ error: `Job "${request.params.id}" is already running` });
+        }
+        return reply.status(202).send({ data: { runId } });
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        return reply.status(500).send({ error: message });
+      }
+    },
+  );
 
   // ── POST /jobs/:id/cancel ─────────────────────────────────────────────
   app.post<{ Params: IdParams }>('/jobs/:id/cancel', async (request, reply) => {

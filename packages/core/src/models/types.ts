@@ -72,13 +72,48 @@ export interface SftpLocation {
 
 export type Location = LocalLocation | FtpLocation | SftpLocation;
 
-// ── Trigger ────────────────────────────────────────────────────────────────
+// ── Trigger (discriminated union on `type`) ────────────────────────────────
 
-export interface Trigger {
-  type: TriggerType;
-  cron?: string;
+export interface ManualTrigger {
+  type: TriggerType.Manual;
+}
+
+export interface ScheduleTrigger {
+  type: TriggerType.Schedule;
+  cron: string;
+}
+
+export interface FileWatcherTrigger {
+  type: TriggerType.FileWatcher;
   debounceMs?: number;
 }
+
+export interface FileAddedTrigger {
+  type: TriggerType.FileAdded;
+  debounceMs?: number;
+}
+
+export interface FileDeletedTrigger {
+  type: TriggerType.FileDeleted;
+  debounceMs?: number;
+}
+
+export interface DriveConnectTrigger {
+  type: TriggerType.DriveConnect;
+}
+
+export interface SystemStartTrigger {
+  type: TriggerType.SystemStart;
+}
+
+export type Trigger =
+  | ManualTrigger
+  | ScheduleTrigger
+  | FileWatcherTrigger
+  | FileAddedTrigger
+  | FileDeletedTrigger
+  | DriveConnectTrigger
+  | SystemStartTrigger;
 
 // ── File Filter ────────────────────────────────────────────────────────────
 

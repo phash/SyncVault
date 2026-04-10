@@ -494,4 +494,81 @@ describe('WorkflowExecutor — step-level events', () => {
       expect(result.stepResults).toHaveLength(1);
     });
   });
+
+  // ── SEC-C2: path policy enforcement ──────────────────────────────────────
+
+  describe('path policy enforcement', () => {
+    it('fails a standalone destination step whose path is outside the allowlist', async () => {
+      // Construct a layout where:
+      // - sourceDir is INSIDE allowedRoot → source step succeeds with file(s)
+      // - destDir   is OUTSIDE allowedRoot → destination step must fail
+      const isolatedRoot = await mkdtemp(join(tmpdir(), 'syncvault-wfexec-iso-'));
+      const isolatedSource = join(isolatedRoot, 'src');
+      await mkdir(isolatedSource, { recursive: true });
+      await writeFile(join(isolatedSource, 'data.txt'), 'payload');
+
+      try {
+        // allowedRoot includes isolatedSource but NOT destDir
+        const executor = new WorkflowExecutor([isolatedRoot]);
+        const completed: StepCompletedEvent[] = [];
+        executor.on('step:completed', (e: StepCompletedEvent) => completed.push(e));
+
+        const workflow = makeWorkflow({
+          steps: [
+            {
+              id: 's1',
+              type: 'source',
+              config: { path: isolatedSource },
+              retryCount: 0,
+              retryDelayMs: 0,
+            },
+            {
+              id: 's2',
+              type: 'destination',
+              // destDir is OUTSIDE isolatedRoot → must be rejected by resolveSafePath
+              config: { path: destDir },
+              retryCount: 0,
+              retryDelayMs: 0,
+            },
+          ],
+          edges: [{ id: 'e1', from: 's1', to: 's2', condition: 'always' }],
+        });
+
+        const result = await executor.execute(workflow, 'run-sec-c2');
+
+        expect(result.success).toBe(false);
+
+        const destCompleted = completed.find((c) => c.stepId === 's2');
+        expect(destCompleted).toBeDefined();
+        expect(destCompleted?.status).toBe('error');
+        expect(destCompleted?.error ?? '').toMatch(/not within any allowed root|PATH_NOT_ALLOWED/i);
+      } finally {
+        await rm(isolatedRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('succeeds when the destination step path is inside the allowlist', async () => {
+      // allowedRoot = tempDir (parent of both sourceDir and destDir)
+      await writeFile(join(sourceDir, 'data.txt'), 'payload');
+
+      const executor = new WorkflowExecutor([tempDir]);
+      const workflow = makeWorkflow({
+        steps: [
+          { id: 's1', type: 'source', config: { path: sourceDir }, retryCount: 0, retryDelayMs: 0 },
+          {
+            id: 's2',
+            type: 'destination',
+            config: { path: destDir },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+        ],
+        edges: [{ id: 'e1', from: 's1', to: 's2', condition: 'always' }],
+      });
+
+      const result = await executor.execute(workflow, 'run-sec-c2-ok');
+
+      expect(result.success).toBe(true);
+    });
+  });
 });

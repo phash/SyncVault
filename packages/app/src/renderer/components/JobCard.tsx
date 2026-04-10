@@ -25,6 +25,8 @@ interface JobCardProps {
   onStart: (id: string, isWorkflow: boolean) => void;
   onEdit: (id: string, isWorkflow: boolean) => void;
   onDelete: (id: string, isWorkflow: boolean) => void;
+  onPause?: (jobId: string) => void | Promise<void>;
+  onResume?: (jobId: string) => void | Promise<void>;
 }
 
 function formatDate(ts: number | null | undefined): string {
@@ -45,6 +47,8 @@ function getStatusClass(lastRun: Run | undefined, isRunning: boolean): string {
       return 'error';
     case RunStatus.Running:
       return 'running';
+    case RunStatus.Paused:
+      return 'paused';
     default:
       return 'idle';
   }
@@ -60,6 +64,8 @@ function getStatusKey(lastRun: Run | undefined, isRunning: boolean): string {
       return 'jobs.cardError';
     case RunStatus.Running:
       return 'jobs.cardRunning';
+    case RunStatus.Paused:
+      return 'jobs.paused';
     default:
       return 'jobs.cardIdle';
   }
@@ -73,10 +79,13 @@ export function JobCard({
   onStart,
   onEdit,
   onDelete,
+  onPause,
+  onResume,
 }: JobCardProps): React.JSX.Element {
   const { t } = useTranslation();
   const isWorkflow = job.type === 'workflow';
   const isRunning = runProgress?.isRunning ?? lastRun?.status === RunStatus.Running;
+  const isPaused = lastRun?.status === RunStatus.Paused;
   const [expanded, setExpanded] = useState(false);
 
   const showExpanded = expanded || isRunning;
@@ -126,12 +135,40 @@ export function JobCard({
             >
               &#x25A0;
             </button>
-          ) : (
+          ) : isPaused ? null : (
             <button
               className="sv-btn sv-btn--ghost sv-btn--sm"
               onClick={() => onStart(job.id, isWorkflow)}
               aria-label={t('jobs.cardStart')}
               title={t('jobs.cardStart')}
+            >
+              &#x25B6;
+            </button>
+          )}
+          {isRunning && onPause && (
+            <button
+              type="button"
+              className="sv-btn sv-btn--ghost sv-btn--sm"
+              onClick={(e) => {
+                e.stopPropagation();
+                void onPause(job.id);
+              }}
+              aria-label={t('jobs.cardPause')}
+              title={t('jobs.cardPause')}
+            >
+              &#x23F8;
+            </button>
+          )}
+          {isPaused && onResume && (
+            <button
+              type="button"
+              className="sv-btn sv-btn--ghost sv-btn--sm"
+              onClick={(e) => {
+                e.stopPropagation();
+                void onResume(job.id);
+              }}
+              aria-label={t('jobs.cardResume')}
+              title={t('jobs.cardResume')}
             >
               &#x25B6;
             </button>

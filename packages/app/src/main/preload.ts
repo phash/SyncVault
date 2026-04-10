@@ -30,12 +30,15 @@ contextBridge.exposeInMainWorld('syncvault', {
   service: {
     getStatus: (): Promise<'running' | 'stopped' | 'error'> => ipcRenderer.invoke('service:status'),
     getAuthToken: (): Promise<string | null> => ipcRenderer.invoke('service:authToken'),
+    waitReady: (): Promise<{ success: boolean; error?: string }> =>
+      ipcRenderer.invoke('service:waitReady'),
   },
 
   // Update management
   update: {
     getStatus: () => ipcRenderer.invoke('update:getStatus'),
     checkForUpdates: (): Promise<void> => ipcRenderer.invoke('update:check'),
+    downloadUpdate: (): Promise<void> => ipcRenderer.invoke('update:download'),
     installAndRestart: (): Promise<void> => ipcRenderer.invoke('update:install'),
   },
 
@@ -43,6 +46,9 @@ contextBridge.exposeInMainWorld('syncvault', {
   app: {
     getVersion: (): Promise<string> => ipcRenderer.invoke('app:version'),
     getDocsPath: (): Promise<string> => ipcRenderer.invoke('app:getDocsPath'),
+    /** Open the bundled manual in the user's default browser. */
+    openDocs: (): Promise<{ success: boolean; error?: string }> =>
+      ipcRenderer.invoke('app:openDocs'),
   },
 
   // Shell integration

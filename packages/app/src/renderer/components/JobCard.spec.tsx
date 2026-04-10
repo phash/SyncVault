@@ -106,3 +106,100 @@ describe('JobCard', () => {
     expect(onStart).toHaveBeenCalledWith('j1', true);
   });
 });
+
+describe('pause/resume buttons (CODE-H3)', () => {
+  const runningRun: Run = { ...lastRun, status: RunStatus.Running };
+  const pausedRun: Run = { ...lastRun, status: RunStatus.Paused };
+
+  it('shows a Pause button when the job is running', () => {
+    const onPause = vi.fn();
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={runningRun}
+        onPause={onPause}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.getByLabelText('jobs.cardPause')).toBeInTheDocument();
+  });
+
+  it('calls onPause when the Pause button is clicked', async () => {
+    const user = userEvent.setup();
+    const onPause = vi.fn();
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={runningRun}
+        onPause={onPause}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    await user.click(screen.getByLabelText('jobs.cardPause'));
+    expect(onPause).toHaveBeenCalledWith('j1');
+  });
+
+  it('shows a Resume button when the latest run is paused', () => {
+    const onResume = vi.fn();
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={pausedRun}
+        onResume={onResume}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.getByLabelText('jobs.cardResume')).toBeInTheDocument();
+  });
+
+  it('calls onResume when the Resume button is clicked', async () => {
+    const user = userEvent.setup();
+    const onResume = vi.fn();
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={pausedRun}
+        onResume={onResume}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    await user.click(screen.getByLabelText('jobs.cardResume'));
+    expect(onResume).toHaveBeenCalledWith('j1');
+  });
+
+  it('does not show Pause button for a job that is idle', () => {
+    render(
+      <JobCard job={baseJob} lastRun={lastRun} onStart={noop} onEdit={noop} onDelete={noop} />,
+    );
+    expect(screen.queryByLabelText('jobs.cardPause')).not.toBeInTheDocument();
+  });
+
+  it('does not show Resume button for a running job', () => {
+    render(
+      <JobCard job={baseJob} lastRun={runningRun} onStart={noop} onEdit={noop} onDelete={noop} />,
+    );
+    expect(screen.queryByLabelText('jobs.cardResume')).not.toBeInTheDocument();
+  });
+
+  it('does not show Pause button when onPause is not provided', () => {
+    render(
+      <JobCard job={baseJob} lastRun={runningRun} onStart={noop} onEdit={noop} onDelete={noop} />,
+    );
+    expect(screen.queryByLabelText('jobs.cardPause')).not.toBeInTheDocument();
+  });
+
+  it('does not show Resume button when onResume is not provided', () => {
+    render(
+      <JobCard job={baseJob} lastRun={pausedRun} onStart={noop} onEdit={noop} onDelete={noop} />,
+    );
+    expect(screen.queryByLabelText('jobs.cardResume')).not.toBeInTheDocument();
+  });
+});

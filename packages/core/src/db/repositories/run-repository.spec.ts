@@ -259,4 +259,61 @@ describe('RunRepository', () => {
       expect(runRepo.findById(run.id)).toBeNull();
     });
   });
+
+  describe('findLatestByJobIdAndStatus', () => {
+    it('returns the most recent run with the given status, ignoring later runs of other statuses', () => {
+      // Create a paused run, then a skipped run with a later timestamp
+      const run1 = runRepo.create({ jobId: testJobId });
+      // Force started_at to ascending values via DB update
+      db.prepare('UPDATE runs SET started_at = 1000 WHERE id = ?').run(run1.id);
+      runRepo.markAsPaused(
+        run1.id,
+        JSON.stringify({ toCopy: [], toDelete: [], toSkip: [], conflicts: [] }),
+      );
+
+      const run2 = runRepo.createSkipped({ jobId: testJobId, reason: 'already running' });
+      db.prepare('UPDATE runs SET started_at = 2000, finished_at = 2000 WHERE id = ?').run(run2.id);
+
+      // findByJobId({ limit: 1 }) would return run2 (most recent) — the old bug
+      const mostRecent = runRepo.findByJobId(testJobId, { limit: 1 });
+      expect(mostRecent[0]?.status).toBe(RunStatus.Skipped); // demonstrates the bug scenario
+
+      // findLatestByJobIdAndStatus should find run1 regardless
+      const paused = runRepo.findLatestByJobIdAndStatus(testJobId, RunStatus.Paused);
+      expect(paused).not.toBeNull();
+      expect(paused?.id).toBe(run1.id);
+      expect(paused?.status).toBe(RunStatus.Paused);
+    });
+
+    it('returns null when no run with the given status exists', () => {
+      expect(runRepo.findLatestByJobIdAndStatus('job-nope', RunStatus.Paused)).toBeNull();
+    });
+
+    it('returns null when the job has runs but none with the given status', () => {
+      runRepo.create({ jobId: testJobId }); // Running status
+      expect(runRepo.findLatestByJobIdAndStatus(testJobId, RunStatus.Paused)).toBeNull();
+    });
+
+    it('returns the newest matching run when multiple runs of the same status exist', () => {
+      const job2 = jobRepo.create({ ...makeJobInput(), name: 'Job 2' });
+
+      const run1 = runRepo.create({ jobId: job2.id });
+      db.prepare('UPDATE runs SET started_at = 1000 WHERE id = ?').run(run1.id);
+      runRepo.markAsPaused(
+        run1.id,
+        JSON.stringify({ toCopy: [], toDelete: [], toSkip: [], conflicts: [] }),
+      );
+
+      const run2 = runRepo.create({ jobId: job2.id });
+      db.prepare('UPDATE runs SET started_at = 2000 WHERE id = ?').run(run2.id);
+      runRepo.markAsPaused(
+        run2.id,
+        JSON.stringify({ toCopy: [], toDelete: [], toSkip: [], conflicts: [] }),
+      );
+
+      const latest = runRepo.findLatestByJobIdAndStatus(job2.id, RunStatus.Paused);
+      expect(latest?.id).toBe(run2.id);
+      expect(latest?.startedAt).toBe(2000);
+    });
+  });
 });

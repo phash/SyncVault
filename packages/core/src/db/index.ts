@@ -6,6 +6,8 @@ export {
   LogRepository,
   UndoRepository,
   SettingsRepository,
+  KnownHostsRepository,
 } from './repositories/index.js';
+export type { KnownHost } from './repositories/index.js';
 export { WorkflowRepository } from './workflow-repository.js';
 export type { CreateWorkflowData, UpdateWorkflowData } from './workflow-repository.js';

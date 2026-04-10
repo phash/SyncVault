@@ -61,6 +61,15 @@ export class RunRepository {
     return rows.map(rowToRun);
   }
 
+  findLatestByJobIdAndStatus(jobId: string, status: RunStatus): Run | null {
+    const row = this.db
+      .prepare(
+        'SELECT * FROM runs WHERE job_id = ? AND status = ? ORDER BY started_at DESC LIMIT 1',
+      )
+      .get(jobId, status) as RunRow | undefined;
+    return row ? rowToRun(row) : null;
+  }
+
   create(data: { jobId: string }): Run {
     const id = crypto.randomUUID();
     const now = Date.now();

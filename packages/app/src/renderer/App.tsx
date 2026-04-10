@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { lazy, Suspense } from 'react';
 import { AppShell } from './layout/AppShell.js';
 import { useNavigation } from './context/NavigationContext.js';
 import { DashboardPage } from './pages/DashboardPage.js';
@@ -9,7 +9,13 @@ import { CompareViewPage } from './pages/CompareViewPage.js';
 import { UndoPage } from './pages/UndoPage.js';
 import { PhotoSyncPage } from './pages/PhotoSyncPage.js';
 import { UpdatePage } from './pages/UpdatePage.js';
-import { PipelineEditorPage } from './pages/PipelineEditorPage.js';
+import { PageSkeleton } from './components/PageSkeleton.js';
+
+// Lazy-loaded pages — heavy dependencies only fetched when the user navigates there.
+// PipelineEditorPage pulls in @xyflow/react + @dagrejs/dagre (~250 KB each).
+const PipelineEditorPage = lazy(() =>
+  import('./pages/PipelineEditorPage.js').then((m) => ({ default: m.PipelineEditorPage })),
+);
 
 export function App(): React.JSX.Element {
   const { currentPage, navigate } = useNavigation();
@@ -24,7 +30,9 @@ export function App(): React.JSX.Element {
       {currentPage === 'undo' && <UndoPage />}
       {currentPage === 'photo-sync' && <PhotoSyncPage />}
       {currentPage === 'update' && <UpdatePage />}
-      {currentPage === 'job-editor' && <PipelineEditorPage />}
+      <Suspense fallback={<PageSkeleton />}>
+        {currentPage === 'job-editor' && <PipelineEditorPage />}
+      </Suspense>
     </AppShell>
   );
 }

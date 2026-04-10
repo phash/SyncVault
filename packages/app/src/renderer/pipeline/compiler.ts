@@ -24,6 +24,47 @@ function toStr(val: unknown, fallback = ''): string {
   return typeof val === 'string' ? val : typeof val === 'number' ? String(val) : fallback;
 }
 
+/**
+ * Convert a core Trigger back to the loosely-typed pipeline-metadata format
+ * used by the visual pipeline editor.
+ */
+function triggerToMetaTrigger(t: Trigger): { type: string; cron?: string; debounceMs?: number } {
+  switch (t.type) {
+    case TriggerType.Schedule:
+      return { type: t.type, cron: t.cron };
+    case TriggerType.FileWatcher:
+    case TriggerType.FileAdded:
+    case TriggerType.FileDeleted:
+      return { type: t.type, debounceMs: t.debounceMs };
+    default:
+      return { type: t.type };
+  }
+}
+
+/**
+ * Convert a loosely-typed pipeline-metadata trigger (UI representation) to the
+ * strongly-typed discriminated-union Trigger used by the core model.
+ * Falls back to ManualTrigger for any unrecognised type string.
+ */
+function metaTriggerToTrigger(t: { type: string; cron?: string; debounceMs?: number }): Trigger {
+  switch (t.type as TriggerType) {
+    case TriggerType.Schedule:
+      return { type: TriggerType.Schedule, cron: t.cron ?? '' };
+    case TriggerType.FileWatcher:
+      return { type: TriggerType.FileWatcher, debounceMs: t.debounceMs };
+    case TriggerType.FileAdded:
+      return { type: TriggerType.FileAdded, debounceMs: t.debounceMs };
+    case TriggerType.FileDeleted:
+      return { type: TriggerType.FileDeleted, debounceMs: t.debounceMs };
+    case TriggerType.DriveConnect:
+      return { type: TriggerType.DriveConnect };
+    case TriggerType.SystemStart:
+      return { type: TriggerType.SystemStart };
+    default:
+      return { type: TriggerType.Manual };
+  }
+}
+
 /** Walk the graph from source to destination, returning ordered nodes. */
 function walkPipeline(nodes: Node<PipelineNodeData>[], edges: Edge[]): Node<PipelineNodeData>[] {
   // Find source node
@@ -192,11 +233,7 @@ export function compilePipeline(
     }
   }
 
-  const triggers: Trigger[] = metadata.triggers.map((t) => ({
-    type: t.type as TriggerType,
-    cron: t.cron,
-    debounceMs: t.debounceMs,
-  }));
+  const triggers: Trigger[] = metadata.triggers.map(metaTriggerToTrigger);
 
   // Default to manual if no triggers specified
   if (triggers.length === 0) {
@@ -420,11 +457,7 @@ export function decompilePipeline(job: Job): {
   const metadata: PipelineMetadata = {
     name: job.name,
     description: job.description,
-    triggers: job.triggers.map((t) => ({
-      type: t.type,
-      cron: t.cron,
-      debounceMs: t.debounceMs,
-    })),
+    triggers: job.triggers.map(triggerToMetaTrigger),
   };
 
   return { nodes, edges, metadata };
@@ -539,11 +572,7 @@ export function decompileWorkflow(workflow: Workflow): {
   const metadata: PipelineMetadata = {
     name: workflow.name,
     description: workflow.description,
-    triggers: workflow.triggers.map((t) => ({
-      type: t.type,
-      cron: t.cron,
-      debounceMs: t.debounceMs,
-    })),
+    triggers: workflow.triggers.map(triggerToMetaTrigger),
   };
 
   return { nodes, edges, metadata };
@@ -592,22 +621,20 @@ export function compileWorkflow(
     });
 
   // Collect triggers: from metadata (global) + edge triggers
-  const triggers: Trigger[] = metadata.triggers.map((t) => ({
-    type: t.type as TriggerType,
-    cron: t.cron,
-    debounceMs: t.debounceMs,
-  }));
+  const triggers: Trigger[] = metadata.triggers.map(metaTriggerToTrigger);
 
   // Also include edge triggers in the workflow-level triggers list
   for (const e of edges) {
     const edgeTrigger = e.data?.['trigger'] as Record<string, unknown> | undefined;
-    if (edgeTrigger && typeof edgeTrigger === 'object' && edgeTrigger['type']) {
-      triggers.push({
-        type: edgeTrigger['type'] as TriggerType,
-        cron: typeof edgeTrigger['cron'] === 'string' ? edgeTrigger['cron'] : undefined,
-        debounceMs:
-          typeof edgeTrigger['debounceMs'] === 'number' ? edgeTrigger['debounceMs'] : undefined,
-      });
+    if (edgeTrigger && typeof edgeTrigger === 'object' && typeof edgeTrigger['type'] === 'string') {
+      triggers.push(
+        metaTriggerToTrigger({
+          type: edgeTrigger['type'],
+          cron: typeof edgeTrigger['cron'] === 'string' ? edgeTrigger['cron'] : undefined,
+          debounceMs:
+            typeof edgeTrigger['debounceMs'] === 'number' ? edgeTrigger['debounceMs'] : undefined,
+        }),
+      );
     }
   }
 

@@ -10,6 +10,13 @@ export type {
   FtpLocation,
   SftpLocation,
   Location,
+  ManualTrigger,
+  ScheduleTrigger,
+  FileWatcherTrigger,
+  FileAddedTrigger,
+  FileDeletedTrigger,
+  DriveConnectTrigger,
+  SystemStartTrigger,
   Trigger,
   FileFilter,
   JobOptions,
@@ -36,6 +43,13 @@ export {
   FtpLocationSchema,
   SftpLocationSchema,
   LocationSchema,
+  ManualTriggerSchema,
+  ScheduleTriggerSchema,
+  FileWatcherTriggerSchema,
+  FileAddedTriggerSchema,
+  FileDeletedTriggerSchema,
+  DriveConnectTriggerSchema,
+  SystemStartTriggerSchema,
   TriggerSchema,
   FileFilterSchema,
   JobOptionsSchema,
@@ -66,3 +80,17 @@ export {
   VerificationError,
   RegistryError,
 } from './errors.js';
+
+// File path policy (SEC-C2)
+export {
+  resolveSafePath,
+  getDefaultAllowedRoots,
+  parseAllowedRootsFromSettings,
+  PathTraversalError,
+  PathNotAllowedError,
+} from './file-path-policy.js';
+export type { PathPolicyOptions } from './file-path-policy.js';
+
+// Workflow step schemas (SEC-C6)
+export { WorkflowStepSchema } from './workflow-schemas.js';
+export type { WorkflowStep as WorkflowStepValidated } from './workflow-schemas.js';

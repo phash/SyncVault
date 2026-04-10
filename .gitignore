@@ -64,3 +64,6 @@ test-results/
 # Screenshots / planning images
 planung/*.png
 planung/*.jpg
+
+# Dev auth token sidecar (written to userData, not the repo — safety net)
+dev-auth-token

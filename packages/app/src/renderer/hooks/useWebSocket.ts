@@ -106,39 +106,51 @@ export function useWebSocket(): UseWebSocketReturn {
       wsRef.current = null;
     }
 
-    try {
-      const ws = new WebSocket(WS_URL);
+    // Inner function that opens the WebSocket with the resolved token
+    const openWebSocket = (token: string | null): void => {
+      if (!mountedRef.current) return;
+      const url = token ? `${WS_URL}?token=${encodeURIComponent(token)}` : WS_URL;
+      try {
+        const ws = new WebSocket(url);
 
-      ws.addEventListener('open', () => {
-        if (!mountedRef.current) {
-          ws.close();
-          return;
-        }
-        setIsConnected(true);
-        reconnectDelayRef.current = RECONNECT_DELAY_MS; // reset backoff
-      });
+        ws.addEventListener('open', () => {
+          if (!mountedRef.current) {
+            ws.close();
+            return;
+          }
+          setIsConnected(true);
+          reconnectDelayRef.current = RECONNECT_DELAY_MS; // reset backoff
+        });
 
-      ws.addEventListener('message', (event: MessageEvent<unknown>) => {
-        if (mountedRef.current) {
-          handleMessage(event.data);
-        }
-      });
+        ws.addEventListener('message', (event: MessageEvent<unknown>) => {
+          if (mountedRef.current) {
+            handleMessage(event.data);
+          }
+        });
 
-      ws.addEventListener('close', () => {
-        if (!mountedRef.current) return;
-        wsRef.current = null;
-        setIsConnected(false);
+        ws.addEventListener('close', () => {
+          if (!mountedRef.current) return;
+          wsRef.current = null;
+          setIsConnected(false);
+          scheduleReconnect();
+        });
+
+        ws.addEventListener('error', () => {
+          // The close handler will fire after error — it handles reconnect.
+        });
+
+        wsRef.current = ws;
+      } catch {
         scheduleReconnect();
-      });
+      }
+    };
 
-      ws.addEventListener('error', () => {
-        // The close handler will fire after error — it handles reconnect.
-      });
+    // Fetch token from preload bridge; fall back to unauthenticated if unavailable
 
-      wsRef.current = ws;
-    } catch {
-      scheduleReconnect();
-    }
+    const tokenPromise = window.syncvault?.service?.getAuthToken?.() ?? Promise.resolve(null);
+    tokenPromise.then(openWebSocket).catch(() => {
+      openWebSocket(null);
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handleMessage]);
 

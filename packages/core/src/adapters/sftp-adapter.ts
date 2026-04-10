@@ -2,10 +2,16 @@
 // SyncVault — SftpAdapter (ssh2)
 // ---------------------------------------------------------------------------
 
+import { createHash } from 'node:crypto';
 import { Client as SSHClient } from 'ssh2';
 import type { SFTPWrapper } from 'ssh2';
 import { posix } from 'node:path';
 import type { FileSystemAdapter, FileEntry, FileStat } from './file-system-adapter.js';
+import type { KnownHostsRepository } from '../db/repositories/known-hosts-repository.js';
+import { SyncVaultError } from '../models/errors.js';
+
+/** SSH file-mode bit that identifies a directory entry (SFTP attrs.mode). */
+const SSH_MODE_DIR = 0o40000;
 
 export interface SftpConfig {
   host: string;
@@ -15,26 +21,159 @@ export interface SftpConfig {
   privateKey?: string;
 }
 
+// ---------------------------------------------------------------------------
+// Fingerprint helper (SEC-H1)
+// ---------------------------------------------------------------------------
+
+/**
+ * Format a raw SSH host key buffer as an OpenSSH SHA256 fingerprint.
+ *
+ * Output format matches `ssh-keygen -lf` / `ssh-keyscan | ssh-keygen -lf -`:
+ *
+ *   SHA256:<base64-without-padding>
+ *
+ * e.g. `SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s`
+ *
+ * This lets users verify fingerprints out-of-band with standard SSH tools
+ * and paste the result directly into the known-hosts approval endpoint.
+ */
+export function formatSshFingerprint(rawKey: Buffer): string {
+  const b64 = createHash('sha256').update(rawKey).digest('base64');
+  return 'SHA256:' + b64.replace(/=+$/, '');
+}
+
+// ---------------------------------------------------------------------------
+// Error classes for TOFU host key verification (SEC-H1)
+// ---------------------------------------------------------------------------
+
+/**
+ * Thrown when the server's host key has not been approved yet.
+ * The `fingerprint` field contains the OpenSSH-format SHA256 fingerprint
+ * (`SHA256:<base64-nopad>`) of the raw key data. The caller should prompt
+ * the user to verify it out-of-band (e.g. via ssh-keyscan) and approve
+ * it via POST /api/known-hosts, then retry the connection.
+ */
+export class HostKeyUnknownError extends SyncVaultError {
+  constructor(
+    public readonly host: string,
+    public readonly port: number,
+    public readonly fingerprint: string,
+  ) {
+    super(
+      `Unknown SSH host key for ${host}:${port} (fingerprint ${fingerprint}). The host must be approved before the first connection.`,
+      'HOST_KEY_UNKNOWN',
+      { host, port, fingerprint },
+    );
+    this.name = 'HostKeyUnknownError';
+  }
+}
+
+/**
+ * Thrown when the server presents a host key whose fingerprint differs from
+ * the previously approved one — a potential MITM attack.
+ */
+export class HostKeyChangedError extends SyncVaultError {
+  constructor(
+    public readonly host: string,
+    public readonly port: number,
+    public readonly expectedFingerprint: string,
+    public readonly actualFingerprint: string,
+  ) {
+    super(
+      `SSH host key for ${host}:${port} has changed. Expected ${expectedFingerprint}, got ${actualFingerprint}. Possible MITM attack.`,
+      'HOST_KEY_CHANGED',
+      { host, port, expectedFingerprint, actualFingerprint },
+    );
+    this.name = 'HostKeyChangedError';
+  }
+}
+
 /**
  * FileSystemAdapter backed by an SFTP connection via `ssh2`.
  *
  * Callers **must** invoke `connect()` before any other method and
  * `disconnect()` when finished.
+ *
+ * The adapter always performs TOFU (Trust On First Use) host key verification
+ * against the provided `KnownHostsRepository`:
+ * - Unknown key → throws `HostKeyUnknownError`
+ * - Key mismatch → throws `HostKeyChangedError`
+ * - Matching approved key → connection proceeds normally
+ *
+ * A `KnownHostsRepository` is **mandatory** — passing `undefined` or omitting
+ * the second argument causes the constructor to throw. This makes the SEC-H1
+ * host key verification impossible to silently disable.
  */
 export class SftpAdapter implements FileSystemAdapter {
   private sshClient: SSHClient;
   private sftp: SFTPWrapper | null = null;
 
-  constructor(private config: SftpConfig) {
+  constructor(
+    private config: SftpConfig,
+    private readonly knownHosts: KnownHostsRepository,
+  ) {
+    if (!knownHosts) {
+      throw new Error(
+        'SftpAdapter was constructed without a KnownHostsRepository. ' +
+          'Host key verification is required — pass the repo explicitly.',
+      );
+    }
     this.sshClient = new SSHClient();
   }
 
   // ── Connection lifecycle ──────────────────────────────────────────────────
 
   async connect(): Promise<void> {
+    // Capture a reference to `this` so the hostVerifier closure can access
+    // the repository and config without capturing the mutable outer scope.
+    const config = this.config;
+    const knownHosts = this.knownHosts;
+
+    // hostVerifier runs synchronously inside the ssh2 handshake. We must call
+    // the callback before returning — throwing from here would be swallowed
+    // by the ssh2 internals. Instead we stash any error so it can be re-thrown
+    // once the ssh2 'error' event fires (which ssh2 emits when we call
+    // callback(false)) or we re-throw it ourselves in the 'ready' path.
+    let hostKeyError: HostKeyUnknownError | HostKeyChangedError | null = null;
+
+    const hostVerifier = (keyHash: Buffer, callback: (ok: boolean) => void): void => {
+      // Use the standard OpenSSH SHA256 fingerprint format so users can verify
+      // out-of-band via `ssh-keyscan | ssh-keygen -lf -` and paste the result
+      // directly into the approval endpoint.
+      const fingerprint = formatSshFingerprint(keyHash);
+
+      const known = knownHosts.find(config.host, config.port);
+
+      if (!known) {
+        hostKeyError = new HostKeyUnknownError(config.host, config.port, fingerprint);
+        callback(false);
+        return;
+      }
+
+      if (known.fingerprint !== fingerprint) {
+        hostKeyError = new HostKeyChangedError(
+          config.host,
+          config.port,
+          known.fingerprint,
+          fingerprint,
+        );
+        callback(false);
+        return;
+      }
+
+      // Key matches the approved entry.
+      callback(true);
+    };
+
     return new Promise<void>((resolve, reject) => {
       this.sshClient
         .on('ready', () => {
+          if (hostKeyError) {
+            // Should not happen (ssh2 does not emit 'ready' after callback(false))
+            // but guard just in case.
+            reject(hostKeyError);
+            return;
+          }
           this.sshClient.sftp((err, sftp) => {
             if (err) {
               reject(err);
@@ -45,7 +184,8 @@ export class SftpAdapter implements FileSystemAdapter {
           });
         })
         .on('error', (err) => {
-          reject(err);
+          // Prefer the structured TOFU error over the raw ssh2 error message.
+          reject(hostKeyError ?? err);
         })
         .connect({
           host: this.config.host,
@@ -53,6 +193,7 @@ export class SftpAdapter implements FileSystemAdapter {
           username: this.config.username,
           password: this.config.password,
           privateKey: this.config.privateKey,
+          hostVerifier,
         });
     });
   }
@@ -81,7 +222,7 @@ export class SftpAdapter implements FileSystemAdapter {
         }
         const entries: FileEntry[] = list.map((item) => ({
           name: item.filename,
-          isDirectory: ((item.attrs.mode ?? 0) & 0o40000) !== 0,
+          isDirectory: ((item.attrs.mode ?? 0) & SSH_MODE_DIR) !== 0,
           size: item.attrs.size ?? 0,
           mtime: (item.attrs.mtime ?? 0) * 1000,
         }));
@@ -142,7 +283,7 @@ export class SftpAdapter implements FileSystemAdapter {
         resolve({
           size: stats.size ?? 0,
           mtime: (stats.mtime ?? 0) * 1000,
-          isDirectory: ((stats.mode ?? 0) & 0o40000) !== 0,
+          isDirectory: ((stats.mode ?? 0) & SSH_MODE_DIR) !== 0,
         });
       });
     });

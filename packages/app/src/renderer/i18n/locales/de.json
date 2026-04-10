@@ -77,6 +77,8 @@
     "sortDesc": "Absteigend sortieren",
     "cardStart": "Starten",
     "cardStop": "Stoppen",
+    "cardPause": "Pausieren",
+    "cardResume": "Fortsetzen",
     "cardEdit": "Bearbeiten",
     "cardDelete": "Löschen",
     "cardIdle": "Bereit",
@@ -432,8 +434,14 @@
     "upToDate": "Sie sind aktuell",
     "upToDateDesc": "SyncVault ist auf dem neuesten Stand.",
     "checkAgain": "Erneut prüfen",
-    "available": "Version {{version}} verfügbar",
-    "downloadingDesc": "Update wird im Hintergrund heruntergeladen…",
+    "available": {
+      "title": "Update verfügbar",
+      "version": "Version {{version}}",
+      "releaseNotes": "Release Notes",
+      "downloadButton": "Herunterladen",
+      "later": "Später"
+    },
+    "downloadingDesc": "Update wird heruntergeladen…",
     "downloading": "Update wird heruntergeladen…",
     "releaseDate": "Veröffentlicht: {{date}}",
     "downloadProgress": "{{percent}} % heruntergeladen",
@@ -442,6 +450,7 @@
     "installAndRestart": "Installieren & Neu starten",
     "errorTitle": "Update fehlgeschlagen",
     "checkError": "Updates konnten nicht geprüft werden.",
+    "downloadError": "Update-Download fehlgeschlagen",
     "unknownError": "Ein unbekannter Fehler ist aufgetreten."
   },
   "pipeline": {

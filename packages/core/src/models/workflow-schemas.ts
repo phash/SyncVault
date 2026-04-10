@@ -1,0 +1,189 @@
+// ---------------------------------------------------------------------------
+// SyncVault — Workflow Step Schemas (SEC-C6)
+// ---------------------------------------------------------------------------
+// Replaces the permissive config: z.record(z.string(), z.unknown()) with a
+// per-step-type discriminated Zod union. Each step type gets its own config
+// schema with appropriate constraints:
+//   - path fields validated via resolveSafePath (structural check, no allowlist)
+//   - nameRegex limited to 100 chars
+//   - waitMinutes clamped to 0–1440 (24 h)
+//   - archiveName / message length-limited
+//   - retryCount clamped to 0–10
+//
+// NOTE: `notify` step type is deliberately NOT in the schema yet.
+// When the feature is implemented in the executor, add it back alongside
+// a case 'notify' branch in workflow-executor.ts. Schema and executor
+// MUST ship together to avoid silent pass-through.
+// ---------------------------------------------------------------------------
+
+import { z } from 'zod';
+import { resolveSafePath } from './file-path-policy.js';
+
+// ── Safe path validator (structural checks only, no allowlist) ─────────────
+
+// Optional safe path — skips validation when undefined/empty
+const OptionalSafePathSchema = z
+  .string()
+  .optional()
+  .refine(
+    (p) => {
+      if (p === undefined || p === '') return true;
+      try {
+        resolveSafePath(p);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    { message: 'Path contains an unsafe sequence (UNC, device path, null byte, or empty)' },
+  );
+
+// ── Common fields shared by every step ────────────────────────────────────
+
+const CommonStepFields = {
+  id: z.string().min(1),
+  retryCount: z.number().int().min(0).max(10).default(0),
+  // Cap at 10 minutes to prevent pathological retry-delay hangs.
+  retryDelayMs: z
+    .number()
+    .int()
+    .min(0)
+    .max(10 * 60 * 1000)
+    .default(5000),
+};
+
+// ── Per-type config schemas ────────────────────────────────────────────────
+
+const SourceConfigSchema = z.object({
+  /** Source directory to scan. */
+  path: OptionalSafePathSchema,
+  /** Legacy alias for path. */
+  localPath: OptionalSafePathSchema,
+});
+
+const DestinationConfigSchema = z.object({
+  /** Destination directory for file output. */
+  path: OptionalSafePathSchema,
+});
+
+const CopyConfigSchema = z.object({
+  /** Optional inline destination (legacy). Preferred: use a destination step. */
+  destPath: OptionalSafePathSchema,
+});
+
+const MoveConfigSchema = z.object({
+  /** Optional inline destination (legacy). Preferred: use a destination step. */
+  destPath: OptionalSafePathSchema,
+});
+
+const DeleteConfigSchema = z.object({});
+
+const DeleteConditionConfigSchema = z.object({
+  /** Delete files older than this many days. */
+  olderThanDays: z.number().int().min(0).optional(),
+  /** Delete files larger than this many kilobytes. */
+  largerThanKb: z.number().int().min(0).optional(),
+  /** Delete files whose name matches this regex. Max 100 chars to prevent ReDoS. */
+  nameRegex: z.string().max(100).optional(),
+});
+
+const PackConfigSchema = z.object({
+  /** Destination directory for the archive. */
+  destDir: OptionalSafePathSchema,
+  /** Archive file name (without extension). Max 255 chars. */
+  archiveName: z.string().max(255).optional(),
+  /** Archive format. */
+  format: z.enum(['zip', '7z', 'tar.gz', 'tar.bz2']).optional(),
+  /** Legacy: output name field used by some older workflows. */
+  outputName: z.string().max(255).optional(),
+});
+
+const WaitConfigSchema = z.object({
+  /** Minutes to sleep. Clamped to 0–1440 (24 h). Default 5. */
+  waitMinutes: z.number().int().min(0).max(1440).optional(),
+});
+
+const FilterConfigSchema = z.object({
+  /** Comma-separated glob patterns to include. */
+  include: z.string().max(1024).optional(),
+  /** Comma-separated glob patterns to exclude. */
+  exclude: z.string().max(1024).optional(),
+  /** Minimum file size in bytes. Capped at MAX_SAFE_INTEGER to avoid edge cases. */
+  minSize: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+  /** Maximum file size in bytes. Capped at MAX_SAFE_INTEGER to avoid edge cases. */
+  maxSize: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+  /** Include hidden files (starting with '.'). Default false. */
+  includeHidden: z.boolean().optional(),
+});
+
+const CompareConfigSchema = z.object({});
+
+const EncryptConfigSchema = z.object({});
+
+const VersionBackupConfigSchema = z.object({});
+
+const EmailConfigSchema = z.object({
+  /** Email address to send notification to. */
+  to: z.string().email().optional(),
+  /** Email subject line. Max 255 chars. */
+  subject: z.string().max(255).optional(),
+  /** Email body / message. Max 4096 chars. */
+  body: z.string().max(4096).optional(),
+});
+
+// ── Discriminated union ────────────────────────────────────────────────────
+
+export const WorkflowStepSchema = z.discriminatedUnion('type', [
+  z.object({
+    ...CommonStepFields,
+    type: z.literal('source'),
+    config: SourceConfigSchema.default({}),
+  }),
+  z.object({
+    ...CommonStepFields,
+    type: z.literal('destination'),
+    config: DestinationConfigSchema.default({}),
+  }),
+  z.object({ ...CommonStepFields, type: z.literal('copy'), config: CopyConfigSchema.default({}) }),
+  z.object({ ...CommonStepFields, type: z.literal('move'), config: MoveConfigSchema.default({}) }),
+  z.object({
+    ...CommonStepFields,
+    type: z.literal('delete'),
+    config: DeleteConfigSchema.default({}),
+  }),
+  z.object({
+    ...CommonStepFields,
+    type: z.literal('delete-condition'),
+    config: DeleteConditionConfigSchema.default({}),
+  }),
+  z.object({ ...CommonStepFields, type: z.literal('pack'), config: PackConfigSchema.default({}) }),
+  z.object({ ...CommonStepFields, type: z.literal('wait'), config: WaitConfigSchema.default({}) }),
+  z.object({
+    ...CommonStepFields,
+    type: z.literal('filter'),
+    config: FilterConfigSchema.default({}),
+  }),
+  z.object({
+    ...CommonStepFields,
+    type: z.literal('compare'),
+    config: CompareConfigSchema.default({}),
+  }),
+  z.object({
+    ...CommonStepFields,
+    type: z.literal('encrypt'),
+    config: EncryptConfigSchema.default({}),
+  }),
+  z.object({
+    ...CommonStepFields,
+    type: z.literal('version-backup'),
+    config: VersionBackupConfigSchema.default({}),
+  }),
+  z.object({
+    ...CommonStepFields,
+    type: z.literal('email'),
+    config: EmailConfigSchema.default({}),
+  }),
+]);
+
+/** Inferred TypeScript type for a validated workflow step. */
+export type WorkflowStep = z.infer<typeof WorkflowStepSchema>;

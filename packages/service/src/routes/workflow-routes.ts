@@ -6,31 +6,7 @@
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
-import { TriggerSchema } from '@syncvault/core';
-
-// ---------------------------------------------------------------------------
-// Schemas
-// ---------------------------------------------------------------------------
-
-const WorkflowStepSchema = z.object({
-  id: z.string(),
-  type: z.enum([
-    'source',
-    'copy',
-    'move',
-    'delete',
-    'delete-condition',
-    'pack',
-    'compare',
-    'filter',
-    'wait',
-    'email',
-    'destination',
-  ]),
-  config: z.record(z.string(), z.unknown()).default({}),
-  retryCount: z.number().int().min(0).max(10).default(0),
-  retryDelayMs: z.number().int().min(0).default(5000),
-});
+import { TriggerSchema, WorkflowStepSchema } from '@syncvault/core';
 
 const WorkflowEdgeSchema = z.object({
   id: z.string(),

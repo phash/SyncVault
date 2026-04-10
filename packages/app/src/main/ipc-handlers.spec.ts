@@ -2,7 +2,7 @@
 // SyncVault — ipc-handlers tests
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('electron', () => ({
   ipcMain: {
@@ -15,6 +15,7 @@ vi.mock('electron', () => ({
   },
   shell: {
     openExternal: vi.fn().mockResolvedValue(undefined),
+    openPath: vi.fn().mockResolvedValue(''),
   },
   dialog: {
     showOpenDialog: vi.fn().mockResolvedValue({ canceled: false, filePaths: ['/selected/path'] }),
@@ -24,7 +25,16 @@ vi.mock('electron', () => ({
 vi.mock('./auto-updater.js', () => ({
   getUpdateStatus: vi.fn().mockReturnValue({ kind: 'idle' }),
   triggerUpdateCheck: vi.fn().mockResolvedValue(undefined),
+  triggerUpdateDownload: vi.fn().mockResolvedValue(undefined),
   triggerInstall: vi.fn(),
+}));
+
+vi.mock('./auth-state.js', () => ({
+  getEmbeddedAuthToken: vi.fn().mockReturnValue('test-token'),
+}));
+
+vi.mock('./service-state.js', () => ({
+  waitForService: vi.fn().mockResolvedValue({ success: true }),
 }));
 
 // ---------------------------------------------------------------------------
@@ -41,7 +51,6 @@ const mockWindow = {
 
 const mockServiceManager = {
   checkStatus: vi.fn(),
-  getAuthToken: vi.fn(),
 };
 
 /** Return the callback registered for the given IPC channel. */
@@ -61,14 +70,13 @@ describe('registerIpcHandlers', () => {
     vi.clearAllMocks();
     mockWindow.isMaximized.mockReturnValue(false);
     mockServiceManager.checkStatus.mockResolvedValue('running');
-    mockServiceManager.getAuthToken.mockReturnValue('test-token');
   });
 
-  it('registers all 13 IPC channels', async () => {
+  it('registers all 16 IPC channels', async () => {
     const { ipcMain } = await import('electron');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
     registerIpcHandlers(mockWindow as never, mockServiceManager as never);
-    expect(ipcMain.handle).toHaveBeenCalledTimes(13);
+    expect(ipcMain.handle).toHaveBeenCalledTimes(16);
   });
 
   it('window:minimize calls mainWindow.minimize', async () => {
@@ -135,11 +143,92 @@ describe('registerIpcHandlers', () => {
     expect(result).toBe('test-token');
   });
 
+  describe('service:waitReady', () => {
+    it('returns the waitForService() result', async () => {
+      const { waitForService } = await import('./service-state.js');
+      vi.mocked(waitForService).mockResolvedValue({ success: true });
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+      const result = await (await getHandler('service:waitReady'))();
+      expect(result).toEqual({ success: true });
+      expect(waitForService).toHaveBeenCalled();
+    });
+
+    it('propagates failure result from waitForService()', async () => {
+      const { waitForService } = await import('./service-state.js');
+      vi.mocked(waitForService).mockResolvedValue({ success: false, error: 'port in use' });
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+      const result = await (await getHandler('service:waitReady'))();
+      expect(result).toEqual({ success: false, error: 'port in use' });
+    });
+  });
+
   it('app:version returns the application version', async () => {
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
     registerIpcHandlers(mockWindow as never, mockServiceManager as never);
     const result = await (await getHandler('app:version'))();
     expect(result).toBe('1.0.0');
+  });
+
+  it('app:getDocsPath returns file:// URL in .asar.unpacked when packaged', async () => {
+    const { app } = await import('electron');
+    vi.mocked(app.getAppPath).mockReturnValue('C:/Program Files/SyncVault/resources/app.asar');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    const result = (await (await getHandler('app:getDocsPath'))()) as string;
+    expect(result).toContain('app.asar.unpacked');
+    expect(result).toMatch(/^file:\/\//);
+    expect(result).toContain('docs/manual/index.html');
+  });
+
+  it('app:getDocsPath returns file:// URL in app dir when unpackaged (dev mode)', async () => {
+    const { app } = await import('electron');
+    vi.mocked(app.getAppPath).mockReturnValue('E:/claude/fileSync/packages/app');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    const result = (await (await getHandler('app:getDocsPath'))()) as string;
+    expect(result).not.toContain('app.asar');
+    expect(result).toMatch(/^file:\/\//);
+    expect(result).toContain('docs/manual/index.html');
+  });
+
+  describe('app:openDocs', () => {
+    it('opens the manual via shell.openPath and returns success', async () => {
+      const { app, shell } = await import('electron');
+      vi.mocked(app.getAppPath).mockReturnValue('C:/Program Files/SyncVault/resources/app.asar');
+      vi.mocked(shell.openPath).mockResolvedValue('');
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+      const result = (await (
+        await getHandler('app:openDocs')
+      )()) as {
+        success: boolean;
+        error?: string;
+      };
+      expect(result.success).toBe(true);
+      // Path is passed as a filesystem path (not file:// URL) to shell.openPath
+      expect(vi.mocked(shell.openPath)).toHaveBeenCalledWith(
+        expect.stringContaining('app.asar.unpacked'),
+      );
+      expect(vi.mocked(shell.openPath)).toHaveBeenCalledWith(expect.stringContaining('docs'));
+    });
+
+    it('returns { success: false, error } when shell.openPath fails', async () => {
+      const { app, shell } = await import('electron');
+      vi.mocked(app.getAppPath).mockReturnValue('C:/Program Files/SyncVault/resources/app.asar');
+      vi.mocked(shell.openPath).mockResolvedValue('No application associated with .html');
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+      const result = (await (
+        await getHandler('app:openDocs')
+      )()) as {
+        success: boolean;
+        error?: string;
+      };
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('No application');
+    });
   });
 
   it('update:getStatus calls getUpdateStatus', async () => {
@@ -162,6 +251,18 @@ describe('registerIpcHandlers', () => {
     expect(triggerUpdateCheck).toHaveBeenCalled();
   });
 
+  describe('update:download', () => {
+    it('calls triggerUpdateDownload from auto-updater', async () => {
+      const { triggerUpdateDownload } = await import('./auto-updater.js');
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+      await (
+        await getHandler('update:download')
+      )();
+      expect(triggerUpdateDownload).toHaveBeenCalled();
+    });
+  });
+
   it('update:install calls triggerInstall', async () => {
     const { triggerInstall } = await import('./auto-updater.js');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
@@ -173,16 +274,96 @@ describe('registerIpcHandlers', () => {
   });
 });
 
+describe('shell:openExternal allowlist', () => {
+  let consoleWarnSpy: { mockRestore: () => void; mock: any };
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    consoleWarnSpy.mockRestore();
+  });
+
+  it('allows https URLs', async () => {
+    const { shell } = await import('electron');
+    const spy = vi.spyOn(shell, 'openExternal').mockResolvedValue();
+    await (
+      await getHandler('shell:openExternal')
+    )(undefined, 'https://github.com/phash/SyncVault');
+    expect(spy).toHaveBeenCalledWith('https://github.com/phash/SyncVault');
+  });
+
+  it('allows http URLs', async () => {
+    const { shell } = await import('electron');
+    const spy = vi.spyOn(shell, 'openExternal').mockResolvedValue();
+    await (
+      await getHandler('shell:openExternal')
+    )(undefined, 'http://example.com/');
+    expect(spy).toHaveBeenCalledWith('http://example.com/');
+  });
+
+  it('allows mailto URLs', async () => {
+    const { shell } = await import('electron');
+    const spy = vi.spyOn(shell, 'openExternal').mockResolvedValue();
+    await (
+      await getHandler('shell:openExternal')
+    )(undefined, 'mailto:contact@example.com');
+    expect(spy).toHaveBeenCalledWith('mailto:contact@example.com');
+  });
+
+  it('blocks file:// URLs', async () => {
+    const { shell } = await import('electron');
+    const spy = vi.spyOn(shell, 'openExternal').mockResolvedValue();
+    await (
+      await getHandler('shell:openExternal')
+    )(undefined, 'file:///C:/Users/victim/evil.exe');
+    expect(spy).not.toHaveBeenCalled();
+    expect(consoleWarnSpy).toHaveBeenCalledWith(expect.stringContaining('disallowed scheme'));
+  });
+
+  it('blocks javascript: URLs', async () => {
+    const { shell } = await import('electron');
+    const spy = vi.spyOn(shell, 'openExternal').mockResolvedValue();
+    await (
+      await getHandler('shell:openExternal')
+    )(undefined, 'javascript:alert(1)');
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('blocks ms-settings: URLs', async () => {
+    const { shell } = await import('electron');
+    const spy = vi.spyOn(shell, 'openExternal').mockResolvedValue();
+    await (
+      await getHandler('shell:openExternal')
+    )(undefined, 'ms-settings:privacy');
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('blocks invalid URLs', async () => {
+    const { shell } = await import('electron');
+    const spy = vi.spyOn(shell, 'openExternal').mockResolvedValue();
+    await (
+      await getHandler('shell:openExternal')
+    )(undefined, 'not a url at all');
+    expect(spy).not.toHaveBeenCalled();
+    expect(consoleWarnSpy).toHaveBeenCalledWith(expect.stringContaining('invalid URL'));
+  });
+});
+
 describe('removeIpcHandlers', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it('removes all 13 IPC channels', async () => {
+  it('removes all 16 IPC channels', async () => {
     const { ipcMain } = await import('electron');
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(13);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(16);
   });
 
   it('removes each expected channel', async () => {
@@ -197,11 +378,14 @@ describe('removeIpcHandlers', () => {
       'window:isMaximized',
       'service:status',
       'service:authToken',
+      'service:waitReady',
       'app:version',
       'app:getDocsPath',
+      'app:openDocs',
       'shell:openExternal',
       'update:getStatus',
       'update:check',
+      'update:download',
       'update:install',
       'dialog:openDirectory',
     ];

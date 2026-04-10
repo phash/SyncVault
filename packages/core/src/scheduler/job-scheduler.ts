@@ -6,7 +6,14 @@ import { EventEmitter } from 'node:events';
 import cron from 'node-cron';
 import { watch, type FSWatcher } from 'chokidar';
 import { TriggerType } from '../models/types.js';
-import type { Job, Trigger, RunStatus } from '../models/types.js';
+import type {
+  Job,
+  ScheduleTrigger,
+  FileWatcherTrigger,
+  FileAddedTrigger,
+  FileDeletedTrigger,
+  RunStatus,
+} from '../models/types.js';
 
 // ── Event payload types ─────────────────────────────────────────────────────
 
@@ -174,15 +181,7 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
     }
   }
 
-  private setupCronTrigger(job: Job, trigger: Trigger): void {
-    if (!trigger.cron) {
-      this.emit('job:error', {
-        jobId: job.id,
-        error: 'Schedule trigger is missing cron expression',
-      });
-      return;
-    }
-
+  private setupCronTrigger(job: Job, trigger: ScheduleTrigger): void {
     if (!cron.validate(trigger.cron)) {
       this.emit('job:error', {
         jobId: job.id,
@@ -205,7 +204,7 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
 
   private setupFileWatcher(
     job: Job,
-    trigger: Trigger,
+    trigger: FileWatcherTrigger | FileAddedTrigger | FileDeletedTrigger,
     events: Array<'add' | 'change' | 'unlink'>,
   ): void {
     // Determine the path to watch from the job source

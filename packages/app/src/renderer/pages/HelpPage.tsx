@@ -19,7 +19,15 @@ import aiChatUrl from '../../../docs/manual/screenshots/screen-09-ai-chat.png?ur
 // Helper: Figure + Screenshot
 // ---------------------------------------------------------------------------
 
-function HelpFigure({ src, alt, caption }: { src: string; alt: string; caption: string }): React.JSX.Element {
+function HelpFigure({
+  src,
+  alt,
+  caption,
+}: {
+  src: string;
+  alt: string;
+  caption: string;
+}): React.JSX.Element {
   return (
     <figure className="sv-help-figure">
       <img src={src} alt={alt} />
@@ -36,8 +44,11 @@ export function HelpPage(): React.JSX.Element {
   const { t } = useTranslation();
 
   const openInBrowser = useCallback(async () => {
-    const docsUrl = await window.syncvault.app.getDocsPath();
-    await window.syncvault.shell.openExternal(docsUrl);
+    // Use the dedicated app.openDocs channel — shell.openExternal is
+    // allowlist-restricted to https/http/mailto (SEC-H2), so it would
+    // reject the file:// URL of the bundled manual. The main process
+    // uses shell.openPath internally via a trusted filesystem path.
+    await window.syncvault.app.openDocs();
   }, []);
 
   const tocItems: Array<{ id: string; label: string }> = [
@@ -54,11 +65,7 @@ export function HelpPage(): React.JSX.Element {
   ];
 
   return (
-    <section
-      className="sv-page"
-      data-testid="page-help"
-      aria-labelledby="help-title"
-    >
+    <section className="sv-page" data-testid="page-help" aria-labelledby="help-title">
       {/* Page header */}
       <div className="sv-page-header">
         <div>
@@ -94,21 +101,18 @@ export function HelpPage(): React.JSX.Element {
 
         {/* Article content */}
         <article className="sv-help-article" aria-labelledby="help-title">
-
           {/* ── 1. Introduction ──────────────────────────────────────── */}
           <section id="intro">
             <h3>{t('help.sections.intro')}</h3>
             <p>
-              SyncVault is a Windows desktop application for file backup and
-              synchronization. It consists of a background Windows service that
-              performs the actual file operations and an Electron-based graphical
-              interface you are currently using.
+              SyncVault is a Windows desktop application for file backup and synchronization. It
+              consists of a background Windows service that performs the actual file operations and
+              an Electron-based graphical interface you are currently using.
             </p>
             <p>
-              Jobs define what to back up, where to store it, and when to run.
-              Each job is built from a pipeline of nodes: one or more source
-              nodes, optional transformation actions, and one or more destination
-              nodes.
+              Jobs define what to back up, where to store it, and when to run. Each job is built
+              from a pipeline of nodes: one or more source nodes, optional transformation actions,
+              and one or more destination nodes.
             </p>
           </section>
 
@@ -116,16 +120,14 @@ export function HelpPage(): React.JSX.Element {
           <section id="dashboard">
             <h3>{t('help.sections.dashboard')}</h3>
             <p>
-              The Dashboard gives you an at-a-glance overview of your backup
-              activity. The statistics strip at the top shows active jobs, the
-              last run time, and today&apos;s error count. The recent activity
-              list below it shows the five most recent job runs with their
-              outcome.
+              The Dashboard gives you an at-a-glance overview of your backup activity. The
+              statistics strip at the top shows active jobs, the last run time, and today&apos;s
+              error count. The recent activity list below it shows the five most recent job runs
+              with their outcome.
             </p>
             <p>
-              Use the <strong>Run</strong> button next to any job in the Quick
-              Run list to start it immediately without navigating to the Jobs
-              page.
+              Use the <strong>Run</strong> button next to any job in the Quick Run list to start it
+              immediately without navigating to the Jobs page.
             </p>
             <HelpFigure
               src={dashboardUrl}
@@ -138,15 +140,13 @@ export function HelpPage(): React.JSX.Element {
           <section id="jobs">
             <h3>{t('help.sections.jobs')}</h3>
             <p>
-              The Jobs page lists all configured jobs. You can filter by status
-              (All / Active / Disabled) and search by name. Each row shows the
-              job type, its enabled/disabled state, the last run time, and the
-              next scheduled trigger.
+              The Jobs page lists all configured jobs. You can filter by status (All / Active /
+              Disabled) and search by name. Each row shows the job type, its enabled/disabled state,
+              the last run time, and the next scheduled trigger.
             </p>
             <p>
-              Actions per job: <strong>Run</strong> (start immediately),{' '}
-              <strong>Edit</strong> (open in Pipeline Editor),{' '}
-              <strong>Delete</strong> (permanently remove with confirmation).
+              Actions per job: <strong>Run</strong> (start immediately), <strong>Edit</strong> (open
+              in Pipeline Editor), <strong>Delete</strong> (permanently remove with confirmation).
             </p>
             <HelpFigure
               src={jobsUrl}
@@ -161,32 +161,23 @@ export function HelpPage(): React.JSX.Element {
             <p>To create a new job, follow these steps:</p>
             <ol>
               <li>
-                Click <strong>New Job</strong> on the Jobs page (or the{' '}
-                <strong>+</strong> button in the sidebar).
+                Click <strong>New Job</strong> on the Jobs page (or the <strong>+</strong> button in
+                the sidebar).
+              </li>
+              <li>The Pipeline Editor opens. Enter a job name in the toolbar at the top.</li>
+              <li>
+                Click <strong>Add folder</strong> to add a source node and configure the source
+                path.
               </li>
               <li>
-                The Pipeline Editor opens. Enter a job name in the toolbar at
-                the top.
+                Click <strong>Add action</strong> to add a transformation step (e.g. Filter,
+                Encrypt, Pack) or a destination node (e.g. Local Folder, FTP Server).
               </li>
+              <li>Connect nodes by dragging from an output port to an input port.</li>
+              <li>Click a node to open its configuration panel and fill in the required fields.</li>
               <li>
-                Click <strong>Add folder</strong> to add a source node and
-                configure the source path.
-              </li>
-              <li>
-                Click <strong>Add action</strong> to add a transformation step
-                (e.g. Filter, Encrypt, Pack) or a destination node (e.g. Local
-                Folder, FTP Server).
-              </li>
-              <li>
-                Connect nodes by dragging from an output port to an input port.
-              </li>
-              <li>
-                Click a node to open its configuration panel and fill in the
-                required fields.
-              </li>
-              <li>
-                Click <strong>Save</strong> in the toolbar. SyncVault validates
-                the pipeline and saves the job.
+                Click <strong>Save</strong> in the toolbar. SyncVault validates the pipeline and
+                saves the job.
               </li>
             </ol>
             <HelpFigure
@@ -210,32 +201,26 @@ export function HelpPage(): React.JSX.Element {
           <section id="pipeline">
             <h3>{t('help.sections.pipeline')}</h3>
             <p>
-              The Pipeline Editor is a visual canvas where you build the data
-              flow for a job. Nodes represent operations; edges represent the
-              flow of files between them.
+              The Pipeline Editor is a visual canvas where you build the data flow for a job. Nodes
+              represent operations; edges represent the flow of files between them.
             </p>
             <h4>Node categories</h4>
             <ul>
               <li>
-                <strong>Source</strong> — where files come from (Local Folder,
-                FTP, SFTP).
+                <strong>Source</strong> — where files come from (Local Folder, FTP, SFTP).
               </li>
               <li>
-                <strong>Action</strong> — what to do with files (Filter,
-                Encrypt, Pack, Copy, Move, Compare, Sync).
+                <strong>Action</strong> — what to do with files (Filter, Encrypt, Pack, Copy, Move,
+                Compare, Sync).
               </li>
               <li>
-                <strong>Destination</strong> — where files go (Local Folder,
-                FTP, SFTP).
+                <strong>Destination</strong> — where files go (Local Folder, FTP, SFTP).
               </li>
             </ul>
             <h4>Validation rules</h4>
             <ul>
               <li>Every pipeline must have at least one source node.</li>
-              <li>
-                Every pipeline must have at least one destination or terminal
-                action node.
-              </li>
+              <li>Every pipeline must have at least one destination or terminal action node.</li>
               <li>All nodes must be connected.</li>
               <li>All nodes must be fully configured.</li>
             </ul>
@@ -245,14 +230,12 @@ export function HelpPage(): React.JSX.Element {
           <section id="logs">
             <h3>{t('help.sections.logs')}</h3>
             <p>
-              The History page records every job run. Each entry shows the job
-              name, status, start and end times, and file statistics (scanned,
-              copied, deleted, skipped).
+              The History page records every job run. Each entry shows the job name, status, start
+              and end times, and file statistics (scanned, copied, deleted, skipped).
             </p>
             <p>
-              Click a run row to expand its detailed log entries. You can filter
-              runs by job, status, or date range, and export the current view as
-              a CSV file.
+              Click a run row to expand its detailed log entries. You can filter runs by job,
+              status, or date range, and export the current view as a CSV file.
             </p>
             <HelpFigure
               src={logsUrl}
@@ -265,24 +248,23 @@ export function HelpPage(): React.JSX.Element {
           <section id="settings">
             <h3>{t('help.sections.settings')}</h3>
             <p>
-              The Settings page is divided into four tabs: General, Service,
-              Notifications, and About.
+              The Settings page is divided into four tabs: General, Service, Notifications, and
+              About.
             </p>
             <ul>
               <li>
                 <strong>General</strong> — language and theme selection.
               </li>
               <li>
-                <strong>Service</strong> — start, stop, and restart the Windows
-                background service; enable autostart on boot.
+                <strong>Service</strong> — start, stop, and restart the Windows background service;
+                enable autostart on boot.
               </li>
               <li>
-                <strong>Notifications</strong> — configure desktop toast
-                notifications and email reports (SMTP settings).
+                <strong>Notifications</strong> — configure desktop toast notifications and email
+                reports (SMTP settings).
               </li>
               <li>
-                <strong>About</strong> — version, license, and source code
-                links.
+                <strong>About</strong> — version, license, and source code links.
               </li>
             </ul>
             <HelpFigure
@@ -296,14 +278,13 @@ export function HelpPage(): React.JSX.Element {
           <section id="photo-sync">
             <h3>{t('help.sections.photoSync')}</h3>
             <p>
-              Photo Sync reads EXIF metadata from your photos and organises them
-              into dated folder structures. Configure a source directory, an
-              optional destination directory, and a pattern such as{' '}
-              <code>{'{year}/{month}/{filename}'}</code>.
+              Photo Sync reads EXIF metadata from your photos and organises them into dated folder
+              structures. Configure a source directory, an optional destination directory, and a
+              pattern such as <code>{'{year}/{month}/{filename}'}</code>.
             </p>
             <p>
-              Click <strong>Scan</strong> to preview moves, duplicates, and
-              files without EXIF data before committing.
+              Click <strong>Scan</strong> to preview moves, duplicates, and files without EXIF data
+              before committing.
             </p>
             <HelpFigure
               src={photoSyncUrl}
@@ -316,16 +297,14 @@ export function HelpPage(): React.JSX.Element {
           <section id="ai-assistant">
             <h3>{t('help.sections.aiAssistant')}</h3>
             <p>
-              The AI Job Assistant lets you describe a backup task in plain
-              language and have SyncVault create the job automatically. It
-              supports multiple backends: Anthropic API, Ollama (local), and
-              custom OpenAI-compatible endpoints.
+              The AI Job Assistant lets you describe a backup task in plain language and have
+              SyncVault create the job automatically. It supports multiple backends: Anthropic API,
+              Ollama (local), and custom OpenAI-compatible endpoints.
             </p>
             <p>
-              Configure the backend in <strong>Settings → AI</strong>, then open
-              the assistant from the chat icon in the Jobs page or Dashboard.
-              Type your request (e.g. &ldquo;Back up my Documents folder to
-              D:\Backup every night at 2 am&rdquo;) and the assistant will
+              Configure the backend in <strong>Settings → AI</strong>, then open the assistant from
+              the chat icon in the Jobs page or Dashboard. Type your request (e.g. &ldquo;Back up my
+              Documents folder to D:\Backup every night at 2 am&rdquo;) and the assistant will
               propose a job configuration for review.
             </p>
             <HelpFigure
@@ -347,45 +326,62 @@ export function HelpPage(): React.JSX.Element {
               </thead>
               <tbody>
                 <tr>
-                  <td><kbd>Alt</kbd> + <kbd>1</kbd></td>
+                  <td>
+                    <kbd>Alt</kbd> + <kbd>1</kbd>
+                  </td>
                   <td>Go to Dashboard</td>
                 </tr>
                 <tr>
-                  <td><kbd>Alt</kbd> + <kbd>2</kbd></td>
+                  <td>
+                    <kbd>Alt</kbd> + <kbd>2</kbd>
+                  </td>
                   <td>Go to Jobs</td>
                 </tr>
                 <tr>
-                  <td><kbd>Alt</kbd> + <kbd>3</kbd></td>
+                  <td>
+                    <kbd>Alt</kbd> + <kbd>3</kbd>
+                  </td>
                   <td>Go to History</td>
                 </tr>
                 <tr>
-                  <td><kbd>Alt</kbd> + <kbd>4</kbd></td>
+                  <td>
+                    <kbd>Alt</kbd> + <kbd>4</kbd>
+                  </td>
                   <td>Go to Settings</td>
                 </tr>
                 <tr>
-                  <td><kbd>?</kbd> or <kbd>F1</kbd></td>
+                  <td>
+                    <kbd>?</kbd> or <kbd>F1</kbd>
+                  </td>
                   <td>Open this help page</td>
                 </tr>
                 <tr>
-                  <td><kbd>Escape</kbd></td>
+                  <td>
+                    <kbd>Escape</kbd>
+                  </td>
                   <td>Close panel / cancel action</td>
                 </tr>
                 <tr>
-                  <td><kbd>Ctrl</kbd> + <kbd>S</kbd></td>
+                  <td>
+                    <kbd>Ctrl</kbd> + <kbd>S</kbd>
+                  </td>
                   <td>Save (Pipeline Editor)</td>
                 </tr>
                 <tr>
-                  <td><kbd>Delete</kbd></td>
+                  <td>
+                    <kbd>Delete</kbd>
+                  </td>
                   <td>Delete selected node (Pipeline Editor)</td>
                 </tr>
                 <tr>
-                  <td><kbd>Ctrl</kbd> + <kbd>Z</kbd></td>
+                  <td>
+                    <kbd>Ctrl</kbd> + <kbd>Z</kbd>
+                  </td>
                   <td>Undo last pipeline change</td>
                 </tr>
               </tbody>
             </table>
           </section>
-
         </article>
       </div>
     </section>

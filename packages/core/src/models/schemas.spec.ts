@@ -1,11 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import {
-  JobType,
-  TriggerType,
-  RunStatus,
-  LogLevel,
-  ConflictStrategy,
-} from './types.js';
+import { JobType, TriggerType, RunStatus, LogLevel, ConflictStrategy } from './types.js';
 import {
   JobTypeSchema,
   TriggerTypeSchema,
@@ -222,7 +216,10 @@ describe('Location Schemas', () => {
     });
 
     it('accepts SFTP location with privateKey', () => {
-      expectSuccess(SftpLocationSchema, { ...validSftp, privateKey: '-----BEGIN RSA PRIVATE KEY-----' });
+      expectSuccess(SftpLocationSchema, {
+        ...validSftp,
+        privateKey: '-----BEGIN RSA PRIVATE KEY-----',
+      });
     });
 
     it('accepts SFTP location with both password and privateKey', () => {
@@ -299,11 +296,9 @@ describe('Location Schemas', () => {
 // ── Trigger Schema ─────────────────────────────────────────────────────────
 
 describe('TriggerSchema', () => {
-  it('accepts a trigger with only type', () => {
+  it('accepts a manual trigger with only type', () => {
     const result = TriggerSchema.parse({ type: TriggerType.Manual });
     expect(result.type).toBe('manual');
-    expect(result.cron).toBeUndefined();
-    expect(result.debounceMs).toBeUndefined();
   });
 
   it('accepts a schedule trigger with cron', () => {
@@ -311,7 +306,13 @@ describe('TriggerSchema', () => {
       type: TriggerType.Schedule,
       cron: '0 */6 * * *',
     });
-    expect(result.cron).toBe('0 */6 * * *');
+    if (result.type === TriggerType.Schedule) {
+      expect(result.cron).toBe('0 */6 * * *');
+    }
+  });
+
+  it('rejects a schedule trigger without cron', () => {
+    expectFailure(TriggerSchema, { type: TriggerType.Schedule });
   });
 
   it('accepts a file-watcher trigger with debounceMs', () => {
@@ -319,7 +320,9 @@ describe('TriggerSchema', () => {
       type: TriggerType.FileWatcher,
       debounceMs: 500,
     });
-    expect(result.debounceMs).toBe(500);
+    if (result.type === TriggerType.FileWatcher) {
+      expect(result.debounceMs).toBe(500);
+    }
   });
 
   it('accepts debounceMs of 0', () => {

@@ -1,18 +1,27 @@
 import { app, BrowserWindow, dialog, nativeImage } from 'electron';
 import path from 'node:path';
 import { appendFileSync } from 'node:fs';
+import type { FastifyInstance } from 'fastify';
+import type { Repositories } from '@syncvault/service';
+import type { SyncEngineService } from '@syncvault/service';
 import { ServiceManager } from './service-manager.js';
 import { TrayManager } from './tray-manager.js';
 import { registerIpcHandlers, removeIpcHandlers } from './ipc-handlers.js';
 import { setupAutoUpdater } from './auto-updater.js';
 import { setupDeepLinks } from './deep-links.js';
+import { setEmbeddedAuthToken, getEmbeddedAuthToken } from './auth-state.js';
+import { setServiceReadyPromise } from './service-state.js';
+
+type EmbeddedFastify = FastifyInstance & {
+  repos: Repositories;
+  syncEngine: SyncEngineService;
+};
 
 let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-let embeddedServer: any = null;
+let embeddedServer: EmbeddedFastify | null = null;
 
-const serviceManager = new ServiceManager();
+const serviceManager = new ServiceManager('http://localhost:7432', getEmbeddedAuthToken);
 const trayManager = new TrayManager();
 
 function logServiceError(message: string, err: unknown): void {
@@ -28,14 +37,26 @@ function logServiceError(message: string, err: unknown): void {
 
 async function startEmbeddedService(): Promise<{ success: boolean; error?: string }> {
   if (process.env['NODE_ENV'] === 'development') return { success: true };
+  // Playwright e2e mode: tests use a renderer-side fetch mock. Skipping the
+  // real Fastify server avoids port conflicts AND prevents teardown hangs
+  // caused by the service's long-lived scheduler + file-watcher event loops.
+  if (process.env['SYNCVAULT_E2E'] === '1') return { success: true };
   try {
     const { createServer } = await import('@syncvault/service');
     const dbPath = path.join(app.getPath('userData'), 'syncvault.db');
     const logDir = path.join(app.getPath('userData'), 'logs');
-    embeddedServer = await createServer({ dbPath, enableAuth: false, logger: false, logDir });
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
+    embeddedServer = (await createServer({
+      dbPath,
+      logger: false,
+      logDir,
+      enableDocs: false,
+    })) as EmbeddedFastify;
     await embeddedServer.listen({ port: 7432, host: '127.0.0.1' });
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
+    const token = embeddedServer.repos.settings.get('auth_token');
+    if (!token) {
+      throw new Error('Embedded service did not generate an auth token');
+    }
+    setEmbeddedAuthToken(token);
     embeddedServer.syncEngine.start();
     return { success: true };
   } catch (err) {
@@ -63,6 +84,17 @@ async function startEmbeddedService(): Promise<{ success: boolean; error?: strin
     console.error('Failed to start embedded service:', err);
     return { success: false, error: errorMsg };
   }
+}
+
+/**
+ * Starts the embedded service and caches the promise in service-state.ts so
+ * the `service:waitReady` IPC handler can await it. Calling this multiple
+ * times is safe — the promise is only created once.
+ */
+function startEmbeddedServiceAsync(): Promise<{ success: boolean; error?: string }> {
+  const p = startEmbeddedService();
+  setServiceReadyPromise(p);
+  return p;
 }
 
 function createWindow(): void {
@@ -156,16 +188,28 @@ if (!gotLock) {
     }
   });
 
-  void app.whenReady().then(async () => {
-    const result = await startEmbeddedService();
+  void app.whenReady().then(() => {
+    // Start service in parallel — do NOT await here so the window opens
+    // immediately and the splash screen is visible while the service starts.
+    void startEmbeddedServiceAsync()
+      .then((result) => {
+        if (!result.success) {
+          dialog.showErrorBox(
+            'SyncVault — Service-Fehler',
+            `Der eingebettete Service konnte nicht gestartet werden.\n\n${result.error ?? 'Unbekannter Fehler'}\n\nDetails: ${app.getPath('userData')}\\service-error.log`,
+          );
+        }
+      })
+      .catch((err) => {
+        // Defensive: startEmbeddedService() already wraps everything in
+        // try/catch, but dialog.showErrorBox can throw in headless contexts.
+        // Swallowing an unhandled rejection in the main process is bad, so
+        // persist the error to the service-error.log for diagnostics.
+        logServiceError('Unhandled error in service startup chain', err);
+      });
 
-    if (!result.success) {
-      dialog.showErrorBox(
-        'SyncVault — Service-Fehler',
-        `Der eingebettete Service konnte nicht gestartet werden.\n\n${result.error ?? 'Unbekannter Fehler'}\n\nDetails: ${app.getPath('userData')}\\service-error.log\n\nDie App wird trotzdem geöffnet. Der Service kann ggf. manuell gestartet werden.`,
-      );
-    }
-
+    // Open the window immediately — the splash screen is shown by inline HTML
+    // and remains visible until the renderer's bootstrap() awaits service readiness.
     createWindow();
 
     app.on('activate', () => {
@@ -191,7 +235,6 @@ app.on('before-quit', () => {
   serviceManager.disconnect();
   trayManager.destroy();
   if (embeddedServer) {
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
     void embeddedServer.close();
   }
 });

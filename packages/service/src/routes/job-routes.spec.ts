@@ -302,3 +302,29 @@ describe('Job Routes', () => {
     });
   });
 });
+
+// ── Auth enforcement ─────────────────────────────────────────────────────────
+
+describe('auth enforcement', () => {
+  it('returns 401 on /api/jobs when auth is enabled and no token is sent', async () => {
+    const { createServer } = await import('../server.js');
+    const server = await createServer({ dbPath: ':memory:', enableAuth: true, logger: false });
+    const response = await server.inject({ method: 'GET', url: '/api/jobs' });
+    expect(response.statusCode).toBe(401);
+    await server.close();
+  });
+
+  it('returns 200 on /api/jobs when a valid Bearer token is provided', async () => {
+    const { createServer } = await import('../server.js');
+    const server = await createServer({ dbPath: ':memory:', enableAuth: true, logger: false });
+    const token = server.repos.settings.get('auth_token');
+    expect(token).toBeTruthy();
+    const response = await server.inject({
+      method: 'GET',
+      url: '/api/jobs',
+      headers: { Authorization: `Bearer ${token ?? ''}` },
+    });
+    expect(response.statusCode).toBe(200);
+    await server.close();
+  });
+});

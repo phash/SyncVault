@@ -3,6 +3,7 @@ import { mkdtemp, rm, mkdir, writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { LocalFsAdapter } from './local-fs-adapter.js';
+import { PathNotAllowedError, PathTraversalError } from '../models/file-path-policy.js';
 
 describe('LocalFsAdapter', () => {
   let adapter: LocalFsAdapter;
@@ -218,6 +219,38 @@ describe('LocalFsAdapter', () => {
 
     it('should return false for a non-existent path', async () => {
       expect(await adapter.exists(join(tempDir, 'nope'))).toBe(false);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // allowedRoots enforcement
+  // ---------------------------------------------------------------------------
+  describe('allowedRoots enforcement', () => {
+    it('allows read() on a file inside the specified root', async () => {
+      const restrictedAdapter = new LocalFsAdapter([tempDir]);
+      const filePath = await createFile('allowed-file.txt', 'hello');
+      const result = await restrictedAdapter.read(filePath);
+      expect(result.toString('utf-8')).toBe('hello');
+    });
+
+    it('throws PathNotAllowedError for read() on a file outside the specified root', async () => {
+      const otherDir = await mkdtemp(join(tmpdir(), 'other-'));
+      const restrictedAdapter = new LocalFsAdapter([tempDir]);
+      try {
+        await expect(restrictedAdapter.read(join(otherDir, 'file.txt'))).rejects.toThrow(
+          PathNotAllowedError,
+        );
+      } finally {
+        await rm(otherDir, { recursive: true, force: true });
+      }
+    });
+
+    it('rejects UNC paths even when allowedRoots is undefined', async () => {
+      const openAdapter = new LocalFsAdapter(undefined);
+      // UNC path must be rejected by structural check regardless of allowedRoots
+      await expect(openAdapter.read('\\\\server\\share\\file.txt')).rejects.toThrow(
+        PathTraversalError,
+      );
     });
   });
 });

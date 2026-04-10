@@ -55,6 +55,17 @@ describe('Run Routes', () => {
       expect(res.statusCode).toBe(400);
     });
 
+    it('should clamp limit to 200 when an excessively large value is requested', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/runs?limit=10000000',
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = res.json<{ pagination: { limit: number; offset: number } }>();
+      expect(body.pagination.limit).toBe(200);
+    });
+
     it('should return runs after triggering a job', async () => {
       // Create a job
       const createRes = await app.inject({
