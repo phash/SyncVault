@@ -72,6 +72,13 @@ npm run format           # Prettier format all files
 npm run format:check     # Prettier check formatting
 npm run check:bundle-size  # Gzip budget check against scripts/check-bundle-size.mjs
 
+# Local CI (mirrors the disabled GitHub workflows — see scripts/ci/README.md)
+npm run ci:local           # Full suite: ci + security + e2e (~5 min)
+npm run ci:local:fast      # Skip build + e2e, inner loop (~1 min)
+npm run ci:local:ci        # typecheck + lint + vitest + build + bundle-size
+npm run ci:local:security  # npm audit + (optional) semgrep + eslint-security
+npm run ci:local:e2e       # Playwright e2e (53 Electron tests)
+
 # Playwright e2e (from packages/app)
 cd packages/app
 npm run e2e              # Run all 53 Electron e2e tests
@@ -101,6 +108,20 @@ cd packages/app && CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist
 
 Output: `packages/app/dist/installer/SyncVault Setup 0.2.0.exe` (~109 MB) +
 `SyncVault-Portable-0.2.0.exe`. Full runbook at `planung/audit-v0.1.9/CODE-SIGNING.md`.
+
+## CI — local-first
+
+The GitHub Actions workflows under `.github/workflows/` are **intentionally
+disabled** (`gh workflow list --all` shows `disabled_manually`). Do not
+re-enable them without asking — they had been silently red on master for
+weeks due to an ABI / libsecret drift that we chose to sidestep by moving
+the gate local.
+
+The authoritative pre-merge / pre-release gate is now `npm run ci:local`,
+which runs the exact same checks the YAMLs described. See
+`scripts/ci/README.md` for the full reference and `scripts/ci/*.sh` for
+the implementations. The bundled `all.sh` prints a per-job and final
+summary; exit code is 0 iff every non-optional step passed.
 
 ## Spec Documents
 

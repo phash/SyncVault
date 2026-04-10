@@ -25,7 +25,12 @@
     "prepare": "husky",
     "dist": "npm run build && npm run dist -w packages/app",
     "storybook": "npm run storybook -w packages/app",
-    "check:bundle-size": "node scripts/check-bundle-size.mjs"
+    "check:bundle-size": "node scripts/check-bundle-size.mjs",
+    "ci:local": "bash scripts/ci/all.sh",
+    "ci:local:ci": "bash scripts/ci/ci.sh",
+    "ci:local:e2e": "bash scripts/ci/e2e.sh",
+    "ci:local:security": "bash scripts/ci/security.sh",
+    "ci:local:fast": "CI_FAST=1 bash scripts/ci/all.sh"
   },
   "engines": {
     "node": ">=22.12.0"
