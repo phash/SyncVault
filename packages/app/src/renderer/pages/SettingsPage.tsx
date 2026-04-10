@@ -1162,6 +1162,27 @@ export function SettingsPage(): React.JSX.Element {
                 <dd>UNLICENSED</dd>
               </div>
             </dl>
+
+            {/* Buy Me A Coffee support block — opens via shell.openExternal
+                (https: allowlisted) instead of loading the official CDN widget,
+                which would be blocked by the renderer CSP script-src 'self'. */}
+            <div className="sv-bmc-support">
+              <h4 className="sv-bmc-support__heading">{t('settings.supportHeading')}</h4>
+              <p className="sv-bmc-support__description">{t('settings.supportDescription')}</p>
+              <button
+                type="button"
+                className="sv-bmc-btn"
+                aria-label={t('settings.supportButtonAria')}
+                onClick={() => {
+                  void window.syncvault?.shell?.openExternal('https://buymeacoffee.com/phash');
+                }}
+              >
+                <span className="sv-bmc-btn__emoji" aria-hidden="true">
+                  ☕
+                </span>
+                <span className="sv-bmc-btn__label">{t('settings.supportButtonLabel')}</span>
+              </button>
+            </div>
           </div>
         )}
       </Tabs>
