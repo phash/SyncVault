@@ -14,7 +14,12 @@ appId: com.syncvault.app
 productName: SyncVault
 electronVersion: '40.6.1'
 copyright: 'Copyright (c) 2026 SyncVault Contributors'
-asar: false
+asar: true
+asarUnpack:
+  - 'node_modules/better-sqlite3/build/Release/*.node'
+  - 'node_modules/cpu-features/build/Release/*.node'
+  - 'node_modules/@syncvault/core/dist/**/*.node'
+  - 'docs/manual/**/*'
 npmRebuild: false
 
 # Output directory for built installers
