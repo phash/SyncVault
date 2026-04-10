@@ -161,6 +161,7 @@ export function UpdatePage(): React.JSX.Element {
 
   const [status, setStatus] = useState<UpdateStatus>({ kind: 'idle' });
   const [currentVersion, setCurrentVersion] = useState<string>('');
+  const [dismissed, setDismissed] = useState<boolean>(false);
 
   // -- Initialise & event wiring ------------------------------------------
 
@@ -181,6 +182,7 @@ export function UpdatePage(): React.JSX.Element {
     const onAvailable = (...args: unknown[]): void => {
       const info = args[0] as { version: string; releaseDate: string };
       setStatus({ kind: 'available', version: info.version, releaseDate: info.releaseDate });
+      setDismissed(false);
     };
 
     const onProgress = (...args: unknown[]): void => {
@@ -238,6 +240,15 @@ export function UpdatePage(): React.JSX.Element {
   const handleInstall = useCallback((): void => {
     void window.syncvault?.update?.installAndRestart();
   }, []);
+
+  const handleDownload = useCallback(async (): Promise<void> => {
+    setDismissed(false);
+    try {
+      await window.syncvault?.update?.downloadUpdate();
+    } catch {
+      setStatus({ kind: 'error', message: t('update.checkError') });
+    }
+  }, [t]);
 
   // -- Render -------------------------------------------------------------
 
@@ -340,16 +351,16 @@ export function UpdatePage(): React.JSX.Element {
           </div>
         )}
 
-        {status.kind === 'available' && (
+        {status.kind === 'available' && !dismissed && (
           <div className="sv-update-status-content">
             <div className="sv-update-status-icon sv-update-status-icon--info">
               <IconDownload />
             </div>
             <div className="sv-update-status-body">
-              <p className="sv-update-status-title">
-                {t('update.available', { version: status.version })}
+              <p className="sv-update-status-title">{t('update.available.title')}</p>
+              <p className="sv-update-status-desc">
+                {t('update.available.version', { version: status.version })}
               </p>
-              <p className="sv-update-status-desc">{t('update.downloadingDesc')}</p>
               {status.releaseDate && (
                 <p className="sv-update-status-meta">
                   {t('update.releaseDate', {
@@ -357,6 +368,33 @@ export function UpdatePage(): React.JSX.Element {
                   })}
                 </p>
               )}
+            </div>
+            <div className="sv-btn-group">
+              <button
+                type="button"
+                className="sv-btn sv-btn--ghost"
+                onClick={() =>
+                  void window.syncvault?.shell?.openExternal(
+                    `https://github.com/phash/SyncVault/releases/tag/v${status.version}`,
+                  )
+                }
+              >
+                {t('update.available.releaseNotes')}
+              </button>
+              <button
+                type="button"
+                className="sv-btn sv-btn--primary"
+                onClick={() => void handleDownload()}
+              >
+                {t('update.available.downloadButton')}
+              </button>
+              <button
+                type="button"
+                className="sv-btn sv-btn--secondary"
+                onClick={() => setDismissed(true)}
+              >
+                {t('update.available.later')}
+              </button>
             </div>
           </div>
         )}

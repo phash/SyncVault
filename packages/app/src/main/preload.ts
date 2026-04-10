@@ -38,6 +38,7 @@ contextBridge.exposeInMainWorld('syncvault', {
   update: {
     getStatus: () => ipcRenderer.invoke('update:getStatus'),
     checkForUpdates: (): Promise<void> => ipcRenderer.invoke('update:check'),
+    downloadUpdate: (): Promise<void> => ipcRenderer.invoke('update:download'),
     installAndRestart: (): Promise<void> => ipcRenderer.invoke('update:install'),
   },
 

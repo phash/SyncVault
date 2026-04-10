@@ -24,6 +24,7 @@ vi.mock('electron', () => ({
 vi.mock('./auto-updater.js', () => ({
   getUpdateStatus: vi.fn().mockReturnValue({ kind: 'idle' }),
   triggerUpdateCheck: vi.fn().mockResolvedValue(undefined),
+  triggerUpdateDownload: vi.fn().mockResolvedValue(undefined),
   triggerInstall: vi.fn(),
 }));
 
@@ -70,11 +71,11 @@ describe('registerIpcHandlers', () => {
     mockServiceManager.checkStatus.mockResolvedValue('running');
   });
 
-  it('registers all 14 IPC channels', async () => {
+  it('registers all 15 IPC channels', async () => {
     const { ipcMain } = await import('electron');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
     registerIpcHandlers(mockWindow as never, mockServiceManager as never);
-    expect(ipcMain.handle).toHaveBeenCalledTimes(14);
+    expect(ipcMain.handle).toHaveBeenCalledTimes(15);
   });
 
   it('window:minimize calls mainWindow.minimize', async () => {
@@ -211,6 +212,18 @@ describe('registerIpcHandlers', () => {
     expect(triggerUpdateCheck).toHaveBeenCalled();
   });
 
+  describe('update:download', () => {
+    it('calls triggerUpdateDownload from auto-updater', async () => {
+      const { triggerUpdateDownload } = await import('./auto-updater.js');
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+      await (
+        await getHandler('update:download')
+      )();
+      expect(triggerUpdateDownload).toHaveBeenCalled();
+    });
+  });
+
   it('update:install calls triggerInstall', async () => {
     const { triggerInstall } = await import('./auto-updater.js');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
@@ -227,11 +240,11 @@ describe('removeIpcHandlers', () => {
     vi.clearAllMocks();
   });
 
-  it('removes all 14 IPC channels', async () => {
+  it('removes all 15 IPC channels', async () => {
     const { ipcMain } = await import('electron');
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(14);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(15);
   });
 
   it('removes each expected channel', async () => {
@@ -252,6 +265,7 @@ describe('removeIpcHandlers', () => {
       'shell:openExternal',
       'update:getStatus',
       'update:check',
+      'update:download',
       'update:install',
       'dialog:openDirectory',
     ];

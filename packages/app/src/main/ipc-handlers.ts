@@ -6,7 +6,12 @@ import { readFileSync } from 'node:fs';
 import type { ServiceManager } from './service-manager.js';
 import { getEmbeddedAuthToken } from './auth-state.js';
 import { waitForService } from './service-state.js';
-import { getUpdateStatus, triggerUpdateCheck, triggerInstall } from './auto-updater.js';
+import {
+  getUpdateStatus,
+  triggerUpdateCheck,
+  triggerInstall,
+  triggerUpdateDownload,
+} from './auto-updater.js';
 
 // Idempotent re-registration — safe to call multiple times.
 const CHANNELS = [
@@ -22,6 +27,7 @@ const CHANNELS = [
   'shell:openExternal',
   'update:getStatus',
   'update:check',
+  'update:download',
   'update:install',
   'dialog:openDirectory',
 ] as const;
@@ -90,6 +96,10 @@ export function registerIpcHandlers(
     await triggerUpdateCheck();
   });
 
+  ipcMain.handle('update:download', async () => {
+    await triggerUpdateDownload();
+  });
+
   ipcMain.handle('update:install', () => {
     triggerInstall();
   });
@@ -131,6 +141,7 @@ export function removeIpcHandlers(): void {
   ipcMain.removeHandler('shell:openExternal');
   ipcMain.removeHandler('update:getStatus');
   ipcMain.removeHandler('update:check');
+  ipcMain.removeHandler('update:download');
   ipcMain.removeHandler('update:install');
   ipcMain.removeHandler('dialog:openDirectory');
 }

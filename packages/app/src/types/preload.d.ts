@@ -24,6 +24,7 @@ export interface SyncVaultAPI {
   update: {
     getStatus: () => Promise<UpdateStatusResult>;
     checkForUpdates: () => Promise<void>;
+    downloadUpdate: () => Promise<void>;
     installAndRestart: () => Promise<void>;
   };
   app: {

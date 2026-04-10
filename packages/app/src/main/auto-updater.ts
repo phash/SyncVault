@@ -31,9 +31,13 @@ export function triggerInstall(): void {
   autoUpdater.quitAndInstall();
 }
 
+export async function triggerUpdateDownload(): Promise<void> {
+  await autoUpdater.downloadUpdate();
+}
+
 export function setupAutoUpdater(mainWindow: BrowserWindow): void {
-  autoUpdater.autoDownload = true;
-  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.autoDownload = false; // SEC-C7: require explicit user consent until code signing lands (Task 2.3)
+  autoUpdater.autoInstallOnAppQuit = true; // OK — user already consented when they clicked Download
 
   autoUpdater.on('checking-for-update', () => {
     _status = { kind: 'checking' };
