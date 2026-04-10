@@ -6,8 +6,6 @@ import Fastify from 'fastify';
 import type { FastifyInstance, FastifyServerOptions } from 'fastify';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
-import swagger from '@fastify/swagger';
-import swaggerUi from '@fastify/swagger-ui';
 import websocket from '@fastify/websocket';
 import {
   createDatabase,
@@ -78,6 +76,13 @@ export interface ServerOptions {
   logger?: FastifyServerOptions['logger'];
   enableAuth?: boolean;
   logDir?: string;
+  /**
+   * Enable Swagger/OpenAPI docs at `/docs`. Defaults to `true` in development
+   * (NODE_ENV !== 'production') and `false` in production. Pass `false`
+   * explicitly in the embedded Electron server to avoid loading the swagger
+   * packages in packaged builds.
+   */
+  enableDocs?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -122,16 +127,26 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
       message: `Rate limit exceeded. Retry after ${Math.ceil(context.ttl / 1000)}s.`,
     }),
   });
-  await app.register(swagger, {
-    openapi: {
-      info: {
-        title: 'SyncVault API',
-        description: 'Backup & Synchronisation API',
-        version: '0.1.0',
+  // Load Swagger/OpenAPI docs only when enabled (dev by default, disabled in
+  // production builds via explicit enableDocs: false). Dynamic imports keep
+  // the swagger packages out of the require-time module graph so they can be
+  // safely excluded from the packaged Electron ASAR.
+  if (options?.enableDocs ?? process.env['NODE_ENV'] !== 'production') {
+    const [{ default: swagger }, { default: swaggerUi }] = await Promise.all([
+      import('@fastify/swagger'),
+      import('@fastify/swagger-ui'),
+    ]);
+    await app.register(swagger, {
+      openapi: {
+        info: {
+          title: 'SyncVault API',
+          description: 'Backup & Synchronisation API',
+          version: '0.1.0',
+        },
       },
-    },
-  });
-  await app.register(swaggerUi, { routePrefix: '/docs' });
+    });
+    await app.register(swaggerUi, { routePrefix: '/docs' });
+  }
   await app.register(websocket);
 
   // Initialize database
