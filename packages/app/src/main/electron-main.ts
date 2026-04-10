@@ -30,6 +30,10 @@ function logServiceError(message: string, err: unknown): void {
 
 async function startEmbeddedService(): Promise<{ success: boolean; error?: string }> {
   if (process.env['NODE_ENV'] === 'development') return { success: true };
+  // Playwright e2e mode: tests use a renderer-side fetch mock. Skipping the
+  // real Fastify server avoids port conflicts AND prevents teardown hangs
+  // caused by the service's long-lived scheduler + file-watcher event loops.
+  if (process.env['SYNCVAULT_E2E'] === '1') return { success: true };
   try {
     const { createServer } = await import('@syncvault/service');
     const dbPath = path.join(app.getPath('userData'), 'syncvault.db');

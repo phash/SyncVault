@@ -53,6 +53,10 @@ export const test = base.extend<ElectronFixtures>({
         NODE_ENV: 'production',
         // Suppress real Windows service / tray
         ELECTRON_IS_DEV: '0',
+        // Skip the embedded Fastify service — tests use a renderer-side
+        // fetch mock, and the real service would hang teardown via its
+        // long-lived scheduler + cron + file-watcher event loops.
+        SYNCVAULT_E2E: '1',
       },
     });
     await use(app);
