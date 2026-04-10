@@ -64,18 +64,20 @@ win:
       arch:
         - x64
   icon: build/icon.ico
+  # Require signature verification on every update install — a core
+  # defense against a compromised update server.
+  verifyUpdateCodeSignature: true
   # Code signing: only active when WIN_CSC_LINK + WIN_CSC_KEY_PASSWORD are set.
   # electron-builder detects these env vars automatically and uses signtool.
   # If unset, the build produces unsigned binaries (dev-only — ok for
   # local testing, NOT for public releases).
-  signingHashAlgorithms:
-    - sha256
-  # publisherName must match the Subject CN of the signing certificate.
-  # Used by electron-updater to verify future updates.
-  publisherName: SyncVault
-  # Require signature verification on every update install — a core
-  # defense against a compromised update server.
-  verifyUpdateCodeSignature: true
+  # signtoolOptions contains the signing-specific fields in electron-builder 26.
+  signtoolOptions:
+    signingHashAlgorithms:
+      - sha256
+    # publisherName must match the Subject CN of the signing certificate.
+    # Used by electron-updater to verify future updates.
+    publisherName: SyncVault
 
 # ----------------------------------------------------------------------------
 # NSIS Installer configuration

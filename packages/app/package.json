@@ -39,6 +39,7 @@
     "react-i18next": "^16.5.4"
   },
   "devDependencies": {
+    "@playwright/test": "^1.59.1",
     "@storybook/addon-essentials": "^8.6.12",
     "@storybook/manager-api": "^8.6.12",
     "@storybook/react": "^10.2.13",
@@ -57,6 +58,7 @@
     "electron-builder": "^26.0.12",
     "jest-axe": "^10.0.0",
     "jsdom": "^28.1.0",
+    "playwright": "^1.59.1",
     "storybook": "^10.2.13",
     "tailwindcss": "^4.2.1",
     "vite": "^7.3.1"
