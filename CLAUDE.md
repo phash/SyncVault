@@ -38,7 +38,7 @@ least one and doesn't hurt the others, question whether it belongs.
 
 SyncVault is a Windows desktop application for file backup & synchronization.
 Architecture: Windows Service (Node.js) + Electron/React GUI, communicating via REST/WebSocket on localhost:7432.
-i18n: German (default), English, Italian, French, Spanish (770 keys per locale).
+i18n: German (default), English, Italian, French, Spanish (769 keys per locale).
 
 ## Monorepo Structure
 
@@ -74,7 +74,7 @@ npm run check:bundle-size  # Gzip budget check against scripts/check-bundle-size
 
 # Playwright e2e (from packages/app)
 cd packages/app
-npm run e2e              # Run all 52 Electron e2e tests
+npm run e2e              # Run all 53 Electron e2e tests
 npm run e2e:ui           # Playwright UI mode (interactive)
 npm run e2e:debug        # Step-through debug mode
 ```
@@ -305,7 +305,7 @@ chore:           dependencies, config
 **Totals at the PR branch head:**
 
 - **1922 vitest tests** across 121 spec files (was 1775 at v0.2.0)
-- **52 Playwright e2e tests** across 12 spec files (was 24 at v0.2.0)
+- **53 Playwright e2e tests** across 13 spec files (was 24 at v0.2.0)
 - 4 known pre-existing Linux failures in `file-path-policy.spec.ts` +
   `path-policy-routes.spec.ts` for Windows-path handling — these are
   Linux-host-only and pass on Windows CI.
@@ -332,7 +332,7 @@ tracked as four waves on top of v0.2.0:
   DOC-D1 (4 ADRs under `planung/adr/`)
 - **Security**: SEC-M2 (CSP drops `'unsafe-inline'` for style-src),
   TEST-T3 (security CI with npm audit + Semgrep + eslint-security)
-- **Locales**: IT / FR / ES added; 770 keys per locale with full
+- **Locales**: IT / FR / ES added; 769 keys per locale with full
   parity tests. Total new i18n tests: 119
   (`i18n-parity.spec.ts` + `i18n-smoke.spec.tsx`).
 - **Infra**: INFRA-L1 (Linux e2e unblock via `require(esm)` + Node 22
@@ -371,7 +371,7 @@ tracked as four waves on top of v0.2.0:
 
 ### PR #73 additions on top of v0.2.0
 
-- **5 locales** (de, en, it, fr, es) with 770 keys each, zero drift,
+- **5 locales** (de, en, it, fr, es) with 769 keys each, zero drift,
   zero empty strings, zero untranslated values, zero key leaks in
   the rendered DOM (verified by 119 new i18n tests)
 - Main renderer bundle gzip: **97.79 KB / 115 KB budget** (auto-guarded in CI)
@@ -379,7 +379,7 @@ tracked as four waves on top of v0.2.0:
 - **Cold start (measured on Linux):** 1143 ms median, 1168 ms p95
 - **Navigation:** 18–60 ms per page after warm-up
 - **JS heap after full nav:** 18 MB used / 24 MB committed
-- Tests: **1775 → 1922 vitest + 24 → 52 Playwright** (+147 unit + 28 e2e)
+- Tests: **1775 → 1922 vitest + 24 → 53 Playwright** (+147 unit + 29 e2e)
 - **ENGINE-B1 discovered and fixed** — sync-two reverse copies now
   actually work; 5 unit tests + 2 e2e tests lock in the behaviour
 

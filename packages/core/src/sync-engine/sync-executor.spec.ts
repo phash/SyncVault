@@ -607,5 +607,40 @@ describe('SyncExecutor', () => {
       // Landed in dest (forward default)
       expect(await readFile(join(destDir, 'compat.txt'), 'utf-8')).toBe('compat');
     });
+
+    it('reverse copy with undoDir: backs up the source-side file before overwrite', async () => {
+      // This is the corner case flagged by the PR #73 deep review: a
+      // reverse copy action with undoDir set must back up the SOURCE
+      // file (which is about to be overwritten) before writing, not
+      // the dest file (which is the source-of-truth here).
+      //
+      // Scenario: sync-two + newer-wins resolves in favour of dest.
+      // The executor copies dest → source. If a future refactor ever
+      // hard-codes the backup path to destRoot again, this test fails
+      // and catches the regression before data is lost.
+      await createSourceFile('x.txt', 'source-old-to-be-backed-up');
+      await createDestFile('x.txt', 'dest-new-winner');
+
+      const plan: SyncPlan = {
+        toCopy: [makeReverseCopyAction('x.txt', 27)],
+        toDelete: [],
+        toSkip: [],
+        conflicts: [],
+      };
+
+      const executor = new SyncExecutor({ undoDir });
+      await executor.execute(plan, sourceDir, destDir, 'run-reverse-undo');
+
+      // Source was overwritten with the dest content (the winner)
+      expect(await readFile(join(sourceDir, 'x.txt'), 'utf-8')).toBe('dest-new-winner');
+      // Dest is untouched
+      expect(await readFile(join(destDir, 'x.txt'), 'utf-8')).toBe('dest-new-winner');
+      // The SOURCE-side pre-overwrite content must be in the undo store.
+      // SyncExecutor writes undo backups as
+      // <undoDir>/<runId>/<relativePath> (mkdir -p style).
+      const undoBackupPath = join(undoDir, 'run-reverse-undo', 'x.txt');
+      expect(await fileExists(undoBackupPath), 'undo backup exists').toBe(true);
+      expect(await readFile(undoBackupPath, 'utf-8')).toBe('source-old-to-be-backed-up');
+    });
   });
 });
