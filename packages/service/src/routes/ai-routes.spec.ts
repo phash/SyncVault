@@ -339,5 +339,54 @@ describe('AI Routes', () => {
       // Should not throw even if decryption fails
       await expect(migrateAiKeysToKeytar(mockRepos)).resolves.toBeUndefined();
     });
+
+    it('decrypts a legacy-encrypted entry, stores it in keytar, and marks the DB', async () => {
+      // Reproduce the old scrypt+AES-256-GCM encryption inline to produce a realistic
+      // legacy blob. Format must match _legacyDecryptApiKey in ai-routes.ts exactly:
+      //   base64( iv(12) || tag(16) || ciphertext )
+      const { scryptSync, createCipheriv, randomBytes } = await import('node:crypto');
+
+      const ENC_SALT = Buffer.from('syncvault-ai-v1', 'utf8');
+      const ENC_PASSWORD =
+        'sv-ai-' + (process.env['COMPUTERNAME'] ?? process.env['HOSTNAME'] ?? 'local');
+      const ENC_KEY = scryptSync(ENC_PASSWORD, ENC_SALT, 32);
+
+      function encryptLegacy(plain: string): string {
+        const iv = randomBytes(12);
+        const cipher = createCipheriv('aes-256-gcm', ENC_KEY, iv);
+        const ct = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+        const tag = cipher.getAuthTag();
+        // Single concatenated buffer → base64 (matches _legacyDecryptApiKey layout)
+        return Buffer.concat([iv, tag, ct]).toString('base64');
+      }
+
+      const plaintext = 'sk-ant-test-key-abc123';
+      const encryptedBlob = encryptLegacy(plaintext);
+
+      // Only seed the anthropic entry; other providers return null so migration
+      // skips them without touching keytar.
+      const settingsMap = new Map<string, string>();
+      settingsMap.set('ai_anthropic_key', encryptedBlob);
+      const mockRepos = {
+        settings: {
+          get: vi.fn((k: string) => settingsMap.get(k) ?? null),
+          set: vi.fn((k: string, v: string) => {
+            settingsMap.set(k, v);
+          }),
+        },
+      };
+
+      const keytar = await import('keytar');
+      const setPasswordSpy = vi.mocked(keytar.default.setPassword);
+      setPasswordSpy.mockClear();
+
+      await migrateAiKeysToKeytar(mockRepos);
+
+      // keytar received the decrypted plaintext under the expected account name
+      expect(setPasswordSpy).toHaveBeenCalledWith('SyncVault', 'ai-key-anthropic', plaintext);
+      // DB marker was updated to '***' so the next startup is a no-op
+      expect(mockRepos.settings.set).toHaveBeenCalledWith('ai_anthropic_key', '***');
+      expect(settingsMap.get('ai_anthropic_key')).toBe('***');
+    });
   });
 });
