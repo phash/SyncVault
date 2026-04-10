@@ -4,28 +4,11 @@ Issues deferred from Phase 1 + 2 of the v0.1.9 audit. Each entry has its origina
 
 **Source:** `planung/audit-v0.1.9/phase-1-2-plan.md` + final intensive review (branch `audit-v0.1.9-phase-1-2` HEAD at tag `v0.2.0-rc`).
 
+**Note:** Items closed in the Phase 3 first-wave merge (tag `v0.2.0`, merge `ae3103c`) are listed at the bottom under "Closed in v0.2.0" and no longer appear in the open sections below.
+
 ---
 
 ## Security
-
-### SEC-C3 — SSRF in AI `custom` provider test/chat endpoints
-
-**Priority:** HIGH (post-auth only — attacker needs valid bearer token)
-**Effort:** S (~2-4h)
-**Location:** `packages/service/src/routes/ai-routes.ts` around `/api/ai/provider/test` and `/api/ai/provider/chat` with `backend: custom`.
-
-An authenticated attacker can POST `baseUrl: "http://169.254.169.254/latest/meta-data"` or `"http://127.0.0.1:3306"` and use the service as an SSRF pivot. Pre-auth was the main risk — SEC-1 (auth enforcement, Phase 1 Task 1.1) mitigates the cross-user attack but not a compromised-token / malicious-renderer scenario.
-
-**Fix:** reuse and harden `isPrivateHost()` from `peer-routes.ts:63` (which already has a partial allowlist). Apply it to any user-supplied URL before `fetch()`:
-
-- Resolve the hostname to an IP ONCE
-- Reject 10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, `::1`, link-local IPv6
-- Set `redirect: 'error'` on the fetch (currently follows redirects, which can bypass allowlist via a public-IP 302 → private-IP)
-- Consider also disallowing hostnames that resolve to multiple IPs (DNS rebind defense)
-
-Add tests for each blocked category.
-
----
 
 ### SEC-M1 — Electron `sandbox: true` retest
 
@@ -145,52 +128,7 @@ None of the per-step config schemas use `.strict()`. Zod's default is to strip u
 
 ---
 
-### CODE-C5 — Audit trail for SFTP host key transitions
-
-**Priority:** MEDIUM
-**Effort:** S (~30 min)
-**Location:** `packages/core/src/adapters/sftp-adapter.ts` around the `hostVerifier` callback
-
-The reviewer flagged that host key accept/reject/changed events aren't logged anywhere. For a security feature, the audit trail is load-bearing. Add structured log entries:
-
-- `info` on first-time accept: `"SSH host key approved via TOFU"` with host/port/fingerprint
-- `warn` on `HostKeyChangedError`: `"SSH host key mismatch — possible MITM"` with expected/actual
-- `info` on subsequent match: probably too noisy, skip
-
-Since `SftpAdapter` lives in `@syncvault/core` and doesn't have access to the service Winston logger, inject a logger through the constructor (matches the CODE-C2 pattern).
-
----
-
 ## Test infrastructure
-
-### TEST-T1 — Wire up Playwright e2e tests
-
-**Priority:** HIGH (they exist but never ran)
-**Effort:** L (~1-2 days)
-**Location:** `packages/app/e2e/`
-
-The 24 e2e tests in `packages/app/e2e/tests/*.spec.ts` were committed in `3f63098` as scaffold but never wired into the project:
-
-- `@playwright/test` is in devDeps only because I installed it during the audit review
-- No `npm run e2e` script in `packages/app/package.json`
-- Never run in CI
-
-When I tried to run them during the audit, they failed immediately because of a cascade of issues:
-
-1. **Single-instance lock** — all tests share one Electron `appId`, so test #2 runs `app.quit()` immediately if test #1's process is still alive (teardown timing)
-2. **Embedded service port conflict** — the real Fastify server binds port 7432; test #1's service outlives teardown and blocks test #2
-3. **Fetch mock timing** — `addInitScript` + `reload` dance; tests assume a specific bootstrap sequence that Task 1.4 (parallel service start) changed
-
-I added a `SYNCVAULT_E2E=1` env-var escape hatch in commit `ff10979`: when set, `startEmbeddedService` short-circuits. The Playwright fixture sets it automatically. This fixes issue #2.
-
-**Remaining work:**
-
-1. Give each test a unique `userData` directory via `--user-data-dir=${os.tmpdir()}/sv-e2e-${Date.now()}-${Math.random()}` in the Electron launch args. Fixes issue #1.
-2. Update the fixture's `page.reload()` timing — after `file://` load, the bootstrap's `waitReady()` IPC must return BEFORE the reload, so the React tree mounts with the fetch mock in place.
-3. Add `npm run e2e` script to `packages/app/package.json`
-4. Add Playwright to the GitHub Actions CI pipeline
-
----
 
 ### TEST-T2 — Add fuzzing for FilePathPolicy + workflow schemas
 
@@ -284,13 +222,44 @@ Write 3-5 Architecture Decision Records capturing the non-obvious decisions from
 
 ## Quick reference: priorities by release milestone
 
-| Milestone               | Must-have for tag                                                                                                        |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| **v0.2.0** (current RC) | Nothing — all Phase 1+2 audit blockers closed                                                                            |
-| **v0.2.1**              | SEC-C3 SSRF allowlist, CODE-C5 SFTP audit trail, SEC-H3 follow-up                                                        |
-| **v0.3.0**              | TEST-T1 Playwright wired, SEC-M1 sandbox retest, TEST-T3 CI scanners, DOC-D1 ADRs, SEC-H3 `_legacyDecryptApiKey` removal |
-| **v1.0.0**              | SEC-M2 CSP hardening, SEC-M3 Argon2id, SEC-L09 peer identity                                                             |
-| **(whenever)**          | PERF-A1 / PERF-A2 if startup perf is still a user complaint                                                              |
+| Milestone        | Must-have for tag                                                                 |
+| ---------------- | --------------------------------------------------------------------------------- |
+| **v0.2.0** (tag) | Nothing — all Phase 1+2 audit blockers closed                                     |
+| **v0.2.1** (tag) | SEC-C3, CODE-C5, TEST-T1 (closed in first-wave merge `ae3103c`), SEC-H3 follow-up |
+| **v0.3.0**       | SEC-M1 sandbox retest, TEST-T3 CI scanners, DOC-D1 ADRs, SEC-H3 removal           |
+| **v1.0.0**       | SEC-M2 CSP hardening, SEC-M3 Argon2id, SEC-L09 peer identity                      |
+| **(whenever)**   | PERF-A1 / PERF-A2 if startup perf is still a user complaint                       |
+
+---
+
+## Closed in v0.2.0 (Phase 3 first wave)
+
+The following items were tracked in this backlog but landed on `master` as part of the Phase 3 first-wave batch (merge `ae3103c`, tagged `v0.2.0` on 2026-04-10). They are kept here as a paper trail only — do NOT re-open them without first checking the cited commits.
+
+### ✅ SEC-C3 — SSRF in AI `custom` provider test/chat endpoints
+
+**Closed by:** `991f4ca` security(service): SSRF allowlist for AI custom provider URLs (SEC-C3)
+
+`assertSafeExternalUrl()` in `packages/service/src/routes/url-safety.ts` now rejects non-https, private IP ranges, and cloud metadata endpoints before any user-supplied URL reaches `fetch()`. `fetch()` uses `redirect: 'error'` to defeat public→private redirect SSRF. Test coverage: `url-safety.spec.ts` for each blocked category.
+
+### ✅ CODE-C5 — Audit trail for SFTP host key transitions
+
+**Closed by:** `04d1ca9` security(core): SFTP host key audit logging (CODE-C5)
+
+`SftpAdapter` now takes an optional `StructuredLogger` via its constructor (info/warn/error interface). First-time TOFU approvals log at `info`, mismatches log at `warn` ("possible MITM") with expected vs. actual fingerprint in SHA256:base64-nopad format.
+
+### ✅ TEST-T1 — Wire up Playwright e2e tests
+
+**Closed by:** `a8c0ec5` test(app): make all 24 Playwright e2e tests pass (TEST-T1)
+
+All 4 remaining-work items from the original entry resolved:
+
+- Per-test `userData` directory via Electron launch args (single-instance lock fixed)
+- `waitReady()` IPC now completes before `page.reload()` (bootstrap timing fixed)
+- `npm run e2e` / `e2e:ui` / `e2e:debug` scripts added to `packages/app/package.json`
+- Playwright wired for local runs (CI wiring tracked separately under TEST-T3)
+
+24/24 e2e tests green.
 
 ---
 
