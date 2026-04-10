@@ -28,6 +28,10 @@ files:
   - '!dist/installer/**'
   - assets/**/*
   - node_modules/**/*
+  - '!node_modules/@node-llama-cpp/**'
+  - '!node_modules/node-llama-cpp/**'
+  - '!node_modules/@fastify/swagger/**'
+  - '!node_modules/@fastify/swagger-ui/**'
   - package.json
   - docs/**/*
   # @syncvault/core and @syncvault/service are workspace symlinks — the predist
