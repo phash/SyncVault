@@ -113,8 +113,8 @@ export default function settingsRoutes(app: FastifyInstance): void {
 
       // Attempt to connect using the FTP adapter
       try {
-        const { FtpAdapter } = await import('@syncvault/core');
-        const adapter = new FtpAdapter({
+        const { createAdapter } = await import('@syncvault/core');
+        const adapter = await createAdapter('ftp', {
           host: parsed.data.host,
           port: parsed.data.port,
           user: parsed.data.username,
@@ -122,8 +122,8 @@ export default function settingsRoutes(app: FastifyInstance): void {
           secure: parsed.data.secure,
         });
 
-        await adapter.connect();
-        adapter.disconnect();
+        await adapter.connect?.();
+        await adapter.disconnect?.();
 
         return reply.send({ data: { success: true } });
       } catch (err: unknown) {

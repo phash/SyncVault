@@ -22,15 +22,14 @@ export { SyncExecutor, PauseController } from './sync-engine/index.js';
 export type { SyncExecutorOptions } from './sync-engine/index.js';
 
 export {
+  createAdapter,
   LocalFsAdapter,
-  FtpAdapter,
-  SftpAdapter,
   HostKeyUnknownError,
   HostKeyChangedError,
-  S3FileSystemAdapter,
-  OneDriveFileSystemAdapter,
 } from './adapters/index.js';
 export type {
+  AdapterType,
+  CreateAdapterOptions,
   FileSystemAdapter,
   FileEntry,
   FileStat,
