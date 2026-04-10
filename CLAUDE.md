@@ -352,55 +352,42 @@ chore:           dependencies, config
 
 ## Current version
 
-**v0.2.0** on `master` (tag, commit `ae3103c`) + **PR #73**
-`audit-v0.1.9-phase-3-complete` (26 commits pending review).
+**v0.2.0** tagged on `master` (tag `v0.2.0`, commit `ae3103c`).
+Phase 3 second-wave work (PR #73) squash-merged in `acf6cee`.
+Local CI pipeline landed in `955c770` / `50c585f`.
 
-**Totals at the PR branch head:**
+**Totals on current master:**
 
-- **1922 vitest tests** across 121 spec files (was 1775 at v0.2.0)
-- **53 Playwright e2e tests** across 13 spec files (was 24 at v0.2.0)
-- 4 known pre-existing Linux failures in `file-path-policy.spec.ts` +
-  `path-policy-routes.spec.ts` for Windows-path handling — these are
-  Linux-host-only and pass on Windows CI.
+- **1922 vitest tests** across 121 spec files — all green locally
+- **53 Playwright e2e tests** across 13 spec files — all green locally
+- Path-policy tests are platform-aware via `itWin` helper + `ABS()` —
+  the same spec runs green on both Windows and Linux hosts.
 
-All original product phases 0-8 are complete. The audit is now
-tracked as four waves on top of v0.2.0:
+All original product phases 0-8 are complete. The audit work since
+v0.1.9 is split across four waves, summarised in
+`planung/audit-v0.1.9/README.md`. The highlights:
 
-**Phase 1 (Emergency) + Phase 2 (Hardening)** ✅ tagged v0.2.0
-
-- 21 tasks covering auth, path policy, workflow schemas, SFTP TOFU,
-  keytar, rate limiting, code splitting, code signing setup, etc.
-- See `planung/audit-v0.1.9/phase-1-2-plan.md`.
-
-**Phase 3 first wave** ✅ tagged v0.2.0
-
-- SEC-C3, CODE-C5, TEST-T1 — see the "Closed in v0.2.0" appendix
-  in `planung/audit-v0.1.9/phase-3-backlog.md`.
-
-**Phase 3 second wave** (PR #73, pending review / merge)
-
-- **Quick wins**: CODE-C1 (shared Pino redact), CODE-C2 (console.warn
-  → Winston), CODE-C3 (dead export), CODE-C4 (Zod `.strict()` on
-  workflow schemas), SEC-H3 (legacy key decrypt deprecation),
-  DOC-D1 (4 ADRs under `planung/adr/`)
-- **Security**: SEC-M2 (CSP drops `'unsafe-inline'` for style-src),
-  TEST-T3 (security CI with npm audit + Semgrep + eslint-security)
-- **Locales**: IT / FR / ES added; 769 keys per locale with full
-  parity tests. Total new i18n tests: 119
-  (`i18n-parity.spec.ts` + `i18n-smoke.spec.tsx`).
-- **Infra**: INFRA-L1 (Linux e2e unblock via `require(esm)` + Node 22
-  bump), Node 22 matrix row in `e2e.yml`, bundle-size guard in CI
-- **Welle D** (performance + multilingualität): bundle-size baseline,
-  jsdom locale smoke, Playwright cold-start + navigation benchmarks.
-  Full report: `planung/audit-v0.1.9/welle-d-report.md`.
-- **Welle E** (intensive UI tests): 25 new real-sync Playwright tests
-  across sync variants, filter flows, run-status/error handling,
-  multi-job scenarios, form+UI interaction, filesystem edge cases
-  (5 MB file, 200 small files, 8-level nesting, Unicode filenames).
-- **ENGINE-B1** (discovered AND fixed in Welle E): sync-two
-  bidirectional merge was silently broken because the executor
-  ignored per-action direction. Fix landed with a new
-  `SyncAction.direction` field, see Stability hard rules above.
+- **Phase 1 + 2** (tagged v0.2.0) — 21 critical + hardening tasks
+  covering auth, path policy, workflow schemas, SFTP TOFU, keytar,
+  rate limiting, code splitting, code signing setup.
+  See `planung/audit-v0.1.9/phase-1-2-plan.md`.
+- **Phase 3 first wave** (tagged v0.2.0) — SEC-C3, CODE-C5, TEST-T1.
+  See the "Closed in v0.2.0" appendix in
+  `planung/audit-v0.1.9/phase-3-backlog.md`.
+- **Phase 3 second wave** (merged in `acf6cee`) — shared Pino
+  redact (CODE-C1), Winston-routed logs (CODE-C2), Zod `.strict()`
+  on workflow configs (CODE-C4), legacy key decrypt deprecation
+  (SEC-H3), 4 ADRs under `planung/adr/` (DOC-D1), CSP without
+  `'unsafe-inline'` for style-src (SEC-M2), security CI with npm
+  audit + Semgrep + eslint-security (TEST-T3), IT/FR/ES locales
+  (769 keys each with parity tests), Welle D performance baseline
+  (bundle-size guard, cold-start / navigation benchmarks), Welle E
+  real-sync e2e (25 new Playwright tests), and the **ENGINE-B1**
+  discovery + fix (sync-two bidirectional merge via
+  `SyncAction.direction`).
+- **Local CI wave** (`955c770`, `50c585f`) — GitHub Actions
+  `disabled_manually`, `scripts/ci/*.sh` mirrors every remote
+  check. See the "CI — local-first" hard rule above.
 
 **Phase 3 backlog remaining** (v0.3.0+ — see `phase-3-backlog.md`)
 
@@ -410,31 +397,24 @@ tracked as four waves on top of v0.2.0:
 - TEST-T2: `@fast-check` fuzzing for FilePathPolicy + workflow
 - PERF-A1/A2: bare HTTP layer, single-process IPC
 
-## Audit results (v0.1.9 → v0.2.0 → PR #73)
+## Audit results — historical summary
 
-### v0.1.9 → v0.2.0 (shipped)
+Full detail in the audit directory:
 
-- 7/7 CRITICAL security findings closed
-- 8/8 HIGH security findings closed
-- `npm audit --audit-level=high` → 0 findings
-- Installer: **372 MB → 109 MB** (-70%)
-- Main renderer bundle: **814 KB → 285 KB** (-65%)
-- Tests: **1489 → 1775 vitest + 24 Playwright** (+286 unit + 24 e2e)
-- Cold start: ~1-2 s faster (parallel service + window bootstrap)
+- `planung/audit-v0.1.9/README.md` — overall summary
+- `planung/audit-v0.1.9/welle-d-report.md` — performance + i18n metrics
+- `planung/audit-v0.1.9/pr-73-deep-review.md` — PR #73 five-layer review
 
-### PR #73 additions on top of v0.2.0
+Headline numbers:
 
-- **5 locales** (de, en, it, fr, es) with 769 keys each, zero drift,
-  zero empty strings, zero untranslated values, zero key leaks in
-  the rendered DOM (verified by 119 new i18n tests)
-- Main renderer bundle gzip: **97.79 KB / 115 KB budget** (auto-guarded in CI)
-- Total app bundle gzip: **282 KB** across 8 chunks (8 per-chunk budgets)
-- **Cold start (measured on Linux):** 1143 ms median, 1168 ms p95
-- **Navigation:** 18–60 ms per page after warm-up
-- **JS heap after full nav:** 18 MB used / 24 MB committed
-- Tests: **1775 → 1922 vitest + 24 → 53 Playwright** (+147 unit + 29 e2e)
-- **ENGINE-B1 discovered and fixed** — sync-two reverse copies now
-  actually work; 5 unit tests + 2 e2e tests lock in the behaviour
+- **v0.1.9 → v0.2.0:** 7/7 CRITICAL + 8/8 HIGH security findings closed,
+  `npm audit --audit-level=high` → 0 findings, installer 372 → 109 MB
+  (-70%), main renderer bundle 814 → 285 KB (-65%), +286 unit tests,
+  Playwright wired up, cold start ~1-2 s faster.
+- **v0.2.0 → `acf6cee` (PR #73):** 5 locales with 769 keys each,
+  +147 unit + 29 e2e tests, cold start 1143 ms median on Linux,
+  navigation 18-60 ms per page, bundle gzip 282 KB / 8 chunks all
+  under budget, ENGINE-B1 discovered + fixed.
 
 ### Completed highlights
 
@@ -451,7 +431,8 @@ tracked as four waves on top of v0.2.0:
 - Accessibility: axe-core in CI, WCAG 2.1 AA verified, Windows High Contrast CSS
 - Page transitions (CSS, respects `prefers-reduced-motion`)
 - Responsive layout: sidebar auto-collapse <1100 px, min-width 900 px
-- Full i18n: English + German
+- Full i18n: German, English, Italian, French, Spanish
+  (769 keys per locale, enforced by 49 parity + 70 jsdom smoke tests)
 - **Phase 7**: electron-builder.yml (NSIS + Portable), icon generation script (pure Node.js),
   GitHub release pipeline (windows-latest runner, SHA256 checksums, artifact upload)
 - **Phase 8**: Multi-computer peer sync REST API (`/api/peers/*`), job config export/import,
@@ -473,6 +454,16 @@ tracked as four waves on top of v0.2.0:
 ### Open items
 
 - Issue #56: AI ChatBot comprehensive testing
+- **FILE-POLICY-L1** — `getAlwaysDeniedPaths()` in
+  `packages/core/src/models/file-path-policy.ts` is Windows-only.
+  Linux hosts have no always-denied protection for `/etc`, `/root`,
+  `~/.ssh` etc. The path-policy spec gates the assertion behind
+  `itWin`. Extend the deny list to POSIX hosts in a future wave.
+- **ENGINE-B2** — `UndoRepository` is never populated by
+  `SyncExecutor`. Undo backups are written to disk but not tracked
+  in the database, so the Undo page UI is effectively a no-op.
+  Discovered during the PR #73 deep review. Fix before Undo can be
+  advertised as a feature.
 - Phase 3 backlog items for v0.3.0+ (see `phase-3-backlog.md`) —
   SEC-M1 sandbox retest, SEC-M3 Argon2id, SEC-L09 ed25519 peer
   identity, TEST-T2 fuzzing, PERF-A1/A2 HTTP / IPC refactor
