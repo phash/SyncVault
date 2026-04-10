@@ -71,6 +71,7 @@ export {
 export {
   resolveSafePath,
   getDefaultAllowedRoots,
+  parseAllowedRootsFromSettings,
   PathTraversalError,
   PathNotAllowedError,
 } from './file-path-policy.js';

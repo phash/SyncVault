@@ -2,9 +2,14 @@
 // SyncVault — FilePathPolicy spec (SEC-C2)
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
 import path from 'node:path';
-import { resolveSafePath, PathTraversalError, PathNotAllowedError } from './file-path-policy.js';
+import {
+  resolveSafePath,
+  parseAllowedRootsFromSettings,
+  PathTraversalError,
+  PathNotAllowedError,
+} from './file-path-policy.js';
 
 // Use a directory inside the actual USERPROFILE so tests work on any Windows machine.
 const HOME = process.env['USERPROFILE'] ?? 'C:\\Users\\test';
@@ -77,5 +82,71 @@ describe('resolveSafePath', () => {
   it('rejects everything when allowedRoots is an empty array', () => {
     const target = path.join(DOCS, 'file.txt');
     expect(() => resolveSafePath(target, { allowedRoots: [] })).toThrow(PathNotAllowedError);
+  });
+});
+
+describe('parseAllowedRootsFromSettings', () => {
+  let warnSpy: MockInstance<typeof console.warn>;
+
+  beforeEach(() => {
+    warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    warnSpy.mockRestore();
+  });
+
+  it('returns undefined for null input', () => {
+    expect(parseAllowedRootsFromSettings(null)).toBeUndefined();
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('returns undefined for undefined input', () => {
+    expect(parseAllowedRootsFromSettings(undefined)).toBeUndefined();
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('returns undefined for empty string input', () => {
+    expect(parseAllowedRootsFromSettings('')).toBeUndefined();
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('parses a valid JSON array of strings', () => {
+    const json = JSON.stringify(['C:\\Users\\test\\Documents', 'D:\\Backup']);
+    expect(parseAllowedRootsFromSettings(json)).toEqual([
+      'C:\\Users\\test\\Documents',
+      'D:\\Backup',
+    ]);
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('parses a valid empty JSON array', () => {
+    expect(parseAllowedRootsFromSettings('[]')).toEqual([]);
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('returns undefined (and warns) for malformed JSON', () => {
+    expect(parseAllowedRootsFromSettings('{not-json')).toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledOnce();
+  });
+
+  it('returns undefined (and warns) for JSON that is not an array', () => {
+    expect(parseAllowedRootsFromSettings('{"foo": 1}')).toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledOnce();
+  });
+
+  it('returns undefined (and warns) for a JSON number', () => {
+    expect(parseAllowedRootsFromSettings('42')).toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledOnce();
+  });
+
+  it('returns undefined (and warns) for an array containing non-string values', () => {
+    expect(parseAllowedRootsFromSettings('["a", 1]')).toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledOnce();
+  });
+
+  it('returns undefined (and warns) for an array containing empty strings', () => {
+    expect(parseAllowedRootsFromSettings('["a", ""]')).toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledOnce();
   });
 });

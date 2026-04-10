@@ -17,6 +17,7 @@ import {
   RunStatus,
   LogLevel,
   TriggerType,
+  parseAllowedRootsFromSettings,
 } from '@syncvault/core';
 import type { SyncPlan } from '@syncvault/core';
 import type {
@@ -288,11 +289,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     this.app.log.info({ workflowId, runId }, 'Starting workflow run');
 
     // SEC-C2: load the user-configured path allowlist from settings.
-    // undefined = skip allowlist (structural checks still apply) — backward compat.
-    const storedRoots = this.repos.settings.get('file_path_allowed_roots');
-    const allowedRoots: string[] | undefined = storedRoots
-      ? (JSON.parse(storedRoots) as string[])
-      : undefined;
+    // `parseAllowedRootsFromSettings` handles malformed/wrong-shape JSON safely
+    // and returns undefined in failure cases (= skip allowlist, backward compat).
+    const allowedRoots = parseAllowedRootsFromSettings(
+      this.repos.settings.get('file_path_allowed_roots'),
+    );
 
     const executor = new WorkflowExecutor(allowedRoots);
     executor.onProgress((event) => {

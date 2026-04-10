@@ -573,12 +573,19 @@ export class WorkflowExecutor extends EventEmitter {
       case 'destination': {
         const destPath = cfgStr(cfg['path']);
         if (!destPath || inputPaths.length === 0) return inputPaths;
+        // SEC-C2: validate destination path and all input paths — matches the
+        // copy/move/pack branches so a standalone `destination` step cannot be
+        // used to bypass the allowlist.
+        const safeDest = resolveSafePath(destPath, { allowedRoots: this.allowedRoots });
+        const safeInputs = inputPaths.map((p) =>
+          resolveSafePath(p, { allowedRoots: this.allowedRoots }),
+        );
         this.emitStepLog(
           runId,
           step.id,
-          `Copying ${inputPaths.length} file(s) to destination: ${destPath}`,
+          `Copying ${safeInputs.length} file(s) to destination: ${safeDest}`,
         );
-        const result = await copyFiles(inputPaths, destPath);
+        const result = await copyFiles(safeInputs, safeDest);
         this.emitStepLog(runId, step.id, `Copied ${result.length} file(s) to destination`);
         return result;
       }

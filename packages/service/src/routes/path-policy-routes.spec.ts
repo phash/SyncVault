@@ -110,5 +110,79 @@ describe('Path Policy Routes', () => {
       // Empty array = "reject all paths" — this is a valid config choice
       expect(res.statusCode).toBe(204);
     });
+
+    it('rejects a relative path with 400', async () => {
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots: ['foo/bar'] },
+      });
+
+      expect(res.statusCode).toBe(400);
+    });
+
+    it('rejects duplicate paths with 400', async () => {
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: {
+          roots: ['C:\\Users\\test\\Docs', 'C:\\Users\\test\\Docs'],
+        },
+      });
+
+      expect(res.statusCode).toBe(400);
+    });
+
+    it('rejects a path longer than 1024 characters with 400', async () => {
+      const longPath = 'C:\\' + 'a'.repeat(1025);
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots: [longPath] },
+      });
+
+      expect(res.statusCode).toBe(400);
+    });
+
+    it('accepts a valid absolute path', async () => {
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots: ['C:\\Users\\test\\Archive'] },
+      });
+
+      expect(res.statusCode).toBe(204);
+    });
+  });
+
+  // ── GET resilience to bad settings ───────────────────────────────────────
+
+  describe('GET resilience to malformed settings', () => {
+    it('falls back to defaults when the stored value is malformed JSON', async () => {
+      // Inject a malformed settings value directly
+      app.repos.settings.set('file_path_allowed_roots', '{not-json');
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/settings/allowed-roots',
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = res.json<{ data: string[] }>();
+      expect(Array.isArray(body.data)).toBe(true);
+    });
+
+    it('falls back to defaults when the stored value has wrong shape', async () => {
+      app.repos.settings.set('file_path_allowed_roots', JSON.stringify({ foo: 1 }));
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/settings/allowed-roots',
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = res.json<{ data: string[] }>();
+      expect(Array.isArray(body.data)).toBe(true);
+    });
   });
 });

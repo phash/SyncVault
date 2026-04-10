@@ -4,16 +4,30 @@
 // PUT /api/settings/allowed-roots  — update the allowlist
 // ---------------------------------------------------------------------------
 
+import path from 'node:path';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
-import { getDefaultAllowedRoots } from '@syncvault/core';
+import { getDefaultAllowedRoots, parseAllowedRootsFromSettings } from '@syncvault/core';
 
 // ---------------------------------------------------------------------------
 // Schemas
 // ---------------------------------------------------------------------------
 
 const UpdateAllowedRootsBodySchema = z.object({
-  roots: z.array(z.string().min(1)).max(32, { message: 'At most 32 allowed roots are supported' }),
+  roots: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .max(1024, { message: 'Path too long (max 1024 chars)' })
+        .refine((p) => path.isAbsolute(p), {
+          message: 'Path must be absolute',
+        }),
+    )
+    .max(32, { message: 'Too many roots (max 32)' })
+    .refine((arr) => new Set(arr).size === arr.length, {
+      message: 'Duplicate paths are not allowed',
+    }),
 });
 
 type UpdateAllowedRootsBody = z.infer<typeof UpdateAllowedRootsBodySchema>;
@@ -27,8 +41,12 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
 
   // ── GET /settings/allowed-roots ──────────────────────────────────────────
   app.get('/settings/allowed-roots', async (_request: FastifyRequest, reply: FastifyReply) => {
-    const stored = repos.settings.get('file_path_allowed_roots');
-    const roots: string[] = stored ? (JSON.parse(stored) as string[]) : getDefaultAllowedRoots();
+    // Safely parse the stored allowlist. A malformed / wrong-shape value must
+    // not 500 the endpoint — fall back to the system defaults so the UI can
+    // display a usable list and the user can overwrite it with a valid value.
+    const roots =
+      parseAllowedRootsFromSettings(repos.settings.get('file_path_allowed_roots')) ??
+      getDefaultAllowedRoots();
     return reply.send({ data: roots });
   });
 
