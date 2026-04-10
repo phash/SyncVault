@@ -16,7 +16,9 @@ jobs:
 
     strategy:
       matrix:
-        node-version: [20]
+        # Node 22.12+ required for stable require(esm) support, which the
+        # @syncvault/core exports field relies on (INFRA-L1 fix).
+        node-version: [22]
 
     steps:
       - name: Checkout

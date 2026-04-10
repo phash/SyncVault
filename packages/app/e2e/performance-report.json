@@ -1,0 +1,75 @@
+{
+  "generatedAt": "2026-04-10T18:10:38.565Z",
+  "platform": "linux",
+  "nodeVersion": "v25.9.0",
+  "coldStart": {
+    "runs": 5,
+    "warmups": 3,
+    "launch": {
+      "median": 776,
+      "p95": 813,
+      "min": 764,
+      "max": 813,
+      "samples": [775, 776, 764, 813, 783]
+    },
+    "firstPaint": {
+      "median": 257,
+      "p95": 269,
+      "samples": [269, 251, 244, 258, 257]
+    },
+    "appShellMount": {
+      "median": 97,
+      "p95": 108,
+      "samples": [99, 97, 96, 97, 108]
+    },
+    "total": {
+      "median": 1143,
+      "p95": 1168,
+      "samples": [1143, 1124, 1104, 1168, 1148]
+    }
+  },
+  "navigation": {
+    "pages": [
+      {
+        "page": "dashboard",
+        "ms": 33,
+        "found": true
+      },
+      {
+        "page": "jobs",
+        "ms": 18,
+        "found": true
+      },
+      {
+        "page": "logs",
+        "ms": 19,
+        "found": true
+      },
+      {
+        "page": "settings",
+        "ms": 60,
+        "found": true
+      },
+      {
+        "page": "undo",
+        "ms": 17,
+        "found": true
+      },
+      {
+        "page": "photos",
+        "ms": 23,
+        "found": true
+      },
+      {
+        "page": "update",
+        "ms": 21,
+        "found": true
+      }
+    ],
+    "memory": {
+      "usedJSHeapSize": 18200000,
+      "totalJSHeapSize": 24500000,
+      "jsHeapSizeLimit": 2330000000
+    }
+  }
+}

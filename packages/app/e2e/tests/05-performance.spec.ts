@@ -48,13 +48,6 @@ const MEASURED_RUNS = 5;
 test.describe('Performance benchmarks', () => {
   test.setTimeout(180_000);
 
-  // Skip on Linux until the @syncvault/core exports-field issue is fixed
-  // (see the PLATFORM NOTE in the file header).
-  test.skip(
-    process.platform === 'linux',
-    'Electron e2e currently blocked on Linux by @syncvault/core exports field — see file header',
-  );
-
   // ──────────────────────────────────────────────────────────────────────
   // Helpers
   // ──────────────────────────────────────────────────────────────────────
@@ -202,16 +195,19 @@ test.describe('Performance benchmarks', () => {
     await page.reload();
     await page.waitForSelector('[data-testid="app-shell"]');
 
-    // Pages listed in sidebar navigation order
-    const navPages: Array<{ id: string; name: RegExp; testId: string }> = [
-      { id: 'jobs', name: /jobs/i, testId: 'page-jobs' },
-      { id: 'logs', name: /logs|protokoll/i, testId: 'page-logs' },
-      { id: 'undo', name: /undo|rückgängig/i, testId: 'page-undo' },
-      { id: 'photos', name: /fotosync|photo/i, testId: 'page-photo-sync' },
-      { id: 'compare', name: /vergleich|compare/i, testId: 'page-compare' },
-      { id: 'settings', name: /einstellungen|settings/i, testId: 'page-settings' },
-      { id: 'help', name: /hilfe|help/i, testId: 'page-help' },
-      { id: 'dashboard', name: /dashboard/i, testId: 'page-dashboard' },
+    // Sidebar navigation items reached via keyboard shortcuts. Using
+    // Ctrl+N is locale-independent and unambiguous — no regex matching
+    // or accessible-name guessing. Shortcut bindings live in Sidebar.tsx
+    // NAV_ITEMS (`shortcutKey` field). The compareView and help pages
+    // live outside the sidebar and are not measured here.
+    const navPages: Array<{ id: string; shortcut: string; testId: string }> = [
+      { id: 'dashboard', shortcut: 'Control+1', testId: 'page-dashboard' },
+      { id: 'jobs', shortcut: 'Control+2', testId: 'page-jobs' },
+      { id: 'logs', shortcut: 'Control+3', testId: 'page-logs' },
+      { id: 'settings', shortcut: 'Control+4', testId: 'page-settings' },
+      { id: 'undo', shortcut: 'Control+5', testId: 'page-undo' },
+      { id: 'photos', shortcut: 'Control+6', testId: 'page-photo-sync' },
+      { id: 'update', shortcut: 'Control+7', testId: 'page-update' },
     ];
 
     const timings: Array<{ page: string; ms: number; found: boolean }> = [];
@@ -219,14 +215,10 @@ test.describe('Performance benchmarks', () => {
     for (const nav of navPages) {
       const start = Date.now();
       try {
-        const btn = page.getByRole('button', { name: nav.name }).first();
-        await btn.click({ timeout: 5_000 });
+        await page.keyboard.press(nav.shortcut);
         await page.waitForSelector(`[data-testid="${nav.testId}"]`, { timeout: 5_000 });
         timings.push({ page: nav.id, ms: Date.now() - start, found: true });
       } catch {
-        // Page might not exist under the expected name in every locale — the
-        // dedicated locale smoke test covers that. Here we only measure what's
-        // navigable in the default (German) locale.
         timings.push({ page: nav.id, ms: Date.now() - start, found: false });
       }
     }
