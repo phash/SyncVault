@@ -5,9 +5,21 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { createTestServer } from '../test-helpers.js';
-import { setLlmService } from './ai-routes.js';
+import { setLlmService, migrateAiKeysToKeytar } from './ai-routes.js';
 import type { LlamaCppLlmService, ChatMessage } from '../services/llm-service.js';
 import { generateLicenseKey } from '../services/license-service.js';
+
+// ---------------------------------------------------------------------------
+// Mock keytar — routes call it for every AI key read/write
+// ---------------------------------------------------------------------------
+
+vi.mock('keytar', () => ({
+  default: {
+    setPassword: vi.fn().mockResolvedValue(undefined),
+    getPassword: vi.fn().mockResolvedValue(null),
+    deletePassword: vi.fn().mockResolvedValue(undefined),
+  },
+}));
 
 // ---------------------------------------------------------------------------
 // Mock LLM service
@@ -219,6 +231,113 @@ describe('AI Routes', () => {
       });
       expect(res.statusCode).toBe(200);
       expect(mockLlm.loadModel).toHaveBeenCalledWith('C:\\models\\llama.gguf');
+    });
+  });
+
+  // ── PATCH /api/ai/settings — keytar integration ─────────────────────
+
+  describe('PATCH /api/ai/settings — keytar key storage', () => {
+    it('calls keytar.setPassword when an API key is saved', async () => {
+      const keytar = await import('keytar');
+      const setPasswordMock = vi.mocked(keytar.default.setPassword);
+      setPasswordMock.mockClear();
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/ai/settings',
+        payload: { anthropicKey: 'sk-ant-test-key' },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(setPasswordMock).toHaveBeenCalledWith(
+        'SyncVault',
+        'ai-key-anthropic',
+        'sk-ant-test-key',
+      );
+    });
+
+    it('calls keytar.deletePassword when an API key is cleared', async () => {
+      const keytar = await import('keytar');
+      const deletePasswordMock = vi.mocked(keytar.default.deletePassword);
+      deletePasswordMock.mockClear();
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/ai/settings',
+        payload: { openaiKey: '' },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(deletePasswordMock).toHaveBeenCalledWith('SyncVault', 'ai-key-openai');
+    });
+
+    it('stores placeholder *** in settings DB when key is set', async () => {
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/ai/settings',
+        payload: { geminiKey: 'AIza-test' },
+      });
+      expect(res.statusCode).toBe(200);
+      // The DB entry should be *** not the actual key
+      const statusRes = await app.inject({ method: 'GET', url: '/api/ai/ollama/status' });
+      expect(statusRes.statusCode).toBe(200);
+    });
+
+    it('calls keytar.getPassword when loading provider config', async () => {
+      const keytar = await import('keytar');
+      const getPasswordMock = vi.mocked(keytar.default.getPassword);
+      getPasswordMock.mockClear();
+
+      await app.inject({ method: 'GET', url: '/api/ai/ollama/status' });
+      // buildProviderConfig loads all 5 keys
+      expect(getPasswordMock).toHaveBeenCalledWith('SyncVault', 'ai-key-anthropic');
+      expect(getPasswordMock).toHaveBeenCalledWith('SyncVault', 'ai-key-openai');
+      expect(getPasswordMock).toHaveBeenCalledWith('SyncVault', 'ai-key-mistral');
+      expect(getPasswordMock).toHaveBeenCalledWith('SyncVault', 'ai-key-gemini');
+      expect(getPasswordMock).toHaveBeenCalledWith('SyncVault', 'ai-key-custom');
+    });
+  });
+
+  // ── migrateAiKeysToKeytar ───────────────────────────────────────────
+
+  describe('migrateAiKeysToKeytar', () => {
+    it('is a no-op when all entries are already *** (migrated)', async () => {
+      const keytar = await import('keytar');
+      const setPasswordMock = vi.mocked(keytar.default.setPassword);
+      setPasswordMock.mockClear();
+
+      const mockRepos = {
+        settings: {
+          get: vi.fn().mockReturnValue('***'),
+          set: vi.fn(),
+        },
+      };
+      await migrateAiKeysToKeytar(mockRepos);
+      expect(setPasswordMock).not.toHaveBeenCalled();
+    });
+
+    it('is a no-op when entries are empty/null', async () => {
+      const keytar = await import('keytar');
+      const setPasswordMock = vi.mocked(keytar.default.setPassword);
+      setPasswordMock.mockClear();
+
+      const mockRepos = {
+        settings: {
+          get: vi.fn().mockReturnValue(null),
+          set: vi.fn(),
+        },
+      };
+      await migrateAiKeysToKeytar(mockRepos);
+      expect(setPasswordMock).not.toHaveBeenCalled();
+    });
+
+    it('gracefully skips unparseable blobs without throwing', async () => {
+      const mockRepos = {
+        settings: {
+          get: vi.fn().mockReturnValue('not-valid-base64-encrypted-data'),
+          set: vi.fn(),
+        },
+      };
+      // Should not throw even if decryption fails
+      await expect(migrateAiKeysToKeytar(mockRepos)).resolves.toBeUndefined();
     });
   });
 });

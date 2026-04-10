@@ -33,7 +33,7 @@ import peerRoutes from './routes/peer-routes.js';
 import relayRoutes from './routes/relay-routes.js';
 import wsRoutes from './routes/ws-routes.js';
 import workflowRoutes from './routes/workflow-routes.js';
-import aiRoutes from './routes/ai-routes.js';
+import aiRoutes, { migrateAiKeysToKeytar } from './routes/ai-routes.js';
 import pathPolicyRoutes from './routes/path-policy-routes.js';
 import knownHostsRoutes from './routes/known-hosts-routes.js';
 
@@ -138,6 +138,12 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   };
 
   app.decorate('repos', repos);
+
+  // One-shot migration: move any scrypt-encrypted AI keys to OS keyring (SEC-H3).
+  // No-op after first pass (already-migrated entries are '***').
+  migrateAiKeysToKeytar(repos).catch((err: unknown) => {
+    console.warn('[server] AI key migration failed (non-fatal):', err);
+  });
 
   // Create sync engine service
   const syncEngine = new SyncEngineService(repos, app);

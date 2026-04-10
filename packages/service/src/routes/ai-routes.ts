@@ -13,12 +13,13 @@
 //   POST /api/ai/ollama/chat            Ollama chat
 //   POST /api/ai/provider/chat          Unified chat (all backends)
 //   POST /api/ai/provider/test          Test any provider connection
-//   PATCH /api/ai/settings              Save AI settings (encrypted keys)
+//   PATCH /api/ai/settings              Save AI settings (keys in OS keyring)
 // ---------------------------------------------------------------------------
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { randomUUID } from 'crypto';
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'crypto';
+import { createDecipheriv, scryptSync } from 'crypto';
+import keytar from 'keytar';
 import { z } from 'zod';
 import { validateLicenseKey } from '../services/license-service.js';
 import { LlamaCppLlmService } from '../services/llm-service.js';
@@ -133,30 +134,42 @@ const SETTINGS_CUSTOM_KEY = 'ai_custom_key';
 const SETTINGS_CUSTOM_MODEL = 'ai_custom_model';
 
 // ---------------------------------------------------------------------------
-// API key encryption (AES-256-GCM, key derived from app secret + hostname)
+// API key storage — OS keyring via keytar (SEC-H3 fix)
 // ---------------------------------------------------------------------------
-// Protects against someone copying the SQLite DB to another machine or reading
-// it with a DB browser. Uses hostname-based key derivation so keys only work
-// on the original machine without needing a separate key file.
+// Previously keys were AES-256-GCM encrypted with a key derived from
+// COMPUTERNAME via scryptSync. That is trivially reversible by any local user
+// who can read the SQLite DB. keytar delegates to the OS credential store
+// (Windows DPAPI) which ties the secret to the current user's login
+// credentials — the correct trust boundary for per-user secrets.
 
-const _ENC_SALT = Buffer.from('syncvault-ai-v1', 'utf8');
-const _ENC_PASSWORD =
-  'sv-ai-' + (process.env['COMPUTERNAME'] ?? process.env['HOSTNAME'] ?? 'local');
-const _ENC_KEY = scryptSync(_ENC_PASSWORD, _ENC_SALT, 32);
+const KEYTAR_SERVICE = 'SyncVault';
+const KEYTAR_ACCOUNT_PREFIX = 'ai-key-';
 
-function encryptApiKey(plaintext: string): string {
-  if (!plaintext) return '';
-  const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', _ENC_KEY, iv);
-  const ct = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  // Format: <12 iv><16 tag><ciphertext> → base64
-  return Buffer.concat([iv, tag, ct]).toString('base64');
+async function storeApiKey(provider: string, key: string): Promise<void> {
+  if (key === '') {
+    await keytar.deletePassword(KEYTAR_SERVICE, KEYTAR_ACCOUNT_PREFIX + provider);
+  } else {
+    await keytar.setPassword(KEYTAR_SERVICE, KEYTAR_ACCOUNT_PREFIX + provider, key);
+  }
 }
 
-function decryptApiKey(encrypted: string): string {
+async function loadApiKey(provider: string): Promise<string | null> {
+  return keytar.getPassword(KEYTAR_SERVICE, KEYTAR_ACCOUNT_PREFIX + provider);
+}
+
+// ---------------------------------------------------------------------------
+// Legacy migration helper — kept temporarily to migrate existing installs
+// ---------------------------------------------------------------------------
+// The old scheme encrypted keys with AES-256-GCM, key derived from hostname.
+// This private helper decrypts them so they can be moved to keytar on first run.
+
+function _legacyDecryptApiKey(encrypted: string): string {
   if (!encrypted) return '';
   try {
+    const _ENC_SALT = Buffer.from('syncvault-ai-v1', 'utf8');
+    const _ENC_PASSWORD =
+      'sv-ai-' + (process.env['COMPUTERNAME'] ?? process.env['HOSTNAME'] ?? 'local');
+    const _ENC_KEY = scryptSync(_ENC_PASSWORD, _ENC_SALT, 32);
     const buf = Buffer.from(encrypted, 'base64');
     if (buf.length < 29) return ''; // too short to be valid
     const iv = buf.subarray(0, 12);
@@ -167,6 +180,48 @@ function decryptApiKey(encrypted: string): string {
     return decipher.update(ct).toString('utf8') + decipher.final('utf8');
   } catch {
     return ''; // corrupted or from a different machine
+  }
+}
+
+// ---------------------------------------------------------------------------
+// One-shot migration: scrypt DB entries → OS keyring
+// ---------------------------------------------------------------------------
+// Safe to call on every startup — no-op after the first pass.
+// Exported so server.ts can call it right after repos are created.
+
+// Minimal subset of Repositories needed for migration (avoids circular import)
+interface AiMigrationRepos {
+  settings: {
+    get(key: string): string | null;
+    set(key: string, value: string): void;
+  };
+}
+
+export async function migrateAiKeysToKeytar(repos: AiMigrationRepos): Promise<void> {
+  const providers: Array<{ provider: string; settingsKey: string }> = [
+    { provider: 'anthropic', settingsKey: SETTINGS_ANTHROPIC_KEY },
+    { provider: 'openai', settingsKey: SETTINGS_OPENAI_KEY },
+    { provider: 'mistral', settingsKey: SETTINGS_MISTRAL_KEY },
+    { provider: 'gemini', settingsKey: SETTINGS_GEMINI_KEY },
+    { provider: 'custom', settingsKey: SETTINGS_CUSTOM_KEY },
+  ];
+  for (const { provider, settingsKey } of providers) {
+    const stored = repos.settings.get(settingsKey);
+    // Skip entries that are already migrated ('***'), empty, or absent
+    if (!stored || stored === '***' || stored === '') continue;
+    try {
+      const decrypted = _legacyDecryptApiKey(stored);
+      if (!decrypted) {
+        // Could not decrypt (different machine / corrupted) — leave for manual re-entry
+        console.warn(`[migration] ai_${provider}_key could not be decrypted — user must re-enter`);
+        continue;
+      }
+      await keytar.setPassword(KEYTAR_SERVICE, KEYTAR_ACCOUNT_PREFIX + provider, decrypted);
+      repos.settings.set(settingsKey, '***'); // mark as migrated
+      console.warn(`[migration] Moved AI key for provider "${provider}" to OS keyring`);
+    } catch (err) {
+      console.warn(`[migration] Failed to migrate ai_${provider}_key:`, err);
+    }
   }
 }
 
@@ -199,32 +254,34 @@ export function setLlmService(svc: LlamaCppLlmService): void {
 // Helpers
 // ---------------------------------------------------------------------------
 
-function getDecryptedKey(settings: Record<string, string>, settingsKey: string): string {
-  const raw = settings[settingsKey] ?? '';
-  // Try to decrypt; if it fails (plaintext legacy value), return as-is
-  const dec = decryptApiKey(raw);
-  return dec || raw;
-}
-
-function buildProviderConfig(settings: Record<string, string>): Record<string, string> {
+async function buildProviderConfig(
+  settings: Record<string, string>,
+): Promise<Record<string, string>> {
+  const [anthropicKey, openaiKey, mistralKey, geminiKey, customKey] = await Promise.all([
+    loadApiKey('anthropic'),
+    loadApiKey('openai'),
+    loadApiKey('mistral'),
+    loadApiKey('gemini'),
+    loadApiKey('custom'),
+  ]);
   return {
-    anthropicKey: getDecryptedKey(settings, SETTINGS_ANTHROPIC_KEY),
+    anthropicKey: anthropicKey ?? '',
     anthropicModel: settings[SETTINGS_ANTHROPIC_MODEL] ?? ANTHROPIC_MODELS[0] ?? '',
-    openaiKey: getDecryptedKey(settings, SETTINGS_OPENAI_KEY),
+    openaiKey: openaiKey ?? '',
     openaiModel: settings[SETTINGS_OPENAI_MODEL] ?? PROVIDER_DEFAULT_MODELS.openai ?? '',
-    mistralKey: getDecryptedKey(settings, SETTINGS_MISTRAL_KEY),
+    mistralKey: mistralKey ?? '',
     mistralModel: settings[SETTINGS_MISTRAL_MODEL] ?? PROVIDER_DEFAULT_MODELS.mistral ?? '',
-    geminiKey: getDecryptedKey(settings, SETTINGS_GEMINI_KEY),
+    geminiKey: geminiKey ?? '',
     geminiModel: settings[SETTINGS_GEMINI_MODEL] ?? PROVIDER_DEFAULT_MODELS.gemini ?? '',
     customUrl: settings[SETTINGS_CUSTOM_URL] ?? '',
-    customKey: getDecryptedKey(settings, SETTINGS_CUSTOM_KEY),
+    customKey: customKey ?? '',
     customModel: settings[SETTINGS_CUSTOM_MODEL] ?? '',
   };
 }
 
 async function runProviderChat(
   provider: AiProviderType,
-  cfg: ReturnType<typeof buildProviderConfig>,
+  cfg: Awaited<ReturnType<typeof buildProviderConfig>>,
   messages: AiChatMessage[],
 ): Promise<string> {
   switch (provider) {
@@ -385,7 +442,7 @@ export default function aiRoutes(app: FastifyInstance): void {
       const models = running ? await listOllamaModels() : [];
       const settings = repos.settings.getAll();
       const backend = (settings[SETTINGS_AI_BACKEND] ?? 'ollama') as AiProviderType;
-      const cfg = buildProviderConfig(settings);
+      const cfg = await buildProviderConfig(settings);
 
       const keySet: Partial<Record<AiProviderType, boolean>> = {
         anthropic: Boolean(cfg.anthropicKey),
@@ -567,7 +624,7 @@ export default function aiRoutes(app: FastifyInstance): void {
       }
       const settings = repos.settings.getAll();
       const backend = (settings[SETTINGS_AI_BACKEND] ?? 'ollama') as AiProviderType;
-      const cfg = buildProviderConfig(settings);
+      const cfg = await buildProviderConfig(settings);
 
       // For Ollama, pass the model separately
       const ollamaCfg: Record<string, string> = {
@@ -622,7 +679,9 @@ export default function aiRoutes(app: FastifyInstance): void {
   );
 
   // ── PATCH /api/ai/settings ────────────────────────────────────────────
-  // Persists AI settings; API keys are encrypted before storing.
+  // Persists AI settings; API keys are stored in the OS keyring via keytar.
+  // The settings DB entry is set to '***' (key present) or '' (key cleared)
+  // so the UI can show "key is set" without ever reading the actual secret.
 
   app.patch(
     '/ai/settings',
@@ -636,25 +695,35 @@ export default function aiRoutes(app: FastifyInstance): void {
       if (body.backend) repos.settings.set(SETTINGS_AI_BACKEND, body.backend);
       if (body.ollamaModel) repos.settings.set(SETTINGS_OLLAMA_MODEL, body.ollamaModel);
 
-      if (body.anthropicKey !== undefined)
-        repos.settings.set(SETTINGS_ANTHROPIC_KEY, encryptApiKey(body.anthropicKey));
+      if (body.anthropicKey !== undefined) {
+        await storeApiKey('anthropic', body.anthropicKey);
+        repos.settings.set(SETTINGS_ANTHROPIC_KEY, body.anthropicKey ? '***' : '');
+      }
       if (body.anthropicModel) repos.settings.set(SETTINGS_ANTHROPIC_MODEL, body.anthropicModel);
 
-      if (body.openaiKey !== undefined)
-        repos.settings.set(SETTINGS_OPENAI_KEY, encryptApiKey(body.openaiKey));
+      if (body.openaiKey !== undefined) {
+        await storeApiKey('openai', body.openaiKey);
+        repos.settings.set(SETTINGS_OPENAI_KEY, body.openaiKey ? '***' : '');
+      }
       if (body.openaiModel) repos.settings.set(SETTINGS_OPENAI_MODEL, body.openaiModel);
 
-      if (body.mistralKey !== undefined)
-        repos.settings.set(SETTINGS_MISTRAL_KEY, encryptApiKey(body.mistralKey));
+      if (body.mistralKey !== undefined) {
+        await storeApiKey('mistral', body.mistralKey);
+        repos.settings.set(SETTINGS_MISTRAL_KEY, body.mistralKey ? '***' : '');
+      }
       if (body.mistralModel) repos.settings.set(SETTINGS_MISTRAL_MODEL, body.mistralModel);
 
-      if (body.geminiKey !== undefined)
-        repos.settings.set(SETTINGS_GEMINI_KEY, encryptApiKey(body.geminiKey));
+      if (body.geminiKey !== undefined) {
+        await storeApiKey('gemini', body.geminiKey);
+        repos.settings.set(SETTINGS_GEMINI_KEY, body.geminiKey ? '***' : '');
+      }
       if (body.geminiModel) repos.settings.set(SETTINGS_GEMINI_MODEL, body.geminiModel);
 
       if (body.customUrl !== undefined) repos.settings.set(SETTINGS_CUSTOM_URL, body.customUrl);
-      if (body.customKey !== undefined)
-        repos.settings.set(SETTINGS_CUSTOM_KEY, encryptApiKey(body.customKey));
+      if (body.customKey !== undefined) {
+        await storeApiKey('custom', body.customKey);
+        repos.settings.set(SETTINGS_CUSTOM_KEY, body.customKey ? '***' : '');
+      }
       if (body.customModel) repos.settings.set(SETTINGS_CUSTOM_MODEL, body.customModel);
 
       return reply.send({ data: { ok: true } });
@@ -680,7 +749,7 @@ export default function aiRoutes(app: FastifyInstance): void {
       return reply.status(400).send({ error: 'Invalid request', details: parsed.error.issues });
     }
     const settings = repos.settings.getAll();
-    const cfg = buildProviderConfig(settings);
+    const cfg = await buildProviderConfig(settings);
     const model = parsed.data.model ?? cfg.anthropicModel ?? (ANTHROPIC_MODELS[0] as string);
     try {
       const text = await anthropicProviderChat(

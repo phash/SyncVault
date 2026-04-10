@@ -102,7 +102,7 @@ for (const dep of OVERRIDE_DEPS) {
 // Native modules hoisted to root node_modules/ are not found by
 // @electron/rebuild when it runs in packages/app/. Copy them locally
 // so the rebuild targets the correct location.
-const NATIVE_MODULES = ['better-sqlite3', 'cpu-features'];
+const NATIVE_MODULES = ['better-sqlite3', 'cpu-features', 'keytar'];
 
 for (const mod of NATIVE_MODULES) {
   const rootSrc = join(ROOT_DIR, 'node_modules', mod);
