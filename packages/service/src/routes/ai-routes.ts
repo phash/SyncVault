@@ -42,6 +42,7 @@ import {
   SYNCVAULT_SYSTEM_PROMPT,
 } from '../services/ai-providers.js';
 import type { AiProviderType, AiChatMessage } from '../services/ai-providers.js';
+import { assertSafeExternalUrl } from './url-safety.js';
 
 // ---------------------------------------------------------------------------
 // Schemas
@@ -627,6 +628,18 @@ export default function aiRoutes(app: FastifyInstance): void {
       const backend = (settings[SETTINGS_AI_BACKEND] ?? 'ollama') as AiProviderType;
       const cfg = await buildProviderConfig(settings);
 
+      // SEC-C3: When using the custom backend, validate the stored URL before
+      // forwarding it to fetch(). This catches URLs that were stored before
+      // SSRF validation was added, or URLs written by tests/direct DB edits.
+      if (backend === 'custom' && cfg.customUrl) {
+        try {
+          await assertSafeExternalUrl(cfg.customUrl);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Invalid custom URL';
+          return reply.status(400).send({ error: message });
+        }
+      }
+
       // For Ollama, pass the model separately
       const ollamaCfg: Record<string, string> = {
         ...cfg,
@@ -659,6 +672,20 @@ export default function aiRoutes(app: FastifyInstance): void {
         return reply.status(400).send({ error: 'Invalid request' });
       }
       const { provider, apiKey = '', baseUrl = '', model = '' } = parsed.data;
+
+      // SEC-C3: Validate user-supplied baseUrl before any outbound fetch.
+      // For 'custom' the baseUrl comes directly from the request body.
+      // For known providers we use hardcoded PROVIDER_BASE_URLS, but if the
+      // caller passed a baseUrl as a fallback we must still validate it.
+      if (provider === 'custom' && baseUrl) {
+        try {
+          await assertSafeExternalUrl(baseUrl);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Invalid URL';
+          return reply.status(400).send({ error: message });
+        }
+      }
+
       let valid = false;
       try {
         if (provider === 'ollama') {

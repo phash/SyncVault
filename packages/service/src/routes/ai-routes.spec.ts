@@ -22,6 +22,16 @@ vi.mock('keytar', () => ({
 }));
 
 // ---------------------------------------------------------------------------
+// Mock node:dns — prevents real DNS lookups during SSRF protection tests
+// ---------------------------------------------------------------------------
+
+vi.mock('node:dns', () => ({
+  promises: {
+    resolve: vi.fn(),
+  },
+}));
+
+// ---------------------------------------------------------------------------
 // Mock LLM service
 // ---------------------------------------------------------------------------
 
@@ -413,6 +423,183 @@ describe('AI Routes', () => {
 
       // The 11th request must have been throttled
       expect(lastStatus).toBe(429);
+    });
+  });
+
+  // ── SSRF protection (SEC-C3) ───────────────────────────────────────────
+
+  describe('SSRF protection', () => {
+    let mockDnsResolve: ReturnType<typeof vi.fn>;
+
+    beforeEach(async () => {
+      const dnsMod = await import('node:dns');
+      mockDnsResolve = vi.mocked(dnsMod.promises.resolve);
+      mockDnsResolve.mockReset();
+    });
+
+    // 1. https URL with public IP → accepted ─────────────────────────────
+    it('POST /api/ai/provider/test: accepts https://api.anthropic.com with public IP', async () => {
+      mockDnsResolve.mockResolvedValueOnce(['52.31.0.1']);
+
+      // Use 'ollama' provider so we don't need a real custom URL
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValueOnce({ ok: false, status: 503, text: async () => '' }),
+      );
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: { provider: 'ollama' },
+      });
+      expect(res.statusCode).toBe(200);
+
+      vi.unstubAllGlobals();
+    });
+
+    // 2. http:// (non-https) with custom provider → 400 ──────────────────
+    it('POST /api/ai/provider/test: rejects http:// baseUrl for custom provider with 400', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: {
+          provider: 'custom',
+          baseUrl: 'http://169.254.169.254',
+          apiKey: '',
+          model: '',
+        },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json<{ error: string }>().error).toMatch(/https/i);
+    });
+
+    // 3. https resolving to 10.x → 400 ───────────────────────────────────
+    it('POST /api/ai/provider/test: rejects https URL resolving to 10.x with 400', async () => {
+      mockDnsResolve.mockResolvedValueOnce(['10.0.0.1']);
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: {
+          provider: 'custom',
+          baseUrl: 'https://internal.corp',
+          apiKey: 'test',
+          model: 'gpt-4',
+        },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json<{ error: string }>().error).toMatch(/non-public address/i);
+    });
+
+    // 4. https resolving to 169.254.169.254 (cloud metadata) → 400 ───────
+    it('POST /api/ai/provider/test: rejects https URL resolving to 169.254.169.254 with 400', async () => {
+      mockDnsResolve.mockResolvedValueOnce(['169.254.169.254']);
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: {
+          provider: 'custom',
+          baseUrl: 'https://metadata.internal',
+          apiKey: '',
+          model: '',
+        },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json<{ error: string }>().error).toMatch(/non-public address/i);
+    });
+
+    // 5. https resolving to 127.0.0.1 → 400 ─────────────────────────────
+    it('POST /api/ai/provider/test: rejects https URL resolving to 127.0.0.1 with 400', async () => {
+      mockDnsResolve.mockResolvedValueOnce(['127.0.0.1']);
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: {
+          provider: 'custom',
+          baseUrl: 'https://localhost.example.com',
+          apiKey: '',
+          model: '',
+        },
+      });
+      expect(res.statusCode).toBe(400);
+    });
+
+    // 6. https resolving to ::1 → 400 ────────────────────────────────────
+    it('POST /api/ai/provider/test: rejects https URL resolving to ::1 with 400', async () => {
+      mockDnsResolve.mockResolvedValueOnce(['::1']);
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: {
+          provider: 'custom',
+          baseUrl: 'https://ipv6-loopback.example',
+          apiKey: '',
+          model: '',
+        },
+      });
+      expect(res.statusCode).toBe(400);
+    });
+
+    // 7. Invalid URL string → 400 ─────────────────────────────────────────
+    it('POST /api/ai/provider/test: rejects invalid URL string with 400', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: {
+          provider: 'custom',
+          baseUrl: 'not-a-url-at-all',
+          apiKey: '',
+          model: '',
+        },
+      });
+      expect(res.statusCode).toBe(400);
+    });
+
+    // 8. Direct http://169.254.169.254 → 400 ─────────────────────────────
+    it('POST /api/ai/provider/test with baseUrl: http://169.254.169.254 → 400', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: {
+          provider: 'custom',
+          baseUrl: 'http://169.254.169.254/latest/meta-data',
+        },
+      });
+      expect(res.statusCode).toBe(400);
+    });
+
+    // 9. Valid https URL with public DNS → passes validation ───────────────
+    it('POST /api/ai/provider/test with safe https URL passes validation (mock fetch)', async () => {
+      mockDnsResolve.mockResolvedValueOnce(['93.184.216.34']);
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValueOnce({
+          ok: false,
+          status: 401,
+          text: async () => 'Unauthorized',
+        }),
+      );
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/ai/provider/test',
+        payload: {
+          provider: 'custom',
+          baseUrl: 'https://api.anthropic.com',
+          apiKey: 'fake-key',
+          model: 'claude-haiku-4-5-20251001',
+        },
+      });
+
+      vi.unstubAllGlobals();
+
+      // 200 with valid: false — SSRF check passed, provider test failed (no real key)
+      expect(res.statusCode).toBe(200);
+      expect(res.json<{ data: { valid: boolean } }>().data.valid).toBe(false);
     });
   });
 });

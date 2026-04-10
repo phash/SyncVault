@@ -22,6 +22,24 @@ export interface SftpConfig {
 }
 
 // ---------------------------------------------------------------------------
+// Minimal structured logger interface (CODE-C5)
+// ---------------------------------------------------------------------------
+
+/**
+ * Minimal structural logger interface that is a subset of both winston.Logger
+ * and console-shaped loggers.  Core does not depend on Winston directly
+ * (layering rule) — callers inject their own implementation.
+ *
+ * A real `winston.Logger` instance satisfies this interface, as does any
+ * test double that provides the three methods.
+ */
+export interface StructuredLogger {
+  info(msg: string, meta?: Record<string, unknown>): void;
+  warn(msg: string, meta?: Record<string, unknown>): void;
+  error(msg: string, meta?: Record<string, unknown>): void;
+}
+
+// ---------------------------------------------------------------------------
 // Fingerprint helper (SEC-H1)
 // ---------------------------------------------------------------------------
 
@@ -111,6 +129,7 @@ export class SftpAdapter implements FileSystemAdapter {
   constructor(
     private config: SftpConfig,
     private readonly knownHosts: KnownHostsRepository,
+    private readonly logger?: StructuredLogger,
   ) {
     if (!knownHosts) {
       throw new Error(
@@ -125,9 +144,10 @@ export class SftpAdapter implements FileSystemAdapter {
 
   async connect(): Promise<void> {
     // Capture a reference to `this` so the hostVerifier closure can access
-    // the repository and config without capturing the mutable outer scope.
+    // the repository, config and logger without capturing the mutable outer scope.
     const config = this.config;
     const knownHosts = this.knownHosts;
+    const logger = this.logger;
 
     // hostVerifier runs synchronously inside the ssh2 handshake. We must call
     // the callback before returning — throwing from here would be swallowed
@@ -145,12 +165,23 @@ export class SftpAdapter implements FileSystemAdapter {
       const known = knownHosts.find(config.host, config.port);
 
       if (!known) {
+        logger?.warn('SSH host key unknown — connection refused (TOFU: awaiting user approval)', {
+          host: config.host,
+          port: config.port,
+          fingerprint,
+        });
         hostKeyError = new HostKeyUnknownError(config.host, config.port, fingerprint);
         callback(false);
         return;
       }
 
       if (known.fingerprint !== fingerprint) {
+        logger?.error('SSH host key MISMATCH — possible MITM attack', {
+          host: config.host,
+          port: config.port,
+          expectedFingerprint: known.fingerprint,
+          actualFingerprint: fingerprint,
+        });
         hostKeyError = new HostKeyChangedError(
           config.host,
           config.port,
@@ -162,6 +193,11 @@ export class SftpAdapter implements FileSystemAdapter {
       }
 
       // Key matches the approved entry.
+      logger?.info('SSH host key verified', {
+        host: config.host,
+        port: config.port,
+        fingerprint,
+      });
       callback(true);
     };
 

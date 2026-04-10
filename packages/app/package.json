@@ -24,7 +24,10 @@
     "dist:portable": "electron-builder --config electron-builder.yml --win portable",
     "setup-signing": "node scripts/setup-signing.mjs",
     "storybook": "storybook dev -p 6006",
-    "build-storybook": "storybook build"
+    "build-storybook": "storybook build",
+    "e2e": "playwright test --config=e2e/playwright.config.ts",
+    "e2e:ui": "playwright test --config=e2e/playwright.config.ts --ui",
+    "e2e:debug": "playwright test --config=e2e/playwright.config.ts --debug"
   },
   "dependencies": {
     "@dagrejs/dagre": "^2.0.4",

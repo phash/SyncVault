@@ -8,8 +8,9 @@ export type { FileSystemAdapter, FileEntry, FileStat } from './file-system-adapt
 // Cheap always-loaded adapter
 export { LocalFsAdapter } from './local-fs-adapter.js';
 
-// Error classes — used in catch blocks across the codebase
+// Error classes + logger interface — used in catch blocks and callers across the codebase
 export { HostKeyUnknownError, HostKeyChangedError } from './sftp-adapter.js';
+export type { StructuredLogger } from './sftp-adapter.js';
 
 // Config types only — no runtime import cost
 export type { S3AdapterConfig } from './s3-adapter.js';
@@ -18,6 +19,7 @@ export type { FtpConfig } from './ftp-adapter.js';
 export type { OneDriveAdapterConfig } from './onedrive-adapter.js';
 
 import type { KnownHostsRepository } from '../db/repositories/known-hosts-repository.js';
+import type { StructuredLogger } from './sftp-adapter.js';
 import type { FileSystemAdapter } from './file-system-adapter.js';
 
 export type AdapterType = 's3' | 'sftp' | 'ftp' | 'onedrive';
@@ -25,6 +27,8 @@ export type AdapterType = 's3' | 'sftp' | 'ftp' | 'onedrive';
 export interface CreateAdapterOptions {
   /** Required for sftp adapter (per SEC-H1) */
   knownHosts?: KnownHostsRepository;
+  /** Optional structured logger for audit events (CODE-C5). */
+  logger?: StructuredLogger;
 }
 
 /**
@@ -49,7 +53,7 @@ export async function createAdapter(
       if (!options.knownHosts) {
         throw new Error('createAdapter("sftp") requires options.knownHosts (SEC-H1)');
       }
-      return new SftpAdapter(config as never, options.knownHosts);
+      return new SftpAdapter(config as never, options.knownHosts, options.logger);
     }
     case 'ftp': {
       const { FtpAdapter } = await import('./ftp-adapter.js');

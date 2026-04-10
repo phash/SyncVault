@@ -9,6 +9,8 @@
 import { test as base } from '@playwright/test';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright';
 import path from 'node:path';
+import os from 'node:os';
+import { randomBytes } from 'node:crypto';
 import { FETCH_MOCK_SCRIPT } from '../helpers/service-mock.js';
 
 // Path to the built Electron entry point (packages/app/dist/main/electron-main.js)
@@ -44,9 +46,19 @@ interface ElectronFixtures {
 export const test = base.extend<ElectronFixtures>({
   // Launch the Electron process
   electronApp: async ({}, use) => {
+    // Each test gets its own userData directory so Electron's single-instance
+    // lock is scoped per-test. Without this, a previous test's process that
+    // hasn't fully exited yet will hold the lock and the new instance quits
+    // immediately with code 0 ("Target page, context or browser has been closed").
+    const uniqueUserData = path.join(
+      os.tmpdir(),
+      'syncvault-e2e',
+      `${Date.now()}-${randomBytes(4).toString('hex')}`,
+    );
+
     const app = await electron.launch({
       // Point at the compiled main entry (production mode → loads file://)
-      args: [MAIN_JS],
+      args: [MAIN_JS, `--user-data-dir=${uniqueUserData}`],
       env: {
         ...process.env,
         // Override NODE_ENV so Electron loads the built renderer (not Vite dev)
@@ -61,6 +73,14 @@ export const test = base.extend<ElectronFixtures>({
     });
     await use(app);
     await app.close();
+    // Remove the temp userData dir (best-effort cleanup)
+    try {
+      await import('node:fs/promises').then((fs) =>
+        fs.rm(uniqueUserData, { recursive: true, force: true }),
+      );
+    } catch {
+      // best-effort cleanup — non-fatal if directory can't be removed
+    }
   },
 
   // Get the first window and wait for it to be ready

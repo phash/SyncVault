@@ -145,6 +145,9 @@ export async function openAiCompatibleChat(
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ model, messages: chatMessages }),
+    // SEC-C3: block public→private redirect bypass; enforce request timeout
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
   });
 
   if (!res.ok) {

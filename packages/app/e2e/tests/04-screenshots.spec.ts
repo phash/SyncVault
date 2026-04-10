@@ -161,8 +161,8 @@ test('screen-01: Dashboard', async ({ page }) => {
 test('screen-02: Jobs-Liste', async ({ page }) => {
   await page.getByRole('button', { name: /jobs/i }).first().click();
   await page.getByTestId('page-jobs').waitFor({ timeout: 15_000 });
-  // Wait for the job list to populate
-  await page.getByRole('row').nth(1).waitFor({ timeout: 10_000 });
+  // Wait for the job list to populate (jobs use card-based listitem layout, not table rows)
+  await page.getByRole('listitem').first().waitFor({ timeout: 10_000 });
   await page.screenshot({
     path: path.join(SCREENSHOTS_DIR, 'screen-02-jobs.png'),
   });
@@ -226,7 +226,10 @@ test('screen-05: Pipeline-Editor (Validierungsfehler)', async ({ page }) => {
 });
 
 test('screen-06: Verlauf & Logs', async ({ page }) => {
-  await page.getByRole('button', { name: /history|verlauf/i }).first().click();
+  await page
+    .getByRole('button', { name: /history|verlauf/i })
+    .first()
+    .click();
   await page.getByTestId('page-logs').waitFor({ timeout: 15_000 });
   await page.waitForTimeout(500);
   await page.screenshot({
@@ -235,7 +238,10 @@ test('screen-06: Verlauf & Logs', async ({ page }) => {
 });
 
 test('screen-07: Einstellungen', async ({ page }) => {
-  await page.getByRole('button', { name: /settings|einstellungen/i }).first().click();
+  await page
+    .getByRole('button', { name: /settings|einstellungen/i })
+    .first()
+    .click();
   await page.getByTestId('page-settings').waitFor({ timeout: 15_000 });
   await page.waitForTimeout(500);
   await page.screenshot({
@@ -244,7 +250,10 @@ test('screen-07: Einstellungen', async ({ page }) => {
 });
 
 test('screen-08: Foto-Sync', async ({ page }) => {
-  await page.getByRole('button', { name: /photo|foto/i }).first().click();
+  await page
+    .getByRole('button', { name: /photo|foto/i })
+    .first()
+    .click();
   await page.getByTestId('page-photo-sync').waitFor({ timeout: 15_000 });
   await page.waitForTimeout(500);
   await page.screenshot({

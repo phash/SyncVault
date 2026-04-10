@@ -67,6 +67,7 @@ export function PipelineToolbar({
           aria-label={t('pipeline.jobName')}
           aria-invalid={nameError}
           aria-describedby={nameError ? 'sv-toolbar-name-error' : undefined}
+          data-testid="pipeline-name-input"
         />
         {nameError && (
           <span
@@ -157,6 +158,7 @@ export function PipelineToolbar({
             <button
               type="button"
               className="sv-btn sv-btn--primary"
+              data-testid="pipeline-save"
               onClick={onSave}
               disabled={isSaving}
             >
