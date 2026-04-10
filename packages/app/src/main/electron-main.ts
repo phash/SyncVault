@@ -178,16 +178,22 @@ if (!gotLock) {
   void app.whenReady().then(() => {
     // Start service in parallel — do NOT await here so the window opens
     // immediately and the splash screen is visible while the service starts.
-    void startEmbeddedServiceAsync().then((result) => {
-      if (!result.success) {
-        dialog.showErrorBox(
-          'SyncVault — Service-Fehler',
-          `Der eingebettete Service konnte nicht gestartet werden.\n\n${result.error ?? 'Unbekannter Fehler'}\n\nDetails: ${app.getPath('userData')}\\service-error.log`,
-        );
-      } else if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('service:ready');
-      }
-    });
+    void startEmbeddedServiceAsync()
+      .then((result) => {
+        if (!result.success) {
+          dialog.showErrorBox(
+            'SyncVault — Service-Fehler',
+            `Der eingebettete Service konnte nicht gestartet werden.\n\n${result.error ?? 'Unbekannter Fehler'}\n\nDetails: ${app.getPath('userData')}\\service-error.log`,
+          );
+        }
+      })
+      .catch((err) => {
+        // Defensive: startEmbeddedService() already wraps everything in
+        // try/catch, but dialog.showErrorBox can throw in headless contexts.
+        // Swallowing an unhandled rejection in the main process is bad, so
+        // persist the error to the service-error.log for diagnostics.
+        logServiceError('Unhandled error in service startup chain', err);
+      });
 
     // Open the window immediately — the splash screen is shown by inline HTML
     // and remains visible until the renderer's bootstrap() awaits service readiness.

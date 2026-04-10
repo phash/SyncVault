@@ -12,7 +12,11 @@ async function bootstrap(): Promise<void> {
   try {
     const result = await window.syncvault?.service?.waitReady?.();
     if (result && !result.success) {
-      // Service failed — show a minimal error UI instead of mounting.
+      // Service failed — remove the splash (fixed z-index: 9999 in index.html)
+      // so the error UI is actually visible, then show a minimal error message.
+      const failureSplash = document.getElementById('splash');
+      if (failureSplash) failureSplash.remove();
+
       const wrapper = document.createElement('div');
       wrapper.setAttribute('role', 'alert');
       wrapper.style.cssText =

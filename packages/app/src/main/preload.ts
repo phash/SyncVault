@@ -2,7 +2,6 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 const VALID_CHANNELS = [
   'service:status-changed',
-  'service:ready',
   'job:progress',
   'job:finished',
   'update:available',
