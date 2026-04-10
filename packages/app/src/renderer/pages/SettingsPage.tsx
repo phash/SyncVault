@@ -31,6 +31,7 @@ export function SettingsPage(): React.JSX.Element {
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveError, setSaveError] = useState(false);
+  const [appVersion, setAppVersion] = useState<string>('');
 
   // Settings values
   const [language, setLanguage] = useState<string>(i18n.language);
@@ -145,6 +146,18 @@ export function SettingsPage(): React.JSX.Element {
         .then(setServiceStatus)
         .catch(() => {
           setServiceStatus('unknown');
+        });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (window.syncvault?.app) {
+      void window.syncvault.app
+        .getVersion()
+        .then(setAppVersion)
+        .catch((error: unknown) => {
+          console.warn('Failed to fetch app version:', error);
+          setAppVersion('unknown');
         });
     }
   }, []);
@@ -362,6 +375,9 @@ export function SettingsPage(): React.JSX.Element {
               >
                 <option value="de">{t('settings.languageDe')}</option>
                 <option value="en">{t('settings.languageEn')}</option>
+                <option value="it">{t('settings.languageIt')}</option>
+                <option value="fr">{t('settings.languageFr')}</option>
+                <option value="es">{t('settings.languageEs')}</option>
               </select>
             </div>
 
@@ -1135,7 +1151,7 @@ export function SettingsPage(): React.JSX.Element {
             <dl className="sv-about-list">
               <div className="sv-about-list__item">
                 <dt>{t('settings.version')}</dt>
-                <dd>0.1.0</dd>
+                <dd>{appVersion || '…'}</dd>
               </div>
               <div className="sv-about-list__item">
                 <dt>{t('settings.website')}</dt>
@@ -1162,6 +1178,29 @@ export function SettingsPage(): React.JSX.Element {
                 <dd>UNLICENSED</dd>
               </div>
             </dl>
+
+            {/* Buy Me A Coffee support block — opens via shell.openExternal
+                (https: allowlisted) instead of loading the official CDN widget,
+                which would be blocked by the renderer CSP script-src 'self'. */}
+            <div className="sv-bmc-support">
+              <h4 className="sv-bmc-support__heading">{t('settings.supportHeading')}</h4>
+              <p className="sv-bmc-support__description">{t('settings.supportDescription')}</p>
+              <button
+                type="button"
+                className="sv-bmc-btn"
+                aria-label={t('settings.supportButtonAria')}
+                onClick={() => {
+                  if (window.syncvault?.shell) {
+                    void window.syncvault.shell.openExternal('https://buymeacoffee.com/phash');
+                  }
+                }}
+              >
+                <span className="sv-bmc-btn__emoji" aria-hidden="true">
+                  ☕
+                </span>
+                <span className="sv-bmc-btn__label">{t('settings.supportButtonLabel')}</span>
+              </button>
+            </div>
           </div>
         )}
       </Tabs>

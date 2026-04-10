@@ -1221,6 +1221,96 @@
   text-decoration: underline;
 }
 
+/* ==========================================================================
+   BUY ME A COFFEE — support block in the About section
+   ==========================================================================
+   The official BMC widget (cdnjs.buymeacoffee.com/.../button.prod.min.js) is
+   blocked by the renderer CSP (`script-src 'self'`). This rebuilds the BMC
+   look — yellow background, black outline, coffee emoji, cursive label — and
+   opens the BMC URL via the allowlisted shell.openExternal IPC channel.
+   ========================================================================== */
+
+.sv-bmc-support {
+  margin-top: var(--sv-space-5);
+  padding-top: var(--sv-space-5);
+  border-top: 1px solid var(--sv-border-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sv-space-2);
+}
+
+.sv-bmc-support__heading {
+  margin: 0;
+  font-size: var(--sv-font-size-base);
+  font-weight: 600;
+  color: var(--sv-text-primary);
+}
+
+.sv-bmc-support__description {
+  margin: 0;
+  max-width: 52ch;
+  color: var(--sv-text-muted);
+  font-size: var(--sv-font-size-sm);
+  line-height: 1.5;
+}
+
+.sv-bmc-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5em;
+  margin-top: var(--sv-space-3);
+  padding: 0.5em 1.1em;
+  background: #ffdd00;
+  color: #000000;
+  border: 1px solid #000000;
+  border-radius: 8px;
+  font-family: 'Cookie', 'Segoe Script', 'Brush Script MT', 'Comic Sans MS', cursive;
+  font-size: 22px;
+  font-weight: 400;
+  line-height: 1.2;
+  cursor: pointer;
+  text-decoration: none;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.14);
+  transition:
+    transform 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.sv-bmc-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 3px 7px rgba(0, 0, 0, 0.2);
+}
+
+.sv-bmc-btn:active {
+  transform: translateY(0);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+.sv-bmc-btn:focus-visible {
+  outline: 2px solid var(--sv-accent);
+  outline-offset: 3px;
+}
+
+.sv-bmc-btn__emoji {
+  font-size: 1em;
+  font-family: system-ui, 'Segoe UI Emoji', 'Apple Color Emoji', sans-serif;
+}
+
+.sv-bmc-btn__label {
+  font-weight: 400;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sv-bmc-btn {
+    transition: none;
+  }
+
+  .sv-bmc-btn:hover {
+    transform: none;
+  }
+}
+
 .sv-detail-list__item--error dt {
   color: var(--sv-status-error);
 }
@@ -1624,6 +1714,11 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  /* Welle D: allow the message to drop below the button on narrow widths
+     or when the translation is long (FR/IT error messages push ~2.2× the
+     EN length). Without flex-wrap the message would force horizontal
+     scroll on the entire settings container. */
+  flex-wrap: wrap;
   gap: var(--sv-space-4);
   padding: var(--sv-space-4) var(--sv-space-5);
   margin-top: var(--sv-space-4);
@@ -1634,9 +1729,16 @@
 }
 
 .sv-save-bar__message {
+  /* flex: 1 + min-width: 0 lets the message shrink to available space and
+     wrap onto multiple lines instead of overflowing the bar. Works with
+     the flex-wrap above so on wide screens the message stays inline next
+     to the button, and on narrow screens it drops to its own row. */
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: var(--sv-font-size-sm);
   color: var(--sv-status-success);
   font-weight: 500;
+  overflow-wrap: break-word;
 }
 
 .sv-save-bar__message--error {

@@ -114,7 +114,25 @@ function createWindow(): void {
     icon: nativeImage.createFromPath(path.join(__dirname, '../assets/icon.png')),
   });
 
-  // CSP headers (relaxed in dev for Vite HMR)
+  // CSP headers.
+  //
+  // SEC-M2 + SEC-M2-dev-fix: style-src in PRODUCTION is locked down to
+  // 'self' so a future XSS cannot inject <style> blocks. DEV mode needs
+  // 'unsafe-inline' on style-src because Vite's HMR client
+  // (node_modules/vite/dist/client/client.mjs around line 1064)
+  // dynamically creates <style> elements via document.createElement
+  // + style.textContent = ... to patch CSS during hot reload. Element-
+  // level inline styles are governed by style-src, not style-src-attr,
+  // so removing 'unsafe-inline' broke HMR. The prod effective policy
+  // remains strict because the browser applies header + meta CSP
+  // with AND semantics — even when the meta CSP in index.html allows
+  // 'unsafe-inline' for the Vite-dev compatibility, the prod header
+  // below intersects down to 'self' only.
+  //
+  // React runtime `style={{...}}` attribute styling is still allowed
+  // via the narrower style-src-attr directive — CSP3 splits inline-
+  // element styles from inline-attribute styles. The splash screen
+  // lives in public/splash.css as a real stylesheet file.
   const isDev = process.env['NODE_ENV'] === 'development';
   mainWindow.webContents.session.webRequest.onHeadersReceived((details, callback) => {
     callback({
@@ -122,10 +140,10 @@ function createWindow(): void {
         ...details.responseHeaders,
         'Content-Security-Policy': isDev
           ? [
-              "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://localhost:7432 http://localhost:7432 ws://localhost:5173 http://localhost:5173",
+              "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; connect-src 'self' ws://localhost:7432 http://localhost:7432 ws://localhost:5173 http://localhost:5173",
             ]
           : [
-              "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://localhost:7432 http://localhost:7432",
+              "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; connect-src 'self' ws://localhost:7432 http://localhost:7432",
             ],
       },
     });
@@ -149,9 +167,19 @@ function createWindow(): void {
   trayManager.create(mainWindow);
 
   // Auto-update (production only, and not during e2e tests where the 30s
-  // startup timer would keep the event loop alive past teardown)
+  // startup timer would keep the event loop alive past teardown).
+  // CODE-C2: inject the service's Winston file logger so startup-check
+  // failures land in app-*.log instead of stderr. getFileLogger() returns
+  // a silent no-op logger if initFileLogger was never called (e.g. the
+  // embedded service failed to start), so the call is always safe.
+  // The dynamic import reuses the module graph already loaded by
+  // startEmbeddedService — effectively a cache lookup, not a second load.
   if (process.env['NODE_ENV'] !== 'development' && process.env['SYNCVAULT_E2E'] !== '1') {
-    setupAutoUpdater(mainWindow);
+    void import('@syncvault/service').then(({ getFileLogger }) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        setupAutoUpdater(mainWindow, getFileLogger());
+      }
+    });
   }
 
   // Minimize → hide to tray instead of minimizing to taskbar
@@ -236,6 +264,16 @@ app.on('before-quit', () => {
   serviceManager.disconnect();
   trayManager.destroy();
   if (embeddedServer) {
+    // Stop the sync engine FIRST — cancels running jobs, stops the
+    // cron scheduler, closes chokidar file watchers. Without this,
+    // Fastify's close() returns but the Node event loop stays alive
+    // from the scheduler timers, which hangs e2e test teardown
+    // (test never sees the process exit, Playwright times out).
+    try {
+      embeddedServer.syncEngine.stop();
+    } catch {
+      /* best-effort — continue closing even if stop throws */
+    }
     void embeddedServer.close();
   }
 });

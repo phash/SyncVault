@@ -1,0 +1,135 @@
+name: Security
+
+# ----------------------------------------------------------------------------
+# TEST-T3 — CI security scanners
+# ----------------------------------------------------------------------------
+# Runs three independent static-analysis layers on every push and pull
+# request targeting master:
+#
+#   1. `npm audit --audit-level=high` — fails the build if any transitive
+#      dependency has a known HIGH or CRITICAL advisory. Does not fail on
+#      moderate/low so we do not block on noisy long-tail warnings.
+#
+#   2. Semgrep with the auto-ruleset — catches common JS/TS/Node security
+#      anti-patterns (eval, child_process with shell:true, unvalidated
+#      redirects, etc.). We run in non-blocking mode for now because the
+#      semgrep auto-rules flag a lot of intentional dual-use patterns in
+#      the audit code (URL validation, SFTP host key comparison). Switch
+#      to blocking once the baseline is clean.
+#
+#   3. eslint-plugin-security — layered ESLint run that targets things
+#      ESLint can see that Semgrep cannot (regex DoS, non-literal fs
+#      calls, etc.). Also non-blocking for the first baseline run.
+#
+# The job is a *required check* on master. Pushes that introduce a HIGH
+# advisory cannot merge until the dependency is upgraded or the advisory
+# is formally risk-accepted with a .npmrc override comment.
+#
+# Security hygiene: this workflow never consumes any untrusted GitHub
+# event field (no github.event.issue.*, no github.head_ref in run:
+# blocks, no pull_request.title). All shell commands are static strings.
+# ----------------------------------------------------------------------------
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  # ──────────────────────────────────────────────────────────────────────
+  # 1. npm audit — blocking on HIGH / CRITICAL
+  # ──────────────────────────────────────────────────────────────────────
+  npm-audit:
+    name: npm audit (HIGH+)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          # Node 22.12+ required for stable require(esm) support — see
+          # INFRA-L1 and the matching bump in workflows/ci.yml + package.json.
+          node-version: 22
+          cache: npm
+
+      # We install with --legacy-peer-deps because Storybook 8.6.14/8.6.18
+      # has a devDep peer conflict. Production code is unaffected. See
+      # planung/audit-v0.1.9/INSTALL-NOTES.md.
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: npm audit (production + dev, fail on high)
+        run: npm audit --audit-level=high
+
+  # ──────────────────────────────────────────────────────────────────────
+  # 2. Semgrep — non-blocking for baseline, findings posted via SARIF
+  # ──────────────────────────────────────────────────────────────────────
+  semgrep:
+    name: Semgrep (auto ruleset)
+    runs-on: ubuntu-latest
+    container:
+      image: returntocorp/semgrep
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      # auto-config pulls the rulesets that match the detected languages
+      # (TypeScript / JavaScript / JSON). The CI step never fails on
+      # findings; results go to GitHub code-scanning via SARIF upload.
+      # Flip to blocking with `--error` once the baseline is clean.
+      - name: Run Semgrep
+        run: semgrep scan --config=auto --sarif --output=semgrep.sarif || true
+
+      - name: Upload SARIF to GitHub code-scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+
+  # ──────────────────────────────────────────────────────────────────────
+  # 3. eslint-plugin-security — non-blocking layered ESLint run
+  # ──────────────────────────────────────────────────────────────────────
+  eslint-security:
+    name: ESLint security plugin
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          # Node 22.12+ required for stable require(esm) support — see
+          # INFRA-L1 and the matching bump in workflows/ci.yml + package.json.
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      # Install the SARIF formatter on demand. eslint-plugin-security
+      # already ships as a transitive dep of the existing eslint config
+      # in this repo. Non-blocking for the baseline run.
+      - name: Install SARIF formatter
+        run: npm install --no-save @microsoft/eslint-formatter-sarif
+
+      - name: ESLint with security rules (SARIF)
+        run: |
+          npx eslint . \
+            --format @microsoft/eslint-formatter-sarif \
+            --output-file eslint-security.sarif || true
+
+      - name: Upload ESLint SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: eslint-security.sarif
+          category: eslint-security

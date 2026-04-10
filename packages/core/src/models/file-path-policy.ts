@@ -17,6 +17,7 @@
 import path from 'node:path';
 import { z } from 'zod';
 import { SyncVaultError } from './errors.js';
+import { createConsoleLogger, type StructuredLogger } from '../logging/structured-logger.js';
 
 // ── Error classes ──────────────────────────────────────────────────────────
 
@@ -195,19 +196,22 @@ const AllowedRootsJsonSchema = z.array(z.string().min(1));
  *   legacy formats, etc.)
  *
  * Never throws — a bad settings value must not crash sync runs. A warning is
- * logged so operators can notice and fix the setting.
+ * emitted via the injected logger so operators can notice and fix the
+ * setting. When no logger is provided, falls back to a prefixed console
+ * logger (CODE-C2).
  */
 export function parseAllowedRootsFromSettings(
   stored: string | null | undefined,
+  logger: StructuredLogger = createConsoleLogger('file-path-policy'),
 ): string[] | undefined {
   if (!stored) return undefined;
   try {
     const parsed: unknown = JSON.parse(stored);
     return AllowedRootsJsonSchema.parse(parsed);
   } catch (err) {
-    console.warn(
-      'Invalid file_path_allowed_roots in settings — falling back to undefined (skip allowlist). Error:',
-      err instanceof Error ? err.message : String(err),
+    logger.warn(
+      'Invalid file_path_allowed_roots in settings — falling back to undefined (skip allowlist)',
+      { error: err instanceof Error ? err.message : String(err) },
     );
     return undefined;
   }

@@ -53,83 +53,105 @@ const CommonStepFields = {
 };
 
 // ── Per-type config schemas ────────────────────────────────────────────────
+// CODE-C4: every config schema uses `.strict()` to reject unknown keys
+// rather than silently stripping them (Zod's default). This catches UI
+// typos at the 400-response boundary and prevents an attacker with a
+// valid auth token from piggybacking extra fields into a workflow config.
 
-const SourceConfigSchema = z.object({
-  /** Source directory to scan. */
-  path: OptionalSafePathSchema,
-  /** Legacy alias for path. */
-  localPath: OptionalSafePathSchema,
-});
+const SourceConfigSchema = z
+  .object({
+    /** Source directory to scan. */
+    path: OptionalSafePathSchema,
+    /** Legacy alias for path. */
+    localPath: OptionalSafePathSchema,
+  })
+  .strict();
 
-const DestinationConfigSchema = z.object({
-  /** Destination directory for file output. */
-  path: OptionalSafePathSchema,
-});
+const DestinationConfigSchema = z
+  .object({
+    /** Destination directory for file output. */
+    path: OptionalSafePathSchema,
+  })
+  .strict();
 
-const CopyConfigSchema = z.object({
-  /** Optional inline destination (legacy). Preferred: use a destination step. */
-  destPath: OptionalSafePathSchema,
-});
+const CopyConfigSchema = z
+  .object({
+    /** Optional inline destination (legacy). Preferred: use a destination step. */
+    destPath: OptionalSafePathSchema,
+  })
+  .strict();
 
-const MoveConfigSchema = z.object({
-  /** Optional inline destination (legacy). Preferred: use a destination step. */
-  destPath: OptionalSafePathSchema,
-});
+const MoveConfigSchema = z
+  .object({
+    /** Optional inline destination (legacy). Preferred: use a destination step. */
+    destPath: OptionalSafePathSchema,
+  })
+  .strict();
 
-const DeleteConfigSchema = z.object({});
+const DeleteConfigSchema = z.object({}).strict();
 
-const DeleteConditionConfigSchema = z.object({
-  /** Delete files older than this many days. */
-  olderThanDays: z.number().int().min(0).optional(),
-  /** Delete files larger than this many kilobytes. */
-  largerThanKb: z.number().int().min(0).optional(),
-  /** Delete files whose name matches this regex. Max 100 chars to prevent ReDoS. */
-  nameRegex: z.string().max(100).optional(),
-});
+const DeleteConditionConfigSchema = z
+  .object({
+    /** Delete files older than this many days. */
+    olderThanDays: z.number().int().min(0).optional(),
+    /** Delete files larger than this many kilobytes. */
+    largerThanKb: z.number().int().min(0).optional(),
+    /** Delete files whose name matches this regex. Max 100 chars to prevent ReDoS. */
+    nameRegex: z.string().max(100).optional(),
+  })
+  .strict();
 
-const PackConfigSchema = z.object({
-  /** Destination directory for the archive. */
-  destDir: OptionalSafePathSchema,
-  /** Archive file name (without extension). Max 255 chars. */
-  archiveName: z.string().max(255).optional(),
-  /** Archive format. */
-  format: z.enum(['zip', '7z', 'tar.gz', 'tar.bz2']).optional(),
-  /** Legacy: output name field used by some older workflows. */
-  outputName: z.string().max(255).optional(),
-});
+const PackConfigSchema = z
+  .object({
+    /** Destination directory for the archive. */
+    destDir: OptionalSafePathSchema,
+    /** Archive file name (without extension). Max 255 chars. */
+    archiveName: z.string().max(255).optional(),
+    /** Archive format. */
+    format: z.enum(['zip', '7z', 'tar.gz', 'tar.bz2']).optional(),
+    /** Legacy: output name field used by some older workflows. */
+    outputName: z.string().max(255).optional(),
+  })
+  .strict();
 
-const WaitConfigSchema = z.object({
-  /** Minutes to sleep. Clamped to 0–1440 (24 h). Default 5. */
-  waitMinutes: z.number().int().min(0).max(1440).optional(),
-});
+const WaitConfigSchema = z
+  .object({
+    /** Minutes to sleep. Clamped to 0–1440 (24 h). Default 5. */
+    waitMinutes: z.number().int().min(0).max(1440).optional(),
+  })
+  .strict();
 
-const FilterConfigSchema = z.object({
-  /** Comma-separated glob patterns to include. */
-  include: z.string().max(1024).optional(),
-  /** Comma-separated glob patterns to exclude. */
-  exclude: z.string().max(1024).optional(),
-  /** Minimum file size in bytes. Capped at MAX_SAFE_INTEGER to avoid edge cases. */
-  minSize: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
-  /** Maximum file size in bytes. Capped at MAX_SAFE_INTEGER to avoid edge cases. */
-  maxSize: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
-  /** Include hidden files (starting with '.'). Default false. */
-  includeHidden: z.boolean().optional(),
-});
+const FilterConfigSchema = z
+  .object({
+    /** Comma-separated glob patterns to include. */
+    include: z.string().max(1024).optional(),
+    /** Comma-separated glob patterns to exclude. */
+    exclude: z.string().max(1024).optional(),
+    /** Minimum file size in bytes. Capped at MAX_SAFE_INTEGER to avoid edge cases. */
+    minSize: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+    /** Maximum file size in bytes. Capped at MAX_SAFE_INTEGER to avoid edge cases. */
+    maxSize: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+    /** Include hidden files (starting with '.'). Default false. */
+    includeHidden: z.boolean().optional(),
+  })
+  .strict();
 
-const CompareConfigSchema = z.object({});
+const CompareConfigSchema = z.object({}).strict();
 
-const EncryptConfigSchema = z.object({});
+const EncryptConfigSchema = z.object({}).strict();
 
-const VersionBackupConfigSchema = z.object({});
+const VersionBackupConfigSchema = z.object({}).strict();
 
-const EmailConfigSchema = z.object({
-  /** Email address to send notification to. */
-  to: z.string().email().optional(),
-  /** Email subject line. Max 255 chars. */
-  subject: z.string().max(255).optional(),
-  /** Email body / message. Max 4096 chars. */
-  body: z.string().max(4096).optional(),
-});
+const EmailConfigSchema = z
+  .object({
+    /** Email address to send notification to. */
+    to: z.string().email().optional(),
+    /** Email subject line. Max 255 chars. */
+    subject: z.string().max(255).optional(),
+    /** Email body / message. Max 4096 chars. */
+    body: z.string().max(4096).optional(),
+  })
+  .strict();
 
 // ── Discriminated union ────────────────────────────────────────────────────
 

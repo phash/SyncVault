@@ -13,8 +13,12 @@ import os from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { FETCH_MOCK_SCRIPT } from '../helpers/service-mock.js';
 
-// Path to the built Electron entry point (packages/app/dist/main/electron-main.js)
-const MAIN_JS = path.join(__dirname, '..', '..', 'dist', 'main', 'electron-main.js');
+// Path to the app ROOT directory (packages/app/). Launching Electron with
+// the directory (not the main JS file) is the only way it reads the app's
+// package.json for `app.getVersion()` — otherwise Electron falls back to
+// its own runtime version (40.8.5) and the Sidebar footer + About tab
+// display the wrong number. See PR #73 deep-review finding.
+const APP_ROOT = path.join(__dirname, '..', '..');
 
 // ---------------------------------------------------------------------------
 // Timing metrics shared across tests
@@ -57,8 +61,9 @@ export const test = base.extend<ElectronFixtures>({
     );
 
     const app = await electron.launch({
-      // Point at the compiled main entry (production mode → loads file://)
-      args: [MAIN_JS, `--user-data-dir=${uniqueUserData}`],
+      // Point at the app ROOT — Electron reads packages/app/package.json
+      // and follows the `main` field to dist/main/electron-main.js.
+      args: [APP_ROOT, `--user-data-dir=${uniqueUserData}`],
       env: {
         ...process.env,
         // Override NODE_ENV so Electron loads the built renderer (not Vite dev)

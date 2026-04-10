@@ -14,7 +14,11 @@ import { SettingsPage } from './SettingsPage.js';
 // Mock window.syncvault for service status
 // ---------------------------------------------------------------------------
 
+// Reference to the shell.openExternal mock so tests can assert on it
+let openExternalMock: ReturnType<typeof vi.fn>;
+
 beforeEach(() => {
+  openExternalMock = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(window, 'syncvault', {
     value: {
       service: {
@@ -25,6 +29,12 @@ beforeEach(() => {
         maximize: vi.fn(),
         close: vi.fn(),
         isMaximized: vi.fn().mockResolvedValue(false),
+      },
+      app: {
+        getVersion: vi.fn().mockResolvedValue('9.9.9'),
+      },
+      shell: {
+        openExternal: openExternalMock,
       },
       on: vi.fn(),
       removeAllListeners: vi.fn(),
@@ -162,8 +172,9 @@ describe('SettingsPage', () => {
     const aboutPanel = document.getElementById('settings-panel-about');
     expect(aboutPanel?.hidden).toBe(false);
 
-    // Version should be visible
-    expect(screen.getByText('0.1.0')).toBeInTheDocument();
+    // Version comes from the window.syncvault.app.getVersion() mock
+    // (9.9.9 in the global beforeEach stub)
+    expect(await screen.findByText('9.9.9')).toBeInTheDocument();
   });
 
   it('should render theme radio buttons in General section', async () => {
@@ -482,6 +493,8 @@ describe('SettingsPage', () => {
           close: vi.fn(),
           isMaximized: vi.fn().mockResolvedValue(false),
         },
+        app: { getVersion: vi.fn().mockResolvedValue('9.9.9') },
+        shell: { openExternal: vi.fn().mockResolvedValue(undefined) },
         on: vi.fn(),
         removeAllListeners: vi.fn(),
       },
@@ -504,5 +517,42 @@ describe('SettingsPage', () => {
 
     // The service status should display running state
     expect(await screen.findByRole('status')).toBeInTheDocument();
+  });
+
+  // ── Buy Me A Coffee support block (About tab) ──────────────────────────
+  describe('Buy Me A Coffee support block', () => {
+    async function renderAboutTab(): Promise<void> {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({}),
+        }),
+      );
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Info/i }));
+    }
+
+    it('should render the support heading in the About tab', async () => {
+      await renderAboutTab();
+      expect(screen.getByText(/Entwicklung unterstützen/i)).toBeInTheDocument();
+    });
+
+    it('should render a Buy me a guitar button with accessible name', async () => {
+      await renderAboutTab();
+      const btn = screen.getByRole('button', { name: /Buy-Me-A-Coffee-Seite/i });
+      expect(btn).toBeInTheDocument();
+      expect(btn).toHaveTextContent(/Buy me a guitar/i);
+    });
+
+    it('should open the BMC URL via shell.openExternal when clicked', async () => {
+      await renderAboutTab();
+      const btn = screen.getByRole('button', { name: /Buy-Me-A-Coffee-Seite/i });
+      fireEvent.click(btn);
+      expect(openExternalMock).toHaveBeenCalledTimes(1);
+      expect(openExternalMock).toHaveBeenCalledWith('https://buymeacoffee.com/phash');
+    });
   });
 });

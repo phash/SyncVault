@@ -21,6 +21,7 @@ import { randomUUID } from 'crypto';
 import { createDecipheriv, scryptSync } from 'crypto';
 import keytar from 'keytar';
 import { z } from 'zod';
+import { createConsoleLogger, type StructuredLogger } from '@syncvault/core';
 import { validateLicenseKey } from '../services/license-service.js';
 import { LlamaCppLlmService } from '../services/llm-service.js';
 import type { ChatMessage } from '../services/llm-service.js';
@@ -164,6 +165,17 @@ async function loadApiKey(provider: string): Promise<string | null> {
 // The old scheme encrypted keys with AES-256-GCM, key derived from hostname.
 // This private helper decrypts them so they can be moved to keytar on first run.
 
+/**
+ * @deprecated Legacy helper for the scrypt+AES-256-GCM→keytar migration
+ *   introduced in v0.2.0 (SEC-H3). Scheduled for removal after **v0.3.0** —
+ *   by then every supported install will have run the one-shot
+ *   `migrateAiKeysToKeytar` at least once and the DB entries will all be
+ *   the `'***'` sentinel, making this decrypt path unreachable.
+ *
+ *   When removing: also delete `migrateAiKeysToKeytar`, its call site in
+ *   `server.ts::createServer`, and the unit tests in `ai-routes.spec.ts`
+ *   under the `describe('migrateAiKeysToKeytar')` block.
+ */
 function _legacyDecryptApiKey(encrypted: string): string {
   if (!encrypted) return '';
   try {
@@ -198,7 +210,16 @@ interface AiMigrationRepos {
   };
 }
 
-export async function migrateAiKeysToKeytar(repos: AiMigrationRepos): Promise<void> {
+/**
+ * @deprecated Companion to `_legacyDecryptApiKey`. Scheduled for removal
+ *   after **v0.3.0** — see the JSDoc on that function for the removal
+ *   checklist. After removal, server.ts should drop the migration call
+ *   at line ~173 entirely.
+ */
+export async function migrateAiKeysToKeytar(
+  repos: AiMigrationRepos,
+  logger: StructuredLogger = createConsoleLogger('ai-key-migration'),
+): Promise<void> {
   const providers: Array<{ provider: string; settingsKey: string }> = [
     { provider: 'anthropic', settingsKey: SETTINGS_ANTHROPIC_KEY },
     { provider: 'openai', settingsKey: SETTINGS_OPENAI_KEY },
@@ -214,14 +235,20 @@ export async function migrateAiKeysToKeytar(repos: AiMigrationRepos): Promise<vo
       const decrypted = _legacyDecryptApiKey(stored);
       if (!decrypted) {
         // Could not decrypt (different machine / corrupted) — leave for manual re-entry
-        console.warn(`[migration] ai_${provider}_key could not be decrypted — user must re-enter`);
+        logger.warn('Legacy AI key could not be decrypted — user must re-enter', {
+          provider,
+          settingsKey,
+        });
         continue;
       }
       await keytar.setPassword(KEYTAR_SERVICE, KEYTAR_ACCOUNT_PREFIX + provider, decrypted);
       repos.settings.set(settingsKey, '***'); // mark as migrated
-      console.warn(`[migration] Moved AI key for provider "${provider}" to OS keyring`);
+      logger.info('Moved AI key to OS keyring', { provider });
     } catch (err) {
-      console.warn(`[migration] Failed to migrate ai_${provider}_key:`, err);
+      logger.warn('Failed to migrate AI key', {
+        provider,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 }
