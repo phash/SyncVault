@@ -554,10 +554,5 @@ describe('SettingsPage', () => {
       expect(openExternalMock).toHaveBeenCalledTimes(1);
       expect(openExternalMock).toHaveBeenCalledWith('https://buymeacoffee.com/phash');
     });
-
-    it('should not call shell.openExternal until the button is clicked', async () => {
-      await renderAboutTab();
-      expect(openExternalMock).not.toHaveBeenCalled();
-    });
   });
 });

@@ -17,6 +17,10 @@
 
 function createStoragePolyfill(): Storage {
   const store = new Map<string, string>();
+  // Real Storage.prototype coerces both key and value to strings for every
+  // method call (see WHATWG Storage spec §5). Mirror that behaviour so a
+  // test passing a non-string key (e.g. `localStorage.setItem(42, 'x')`
+  // via any-cast) sees the same rounding the real API would give.
   return {
     get length() {
       return store.size;
@@ -25,16 +29,16 @@ function createStoragePolyfill(): Storage {
       store.clear();
     },
     getItem(key: string): string | null {
-      return store.get(key) ?? null;
+      return store.get(String(key)) ?? null;
     },
     key(index: number): string | null {
       return Array.from(store.keys())[index] ?? null;
     },
     removeItem(key: string): void {
-      store.delete(key);
+      store.delete(String(key));
     },
     setItem(key: string, value: string): void {
-      store.set(key, String(value));
+      store.set(String(key), String(value));
     },
   };
 }

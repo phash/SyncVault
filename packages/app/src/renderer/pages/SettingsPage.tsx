@@ -155,8 +155,9 @@ export function SettingsPage(): React.JSX.Element {
       void window.syncvault.app
         .getVersion()
         .then(setAppVersion)
-        .catch(() => {
-          setAppVersion('');
+        .catch((error: unknown) => {
+          console.warn('Failed to fetch app version:', error);
+          setAppVersion('unknown');
         });
     }
   }, []);
@@ -1186,7 +1187,9 @@ export function SettingsPage(): React.JSX.Element {
                 className="sv-bmc-btn"
                 aria-label={t('settings.supportButtonAria')}
                 onClick={() => {
-                  void window.syncvault?.shell?.openExternal('https://buymeacoffee.com/phash');
+                  if (window.syncvault?.shell) {
+                    void window.syncvault.shell.openExternal('https://buymeacoffee.com/phash');
+                  }
                 }}
               >
                 <span className="sv-bmc-btn__emoji" aria-hidden="true">
