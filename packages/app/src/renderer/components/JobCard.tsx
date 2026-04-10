@@ -132,6 +132,7 @@ export function JobCard({
               className="sv-btn sv-btn--ghost sv-btn--sm"
               aria-label={t('jobs.cardStop')}
               title={t('jobs.cardStop')}
+              data-testid={`job-stop-${job.id}`}
             >
               &#x25A0;
             </button>
@@ -141,6 +142,7 @@ export function JobCard({
               onClick={() => onStart(job.id, isWorkflow)}
               aria-label={t('jobs.cardStart')}
               title={t('jobs.cardStart')}
+              data-testid={`job-start-${job.id}`}
             >
               &#x25B6;
             </button>

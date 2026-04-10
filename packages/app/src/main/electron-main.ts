@@ -253,6 +253,16 @@ app.on('before-quit', () => {
   serviceManager.disconnect();
   trayManager.destroy();
   if (embeddedServer) {
+    // Stop the sync engine FIRST — cancels running jobs, stops the
+    // cron scheduler, closes chokidar file watchers. Without this,
+    // Fastify's close() returns but the Node event loop stays alive
+    // from the scheduler timers, which hangs e2e test teardown
+    // (test never sees the process exit, Playwright times out).
+    try {
+      embeddedServer.syncEngine.stop();
+    } catch {
+      /* best-effort — continue closing even if stop throws */
+    }
     void embeddedServer.close();
   }
 });
