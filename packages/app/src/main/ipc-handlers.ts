@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { readFileSync } from 'node:fs';
 import type { ServiceManager } from './service-manager.js';
 import { getEmbeddedAuthToken } from './auth-state.js';
+import { waitForService } from './service-state.js';
 import { getUpdateStatus, triggerUpdateCheck, triggerInstall } from './auto-updater.js';
 
 // Idempotent re-registration — safe to call multiple times.
@@ -15,6 +16,7 @@ const CHANNELS = [
   'window:isMaximized',
   'service:status',
   'service:authToken',
+  'service:waitReady',
   'app:version',
   'app:getDocsPath',
   'shell:openExternal',
@@ -72,6 +74,10 @@ export function registerIpcHandlers(
     return null;
   });
 
+  ipcMain.handle('service:waitReady', async () => {
+    return waitForService();
+  });
+
   ipcMain.handle('app:version', () => {
     return app.getVersion();
   });
@@ -119,6 +125,7 @@ export function removeIpcHandlers(): void {
   ipcMain.removeHandler('window:isMaximized');
   ipcMain.removeHandler('service:status');
   ipcMain.removeHandler('service:authToken');
+  ipcMain.removeHandler('service:waitReady');
   ipcMain.removeHandler('app:version');
   ipcMain.removeHandler('app:getDocsPath');
   ipcMain.removeHandler('shell:openExternal');

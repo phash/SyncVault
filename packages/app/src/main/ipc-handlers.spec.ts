@@ -31,6 +31,10 @@ vi.mock('./auth-state.js', () => ({
   getEmbeddedAuthToken: vi.fn().mockReturnValue('test-token'),
 }));
 
+vi.mock('./service-state.js', () => ({
+  waitForService: vi.fn().mockResolvedValue({ success: true }),
+}));
+
 // ---------------------------------------------------------------------------
 // Shared fixtures
 // ---------------------------------------------------------------------------
@@ -66,11 +70,11 @@ describe('registerIpcHandlers', () => {
     mockServiceManager.checkStatus.mockResolvedValue('running');
   });
 
-  it('registers all 13 IPC channels', async () => {
+  it('registers all 14 IPC channels', async () => {
     const { ipcMain } = await import('electron');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
     registerIpcHandlers(mockWindow as never, mockServiceManager as never);
-    expect(ipcMain.handle).toHaveBeenCalledTimes(13);
+    expect(ipcMain.handle).toHaveBeenCalledTimes(14);
   });
 
   it('window:minimize calls mainWindow.minimize', async () => {
@@ -135,6 +139,27 @@ describe('registerIpcHandlers', () => {
     registerIpcHandlers(mockWindow as never, mockServiceManager as never);
     const result = await (await getHandler('service:authToken'))();
     expect(result).toBe('test-token');
+  });
+
+  describe('service:waitReady', () => {
+    it('returns the waitForService() result', async () => {
+      const { waitForService } = await import('./service-state.js');
+      vi.mocked(waitForService).mockResolvedValue({ success: true });
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+      const result = await (await getHandler('service:waitReady'))();
+      expect(result).toEqual({ success: true });
+      expect(waitForService).toHaveBeenCalled();
+    });
+
+    it('propagates failure result from waitForService()', async () => {
+      const { waitForService } = await import('./service-state.js');
+      vi.mocked(waitForService).mockResolvedValue({ success: false, error: 'port in use' });
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+      const result = await (await getHandler('service:waitReady'))();
+      expect(result).toEqual({ success: false, error: 'port in use' });
+    });
   });
 
   it('app:version returns the application version', async () => {
@@ -202,11 +227,11 @@ describe('removeIpcHandlers', () => {
     vi.clearAllMocks();
   });
 
-  it('removes all 13 IPC channels', async () => {
+  it('removes all 14 IPC channels', async () => {
     const { ipcMain } = await import('electron');
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(13);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(14);
   });
 
   it('removes each expected channel', async () => {
@@ -221,6 +246,7 @@ describe('removeIpcHandlers', () => {
       'window:isMaximized',
       'service:status',
       'service:authToken',
+      'service:waitReady',
       'app:version',
       'app:getDocsPath',
       'shell:openExternal',

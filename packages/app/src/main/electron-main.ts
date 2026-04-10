@@ -7,6 +7,7 @@ import { registerIpcHandlers, removeIpcHandlers } from './ipc-handlers.js';
 import { setupAutoUpdater } from './auto-updater.js';
 import { setupDeepLinks } from './deep-links.js';
 import { setEmbeddedAuthToken, getEmbeddedAuthToken } from './auth-state.js';
+import { setServiceReadyPromise } from './service-state.js';
 
 let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
@@ -70,6 +71,17 @@ async function startEmbeddedService(): Promise<{ success: boolean; error?: strin
     console.error('Failed to start embedded service:', err);
     return { success: false, error: errorMsg };
   }
+}
+
+/**
+ * Starts the embedded service and caches the promise in service-state.ts so
+ * the `service:waitReady` IPC handler can await it. Calling this multiple
+ * times is safe — the promise is only created once.
+ */
+function startEmbeddedServiceAsync(): Promise<{ success: boolean; error?: string }> {
+  const p = startEmbeddedService();
+  setServiceReadyPromise(p);
+  return p;
 }
 
 function createWindow(): void {
@@ -163,16 +175,22 @@ if (!gotLock) {
     }
   });
 
-  void app.whenReady().then(async () => {
-    const result = await startEmbeddedService();
+  void app.whenReady().then(() => {
+    // Start service in parallel — do NOT await here so the window opens
+    // immediately and the splash screen is visible while the service starts.
+    void startEmbeddedServiceAsync().then((result) => {
+      if (!result.success) {
+        dialog.showErrorBox(
+          'SyncVault — Service-Fehler',
+          `Der eingebettete Service konnte nicht gestartet werden.\n\n${result.error ?? 'Unbekannter Fehler'}\n\nDetails: ${app.getPath('userData')}\\service-error.log`,
+        );
+      } else if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('service:ready');
+      }
+    });
 
-    if (!result.success) {
-      dialog.showErrorBox(
-        'SyncVault — Service-Fehler',
-        `Der eingebettete Service konnte nicht gestartet werden.\n\n${result.error ?? 'Unbekannter Fehler'}\n\nDetails: ${app.getPath('userData')}\\service-error.log\n\nDie App wird trotzdem geöffnet. Der Service kann ggf. manuell gestartet werden.`,
-      );
-    }
-
+    // Open the window immediately — the splash screen is shown by inline HTML
+    // and remains visible until the renderer's bootstrap() awaits service readiness.
     createWindow();
 
     app.on('activate', () => {

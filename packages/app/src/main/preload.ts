@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 const VALID_CHANNELS = [
   'service:status-changed',
+  'service:ready',
   'job:progress',
   'job:finished',
   'update:available',
@@ -30,6 +31,8 @@ contextBridge.exposeInMainWorld('syncvault', {
   service: {
     getStatus: (): Promise<'running' | 'stopped' | 'error'> => ipcRenderer.invoke('service:status'),
     getAuthToken: (): Promise<string | null> => ipcRenderer.invoke('service:authToken'),
+    waitReady: (): Promise<{ success: boolean; error?: string }> =>
+      ipcRenderer.invoke('service:waitReady'),
   },
 
   // Update management
