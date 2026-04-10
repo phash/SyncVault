@@ -1,6 +1,7 @@
 import { ipcMain, app, dialog, shell, BrowserWindow } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { readFileSync } from 'node:fs';
 import type { ServiceManager } from './service-manager.js';
 import { getEmbeddedAuthToken } from './auth-state.js';
@@ -92,7 +93,14 @@ export function registerIpcHandlers(
   });
 
   ipcMain.handle('app:getDocsPath', () => {
-    return path.join(app.getAppPath(), 'docs', 'manual', 'index.html');
+    // With asar: true, app.getAppPath() returns `.../resources/app.asar`, but
+    // docs/manual/** is declared in asarUnpack so the real file lives in
+    // `.../resources/app.asar.unpacked/docs/manual/index.html`. shell.openExternal
+    // cannot resolve asar:// paths, so redirect to the unpacked location and
+    // return a proper file:// URL.
+    const appPath = app.getAppPath();
+    const base = appPath.endsWith('.asar') ? `${appPath}.unpacked` : appPath;
+    return pathToFileURL(path.join(base, 'docs', 'manual', 'index.html')).toString();
   });
 
   ipcMain.handle('dialog:openDirectory', async (event: IpcMainInvokeEvent) => {

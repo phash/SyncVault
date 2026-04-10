@@ -144,6 +144,28 @@ describe('registerIpcHandlers', () => {
     expect(result).toBe('1.0.0');
   });
 
+  it('app:getDocsPath returns file:// URL in .asar.unpacked when packaged', async () => {
+    const { app } = await import('electron');
+    vi.mocked(app.getAppPath).mockReturnValue('C:/Program Files/SyncVault/resources/app.asar');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    const result = (await (await getHandler('app:getDocsPath'))()) as string;
+    expect(result).toContain('app.asar.unpacked');
+    expect(result).toMatch(/^file:\/\//);
+    expect(result).toContain('docs/manual/index.html');
+  });
+
+  it('app:getDocsPath returns file:// URL in app dir when unpackaged (dev mode)', async () => {
+    const { app } = await import('electron');
+    vi.mocked(app.getAppPath).mockReturnValue('E:/claude/fileSync/packages/app');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    const result = (await (await getHandler('app:getDocsPath'))()) as string;
+    expect(result).not.toContain('app.asar');
+    expect(result).toMatch(/^file:\/\//);
+    expect(result).toContain('docs/manual/index.html');
+  });
+
   it('update:getStatus calls getUpdateStatus', async () => {
     const { getUpdateStatus } = await import('./auto-updater.js');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');

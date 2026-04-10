@@ -17,7 +17,8 @@ copyright: 'Copyright (c) 2026 SyncVault Contributors'
 asar: true
 asarUnpack:
   - 'node_modules/better-sqlite3/build/Release/*.node'
-  - 'node_modules/cpu-features/build/Release/*.node'
+  - 'node_modules/cpu-features/**/*.node'
+  - 'node_modules/ssh2/lib/protocol/crypto/build/Release/*.node'
   - 'node_modules/@syncvault/core/dist/**/*.node'
   - 'docs/manual/**/*'
 npmRebuild: false
