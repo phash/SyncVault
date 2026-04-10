@@ -490,4 +490,122 @@ describe('SyncExecutor', () => {
     expect(result.filesCopied).toBe(1);
     expect(result.remainingPlan).toBeUndefined();
   });
+
+  // ---------------------------------------------------------------------------
+  // ENGINE-B1: reverse-direction copy actions (sync-two bidirectional merge
+  // and newer-wins conflict resolution when the winner lives on the dest
+  // side). Before the fix, SyncExecutor hard-coded sourceRoot→destRoot and
+  // silently turned every reverse action into a forward no-op.
+  // ---------------------------------------------------------------------------
+
+  describe('reverse-direction actions (ENGINE-B1)', () => {
+    function makeReverseCopyAction(relativePath: string, size = 0): SyncAction {
+      return {
+        type: 'copy',
+        sourcePath: relativePath,
+        destPath: relativePath,
+        fileInfo: makeFileInfo(relativePath, size),
+        direction: 'reverse',
+      };
+    }
+
+    it('copies dest-only file back to source (reverse direction)', async () => {
+      await createDestFile('dest-only.txt', 'dest-content');
+      const plan: SyncPlan = {
+        toCopy: [makeReverseCopyAction('dest-only.txt', 12)],
+        toDelete: [],
+        toSkip: [],
+        conflicts: [],
+      };
+
+      const executor = new SyncExecutor();
+      const result = await executor.execute(plan, sourceDir, destDir, 'run-reverse-1');
+
+      expect(result.filesCopied).toBe(1);
+      expect(result.errors).toEqual([]);
+
+      const sourceContent = await readFile(join(sourceDir, 'dest-only.txt'), 'utf-8');
+      expect(sourceContent).toBe('dest-content');
+      // Original dest file is untouched
+      const destContent = await readFile(join(destDir, 'dest-only.txt'), 'utf-8');
+      expect(destContent).toBe('dest-content');
+    });
+
+    it('reverse copy creates nested directories on the source side', async () => {
+      await createDestFile('deep/nested/path/file.txt', 'from-dest');
+      const plan: SyncPlan = {
+        toCopy: [makeReverseCopyAction('deep/nested/path/file.txt', 9)],
+        toDelete: [],
+        toSkip: [],
+        conflicts: [],
+      };
+
+      const executor = new SyncExecutor();
+      await executor.execute(plan, sourceDir, destDir, 'run-reverse-2');
+
+      const sourceContent = await readFile(
+        join(sourceDir, 'deep', 'nested', 'path', 'file.txt'),
+        'utf-8',
+      );
+      expect(sourceContent).toBe('from-dest');
+    });
+
+    it('newer-wins with dest newer: reverse copy overwrites source file', async () => {
+      // Source has an older version; dest has the winner
+      await createSourceFile('x.txt', 'old-source');
+      await createDestFile('x.txt', 'new-dest');
+
+      const plan: SyncPlan = {
+        toCopy: [makeReverseCopyAction('x.txt', 8)],
+        toDelete: [],
+        toSkip: [],
+        conflicts: [],
+      };
+
+      const executor = new SyncExecutor();
+      await executor.execute(plan, sourceDir, destDir, 'run-reverse-3');
+
+      const sourceContent = await readFile(join(sourceDir, 'x.txt'), 'utf-8');
+      expect(sourceContent).toBe('new-dest');
+    });
+
+    it('mixes forward and reverse copies in the same plan', async () => {
+      await createSourceFile('forward.txt', 'fwd');
+      await createDestFile('reverse.txt', 'rev');
+
+      const plan: SyncPlan = {
+        toCopy: [makeCopyAction('forward.txt', 3), makeReverseCopyAction('reverse.txt', 3)],
+        toDelete: [],
+        toSkip: [],
+        conflicts: [],
+      };
+
+      const executor = new SyncExecutor();
+      const result = await executor.execute(plan, sourceDir, destDir, 'run-reverse-mixed');
+
+      expect(result.filesCopied).toBe(2);
+
+      // forward.txt appeared in dest
+      expect(await readFile(join(destDir, 'forward.txt'), 'utf-8')).toBe('fwd');
+      // reverse.txt appeared in source
+      expect(await readFile(join(sourceDir, 'reverse.txt'), 'utf-8')).toBe('rev');
+    });
+
+    it('treats missing direction as forward (backwards compat)', async () => {
+      await createSourceFile('compat.txt', 'compat');
+      const plan: SyncPlan = {
+        // No direction field at all
+        toCopy: [makeCopyAction('compat.txt', 6)],
+        toDelete: [],
+        toSkip: [],
+        conflicts: [],
+      };
+
+      const executor = new SyncExecutor();
+      await executor.execute(plan, sourceDir, destDir, 'run-reverse-compat');
+
+      // Landed in dest (forward default)
+      expect(await readFile(join(destDir, 'compat.txt'), 'utf-8')).toBe('compat');
+    });
+  });
 });

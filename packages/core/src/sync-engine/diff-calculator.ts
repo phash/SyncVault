@@ -1,9 +1,4 @@
-import type {
-  FileTree,
-  FileInfo,
-  SyncPlan,
-  SyncAction,
-} from '../models/types.js';
+import type { FileTree, FileInfo, SyncPlan, SyncAction } from '../models/types.js';
 import { JobType, ConflictStrategy } from '../models/types.js';
 
 /**
@@ -44,13 +39,7 @@ export class DiffCalculator {
         plan.toSkip.push(this.makeSkipAction(sourceInfo));
       } else {
         // File in both, different → handle based on job type.
-        this.handleModified(
-          sourceInfo,
-          destInfo,
-          jobType,
-          conflictStrategy,
-          plan,
-        );
+        this.handleModified(sourceInfo, destInfo, jobType, conflictStrategy, plan);
       }
     }
 
@@ -95,12 +84,7 @@ export class DiffCalculator {
         break;
 
       case JobType.SyncTwo:
-        this.handleBidirectionalConflict(
-          sourceInfo,
-          destInfo,
-          conflictStrategy,
-          plan,
-        );
+        this.handleBidirectionalConflict(sourceInfo, destInfo, conflictStrategy, plan);
         break;
     }
   }
@@ -138,11 +122,7 @@ export class DiffCalculator {
   /**
    * Handle a file that exists only in the destination tree.
    */
-  private handleDestOnly(
-    destInfo: FileInfo,
-    jobType: JobType,
-    plan: SyncPlan,
-  ): void {
+  private handleDestOnly(destInfo: FileInfo, jobType: JobType, plan: SyncPlan): void {
     switch (jobType) {
       case JobType.Backup:
         // Backup never deletes destination-only files.
@@ -180,6 +160,11 @@ export class DiffCalculator {
       sourcePath: destInfo.relativePath,
       destPath: destInfo.relativePath,
       fileInfo: destInfo,
+      // ENGINE-B1: the executor must read from the destination root and
+      // write to the source root for this action. Used by sync-two's
+      // dest-only merge (`handleDestOnly`) and by newer-wins conflict
+      // resolution when dest has the higher mtime (`handleBidirectionalConflict`).
+      direction: 'reverse',
     };
   }
 
@@ -200,10 +185,7 @@ export class DiffCalculator {
     };
   }
 
-  private makeConflictAction(
-    sourceInfo: FileInfo,
-    destInfo: FileInfo,
-  ): SyncAction {
+  private makeConflictAction(sourceInfo: FileInfo, destInfo: FileInfo): SyncAction {
     return {
       type: 'conflict',
       sourcePath: sourceInfo.relativePath,

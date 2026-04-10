@@ -74,24 +74,34 @@ export class SyncExecutor extends EventEmitter {
 
       const action = plan.toCopy[copyIndex]!;
       const relPath = action.fileInfo.relativePath;
-      const sourcePath = join(sourceRoot, relPath);
-      const destPath = join(destRoot, relPath);
+
+      // ENGINE-B1 fix: honour the per-action direction field.
+      // A 'reverse' action (sync-two dest-only merge, or newer-wins
+      // with dest newer than source) reads from the destination root
+      // and writes to the source root. Without this branch, every
+      // reverse action silently becomes a forward copy, which loses
+      // data for any file that only exists on the destination side.
+      // The default (undefined) is treated as 'forward' so older
+      // call sites and pre-ENGINE-B1 test fixtures keep working.
+      const isReverse = action.direction === 'reverse';
+      const readPath = isReverse ? join(destRoot, relPath) : join(sourceRoot, relPath);
+      const writePath = isReverse ? join(sourceRoot, relPath) : join(destRoot, relPath);
 
       try {
         if (!this.options.dryRun) {
           if (this.options.undoDir) {
-            await this.backupIfExists(destPath, relPath, runId);
+            await this.backupIfExists(writePath, relPath, runId);
           }
-          await mkdir(dirname(destPath), { recursive: true });
-          await copyFile(sourcePath, destPath);
+          await mkdir(dirname(writePath), { recursive: true });
+          await copyFile(readPath, writePath);
         }
 
         filesCopied++;
         bytesCopied += action.fileInfo.size;
 
         this.emit('file-copied', {
-          source: sourcePath,
-          dest: destPath,
+          source: readPath,
+          dest: writePath,
           size: action.fileInfo.size,
         });
       } catch (err) {

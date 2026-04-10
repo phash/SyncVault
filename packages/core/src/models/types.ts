@@ -210,6 +210,21 @@ export interface SyncAction {
   sourcePath?: string;
   destPath?: string;
   fileInfo: FileInfo;
+  /**
+   * Direction of the action relative to the job's declared source /
+   * destination directories.
+   *
+   * - `'forward'` (default): copy reads from the source root and writes
+   *   to the destination root — the standard backup / sync-one flow.
+   * - `'reverse'`: copy reads from the destination root and writes to
+   *   the source root. Used by sync-two's bidirectional merge for
+   *   dest-only files, and by newer-wins conflict resolution when the
+   *   destination side has the higher mtime.
+   *
+   * Executors that do not honour this field will silently treat reverse
+   * actions as forward and lose data (ENGINE-B1 in the Phase 3 backlog).
+   */
+  direction?: 'forward' | 'reverse';
   conflictInfo?: {
     sourceInfo: FileInfo;
     destInfo: FileInfo;

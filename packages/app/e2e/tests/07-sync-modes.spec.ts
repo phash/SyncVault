@@ -110,21 +110,11 @@ test.describe('Sync variants — JobType × ConflictStrategy', () => {
   });
 
   // ── E1.3 — sync-two mode merges bidirectionally ─────────────────────
-  // ENGINE-BUG: SyncVault's SyncExecutor does not support reverse-copy
-  // actions. `DiffCalculator.handleDestOnly` creates a
-  // `makeReverseCopyAction(destInfo)` for sync-two's dest-only files
-  // intending to copy them from dest back to source. But
-  // `SyncExecutor.execute` at sync-executor.ts:77–78 hard-codes
-  // `sourcePath = join(sourceRoot, relPath)` and
-  // `destPath = join(destRoot, relPath)`, completely ignoring the
-  // per-action sourcePath/destPath fields that the diff calculator set.
-  // Result: dest-only files are "copied" from source (which has no
-  // such file) to dest (a no-op / already-there), and the source
-  // directory never gains the dest-only files. This test correctly
-  // catches the discrepancy and is marked .fixme until the engine
-  // learns to honour reverse-copy direction. Tracked as a follow-up
-  // for the v0.2.1 milestone.
-  test.fixme('sync-two: merges both directions when each side has unique files', async () => {
+  // Was .fixme()'d before the ENGINE-B1 fix. SyncAction now carries a
+  // `direction` field that SyncExecutor honours; reverse-copy actions
+  // read from destRoot and write to sourceRoot, so dest-only files
+  // propagate back to source correctly.
+  test('sync-two: merges both directions when each side has unique files', async () => {
     const dirs = (currentDirs = makeRealSyncDirs('sv-e1-sync-two'));
 
     writeFileRel(dirs.sourceDir, 'a.txt', 'source-a');
@@ -190,14 +180,8 @@ test.describe('Sync variants — JobType × ConflictStrategy', () => {
   });
 
   // ── E1.5 — newer-wins still picks the newer side even if that's dest ──
-  // ENGINE-BUG: see the comment above E1.3. The same
-  // reverse-copy-is-not-honoured issue means newer-wins with
-  // dest-newer-than-source is a no-op: the engine generates a
-  // "reverse copy dest → source" action, but the executor always
-  // reads from sourceRoot. The file in source stays at its old
-  // content. This test is marked .fixme until the engine learns to
-  // honour per-action direction.
-  test.fixme('sync-two + newer-wins: newer dest wins over older source (reverse copy)', async () => {
+  // Was .fixme()'d before the ENGINE-B1 fix. See the comment on E1.3.
+  test('sync-two + newer-wins: newer dest wins over older source (reverse copy)', async () => {
     const dirs = (currentDirs = makeRealSyncDirs('sv-e1-newer-wins-reverse'));
 
     writeFileRel(dirs.sourceDir, 'x.txt', 'source-old');
