@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import Fastify from 'fastify';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyServerOptions } from 'fastify';
 import cors from '@fastify/cors';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
@@ -65,7 +65,12 @@ declare module 'fastify' {
 
 export interface ServerOptions {
   dbPath?: string;
-  logger?: boolean;
+  /**
+   * Fastify logger configuration. Pass `false` to disable (default for the
+   * embedded Electron server) or a Pino config object to customize serializers
+   * / levels. A plain `true` enables the default Pino logger.
+   */
+  logger?: FastifyServerOptions['logger'];
   enableAuth?: boolean;
   logDir?: string;
 }
