@@ -217,6 +217,35 @@ describe('UpdatePage', () => {
     });
   });
 
+  it('shows a download error when downloadUpdate rejects', async () => {
+    vi.stubGlobal(
+      'syncvault',
+      makeSyncvaultMock(
+        { kind: 'available', version: '0.2.0', releaseDate: '2026-04-10' },
+        {
+          update: {
+            getStatus: vi.fn().mockResolvedValue({
+              kind: 'available',
+              version: '0.2.0',
+              releaseDate: '2026-04-10',
+            }),
+            checkForUpdates: vi.fn(),
+            downloadUpdate: vi.fn().mockRejectedValue(new Error('network down')),
+            installAndRestart: vi.fn(),
+          },
+        },
+      ),
+    );
+    render(<UpdatePage />, { wrapper: Wrapper });
+
+    const downloadBtn = await screen.findByRole('button', { name: /Herunterladen/i });
+    fireEvent.click(downloadBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Update-Download fehlgeschlagen/i)).toBeInTheDocument();
+    });
+  });
+
   it('should hide available banner when Später button is clicked', async () => {
     vi.stubGlobal(
       'syncvault',

@@ -18,6 +18,7 @@ const mockAutoUpdater = vi.hoisted(() => {
       listeners[event].push(fn);
     }),
     checkForUpdates: vi.fn().mockResolvedValue(undefined),
+    downloadUpdate: vi.fn().mockResolvedValue(undefined),
     quitAndInstall: vi.fn(),
     /** Helper: invoke all handlers registered for an event. */
     emit(event: string, ...args: unknown[]): void {
@@ -73,13 +74,19 @@ describe('auto-updater', () => {
     expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalled();
   });
 
+  it('triggerUpdateDownload calls autoUpdater.downloadUpdate', async () => {
+    const { triggerUpdateDownload } = await import('./auto-updater.js');
+    await triggerUpdateDownload();
+    expect(mockAutoUpdater.downloadUpdate).toHaveBeenCalled();
+  });
+
   // ── setupAutoUpdater ──────────────────────────────────────────────────────
 
   describe('setupAutoUpdater', () => {
-    it('sets autoDownload and autoInstallOnAppQuit to true', async () => {
+    it('sets autoDownload = false (SEC-C7) and autoInstallOnAppQuit = true', async () => {
       const { setupAutoUpdater } = await import('./auto-updater.js');
       setupAutoUpdater(mockWindow as never);
-      expect(mockAutoUpdater.autoDownload).toBe(true);
+      expect(mockAutoUpdater.autoDownload).toBe(false);
       expect(mockAutoUpdater.autoInstallOnAppQuit).toBe(true);
     });
 

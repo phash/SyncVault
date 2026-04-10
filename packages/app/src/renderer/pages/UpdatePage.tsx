@@ -246,7 +246,7 @@ export function UpdatePage(): React.JSX.Element {
     try {
       await window.syncvault?.update?.downloadUpdate();
     } catch {
-      setStatus({ kind: 'error', message: t('update.checkError') });
+      setStatus({ kind: 'error', message: t('update.downloadError') });
     }
   }, [t]);
 

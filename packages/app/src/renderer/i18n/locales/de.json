@@ -448,6 +448,7 @@
     "installAndRestart": "Installieren & Neu starten",
     "errorTitle": "Update fehlgeschlagen",
     "checkError": "Updates konnten nicht geprüft werden.",
+    "downloadError": "Update-Download fehlgeschlagen",
     "unknownError": "Ein unbekannter Fehler ist aufgetreten."
   },
   "pipeline": {

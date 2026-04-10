@@ -448,6 +448,7 @@
     "installAndRestart": "Install & Restart",
     "errorTitle": "Update failed",
     "checkError": "Unable to check for updates.",
+    "downloadError": "Update download failed",
     "unknownError": "An unknown error occurred."
   },
   "pipeline": {
