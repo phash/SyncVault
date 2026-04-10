@@ -370,6 +370,32 @@ export function JobsPage(): React.JSX.Element {
     [jobs, workflows, handleDelete, handleDeleteWorkflow],
   );
 
+  const handlePause = useCallback(
+    async (jobId: string) => {
+      try {
+        await api.pauseJob(jobId);
+        void loadData();
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setErrorDialog(msg);
+      }
+    },
+    [api, loadData],
+  );
+
+  const handleResume = useCallback(
+    async (jobId: string) => {
+      try {
+        await api.resumeJob(jobId);
+        void loadData();
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setErrorDialog(msg);
+      }
+    },
+    [api, loadData],
+  );
+
   // -- Find matching workflow run progress ----------------------------------
 
   const getRunProgress = useCallback(
@@ -526,6 +552,8 @@ export function JobsPage(): React.JSX.Element {
                       onStart={handleStart}
                       onEdit={handleEdit}
                       onDelete={handleCardDelete}
+                      onPause={handlePause}
+                      onResume={handleResume}
                     />
                   );
                 })}
@@ -549,6 +577,8 @@ export function JobsPage(): React.JSX.Element {
                 onStart={handleStart}
                 onEdit={handleEdit}
                 onDelete={handleCardDelete}
+                onPause={handlePause}
+                onResume={handleResume}
               />
             );
           })}

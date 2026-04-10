@@ -77,6 +77,8 @@
     "sortDesc": "Sort descending",
     "cardStart": "Start",
     "cardStop": "Stop",
+    "cardPause": "Pause",
+    "cardResume": "Resume",
     "cardEdit": "Edit",
     "cardDelete": "Delete",
     "cardIdle": "Idle",
