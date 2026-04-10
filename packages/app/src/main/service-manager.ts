@@ -5,14 +5,15 @@ export type ServiceStatus = 'running' | 'stopped' | 'error';
 export class ServiceManager {
   private readonly baseUrl: string;
   private readonly wsUrl: string;
+  private readonly tokenProvider: () => string | null;
   private ws: WebSocket | null = null;
-  private authToken: string | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private mainWindow: BrowserWindow | null = null;
 
-  constructor(baseUrl = 'http://localhost:7432') {
+  constructor(baseUrl = 'http://localhost:7432', tokenProvider: () => string | null = () => null) {
     this.baseUrl = baseUrl;
     this.wsUrl = baseUrl.replace(/^http/, 'ws') + '/ws';
+    this.tokenProvider = tokenProvider;
   }
 
   setMainWindow(window: BrowserWindow): void {
@@ -31,35 +32,15 @@ export class ServiceManager {
     }
   }
 
-  async getAuthToken(): Promise<string | null> {
-    if (this.authToken) {
-      return this.authToken;
-    }
-
-    try {
-      const response = await fetch(`${this.baseUrl}/auth/token`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-      });
-
-      if (response.ok) {
-        const data = (await response.json()) as { token: string };
-        this.authToken = data.token;
-        return this.authToken;
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  }
-
   connectWebSocket(): void {
     if (this.ws) {
       this.ws.close();
     }
 
     try {
-      this.ws = new WebSocket(this.wsUrl);
+      const token = this.tokenProvider();
+      const wsUrl = token ? `${this.wsUrl}?token=${encodeURIComponent(token)}` : this.wsUrl;
+      this.ws = new WebSocket(wsUrl);
 
       this.ws.addEventListener('open', () => {
         this.clearReconnectTimer();
@@ -86,7 +67,8 @@ export class ServiceManager {
 
   private handleMessage(data: unknown): void {
     try {
-      const message = typeof data === 'string' ? (JSON.parse(data) as Record<string, unknown>) : null;
+      const message =
+        typeof data === 'string' ? (JSON.parse(data) as Record<string, unknown>) : null;
       if (!message || typeof message['type'] !== 'string') return;
 
       const type = message['type'];
@@ -127,6 +109,5 @@ export class ServiceManager {
       this.ws.close();
       this.ws = null;
     }
-    this.authToken = null;
   }
 }

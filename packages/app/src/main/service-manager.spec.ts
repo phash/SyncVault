@@ -68,72 +68,57 @@ describe('ServiceManager', () => {
     });
   });
 
-  describe('getAuthToken', () => {
-    it('should return token from service', async () => {
-      vi.stubGlobal(
-        'fetch',
-        vi.fn().mockResolvedValue({
-          ok: true,
-          json: () => Promise.resolve({ token: 'test-token-123' }),
-        }),
-      );
+  describe('tokenProvider', () => {
+    it('should use the token from the provider when connecting WebSocket', () => {
+      const tokenProvider = vi.fn().mockReturnValue('provider-token-123');
+      const managerWithToken = new ServiceManager('http://localhost:7432', tokenProvider);
 
-      const token = await manager.getAuthToken();
-      expect(token).toBe('test-token-123');
-    });
-
-    it('should cache token on subsequent calls', async () => {
-      const fetchMock = vi.fn().mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve({ token: 'cached-token' }),
+      const mockWs = createMockWs();
+      const WsSpy = vi.fn(function MockWS(this: object) {
+        Object.assign(this, mockWs);
       });
-      vi.stubGlobal('fetch', fetchMock);
+      vi.stubGlobal('WebSocket', WsSpy);
 
-      await manager.getAuthToken();
-      await manager.getAuthToken();
+      managerWithToken.connectWebSocket();
 
-      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(WsSpy).toHaveBeenCalledWith('ws://localhost:7432/ws?token=provider-token-123');
+      vi.unstubAllGlobals();
+      managerWithToken.disconnect();
     });
 
-    it('should return null when service is unavailable', async () => {
-      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('ECONNREFUSED')));
+    it('should connect without token when provider returns null', () => {
+      const tokenProvider = vi.fn().mockReturnValue(null);
+      const managerWithToken = new ServiceManager('http://localhost:7432', tokenProvider);
 
-      const token = await manager.getAuthToken();
-      expect(token).toBeNull();
-    });
+      const mockWs = createMockWs();
+      const WsSpy = vi.fn(function MockWS(this: object) {
+        Object.assign(this, mockWs);
+      });
+      vi.stubGlobal('WebSocket', WsSpy);
 
-    it('should return null when service responds with error', async () => {
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 401 }));
+      managerWithToken.connectWebSocket();
 
-      const token = await manager.getAuthToken();
-      expect(token).toBeNull();
+      expect(WsSpy).toHaveBeenCalledWith('ws://localhost:7432/ws');
+      vi.unstubAllGlobals();
+      managerWithToken.disconnect();
     });
   });
 
   describe('disconnect', () => {
-    it('should clear auth token on disconnect', async () => {
+    it('should close WebSocket and clear reconnect timer on disconnect', () => {
+      const mockWs = createMockWs();
       vi.stubGlobal(
-        'fetch',
-        vi.fn().mockResolvedValue({
-          ok: true,
-          json: () => Promise.resolve({ token: 'will-be-cleared' }),
+        'WebSocket',
+        vi.fn(function MockWS(this: object) {
+          Object.assign(this, mockWs);
         }),
       );
 
-      await manager.getAuthToken();
+      manager.connectWebSocket();
       manager.disconnect();
 
-      // After disconnect, the cached token should be cleared
-      // so the next call should attempt to fetch again
-      const fetchMock = vi.fn().mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve({ token: 'new-token' }),
-      });
-      vi.stubGlobal('fetch', fetchMock);
-
-      const token = await manager.getAuthToken();
-      expect(token).toBe('new-token');
-      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(mockWs.close).toHaveBeenCalled();
+      vi.unstubAllGlobals();
     });
   });
 

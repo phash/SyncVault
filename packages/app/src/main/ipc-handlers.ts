@@ -1,7 +1,9 @@
 import { ipcMain, app, dialog, shell, BrowserWindow } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
+import { readFileSync } from 'node:fs';
 import type { ServiceManager } from './service-manager.js';
+import { getEmbeddedAuthToken } from './auth-state.js';
 import { getUpdateStatus, triggerUpdateCheck, triggerInstall } from './auto-updater.js';
 
 // Idempotent re-registration — safe to call multiple times.
@@ -53,7 +55,20 @@ export function registerIpcHandlers(
   });
 
   ipcMain.handle('service:authToken', () => {
-    return serviceManager.getAuthToken();
+    // Production: embedded server
+    const embedded = getEmbeddedAuthToken();
+    if (embedded) return embedded;
+
+    // Development: read sidecar file written by the external dev service
+    if (process.env['NODE_ENV'] === 'development') {
+      try {
+        const tokenPath = path.join(app.getPath('userData'), 'dev-auth-token');
+        return readFileSync(tokenPath, 'utf8').trim();
+      } catch {
+        return null;
+      }
+    }
+    return null;
   });
 
   ipcMain.handle('app:version', () => {

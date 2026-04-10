@@ -27,6 +27,10 @@ vi.mock('./auto-updater.js', () => ({
   triggerInstall: vi.fn(),
 }));
 
+vi.mock('./auth-state.js', () => ({
+  getEmbeddedAuthToken: vi.fn().mockReturnValue('test-token'),
+}));
+
 // ---------------------------------------------------------------------------
 // Shared fixtures
 // ---------------------------------------------------------------------------
@@ -41,7 +45,6 @@ const mockWindow = {
 
 const mockServiceManager = {
   checkStatus: vi.fn(),
-  getAuthToken: vi.fn(),
 };
 
 /** Return the callback registered for the given IPC channel. */
@@ -61,7 +64,6 @@ describe('registerIpcHandlers', () => {
     vi.clearAllMocks();
     mockWindow.isMaximized.mockReturnValue(false);
     mockServiceManager.checkStatus.mockResolvedValue('running');
-    mockServiceManager.getAuthToken.mockReturnValue('test-token');
   });
 
   it('registers all 13 IPC channels', async () => {

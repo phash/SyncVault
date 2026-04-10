@@ -6,13 +6,14 @@ import { TrayManager } from './tray-manager.js';
 import { registerIpcHandlers, removeIpcHandlers } from './ipc-handlers.js';
 import { setupAutoUpdater } from './auto-updater.js';
 import { setupDeepLinks } from './deep-links.js';
+import { setEmbeddedAuthToken, getEmbeddedAuthToken } from './auth-state.js';
 
 let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let embeddedServer: any = null;
 
-const serviceManager = new ServiceManager();
+const serviceManager = new ServiceManager('http://localhost:7432', getEmbeddedAuthToken);
 const trayManager = new TrayManager();
 
 function logServiceError(message: string, err: unknown): void {
@@ -32,9 +33,15 @@ async function startEmbeddedService(): Promise<{ success: boolean; error?: strin
     const { createServer } = await import('@syncvault/service');
     const dbPath = path.join(app.getPath('userData'), 'syncvault.db');
     const logDir = path.join(app.getPath('userData'), 'logs');
-    embeddedServer = await createServer({ dbPath, enableAuth: false, logger: false, logDir });
+    embeddedServer = await createServer({ dbPath, logger: false, logDir });
     // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
     await embeddedServer.listen({ port: 7432, host: '127.0.0.1' });
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment
+    const token: string | undefined = embeddedServer.repos.settings.get('auth_token');
+    if (!token) {
+      throw new Error('Embedded service did not generate an auth token');
+    }
+    setEmbeddedAuthToken(token);
     // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
     embeddedServer.syncEngine.start();
     return { success: true };
