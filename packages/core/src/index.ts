@@ -25,6 +25,8 @@ export {
   LocalFsAdapter,
   FtpAdapter,
   SftpAdapter,
+  HostKeyUnknownError,
+  HostKeyChangedError,
   S3FileSystemAdapter,
   OneDriveFileSystemAdapter,
 } from './adapters/index.js';

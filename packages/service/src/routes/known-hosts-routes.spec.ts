@@ -6,6 +6,12 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { createTestServer } from '../test-helpers.js';
 
+// Two valid OpenSSH SHA256 fingerprints for testing. Each is a 43-char base64
+// string (32 bytes SHA-256 → 43 base64 chars without padding) prefixed with
+// `SHA256:`. These are what `ssh-keygen -lf` produces.
+const VALID_FP_A = 'SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s';
+const VALID_FP_B = 'SHA256:AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdefg';
+
 describe('Known Hosts Routes', () => {
   let app: FastifyInstance;
 
@@ -38,7 +44,7 @@ describe('Known Hosts Routes', () => {
         payload: {
           host: 'sftp.example.com',
           port: 22,
-          fingerprint: 'aabbccddeeff',
+          fingerprint: VALID_FP_A,
           keyType: 'ssh-ed25519',
         },
       });
@@ -56,7 +62,7 @@ describe('Known Hosts Routes', () => {
       expect(body.data[0]).toMatchObject({
         host: 'sftp.example.com',
         port: 22,
-        fingerprint: 'aabbccddeeff',
+        fingerprint: VALID_FP_A,
         keyType: 'ssh-ed25519',
       });
     });
@@ -72,7 +78,7 @@ describe('Known Hosts Routes', () => {
         payload: {
           host: 'sftp.example.com',
           port: 22,
-          fingerprint: 'aabbccddeeff',
+          fingerprint: VALID_FP_A,
           keyType: 'ssh-rsa',
         },
       });
@@ -89,7 +95,7 @@ describe('Known Hosts Routes', () => {
         payload: {
           host: 'sftp.example.com',
           port: 22,
-          fingerprint: 'old-fingerprint',
+          fingerprint: VALID_FP_A,
           keyType: 'ssh-rsa',
         },
       });
@@ -100,7 +106,7 @@ describe('Known Hosts Routes', () => {
         payload: {
           host: 'sftp.example.com',
           port: 22,
-          fingerprint: 'new-fingerprint',
+          fingerprint: VALID_FP_B,
           keyType: 'ssh-ed25519',
         },
       });
@@ -111,14 +117,14 @@ describe('Known Hosts Routes', () => {
       const listRes = await app.inject({ method: 'GET', url: '/api/known-hosts' });
       const body = listRes.json<{ data: Array<{ fingerprint: string }> }>();
       expect(body.data).toHaveLength(1);
-      expect(body.data[0]?.fingerprint).toBe('new-fingerprint');
+      expect(body.data[0]?.fingerprint).toBe(VALID_FP_B);
     });
 
     it('returns 400 when host is missing', async () => {
       const res = await app.inject({
         method: 'POST',
         url: '/api/known-hosts',
-        payload: { port: 22, fingerprint: 'fp', keyType: 'ssh-rsa' },
+        payload: { port: 22, fingerprint: VALID_FP_A, keyType: 'ssh-rsa' },
       });
       expect(res.statusCode).toBe(400);
     });
@@ -127,7 +133,12 @@ describe('Known Hosts Routes', () => {
       const res = await app.inject({
         method: 'POST',
         url: '/api/known-hosts',
-        payload: { host: 'sftp.example.com', port: 99999, fingerprint: 'fp', keyType: 'ssh-rsa' },
+        payload: {
+          host: 'sftp.example.com',
+          port: 99999,
+          fingerprint: VALID_FP_A,
+          keyType: 'ssh-rsa',
+        },
       });
       expect(res.statusCode).toBe(400);
     });
@@ -145,7 +156,95 @@ describe('Known Hosts Routes', () => {
       const res = await app.inject({
         method: 'POST',
         url: '/api/known-hosts',
-        payload: { host: 'sftp.example.com', port: 22, fingerprint: 'fp' },
+        payload: { host: 'sftp.example.com', port: 22, fingerprint: VALID_FP_A },
+      });
+      expect(res.statusCode).toBe(400);
+    });
+
+    // ── Fingerprint format validation ─────────────────────────────────────
+
+    it('returns 400 when fingerprint is hex (legacy/wrong format)', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/known-hosts',
+        payload: {
+          host: 'sftp.example.com',
+          port: 22,
+          fingerprint: 'aabbccddeeff0011223344556677889900112233445566778899aabbccddeeff',
+          keyType: 'ssh-rsa',
+        },
+      });
+      expect(res.statusCode).toBe(400);
+      const body = res.json<{ error: string; details: unknown }>();
+      expect(body.error).toBe('Validation failed');
+    });
+
+    it('returns 400 when fingerprint lacks the SHA256: prefix', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/known-hosts',
+        payload: {
+          host: 'sftp.example.com',
+          port: 22,
+          fingerprint: 'uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s',
+          keyType: 'ssh-rsa',
+        },
+      });
+      expect(res.statusCode).toBe(400);
+    });
+
+    it('returns 400 when fingerprint has the wrong base64 length', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/known-hosts',
+        payload: {
+          host: 'sftp.example.com',
+          port: 22,
+          fingerprint: 'SHA256:tooshort',
+          keyType: 'ssh-rsa',
+        },
+      });
+      expect(res.statusCode).toBe(400);
+    });
+
+    it('returns 400 when fingerprint uses the wrong hash algorithm', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/known-hosts',
+        payload: {
+          host: 'sftp.example.com',
+          port: 22,
+          fingerprint: 'MD5:aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99',
+          keyType: 'ssh-rsa',
+        },
+      });
+      expect(res.statusCode).toBe(400);
+    });
+
+    it('returns 400 when fingerprint has padding `=` characters', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/known-hosts',
+        payload: {
+          host: 'sftp.example.com',
+          port: 22,
+          fingerprint: 'SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s=',
+          keyType: 'ssh-rsa',
+        },
+      });
+      expect(res.statusCode).toBe(400);
+    });
+
+    it('returns 400 when fingerprint contains whitespace', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/known-hosts',
+        payload: {
+          host: 'sftp.example.com',
+          port: 22,
+          fingerprint: 'SHA256: uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s',
+          keyType: 'ssh-rsa',
+        },
       });
       expect(res.statusCode).toBe(400);
     });
@@ -161,7 +260,7 @@ describe('Known Hosts Routes', () => {
         payload: {
           host: 'sftp.example.com',
           port: 22,
-          fingerprint: 'aabbcc',
+          fingerprint: VALID_FP_A,
           keyType: 'ssh-rsa',
         },
       });

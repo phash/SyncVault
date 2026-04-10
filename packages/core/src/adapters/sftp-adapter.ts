@@ -18,14 +18,36 @@ export interface SftpConfig {
 }
 
 // ---------------------------------------------------------------------------
+// Fingerprint helper (SEC-H1)
+// ---------------------------------------------------------------------------
+
+/**
+ * Format a raw SSH host key buffer as an OpenSSH SHA256 fingerprint.
+ *
+ * Output format matches `ssh-keygen -lf` / `ssh-keyscan | ssh-keygen -lf -`:
+ *
+ *   SHA256:<base64-without-padding>
+ *
+ * e.g. `SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s`
+ *
+ * This lets users verify fingerprints out-of-band with standard SSH tools
+ * and paste the result directly into the known-hosts approval endpoint.
+ */
+export function formatSshFingerprint(rawKey: Buffer): string {
+  const b64 = createHash('sha256').update(rawKey).digest('base64');
+  return 'SHA256:' + b64.replace(/=+$/, '');
+}
+
+// ---------------------------------------------------------------------------
 // Error classes for TOFU host key verification (SEC-H1)
 // ---------------------------------------------------------------------------
 
 /**
  * Thrown when the server's host key has not been approved yet.
- * The `fingerprint` field contains the SHA-256 hex digest of the raw key data.
- * The caller should prompt the user to inspect and approve it via
- * POST /api/known-hosts, then retry the connection.
+ * The `fingerprint` field contains the OpenSSH-format SHA256 fingerprint
+ * (`SHA256:<base64-nopad>`) of the raw key data. The caller should prompt
+ * the user to verify it out-of-band (e.g. via ssh-keyscan) and approve
+ * it via POST /api/known-hosts, then retry the connection.
  */
 export class HostKeyUnknownError extends Error {
   readonly code = 'HOST_KEY_UNKNOWN' as const;
@@ -69,14 +91,15 @@ export class HostKeyChangedError extends Error {
  * Callers **must** invoke `connect()` before any other method and
  * `disconnect()` when finished.
  *
- * When a `knownHosts` repository is provided the adapter performs TOFU
- * (Trust On First Use) host key verification:
+ * The adapter always performs TOFU (Trust On First Use) host key verification
+ * against the provided `KnownHostsRepository`:
  * - Unknown key → throws `HostKeyUnknownError`
  * - Key mismatch → throws `HostKeyChangedError`
  * - Matching approved key → connection proceeds normally
  *
- * When no repository is provided (legacy / test usage) the adapter falls back
- * to accepting any host key with a console warning.
+ * A `KnownHostsRepository` is **mandatory** — passing `undefined` or omitting
+ * the second argument causes the constructor to throw. This makes the SEC-H1
+ * host key verification impossible to silently disable.
  */
 export class SftpAdapter implements FileSystemAdapter {
   private sshClient: SSHClient;
@@ -84,8 +107,14 @@ export class SftpAdapter implements FileSystemAdapter {
 
   constructor(
     private config: SftpConfig,
-    private readonly knownHosts?: KnownHostsRepository,
+    private readonly knownHosts: KnownHostsRepository,
   ) {
+    if (!knownHosts) {
+      throw new Error(
+        'SftpAdapter was constructed without a KnownHostsRepository. ' +
+          'Host key verification is required — pass the repo explicitly.',
+      );
+    }
     this.sshClient = new SSHClient();
   }
 
@@ -105,18 +134,10 @@ export class SftpAdapter implements FileSystemAdapter {
     let hostKeyError: HostKeyUnknownError | HostKeyChangedError | null = null;
 
     const hostVerifier = (keyHash: Buffer, callback: (ok: boolean) => void): void => {
-      const fingerprint = createHash('sha256').update(keyHash).digest('hex');
-
-      if (!knownHosts) {
-        // No repository → legacy / test behaviour — accept with a warning.
-        // Production code must always pass the repo.
-        console.warn(
-          `SFTP: no KnownHostsRepository provided for ${config.host}:${config.port}. ` +
-            'Accepting host key without verification (INSECURE).',
-        );
-        callback(true);
-        return;
-      }
+      // Use the standard OpenSSH SHA256 fingerprint format so users can verify
+      // out-of-band via `ssh-keyscan | ssh-keygen -lf -` and paste the result
+      // directly into the approval endpoint.
+      const fingerprint = formatSshFingerprint(keyHash);
 
       const known = knownHosts.find(config.host, config.port);
 
