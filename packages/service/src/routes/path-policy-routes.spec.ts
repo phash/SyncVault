@@ -6,6 +6,13 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { createTestServer } from '../test-helpers.js';
 
+// Use platform-appropriate absolute paths. On Windows `path.isAbsolute`
+// only accepts drive-letter prefixes; on Linux / macOS it only accepts
+// leading `/`. The path-policy schema calls `path.isAbsolute` directly
+// so hardcoding Windows paths would fail validation on CI ubuntu runners.
+const ABS = (name: string): string =>
+  process.platform === 'win32' ? `C:\\Users\\test\\${name}` : `/tmp/test-pathpolicy/${name}`;
+
 describe('Path Policy Routes', () => {
   let app: FastifyInstance;
 
@@ -34,7 +41,7 @@ describe('Path Policy Routes', () => {
     });
 
     it('returns the stored roots after a PUT', async () => {
-      const roots = ['C:\\Users\\test\\Documents', 'C:\\Users\\test\\Pictures'];
+      const roots = [ABS('Documents'), ABS('Pictures')];
 
       await app.inject({
         method: 'PUT',
@@ -57,7 +64,7 @@ describe('Path Policy Routes', () => {
 
   describe('PUT /api/settings/allowed-roots', () => {
     it('stores the provided roots and returns 204', async () => {
-      const roots = ['C:\\Users\\test\\Backup'];
+      const roots = [ABS('Backup')];
 
       const res = await app.inject({
         method: 'PUT',
@@ -148,7 +155,7 @@ describe('Path Policy Routes', () => {
       const res = await app.inject({
         method: 'PUT',
         url: '/api/settings/allowed-roots',
-        payload: { roots: ['C:\\Users\\test\\Archive'] },
+        payload: { roots: [ABS('Archive')] },
       });
 
       expect(res.statusCode).toBe(204);

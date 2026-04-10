@@ -106,6 +106,52 @@ portable:
   artifactName: 'SyncVault-Portable-${version}.exe'
 
 # ============================================================================
+# Linux targets: AppImage (self-contained) + deb (Debian/Ubuntu)
+# ============================================================================
+# Post-INFRA-L1, Electron runs on Linux without the previous
+# @syncvault/core exports-field blocker, so shipping a Linux build
+# is viable for beta testing even though the primary target is
+# Windows. VSS and node-windows are no-ops / guarded on Linux.
+linux:
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
+  icon: build/icon.png
+  category: Utility
+  synopsis: Backup and file synchronization tool
+  description: |
+    SyncVault is a backup and file synchronization tool. Create sync
+    jobs between local and remote destinations (FTP, SFTP, S3,
+    OneDrive), with AES-256-GCM encryption, photo organization,
+    and Windows-Explorer-style shell integration.
+
+# ----------------------------------------------------------------------------
+# AppImage configuration
+# ----------------------------------------------------------------------------
+appImage:
+  artifactName: 'SyncVault-${version}.AppImage'
+
+# ----------------------------------------------------------------------------
+# deb configuration
+# ----------------------------------------------------------------------------
+deb:
+  artifactName: 'SyncVault_${version}_amd64.deb'
+  maintainer: SyncVault Contributors <noreply@syncvault.app>
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libsecret-1-0
+
+# ============================================================================
 # Auto-update configuration (electron-updater)
 # ============================================================================
 publish:

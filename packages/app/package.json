@@ -2,8 +2,12 @@
   "name": "@syncvault/app",
   "version": "0.2.0",
   "private": true,
-  "description": "SyncVault app — Electron + React UI",
-  "author": "SyncVault",
+  "description": "SyncVault — Backup and file synchronization desktop app",
+  "homepage": "https://github.com/phash/SyncVault",
+  "author": {
+    "name": "SyncVault Contributors",
+    "email": "noreply@syncvault.app"
+  },
   "main": "./dist/main/electron-main.js",
   "types": "./dist/index.d.ts",
   "exports": {
