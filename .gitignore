@@ -50,6 +50,9 @@ storybook-static/
 # Test results
 test-results/
 
+# Playwright e2e dev artifacts (ad-hoc screenshots from debugging sessions)
+packages/app/e2e/review-screenshots/
+
 # Misc
 *.tsbuildinfo
 
