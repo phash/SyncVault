@@ -2,6 +2,9 @@ export const CORE_VERSION = '0.1.0';
 
 export * from './models/index.js';
 
+export { createConsoleLogger } from './logging/structured-logger.js';
+export type { StructuredLogger } from './logging/structured-logger.js';
+
 export { createDatabase } from './db/index.js';
 export type { Database } from './db/index.js';
 export {

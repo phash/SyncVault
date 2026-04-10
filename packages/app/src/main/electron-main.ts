@@ -149,9 +149,19 @@ function createWindow(): void {
   trayManager.create(mainWindow);
 
   // Auto-update (production only, and not during e2e tests where the 30s
-  // startup timer would keep the event loop alive past teardown)
+  // startup timer would keep the event loop alive past teardown).
+  // CODE-C2: inject the service's Winston file logger so startup-check
+  // failures land in app-*.log instead of stderr. getFileLogger() returns
+  // a silent no-op logger if initFileLogger was never called (e.g. the
+  // embedded service failed to start), so the call is always safe.
+  // The dynamic import reuses the module graph already loaded by
+  // startEmbeddedService — effectively a cache lookup, not a second load.
   if (process.env['NODE_ENV'] !== 'development' && process.env['SYNCVAULT_E2E'] !== '1') {
-    setupAutoUpdater(mainWindow);
+    void import('@syncvault/service').then(({ getFileLogger }) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        setupAutoUpdater(mainWindow, getFileLogger());
+      }
+    });
   }
 
   // Minimize → hide to tray instead of minimizing to taskbar

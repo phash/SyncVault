@@ -174,9 +174,16 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   // No-op after first pass (already-migrated entries are '***').
   // Skip in tests — test DBs don't contain legacy encrypted keys and real
   // keytar calls would hit the OS keyring during test runs.
+  //
+  // CODE-C2: route all migration warnings through the shared Winston file
+  // logger so they land in the same app-*.log stream as the rest of the
+  // service instead of vanishing into stderr.
   if (options?.dbPath !== ':memory:') {
-    migrateAiKeysToKeytar(repos).catch((err: unknown) => {
-      console.warn('[server] AI key migration failed (non-fatal):', err);
+    const fileLogger = getFileLogger();
+    migrateAiKeysToKeytar(repos, fileLogger).catch((err: unknown) => {
+      fileLogger.warn('AI key migration failed (non-fatal)', {
+        error: err instanceof Error ? err.message : String(err),
+      });
     });
   }
 

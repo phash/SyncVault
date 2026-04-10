@@ -4,6 +4,7 @@ import path from 'node:path';
 import { app } from 'electron';
 import type { BrowserWindow } from 'electron';
 import type { UpdateInfo, ProgressInfo } from 'electron-updater';
+import { createConsoleLogger, type StructuredLogger } from '@syncvault/core';
 
 // ---------------------------------------------------------------------------
 // Startup check debouncing — skip if we checked within the last 6 hours
@@ -67,7 +68,10 @@ export async function triggerUpdateDownload(): Promise<void> {
   await autoUpdater.downloadUpdate();
 }
 
-export function setupAutoUpdater(mainWindow: BrowserWindow): void {
+export function setupAutoUpdater(
+  mainWindow: BrowserWindow,
+  logger: StructuredLogger = createConsoleLogger('auto-updater'),
+): void {
   // Intentional: renderer gates downloads behind a user-visible Download button
   // (defense-in-depth, Task 1.6). Code signing (Task 2.3 / SEC-C7) adds the
   // cryptographic layer — verifyUpdateCodeSignature: true in electron-builder.yml
@@ -140,8 +144,13 @@ export function setupAutoUpdater(mainWindow: BrowserWindow): void {
     }
     setLastCheckTime(now);
     void autoUpdater.checkForUpdates().catch((err: unknown) => {
-      // Silent fail in production — user can check manually via UI
-      console.warn('[auto-updater] startup check failed:', err);
+      // Silent fail in production — user can check manually via UI.
+      // CODE-C2: routed through the injected logger so when electron-main
+      // passes getFileLogger() the warning lands in app-*.log alongside
+      // every other service message.
+      logger.warn('Startup update check failed', {
+        error: err instanceof Error ? err.message : String(err),
+      });
     });
   }, STARTUP_CHECK_DELAY_MS);
 }

@@ -22,22 +22,16 @@ export interface SftpConfig {
 }
 
 // ---------------------------------------------------------------------------
-// Minimal structured logger interface (CODE-C5)
+// Structured logger interface (CODE-C5, extracted under CODE-C2)
 // ---------------------------------------------------------------------------
+// The StructuredLogger interface originally lived inline in this file. It
+// now lives in `packages/core/src/logging/structured-logger.ts` so that
+// other core modules (file-path-policy, future workflow executors) can
+// share the same shape. Re-exported here for backwards compatibility with
+// callers that import it from the sftp-adapter module directly.
 
-/**
- * Minimal structural logger interface that is a subset of both winston.Logger
- * and console-shaped loggers.  Core does not depend on Winston directly
- * (layering rule) — callers inject their own implementation.
- *
- * A real `winston.Logger` instance satisfies this interface, as does any
- * test double that provides the three methods.
- */
-export interface StructuredLogger {
-  info(msg: string, meta?: Record<string, unknown>): void;
-  warn(msg: string, meta?: Record<string, unknown>): void;
-  error(msg: string, meta?: Record<string, unknown>): void;
-}
+import type { StructuredLogger } from '../logging/structured-logger.js';
+export type { StructuredLogger };
 
 // ---------------------------------------------------------------------------
 // Fingerprint helper (SEC-H1)
