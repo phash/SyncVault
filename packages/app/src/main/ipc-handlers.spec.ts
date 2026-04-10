@@ -359,11 +359,11 @@ describe('removeIpcHandlers', () => {
     vi.clearAllMocks();
   });
 
-  it('removes all 15 IPC channels', async () => {
+  it('removes all 16 IPC channels', async () => {
     const { ipcMain } = await import('electron');
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(15);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(16);
   });
 
   it('removes each expected channel', async () => {
@@ -381,6 +381,7 @@ describe('removeIpcHandlers', () => {
       'service:waitReady',
       'app:version',
       'app:getDocsPath',
+      'app:openDocs',
       'shell:openExternal',
       'update:getStatus',
       'update:check',
