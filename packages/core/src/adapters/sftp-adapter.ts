@@ -10,6 +10,9 @@ import type { FileSystemAdapter, FileEntry, FileStat } from './file-system-adapt
 import type { KnownHostsRepository } from '../db/repositories/known-hosts-repository.js';
 import { SyncVaultError } from '../models/errors.js';
 
+/** SSH file-mode bit that identifies a directory entry (SFTP attrs.mode). */
+const SSH_MODE_DIR = 0o40000;
+
 export interface SftpConfig {
   host: string;
   port: number;
@@ -219,7 +222,7 @@ export class SftpAdapter implements FileSystemAdapter {
         }
         const entries: FileEntry[] = list.map((item) => ({
           name: item.filename,
-          isDirectory: ((item.attrs.mode ?? 0) & 0o40000) !== 0,
+          isDirectory: ((item.attrs.mode ?? 0) & SSH_MODE_DIR) !== 0,
           size: item.attrs.size ?? 0,
           mtime: (item.attrs.mtime ?? 0) * 1000,
         }));
@@ -280,7 +283,7 @@ export class SftpAdapter implements FileSystemAdapter {
         resolve({
           size: stats.size ?? 0,
           mtime: (stats.mtime ?? 0) * 1000,
-          isDirectory: ((stats.mode ?? 0) & 0o40000) !== 0,
+          isDirectory: ((stats.mode ?? 0) & SSH_MODE_DIR) !== 0,
         });
       });
     });

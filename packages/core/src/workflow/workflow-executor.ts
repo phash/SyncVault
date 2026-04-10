@@ -311,6 +311,18 @@ export class WorkflowExecutor extends EventEmitter {
     }
   }
 
+  // ── Path-policy helpers ───────────────────────────────────────────────────
+
+  /** Validate a single path against the allowedRoots policy. */
+  private safe(p: string): string {
+    return resolveSafePath(p, { allowedRoots: this.allowedRoots });
+  }
+
+  /** Validate an array of paths against the allowedRoots policy. */
+  private safeAll(paths: string[]): string[] {
+    return paths.map((p) => this.safe(p));
+  }
+
   /**
    * Resolve destination path for an action step by looking at the successor
    * destination node in the DAG.  Falls back to the step's own `destPath` config
@@ -364,7 +376,7 @@ export class WorkflowExecutor extends EventEmitter {
         const sourcePath = cfgStr(cfg['path'] ?? cfg['localPath']);
         if (!sourcePath) return [];
         // SEC-C2: validate source path before any I/O
-        const safeSourcePath = resolveSafePath(sourcePath, { allowedRoots: this.allowedRoots });
+        const safeSourcePath = this.safe(sourcePath);
         this.emitStepLog(runId, step.id, `Scanning source directory: ${safeSourcePath}`);
         const files = await scanDirectory(safeSourcePath);
         this.emitStepLog(runId, step.id, `Found ${files.length} file(s) in source`);
@@ -375,10 +387,8 @@ export class WorkflowExecutor extends EventEmitter {
         const destPath = this.resolveDestPath(step, workflow);
         if (!destPath || inputPaths.length === 0) return inputPaths;
         // SEC-C2: validate destination path and all input paths
-        const safeDest = resolveSafePath(destPath, { allowedRoots: this.allowedRoots });
-        const safeInputs = inputPaths.map((p) =>
-          resolveSafePath(p, { allowedRoots: this.allowedRoots }),
-        );
+        const safeDest = this.safe(destPath);
+        const safeInputs = this.safeAll(inputPaths);
         this.emitStepLog(runId, step.id, `Copying ${safeInputs.length} file(s) to ${safeDest}`);
         const result = await copyFiles(safeInputs, safeDest);
         this.emitStepLog(runId, step.id, `Copied ${result.length} file(s)`);
@@ -389,10 +399,8 @@ export class WorkflowExecutor extends EventEmitter {
         const destPath = this.resolveDestPath(step, workflow);
         if (!destPath || inputPaths.length === 0) return inputPaths;
         // SEC-C2: validate destination path and all input paths
-        const safeDest = resolveSafePath(destPath, { allowedRoots: this.allowedRoots });
-        const safeInputs = inputPaths.map((p) =>
-          resolveSafePath(p, { allowedRoots: this.allowedRoots }),
-        );
+        const safeDest = this.safe(destPath);
+        const safeInputs = this.safeAll(inputPaths);
         this.emitStepLog(runId, step.id, `Moving ${safeInputs.length} file(s) to ${safeDest}`);
         const result = await moveFiles(safeInputs, safeDest);
         this.emitStepLog(runId, step.id, `Moved ${result.length} file(s)`);
@@ -403,7 +411,7 @@ export class WorkflowExecutor extends EventEmitter {
         this.emitStepLog(runId, step.id, `Deleting ${inputPaths.length} file(s)`);
         for (const p of inputPaths) {
           // SEC-C2: validate each path before deletion — never delete an unsafe path
-          const safe = resolveSafePath(p, { allowedRoots: this.allowedRoots });
+          const safe = this.safe(p);
           await fs.unlink(safe).catch(() => undefined);
         }
         this.emitStepLog(runId, step.id, `Deleted ${inputPaths.length} file(s)`);
@@ -444,10 +452,8 @@ export class WorkflowExecutor extends EventEmitter {
         const format = (typeof cfg['format'] === 'string' ? cfg['format'] : 'zip') as PackFormat;
         if (!destPath || inputPaths.length === 0) return inputPaths;
         // SEC-C2: validate destination path and all input paths
-        const safeDest = resolveSafePath(destPath, { allowedRoots: this.allowedRoots });
-        const safeInputs = inputPaths.map((p) =>
-          resolveSafePath(p, { allowedRoots: this.allowedRoots }),
-        );
+        const safeDest = this.safe(destPath);
+        const safeInputs = this.safeAll(inputPaths);
         this.emitStepLog(runId, step.id, `Packing ${safeInputs.length} file(s) as ${format}`);
         const archivePath = await packFiles(safeInputs, {
           format,
@@ -576,10 +582,8 @@ export class WorkflowExecutor extends EventEmitter {
         // SEC-C2: validate destination path and all input paths — matches the
         // copy/move/pack branches so a standalone `destination` step cannot be
         // used to bypass the allowlist.
-        const safeDest = resolveSafePath(destPath, { allowedRoots: this.allowedRoots });
-        const safeInputs = inputPaths.map((p) =>
-          resolveSafePath(p, { allowedRoots: this.allowedRoots }),
-        );
+        const safeDest = this.safe(destPath);
+        const safeInputs = this.safeAll(inputPaths);
         this.emitStepLog(
           runId,
           step.id,

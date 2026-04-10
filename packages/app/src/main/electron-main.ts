@@ -1,6 +1,9 @@
 import { app, BrowserWindow, dialog, nativeImage } from 'electron';
 import path from 'node:path';
 import { appendFileSync } from 'node:fs';
+import type { FastifyInstance } from 'fastify';
+import type { Repositories } from '@syncvault/service';
+import type { SyncEngineService } from '@syncvault/service';
 import { ServiceManager } from './service-manager.js';
 import { TrayManager } from './tray-manager.js';
 import { registerIpcHandlers, removeIpcHandlers } from './ipc-handlers.js';
@@ -9,10 +12,14 @@ import { setupDeepLinks } from './deep-links.js';
 import { setEmbeddedAuthToken, getEmbeddedAuthToken } from './auth-state.js';
 import { setServiceReadyPromise } from './service-state.js';
 
+type EmbeddedFastify = FastifyInstance & {
+  repos: Repositories;
+  syncEngine: SyncEngineService;
+};
+
 let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-let embeddedServer: any = null;
+let embeddedServer: EmbeddedFastify | null = null;
 
 const serviceManager = new ServiceManager('http://localhost:7432', getEmbeddedAuthToken);
 const trayManager = new TrayManager();
@@ -38,16 +45,18 @@ async function startEmbeddedService(): Promise<{ success: boolean; error?: strin
     const { createServer } = await import('@syncvault/service');
     const dbPath = path.join(app.getPath('userData'), 'syncvault.db');
     const logDir = path.join(app.getPath('userData'), 'logs');
-    embeddedServer = await createServer({ dbPath, logger: false, logDir, enableDocs: false });
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
+    embeddedServer = (await createServer({
+      dbPath,
+      logger: false,
+      logDir,
+      enableDocs: false,
+    })) as EmbeddedFastify;
     await embeddedServer.listen({ port: 7432, host: '127.0.0.1' });
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment
-    const token: string | undefined = embeddedServer.repos.settings.get('auth_token');
+    const token = embeddedServer.repos.settings.get('auth_token');
     if (!token) {
       throw new Error('Embedded service did not generate an auth token');
     }
     setEmbeddedAuthToken(token);
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
     embeddedServer.syncEngine.start();
     return { success: true };
   } catch (err) {
@@ -226,7 +235,6 @@ app.on('before-quit', () => {
   serviceManager.disconnect();
   trayManager.destroy();
   if (embeddedServer) {
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
     void embeddedServer.close();
   }
 });

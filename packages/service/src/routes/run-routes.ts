@@ -18,6 +18,12 @@ interface PaginationQuery {
 }
 
 // ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+const MAX_PAGE_LIMIT = 200;
+
+// ---------------------------------------------------------------------------
 // Plugin
 // ---------------------------------------------------------------------------
 
@@ -46,7 +52,7 @@ export default function runRoutes(app: FastifyInstance): void {
         return reply.status(400).send({ error: 'Invalid pagination parameters' });
       }
 
-      const limit = Math.min(rawLimit, 200);
+      const limit = Math.min(rawLimit, MAX_PAGE_LIMIT);
       const offset = rawOffset;
 
       const runs = repos.runs.findAll({ limit, offset });
@@ -113,7 +119,7 @@ export default function runRoutes(app: FastifyInstance): void {
         return reply.status(400).send({ error: 'Invalid pagination parameters' });
       }
 
-      const limit = Math.min(rawLimit, 200);
+      const limit = Math.min(rawLimit, MAX_PAGE_LIMIT);
       const offset = rawOffset;
 
       const runs = repos.runs.findByJobId(request.params.id, { limit, offset });
