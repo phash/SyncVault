@@ -114,7 +114,14 @@ function createWindow(): void {
     icon: nativeImage.createFromPath(path.join(__dirname, '../assets/icon.png')),
   });
 
-  // CSP headers (relaxed in dev for Vite HMR)
+  // CSP headers (relaxed in dev for Vite HMR).
+  //
+  // SEC-M2: style-src dropped 'unsafe-inline' so a future XSS cannot
+  // inject <style> blocks. Runtime React style={{...}} attributes are
+  // still allowed via the narrower style-src-attr directive — CSP3
+  // splits inline-element styles from inline-attribute styles and
+  // we whitelist only the latter. The splash screen moved from an
+  // inline <style> block in index.html to public/splash.css.
   const isDev = process.env['NODE_ENV'] === 'development';
   mainWindow.webContents.session.webRequest.onHeadersReceived((details, callback) => {
     callback({
@@ -122,10 +129,10 @@ function createWindow(): void {
         ...details.responseHeaders,
         'Content-Security-Policy': isDev
           ? [
-              "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://localhost:7432 http://localhost:7432 ws://localhost:5173 http://localhost:5173",
+              "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self'; style-src-attr 'unsafe-inline'; connect-src 'self' ws://localhost:7432 http://localhost:7432 ws://localhost:5173 http://localhost:5173",
             ]
           : [
-              "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://localhost:7432 http://localhost:7432",
+              "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; connect-src 'self' ws://localhost:7432 http://localhost:7432",
             ],
       },
     });
