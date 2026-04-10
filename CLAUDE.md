@@ -109,19 +109,51 @@ cd packages/app && CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist
 Output: `packages/app/dist/installer/SyncVault Setup 0.2.0.exe` (~109 MB) +
 `SyncVault-Portable-0.2.0.exe`. Full runbook at `planung/audit-v0.1.9/CODE-SIGNING.md`.
 
-## CI — local-first
+## CI — local-first (HARD RULE)
 
-The GitHub Actions workflows under `.github/workflows/` are **intentionally
-disabled** (`gh workflow list --all` shows `disabled_manually`). Do not
-re-enable them without asking — they had been silently red on master for
-weeks due to an ABI / libsecret drift that we chose to sidestep by moving
-the gate local.
+The GitHub Actions workflows under `.github/workflows/` are
+**intentionally disabled** (`gh workflow list --all` shows
+`disabled_manually`). They had been silently red on master for
+weeks due to an ABI / libsecret drift that we chose to sidestep by
+moving the gate local. The decision stands until explicitly
+reversed.
 
-The authoritative pre-merge / pre-release gate is now `npm run ci:local`,
-which runs the exact same checks the YAMLs described. See
-`scripts/ci/README.md` for the full reference and `scripts/ci/*.sh` for
-the implementations. The bundled `all.sh` prints a per-job and final
-summary; exit code is 0 iff every non-optional step passed.
+**Do not under any circumstances:**
+
+- re-enable any workflow via `gh workflow enable` without explicit
+  user approval
+- push to `master` or a PR branch as a way to "trigger CI" — there
+  is no CI to trigger, and a push is a shared-state change that
+  still costs blast radius (deploys, notifications, artifacts)
+- suggest "let's see what CI says" as a validation strategy
+- commit or push workflow YAML changes meant to un-disable a job
+- restart a canceled remote run, or rerun a failed one
+- treat dependabot's own passing checkmark as evidence of repo
+  health — dependabot only runs its own mini-suite and was the
+  exact reason we missed the master-red state for weeks
+
+**Instead, always:**
+
+- run `npm run ci:local` before every commit that touches code,
+  tests, or build config
+- run `npm run ci:local:fast` as the inner loop (skips build + e2e,
+  ~1 min)
+- re-run the relevant leg (`ci:local:ci`, `ci:local:security`,
+  `ci:local:e2e`) when fixing a specific failure — full suite
+  only once at the end
+- before any release build / tag / installer step, run the full
+  `npm run ci:local` and require every job green
+
+The authoritative pre-merge / pre-release gate is `npm run ci:local`.
+See `scripts/ci/README.md` for the full reference, env overrides,
+and optional tooling; `scripts/ci/*.sh` contains the implementations.
+The bundled `all.sh` prints a per-job and final summary; exit code
+is 0 iff every non-optional step passed.
+
+**If you genuinely need remote CI again** (e.g. to accept PRs from
+external contributors who can't run the local suite), raise it with
+the user first. The re-enable commands are documented in
+`scripts/ci/README.md` at the bottom.
 
 ## Spec Documents
 
