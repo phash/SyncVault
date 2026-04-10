@@ -6,6 +6,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type Database from 'better-sqlite3';
 import type { FastifyInstance } from 'fastify';
 import { createTestServer } from '../test-helpers.js';
 import type { SyncEngineService } from './sync-engine-service.js';
@@ -402,7 +403,7 @@ describe('SyncEngineService', () => {
   // ---------------------------------------------------------------------------
 
   describe('resumeJob regression — CODE-H1', () => {
-    it('resumes the paused run even when a skipped run was inserted afterwards', () => {
+    it('resumes the paused run even when a skipped run was inserted afterwards', async () => {
       const job = repos.jobs.create({
         name: 'Pause-Resume Job',
         description: '',
@@ -421,7 +422,7 @@ describe('SyncEngineService', () => {
         enabled: true,
       });
 
-      // Directly create a paused run with a remaining plan in the DB
+      // Directly create a paused run with an empty remaining plan in the DB
       const pausedRun = repos.runs.create({ jobId: job.id });
       const remainingPlan = JSON.stringify({
         toCopy: [],
@@ -431,24 +432,30 @@ describe('SyncEngineService', () => {
       });
       repos.runs.markAsPaused(pausedRun.id, remainingPlan);
 
-      // Simulate #55: a cron trigger fires while job is paused → inserts a skipped run.
-      // We force the skipped run to have a later started_at so it's definitively more-recent.
+      // Simulate #55: a cron trigger fires while job is paused → inserts a skipped run
       const skippedRun = repos.runs.createSkipped({ jobId: job.id, reason: 'Job läuft bereits' });
-      // Verify the skipped run is now the most-recent: findByJobId(limit:1) returns it first
-      // because createSkipped uses Date.now() which is >= the paused run's timestamp.
-      // To guarantee ordering in a fast test, patch the skipped run's started_at directly.
-      // (RunRepository doesn't expose an updateStartedAt, so verify via findByJobId)
-      const allRuns = repos.runs.findByJobId(job.id);
-      // At least both runs exist
-      expect(allRuns).toHaveLength(2);
-      const statusSet = new Set(allRuns.map((r) => r.status));
-      expect(statusSet.has(RunStatus.Paused)).toBe(true);
-      expect(statusSet.has(RunStatus.Skipped)).toBe(true);
-      void skippedRun; // used above
+
+      // Deterministically patch started_at so the skipped run is definitively more-recent
+      // than the paused run. Without this, both runs share Date.now() to the same ms and
+      // the ORDER BY tie-break is implementation-defined (flaky under fast execution).
+      const db = (repos.runs as unknown as { db: Database.Database }).db;
+      db.prepare('UPDATE runs SET started_at = ? WHERE id = ?').run(1000, pausedRun.id);
+      db.prepare('UPDATE runs SET started_at = ? WHERE id = ?').run(2000, skippedRun.id);
+
+      // Confirm the bug scenario: findByJobId(limit:1) now returns the skipped run first
+      const latestRuns = repos.runs.findByJobId(job.id, { limit: 1 });
+      expect(latestRuns[0]?.status).toBe(RunStatus.Skipped);
+
+      // Await job:finished so the background executor completes before afterEach teardown
+      const finished = new Promise<void>((resolve) => {
+        syncEngine.once('job:finished', () => resolve());
+      });
 
       // resumeJob should NOT throw — it must find the paused run via status filter
       // (old code: findByJobId(limit:1).find(Paused) fails when skipped run is most-recent)
       expect(() => syncEngine.resumeJob(job.id)).not.toThrow();
+
+      await finished;
     });
 
     it('throws when no paused run exists for the job', () => {

@@ -827,6 +827,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       this.repos.runs.updateStats(run.id, {
         filesCopied: prevCopied + result.filesCopied,
         filesDeleted: prevDeleted + result.filesDeleted,
+        filesSkipped: prevSkipped + result.filesSkipped,
         bytesTotal: prevBytes + result.bytesTotal,
       });
 
@@ -880,6 +881,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
       // Build a cumulative result so WS consumers see the full run statistics
       // (not just the resumed portion — CODE-H4 fix).
+      // errors intentionally not merged — logs table holds the full history; WS payload is display-only
       const cumulativeResult: SyncResult = {
         ...result,
         filesCopied: prevCopied + result.filesCopied,
