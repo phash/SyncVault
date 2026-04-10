@@ -176,6 +176,22 @@ function runMigrations(db: Database.Database): void {
       }
       db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(5);
     }
+
+    // Version 6: add known_hosts table for SFTP TOFU host key verification (SEC-H1)
+    if (currentVersion < 6) {
+      db.exec(
+        'CREATE TABLE IF NOT EXISTS known_hosts (' +
+          '  id INTEGER PRIMARY KEY AUTOINCREMENT,' +
+          '  host TEXT NOT NULL,' +
+          '  port INTEGER NOT NULL,' +
+          '  fingerprint TEXT NOT NULL,' +
+          '  key_type TEXT NOT NULL,' +
+          '  approved_at INTEGER NOT NULL,' +
+          '  UNIQUE(host, port)' +
+          ')',
+      );
+      db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(6);
+    }
   })();
 }
 

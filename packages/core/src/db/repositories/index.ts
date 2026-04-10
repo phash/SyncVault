@@ -3,3 +3,5 @@ export { RunRepository } from './run-repository.js';
 export { LogRepository } from './log-repository.js';
 export { UndoRepository } from './undo-repository.js';
 export { SettingsRepository } from './settings-repository.js';
+export { KnownHostsRepository } from './known-hosts-repository.js';
+export type { KnownHost } from './known-hosts-repository.js';

@@ -2,10 +2,12 @@
 // SyncVault — SftpAdapter (ssh2)
 // ---------------------------------------------------------------------------
 
+import { createHash } from 'node:crypto';
 import { Client as SSHClient } from 'ssh2';
 import type { SFTPWrapper } from 'ssh2';
 import { posix } from 'node:path';
 import type { FileSystemAdapter, FileEntry, FileStat } from './file-system-adapter.js';
+import type { KnownHostsRepository } from '../db/repositories/known-hosts-repository.js';
 
 export interface SftpConfig {
   host: string;
@@ -15,26 +17,139 @@ export interface SftpConfig {
   privateKey?: string;
 }
 
+// ---------------------------------------------------------------------------
+// Error classes for TOFU host key verification (SEC-H1)
+// ---------------------------------------------------------------------------
+
+/**
+ * Thrown when the server's host key has not been approved yet.
+ * The `fingerprint` field contains the SHA-256 hex digest of the raw key data.
+ * The caller should prompt the user to inspect and approve it via
+ * POST /api/known-hosts, then retry the connection.
+ */
+export class HostKeyUnknownError extends Error {
+  readonly code = 'HOST_KEY_UNKNOWN' as const;
+  constructor(
+    public readonly host: string,
+    public readonly port: number,
+    public readonly fingerprint: string,
+  ) {
+    super(
+      `SSH host key for ${host}:${port} is not trusted. Fingerprint: ${fingerprint}. ` +
+        'Approve it via POST /api/known-hosts before connecting.',
+    );
+    this.name = 'HostKeyUnknownError';
+  }
+}
+
+/**
+ * Thrown when the server presents a host key whose fingerprint differs from
+ * the previously approved one — a potential MITM attack.
+ */
+export class HostKeyChangedError extends Error {
+  readonly code = 'HOST_KEY_CHANGED' as const;
+  constructor(
+    public readonly host: string,
+    public readonly port: number,
+    public readonly expectedFingerprint: string,
+    public readonly actualFingerprint: string,
+  ) {
+    super(
+      `SSH host key for ${host}:${port} has CHANGED. ` +
+        `Expected: ${expectedFingerprint}, got: ${actualFingerprint}. ` +
+        'This may indicate a MITM attack. Remove the old entry via DELETE /api/known-hosts and re-approve if the change is expected.',
+    );
+    this.name = 'HostKeyChangedError';
+  }
+}
+
 /**
  * FileSystemAdapter backed by an SFTP connection via `ssh2`.
  *
  * Callers **must** invoke `connect()` before any other method and
  * `disconnect()` when finished.
+ *
+ * When a `knownHosts` repository is provided the adapter performs TOFU
+ * (Trust On First Use) host key verification:
+ * - Unknown key → throws `HostKeyUnknownError`
+ * - Key mismatch → throws `HostKeyChangedError`
+ * - Matching approved key → connection proceeds normally
+ *
+ * When no repository is provided (legacy / test usage) the adapter falls back
+ * to accepting any host key with a console warning.
  */
 export class SftpAdapter implements FileSystemAdapter {
   private sshClient: SSHClient;
   private sftp: SFTPWrapper | null = null;
 
-  constructor(private config: SftpConfig) {
+  constructor(
+    private config: SftpConfig,
+    private readonly knownHosts?: KnownHostsRepository,
+  ) {
     this.sshClient = new SSHClient();
   }
 
   // ── Connection lifecycle ──────────────────────────────────────────────────
 
   async connect(): Promise<void> {
+    // Capture a reference to `this` so the hostVerifier closure can access
+    // the repository and config without capturing the mutable outer scope.
+    const config = this.config;
+    const knownHosts = this.knownHosts;
+
+    // hostVerifier runs synchronously inside the ssh2 handshake. We must call
+    // the callback before returning — throwing from here would be swallowed
+    // by the ssh2 internals. Instead we stash any error so it can be re-thrown
+    // once the ssh2 'error' event fires (which ssh2 emits when we call
+    // callback(false)) or we re-throw it ourselves in the 'ready' path.
+    let hostKeyError: HostKeyUnknownError | HostKeyChangedError | null = null;
+
+    const hostVerifier = (keyHash: Buffer, callback: (ok: boolean) => void): void => {
+      const fingerprint = createHash('sha256').update(keyHash).digest('hex');
+
+      if (!knownHosts) {
+        // No repository → legacy / test behaviour — accept with a warning.
+        // Production code must always pass the repo.
+        console.warn(
+          `SFTP: no KnownHostsRepository provided for ${config.host}:${config.port}. ` +
+            'Accepting host key without verification (INSECURE).',
+        );
+        callback(true);
+        return;
+      }
+
+      const known = knownHosts.find(config.host, config.port);
+
+      if (!known) {
+        hostKeyError = new HostKeyUnknownError(config.host, config.port, fingerprint);
+        callback(false);
+        return;
+      }
+
+      if (known.fingerprint !== fingerprint) {
+        hostKeyError = new HostKeyChangedError(
+          config.host,
+          config.port,
+          known.fingerprint,
+          fingerprint,
+        );
+        callback(false);
+        return;
+      }
+
+      // Key matches the approved entry.
+      callback(true);
+    };
+
     return new Promise<void>((resolve, reject) => {
       this.sshClient
         .on('ready', () => {
+          if (hostKeyError) {
+            // Should not happen (ssh2 does not emit 'ready' after callback(false))
+            // but guard just in case.
+            reject(hostKeyError);
+            return;
+          }
           this.sshClient.sftp((err, sftp) => {
             if (err) {
               reject(err);
@@ -45,7 +160,8 @@ export class SftpAdapter implements FileSystemAdapter {
           });
         })
         .on('error', (err) => {
-          reject(err);
+          // Prefer the structured TOFU error over the raw ssh2 error message.
+          reject(hostKeyError ?? err);
         })
         .connect({
           host: this.config.host,
@@ -53,6 +169,7 @@ export class SftpAdapter implements FileSystemAdapter {
           username: this.config.username,
           password: this.config.password,
           privateKey: this.config.privateKey,
+          hostVerifier,
         });
     });
   }

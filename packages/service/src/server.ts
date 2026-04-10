@@ -16,6 +16,7 @@ import {
   UndoRepository,
   SettingsRepository,
   WorkflowRepository,
+  KnownHostsRepository,
 } from '@syncvault/core';
 import { SyncEngineService } from './services/sync-engine-service.js';
 import { initFileLogger, getFileLogger } from './logger.js';
@@ -34,6 +35,7 @@ import wsRoutes from './routes/ws-routes.js';
 import workflowRoutes from './routes/workflow-routes.js';
 import aiRoutes from './routes/ai-routes.js';
 import pathPolicyRoutes from './routes/path-policy-routes.js';
+import knownHostsRoutes from './routes/known-hosts-routes.js';
 
 // ---------------------------------------------------------------------------
 // Repositories type
@@ -46,6 +48,7 @@ export interface Repositories {
   undo: UndoRepository;
   settings: SettingsRepository;
   workflows: WorkflowRepository;
+  knownHosts: KnownHostsRepository;
 }
 
 // ---------------------------------------------------------------------------
@@ -131,6 +134,7 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     undo: new UndoRepository(db),
     settings: new SettingsRepository(db),
     workflows: new WorkflowRepository(db),
+    knownHosts: new KnownHostsRepository(db),
   };
 
   app.decorate('repos', repos);
@@ -159,6 +163,7 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   await app.register(workflowRoutes, { prefix: '/api' });
   await app.register(aiRoutes, { prefix: '/api' });
   await app.register(pathPolicyRoutes, { prefix: '/api' });
+  await app.register(knownHostsRoutes, { prefix: '/api' });
 
   // Health check endpoint
   app.get('/health', () => {

@@ -4,6 +4,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { EventEmitter } from 'node:events';
+import { createHash } from 'node:crypto';
 
 // ---------------------------------------------------------------------------
 // Module-level mock state (referenced by the class inside vi.mock)
@@ -23,7 +24,16 @@ export const mockSftp = {
 };
 
 const mockClientEnd = vi.fn();
-const mockClientConnect = vi.fn();
+
+// capturedHostVerifier is set each time mockClientConnect is called so
+// individual tests can invoke it with a synthetic key buffer.
+let capturedHostVerifier: ((keyHash: Buffer, callback: (ok: boolean) => void) => void) | undefined;
+
+const mockClientConnect = vi.fn(
+  (opts: { hostVerifier?: (keyHash: Buffer, callback: (ok: boolean) => void) => void }) => {
+    capturedHostVerifier = opts?.hostVerifier;
+  },
+);
 const mockClientSftp = vi.fn((cb: (err: Error | null, sftp: unknown) => void) => {
   cb(sftpState.err, sftpState.err ? null : mockSftp);
 });
@@ -45,7 +55,7 @@ vi.mock('ssh2', () => {
   return { Client: MockSSHClient };
 });
 
-import { SftpAdapter } from './sftp-adapter.js';
+import { SftpAdapter, HostKeyUnknownError, HostKeyChangedError } from './sftp-adapter.js';
 
 // ---------------------------------------------------------------------------
 // Test helpers
@@ -104,12 +114,19 @@ describe('SftpAdapter', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     setSftpError(null);
+    capturedHostVerifier = undefined;
     // reset callbacks
     for (const key of Object.keys(callbacks)) delete callbacks[key];
     // restore default sftp mock behavior
     mockClientSftp.mockImplementation((cb: (err: Error | null, sftp: unknown) => void) => {
       cb(sftpState.err, sftpState.err ? null : mockSftp);
     });
+    // restore mockClientConnect to capture hostVerifier from options
+    mockClientConnect.mockImplementation(
+      (opts: { hostVerifier?: (keyHash: Buffer, callback: (ok: boolean) => void) => void }) => {
+        capturedHostVerifier = opts?.hostVerifier;
+      },
+    );
     adapter = new SftpAdapter({
       host: 'sftp.example.com',
       port: 22,
@@ -383,5 +400,132 @@ describe('SftpAdapter', () => {
     ]) {
       expect(typeof (adapter as unknown as Record<string, unknown>)[method]).toBe('function');
     }
+  });
+
+  // ── hostVerifier / TOFU (SEC-H1) ─────────────────────────────────────────
+
+  describe('hostVerifier (TOFU)', () => {
+    // A fake raw key buffer and the fingerprint that the adapter should compute.
+    const fakeKeyBuffer = Buffer.from('fakekeydata');
+    const fakeFingerprint = createHash('sha256').update(fakeKeyBuffer).digest('hex');
+
+    // Minimal in-memory KnownHostsRepository stand-in.
+    function makeRepo(stored: { fingerprint: string; keyType: string } | null): {
+      find: ReturnType<typeof vi.fn>;
+      approve: ReturnType<typeof vi.fn>;
+      remove: ReturnType<typeof vi.fn>;
+      findAll: ReturnType<typeof vi.fn>;
+    } {
+      return {
+        find: vi.fn(() =>
+          stored
+            ? {
+                id: 1,
+                host: 'sftp.example.com',
+                port: 22,
+                ...stored,
+                keyType: stored.keyType,
+                approvedAt: Date.now(),
+              }
+            : null,
+        ),
+        approve: vi.fn(),
+        remove: vi.fn(),
+        findAll: vi.fn(() => []),
+      };
+    }
+
+    it('accepts any key (with console.warn) when no repository is provided', async () => {
+      // adapter constructed without knownHosts repo (default)
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const p = adapter.connect();
+
+      // hostVerifier should have been passed to mockClientConnect;
+      // invoke it with a synthetic key buffer
+      expect(capturedHostVerifier).toBeDefined();
+      const accepted = await new Promise<boolean>((resolve) => {
+        capturedHostVerifier!(fakeKeyBuffer, (ok) => resolve(ok));
+      });
+      expect(accepted).toBe(true);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('INSECURE'));
+
+      // Complete the connection normally
+      triggerReady();
+      await p;
+      warnSpy.mockRestore();
+    });
+
+    it('rejects with HostKeyUnknownError when the host has no approved entry', async () => {
+      const repo = makeRepo(null);
+      const adapterWithRepo = new SftpAdapter(
+        { host: 'sftp.example.com', port: 22, username: 'u', password: 'p' },
+        repo as never,
+      );
+
+      const p = adapterWithRepo.connect();
+
+      expect(capturedHostVerifier).toBeDefined();
+      let callbackResult: boolean | undefined;
+      capturedHostVerifier!(fakeKeyBuffer, (ok) => {
+        callbackResult = ok;
+      });
+      expect(callbackResult).toBe(false);
+
+      // ssh2 emits 'error' after callback(false)
+      triggerError(new Error('Handshake failed'));
+
+      await expect(p).rejects.toBeInstanceOf(HostKeyUnknownError);
+      const err = await p.catch((e: unknown) => e as HostKeyUnknownError);
+      expect(err.fingerprint).toBe(fakeFingerprint);
+      expect(err.host).toBe('sftp.example.com');
+      expect(err.port).toBe(22);
+      expect(err.code).toBe('HOST_KEY_UNKNOWN');
+    });
+
+    it('rejects with HostKeyChangedError when the fingerprint does not match', async () => {
+      const repo = makeRepo({ fingerprint: 'differentfingerprint', keyType: 'ssh-rsa' });
+      const adapterWithRepo = new SftpAdapter(
+        { host: 'sftp.example.com', port: 22, username: 'u', password: 'p' },
+        repo as never,
+      );
+
+      const p = adapterWithRepo.connect();
+
+      expect(capturedHostVerifier).toBeDefined();
+      let callbackResult: boolean | undefined;
+      capturedHostVerifier!(fakeKeyBuffer, (ok) => {
+        callbackResult = ok;
+      });
+      expect(callbackResult).toBe(false);
+
+      triggerError(new Error('Handshake failed'));
+
+      await expect(p).rejects.toBeInstanceOf(HostKeyChangedError);
+      const err = await p.catch((e: unknown) => e as HostKeyChangedError);
+      expect(err.expectedFingerprint).toBe('differentfingerprint');
+      expect(err.actualFingerprint).toBe(fakeFingerprint);
+      expect(err.code).toBe('HOST_KEY_CHANGED');
+    });
+
+    it('accepts the connection when the fingerprint matches the approved entry', async () => {
+      const repo = makeRepo({ fingerprint: fakeFingerprint, keyType: 'ssh-ed25519' });
+      const adapterWithRepo = new SftpAdapter(
+        { host: 'sftp.example.com', port: 22, username: 'u', password: 'p' },
+        repo as never,
+      );
+
+      const p = adapterWithRepo.connect();
+
+      expect(capturedHostVerifier).toBeDefined();
+      let callbackResult: boolean | undefined;
+      capturedHostVerifier!(fakeKeyBuffer, (ok) => {
+        callbackResult = ok;
+      });
+      expect(callbackResult).toBe(true);
+
+      // Complete handshake successfully
+      triggerReady();
+      await expect(p).resolves.toBeUndefined();
+    });
   });
 });

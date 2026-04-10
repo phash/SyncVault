@@ -11,8 +11,9 @@ export {
   UndoRepository,
   SettingsRepository,
   WorkflowRepository,
+  KnownHostsRepository,
 } from './db/index.js';
-export type { CreateWorkflowData, UpdateWorkflowData } from './db/index.js';
+export type { CreateWorkflowData, UpdateWorkflowData, KnownHost } from './db/index.js';
 
 export { FileScanner, DiffCalculator } from './sync-engine/index.js';
 export type { ScanOptions } from './sync-engine/index.js';

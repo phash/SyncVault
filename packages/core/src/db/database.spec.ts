@@ -79,12 +79,26 @@ describe('createDatabase', () => {
     expect(table?.name).toBe('schema_version');
   });
 
-  it('should set schema version to 5', () => {
+  it('should set schema version to 6', () => {
     const db = makeDb();
     const row = db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as {
       ver: number;
     };
-    expect(row.ver).toBe(5);
+    expect(row.ver).toBe(6);
+  });
+
+  it('V6 migration — creates known_hosts table with expected columns', () => {
+    const db = makeDb();
+    const table = db
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='known_hosts'")
+      .get() as { name: string } | undefined;
+    expect(table?.name).toBe('known_hosts');
+
+    const columns = db.prepare('PRAGMA table_info(known_hosts)').all() as Array<{ name: string }>;
+    const columnNames = columns.map((c) => c.name);
+    expect(columnNames).toEqual(
+      expect.arrayContaining(['id', 'host', 'port', 'fingerprint', 'key_type', 'approved_at']),
+    );
   });
 
   it('should be idempotent — calling createDatabase on an existing DB should not fail', () => {
