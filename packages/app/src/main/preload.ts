@@ -46,6 +46,9 @@ contextBridge.exposeInMainWorld('syncvault', {
   app: {
     getVersion: (): Promise<string> => ipcRenderer.invoke('app:version'),
     getDocsPath: (): Promise<string> => ipcRenderer.invoke('app:getDocsPath'),
+    /** Open the bundled manual in the user's default browser. */
+    openDocs: (): Promise<{ success: boolean; error?: string }> =>
+      ipcRenderer.invoke('app:openDocs'),
   },
 
   // Shell integration

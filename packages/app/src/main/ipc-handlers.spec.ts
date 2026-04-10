@@ -15,6 +15,7 @@ vi.mock('electron', () => ({
   },
   shell: {
     openExternal: vi.fn().mockResolvedValue(undefined),
+    openPath: vi.fn().mockResolvedValue(''),
   },
   dialog: {
     showOpenDialog: vi.fn().mockResolvedValue({ canceled: false, filePaths: ['/selected/path'] }),
@@ -71,11 +72,11 @@ describe('registerIpcHandlers', () => {
     mockServiceManager.checkStatus.mockResolvedValue('running');
   });
 
-  it('registers all 15 IPC channels', async () => {
+  it('registers all 16 IPC channels', async () => {
     const { ipcMain } = await import('electron');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
     registerIpcHandlers(mockWindow as never, mockServiceManager as never);
-    expect(ipcMain.handle).toHaveBeenCalledTimes(15);
+    expect(ipcMain.handle).toHaveBeenCalledTimes(16);
   });
 
   it('window:minimize calls mainWindow.minimize', async () => {
@@ -190,6 +191,44 @@ describe('registerIpcHandlers', () => {
     expect(result).not.toContain('app.asar');
     expect(result).toMatch(/^file:\/\//);
     expect(result).toContain('docs/manual/index.html');
+  });
+
+  describe('app:openDocs', () => {
+    it('opens the manual via shell.openPath and returns success', async () => {
+      const { app, shell } = await import('electron');
+      vi.mocked(app.getAppPath).mockReturnValue('C:/Program Files/SyncVault/resources/app.asar');
+      vi.mocked(shell.openPath).mockResolvedValue('');
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+      const result = (await (
+        await getHandler('app:openDocs')
+      )()) as {
+        success: boolean;
+        error?: string;
+      };
+      expect(result.success).toBe(true);
+      // Path is passed as a filesystem path (not file:// URL) to shell.openPath
+      expect(vi.mocked(shell.openPath)).toHaveBeenCalledWith(
+        expect.stringContaining('app.asar.unpacked'),
+      );
+      expect(vi.mocked(shell.openPath)).toHaveBeenCalledWith(expect.stringContaining('docs'));
+    });
+
+    it('returns { success: false, error } when shell.openPath fails', async () => {
+      const { app, shell } = await import('electron');
+      vi.mocked(app.getAppPath).mockReturnValue('C:/Program Files/SyncVault/resources/app.asar');
+      vi.mocked(shell.openPath).mockResolvedValue('No application associated with .html');
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+      const result = (await (
+        await getHandler('app:openDocs')
+      )()) as {
+        success: boolean;
+        error?: string;
+      };
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('No application');
+    });
   });
 
   it('update:getStatus calls getUpdateStatus', async () => {
