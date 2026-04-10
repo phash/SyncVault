@@ -8,6 +8,45 @@ Issues deferred from Phase 1 + 2 of the v0.1.9 audit. Each entry has its origina
 
 ---
 
+## Engine bugs discovered by Welle E real-sync e2e tests
+
+### ENGINE-B1 — sync-two reverse copy is a no-op (bidirectional sync broken)
+
+**Priority:** HIGH — bidirectional sync silently loses data in both directions
+**Effort:** M (~4-6h including regression tests)
+**Location:** `packages/core/src/sync-engine/sync-executor.ts:77-78` and `packages/core/src/sync-engine/diff-calculator.ts:177-184`
+
+**Reproducer:** `packages/app/e2e/tests/07-sync-modes.spec.ts` — two tests are `test.fixme()`'d for this exact bug:
+
+- "sync-two: merges both directions when each side has unique files"
+- "sync-two + newer-wins: newer dest wins over older source (reverse copy)"
+
+Both fail with source-side state unchanged after the run.
+
+**Root cause:** `DiffCalculator.handleDestOnly()` and `handleBidirectionalConflict()` correctly create `makeReverseCopyAction(destInfo)` actions when a file needs to travel from destination back to source (sync-two bidirectional merge, or newer-wins resolving in favour of dest). However `SyncExecutor.execute()` hard-codes the copy direction:
+
+```ts
+// sync-executor.ts:77-78
+const sourcePath = join(sourceRoot, relPath);
+const destPath = join(destRoot, relPath);
+```
+
+These lines completely ignore the `sourcePath` and `destPath` fields on the action. Every "reverse copy" action is therefore interpreted as a forward copy — the executor reads from `sourceRoot/<relPath>` (which may not exist for a dest-only file) and writes to `destRoot/<relPath>` (which is where the file already was). Net effect: dest-only files never reach source, and dest-newer-than-source conflicts are silently resolved in favour of source.
+
+**Impact:** Any user running a sync-two job expects a merge. They get a source→dest one-way copy with no error. Depending on how they use SyncVault, this is either a minor annoyance (dest-only files keep getting reprocessed) or silent data loss (the user assumes changes they made on the destination side were synced back, but they weren't).
+
+**Fix options:**
+
+1. **Direction-aware executor (preferred).** Add a `reverse?: boolean` flag (or a two-element `{from, to}: 'source'|'dest'` pair) on SyncAction. Executor uses it to pick the read adapter and the write adapter. Changes to diff-calculator are minimal; executor gains one switch.
+2. **Two separate action lists.** Split `plan.toCopy` into `toCopyForward` + `toCopyReverse`. Executor iterates both with swapped roots for the reverse list. More invasive but catches mixed plans easily.
+3. **Disable sync-two mode in the UI** until the bug is fixed. Not a real fix — just prevents users from hitting the problem.
+
+The fix should land together with new unit tests in `diff-calculator.spec.ts` that assert the right adapter is written to, not just the shape of the SyncAction.
+
+**Bonus:** while touching this code, verify the existing `JobType.SyncOne` handler in `handleDestOnly` actually creates a delete action (it does per source, but the `SyncExecutor` should be checked end-to-end too).
+
+---
+
 ## Security
 
 ### SEC-M1 — Electron `sandbox: true` retest
