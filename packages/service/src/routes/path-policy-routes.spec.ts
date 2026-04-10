@@ -1,0 +1,114 @@
+// ---------------------------------------------------------------------------
+// SyncVault — Path Policy Routes Tests (SEC-C2)
+// ---------------------------------------------------------------------------
+
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import type { FastifyInstance } from 'fastify';
+import { createTestServer } from '../test-helpers.js';
+
+describe('Path Policy Routes', () => {
+  let app: FastifyInstance;
+
+  beforeEach(async () => {
+    app = await createTestServer();
+  });
+
+  afterEach(async () => {
+    await app.close();
+  });
+
+  // ── GET /api/settings/allowed-roots ──────────────────────────────────────
+
+  describe('GET /api/settings/allowed-roots', () => {
+    it('returns the default allowed roots when nothing is stored', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/settings/allowed-roots',
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = res.json<{ data: string[] }>();
+      expect(Array.isArray(body.data)).toBe(true);
+      // Default roots are derived from USERPROFILE — at least Documents/Desktop
+      // (may be empty in CI if USERPROFILE is not set, which is fine)
+    });
+
+    it('returns the stored roots after a PUT', async () => {
+      const roots = ['C:\\Users\\test\\Documents', 'C:\\Users\\test\\Pictures'];
+
+      await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots },
+      });
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/settings/allowed-roots',
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = res.json<{ data: string[] }>();
+      expect(body.data).toEqual(roots);
+    });
+  });
+
+  // ── PUT /api/settings/allowed-roots ──────────────────────────────────────
+
+  describe('PUT /api/settings/allowed-roots', () => {
+    it('stores the provided roots and returns 204', async () => {
+      const roots = ['C:\\Users\\test\\Backup'];
+
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots },
+      });
+
+      expect(res.statusCode).toBe(204);
+    });
+
+    it('rejects a non-array value with 400', async () => {
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots: 'not-an-array' },
+      });
+
+      expect(res.statusCode).toBe(400);
+    });
+
+    it('rejects more than 32 roots with 400', async () => {
+      const tooMany = Array.from({ length: 33 }, (_, i) => `C:\\Users\\test\\dir${i}`);
+
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots: tooMany },
+      });
+
+      expect(res.statusCode).toBe(400);
+    });
+
+    it('rejects an array containing empty strings with 400', async () => {
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots: ['C:\\Users\\test\\Docs', ''] },
+      });
+
+      expect(res.statusCode).toBe(400);
+    });
+
+    it('accepts an empty array (clears the allowlist)', async () => {
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots: [] },
+      });
+
+      // Empty array = "reject all paths" — this is a valid config choice
+      expect(res.statusCode).toBe(204);
+    });
+  });
+});

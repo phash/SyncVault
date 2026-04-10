@@ -3,13 +3,8 @@
 // ---------------------------------------------------------------------------
 
 import { z } from 'zod';
-import {
-  JobType,
-  TriggerType,
-  RunStatus,
-  LogLevel,
-  ConflictStrategy,
-} from './types.js';
+import { JobType, TriggerType, RunStatus, LogLevel, ConflictStrategy } from './types.js';
+import { resolveSafePath } from './file-path-policy.js';
 
 // ── Enum Schemas ───────────────────────────────────────────────────────────
 
@@ -23,7 +18,22 @@ export const ConflictStrategySchema = z.nativeEnum(ConflictStrategy);
 
 export const LocalLocationSchema = z.object({
   type: z.literal('local'),
-  path: z.string().min(1),
+  // Structural-only check (no allowlist — allowlist is enforced at runtime in the adapter).
+  // Rejects UNC paths, device paths, null bytes, and OS-critical system directories.
+  path: z
+    .string()
+    .min(1)
+    .refine(
+      (p) => {
+        try {
+          resolveSafePath(p);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      { message: 'Path failed safety policy (traversal, UNC, or protected system path)' },
+    ),
 });
 
 export const FtpLocationSchema = z.object({

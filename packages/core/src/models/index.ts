@@ -66,3 +66,12 @@ export {
   VerificationError,
   RegistryError,
 } from './errors.js';
+
+// File path policy (SEC-C2)
+export {
+  resolveSafePath,
+  getDefaultAllowedRoots,
+  PathTraversalError,
+  PathNotAllowedError,
+} from './file-path-policy.js';
+export type { PathPolicyOptions } from './file-path-policy.js';

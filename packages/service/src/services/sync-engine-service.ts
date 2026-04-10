@@ -287,7 +287,14 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     const runId = `wf-run-${Date.now()}`;
     this.app.log.info({ workflowId, runId }, 'Starting workflow run');
 
-    const executor = new WorkflowExecutor();
+    // SEC-C2: load the user-configured path allowlist from settings.
+    // undefined = skip allowlist (structural checks still apply) — backward compat.
+    const storedRoots = this.repos.settings.get('file_path_allowed_roots');
+    const allowedRoots: string[] | undefined = storedRoots
+      ? (JSON.parse(storedRoots) as string[])
+      : undefined;
+
+    const executor = new WorkflowExecutor(allowedRoots);
     executor.onProgress((event) => {
       this.app.log.info(
         { workflowId, runId, event },
