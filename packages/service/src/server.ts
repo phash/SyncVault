@@ -7,6 +7,7 @@ import type { FastifyInstance, FastifyServerOptions } from 'fastify';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import websocket from '@fastify/websocket';
+import { withRedactDefaults } from './logger-config.js';
 import {
   createDatabase,
   JobRepository,
@@ -90,8 +91,12 @@ export interface ServerOptions {
 // ---------------------------------------------------------------------------
 
 export async function createServer(options?: ServerOptions): Promise<FastifyInstance> {
+  // CODE-C1: always merge the shared redact defaults into the logger option
+  // so callers passing `logger: true` (or omitting it entirely) don't end up
+  // with an unredacted Pino default that would log Authorization headers and
+  // credential body fields verbatim.
   const app = Fastify({
-    logger: options?.logger ?? true,
+    logger: withRedactDefaults(options?.logger),
   });
 
   // Tolerate empty body with Content-Type: application/json (e.g. DELETE requests)
