@@ -217,13 +217,20 @@ Output: `packages/app/dist/installer/SyncVault Setup 0.2.0.exe` (~109 MB) +
   lists `http://localhost:7432` and `ws://localhost:7432`; a fetch to
   `http://127.0.0.1:7432` gets blocked with `TypeError: Failed to fetch`.
   e2e tests that POST from `page.evaluate` must use `localhost`.
-- **CSP prohibits inline styles at the element level.** Since SEC-M2,
-  `style-src` is `'self'` (no `'unsafe-inline'`). React runtime
-  `style={{…}}` attribute styling still works via `style-src-attr
-'unsafe-inline'` — CSP3 splits the two. A future maintainer cannot
-  re-introduce `<style>` blocks in HTML without ALSO updating both the
-  meta CSP in `packages/app/index.html` and the header CSP in
-  `packages/app/src/main/electron-main.ts`.
+- **CSP prohibits inline styles at the element level — in PRODUCTION.**
+  The prod header CSP in `packages/app/src/main/electron-main.ts` is
+  `style-src 'self'; style-src-attr 'unsafe-inline'`. React runtime
+  `style={{…}}` attribute styling works via the narrower
+  `style-src-attr`. **Dev mode needs `'unsafe-inline'` on `style-src`**
+  because Vite's HMR client dynamically creates `<style>` elements via
+  `document.createElement('style') + style.textContent = ...` to patch
+  CSS during hot reload — element-level inline styles are governed by
+  `style-src`, so without the dev allowance HMR silently fails. The
+  dev header, the meta CSP in `packages/app/index.html`, and the prod
+  header are intentionally different: prod is the intersection of
+  (loose meta) AND (strict header) = strict. Do NOT remove
+  `'unsafe-inline'` from the dev header or the meta tag without a
+  verified HMR replacement such as CSP nonces.
 - **Workflow step configs** are validated via a discriminated Zod union
   in `packages/core/src/models/workflow-schemas.ts`. `nameRegex` max 100
   chars + `safe-regex2` runtime check (ReDoS prevention).

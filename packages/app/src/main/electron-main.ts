@@ -114,14 +114,25 @@ function createWindow(): void {
     icon: nativeImage.createFromPath(path.join(__dirname, '../assets/icon.png')),
   });
 
-  // CSP headers (relaxed in dev for Vite HMR).
+  // CSP headers.
   //
-  // SEC-M2: style-src dropped 'unsafe-inline' so a future XSS cannot
-  // inject <style> blocks. Runtime React style={{...}} attributes are
-  // still allowed via the narrower style-src-attr directive — CSP3
-  // splits inline-element styles from inline-attribute styles and
-  // we whitelist only the latter. The splash screen moved from an
-  // inline <style> block in index.html to public/splash.css.
+  // SEC-M2 + SEC-M2-dev-fix: style-src in PRODUCTION is locked down to
+  // 'self' so a future XSS cannot inject <style> blocks. DEV mode needs
+  // 'unsafe-inline' on style-src because Vite's HMR client
+  // (node_modules/vite/dist/client/client.mjs around line 1064)
+  // dynamically creates <style> elements via document.createElement
+  // + style.textContent = ... to patch CSS during hot reload. Element-
+  // level inline styles are governed by style-src, not style-src-attr,
+  // so removing 'unsafe-inline' broke HMR. The prod effective policy
+  // remains strict because the browser applies header + meta CSP
+  // with AND semantics — even when the meta CSP in index.html allows
+  // 'unsafe-inline' for the Vite-dev compatibility, the prod header
+  // below intersects down to 'self' only.
+  //
+  // React runtime `style={{...}}` attribute styling is still allowed
+  // via the narrower style-src-attr directive — CSP3 splits inline-
+  // element styles from inline-attribute styles. The splash screen
+  // lives in public/splash.css as a real stylesheet file.
   const isDev = process.env['NODE_ENV'] === 'development';
   mainWindow.webContents.session.webRequest.onHeadersReceived((details, callback) => {
     callback({
@@ -129,7 +140,7 @@ function createWindow(): void {
         ...details.responseHeaders,
         'Content-Security-Policy': isDev
           ? [
-              "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self'; style-src-attr 'unsafe-inline'; connect-src 'self' ws://localhost:7432 http://localhost:7432 ws://localhost:5173 http://localhost:5173",
+              "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; connect-src 'self' ws://localhost:7432 http://localhost:7432 ws://localhost:5173 http://localhost:5173",
             ]
           : [
               "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; connect-src 'self' ws://localhost:7432 http://localhost:7432",

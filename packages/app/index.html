@@ -4,16 +4,22 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <!--
-      SEC-M2: style-src is 'self' (no 'unsafe-inline') — a future XSS in
-      the renderer can no longer inject `<style>` or `<script>` elements.
-      style-src-attr 'unsafe-inline' keeps React's runtime style={{…}}
-      attribute-based styling working (narrower attack surface than whole
-      stylesheet injection). Splash styles are in public/splash.css,
-      loaded via <link> below.
+      SEC-M2: The PROD effective CSP enforced by the Electron main
+      process header at electron-main.ts is:
+          style-src 'self'; style-src-attr 'unsafe-inline'
+      which blocks <style> element injection after SEC-M2. This meta
+      tag is a defence-in-depth layer AND has to stay loose enough to
+      let Vite's DEV HMR client work, because in dev the same
+      index.html is served with a looser Electron header and Vite's
+      HMR creates <style> elements dynamically at runtime (see
+      vite/dist/client/client.mjs around line 1064). Browser enforces
+      the intersection of meta + header, so the production-effective
+      policy stays strict.
+      Splash screen styles live in public/splash.css (a real <link>).
     -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self'; style-src-attr 'unsafe-inline'; connect-src 'self' ws://localhost:7432 http://localhost:7432 ws://localhost:5173 http://localhost:5173"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; connect-src 'self' ws://localhost:7432 http://localhost:7432 ws://localhost:5173 http://localhost:5173"
     />
     <title>SyncVault</title>
     <link rel="stylesheet" href="./splash.css" />
