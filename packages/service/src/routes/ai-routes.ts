@@ -164,6 +164,17 @@ async function loadApiKey(provider: string): Promise<string | null> {
 // The old scheme encrypted keys with AES-256-GCM, key derived from hostname.
 // This private helper decrypts them so they can be moved to keytar on first run.
 
+/**
+ * @deprecated Legacy helper for the scrypt+AES-256-GCM→keytar migration
+ *   introduced in v0.2.0 (SEC-H3). Scheduled for removal after **v0.3.0** —
+ *   by then every supported install will have run the one-shot
+ *   `migrateAiKeysToKeytar` at least once and the DB entries will all be
+ *   the `'***'` sentinel, making this decrypt path unreachable.
+ *
+ *   When removing: also delete `migrateAiKeysToKeytar`, its call site in
+ *   `server.ts::createServer`, and the unit tests in `ai-routes.spec.ts`
+ *   under the `describe('migrateAiKeysToKeytar')` block.
+ */
 function _legacyDecryptApiKey(encrypted: string): string {
   if (!encrypted) return '';
   try {
@@ -197,6 +208,13 @@ interface AiMigrationRepos {
     set(key: string, value: string): void;
   };
 }
+
+/**
+ * @deprecated Companion to `_legacyDecryptApiKey`. Scheduled for removal
+ *   after **v0.3.0** — see the JSDoc on that function for the removal
+ *   checklist. After removal, server.ts should drop the migration call
+ *   at line ~173 entirely.
+ */
 
 export async function migrateAiKeysToKeytar(repos: AiMigrationRepos): Promise<void> {
   const providers: Array<{ provider: string; settingsKey: string }> = [
