@@ -10,7 +10,7 @@
 // versions (e.g. minimatch v10 vs hoisted v3).
 // ---------------------------------------------------------------------------
 
-import { cpSync, mkdirSync, rmSync, lstatSync, existsSync, readFileSync } from 'fs';
+import { cpSync, mkdirSync, rmSync, lstatSync, existsSync, readFileSync, writeFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -141,11 +141,22 @@ for (const mod of NATIVE_MODULES) {
     console.log(`  ⏭ ${mod} — no binding.gyp, skipping rebuild`);
     continue;
   }
+
+  // Sentinel file: presence means this module was already rebuilt against this
+  // exact Electron version. Skip the expensive node-gyp invocation if present.
+  const abiSentinel = join(modDir, `.electron-abi-${electronVersion}`);
+  if (existsSync(abiSentinel)) {
+    console.log(`  ⏭ ${mod} — already rebuilt for Electron ${electronVersion}, skipping`);
+    continue;
+  }
+
   try {
     execSync(
       `npx node-gyp rebuild --target=${electronVersion} --arch=x64 --dist-url=https://electronjs.org/headers --runtime=electron --build-from-source`,
       { cwd: modDir, stdio: 'pipe', timeout: 120_000 },
     );
+    // Write sentinel so the next build can skip this rebuild
+    writeFileSync(abiSentinel, new Date().toISOString());
     console.log(`  ✓ ${mod} — rebuilt for Electron ${electronVersion}`);
   } catch (err) {
     console.error(`  ✗ ${mod} — rebuild failed:`, err.stderr?.toString().slice(-200) || err.message);
