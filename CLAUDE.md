@@ -1,19 +1,57 @@
 # SyncVault — Claude Code Guide
 
+## Product Intent — the three load-bearing words
+
+Every design decision, every review, every trade-off must be measured
+against these three properties in order of priority:
+
+1. **Easy to use.** The target user is a prosumer / IT admin who already
+   spends their day in a dozen tools. SyncVault is not supposed to be one
+   of them. Features must be reachable in one or two clicks; defaults must
+   be safe; the UI must never demand cron syntax or config-file archaeology
+   from someone who just wants to back up their Documents folder.
+   When a feature breaks this rule, simplify the feature — not the user.
+
+2. **Performant.** Cold start under 1.5 s on a reasonable machine, page
+   navigation under 100 ms between warm pages, sync throughput limited by
+   disk not by the engine, installer under 150 MB. Performance is measured
+   in CI via `scripts/check-bundle-size.mjs` and
+   `packages/app/e2e/tests/05-performance.spec.ts`, with the baseline
+   captured in `planung/audit-v0.1.9/welle-d-report.md`. Any regression
+   that slips the gates belongs in the same PR that introduced it.
+
+3. **Very stable.** This is a backup tool. Silent data loss is the worst
+   possible outcome. Silent misbehaviour — a sync that reports success but
+   didn't actually copy the file — is worse than a loud error. Every code
+   path that touches the filesystem gets an integration test that checks
+   the destination on disk, not just the status code. See the Welle E
+   real-sync test pattern (`packages/app/e2e/tests/06-real-sync.spec.ts`
+   through `12-form-ui-interaction.spec.ts`) for examples. The
+   **ENGINE-B1 post-mortem** below is the cautionary tale for what happens
+   when an engine path is unit-tested but never real-sync tested.
+
+Every PR description, review comment, and commit message should be
+answerable against these three words. If a change doesn't improve at
+least one and doesn't hurt the others, question whether it belongs.
+
 ## Project Overview
 
 SyncVault is a Windows desktop application for file backup & synchronization.
 Architecture: Windows Service (Node.js) + Electron/React GUI, communicating via REST/WebSocket on localhost:7432.
+i18n: German (default), English, Italian, French, Spanish (770 keys per locale).
 
 ## Monorepo Structure
 
 ```
 packages/
   core/      — Sync engine, database, models, adapters (FTP/SFTP/S3/OneDrive),
-               encryption, VSS, photo-sync, backup verification
+               encryption, VSS, photo-sync, backup verification,
+               structured-logger (shared interface)
   service/   — Fastify REST/WS API, CLI, email service, mobile routes,
-               shell extension, Windows Service wrapper
-  app/       — Electron main process + React UI (i18n: DE/EN)
+               shell extension, Windows Service wrapper, shared Pino
+               redact config (`logger-config.ts`)
+  app/       — Electron main process + React UI
+               (i18n: de, en, it, fr, es)
 ```
 
 ## Commands
@@ -22,7 +60,7 @@ packages/
 npm install --legacy-peer-deps   # Install all deps (flag required — see below)
 npm run dev              # Start dev mode for all packages
 npm run build            # Build all packages
-npm test                 # Run all tests (vitest) — 1775 tests
+npm test                 # Run all tests (vitest) — 1922 tests
 npm run test:core        # Run core package tests only
 npm run test:service     # Run service package tests only
 npm run test:app         # Run app package tests only
@@ -32,13 +70,21 @@ npm run lint:fix         # ESLint auto-fix
 npm run typecheck        # TypeScript type check (tsc -b)
 npm run format           # Prettier format all files
 npm run format:check     # Prettier check formatting
+npm run check:bundle-size  # Gzip budget check against scripts/check-bundle-size.mjs
 
 # Playwright e2e (from packages/app)
 cd packages/app
-npm run e2e              # Run all 24 Electron e2e tests
+npm run e2e              # Run all 52 Electron e2e tests
 npm run e2e:ui           # Playwright UI mode (interactive)
 npm run e2e:debug        # Step-through debug mode
 ```
+
+**Node 22.12 or newer is required** (`engines.node` is `>=22.12.0`).
+The codebase relies on stable `require(esm)` support from Node 22.12+
+for the `@syncvault/core` exports field — older Node versions fail at
+Electron launch on Linux and at startup on any platform that compiles
+electron-main to CJS. See `planung/audit-v0.1.9/phase-3-backlog.md`
+ENGINE-B1 / INFRA-L1 for the historical context.
 
 **`--legacy-peer-deps` is required** for `npm install` because Storybook 8.6.14/8.6.18
 have a devDep peer conflict. Production code is unaffected. See
@@ -113,6 +159,33 @@ Output: `packages/app/dist/installer/SyncVault Setup 0.2.0.exe` (~109 MB) +
   `privateKey`, query `token`, etc. Do NOT log request bodies at `info` or
   above without adding new redact paths first.
 
+### Stability hard rules (ENGINE-B1 lesson)
+
+- **`SyncAction.direction` is load-bearing.** Every `SyncAction` with
+  `type: 'copy'` carries a `direction: 'forward' | 'reverse'` field
+  (default `'forward'`). The `SyncExecutor` honours it to pick the
+  read root vs the write root — `reverse` actions read from
+  `destRoot/<rel>` and write to `sourceRoot/<rel>`. If you ever touch
+  the executor's copy loop, do not re-introduce the
+  `sourceRoot → destRoot` hard-code that pre-v0.2.1 had. See the
+  new unit tests under
+  `packages/core/src/sync-engine/sync-executor.spec.ts` in the
+  `reverse-direction actions (ENGINE-B1)` describe block, plus
+  `07-sync-modes.spec.ts` E1.3 / E1.5 for the real-sync regressions.
+- **Real-sync e2e tests are non-negotiable.** Unit-tested primitives
+  are not enough for sync code paths. Every new sync-engine branch
+  (new mode, new filter, new conflict strategy, new adapter) gets a
+  Playwright test that creates two real tmp dirs, runs the job via
+  UI click, and asserts against the destination filesystem. The
+  helper in `packages/app/e2e/helpers/real-sync-helper.ts` factors
+  out the tmp-dir + launch + create-job + click-Start dance so the
+  cost is ~10 lines per new test.
+- **Before-quit must stop the sync engine.** The Electron main
+  `before-quit` handler calls `embeddedServer.syncEngine.stop()`
+  _before_ `embeddedServer.close()`. Without this, the cron
+  scheduler + chokidar watchers keep the Node event loop alive and
+  every real-service e2e test hangs on `app.close()`. Don't remove.
+
 ### Security — hard rules from the v0.1.9 audit
 
 - **Auth is mandatory** on the embedded service. `createServer()` without
@@ -139,7 +212,18 @@ Output: `packages/app/dist/installer/SyncVault Setup 0.2.0.exe` (~109 MB) +
   `mailto:`. Opening local files uses the dedicated `app:openDocs` IPC
   channel which routes through `shell.openPath` instead.
 - **`file:// `is not in the CORS allowlist**. The Electron renderer makes
-  its API calls against `http://localhost:7432` which IS allowed.
+  its API calls against `http://localhost:7432` which IS allowed. **Must
+  use `localhost` not `127.0.0.1`** — the renderer CSP `connect-src` only
+  lists `http://localhost:7432` and `ws://localhost:7432`; a fetch to
+  `http://127.0.0.1:7432` gets blocked with `TypeError: Failed to fetch`.
+  e2e tests that POST from `page.evaluate` must use `localhost`.
+- **CSP prohibits inline styles at the element level.** Since SEC-M2,
+  `style-src` is `'self'` (no `'unsafe-inline'`). React runtime
+  `style={{…}}` attribute styling still works via `style-src-attr
+'unsafe-inline'` — CSP3 splits the two. A future maintainer cannot
+  re-introduce `<style>` blocks in HTML without ALSO updating both the
+  meta CSP in `packages/app/index.html` and the header CSP in
+  `packages/app/src/main/electron-main.ts`.
 - **Workflow step configs** are validated via a discriminated Zod union
   in `packages/core/src/models/workflow-schemas.ts`. `nameRegex` max 100
   chars + `safe-regex2` runtime check (ReDoS prevention).
@@ -175,68 +259,100 @@ chore:           dependencies, config
 
 ## Tech Stack
 
-| Area         | Technology                               |
-| ------------ | ---------------------------------------- |
-| Runtime      | Node.js 20 LTS                           |
-| Language     | TypeScript 5.x (strict)                  |
-| Desktop      | Electron 40.8.5                          |
-| UI           | React 19 + CSS custom properties         |
-| HTTP Server  | Fastify 5 + @fastify/rate-limit          |
-| WebSocket    | ws                                       |
-| Database     | SQLite (better-sqlite3)                  |
-| Validation   | Zod 4 (discriminated unions on triggers, |
-|              | workflow steps, path policy)             |
-| Tests (unit) | Vitest 4 + @testing-library/react        |
-| Tests (e2e)  | Playwright (Electron driver)             |
-| A11y Tests   | jest-axe (WCAG 2.1 AA)                   |
-| Linting      | ESLint 9 + Prettier                      |
-| Service      | node-windows                             |
-| Scheduler    | node-cron                                |
-| File Watcher | chokidar                                 |
-| FTP          | basic-ftp                                |
-| SFTP         | ssh2 (+ TOFU host key verification)      |
-| S3           | @aws-sdk/client-s3 (lazy-loaded)         |
-| Encryption   | Node.js crypto (AES-256-GCM)             |
-| AI key store | keytar (OS keyring, DPAPI on Windows)    |
-| Regex safety | safe-regex2 (ReDoS prevention)           |
-| Email        | nodemailer                               |
-| CLI          | commander + chalk + cli-table3           |
-| i18n         | react-i18next                            |
-| Renderer bdl | Vite 7 + manualChunks + React.lazy       |
-| Installer    | electron-builder 26 (NSIS + portable)    |
-| Auto-Update  | electron-updater                         |
+| Area         | Technology                                  |
+| ------------ | ------------------------------------------- |
+| Runtime      | Node.js 22 LTS (>=22.12.0 for require(esm)) |
+| Language     | TypeScript 5.x (strict)                     |
+| Desktop      | Electron 40.8.5                             |
+| UI           | React 19 + CSS custom properties            |
+| HTTP Server  | Fastify 5 + @fastify/rate-limit             |
+| WebSocket    | ws                                          |
+| Database     | SQLite (better-sqlite3)                     |
+| Validation   | Zod 4 (discriminated unions on triggers,    |
+|              | workflow steps, path policy)                |
+| Tests (unit) | Vitest 4 + @testing-library/react           |
+| Tests (e2e)  | Playwright (Electron driver)                |
+| A11y Tests   | jest-axe (WCAG 2.1 AA)                      |
+| Linting      | ESLint 9 + Prettier                         |
+| Service      | node-windows                                |
+| Scheduler    | node-cron                                   |
+| File Watcher | chokidar                                    |
+| FTP          | basic-ftp                                   |
+| SFTP         | ssh2 (+ TOFU host key verification)         |
+| S3           | @aws-sdk/client-s3 (lazy-loaded)            |
+| Encryption   | Node.js crypto (AES-256-GCM)                |
+| AI key store | keytar (OS keyring, DPAPI on Windows)       |
+| Regex safety | safe-regex2 (ReDoS prevention)              |
+| Email        | nodemailer                                  |
+| CLI          | commander + chalk + cli-table3              |
+| i18n         | react-i18next                               |
+| Renderer bdl | Vite 7 + manualChunks + React.lazy          |
+| Installer    | electron-builder 26 (NSIS + portable)       |
+| Auto-Update  | electron-updater                            |
 
 ## Current version
 
-**v0.2.0** (tag on `master`, commit `ae3103c`) — 2026-04-10
+**v0.2.0** on `master` (tag, commit `ae3103c`) + **PR #73**
+`audit-v0.1.9-phase-3-complete` (26 commits pending review).
 
-**Total: 1775 vitest tests (117 spec files) + 24 Playwright e2e tests passing.**
+**Totals at the PR branch head:**
 
-All original product phases 0-8 are complete. The current work is the
-**v0.1.9 security + performance audit**, split into three waves:
+- **1922 vitest tests** across 121 spec files (was 1775 at v0.2.0)
+- **52 Playwright e2e tests** across 12 spec files (was 24 at v0.2.0)
+- 4 known pre-existing Linux failures in `file-path-policy.spec.ts` +
+  `path-policy-routes.spec.ts` for Windows-path handling — these are
+  Linux-host-only and pass on Windows CI.
 
-**Phase 1 (Emergency) + Phase 2 (Hardening)** ✅ merged to master
+All original product phases 0-8 are complete. The audit is now
+tracked as four waves on top of v0.2.0:
+
+**Phase 1 (Emergency) + Phase 2 (Hardening)** ✅ tagged v0.2.0
 
 - 21 tasks covering auth, path policy, workflow schemas, SFTP TOFU,
   keytar, rate limiting, code splitting, code signing setup, etc.
-- See `planung/audit-v0.1.9/phase-1-2-plan.md`
+- See `planung/audit-v0.1.9/phase-1-2-plan.md`.
 
-**Phase 3 first wave** ✅ merged to master
+**Phase 3 first wave** ✅ tagged v0.2.0
 
-- SEC-C3: SSRF allowlist for AI custom provider
-- CODE-C5: SFTP host key audit logging
-- TEST-T1: Playwright e2e tests wired up (24 tests now running)
+- SEC-C3, CODE-C5, TEST-T1 — see the "Closed in v0.2.0" appendix
+  in `planung/audit-v0.1.9/phase-3-backlog.md`.
 
-**Phase 3 backlog** (deferred — see `planung/audit-v0.1.9/phase-3-backlog.md`)
+**Phase 3 second wave** (PR #73, pending review / merge)
 
-- SEC-M1: Electron `sandbox: true` retest
-- SEC-M3: PBKDF2 → Argon2id
-- SEC-L09: Relay peer identity via ed25519
-- CODE-C1/C2: shared redact config, remaining console.warn → Winston
-- PERF-A1/A2: bare http layer or single-process IPC
-- DOC-D1: ADRs for audit decisions
+- **Quick wins**: CODE-C1 (shared Pino redact), CODE-C2 (console.warn
+  → Winston), CODE-C3 (dead export), CODE-C4 (Zod `.strict()` on
+  workflow schemas), SEC-H3 (legacy key decrypt deprecation),
+  DOC-D1 (4 ADRs under `planung/adr/`)
+- **Security**: SEC-M2 (CSP drops `'unsafe-inline'` for style-src),
+  TEST-T3 (security CI with npm audit + Semgrep + eslint-security)
+- **Locales**: IT / FR / ES added; 770 keys per locale with full
+  parity tests. Total new i18n tests: 119
+  (`i18n-parity.spec.ts` + `i18n-smoke.spec.tsx`).
+- **Infra**: INFRA-L1 (Linux e2e unblock via `require(esm)` + Node 22
+  bump), Node 22 matrix row in `e2e.yml`, bundle-size guard in CI
+- **Welle D** (performance + multilingualität): bundle-size baseline,
+  jsdom locale smoke, Playwright cold-start + navigation benchmarks.
+  Full report: `planung/audit-v0.1.9/welle-d-report.md`.
+- **Welle E** (intensive UI tests): 25 new real-sync Playwright tests
+  across sync variants, filter flows, run-status/error handling,
+  multi-job scenarios, form+UI interaction, filesystem edge cases
+  (5 MB file, 200 small files, 8-level nesting, Unicode filenames).
+- **ENGINE-B1** (discovered AND fixed in Welle E): sync-two
+  bidirectional merge was silently broken because the executor
+  ignored per-action direction. Fix landed with a new
+  `SyncAction.direction` field, see Stability hard rules above.
 
-## Audit results (v0.1.9 → v0.2.0)
+**Phase 3 backlog remaining** (v0.3.0+ — see `phase-3-backlog.md`)
+
+- SEC-M1: Electron `sandbox: true` retest (MEDIUM)
+- SEC-M3: PBKDF2 → Argon2id (MEDIUM, crypto migration)
+- SEC-L09: Relay peer identity via ed25519 (LOW, mitigated)
+- TEST-T2: `@fast-check` fuzzing for FilePathPolicy + workflow
+- PERF-A1/A2: bare HTTP layer, single-process IPC
+
+## Audit results (v0.1.9 → v0.2.0 → PR #73)
+
+### v0.1.9 → v0.2.0 (shipped)
 
 - 7/7 CRITICAL security findings closed
 - 8/8 HIGH security findings closed
@@ -245,6 +361,20 @@ All original product phases 0-8 are complete. The current work is the
 - Main renderer bundle: **814 KB → 285 KB** (-65%)
 - Tests: **1489 → 1775 vitest + 24 Playwright** (+286 unit + 24 e2e)
 - Cold start: ~1-2 s faster (parallel service + window bootstrap)
+
+### PR #73 additions on top of v0.2.0
+
+- **5 locales** (de, en, it, fr, es) with 770 keys each, zero drift,
+  zero empty strings, zero untranslated values, zero key leaks in
+  the rendered DOM (verified by 119 new i18n tests)
+- Main renderer bundle gzip: **97.79 KB / 115 KB budget** (auto-guarded in CI)
+- Total app bundle gzip: **282 KB** across 8 chunks (8 per-chunk budgets)
+- **Cold start (measured on Linux):** 1143 ms median, 1168 ms p95
+- **Navigation:** 18–60 ms per page after warm-up
+- **JS heap after full nav:** 18 MB used / 24 MB committed
+- Tests: **1775 → 1922 vitest + 24 → 52 Playwright** (+147 unit + 28 e2e)
+- **ENGINE-B1 discovered and fixed** — sync-two reverse copies now
+  actually work; 5 unit tests + 2 e2e tests lock in the behaviour
 
 ### Completed highlights
 
@@ -283,6 +413,89 @@ All original product phases 0-8 are complete. The current work is the
 ### Open items
 
 - Issue #56: AI ChatBot comprehensive testing
-- Phase 3 backlog items for v0.2.1+ (see `phase-3-backlog.md`)
+- Phase 3 backlog items for v0.3.0+ (see `phase-3-backlog.md`) —
+  SEC-M1 sandbox retest, SEC-M3 Argon2id, SEC-L09 ed25519 peer
+  identity, TEST-T2 fuzzing, PERF-A1/A2 HTTP / IPC refactor
 - Mobile companion: native app (would require React Native / Flutter — out of scope)
 - Multi-computer sync: cloud relay server (local peer discovery + relay WS implemented)
+
+## Patterns worth copying (from PR #73)
+
+The following patterns emerged during Welle A–E and proved useful
+enough to become conventions. Copy them when you land in a similar
+spot — do NOT reinvent.
+
+### Real-sync integration test pattern
+
+Any new sync-engine path (mode, filter, conflict strategy, adapter)
+gets a Playwright test that exercises the whole vertical slice:
+
+```ts
+import {
+  makeRealSyncDirs,
+  cleanupRealSync,
+  launchRealApp,
+  createJobViaApi,
+  clickStartInUi,
+  waitForDest,
+  writeFileRel,
+  collectRelativePaths,
+  readRel,
+} from '../helpers/real-sync-helper.js';
+
+test('my new behaviour', async () => {
+  const dirs = makeRealSyncDirs('sv-my-test');
+  try {
+    writeFileRel(dirs.sourceDir, 'a.txt', 'content');
+    const { app, page } = await launchRealApp(dirs.userDataDir);
+    try {
+      const jobId = await createJobViaApi(page, dirs.sourceDir, dirs.destDir, {
+        name: 'my test',
+        type: 'backup',
+      });
+      await clickStartInUi(page, jobId);
+      await waitForDest(dirs.destDir, (p) => p.includes('a.txt'));
+      expect(readRel(dirs.destDir, 'a.txt')).toBe('content');
+    } finally {
+      await app.close();
+    }
+  } finally {
+    await cleanupRealSync(dirs);
+  }
+});
+```
+
+~15 lines per new test. Do not bypass the UI (`clickStartInUi`) —
+the whole point is that the button click is wired end-to-end.
+
+### Locale smoke pattern (jsdom, no Electron)
+
+For i18n-heavy changes that don't need a running service, render the
+affected page under every locale via React Testing Library and assert
+that (a) it mounts without crashing and (b) no i18n key strings leak
+into the DOM. See `packages/app/src/renderer/i18n/i18n-smoke.spec.tsx`
+— 70 assertions in ~150 ms per full run.
+
+### Performance benchmarks write a JSON report
+
+`packages/app/e2e/tests/05-performance.spec.ts` writes its numbers to
+`packages/app/e2e/performance-report.json` which the e2e CI job
+uploads as an artifact. Use the same shape (`{coldStart, navigation,
+memory}`) for any new perf spec — the Welle D summary report consumes
+it by key.
+
+### Bundle-size guard
+
+`scripts/check-bundle-size.mjs` is the template for absolute (not
+percentage) budgets. When adding a new chunk via Vite `manualChunks`,
+add a budget row at the same time. Budgets grow only with a commit
+message justifying the bump.
+
+### Shared `StructuredLogger` interface
+
+Any core module that needs to log takes an optional
+`logger?: StructuredLogger` parameter and defaults to
+`createConsoleLogger('<module-name>')`. Callers in `packages/service`
+pass `getFileLogger()` (a real Winston instance, which satisfies the
+interface structurally). See CODE-C2 in `phase-3-backlog.md` and
+`packages/core/src/logging/structured-logger.ts`.
