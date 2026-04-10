@@ -198,10 +198,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       throw new Error(`Job "${jobId}" is already running`);
     }
 
-    // Find the paused run
-    const runs = this.repos.runs.findByJobId(jobId, { limit: 1 });
-    const pausedRun = runs.find((r) => r.status === RunStatus.Paused);
-    if (!pausedRun || !pausedRun.remainingPlan) {
+    // Find the paused run — use a status-filtered query so a later skipped run
+    // (inserted by the silent-skip logic from issue #55) cannot mask it.
+    const pausedRun = this.repos.runs.findLatestByJobIdAndStatus(jobId, RunStatus.Paused);
+    if (!pausedRun?.remainingPlan) {
       throw new Error(`No paused run found for job "${jobId}"`);
     }
 
@@ -821,6 +821,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // Accumulate stats from the resumed run
       const prevCopied = run.filesCopied;
       const prevDeleted = run.filesDeleted;
+      const prevSkipped = run.filesSkipped;
       const prevBytes = run.bytesTotal;
 
       this.repos.runs.updateStats(run.id, {
@@ -877,11 +878,21 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
       this.runningJobs.delete(job.id);
 
+      // Build a cumulative result so WS consumers see the full run statistics
+      // (not just the resumed portion — CODE-H4 fix).
+      const cumulativeResult: SyncResult = {
+        ...result,
+        filesCopied: prevCopied + result.filesCopied,
+        filesDeleted: prevDeleted + result.filesDeleted,
+        filesSkipped: prevSkipped + result.filesSkipped,
+        bytesTotal: prevBytes + result.bytesTotal,
+      };
+
       this.emit('job:finished', {
         jobId: job.id,
         runId: run.id,
         status: finalStatus,
-        result,
+        result: cumulativeResult,
       });
     } catch (err: unknown) {
       if (this.stopped || signal.aborted) {
