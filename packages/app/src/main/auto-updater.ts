@@ -1,6 +1,38 @@
 import { autoUpdater } from 'electron-updater';
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { app } from 'electron';
 import type { BrowserWindow } from 'electron';
 import type { UpdateInfo, ProgressInfo } from 'electron-updater';
+
+// ---------------------------------------------------------------------------
+// Startup check debouncing — skip if we checked within the last 6 hours
+// ---------------------------------------------------------------------------
+
+const MIN_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const STARTUP_CHECK_DELAY_MS = 30_000; // 30 s after app ready
+
+function getLastCheckFile(): string {
+  return path.join(app.getPath('userData'), 'last-update-check.json');
+}
+
+function getLastCheckTime(): number {
+  try {
+    const raw = readFileSync(getLastCheckFile(), 'utf-8');
+    const parsed = JSON.parse(raw) as { lastCheck?: unknown };
+    return typeof parsed.lastCheck === 'number' ? parsed.lastCheck : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function setLastCheckTime(t: number): void {
+  try {
+    writeFileSync(getLastCheckFile(), JSON.stringify({ lastCheck: t }));
+  } catch {
+    // best-effort — a missing userData dir is non-fatal
+  }
+}
 
 export type UpdateStatus =
   | { kind: 'idle' }
@@ -97,8 +129,19 @@ export function setupAutoUpdater(mainWindow: BrowserWindow): void {
     }
   });
 
-  // Check on startup (silent, non-blocking)
-  autoUpdater.checkForUpdates().catch(() => {
-    // Silent fail in production — user can check manually via UI
-  });
+  // Delayed + debounced startup check — fires 30 s after setup, skipped if
+  // we already checked within the last 6 hours. The user can always trigger
+  // an immediate check via the Update page.
+  setTimeout(() => {
+    const now = Date.now();
+    if (now - getLastCheckTime() < MIN_CHECK_INTERVAL_MS) {
+      // Checked recently — skip to avoid unnecessary network traffic
+      return;
+    }
+    setLastCheckTime(now);
+    void autoUpdater.checkForUpdates().catch((err: unknown) => {
+      // Silent fail in production — user can check manually via UI
+      console.warn('[auto-updater] startup check failed:', err);
+    });
+  }, STARTUP_CHECK_DELAY_MS);
 }

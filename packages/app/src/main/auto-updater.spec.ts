@@ -2,7 +2,7 @@
 // SyncVault — auto-updater tests
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // ---------------------------------------------------------------------------
 // Hoist mock — accessible in both vi.mock factory and test bodies
@@ -32,6 +32,12 @@ vi.mock('electron-updater', () => ({
   autoUpdater: mockAutoUpdater,
 }));
 
+vi.mock('electron', () => ({
+  app: {
+    getPath: vi.fn().mockReturnValue('/tmp/test-userdata'),
+  },
+}));
+
 // ---------------------------------------------------------------------------
 // Shared mock window
 // ---------------------------------------------------------------------------
@@ -53,6 +59,10 @@ describe('auto-updater', () => {
     for (const key of Object.keys(mockAutoUpdater._listeners)) {
       mockAutoUpdater._listeners[key] = [];
     }
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   // ── Exported helpers ───────────────────────────────────────────────────────
@@ -101,10 +111,16 @@ describe('auto-updater', () => {
       expect(mockAutoUpdater.on).toHaveBeenCalledWith('error', expect.any(Function));
     });
 
-    it('calls checkForUpdates on startup', async () => {
+    it('calls checkForUpdates after 30 s startup delay (debounced)', async () => {
+      vi.useFakeTimers();
       const { setupAutoUpdater } = await import('./auto-updater.js');
       setupAutoUpdater(mockWindow as never);
-      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalled();
+      // Not called immediately
+      expect(mockAutoUpdater.checkForUpdates).not.toHaveBeenCalled();
+      // Advance past the 30-second delay — last-check file throws ENOENT so
+      // the interval guard passes and the check fires.
+      vi.advanceTimersByTime(30_001);
+      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledOnce();
     });
 
     // ── event handler: checking-for-update ──────────────────────────────────
