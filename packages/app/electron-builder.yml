@@ -45,17 +45,6 @@ files:
   # script (copy-workspace-deps.mjs) replaces them with physical copies so
   # electron-builder can pack them into the ASAR.
 
-# Include the service package alongside the app
-extraResources:
-  - from: ../service/dist
-    to: service
-    filter:
-      - '**/*'
-  - from: ../core/dist
-    to: core
-    filter:
-      - '**/*'
-
 # Icons (placeholder paths — replace with real icons before release)
 # Required formats:
 #   - build/icon.ico   (256x256 Windows icon, multi-resolution)
