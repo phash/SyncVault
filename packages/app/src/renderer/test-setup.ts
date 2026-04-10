@@ -1,3 +1,66 @@
+// ---------------------------------------------------------------------------
+// localStorage polyfill for Node 25+
+// ---------------------------------------------------------------------------
+// Node 25 ships an experimental native `localStorage` global that is only
+// functional when `--localstorage-file=<path>` is set. Without that flag
+// (which is our case — vitest does not set it) the global is a broken stub
+// missing `.clear()`, `.setItem()`, etc. Node 25 installs it onto globalThis
+// *before* jsdom's own Storage reaches it, so tests that touch localStorage
+// (usePipelineSettings, useNodeFrequency) crash with
+// `localStorage.clear is not a function`.
+//
+// Fix: install a simple in-memory polyfill matching the Storage interface
+// on both globalThis and (when present) the jsdom window, overwriting the
+// broken Node global. This runs before any test file is imported because
+// vitest loads setupFiles before spec files.
+// ---------------------------------------------------------------------------
+
+function createStoragePolyfill(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string): string | null {
+      return store.get(key) ?? null;
+    },
+    key(index: number): string | null {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string): void {
+      store.delete(key);
+    },
+    setItem(key: string, value: string): void {
+      store.set(key, String(value));
+    },
+  };
+}
+
+function installStoragePolyfill(): void {
+  const existing = (globalThis as { localStorage?: Storage }).localStorage;
+  if (existing && typeof existing.clear === 'function' && typeof existing.setItem === 'function') {
+    return; // something already installed a working Storage — leave it alone
+  }
+  const polyfill = createStoragePolyfill();
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: polyfill,
+    writable: true,
+    configurable: true,
+  });
+  if (typeof window !== 'undefined') {
+    Object.defineProperty(window, 'localStorage', {
+      value: polyfill,
+      writable: true,
+      configurable: true,
+    });
+  }
+}
+
+installStoragePolyfill();
+
 import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
 import { afterEach, expect } from 'vitest';
