@@ -72,6 +72,18 @@ win:
       arch:
         - x64
   icon: build/icon.ico
+  # Code signing: only active when WIN_CSC_LINK + WIN_CSC_KEY_PASSWORD are set.
+  # electron-builder detects these env vars automatically and uses signtool.
+  # If unset, the build produces unsigned binaries (dev-only — ok for
+  # local testing, NOT for public releases).
+  signingHashAlgorithms:
+    - sha256
+  # publisherName must match the Subject CN of the signing certificate.
+  # Used by electron-updater to verify future updates.
+  publisherName: SyncVault
+  # Require signature verification on every update install — a core
+  # defense against a compromised update server.
+  verifyUpdateCodeSignature: true
 
 # ----------------------------------------------------------------------------
 # NSIS Installer configuration
@@ -130,33 +142,16 @@ protocols:
 # ============================================================================
 # Code Signing Configuration
 # ============================================================================
-# To enable code signing, set the following environment variables:
+# The active signing config lives in the win: block above (Task 2.3, SEC-C7).
+# It activates automatically when WIN_CSC_LINK + WIN_CSC_KEY_PASSWORD env
+# vars are set.  Unsigned dev builds continue to work as before.
 #
-#   CSC_LINK          — Path to .pfx/.p12 certificate file, or base64-encoded
-#                       certificate content. Can also be a URL.
-#   CSC_KEY_PASSWORD  — Password for the certificate private key.
+# For full instructions on obtaining a certificate, running a signed release,
+# and verifying the signature, see:
+#   planung/audit-v0.1.9/CODE-SIGNING.md
 #
-# For EV (Extended Validation) certificates:
-#   CSC_LINK is not used. Instead, configure signtool:
-#
-#   WIN_CSC_LINK          — Path to the EV certificate .pfx file
-#   WIN_CSC_KEY_PASSWORD  — Password for the EV certificate
-#
-# Alternatively, use a custom sign tool:
-#   sign: ./scripts/sign.ts
-#
-# Certificate requirements:
-#   - Must be a valid Windows Authenticode code signing certificate
-#   - Recommended: EV Code Signing Certificate for SmartScreen reputation
-#   - Issued by a trusted CA (e.g., DigiCert, Sectigo, GlobalSign)
-#   - Must include the timestamp counter-signature
-#
-# Uncomment the following to enable signing:
-# win:
-#   signingHashAlgorithms:
-#     - sha256
-#   sign: ./scripts/sign.ts
-#   certificateSubjectName: "SyncVault"
+# For a self-signed test cert (dev/test only):
+#   pwsh packages/app/scripts/create-test-cert.ps1
 # ============================================================================
 
 # ============================================================================

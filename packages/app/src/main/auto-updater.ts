@@ -36,7 +36,12 @@ export async function triggerUpdateDownload(): Promise<void> {
 }
 
 export function setupAutoUpdater(mainWindow: BrowserWindow): void {
-  autoUpdater.autoDownload = false; // SEC-C7: require explicit user consent until code signing lands (Task 2.3)
+  // Intentional: renderer gates downloads behind a user-visible Download button
+  // (defense-in-depth, Task 1.6). Code signing (Task 2.3 / SEC-C7) adds the
+  // cryptographic layer — verifyUpdateCodeSignature: true in electron-builder.yml
+  // ensures electron-updater rejects unsigned installers — but does not replace
+  // the user-consent layer.
+  autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = true; // OK — user already consented when they clicked Download
 
   autoUpdater.on('checking-for-update', () => {

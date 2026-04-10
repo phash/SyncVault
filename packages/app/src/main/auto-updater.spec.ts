@@ -83,7 +83,7 @@ describe('auto-updater', () => {
   // ── setupAutoUpdater ──────────────────────────────────────────────────────
 
   describe('setupAutoUpdater', () => {
-    it('sets autoDownload = false (SEC-C7) and autoInstallOnAppQuit = true', async () => {
+    it('keeps autoDownload = false (user-consent gate, SEC-C7) and sets autoInstallOnAppQuit = true', async () => {
       const { setupAutoUpdater } = await import('./auto-updater.js');
       setupAutoUpdater(mockWindow as never);
       expect(mockAutoUpdater.autoDownload).toBe(false);
