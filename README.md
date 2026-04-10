@@ -1,8 +1,12 @@
 # SyncVault
 
-**Windows desktop application for automated file backup and synchronization.**
+**Cross-platform desktop application for automated file backup and synchronization.**
 
-SyncVault runs as a background Windows Service and provides a modern Electron/React GUI for managing backup jobs, viewing run history, organizing photos, and restoring files.
+Primary target: Windows (with Windows Service wrapper + VSS shadow copy +
+shell extension). Linux build ships as beta (AppImage + deb) — everything
+except Windows-only native integration works identically.
+
+SyncVault runs as a background service and provides a modern Electron/React GUI for managing backup jobs, viewing run history, organizing photos, and restoring files.
 
 ---
 
@@ -16,14 +20,15 @@ SyncVault runs as a background Windows Service and provides a modern Electron/Re
 | **Scheduling**          | Cron, file watcher, drive connect, system startup, manual                |
 | **Photo Sync**          | EXIF-based organizer — sorts by year/month into optional dest folder     |
 | **Backup verification** | SHA-256 hash read-back after every job                                   |
-| **Open-file backup**    | VSS shadow copy provider (locked files, databases)                       |
+| **Open-file backup**    | VSS shadow copy provider (Windows only; falls back to regular copy)      |
 | **Undo / Restore**      | Per-file restore from any previous run                                   |
 | **Notifications**       | Desktop toast + email (SMTP) on job complete / error                     |
 | **Pipeline editor**     | Visual node-based job builder with inline config, auto-layout, undo/redo |
 | **Peer sync**           | Multi-computer sync via local discovery + optional relay server          |
 | **Mobile companion**    | Progressive web app (PWA) served at `/companion`                         |
 | **CLI**                 | `syncvault` command with 8 sub-commands + shell completion               |
-| **i18n**                | English and German UI                                                    |
+| **i18n**                | 5 languages: German, English, Italian, French, Spanish                   |
+| **Security**            | OS keyring secrets, SFTP TOFU, CSP hardening, path allowlist, ReDoS safe |
 | **Accessibility**       | WCAG 2.1 AA, Windows High Contrast, keyboard navigation                  |
 | **Run-log viewer**      | Per-run log modal with per-file entries, error highlighting              |
 | **AI job creator**      | Chat-based job builder powered by Anthropic API (premium)                |
@@ -70,16 +75,21 @@ SyncVault runs as a background Windows Service and provides a modern Electron/Re
 
 ### Prerequisites
 
-- **Node.js 20 LTS**
-- **Windows 10/11** (VSS and shell extension are Windows-only; core sync runs cross-platform)
+- **Node.js 22.12 or newer** (required for stable `require(esm)` support;
+  older versions fail at Electron launch)
+- **Windows 10 / 11** — primary target, Windows Service + VSS shadow copy
+  - shell extension work here
+- **Linux** (beta target) — any reasonably recent glibc distro for AppImage,
+  or Debian/Ubuntu x86_64 for the `.deb` package. `libsecret-1-0` required
+  for the keytar-backed secret store.
 
 ### Install & run in dev mode
 
 ```bash
-git clone https://github.com/your-org/syncvault.git
-cd syncvault
-npm install
-npm run dev          # builds all packages, then starts service + Vite + Electron
+git clone https://github.com/phash/SyncVault.git
+cd SyncVault
+npm install --legacy-peer-deps   # flag required due to Storybook peer dep conflict
+npm run dev                      # builds all packages, then starts service + Vite + Electron
 ```
 
 ### Build
@@ -92,10 +102,16 @@ npm run build        # compiles all packages to dist/
 
 ```bash
 cd packages/app
-npm run dist         # NSIS installer + portable EXE in dist/
-npm run dist:nsis    # NSIS installer only
-npm run dist:portable # portable EXE only
+npm run dist           # Auto-detects platform:
+                       #   • Windows → NSIS installer + portable EXE
+                       #   • Linux   → AppImage + .deb
+npm run dist:nsis      # NSIS installer only (Windows)
+npm run dist:portable  # portable EXE only (Windows)
 ```
+
+Output lands in `packages/app/dist/installer/`. See
+`planung/audit-v0.1.9/CODE-SIGNING.md` for the full release runbook
+including Windows code signing.
 
 ### Storybook (UI component development)
 
@@ -110,7 +126,7 @@ npm run storybook    # starts Storybook on http://localhost:6006
 ### Commands
 
 ```bash
-npm test                 # run all tests (vitest)
+npm test                 # run all tests (vitest) — 1922 tests across 121 spec files
 npm run test:core        # core package only
 npm run test:service     # service package only
 npm run test:app         # app package only (jsdom)
@@ -120,16 +136,35 @@ npm run lint             # ESLint 9
 npm run lint:fix         # ESLint auto-fix
 npm run format           # Prettier
 npm run format:check     # Prettier check
+npm run check:bundle-size  # gzip budget check for renderer chunks
 ```
 
-### Test counts (Mar 2026)
+### Local CI (mirrors the remote workflows)
 
-| Package   | Spec files | Tests     |
-| --------- | ---------- | --------- |
-| core      | 25         | 517       |
-| service   | 19+        | 250+      |
-| app       | 60+        | 720+      |
-| **Total** | **104**    | **1 489** |
+GitHub Actions workflows are intentionally disabled in this repo
+(see `scripts/ci/README.md` for the rationale). The authoritative
+pre-merge / pre-release gate is the local pipeline:
+
+```bash
+npm run ci:local           # Full suite: ci + security + e2e  (~5 min)
+npm run ci:local:fast      # Skip build + e2e, inner dev loop  (~1 min)
+npm run ci:local:ci        # typecheck + lint + vitest + build + bundle-size
+npm run ci:local:security  # npm audit + (optional) semgrep + eslint-security
+npm run ci:local:e2e       # Playwright Electron e2e (53 tests)
+```
+
+### Test counts (v0.2.1)
+
+| Package   | Tests                                      |
+| --------- | ------------------------------------------ |
+| core      | 640                                        |
+| service   | 409                                        |
+| app       | 873                                        |
+| **Total** | **1 922 unit tests across 121 spec files** |
+
+Plus **53 Playwright Electron e2e tests** across 13 spec files
+including real-sync integration suites that create two tmp dirs
+and assert on destination filesystem state.
 
 Coverage thresholds: branches ≥ 70 %, functions ≥ 75 %, lines ≥ 70 %.
 
@@ -138,7 +173,8 @@ Coverage thresholds: branches ≥ 70 %, functions ≥ 75 %, lines ≥ 70 %.
 1. Write failing spec (red)
 2. Implement minimal code (green)
 3. Refactor
-4. `npm run typecheck && npm run lint && npm test`
+4. `npm run ci:local:fast` (typecheck + lint + vitest + security)
+5. Before push / release: `npm run ci:local` (full suite including e2e)
 
 ### Commit convention
 
@@ -216,7 +252,9 @@ The service exposes a Fastify API on `http://localhost:7432`.
 
 ## Project Status
 
-All development phases are complete.
+All development phases (0–8) are complete. The current focus is on
+the **v0.1.9 → v0.2.x audit waves**: security hardening, performance
+baselines, i18n expansion, and intensive real-sync integration tests.
 
 | Phase | Description              | Status      |
 | ----- | ------------------------ | ----------- |
@@ -230,13 +268,35 @@ All development phases are complete.
 | 7     | Installer & Distribution | ✅ Complete |
 | 8     | Pro Features             | ✅ Complete |
 
+**Current version: v0.2.1** — see [`CHANGELOG.md`](CHANGELOG.md)
+for the full change history.
+
 ### Highlights
 
+**Sync engine:**
+
 - All storage adapters: Local, FTP, SFTP, S3, OneDrive
+- Three sync modes: backup, one-way mirror, bidirectional merge (ENGINE-B1
+  fixed in v0.2.1 — bidirectional merges now actually reverse-copy)
 - AES-256-GCM encryption with per-job keys
 - Backup verification with SHA-256 hash check
-- VSS shadow copy for open-file backup
+- VSS shadow copy for open-file backup (Windows only)
 - Photo-sync: EXIF reader + date-based organizer
+- Filter rules: include/exclude globs, minSize/maxSize, hidden-file policy
+
+**Security (audited against OWASP Top 10):**
+
+- OS keyring for secrets via keytar (DPAPI on Windows, libsecret on Linux)
+- SFTP host key verification (TOFU) with audit logging
+- Path allowlist enforced at schema, adapter, engine and workflow layers
+- SSRF guard on AI custom provider URLs (rejects private IPs + cloud metadata)
+- CSP without `'unsafe-inline'` for `style-src` in production
+- Regex safety via `safe-regex2` (ReDoS prevention)
+- Global rate limiting + per-route overrides on sensitive endpoints
+- `npm audit --audit-level=high` → 0 findings
+
+**UX:**
+
 - Email notifications via SMTP with test-email endpoint
 - Mobile companion PWA served at `/companion`
 - Shell extension for Windows Explorer context menu
@@ -245,14 +305,35 @@ All development phases are complete.
 - Per-run log modal with file-level entries and error highlighting
 - Multi-computer peer sync via local network + optional relay server
 - AI job creator bot: chat-based job building via Anthropic API (premium)
-- NSIS installer + portable EXE via electron-builder
-- GitHub Actions release workflow with SHA-256 checksums
-- Code signing support (configurable via `.env.signing.local`)
-- Storybook for UI component development (`npm run storybook`)
+- 5 languages (de, en, it, fr, es) with 769 keys per locale
 - Dark theme with CSS custom properties (n8n-inspired design system)
 - WCAG 2.1 AA verified with axe-core in CI
-- FotoSync with optional destination folder picker (browse button)
+- FotoSync with optional destination folder picker
 - SyncVault logo in titlebar, floating action buttons in pipeline editor
+
+**Distribution:**
+
+- NSIS installer + portable EXE via electron-builder (Windows)
+- AppImage + Debian package (Linux, beta)
+- SHA-256 checksums published with every release
+- Code signing support (configurable via `.env.signing.local`)
+- electron-updater with signature verification
+
+**Performance baseline (v0.2.1, measured on Linux):**
+
+- Cold start: 950 ms median
+- Page navigation: 18–60 ms per sidebar page
+- Renderer bundle: 282 KB gzip across 8 chunks (auto-guarded in CI)
+- JS heap after full navigation: 18 MB used / 24 MB committed
+
+**Development infrastructure:**
+
+- Monorepo with 3 workspaces (core, service, app)
+- TypeScript strict mode with `noUncheckedIndexedAccess`
+- Vitest 4 + @testing-library/react for unit tests
+- Playwright for Electron e2e with 53 tests including 25 real-sync suites
+- Local CI pipeline (`scripts/ci/*.sh`) — GH Actions disabled in favour
+  of a faster local-first gate
 
 ---
 
