@@ -105,7 +105,7 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
 
   // Register plugins
   await app.register(cors, {
-    origin: ['http://localhost:7432', 'http://127.0.0.1:7432', 'file://'],
+    origin: ['http://localhost:7432', 'http://127.0.0.1:7432'],
   });
   await app.register(swagger, {
     openapi: {
