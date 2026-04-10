@@ -210,44 +210,6 @@ describe('WorkflowStepSchema', () => {
     });
   });
 
-  describe('notify', () => {
-    it('rejects message longer than 1024 characters', () => {
-      const step = {
-        id: 's1',
-        type: 'notify',
-        config: { message: 'a'.repeat(1025) },
-        retryCount: 0,
-        retryDelayMs: 0,
-      };
-      expect(() => WorkflowStepSchema.parse(step)).toThrow();
-    });
-
-    it('accepts severity enum values', () => {
-      for (const severity of ['info', 'warning', 'error'] as const) {
-        expect(() =>
-          WorkflowStepSchema.parse({
-            id: 's1',
-            type: 'notify',
-            config: { message: 'hello', severity },
-            retryCount: 0,
-            retryDelayMs: 0,
-          }),
-        ).not.toThrow();
-      }
-    });
-
-    it('accepts notify step with empty config', () => {
-      const step = {
-        id: 's1',
-        type: 'notify',
-        config: {},
-        retryCount: 0,
-        retryDelayMs: 0,
-      };
-      expect(() => WorkflowStepSchema.parse(step)).not.toThrow();
-    });
-  });
-
   describe('retry limits', () => {
     it('rejects retryCount > 10', () => {
       const step = {
@@ -278,6 +240,39 @@ describe('WorkflowStepSchema', () => {
         config: {},
         retryCount: -1,
         retryDelayMs: 0,
+      };
+      expect(() => WorkflowStepSchema.parse(step)).toThrow();
+    });
+
+    it('rejects retryDelayMs greater than 10 minutes', () => {
+      const step = {
+        id: 's1',
+        type: 'delete',
+        config: {},
+        retryCount: 0,
+        retryDelayMs: 10 * 60 * 1000 + 1,
+      };
+      expect(() => WorkflowStepSchema.parse(step)).toThrow();
+    });
+
+    it('accepts retryDelayMs = 10 minutes exactly', () => {
+      const step = {
+        id: 's1',
+        type: 'delete',
+        config: {},
+        retryCount: 0,
+        retryDelayMs: 10 * 60 * 1000,
+      };
+      expect(() => WorkflowStepSchema.parse(step)).not.toThrow();
+    });
+
+    it('rejects negative retryDelayMs', () => {
+      const step = {
+        id: 's1',
+        type: 'delete',
+        config: {},
+        retryCount: 0,
+        retryDelayMs: -1,
       };
       expect(() => WorkflowStepSchema.parse(step)).toThrow();
     });
@@ -315,6 +310,50 @@ describe('WorkflowStepSchema', () => {
         id: 's1',
         type: 'filter',
         config: { include: '*.txt', exclude: '*.tmp' },
+        retryCount: 0,
+        retryDelayMs: 0,
+      };
+      expect(() => WorkflowStepSchema.parse(step)).not.toThrow();
+    });
+
+    it('rejects minSize greater than Number.MAX_SAFE_INTEGER', () => {
+      const step = {
+        id: 's1',
+        type: 'filter',
+        config: { minSize: Number.MAX_SAFE_INTEGER + 1 },
+        retryCount: 0,
+        retryDelayMs: 0,
+      };
+      expect(() => WorkflowStepSchema.parse(step)).toThrow();
+    });
+
+    it('rejects maxSize greater than Number.MAX_SAFE_INTEGER', () => {
+      const step = {
+        id: 's1',
+        type: 'filter',
+        config: { maxSize: Number.MAX_SAFE_INTEGER + 1 },
+        retryCount: 0,
+        retryDelayMs: 0,
+      };
+      expect(() => WorkflowStepSchema.parse(step)).toThrow();
+    });
+
+    it('rejects negative minSize', () => {
+      const step = {
+        id: 's1',
+        type: 'filter',
+        config: { minSize: -1 },
+        retryCount: 0,
+        retryDelayMs: 0,
+      };
+      expect(() => WorkflowStepSchema.parse(step)).toThrow();
+    });
+
+    it('accepts minSize = Number.MAX_SAFE_INTEGER', () => {
+      const step = {
+        id: 's1',
+        type: 'filter',
+        config: { minSize: Number.MAX_SAFE_INTEGER },
         retryCount: 0,
         retryDelayMs: 0,
       };

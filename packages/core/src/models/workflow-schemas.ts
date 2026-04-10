@@ -9,6 +9,11 @@
 //   - waitMinutes clamped to 0–1440 (24 h)
 //   - archiveName / message length-limited
 //   - retryCount clamped to 0–10
+//
+// NOTE: `notify` step type is deliberately NOT in the schema yet.
+// When the feature is implemented in the executor, add it back alongside
+// a case 'notify' branch in workflow-executor.ts. Schema and executor
+// MUST ship together to avoid silent pass-through.
 // ---------------------------------------------------------------------------
 
 import { z } from 'zod';
@@ -38,7 +43,13 @@ const OptionalSafePathSchema = z
 const CommonStepFields = {
   id: z.string().min(1),
   retryCount: z.number().int().min(0).max(10).default(0),
-  retryDelayMs: z.number().int().min(0).default(5000),
+  // Cap at 10 minutes to prevent pathological retry-delay hangs.
+  retryDelayMs: z
+    .number()
+    .int()
+    .min(0)
+    .max(10 * 60 * 1000)
+    .default(5000),
 };
 
 // ── Per-type config schemas ────────────────────────────────────────────────
@@ -97,10 +108,10 @@ const FilterConfigSchema = z.object({
   include: z.string().max(1024).optional(),
   /** Comma-separated glob patterns to exclude. */
   exclude: z.string().max(1024).optional(),
-  /** Minimum file size in bytes. */
-  minSize: z.number().int().min(0).optional(),
-  /** Maximum file size in bytes. */
-  maxSize: z.number().int().min(0).optional(),
+  /** Minimum file size in bytes. Capped at MAX_SAFE_INTEGER to avoid edge cases. */
+  minSize: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+  /** Maximum file size in bytes. Capped at MAX_SAFE_INTEGER to avoid edge cases. */
+  maxSize: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
   /** Include hidden files (starting with '.'). Default false. */
   includeHidden: z.boolean().optional(),
 });
@@ -118,13 +129,6 @@ const EmailConfigSchema = z.object({
   subject: z.string().max(255).optional(),
   /** Email body / message. Max 4096 chars. */
   body: z.string().max(4096).optional(),
-});
-
-const NotifyConfigSchema = z.object({
-  /** Notification message text. Max 1024 chars. */
-  message: z.string().max(1024).optional(),
-  /** Severity level for the notification. */
-  severity: z.enum(['info', 'warning', 'error']).optional(),
 });
 
 // ── Discriminated union ────────────────────────────────────────────────────
@@ -178,11 +182,6 @@ export const WorkflowStepSchema = z.discriminatedUnion('type', [
     ...CommonStepFields,
     type: z.literal('email'),
     config: EmailConfigSchema.default({}),
-  }),
-  z.object({
-    ...CommonStepFields,
-    type: z.literal('notify'),
-    config: NotifyConfigSchema.default({}),
   }),
 ]);
 
