@@ -22,6 +22,36 @@ const app = await createServer({
         };
       },
     },
+    // SEC-H8: Structural redaction — covers all log records regardless of
+    // which route handler emits them. Pino applies serializers first, then
+    // redact, so the two layers complement each other.
+    redact: {
+      paths: [
+        // Request headers
+        'req.headers.authorization',
+        'req.headers.cookie',
+        // Request body — API keys and credentials
+        'req.body.password',
+        'req.body.smtp_pass',
+        'req.body.smtpPass',
+        'req.body.apiKey',
+        'req.body.anthropicKey',
+        'req.body.openaiKey',
+        'req.body.geminiKey',
+        'req.body.customKey',
+        'req.body.privateKey',
+        'req.body.passphrase',
+        'req.body.ftpPassword',
+        'req.body.sftpPassword',
+        // Query string — defense-in-depth over the URL serializer above
+        'req.query.token',
+        // Response body — some routes return the token on create
+        'res.body.token',
+        'res.body.authToken',
+      ],
+      censor: '[REDACTED]',
+      remove: false, // Keep keys, replace values — preserves log shape for parsing
+    },
   },
 });
 await app.listen({ port: 7432, host: '127.0.0.1' });
