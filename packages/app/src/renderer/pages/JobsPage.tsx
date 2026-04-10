@@ -8,7 +8,6 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Job, Run, Workflow } from '@syncvault/core';
-import { TriggerType } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { useWorkflowProgress } from '../hooks/useWorkflowProgress.js';
@@ -21,6 +20,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import { PageSkeleton } from '../components/PageSkeleton.js';
 import { parseCron, getNextCronDate } from '../utils/cron-utils.js';
 import type { Frequency } from '../utils/cron-utils.js';
+import { getScheduleCron, findScheduleTrigger } from '../utils/trigger-utils.js';
 import type { TFunction } from 'i18next';
 
 // Lazy-loaded — only fetched when the user opens the AI chat panel
@@ -88,8 +88,8 @@ function getScheduleGroup(triggers: Job['triggers']): ScheduleGroup {
   let bestGroup: ScheduleGroup = 'manual';
   let bestRank = Infinity;
   for (const tr of triggers) {
-    if (tr.type !== TriggerType.Schedule || !(tr as { cron?: string }).cron) continue;
-    const cron = (tr as { cron?: string }).cron!;
+    const cron = getScheduleCron(tr);
+    if (!cron) continue;
     const parsed = parseCron(cron);
     if (!parsed) continue;
     const rank = FREQUENCY_RANK[parsed.frequency];
@@ -256,18 +256,10 @@ export function JobsPage(): React.JSX.Element {
       jobsInGroup.sort((a, b) => {
         const triggersA = getTriggersFromDisplay(a);
         const triggersB = getTriggersFromDisplay(b);
-        const cronA = triggersA.find(
-          (tr) => tr.type === TriggerType.Schedule && (tr as { cron?: string }).cron,
-        );
-        const cronB = triggersB.find(
-          (tr) => tr.type === TriggerType.Schedule && (tr as { cron?: string }).cron,
-        );
-        const nextA = cronA
-          ? (getNextCronDate((cronA as { cron: string }).cron)?.getTime() ?? Infinity)
-          : Infinity;
-        const nextB = cronB
-          ? (getNextCronDate((cronB as { cron: string }).cron)?.getTime() ?? Infinity)
-          : Infinity;
+        const schedA = findScheduleTrigger(triggersA);
+        const schedB = findScheduleTrigger(triggersB);
+        const nextA = schedA ? (getNextCronDate(schedA.cron)?.getTime() ?? Infinity) : Infinity;
+        const nextB = schedB ? (getNextCronDate(schedB.cron)?.getTime() ?? Infinity) : Infinity;
         return nextA - nextB;
       });
     }

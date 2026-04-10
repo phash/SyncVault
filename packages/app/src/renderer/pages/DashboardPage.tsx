@@ -5,7 +5,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Job, Run, Workflow } from '@syncvault/core';
-import { RunStatus, TriggerType } from '@syncvault/core';
+import { RunStatus } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useWebSocket } from '../hooks/useWebSocket.js';
 import { useNavigation } from '../context/NavigationContext.js';
@@ -21,6 +21,7 @@ import {
   getMedianDuration,
   formatEstimatedDuration,
 } from '../utils/cron-utils.js';
+import { findScheduleTrigger } from '../utils/trigger-utils.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -151,12 +152,9 @@ export function DashboardPage(): React.JSX.Element {
 
     for (const job of jobs) {
       if (!job.enabled) continue;
-      const scheduleTrigger = job.triggers.find(
-        (tr) => tr.type === TriggerType.Schedule && (tr as { cron?: string }).cron,
-      );
+      const scheduleTrigger = findScheduleTrigger(job.triggers);
       if (!scheduleTrigger) continue;
-      const cronStr = (scheduleTrigger as { cron: string }).cron;
-      const nextRun = getNextCronDate(cronStr, now);
+      const nextRun = getNextCronDate(scheduleTrigger.cron, now);
       if (!nextRun) continue;
       const jobRuns = runs.filter((r) => r.jobId === job.id);
       entries.push({
@@ -170,12 +168,9 @@ export function DashboardPage(): React.JSX.Element {
 
     for (const wf of workflows) {
       if (!wf.enabled) continue;
-      const scheduleTrigger = wf.triggers.find(
-        (tr) => tr.type === TriggerType.Schedule && (tr as { cron?: string }).cron,
-      );
+      const scheduleTrigger = findScheduleTrigger(wf.triggers);
       if (!scheduleTrigger) continue;
-      const cronStr = (scheduleTrigger as { cron: string }).cron;
-      const nextRun = getNextCronDate(cronStr, now);
+      const nextRun = getNextCronDate(scheduleTrigger.cron, now);
       if (!nextRun) continue;
       const wfRuns = runs.filter((r) => r.jobId === wf.id);
       entries.push({
@@ -622,10 +617,8 @@ export function DashboardPage(): React.JSX.Element {
               });
 
               // Schedule label from first schedule trigger
-              const scheduleTrigger = job.triggers.find(
-                (tr) => tr.type === TriggerType.Schedule && (tr as { cron?: string }).cron,
-              );
-              const cronStr = (scheduleTrigger as { cron?: string } | undefined)?.cron;
+              const scheduleTrigger = findScheduleTrigger(job.triggers);
+              const cronStr = scheduleTrigger?.cron;
               const scheduleConfig = cronStr ? parseCron(cronStr) : null;
               const scheduleLabel = scheduleConfig
                 ? describeSchedule(scheduleConfig, t)
@@ -692,10 +685,8 @@ export function DashboardPage(): React.JSX.Element {
             })}
             {workflows.map((wf) => {
               // Schedule label from first schedule trigger
-              const scheduleTrigger = wf.triggers.find(
-                (tr) => tr.type === TriggerType.Schedule && (tr as { cron?: string }).cron,
-              );
-              const cronStr = (scheduleTrigger as { cron?: string } | undefined)?.cron;
+              const scheduleTrigger = findScheduleTrigger(wf.triggers);
+              const cronStr = scheduleTrigger?.cron;
               const scheduleConfig = cronStr ? parseCron(cronStr) : null;
               const scheduleLabel = scheduleConfig
                 ? describeSchedule(scheduleConfig, t)

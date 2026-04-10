@@ -740,21 +740,41 @@ function Step3Trigger({ form, setForm, errors }: Step3Props): React.JSX.Element 
           triggers: prev.triggers.filter((tr) => tr.type !== type),
         };
       }
-      const newTrigger: Trigger = { type };
+      let newTrigger: Trigger;
       if (type === TriggerType.Schedule) {
-        newTrigger.cron = '0 2 * * *';
-      }
-      if (type === TriggerType.FileWatcher) {
-        newTrigger.debounceMs = 1000;
+        newTrigger = { type: TriggerType.Schedule, cron: '0 2 * * *' };
+      } else if (type === TriggerType.FileWatcher) {
+        newTrigger = { type: TriggerType.FileWatcher, debounceMs: 1000 };
+      } else if (type === TriggerType.FileAdded) {
+        newTrigger = { type: TriggerType.FileAdded };
+      } else if (type === TriggerType.FileDeleted) {
+        newTrigger = { type: TriggerType.FileDeleted };
+      } else if (type === TriggerType.DriveConnect) {
+        newTrigger = { type: TriggerType.DriveConnect };
+      } else if (type === TriggerType.SystemStart) {
+        newTrigger = { type: TriggerType.SystemStart };
+      } else {
+        newTrigger = { type: TriggerType.Manual };
       }
       return { ...prev, triggers: [...prev.triggers, newTrigger] };
     });
   };
 
-  const updateTriggerField = (type: TriggerType, field: string, value: string | number) => {
+  const updateScheduleCron = (cron: string) => {
     setForm((prev) => ({
       ...prev,
-      triggers: prev.triggers.map((tr) => (tr.type === type ? { ...tr, [field]: value } : tr)),
+      triggers: prev.triggers.map((tr) =>
+        tr.type === TriggerType.Schedule ? { ...tr, cron } : tr,
+      ),
+    }));
+  };
+
+  const updateFileWatcherDebounce = (debounceMs: number) => {
+    setForm((prev) => ({
+      ...prev,
+      triggers: prev.triggers.map((tr) =>
+        tr.type === TriggerType.FileWatcher ? { ...tr, debounceMs } : tr,
+      ),
     }));
   };
 
@@ -767,6 +787,10 @@ function Step3Trigger({ form, setForm, errors }: Step3Props): React.JSX.Element 
         {triggerTypes.map((opt) => {
           const isActive = activeTriggerTypes.has(opt.value);
           const trigger = form.triggers.find((tr) => tr.type === opt.value);
+          const scheduleTrigger =
+            trigger !== undefined && trigger.type === TriggerType.Schedule ? trigger : undefined;
+          const fileWatcherTrigger =
+            trigger !== undefined && trigger.type === TriggerType.FileWatcher ? trigger : undefined;
 
           return (
             <div key={opt.value} className="sv-trigger-item">
@@ -781,17 +805,17 @@ function Step3Trigger({ form, setForm, errors }: Step3Props): React.JSX.Element 
               </label>
 
               {/* Extra fields for schedule trigger */}
-              {isActive && opt.value === TriggerType.Schedule && trigger && (
+              {isActive && scheduleTrigger && (
                 <div className="sv-trigger-detail">
                   <SchedulePicker
-                    cron={trigger.cron ?? '0 2 * * *'}
-                    onChange={(cron) => updateTriggerField(TriggerType.Schedule, 'cron', cron)}
+                    cron={scheduleTrigger.cron ?? '0 2 * * *'}
+                    onChange={updateScheduleCron}
                   />
                 </div>
               )}
 
               {/* Extra fields for file watcher trigger */}
-              {isActive && opt.value === TriggerType.FileWatcher && trigger && (
+              {isActive && fileWatcherTrigger && (
                 <div className="sv-trigger-detail">
                   <label htmlFor="debounce-ms" className="sv-label">
                     {t('jobEditor.step3.debounce')}
@@ -800,13 +824,9 @@ function Step3Trigger({ form, setForm, errors }: Step3Props): React.JSX.Element 
                     id="debounce-ms"
                     type="number"
                     className="sv-input sv-input--narrow"
-                    value={trigger.debounceMs ?? 1000}
+                    value={fileWatcherTrigger.debounceMs ?? 1000}
                     onChange={(e) =>
-                      updateTriggerField(
-                        TriggerType.FileWatcher,
-                        'debounceMs',
-                        parseInt(e.target.value, 10) || 1000,
-                      )
+                      updateFileWatcherDebounce(parseInt(e.target.value, 10) || 1000)
                     }
                     aria-describedby="debounce-help"
                     min={0}

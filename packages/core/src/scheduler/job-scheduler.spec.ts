@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import cron from 'node-cron';
-import type { Job, Trigger, TriggerType } from '../models/types.js';
-import { JobType, ConflictStrategy } from '../models/types.js';
+import type { Job, Trigger, ScheduleTrigger, FileWatcherTrigger } from '../models/types.js';
+import { JobType, ConflictStrategy, TriggerType } from '../models/types.js';
 import { JobScheduler } from './job-scheduler.js';
 // Event types available from './job-scheduler.js' if needed
 
@@ -77,20 +77,20 @@ function makeJob(overrides: Partial<Job> = {}): Job {
   };
 }
 
-function cronTrigger(cronExpr: string = '*/5 * * * *'): Trigger {
-  return { type: 'schedule' as TriggerType, cron: cronExpr };
+function cronTrigger(cronExpr: string = '*/5 * * * *'): ScheduleTrigger {
+  return { type: TriggerType.Schedule, cron: cronExpr };
 }
 
-function fileWatcherTrigger(debounceMs?: number): Trigger {
-  return { type: 'file-watcher' as TriggerType, debounceMs };
+function fileWatcherTrigger(debounceMs?: number): FileWatcherTrigger {
+  return { type: TriggerType.FileWatcher, debounceMs };
 }
 
 function systemStartTrigger(): Trigger {
-  return { type: 'system-start' as TriggerType };
+  return { type: TriggerType.SystemStart };
 }
 
 function manualTrigger(): Trigger {
-  return { type: 'manual' as TriggerType };
+  return { type: TriggerType.Manual };
 }
 
 // ── Tests ───────────────────────────────────────────────────────────────────
@@ -155,10 +155,7 @@ describe('JobScheduler', () => {
     const job = makeJob({ triggers: [cronTrigger('*/10 * * * *')] });
     scheduler.start([job]);
 
-    expect(scheduleSpy).toHaveBeenCalledWith(
-      '*/10 * * * *',
-      expect.any(Function),
-    );
+    expect(scheduleSpy).toHaveBeenCalledWith('*/10 * * * *', expect.any(Function));
   });
 
   it('should emit job:trigger when cron fires', () => {
@@ -224,18 +221,18 @@ describe('JobScheduler', () => {
     );
   });
 
-  it('should emit job:error when cron trigger has no cron expression', () => {
+  it('should emit job:error when cron trigger has an invalid cron expression', () => {
     const errorHandler = vi.fn();
     scheduler.on('job:error', errorHandler);
 
-    const trigger: Trigger = { type: 'schedule' as TriggerType };
-    const job = makeJob({ id: 'no-cron', triggers: [trigger] });
+    const trigger: Trigger = { type: TriggerType.Schedule, cron: 'not-valid-cron' };
+    const job = makeJob({ id: 'bad-cron', triggers: [trigger] });
     scheduler.start([job]);
 
     expect(errorHandler).toHaveBeenCalledWith(
       expect.objectContaining({
-        jobId: 'no-cron',
-        error: expect.stringContaining('missing cron expression'),
+        jobId: 'bad-cron',
+        error: expect.stringContaining('Invalid cron expression'),
       }),
     );
   });
@@ -529,9 +526,7 @@ describe('JobScheduler', () => {
     scheduler.start([badJob, goodJob]);
 
     // Bad job should emit error
-    expect(errorHandler).toHaveBeenCalledWith(
-      expect.objectContaining({ jobId: 'bad-job' }),
-    );
+    expect(errorHandler).toHaveBeenCalledWith(expect.objectContaining({ jobId: 'bad-job' }));
 
     // Good job should still trigger
     expect(triggerHandler).toHaveBeenCalledWith({

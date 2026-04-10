@@ -62,13 +62,51 @@ export const LocationSchema = z.discriminatedUnion('type', [
   SftpLocationSchema,
 ]);
 
-// ── Trigger Schema ─────────────────────────────────────────────────────────
+// ── Trigger Schemas (discriminated union on `type`) ────────────────────────
 
-export const TriggerSchema = z.object({
-  type: TriggerTypeSchema,
-  cron: z.string().optional(),
-  debounceMs: z.number().int().nonnegative().optional(),
+export const ManualTriggerSchema = z.object({
+  type: z.literal(TriggerType.Manual),
 });
+
+export const ScheduleTriggerSchema = z.object({
+  type: z.literal(TriggerType.Schedule),
+  cron: z.string().min(1),
+});
+
+const fileWatcherDebounce = z.number().int().nonnegative().optional();
+
+export const FileWatcherTriggerSchema = z.object({
+  type: z.literal(TriggerType.FileWatcher),
+  debounceMs: fileWatcherDebounce,
+});
+
+export const FileAddedTriggerSchema = z.object({
+  type: z.literal(TriggerType.FileAdded),
+  debounceMs: fileWatcherDebounce,
+});
+
+export const FileDeletedTriggerSchema = z.object({
+  type: z.literal(TriggerType.FileDeleted),
+  debounceMs: fileWatcherDebounce,
+});
+
+export const DriveConnectTriggerSchema = z.object({
+  type: z.literal(TriggerType.DriveConnect),
+});
+
+export const SystemStartTriggerSchema = z.object({
+  type: z.literal(TriggerType.SystemStart),
+});
+
+export const TriggerSchema = z.discriminatedUnion('type', [
+  ManualTriggerSchema,
+  ScheduleTriggerSchema,
+  FileWatcherTriggerSchema,
+  FileAddedTriggerSchema,
+  FileDeletedTriggerSchema,
+  DriveConnectTriggerSchema,
+  SystemStartTriggerSchema,
+]);
 
 // ── File Filter Schema ─────────────────────────────────────────────────────
 

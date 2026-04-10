@@ -391,7 +391,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   addWorkflowToScheduler(workflow: {
     id: string;
     enabled: boolean;
-    triggers: Array<{ type: string; cron?: string; debounceMs?: number }>;
+    triggers: import('@syncvault/core').Trigger[];
     steps: Array<{ type: string; config: Record<string, unknown> }>;
   }): void {
     if (!workflow.enabled) return;
@@ -399,9 +399,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     const watchers: FSWatcher[] = [];
 
     for (const trigger of workflow.triggers) {
-      const triggerType = trigger.type as TriggerType;
-
-      if (triggerType === TriggerType.Schedule && trigger.cron) {
+      if (trigger.type === TriggerType.Schedule) {
         if (!cron.validate(trigger.cron)) continue;
         const task = cron.schedule(trigger.cron, () => {
           void this.runWorkflow(workflow.id).catch((err: unknown) => {
@@ -412,9 +410,9 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       }
 
       if (
-        triggerType === TriggerType.FileWatcher ||
-        triggerType === TriggerType.FileAdded ||
-        triggerType === TriggerType.FileDeleted
+        trigger.type === TriggerType.FileWatcher ||
+        trigger.type === TriggerType.FileAdded ||
+        trigger.type === TriggerType.FileDeleted
       ) {
         // Find a local source step to determine the watch path
         const sourceStep = workflow.steps.find(
@@ -440,13 +438,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           }, debounceMs);
         };
 
-        if (triggerType === TriggerType.FileWatcher) {
+        if (trigger.type === TriggerType.FileWatcher) {
           watcher.on('add', debouncedRun);
           watcher.on('change', debouncedRun);
           watcher.on('unlink', debouncedRun);
-        } else if (triggerType === TriggerType.FileAdded) {
+        } else if (trigger.type === TriggerType.FileAdded) {
           watcher.on('add', debouncedRun);
-        } else if (triggerType === TriggerType.FileDeleted) {
+        } else if (trigger.type === TriggerType.FileDeleted) {
           watcher.on('unlink', debouncedRun);
         }
 
