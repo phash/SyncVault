@@ -117,5 +117,30 @@ describe('Settings Routes', () => {
       expect(body.data.success).toBe(false);
       expect(body.data.error).toBeDefined();
     }, 30000); // Allow time for FTP connection attempt
+
+    it('should return 429 after exceeding the per-route limit of 5 requests/min', async () => {
+      const testApp = await createTestServer();
+      const payload = {
+        host: '127.0.0.1',
+        port: 19999,
+        username: 'test',
+        password: 'test',
+        secure: false,
+      };
+
+      let lastStatus = 0;
+      for (let i = 0; i < 6; i++) {
+        const res = await testApp.inject({
+          method: 'POST',
+          url: '/api/settings/test-ftp',
+          payload,
+        });
+        lastStatus = res.statusCode;
+      }
+
+      await testApp.close();
+
+      expect(lastStatus).toBe(429);
+    }, 60000);
   });
 });

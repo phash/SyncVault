@@ -99,8 +99,9 @@ export default function settingsRoutes(app: FastifyInstance): void {
   );
 
   // ── POST /settings/test-ftp ───────────────────────────────────────────
-  app.post(
+  app.post<{ Body: TestFtpBody }>(
     '/settings/test-ftp',
+    { config: { rateLimit: { max: 5, timeWindow: 60_000 } } },
     async (request: FastifyRequest<{ Body: TestFtpBody }>, reply: FastifyReply) => {
       const parsed = TestFtpBodySchema.safeParse(request.body);
       if (!parsed.success) {

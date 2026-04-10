@@ -615,8 +615,9 @@ export default function aiRoutes(app: FastifyInstance): void {
   // ── POST /api/ai/provider/chat ────────────────────────────────────────
   // Unified chat endpoint — routes to the configured backend automatically.
 
-  app.post(
+  app.post<{ Body: ProviderChatBodyType }>(
     '/ai/provider/chat',
+    { config: { rateLimit: { max: 10, timeWindow: 60_000 } } },
     async (request: FastifyRequest<{ Body: ProviderChatBodyType }>, reply: FastifyReply) => {
       const parsed = ProviderChatBody.safeParse(request.body);
       if (!parsed.success) {
@@ -649,8 +650,9 @@ export default function aiRoutes(app: FastifyInstance): void {
   // ── POST /api/ai/provider/test ────────────────────────────────────────
   // Test any provider connection.
 
-  app.post(
+  app.post<{ Body: ProviderTestBodyType }>(
     '/ai/provider/test',
+    { config: { rateLimit: { max: 10, timeWindow: 60_000 } } },
     async (request: FastifyRequest<{ Body: ProviderTestBodyType }>, reply: FastifyReply) => {
       const parsed = ProviderTestBody.safeParse(request.body);
       if (!parsed.success) {

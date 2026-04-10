@@ -5,6 +5,7 @@
 import Fastify from 'fastify';
 import type { FastifyInstance, FastifyServerOptions } from 'fastify';
 import cors from '@fastify/cors';
+import rateLimit from '@fastify/rate-limit';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import websocket from '@fastify/websocket';
@@ -110,6 +111,16 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   // Register plugins
   await app.register(cors, {
     origin: ['http://localhost:7432', 'http://127.0.0.1:7432'],
+  });
+  await app.register(rateLimit, {
+    global: true,
+    max: 100,
+    timeWindow: 60_000,
+    errorResponseBuilder: (_req, context) => ({
+      statusCode: 429,
+      error: 'Too Many Requests',
+      message: `Rate limit exceeded. Retry after ${Math.ceil(context.ttl / 1000)}s.`,
+    }),
   });
   await app.register(swagger, {
     openapi: {

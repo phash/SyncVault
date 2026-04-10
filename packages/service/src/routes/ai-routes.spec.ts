@@ -389,4 +389,30 @@ describe('AI Routes', () => {
       expect(settingsMap.get('ai_anthropic_key')).toBe('***');
     });
   });
+
+  // ── Rate-limit: POST /api/ai/provider/test ─────────────────────────────
+
+  describe('Rate limiting on POST /api/ai/provider/test', () => {
+    it('should return 429 after exceeding the per-route limit of 10 requests/min', async () => {
+      // Each createTestServer call gets a fresh Fastify instance with its own
+      // rate-limit store so this test is deterministic regardless of other tests.
+      const testApp = await createTestServer();
+
+      const payload = { provider: 'ollama' };
+      let lastStatus = 0;
+      for (let i = 0; i < 11; i++) {
+        const res = await testApp.inject({
+          method: 'POST',
+          url: '/api/ai/provider/test',
+          payload,
+        });
+        lastStatus = res.statusCode;
+      }
+
+      await testApp.close();
+
+      // The 11th request must have been throttled
+      expect(lastStatus).toBe(429);
+    });
+  });
 });
