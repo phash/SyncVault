@@ -37,9 +37,21 @@ export class ServiceManager {
       this.ws.close();
     }
 
+    // If the auth token is not yet cached, the embedded service may still be
+    // starting up.  Rather than connecting without a token (which would cause a
+    // 4401 rejection and a 5s reconnect delay), retry quickly until the token
+    // becomes available.
+    const token = this.tokenProvider();
+    if (!token) {
+      this.reconnectTimer = setTimeout(() => {
+        this.reconnectTimer = null;
+        this.connectWebSocket();
+      }, 100);
+      return;
+    }
+
     try {
-      const token = this.tokenProvider();
-      const wsUrl = token ? `${this.wsUrl}?token=${encodeURIComponent(token)}` : this.wsUrl;
+      const wsUrl = `${this.wsUrl}?token=${encodeURIComponent(token)}`;
       this.ws = new WebSocket(wsUrl);
 
       this.ws.addEventListener('open', () => {

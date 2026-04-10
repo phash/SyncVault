@@ -18,6 +18,7 @@ import {
   LogLevel,
   TriggerType,
   parseAllowedRootsFromSettings,
+  resolveSafePath,
 } from '@syncvault/core';
 import type { SyncPlan } from '@syncvault/core';
 import type {
@@ -523,6 +524,24 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         return;
       }
 
+      // SEC-C2 (review): enforce path allowlist at run time, not just create time.
+      // The schema-level refine catches structural issues at job CREATE time but
+      // an attacker who edits the DB directly (or whose config is loaded at run
+      // time) bypasses that check.  Validate both roots here before touching FS.
+      const allowedRoots = parseAllowedRootsFromSettings(
+        this.repos.settings.get('file_path_allowed_roots'),
+      );
+      try {
+        resolveSafePath(sourceRoot, { allowedRoots });
+        resolveSafePath(destRoot, { allowedRoots });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Path not allowed by FilePathPolicy';
+        this.repos.runs.markAsFinished(run.id, RunStatus.Error, msg);
+        this.runningJobs.delete(job.id);
+        this.emit('job:error', { jobId: job.id, runId: run.id, error: msg });
+        return;
+      }
+
       if (signal.aborted) {
         this.runningJobs.delete(job.id);
         return;
@@ -758,6 +777,21 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     try {
       const sourceRoot = job.source.type === 'local' ? job.source.path : '';
       const destRoot = job.destination.type === 'local' ? job.destination.path : '';
+
+      // SEC-C2 (review): same runtime allowlist check as executeSync.
+      const resumeAllowedRoots = parseAllowedRootsFromSettings(
+        this.repos.settings.get('file_path_allowed_roots'),
+      );
+      try {
+        resolveSafePath(sourceRoot, { allowedRoots: resumeAllowedRoots });
+        resolveSafePath(destRoot, { allowedRoots: resumeAllowedRoots });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Path not allowed by FilePathPolicy';
+        this.repos.runs.markAsFinished(run.id, RunStatus.Error, msg);
+        this.runningJobs.delete(job.id);
+        this.emit('job:error', { jobId: job.id, runId: run.id, error: msg });
+        return;
+      }
 
       this.repos.logs.create({
         runId: run.id,

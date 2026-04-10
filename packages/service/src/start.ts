@@ -35,6 +35,7 @@ const app = await createServer({
         'req.body.smtp_pass',
         'req.body.smtpPass',
         'req.body.apiKey',
+        'req.body.key',
         'req.body.anthropicKey',
         'req.body.openaiKey',
         'req.body.geminiKey',

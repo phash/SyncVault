@@ -8,6 +8,7 @@ import type { SFTPWrapper } from 'ssh2';
 import { posix } from 'node:path';
 import type { FileSystemAdapter, FileEntry, FileStat } from './file-system-adapter.js';
 import type { KnownHostsRepository } from '../db/repositories/known-hosts-repository.js';
+import { SyncVaultError } from '../models/errors.js';
 
 export interface SftpConfig {
   host: string;
@@ -49,16 +50,16 @@ export function formatSshFingerprint(rawKey: Buffer): string {
  * the user to verify it out-of-band (e.g. via ssh-keyscan) and approve
  * it via POST /api/known-hosts, then retry the connection.
  */
-export class HostKeyUnknownError extends Error {
-  readonly code = 'HOST_KEY_UNKNOWN' as const;
+export class HostKeyUnknownError extends SyncVaultError {
   constructor(
     public readonly host: string,
     public readonly port: number,
     public readonly fingerprint: string,
   ) {
     super(
-      `SSH host key for ${host}:${port} is not trusted. Fingerprint: ${fingerprint}. ` +
-        'Approve it via POST /api/known-hosts before connecting.',
+      `Unknown SSH host key for ${host}:${port} (fingerprint ${fingerprint}). The host must be approved before the first connection.`,
+      'HOST_KEY_UNKNOWN',
+      { host, port, fingerprint },
     );
     this.name = 'HostKeyUnknownError';
   }
@@ -68,8 +69,7 @@ export class HostKeyUnknownError extends Error {
  * Thrown when the server presents a host key whose fingerprint differs from
  * the previously approved one — a potential MITM attack.
  */
-export class HostKeyChangedError extends Error {
-  readonly code = 'HOST_KEY_CHANGED' as const;
+export class HostKeyChangedError extends SyncVaultError {
   constructor(
     public readonly host: string,
     public readonly port: number,
@@ -77,9 +77,9 @@ export class HostKeyChangedError extends Error {
     public readonly actualFingerprint: string,
   ) {
     super(
-      `SSH host key for ${host}:${port} has CHANGED. ` +
-        `Expected: ${expectedFingerprint}, got: ${actualFingerprint}. ` +
-        'This may indicate a MITM attack. Remove the old entry via DELETE /api/known-hosts and re-approve if the change is expected.',
+      `SSH host key for ${host}:${port} has changed. Expected ${expectedFingerprint}, got ${actualFingerprint}. Possible MITM attack.`,
+      'HOST_KEY_CHANGED',
+      { host, port, expectedFingerprint, actualFingerprint },
     );
     this.name = 'HostKeyChangedError';
   }

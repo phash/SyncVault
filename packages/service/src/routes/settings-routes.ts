@@ -19,6 +19,18 @@ const SENSITIVE_KEYS = new Set([
   'ai_custom_key',
 ]);
 
+// Keys that must be set via their dedicated endpoint.  The generic PUT /settings
+// cannot be used for these because the dedicated routes apply strict validation
+// (e.g. path normalization, keytar storage) that the generic handler skips.
+const FORBIDDEN_GENERIC_SETTINGS_KEYS = new Set([
+  'auth_token', // already rejected below, but explicit is safer
+  'file_path_allowed_roots', // PUT /api/settings/allowed-roots (path-policy-routes)
+  'ai_anthropic_key', // PATCH /api/ai/settings
+  'ai_openai_key',
+  'ai_gemini_key',
+  'ai_custom_key',
+]);
+
 const UpdateSettingsBodySchema = z.record(z.string(), z.string());
 
 const TestFtpBodySchema = z.object({
@@ -69,12 +81,14 @@ export default function settingsRoutes(app: FastifyInstance): void {
         });
       }
 
-      // Prevent overwriting auth_token via settings API
+      // Prevent overwriting keys that must go through dedicated endpoints.
       const entries = parsed.data;
-      if ('auth_token' in entries) {
-        return reply.status(400).send({
-          error: 'Cannot update auth_token through this endpoint',
-        });
+      for (const key of Object.keys(entries)) {
+        if (FORBIDDEN_GENERIC_SETTINGS_KEYS.has(key)) {
+          return reply.status(400).send({
+            error: `Key "${key}" cannot be set via the generic endpoint; use its dedicated route.`,
+          });
+        }
       }
 
       for (const [key, value] of Object.entries(entries)) {

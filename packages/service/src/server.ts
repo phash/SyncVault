@@ -167,9 +167,13 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
 
   // One-shot migration: move any scrypt-encrypted AI keys to OS keyring (SEC-H3).
   // No-op after first pass (already-migrated entries are '***').
-  migrateAiKeysToKeytar(repos).catch((err: unknown) => {
-    console.warn('[server] AI key migration failed (non-fatal):', err);
-  });
+  // Skip in tests — test DBs don't contain legacy encrypted keys and real
+  // keytar calls would hit the OS keyring during test runs.
+  if (options?.dbPath !== ':memory:') {
+    migrateAiKeysToKeytar(repos).catch((err: unknown) => {
+      console.warn('[server] AI key migration failed (non-fatal):', err);
+    });
+  }
 
   // Create sync engine service
   const syncEngine = new SyncEngineService(repos, app);

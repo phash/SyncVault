@@ -269,6 +269,52 @@ describe('SyncEngineService', () => {
       expect(['error', 'finished']).toContain(result.type);
     });
 
+    it('should reject run with Error status when paths violate the allowlist (SEC-C2)', async () => {
+      // Configure a restrictive allowlist — only C:\Users\test is permitted
+      repos.settings.set('file_path_allowed_roots', JSON.stringify(['C:\\Users\\test']));
+
+      const job = repos.jobs.create({
+        name: 'Blocked Path Job',
+        description: '',
+        type: 'backup' as never,
+        source: { type: 'local', path: 'C:\\Users\\other\\evil' },
+        destination: { type: 'local', path: 'C:\\Users\\other\\evil\\dst' },
+        triggers: [],
+        filters: {},
+        options: {
+          conflictStrategy: 'newer-wins' as never,
+          retryCount: 0,
+          retryDelayMs: 0,
+          versionBackup: false,
+          deleteOrphans: false,
+        },
+        enabled: true,
+      });
+
+      const result = await new Promise<{ type: string; error?: string; status?: string }>(
+        (resolve) => {
+          syncEngine.once('job:error', (event) =>
+            resolve({ type: 'error', error: (event as { error: string }).error }),
+          );
+          syncEngine.once('job:finished', (event) =>
+            resolve({ type: 'finished', status: (event as { status: string }).status }),
+          );
+          syncEngine.runJob(job.id);
+        },
+      );
+
+      // The run must end with error status (either via job:error event or job:finished with Error)
+      if (result.type === 'error') {
+        expect(result.error).toBeDefined();
+        // error message comes from PathNotAllowedError — just ensure it fired
+      } else {
+        // Alternatively the run is marked finished with Error status in the DB
+        const runs = repos.runs.findByJobId(job.id);
+        const run = runs[0];
+        expect(run?.status).toBe(RunStatus.Error);
+      }
+    });
+
     it('should log warning for non-local source jobs without aborting', async () => {
       const job = repos.jobs.create({
         name: 'Non-Local Job',
