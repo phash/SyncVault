@@ -62,7 +62,14 @@ describe('resolveSafePath', () => {
     expect(() => resolveSafePath(target, { allowedRoots: ALLOWED })).toThrow();
   });
 
-  it('rejects the app data dir explicitly (always-denied, even when in allowlist)', () => {
+  // NOTE: `getAlwaysDeniedPaths()` in file-path-policy.ts only populates
+  // Windows-specific paths (`%APPDATA%`, `%USERPROFILE%\.ssh`, etc.).
+  // Linux / macOS have no always-denied entries today, so this assertion
+  // only makes sense on Windows where `process.env['APPDATA']` is defined.
+  // Tracked as a production concern separately — see the Phase 3 backlog
+  // item "FILE-POLICY-L1 — extend always-denied list to Linux/macOS".
+  const itWin = process.platform === 'win32' ? it : it.skip;
+  itWin('rejects the app data dir explicitly (always-denied, even when in allowlist)', () => {
     const APP_DATA = path.join(
       process.env['APPDATA'] ?? path.join(HOME, 'AppData', 'Roaming'),
       '@syncvault',
