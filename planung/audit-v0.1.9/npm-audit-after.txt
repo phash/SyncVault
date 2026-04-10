@@ -1,1 +1,5 @@
+# Command: npm audit --workspaces
+# Date: 2026-04-10 (after Task 1.5 - commit a9bbc9e7)
+# Context: post-fix baseline; every severity level, not just high
+
 found 0 vulnerabilities
