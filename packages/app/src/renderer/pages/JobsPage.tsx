@@ -5,7 +5,7 @@
 // live workflow monitoring, empty state, AI assistant panel.
 // ---------------------------------------------------------------------------
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Job, Run, Workflow } from '@syncvault/core';
 import { TriggerType } from '@syncvault/core';
@@ -17,11 +17,18 @@ import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
 import { JobCard } from '../components/JobCard.js';
 import type { DisplayJob } from '../components/JobCard.js';
-import { AiJobChatPanel } from '../components/AiJobChat/AiJobChatPanel.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
+import { PageSkeleton } from '../components/PageSkeleton.js';
 import { parseCron, getNextCronDate } from '../utils/cron-utils.js';
 import type { Frequency } from '../utils/cron-utils.js';
 import type { TFunction } from 'i18next';
+
+// Lazy-loaded — only fetched when the user opens the AI chat panel
+const AiJobChatPanel = lazy(() =>
+  import('../components/AiJobChat/AiJobChatPanel.js').then((m) => ({
+    default: m.AiJobChatPanel,
+  })),
+);
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -597,8 +604,12 @@ export function JobsPage(): React.JSX.Element {
         ✦ {t('ai.openAssistant')}
       </button>
 
-      {/* AI Chat Panel */}
-      {showAiChat && <AiJobChatPanel onClose={() => setShowAiChat(false)} />}
+      {/* AI Chat Panel — lazy chunk fetched only when first opened */}
+      {showAiChat && (
+        <Suspense fallback={<PageSkeleton />}>
+          <AiJobChatPanel onClose={() => setShowAiChat(false)} />
+        </Suspense>
+      )}
 
       {/* Delete Confirm Dialog */}
       {confirmDialog && (
