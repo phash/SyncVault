@@ -7,7 +7,16 @@ on:
 
 jobs:
   e2e:
-    runs-on: windows-latest
+    # Run on both Windows (the real user platform) and Linux (dev
+    # workstation parity). Until INFRA-L1 landed, the Linux leg could
+    # not even launch Electron; now both legs exercise the full 24
+    # functional + 2 performance specs and upload their own perf
+    # report artifact for cross-platform comparison.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
 
     steps:
@@ -15,7 +24,9 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # Node 22.12+ required for stable require(esm) — see INFRA-L1
+          # and the matching bump in workflows/ci.yml + package.json.
+          node-version: 22
           cache: npm
 
       - name: Install dependencies
@@ -25,6 +36,13 @@ jobs:
         run: npx playwright install chromium
         working-directory: packages/app
 
+      # Linux needs a virtual display for Electron. The ubuntu-latest
+      # runner ships xvfb preinstalled but we still need xvfb-run to
+      # wrap the npm command.
+      - name: Install xvfb (Linux only)
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y xvfb
+
       - name: Build workspaces
         run: npm run build --workspaces --if-present
 
@@ -32,15 +50,33 @@ jobs:
         run: npx vite build
         working-directory: packages/app
 
-      - name: Run E2E tests
+      - name: Run E2E tests (Windows)
+        if: runner.os == 'Windows'
         run: npm run e2e
         working-directory: packages/app
+
+      - name: Run E2E tests (Linux via xvfb)
+        if: runner.os == 'Linux'
+        run: xvfb-run --auto-servernum npm run e2e
+        working-directory: packages/app
+
+      # Always upload the performance report — it's small and useful
+      # for comparing cold-start / navigation numbers across platforms
+      # and across commits.
+      - name: Upload performance report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-report-${{ matrix.os }}
+          path: packages/app/e2e/performance-report.json
+          retention-days: 30
+          if-no-files-found: warn
 
       - name: Upload Playwright report on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.os }}
           path: packages/app/e2e/report/
           retention-days: 7
 
@@ -48,6 +84,6 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: test-results
+          name: test-results-${{ matrix.os }}
           path: packages/app/test-results/
           retention-days: 7
