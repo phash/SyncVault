@@ -60,6 +60,7 @@ import {
   HostKeyChangedError,
   formatSshFingerprint,
 } from './sftp-adapter.js';
+import type { StructuredLogger } from './sftp-adapter.js';
 import type { KnownHostsRepository, KnownHost } from '../db/repositories/known-hosts-repository.js';
 
 // ---------------------------------------------------------------------------
@@ -136,6 +137,17 @@ function makeKnownHostsRepo(): KnownHostsRepository {
     },
     findAll: (): KnownHost[] => Array.from(store.values()),
   } as unknown as KnownHostsRepository;
+}
+
+/**
+ * Creates a fresh mock StructuredLogger for each test.
+ */
+function createMockLogger(): StructuredLogger {
+  return {
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -573,6 +585,111 @@ describe('SftpAdapter', () => {
       // Complete handshake successfully
       triggerReady();
       await expect(p).resolves.toBeUndefined();
+    });
+  });
+
+  // ── host key audit logging (CODE-C5) ─────────────────────────────────────
+
+  describe('host key audit logging', () => {
+    const fakeKeyBuffer = Buffer.from('fakekeydata');
+    const fakeFingerprint = formatSshFingerprint(fakeKeyBuffer);
+
+    it('logs info on successful host key verification', async () => {
+      const logger = createMockLogger();
+      const repo = makeKnownHostsRepo();
+      repo.approve('example.com', 22, fakeFingerprint, 'ssh-ed25519');
+
+      const adapterWithLogger = new SftpAdapter(
+        { host: 'example.com', port: 22, username: 'u', password: 'p' },
+        repo,
+        logger,
+      );
+
+      const p = adapterWithLogger.connect();
+
+      expect(capturedHostVerifier).toBeDefined();
+      capturedHostVerifier!(fakeKeyBuffer, (_ok) => {});
+
+      // Complete handshake successfully
+      triggerReady();
+      await expect(p).resolves.toBeUndefined();
+
+      expect(logger.info).toHaveBeenCalledWith(
+        'SSH host key verified',
+        expect.objectContaining({
+          host: 'example.com',
+          port: 22,
+          fingerprint: expect.stringMatching(/^SHA256:/),
+        }),
+      );
+      expect(logger.warn).not.toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
+    });
+
+    it('logs warn on unknown host key', async () => {
+      const logger = createMockLogger();
+      const repo = makeKnownHostsRepo(); // no approved entry → unknown
+
+      const adapterWithLogger = new SftpAdapter(
+        { host: 'example.com', port: 22, username: 'u', password: 'p' },
+        repo,
+        logger,
+      );
+
+      const p = adapterWithLogger.connect();
+
+      expect(capturedHostVerifier).toBeDefined();
+      capturedHostVerifier!(fakeKeyBuffer, (_ok) => {});
+
+      // ssh2 emits 'error' after callback(false)
+      triggerError(new Error('Handshake failed'));
+      await expect(p).rejects.toBeInstanceOf(HostKeyUnknownError);
+
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('unknown'),
+        expect.objectContaining({
+          host: 'example.com',
+          port: 22,
+          fingerprint: expect.stringMatching(/^SHA256:/),
+        }),
+      );
+      expect(logger.info).not.toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
+    });
+
+    it('logs error on host key mismatch', async () => {
+      const logger = createMockLogger();
+      const repo = makeKnownHostsRepo();
+      // Approve a different fingerprint than what fakeKeyBuffer will produce
+      const differentFingerprint = 'SHA256:zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz';
+      repo.approve('example.com', 22, differentFingerprint, 'ssh-ed25519');
+
+      const adapterWithLogger = new SftpAdapter(
+        { host: 'example.com', port: 22, username: 'u', password: 'p' },
+        repo,
+        logger,
+      );
+
+      const p = adapterWithLogger.connect();
+
+      expect(capturedHostVerifier).toBeDefined();
+      capturedHostVerifier!(fakeKeyBuffer, (_ok) => {});
+
+      // ssh2 emits 'error' after callback(false)
+      triggerError(new Error('Handshake failed'));
+      await expect(p).rejects.toBeInstanceOf(HostKeyChangedError);
+
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.stringContaining('MISMATCH'),
+        expect.objectContaining({
+          host: 'example.com',
+          port: 22,
+          expectedFingerprint: differentFingerprint,
+          actualFingerprint: fakeFingerprint,
+        }),
+      );
+      expect(logger.info).not.toHaveBeenCalled();
+      expect(logger.warn).not.toHaveBeenCalled();
     });
   });
 });
