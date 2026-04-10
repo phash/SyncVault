@@ -360,13 +360,11 @@ files:
   - node_modules/**/*
   - '!node_modules/@node-llama-cpp/**'
   - '!node_modules/node-llama-cpp/**'
-  - '!node_modules/@fastify/swagger/**'
-  - '!node_modules/@fastify/swagger-ui/**'
   - package.json
   - docs/**/*
 ```
 
-Note: the `@fastify/swagger{,-ui}` excludes are paired because Swagger UI is only used by `/docs` which is dev-only (Task 2.13 will make this explicit).
+**⚠ Do NOT exclude `@fastify/swagger` or `@fastify/swagger-ui` in this task.** `server.ts` imports them statically at module load (lines 8-9) and registers them unconditionally. Excluding them from the installer will crash the packaged embedded service with `ERR_MODULE_NOT_FOUND`. The swagger excludes are deferred to Task 2.13 (Step 2.13.3) where the conditional registration lands atomically with the excludes.
 
 - [ ] **Step 1.2.3: Rebuild and verify the install shrank**
 
@@ -2286,19 +2284,59 @@ await Promise.all([
 
 Test thoroughly — some plugins may depend on registration order. If tests break, split back into sequential awaits for those plugins only.
 
-- [ ] **Step 2.13.3: Disable Swagger in production (PERF F8)**
+- [ ] **Step 2.13.3: Disable Swagger in production + exclude from installer (PERF F8)**
+
+This is an atomic two-part change — both must land in the same commit, otherwise the packaged app will crash at startup with `ERR_MODULE_NOT_FOUND`.
+
+**Part A — Make swagger registration conditional in `packages/service/src/server.ts`:**
+
+First, change the static imports at lines 8-9 to dynamic imports inside the conditional block (otherwise Node still loads the modules when server.ts is parsed, defeating the exclude):
 
 ```ts
-// server.ts:105-114
+// Remove from top of file:
+// import swagger from '@fastify/swagger';
+// import swaggerUi from '@fastify/swagger-ui';
+
+// Inside createServer(), replace the existing swagger registration with:
 if (options?.enableDocs ?? process.env['NODE_ENV'] !== 'production') {
+  const [{ default: swagger }, { default: swaggerUi }] = await Promise.all([
+    import('@fastify/swagger'),
+    import('@fastify/swagger-ui'),
+  ]);
   await app.register(swagger, {
-    /* ... */
+    openapi: {
+      info: {
+        title: 'SyncVault API',
+        description: 'Backup & Synchronisation API',
+        version: '0.1.0',
+      },
+    },
   });
   await app.register(swaggerUi, { routePrefix: '/docs' });
 }
 ```
 
-Electron main passes `enableDocs: false`. Combined with the electron-builder exclude from Task 1.2, Swagger is stripped entirely from production.
+Electron main passes `enableDocs: false` (add it to the `createServer()` call in `electron-main.ts`).
+
+**Part B — Add the excludes to `packages/app/electron-builder.yml`:**
+
+```yaml
+files:
+  - dist/**/*
+  - '!dist/installer/**'
+  - assets/**/*
+  - node_modules/**/*
+  - '!node_modules/@node-llama-cpp/**'
+  - '!node_modules/node-llama-cpp/**'
+  - '!node_modules/@fastify/swagger/**' # NEW (Task 2.13)
+  - '!node_modules/@fastify/swagger-ui/**' # NEW (Task 2.13)
+  - package.json
+  - docs/**/*
+```
+
+**Verify:** package a release build, install it, confirm the app opens. If it crashes with `ERR_MODULE_NOT_FOUND`, Part A was not applied correctly (either the static imports weren't removed, or the dynamic imports aren't guarded by the conditional).
+
+Then the existing dev `/docs` endpoint still works under `npm run dev` (where `NODE_ENV=development`), but production builds drop ~1.2 MB of swagger-ui assets and skip the registration cost at startup.
 
 - [ ] **Step 2.13.4: Drop extraResources duplication (PERF F5)**
 
