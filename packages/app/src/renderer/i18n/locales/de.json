@@ -190,7 +190,6 @@
     "title": "Verlauf",
     "subtitle": "{{count}} Einträge",
     "runHistory": "Lauf-Verlauf",
-    "noRuns": "Noch keine Aufzeichnungen vorhanden.",
     "exportCsv": "Als CSV exportieren",
     "filterByJob": "Nach Job filtern",
     "filterByStatus": "Nach Status filtern",

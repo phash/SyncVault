@@ -190,7 +190,6 @@
     "title": "Historique",
     "subtitle": "{{count}} entrées",
     "runHistory": "Historique des exécutions",
-    "noRuns": "Aucun enregistrement pour l’instant.",
     "exportCsv": "Exporter en CSV",
     "filterByJob": "Filtrer par tâche",
     "filterByStatus": "Filtrer par statut",

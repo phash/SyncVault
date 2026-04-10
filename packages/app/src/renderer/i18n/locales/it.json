@@ -190,7 +190,6 @@
     "title": "Cronologia",
     "subtitle": "{{count}} voci",
     "runHistory": "Cronologia esecuzioni",
-    "noRuns": "Nessun record ancora.",
     "exportCsv": "Esporta CSV",
     "filterByJob": "Filtra per job",
     "filterByStatus": "Filtra per stato",

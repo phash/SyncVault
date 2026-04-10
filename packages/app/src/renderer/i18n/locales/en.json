@@ -190,7 +190,6 @@
     "title": "History",
     "subtitle": "{{count}} entries",
     "runHistory": "Run History",
-    "noRuns": "No records yet.",
     "exportCsv": "Export CSV",
     "filterByJob": "Filter by job",
     "filterByStatus": "Filter by status",
