@@ -375,6 +375,9 @@ export function SettingsPage(): React.JSX.Element {
               >
                 <option value="de">{t('settings.languageDe')}</option>
                 <option value="en">{t('settings.languageEn')}</option>
+                <option value="it">{t('settings.languageIt')}</option>
+                <option value="fr">{t('settings.languageFr')}</option>
+                <option value="es">{t('settings.languageEs')}</option>
               </select>
             </div>
 
