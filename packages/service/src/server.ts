@@ -165,22 +165,25 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     await app.register(authPlugin);
   }
 
-  // Register routes
-  await app.register(jobRoutes, { prefix: '/api' });
-  await app.register(runRoutes, { prefix: '/api' });
-  await app.register(settingsRoutes, { prefix: '/api' });
-  await app.register(emailRoutes, { prefix: '/api' });
-  await app.register(verificationRoutes, { prefix: '/api' });
-  await app.register(mobileRoutes, { prefix: '/api' });
-  await app.register(photoRoutes, { prefix: '/api' });
-  await app.register(companionRoutes);
-  await app.register(peerRoutes, { prefix: '/api' });
-  await app.register(relayRoutes);
-  await app.register(wsRoutes);
-  await app.register(workflowRoutes, { prefix: '/api' });
-  await app.register(aiRoutes, { prefix: '/api' });
-  await app.register(pathPolicyRoutes, { prefix: '/api' });
-  await app.register(knownHostsRoutes, { prefix: '/api' });
+  // Register routes in parallel — order within this batch is not significant
+  // (auth plugin is already registered above, so all hooks are in place).
+  await Promise.all([
+    app.register(jobRoutes, { prefix: '/api' }),
+    app.register(runRoutes, { prefix: '/api' }),
+    app.register(settingsRoutes, { prefix: '/api' }),
+    app.register(emailRoutes, { prefix: '/api' }),
+    app.register(verificationRoutes, { prefix: '/api' }),
+    app.register(mobileRoutes, { prefix: '/api' }),
+    app.register(photoRoutes, { prefix: '/api' }),
+    app.register(companionRoutes),
+    app.register(peerRoutes, { prefix: '/api' }),
+    app.register(relayRoutes),
+    app.register(wsRoutes),
+    app.register(workflowRoutes, { prefix: '/api' }),
+    app.register(aiRoutes, { prefix: '/api' }),
+    app.register(pathPolicyRoutes, { prefix: '/api' }),
+    app.register(knownHostsRoutes, { prefix: '/api' }),
+  ]);
 
   // Health check endpoint
   app.get('/health', () => {
