@@ -42,7 +42,9 @@ import path from 'node:path';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
 
-const MAIN_JS = path.join(__dirname, '..', '..', 'dist', 'main', 'electron-main.js');
+// Launch via app root so app.getVersion() reads the real SyncVault
+// version — see PR #73 deep-review finding.
+const APP_ROOT = path.join(__dirname, '..', '..');
 
 // Deterministic content generator so assertions can recompute expected
 // bytes instead of re-reading the source dir (which would be circular).
@@ -98,7 +100,7 @@ test.describe('Real sync integration — actual filesystem round-trip', () => {
     // Launch with NO SYNCVAULT_E2E=1 → embedded Fastify service starts
     // for real and the app talks to a real sync engine.
     const app = await electron.launch({
-      args: [MAIN_JS, `--user-data-dir=${userDataDir}`],
+      args: [APP_ROOT, `--user-data-dir=${userDataDir}`],
       env: {
         ...process.env,
         NODE_ENV: 'production',

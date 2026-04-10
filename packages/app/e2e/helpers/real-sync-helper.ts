@@ -35,6 +35,12 @@ import path from 'node:path';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
 
+// Launch Electron with the app ROOT directory (not the main JS file) so
+// it reads packages/app/package.json and `app.getVersion()` returns the
+// SyncVault version instead of Electron's runtime version. See PR #73
+// deep-review finding for the Electron CLI quirk.
+export const APP_ROOT = path.join(__dirname, '..', '..');
+/** @deprecated Use APP_ROOT. Kept for backwards compat only. */
 export const MAIN_JS = path.join(__dirname, '..', '..', 'dist', 'main', 'electron-main.js');
 
 // ---------------------------------------------------------------------------
@@ -119,7 +125,7 @@ export async function launchRealApp(
   userDataDir: string,
 ): Promise<{ app: ElectronApplication; page: Page }> {
   const app = await electron.launch({
-    args: [MAIN_JS, `--user-data-dir=${userDataDir}`],
+    args: [APP_ROOT, `--user-data-dir=${userDataDir}`],
     env: {
       ...process.env,
       NODE_ENV: 'production',

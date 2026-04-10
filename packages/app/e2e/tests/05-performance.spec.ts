@@ -37,7 +37,9 @@ import os from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { FETCH_MOCK_SCRIPT } from '../helpers/service-mock.js';
 
-const MAIN_JS = path.join(__dirname, '..', '..', 'dist', 'main', 'electron-main.js');
+// Launch via app root (not main script) so app.getVersion() reads
+// the real SyncVault version — see PR #73 deep-review finding.
+const APP_ROOT = path.join(__dirname, '..', '..');
 const REPORT_PATH = path.join(__dirname, '..', 'performance-report.json');
 
 const WARMUP_RUNS = 3;
@@ -67,7 +69,7 @@ test.describe('Performance benchmarks', () => {
 
     const launchStart = Date.now();
     const app = await electron.launch({
-      args: [MAIN_JS, `--user-data-dir=${uniqueUserData}`],
+      args: [APP_ROOT, `--user-data-dir=${uniqueUserData}`],
       env: {
         ...process.env,
         NODE_ENV: 'production',
@@ -182,7 +184,7 @@ test.describe('Performance benchmarks', () => {
       `${Date.now()}-${randomBytes(4).toString('hex')}`,
     );
     const app = await electron.launch({
-      args: [MAIN_JS, `--user-data-dir=${uniqueUserData}`],
+      args: [APP_ROOT, `--user-data-dir=${uniqueUserData}`],
       env: {
         ...process.env,
         NODE_ENV: 'production',
