@@ -1,0 +1,207 @@
+#!/usr/bin/env node
+// ---------------------------------------------------------------------------
+// SyncVault — bundle-size guard (Welle D Block 3.1)
+// ---------------------------------------------------------------------------
+// Reads the Vite renderer build output from packages/app/dist/renderer/ and
+// checks that the gzipped size of each bundled chunk stays within the
+// budget defined below. Fails with exit code 1 if any budget is exceeded
+// so the CI can block the merge on a size regression.
+//
+// Usage (after `npm run build --workspace=@syncvault/app`):
+//
+//   node scripts/check-bundle-size.mjs
+//
+// Or via `npm run check:bundle-size` once the script is wired up in the
+// root package.json.
+//
+// The budgets are absolute (KB gzip), not percentages — a percentage
+// threshold lets slow regressions accumulate. Absolute limits force the
+// author of a size regression to either trim their change or explicitly
+// bump the budget with a justification in the commit message.
+//
+// To bump a budget: edit BUDGETS below and add a note to the commit message.
+// Anyone removing a budget row must explain why.
+// ---------------------------------------------------------------------------
+
+import { readFileSync, statSync, readdirSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
+import { join, dirname, basename } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = join(__dirname, '..');
+const ASSETS_DIR = join(REPO_ROOT, 'packages/app/dist/renderer/assets');
+
+// ---------------------------------------------------------------------------
+// Budgets — gzipped bytes, per logical chunk (not per hash).
+// ---------------------------------------------------------------------------
+// Baseline values recorded 2026-04-10 after v0.2.0 audit work.
+// Format:  [regex matching the hashed chunk filename] → max KB gzip
+//
+// The regex matches against the filename AFTER the Vite hash suffix is
+// stripped by normaliseFilename() so a rebuild that produces a different
+// hash does not invalidate the mapping.
+// ---------------------------------------------------------------------------
+
+const BUDGETS = [
+  // Main entry bundle — everything that loads on first paint
+  { name: 'index (main entry)', pattern: /^index\.js$/, maxKbGzip: 115 },
+
+  // React runtime — separate chunk via manualChunks
+  { name: 'react runtime', pattern: /^react\.js$/, maxKbGzip: 65 },
+
+  // i18n runtime (i18next + react-i18next, no locale data — that's in index)
+  { name: 'i18n runtime', pattern: /^i18n\.js$/, maxKbGzip: 22 },
+
+  // Pipeline editor — lazy-loaded chunk
+  { name: 'pipeline editor', pattern: /^PipelineEditorPage\.js$/, maxKbGzip: 20 },
+
+  // xyflow — react flow graph library, lazy-loaded with the pipeline editor
+  { name: 'xyflow', pattern: /^xyflow\.js$/, maxKbGzip: 80 },
+
+  // AI job chat panel — lazy-loaded premium feature
+  { name: 'AI chat panel', pattern: /^AiJobChatPanel\.js$/, maxKbGzip: 4 },
+
+  // Main CSS bundle — all Tailwind + component styles
+  { name: 'main CSS', pattern: /^index\.css$/, maxKbGzip: 20 },
+
+  // Pipeline editor CSS — xyflow theme + pipeline-specific styles
+  { name: 'pipeline CSS', pattern: /^PipelineEditorPage\.css$/, maxKbGzip: 4 },
+];
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/** Strip Vite's content hash suffix: `index-BFPk6YIW.js` → `index.js`. */
+function normaliseFilename(f) {
+  return f.replace(/-[A-Za-z0-9_-]{6,}\./, '.');
+}
+
+function kb(bytes) {
+  return (bytes / 1024).toFixed(2);
+}
+
+function readAssetSizes() {
+  let files;
+  try {
+    files = readdirSync(ASSETS_DIR);
+  } catch (err) {
+    console.error(
+      `\x1b[31mERROR\x1b[0m Could not read ${ASSETS_DIR}. ` +
+        `Did you run 'npm run build --workspace=@syncvault/app' first?`,
+    );
+    console.error('  Underlying error:', err.message);
+    process.exit(2);
+  }
+
+  const out = [];
+  for (const file of files) {
+    const full = join(ASSETS_DIR, file);
+    const stat = statSync(full);
+    if (!stat.isFile()) continue;
+    const rawBytes = readFileSync(full);
+    const gzipBytes = gzipSync(rawBytes).length;
+    out.push({
+      file,
+      normalised: normaliseFilename(file),
+      rawBytes: stat.size,
+      gzipBytes,
+    });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Main
+// ---------------------------------------------------------------------------
+
+const assets = readAssetSizes();
+
+if (assets.length === 0) {
+  console.error(`\x1b[31mERROR\x1b[0m No assets found in ${ASSETS_DIR}.`);
+  process.exit(2);
+}
+
+console.log('');
+console.log('\x1b[1mSyncVault bundle-size report\x1b[0m');
+console.log(`  Assets dir: ${ASSETS_DIR}`);
+console.log(`  Total assets: ${assets.length}`);
+console.log('');
+
+// Column headers
+console.log(
+  `  \x1b[2m${'Budget'.padEnd(24)} ${'File'.padEnd(32)} ${'raw KB'.padStart(10)} ${'gzip KB'.padStart(10)} ${'limit KB'.padStart(10)}  status\x1b[0m`,
+);
+console.log(`  \x1b[2m${'─'.repeat(100)}\x1b[0m`);
+
+const violations = [];
+const matched = new Set();
+
+for (const budget of BUDGETS) {
+  const hit = assets.find((a) => budget.pattern.test(a.normalised));
+  if (!hit) {
+    console.log(
+      `  ${budget.name.padEnd(24)} ${'(not found)'.padEnd(32)} ${'-'.padStart(10)} ${'-'.padStart(10)} ${String(budget.maxKbGzip).padStart(10)}  \x1b[33mMISSING\x1b[0m`,
+    );
+    continue;
+  }
+  matched.add(hit.file);
+  const gzipKb = hit.gzipBytes / 1024;
+  const over = gzipKb > budget.maxKbGzip;
+  const statusColor = over ? '\x1b[31m' : '\x1b[32m';
+  const statusText = over ? 'OVER BUDGET' : 'ok';
+  console.log(
+    `  ${budget.name.padEnd(24)} ${hit.file.padEnd(32)} ${kb(hit.rawBytes).padStart(10)} ${kb(hit.gzipBytes).padStart(10)} ${String(budget.maxKbGzip).padStart(10)}  ${statusColor}${statusText}\x1b[0m`,
+  );
+  if (over) {
+    violations.push({
+      budget,
+      actual: hit,
+      overByKb: (gzipKb - budget.maxKbGzip).toFixed(2),
+    });
+  }
+}
+
+// Unmatched assets — not an error but worth noting
+const unmatched = assets.filter((a) => !matched.has(a.file));
+if (unmatched.length > 0) {
+  console.log('');
+  console.log(`  \x1b[2m${'Unbudgeted asset'.padEnd(24)} ${'File'.padEnd(32)} ${'raw KB'.padStart(10)} ${'gzip KB'.padStart(10)}\x1b[0m`);
+  console.log(`  \x1b[2m${'─'.repeat(100)}\x1b[0m`);
+  for (const u of unmatched) {
+    console.log(
+      `  ${'(unbudgeted)'.padEnd(24)} ${u.file.padEnd(32)} ${kb(u.rawBytes).padStart(10)} ${kb(u.gzipBytes).padStart(10)}`,
+    );
+  }
+  console.log(
+    `  \x1b[2mConsider adding a budget row for each of the above if they should be guarded.\x1b[0m`,
+  );
+}
+
+// Total payload
+const totalRaw = assets.reduce((s, a) => s + a.rawBytes, 0);
+const totalGzip = assets.reduce((s, a) => s + a.gzipBytes, 0);
+console.log('');
+console.log(`  Total: \x1b[1m${kb(totalRaw)} KB raw / ${kb(totalGzip)} KB gzip\x1b[0m`);
+console.log('');
+
+// Exit status
+if (violations.length > 0) {
+  console.error(`\x1b[31m${violations.length} bundle-size budget violation(s):\x1b[0m`);
+  for (const v of violations) {
+    console.error(
+      `  • ${v.budget.name} (${v.actual.file}): ${kb(v.actual.gzipBytes)} KB gzip > ${v.budget.maxKbGzip} KB budget (+${v.overByKb} KB)`,
+    );
+  }
+  console.error('');
+  console.error(
+    '  Either trim the change that caused the regression or bump the budget in',
+  );
+  console.error('  scripts/check-bundle-size.mjs with a justification in the commit message.');
+  console.error('');
+  process.exit(1);
+}
+
+console.log('\x1b[32mAll bundle-size budgets passed.\x1b[0m');
+process.exit(0);

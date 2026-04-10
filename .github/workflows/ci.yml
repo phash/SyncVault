@@ -29,7 +29,7 @@ jobs:
           cache: npm
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --legacy-peer-deps
 
       - name: Typecheck (also generates .d.ts for cross-package types)
         run: npm run typecheck
@@ -42,3 +42,12 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      # Welle D Block 3.1 — bundle-size guard.
+      # Runs after the build so the Vite output in packages/app/dist/renderer
+      # is available. Fails the job if any chunk exceeds its gzip budget
+      # defined in scripts/check-bundle-size.mjs.
+      - name: Build renderer (Vite) for bundle-size check
+        run: cd packages/app && npx vite build
+      - name: Bundle-size guard
+        run: npm run check:bundle-size
