@@ -249,7 +249,7 @@ export function DashboardPage(): React.JSX.Element {
   }
 
   return (
-    <section className="sv-page sv-page--dashboard">
+    <section className="sv-page sv-page--dashboard" data-testid="page-dashboard">
       {/* ── Page Header ───────────────────────────────────────── */}
       <div className="sv-page-header">
         <div>

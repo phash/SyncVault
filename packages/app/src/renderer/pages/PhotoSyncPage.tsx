@@ -98,7 +98,11 @@ export function PhotoSyncPage(): React.JSX.Element {
     : [];
 
   return (
-    <section className="sv-page sv-page--photo-sync" aria-labelledby="photo-sync-title">
+    <section
+      className="sv-page sv-page--photo-sync"
+      aria-labelledby="photo-sync-title"
+      data-testid="page-photo-sync"
+    >
       {/* Page header */}
       <div className="sv-page-header">
         <div>

@@ -148,8 +148,9 @@ function createWindow(): void {
   // Tray icon
   trayManager.create(mainWindow);
 
-  // Auto-update (production only)
-  if (process.env['NODE_ENV'] !== 'development') {
+  // Auto-update (production only, and not during e2e tests where the 30s
+  // startup timer would keep the event loop alive past teardown)
+  if (process.env['NODE_ENV'] !== 'development' && process.env['SYNCVAULT_E2E'] !== '1') {
     setupAutoUpdater(mainWindow);
   }
 

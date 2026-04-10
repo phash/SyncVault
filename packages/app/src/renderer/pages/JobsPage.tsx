@@ -457,6 +457,7 @@ export function JobsPage(): React.JSX.Element {
         <button
           type="button"
           className="sv-btn sv-btn--primary"
+          data-testid="jobs-new-btn"
           onClick={() => navigate('job-editor')}
         >
           + {t('jobs.newJob')}
