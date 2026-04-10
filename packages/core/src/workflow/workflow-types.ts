@@ -22,6 +22,7 @@ export type WorkflowStepType =
   | 'filter'
   | 'wait'
   | 'email'
+  | 'notify'
   | 'destination';
 
 /** Condition under which a DAG edge is followed. */

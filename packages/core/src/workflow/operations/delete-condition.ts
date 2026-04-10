@@ -4,6 +4,8 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import safeRegex from 'safe-regex2';
+import { SyncVaultError } from '../../models/errors.js';
 
 export interface DeleteConditionOptions {
   /** Delete files older than this many days. */
@@ -28,6 +30,12 @@ export async function deleteFilesConditionally(
     options.olderThanDays !== undefined ? options.olderThanDays * 24 * 60 * 60 * 1000 : undefined;
   const largerThanBytes =
     options.largerThanKb !== undefined ? options.largerThanKb * 1024 : undefined;
+  // SEC-C6: Reject potentially catastrophic regexes before compiling
+  if (options.nameRegex && !safeRegex(options.nameRegex)) {
+    throw new SyncVaultError('Unsafe regex pattern (possible ReDoS)', 'UNSAFE_REGEX', {
+      nameRegex: options.nameRegex,
+    });
+  }
   const regex = options.nameRegex ? new RegExp(options.nameRegex) : undefined;
 
   const deleted: string[] = [];

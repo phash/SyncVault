@@ -76,3 +76,7 @@ export {
   PathNotAllowedError,
 } from './file-path-policy.js';
 export type { PathPolicyOptions } from './file-path-policy.js';
+
+// Workflow step schemas (SEC-C6)
+export { WorkflowStepSchema } from './workflow-schemas.js';
+export type { WorkflowStep as WorkflowStepValidated } from './workflow-schemas.js';
