@@ -13,6 +13,9 @@ import {
   triggerUpdateDownload,
 } from './auto-updater.js';
 
+// Allowlist for shell.openExternal — only safe URL schemes are permitted.
+const ALLOWED_EXTERNAL_SCHEMES = new Set(['https:', 'http:', 'mailto:']);
+
 // Idempotent re-registration — safe to call multiple times.
 const CHANNELS = [
   'window:minimize',
@@ -105,7 +108,18 @@ export function registerIpcHandlers(
   });
 
   ipcMain.handle('shell:openExternal', async (_event, url: string) => {
-    await shell.openExternal(url);
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      console.warn(`Blocked shell.openExternal with invalid URL: ${url}`);
+      return;
+    }
+    if (!ALLOWED_EXTERNAL_SCHEMES.has(parsed.protocol)) {
+      console.warn(`Blocked shell.openExternal with disallowed scheme: ${parsed.protocol}`);
+      return;
+    }
+    await shell.openExternal(parsed.toString());
   });
 
   ipcMain.handle('app:getDocsPath', () => {

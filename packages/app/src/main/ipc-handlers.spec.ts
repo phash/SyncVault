@@ -2,7 +2,7 @@
 // SyncVault — ipc-handlers tests
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('electron', () => ({
   ipcMain: {
@@ -232,6 +232,86 @@ describe('registerIpcHandlers', () => {
       await getHandler('update:install')
     )();
     expect(triggerInstall).toHaveBeenCalled();
+  });
+});
+
+describe('shell:openExternal allowlist', () => {
+  let consoleWarnSpy: { mockRestore: () => void; mock: any };
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    consoleWarnSpy.mockRestore();
+  });
+
+  it('allows https URLs', async () => {
+    const { shell } = await import('electron');
+    const spy = vi.spyOn(shell, 'openExternal').mockResolvedValue();
+    await (
+      await getHandler('shell:openExternal')
+    )(undefined, 'https://github.com/phash/SyncVault');
+    expect(spy).toHaveBeenCalledWith('https://github.com/phash/SyncVault');
+  });
+
+  it('allows http URLs', async () => {
+    const { shell } = await import('electron');
+    const spy = vi.spyOn(shell, 'openExternal').mockResolvedValue();
+    await (
+      await getHandler('shell:openExternal')
+    )(undefined, 'http://example.com/');
+    expect(spy).toHaveBeenCalledWith('http://example.com/');
+  });
+
+  it('allows mailto URLs', async () => {
+    const { shell } = await import('electron');
+    const spy = vi.spyOn(shell, 'openExternal').mockResolvedValue();
+    await (
+      await getHandler('shell:openExternal')
+    )(undefined, 'mailto:contact@example.com');
+    expect(spy).toHaveBeenCalledWith('mailto:contact@example.com');
+  });
+
+  it('blocks file:// URLs', async () => {
+    const { shell } = await import('electron');
+    const spy = vi.spyOn(shell, 'openExternal').mockResolvedValue();
+    await (
+      await getHandler('shell:openExternal')
+    )(undefined, 'file:///C:/Users/victim/evil.exe');
+    expect(spy).not.toHaveBeenCalled();
+    expect(consoleWarnSpy).toHaveBeenCalledWith(expect.stringContaining('disallowed scheme'));
+  });
+
+  it('blocks javascript: URLs', async () => {
+    const { shell } = await import('electron');
+    const spy = vi.spyOn(shell, 'openExternal').mockResolvedValue();
+    await (
+      await getHandler('shell:openExternal')
+    )(undefined, 'javascript:alert(1)');
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('blocks ms-settings: URLs', async () => {
+    const { shell } = await import('electron');
+    const spy = vi.spyOn(shell, 'openExternal').mockResolvedValue();
+    await (
+      await getHandler('shell:openExternal')
+    )(undefined, 'ms-settings:privacy');
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('blocks invalid URLs', async () => {
+    const { shell } = await import('electron');
+    const spy = vi.spyOn(shell, 'openExternal').mockResolvedValue();
+    await (
+      await getHandler('shell:openExternal')
+    )(undefined, 'not a url at all');
+    expect(spy).not.toHaveBeenCalled();
+    expect(consoleWarnSpy).toHaveBeenCalledWith(expect.stringContaining('invalid URL'));
   });
 });
 
