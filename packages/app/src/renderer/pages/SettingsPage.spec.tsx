@@ -30,6 +30,9 @@ beforeEach(() => {
         close: vi.fn(),
         isMaximized: vi.fn().mockResolvedValue(false),
       },
+      app: {
+        getVersion: vi.fn().mockResolvedValue('9.9.9'),
+      },
       shell: {
         openExternal: openExternalMock,
       },
@@ -169,8 +172,9 @@ describe('SettingsPage', () => {
     const aboutPanel = document.getElementById('settings-panel-about');
     expect(aboutPanel?.hidden).toBe(false);
 
-    // Version should be visible
-    expect(screen.getByText('0.1.0')).toBeInTheDocument();
+    // Version comes from the window.syncvault.app.getVersion() mock
+    // (9.9.9 in the global beforeEach stub)
+    expect(await screen.findByText('9.9.9')).toBeInTheDocument();
   });
 
   it('should render theme radio buttons in General section', async () => {
@@ -489,6 +493,7 @@ describe('SettingsPage', () => {
           close: vi.fn(),
           isMaximized: vi.fn().mockResolvedValue(false),
         },
+        app: { getVersion: vi.fn().mockResolvedValue('9.9.9') },
         shell: { openExternal: vi.fn().mockResolvedValue(undefined) },
         on: vi.fn(),
         removeAllListeners: vi.fn(),

@@ -31,6 +31,7 @@ export function SettingsPage(): React.JSX.Element {
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveError, setSaveError] = useState(false);
+  const [appVersion, setAppVersion] = useState<string>('');
 
   // Settings values
   const [language, setLanguage] = useState<string>(i18n.language);
@@ -145,6 +146,17 @@ export function SettingsPage(): React.JSX.Element {
         .then(setServiceStatus)
         .catch(() => {
           setServiceStatus('unknown');
+        });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (window.syncvault?.app) {
+      void window.syncvault.app
+        .getVersion()
+        .then(setAppVersion)
+        .catch(() => {
+          setAppVersion('');
         });
     }
   }, []);
@@ -1135,7 +1147,7 @@ export function SettingsPage(): React.JSX.Element {
             <dl className="sv-about-list">
               <div className="sv-about-list__item">
                 <dt>{t('settings.version')}</dt>
-                <dd>0.1.0</dd>
+                <dd>{appVersion || '…'}</dd>
               </div>
               <div className="sv-about-list__item">
                 <dt>{t('settings.website')}</dt>
