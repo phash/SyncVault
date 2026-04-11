@@ -106,9 +106,9 @@ npm run build --workspaces --if-present
 cd packages/app && CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist
 ```
 
-Output (on Windows): `packages/app/dist/installer/SyncVault Setup 0.2.1.exe`
-(~109 MB) + `SyncVault-Portable-0.2.1.exe`. On Linux: `SyncVault-0.2.1.AppImage`
-(~133 MB) + `SyncVault_0.2.1_amd64.deb` (~104 MB). Full runbook at
+Output (on Windows): `packages/app/dist/installer/SyncVault Setup 0.2.2.exe`
+(~104 MB) + `SyncVault-Portable-0.2.2.exe`. On Linux: `SyncVault-0.2.2.AppImage`
+(~128 MB) + `SyncVault_0.2.2_amd64.deb` (~100 MB). Full runbook at
 `planung/audit-v0.1.9/CODE-SIGNING.md`.
 
 ## CI — local-first (HARD RULE)

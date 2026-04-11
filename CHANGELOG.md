@@ -7,8 +7,179 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Nothing yet — see the [Phase 3 backlog](planung/audit-v0.1.9/phase-3-backlog.md)
-for v0.3.0+ planning.
+See [`planung/audit-v0.2.1/review-findings.md`](planung/audit-v0.2.1/review-findings.md)
+for the v0.2.3+ backlog of stability findings that weren't fixed in
+v0.2.2 (STABILITY-H1..H4, M1..M6, L1..L5, TEST-GAP-1/2/5/6/7).
+
+## [0.2.2] — 2026-04-11
+
+Security + stability hotfix release on top of v0.2.1. Closes 1 HIGH
+and 6 MEDIUM findings from the v0.2.1 closing-of-session audit, plus
+2 CRITICAL silent-failure modes in the sync engine that pre-dated
+v0.2.1 but were first surfaced by this audit. No new user-facing
+features — this is pure safety work.
+
+**If you installed v0.2.1 on Linux, please upgrade.** FILE-POLICY-H1
+gave Linux users zero allowlist enforcement on a fresh install.
+
+### Fixed
+
+- **FILE-POLICY-H1 (HIGH)** — fresh install had no allowlist
+  enforcement on any OS. Three compounding bugs: (a)
+  `getAlwaysDeniedPaths()` was Windows-only (no `/etc`, `/proc`,
+  `~/.ssh` etc. protection on Linux/macOS), (b)
+  `getDefaultAllowedRoots()` read `USERPROFILE` only and returned
+  `[]` on POSIX, (c) `SyncEngineService.executeSync()` interpreted
+  an unset settings entry as "skip allowlist" instead of "use the
+  defaults". Fixed by extending `getAlwaysDeniedPaths()` with POSIX
+  entries, rewriting `getDefaultAllowedRoots()` to use
+  `os.homedir()`, and adding `resolveAllowedRootsForSync()` which
+  never returns `undefined`.
+- **STABILITY-C1 (CRITICAL)** — `FileScanner` silently swallowed
+  `readdir` / `stat` / hash errors with a single `console.warn`
+  line and no runs-table entry. A backup source with a permission-
+  denied subtree completed as Success with a falsely-low
+  `filesScanned` count (silent subset data loss). Fixed by routing
+  all error sites through `StructuredLogger` and exposing an
+  optional `ScanOptions.onError` callback for downstream wiring.
+- **STABILITY-C2 (CRITICAL)** — `SyncExecutor` wrote directly to
+  `destPath` via `copyFile(readPath, writePath)`. If the process
+  was killed mid-copy the destination had a half-file whose mtime
+  was newer than both sides; the next `sync-two` run with
+  `newer-wins` silently reverse-overwrote the good source with the
+  half-file. Fixed by introducing atomic
+  `copyFile + rename` via `writePath + .svtmp-<runId>`.
+- **SEC-M4 (MEDIUM)** — `resolveSafePath()` was purely lexical and
+  could be bypassed with a symlink inside an allowed root pointing
+  at `/etc` or `C:\Windows`. Combined with ENGINE-B1 reverse-copy
+  this was a write-escape vector. Fixed by new
+  `dereferenceSymlinks()` helper that calls `fs.realpathSync.native()`
+  on the longest accessible ancestor.
+- **SEC-M5 (MEDIUM)** — `POST /api/known-hosts` silently overwrote
+  existing fingerprints with `ON CONFLICT DO UPDATE`. Attacker with
+  auth token could replace a production SFTP fingerprint with no
+  audit trail. Fixed by looking up existing entry first and
+  emitting a structured `host_key_replaced_via_api` warn log if
+  the fingerprint differs.
+- **SEC-L12 (LOW)** — relay WebSocket had a fail-open check for the
+  server auth token (`if (currentToken && ...)`). If the settings
+  DB ever returned a falsy value, the check was skipped and the
+  relay became unauthenticated. Fixed by splitting into an explicit
+  `if (!currentToken)` branch that closes with `4401 Server not ready`.
+- **ENGINE-B3 (MEDIUM)** — `SyncExecutor.deleteAction()` ignored
+  `action.direction`, asymmetric with the copy path. Latent (no
+  current mode emits reverse deletes) but a future refactor would
+  re-create the ENGINE-B1 bug class. Fixed by narrowing
+  `SyncAction` into a discriminated union where only
+  `SyncCopyAction` carries `direction`.
+- **ENGINE-B4 (MEDIUM)** — `DiffCalculator.makeSkipAction()`
+  returned `type: 'copy'` (semantic mislabel). A refactor that
+  iterated across `plan.toCopy.concat(plan.toSkip)` would have
+  silently executed skipped files. Fixed by adding a proper
+  `'skip'` variant to the new `SyncAction` discriminated union.
+- **CODE-C4-GAP (LOW)** — workflow Zod schemas were `.strict()` on
+  the inner config schemas but NOT on the discriminated-union
+  members. Unknown top-level keys on a workflow step config were
+  silently stripped instead of rejected with a 400. Fixed by
+  appending `.strict()` to every union member.
+- **CI-M1 (MEDIUM)** — GitHub Actions YAMLs still had live
+  `on: push` / `on: pull_request` triggers even though the
+  workflows were `disabled_manually`. Moved the four files out of
+  `.github/workflows/` to `.github/workflows-disabled/` entirely
+  so there is NO way to accidentally flip a soft-disable.
+- **CI-L1 (LOW)** — `scripts/ci/e2e.sh` spec-filter bash quoting
+  was fragile. `E2E_SPEC='foo bar'` split into two grep args.
+  Fixed by pushd/popd + direct array invocation.
+- **TEST-B1 (LOW)** — e2e test asserted against a non-existent
+  `'completed'` status value. Fixed.
+
+### Added
+
+- **New platform-aware POSIX denylist** in `getAlwaysDeniedPaths()`:
+  `/etc`, `/boot`, `/proc`, `/sys`, `/dev`, `/root`, `/var/lib/sudo`,
+  `/private/etc`, `/private/var/db`, `$HOME/.ssh`, `$HOME/.gnupg`,
+  `$HOME/.config/SyncVault`, `$HOME/.local/share/SyncVault`,
+  `$HOME/Library/Application Support/SyncVault`,
+  `$HOME/Library/Keychains`.
+- **`resolveAllowedRootsForSync()`** — new core helper that never
+  returns `undefined`. Falls back to `getDefaultAllowedRoots()`
+  when the settings value is unset or malformed. Now used by both
+  `SyncEngineService.executeSync` and the GET allowed-roots route,
+  so the UI and the engine report the same answer.
+- **`SyncCopyAction` / `SyncDeleteAction` / `SyncSkipAction` /
+  `SyncConflictAction`** — new discriminated union exports from
+  `@syncvault/core`. Replace the old flat `SyncAction` interface.
+- **`FileScanner` constructor** now accepts an optional
+  `StructuredLogger`. `ScanOptions.onError` callback added.
+  `ScanError` type exported.
+- **`TEST-GAP-3`** — 19 new negative tests in
+  `workflow-schemas.spec.ts` assert that `.strict()` rejects
+  unknown top-level AND config-level keys for every step variant.
+- **`TEST-GAP-4`** — 3 new tests in `server.spec.ts` assert that
+  `createServer()` without an explicit `enableAuth` key returns
+  401 on unauthenticated requests (auth is mandatory by default).
+
+### Changed
+
+- **Workflows moved out of `.github/workflows/`** — the 4 YAML
+  files are now at `.github/workflows-disabled/`. This closes
+  CI-M1. Re-enable via `git mv`, never via `gh workflow enable`.
+  See the README.md in that directory.
+- **`SyncAction` is now a discriminated union.** `SyncCopyAction`
+  is the only variant that carries `direction`;
+  `SyncConflictAction.conflictInfo` is now required (not optional).
+  Downstream consumers that need the old flat shape can still
+  `import type { SyncAction }` — the union type is narrower but
+  compatible at the `type` discriminator level.
+
+### Security — verified still closed
+
+The security reviewer spot-checked v0.1.9 / v0.2.0 findings:
+SEC-1 auth mandatory ✓, SEC-C2 path policy at runtime ✓, SEC-C3
+SSRF guard ✓, SEC-H1 SFTP TOFU ✓, SEC-H2 allowlisted openExternal ✓,
+SEC-M2 CSP ✓, CODE-C1 shared Pino redact ✓, CODE-C5 SFTP audit
+logging ✓, ENGINE-B1 reverse-copy ✓, before-quit syncEngine.stop ✓,
+rate limiting ✓, keytar migration ✓. `npm audit --audit-level=high` → 0.
+
+### Known issues (tracked for v0.2.3+)
+
+Not fixed in v0.2.2 because they require larger refactors:
+
+- **STABILITY-H1** — `cancelJob` can't interrupt an in-flight plan
+- **STABILITY-H2** — `before-quit` not awaited
+- **STABILITY-H3** — `SyncExecutor` instantiated without `undoDir`;
+  Undo backups never written to disk (wider than ENGINE-B2)
+- **STABILITY-H4** — 100-entry `fileLogBuffer` lost on abort/error
+- **STABILITY-M1..M6** — error-code propagation, mtime float
+  equality, VSS exported but never called, chokidar atomic flag,
+  unicode/long-path/reserved-name path policy, concurrent runs test
+- **STABILITY-L1..L5** — wallclock timestamps, unbounded RAM tree
+  in scanner, AI key migration race, non-transactional markAsFinished
+- **TEST-GAP-1/2/5/6/7** — non-local adapter e2e, partial-write
+  tests, reverse+encryption, concurrent runs, Unicode / long paths
+  / reserved filenames
+- **ENGINE-B2 / H3** — Undo page UI remains non-functional until
+  both `undoDir` is passed AND `UndoRepository` is populated
+
+Full writeup in
+[`planung/audit-v0.2.1/review-findings.md`](planung/audit-v0.2.1/review-findings.md).
+
+### Metrics
+
+- **+62 unit tests** (1922 → 1984 total across 121 spec files)
+- `npm audit --audit-level=high` → **0 findings**
+- All 53 Playwright e2e tests still green
+- No performance regression (cold start, bundle size, nav all unchanged)
+
+### Commits
+
+- `b751408` — FILE-POLICY-H1 + SEC-M4
+- `3ee2fba` — SEC-M5 known-hosts audit log
+- `eb520a3` — ENGINE-B3/B4 + CODE-C4-GAP + TEST-B1 + TEST-GAP-3/4
+- `1337f67` — CI-M1 + CI-L1 + SEC-L12 + diff-calc spec polish
+- `1229a25` — STABILITY-C1 + C2
+- `67572f1` — stability review findings fold-in
+- `8ce9f6e` — end-of-session doc audit (arc42, konzept, review-findings.md)
 
 ## [0.2.1] — 2026-04-11
 
@@ -197,7 +368,8 @@ VSS, email notifications, pipeline editor, CLI, mobile companion, peer
 sync, AI job creator, dark theme, WCAG 2.1 AA accessibility, Windows
 installer.
 
-[Unreleased]: https://github.com/phash/SyncVault/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/phash/SyncVault/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/phash/SyncVault/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/phash/SyncVault/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/phash/SyncVault/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/phash/SyncVault/releases/tag/v0.1.0
