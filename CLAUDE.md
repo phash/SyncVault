@@ -86,16 +86,22 @@ npm run e2e:ui           # Playwright UI mode (interactive)
 npm run e2e:debug        # Step-through debug mode
 ```
 
-**Node 24.14.0 or newer is required** (`engines.node` is `>=24.14.0`).
-This is NOT arbitrary: Electron 40.8.5 ships Node 24.14.0 (ABI 143), so
-matching the host Node to that ABI means `npm install`, `npm rebuild`,
-and `@electron/rebuild` all produce compatible output — no ABI drift,
-no "NODE_MODULE_VERSION X vs Y" dialogs at Electron launch. Bumping
-from the previous `>=22.12.0` floor was a direct fix for the recurring
-v0.2.x ABI drift bug (CI-M2) seen on Windows hosts running Node 22.
-The codebase also relies on stable `require(esm)` support from Node
-22.12+ for the `@syncvault/core` exports field, so the old minimum is
-still required transitively — just not sufficient.
+**Node 24.14.0 or newer is required** (`engines.node` is `>=24.14.0`)
+for `require(esm)` stability and newer V8, **NOT because it matches
+Electron's ABI**. Host Node 24.14.x reports
+`process.versions.modules` = `137`; Electron 40.8.5's bundled Node
+reports `143`. They are different Node forks with different
+module-version numbers despite sharing an upstream version string.
+An earlier CLAUDE.md note (commit `33313fe`, v0.3.0) claimed the
+bump "fundamentally fixes ABI drift" — that was wrong, verified
+live in v0.4.0 via
+`node -e "console.log(process.versions.modules)"` returning `137`
+on the same Windows host where Electron successfully loaded its
+native modules at ABI 143. **The actual defense against drift is
+CI-M2** — the `copy-workspace-deps.mjs` invocation in
+`scripts/ci/e2e.sh` that rebuilds
+`packages/app/node_modules/{better-sqlite3,keytar,cpu-features}`
+against Electron headers via node-gyp. Don't remove.
 
 **Native module ABI mismatch (Electron 40.8.5 ships Node 24.14.0 / ABI 143).**
 If your host Node drifts off ABI 143 (Node 22.x = ABI 127, Node 25.x =
@@ -594,6 +600,19 @@ Headline numbers:
 ### Open items
 
 - Issue #56: AI ChatBot comprehensive testing
+- **Orphaned `status=running` rows after abrupt service shutdown.**
+  If the service process is killed mid-run (taskkill, crash, OOM,
+  SIGKILL, also Electron `before-quit` timeout), the current Run
+  row in SQLite stays at `status='running'` forever — the service
+  does not sweep stale runs on startup. Result: a ghost "running"
+  entry lingers in the activity feed and in every
+  `GET /api/runs` response until manually `UPDATE`d in SQLite.
+  Fix is a small startup sweep in
+  `SyncEngineService.start()` / server bootstrap:
+  `UPDATE runs SET status='cancelled', errorMessage='Service restarted mid-run' WHERE status='running'`.
+  Discovered during the v0.4.0 live-progress debug session (killed
+  SyncVault.exe mid-run to redeploy, ended up with a ghost row in
+  the job's run history).
 - **FILE-POLICY-H1** (HIGH, shipped in v0.2.1) — Linux path policy
   is effectively NOT enforced on a fresh install. Three compounding
   bugs: (a) `getAlwaysDeniedPaths()` is Windows-only, (b)
@@ -747,3 +766,37 @@ Any core module that needs to log takes an optional
 pass `getFileLogger()` (a real Winston instance, which satisfies the
 interface structurally). See CODE-C2 in `phase-3-backlog.md` and
 `packages/core/src/logging/structured-logger.ts`.
+
+### Talking to the running service from an external Node script
+
+When you need to POST a job, seed settings, or trigger a run from
+outside Electron (one-off migration, debug script, integration
+against the installed app), this is the known-good recipe — used
+for example by `scripts/job-setup-entwickelte-bilder.mjs`:
+
+1. **Read the auth token from SQLite.** Key `auth_token` in the
+   `settings` table, auto-generated on first start via
+   `crypto.randomBytes(32).toString('hex')`. Location:
+   `%APPDATA%\@syncvault\app\syncvault.db` on Windows. The DB is
+   in WAL mode so a read-only `better-sqlite3` open works while
+   the app holds the write handle.
+2. **Run the script from the REPO ROOT, not `packages/app`.**
+   Node's `require.resolve('better-sqlite3')` walks up from
+   `process.cwd()`, not from the script's file. From
+   `packages/app` it finds the app-local copy (Electron ABI 143,
+   won't load under host Node). From the repo root it finds
+   `node_modules/better-sqlite3` (host ABI 137 — loadable).
+   Subtle, will burn you otherwise.
+3. **Include the auth header** on every `/api/*` request:
+   `Authorization: Bearer ${token}`. `/health` is the one
+   exception; everything else 401s without it.
+4. **Seed the allowlist via GET → union → PUT** on
+   `/api/settings/allowed-roots` before POSTing a job whose
+   paths fall outside the FILE-POLICY-H1 defaults — same
+   pattern as the real-sync e2e helper. PUT has replace
+   semantics at the API level, so merge locally first.
+5. **Trigger types are kebab-case** (`'file-watcher'`,
+   `'system-start'`, `'system-shutdown'`), NOT PascalCase
+   (`'FileWatcher'` → Zod rejects with `invalid_union
+discriminator`). See `TriggerType` in
+   `packages/core/src/models/types.ts` for the full list.
