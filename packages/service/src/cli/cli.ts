@@ -6,6 +6,7 @@
 import { Command } from 'commander';
 import chalk from 'chalk';
 import Table from 'cli-table3';
+import path from 'node:path';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -27,10 +28,7 @@ interface ApiResponse<T = unknown> {
   pagination?: { limit: number; offset: number };
 }
 
-async function apiFetch<T = unknown>(
-  path: string,
-  options?: RequestInit,
-): Promise<ApiResponse<T>> {
+async function apiFetch<T = unknown>(path: string, options?: RequestInit): Promise<ApiResponse<T>> {
   const url = `${API_BASE}${path}`;
 
   try {
@@ -67,7 +65,11 @@ function isConnectionError(err: unknown): boolean {
   if (err instanceof TypeError && err.message.includes('fetch failed')) return true;
   if (err instanceof Error) {
     const msg = err.message.toLowerCase();
-    if (msg.includes('econnrefused') || msg.includes('econnreset') || msg.includes('fetch failed')) {
+    if (
+      msg.includes('econnrefused') ||
+      msg.includes('econnreset') ||
+      msg.includes('fetch failed')
+    ) {
       return true;
     }
     // Check for cause
@@ -148,8 +150,12 @@ async function listJobs(): Promise<void> {
   });
 
   for (const job of jobs) {
-    const srcLabel = job.source.type === 'local' ? (job.source.path ?? '') : (job.source.host ?? job.source.type);
-    const dstLabel = job.destination.type === 'local' ? (job.destination.path ?? '') : (job.destination.host ?? job.destination.type);
+    const srcLabel =
+      job.source.type === 'local' ? (job.source.path ?? '') : (job.source.host ?? job.source.type);
+    const dstLabel =
+      job.destination.type === 'local'
+        ? (job.destination.path ?? '')
+        : (job.destination.host ?? job.destination.type);
 
     table.push([
       job.id.slice(0, 8),
@@ -228,7 +234,9 @@ async function showLogs(opts: { job?: string; limit?: string }): Promise<void> {
       return;
     }
 
-    const runDetailRes = await apiFetch<RunData & { logs: LogEntryData[] }>(`/api/runs/${latestRun.id}`);
+    const runDetailRes = await apiFetch<RunData & { logs: LogEntryData[] }>(
+      `/api/runs/${latestRun.id}`,
+    );
     if (runDetailRes.error) {
       console.error(chalk.red(`Error: ${runDetailRes.error}`));
       process.exit(EXIT_ERROR);
@@ -252,7 +260,9 @@ async function showLogs(opts: { job?: string; limit?: string }): Promise<void> {
 
     const allLogs: LogEntryData[] = [];
     for (const run of runs) {
-      const runDetailRes = await apiFetch<RunData & { logs: LogEntryData[] }>(`/api/runs/${run.id}`);
+      const runDetailRes = await apiFetch<RunData & { logs: LogEntryData[] }>(
+        `/api/runs/${run.id}`,
+      );
       if (runDetailRes.data?.logs) {
         allLogs.push(...runDetailRes.data.logs);
       }
@@ -300,8 +310,138 @@ function colorLevel(level: string): string {
   }
 }
 
+// v0.2.3: Windows Service install + uninstall. `node-windows` is an
+// optional dependency — we require it lazily + with a friendly error
+// message when not on Windows or when the user hasn't installed it.
+// The actual type definitions live in `../types/node-windows.d.ts`.
+async function loadNodeWindows(): Promise<typeof import('node-windows') | null> {
+  if (process.platform !== 'win32') return null;
+  try {
+    const mod = await import('node-windows');
+    return mod;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolve the absolute path to the standalone service entry point.
+ *
+ * After `npm run build` this lives at
+ * `<repo>/packages/service/dist/service-main.js`. For a packaged install
+ * the electron-builder output contains the same file under the unpacked
+ * resources, resolved via `SYNCVAULT_SERVICE_MAIN` env var when set.
+ */
+function resolveServiceMainPath(): string {
+  const override = process.env['SYNCVAULT_SERVICE_MAIN'];
+  if (override) return override;
+  // __dirname is not available in ESM; derive from import.meta.url.
+  // cli.ts is at packages/service/src/cli/cli.ts → after build it's at
+  // packages/service/dist/cli/cli.js. service-main.js is a sibling
+  // directory away.
+  const cliUrl = new URL(import.meta.url);
+  const cliDir = path.dirname(cliUrl.pathname);
+  return path.join(cliDir, '..', 'service-main.js');
+}
+
+async function installWindowsService(): Promise<void> {
+  const nw = await loadNodeWindows();
+  if (!nw) {
+    if (process.platform !== 'win32') {
+      console.error(
+        chalk.red(
+          `Service install is only supported on Windows. On Linux, use the .deb/AppImage and configure systemd separately.`,
+        ),
+      );
+    } else {
+      console.error(
+        chalk.red(
+          `node-windows is not installed. Run 'npm install node-windows' inside the package root and retry.`,
+        ),
+      );
+    }
+    process.exit(EXIT_ERROR);
+  }
+
+  const scriptPath = resolveServiceMainPath();
+  console.log(chalk.yellow(`Installing SyncVault Windows Service...`));
+  console.log(chalk.gray(`  Script: ${scriptPath}`));
+
+  const svc = new nw.Service({
+    name: 'SyncVault',
+    description:
+      'SyncVault backup & synchronisation service. Runs sync jobs in the background, even without a logged-in user.',
+    script: scriptPath,
+    nodeOptions: ['--max-old-space-size=4096'],
+    stopparentfirst: true,
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    svc.on('install', () => {
+      console.log(chalk.green('Service installed.'));
+      svc.start();
+      resolve();
+    });
+    svc.on('alreadyinstalled', () => {
+      console.log(chalk.yellow('Service was already installed — starting it.'));
+      svc.start();
+      resolve();
+    });
+    svc.on('error', (err) => {
+      reject(err instanceof Error ? err : new Error(String(err)));
+    });
+    svc.install();
+  }).catch((err: Error) => {
+    console.error(chalk.red(`Install failed: ${err.message}`));
+    console.error(chalk.gray('  Tip: run this command from an Administrator PowerShell.'));
+    process.exit(EXIT_ERROR);
+  });
+}
+
+async function uninstallWindowsService(): Promise<void> {
+  const nw = await loadNodeWindows();
+  if (!nw) {
+    console.error(
+      chalk.red(`Service uninstall is only supported on Windows with node-windows installed.`),
+    );
+    process.exit(EXIT_ERROR);
+  }
+
+  const scriptPath = resolveServiceMainPath();
+  console.log(chalk.yellow('Uninstalling SyncVault Windows Service...'));
+
+  const svc = new nw.Service({
+    name: 'SyncVault',
+    description: 'SyncVault',
+    script: scriptPath,
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    svc.on('uninstall', () => {
+      console.log(chalk.green('Service uninstalled.'));
+      resolve();
+    });
+    svc.on('error', (err) => {
+      reject(err instanceof Error ? err : new Error(String(err)));
+    });
+    svc.uninstall();
+  }).catch((err: Error) => {
+    console.error(chalk.red(`Uninstall failed: ${err.message}`));
+    console.error(chalk.gray('  Tip: run this command from an Administrator PowerShell.'));
+    process.exit(EXIT_ERROR);
+  });
+}
+
 async function manageService(action: string): Promise<void> {
   switch (action) {
+    case 'install': {
+      await installWindowsService();
+      break;
+    }
+    case 'uninstall': {
+      await uninstallWindowsService();
+      break;
+    }
     case 'status': {
       try {
         const res = await apiFetch<HealthData>('/health');
@@ -342,7 +482,9 @@ async function manageService(action: string): Promise<void> {
       break;
     }
     default:
-      console.error(chalk.red(`Unknown service action: ${action}. Use start|stop|status`));
+      console.error(
+        chalk.red(`Unknown service action: ${action}. Use install|uninstall|start|stop|status`),
+      );
       process.exit(EXIT_ERROR);
   }
 }
@@ -407,7 +549,10 @@ async function importJobs(file: string): Promise<void> {
     }
   }
 
-  console.log(chalk.green(`Imported ${imported} job(s).`) + (failed > 0 ? chalk.red(` ${failed} failed.`) : ''));
+  console.log(
+    chalk.green(`Imported ${imported} job(s).`) +
+      (failed > 0 ? chalk.red(` ${failed} failed.`) : ''),
+  );
 
   if (failed > 0) {
     process.exit(EXIT_ERROR);
@@ -447,7 +592,7 @@ function generateCompletion(shell: string): void {
           '  }',
           `  local commands="${commands}"`,
           '  case "$prev" in',
-          '    service) COMPREPLY=($(compgen -W "start stop status" -- "$cur")) ; return ;;',
+          '    service) COMPREPLY=($(compgen -W "install uninstall start stop status" -- "$cur")) ; return ;;',
           '    completion) COMPREPLY=($(compgen -W "bash zsh powershell" -- "$cur")) ; return ;;',
           '  esac',
           '  COMPREPLY=($(compgen -W "$commands" -- "$cur"))',
@@ -494,7 +639,7 @@ function generateCompletion(shell: string): void {
           '  param($wordToComplete, $commandAst, $cursorPosition)',
           `  $commands = @('${SHELL_COMMANDS.join("', '")}')`,
           '  $commands | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {',
-          '    [System.Management.Automation.CompletionResult]::new($_, $_, \'ParameterValue\', $_)',
+          "    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)",
           '  }',
           '}',
         ].join('\n'),
@@ -554,8 +699,8 @@ export function createProgram(): Command {
 
   program
     .command('service')
-    .description('Manage Windows service (start|stop|status)')
-    .argument('<action>', 'Action: start, stop, or status')
+    .description('Manage Windows service (install|uninstall|start|stop|status)')
+    .argument('<action>', 'Action: install, uninstall, start, stop, or status')
     .action(async (action: string) => {
       await manageService(action);
     });

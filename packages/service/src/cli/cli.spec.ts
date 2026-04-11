@@ -270,6 +270,23 @@ describe('CLI', () => {
       const output = consoleErrors.join('\n');
       expect(output).toContain('Unknown service action');
     });
+
+    // v0.2.3: install / uninstall only work on Windows + when node-windows
+    // is installed. On the Linux CI host both checks fail — we verify the
+    // friendly error message path.
+    it('service install on Linux shows platform-specific error', async () => {
+      if (process.platform === 'win32') return; // skip on Windows
+      await expect(runCommand(['service', 'install'])).rejects.toThrow('process.exit');
+      const output = consoleErrors.join('\n');
+      expect(output).toMatch(/only supported on Windows|node-windows is not installed/);
+    });
+
+    it('service uninstall on Linux shows platform-specific error', async () => {
+      if (process.platform === 'win32') return;
+      await expect(runCommand(['service', 'uninstall'])).rejects.toThrow('process.exit');
+      const output = consoleErrors.join('\n');
+      expect(output).toMatch(/only supported on Windows|node-windows/);
+    });
   });
 
   // ── export ─────────────────────────────────────────────────────
