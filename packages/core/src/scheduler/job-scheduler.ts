@@ -170,6 +170,13 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
           case TriggerType.DriveConnect:
             // Drive-connect triggers are handled externally for now.
             break;
+          case TriggerType.SystemShutdown:
+            // v0.2.3: shutdown triggers are handled by
+            // `SyncEngineService.runShutdownJobsWithDeadline()` during the
+            // Electron before-quit flow, NOT by the scheduler. Nothing to
+            // set up here — discovering jobs with this trigger is a
+            // synchronous DB query at shutdown time.
+            break;
           case TriggerType.Manual:
             // Manual triggers are not handled by the scheduler.
             break;

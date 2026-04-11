@@ -339,6 +339,94 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   }
 
   /**
+   * v0.2.3 FEATURE (SystemShutdown trigger): run every enabled job whose
+   * trigger list contains a `SystemShutdown` trigger, bounded by a hard
+   * deadline. Intended to be called from the Electron main `before-quit`
+   * handler BEFORE `stop()` — so the shutdown sync executes a real pass
+   * while the scheduler + watchers are still alive.
+   *
+   * Behaviour:
+   *   - Enumerate enabled jobs via `this.repos.jobs.findAll()` and filter
+   *     for a SystemShutdown trigger
+   *   - Kick each one off via `runJob(jobId)` which already wires up the
+   *     abort controller + pause controller
+   *   - Await ALL of them concurrently with a Promise.race against the
+   *     deadline timeout
+   *   - When the deadline hits, abort all still-running shutdown jobs so
+   *     the STABILITY-H1 AbortSignal path stops the executor loops at
+   *     the next file boundary — nothing is left hanging
+   *
+   * Returns when every shutdown job has finished (successfully or
+   * cancelled-by-deadline). Does NOT throw — any per-job error is logged
+   * and does not block the other jobs.
+   */
+  async runShutdownJobsWithDeadline(deadlineMs: number = 15_000): Promise<void> {
+    if (this.stopped) return;
+
+    const allJobs = this.repos.jobs.findAll();
+    const shutdownJobs = allJobs.filter(
+      (j) => j.enabled && j.triggers.some((t) => t.type === TriggerType.SystemShutdown),
+    );
+
+    if (shutdownJobs.length === 0) return;
+
+    this.app.log.info(
+      { count: shutdownJobs.length, deadlineMs },
+      'Running SystemShutdown jobs before exit',
+    );
+
+    // Kick off each shutdown job. `runJob` is synchronous-ish — it creates
+    // a Run row, starts the executor via `void this.executeSync(...)`, and
+    // returns. The actual completion is tracked via `runningJobs`.
+    const runIds: string[] = [];
+    for (const job of shutdownJobs) {
+      try {
+        const runId = this.runJob(job.id);
+        runIds.push(runId);
+      } catch (err) {
+        this.app.log.warn({ jobId: job.id, err }, 'Failed to start SystemShutdown job');
+      }
+    }
+
+    // Wait for all of them to drain out of `runningJobs`, with the deadline.
+    // When a job finishes (success, error, or cancelled), `executeSync`
+    // calls `this.runningJobs.delete(job.id)`. Poll every 100 ms — cheap
+    // and responsive.
+    const startedAt = Date.now();
+    const relevantJobIds = new Set(shutdownJobs.map((j) => j.id));
+    while (Date.now() - startedAt < deadlineMs) {
+      const stillRunning = Array.from(this.runningJobs.keys()).some((id) => relevantJobIds.has(id));
+      if (!stillRunning) return;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+
+    // Deadline hit — abort any still-running shutdown jobs. Their
+    // AbortSignal paths (STABILITY-H1) stop the executor loops at the
+    // next file boundary, so they don't keep Node alive forever.
+    this.app.log.warn(
+      { runIds, deadlineMs },
+      'SystemShutdown deadline exceeded — aborting remaining jobs',
+    );
+    for (const [jobId, entry] of this.runningJobs) {
+      if (!relevantJobIds.has(jobId)) continue;
+      entry.abortController.abort();
+      try {
+        this.repos.runs.markAsFinished(
+          entry.runId,
+          RunStatus.Cancelled,
+          'SystemShutdown deadline exceeded',
+        );
+      } catch {
+        // DB may already be closed in the tail end of shutdown.
+      }
+    }
+
+    // Brief grace period so the aborted executors have time to exit their
+    // current file cleanly before the caller proceeds to `stop()`.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+
+  /**
    * Gracefully stop the scheduler and wait for running jobs to finish.
    */
   stop(): void {

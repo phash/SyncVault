@@ -630,4 +630,130 @@ describe('SyncEngineService', () => {
       expect(evt.result?.bytesTotal).toBe(20);
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // SystemShutdown trigger (v0.2.3 feature)
+  // ---------------------------------------------------------------------------
+
+  describe('runShutdownJobsWithDeadline', () => {
+    let srcDir: string;
+    let dstDir: string;
+
+    beforeEach(() => {
+      srcDir = mkdtempSync(join(tmpdir(), 'sv-shutdown-src-'));
+      dstDir = mkdtempSync(join(tmpdir(), 'sv-shutdown-dst-'));
+    });
+
+    afterEach(() => {
+      try {
+        rmdirSync(srcDir, { recursive: true } as never);
+      } catch {
+        /* ignore */
+      }
+      try {
+        rmdirSync(dstDir, { recursive: true } as never);
+      } catch {
+        /* ignore */
+      }
+    });
+
+    it('returns immediately when no jobs have a SystemShutdown trigger', async () => {
+      const startedAt = Date.now();
+      await syncEngine.runShutdownJobsWithDeadline(5_000);
+      // Should be almost instant (< 100 ms) since there's nothing to do.
+      expect(Date.now() - startedAt).toBeLessThan(500);
+    });
+
+    it('runs one job with SystemShutdown trigger and drains within deadline', async () => {
+      writeFileSync(join(srcDir, 'a.txt'), 'shutdown-test');
+
+      const job = repos.jobs.create({
+        name: 'Shutdown Backup',
+        description: '',
+        type: 'backup' as never,
+        source: { type: 'local', path: srcDir },
+        destination: { type: 'local', path: dstDir },
+        triggers: [{ type: 'system-shutdown' }] as never,
+        filters: {},
+        options: {
+          conflictStrategy: 'newer-wins' as never,
+          retryCount: 0,
+          retryDelayMs: 0,
+          versionBackup: false,
+          deleteOrphans: false,
+        },
+        enabled: true,
+      });
+
+      await syncEngine.runShutdownJobsWithDeadline(5_000);
+
+      // After runShutdownJobsWithDeadline resolves, the destination file
+      // must exist — otherwise the shutdown sync didn't actually run.
+      const destFile = join(dstDir, 'a.txt');
+      const { existsSync, readFileSync } = await import('node:fs');
+      expect(existsSync(destFile)).toBe(true);
+      expect(readFileSync(destFile, 'utf-8')).toBe('shutdown-test');
+
+      // No job is still in runningJobs — deadline drain complete
+      expect(syncEngine.getRunningJobs()).toHaveLength(0);
+      // The run was recorded in the DB
+      const runs = repos.runs.findByJobId(job.id);
+      expect(runs.length).toBeGreaterThan(0);
+    });
+
+    it('does NOT run jobs that are disabled even if they have a SystemShutdown trigger', async () => {
+      writeFileSync(join(srcDir, 'b.txt'), 'disabled');
+
+      repos.jobs.create({
+        name: 'Disabled Shutdown Job',
+        description: '',
+        type: 'backup' as never,
+        source: { type: 'local', path: srcDir },
+        destination: { type: 'local', path: dstDir },
+        triggers: [{ type: 'system-shutdown' }] as never,
+        filters: {},
+        options: {
+          conflictStrategy: 'newer-wins' as never,
+          retryCount: 0,
+          retryDelayMs: 0,
+          versionBackup: false,
+          deleteOrphans: false,
+        },
+        enabled: false,
+      });
+
+      await syncEngine.runShutdownJobsWithDeadline(5_000);
+
+      // Destination file must NOT exist
+      const { existsSync } = await import('node:fs');
+      expect(existsSync(join(dstDir, 'b.txt'))).toBe(false);
+    });
+
+    it('skips jobs whose triggers do not include SystemShutdown', async () => {
+      writeFileSync(join(srcDir, 'c.txt'), 'manual-only');
+
+      repos.jobs.create({
+        name: 'Manual Only Job',
+        description: '',
+        type: 'backup' as never,
+        source: { type: 'local', path: srcDir },
+        destination: { type: 'local', path: dstDir },
+        triggers: [{ type: 'manual' }] as never,
+        filters: {},
+        options: {
+          conflictStrategy: 'newer-wins' as never,
+          retryCount: 0,
+          retryDelayMs: 0,
+          versionBackup: false,
+          deleteOrphans: false,
+        },
+        enabled: true,
+      });
+
+      await syncEngine.runShutdownJobsWithDeadline(5_000);
+
+      const { existsSync } = await import('node:fs');
+      expect(existsSync(join(dstDir, 'c.txt'))).toBe(false);
+    });
+  });
 });

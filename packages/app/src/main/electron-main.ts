@@ -317,21 +317,37 @@ app.on('before-quit', (event) => {
     }
 
     if (embeddedServer) {
-      // Stop the sync engine FIRST — cancels running jobs via the H1
-      // AbortSignal, stops the cron scheduler, closes chokidar watchers.
+      // v0.2.3 FEATURE: run any jobs with a SystemShutdown trigger BEFORE
+      // the engine stop. Bounded by a hard deadline so a slow or hung
+      // shutdown sync cannot block the process exit past the OS grace
+      // period (Windows typically gives ~20 s before it force-kills).
+      //
+      // This runs while the scheduler + watchers are still alive, which
+      // is the whole point — the SystemShutdown jobs use the same
+      // executeSync pipeline as any other run.
+      try {
+        await embeddedServer.syncEngine.runShutdownJobsWithDeadline(
+          ASYNC_QUIT_DEADLINE_MS - 2_000, // leave 2 s margin for the close drain
+        );
+      } catch {
+        /* best-effort — continue closing even if shutdown jobs throw */
+      }
+
+      // Stop the sync engine — cancels any remaining running jobs via the
+      // H1 AbortSignal, stops the cron scheduler, closes chokidar watchers.
       try {
         embeddedServer.syncEngine.stop();
       } catch {
-        /* best-effort — continue closing even if stop throws */
+        /* best-effort */
       }
 
       // Await Fastify close with a hard deadline. If a pending WS message
       // or route handler hangs, we don't want to block the process exit
-      // forever — OS shutdown handlers typically get ~20 s on Windows.
+      // forever.
       try {
         await Promise.race([
           embeddedServer.close(),
-          new Promise<void>((resolve) => setTimeout(resolve, ASYNC_QUIT_DEADLINE_MS)),
+          new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
         ]);
       } catch {
         /* best-effort */

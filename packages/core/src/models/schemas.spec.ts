@@ -340,6 +340,22 @@ describe('TriggerSchema', () => {
   it('rejects invalid trigger type', () => {
     expectFailure(TriggerSchema, { type: 'invalid' });
   });
+
+  // v0.2.3 — SystemShutdown + SystemStart trigger coverage
+  it('accepts a system-start trigger', () => {
+    const result = TriggerSchema.parse({ type: TriggerType.SystemStart });
+    expect(result.type).toBe('system-start');
+  });
+
+  it('accepts a system-shutdown trigger', () => {
+    const result = TriggerSchema.parse({ type: TriggerType.SystemShutdown });
+    expect(result.type).toBe('system-shutdown');
+  });
+
+  it('accepts a drive-connect trigger', () => {
+    const result = TriggerSchema.parse({ type: TriggerType.DriveConnect });
+    expect(result.type).toBe('drive-connect');
+  });
 });
 
 // ── FileFilter Schema ──────────────────────────────────────────────────────

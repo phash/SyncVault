@@ -98,6 +98,12 @@ export const SystemStartTriggerSchema = z.object({
   type: z.literal(TriggerType.SystemStart),
 });
 
+// v0.2.3: run the job once on graceful shutdown (before-quit handler),
+// bounded by a hard deadline (default 15 s).
+export const SystemShutdownTriggerSchema = z.object({
+  type: z.literal(TriggerType.SystemShutdown),
+});
+
 export const TriggerSchema = z.discriminatedUnion('type', [
   ManualTriggerSchema,
   ScheduleTriggerSchema,
@@ -106,6 +112,7 @@ export const TriggerSchema = z.discriminatedUnion('type', [
   FileDeletedTriggerSchema,
   DriveConnectTriggerSchema,
   SystemStartTriggerSchema,
+  SystemShutdownTriggerSchema,
 ]);
 
 // ── File Filter Schema ─────────────────────────────────────────────────────

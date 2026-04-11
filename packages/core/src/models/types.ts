@@ -17,6 +17,14 @@ export enum TriggerType {
   FileDeleted = 'file-deleted',
   DriveConnect = 'drive-connect',
   SystemStart = 'system-start',
+  /**
+   * v0.2.3: fire the job once before the app/service shuts down. Handled
+   * by the Electron main process `before-quit` handler (NOT by the
+   * JobScheduler) — the scheduler only handles triggers that fire during
+   * normal operation, while SystemShutdown is bounded by a deadline and
+   * runs as part of the graceful exit flow.
+   */
+  SystemShutdown = 'system-shutdown',
   Manual = 'manual',
 }
 
@@ -106,6 +114,17 @@ export interface SystemStartTrigger {
   type: TriggerType.SystemStart;
 }
 
+/**
+ * v0.2.3: run this job once before the app/service shuts down.
+ * The handler is bounded by a hard deadline (default 15 s, matches the
+ * Windows OS shutdown grace period) — if the job takes longer, the
+ * executor's AbortSignal path (STABILITY-H1) cancels it at the next
+ * file boundary so Electron can actually exit.
+ */
+export interface SystemShutdownTrigger {
+  type: TriggerType.SystemShutdown;
+}
+
 export type Trigger =
   | ManualTrigger
   | ScheduleTrigger
@@ -113,7 +132,8 @@ export type Trigger =
   | FileAddedTrigger
   | FileDeletedTrigger
   | DriveConnectTrigger
-  | SystemStartTrigger;
+  | SystemStartTrigger
+  | SystemShutdownTrigger;
 
 // ── File Filter ────────────────────────────────────────────────────────────
 
