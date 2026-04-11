@@ -1,0 +1,10 @@
+# This directory is intentionally empty.
+#
+# The pre-v0.2.2 workflow files live at `.github/workflows-disabled/`.
+# See that directory's README.md for rationale and re-enable instructions.
+# See CLAUDE.md § "CI — local-first (HARD RULE)" for the project-level policy.
+#
+# Do not delete this file without removing the rationale in the other
+# two locations — it anchors the directory in git so future maintainers
+# immediately see that the empty workflows/ folder is intentional, not
+# an accident of a botched `git mv`.

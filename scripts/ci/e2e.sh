@@ -42,6 +42,11 @@ else
 fi
 
 # Decide how to invoke Playwright.
+#
+# CI-L1 (v0.2.2): previously the command was passed through `bash -c` with
+# `"${e2e_cmd[*]}"` which flattened the array to a space-joined string and
+# broke multi-word arguments like `E2E_SPEC='foo bar'`. Now we pushd/popd
+# and invoke the array directly so quoting is preserved.
 declare -a e2e_cmd
 if [[ -n "${USE_XVFB:-}" ]]; then
   if ! command -v xvfb-run >/dev/null 2>&1; then
@@ -59,7 +64,18 @@ if [[ -n "${E2E_SPEC:-}" ]]; then
   e2e_cmd+=(-- --grep "$E2E_SPEC")
 fi
 
-run_step "Playwright e2e" bash -c "cd packages/app && ${e2e_cmd[*]}"
+# Helper that pushd's into packages/app, runs the array, and popd's back.
+# Allows `run_step` to wrap the whole thing in its timing/status reporting
+# without losing signal forwarding or array quoting.
+run_playwright_e2e() {
+  pushd packages/app >/dev/null || return 1
+  "${e2e_cmd[@]}"
+  local status=$?
+  popd >/dev/null || return "$status"
+  return "$status"
+}
+
+run_step "Playwright e2e" run_playwright_e2e
 
 ci_summary "e2e"
 exit "$CI_FAIL_COUNT"

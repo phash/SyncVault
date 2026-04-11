@@ -327,11 +327,13 @@ describe('DiffCalculator', () => {
         expect(plan.conflicts).toHaveLength(1);
         expect(plan.toCopy).toHaveLength(0);
 
-        const conflict = plan.conflicts[0];
+        const conflict = plan.conflicts[0]!;
         expect(conflict.type).toBe('conflict');
         expect(conflict.conflictInfo).toBeDefined();
-        expect(conflict.conflictInfo!.sourceInfo.size).toBe(100);
-        expect(conflict.conflictInfo!.destInfo.size).toBe(200);
+        // v0.2.2: conflictInfo is now required on SyncConflictAction
+        // so the non-null assertion is no longer needed.
+        expect(conflict.conflictInfo.sourceInfo.size).toBe(100);
+        expect(conflict.conflictInfo.destInfo.size).toBe(200);
       });
 
       it('should include both source and dest info in conflictInfo', () => {
@@ -341,7 +343,7 @@ describe('DiffCalculator', () => {
         const plan = calc.calculate(source, dest, jobType, strategy);
 
         expect(plan.conflicts).toHaveLength(1);
-        const info = plan.conflicts[0].conflictInfo!;
+        const info = plan.conflicts[0]!.conflictInfo;
         expect(info.sourceInfo.mtime).toBe(5000);
         expect(info.sourceInfo.size).toBe(300);
         expect(info.destInfo.mtime).toBe(6000);
