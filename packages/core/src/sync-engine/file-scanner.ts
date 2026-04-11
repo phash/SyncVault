@@ -3,6 +3,7 @@ import { stat, readdir, readFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { minimatch } from 'minimatch';
 import type { FileInfo, FileTree } from '../models/types.js';
+import { createConsoleLogger, type StructuredLogger } from '../logging/structured-logger.js';
 
 export type { FileInfo, FileTree };
 
@@ -13,6 +14,38 @@ export interface ScanOptions {
   maxSize?: number;
   includeHidden?: boolean;
   computeHash?: boolean;
+  /**
+   * STABILITY-C1 (v0.2.2): optional sink for per-entry scanner errors.
+   * When provided, the scanner calls `onError({ path, kind, message })`
+   * for each directory it cannot read, file it cannot stat, or file it
+   * cannot hash. The caller is responsible for routing these into the
+   * runs table and the /ws event stream so the user actually sees
+   * "14,782 of 15,000 files scanned, 218 skipped due to permissions"
+   * instead of a silent Success.
+   *
+   * If this callback is NOT provided, errors are still routed through
+   * the injected StructuredLogger (or a prefixed console logger as
+   * fallback) — never silently dropped.
+   */
+  onError?: (error: ScanError) => void;
+}
+
+/**
+ * Per-entry error surfaced by the file scanner.
+ *
+ * STABILITY-C1 (v0.2.2): pre-v0.2.2 these errors were swallowed into a
+ * single `console.warn` line with no structured metadata. Now they are
+ * both logged (via StructuredLogger) AND offered to the caller via
+ * `ScanOptions.onError`. The full "bubble up to runs table + WS event"
+ * wiring is tracked separately under the bigger stability follow-up.
+ */
+export interface ScanError {
+  /** Filesystem path of the entry that could not be processed. */
+  path: string;
+  /** Which scanner phase hit the error. */
+  kind: 'readdir' | 'stat' | 'hash';
+  /** Error message from the underlying `fs` call. */
+  message: string;
 }
 
 /**
@@ -21,6 +54,12 @@ export interface ScanOptions {
  * filtering, hidden-file control, and optional SHA-256 hashing.
  */
 export class FileScanner {
+  private readonly logger: StructuredLogger;
+
+  constructor(logger?: StructuredLogger) {
+    this.logger = logger ?? createConsoleLogger('file-scanner');
+  }
+
   /**
    * Scan `rootPath` and return a `FileTree` (Map of relativePath -> FileInfo).
    *
@@ -58,9 +97,17 @@ export class FileScanner {
     try {
       entries = await readdir(dir, { withFileTypes: true });
     } catch (err) {
-      // Permission denied or other read error — skip this directory.
+      // STABILITY-C1: permission denied or other read error. Must NOT be
+      // silently swallowed. Route through the structured logger and surface
+      // to the optional per-scan error callback so the caller can bubble
+      // the error to the runs table.
       const message = err instanceof Error ? err.message : String(err);
-      console.warn(`[FileScanner] Skipping directory "${dir}": ${message}`);
+      this.logger.warn('Skipping directory — cannot read', {
+        path: dir,
+        kind: 'readdir',
+        error: message,
+      });
+      options.onError?.({ path: dir, kind: 'readdir', message });
       return;
     }
 
@@ -101,8 +148,16 @@ export class FileScanner {
     try {
       fileStat = await stat(filePath);
     } catch (err) {
+      // STABILITY-C1: file exists in readdir() but we can't stat it —
+      // likely permission-denied or the file was removed between the
+      // readdir and the stat. Log structured and surface to the callback.
       const message = err instanceof Error ? err.message : String(err);
-      console.warn(`[FileScanner] Skipping file "${filePath}": ${message}`);
+      this.logger.warn('Skipping file — cannot stat', {
+        path: filePath,
+        kind: 'stat',
+        error: message,
+      });
+      options.onError?.({ path: filePath, kind: 'stat', message });
       return;
     }
 
@@ -123,8 +178,16 @@ export class FileScanner {
       try {
         info.hash = await this.computeFileHash(filePath);
       } catch (err) {
+        // STABILITY-C1: hash computation failed. The file IS still added
+        // to the result map (without a hash) — this is a degraded-mode
+        // behaviour for backup-verification, not a skip. Log + surface.
         const message = err instanceof Error ? err.message : String(err);
-        console.warn(`[FileScanner] Could not hash "${filePath}": ${message}`);
+        this.logger.warn('Hash computation failed — file added without hash', {
+          path: filePath,
+          kind: 'hash',
+          error: message,
+        });
+        options.onError?.({ path: filePath, kind: 'hash', message });
       }
     }
 

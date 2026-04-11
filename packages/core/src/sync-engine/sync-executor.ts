@@ -93,7 +93,35 @@ export class SyncExecutor extends EventEmitter {
             await this.backupIfExists(writePath, relPath, runId);
           }
           await mkdir(dirname(writePath), { recursive: true });
-          await copyFile(readPath, writePath);
+
+          // STABILITY-C2 (v0.2.2): atomic temp-file + rename.
+          // Writing directly to `writePath` with `copyFile` left a half-
+          // file with a fresh mtime if the process was killed mid-copy
+          // (crash, OOM, power loss, SIGKILL during stop()). On the next
+          // sync-two run with newer-wins the half-file was "newer" than
+          // both sides and silently reverse-overwrote the good source —
+          // a covert data-loss vector for a backup tool.
+          //
+          // Fix: copy to `writePath + .svtmp-<runId>` first, then
+          // `rename()` into place. Both fs.copyFile + fs.rename are
+          // atomic per-file on POSIX; rename is also atomic on NTFS
+          // same-volume (MoveFileExW). If rename crosses a filesystem
+          // boundary (rare for normal backup targets) rename falls
+          // back to copy+unlink which is not atomic — but the user
+          // still sees either the old file or the complete new file,
+          // never a truncated tail.
+          const tmpPath = `${writePath}.svtmp-${runId}`;
+          try {
+            await copyFile(readPath, tmpPath);
+            await rename(tmpPath, writePath);
+          } catch (copyErr) {
+            // Best-effort cleanup of the temp file. If this fails too we
+            // accept the orphan — a stray .svtmp-<runId> file is visible
+            // to the user in the next run's scanner output, which is
+            // strictly better than a half-file at the real destination.
+            await rm(tmpPath, { force: true }).catch(() => undefined);
+            throw copyErr;
+          }
         }
 
         filesCopied++;

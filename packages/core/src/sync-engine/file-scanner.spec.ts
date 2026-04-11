@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { mkdtemp, rm, mkdir, writeFile, chmod } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { FileScanner } from './file-scanner.js';
+import { FileScanner, type ScanError } from './file-scanner.js';
+import type { StructuredLogger } from '../logging/structured-logger.js';
 
 describe('FileScanner', () => {
   let scanner: FileScanner;
@@ -196,17 +197,17 @@ describe('FileScanner', () => {
   });
 
   it('should throw an error for a non-existent directory', async () => {
-    await expect(
-      scanner.scan(join(tempDir, 'does-not-exist')),
-    ).rejects.toThrow('Root path does not exist');
+    await expect(scanner.scan(join(tempDir, 'does-not-exist'))).rejects.toThrow(
+      'Root path does not exist',
+    );
   });
 
   it('should throw an error when root path is a file, not a directory', async () => {
     await createFile('not-a-dir.txt', 'content');
 
-    await expect(
-      scanner.scan(join(tempDir, 'not-a-dir.txt')),
-    ).rejects.toThrow('Root path is not a directory');
+    await expect(scanner.scan(join(tempDir, 'not-a-dir.txt'))).rejects.toThrow(
+      'Root path is not a directory',
+    );
   });
 
   it('should use forward slashes in relative paths on all platforms', async () => {
@@ -246,5 +247,158 @@ describe('FileScanner', () => {
 
     expect(tree.size).toBe(1);
     expect(tree.has('medium.txt')).toBe(true);
+  });
+
+  // ---------------------------------------------------------------------------
+  // STABILITY-C1: scanner errors are no longer silently swallowed
+  // ---------------------------------------------------------------------------
+  // Before v0.2.2, `readdir` / `stat` / hash errors were emitted as a single
+  // `console.warn` line with no structured metadata and no way for the
+  // caller to see them. A backup source with a permission-denied subtree
+  // completed as Success with a falsely-low filesScanned count — silent
+  // subset data loss.
+  //
+  // The fix: route errors through a StructuredLogger (the CODE-C2 pattern
+  // used elsewhere in core) AND through an optional `onError` callback so
+  // the sync engine service can bubble them into the runs table.
+  // ---------------------------------------------------------------------------
+
+  describe('STABILITY-C1 — error reporting', () => {
+    function makeFakeLogger(): StructuredLogger & { calls: Array<[string, unknown]> } {
+      const calls: Array<[string, unknown]> = [];
+      return {
+        calls,
+        debug(msg, ctx) {
+          calls.push(['debug', { msg, ctx }]);
+        },
+        info(msg, ctx) {
+          calls.push(['info', { msg, ctx }]);
+        },
+        warn(msg, ctx) {
+          calls.push(['warn', { msg, ctx }]);
+        },
+        error(msg, ctx) {
+          calls.push(['error', { msg, ctx }]);
+        },
+      };
+    }
+
+    it('routes readdir errors through the injected StructuredLogger (not console)', async () => {
+      // Create an unreadable subdirectory. `chmod 000` on Linux/macOS
+      // makes readdir throw EACCES. Windows cannot do this with chmod
+      // alone so skip there.
+      if (process.platform === 'win32') return;
+
+      const denied = join(tempDir, 'denied');
+      await mkdir(denied);
+      await createFile('ok/file.txt', 'readable');
+      await chmod(denied, 0o000);
+
+      try {
+        const logger = makeFakeLogger();
+        const errors: ScanError[] = [];
+        const s = new FileScanner(logger);
+
+        const tree = await s.scan(tempDir, {
+          onError: (e) => errors.push(e),
+        });
+
+        // The readable file must still be in the tree
+        expect(tree.has('ok/file.txt')).toBe(true);
+
+        // The denied dir must have surfaced at least one warn via logger
+        const warnCalls = logger.calls.filter((c) => c[0] === 'warn');
+        expect(warnCalls.length).toBeGreaterThan(0);
+
+        // The onError callback must have been invoked with kind='readdir'
+        const readdirErrors = errors.filter((e) => e.kind === 'readdir');
+        expect(readdirErrors.length).toBeGreaterThan(0);
+        expect(readdirErrors[0]?.path).toContain('denied');
+        expect(readdirErrors[0]?.message).toBeDefined();
+      } finally {
+        // Restore permissions so rm(tempDir, { recursive: true }) works
+        await chmod(denied, 0o755).catch(() => undefined);
+      }
+    });
+
+    it('invokes onError for EVERY unreadable directory (not just the first)', async () => {
+      if (process.platform === 'win32') return;
+
+      const a = join(tempDir, 'a');
+      const b = join(tempDir, 'b');
+      await mkdir(a);
+      await mkdir(b);
+      await chmod(a, 0o000);
+      await chmod(b, 0o000);
+
+      try {
+        const errors: ScanError[] = [];
+        await scanner.scan(tempDir, { onError: (e) => errors.push(e) });
+
+        const readdirErrors = errors.filter((e) => e.kind === 'readdir');
+        expect(readdirErrors.length).toBe(2);
+        expect(readdirErrors.map((e) => e.path).sort()).toEqual([a, b].sort());
+      } finally {
+        await chmod(a, 0o755).catch(() => undefined);
+        await chmod(b, 0o755).catch(() => undefined);
+      }
+    });
+
+    it('routes error through logger even when no onError callback is provided', async () => {
+      if (process.platform === 'win32') return;
+
+      const denied = join(tempDir, 'denied');
+      await mkdir(denied);
+      await chmod(denied, 0o000);
+
+      try {
+        const logger = makeFakeLogger();
+        const s = new FileScanner(logger);
+
+        await s.scan(tempDir); // no onError — logger is the only sink
+
+        const warnCalls = logger.calls.filter((c) => c[0] === 'warn');
+        expect(warnCalls.length).toBeGreaterThan(0);
+      } finally {
+        await chmod(denied, 0o755).catch(() => undefined);
+      }
+    });
+
+    it('does not call onError when the scan succeeds', async () => {
+      await createFile('a.txt', 'hello');
+      await createFile('b.txt', 'world');
+
+      const errors: ScanError[] = [];
+      await scanner.scan(tempDir, { onError: (e) => errors.push(e) });
+
+      expect(errors).toEqual([]);
+    });
+
+    it('continues scanning after an error is encountered', async () => {
+      if (process.platform === 'win32') return;
+
+      const denied = join(tempDir, 'denied');
+      await mkdir(denied);
+      await chmod(denied, 0o000);
+
+      // Also create readable files alongside the unreadable dir
+      await createFile('ok-a.txt', 'a');
+      await createFile('ok-b.txt', 'b');
+      await createFile('sub/ok-c.txt', 'c');
+
+      try {
+        const errors: ScanError[] = [];
+        const tree = await scanner.scan(tempDir, { onError: (e) => errors.push(e) });
+
+        // Readable files must all be present despite the error
+        expect(tree.has('ok-a.txt')).toBe(true);
+        expect(tree.has('ok-b.txt')).toBe(true);
+        expect(tree.has('sub/ok-c.txt')).toBe(true);
+        // The error must have been reported
+        expect(errors.length).toBeGreaterThan(0);
+      } finally {
+        await chmod(denied, 0o755).catch(() => undefined);
+      }
+    });
   });
 });
