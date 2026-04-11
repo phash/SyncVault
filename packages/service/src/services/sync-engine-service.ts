@@ -72,13 +72,16 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   private workflowWatchers: Map<string, FSWatcher[]>;
   private repos: Repositories;
   private stopped: boolean = false;
+  private undoDir: string | undefined;
 
   constructor(
     repos: Repositories,
     private app: FastifyInstance,
+    options: { undoDir?: string } = {},
   ) {
     super();
     this.repos = repos;
+    this.undoDir = options.undoDir;
     this.scheduler = new JobScheduler();
     this.scanner = new FileScanner();
     this.diffCalc = new DiffCalculator();
@@ -616,11 +619,53 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       }
 
       // Execute the plan
-      const executor = new SyncExecutor({ dryRun: false });
+      // STABILITY-H3 (v0.2.3): pass undoDir so the executor actually
+      // writes undo backups before overwrites/deletes. Set to undefined
+      // when no undoDir is configured — the executor skips the backup
+      // step entirely (preserves the pre-v0.2.3 behaviour for callers
+      // that haven't migrated yet).
+      const executor = new SyncExecutor({ dryRun: false, undoDir: this.undoDir });
 
       executor.on('progress', (progress: SyncProgress) => {
         this.emit('job:progress', progress);
       });
+
+      // STABILITY-H3 / ENGINE-B2 (v0.2.3): persist undo backups into the
+      // undo_items table so the Undo page UI can list + restore them.
+      // Before v0.2.3 the executor wrote the backup file to disk but
+      // nothing ever inserted the row — the Undo page was a no-op.
+      executor.on(
+        'undo-backup-created',
+        (event: {
+          runId: string;
+          originalPath: string;
+          backupPath: string;
+          action: 'overwrite' | 'delete';
+          size: number;
+        }) => {
+          try {
+            this.repos.undo.create({
+              runId: event.runId,
+              originalPath: event.originalPath,
+              backupPath: event.backupPath,
+              action: event.action,
+              size: event.size,
+              // Default retention: 30 days. The UI will later allow users to
+              // override via settings, but for v0.2.3 a fixed 30-day window
+              // matches the original konzept.md spec (§2.5).
+              expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
+            });
+          } catch (err) {
+            // Swallowing the error here is intentional: a failed undo insert
+            // must NOT abort the sync run. The backup file is still on disk
+            // and can be recovered manually if needed.
+            this.app.log.warn(
+              { err, runId: event.runId, originalPath: event.originalPath },
+              'Failed to persist undo_items row',
+            );
+          }
+        },
+      );
 
       // fileLogBuffer + flushFileLogBuffer are declared at function scope
       // above for STABILITY-H4 (catch-block access).
@@ -848,11 +893,40 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         timestamp: Date.now(),
       });
 
-      const executor = new SyncExecutor({ dryRun: false });
+      // STABILITY-H3 (v0.2.3): same undoDir wiring + undo-backup listener
+      // as executeSync. Resume keeps the same undo semantics.
+      const executor = new SyncExecutor({ dryRun: false, undoDir: this.undoDir });
 
       executor.on('progress', (progress: SyncProgress) => {
         this.emit('job:progress', progress);
       });
+
+      executor.on(
+        'undo-backup-created',
+        (event: {
+          runId: string;
+          originalPath: string;
+          backupPath: string;
+          action: 'overwrite' | 'delete';
+          size: number;
+        }) => {
+          try {
+            this.repos.undo.create({
+              runId: event.runId,
+              originalPath: event.originalPath,
+              backupPath: event.backupPath,
+              action: event.action,
+              size: event.size,
+              expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
+            });
+          } catch (err) {
+            this.app.log.warn(
+              { err, runId: event.runId, originalPath: event.originalPath },
+              'Failed to persist undo_items row (resume)',
+            );
+          }
+        },
+      );
 
       // fileLogBuffer + flushFileLogBuffer are at function scope above
       // (STABILITY-H4).

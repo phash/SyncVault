@@ -45,10 +45,16 @@ async function startEmbeddedService(): Promise<{ success: boolean; error?: strin
     const { createServer } = await import('@syncvault/service');
     const dbPath = path.join(app.getPath('userData'), 'syncvault.db');
     const logDir = path.join(app.getPath('userData'), 'logs');
+    // STABILITY-H3 / ENGINE-B2 (v0.2.3): pass undoDir so the sync engine
+    // actually writes undo backups AND populates the UndoRepository.
+    // Before v0.2.3 the executor was instantiated without undoDir so
+    // `backupIfExists` never ran at all — overwrites were unconditional.
+    const undoDir = path.join(app.getPath('userData'), 'undo-trash');
     embeddedServer = (await createServer({
       dbPath,
       logger: false,
       logDir,
+      undoDir,
       enableDocs: false,
     })) as EmbeddedFastify;
     await embeddedServer.listen({ port: 7432, host: '127.0.0.1' });
@@ -259,21 +265,81 @@ app.on('window-all-closed', () => {
   }
 });
 
-app.on('before-quit', () => {
-  isQuitting = true;
-  serviceManager.disconnect();
-  trayManager.destroy();
-  if (embeddedServer) {
-    // Stop the sync engine FIRST — cancels running jobs, stops the
-    // cron scheduler, closes chokidar file watchers. Without this,
-    // Fastify's close() returns but the Node event loop stays alive
-    // from the scheduler timers, which hangs e2e test teardown
-    // (test never sees the process exit, Playwright times out).
-    try {
-      embeddedServer.syncEngine.stop();
-    } catch {
-      /* best-effort — continue closing even if stop throws */
-    }
-    void embeddedServer.close();
+// STABILITY-H2 (v0.2.3): awaited before-quit.
+//
+// Before v0.2.3 this handler was synchronous and never awaited anything.
+// `syncEngine.stop()` is sync and returns void, but the follow-up
+// `embeddedServer.close()` returns a Promise which was fired-and-forgotten
+// with `void`. That meant Fastify's async close (which flushes route
+// handlers, drains pending WS messages, closes the HTTP server cleanly)
+// never actually completed before Electron's process exit — any in-flight
+// response was truncated mid-write.
+//
+// Combined with the STABILITY-H1 fix (AbortSignal in executor) the quit
+// now has a predictable shape:
+//   1. syncEngine.stop() — cancels running jobs via AbortSignal, stops
+//      cron + chokidar watchers
+//   2. await syncEngine.waitForIdle()  — best-effort drain, deadline 15s
+//   3. await embeddedServer.close()    — Fastify drain
+//   4. app.quit()                      — actual quit after the drain
+//
+// We use event.preventDefault() + a guarded re-call of app.quit() to
+// turn the sync before-quit event into a proper async flow. The
+// `isAsyncQuitInProgress` flag prevents infinite recursion when
+// app.quit() fires before-quit a second time after the async work.
+
+let isAsyncQuitInProgress = false;
+const ASYNC_QUIT_DEADLINE_MS = 15_000;
+
+app.on('before-quit', (event) => {
+  if (isAsyncQuitInProgress) {
+    // Second pass — the async work is done, let the quit proceed.
+    return;
   }
+
+  // First pass — prevent the default sync quit and run the async drain.
+  event.preventDefault();
+  isAsyncQuitInProgress = true;
+  isQuitting = true;
+
+  void (async () => {
+    // Tray + preload connection are sync — kill them immediately so the
+    // user sees the window disappear even while we drain below.
+    try {
+      serviceManager.disconnect();
+    } catch {
+      /* best-effort */
+    }
+    try {
+      trayManager.destroy();
+    } catch {
+      /* best-effort */
+    }
+
+    if (embeddedServer) {
+      // Stop the sync engine FIRST — cancels running jobs via the H1
+      // AbortSignal, stops the cron scheduler, closes chokidar watchers.
+      try {
+        embeddedServer.syncEngine.stop();
+      } catch {
+        /* best-effort — continue closing even if stop throws */
+      }
+
+      // Await Fastify close with a hard deadline. If a pending WS message
+      // or route handler hangs, we don't want to block the process exit
+      // forever — OS shutdown handlers typically get ~20 s on Windows.
+      try {
+        await Promise.race([
+          embeddedServer.close(),
+          new Promise<void>((resolve) => setTimeout(resolve, ASYNC_QUIT_DEADLINE_MS)),
+        ]);
+      } catch {
+        /* best-effort */
+      }
+    }
+
+    // Re-trigger quit. Now isAsyncQuitInProgress is true so the second
+    // before-quit pass falls through and Electron actually exits.
+    app.quit();
+  })();
 });

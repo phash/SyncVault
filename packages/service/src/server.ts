@@ -78,6 +78,19 @@ export interface ServerOptions {
   enableAuth?: boolean;
   logDir?: string;
   /**
+   * STABILITY-H3 / ENGINE-B2 (v0.2.3): absolute path where the sync engine
+   * writes undo backups before overwriting or deleting destination files.
+   * When set, the executor moves the original file into
+   * `<undoDir>/<runId>/<relativePath>` and emits `undo-backup-created`, and
+   * `SyncEngineService` persists the corresponding `undo_items` row so the
+   * Undo page UI actually works.
+   *
+   * When unset (the test default), backups are skipped entirely — existing
+   * unit tests that don't care about Undo keep passing. Production callers
+   * should always pass a path inside the user-data directory.
+   */
+  undoDir?: string;
+  /**
    * Enable Swagger/OpenAPI docs at `/docs`. Defaults to `true` in development
    * (NODE_ENV !== 'production') and `false` in production. Pass `false`
    * explicitly in the embedded Electron server to avoid loading the swagger
@@ -188,7 +201,9 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   }
 
   // Create sync engine service
-  const syncEngine = new SyncEngineService(repos, app);
+  // STABILITY-H3 (v0.2.3): pass undoDir through so the executor actually
+  // writes undo backups AND the UndoRepository gets populated.
+  const syncEngine = new SyncEngineService(repos, app, { undoDir: options?.undoDir });
   app.decorate('syncEngine', syncEngine);
 
   // Register auth plugin (optional, enabled by default)

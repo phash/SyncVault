@@ -108,7 +108,7 @@ export class SyncExecutor extends EventEmitter {
       try {
         if (!this.options.dryRun) {
           if (this.options.undoDir) {
-            await this.backupIfExists(writePath, relPath, runId);
+            await this.backupIfExists(writePath, relPath, runId, 'overwrite');
           }
           await mkdir(dirname(writePath), { recursive: true });
 
@@ -177,7 +177,7 @@ export class SyncExecutor extends EventEmitter {
         try {
           if (!this.options.dryRun) {
             if (this.options.undoDir) {
-              await this.backupIfExists(destPath, relPath, runId);
+              await this.backupIfExists(destPath, relPath, runId, 'delete');
             }
             await rm(destPath, { force: true });
           }
@@ -241,14 +241,25 @@ export class SyncExecutor extends EventEmitter {
   /**
    * If a file exists at `filePath`, move it into `undoDir/<runId>/relativePath`
    * as a backup so that the operation can be undone.
+   *
+   * STABILITY-H3 / ENGINE-B2 (v0.2.3): after a successful rename, the
+   * executor now emits an `undo-backup-created` event with the metadata
+   * the `UndoRepository` needs to persist the entry. Before v0.2.3 the
+   * backup was written to disk but never tracked in the DB, so the Undo
+   * page was effectively a no-op. The service now listens for this
+   * event and inserts an `undo_items` row. `action` is set by the
+   * caller (copy → 'overwrite', delete → 'delete').
    */
   private async backupIfExists(
     filePath: string,
     relativePath: string,
     runId: string,
+    action: 'overwrite' | 'delete',
   ): Promise<void> {
+    let size = 0;
     try {
-      await stat(filePath);
+      const fileStat = await stat(filePath);
+      size = fileStat.size;
     } catch {
       // File doesn't exist — nothing to back up.
       return;
@@ -257,6 +268,14 @@ export class SyncExecutor extends EventEmitter {
     const backupPath = join(this.options.undoDir!, runId, relativePath);
     await mkdir(dirname(backupPath), { recursive: true });
     await rename(filePath, backupPath);
+
+    this.emit('undo-backup-created', {
+      runId,
+      originalPath: filePath,
+      backupPath,
+      action,
+      size,
+    });
   }
 
   /** Emit a `progress` event. */

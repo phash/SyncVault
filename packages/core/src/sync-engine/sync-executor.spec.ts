@@ -803,6 +803,89 @@ describe('SyncExecutor', () => {
       expect(result.remainingPlan).toBeUndefined();
     });
 
+    it('undo-backup-created event fires with overwrite action on copy', async () => {
+      // STABILITY-H3 / ENGINE-B2 (v0.2.3): verify the executor emits the
+      // new `undo-backup-created` event with a correct payload. Before
+      // v0.2.3 the backup was written to disk but NOT surfaced via an
+      // event, so the service never knew to persist an undo_items row.
+      await createSourceFile('target.txt', 'new');
+      await createDestFile('target.txt', 'old-to-be-backed-up');
+
+      const plan: SyncPlan = {
+        toCopy: [makeCopyAction('target.txt', 3)],
+        toDelete: [],
+        toSkip: [],
+        conflicts: [],
+      };
+
+      const events: Array<{
+        runId: string;
+        originalPath: string;
+        backupPath: string;
+        action: string;
+        size: number;
+      }> = [];
+      const exec = new SyncExecutor({ undoDir });
+      exec.on('undo-backup-created', (e) => {
+        events.push(e as (typeof events)[number]);
+      });
+
+      await exec.execute(plan, sourceDir, destDir, 'run-undo-evt');
+
+      expect(events).toHaveLength(1);
+      expect(events[0]?.runId).toBe('run-undo-evt');
+      expect(events[0]?.action).toBe('overwrite');
+      expect(events[0]?.originalPath).toBe(join(destDir, 'target.txt'));
+      expect(events[0]?.backupPath).toBe(join(undoDir, 'run-undo-evt', 'target.txt'));
+      expect(events[0]?.size).toBe(Buffer.byteLength('old-to-be-backed-up'));
+    });
+
+    it('undo-backup-created event fires with delete action on delete', async () => {
+      await createDestFile('rm-me.txt', 'bye');
+
+      const plan: SyncPlan = {
+        toCopy: [],
+        toDelete: [makeDeleteAction('rm-me.txt', 3)],
+        toSkip: [],
+        conflicts: [],
+      };
+
+      const events: Array<{ action: string; originalPath: string; size: number }> = [];
+      const exec = new SyncExecutor({ undoDir });
+      exec.on('undo-backup-created', (e) => {
+        events.push(e as (typeof events)[number]);
+      });
+
+      await exec.execute(plan, sourceDir, destDir, 'run-undo-del-evt');
+
+      expect(events).toHaveLength(1);
+      expect(events[0]?.action).toBe('delete');
+      expect(events[0]?.originalPath).toBe(join(destDir, 'rm-me.txt'));
+      expect(events[0]?.size).toBe(3);
+    });
+
+    it('undo-backup-created event does NOT fire when undoDir is not set', async () => {
+      await createSourceFile('x.txt', 'new');
+      await createDestFile('x.txt', 'old');
+
+      const plan: SyncPlan = {
+        toCopy: [makeCopyAction('x.txt', 3)],
+        toDelete: [],
+        toSkip: [],
+        conflicts: [],
+      };
+
+      const events: unknown[] = [];
+      const exec = new SyncExecutor(); // no undoDir
+      exec.on('undo-backup-created', (e) => events.push(e));
+
+      await exec.execute(plan, sourceDir, destDir, 'run-no-undo-evt');
+
+      expect(events).toHaveLength(0);
+      // The overwrite still happens — just without the backup.
+      expect(await readFile(join(destDir, 'x.txt'), 'utf-8')).toBe('new');
+    });
+
     it('remains backwards-compatible when execute() is called with no signal', async () => {
       await createSourceFile('a.txt', 'hi');
       const plan: SyncPlan = {
