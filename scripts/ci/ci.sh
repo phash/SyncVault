@@ -35,6 +35,21 @@ info "pwd $(pwd)"
 
 run_step_fatal "Typecheck (tsc -b)" npm run typecheck
 run_step       "Lint (eslint)"      npm run lint
+
+# ── Native module ABI restore (v0.2.3) ──────────────────────────────────
+#
+# vitest runs under the host Node (ABI 141 on Node 25, 143 on Node 24)
+# but e2e.sh runs `@electron/rebuild` which compiles the native modules
+# for Electron's own Node (ABI 143 for Electron 40.8.5). If the host
+# Node != Electron Node, the post-e2e state leaves vitest unable to
+# open better-sqlite3.
+#
+# `npm rebuild` recompiles the bindings for the host Node. It's a no-op
+# when already aligned (~500 ms) and a full rebuild otherwise (~10-30 s).
+# Always run it before vitest so the CI loop is self-healing regardless
+# of what ran before.
+run_step "Native module ABI restore (npm rebuild)" bash -c 'npm rebuild better-sqlite3 keytar 2>&1 | tail -5'
+
 run_step       "Unit tests (vitest)" npm test
 
 if [[ -z "${CI_FAST:-}" ]]; then

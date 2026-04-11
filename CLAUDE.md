@@ -93,6 +93,38 @@ Electron launch on Linux and at startup on any platform that compiles
 electron-main to CJS. See `planung/audit-v0.1.9/phase-3-backlog.md`
 ENGINE-B1 / INFRA-L1 for the historical context.
 
+**Native module ABI mismatch (Electron 40.8.5 ships Node 24.14.0 / ABI 143).**
+If your host Node is a version with a different ABI (Node 25.x = ABI 141),
+`npm install` compiles `better-sqlite3` / `keytar` / `ssh2` against the
+HOST ABI and Electron refuses to load them with:
+
+```
+The module '…/better-sqlite3.node' was compiled against a different
+Node.js version using NODE_MODULE_VERSION 141. This version of Node.js
+requires NODE_MODULE_VERSION 143.
+```
+
+Fix: rebuild for Electron's ABI:
+
+```bash
+npm run rebuild:electron          # wrapper that runs @electron/rebuild
+# or equivalent:
+npx @electron/rebuild -f --version 40.8.5
+```
+
+Reverse direction (e.g. you rebuilt for Electron and now vitest fails):
+
+```bash
+npm rebuild better-sqlite3 keytar
+```
+
+`npm run ci:local:ci` has an `npm rebuild` pre-step so the vitest leg
+self-heals. `npm run ci:local:e2e` has an `@electron/rebuild` pre-step
+so the Playwright leg self-heals. But the TRAILING state of whichever
+script ran last determines what your dev session sees. If your manual
+`npm run dev` fails with the ABI error above, the last local command
+was likely a vitest run — just re-run `npm run rebuild:electron`.
+
 **`--legacy-peer-deps` is required** for `npm install` because Storybook 8.6.14/8.6.18
 have a devDep peer conflict. Production code is unaffected. See
 `planung/audit-v0.1.9/INSTALL-NOTES.md`.
