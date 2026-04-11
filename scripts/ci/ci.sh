@@ -36,21 +36,33 @@ info "pwd $(pwd)"
 run_step_fatal "Typecheck (tsc -b)" npm run typecheck
 run_step       "Lint (eslint)"      npm run lint
 
-# ── Native module ABI restore (v0.2.3) ──────────────────────────────────
+# ── Native module ABI management (v0.2.3) ───────────────────────────────
 #
-# vitest runs under the host Node (ABI 141 on Node 25, 143 on Node 24)
-# but e2e.sh runs `@electron/rebuild` which compiles the native modules
-# for Electron's own Node (ABI 143 for Electron 40.8.5). If the host
-# Node != Electron Node, the post-e2e state leaves vitest unable to
-# open better-sqlite3.
+# Electron 40.8.5 ships Node 24.14.0 (ABI 143). Host Node 25.x = ABI 141.
+# vitest runs under the host Node, Electron (dev + e2e) runs under its
+# own Node. A single compiled binary can only match ONE of the two ABIs,
+# so we have to switch contexts around the vitest step.
 #
-# `npm rebuild` recompiles the bindings for the host Node. It's a no-op
-# when already aligned (~500 ms) and a full rebuild otherwise (~10-30 s).
-# Always run it before vitest so the CI loop is self-healing regardless
-# of what ran before.
-run_step "Native module ABI restore (npm rebuild)" bash -c 'npm rebuild better-sqlite3 keytar 2>&1 | tail -5'
+# Strategy:
+#   1. BEFORE vitest: `npm rebuild` → host Node ABI → vitest passes
+#   2. AFTER vitest:  `@electron/rebuild` → Electron ABI
+#
+# The trailing state of ci.sh is ALWAYS Electron ABI, which means:
+#   - `npm run dev` (after ci.sh) works out of the box
+#   - `npm run ci:local:e2e` (after ci.sh) works without a rebuild
+#   - A subsequent vitest run will again flip back to host Node ABI,
+#     then flip back to Electron — fully self-healing.
+#
+# Users who manually launch SyncVault in the middle of a CI run will
+# see the ABI error only if their launch lands between step (1) and
+# step (2). That window is ~30 s; acceptable.
+run_step "Native module ABI → host Node (for vitest)" bash -c 'npm rebuild better-sqlite3 keytar 2>&1 | tail -3'
 
 run_step       "Unit tests (vitest)" npm test
+
+# Switch back to Electron ABI so subsequent e2e runs + dev sessions work.
+# Cheap (~2 s) when already aligned.
+run_step "Native module ABI → Electron (post-vitest restore)" bash -c 'npx @electron/rebuild -f --version 40.8.5 2>&1 | tail -3'
 
 if [[ -z "${CI_FAST:-}" ]]; then
   run_step "Build workspaces" npm run build
