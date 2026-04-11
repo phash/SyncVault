@@ -493,10 +493,34 @@ Headline numbers:
   `.disabled.yml` or add an `if: false` guard so the intent is
   auditable from `git diff`. See review-findings.md.
 - **TEST-GAP-1..7** — Seven test-suite gaps identified in the v0.2.1
-  closing review (non-local adapter e2e, partial-write, `.strict()`
-  negative test, auth-default test, reverse+encryption, concurrent
-  runs, filesystem corner cases). Full list with fix-priority order
-  in [`planung/audit-v0.2.1/review-findings.md`](planung/audit-v0.2.1/review-findings.md).
+  closing review. TEST-GAP-3 and TEST-GAP-4 are fixed in v0.2.2
+  (workflow `.strict()` negative tests + `createServer` auth-default
+  assertion). TEST-GAP-1, 2, 5, 6, 7 remain open for v0.2.3+.
+- **STABILITY-H1** — `SyncExecutor.execute` has no `AbortSignal`.
+  `cancelJob` marks the run Cancelled in the DB but the for-loop
+  over `plan.toCopy` runs to completion, so cancel takes as long
+  as the run for large plans. Also breaks shutdown guarantees.
+- **STABILITY-H2** — `before-quit` in `electron-main.ts:262-278`
+  does not await. `syncEngine.stop()` is sync + returns void;
+  `embeddedServer.close()` is unawaited. In-flight `copyFile`
+  promises do not drain — combined with the now-fixed STABILITY-C2,
+  this is less dangerous but still leaves orphan run-id rows on
+  abrupt shutdown.
+- **STABILITY-H3** — `SyncEngineService` instantiates
+  `new SyncExecutor({ dryRun: false })` WITHOUT `undoDir`
+  (`sync-engine-service.ts:592, :804`). Undo backups are never
+  written to disk at all, not just absent from the DB. Wider than
+  the previously-tracked ENGINE-B2. Fix before Undo is advertised.
+- **STABILITY-H4** — 100-entry `fileLogBuffer` in
+  `sync-engine-service.ts` is not flushed on `signal.aborted`,
+  exception catch, or pause. Up to 99 completed file-copy log
+  entries silently disappear per cancelled/failed run.
+- **STABILITY-M1..M6 / L1..L5** — medium + low stability concerns
+  (error-code propagation, mtime equality on floats, VSS exported
+  but never called, chokidar debounce race, wallclock timestamps,
+  unbounded RAM tree, AI migration race). Full list in
+  [`planung/audit-v0.2.1/review-findings.md`](planung/audit-v0.2.1/review-findings.md).
+  These are all pre-existing and tracked for v0.2.3+.
 - Phase 3 backlog items for v0.3.0+ (see `phase-3-backlog.md`) —
   SEC-M1 sandbox retest, SEC-M3 Argon2id, SEC-L09 ed25519 peer
   identity, TEST-T2 fuzzing, PERF-A1/A2 HTTP / IPC refactor

@@ -445,11 +445,125 @@ findings and confirmed all remain closed in v0.2.1:
 
 ---
 
-## Stability review
+## Stability review (folded in after agent completed)
 
-_Status at time of writing: the stability review agent was still
-running. Its findings will be folded in as a diff to this document
-when complete._
+The stability-review agent ran to completion and produced a 9.6 KB
+report identifying 2 CRITICAL silent-failure modes, 4 HIGH concerns,
+6 MEDIUM concerns, and 5 LOW / observability gaps. The two CRITICAL
+items were fixed in the same session as the rest of the v0.2.2
+work; the HIGH / MEDIUM / LOW items are tracked below for v0.2.3+.
+
+### CRITICAL — STABILITY-C1: File-scanner silently drops unreadable files/dirs
+
+**Status: FIXED in v0.2.2 (commit `1229a25`)**
+
+**Files:** `packages/core/src/sync-engine/file-scanner.ts:60-65`, `:102-107`, `:125-128`
+
+Pre-v0.2.2 the scanner caught `readdir` / `stat` / hash errors with a
+single `console.warn` line carrying no structured metadata, no runs-
+table entry, no event emission. A backup source with a permission-
+denied subtree or a transient lock completed with status `Success` and
+a `filesScanned` count lower than reality. Silent subset data loss.
+
+**Fix (v0.2.2):**
+
+- `FileScanner` now accepts an optional `StructuredLogger` via
+  constructor (CODE-C2 pattern). Defaults to a prefixed console
+  logger so existing callers keep working.
+- All three `console.warn` sites route through `this.logger.warn(...)`
+  with structured `{ path, kind, error }` metadata.
+- New `ScanOptions.onError` callback gets called with a structured
+  `ScanError` for each unreadable entry, so the sync engine can
+  surface the error to the runs table in a follow-up wiring step.
+- 5 new STABILITY-C1 tests in `file-scanner.spec.ts` lock the
+  behaviour in: logger routing, onError invocation per unreadable
+  dir, logger-only fallback, no false positives on clean scans,
+  continue-past-error behaviour.
+
+### CRITICAL — STABILITY-C2: No temp-file+rename means partial writes silently become "newer"
+
+**Status: FIXED in v0.2.2 (commit `1229a25`)**
+
+**Files:** `packages/core/src/sync-engine/sync-executor.ts:95-96`
+
+Pre-v0.2.2 the executor called `copyFile(readPath, writePath)` directly
+into the destination. If the process was killed mid-copy (crash, OOM,
+SIGKILL during stop(), power loss), the destination had a half-file
+whose mtime was AFTER both the source and the previous destination
+mtime. On the next `sync-two` run with `newer-wins`, the diff
+calculator saw the half-file as the newer side and the ENGINE-B1
+reverse-copy path then overwrote the good source with the half-file.
+**Silent reverse-overwrite of good source data on the next sync.**
+
+**Fix (v0.2.2):**
+
+Copy to `writePath + .svtmp-<runId>` first, then `rename()` into
+place. Both `fs.copyFile` + `fs.rename` are atomic per-file on POSIX;
+`rename` is also atomic on NTFS same-volume (MoveFileExW). Cross-
+filesystem rename falls back to copy+unlink — not fully atomic but
+the user still sees either the old file or the complete new file,
+never a truncated tail with a fresh mtime.
+
+Temp-file cleanup on copy failure is best-effort (`rm().catch(…)`);
+a stray `.svtmp-<runId>` is strictly better than a half-file at the
+real destination.
+
+### HIGH stability concerns — tracked for v0.2.3+
+
+| ID  | File                                                    | Summary                                                                                                                                                                                                                                         |
+| --- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| H1  | `sync-executor.ts` / `sync-engine-service.ts:149, :340` | `cancelJob` can't interrupt an in-flight plan — no `AbortSignal` in executor, for-loop runs to completion. For a 10k-file plan cancel takes as long as the run. Also breaks shutdown guarantees.                                                |
+| H2  | `packages/app/src/main/electron-main.ts:262-278`        | `before-quit` does not await. `syncEngine.stop()` is sync + returns void; `embeddedServer.close()` is unawaited. In-flight `copyFile` promises don't drain.                                                                                     |
+| H3  | `sync-engine-service.ts:592, :804`                      | `SyncExecutor` instantiated WITHOUT `undoDir`, so `backupIfExists` never runs at all. Overwrites are unconditional. Wider than ENGINE-B2 — that one said "UndoRepository never populated"; this says "Undo backups also never written to disk". |
+| H4  | `sync-engine-service.ts:634, :722, :844, :939`          | 100-entry `fileLogBuffer` flushed every 100 entries, but NOT flushed on `signal.aborted`, exception catch, or pause. Up to 99 completed per-file log entries silently disappear per cancelled/failed run.                                       |
+
+### MEDIUM stability concerns — tracked for v0.2.3+
+
+| ID  | Topic                                                                                                                                                                                            |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| M1  | EBUSY / ENOSPC / EACCES are all stringified to one error message — no error-code propagation to runs. ENOSPC retried per-file when it will fail the whole plan; EBUSY not retried at all.        |
+| M2  | `mkdir(recursive) + copyFile` leaves empty intermediate dirs on the destination if the copy fails (cosmetic slowdown only).                                                                      |
+| M3  | `diff-calculator.ts:66` uses `a.mtime === b.mtime` on ms-precision floats. Cross-FS backup (NTFS→FAT32) rarely matches exactly → every run re-copies every file. No tolerance window.            |
+| M4  | `newer-wins` with equal mtimes silently biases to source (`>=`). Two writes in the same FS second → source wins, discards dest.                                                                  |
+| M5  | **`vss-provider.ts` is exported but never called** by `sync-engine-service` or `sync-executor`. Open-file backup is advertised as a feature but files locked by another process fail with EBUSY. |
+| M6  | `chokidar` watcher uses default `atomic` setting — VSCode save (write tmp → rename) can trigger both `unlink` and `add` within 100 ms, racing the debounce window.                               |
+
+### LOW / observability gaps — tracked for v0.2.3+
+
+- **L1** — Run `startedAt` / `finishedAt` use `Date.now()` wallclock.
+  Clock-backward (NTP skew, VM resume) can produce `finishedAt < startedAt`.
+- **L2** — `markAsFinished` + `logs.create` are not in a transaction.
+  Crash between the two leaves a run marked Success with no final
+  summary log.
+- **L3** — `LocalFsAdapter.list` swallows entry-disappeared errors
+  with an empty catch block. No counter/emission — a racy tree is
+  invisible.
+- **L4** — Scanner builds full `FileTree` in RAM via
+  `Promise.all(tasks)` on every subdir. 1 M files = 1 M `FileInfo`
+  objects held live. Unbounded memory pressure during large backups.
+- **L5** — AI key migration is fire-and-forget
+  (`.catch(...)`). `buildProviderConfig` reads from keytar only, so
+  requests that hit AI routes during the first ~100 ms of server
+  uptime see `null` keys.
+
+### Confirmed good patterns (stability review)
+
+- AES-GCM IV uniqueness: `crypto-provider.ts:54-55` generates a fresh
+  `randomBytes(12)` per `encrypt` call. No deterministic derivation,
+  no counter, no reuse risk.
+- Pause → `remainingPlan` → resume is correctly persisted via
+  `markAsPaused(run.id, JSON.stringify(remainingPlan))` and
+  `findLatestByJobIdAndStatus` avoids the stale-skipped-run masking.
+- ENGINE-B1 reverse path fully mirrors the forward path — same
+  try/catch, same event emission, same error bucket.
+- Log batch insert uses `db.transaction(() => { ... })()` — atomic
+  per flush.
+- VSS provider, where it IS called, uses try/finally to guarantee
+  `deleteShadowCopy` — GC is correct in isolation.
+- Duplicate-run silent skip creates a Skipped run row for audit — the
+  cron clock-backward case is covered.
+- `LocalFsAdapter` defense-in-depth path policy via `checkPath` on
+  every method.
 
 ---
 
