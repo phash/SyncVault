@@ -27,6 +27,17 @@ import { findScheduleTrigger } from '../utils/trigger-utils.js';
 // Helpers
 // ---------------------------------------------------------------------------
 
+/** Human-readable byte count — matches the pattern used in LogsPage and
+ *  RunSummary. Kept local per codebase convention (no shared formatter
+ *  module, three components currently duplicate this). */
+function formatBytes(bytes: number): string {
+  if (bytes === 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(1024));
+  const val = bytes / Math.pow(1024, i);
+  return `${val.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
 function statusLabel(status: RunStatus): { text: string; className: string } {
   switch (status) {
     case RunStatus.Running:
@@ -288,12 +299,19 @@ export function DashboardPage(): React.JSX.Element {
               const run = runs.find((r) => r.id === progress.runId);
               const job = run ? jobs.find((j) => j.id === run.jobId) : undefined;
               const name = job?.name ?? t('common.unknown');
+              // v0.3.0: use bytesTotal (planned total) for the denominator
+              // instead of filesTotal so the percentage reflects data copied,
+              // not file count — a single large file won't tank the bar.
               const pct =
-                progress.filesTotal > 0
-                  ? Math.round((progress.filesCopied / progress.filesTotal) * 100)
-                  : 0;
-              const bytesMb = (progress.bytesCopied / (1024 * 1024)).toFixed(1);
-              const totalMb = (progress.bytesTotal / (1024 * 1024)).toFixed(1);
+                progress.bytesTotal > 0
+                  ? Math.round((progress.bytesCopied / progress.bytesTotal) * 100)
+                  : progress.filesTotal > 0
+                    ? Math.round((progress.filesCopied / progress.filesTotal) * 100)
+                    : 0;
+              const copiedHuman = formatBytes(progress.bytesCopied);
+              const totalHuman = formatBytes(progress.bytesTotal);
+              const speedHuman =
+                progress.bytesPerSecond > 0 ? `${formatBytes(progress.bytesPerSecond)}/s` : '—';
               return (
                 <li key={progress.runId} className="sv-running-job">
                   <div className="sv-running-job__header">
@@ -314,8 +332,15 @@ export function DashboardPage(): React.JSX.Element {
                     <span className="sv-running-job__files">
                       {progress.filesCopied} / {progress.filesTotal} {t('dashboard.runningFiles')}
                     </span>
+                    <span
+                      className="sv-running-job__speed"
+                      aria-label={t('dashboard.runningSpeed')}
+                      title={t('dashboard.runningSpeed')}
+                    >
+                      {speedHuman}
+                    </span>
                     <span className="sv-running-job__bytes">
-                      {bytesMb} / {totalMb} MB
+                      {copiedHuman} / {totalHuman}
                     </span>
                   </div>
                   {progress.currentFile && (

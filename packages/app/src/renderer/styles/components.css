@@ -1386,6 +1386,32 @@
 
 .sv-section-card--running {
   border-color: var(--sv-accent);
+  /* v0.3.0: pulsing border-glow so the running-jobs card is immediately
+     visible as "live". Uses box-shadow rather than border thickness so
+     the surrounding layout doesn't reflow on each pulse. */
+  animation: sv-glow-running 2.4s ease-in-out infinite;
+}
+
+@keyframes sv-glow-running {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(74, 158, 255, 0);
+  }
+  50% {
+    box-shadow: 0 0 14px 2px rgba(74, 158, 255, 0.35);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sv-section-card--running {
+    animation: none;
+  }
+  .sv-running-job__bar-fill {
+    animation: none;
+  }
+  .sv-job-card--live .sv-job-card__status--running {
+    animation: none;
+  }
 }
 
 .sv-running-jobs {
@@ -1460,6 +1486,14 @@
 .sv-running-job__bytes {
   color: var(--sv-text-secondary);
   font-size: var(--sv-font-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.sv-running-job__speed {
+  color: var(--sv-accent);
+  font-weight: 500;
+  font-size: var(--sv-font-sm);
+  font-variant-numeric: tabular-nums;
 }
 
 .sv-running-job__current {
@@ -4302,6 +4336,37 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 .sv-job-card__body > * + * {
   margin-top: var(--sv-space-2);
+}
+
+/* v0.3.0: compact live progress strip inside a running JobCard. Rendered
+   between the meta row and the expanded body. Smaller than the Dashboard
+   "Laufende Jobs" card but shares its bar + speed styling. */
+.sv-job-card__live {
+  margin-top: var(--sv-space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sv-space-1);
+}
+
+.sv-job-card__live .sv-running-job__bar {
+  height: 4px;
+}
+
+.sv-job-card__live-stats {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--sv-space-2);
+  font-size: var(--sv-font-size-xs);
+  color: var(--sv-text-muted);
+  flex-wrap: wrap;
+}
+
+/* The live-card's status dot also pulses (stronger than the static
+   running state color) so you can tell at a glance which card is the
+   active one even on a busy grid. */
+.sv-job-card--live .sv-job-card__status--running {
+  animation: sv-pulse-bar 1.6s ease-in-out infinite;
 }
 
 /* ==========================================================================

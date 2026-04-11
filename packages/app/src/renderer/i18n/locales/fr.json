@@ -34,6 +34,7 @@
     "loading": "Chargement du tableau de bord…",
     "runningJobs": "Tâches en cours",
     "runningFiles": "fichiers",
+    "runningSpeed": "Vitesse (moy. 3 s)",
     "jobSkipped": "Ignorée : toujours en cours"
   },
   "jobs": {

@@ -70,12 +70,26 @@ export class SyncExecutor extends EventEmitter {
     const errors: Array<{ path: string; error: string }> = [];
 
     const filesTotal = plan.toCopy.length + plan.toDelete.length;
+    // v0.3.0: planned total bytes for the whole run, computed once and
+    // held constant. Before v0.3.0 the progress emission used the
+    // running `bytesCopied` counter for BOTH sides, which made the UI
+    // display `X / X MB` (same number both sides) for every running job.
+    const bytesPlanned = plan.toCopy.reduce((sum, a) => sum + a.fileInfo.size, 0);
     let filesCopied = 0;
     let filesDeleted = 0;
     let bytesCopied = 0;
     let copyIndex = 0;
     let deleteIndex = 0;
     let cancelled = false;
+
+    // v0.3.0: rolling-window samples for the 3s average copy speed in
+    // `SyncProgress.bytesPerSecond`. Each sample is `{ ts, bytes }`
+    // captured at the moment emitProgress() runs. Trimmed to SPEED_WINDOW_MS
+    // of history on every emission; oldest-sample bytes subtracted from
+    // newest-sample bytes gives throughput over a real observed window.
+    // Kept on the call stack so multiple concurrent execute() calls do
+    // not share state (the executor instance itself may be reused).
+    const speedSamples: Array<{ ts: number; bytes: number }> = [];
 
     // -- Copy actions -------------------------------------------------------
 
@@ -156,7 +170,15 @@ export class SyncExecutor extends EventEmitter {
         this.emit('file-error', { path: relPath, error: message });
       }
 
-      this.emitProgress(runId, relPath, filesTotal, filesCopied, bytesCopied);
+      this.emitProgress(
+        runId,
+        relPath,
+        filesTotal,
+        filesCopied,
+        bytesCopied,
+        bytesPlanned,
+        speedSamples,
+      );
     }
 
     // -- Delete actions -----------------------------------------------------
@@ -190,7 +212,15 @@ export class SyncExecutor extends EventEmitter {
           this.emit('file-error', { path: relPath, error: message });
         }
 
-        this.emitProgress(runId, relPath, filesTotal, filesCopied, bytesCopied);
+        this.emitProgress(
+          runId,
+          relPath,
+          filesTotal,
+          filesCopied,
+          bytesCopied,
+          bytesPlanned,
+          speedSamples,
+        );
       }
     }
 
@@ -278,22 +308,60 @@ export class SyncExecutor extends EventEmitter {
     });
   }
 
-  /** Emit a `progress` event. */
+  /** Emit a `progress` event.
+   *
+   * v0.3.0: `bytesTotal` now carries the planned-total figure from
+   * `execute()` (constant for the run) instead of the running
+   * `bytesCopied` counter. The speed calculation uses a rolling window
+   * of samples trimmed to `SPEED_WINDOW_MS` of history. `speedSamples`
+   * is mutated in place (caller keeps the reference). */
   private emitProgress(
     runId: string,
     currentFile: string,
     filesTotal: number,
     filesCopied: number,
     bytesCopied: number,
+    bytesTotal: number,
+    speedSamples: Array<{ ts: number; bytes: number }>,
   ): void {
+    const now = Date.now();
+    speedSamples.push({ ts: now, bytes: bytesCopied });
+    // Trim samples older than the rolling window so the throughput
+    // calc reflects *recent* speed, not the whole-run average.
+    const cutoff = now - SPEED_WINDOW_MS;
+    while (speedSamples.length > 0 && speedSamples[0]!.ts < cutoff) {
+      speedSamples.shift();
+    }
+
+    let bytesPerSecond = 0;
+    if (speedSamples.length >= 2) {
+      const oldest = speedSamples[0]!;
+      const newest = speedSamples[speedSamples.length - 1]!;
+      const dtMs = newest.ts - oldest.ts;
+      const dBytes = newest.bytes - oldest.bytes;
+      // Guard against a zero or tiny window (first few samples within
+      // the same millisecond, or clock drift). Returning 0 in that case
+      // is better than NaN / Infinity reaching the renderer.
+      if (dtMs > 0 && dBytes > 0) {
+        bytesPerSecond = (dBytes / dtMs) * 1000;
+      }
+    }
+
     const progress: SyncProgress = {
       runId,
       currentFile,
       filesTotal,
       filesCopied,
-      bytesTotal: bytesCopied,
+      bytesTotal,
       bytesCopied,
+      bytesPerSecond,
     };
     this.emit('progress', progress);
   }
 }
+
+/** Rolling-window size for the `bytesPerSecond` calculation. 3 seconds
+ *  — matches what the UI shows, small enough to react to slowdowns
+ *  (e.g. a large file starting) but large enough to smooth out a single
+ *  fast file's spike. */
+const SPEED_WINDOW_MS = 3000;

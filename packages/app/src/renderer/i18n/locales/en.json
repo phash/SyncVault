@@ -34,6 +34,7 @@
     "loading": "Loading dashboard…",
     "runningJobs": "Running Jobs",
     "runningFiles": "files",
+    "runningSpeed": "Speed (avg 3 s)",
     "jobSkipped": "Skipped: still running"
   },
   "jobs": {

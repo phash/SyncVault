@@ -7,7 +7,7 @@
 
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { Job, Run, Workflow } from '@syncvault/core';
+import type { Job, Run, SyncProgress, Workflow } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { useWorkflowProgress } from '../hooks/useWorkflowProgress.js';
@@ -123,7 +123,11 @@ export function JobsPage(): React.JSX.Element {
   const api = useServiceApi();
   const { navigate } = useNavigation();
   const { runs: workflowRuns, handleEvent } = useWorkflowProgress();
-  const { lastEvent } = useWebSocket();
+  // v0.3.0: pull jobProgress from the WebSocket hook so every JobCard
+  // gets live byte / speed / current-file updates, not just the
+  // Dashboard card. Key is runId — we resolve to job via `runs` →
+  // `jobId` when rendering.
+  const { lastEvent, jobProgress } = useWebSocket();
 
   // Wire WebSocket events into the workflow progress tracker
   useEffect(() => {
@@ -189,6 +193,19 @@ export function JobsPage(): React.JSX.Element {
     }
     return map;
   }, [runs]);
+
+  // v0.3.0: jobId → live SyncProgress map, built from the WebSocket
+  // jobProgress stream. jobProgress is keyed by runId; we resolve each
+  // runId back to its jobId via `runs` so the JobCard render can look
+  // up its live progress without an O(n) scan per card.
+  const liveProgressByJob = useMemo(() => {
+    const map = new Map<string, SyncProgress>();
+    for (const progress of jobProgress.values()) {
+      const run = runs.find((r) => r.id === progress.runId);
+      if (run) map.set(run.jobId, progress);
+    }
+    return map;
+  }, [jobProgress, runs]);
 
   // -- Filtering & sorting --------------------------------------------------
 
@@ -542,6 +559,7 @@ export function JobsPage(): React.JSX.Element {
                 {groupJobs.map((job) => {
                   const lastRun = lastRunByJob.get(job.id);
                   const runProgress = getRunProgress(job.id);
+                  const liveProgress = liveProgressByJob.get(job.id);
                   return (
                     <JobCard
                       key={job.id}
@@ -549,6 +567,7 @@ export function JobsPage(): React.JSX.Element {
                       lastRun={lastRun}
                       workflow={job._workflow}
                       runProgress={runProgress}
+                      liveProgress={liveProgress}
                       onStart={handleStart}
                       onEdit={handleEdit}
                       onDelete={handleCardDelete}
@@ -567,6 +586,7 @@ export function JobsPage(): React.JSX.Element {
           {filteredJobs.map((job) => {
             const lastRun = lastRunByJob.get(job.id);
             const runProgress = getRunProgress(job.id);
+            const liveProgress = liveProgressByJob.get(job.id);
             return (
               <JobCard
                 key={job.id}
@@ -574,6 +594,7 @@ export function JobsPage(): React.JSX.Element {
                 lastRun={lastRun}
                 workflow={job._workflow}
                 runProgress={runProgress}
+                liveProgress={liveProgress}
                 onStart={handleStart}
                 onEdit={handleEdit}
                 onDelete={handleCardDelete}

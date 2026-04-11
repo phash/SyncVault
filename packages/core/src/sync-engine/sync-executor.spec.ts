@@ -285,6 +285,32 @@ describe('SyncExecutor', () => {
 
     // After the second copy, filesCopied should be 2.
     expect(progressEvents[1].filesCopied).toBe(2);
+
+    // v0.3.0: bytesTotal is the PLANNED total (sum of toCopy sizes),
+    // fixed for the whole run. bytesCopied increases monotonically.
+    // Before v0.3.0 emitProgress wrote bytesTotal: bytesCopied on both
+    // sides, which made the Dashboard display `X / X MB` (same number
+    // both sides) for every running job. Regression guard.
+    const plannedBytes = 6; // 'a.txt' (3) + 'b.txt' (3)
+    for (const p of progressEvents) {
+      expect(p.bytesTotal).toBe(plannedBytes);
+    }
+    // After the first copy: 3 bytes copied, 6 planned.
+    expect(progressEvents[0].bytesCopied).toBe(3);
+    expect(progressEvents[0].bytesTotal).toBe(6);
+    // After both copies: 6 of 6 copied. The delete event follows and
+    // does not increase bytesCopied.
+    expect(progressEvents[1].bytesCopied).toBe(6);
+    expect(progressEvents[2].bytesCopied).toBe(6);
+
+    // v0.3.0: bytesPerSecond is a non-negative finite number on every
+    // emission. Value may be 0 when the window is too narrow or no
+    // byte delta was observed in the window.
+    for (const p of progressEvents) {
+      expect(typeof p.bytesPerSecond).toBe('number');
+      expect(Number.isFinite(p.bytesPerSecond)).toBe(true);
+      expect(p.bytesPerSecond).toBeGreaterThanOrEqual(0);
+    }
   });
 
   it('should not copy or delete files in dry run mode but report correct counts', async () => {

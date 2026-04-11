@@ -333,11 +333,36 @@ export interface SyncResult {
 
 // ── Sync Progress ──────────────────────────────────────────────────────────
 
+/**
+ * Live progress event emitted by the sync executor after each file
+ * operation. Consumed by the WebSocket server and fanned out to the
+ * renderer for the Dashboard / Jobs live-progress cards.
+ *
+ * Semantic note: `bytesTotal` here is **the planned total for the
+ * whole run** (sum of every `toCopy` action's size, computed once
+ * at `execute()` entry and held constant for every progress emission).
+ * This is NOT the same as `Run.bytesTotal` / `SyncResult.bytesTotal`,
+ * which is the historical "bytes actually transferred" counter written
+ * to the `runs` DB row once the run finishes. Before v0.3.0 the
+ * executor mis-emitted `bytesTotal: bytesCopied` here, which made the
+ * UI display `X / X MB` (same number both sides) for every running
+ * job. Fix in v0.3.0; see `sync-executor.spec.ts` progress tests.
+ */
 export interface SyncProgress {
   runId: string;
   currentFile: string;
   filesTotal: number;
   filesCopied: number;
+  /** Planned total bytes to copy for the whole run — fixed per run. */
   bytesTotal: number;
+  /** Bytes already copied so far — increases monotonically. */
   bytesCopied: number;
+  /**
+   * Rolling average copy throughput in bytes/second, computed over the
+   * last ~3 seconds of progress samples. Zero when no sample window is
+   * available yet (very start of the run) or when no bytes were copied
+   * in the window (e.g. the executor spent the window listing files or
+   * waiting on I/O).
+   */
+  bytesPerSecond: number;
 }

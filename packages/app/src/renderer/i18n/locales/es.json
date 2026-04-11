@@ -34,6 +34,7 @@
     "loading": "Cargando panel…",
     "runningJobs": "Trabajos en ejecución",
     "runningFiles": "archivos",
+    "runningSpeed": "Velocidad (prom. 3 s)",
     "jobSkipped": "Omitido: aún en ejecución"
   },
   "jobs": {

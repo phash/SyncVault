@@ -1,11 +1,22 @@
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { Run, Workflow } from '@syncvault/core';
+import type { Run, SyncProgress, Workflow } from '@syncvault/core';
 import { RunStatus } from '@syncvault/core';
 import { LivePipelineGraph } from './LivePipelineGraph.js';
 import { LiveLog } from './LiveLog.js';
 import { RunSummary } from './RunSummary.js';
 import type { WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
+
+/** Human-readable byte count — matches the pattern in DashboardPage /
+ *  LogsPage / RunSummary (codebase convention: three components already
+ *  duplicate this, keep it local rather than over-extracting). */
+function formatBytes(bytes: number): string {
+  if (bytes === 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(1024));
+  const val = bytes / Math.pow(1024, i);
+  return `${val.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
 
 export interface DisplayJob {
   id: string;
@@ -22,6 +33,11 @@ interface JobCardProps {
   lastRun?: Run;
   workflow?: Workflow;
   runProgress?: WorkflowRunProgress;
+  /** v0.3.0: live sync progress from the WebSocket jobProgress stream.
+   *  Set only when this job is currently running. Renders a compact
+   *  live strip above the header with percentage, files, bytes, and
+   *  rolling-window speed. */
+  liveProgress?: SyncProgress;
   onStart: (id: string, isWorkflow: boolean) => void;
   onEdit: (id: string, isWorkflow: boolean) => void;
   onDelete: (id: string, isWorkflow: boolean) => void;
@@ -76,6 +92,7 @@ export function JobCard({
   lastRun,
   workflow,
   runProgress,
+  liveProgress,
   onStart,
   onEdit,
   onDelete,
@@ -84,12 +101,29 @@ export function JobCard({
 }: JobCardProps): React.JSX.Element {
   const { t } = useTranslation();
   const isWorkflow = job.type === 'workflow';
-  const isRunning = runProgress?.isRunning ?? lastRun?.status === RunStatus.Running;
+  // v0.3.0: having a live-progress sample is itself a strong signal the
+  // job is running — more current than the DB's last-run status.
+  const isRunning =
+    liveProgress !== undefined || (runProgress?.isRunning ?? lastRun?.status === RunStatus.Running);
   const isPaused = lastRun?.status === RunStatus.Paused;
   const [expanded, setExpanded] = useState(false);
 
   const showExpanded = expanded || isRunning;
   const statusClass = getStatusClass(lastRun, isRunning ?? false);
+
+  // v0.3.0: derived values for the compact live strip. Cheap to compute
+  // on every render — no need to memoize.
+  const livePct = liveProgress
+    ? liveProgress.bytesTotal > 0
+      ? Math.round((liveProgress.bytesCopied / liveProgress.bytesTotal) * 100)
+      : liveProgress.filesTotal > 0
+        ? Math.round((liveProgress.filesCopied / liveProgress.filesTotal) * 100)
+        : 0
+    : 0;
+  const liveSpeed =
+    liveProgress && liveProgress.bytesPerSecond > 0
+      ? `${formatBytes(liveProgress.bytesPerSecond)}/s`
+      : '—';
 
   // Collect all logs from all steps for the live log view
   const allLogs = runProgress
@@ -100,7 +134,7 @@ export function JobCard({
 
   return (
     <div
-      className={`sv-job-card${showExpanded ? ' sv-job-card--expanded' : ''}`}
+      className={`sv-job-card${showExpanded ? ' sv-job-card--expanded' : ''}${liveProgress ? ' sv-job-card--live' : ''}`}
       role="listitem"
       aria-label={job.name}
     >
@@ -204,6 +238,46 @@ export function JobCard({
         )}
         {!job.enabled && <span>{t('jobs.cardDisabled')}</span>}
       </div>
+
+      {/* v0.3.0: compact live progress strip — renders only when the job
+          is currently running and the WebSocket has delivered a progress
+          sample. Intentionally smaller than the Dashboard running-jobs
+          card (no section wrapper, tighter rows, shared pulse styling). */}
+      {liveProgress && (
+        <div className="sv-job-card__live" aria-live="polite">
+          <div
+            className="sv-running-job__bar"
+            role="progressbar"
+            aria-valuenow={livePct}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label={`${job.name}: ${livePct}%`}
+          >
+            <div className="sv-running-job__bar-fill" style={{ width: `${livePct}%` }} />
+          </div>
+          <div className="sv-job-card__live-stats">
+            <span className="sv-running-job__pct">{livePct}%</span>
+            <span className="sv-running-job__files">
+              {liveProgress.filesCopied} / {liveProgress.filesTotal}
+            </span>
+            <span
+              className="sv-running-job__speed"
+              aria-label={t('dashboard.runningSpeed')}
+              title={t('dashboard.runningSpeed')}
+            >
+              {liveSpeed}
+            </span>
+            <span className="sv-running-job__bytes">
+              {formatBytes(liveProgress.bytesCopied)} / {formatBytes(liveProgress.bytesTotal)}
+            </span>
+          </div>
+          {liveProgress.currentFile && (
+            <div className="sv-running-job__current" title={liveProgress.currentFile}>
+              {liveProgress.currentFile}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Expanded body */}
       <div className="sv-job-card__body">
