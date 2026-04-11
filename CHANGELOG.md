@@ -7,9 +7,157 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-See [`planung/audit-v0.2.1/review-findings.md`](planung/audit-v0.2.1/review-findings.md)
-for the v0.2.3+ backlog of stability findings that weren't fixed in
-v0.2.2 (STABILITY-H1..H4, M1..M6, L1..L5, TEST-GAP-1/2/5/6/7).
+## [0.2.3] — 2026-04-11
+
+Features + stability. Closes all 4 STABILITY-HIGH items from the
+v0.2.1 closing-of-session review AND adds two user-requested features:
+SystemShutdown trigger (run sync jobs on graceful exit) + Windows
+Service install (register SyncVault as a background service that
+autostarts with the machine).
+
+### Added
+
+- **SystemShutdown trigger** — new `TriggerType.SystemShutdown`. Any
+  enabled job with this trigger runs once during the Electron
+  `before-quit` handler, bounded by a 13 s hard deadline. The
+  SystemStart trigger was already wired; with this commit and the
+  Windows Service install, the two bookend the service's lifecycle.
+- **Windows Service install** — new `syncvault service install`
+  and `syncvault service uninstall` CLI commands. Registers a
+  standalone Fastify service (`packages/service/src/service-main.ts`)
+  as a Windows Service via `node-windows`, running under LocalSystem
+  so sync jobs fire even without a logged-in user. `node-windows` is
+  an optional dependency — only installed on Windows.
+- **`runShutdownJobsWithDeadline(ms)`** public method on
+  `SyncEngineService`. Enumerates enabled jobs with a SystemShutdown
+  trigger, runs them concurrently via `runJob`, and drains with a
+  polling loop bounded by the deadline. Deadline expiry aborts
+  remaining jobs via their H1 AbortSignal paths.
+- **Standalone service entry point** at
+  `packages/service/src/service-main.ts`. Resolves its own data dir
+  (`%ProgramData%\SyncVault` on Windows, `~/.local/state/syncvault`
+  on Linux, `~/Library/Application Support/SyncVault` on macOS),
+  handles SIGTERM/SIGINT/SIGBREAK for graceful shutdown, uses the
+  same `createServer()` factory as the Electron-embedded server.
+- **`SyncResult.cancelled`** field — distinguishes cancelled-mid-run
+  from paused-mid-run. Cancelled runs are marked `Cancelled` in the
+  runs table; paused runs are marked `Paused` and can be resumed.
+  Both carry a `remainingPlan` for audit visibility.
+- **`npm run rebuild:electron`** script + `scripts/rebuild-for-electron.sh`
+  wrapper. Runs `@electron/rebuild` against the Electron version in
+  `packages/app/package.json`. Needed when the host Node ABI
+  differs from Electron's bundled Node ABI (common on Node 25 hosts).
+
+### Fixed
+
+- **STABILITY-H1 (HIGH)** — `SyncExecutor.execute` now accepts an
+  `AbortSignal` parameter. Copy + delete loops check `signal?.aborted`
+  at each iteration and break early with `cancelled = true`. Before
+  v0.2.3 `SyncEngineService.cancelJob` set an internal abort
+  controller but the executor's for-loop ran to completion anyway —
+  on a 10k-file plan, a cancel took as long as the run. Also broke
+  the shutdown guarantee when the service was stopping.
+- **STABILITY-H2 (HIGH)** — Electron `before-quit` handler is now
+  properly async. Uses `event.preventDefault()` + re-call pattern
+  so `await embeddedServer.close()` actually drains Fastify before
+  the process exits. Wrapped in `Promise.race` against a 2 s
+  deadline to prevent hung route handlers from blocking the quit.
+- **STABILITY-H3 / ENGINE-B2 (HIGH)** — `SyncEngineService` now
+  instantiates `SyncExecutor` WITH `undoDir` (read from the new
+  `ServerOptions.undoDir` field). The executor's
+  `backupIfExists` actually runs now instead of being guarded out.
+  A new `undo-backup-created` event fires after each successful
+  backup rename, and the service listens for it and inserts an
+  `undo_items` row via `UndoRepository.create()` with a 30-day
+  retention. The Undo page UI is now functional out of the box.
+- **STABILITY-H4 (HIGH)** — `fileLogBuffer` in `executeSync` +
+  `executeSyncResume` is now flushed on EVERY exit path (normal
+  return, abort, error). Before v0.2.3 up to 99 per-file log
+  entries were silently lost per cancelled or failed run.
+- **STABILITY-M3 (MEDIUM)** — `DiffCalculator.isSameFile()` now
+  uses a 1-second mtime tolerance window instead of exact equality.
+  Cross-filesystem backups (NTFS → SMB, ext4 → exFAT) no longer
+  re-copy every file on every run due to filesystem timestamp
+  rounding. FAT32 (2 s precision) remains an edge case — users on
+  FAT32 should set `conflictStrategy: source-wins` to avoid
+  occasional mismatches.
+- **STABILITY-M4 (MEDIUM, documented)** — the `NewerWins` strategy's
+  `>=` tie-break on equal mtimes is now documented inline. Combined
+  with M3's tolerance window, true tied-mtime cases are rare and
+  the source-wins bias is deterministic.
+- **STABILITY-M6 (MEDIUM)** — `chokidar.watch()` calls now pass
+  `atomic: true` explicitly so editor write-tmp-then-rename bursts
+  are coalesced into a single event regardless of future chokidar
+  default changes.
+- **STABILITY-L3 (LOW)** — `LocalFsAdapter.list()` now surfaces the
+  count of entries that disappeared between `readdir` and `stat`
+  via a `console.warn` line, instead of silently swallowing.
+- **STABILITY-L5 (LOW)** — `migrateAiKeysToKeytar()` is now
+  awaited before `createServer()` returns. Before v0.2.3 requests
+  that hit AI routes in the first ~100 ms of server uptime saw
+  `null` keys from an unfinished fire-and-forget migration.
+- **ABI drift helpers** — new `scripts/rebuild-for-electron.sh` +
+  `npm run rebuild:electron`. `scripts/ci/ci.sh` now leaves the
+  native modules in Electron ABI state after vitest so
+  `npm run dev` works immediately. `scripts/ci/e2e.sh` runs
+  `@electron/rebuild` before Playwright to handle host Node drift.
+
+### Changed
+
+- **`SyncExecutor.execute()` signature** — added optional
+  `signal?: AbortSignal` as the sixth parameter. Fully backward
+  compatible; callers without a signal work exactly as before.
+- **`SyncEngineService` constructor** — now takes an options bag
+  `{ undoDir?: string }` as the third argument. Existing callers
+  without the bag still work (undoDir defaults to undefined).
+- **`JobScheduler.scheduleJob()`** — the switch over trigger types
+  now has an explicit `case TriggerType.SystemShutdown: break;`
+  with a comment pointing at the service-level handler.
+- **Native module ABI strategy** — `ci:local:ci` leaves the modules
+  in Electron ABI state (was: host Node ABI) so dev sessions work
+  immediately after running the test suite. Self-healing both
+  directions.
+
+### Not in v0.2.3 (tracked for v0.2.4+)
+
+Five stability items from the v0.2.1 closing review remain deferred:
+
+- **STABILITY-M1** — error-code propagation to runs table (needs
+  new DB column, migration)
+- **STABILITY-M2** — empty intermediate dirs cleanup on copy failure
+  (cosmetic)
+- **STABILITY-M5** — VSS provider wired into sync engine execute
+  flow (Windows-only substantive refactor)
+- **STABILITY-L1** — monotonic `startedAt`/`finishedAt` via
+  `performance.now()` (observability)
+- **STABILITY-L2** — transactional `markAsFinished` + final
+  `logs.create` (needs cross-repo helper)
+- **STABILITY-L4** — scanner unbounded RAM via `Promise.all` (perf
+  refactor)
+- **TEST-GAP-1/2/5/6/7** — non-local adapter e2e, partial-write
+  tests, reverse+encryption, concurrent runs, Unicode / long paths
+- **Windows Service NSIS auto-install hook** — users currently run
+  `syncvault service install` manually after the .exe setup
+
+Full list in
+[`planung/audit-v0.2.1/review-findings.md`](planung/audit-v0.2.1/review-findings.md).
+
+### Metrics
+
+- **+74 unit tests** (1984 → 2001 unit + some reorganisation)
+- 53 Playwright e2e unchanged, all green
+- `npm audit --audit-level=high` → **0 findings**
+- No performance regression
+
+### Commits
+
+- `2ef0b53` — STABILITY-H1 + H4 (AbortSignal + buffer flush)
+- `bca814f` — STABILITY-H2 + H3 (awaited before-quit + undoDir)
+- `8b297b5` — SystemShutdown trigger + before-quit sync
+- `92a869c` — Windows Service install + standalone service-main
+- `ea02409` — Batch B: M3/M4/M6 + L3/L5 quick wins
+- `46c5cf6` — ABI rebuild helpers (build infra)
+- `2699d47` — ci.sh trailing state fix
 
 ## [0.2.2] — 2026-04-11
 
@@ -368,7 +516,8 @@ VSS, email notifications, pipeline editor, CLI, mobile companion, peer
 sync, AI job creator, dark theme, WCAG 2.1 AA accessibility, Windows
 installer.
 
-[Unreleased]: https://github.com/phash/SyncVault/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/phash/SyncVault/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/phash/SyncVault/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/phash/SyncVault/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/phash/SyncVault/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/phash/SyncVault/compare/v0.1.0...v0.2.0

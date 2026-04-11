@@ -59,7 +59,7 @@ function installWindowSyncvaultStub(): void {
         isMaximized: vi.fn().mockResolvedValue(false),
       },
       app: {
-        getVersion: vi.fn().mockResolvedValue('0.2.2'),
+        getVersion: vi.fn().mockResolvedValue('0.2.3'),
         getDocsPath: vi.fn().mockResolvedValue('/tmp/docs'),
         openDocs: vi.fn().mockResolvedValue({ success: true }),
       },
