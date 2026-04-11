@@ -2,12 +2,13 @@
 // SyncVault — PipelineNode component tests
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../../i18n/index.js';
-import { PipelineNode } from './PipelineNode.js';
+import { PipelineNode, PipelineEditorContext } from './PipelineNode.js';
+import type { PipelineEditorContextValue } from './PipelineNode.js';
 import type { NodeProps } from '@xyflow/react';
 
 // ---------------------------------------------------------------------------
@@ -21,6 +22,12 @@ vi.mock('@xyflow/react', () => ({
   Position: { Left: 'Left', Right: 'Right' },
   memo: (c: unknown) => c,
 }));
+
+// Mock the node registry so inline-config tests can control the configFields.
+vi.mock('../node-registry.js', () => ({
+  getNodeDefinition: vi.fn(),
+}));
+import { getNodeDefinition } from '../node-registry.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -36,15 +43,19 @@ function makeProps(
     icon: string;
     isConfigured: boolean;
     selected: boolean;
+    nodeType: string;
+    config: Record<string, unknown>;
   }> = {},
 ): NodeProps {
   return {
     id: 'node-1',
     data: {
       category: overrides.category ?? 'source',
+      nodeType: overrides.nodeType ?? 'local-source',
       label: 'pipeline.node.source',
       icon: overrides.icon ?? 'folder',
       isConfigured: overrides.isConfigured ?? true,
+      config: overrides.config ?? {},
     },
     selected: overrides.selected ?? false,
     type: 'custom',
@@ -54,6 +65,21 @@ function makeProps(
     positionAbsoluteY: 0,
     dragging: false,
   } as unknown as NodeProps;
+}
+
+/** Build a context that expands `node-1` so the inline config is rendered. */
+function makeExpandedContext(
+  overrides: Partial<PipelineEditorContextValue> = {},
+): PipelineEditorContextValue {
+  return {
+    onDeleteNode: vi.fn(),
+    unconnectedNodeIds: new Set(),
+    expandedNodeId: 'node-1',
+    onExpandNode: vi.fn(),
+    onNodeConfigUpdate: vi.fn(),
+    onNodeConfigCancel: vi.fn(),
+    ...overrides,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -132,4 +158,91 @@ describe('PipelineNode', () => {
       expect(document.querySelector('svg')).toBeInTheDocument();
     },
   );
+
+  // ── Inline config editing (regression guard for expanded-mode state) ─────
+  // Regression guard: the inline-config path used to pass `onChange={() => {}}`
+  // to NodeConfigFields, so every keystroke and every folder-picker result was
+  // silently dropped — and clicking "Übernehmen" persisted the unchanged
+  // config. Users saw "picker doesn't accept my folders". See
+  // PipelineNode.tsx expanded-mode subtree.
+  describe('inline config editing (expanded mode)', () => {
+    beforeEach(() => {
+      vi.mocked(getNodeDefinition).mockReturnValue({
+        type: 'local-source',
+        category: 'source',
+        labelKey: 'pipeline.nodes.localSource',
+        descriptionKey: 'pipeline.nodes.localSourceDesc',
+        icon: 'folder',
+        configFields: [
+          { key: 'path', labelKey: 'pipeline.config.path', type: 'path', required: true },
+        ],
+        validPredecessors: [],
+        validSuccessors: [],
+      });
+    });
+
+    function renderExpanded(ctxOverrides: Partial<PipelineEditorContextValue> = {}) {
+      const ctx = makeExpandedContext(ctxOverrides);
+      render(
+        <PipelineEditorContext.Provider value={ctx}>
+          <PipelineNode
+            {...makeProps({
+              category: 'source',
+              nodeType: 'local-source',
+              isConfigured: false,
+              config: {},
+            })}
+          />
+        </PipelineEditorContext.Provider>,
+        { wrapper: Wrapper },
+      );
+      return ctx;
+    }
+
+    it('reflects typed path in the input value (state is bound, not read-only)', () => {
+      renderExpanded();
+      const input = document.getElementById('cfg-node-1-path') as HTMLInputElement;
+      expect(input).toBeInTheDocument();
+      fireEvent.change(input, { target: { value: 'C:\\Users\\manue\\Pictures' } });
+      expect(input.value).toBe('C:\\Users\\manue\\Pictures');
+    });
+
+    it('passes the edited path to onNodeConfigUpdate when Übernehmen is clicked', () => {
+      const ctx = renderExpanded();
+      const input = document.getElementById('cfg-node-1-path') as HTMLInputElement;
+      fireEvent.change(input, { target: { value: 'C:\\Users\\manue\\Pictures' } });
+      fireEvent.click(screen.getByText('Übernehmen'));
+      expect(ctx.onNodeConfigUpdate).toHaveBeenCalledWith('node-1', {
+        path: 'C:\\Users\\manue\\Pictures',
+      });
+    });
+
+    it('captures a folder-picker result and persists it on save', async () => {
+      const openDirectory = vi.fn().mockResolvedValue('D:\\Backup\\Photos');
+      (
+        window as unknown as { syncvault: { dialog: { openDirectory: typeof openDirectory } } }
+      ).syncvault = { dialog: { openDirectory } };
+      const ctx = renderExpanded();
+      const browseBtn = document.querySelector(
+        '.sv-node-config-panel__browse',
+      ) as HTMLButtonElement;
+      expect(browseBtn).toBeInTheDocument();
+      fireEvent.click(browseBtn);
+      // Wait for the async IPC promise + React state update
+      await waitFor(() => {
+        const input = document.getElementById('cfg-node-1-path') as HTMLInputElement;
+        expect(input.value).toBe('D:\\Backup\\Photos');
+      });
+      fireEvent.click(screen.getByText('Übernehmen'));
+      expect(ctx.onNodeConfigUpdate).toHaveBeenCalledWith('node-1', {
+        path: 'D:\\Backup\\Photos',
+      });
+    });
+
+    it('does NOT call onNodeConfigUpdate when validation fails (path still empty)', () => {
+      const ctx = renderExpanded();
+      fireEvent.click(screen.getByText('Übernehmen'));
+      expect(ctx.onNodeConfigUpdate).not.toHaveBeenCalled();
+    });
+  });
 });

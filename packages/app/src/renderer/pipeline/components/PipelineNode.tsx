@@ -5,7 +5,15 @@
 // connection handles, and configuration status badge.
 // ---------------------------------------------------------------------------
 
-import React, { createContext, memo, useContext, useEffect, useRef } from 'react';
+import React, {
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { Handle, Position } from '@xyflow/react';
 import type { NodeProps } from '@xyflow/react';
 import { useTranslation } from 'react-i18next';
@@ -250,6 +258,63 @@ function categoryClass(category: string): string {
 // Terminal node type sets (only always-terminal actions — no more destPath terminal)
 const ALWAYS_TERMINAL = new Set(['delete-action', 'delete-condition-action']);
 
+/**
+ * Renders the inline NodeConfigFields for an expanded pipeline node and owns
+ * the local, unsaved edit state. The local state is scoped to this component
+ * so React's conditional rendering naturally discards it on collapse and
+ * reinitializes it from `nodeData.config` on reopen — same discipline as
+ * NodeConfigPanel.
+ *
+ * Regression guard: before v0.2.4 the inline variant passed `onChange={() => {}}`
+ * and `config={nodeData.config}` directly, which made the entire inline edit
+ * flow (typing + folder picker) a no-op. See PipelineNode.spec.tsx
+ * "inline config editing" describe block.
+ */
+function InlineNodeConfig({
+  nodeId,
+  nodeData,
+  onUpdate,
+  onCancel,
+}: {
+  nodeId: string;
+  nodeData: PipelineNodeData;
+  onUpdate: (nodeId: string, config: Record<string, unknown>) => void;
+  onCancel: (nodeId: string) => void;
+}): React.JSX.Element {
+  const [localConfig, setLocalConfig] = useState<Record<string, unknown>>({
+    ...(nodeData.config ?? {}),
+  });
+
+  const handleChange = useCallback((key: string, value: unknown) => {
+    setLocalConfig((prev) => ({ ...prev, [key]: value }));
+  }, []);
+
+  const handleSave = useCallback(
+    (cfg: Record<string, unknown>) => {
+      onUpdate(nodeId, cfg);
+    },
+    [nodeId, onUpdate],
+  );
+
+  const handleCancel = useCallback(() => {
+    onCancel(nodeId);
+  }, [nodeId, onCancel]);
+
+  return (
+    <div className="sv-pipeline-node__inline-config">
+      <NodeConfigFields
+        nodeId={nodeId}
+        nodeType={nodeData.nodeType}
+        config={localConfig}
+        compact
+        onChange={handleChange}
+        onSave={handleSave}
+        onCancel={handleCancel}
+      />
+    </div>
+  );
+}
+
 function PipelineNodeComponent({ id, data, selected }: NodeProps): React.JSX.Element {
   const { t } = useTranslation();
   const {
@@ -355,19 +420,17 @@ function PipelineNodeComponent({ id, data, selected }: NodeProps): React.JSX.Ele
         </div>
       )}
 
-      {/* Inline config fields (expanded mode) */}
+      {/* Inline config fields (expanded mode).
+          InlineNodeConfig is a separate component so its local state is
+          discarded when the node is collapsed and freshly initialized from
+          nodeData.config when it is reopened — mirroring NodeConfigPanel. */}
       {isExpanded && (
-        <div className="sv-pipeline-node__inline-config">
-          <NodeConfigFields
-            nodeId={id}
-            nodeType={nodeData.nodeType}
-            config={nodeData.config}
-            compact
-            onChange={() => {}}
-            onSave={(cfg) => onNodeConfigUpdate(id, cfg)}
-            onCancel={() => onNodeConfigCancel(id)}
-          />
-        </div>
+        <InlineNodeConfig
+          nodeId={id}
+          nodeData={nodeData}
+          onUpdate={onNodeConfigUpdate}
+          onCancel={onNodeConfigCancel}
+        />
       )}
 
       {/* Output handle (not on destination nodes, not on always-terminal actions) */}
