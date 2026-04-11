@@ -268,9 +268,8 @@ surfaces.
 The v0.2.2 fail-closed fix for relay (SEC-L12 part 1) closed the
 "server-not-ready fail-open" bug. The underlying design issue — any
 peer with the shared auth token can register as any peerId — is
-tracked as SEC-L09. Fix is per-peer ed25519 keypair + message signing
-
-- known_peers table.
+tracked as SEC-L09. Fix is per-peer ed25519 keypair, message signing
+on the wire, and a `known_peers` table for first-use approval.
 
 ### SEC-L11 — `assertSafeExternalUrl` DNS-rebinding TOCTOU
 
