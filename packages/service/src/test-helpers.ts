@@ -5,6 +5,7 @@
 import { createServer } from './server.js';
 import type { FastifyInstance } from 'fastify';
 import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { ConflictStrategy, JobType } from '@syncvault/core';
 
 /**
@@ -14,23 +15,38 @@ import { ConflictStrategy, JobType } from '@syncvault/core';
  * `os.tmpdir()` would fail the runtime allowlist check.
  *
  * Every test server pre-populates an allowlist that covers the OS
- * temp dir + the common Windows test path (`C:\Users\test`). Tests
- * that want to exercise the restriction explicitly can overwrite the
- * `file_path_allowed_roots` settings entry after server creation.
+ * temp dir + the drive root of the current working directory +
+ * (on Windows) `C:\`. Tests that want to exercise the restriction
+ * explicitly can overwrite the `file_path_allowed_roots` settings
+ * entry after server creation.
+ *
+ * Why `path.parse(process.cwd()).root` — on Windows `path.resolve`
+ * treats POSIX-style literals like `/tmp/src` as "absolute from the
+ * current drive", so they become `E:\tmp\src` when the repo lives
+ * on E:. If the helper only pushes `C:\\`, those synthetic paths fall
+ * outside the allowlist and the runtime check rejects them — which
+ * then causes `executeSync` to clean up `runningJobs` synchronously
+ * in its catch block, breaking every dedup/cancel/resume test that
+ * depends on the map still having the entry after `runJob` returns.
+ * Pushing the drive root of `process.cwd()` makes the tests work
+ * regardless of which drive the repo is checked out on.
  */
 function applyTestAllowlist(app: FastifyInstance): void {
-  const roots = [tmpdir()];
+  const roots = new Set<string>([tmpdir()]);
   if (process.platform === 'win32') {
-    // Some older specs hardcode Windows-style paths like `C:\Users\test`.
-    // Include the drive root as a broad allowance for those legacy tests.
-    roots.push('C:\\');
+    // Cover the drive root of the current repo (E:\ when the repo lives
+    // on E:) so POSIX-style literals like `/tmp/src` — which path.resolve
+    // translates to `<drive>:\tmp\src` on Windows — pass the allowlist.
+    roots.add(path.parse(process.cwd()).root);
+    // Also keep C:\ for legacy Windows-hardcoded specs.
+    roots.add('C:\\');
   } else {
     // Also include `/` so specs that use `/tmp/...` without dereferencing
     // the canonical tmpdir path (e.g. macOS `/var/folders/...` vs `/tmp`)
     // still resolve. POSIX denylist still catches /etc, /proc etc.
-    roots.push('/');
+    roots.add('/');
   }
-  app.repos.settings.set('file_path_allowed_roots', JSON.stringify(roots));
+  app.repos.settings.set('file_path_allowed_roots', JSON.stringify([...roots]));
 }
 
 /**
