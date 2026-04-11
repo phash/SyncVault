@@ -353,9 +353,10 @@ User closes window OR OS shutdown
 - deb depends on: `libgtk-3-0`, `libnotify4`, `libnss3`, `libxss1`,
   `libxtst6`, `xdg-utils`, `libatspi2.0-0`, `libsecret-1-0`.
 - VSS is a no-op, shell extension disabled. Everything else identical.
-- Known beta limitation: **FILE-POLICY-L1** — `getAlwaysDeniedPaths()`
-  is currently Windows-only; Linux has no deny-list for `/etc`, `/root`,
-  `~/.ssh` etc.
+- ~~Known beta limitation: **FILE-POLICY-L1**~~ — fixed in v0.2.2
+  (`b751408`): `getAlwaysDeniedPaths()` now returns POSIX entries for
+  `/etc`, `/proc`, `/sys`, `/dev`, `/boot`, `/root`, `~/.ssh`,
+  `~/.gnupg`, `~/.config/SyncVault`, `~/.local/share/SyncVault`.
 
 ### 7.4 CI/CD
 
@@ -381,9 +382,10 @@ through `FilePathPolicy.resolveSafePath(input, { allowedRoots })` from
 Rejects: non-absolute paths, paths outside allowed roots, UNC paths,
 device paths, null bytes, paths too long (>1024 chars).
 
-**Known gap (FILE-POLICY-L1):** Linux hosts have no always-denied
-protection for `/etc`, `/root`, `~/.ssh`, `/proc/self/*`, `/dev/*`.
-Tracked for a future wave.
+~~**Known gap (FILE-POLICY-L1):**~~ Closed in v0.2.2 (`b751408`). Linux +
+macOS hosts now share the same `/etc` / `/proc` / `/sys` / `/dev` /
+`/boot` / `/root` / `~/.ssh` / `~/.gnupg` denylist as Windows. `SEC-M4`
+symlink bypass closed in the same commit via `fs.realpathSync.native()`.
 
 ### 8.2 Error handling + logging
 
@@ -409,9 +411,12 @@ Tracked for a future wave.
 - Transactions for atomic multi-row updates
 - Tests use `:memory:` DB per test; no shared state
 
-**Known gap (ENGINE-B2):** `UndoRepository` is never populated by the
-`SyncExecutor`. Undo backups are written to disk but not tracked in
-the DB, so the Undo page UI is effectively a no-op. Tracked for v0.2.2.
+~~**Known gap (ENGINE-B2):**~~ Closed in v0.2.3 (`bca814f`). The service
+now passes `undoDir` through `ServerOptions` → `SyncEngineService` →
+`SyncExecutor`. `backupIfExists` emits a structured `undo-backup-created`
+event; the service listens for it and inserts an `undo_items` row via
+`UndoRepository.create()` with a 30-day default retention. The Undo
+page UI works out of the box.
 
 ### 8.4 Secrets
 
@@ -431,8 +436,9 @@ the DB, so the Undo page UI is effectively a no-op. Tracked for v0.2.2.
 - **Fastify listens on localhost** only (`127.0.0.1:7432`).
 - **Auth is mandatory** — `createServer()` defaults to `enableAuth: true`;
   production code must never pass `false`. Bearer token required on
-  every non-static request. (Gap tracked by the test review: no negative
-  test asserts the default.)
+  every non-static request. Negative test added in v0.2.2 (TEST-GAP-4,
+  commit `eb520a3`) asserts that the default rejects unauthenticated
+  calls with 401.
 - **Rate limiting**: global 100/min, AI chat 10/min, FTP test 5/min,
   job run 20/min. Pagination handlers clamp `limit` to 200.
 - **CORS** — only `localhost:7432` is in the allowlist, NOT
@@ -560,48 +566,57 @@ SyncVault
 
 ## 11. Risks and Technical Debt
 
-### 11.1 Known issues (documented in CLAUDE.md § Open items)
+### 11.1 Known issues (as of v0.2.3, 2026-04-11)
 
-| ID             | Severity | Description                                                       | Owner   |
-| -------------- | -------- | ----------------------------------------------------------------- | ------- |
-| FILE-POLICY-L1 | MEDIUM   | `getAlwaysDeniedPaths()` is Windows-only; Linux has no deny list  | backlog |
-| ENGINE-B2      | MEDIUM   | `UndoRepository` never populated by executor → Undo page is no-op | v0.2.2  |
-| SEC-M1         | MEDIUM   | Electron `sandbox: true` retest pending                           | v0.3.0+ |
-| SEC-M3         | MEDIUM   | Crypto migration PBKDF2 → Argon2id                                | v0.3.0+ |
-| SEC-L09        | LOW      | Relay peer identity via ed25519                                   | v0.3.0+ |
-| TEST-T2        | MEDIUM   | Property-based fuzzing for FilePathPolicy + workflow schemas      | v0.3.0+ |
-| PERF-A1/A2     | LOW      | Bare HTTP layer, single-process IPC refactor                      | v0.3.0+ |
+The authoritative baseline for still-open items lives in
+[`audit-v0.2.3/review-findings.md`](audit-v0.2.3/review-findings.md).
+This table mirrors its "Open" section.
 
-### 11.2 Discovered at end-of-session audit (v0.2.1 closeout)
+| ID             | Severity | Description                                                                                | Target  |
+| -------------- | -------- | ------------------------------------------------------------------------------------------ | ------- |
+| FILE-POLICY-L1 | LOW      | `getAlwaysDeniedPaths()` now covers Linux + Windows (v0.2.2); rename is informational only | —       |
+| SEC-M1         | MEDIUM   | Electron `sandbox: true` retest pending                                                    | v0.3.0+ |
+| SEC-M3         | MEDIUM   | Crypto migration PBKDF2 → Argon2id                                                         | v1.0.0  |
+| SEC-L09        | LOW      | Relay peer identity via ed25519 (SEC-L12 hijack half)                                      | v1.0.0  |
+| SEC-L11        | LOW      | `assertSafeExternalUrl` DNS-rebinding TOCTOU                                               | v0.3.0+ |
+| TEST-T2        | MEDIUM   | Property-based fuzzing for FilePathPolicy + workflow schemas                               | v0.3.0+ |
+| TEST-GAP-1     | HIGH     | No e2e for FTP / SFTP / S3 / OneDrive adapters                                             | v0.3.0+ |
+| TEST-GAP-2     | HIGH     | No partial-write / interrupted-copy test                                                   | v0.3.0+ |
+| TEST-GAP-5/6/7 | MEDIUM   | Reverse+encryption, concurrent runs, Unicode/long-path corners                             | v0.3.0+ |
+| STABILITY-M1   | MEDIUM   | Error-code propagation to runs table (EBUSY/ENOSPC/EACCES)                                 | v0.3.0+ |
+| STABILITY-M2   | MEDIUM   | Empty intermediate dirs after failed copy                                                  | v0.3.0+ |
+| STABILITY-M5   | MEDIUM   | `vss-provider.ts` exported but never called                                                | v0.3.0+ |
+| STABILITY-L1   | LOW      | Wallclock `Date.now()` for run timestamps                                                  | v1.0.0  |
+| STABILITY-L2   | LOW      | `markAsFinished` + `logs.create` not transactional                                         | v1.0.0  |
+| STABILITY-L4   | LOW      | Scanner builds full `FileTree` in RAM (unbounded)                                          | v1.0.0  |
+| PERF-A1/A2     | LOW      | Bare HTTP layer, single-process IPC refactor                                               | v1.0.0  |
 
-The full consolidated audit lives in
-[`audit-v0.2.1/review-findings.md`](audit-v0.2.1/review-findings.md).
-Headline items surfaced by the four parallel reviews (code, test,
-security, stability):
+### 11.2 Fixed since arc42.md was last updated
 
-- **FILE-POLICY-H1** (HIGH, shipped in v0.2.1) — Linux path policy
-  is effectively NOT enforced on a fresh install. Three compounding
-  bugs make `source=/etc` a legal job source on day one. Must fix
-  before promoting the Linux build beyond beta. See review-findings.md.
-- **SEC-M4** — Symlink / NTFS-junction bypass of `FilePathPolicy`.
-  `resolveSafePath()` is purely lexical; a symlink inside an allowed
-  root can point at `/etc`. Combined with ENGINE-B1 reverse-copy,
-  the write path _writes through_ the link.
-- **SEC-M5** — `POST /api/known-hosts` silently overwrites
-  fingerprints without an audit log event.
-- **ENGINE-B3** — `deleteAction()` ignores `action.direction`.
-  Latent, convention-enforced only.
-- **ENGINE-B4** — `makeSkipAction()` returns `type: 'copy'`
-  (semantic mislabel).
-- **CI-M1** — `.github/workflows/*.yml` still have live `on: push`
-  triggers even though the workflows are `disabled_manually`.
-  Rename to `.disabled.yml` or gate with `if: false`.
-- **TEST-GAP-1…7** — Seven test-suite gaps (non-local adapter e2e,
-  partial-write, `.strict()` negative test, auth-default assertion,
-  reverse+encryption, concurrent runs, filesystem corner cases).
+The four parallel reviews dispatched at the end of the v0.2.1 session
+(code, test, security, stability) surfaced many items that have since
+been closed in v0.2.2 and v0.2.3. The former "§11.2 Discovered at
+end-of-session audit" list has been superseded — a quick map:
 
-See the full findings doc for reproduction, exploit sketches, and
-per-item fix plans.
+| Finding                 | Closed in | Commit    |
+| ----------------------- | --------- | --------- |
+| FILE-POLICY-H1          | v0.2.2    | `b751408` |
+| SEC-M4 (symlink bypass) | v0.2.2    | `b751408` |
+| SEC-M5 (known-hosts)    | v0.2.2    | `3ee2fba` |
+| ENGINE-B2               | v0.2.3    | `bca814f` |
+| ENGINE-B3               | v0.2.2    | `eb520a3` |
+| ENGINE-B4               | v0.2.2    | `eb520a3` |
+| CI-M1                   | v0.2.2    | `1337f67` |
+| STABILITY-C1/C2         | v0.2.2    | `1229a25` |
+| STABILITY-H1/H4         | v0.2.3    | `2ef0b53` |
+| STABILITY-H2/H3         | v0.2.3    | `bca814f` |
+| STABILITY-M3/M4/M6      | v0.2.3    | `ea02409` |
+| STABILITY-L3/L5         | v0.2.3    | `ea02409` |
+| TEST-GAP-3/4            | v0.2.2    | `eb520a3` |
+
+See [`audit-v0.2.1/review-findings.md`](audit-v0.2.1/review-findings.md)
+for the full historical context on each finding, including
+reproduction, exploit sketches, and per-item fix plans.
 
 ### 11.3 Post-mortems
 
@@ -649,7 +664,7 @@ per-item fix plans.
 | **BMC**             | Buy Me A Coffee (support button in Settings → About)                      |
 | **Compare view**    | Dry-run diff before sync execution                                        |
 | **ENGINE-B1**       | v0.2.1 silent-data-loss bug in sync-two reverse copy (post-mortem §11.3)  |
-| **FILE-POLICY-L1**  | Open issue: Linux has no always-denied paths                              |
+| **FILE-POLICY-L1**  | Formerly "Linux has no always-denied paths"; fixed in v0.2.2 (`b751408`)  |
 | **Hard rule**       | CLAUDE.md-level invariant; breaking requires explicit user approval       |
 | **Job**             | Sync configuration: source + dest + type + triggers + filters + options   |
 | **Local CI**        | `scripts/ci/*.sh` running locally; authoritative pre-merge gate           |

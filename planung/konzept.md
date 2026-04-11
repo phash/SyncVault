@@ -106,11 +106,14 @@ ausschließbar, Diff-Ansicht für Textdateien.
 
 ### 2.5 Undo / Papierkorb
 
-Vor Überschreiben/Löschen sichert der Executor die Originaldatei nach
-`.syncvault-trash/{timestamp}/`. **Bekannte Einschränkung (ENGINE-B2):**
-Der `UndoRepository` wird aktuell nicht vom `SyncExecutor` befüllt —
-die Undo-Backups landen auf Platte, aber die DB-Einträge fehlen, so
-dass die Undo-Seite effektiv nicht funktioniert. Fix geplant für v0.2.2.
+Vor Überschreiben/Löschen sichert der Executor die Originaldatei in
+`<userData>/undo-trash/<runId>/<relativePath>`. **ENGINE-B2** (früher
+offen, seit v0.2.3 `bca814f` geschlossen): Der `SyncEngineService`
+reicht jetzt einen `undoDir` an den `SyncExecutor` durch; `backupIfExists`
+emittiert ein strukturiertes `undo-backup-created`-Event, das der
+Service abfängt und über `UndoRepository.create()` mit 30 Tagen
+Default-Retention persistiert. Die Undo-Seite funktioniert damit out
+of the box.
 
 ### 2.6 Volume Shadow Copy (VSS)
 
@@ -299,7 +302,7 @@ CREATE TABLE logs (
   timestamp  INTEGER NOT NULL
 );
 
-CREATE TABLE undo_items (            -- ⚠ siehe ENGINE-B2
+CREATE TABLE undo_items (            -- seit v0.2.3 aktiv befüllt (ENGINE-B2 geschlossen, bca814f)
   id           TEXT PRIMARY KEY,
   run_id       TEXT REFERENCES runs(id),
   original_path TEXT NOT NULL,
@@ -465,18 +468,23 @@ der Hard Rules (auch in [`CLAUDE.md`](../CLAUDE.md) dokumentiert):
 | Workflow-Step-Configs      | `.strict()` Zod — rejected unbekannte Keys                                                  |
 | Rate-Limiting              | Global 100/min, AI-Chat 10/min, FTP-Test 5/min, Job-Run 20/min                              |
 | Regex-Safety               | `safe-regex2` runtime check (ReDoS-Prevention)                                              |
-| Dependency-Scanning        | `npm audit --audit-level=high` in local CI, 0 HIGH+ findings at v0.2.1                      |
+| Dependency-Scanning        | `npm audit --audit-level=high` in local CI, 0 HIGH+ findings at v0.2.3                      |
 | Auto-Update                | Signatur-Verifikation bei jeder Update-Installation                                         |
 
-**Bekannte offene Punkte** (tracked in
-[`audit-v0.1.9/phase-3-backlog.md`](audit-v0.1.9/phase-3-backlog.md)
+**Bekannte offene Punkte** (authoritative baseline:
+[`audit-v0.2.3/review-findings.md`](audit-v0.2.3/review-findings.md);
+historischer Kontext in [`audit-v0.1.9/phase-3-backlog.md`](audit-v0.1.9/phase-3-backlog.md)
 und [`arc42.md` §11](arc42.md)):
 
-- **FILE-POLICY-L1** — Linux hat noch keine always-denied Pfade
-- **ENGINE-B2** — `UndoRepository` wird nicht befüllt → Undo-UI no-op
-- **SEC-M1** — Electron `sandbox: true` Re-Test ausstehend
-- **SEC-M3** — Crypto-Migration PBKDF2 → Argon2id
-- **SEC-L09** — Relay-Peer-Identität via ed25519
+- ~~**FILE-POLICY-L1**~~ — in v0.2.2 geschlossen (`b751408`)
+- ~~**ENGINE-B2**~~ — in v0.2.3 geschlossen (`bca814f`)
+- **SEC-M1** — Electron `sandbox: true` Re-Test ausstehend (v0.3.0+)
+- **SEC-M3** — Crypto-Migration PBKDF2 → Argon2id (v1.0.0)
+- **SEC-L09** — Relay-Peer-Identität via ed25519 (v1.0.0)
+- **TEST-GAP-1/2/5/6/7** — Non-Local-Adapter-e2e, Partial-Write,
+  Reverse+Encryption, concurrent runs, Unicode/Long-Path corners
+- **STABILITY-M1/M2/M5** — Error-Code-Propagation, leere Zwischendirs,
+  VSS-Provider ungenutzt
 
 ---
 

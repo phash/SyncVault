@@ -1,5 +1,15 @@
 # SyncVault v0.1.9 Audit — Phase 1 & 2 Implementation Plan
 
+> ✅ **Status (as of v0.2.3, 2026-04-11):** All 21 Phase 1 + Phase 2 tasks
+> below were closed in v0.2.0 (tag `ae3103c`, released 2026-04-10). The
+> plan is preserved for historical paper trail. Deferred items from the
+> final intensive review live in
+> [`phase-3-backlog.md`](phase-3-backlog.md); new findings surfaced
+> after the tag are in
+> [`../audit-v0.2.1/review-findings.md`](../audit-v0.2.1/review-findings.md)
+> and the forward baseline in
+> [`../audit-v0.2.3/review-findings.md`](../audit-v0.2.3/review-findings.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `superpowers:subagent-driven-development` (recommended) or `superpowers:executing-plans` to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Fix the critical security, correctness and performance findings from the 2026-04-10 audit (see `code-review.md`, `security-audit.md`, `performance-review.md` in this folder) so that v0.2.0 can ship with authenticated API, a 250 MB smaller installer, 1–2 s faster cold start, and without the known-broken pause/resume path.

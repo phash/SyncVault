@@ -1,5 +1,14 @@
 # SyncVault v0.2.1 — End-of-session review findings
 
+> 📜 **Historical point-in-time document (v0.2.1, 2026-04-11).**
+> Most findings in this file have been closed in v0.2.2 and v0.2.3.
+> **For the current open-items baseline, read
+> [`../audit-v0.2.3/review-findings.md`](../audit-v0.2.3/review-findings.md).**
+> This file is preserved for historical context — reproduction
+> sketches, exploit details, and original reporter notes — and each
+> individual finding has been annotated inline with a `Status: FIXED
+in vX.Y.Z (commit …)` line where applicable.
+
 **Session date:** 2026-04-11
 **Master HEAD at review time:** `7fed7a7` (v0.2.1)
 **Scope:** closing-of-session reviews after the v0.2.1 release. Four
@@ -28,6 +37,11 @@ should be the first v0.2.2 task.
 ---
 
 ## HIGH — FILE-POLICY-H1: Fresh install has no allowlist enforcement on any OS
+
+**Status: FIXED in v0.2.2 (commit `b751408`)** — POSIX denylist entries added
+(`/etc`, `/proc`, `/sys`, `/dev`, `/boot`, `/root`, `~/.ssh`, `~/.gnupg`),
+`getDefaultAllowedRoots()` made POSIX-aware, and `executeSync()` falls back
+to defaults instead of `undefined`.
 
 **Reporter:** code-reviewer agent (session 2026-04-11)
 **Severity:** HIGH (Linux), MEDIUM (Windows)
@@ -107,6 +121,11 @@ the older one-line **FILE-POLICY-L1** mention in CLAUDE.md and
 
 ## MEDIUM — SEC-M4: Symlink / junction bypass of FilePathPolicy
 
+**Status: FIXED in v0.2.2 (commit `b751408`)** — `resolveSafePath()` now
+calls `fs.realpathSync.native()` via a `dereferenceSymlinks` helper before
+the allowlist/denylist check. Walks upward to first existing ancestor for
+not-yet-created destinations.
+
 **Reporter:** security-review agent
 **Files:**
 
@@ -143,6 +162,10 @@ the junction, not just read.
 
 ## MEDIUM — SEC-M5: `POST /api/known-hosts` overwrites fingerprints without audit log
 
+**Status: FIXED in v0.2.2 (commit `3ee2fba`)** — POST handler now looks up
+existing entry first and emits a structured `host_key_replaced_via_api`
+warn log with host/port/old+new fingerprint before calling `approve()`.
+
 **Reporter:** security-review agent
 **Files:**
 
@@ -172,6 +195,11 @@ attacker-controlled MITM host. Audit log contains nothing.
 
 ## MEDIUM — ENGINE-B3: Delete actions ignore `direction`, asymmetric with copy
 
+**Status: FIXED in v0.2.2 (commit `eb520a3`)** — `SyncAction` narrowed
+into a discriminated union where only `type: 'copy'` carries `direction`;
+delete actions no longer accept the field. Asymmetry now enforced by the
+type system, not by convention.
+
 **Reporter:** code-reviewer agent
 **File:** `packages/core/src/sync-engine/sync-executor.ts:119-144`
 
@@ -199,6 +227,11 @@ allows `direction` on any `SyncAction` type, which is misleading.
 
 ## MEDIUM — ENGINE-B4: `DiffCalculator.makeSkipAction()` returns `type: 'copy'`
 
+**Status: FIXED in v0.2.2 (commit `eb520a3`)** — `'skip'` added to the
+`SyncActionType` union; `makeSkipAction()` returns a proper skip variant.
+The executor's discriminated-union switch now statically rejects any
+future "concat toSkip into toCopy" refactor landmine.
+
 **Reporter:** code-reviewer agent
 **File:** `packages/core/src/sync-engine/diff-calculator.ts:179-186`
 
@@ -218,6 +251,11 @@ mode) would silently execute the skipped files as real copies.
 ---
 
 ## MEDIUM — CI-M1: GitHub workflow YAMLs still have live triggers
+
+**Status: FIXED in v0.2.2 (commit `1337f67`)** — workflow YAMLs moved to
+`.github/workflows-disabled/` so there is no path for an accidental
+soft-disable flip via `gh workflow enable`. Intent is now auditable from
+`git diff` alone.
 
 **Reporter:** code-reviewer agent
 **Files:** `.github/workflows/{ci,e2e,security,release}.yml`
@@ -245,6 +283,10 @@ files still declare `on: push`, `on: pull_request`, and in
 
 ## LOW — CI-L1: `scripts/ci/e2e.sh` spec-filter quoting is fragile
 
+**Status: FIXED in v0.2.2 (commit `1337f67`)** — replaced the
+`bash -c "cd packages/app && ..."` wrapper with `pushd packages/app; ...; popd`.
+Array quoting preserved, signal forwarding fixed.
+
 **Reporter:** code-reviewer agent
 **File:** `scripts/ci/e2e.sh:62`
 
@@ -260,6 +302,9 @@ npm script with `--prefix packages/app`.
 
 ## LOW — TEST-B1: E2E test asserts against non-existent status value
 
+**Status: FIXED in v0.2.2 (commit `eb520a3`)** — dead `'completed'` branch
+removed from the `expect(...).toContain(run.status)` assertion.
+
 **Reporter:** code-reviewer agent
 **File:** `packages/app/e2e/tests/10-run-status-errors.spec.ts:197`
 
@@ -273,6 +318,10 @@ The OR branch is dead code — if the service ever starts emitting
 ---
 
 ## LOW — CODE-C4-GAP: Zod workflow schemas are only half-strict
+
+**Status: FIXED in v0.2.2 (commit `eb520a3`)** — all thirteen
+`z.object({ ...CommonStepFields, … })` discriminated-union members now
+carry `.strict()`. Negative tests added under TEST-GAP-3.
 
 **Reporter:** security-review agent
 **File:** `packages/core/src/models/workflow-schemas.ts:156-208`
@@ -291,6 +340,10 @@ members.
 ---
 
 ## LOW — SEC-L11: `assertSafeExternalUrl` has DNS-rebinding TOCTOU
+
+**Status: STILL OPEN as of v0.2.3** — requires attacker-controlled DNS +
+valid auth token. Low-risk. Tracked for v0.3.0+ (undici Agent with
+`connect`-time remoteAddress re-check).
 
 **Reporter:** security-review agent
 **File:** `packages/service/src/routes/url-safety.ts:30-65`
@@ -313,6 +366,11 @@ not private. Option (b) is cleaner.
 ---
 
 ## LOW — SEC-L12 (expands SEC-L09): Relay peerId hijack + fail-open on missing token
+
+**Status: PARTIALLY FIXED in v0.2.2 (commit `1337f67`)** — fail-closed
+landed: `if (!currentToken) return socket.close(4401, 'Server not ready')`.
+The peerId hijack half still tracked under SEC-L09 (ed25519 peer identity,
+v0.3.0+).
 
 **Reporter:** security-review agent
 **File:** `packages/service/src/routes/relay-routes.ts:20-36`
@@ -344,15 +402,15 @@ unauthenticated.
 they all point at the same pattern: strong unit coverage, weak
 integration coverage of non-local paths and multi-run interactions.
 
-| ID         | Gap                                                                                        | Cost   |
-| ---------- | ------------------------------------------------------------------------------------------ | ------ |
-| TEST-GAP-1 | No e2e for FTP / SFTP / S3 / OneDrive adapters (all 7 real-sync specs use `type: 'local'`) | HIGH   |
-| TEST-GAP-2 | No partial-write / interrupted-copy test (no ENOSPC, EACCES, mid-stream abort)             | HIGH   |
-| TEST-GAP-3 | `.strict()` on workflow schemas has **no negative test** (CODE-C4 guarantee undefended)    | HIGH   |
-| TEST-GAP-4 | No test calling `createServer()` without `enableAuth` and asserting 401                    | MEDIUM |
-| TEST-GAP-5 | Reverse-copy + encryption interaction untested (semantics not even pinned down)            | MEDIUM |
-| TEST-GAP-6 | Concurrent / overlapping runs of the same job not covered at filesystem level              | MEDIUM |
-| TEST-GAP-7 | `file-path-policy.spec.ts` is thin on Unicode, long paths (>260), reserved names, spaces   | MEDIUM |
+| ID         | Gap                                                                                        | Cost   | Status                             |
+| ---------- | ------------------------------------------------------------------------------------------ | ------ | ---------------------------------- |
+| TEST-GAP-1 | No e2e for FTP / SFTP / S3 / OneDrive adapters (all 7 real-sync specs use `type: 'local'`) | HIGH   | 🟥 open                            |
+| TEST-GAP-2 | No partial-write / interrupted-copy test (no ENOSPC, EACCES, mid-stream abort)             | HIGH   | 🟥 open                            |
+| TEST-GAP-3 | `.strict()` on workflow schemas has **no negative test** (CODE-C4 guarantee undefended)    | HIGH   | ✅ fixed v0.2.2 (commit `eb520a3`) |
+| TEST-GAP-4 | No test calling `createServer()` without `enableAuth` and asserting 401                    | MEDIUM | ✅ fixed v0.2.2 (commit `eb520a3`) |
+| TEST-GAP-5 | Reverse-copy + encryption interaction untested (semantics not even pinned down)            | MEDIUM | 🟥 open                            |
+| TEST-GAP-6 | Concurrent / overlapping runs of the same job not covered at filesystem level              | MEDIUM | 🟥 open                            |
+| TEST-GAP-7 | `file-path-policy.spec.ts` is thin on Unicode, long paths (>260), reserved names, spaces   | MEDIUM | 🟥 open                            |
 
 **Recommended test-side v0.2.2 sequence:**
 
@@ -508,43 +566,42 @@ Temp-file cleanup on copy failure is best-effort (`rm().catch(…)`);
 a stray `.svtmp-<runId>` is strictly better than a half-file at the
 real destination.
 
-### HIGH stability concerns — tracked for v0.2.3+
+### HIGH stability concerns — all fixed in v0.2.3
 
-| ID  | File                                                    | Summary                                                                                                                                                                                                                                         |
-| --- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| H1  | `sync-executor.ts` / `sync-engine-service.ts:149, :340` | `cancelJob` can't interrupt an in-flight plan — no `AbortSignal` in executor, for-loop runs to completion. For a 10k-file plan cancel takes as long as the run. Also breaks shutdown guarantees.                                                |
-| H2  | `packages/app/src/main/electron-main.ts:262-278`        | `before-quit` does not await. `syncEngine.stop()` is sync + returns void; `embeddedServer.close()` is unawaited. In-flight `copyFile` promises don't drain.                                                                                     |
-| H3  | `sync-engine-service.ts:592, :804`                      | `SyncExecutor` instantiated WITHOUT `undoDir`, so `backupIfExists` never runs at all. Overwrites are unconditional. Wider than ENGINE-B2 — that one said "UndoRepository never populated"; this says "Undo backups also never written to disk". |
-| H4  | `sync-engine-service.ts:634, :722, :844, :939`          | 100-entry `fileLogBuffer` flushed every 100 entries, but NOT flushed on `signal.aborted`, exception catch, or pause. Up to 99 completed per-file log entries silently disappear per cancelled/failed run.                                       |
+| ID  | File                                                    | Summary                                                                                                                                                                                                                                         | Status                             |
+| --- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| H1  | `sync-executor.ts` / `sync-engine-service.ts:149, :340` | `cancelJob` can't interrupt an in-flight plan — no `AbortSignal` in executor, for-loop runs to completion. For a 10k-file plan cancel takes as long as the run. Also breaks shutdown guarantees.                                                | ✅ fixed v0.2.3 (commit `2ef0b53`) |
+| H2  | `packages/app/src/main/electron-main.ts:262-278`        | `before-quit` does not await. `syncEngine.stop()` is sync + returns void; `embeddedServer.close()` is unawaited. In-flight `copyFile` promises don't drain.                                                                                     | ✅ fixed v0.2.3 (commit `bca814f`) |
+| H3  | `sync-engine-service.ts:592, :804`                      | `SyncExecutor` instantiated WITHOUT `undoDir`, so `backupIfExists` never runs at all. Overwrites are unconditional. Wider than ENGINE-B2 — that one said "UndoRepository never populated"; this says "Undo backups also never written to disk". | ✅ fixed v0.2.3 (commit `bca814f`) |
+| H4  | `sync-engine-service.ts:634, :722, :844, :939`          | 100-entry `fileLogBuffer` flushed every 100 entries, but NOT flushed on `signal.aborted`, exception catch, or pause. Up to 99 completed per-file log entries silently disappear per cancelled/failed run.                                       | ✅ fixed v0.2.3 (commit `2ef0b53`) |
 
-### MEDIUM stability concerns — tracked for v0.2.3+
+### MEDIUM stability concerns — partially fixed in v0.2.3
 
-| ID  | Topic                                                                                                                                                                                            |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| M1  | EBUSY / ENOSPC / EACCES are all stringified to one error message — no error-code propagation to runs. ENOSPC retried per-file when it will fail the whole plan; EBUSY not retried at all.        |
-| M2  | `mkdir(recursive) + copyFile` leaves empty intermediate dirs on the destination if the copy fails (cosmetic slowdown only).                                                                      |
-| M3  | `diff-calculator.ts:66` uses `a.mtime === b.mtime` on ms-precision floats. Cross-FS backup (NTFS→FAT32) rarely matches exactly → every run re-copies every file. No tolerance window.            |
-| M4  | `newer-wins` with equal mtimes silently biases to source (`>=`). Two writes in the same FS second → source wins, discards dest.                                                                  |
-| M5  | **`vss-provider.ts` is exported but never called** by `sync-engine-service` or `sync-executor`. Open-file backup is advertised as a feature but files locked by another process fail with EBUSY. |
-| M6  | `chokidar` watcher uses default `atomic` setting — VSCode save (write tmp → rename) can trigger both `unlink` and `add` within 100 ms, racing the debounce window.                               |
+| ID  | Topic                                                                                                                                                                                            | Status                                              |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------- |
+| M1  | EBUSY / ENOSPC / EACCES are all stringified to one error message — no error-code propagation to runs. ENOSPC retried per-file when it will fail the whole plan; EBUSY not retried at all.        | 🟥 open                                             |
+| M2  | `mkdir(recursive) + copyFile` leaves empty intermediate dirs on the destination if the copy fails (cosmetic slowdown only).                                                                      | 🟥 open                                             |
+| M3  | `diff-calculator.ts:66` uses `a.mtime === b.mtime` on ms-precision floats. Cross-FS backup (NTFS→FAT32) rarely matches exactly → every run re-copies every file. No tolerance window.            | ✅ fixed v0.2.3 (commit `ea02409`) — 1 s window     |
+| M4  | `newer-wins` with equal mtimes silently biases to source (`>=`). Two writes in the same FS second → source wins, discards dest.                                                                  | ✅ documented v0.2.3 (commit `ea02409`)             |
+| M5  | **`vss-provider.ts` is exported but never called** by `sync-engine-service` or `sync-executor`. Open-file backup is advertised as a feature but files locked by another process fail with EBUSY. | 🟥 open                                             |
+| M6  | `chokidar` watcher uses default `atomic` setting — VSCode save (write tmp → rename) can trigger both `unlink` and `add` within 100 ms, racing the debounce window.                               | ✅ fixed v0.2.3 (commit `ea02409`) — `atomic: true` |
 
-### LOW / observability gaps — tracked for v0.2.3+
+### LOW / observability gaps — partially fixed in v0.2.3
 
-- **L1** — Run `startedAt` / `finishedAt` use `Date.now()` wallclock.
+- **L1** 🟥 open — Run `startedAt` / `finishedAt` use `Date.now()` wallclock.
   Clock-backward (NTP skew, VM resume) can produce `finishedAt < startedAt`.
-- **L2** — `markAsFinished` + `logs.create` are not in a transaction.
+- **L2** 🟥 open — `markAsFinished` + `logs.create` are not in a transaction.
   Crash between the two leaves a run marked Success with no final
   summary log.
-- **L3** — `LocalFsAdapter.list` swallows entry-disappeared errors
-  with an empty catch block. No counter/emission — a racy tree is
-  invisible.
-- **L4** — Scanner builds full `FileTree` in RAM via
+- **L3** ✅ fixed v0.2.3 (commit `ea02409`) — `LocalFsAdapter.list` now
+  surfaces the count of entries that disappeared between `readdir` and
+  `stat` via a `console.warn` line.
+- **L4** 🟥 open — Scanner builds full `FileTree` in RAM via
   `Promise.all(tasks)` on every subdir. 1 M files = 1 M `FileInfo`
   objects held live. Unbounded memory pressure during large backups.
-- **L5** — AI key migration is fire-and-forget
-  (`.catch(...)`). `buildProviderConfig` reads from keytar only, so
-  requests that hit AI routes during the first ~100 ms of server
-  uptime see `null` keys.
+- **L5** ✅ fixed v0.2.3 (commit `ea02409`) — `migrateAiKeysToKeytar()`
+  is now awaited before `createServer()` returns, so the first ~100 ms
+  of server uptime no longer sees `null` AI keys.
 
 ### Confirmed good patterns (stability review)
 

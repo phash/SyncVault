@@ -4,7 +4,16 @@ Issues deferred from Phase 1 + 2 of the v0.1.9 audit. Each entry has its origina
 
 **Source:** `planung/audit-v0.1.9/phase-1-2-plan.md` + final intensive review (branch `audit-v0.1.9-phase-1-2` HEAD at tag `v0.2.0-rc`).
 
-**Note:** Items closed in the Phase 3 first-wave merge (tag `v0.2.0`, merge `ae3103c`) are listed at the bottom under "Closed in v0.2.0" and no longer appear in the open sections below.
+> ⚠️ **Reality check (2026-04-11, post v0.2.3):** Many items below have
+> been closed since the last doc update. The authoritative v0.2.3
+> baseline lives in
+> [`../audit-v0.2.3/review-findings.md`](../audit-v0.2.3/review-findings.md).
+> This backlog is kept mostly as-is for historical paper trail, but
+> each entry that was closed after `v0.2.0` has been annotated inline
+> with `✅ Closed in vX.Y.Z` + commit hash. The "New findings" table
+> at the bottom gets a `Status` column.
+
+**Note:** Items closed in the Phase 3 first-wave merge (tag `v0.2.0`, merge `ae3103c`) are listed at the bottom under "Closed in v0.2.0" and no longer appear in the open sections below. Items closed in the Phase 3 second-wave merge (commit `acf6cee`) are marked inline with `✅ Closed in v0.2.0 second wave`.
 
 ---
 
@@ -62,7 +71,14 @@ Test plan: temporarily set `sandbox: true`, launch the packaged app, click throu
 
 ---
 
-### SEC-M2 — CSP without `'unsafe-inline'`
+### ✅ SEC-M2 — CSP without `'unsafe-inline'` (style-src) — FIXED
+
+**Status:** ✅ Closed in v0.2.0 second wave (merge `acf6cee`). Prod CSP
+header is now `style-src 'self'; style-src-attr 'unsafe-inline'` — React
+runtime `style={{…}}` attribute styling works via the narrower
+`style-src-attr`. Dev header retains `'unsafe-inline'` on `style-src`
+because Vite HMR dynamically creates `<style>` elements. See CLAUDE.md
+§ "Security hard rules" for the dev/prod rationale.
 
 **Priority:** MEDIUM
 **Effort:** M (~4-6h)
@@ -95,7 +111,10 @@ Current: PBKDF2-HMAC-SHA512 with 100,000 iterations. OWASP's current recommendat
 
 ---
 
-### SEC-H3 follow-up — `_legacyDecryptApiKey` deprecation
+### ✅ SEC-H3 follow-up — `_legacyDecryptApiKey` deprecation — FIXED
+
+**Status:** ✅ Closed in v0.2.0 second wave (merge `acf6cee`). `@deprecated`
+JSDoc + target removal version (v0.3.0) added to both functions.
 
 **Priority:** LOW
 **Effort:** XS (~10 min)
@@ -123,7 +142,12 @@ Design notes:
 
 ## Code quality / clean-code
 
-### CODE-C1 — Consolidate `Pino redact` paths into a shared constant
+### ✅ CODE-C1 — Consolidate `Pino redact` paths into a shared constant — FIXED
+
+**Status:** ✅ Closed in v0.2.0 second wave (merge `acf6cee`). Shared
+`logger-config.ts` in `packages/service/src/` exports `REDACT_PATHS` +
+`withRedactDefaults()`. `createServer` merges caller-supplied logger
+options through it.
 
 **Priority:** LOW
 **Effort:** XS (~20 min)
@@ -133,7 +157,13 @@ The redact config lives in `start.ts` (dev/external service) but not in `server.
 
 ---
 
-### CODE-C2 — Replace remaining `console.warn` with Winston
+### ✅ CODE-C2 — Replace remaining `console.warn` with Winston — FIXED
+
+**Status:** ✅ Closed in v0.2.0 second wave (merge `acf6cee`). Shared
+`StructuredLogger` interface added at
+`packages/core/src/logging/structured-logger.ts`. Core modules take an
+optional logger parameter and default to `createConsoleLogger('<module>')`;
+service-side callers pass a real Winston instance.
 
 **Priority:** LOW
 **Effort:** S (~1-2h)
@@ -148,7 +178,11 @@ CLAUDE.md requires Winston for production logging. These were deferred in Task 2
 
 ---
 
-### CODE-C3 — Delete dead `WorkflowStepValidated` re-export
+### ✅ CODE-C3 — Delete dead `WorkflowStepValidated` re-export — FIXED
+
+**Status:** ✅ The re-export no longer exists in
+`packages/core/src/models/index.ts`. Deleted as part of the Phase 3
+second-wave cleanup.
 
 **Priority:** LOW
 **Effort:** XS (~5 min)
@@ -158,7 +192,14 @@ Exports `WorkflowStep as WorkflowStepValidated` but nothing imports it. Either d
 
 ---
 
-### CODE-C4 — Strict mode on workflow-step Zod configs
+### ✅ CODE-C4 — Strict mode on workflow-step Zod configs — FIXED (with GAP closed in v0.2.2)
+
+**Status:** Initial `.strict()` landed in v0.2.0 second wave (merge
+`acf6cee`). The v0.2.1 review discovered **CODE-C4-GAP** — only the
+inner per-step `config` objects were strict, not the outer
+discriminated-union members. That gap was closed in v0.2.2 (commit
+`eb520a3`); all thirteen union members now carry `.strict()` and
+negative tests landed under TEST-GAP-3.
 
 **Priority:** LOW
 **Effort:** S (~30 min + test fixes)
@@ -185,11 +226,18 @@ Expected to find edge cases that unit tests don't, e.g. Windows short-path (8.3)
 
 ---
 
-### TEST-T3 — CI security scanners
+### ✅ TEST-T3 — CI security scanners — FIXED (reshaped for local-first)
+
+**Status:** ✅ Closed in v0.2.0 second wave (merge `acf6cee`). Landed
+as `scripts/ci/security.sh` instead of a GitHub Actions job, because
+the remote workflows have since been disabled (see CLAUDE.md §
+"CI — local-first"). Runs `npm audit --audit-level=high`, optional
+`semgrep`, and `eslint-plugin-security`. Wired into
+`npm run ci:local:security`.
 
 **Priority:** MEDIUM
 **Effort:** S (~1-2h)
-**Location:** `.github/workflows/` (new job)
+**Location:** `scripts/ci/security.sh`
 
 Add a security CI job that runs on every PR:
 
@@ -245,7 +293,15 @@ This is only worth doing if PERF-A1 doesn't get us close enough to the startup t
 
 ## Documentation
 
-### DOC-D1 — ADR for the audit decisions
+### ✅ DOC-D1 — ADR for the audit decisions — FIXED
+
+**Status:** ✅ Closed in v0.2.0 second wave (merge `acf6cee`). Four
+ADRs live under `planung/adr/`:
+
+- `001-autodownload-off.md`
+- `002-embedded-service-auth.md`
+- `003-file-path-policy-semantics.md`
+- `004-keytar-over-dpapi-direct.md`
 
 **Priority:** LOW
 **Effort:** S (~2h)
@@ -262,13 +318,16 @@ Write 3-5 Architecture Decision Records capturing the non-obvious decisions from
 
 ## Quick reference: priorities by release milestone
 
-| Milestone        | Must-have for tag                                                                 |
-| ---------------- | --------------------------------------------------------------------------------- |
-| **v0.2.0** (tag) | Nothing — all Phase 1+2 audit blockers closed                                     |
-| **v0.2.1** (tag) | SEC-C3, CODE-C5, TEST-T1 (closed in first-wave merge `ae3103c`), SEC-H3 follow-up |
-| **v0.3.0**       | SEC-M1 sandbox retest, TEST-T3 CI scanners, DOC-D1 ADRs, SEC-H3 removal           |
-| **v1.0.0**       | SEC-M2 CSP hardening, SEC-M3 Argon2id, SEC-L09 peer identity                      |
-| **(whenever)**   | PERF-A1 / PERF-A2 if startup perf is still a user complaint                       |
+| Milestone            | Must-have for tag                                                                                                                    |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| **v0.2.0** (shipped) | Nothing — all Phase 1+2 audit blockers closed                                                                                        |
+| **v0.2.0 2nd wave**  | CODE-C1/C2/C3/C4, SEC-H3 follow-up, SEC-M2 CSP, TEST-T3, DOC-D1 (all shipped in merge `acf6cee`)                                     |
+| **v0.2.1** (shipped) | ENGINE-B1, Welle D perf baseline, IT/FR/ES locales                                                                                   |
+| **v0.2.2** (shipped) | FILE-POLICY-H1, SEC-M4, SEC-M5, ENGINE-B3/B4, CI-M1/L1, CODE-C4-GAP, TEST-B1, TEST-GAP-3/4, STABILITY-C1/C2, SEC-L12 (fail-closed)   |
+| **v0.2.3** (shipped) | STABILITY-H1/H2/H3/H4, STABILITY-M3/M4/M6, STABILITY-L3/L5, SystemShutdown trigger, Windows Service install, ABI rebuild helpers     |
+| **v0.3.0** (next)    | SEC-M1 sandbox retest, SEC-H3 `_legacyDecryptApiKey` removal, SEC-L09/SEC-L11 follow-through, STABILITY-M1/M2/M5, TEST-GAP-1/2/5/6/7 |
+| **v1.0.0**           | SEC-M3 Argon2id, remaining STABILITY-L1/L2/L4                                                                                        |
+| **(whenever)**       | PERF-A1 / PERF-A2 if startup perf is still a user complaint                                                                          |
 
 ---
 
@@ -326,29 +385,32 @@ caught by the v0.1.9 audit. The consolidated writeup with exploit
 sketches and fix plans is in
 [`../audit-v0.2.1/review-findings.md`](../audit-v0.2.1/review-findings.md).
 
-Summary of new tracked IDs:
+Summary of new tracked IDs (updated post v0.2.3):
 
-| ID             | Severity | Topic                                                              |
-| -------------- | -------- | ------------------------------------------------------------------ |
-| FILE-POLICY-H1 | HIGH     | Fresh install has no allowlist enforcement (Linux + Windows)       |
-| SEC-M4         | MEDIUM   | Symlink / NTFS-junction bypass of FilePathPolicy                   |
-| SEC-M5         | MEDIUM   | `POST /api/known-hosts` overwrites fingerprints without audit log  |
-| ENGINE-B3      | MEDIUM   | `deleteAction` ignores `direction` (latent asymmetry with copy)    |
-| ENGINE-B4      | MEDIUM   | `makeSkipAction` returns `type: 'copy'` (semantic mislabel)        |
-| CI-M1          | MEDIUM   | `.github/workflows/*.yml` still have live triggers despite disable |
-| CODE-C4-GAP    | LOW      | Workflow Zod schemas only `.strict()` on inner config, not union   |
-| SEC-L11        | LOW      | `assertSafeExternalUrl` has DNS-rebinding TOCTOU                   |
-| SEC-L12        | LOW      | Relay peerId hijack + fail-open on missing auth_token              |
-| TEST-B1        | LOW      | e2e test asserts against non-existent `'completed'` status         |
-| CI-L1          | LOW      | `scripts/ci/e2e.sh` spec-filter bash quoting is fragile            |
-| TEST-GAP-1     | HIGH     | No e2e for FTP / SFTP / S3 / OneDrive adapters                     |
-| TEST-GAP-2     | HIGH     | No partial-write / interrupted-copy test                           |
-| TEST-GAP-3     | HIGH     | `.strict()` on workflow schemas has no negative test               |
-| TEST-GAP-4     | MEDIUM   | No test asserting `createServer` auth-is-default                   |
-| TEST-GAP-5     | MEDIUM   | Reverse-copy + encryption interaction untested                     |
-| TEST-GAP-6     | MEDIUM   | Concurrent runs of the same job untested at filesystem level       |
-| TEST-GAP-7     | MEDIUM   | `file-path-policy.spec.ts` thin on Unicode / long paths / reserved |
+| ID             | Severity | Topic                                                              | Status                                                                 |
+| -------------- | -------- | ------------------------------------------------------------------ | ---------------------------------------------------------------------- |
+| FILE-POLICY-H1 | HIGH     | Fresh install has no allowlist enforcement (Linux + Windows)       | ✅ fixed v0.2.2 (`b751408`)                                            |
+| SEC-M4         | MEDIUM   | Symlink / NTFS-junction bypass of FilePathPolicy                   | ✅ fixed v0.2.2 (`b751408`)                                            |
+| SEC-M5         | MEDIUM   | `POST /api/known-hosts` overwrites fingerprints without audit log  | ✅ fixed v0.2.2 (`3ee2fba`)                                            |
+| ENGINE-B3      | MEDIUM   | `deleteAction` ignores `direction` (latent asymmetry with copy)    | ✅ fixed v0.2.2 (`eb520a3`)                                            |
+| ENGINE-B4      | MEDIUM   | `makeSkipAction` returns `type: 'copy'` (semantic mislabel)        | ✅ fixed v0.2.2 (`eb520a3`)                                            |
+| CI-M1          | MEDIUM   | `.github/workflows/*.yml` still have live triggers despite disable | ✅ fixed v0.2.2 (`1337f67`)                                            |
+| CODE-C4-GAP    | LOW      | Workflow Zod schemas only `.strict()` on inner config, not union   | ✅ fixed v0.2.2 (`eb520a3`)                                            |
+| SEC-L11        | LOW      | `assertSafeExternalUrl` has DNS-rebinding TOCTOU                   | 🟥 open (tracked for v0.3.0+)                                          |
+| SEC-L12        | LOW      | Relay peerId hijack + fail-open on missing auth_token              | 🟡 fail-closed fixed v0.2.2 (`1337f67`); hijack still open (→ SEC-L09) |
+| TEST-B1        | LOW      | e2e test asserts against non-existent `'completed'` status         | ✅ fixed v0.2.2 (`eb520a3`)                                            |
+| CI-L1          | LOW      | `scripts/ci/e2e.sh` spec-filter bash quoting is fragile            | ✅ fixed v0.2.2 (`1337f67`)                                            |
+| TEST-GAP-1     | HIGH     | No e2e for FTP / SFTP / S3 / OneDrive adapters                     | 🟥 open                                                                |
+| TEST-GAP-2     | HIGH     | No partial-write / interrupted-copy test                           | 🟥 open                                                                |
+| TEST-GAP-3     | HIGH     | `.strict()` on workflow schemas has no negative test               | ✅ fixed v0.2.2 (`eb520a3`)                                            |
+| TEST-GAP-4     | MEDIUM   | No test asserting `createServer` auth-is-default                   | ✅ fixed v0.2.2 (`eb520a3`)                                            |
+| TEST-GAP-5     | MEDIUM   | Reverse-copy + encryption interaction untested                     | 🟥 open                                                                |
+| TEST-GAP-6     | MEDIUM   | Concurrent runs of the same job untested at filesystem level       | 🟥 open                                                                |
+| TEST-GAP-7     | MEDIUM   | `file-path-policy.spec.ts` thin on Unicode / long paths / reserved | 🟥 open                                                                |
 
-**FILE-POLICY-H1** is the highest-priority item because it ships in
-the v0.2.1 AppImage/deb and exposes a first-use allowlist bypass.
-It should be the first fix in v0.2.2.
+Additionally, four v0.2.1-review HIGH stability concerns (STABILITY-H1..H4),
+two CRITICAL (STABILITY-C1/C2), three MEDIUM (M3/M4/M6) and two LOW
+(L3/L5) were closed in v0.2.2 and v0.2.3. See
+[`../audit-v0.2.1/review-findings.md`](../audit-v0.2.1/review-findings.md)
+for the detailed status of each. The still-open items are consolidated
+in [`../audit-v0.2.3/review-findings.md`](../audit-v0.2.3/review-findings.md).
