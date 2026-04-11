@@ -154,57 +154,109 @@ const EmailConfigSchema = z
   .strict();
 
 // ── Discriminated union ────────────────────────────────────────────────────
+//
+// CODE-C4 (v0.2.1) added `.strict()` on each inner `*ConfigSchema` to reject
+// unknown keys inside the `config` object.
+//
+// CODE-C4-GAP (v0.2.2) closes the remaining half: each discriminated-union
+// MEMBER now also uses `.strict()`. Without this, Zod default-strips unknown
+// top-level keys like a hypothetical `webhook` / `onError` / `next` field —
+// the stated goal of "reject unknown keys at the 400 boundary" was only
+// half-met. Now a workflow config with an undocumented top-level field
+// gets a 400 instead of silently succeeding with the field stripped.
 
 export const WorkflowStepSchema = z.discriminatedUnion('type', [
-  z.object({
-    ...CommonStepFields,
-    type: z.literal('source'),
-    config: SourceConfigSchema.default({}),
-  }),
-  z.object({
-    ...CommonStepFields,
-    type: z.literal('destination'),
-    config: DestinationConfigSchema.default({}),
-  }),
-  z.object({ ...CommonStepFields, type: z.literal('copy'), config: CopyConfigSchema.default({}) }),
-  z.object({ ...CommonStepFields, type: z.literal('move'), config: MoveConfigSchema.default({}) }),
-  z.object({
-    ...CommonStepFields,
-    type: z.literal('delete'),
-    config: DeleteConfigSchema.default({}),
-  }),
-  z.object({
-    ...CommonStepFields,
-    type: z.literal('delete-condition'),
-    config: DeleteConditionConfigSchema.default({}),
-  }),
-  z.object({ ...CommonStepFields, type: z.literal('pack'), config: PackConfigSchema.default({}) }),
-  z.object({ ...CommonStepFields, type: z.literal('wait'), config: WaitConfigSchema.default({}) }),
-  z.object({
-    ...CommonStepFields,
-    type: z.literal('filter'),
-    config: FilterConfigSchema.default({}),
-  }),
-  z.object({
-    ...CommonStepFields,
-    type: z.literal('compare'),
-    config: CompareConfigSchema.default({}),
-  }),
-  z.object({
-    ...CommonStepFields,
-    type: z.literal('encrypt'),
-    config: EncryptConfigSchema.default({}),
-  }),
-  z.object({
-    ...CommonStepFields,
-    type: z.literal('version-backup'),
-    config: VersionBackupConfigSchema.default({}),
-  }),
-  z.object({
-    ...CommonStepFields,
-    type: z.literal('email'),
-    config: EmailConfigSchema.default({}),
-  }),
+  z
+    .object({
+      ...CommonStepFields,
+      type: z.literal('source'),
+      config: SourceConfigSchema.default({}),
+    })
+    .strict(),
+  z
+    .object({
+      ...CommonStepFields,
+      type: z.literal('destination'),
+      config: DestinationConfigSchema.default({}),
+    })
+    .strict(),
+  z
+    .object({
+      ...CommonStepFields,
+      type: z.literal('copy'),
+      config: CopyConfigSchema.default({}),
+    })
+    .strict(),
+  z
+    .object({
+      ...CommonStepFields,
+      type: z.literal('move'),
+      config: MoveConfigSchema.default({}),
+    })
+    .strict(),
+  z
+    .object({
+      ...CommonStepFields,
+      type: z.literal('delete'),
+      config: DeleteConfigSchema.default({}),
+    })
+    .strict(),
+  z
+    .object({
+      ...CommonStepFields,
+      type: z.literal('delete-condition'),
+      config: DeleteConditionConfigSchema.default({}),
+    })
+    .strict(),
+  z
+    .object({
+      ...CommonStepFields,
+      type: z.literal('pack'),
+      config: PackConfigSchema.default({}),
+    })
+    .strict(),
+  z
+    .object({
+      ...CommonStepFields,
+      type: z.literal('wait'),
+      config: WaitConfigSchema.default({}),
+    })
+    .strict(),
+  z
+    .object({
+      ...CommonStepFields,
+      type: z.literal('filter'),
+      config: FilterConfigSchema.default({}),
+    })
+    .strict(),
+  z
+    .object({
+      ...CommonStepFields,
+      type: z.literal('compare'),
+      config: CompareConfigSchema.default({}),
+    })
+    .strict(),
+  z
+    .object({
+      ...CommonStepFields,
+      type: z.literal('encrypt'),
+      config: EncryptConfigSchema.default({}),
+    })
+    .strict(),
+  z
+    .object({
+      ...CommonStepFields,
+      type: z.literal('version-backup'),
+      config: VersionBackupConfigSchema.default({}),
+    })
+    .strict(),
+  z
+    .object({
+      ...CommonStepFields,
+      type: z.literal('email'),
+      config: EmailConfigSchema.default({}),
+    })
+    .strict(),
 ]);
 
 /** Inferred TypeScript type for a validated workflow step. */

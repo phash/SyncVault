@@ -205,27 +205,65 @@ export type FileTree = Map<string, FileInfo>;
 
 // ── Sync Action ────────────────────────────────────────────────────────────
 
-export interface SyncAction {
-  type: 'copy' | 'delete' | 'conflict';
+/**
+ * A single discrete action the sync engine plans to execute on a file.
+ *
+ * v0.2.2 (ENGINE-B3 / B4): the `'skip'` variant was added so skipped files
+ * are no longer mislabelled as `'copy'`. The `direction` field is now
+ * declared ONLY on the `'copy'` variant — delete, skip and conflict
+ * actions never have a direction (there is no "reverse delete" mode
+ * today; if one is added it must re-declare the field explicitly and add
+ * matching executor branches, see the ENGINE-B1 post-mortem for why
+ * convention-only protection is not enough).
+ *
+ * Executors that do not honour `direction` on copy actions silently treat
+ * reverse actions as forward and lose data — that was the ENGINE-B1 bug
+ * fixed in v0.2.1.
+ */
+export type SyncAction = SyncCopyAction | SyncDeleteAction | SyncSkipAction | SyncConflictAction;
+
+/** Copy a file from one root to the other. */
+export interface SyncCopyAction {
+  type: 'copy';
   sourcePath?: string;
   destPath?: string;
   fileInfo: FileInfo;
   /**
-   * Direction of the action relative to the job's declared source /
+   * Direction of the copy relative to the job's declared source /
    * destination directories.
    *
-   * - `'forward'` (default): copy reads from the source root and writes
-   *   to the destination root — the standard backup / sync-one flow.
-   * - `'reverse'`: copy reads from the destination root and writes to
-   *   the source root. Used by sync-two's bidirectional merge for
-   *   dest-only files, and by newer-wins conflict resolution when the
-   *   destination side has the higher mtime.
-   *
-   * Executors that do not honour this field will silently treat reverse
-   * actions as forward and lose data (ENGINE-B1 in the Phase 3 backlog).
+   * - `'forward'` (default): read from the source root, write to the
+   *   destination root — the standard backup / sync-one flow.
+   * - `'reverse'`: read from the destination root, write to the source
+   *   root. Used by sync-two's bidirectional merge for dest-only files,
+   *   and by newer-wins conflict resolution when the destination side
+   *   has the higher mtime.
    */
   direction?: 'forward' | 'reverse';
-  conflictInfo?: {
+}
+
+/** Delete a file from the destination root. Always forward-only. */
+export interface SyncDeleteAction {
+  type: 'delete';
+  destPath?: string;
+  fileInfo: FileInfo;
+}
+
+/** File is in sync and needs no action. Counted but never executed. */
+export interface SyncSkipAction {
+  type: 'skip';
+  sourcePath?: string;
+  destPath?: string;
+  fileInfo: FileInfo;
+}
+
+/** Conflict detected between source and destination; handled by strategy. */
+export interface SyncConflictAction {
+  type: 'conflict';
+  sourcePath?: string;
+  destPath?: string;
+  fileInfo: FileInfo;
+  conflictInfo: {
     sourceInfo: FileInfo;
     destInfo: FileInfo;
   };
@@ -233,11 +271,19 @@ export interface SyncAction {
 
 // ── Sync Plan ──────────────────────────────────────────────────────────────
 
+/**
+ * A plan computed by DiffCalculator from two FileTrees.
+ *
+ * v0.2.2 (ENGINE-B3 / B4): each bucket now carries a narrowed action type
+ * so the TypeScript compiler catches misuse at build time. Before v0.2.2
+ * the buckets all held the same union type, which let `plan.toSkip` items
+ * be executed as copies by mistake.
+ */
 export interface SyncPlan {
-  toCopy: SyncAction[];
-  toDelete: SyncAction[];
-  toSkip: SyncAction[];
-  conflicts: SyncAction[];
+  toCopy: SyncCopyAction[];
+  toDelete: SyncDeleteAction[];
+  toSkip: SyncSkipAction[];
+  conflicts: SyncConflictAction[];
 }
 
 // ── Sync Result ────────────────────────────────────────────────────────────

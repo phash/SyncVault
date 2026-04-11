@@ -194,7 +194,11 @@ test.describe('Run status + error flows', () => {
       expect(runs.length).toBeGreaterThanOrEqual(1);
       const run = runs[0]!;
       expect(run.jobId).toBe(jobId);
-      expect(['completed', 'success']).toContain(run.status);
+      // TEST-B1 (v0.2.2): `RunStatus` only defines 'success'. The previous
+      // `['completed', 'success']` OR branch was dead code — if the service
+      // ever started emitting 'completed' by accident this assertion would
+      // not flag it. Match the exact contract.
+      expect(run.status).toBe('success');
       // filesCopied is an optional field on the response — allow either
       // but if present it should match the source file count
       if (typeof run.filesCopied === 'number') {

@@ -194,12 +194,18 @@ export const FileInfoSchema = z.object({
 });
 
 // ── Sync Action Schema ─────────────────────────────────────────────────────
+// v0.2.2 (ENGINE-B3 / B4): enum now includes `'skip'` and the `direction`
+// field is allowed. The schema remains a single flat shape rather than a
+// discriminated Zod union because nothing crosses a serialisation boundary
+// for sync actions — they are in-memory only. The TypeScript type in
+// `types.ts` IS properly discriminated for compile-time narrowing.
 
 export const SyncActionSchema = z.object({
-  type: z.enum(['copy', 'delete', 'conflict']),
+  type: z.enum(['copy', 'delete', 'skip', 'conflict']),
   sourcePath: z.string().optional(),
   destPath: z.string().optional(),
   fileInfo: FileInfoSchema,
+  direction: z.enum(['forward', 'reverse']).optional(),
   conflictInfo: z
     .object({
       sourceInfo: FileInfoSchema,

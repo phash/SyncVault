@@ -1,4 +1,12 @@
-import type { FileTree, FileInfo, SyncPlan, SyncAction } from '../models/types.js';
+import type {
+  FileTree,
+  FileInfo,
+  SyncPlan,
+  SyncCopyAction,
+  SyncDeleteAction,
+  SyncSkipAction,
+  SyncConflictAction,
+} from '../models/types.js';
 import { JobType, ConflictStrategy } from '../models/types.js';
 
 /**
@@ -145,7 +153,7 @@ export class DiffCalculator {
   // Action factory helpers
   // ---------------------------------------------------------------------------
 
-  private makeCopyAction(fileInfo: FileInfo): SyncAction {
+  private makeCopyAction(fileInfo: FileInfo): SyncCopyAction {
     return {
       type: 'copy',
       sourcePath: fileInfo.relativePath,
@@ -154,7 +162,7 @@ export class DiffCalculator {
     };
   }
 
-  private makeReverseCopyAction(destInfo: FileInfo): SyncAction {
+  private makeReverseCopyAction(destInfo: FileInfo): SyncCopyAction {
     return {
       type: 'copy',
       sourcePath: destInfo.relativePath,
@@ -168,7 +176,7 @@ export class DiffCalculator {
     };
   }
 
-  private makeDeleteAction(fileInfo: FileInfo): SyncAction {
+  private makeDeleteAction(fileInfo: FileInfo): SyncDeleteAction {
     return {
       type: 'delete',
       destPath: fileInfo.relativePath,
@@ -176,16 +184,21 @@ export class DiffCalculator {
     };
   }
 
-  private makeSkipAction(fileInfo: FileInfo): SyncAction {
+  private makeSkipAction(fileInfo: FileInfo): SyncSkipAction {
+    // ENGINE-B4 (v0.2.2): was mislabelled as `'copy'`. Skip actions are
+    // counted in `plan.toSkip` but never executed — a future refactor
+    // that iterated across `plan.toCopy.concat(plan.toSkip)` would have
+    // silently copied skipped files. The narrowed `'skip'` type makes
+    // that impossible by construction.
     return {
-      type: 'copy',
+      type: 'skip',
       sourcePath: fileInfo.relativePath,
       destPath: fileInfo.relativePath,
       fileInfo,
     };
   }
 
-  private makeConflictAction(sourceInfo: FileInfo, destInfo: FileInfo): SyncAction {
+  private makeConflictAction(sourceInfo: FileInfo, destInfo: FileInfo): SyncConflictAction {
     return {
       type: 'conflict',
       sourcePath: sourceInfo.relativePath,

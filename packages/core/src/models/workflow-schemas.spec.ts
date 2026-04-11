@@ -425,4 +425,125 @@ describe('WorkflowStepSchema', () => {
       expect(() => WorkflowStepSchema.parse(step)).toThrow();
     });
   });
+
+  // -----------------------------------------------------------------------
+  // CODE-C4-GAP (v0.2.2): the discriminated-union members are now `.strict()`
+  //
+  // Before v0.2.2 only the inner `*ConfigSchema` objects used `.strict()`;
+  // the outer member (carrying `id`, `type`, `config`, `retryCount`,
+  // `retryDelayMs`) defaulted to stripping unknown keys. An attacker with
+  // a valid auth token could piggy-back extra top-level fields into a
+  // workflow step payload and they would silently disappear instead of
+  // producing a 400.
+  //
+  // These tests lock in both halves — unknown top-level keys AND unknown
+  // inner config keys must be rejected for every variant.
+  // -----------------------------------------------------------------------
+
+  describe('CODE-C4 / CODE-C4-GAP: .strict() rejects unknown keys', () => {
+    // Helper: a minimal valid payload for every step variant that takes an
+    // empty-or-defaultable config. The few variants that need specific
+    // inner fields (e.g. wait.waitMinutes, delete-condition.nameRegex)
+    // are covered by additional cases below.
+    const baseValid = (type: string, config: Record<string, unknown> = {}) => ({
+      id: 'step-1',
+      type,
+      config,
+      retryCount: 0,
+      retryDelayMs: 0,
+    });
+
+    const variantsWithDefaultableConfig = [
+      'source',
+      'destination',
+      'copy',
+      'move',
+      'delete',
+      'pack',
+      'compare',
+      'encrypt',
+      'version-backup',
+    ] as const;
+
+    for (const type of variantsWithDefaultableConfig) {
+      it(`rejects an unknown TOP-LEVEL key on a '${type}' step`, () => {
+        const step = {
+          ...baseValid(type),
+          attackerInjected: 'payload',
+        };
+        expect(() => WorkflowStepSchema.parse(step)).toThrow();
+      });
+
+      it(`rejects an unknown CONFIG-level key on a '${type}' step`, () => {
+        const step = baseValid(type, {
+          attackerInjected: 'payload',
+        });
+        expect(() => WorkflowStepSchema.parse(step)).toThrow();
+      });
+    }
+
+    it('rejects an unknown TOP-LEVEL key on a `wait` step', () => {
+      const step = {
+        id: 'wait-1',
+        type: 'wait',
+        config: { waitMinutes: 5 },
+        retryCount: 0,
+        retryDelayMs: 0,
+        next: 'hypothetical-followup-step',
+      };
+      expect(() => WorkflowStepSchema.parse(step)).toThrow();
+    });
+
+    it('rejects an unknown CONFIG-level key on a `wait` step', () => {
+      const step = {
+        id: 'wait-1',
+        type: 'wait',
+        config: { waitMinutes: 5, bogus: true },
+        retryCount: 0,
+        retryDelayMs: 0,
+      };
+      expect(() => WorkflowStepSchema.parse(step)).toThrow();
+    });
+
+    it('rejects an unknown TOP-LEVEL key on a `delete-condition` step', () => {
+      const step = {
+        id: 'dc-1',
+        type: 'delete-condition',
+        config: { nameRegex: 'foo.*' },
+        retryCount: 0,
+        retryDelayMs: 0,
+        webhook: 'https://attacker.example.com/callback',
+      };
+      expect(() => WorkflowStepSchema.parse(step)).toThrow();
+    });
+
+    it('rejects an unknown TOP-LEVEL key on a `filter` step', () => {
+      const step = {
+        id: 'filter-1',
+        type: 'filter',
+        config: {},
+        retryCount: 0,
+        retryDelayMs: 0,
+        onError: 'stop',
+      };
+      expect(() => WorkflowStepSchema.parse(step)).toThrow();
+    });
+
+    it('rejects an unknown TOP-LEVEL key on an `email` step', () => {
+      const step = {
+        id: 'email-1',
+        type: 'email',
+        config: {},
+        retryCount: 0,
+        retryDelayMs: 0,
+        cc: 'attacker@example.com',
+      };
+      expect(() => WorkflowStepSchema.parse(step)).toThrow();
+    });
+
+    it('accepts a fully-valid copy step with NO extra fields (control)', () => {
+      const step = baseValid('copy');
+      expect(() => WorkflowStepSchema.parse(step)).not.toThrow();
+    });
+  });
 });
