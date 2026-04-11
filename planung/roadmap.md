@@ -1,7 +1,32 @@
-# SyncVault — Roadmap
+# SyncVault — Roadmap (historical planning document)
 
-> Alle Phasen sind für Claude Code entwickelt: Eine Phase = ein fokussierter Sprint.
-> Jede Phase endet mit einem lauffähigen, testbaren Stand.
+> **⚠️ Historical document — do not edit the task checkboxes.**
+>
+> All 9 phases (0–8) in this document have been **delivered** as of
+> v0.2.0 (tag `ae3103c`, 2026-04-10). The checkboxes below are kept
+> in their original `[ ]` state as a historical artefact of what was
+> planned at project start; they do not reflect current status.
+>
+> **For the current state of the project:**
+>
+> - [`../CHANGELOG.md`](../CHANGELOG.md) — shipped work per version (0.1.0, 0.2.0, 0.2.1)
+> - [`../CLAUDE.md`](../CLAUDE.md) — current conventions + hard rules + open items
+> - [`arc42.md`](arc42.md) — architecture reference (living document)
+> - [`audit-v0.1.9/README.md`](audit-v0.1.9/README.md) — security + performance audit
+> - [`audit-v0.1.9/phase-3-backlog.md`](audit-v0.1.9/phase-3-backlog.md) — next-wave work for v0.3.0+
+> - [`releases/v0.2.1.md`](releases/v0.2.1.md) — latest release notes
+>
+> **Post-v0.2.0 work is tracked as audit waves, not roadmap phases:**
+>
+> - **v0.1.9 audit → v0.2.0** — 7/7 CRITICAL + 8/8 HIGH security findings closed
+> - **Phase 3 second wave → acf6cee (PR #73)** — locales (IT/FR/ES), Welle D perf, Welle E real-sync e2e, ENGINE-B1 fix, CSP hardening, shared Pino redact, `.strict()` workflow schemas, Winston logging, 4 ADRs
+> - **PR #74** — Linux installer metadata, platform-aware path-policy tests, libsecret system dep
+> - **Local CI wave** — GitHub Actions disabled, `scripts/ci/*.sh` is the new gate
+> - **v0.2.1 release** — all of the above tagged and shipped 2026-04-11
+>
+> The original phase plan below is preserved so future maintainers can
+> understand the original scope and sequence of work. Do not update
+> the checkboxes — they are a time capsule.
 
 ---
 

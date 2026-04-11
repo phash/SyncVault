@@ -315,3 +315,40 @@ Findings that were either **fully closed** in Phase 1+2 or **intentionally not t
 - The WebSocket startup race — fixed in commit `afa3704`
 
 These should NOT reappear in a future audit. If they do, it's a regression and the fix must be restored from the commits above.
+
+---
+
+## New findings from the v0.2.1 closeout review (2026-04-11)
+
+The four parallel reviews dispatched at the end of the v0.2.1 session
+(code, test, security, stability) surfaced new items that were not
+caught by the v0.1.9 audit. The consolidated writeup with exploit
+sketches and fix plans is in
+[`../audit-v0.2.1/review-findings.md`](../audit-v0.2.1/review-findings.md).
+
+Summary of new tracked IDs:
+
+| ID             | Severity | Topic                                                              |
+| -------------- | -------- | ------------------------------------------------------------------ |
+| FILE-POLICY-H1 | HIGH     | Fresh install has no allowlist enforcement (Linux + Windows)       |
+| SEC-M4         | MEDIUM   | Symlink / NTFS-junction bypass of FilePathPolicy                   |
+| SEC-M5         | MEDIUM   | `POST /api/known-hosts` overwrites fingerprints without audit log  |
+| ENGINE-B3      | MEDIUM   | `deleteAction` ignores `direction` (latent asymmetry with copy)    |
+| ENGINE-B4      | MEDIUM   | `makeSkipAction` returns `type: 'copy'` (semantic mislabel)        |
+| CI-M1          | MEDIUM   | `.github/workflows/*.yml` still have live triggers despite disable |
+| CODE-C4-GAP    | LOW      | Workflow Zod schemas only `.strict()` on inner config, not union   |
+| SEC-L11        | LOW      | `assertSafeExternalUrl` has DNS-rebinding TOCTOU                   |
+| SEC-L12        | LOW      | Relay peerId hijack + fail-open on missing auth_token              |
+| TEST-B1        | LOW      | e2e test asserts against non-existent `'completed'` status         |
+| CI-L1          | LOW      | `scripts/ci/e2e.sh` spec-filter bash quoting is fragile            |
+| TEST-GAP-1     | HIGH     | No e2e for FTP / SFTP / S3 / OneDrive adapters                     |
+| TEST-GAP-2     | HIGH     | No partial-write / interrupted-copy test                           |
+| TEST-GAP-3     | HIGH     | `.strict()` on workflow schemas has no negative test               |
+| TEST-GAP-4     | MEDIUM   | No test asserting `createServer` auth-is-default                   |
+| TEST-GAP-5     | MEDIUM   | Reverse-copy + encryption interaction untested                     |
+| TEST-GAP-6     | MEDIUM   | Concurrent runs of the same job untested at filesystem level       |
+| TEST-GAP-7     | MEDIUM   | `file-path-policy.spec.ts` thin on Unicode / long paths / reserved |
+
+**FILE-POLICY-H1** is the highest-priority item because it ships in
+the v0.2.1 AppImage/deb and exposes a first-use allowlist bypass.
+It should be the first fix in v0.2.2.

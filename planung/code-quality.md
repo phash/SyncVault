@@ -349,146 +349,62 @@ import { SyncEngine } from '../../../core/src/sync-engine/SyncEngine.js';
 
 ---
 
-## 4. Barrierefreie Windows UI — Metallic Design
+## 4. Barrierefreie UI — Dark-First Design System
 
-### 4.1 Design Tokens
+> **Hinweis — Design-System-Shift nach v0.1.x.**
+> Die ursprüngliche Vision dieses Abschnitts war ein "Metallic Fluent
+> Windows 11" Light-Mode-First mit Windows-Blau (`#0078D4`). Die
+> tatsächliche Implementierung seit den ersten UI-Phasen ist ein
+> **Dark-First, n8n-inspiriertes Design** mit violettem Accent
+> (`#7c3aed`). Die konkreten Token-Werte werden nicht mehr hier
+> dupliziert — sie leben in
+> [`packages/app/src/renderer/styles/tokens.css`](../packages/app/src/renderer/styles/tokens.css)
+> als Single Source of Truth.
+>
+> Die Design-Leitlinien (WCAG-Kontraste, Fokus-Ringe, Forced-Colors-
+> Support, Reduced-Motion, Status-via-Icon-nicht-nur-Farbe, semantische
+> Tokens statt Hardcoding) gelten unverändert — nur die Farbpalette
+> und das Licht/Dunkel-Primat haben sich gedreht.
 
-Alle visuellen Werte als CSS-Custom-Properties — **nie hardcoded**:
+### 4.1 Design Tokens — Regeln (nicht Werte)
 
-```css
-/* packages/app/src/styles/tokens.css */
-:root {
-  /* === METALLIC SURFACE === */
-  --sv-surface-window: #f0f2f4;
-  --sv-surface-base: #f5f6f8;
-  --sv-surface-card: #ffffff;
-  --sv-surface-card-hover: #fafbfc;
-  --sv-surface-sidebar: rgba(240, 242, 244, 0.85);
-  --sv-surface-overlay: rgba(255, 255, 255, 0.92);
+Alle visuellen Werte als CSS-Custom-Properties — **nie hardcoded**.
+Die Token-Kategorien, die das System kennt:
 
-  /* Metallic Gradients */
-  --sv-gradient-card: linear-gradient(160deg, #ffffff 0%, #eef0f2 100%);
-  --sv-gradient-header: linear-gradient(180deg, #f8f9fa 0%, #eaecee 100%);
-  --sv-gradient-button: linear-gradient(180deg, #ffffff 0%, #e8eaed 100%);
-  --sv-gradient-button-active: linear-gradient(180deg, #e0e3e7 0%, #d4d8dc 100%);
+| Kategorie  | Präfix                           | Zweck                                                                                                  |
+| ---------- | -------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Surface    | `--sv-surface-*`                 | Flächen: `window`, `base`, `card`, `sidebar`, `overlay`, `elevated`, `sunken`, `muted`                 |
+| Gradient   | `--sv-gradient-*`                | Card / Header / Sidebar / Button / Accent                                                              |
+| Border     | `--sv-border-*`                  | `subtle`, `default`, `strong`, `focus`                                                                 |
+| Text       | `--sv-text-*`                    | `primary`, `secondary`, `muted`, `disabled`, `on-accent`, `sidebar`, `sidebar-active`, `sidebar-muted` |
+| Accent     | `--sv-accent*`                   | Primäre Akzentfarbe (violet `#7c3aed` in v0.2.1)                                                       |
+| Status     | `--sv-status-*`                  | `success`, `warning`, `error`, `info` jeweils mit `-bg` und `-border`                                  |
+| Shadow     | `--sv-shadow-*`                  | Elevations-System: `xs`, `sm`, `md`, `lg`, `xl`, `inset`                                               |
+| Radius     | `--sv-radius-*`                  | `sm` (4px) · `md` (8px) · `lg` (12px) · `xl` (16px) · `pill`                                           |
+| Spacing    | `--sv-space-*`                   | 4 px Grid: `1` (4px) bis `12` (48px)                                                                   |
+| Typography | `--sv-font-*`                    | `family`, `size-xs`..`3xl`, `line-height-*`                                                            |
+| Animation  | `--sv-duration-*`, `--sv-ease-*` | `fast`/`normal`/`slow` + `standard`/`decelerate`                                                       |
 
-  /* === BORDERS === */
-  --sv-border-subtle: rgba(0, 0, 0, 0.06);
-  --sv-border-default: rgba(0, 0, 0, 0.12);
-  --sv-border-strong: rgba(0, 0, 0, 0.22);
-  --sv-border-focus: #0078d4;
+**Konventionen:**
 
-  /* === TEXT === */
-  --sv-text-primary: #1a1c1e; /* Kontrast auf weiß: 16.5:1 ✅ */
-  --sv-text-secondary: #4a5568; /* Kontrast auf weiß: 7.4:1 ✅ */
-  --sv-text-muted: #718096; /* Kontrast auf weiß: 4.6:1 ✅ */
-  --sv-text-disabled: #a0aec0; /* Nur für deaktivierte UI */
-  --sv-text-on-accent: #ffffff; /* Auf Accent-Blau: 5.1:1 ✅ */
+- Tokens werden **semantisch** benannt (`--sv-status-error`) und nicht
+  nach ihrem Wert (`--sv-red-500`). Das erlaubt Theme-Wechsel ohne
+  Komponenten anzufassen.
+- **Keine Hex-/RGB-Werte** außerhalb von `tokens.css` — Komponenten
+  und Page-CSS konsumieren nur Variablen.
+- **`prefers-reduced-motion: reduce`** setzt alle `animation-duration`
+  und `transition-duration` auf `0.01ms` → Media-Query in `tokens.css`.
+- **`forced-colors: active`** (Windows High Contrast) überschreibt die
+  Accent- und Border-Tokens mit System-Farben (`ButtonBorder`,
+  `Highlight`, `ButtonText`, `ButtonFace`).
+- **Fokus-Ring** ist `outline: 2px solid var(--sv-border-focus)` +
+  `outline-offset: 2px`. **Nie `outline: none`** ohne
+  `:focus-visible`-Ersatz.
 
-  /* === ACCENT === */
-  --sv-accent: #0078d4;
-  --sv-accent-hover: #106ebe;
-  --sv-accent-active: #005a9e;
-  --sv-accent-subtle: rgba(0, 120, 212, 0.08);
-  --sv-accent-subtle-hover: rgba(0, 120, 212, 0.14);
-
-  /* === STATUS === */
-  --sv-status-success: #107c10;
-  --sv-status-success-bg: rgba(16, 124, 16, 0.08);
-  --sv-status-warning: #9d5d00; /* Dunkler für Kontrast ✅ */
-  --sv-status-warning-bg: rgba(255, 140, 0, 0.1);
-  --sv-status-error: #c50f1f;
-  --sv-status-error-bg: rgba(197, 15, 31, 0.08);
-  --sv-status-info: #0078d4;
-  --sv-status-info-bg: rgba(0, 120, 212, 0.08);
-
-  /* === SHADOWS (Metallic Elevation) === */
-  --sv-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.04);
-  --sv-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.07), 0 2px 6px rgba(0, 0, 0, 0.04);
-  --sv-shadow-md: 0 2px 6px rgba(0, 0, 0, 0.08), 0 6px 20px rgba(0, 0, 0, 0.05);
-  --sv-shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.1), 0 2px 8px rgba(0, 0, 0, 0.06);
-  --sv-shadow-xl: 0 16px 48px rgba(0, 0, 0, 0.14), 0 4px 12px rgba(0, 0, 0, 0.08);
-
-  /* Metal Inset Shadow (vertieft wirkende Elemente) */
-  --sv-shadow-inset: inset 0 1px 3px rgba(0, 0, 0, 0.08), inset 0 0 0 1px rgba(0, 0, 0, 0.06);
-
-  /* === RADIUS === */
-  --sv-radius-sm: 4px;
-  --sv-radius-md: 8px;
-  --sv-radius-lg: 12px;
-  --sv-radius-xl: 16px;
-  --sv-radius-pill: 100px;
-
-  /* === SPACING (4px Grid) === */
-  --sv-space-1: 4px;
-  --sv-space-2: 8px;
-  --sv-space-3: 12px;
-  --sv-space-4: 16px;
-  --sv-space-5: 20px;
-  --sv-space-6: 24px;
-  --sv-space-8: 32px;
-  --sv-space-10: 40px;
-  --sv-space-12: 48px;
-
-  /* === TYPOGRAPHY === */
-  --sv-font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
-  --sv-font-size-xs: 12px;
-  --sv-font-size-sm: 13px;
-  --sv-font-size-md: 14px; /* Base */
-  --sv-font-size-lg: 16px;
-  --sv-font-size-xl: 20px;
-  --sv-font-size-2xl: 24px;
-  --sv-font-size-3xl: 32px;
-  --sv-line-height-tight: 1.25;
-  --sv-line-height-normal: 1.5;
-  --sv-line-height-loose: 1.75;
-
-  /* === ANIMATION === */
-  --sv-duration-fast: 100ms;
-  --sv-duration-normal: 200ms;
-  --sv-duration-slow: 350ms;
-  --sv-ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
-  --sv-ease-decelerate: cubic-bezier(0, 0, 0.2, 1);
-}
-
-/* Dark Mode */
-@media (prefers-color-scheme: dark) {
-  :root {
-    --sv-surface-window: #1c1e21;
-    --sv-surface-base: #202327;
-    --sv-surface-card: #2a2d32;
-    --sv-surface-card-hover: #303438;
-    --sv-gradient-card: linear-gradient(160deg, #2e3136 0%, #252830 100%);
-    --sv-border-subtle: rgba(255, 255, 255, 0.05);
-    --sv-border-default: rgba(255, 255, 255, 0.1);
-    --sv-border-strong: rgba(255, 255, 255, 0.18);
-    --sv-text-primary: #f0f2f4;
-    --sv-text-secondary: #b0b8c4;
-    --sv-text-muted: #7a8694;
-    --sv-shadow-md: 0 2px 6px rgba(0, 0, 0, 0.3), 0 6px 20px rgba(0, 0, 0, 0.2);
-  }
-}
-
-/* Reduzierte Bewegung */
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
-  }
-}
-
-/* Windows High Contrast */
-@media (forced-colors: active) {
-  :root {
-    --sv-border-default: ButtonBorder;
-    --sv-accent: Highlight;
-    --sv-text-primary: ButtonText;
-    --sv-surface-card: ButtonFace;
-  }
-}
-```
+Die konkreten RGB-Werte stehen in der Realität in
+`packages/app/src/renderer/styles/tokens.css`. Wenn du einen neuen
+Token brauchst: dort hinzufügen, dort dokumentieren, dort den
+Kontrast-Wert im Kommentar festhalten.
 
 ### 4.2 Komponenten-Richtlinien
 

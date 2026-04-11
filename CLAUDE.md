@@ -456,16 +456,47 @@ Headline numbers:
 ### Open items
 
 - Issue #56: AI ChatBot comprehensive testing
-- **FILE-POLICY-L1** — `getAlwaysDeniedPaths()` in
-  `packages/core/src/models/file-path-policy.ts` is Windows-only.
-  Linux hosts have no always-denied protection for `/etc`, `/root`,
-  `~/.ssh` etc. The path-policy spec gates the assertion behind
-  `itWin`. Extend the deny list to POSIX hosts in a future wave.
+- **FILE-POLICY-H1** (HIGH, shipped in v0.2.1) — Linux path policy
+  is effectively NOT enforced on a fresh install. Three compounding
+  bugs: (a) `getAlwaysDeniedPaths()` is Windows-only, (b)
+  `getDefaultAllowedRoots()` reads only `USERPROFILE` so returns
+  `[]` on Linux, (c) `executeSync()` falls back to `undefined` (skip
+  allowlist) when settings are unset, not to the defaults. A Linux
+  user can create a job with `source=/etc` on day one and it runs.
+  Full writeup in
+  [`planung/audit-v0.2.1/review-findings.md`](planung/audit-v0.2.1/review-findings.md).
+  **Fix before promoting the Linux build beyond beta.** Supersedes
+  and subsumes the older FILE-POLICY-L1 one-line mention.
+- **SEC-M4** — Symlink/junction bypass of `FilePathPolicy`.
+  `resolveSafePath()` is purely lexical; symlinks and NTFS junctions
+  inside allowed roots can point outside them. Combined with
+  ENGINE-B1 reverse-copy the write path makes this worse. Fix by
+  calling `fs.realpathSync()` before the allowlist check. See
+  review-findings.md.
+- **SEC-M5** — `POST /api/known-hosts` overwrites fingerprints
+  without audit log. CODE-C5 audit-logged the connect path, not the
+  API write path. Attacker with auth token can silently replace an
+  approved SFTP fingerprint. See review-findings.md.
 - **ENGINE-B2** — `UndoRepository` is never populated by
   `SyncExecutor`. Undo backups are written to disk but not tracked
   in the database, so the Undo page UI is effectively a no-op.
   Discovered during the PR #73 deep review. Fix before Undo can be
   advertised as a feature.
+- **ENGINE-B3** — `SyncExecutor.deleteAction()` ignores
+  `action.direction` (latent — no current mode emits reverse deletes,
+  but convention-only protection). See review-findings.md.
+- **ENGINE-B4** — `DiffCalculator.makeSkipAction()` returns
+  `type: 'copy'` (semantic mislabel, no current exploit but a
+  refactor landmine). See review-findings.md.
+- **CI-M1** — GitHub workflow YAMLs still have live triggers even
+  though the workflows are `disabled_manually`. Rename to
+  `.disabled.yml` or add an `if: false` guard so the intent is
+  auditable from `git diff`. See review-findings.md.
+- **TEST-GAP-1..7** — Seven test-suite gaps identified in the v0.2.1
+  closing review (non-local adapter e2e, partial-write, `.strict()`
+  negative test, auth-default test, reverse+encryption, concurrent
+  runs, filesystem corner cases). Full list with fix-priority order
+  in [`planung/audit-v0.2.1/review-findings.md`](planung/audit-v0.2.1/review-findings.md).
 - Phase 3 backlog items for v0.3.0+ (see `phase-3-backlog.md`) —
   SEC-M1 sandbox retest, SEC-M3 Argon2id, SEC-L09 ed25519 peer
   identity, TEST-T2 fuzzing, PERF-A1/A2 HTTP / IPC refactor
