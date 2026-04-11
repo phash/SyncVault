@@ -125,6 +125,38 @@ script ran last determines what your dev session sees. If your manual
 `npm run dev` fails with the ABI error above, the last local command
 was likely a vitest run — just re-run `npm run rebuild:electron`.
 
+**After any `npm install` — always follow up with `npm run rebuild:electron`**
+if you plan to run Electron next. Fresh `npm install` compiles native
+modules for the host Node ABI; Electron needs its own Node ABI. Skipping
+this step is how the "Der eingebettete Service konnte nicht gestartet
+werden" dialog gets re-introduced.
+
+**After `npm run dist` — clean up before `npm run dev`.** The `predist`
+hook (`packages/app/scripts/copy-workspace-deps.mjs`) copies
+`@syncvault/{core,service}` AND their native deps (`better-sqlite3`,
+`keytar`, `cpu-features`) into `packages/app/node_modules/` as PHYSICAL
+copies for electron-builder to pack. These stay on disk after the build
+and break subsequent `npm run dev` / e2e runs with a different error:
+
+```
+Could not locate the bindings file. Tried:
+  → packages/app/node_modules/better-sqlite3/build/better_sqlite3.node
+  → packages/app/node_modules/better-sqlite3/build/Debug/better_sqlite3.node
+  …
+```
+
+The `bindings` resolver finds the app-local `better-sqlite3/` (which
+has no compiled `.node` file because the predist excluded it) and stops
+walking before reaching the root `node_modules/`. Fix:
+
+```bash
+rm -rf packages/app/node_modules/@syncvault \
+       packages/app/node_modules/better-sqlite3 \
+       packages/app/node_modules/keytar \
+       packages/app/node_modules/cpu-features
+npm run rebuild:electron
+```
+
 **`--legacy-peer-deps` is required** for `npm install` because Storybook 8.6.14/8.6.18
 have a devDep peer conflict. Production code is unaffected. See
 `planung/audit-v0.1.9/INSTALL-NOTES.md`.
@@ -183,6 +215,16 @@ See `scripts/ci/README.md` for the full reference, env overrides,
 and optional tooling; `scripts/ci/*.sh` contains the implementations.
 The bundled `all.sh` prints a per-job and final summary; exit code
 is 0 iff every non-optional step passed.
+
+**Background Bash tasks — do not pipe through `tail`.** When running
+`npm run ci:local` (or any long command) in the background, write to
+a plain log file and poll it, or use the `Monitor` tool. Running
+`npm run ci:local 2>&1 | tail -15 > out.log &` looks reasonable but
+`tail` buffers until EOF, so `out.log` stays 0 bytes for the entire
+run and you can't see progress — and worse, you miss early errors
+while confidently telling the user "CI is running green". Only add
+`tail` when you genuinely only care about the final N lines AND do
+not need progress visibility.
 
 **If you genuinely need remote CI again** (e.g. to accept PRs from
 external contributors who can't run the local suite), raise it with
@@ -259,6 +301,15 @@ the user first. The re-enable commands are documented in
   `packages/core/src/sync-engine/sync-executor.spec.ts` in the
   `reverse-direction actions (ENGINE-B1)` describe block, plus
   `07-sync-modes.spec.ts` E1.3 / E1.5 for the real-sync regressions.
+- **`SyncExecutor.execute()` must honour `signal?.aborted` in both
+  the copy AND delete loops.** v0.2.3 added `AbortSignal` support
+  (STABILITY-H1 fix). The service's `cancelJob`, `stop`, the
+  `runShutdownJobsWithDeadline` path, and Electron's `before-quit`
+  handler all depend on the executor exiting at file boundaries
+  instead of running the plan to completion. Removing the
+  `if (signal?.aborted)` checks re-introduces the
+  "10-minute-cancel-on-a-10k-file-plan" bug. Regression guards:
+  `sync-executor.spec.ts` `AbortSignal (STABILITY-H1)` describe block.
 - **Real-sync e2e tests are non-negotiable.** Unit-tested primitives
   are not enough for sync code paths. Every new sync-engine branch
   (new mode, new filter, new conflict strategy, new adapter) gets a
@@ -509,50 +560,40 @@ Headline numbers:
   without audit log. CODE-C5 audit-logged the connect path, not the
   API write path. Attacker with auth token can silently replace an
   approved SFTP fingerprint. See review-findings.md.
-- **ENGINE-B2** — `UndoRepository` is never populated by
-  `SyncExecutor`. Undo backups are written to disk but not tracked
-  in the database, so the Undo page UI is effectively a no-op.
-  Discovered during the PR #73 deep review. Fix before Undo can be
-  advertised as a feature.
+- ~~**ENGINE-B2**~~ — fixed in v0.2.3 (commit `bca814f`, STABILITY-H3).
+  `SyncExecutor` now receives `undoDir` from `SyncEngineService` via
+  `ServerOptions`, `backupIfExists` emits `undo-backup-created`, and
+  the service listens + persists `undo_items` rows via
+  `UndoRepository.create()` with 30-day retention. Undo page UI is
+  functional.
 - **ENGINE-B3** — `SyncExecutor.deleteAction()` ignores
   `action.direction` (latent — no current mode emits reverse deletes,
   but convention-only protection). See review-findings.md.
 - **ENGINE-B4** — `DiffCalculator.makeSkipAction()` returns
   `type: 'copy'` (semantic mislabel, no current exploit but a
   refactor landmine). See review-findings.md.
-- **CI-M1** — GitHub workflow YAMLs still have live triggers even
-  though the workflows are `disabled_manually`. Rename to
-  `.disabled.yml` or add an `if: false` guard so the intent is
-  auditable from `git diff`. See review-findings.md.
+- ~~**CI-M1**~~ — fixed in v0.2.2 (commit `1337f67`). GitHub workflow
+  YAMLs moved to `.github/workflows-disabled/` so there is no path
+  for an accidental re-enable via soft-disable flip.
 - **TEST-GAP-1..7** — Seven test-suite gaps identified in the v0.2.1
   closing review. TEST-GAP-3 and TEST-GAP-4 are fixed in v0.2.2
   (workflow `.strict()` negative tests + `createServer` auth-default
-  assertion). TEST-GAP-1, 2, 5, 6, 7 remain open for v0.2.3+.
-- **STABILITY-H1** — `SyncExecutor.execute` has no `AbortSignal`.
-  `cancelJob` marks the run Cancelled in the DB but the for-loop
-  over `plan.toCopy` runs to completion, so cancel takes as long
-  as the run for large plans. Also breaks shutdown guarantees.
-- **STABILITY-H2** — `before-quit` in `electron-main.ts:262-278`
-  does not await. `syncEngine.stop()` is sync + returns void;
-  `embeddedServer.close()` is unawaited. In-flight `copyFile`
-  promises do not drain — combined with the now-fixed STABILITY-C2,
-  this is less dangerous but still leaves orphan run-id rows on
-  abrupt shutdown.
-- **STABILITY-H3** — `SyncEngineService` instantiates
-  `new SyncExecutor({ dryRun: false })` WITHOUT `undoDir`
-  (`sync-engine-service.ts:592, :804`). Undo backups are never
-  written to disk at all, not just absent from the DB. Wider than
-  the previously-tracked ENGINE-B2. Fix before Undo is advertised.
-- **STABILITY-H4** — 100-entry `fileLogBuffer` in
-  `sync-engine-service.ts` is not flushed on `signal.aborted`,
-  exception catch, or pause. Up to 99 completed file-copy log
-  entries silently disappear per cancelled/failed run.
-- **STABILITY-M1..M6 / L1..L5** — medium + low stability concerns
-  (error-code propagation, mtime equality on floats, VSS exported
-  but never called, chokidar debounce race, wallclock timestamps,
-  unbounded RAM tree, AI migration race). Full list in
+  assertion). TEST-GAP-1, 2, 5, 6, 7 remain open for v0.2.4+.
+- ~~**STABILITY-H1..H4**~~ — all fixed in v0.2.3. Commits `2ef0b53`
+  (H1 AbortSignal + H4 buffer flush) and `bca814f` (H2 awaited
+  before-quit + H3 undoDir wiring). Kept in this doc as a pointer
+  to the regression guards: `sync-executor.spec.ts`
+  `AbortSignal (STABILITY-H1)` describe block +
+  `undo-backup-created event fires` tests, plus the hard rule about
+  `signal?.aborted` checks in the executor's copy + delete loops.
+- **STABILITY-M1/M2/M5 + L1/L2/L4 + TEST-GAP-1/2/5/6/7** — medium +
+  low stability concerns remaining after v0.2.3:
+  error-code propagation (M1), empty intermediate dirs (M2),
+  VSS exported but never called (M5), wallclock timestamps (L1),
+  transactional markAsFinished+logs (L2), scanner unbounded RAM (L4).
+  Fixed in v0.2.3: M3 mtime tolerance, M4 doc, M6 chokidar atomic,
+  L3 LocalFsAdapter warn, L5 awaited AI migration. Full list in
   [`planung/audit-v0.2.1/review-findings.md`](planung/audit-v0.2.1/review-findings.md).
-  These are all pre-existing and tracked for v0.2.3+.
 - Phase 3 backlog items for v0.3.0+ (see `phase-3-backlog.md`) —
   SEC-M1 sandbox retest, SEC-M3 Argon2id, SEC-L09 ed25519 peer
   identity, TEST-T2 fuzzing, PERF-A1/A2 HTTP / IPC refactor
