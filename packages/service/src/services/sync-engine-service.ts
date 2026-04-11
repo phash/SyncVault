@@ -17,7 +17,7 @@ import {
   RunStatus,
   LogLevel,
   TriggerType,
-  parseAllowedRootsFromSettings,
+  resolveAllowedRootsForSync,
   resolveSafePath,
 } from '@syncvault/core';
 import type { SyncPlan } from '@syncvault/core';
@@ -290,9 +290,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     this.app.log.info({ workflowId, runId }, 'Starting workflow run');
 
     // SEC-C2: load the user-configured path allowlist from settings.
-    // `parseAllowedRootsFromSettings` handles malformed/wrong-shape JSON safely
-    // and returns undefined in failure cases (= skip allowlist, backward compat).
-    const allowedRoots = parseAllowedRootsFromSettings(
+    // FILE-POLICY-H1 (v0.2.2): use `resolveAllowedRootsForSync` which falls
+    // back to `getDefaultAllowedRoots()` on an unset setting, so workflows
+    // are also never run without an allowlist enforced.
+    const allowedRoots = resolveAllowedRootsForSync(
       this.repos.settings.get('file_path_allowed_roots'),
     );
 
@@ -528,7 +529,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // The schema-level refine catches structural issues at job CREATE time but
       // an attacker who edits the DB directly (or whose config is loaded at run
       // time) bypasses that check.  Validate both roots here before touching FS.
-      const allowedRoots = parseAllowedRootsFromSettings(
+      //
+      // FILE-POLICY-H1 (v0.2.2): switched from `parseAllowedRootsFromSettings`
+      // (which returned `undefined` = skip allowlist on unset settings) to
+      // `resolveAllowedRootsForSync` which falls back to
+      // `getDefaultAllowedRoots()` — guarantees an allowlist is always
+      // enforced, even on a fresh install with no stored setting.
+      const allowedRoots = resolveAllowedRootsForSync(
         this.repos.settings.get('file_path_allowed_roots'),
       );
       try {
@@ -779,7 +786,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       const destRoot = job.destination.type === 'local' ? job.destination.path : '';
 
       // SEC-C2 (review): same runtime allowlist check as executeSync.
-      const resumeAllowedRoots = parseAllowedRootsFromSettings(
+      // FILE-POLICY-H1 (v0.2.2): use the safe-default fallback helper.
+      const resumeAllowedRoots = resolveAllowedRootsForSync(
         this.repos.settings.get('file_path_allowed_roots'),
       );
       try {

@@ -7,7 +7,7 @@
 import path from 'node:path';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
-import { getDefaultAllowedRoots, parseAllowedRootsFromSettings } from '@syncvault/core';
+import { resolveAllowedRootsForSync } from '@syncvault/core';
 
 // ---------------------------------------------------------------------------
 // Schemas
@@ -41,12 +41,12 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
 
   // ── GET /settings/allowed-roots ──────────────────────────────────────────
   app.get('/settings/allowed-roots', async (_request: FastifyRequest, reply: FastifyReply) => {
-    // Safely parse the stored allowlist. A malformed / wrong-shape value must
-    // not 500 the endpoint — fall back to the system defaults so the UI can
-    // display a usable list and the user can overwrite it with a valid value.
-    const roots =
-      parseAllowedRootsFromSettings(repos.settings.get('file_path_allowed_roots')) ??
-      getDefaultAllowedRoots();
+    // FILE-POLICY-H1 (v0.2.2): `resolveAllowedRootsForSync` returns the stored
+    // allowlist when set, falls back to `getDefaultAllowedRoots()` otherwise.
+    // Same helper is used by the sync engine — GET and the engine now return
+    // the same answer, which was NOT the case before v0.2.2 (the UI hinted
+    // defaults but the engine silently skipped the allowlist).
+    const roots = resolveAllowedRootsForSync(repos.settings.get('file_path_allowed_roots'));
     return reply.send({ data: roots });
   });
 

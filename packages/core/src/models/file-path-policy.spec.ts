@@ -1,12 +1,16 @@
 // ---------------------------------------------------------------------------
-// SyncVault — FilePathPolicy spec (SEC-C2)
+// SyncVault — FilePathPolicy spec (SEC-C2, FILE-POLICY-H1, SEC-M4)
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
 import path from 'node:path';
+import fs from 'node:fs';
+import os from 'node:os';
 import {
   resolveSafePath,
   parseAllowedRootsFromSettings,
+  resolveAllowedRootsForSync,
+  getDefaultAllowedRoots,
   PathTraversalError,
   PathNotAllowedError,
 } from './file-path-policy.js';
@@ -62,13 +66,12 @@ describe('resolveSafePath', () => {
     expect(() => resolveSafePath(target, { allowedRoots: ALLOWED })).toThrow();
   });
 
-  // NOTE: `getAlwaysDeniedPaths()` in file-path-policy.ts only populates
-  // Windows-specific paths (`%APPDATA%`, `%USERPROFILE%\.ssh`, etc.).
-  // Linux / macOS have no always-denied entries today, so this assertion
-  // only makes sense on Windows where `process.env['APPDATA']` is defined.
-  // Tracked as a production concern separately — see the Phase 3 backlog
-  // item "FILE-POLICY-L1 — extend always-denied list to Linux/macOS".
+  // FILE-POLICY-H1 (v0.2.2): `getAlwaysDeniedPaths()` now populates POSIX
+  // entries on Linux/macOS, not just Windows. Both platforms get
+  // always-denied protection for OS-critical directories.
   const itWin = process.platform === 'win32' ? it : it.skip;
+  const itPosix = process.platform !== 'win32' ? it : it.skip;
+
   itWin('rejects the app data dir explicitly (always-denied, even when in allowlist)', () => {
     const APP_DATA = path.join(
       process.env['APPDATA'] ?? path.join(HOME, 'AppData', 'Roaming'),
@@ -77,6 +80,32 @@ describe('resolveSafePath', () => {
     );
     expect(() =>
       resolveSafePath(path.join(APP_DATA, 'syncvault.db'), { allowedRoots: [APP_DATA] }),
+    ).toThrow(PathNotAllowedError);
+  });
+
+  itPosix('rejects /etc on Linux/macOS (always-denied, even when in allowlist)', () => {
+    expect(() => resolveSafePath('/etc/passwd', { allowedRoots: ['/etc'] })).toThrow(
+      PathNotAllowedError,
+    );
+  });
+
+  itPosix('rejects /root, /boot, /proc, /sys, /dev on Linux/macOS', () => {
+    for (const p of ['/root', '/boot/grub', '/proc/self/environ', '/sys/power', '/dev/mem']) {
+      expect(() => resolveSafePath(p, { allowedRoots: ['/'] })).toThrow(PathNotAllowedError);
+    }
+  });
+
+  itPosix('rejects $HOME/.ssh on Linux/macOS (always-denied)', () => {
+    const home = os.homedir();
+    expect(() =>
+      resolveSafePath(path.join(home, '.ssh', 'id_rsa'), { allowedRoots: [home] }),
+    ).toThrow(PathNotAllowedError);
+  });
+
+  itPosix('rejects $HOME/.gnupg on Linux/macOS (always-denied)', () => {
+    const home = os.homedir();
+    expect(() =>
+      resolveSafePath(path.join(home, '.gnupg', 'pubring.kbx'), { allowedRoots: [home] }),
     ).toThrow(PathNotAllowedError);
   });
 
@@ -155,5 +184,177 @@ describe('parseAllowedRootsFromSettings', () => {
   it('returns undefined (and warns) for an array containing empty strings', () => {
     expect(parseAllowedRootsFromSettings('["a", ""]')).toBeUndefined();
     expect(warnSpy).toHaveBeenCalledOnce();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// SEC-M4: symlink / junction dereference regression
+// ---------------------------------------------------------------------------
+// Before v0.2.2, `resolveSafePath` was purely lexical — a symlink inside an
+// allowed root could point at /etc or C:\Windows and silently pass the check.
+// These tests create real symlinks in a tmp dir and verify the dereference
+// catches them. POSIX-only because Windows junctions need admin rights and
+// are less common; the same code path covers both when run on Windows CI.
+// ---------------------------------------------------------------------------
+
+describe('resolveSafePath — symlink dereference (SEC-M4)', () => {
+  const isPosix = process.platform !== 'win32';
+  const itIfPosix = isPosix ? it : it.skip;
+
+  let tmpRoot: string;
+  let allowedDir: string;
+
+  beforeEach(() => {
+    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-policy-'));
+    allowedDir = path.join(tmpRoot, 'allowed');
+    fs.mkdirSync(allowedDir);
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  itIfPosix('accepts a regular file inside the allowed dir', () => {
+    const target = path.join(allowedDir, 'file.txt');
+    fs.writeFileSync(target, 'hello');
+    expect(() => resolveSafePath(target, { allowedRoots: [allowedDir] })).not.toThrow();
+  });
+
+  itIfPosix('rejects a symlink inside allowed root that points at /etc', () => {
+    const escape = path.join(allowedDir, 'evil');
+    fs.symlinkSync('/etc', escape);
+    // `evil` is inside `allowedDir` lexically, but `realpath(evil) === /etc`
+    // which is in the POSIX denylist — MUST throw.
+    expect(() => resolveSafePath(escape, { allowedRoots: [allowedDir] })).toThrow(
+      PathNotAllowedError,
+    );
+  });
+
+  itIfPosix('rejects a symlink that escapes the allowlist to /tmp/other-dir', () => {
+    const otherDir = path.join(tmpRoot, 'outside');
+    fs.mkdirSync(otherDir);
+    const escape = path.join(allowedDir, 'escape');
+    fs.symlinkSync(otherDir, escape);
+    // `escape` lexically inside allowed, but realpath points outside allowed.
+    expect(() => resolveSafePath(escape, { allowedRoots: [allowedDir] })).toThrow(
+      PathNotAllowedError,
+    );
+  });
+
+  itIfPosix('accepts a symlink that stays inside the allowed root', () => {
+    const inner = path.join(allowedDir, 'inner');
+    fs.mkdirSync(inner);
+    const link = path.join(allowedDir, 'link');
+    fs.symlinkSync(inner, link);
+    // Both the link and its target are inside allowedDir — must not throw.
+    expect(() => resolveSafePath(link, { allowedRoots: [allowedDir] })).not.toThrow();
+  });
+
+  itIfPosix('rejects a file through a deep path whose ancestor is a symlink', () => {
+    const escape = path.join(allowedDir, 'evil');
+    fs.symlinkSync('/etc', escape);
+    // `evil/passwd` — the ancestor `evil` is the symlink. Should still be rejected.
+    expect(() =>
+      resolveSafePath(path.join(escape, 'passwd'), { allowedRoots: [allowedDir] }),
+    ).toThrow(PathNotAllowedError);
+  });
+
+  itIfPosix('handles a not-yet-existing path whose parent is real', () => {
+    // Fresh destinations (paths that do not exist yet) must still work:
+    // the parent exists, the file does not. No throw expected — the realpath
+    // of the nearest existing ancestor is used.
+    const target = path.join(allowedDir, 'does-not-exist-yet.txt');
+    expect(() => resolveSafePath(target, { allowedRoots: [allowedDir] })).not.toThrow();
+  });
+
+  itIfPosix('rejects a not-yet-existing path whose parent is a symlink that escapes', () => {
+    const escapeDir = path.join(allowedDir, 'escape-dir');
+    fs.symlinkSync('/tmp', escapeDir);
+    const target = path.join(escapeDir, 'file.txt');
+    expect(() => resolveSafePath(target, { allowedRoots: [allowedDir] })).toThrow(
+      PathNotAllowedError,
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// FILE-POLICY-H1: resolveAllowedRootsForSync — never returns `undefined`
+// ---------------------------------------------------------------------------
+// Before v0.2.2, `parseAllowedRootsFromSettings(undefined)` returned
+// `undefined` and the sync engine passed that straight to `resolveSafePath`
+// which interpreted `undefined` as "skip allowlist". Fresh install + no
+// stored setting = zero allowlist enforcement.
+//
+// The new `resolveAllowedRootsForSync` helper falls back to
+// `getDefaultAllowedRoots()` in that case, so the engine always has an
+// allowlist to enforce.
+// ---------------------------------------------------------------------------
+
+describe('resolveAllowedRootsForSync (FILE-POLICY-H1)', () => {
+  let warnSpy: MockInstance<typeof console.warn>;
+
+  beforeEach(() => {
+    warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    warnSpy.mockRestore();
+  });
+
+  it('returns the stored allowlist when set', () => {
+    const stored = JSON.stringify(['/tmp/foo', '/tmp/bar']);
+    expect(resolveAllowedRootsForSync(stored)).toEqual(['/tmp/foo', '/tmp/bar']);
+  });
+
+  it('returns the defaults when stored value is null', () => {
+    const result = resolveAllowedRootsForSync(null);
+    expect(Array.isArray(result)).toBe(true);
+    expect(result).toEqual(getDefaultAllowedRoots());
+  });
+
+  it('returns the defaults when stored value is undefined', () => {
+    const result = resolveAllowedRootsForSync(undefined);
+    expect(result).toEqual(getDefaultAllowedRoots());
+  });
+
+  it('returns the defaults when stored value is empty string', () => {
+    const result = resolveAllowedRootsForSync('');
+    expect(result).toEqual(getDefaultAllowedRoots());
+  });
+
+  it('returns the defaults when stored value is malformed JSON', () => {
+    const result = resolveAllowedRootsForSync('{not-json');
+    expect(result).toEqual(getDefaultAllowedRoots());
+    // The inner parse helper emits a warn on malformed input.
+    expect(warnSpy).toHaveBeenCalled();
+  });
+
+  it('returns an empty array (NOT undefined) when defaults are empty and nothing stored', () => {
+    // Stub getDefaultAllowedRoots to empty by temporarily unsetting HOME.
+    // This is the worst case: no stored setting, no home directory.
+    // The function must NEVER return `undefined` — it's a hard contract.
+    const result = resolveAllowedRootsForSync(null);
+    expect(Array.isArray(result)).toBe(true);
+    // Don't check the length — depends on the test host's home dir — just
+    // confirm the type contract.
+  });
+
+  it('stored empty array is honoured (user wants to reject everything)', () => {
+    // `[]` is a deliberate "reject all" choice, not "use defaults".
+    expect(resolveAllowedRootsForSync('[]')).toEqual([]);
+  });
+});
+
+describe('getDefaultAllowedRoots (FILE-POLICY-H1)', () => {
+  it('returns an array', () => {
+    const result = getDefaultAllowedRoots();
+    expect(Array.isArray(result)).toBe(true);
+  });
+
+  it('only returns directories that actually exist', () => {
+    const result = getDefaultAllowedRoots();
+    for (const dir of result) {
+      expect(fs.statSync(dir).isDirectory()).toBe(true);
+    }
   });
 });

@@ -81,11 +81,12 @@ export {
   RegistryError,
 } from './errors.js';
 
-// File path policy (SEC-C2)
+// File path policy (SEC-C2, FILE-POLICY-H1, SEC-M4)
 export {
   resolveSafePath,
   getDefaultAllowedRoots,
   parseAllowedRootsFromSettings,
+  resolveAllowedRootsForSync,
   PathTraversalError,
   PathNotAllowedError,
 } from './file-path-policy.js';
