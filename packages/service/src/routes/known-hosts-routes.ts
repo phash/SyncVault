@@ -62,6 +62,30 @@ export default function knownHostsRoutes(app: FastifyInstance): void {
       }
 
       const { host, port, fingerprint, keyType } = parsed.data;
+
+      // SEC-M5 (v0.2.2): audit-log fingerprint replacements.
+      // CODE-C5 audit-logged host key transitions on the SFTP connect path,
+      // but the explicit approval route used ON CONFLICT DO UPDATE silently
+      // — so an attacker with a valid auth token could overwrite an already
+      // approved production fingerprint without leaving any trace beyond
+      // `approved_at`. Emit a warn event before the upsert whenever we
+      // detect that the incoming fingerprint differs from the stored one.
+      const existing = knownHosts.find(host, port);
+      if (existing && existing.fingerprint !== fingerprint) {
+        request.log.warn(
+          {
+            event: 'host_key_replaced_via_api',
+            host,
+            port,
+            oldFingerprint: existing.fingerprint,
+            newFingerprint: fingerprint,
+            oldKeyType: existing.keyType,
+            newKeyType: keyType,
+          },
+          `SFTP host key replaced via POST /known-hosts: ${host}:${port}`,
+        );
+      }
+
       knownHosts.approve(host, port, fingerprint, keyType);
 
       return reply.status(201).send({ data: 'approved' });

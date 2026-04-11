@@ -2,7 +2,7 @@
 // SyncVault — Known Hosts Routes Tests (SEC-H1)
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { createTestServer } from '../test-helpers.js';
 
@@ -11,6 +11,15 @@ import { createTestServer } from '../test-helpers.js';
 // `SHA256:`. These are what `ssh-keygen -lf` produces.
 const VALID_FP_A = 'SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s';
 const VALID_FP_B = 'SHA256:AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdefg';
+
+// Type helper for spying on the Fastify request logger's `warn` method.
+// Pino's abstract logger when `logger: false` is a no-op; we replace the
+// `warn` function on the root `app.log` instance so child request loggers
+// (which delegate to `app.log.child(...)`) call through to the spy.
+// The Fastify logger type is unholy, so we cast narrowly at the spy site.
+interface LoggerWithWarn {
+  warn(...args: unknown[]): void;
+}
 
 describe('Known Hosts Routes', () => {
   let app: FastifyInstance;
@@ -118,6 +127,120 @@ describe('Known Hosts Routes', () => {
       const body = listRes.json<{ data: Array<{ fingerprint: string }> }>();
       expect(body.data).toHaveLength(1);
       expect(body.data[0]?.fingerprint).toBe(VALID_FP_B);
+    });
+
+    // SEC-M5 (v0.2.2): audit-log fingerprint replacements
+    it('emits an audit-log warn event when an existing fingerprint is overwritten', async () => {
+      // First, approve VALID_FP_A. No warn yet — nothing to replace.
+      await app.inject({
+        method: 'POST',
+        url: '/api/known-hosts',
+        payload: {
+          host: 'prod-sftp.example.com',
+          port: 22,
+          fingerprint: VALID_FP_A,
+          keyType: 'ssh-rsa',
+        },
+      });
+
+      // Install the warn spy AFTER the first approval so we only see
+      // events from the second POST.
+      const warnSpy = vi.spyOn(app.log as LoggerWithWarn, 'warn');
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/known-hosts',
+        payload: {
+          host: 'prod-sftp.example.com',
+          port: 22,
+          fingerprint: VALID_FP_B,
+          keyType: 'ssh-ed25519',
+        },
+      });
+
+      expect(res.statusCode).toBe(201);
+
+      // The warn event must have been emitted with the explicit
+      // `host_key_replaced_via_api` marker + old + new fingerprints.
+      expect(warnSpy).toHaveBeenCalled();
+      const warnCalls = warnSpy.mock.calls;
+      const replacementCall = warnCalls.find((call) => {
+        const payload = call[0] as { event?: string } | undefined;
+        return payload?.event === 'host_key_replaced_via_api';
+      });
+      expect(replacementCall).toBeDefined();
+      const payload = replacementCall?.[0] as {
+        event: string;
+        host: string;
+        port: number;
+        oldFingerprint: string;
+        newFingerprint: string;
+      };
+      expect(payload.host).toBe('prod-sftp.example.com');
+      expect(payload.port).toBe(22);
+      expect(payload.oldFingerprint).toBe(VALID_FP_A);
+      expect(payload.newFingerprint).toBe(VALID_FP_B);
+
+      warnSpy.mockRestore();
+    });
+
+    it('does NOT emit a warn event when the fingerprint is unchanged', async () => {
+      await app.inject({
+        method: 'POST',
+        url: '/api/known-hosts',
+        payload: {
+          host: 'stable.example.com',
+          port: 22,
+          fingerprint: VALID_FP_A,
+          keyType: 'ssh-rsa',
+        },
+      });
+
+      const warnSpy = vi.spyOn(app.log as LoggerWithWarn, 'warn');
+
+      // Re-approve with the same fingerprint — harmless idempotent call.
+      await app.inject({
+        method: 'POST',
+        url: '/api/known-hosts',
+        payload: {
+          host: 'stable.example.com',
+          port: 22,
+          fingerprint: VALID_FP_A,
+          keyType: 'ssh-rsa',
+        },
+      });
+
+      // No `host_key_replaced_via_api` event should have been emitted.
+      const replacementCall = warnSpy.mock.calls.find((call) => {
+        const payload = call[0] as { event?: string } | undefined;
+        return payload?.event === 'host_key_replaced_via_api';
+      });
+      expect(replacementCall).toBeUndefined();
+
+      warnSpy.mockRestore();
+    });
+
+    it('does NOT emit a warn event on the first approval (nothing to replace)', async () => {
+      const warnSpy = vi.spyOn(app.log as LoggerWithWarn, 'warn');
+
+      await app.inject({
+        method: 'POST',
+        url: '/api/known-hosts',
+        payload: {
+          host: 'new.example.com',
+          port: 22,
+          fingerprint: VALID_FP_A,
+          keyType: 'ssh-rsa',
+        },
+      });
+
+      const replacementCall = warnSpy.mock.calls.find((call) => {
+        const payload = call[0] as { event?: string } | undefined;
+        return payload?.event === 'host_key_replaced_via_api';
+      });
+      expect(replacementCall).toBeUndefined();
+
+      warnSpy.mockRestore();
     });
 
     it('returns 400 when host is missing', async () => {
