@@ -7,6 +7,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-04-11
+
+Minor release focused on the live sync-progress feedback loop. Fixes
+a latent "X / X MB" byte counter bug in the Dashboard running-jobs
+card, adds a rolling 3-second transfer-speed display, makes the
+running-jobs card visibly live via a pulsing border glow, and extends
+live progress to every JobCard on the Jobs page so you don't have to
+flip to the Dashboard to see what a specific job is doing.
+
+### Fixed
+
+- **`SyncProgress.bytesTotal` was mis-emitted as the running
+  `bytesCopied` counter** in `SyncExecutor.emitProgress` since the
+  event was introduced. Both fields got the same value on every
+  emission, so the Dashboard showed `X / X MB` (same number on both
+  sides) for every running job — no way to tell how much of the run
+  was done. `execute()` now computes `bytesPlanned` once from
+  `plan.toCopy.reduce((s, a) => s + a.fileInfo.size, 0)` and passes
+  it through as a distinct, run-constant total. Regression guards in
+  `sync-executor.spec.ts`.
+
+### Added
+
+- **`SyncProgress.bytesPerSecond`** — a rolling 3-second average of
+  transfer throughput, computed from a `{ts, bytes}` sample deque
+  trimmed to `SPEED_WINDOW_MS` on every emission. Returns 0 when the
+  window hasn't filled yet or no byte delta was observed — never
+  NaN / Infinity.
+- **Dashboard running-jobs card** now shows the speed in the stats
+  row (accent color, `tabular-nums` so digits don't dance) and the
+  progress bar percentage is now derived from bytes instead of file
+  count, so a single large file doesn't tank the bar. The whole
+  "Laufende Jobs" section card gets a pulsing box-shadow glow
+  (`sv-glow-running` 2.4 s ease-in-out infinite) so it's immediately
+  identifiable as live. Respects `prefers-reduced-motion`.
+- **Jobs page JobCards render a compact live progress strip** when
+  the job is currently running. Smaller vertical footprint than the
+  Dashboard card (4 px bar, tighter stats row), but same data: bar,
+  percent, files, speed, bytes, current file. The running status
+  dot pulses faster (1.6 s) on the live card so the active job
+  stands out in a dense grid. `JobsPage` subscribes to the same
+  `jobProgress` map from `useWebSocket` as the Dashboard and builds
+  a memoised `liveProgressByJob: Map<jobId, SyncProgress>` to avoid
+  an O(n) scan per card.
+- **New i18n key `dashboard.runningSpeed`** in all 5 locales
+  (de/en/fr/it/es) for the speed label.
+
+### Assets
+
+- **Windows-only** (NSIS installer + Portable). Built locally on
+  a Windows host, every `.node` inside `app.asar.unpacked/`
+  verified as Windows PE32+ x86-64 via the hard-rule recipe in
+  CLAUDE.md. Linux artifacts were not rebuilt — v0.2.3 AppImage /
+  .deb cover the beta Linux audience and are unaffected by this
+  renderer-focused change.
+
+### Documented
+
+- **Post-v0.3.0 CLAUDE.md learnings** (separate commit): no
+  cross-build Windows hard rule + `file` verify step, both-taskkills
+  before release build, `gh release upload` gotchas
+  (`--repo` from outside a git repo, GitHub's spaces→dots filename
+  normalization), real-sync test allowlist seed requirement, CI-M2
+  e2e.sh rationale (do not delete the `copy-workspace-deps.mjs`
+  invocation), and the `test-helpers.ts` drive-root assumption.
+
 ## [0.3.0] — 2026-04-11
 
 Small, blocking-bug fix release. Fixes the Pipeline Editor inline
