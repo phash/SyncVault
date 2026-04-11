@@ -150,6 +150,62 @@ export async function cleanupRealSync(dirs: RealSyncDirs): Promise<void> {
   }
 }
 
+/**
+ * Ensure the given absolute paths are present in the sync engine's
+ * `FilePathPolicy` allowlist. Does `GET /api/settings/allowed-roots` →
+ * merge with the supplied paths (de-duplicated) → `PUT` the union back.
+ *
+ * Why this exists: since FILE-POLICY-H1 (v0.2.2) the default allowlist is
+ * `[Documents, Pictures, Music, Videos, Desktop, Downloads]` under the
+ * user's home directory. Real-sync tests allocate their source + dest
+ * under `os.tmpdir()` which is NOT in that default set, so without this
+ * helper every sync run fails with `PathNotAllowedError` the instant it
+ * touches the source — and the dest stays empty. The symptom is a silent
+ * test failure because the run status + error is only visible via the
+ * REST API and the helper's `waitForDest` just polls the filesystem.
+ *
+ * Why MERGE instead of REPLACE: multi-job tests like 11-multi-job create
+ * several jobs with different tmp dirs and expect each to be allowed.
+ * The underlying `PUT /api/settings/allowed-roots` endpoint has replace
+ * semantics (correct for the real API contract), so a naive PUT would
+ * wipe the previous test's roots. This helper hides that by doing the
+ * GET → union → PUT dance so callers can just say "ensure these roots
+ * are allowed, in addition to whatever else is already there".
+ *
+ * Callers should invoke this AFTER `launchRealApp` and BEFORE
+ * `createJobViaApi`. The tests use a fresh `userDataDir` per run, so
+ * nothing bleeds into other test files.
+ */
+export async function setAllowedRootsViaApi(page: Page, roots: string[]): Promise<void> {
+  await page.evaluate(async (newRoots) => {
+    const token = await window.syncvault.service.getAuthToken();
+    const hdr = token ? { Authorization: `Bearer ${token}` } : {};
+
+    // GET existing allowlist (returns the stored or default roots).
+    const getRes = await fetch('http://localhost:7432/api/settings/allowed-roots', {
+      headers: hdr,
+    });
+    if (!getRes.ok) {
+      const text = await getRes.text();
+      throw new Error(`GET /api/settings/allowed-roots failed: ${getRes.status} ${text}`);
+    }
+    const existing = ((await getRes.json()) as { data: string[] }).data;
+
+    // Merge + dedupe. Preserves existing entries so multiple calls accumulate.
+    const merged = Array.from(new Set([...existing, ...newRoots]));
+
+    const putRes = await fetch('http://localhost:7432/api/settings/allowed-roots', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', ...hdr },
+      body: JSON.stringify({ roots: merged }),
+    });
+    if (!putRes.ok) {
+      const text = await putRes.text();
+      throw new Error(`PUT /api/settings/allowed-roots failed: ${putRes.status} ${text}`);
+    }
+  }, roots);
+}
+
 // ---------------------------------------------------------------------------
 // Job REST helpers (invoked inside the renderer via page.evaluate)
 // ---------------------------------------------------------------------------
@@ -183,6 +239,13 @@ export interface CreateJobOptions {
  * inside a page context (the fetch runs in the renderer so it inherits
  * the auth-token plumbing from preload).
  *
+ * Also seeds the FilePathPolicy allowlist with `sourceDir` + `destDir`
+ * via `setAllowedRootsViaApi` BEFORE posting the job. Since FILE-POLICY-H1
+ * the default allowlist is the user's Documents / Pictures / etc., and
+ * `os.tmpdir()` is NOT in that set — without the seed the sync engine
+ * rejects every run with `PathNotAllowedError` and the destination stays
+ * empty.
+ *
  * Returns the created job's id.
  */
 export async function createJobViaApi(
@@ -191,6 +254,9 @@ export async function createJobViaApi(
   destDir: string,
   opts: CreateJobOptions = {},
 ): Promise<string> {
+  // Seed the allowlist — one call covers both source and dest.
+  await setAllowedRootsViaApi(page, [sourceDir, destDir]);
+
   const body = {
     name: opts.name ?? 'Real-sync test job',
     description: '',

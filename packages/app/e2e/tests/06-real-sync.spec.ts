@@ -112,6 +112,31 @@ test.describe('Real sync integration — actual filesystem round-trip', () => {
       const page = await app.firstWindow();
       await page.waitForSelector('[data-testid="app-shell"]', { timeout: 30_000 });
 
+      // ── Seed the FilePathPolicy allowlist with our tmp source + dest ──
+      // Since FILE-POLICY-H1 (v0.2.2) the default allowlist is Documents /
+      // Pictures / Music / Videos / Desktop / Downloads under the user's
+      // home — os.tmpdir() is NOT in that set. Without this PUT the sync
+      // engine rejects every path with `PathNotAllowedError` the instant
+      // it touches the source, and the dest stays empty.
+      await page.evaluate(
+        async ({ src, dst }) => {
+          const token = await window.syncvault.service.getAuthToken();
+          const res = await fetch('http://localhost:7432/api/settings/allowed-roots', {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+            body: JSON.stringify({ roots: [src, dst] }),
+          });
+          if (!res.ok) {
+            const body = await res.text();
+            throw new Error(`PUT /api/settings/allowed-roots failed: ${res.status} ${body}`);
+          }
+        },
+        { src: sourceDir, dst: destDir },
+      );
+
       // ── Create the sync job via REST API from inside the renderer ──
       const createResult = await page.evaluate(
         async ({ src, dst }) => {

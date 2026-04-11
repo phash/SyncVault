@@ -44,10 +44,10 @@ fi
 # ── Native module ABI rebuild (v0.2.3) ──────────────────────────────────
 #
 # Electron 40.8.5 ships Node 24.14.0 (ABI 143). If the host system Node
-# differs (e.g. Node 25.x with ABI 141), a plain `npm install` compiles
-# better-sqlite3 / keytar / ssh2 against the host ABI and Electron can't
-# load them — users see the "Der eingebettete Service konnte nicht
-# gestartet werden" error dialog.
+# differs (e.g. Node 22.x with ABI 127 or Node 25.x with ABI 141), a
+# plain `npm install` compiles better-sqlite3 / keytar / ssh2 against
+# the host ABI and Electron can't load them — users see the "Der
+# eingebettete Service konnte nicht gestartet werden" error dialog.
 #
 # The fix is to run `@electron/rebuild` before the e2e suite so the
 # native modules match Electron's ABI. We do it unconditionally — it's
@@ -58,7 +58,29 @@ fi
 # Running `npm test` (vitest) after e2e will fail to open SQLite. Either
 # re-run vitest BEFORE e2e (which `all.sh` does), or restore the Node
 # ABI afterwards with `npm rebuild better-sqlite3 keytar ssh2`.
-run_step "Electron ABI rebuild (native modules)" bash -c 'npx @electron/rebuild -f --version 40.8.5'
+run_step "Electron ABI rebuild — root node_modules" bash -c 'npx @electron/rebuild -f --version 40.8.5'
+
+# ── CI-M2: rebuild packages/app physical native copies (v0.3.0) ─────────
+#
+# `@electron/rebuild` only walks the dependency graph from the project
+# root package.json, so it rebuilds root/node_modules/{better-sqlite3,
+# keytar,cpu-features,...} but NOT the PHYSICAL COPIES under
+# packages/app/node_modules/* created by `copy-workspace-deps.mjs`
+# during `predist`. When vitest's pre-step (`npm rebuild better-sqlite3
+# keytar`) drops the physical copies down to host Node ABI as a side
+# effect, the subsequent `@electron/rebuild` above doesn't restore them
+# — Electron then loads the app-local copy (which is closer in module
+# resolution than root), hits the ABI mismatch, and the embedded
+# service dies before it can run the sync engine. First-party symptom
+# in tests: sync jobs silently fail because better-sqlite3 can't open
+# the DB.
+#
+# Fix: unconditionally re-run `copy-workspace-deps.mjs` which wipes +
+# re-copies the physical tree and re-invokes node-gyp against Electron
+# headers. This both re-creates the physical copies (if missing) and
+# rehealthens the ABI (if stale). Cheap (~2 s) when up to date because
+# the sentinel short-circuits.
+run_step "Electron ABI rebuild — app-local physical copies (CI-M2)" bash -c 'node packages/app/scripts/copy-workspace-deps.mjs'
 
 # Decide how to invoke Playwright.
 #
