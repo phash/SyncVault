@@ -129,6 +129,17 @@ script ran last determines what your dev session sees. If your manual
 `npm run dev` fails with the ABI error above, the last local command
 was likely a vitest run — just re-run `npm run rebuild:electron`.
 
+**`scripts/ci/e2e.sh` runs `@electron/rebuild` AND `copy-workspace-deps.mjs`
+(CI-M2 guard — v0.3.0).** `@electron/rebuild` walks the declared dependency
+graph from the project root and rebuilds `root/node_modules/*`, but it does
+NOT see the physical copies under `packages/app/node_modules/{better-sqlite3,
+keytar,cpu-features}` that `predist` creates. Electron loads the physical
+copies at runtime (their location is closer in Node's module resolution than
+root), so both rebuild calls are required. Do NOT "simplify" `e2e.sh` by
+deleting the `copy-workspace-deps.mjs` invocation — you will re-introduce the
+silent "NODE_MODULE_VERSION X vs 143" dialog on every fresh e2e run on a host
+whose Node ABI does not already match Electron's.
+
 **After any `npm install` — always follow up with `npm run rebuild:electron`**
 if you plan to run Electron next. Fresh `npm install` compiles native
 modules for the host Node ABI; Electron needs its own Node ABI. Skipping
@@ -168,16 +179,46 @@ have a devDep peer conflict. Production code is unaffected. See
 ## Release build
 
 ```bash
-taskkill //F //IM electron.exe           # kill any running instances
+taskkill //F //IM SyncVault.exe          # kill the tray app (holds port 7432)
+taskkill //F //IM electron.exe           # kill zombie test workers (hold .node file locks)
 node packages/app/scripts/prep-wincodesign.mjs
 npm run build --workspaces --if-present
 cd packages/app && CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist
 ```
 
-Output (on Windows): `packages/app/dist/installer/SyncVault Setup 0.2.3.exe`
-(~104 MB) + `SyncVault-Portable-0.2.3.exe`. On Linux: `SyncVault-0.2.3.AppImage`
-(~128 MB) + `SyncVault_0.2.3_amd64.deb` (~100 MB). Full runbook at
+Output (on Windows): `packages/app/dist/installer/SyncVault Setup 0.3.0.exe`
+(~109 MB) + `SyncVault-Portable-0.3.0.exe`. On Linux: `SyncVault-0.3.0.AppImage`
+(~128 MB) + `SyncVault_0.3.0_amd64.deb` (~100 MB). Full runbook at
 `planung/audit-v0.1.9/CODE-SIGNING.md`.
+
+**Hard rule — Windows release builds run on a Windows host, never cross-built
+from Linux.** `electron-builder` will happily cross-build a Windows NSIS wrapper
+from a Linux host, but it does NOT rebuild native modules for the target OS —
+the installer ships Linux ELF `.node` files inside `app.asar.unpacked/`, and
+Windows rejects them at load time with "is not a valid Win32 application"
+(distinct from the ABI mismatch dialog). Verify every release with:
+
+```bash
+find packages/app/dist/installer/win-unpacked/resources/app.asar.unpacked \
+     -name '*.node' -exec file {} \;
+```
+
+Every line must say `PE32+`, not `ELF`. Also expect
+`@reflink/reflink-win32-x64-msvc`, never `reflink-linux-*`. See the v0.2.3 →
+rebuilt-v0.2.3 incident (2026-04-11).
+
+**Both `taskkill`s are unconditional.** The installed tray app holds port 7432
+and makes the predist hooks or subsequent e2e runs fail in confusing ways.
+Zombie `electron.exe` processes from earlier killed test workers keep file
+handles on loaded `.node` files and cause `npm rebuild` / `node-gyp rebuild` to
+fail with `EPERM: operation not permitted, unlink`.
+
+**`gh release upload` from a staging directory needs `--repo phash/SyncVault`**
+— gh infers repo from the git config of cwd, and `/tmp/staging` isn't a git
+repo. Also: **GitHub normalizes spaces in asset filenames to dots**
+(`SyncVault Setup 0.3.0.exe` → `SyncVault.Setup.0.3.0.exe`). When using
+`--clobber` to replace an existing asset, upload under the dotted name so the
+slot matches; otherwise you end up with BOTH a dotted and a space-named asset.
 
 ## CI — local-first (HARD RULE)
 
@@ -327,6 +368,16 @@ the user first. The re-enable commands are documented in
   _before_ `embeddedServer.close()`. Without this, the cron
   scheduler + chokidar watchers keep the Node event loop alive and
   every real-service e2e test hangs on `app.close()`. Don't remove.
+- **`packages/service/src/test-helpers.ts` `applyTestAllowlist` must push
+  `path.parse(process.cwd()).root`** so synthetic paths like `/tmp/src` (which
+  `path.resolve` maps to `<cwd-drive>:\tmp\src` on Windows) pass the
+  FilePathPolicy allowlist regardless of which drive the repo sits on. Before
+  v0.3.0 the helper used a literal `C:\\`, which silently broke four
+  dedup/cancel/resume tests in `sync-engine-service.spec.ts` on any Windows
+  host with the repo outside C:. The failure mode is insidious: `executeSync`
+  catches the `PathNotAllowedError`, synchronously deletes the entry from
+  `runningJobs`, and returns — breaking tests that depend on the map still
+  having the entry after `runJob` returns. Don't revert to hard-coded drives.
 
 ### Security — hard rules from the v0.1.9 audit
 
@@ -652,6 +703,18 @@ test('my new behaviour', async () => {
 
 ~15 lines per new test. Do not bypass the UI (`clickStartInUi`) —
 the whole point is that the button click is wired end-to-end.
+
+**Real-sync tests must seed the path allowlist.** Since FILE-POLICY-H1 the
+default allowlist is `[Documents, Pictures, Music, Videos, Desktop, Downloads]`
+under `os.homedir()` — `os.tmpdir()` is NOT in that set, so a sync job with a
+tmp source path is rejected at `resolveSafePath()` and the destination stays
+empty. The symptom is a puzzling "expected 5 files, got 0" with no visible
+error (the actual `PathNotAllowedError` is only retrievable via
+`GET /api/runs?jobId=...`). `createJobViaApi` calls `setAllowedRootsViaApi`
+(GET → merge → PUT, so multi-job tests accumulate) before POSTing the job.
+Inline tests that don't use `createJobViaApi` — e.g. `06-real-sync.spec.ts` —
+must do the same `PUT /api/settings/allowed-roots` themselves. See the v0.3.0
+real-sync infra fix.
 
 ### Locale smoke pattern (jsdom, no Electron)
 
