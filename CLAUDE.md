@@ -86,17 +86,21 @@ npm run e2e:ui           # Playwright UI mode (interactive)
 npm run e2e:debug        # Step-through debug mode
 ```
 
-**Node 22.12 or newer is required** (`engines.node` is `>=22.12.0`).
-The codebase relies on stable `require(esm)` support from Node 22.12+
-for the `@syncvault/core` exports field — older Node versions fail at
-Electron launch on Linux and at startup on any platform that compiles
-electron-main to CJS. See `planung/audit-v0.1.9/phase-3-backlog.md`
-ENGINE-B1 / INFRA-L1 for the historical context.
+**Node 24.14.0 or newer is required** (`engines.node` is `>=24.14.0`).
+This is NOT arbitrary: Electron 40.8.5 ships Node 24.14.0 (ABI 143), so
+matching the host Node to that ABI means `npm install`, `npm rebuild`,
+and `@electron/rebuild` all produce compatible output — no ABI drift,
+no "NODE_MODULE_VERSION X vs Y" dialogs at Electron launch. Bumping
+from the previous `>=22.12.0` floor was a direct fix for the recurring
+v0.2.x ABI drift bug (CI-M2) seen on Windows hosts running Node 22.
+The codebase also relies on stable `require(esm)` support from Node
+22.12+ for the `@syncvault/core` exports field, so the old minimum is
+still required transitively — just not sufficient.
 
 **Native module ABI mismatch (Electron 40.8.5 ships Node 24.14.0 / ABI 143).**
-If your host Node is a version with a different ABI (Node 25.x = ABI 141),
-`npm install` compiles `better-sqlite3` / `keytar` / `ssh2` against the
-HOST ABI and Electron refuses to load them with:
+If your host Node drifts off ABI 143 (Node 22.x = ABI 127, Node 25.x =
+ABI 141), `npm install` compiles `better-sqlite3` / `keytar` / `ssh2`
+against the HOST ABI and Electron refuses to load them with:
 
 ```
 The module '…/better-sqlite3.node' was compiled against a different
@@ -404,36 +408,36 @@ chore:           dependencies, config
 
 ## Tech Stack
 
-| Area         | Technology                                  |
-| ------------ | ------------------------------------------- |
-| Runtime      | Node.js 22 LTS (>=22.12.0 for require(esm)) |
-| Language     | TypeScript 5.x (strict)                     |
-| Desktop      | Electron 40.8.5                             |
-| UI           | React 19 + CSS custom properties            |
-| HTTP Server  | Fastify 5 + @fastify/rate-limit             |
-| WebSocket    | ws                                          |
-| Database     | SQLite (better-sqlite3)                     |
-| Validation   | Zod 4 (discriminated unions on triggers,    |
-|              | workflow steps, path policy)                |
-| Tests (unit) | Vitest 4 + @testing-library/react           |
-| Tests (e2e)  | Playwright (Electron driver)                |
-| A11y Tests   | jest-axe (WCAG 2.1 AA)                      |
-| Linting      | ESLint 9 + Prettier                         |
-| Service      | node-windows                                |
-| Scheduler    | node-cron                                   |
-| File Watcher | chokidar                                    |
-| FTP          | basic-ftp                                   |
-| SFTP         | ssh2 (+ TOFU host key verification)         |
-| S3           | @aws-sdk/client-s3 (lazy-loaded)            |
-| Encryption   | Node.js crypto (AES-256-GCM)                |
-| AI key store | keytar (OS keyring, DPAPI on Windows)       |
-| Regex safety | safe-regex2 (ReDoS prevention)              |
-| Email        | nodemailer                                  |
-| CLI          | commander + chalk + cli-table3              |
-| i18n         | react-i18next                               |
-| Renderer bdl | Vite 7 + manualChunks + React.lazy          |
-| Installer    | electron-builder 26 (NSIS + portable)       |
-| Auto-Update  | electron-updater                            |
+| Area         | Technology                                          |
+| ------------ | --------------------------------------------------- |
+| Runtime      | Node.js 24 LTS (>=24.14.0 matches Electron ABI 143) |
+| Language     | TypeScript 5.x (strict)                             |
+| Desktop      | Electron 40.8.5                                     |
+| UI           | React 19 + CSS custom properties                    |
+| HTTP Server  | Fastify 5 + @fastify/rate-limit                     |
+| WebSocket    | ws                                                  |
+| Database     | SQLite (better-sqlite3)                             |
+| Validation   | Zod 4 (discriminated unions on triggers,            |
+|              | workflow steps, path policy)                        |
+| Tests (unit) | Vitest 4 + @testing-library/react                   |
+| Tests (e2e)  | Playwright (Electron driver)                        |
+| A11y Tests   | jest-axe (WCAG 2.1 AA)                              |
+| Linting      | ESLint 9 + Prettier                                 |
+| Service      | node-windows                                        |
+| Scheduler    | node-cron                                           |
+| File Watcher | chokidar                                            |
+| FTP          | basic-ftp                                           |
+| SFTP         | ssh2 (+ TOFU host key verification)                 |
+| S3           | @aws-sdk/client-s3 (lazy-loaded)                    |
+| Encryption   | Node.js crypto (AES-256-GCM)                        |
+| AI key store | keytar (OS keyring, DPAPI on Windows)               |
+| Regex safety | safe-regex2 (ReDoS prevention)                      |
+| Email        | nodemailer                                          |
+| CLI          | commander + chalk + cli-table3                      |
+| i18n         | react-i18next                                       |
+| Renderer bdl | Vite 7 + manualChunks + React.lazy                  |
+| Installer    | electron-builder 26 (NSIS + portable)               |
+| Auto-Update  | electron-updater                                    |
 
 ## Current version
 
