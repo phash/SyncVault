@@ -34,6 +34,7 @@ export class LocalFsAdapter implements FileSystemAdapter {
     const safePath = this.checkPath(dirPath);
     const entries = await readdir(safePath, { withFileTypes: true });
     const results: FileEntry[] = [];
+    let disappearedCount = 0;
 
     for (const entry of entries) {
       const fullPath = join(safePath, entry.name);
@@ -47,7 +48,20 @@ export class LocalFsAdapter implements FileSystemAdapter {
         });
       } catch {
         // Entry disappeared between readdir and stat — skip it.
+        disappearedCount++;
       }
+    }
+
+    // STABILITY-L3 (v0.2.3): surface the count via console.warn so a
+    // racy filesystem (e.g. a Dropbox folder during heavy write churn)
+    // becomes visible in logs instead of being completely invisible.
+    // Uses console.warn rather than a structured logger because
+    // LocalFsAdapter has no logger dependency injected today — future
+    // refactor can route it through StructuredLogger.
+    if (disappearedCount > 0) {
+      console.warn(
+        `[LocalFsAdapter] ${disappearedCount} entries disappeared between readdir and stat in ${safePath}`,
+      );
     }
 
     return results;

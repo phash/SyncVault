@@ -226,9 +226,14 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
     const watchPath = job.source.path;
     const debounceMs = trigger.debounceMs ?? DEFAULT_DEBOUNCE_MS;
 
+    // STABILITY-M6 (v0.2.3): `atomic: true` coalesces an editor's
+    // write-tmp-then-rename burst into a single add event. Chokidar's
+    // default is true ONLY when `usePolling` is false — making it
+    // explicit here is defensive against future default changes.
     const watcher = watch(watchPath, {
       ignoreInitial: true,
       persistent: true,
+      atomic: true,
     });
 
     const info: WatcherInfo = {

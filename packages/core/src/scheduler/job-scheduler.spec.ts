@@ -283,6 +283,9 @@ describe('JobScheduler', () => {
     expect(mockWatch).toHaveBeenCalledWith('/watch/path', {
       ignoreInitial: true,
       persistent: true,
+      // STABILITY-M6 (v0.2.3): explicit atomic flag to coalesce
+      // editor tmp-rename bursts into one event.
+      atomic: true,
     });
   });
 

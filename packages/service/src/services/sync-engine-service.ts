@@ -515,7 +515,12 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         if (!watchPath) continue;
 
         const debounceMs = trigger.debounceMs ?? 30_000;
-        const watcher = watch(watchPath, { ignoreInitial: true, persistent: true });
+        // STABILITY-M6 (v0.2.3): explicit atomic for the workflow watcher too.
+        const watcher = watch(watchPath, {
+          ignoreInitial: true,
+          persistent: true,
+          atomic: true,
+        });
         let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
         const debouncedRun = (): void => {

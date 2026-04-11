@@ -193,11 +193,21 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   // service instead of vanishing into stderr.
   if (options?.dbPath !== ':memory:') {
     const fileLogger = getFileLogger();
-    migrateAiKeysToKeytar(repos, fileLogger).catch((err: unknown) => {
+    // STABILITY-L5 (v0.2.3): `await` the migration instead of
+    // fire-and-forget. Before v0.2.3 requests that hit AI routes in the
+    // first ~100 ms of server uptime saw `null` keys because
+    // `buildProviderConfig` only reads from keytar and the migration
+    // hadn't finished yet. Awaiting guarantees the keyring is populated
+    // before `createServer()` returns control to the caller — the
+    // caller then calls `app.listen()` and by that point everything's
+    // consistent.
+    try {
+      await migrateAiKeysToKeytar(repos, fileLogger);
+    } catch (err: unknown) {
       fileLogger.warn('AI key migration failed (non-fatal)', {
         error: err instanceof Error ? err.message : String(err),
       });
-    });
+    }
   }
 
   // Create sync engine service
