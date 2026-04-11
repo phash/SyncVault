@@ -7,6 +7,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-04-11
+
+Small, blocking-bug fix release. Fixes the Pipeline Editor inline
+config flow, which had been broken since it shipped in commit
+`f7065985` (2026-03-02): clicking a node to expand its inline config,
+typing in a field, or selecting a folder via the browse button all
+silently did nothing — every keystroke and every
+`dialog:openDirectory` IPC result was dropped, making it impossible
+to create or edit jobs via the inline UI. The side-panel variant
+(`NodeConfigPanel`) was unaffected. Version bumped to 0.3.0 (not a
+patch) to signal a fresh baseline for users moving from 0.2.x, since
+the bug has been present in every 0.2.x release.
+
+### Fixed
+
+- **Pipeline Editor inline config is now functional.** Extracted an
+  `InlineNodeConfig` subcomponent inside `PipelineNode.tsx` that
+  owns a `localConfig` useState initialized from `nodeData.config`
+  on mount, wires `onChange` to update it, and forwards the edited
+  object to `onNodeConfigUpdate` on save. Mirrors exactly the
+  pattern used by the working `NodeConfigPanel` (side panel). The
+  folder-picker (`…` button) now populates the Pfad field, typed
+  text now persists through to save, and nodes actually flip to
+  "configured" once filled.
+
+### Added
+
+- **4 regression tests** in `PipelineNode.spec.tsx` under the new
+  "inline config editing (expanded mode)" describe block:
+  - Reflects typed path in the input value (state is bound, not
+    read-only).
+  - Passes the edited path to `onNodeConfigUpdate` when "Übernehmen"
+    is clicked.
+  - Captures a folder-picker result from mocked
+    `window.syncvault.dialog.openDirectory` and persists it on save.
+  - Does NOT call `onNodeConfigUpdate` when validation fails (path
+    still empty).
+
+  3 of the 4 tests were red against the pre-fix code and are green
+  against the fix.
+
+### Process / Lesson
+
+- **TEST-GAP-8 (informational, for future hardening):** every new UI
+  component that composes another stateful component should have at
+  least one integration test that renders it through its real parent
+  usage, not in isolation. The inline-config bug was invisible to
+  `NodeConfigFields.spec.tsx` because that spec supplies its own
+  onChange mock and never observes the pinned-config antipattern.
+
+### Assets
+
+- **Windows-only.** NSIS installer + Portable `.exe` rebuilt locally
+  on a Windows host (not cross-built from Linux), with every native
+  `.node` inside `app.asar.unpacked/` verified as Windows PE32+
+  x86-64. Linux artifacts are NOT re-shipped — the v0.2.3 AppImage /
+  .deb cover the beta Linux audience and are unaffected by this
+  fix.
+
 ## [0.2.3] — 2026-04-11
 
 Features + stability. Closes all 4 STABILITY-HIGH items from the

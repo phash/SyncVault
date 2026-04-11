@@ -1,6 +1,6 @@
 {
   "name": "@syncvault/app",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "private": true,
   "description": "SyncVault — Backup and file synchronization desktop app",
   "homepage": "https://github.com/phash/SyncVault",
