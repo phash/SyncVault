@@ -491,6 +491,26 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   // ---------------------------------------------------------------------------
 
   private async executeSync(job: Job, run: Run, signal: AbortSignal): Promise<void> {
+    // STABILITY-H4 (v0.2.3): file-log buffer lives at function scope so the
+    // catch block can flush it too. Previously it was declared inside try
+    // and up to 99 completed file-copy entries silently disappeared on any
+    // exception path. Same pattern applies to executeSyncResume below.
+    const fileLogBuffer: Array<{
+      runId: string;
+      level: LogLevel;
+      message: string;
+      filePath: string | null;
+      timestamp: number;
+    }> = [];
+    const flushFileLogBuffer = (): void => {
+      if (fileLogBuffer.length === 0) return;
+      try {
+        this.repos.logs.createMany(fileLogBuffer.splice(0));
+      } catch {
+        // DB may be closed (service stopped) — swallow.
+      }
+    };
+
     try {
       if (signal.aborted || this.stopped) {
         this.runningJobs.delete(job.id);
@@ -602,14 +622,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         this.emit('job:progress', progress);
       });
 
-      // Buffer per-file logs for batch insert
-      const fileLogBuffer: Array<{
-        runId: string;
-        level: LogLevel;
-        message: string;
-        filePath: string | null;
-        timestamp: number;
-      }> = [];
+      // fileLogBuffer + flushFileLogBuffer are declared at function scope
+      // above for STABILITY-H4 (catch-block access).
 
       executor.on('file-copied', (event: { source: string; dest: string; size: number }) => {
         fileLogBuffer.push({
@@ -644,17 +658,19 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         destRoot,
         run.id,
         entry?.pauseController,
+        signal, // STABILITY-H1 (v0.2.3): executor now honours AbortSignal
       );
+
+      // STABILITY-H4 (v0.2.3): flush remaining file-log buffer BEFORE the
+      // abort return. Previously the abort branch returned without flushing,
+      // so up to 99 completed file-copy entries silently disappeared from
+      // the logs table whenever a run was cancelled mid-way.
+      flushFileLogBuffer();
 
       // If cancelled while executing, clean up and return without overwriting status
       if (signal.aborted) {
         this.runningJobs.delete(job.id);
         return;
-      }
-
-      // Flush remaining buffered file logs
-      if (fileLogBuffer.length > 0) {
-        this.repos.logs.createMany(fileLogBuffer.splice(0));
       }
 
       // Update run stats
@@ -734,6 +750,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         return;
       }
 
+      // STABILITY-H4 (v0.2.3): flush the file-log buffer before the early
+      // returns in catch. The buffer is hoisted to function scope so it's
+      // visible here.
+      flushFileLogBuffer();
+
       // If the job was cancelled, don't overwrite the cancelled status
       if (signal.aborted) {
         this.runningJobs.delete(job.id);
@@ -781,6 +802,24 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     signal: AbortSignal,
     pauseController: PauseController,
   ): Promise<void> {
+    // STABILITY-H4 (v0.2.3): function-scoped file-log buffer, same as
+    // executeSync above. Flushed on every exit path including catch.
+    const fileLogBuffer: Array<{
+      runId: string;
+      level: LogLevel;
+      message: string;
+      filePath: string | null;
+      timestamp: number;
+    }> = [];
+    const flushFileLogBuffer = (): void => {
+      if (fileLogBuffer.length === 0) return;
+      try {
+        this.repos.logs.createMany(fileLogBuffer.splice(0));
+      } catch {
+        // DB may be closed — swallow.
+      }
+    };
+
     try {
       const sourceRoot = job.source.type === 'local' ? job.source.path : '';
       const destRoot = job.destination.type === 'local' ? job.destination.path : '';
@@ -815,13 +854,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         this.emit('job:progress', progress);
       });
 
-      const fileLogBuffer: Array<{
-        runId: string;
-        level: LogLevel;
-        message: string;
-        filePath: string | null;
-        timestamp: number;
-      }> = [];
+      // fileLogBuffer + flushFileLogBuffer are at function scope above
+      // (STABILITY-H4).
 
       executor.on('file-copied', (event: { source: string; dest: string; size: number }) => {
         fileLogBuffer.push({
@@ -855,15 +889,15 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         destRoot,
         run.id,
         pauseController,
+        signal, // STABILITY-H1 (v0.2.3): executor honours AbortSignal here too
       );
+
+      // STABILITY-H4 (v0.2.3): flush before any early return.
+      flushFileLogBuffer();
 
       if (signal.aborted) {
         this.runningJobs.delete(job.id);
         return;
-      }
-
-      if (fileLogBuffer.length > 0) {
-        this.repos.logs.createMany(fileLogBuffer.splice(0));
       }
 
       // Accumulate stats from the resumed run
@@ -945,6 +979,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         result: cumulativeResult,
       });
     } catch (err: unknown) {
+      // STABILITY-H4 (v0.2.3): flush the file-log buffer before ALL early
+      // returns in the catch, including the stopped/aborted branches.
+      // Previously any exception lost up to 99 completed file-copy entries.
+      if (!this.stopped) {
+        flushFileLogBuffer();
+      }
+
       if (this.stopped || signal.aborted) {
         this.runningJobs.delete(job.id);
         return;

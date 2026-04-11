@@ -643,4 +643,179 @@ describe('SyncExecutor', () => {
       expect(await readFile(undoBackupPath, 'utf-8')).toBe('source-old-to-be-backed-up');
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // STABILITY-H1 (v0.2.3): AbortSignal stops the executor at file boundaries
+  // ---------------------------------------------------------------------------
+  // Before v0.2.3, `SyncExecutor.execute` did not accept a signal parameter.
+  // `SyncEngineService.cancelJob` set an internal abortController but the
+  // for-loop over `plan.toCopy` ran to completion regardless — for a 10k-file
+  // plan a cancel took as long as the run. These tests lock in the new
+  // signal-driven early-exit.
+  // ---------------------------------------------------------------------------
+
+  describe('AbortSignal (STABILITY-H1)', () => {
+    it('exits before the first copy when the signal is already aborted', async () => {
+      for (let i = 0; i < 5; i++) {
+        await createSourceFile(`f${i}.txt`, `content-${i}`);
+      }
+      const plan: SyncPlan = {
+        toCopy: [
+          makeCopyAction('f0.txt', 9),
+          makeCopyAction('f1.txt', 9),
+          makeCopyAction('f2.txt', 9),
+          makeCopyAction('f3.txt', 9),
+          makeCopyAction('f4.txt', 9),
+        ],
+        toDelete: [],
+        toSkip: [],
+        conflicts: [],
+      };
+
+      const controller = new AbortController();
+      controller.abort(); // abort BEFORE starting
+
+      const exec = new SyncExecutor();
+      const result = await exec.execute(
+        plan,
+        sourceDir,
+        destDir,
+        'run-abort-before',
+        undefined,
+        controller.signal,
+      );
+
+      expect(result.filesCopied).toBe(0);
+      expect(result.cancelled).toBe(true);
+      expect(result.remainingPlan).toBeDefined();
+      expect(result.remainingPlan?.toCopy.length).toBe(5);
+      // No destination files at all
+      for (let i = 0; i < 5; i++) {
+        expect(await fileExists(join(destDir, `f${i}.txt`))).toBe(false);
+      }
+    });
+
+    it('stops mid-plan when the signal is aborted between files', async () => {
+      for (let i = 0; i < 10; i++) {
+        await createSourceFile(`f${i}.txt`, `content-${i}`);
+      }
+      const plan: SyncPlan = {
+        toCopy: Array.from({ length: 10 }, (_, i) => makeCopyAction(`f${i}.txt`, 9)),
+        toDelete: [],
+        toSkip: [],
+        conflicts: [],
+      };
+
+      const controller = new AbortController();
+      const exec = new SyncExecutor();
+
+      // Abort after the third file-copied event.
+      let copied = 0;
+      exec.on('file-copied', () => {
+        copied++;
+        if (copied === 3) controller.abort();
+      });
+
+      const result = await exec.execute(
+        plan,
+        sourceDir,
+        destDir,
+        'run-abort-mid',
+        undefined,
+        controller.signal,
+      );
+
+      // Between 3 and 9 files should have been copied — strictly less than
+      // all 10 (otherwise the signal was ignored), and at least 3 (the
+      // abort fires AFTER the 3rd copy completes).
+      expect(result.filesCopied).toBeGreaterThanOrEqual(3);
+      expect(result.filesCopied).toBeLessThan(10);
+      expect(result.cancelled).toBe(true);
+      expect(result.remainingPlan).toBeDefined();
+      const remaining = result.remainingPlan!.toCopy.length;
+      expect(remaining + result.filesCopied).toBe(10);
+    });
+
+    it('stops the delete loop when the signal is aborted', async () => {
+      // 5 dest files queued for delete
+      for (let i = 0; i < 5; i++) {
+        await createDestFile(`del-${i}.txt`, 'x');
+      }
+      const plan: SyncPlan = {
+        toCopy: [],
+        toDelete: [
+          makeDeleteAction('del-0.txt', 1),
+          makeDeleteAction('del-1.txt', 1),
+          makeDeleteAction('del-2.txt', 1),
+          makeDeleteAction('del-3.txt', 1),
+          makeDeleteAction('del-4.txt', 1),
+        ],
+        toSkip: [],
+        conflicts: [],
+      };
+
+      const controller = new AbortController();
+      const exec = new SyncExecutor();
+      let deleted = 0;
+      exec.on('file-deleted', () => {
+        deleted++;
+        if (deleted === 2) controller.abort();
+      });
+
+      const result = await exec.execute(
+        plan,
+        sourceDir,
+        destDir,
+        'run-abort-del',
+        undefined,
+        controller.signal,
+      );
+
+      expect(result.filesDeleted).toBeGreaterThanOrEqual(2);
+      expect(result.filesDeleted).toBeLessThan(5);
+      expect(result.cancelled).toBe(true);
+    });
+
+    it('does not set cancelled when the signal is never aborted (control)', async () => {
+      for (let i = 0; i < 3; i++) {
+        await createSourceFile(`f${i}.txt`, `x-${i}`);
+      }
+      const plan: SyncPlan = {
+        toCopy: Array.from({ length: 3 }, (_, i) => makeCopyAction(`f${i}.txt`, 3)),
+        toDelete: [],
+        toSkip: [],
+        conflicts: [],
+      };
+
+      const controller = new AbortController();
+      const exec = new SyncExecutor();
+      const result = await exec.execute(
+        plan,
+        sourceDir,
+        destDir,
+        'run-abort-control',
+        undefined,
+        controller.signal,
+      );
+
+      expect(result.filesCopied).toBe(3);
+      expect(result.cancelled).toBeFalsy();
+      expect(result.remainingPlan).toBeUndefined();
+    });
+
+    it('remains backwards-compatible when execute() is called with no signal', async () => {
+      await createSourceFile('a.txt', 'hi');
+      const plan: SyncPlan = {
+        toCopy: [makeCopyAction('a.txt', 2)],
+        toDelete: [],
+        toSkip: [],
+        conflicts: [],
+      };
+      const exec = new SyncExecutor();
+      // No signal passed — must still complete.
+      const result = await exec.execute(plan, sourceDir, destDir, 'run-no-signal');
+      expect(result.filesCopied).toBe(1);
+      expect(result.cancelled).toBeFalsy();
+    });
+  });
 });

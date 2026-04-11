@@ -298,7 +298,16 @@ export interface SyncResult {
   bytesTotal: number;
   startedAt: number;
   finishedAt: number;
+  /** True when the run hit a PauseController and exited mid-plan. */
   paused?: boolean;
+  /**
+   * STABILITY-H1 (v0.2.3): true when the run hit an `AbortSignal.aborted`
+   * check mid-plan and exited before completing. Distinct from `paused`:
+   * cancelled runs cannot be resumed and are marked `Cancelled` in the
+   * runs table, paused runs can be resumed.
+   */
+  cancelled?: boolean;
+  /** Set when `paused` OR `cancelled` is true — carries the unfinished work. */
   remainingPlan?: SyncPlan;
 }
 

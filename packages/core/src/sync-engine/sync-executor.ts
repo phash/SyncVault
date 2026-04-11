@@ -46,8 +46,17 @@ export class SyncExecutor extends EventEmitter {
    * @param destRoot        — Absolute path to the destination directory.
    * @param runId           — Unique identifier for this run.
    * @param pauseController — Optional controller to pause execution after the current file.
+   * @param signal          — Optional AbortSignal. When aborted mid-plan, the
+   *                          executor stops at the next file boundary and
+   *                          returns a partial result with `result.cancelled === true`.
+   *                          This is the STABILITY-H1 fix (v0.2.3) — before
+   *                          v0.2.3 the for-loop ran to completion regardless
+   *                          of `SyncEngineService.cancelJob`, so a cancel on
+   *                          a 10k-file plan took as long as the run itself.
    * @returns A `SyncResult` summarising the run. If paused, `result.paused` is true
-   *          and `result.remainingPlan` contains the unfinished work.
+   *          and `result.remainingPlan` contains the unfinished work. If
+   *          cancelled mid-run, `result.cancelled` is true and
+   *          `result.remainingPlan` contains what was NOT executed.
    */
   async execute(
     plan: SyncPlan,
@@ -55,6 +64,7 @@ export class SyncExecutor extends EventEmitter {
     destRoot: string,
     runId: string,
     pauseController?: PauseController,
+    signal?: AbortSignal,
   ): Promise<SyncResult> {
     const startedAt = Date.now();
     const errors: Array<{ path: string; error: string }> = [];
@@ -65,10 +75,18 @@ export class SyncExecutor extends EventEmitter {
     let bytesCopied = 0;
     let copyIndex = 0;
     let deleteIndex = 0;
+    let cancelled = false;
 
     // -- Copy actions -------------------------------------------------------
 
     for (; copyIndex < plan.toCopy.length; copyIndex++) {
+      // STABILITY-H1 (v0.2.3): check abort signal BEFORE starting the next
+      // file. Combined with the pause check, this ensures an in-flight plan
+      // terminates at the next file boundary rather than running to end.
+      if (signal?.aborted) {
+        cancelled = true;
+        break;
+      }
       // Check pause signal before starting next file
       if (pauseController?.isPaused) break;
 
@@ -143,8 +161,13 @@ export class SyncExecutor extends EventEmitter {
 
     // -- Delete actions -----------------------------------------------------
 
-    if (!pauseController?.isPaused) {
+    if (!pauseController?.isPaused && !cancelled) {
       for (; deleteIndex < plan.toDelete.length; deleteIndex++) {
+        // STABILITY-H1 (v0.2.3): abort check also in delete loop.
+        if (signal?.aborted) {
+          cancelled = true;
+          break;
+        }
         if (pauseController?.isPaused) break;
 
         const action = plan.toDelete[deleteIndex]!;
@@ -177,6 +200,12 @@ export class SyncExecutor extends EventEmitter {
       pauseController?.isPaused === true &&
       (copyIndex < plan.toCopy.length || deleteIndex < plan.toDelete.length);
 
+    // STABILITY-H1 (v0.2.3): if the plan was cancelled mid-run, surface a
+    // `cancelled` flag + the remainingPlan so the service can mark the run
+    // as Cancelled AND preserve what wasn't executed (useful for audit).
+    const hasUnfinished = copyIndex < plan.toCopy.length || deleteIndex < plan.toDelete.length;
+    const cancelledMidRun = cancelled && hasUnfinished;
+
     const finishedAt = Date.now();
 
     const result: SyncResult = {
@@ -190,14 +219,16 @@ export class SyncExecutor extends EventEmitter {
       startedAt,
       finishedAt,
       paused,
-      remainingPlan: paused
-        ? {
-            toCopy: plan.toCopy.slice(copyIndex),
-            toDelete: plan.toDelete.slice(deleteIndex),
-            toSkip: [],
-            conflicts: [],
-          }
-        : undefined,
+      cancelled: cancelledMidRun,
+      remainingPlan:
+        paused || cancelledMidRun
+          ? {
+              toCopy: plan.toCopy.slice(copyIndex),
+              toDelete: plan.toDelete.slice(deleteIndex),
+              toSkip: [],
+              conflicts: [],
+            }
+          : undefined,
     };
 
     return result;
