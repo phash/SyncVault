@@ -49,6 +49,11 @@ contextBridge.exposeInMainWorld('syncvault', {
     /** Open the bundled manual in the user's default browser. */
     openDocs: (): Promise<{ success: boolean; error?: string }> =>
       ipcRenderer.invoke('app:openDocs'),
+    /** Set whether SyncVault opens at Windows login. */
+    setAutostart: (enabled: boolean): Promise<void> =>
+      ipcRenderer.invoke('app:setAutostart', enabled),
+    /** Read the current login-item state from the OS. */
+    getAutostart: (): Promise<boolean> => ipcRenderer.invoke('app:getAutostart'),
   },
 
   // Shell integration

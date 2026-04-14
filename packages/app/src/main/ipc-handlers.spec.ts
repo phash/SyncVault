@@ -12,6 +12,8 @@ vi.mock('electron', () => ({
   app: {
     getVersion: vi.fn().mockReturnValue('1.0.0'),
     getAppPath: vi.fn().mockReturnValue('/mock/app/path'),
+    setLoginItemSettings: vi.fn(),
+    getLoginItemSettings: vi.fn().mockReturnValue({ openAtLogin: false }),
   },
   shell: {
     openExternal: vi.fn().mockResolvedValue(undefined),
@@ -76,7 +78,7 @@ describe('registerIpcHandlers', () => {
     const { ipcMain } = await import('electron');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
     registerIpcHandlers(mockWindow as never, mockServiceManager as never);
-    expect(ipcMain.handle).toHaveBeenCalledTimes(16);
+    expect(ipcMain.handle).toHaveBeenCalledTimes(18);
   });
 
   it('window:minimize calls mainWindow.minimize', async () => {
@@ -231,6 +233,36 @@ describe('registerIpcHandlers', () => {
     });
   });
 
+  it('app:setAutostart calls app.setLoginItemSettings with openAtLogin', async () => {
+    const { app: electronApp } = await import('electron');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    await (
+      await getHandler('app:setAutostart')
+    )(undefined, true);
+    expect(electronApp.setLoginItemSettings).toHaveBeenCalledWith({ openAtLogin: true });
+    vi.mocked(electronApp.setLoginItemSettings).mockClear();
+    await (
+      await getHandler('app:setAutostart')
+    )(undefined, false);
+    expect(electronApp.setLoginItemSettings).toHaveBeenCalledWith({ openAtLogin: false });
+  });
+
+  it('app:getAutostart returns the current openAtLogin state', async () => {
+    const { app: electronApp } = await import('electron');
+    vi.mocked(electronApp.getLoginItemSettings).mockReturnValue({
+      openAtLogin: true,
+      openAsHidden: false,
+      wasOpenedAtLogin: false,
+      wasOpenedAsHidden: false,
+      restoreState: false,
+    });
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    const result = await (await getHandler('app:getAutostart'))();
+    expect(result).toBe(true);
+  });
+
   it('update:getStatus calls getUpdateStatus', async () => {
     const { getUpdateStatus } = await import('./auto-updater.js');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
@@ -363,7 +395,7 @@ describe('removeIpcHandlers', () => {
     const { ipcMain } = await import('electron');
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(16);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(18);
   });
 
   it('removes each expected channel', async () => {
@@ -382,6 +414,8 @@ describe('removeIpcHandlers', () => {
       'app:version',
       'app:getDocsPath',
       'app:openDocs',
+      'app:setAutostart',
+      'app:getAutostart',
       'shell:openExternal',
       'update:getStatus',
       'update:check',

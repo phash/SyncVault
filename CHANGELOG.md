@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] — 2026-04-14
+
+Patch release. Wires up the "Beim Systemstart ausf\u00fchren" checkbox
+on the Settings page to Electron's `app.setLoginItemSettings()` API
+so toggling it actually registers (or removes) SyncVault as a Windows
+login item. Previously the checkbox only persisted the value to the
+settings DB — nothing read it back to set the OS-level autostart.
+
+### Fixed
+
+- **Autostart checkbox was a no-op.** `SettingsPage` saved
+  `autostart: 'true'` to the settings DB, but no code called
+  `app.setLoginItemSettings({ openAtLogin: true })`. The checkbox
+  now calls a new `app:setAutostart` IPC handler on save, and reads
+  the actual OS login-item state via `app:getAutostart` on page load
+  so it stays in sync even when the user toggles autostart through
+  Windows Task Manager.
+
+### Added
+
+- **IPC channels `app:setAutostart` / `app:getAutostart`** in the
+  Electron main process (`ipc-handlers.ts`, `preload.ts`,
+  `preload.d.ts`). `setAutostart` delegates to
+  `app.setLoginItemSettings()`; `getAutostart` reads
+  `app.getLoginItemSettings().openAtLogin`.
+- **2 new unit tests** in `ipc-handlers.spec.ts` covering both
+  channels (enable/disable round-trip + getAutostart returns OS
+  state).
+
 ## [0.4.0] — 2026-04-11
 
 Minor release focused on the live sync-progress feedback loop. Fixes

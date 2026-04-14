@@ -28,6 +28,8 @@ const CHANNELS = [
   'app:version',
   'app:getDocsPath',
   'app:openDocs',
+  'app:setAutostart',
+  'app:getAutostart',
   'shell:openExternal',
   'update:getStatus',
   'update:check',
@@ -106,6 +108,14 @@ export function registerIpcHandlers(
 
   ipcMain.handle('update:install', () => {
     triggerInstall();
+  });
+
+  ipcMain.handle('app:setAutostart', (_event, enabled: boolean) => {
+    app.setLoginItemSettings({ openAtLogin: enabled });
+  });
+
+  ipcMain.handle('app:getAutostart', () => {
+    return app.getLoginItemSettings().openAtLogin;
   });
 
   ipcMain.handle('shell:openExternal', async (_event, url: string) => {

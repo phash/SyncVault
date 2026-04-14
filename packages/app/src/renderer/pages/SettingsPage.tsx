@@ -100,7 +100,14 @@ export function SettingsPage(): React.JSX.Element {
       const settings = await api.fetchSettings();
       if (settings['language']) setLanguage(settings['language']);
       if (settings['theme']) setTheme(settings['theme'] as Theme);
-      if (settings['autostart']) setAutostart(settings['autostart'] === 'true');
+      // Read autostart state from the OS (authoritative) rather than from the
+      // DB — the user may have toggled the login item via Windows Task Manager.
+      if (window.syncvault?.app?.getAutostart) {
+        const osAutostart = await window.syncvault.app.getAutostart();
+        setAutostart(osAutostart);
+      } else if (settings['autostart']) {
+        setAutostart(settings['autostart'] === 'true');
+      }
       if (settings['enableToast']) setEnableToast(settings['enableToast'] !== 'false');
       if (settings['enableEmail']) setEnableEmail(settings['enableEmail'] === 'true');
       if (settings['smtpHost']) setSmtpHost(settings['smtpHost']);
@@ -181,6 +188,10 @@ export function SettingsPage(): React.JSX.Element {
         smtpPassword,
         emailRecipient,
       });
+      // Set the OS login item so the app actually starts at boot.
+      if (window.syncvault?.app?.setAutostart) {
+        await window.syncvault.app.setAutostart(autostart);
+      }
       if (language !== i18n.language) {
         await i18n.changeLanguage(language);
       }

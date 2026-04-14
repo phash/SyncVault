@@ -31,6 +31,8 @@ export interface SyncVaultAPI {
     getVersion: () => Promise<string>;
     getDocsPath: () => Promise<string>;
     openDocs: () => Promise<{ success: boolean; error?: string }>;
+    setAutostart: (enabled: boolean) => Promise<void>;
+    getAutostart: () => Promise<boolean>;
   };
   shell: {
     openExternal: (url: string) => Promise<void>;

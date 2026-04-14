@@ -498,7 +498,7 @@ chore:           dependencies, config
 
 ## Current version
 
-**v0.2.0** tagged on `master` (tag `v0.2.0`, commit `ae3103c`).
+**v0.4.1** is the current release on `master`.
 Phase 3 second-wave work (PR #73) squash-merged in `acf6cee`.
 Local CI pipeline landed in `955c770` / `50c585f`.
 
