@@ -1,75 +1,75 @@
 {
-  "generatedAt": "2026-04-10T18:10:38.565Z",
-  "platform": "linux",
-  "nodeVersion": "v25.9.0",
+  "generatedAt": "2026-04-17T13:53:05.269Z",
+  "platform": "win32",
+  "nodeVersion": "v24.14.1",
   "coldStart": {
     "runs": 5,
     "warmups": 3,
     "launch": {
-      "median": 776,
-      "p95": 813,
-      "min": 764,
-      "max": 813,
-      "samples": [775, 776, 764, 813, 783]
+      "median": 415,
+      "p95": 467,
+      "min": 408,
+      "max": 467,
+      "samples": [420, 467, 411, 408, 415]
     },
     "firstPaint": {
-      "median": 257,
-      "p95": 269,
-      "samples": [269, 251, 244, 258, 257]
+      "median": 292,
+      "p95": 312,
+      "samples": [281, 292, 312, 303, 277]
     },
     "appShellMount": {
-      "median": 97,
-      "p95": 108,
-      "samples": [99, 97, 96, 97, 108]
+      "median": 82,
+      "p95": 96,
+      "samples": [84, 82, 79, 77, 96]
     },
     "total": {
-      "median": 1143,
-      "p95": 1168,
-      "samples": [1143, 1124, 1104, 1168, 1148]
+      "median": 788,
+      "p95": 841,
+      "samples": [785, 841, 802, 788, 788]
     }
   },
   "navigation": {
     "pages": [
       {
         "page": "dashboard",
-        "ms": 33,
+        "ms": 29,
         "found": true
       },
       {
         "page": "jobs",
-        "ms": 18,
-        "found": true
-      },
-      {
-        "page": "logs",
         "ms": 19,
         "found": true
       },
       {
+        "page": "logs",
+        "ms": 11,
+        "found": true
+      },
+      {
         "page": "settings",
-        "ms": 60,
+        "ms": 51,
         "found": true
       },
       {
         "page": "undo",
-        "ms": 17,
+        "ms": 18,
         "found": true
       },
       {
         "page": "photos",
-        "ms": 23,
+        "ms": 29,
         "found": true
       },
       {
         "page": "update",
-        "ms": 21,
+        "ms": 13,
         "found": true
       }
     ],
     "memory": {
-      "usedJSHeapSize": 18200000,
+      "usedJSHeapSize": 19300000,
       "totalJSHeapSize": 24500000,
-      "jsHeapSizeLimit": 2330000000
+      "jsHeapSizeLimit": 3760000000
     }
   }
 }
