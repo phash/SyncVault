@@ -265,7 +265,10 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
 
   // Register routes in parallel — order within this batch is not significant
   // (auth plugin is already registered above, so all hooks are in place).
-  const registrations: Array<Promise<unknown>> = [
+  // Fastify's `register()` returns `FastifyInstance & PromiseLike` (chain-
+  // able), not a plain Promise, so use `PromiseLike<unknown>` as the array
+  // element type.
+  const registrations: Array<PromiseLike<unknown>> = [
     app.register(jobRoutes, { prefix: '/api' }),
     app.register(runRoutes, { prefix: '/api' }),
     app.register(settingsRoutes, { prefix: '/api' }),

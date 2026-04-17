@@ -84,7 +84,18 @@ cd packages/app
 npm run e2e              # Run all 53 Electron e2e tests
 npm run e2e:ui           # Playwright UI mode (interactive)
 npm run e2e:debug        # Step-through debug mode
+
+# Rebuild core before running service/app vitest after changing core types
+npm run build --workspace=@syncvault/core
 ```
+
+**`@syncvault/core` is a dist-boundary dependency.** service + app
+specs import the core from its compiled `dist/` directory, not from
+`src/`. If you edit a Zod union or a type in
+`packages/core/src/**/*.ts` and then run service/app tests without
+rebuilding core first, the dependent specs will keep seeing the old
+types — e.g. a step type you just removed from a discriminated union
+will still pass Zod validation. Rebuild first, then run the specs.
 
 **Node 24.14.0 or newer is required** (`engines.node` is `>=24.14.0`)
 for `require(esm)` stability and newer V8, **NOT because it matches
@@ -268,6 +279,16 @@ and optional tooling; `scripts/ci/*.sh` contains the implementations.
 The bundled `all.sh` prints a per-job and final summary; exit code
 is 0 iff every non-optional step passed.
 
+**`lint-staged` v16 + Windows Git CRLF footgun.** If `git commit`
+fails with `fatal: Needed a single revision` from lint-staged's
+`git stash create`, set `git config --local core.safecrlf false`.
+The CRLF warning text Git writes to stderr contaminates
+lint-staged's call to `git rev-parse --short` — the warning
+strings get interpreted as revisions and rev-parse fails. The
+config is repo-local (does not modify global git state). Do NOT
+use `--no-verify` to bypass; that also skips prettier/eslint and
+leaves formatting drift in the commit.
+
 **Background Bash tasks — do not pipe through `tail`.** When running
 `npm run ci:local` (or any long command) in the background, write to
 a plain log file and poll it, or use the `Monitor` tool. Running
@@ -385,6 +406,34 @@ the user first. The re-enable commands are documented in
   catches the `PathNotAllowedError`, synchronously deletes the entry from
   `runningJobs`, and returns — breaking tests that depend on the map still
   having the entry after `runJob` returns. Don't revert to hard-coded drives.
+- **Canonical paths for filesystem ops in API routes (audit A-1).**
+  Any route that accepts client-supplied paths MUST capture the
+  canonical return value of `resolveSafePath(p, { allowedRoots })`
+  up-front AND use that canonical value for every downstream fs op
+  (`fs.copyFile`, `fs.mkdir`, `fs.rename`). Using the raw client
+  input after validation re-opens the SEC-M4 symlink race — an
+  attacker with local FS write can plant a symlink between
+  pre-flight and operation. Reference: `photo-routes.ts:96-170`
+  (`resolved[]` carries `{from, to, safeFrom, safeTo}`). Re-validate
+  after `mkdir(..., {recursive:true})` in particular — that call
+  can resolve through a freshly-planted symlink.
+- **Undo restore refuses 409 when `action='delete'` + target exists.**
+  `POST /api/undo/:id/restore` checks `fs.access(item.originalPath)`
+  before rename for `action='delete'` undos — if the user recreated
+  a file there since the deletion, we return
+  `{ error, code: 'target-exists' }` instead of silently clobbering.
+  `action='overwrite'` undos DO overwrite (rolling back the sync
+  overwrite is the entire point). EXDEV fallback: `copyFile` success
+  is considered a successful restore; `unlink` of the backup is
+  best-effort (orphaned backup file is fine, lost original isn't).
+- **Startup sweep of orphan `status='running'` runs.**
+  `SyncEngineService.start()` calls
+  `repos.runs.sweepOrphanRunningRuns()` which flips every stale
+  `running` row to `error`. Without this, a `taskkill` / crash /
+  power loss leaves rows stuck in `running` forever — the Dashboard
+  shows a ghost active job and `GET /api/runs` returns non-
+  terminating runs. When adding new terminal statuses or changing
+  `RunStatus`, update the sweep SQL.
 
 ### Security — hard rules from the v0.1.9 audit
 
@@ -439,6 +488,44 @@ the user first. The re-enable commands are documented in
   job run 20/min). Pagination handlers clamp `limit` to `MAX_PAGE_LIMIT = 200`.
 - **`autoDownload` is intentionally `false`** even with code signing — the
   renderer gates downloads behind a user button as defense-in-depth.
+- **`SENSITIVE_KEYS` is the single source of truth for sensitive
+  settings.** The forbidden-for-generic-PUT list in
+  `packages/service/src/routes/settings-routes.ts` is DERIVED from
+  `SENSITIVE_KEYS` (`new Set([...SENSITIVE_KEYS, 'file_path_allowed_roots'])`),
+  and the response redaction in `GET /settings` reads from the same
+  set. Do NOT maintain parallel hand-written lists — that was exactly
+  the H2 audit finding that let `smtp_pass` and `ai_mistral_key` slip
+  through the generic endpoint and bypass the keytar migration.
+- **Pino `fast-redact` does NOT recurse.** Every nested credential
+  path has to be listed explicitly in `LOGGER_REDACT_PATHS`
+  (`logger-config.ts`): e.g. `req.body.source.password`,
+  `res.body.data.destination.privateKey`, `res.body.data[*].source.passphrase`.
+  `[*]` is the array-index wildcard. Adding a new credential-bearing
+  field → extend `LOGGER_REDACT_PATHS` in the same PR, or it silently
+  leaks into `app-*.log`.
+- **Global Fastify `setErrorHandler`** is registered in `server.ts`.
+  Unhandled 500 responses return `{ error: 'Internal server error',
+code: <errno> }` — raw `err.message` leaks absolute filesystem
+  paths (Node `ErrnoException.message` always includes the path).
+  Routes wanting a custom client-facing 4xx message throw an error
+  with `err.statusCode` set and a safe `err.message` (Zod errors,
+  rate-limit, auth): the handler forwards those verbatim. Per-file
+  operation errors (e.g. `photo-routes.ts` execute loop) return just
+  `err.code`, not the full message.
+- **Opt-in env flags (v0.4.2 audit):**
+  - `SYNCVAULT_ALLOW_DOCS=1` — enables Swagger UI. Mounted at
+    `/api/docs` so the bearer-auth hook covers it (SEC-H3). Off by
+    default even in dev.
+  - `SYNCVAULT_ALLOW_HTTP_OPEN=1` — re-allows `http:` URLs in
+    `shell.openExternal`. Default allowlist is `https:` + `mailto:`
+    only (SEC-H5). Renderer's API fetch is a direct `fetch()` and
+    does not go through this IPC channel.
+  - `enableCompanion` / `enableRelay` `createServer` options —
+    default `false` (SEC-C1/C2). Companion PWA and relay WebSocket
+    remain in-tree but are not mounted unless explicitly opted in.
+    `test-helpers.ts` enables them for `createTestServer`; the
+    dedicated `createTestServerWithoutOptionalRoutes` asserts the
+    404 gate.
 
 ### Accessibility (A11y)
 
@@ -647,3 +734,43 @@ for example by `scripts/job-setup-entwickelte-bilder.mjs`:
    (`'FileWatcher'` → Zod rejects with `invalid_union
 discriminator`). See `TriggerType` in
    `packages/core/src/models/types.ts` for the full list.
+
+### `@syncvault/core` mock in route specs
+
+Any service route-level spec that uses `vi.mock('@syncvault/core')`
+must keep the mock in sync with the route's actual imports. When a
+new helper is added to the route (e.g. `resolveSafePath`,
+`resolveAllowedRootsForSync`, `createConsoleLogger`, a new model
+export), the mock factory must export it too. Otherwise the test
+crashes at runtime with `undefined is not a function` — there is
+NO TypeScript error because the source-level types still line up,
+the gap is visible only at import-evaluation. See
+`packages/service/src/routes/photo-routes.spec.ts:18-33` for the
+pattern. For path helpers that production code uses the RETURN
+value of (after audit A-1 canonicalisation), the mock must echo the
+input: `mockResolveSafePath.mockImplementation((p: string) => p)` —
+not `.mockReturnValue('ok')`, which silently routes copyFile at an
+unrelated string.
+
+### Adding or removing a workflow step type
+
+Touches 7 files. Missing any creates silent drift (UI offers a node
+the API rejects, or legacy DB rows no longer save). Checklist from
+the B4 removal of `compare`/`encrypt`/`version-backup`/`email`:
+
+1. `packages/core/src/workflow/workflow-types.ts` — `WorkflowStepType` union
+2. `packages/core/src/models/workflow-schemas.ts` — Zod discriminated union
+3. `packages/core/src/workflow/workflow-executor.ts` — `switch` case
+4. `packages/app/src/renderer/pipeline/types.ts` — `ActionType` union
+5. `packages/app/src/renderer/pipeline/node-registry.ts` — `NodeDefinition`
+6. `packages/app/src/renderer/pipeline/compiler.ts` — `mapNodeTypeToStepType`
+   - any template-emitter code that adds nodes of that type
+7. `packages/app/src/renderer/pipeline/templates.ts` — any template that uses it
+
+Plus: all 5 locale JSON files if the node has labels. For REMOVALS,
+`GET /api/workflows` annotates responses with `legacyStepTypes[]`
+so the Pipeline Editor can render a warning banner for stored
+workflows that still carry the removed type — the banner is in
+`PipelineEditorPage.tsx`, keyed by `pipeline.legacyStepsWarning`.
+The `workflow-executor.ts` default branch emits an error-level
+`step:log` for legacy types (loud failure beats silent pass-through).
