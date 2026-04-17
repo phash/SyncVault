@@ -97,146 +97,37 @@ rebuilding core first, the dependent specs will keep seeing the old
 types — e.g. a step type you just removed from a discriminated union
 will still pass Zod validation. Rebuild first, then run the specs.
 
-**Node 24.14.0 or newer is required** (`engines.node` is `>=24.14.0`)
-for `require(esm)` stability and newer V8, **NOT because it matches
-Electron's ABI**. Host Node 24.14.x reports
-`process.versions.modules` = `137`; Electron 40.8.5's bundled Node
-reports `143`. They are different Node forks with different
-module-version numbers despite sharing an upstream version string.
-An earlier CLAUDE.md note (commit `33313fe`, v0.3.0) claimed the
-bump "fundamentally fixes ABI drift" — that was wrong, verified
-live in v0.4.0 via
-`node -e "console.log(process.versions.modules)"` returning `137`
-on the same Windows host where Electron successfully loaded its
-native modules at ABI 143. **The actual defense against drift is
-CI-M2** — the `copy-workspace-deps.mjs` invocation in
-`scripts/ci/e2e.sh` that rebuilds
-`packages/app/node_modules/{better-sqlite3,keytar,cpu-features}`
-against Electron headers via node-gyp. Don't remove.
+## Native modules & Node ABI
 
-**Native module ABI mismatch (Electron 40.8.5 ships Node 24.14.0 / ABI 143).**
-If your host Node drifts off ABI 143 (Node 22.x = ABI 127, Node 25.x =
-ABI 141), `npm install` compiles `better-sqlite3` / `keytar` / `ssh2`
-against the HOST ABI and Electron refuses to load them with:
+Node 24.14.0+ required. Electron 40.8.5 ships its own Node at ABI
+143; host Node is ABI 137. Native modules compiled for one won't
+load in the other — `npm run rebuild:electron` switches to Electron
+ABI, `npm rebuild better-sqlite3 keytar` switches back to host.
 
-```
-The module '…/better-sqlite3.node' was compiled against a different
-Node.js version using NODE_MODULE_VERSION 141. This version of Node.js
-requires NODE_MODULE_VERSION 143.
-```
+Full details + failure modes + post-install / post-dist cleanup
+commands: **see [`docs/native-modules.md`](./docs/native-modules.md)**.
 
-Fix: rebuild for Electron's ABI:
-
-```bash
-npm run rebuild:electron          # wrapper that runs @electron/rebuild
-# or equivalent:
-npx @electron/rebuild -f --version 40.8.5
-```
-
-Reverse direction (e.g. you rebuilt for Electron and now vitest fails):
-
-```bash
-npm rebuild better-sqlite3 keytar
-```
-
-`npm run ci:local:ci` has an `npm rebuild` pre-step so the vitest leg
-self-heals. `npm run ci:local:e2e` has an `@electron/rebuild` pre-step
-so the Playwright leg self-heals. But the TRAILING state of whichever
-script ran last determines what your dev session sees. If your manual
-`npm run dev` fails with the ABI error above, the last local command
-was likely a vitest run — just re-run `npm run rebuild:electron`.
-
-**`scripts/ci/e2e.sh` runs `@electron/rebuild` AND `copy-workspace-deps.mjs`
-(CI-M2 guard — v0.3.0).** `@electron/rebuild` walks the declared dependency
-graph from the project root and rebuilds `root/node_modules/*`, but it does
-NOT see the physical copies under `packages/app/node_modules/{better-sqlite3,
-keytar,cpu-features}` that `predist` creates. Electron loads the physical
-copies at runtime (their location is closer in Node's module resolution than
-root), so both rebuild calls are required. Do NOT "simplify" `e2e.sh` by
-deleting the `copy-workspace-deps.mjs` invocation — you will re-introduce the
-silent "NODE_MODULE_VERSION X vs 143" dialog on every fresh e2e run on a host
-whose Node ABI does not already match Electron's.
-
-**After any `npm install` — always follow up with `npm run rebuild:electron`**
-if you plan to run Electron next. Fresh `npm install` compiles native
-modules for the host Node ABI; Electron needs its own Node ABI. Skipping
-this step is how the "Der eingebettete Service konnte nicht gestartet
-werden" dialog gets re-introduced.
-
-**After `npm run dist` — clean up before `npm run dev`.** The `predist`
-hook (`packages/app/scripts/copy-workspace-deps.mjs`) copies
-`@syncvault/{core,service}` AND their native deps (`better-sqlite3`,
-`keytar`, `cpu-features`) into `packages/app/node_modules/` as PHYSICAL
-copies for electron-builder to pack. These stay on disk after the build
-and break subsequent `npm run dev` / e2e runs with a different error:
-
-```
-Could not locate the bindings file. Tried:
-  → packages/app/node_modules/better-sqlite3/build/better_sqlite3.node
-  → packages/app/node_modules/better-sqlite3/build/Debug/better_sqlite3.node
-  …
-```
-
-The `bindings` resolver finds the app-local `better-sqlite3/` (which
-has no compiled `.node` file because the predist excluded it) and stops
-walking before reaching the root `node_modules/`. Fix:
-
-```bash
-rm -rf packages/app/node_modules/@syncvault \
-       packages/app/node_modules/better-sqlite3 \
-       packages/app/node_modules/keytar \
-       packages/app/node_modules/cpu-features
-npm run rebuild:electron
-```
-
-**`--legacy-peer-deps` is required** for `npm install` because Storybook 8.6.14/8.6.18
-have a devDep peer conflict. Production code is unaffected. See
-`planung/audit-v0.1.9/INSTALL-NOTES.md`.
+`--legacy-peer-deps` on `npm install` is required (Storybook peer
+conflict). See `planung/audit-v0.1.9/INSTALL-NOTES.md`.
 
 ## Release build
 
+Short form:
+
 ```bash
-taskkill //F //IM SyncVault.exe          # kill the tray app (holds port 7432)
-taskkill //F //IM electron.exe           # kill zombie test workers (hold .node file locks)
+taskkill //F //IM SyncVault.exe && taskkill //F //IM electron.exe
 node packages/app/scripts/prep-wincodesign.mjs
 npm run build --workspaces --if-present
 cd packages/app && CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist
 ```
 
-Output (on Windows): `packages/app/dist/installer/SyncVault Setup <version>.exe`
-(~109 MB) + `SyncVault-Portable-<version>.exe`. On Linux:
-`SyncVault-<version>.AppImage` (~128 MB) + `SyncVault_<version>_amd64.deb`
-(~100 MB). `<version>` matches the root `package.json` (currently **0.4.1**).
-Full runbook at `planung/audit-v0.1.9/CODE-SIGNING.md`.
+Outputs `SyncVault Setup <version>.exe` + portable +
+`.AppImage` + `.deb`. Windows builds MUST run on Windows — cross-
+building from Linux ships ELF `.node` files and breaks at load.
 
-**Hard rule — Windows release builds run on a Windows host, never cross-built
-from Linux.** `electron-builder` will happily cross-build a Windows NSIS wrapper
-from a Linux host, but it does NOT rebuild native modules for the target OS —
-the installer ships Linux ELF `.node` files inside `app.asar.unpacked/`, and
-Windows rejects them at load time with "is not a valid Win32 application"
-(distinct from the ABI mismatch dialog). Verify every release with:
-
-```bash
-find packages/app/dist/installer/win-unpacked/resources/app.asar.unpacked \
-     -name '*.node' -exec file {} \;
-```
-
-Every line must say `PE32+`, not `ELF`. Also expect
-`@reflink/reflink-win32-x64-msvc`, never `reflink-linux-*`. See the v0.2.3 →
-rebuilt-v0.2.3 incident (2026-04-11).
-
-**Both `taskkill`s are unconditional.** The installed tray app holds port 7432
-and makes the predist hooks or subsequent e2e runs fail in confusing ways.
-Zombie `electron.exe` processes from earlier killed test workers keep file
-handles on loaded `.node` files and cause `npm rebuild` / `node-gyp rebuild` to
-fail with `EPERM: operation not permitted, unlink`.
-
-**`gh release upload` from a staging directory needs `--repo phash/SyncVault`**
-— gh infers repo from the git config of cwd, and `/tmp/staging` isn't a git
-repo. Also: **GitHub normalizes spaces in asset filenames to dots**
-(`SyncVault Setup 0.3.0.exe` → `SyncVault.Setup.0.3.0.exe`). When using
-`--clobber` to replace an existing asset, upload under the dotted name so the
-slot matches; otherwise you end up with BOTH a dotted and a space-named asset.
+Full runbook, verification commands, `gh release upload` gotchas:
+**see [`docs/release-build.md`](./docs/release-build.md)** and
+`planung/audit-v0.1.9/CODE-SIGNING.md`.
 
 ## CI — local-first (HARD RULE)
 
@@ -551,226 +442,29 @@ ci:              CI/CD pipeline
 chore:           dependencies, config
 ```
 
-## Tech Stack
+## Tech stack
 
-| Area         | Technology                                          |
-| ------------ | --------------------------------------------------- |
-| Runtime      | Node.js 24 LTS (>=24.14.0 matches Electron ABI 143) |
-| Language     | TypeScript 5.x (strict)                             |
-| Desktop      | Electron 40.8.5                                     |
-| UI           | React 19 + CSS custom properties                    |
-| HTTP Server  | Fastify 5 + @fastify/rate-limit                     |
-| WebSocket    | ws                                                  |
-| Database     | SQLite (better-sqlite3)                             |
-| Validation   | Zod 4 (discriminated unions on triggers,            |
-|              | workflow steps, path policy)                        |
-| Tests (unit) | Vitest 4 + @testing-library/react                   |
-| Tests (e2e)  | Playwright (Electron driver)                        |
-| A11y Tests   | jest-axe (WCAG 2.1 AA)                              |
-| Linting      | ESLint 9 + Prettier                                 |
-| Service      | node-windows                                        |
-| Scheduler    | node-cron                                           |
-| File Watcher | chokidar                                            |
-| FTP          | basic-ftp                                           |
-| SFTP         | ssh2 (+ TOFU host key verification)                 |
-| S3           | @aws-sdk/client-s3 (lazy-loaded)                    |
-| Encryption   | Node.js crypto (AES-256-GCM)                        |
-| AI key store | keytar (OS keyring, DPAPI on Windows)               |
-| Regex safety | safe-regex2 (ReDoS prevention)                      |
-| Email        | nodemailer                                          |
-| CLI          | commander + chalk + cli-table3                      |
-| i18n         | react-i18next                                       |
-| Renderer bdl | Vite 7 + manualChunks + React.lazy                  |
-| Installer    | electron-builder 26 (NSIS + portable)               |
-| Auto-Update  | electron-updater                                    |
+Runtime Node 24 · TS 5 strict · Electron 40.8.5 · React 19 · Fastify 5 ·
+SQLite (better-sqlite3) · Zod 4 · Vitest 4 + Playwright + jest-axe ·
+ESLint 9 + Prettier · node-cron · chokidar · keytar · electron-builder
+
+- electron-updater. Full table (every dep + role):
+  **see [`docs/tech-stack.md`](./docs/tech-stack.md)**.
 
 ## Current state & backlog
 
-Current release: **v0.4.1** on `master`. **1922 vitest tests** +
-**53 Playwright e2e tests**, all green locally. Phase 3 wave 2
-(PR #73) merged in `acf6cee`; local CI landed in `955c770` /
-`50c585f`. Path-policy tests are platform-aware (`itWin` + `ABS()`).
+Current release: **v0.4.2** on `master`. **2056 vitest tests** +
+**53 Playwright e2e tests**, all green locally. Path-policy tests
+platform-aware (`itWin` + `ABS()`).
 
 Full version history, audit headlines, completed highlights, and the
-open backlog (FILE-POLICY-H1, SEC-M4/M5, ENGINE-B3/B4, TEST-GAP-\*,
-STABILITY-M/L, Phase 3 remaining, Issue #56, orphan-running-rows) live
-in [`planung/status-and-backlog.md`](planung/status-and-backlog.md).
+open backlog live in
+[`planung/status-and-backlog.md`](planung/status-and-backlog.md).
 
-## Patterns worth copying (from PR #73)
+## Patterns worth copying
 
-The following patterns emerged during Welle A–E and proved useful
-enough to become conventions. Copy them when you land in a similar
-spot — do NOT reinvent.
-
-### Real-sync integration test pattern
-
-Any new sync-engine path (mode, filter, conflict strategy, adapter)
-gets a Playwright test that exercises the whole vertical slice:
-
-```ts
-import {
-  makeRealSyncDirs,
-  cleanupRealSync,
-  launchRealApp,
-  createJobViaApi,
-  clickStartInUi,
-  waitForDest,
-  writeFileRel,
-  collectRelativePaths,
-  readRel,
-} from '../helpers/real-sync-helper.js';
-
-test('my new behaviour', async () => {
-  const dirs = makeRealSyncDirs('sv-my-test');
-  try {
-    writeFileRel(dirs.sourceDir, 'a.txt', 'content');
-    const { app, page } = await launchRealApp(dirs.userDataDir);
-    try {
-      const jobId = await createJobViaApi(page, dirs.sourceDir, dirs.destDir, {
-        name: 'my test',
-        type: 'backup',
-      });
-      await clickStartInUi(page, jobId);
-      await waitForDest(dirs.destDir, (p) => p.includes('a.txt'));
-      expect(readRel(dirs.destDir, 'a.txt')).toBe('content');
-    } finally {
-      await app.close();
-    }
-  } finally {
-    await cleanupRealSync(dirs);
-  }
-});
-```
-
-~15 lines per new test. Do not bypass the UI (`clickStartInUi`) —
-the whole point is that the button click is wired end-to-end.
-
-**Real-sync tests must seed the path allowlist.** Since FILE-POLICY-H1 the
-default allowlist is `[Documents, Pictures, Music, Videos, Desktop, Downloads]`
-under `os.homedir()` — `os.tmpdir()` is NOT in that set, so a sync job with a
-tmp source path is rejected at `resolveSafePath()` and the destination stays
-empty. The symptom is a puzzling "expected 5 files, got 0" with no visible
-error (the actual `PathNotAllowedError` is only retrievable via
-`GET /api/runs?jobId=...`). `createJobViaApi` calls `setAllowedRootsViaApi`
-(GET → merge → PUT, so multi-job tests accumulate) before POSTing the job.
-Inline tests that don't use `createJobViaApi` — e.g. `06-real-sync.spec.ts` —
-must do the same `PUT /api/settings/allowed-roots` themselves. See the v0.3.0
-real-sync infra fix.
-
-### Locale smoke pattern (jsdom, no Electron)
-
-For i18n-heavy changes that don't need a running service, render the
-affected page under every locale via React Testing Library and assert
-that (a) it mounts without crashing and (b) no i18n key strings leak
-into the DOM. See `packages/app/src/renderer/i18n/i18n-smoke.spec.tsx`
-— 70 assertions in ~150 ms per full run.
-
-### Performance benchmarks write a JSON report
-
-`packages/app/e2e/tests/05-performance.spec.ts` writes its numbers to
-`packages/app/e2e/performance-report.json` which the e2e CI job
-uploads as an artifact. Use the same shape (`{coldStart, navigation,
-memory}`) for any new perf spec — the Welle D summary report consumes
-it by key.
-
-### Bundle-size guard
-
-`scripts/check-bundle-size.mjs` is the template for absolute (not
-percentage) budgets. When adding a new chunk via Vite `manualChunks`,
-add a budget row at the same time. Budgets grow only with a commit
-message justifying the bump.
-
-### i18n startup flow
-
-The persisted language is loaded from the service DB (`GET /api/settings`
-→ `language` key) in `main.tsx` `applySavedLanguage()` **before** React
-mounts, so the first render uses the user's chosen language. The i18n
-init in `i18n/index.ts` sets `lng: 'de'` as the compile-time default —
-the runtime override happens in `applySavedLanguage()`. If you add a new
-persisted UI preference that affects first render, follow the same
-pattern: load it in `bootstrap()` before `createRoot().render()`.
-`SettingsPage.loadSettings()` also calls `i18n.changeLanguage()` on load
-to keep the dropdown and actual i18n state in sync.
-
-### Shared `StructuredLogger` interface
-
-Any core module that needs to log takes an optional
-`logger?: StructuredLogger` parameter and defaults to
-`createConsoleLogger('<module-name>')`. Callers in `packages/service`
-pass `getFileLogger()` (a real Winston instance, which satisfies the
-interface structurally). See CODE-C2 in `phase-3-backlog.md` and
-`packages/core/src/logging/structured-logger.ts`.
-
-### Talking to the running service from an external Node script
-
-When you need to POST a job, seed settings, or trigger a run from
-outside Electron (one-off migration, debug script, integration
-against the installed app), this is the known-good recipe — used
-for example by `scripts/job-setup-entwickelte-bilder.mjs`:
-
-1. **Read the auth token from SQLite.** Key `auth_token` in the
-   `settings` table, auto-generated on first start via
-   `crypto.randomBytes(32).toString('hex')`. Location:
-   `%APPDATA%\@syncvault\app\syncvault.db` on Windows. The DB is
-   in WAL mode so a read-only `better-sqlite3` open works while
-   the app holds the write handle.
-2. **Run the script from the REPO ROOT, not `packages/app`.**
-   Node's `require.resolve('better-sqlite3')` walks up from
-   `process.cwd()`, not from the script's file. From
-   `packages/app` it finds the app-local copy (Electron ABI 143,
-   won't load under host Node). From the repo root it finds
-   `node_modules/better-sqlite3` (host ABI 137 — loadable).
-   Subtle, will burn you otherwise.
-3. **Include the auth header** on every `/api/*` request:
-   `Authorization: Bearer ${token}`. `/health` is the one
-   exception; everything else 401s without it.
-4. **Seed the allowlist via GET → union → PUT** on
-   `/api/settings/allowed-roots` before POSTing a job whose
-   paths fall outside the FILE-POLICY-H1 defaults — same
-   pattern as the real-sync e2e helper. PUT has replace
-   semantics at the API level, so merge locally first.
-5. **Trigger types are kebab-case** (`'file-watcher'`,
-   `'system-start'`, `'system-shutdown'`), NOT PascalCase
-   (`'FileWatcher'` → Zod rejects with `invalid_union
-discriminator`). See `TriggerType` in
-   `packages/core/src/models/types.ts` for the full list.
-
-### `@syncvault/core` mock in route specs
-
-Any service route-level spec that uses `vi.mock('@syncvault/core')`
-must keep the mock in sync with the route's actual imports. When a
-new helper is added to the route (e.g. `resolveSafePath`,
-`resolveAllowedRootsForSync`, `createConsoleLogger`, a new model
-export), the mock factory must export it too. Otherwise the test
-crashes at runtime with `undefined is not a function` — there is
-NO TypeScript error because the source-level types still line up,
-the gap is visible only at import-evaluation. See
-`packages/service/src/routes/photo-routes.spec.ts:18-33` for the
-pattern. For path helpers that production code uses the RETURN
-value of (after audit A-1 canonicalisation), the mock must echo the
-input: `mockResolveSafePath.mockImplementation((p: string) => p)` —
-not `.mockReturnValue('ok')`, which silently routes copyFile at an
-unrelated string.
-
-### Adding or removing a workflow step type
-
-Touches 7 files. Missing any creates silent drift (UI offers a node
-the API rejects, or legacy DB rows no longer save). Checklist from
-the B4 removal of `compare`/`encrypt`/`version-backup`/`email`:
-
-1. `packages/core/src/workflow/workflow-types.ts` — `WorkflowStepType` union
-2. `packages/core/src/models/workflow-schemas.ts` — Zod discriminated union
-3. `packages/core/src/workflow/workflow-executor.ts` — `switch` case
-4. `packages/app/src/renderer/pipeline/types.ts` — `ActionType` union
-5. `packages/app/src/renderer/pipeline/node-registry.ts` — `NodeDefinition`
-6. `packages/app/src/renderer/pipeline/compiler.ts` — `mapNodeTypeToStepType`
-   - any template-emitter code that adds nodes of that type
-7. `packages/app/src/renderer/pipeline/templates.ts` — any template that uses it
-
-Plus: all 5 locale JSON files if the node has labels. For REMOVALS,
-`GET /api/workflows` annotates responses with `legacyStepTypes[]`
-so the Pipeline Editor can render a warning banner for stored
-workflows that still carry the removed type — the banner is in
-`PipelineEditorPage.tsx`, keyed by `pipeline.legacyStepsWarning`.
-The `workflow-executor.ts` default branch emits an error-level
-`step:log` for legacy types (loud failure beats silent pass-through).
+Concrete code patterns for common tasks — real-sync e2e template,
+locale smoke, performance reports, bundle-size guard, i18n startup
+flow, `StructuredLogger` interface, external-script recipe,
+`@syncvault/core` mock sync, workflow-step add/remove 7-file
+checklist: **see [`docs/patterns.md`](./docs/patterns.md)**.

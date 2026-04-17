@@ -1,0 +1,75 @@
+# Release build
+
+Steps, artifacts, hard rules, and `gh release` gotchas. Only
+needed during release cuts — the daily guide (`CLAUDE.md`) just
+links here.
+
+## Steps
+
+```bash
+taskkill //F //IM SyncVault.exe          # kill the tray app (holds port 7432)
+taskkill //F //IM electron.exe           # kill zombie test workers (hold .node file locks)
+node packages/app/scripts/prep-wincodesign.mjs
+npm run build --workspaces --if-present
+cd packages/app && CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist
+```
+
+## Output
+
+**Windows:**
+
+- `packages/app/dist/installer/SyncVault Setup <version>.exe` (~109 MB)
+- `packages/app/dist/installer/SyncVault-Portable-<version>.exe`
+
+**Linux:**
+
+- `SyncVault-<version>.AppImage` (~128 MB)
+- `SyncVault_<version>_amd64.deb` (~100 MB)
+
+`<version>` matches the root `package.json`. Full signing runbook at
+`planung/audit-v0.1.9/CODE-SIGNING.md`.
+
+## Hard rules
+
+**Windows release builds run on a Windows host, never cross-built
+from Linux.** `electron-builder` will happily cross-build a Windows
+NSIS wrapper from a Linux host, but it does NOT rebuild native
+modules for the target OS — the installer ships Linux ELF `.node`
+files inside `app.asar.unpacked/`, and Windows rejects them at load
+time with "is not a valid Win32 application" (distinct from the ABI
+mismatch dialog). Verify every release with:
+
+```bash
+find packages/app/dist/installer/win-unpacked/resources/app.asar.unpacked \
+     -name '*.node' -exec file {} \;
+```
+
+Every line must say `PE32+`, not `ELF`. Also expect
+`@reflink/reflink-win32-x64-msvc`, never `reflink-linux-*`. See the
+v0.2.3 → rebuilt-v0.2.3 incident (2026-04-11).
+
+**Both `taskkill`s are unconditional.** The installed tray app holds
+port 7432 and makes the predist hooks or subsequent e2e runs fail
+in confusing ways. Zombie `electron.exe` processes from earlier
+killed test workers keep file handles on loaded `.node` files and
+cause `npm rebuild` / `node-gyp rebuild` to fail with
+`EPERM: operation not permitted, unlink`.
+
+## `gh release upload` gotchas
+
+- `gh release upload` from a staging directory needs
+  `--repo phash/SyncVault` — gh infers repo from the git config of
+  cwd, and `/tmp/staging` isn't a git repo.
+- GitHub normalizes spaces in asset filenames to dots
+  (`SyncVault Setup 0.3.0.exe` → `SyncVault.Setup.0.3.0.exe`).
+  When using `--clobber` to replace an existing asset, upload under
+  the dotted name so the slot matches; otherwise you end up with
+  BOTH a dotted and a space-named asset.
+
+## Post-dist cleanup
+
+The `predist` hook copies physical native modules into
+`packages/app/node_modules/` for packing. Those persist after
+`dist` and break `npm run dev`. See
+[`docs/native-modules.md`](./native-modules.md) for the cleanup
+commands.

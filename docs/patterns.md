@@ -1,0 +1,181 @@
+# Patterns worth copying
+
+Reference material — patterns that emerged from PR #73 / Welle A–E
+and proved useful enough to become conventions. Copy them when you
+land in a similar spot — do NOT reinvent.
+
+## Real-sync integration test pattern
+
+Any new sync-engine path (mode, filter, conflict strategy, adapter)
+gets a Playwright test that exercises the whole vertical slice:
+
+```ts
+import {
+  makeRealSyncDirs,
+  cleanupRealSync,
+  launchRealApp,
+  createJobViaApi,
+  clickStartInUi,
+  waitForDest,
+  writeFileRel,
+  collectRelativePaths,
+  readRel,
+} from '../helpers/real-sync-helper.js';
+
+test('my new behaviour', async () => {
+  const dirs = makeRealSyncDirs('sv-my-test');
+  try {
+    writeFileRel(dirs.sourceDir, 'a.txt', 'content');
+    const { app, page } = await launchRealApp(dirs.userDataDir);
+    try {
+      const jobId = await createJobViaApi(page, dirs.sourceDir, dirs.destDir, {
+        name: 'my test',
+        type: 'backup',
+      });
+      await clickStartInUi(page, jobId);
+      await waitForDest(dirs.destDir, (p) => p.includes('a.txt'));
+      expect(readRel(dirs.destDir, 'a.txt')).toBe('content');
+    } finally {
+      await app.close();
+    }
+  } finally {
+    await cleanupRealSync(dirs);
+  }
+});
+```
+
+~15 lines per new test. Do not bypass the UI (`clickStartInUi`) —
+the whole point is that the button click is wired end-to-end.
+
+**Real-sync tests must seed the path allowlist.** Since FILE-POLICY-H1
+the default allowlist is `[Documents, Pictures, Music, Videos,
+Desktop, Downloads]` under `os.homedir()` — `os.tmpdir()` is NOT in
+that set, so a sync job with a tmp source path is rejected at
+`resolveSafePath()` and the destination stays empty. The symptom is
+a puzzling "expected 5 files, got 0" with no visible error (the
+actual `PathNotAllowedError` is only retrievable via
+`GET /api/runs?jobId=...`). `createJobViaApi` calls
+`setAllowedRootsViaApi` (GET → merge → PUT, so multi-job tests
+accumulate) before POSTing the job. Inline tests that don't use
+`createJobViaApi` — e.g. `06-real-sync.spec.ts` — must do the same
+`PUT /api/settings/allowed-roots` themselves. See the v0.3.0
+real-sync infra fix.
+
+## Locale smoke pattern (jsdom, no Electron)
+
+For i18n-heavy changes that don't need a running service, render the
+affected page under every locale via React Testing Library and assert
+that (a) it mounts without crashing and (b) no i18n key strings leak
+into the DOM. See `packages/app/src/renderer/i18n/i18n-smoke.spec.tsx`
+— 70 assertions in ~150 ms per full run.
+
+## Performance benchmarks write a JSON report
+
+`packages/app/e2e/tests/05-performance.spec.ts` writes its numbers to
+`packages/app/e2e/performance-report.json` which the e2e CI job
+uploads as an artifact. Use the same shape (`{coldStart, navigation,
+memory}`) for any new perf spec — the Welle D summary report consumes
+it by key.
+
+## Bundle-size guard
+
+`scripts/check-bundle-size.mjs` is the template for absolute (not
+percentage) budgets. When adding a new chunk via Vite `manualChunks`,
+add a budget row at the same time. Budgets grow only with a commit
+message justifying the bump.
+
+## i18n startup flow
+
+The persisted language is loaded from the service DB
+(`GET /api/settings` → `language` key) in `main.tsx`
+`applySavedLanguage()` **before** React mounts, so the first render
+uses the user's chosen language. The i18n init in `i18n/index.ts`
+sets `lng: 'de'` as the compile-time default — the runtime override
+happens in `applySavedLanguage()`. If you add a new persisted UI
+preference that affects first render, follow the same pattern: load
+it in `bootstrap()` before `createRoot().render()`.
+`SettingsPage.loadSettings()` also calls `i18n.changeLanguage()` on
+load to keep the dropdown and actual i18n state in sync.
+
+## Shared `StructuredLogger` interface
+
+Any core module that needs to log takes an optional
+`logger?: StructuredLogger` parameter and defaults to
+`createConsoleLogger('<module-name>')`. Callers in `packages/service`
+pass `getFileLogger()` (a real Winston instance, which satisfies the
+interface structurally). See CODE-C2 in `phase-3-backlog.md` and
+`packages/core/src/logging/structured-logger.ts`.
+
+## Talking to the running service from an external Node script
+
+When you need to POST a job, seed settings, or trigger a run from
+outside Electron (one-off migration, debug script, integration
+against the installed app), this is the known-good recipe — used
+for example by `scripts/job-setup-entwickelte-bilder.mjs`:
+
+1. **Read the auth token from SQLite.** Key `auth_token` in the
+   `settings` table, auto-generated on first start via
+   `crypto.randomBytes(32).toString('hex')`. Location:
+   `%APPDATA%\@syncvault\app\syncvault.db` on Windows. The DB is
+   in WAL mode so a read-only `better-sqlite3` open works while
+   the app holds the write handle.
+2. **Run the script from the REPO ROOT, not `packages/app`.**
+   Node's `require.resolve('better-sqlite3')` walks up from
+   `process.cwd()`, not from the script's file. From
+   `packages/app` it finds the app-local copy (Electron ABI 143,
+   won't load under host Node). From the repo root it finds
+   `node_modules/better-sqlite3` (host ABI 137 — loadable).
+   Subtle, will burn you otherwise.
+3. **Include the auth header** on every `/api/*` request:
+   `Authorization: Bearer ${token}`. `/health` is the one
+   exception; everything else 401s without it.
+4. **Seed the allowlist via GET → union → PUT** on
+   `/api/settings/allowed-roots` before POSTing a job whose
+   paths fall outside the FILE-POLICY-H1 defaults — same
+   pattern as the real-sync e2e helper. PUT has replace
+   semantics at the API level, so merge locally first.
+5. **Trigger types are kebab-case** (`'file-watcher'`,
+   `'system-start'`, `'system-shutdown'`), NOT PascalCase
+   (`'FileWatcher'` → Zod rejects with `invalid_union
+discriminator`). See `TriggerType` in
+   `packages/core/src/models/types.ts` for the full list.
+
+## `@syncvault/core` mock in route specs
+
+Any service route-level spec that uses `vi.mock('@syncvault/core')`
+must keep the mock in sync with the route's actual imports. When a
+new helper is added to the route (e.g. `resolveSafePath`,
+`resolveAllowedRootsForSync`, `createConsoleLogger`, a new model
+export), the mock factory must export it too. Otherwise the test
+crashes at runtime with `undefined is not a function` — there is
+NO TypeScript error because the source-level types still line up,
+the gap is visible only at import-evaluation. See
+`packages/service/src/routes/photo-routes.spec.ts:18-33` for the
+pattern. For path helpers that production code uses the RETURN
+value of (after audit A-1 canonicalisation), the mock must echo the
+input: `mockResolveSafePath.mockImplementation((p: string) => p)` —
+not `.mockReturnValue('ok')`, which silently routes copyFile at an
+unrelated string.
+
+## Adding or removing a workflow step type
+
+Touches 7 files. Missing any creates silent drift (UI offers a node
+the API rejects, or legacy DB rows no longer save). Checklist from
+the B4 removal of `compare`/`encrypt`/`version-backup`/`email`:
+
+1. `packages/core/src/workflow/workflow-types.ts` — `WorkflowStepType` union
+2. `packages/core/src/models/workflow-schemas.ts` — Zod discriminated union
+3. `packages/core/src/workflow/workflow-executor.ts` — `switch` case
+4. `packages/app/src/renderer/pipeline/types.ts` — `ActionType` union
+5. `packages/app/src/renderer/pipeline/node-registry.ts` — `NodeDefinition`
+6. `packages/app/src/renderer/pipeline/compiler.ts` — `mapNodeTypeToStepType`
+   - any template-emitter code that adds nodes of that type
+7. `packages/app/src/renderer/pipeline/templates.ts` — any template that uses it
+
+Plus: all 5 locale JSON files if the node has labels. For REMOVALS,
+`GET /api/workflows` annotates responses with `legacyStepTypes[]`
+so the Pipeline Editor can render a warning banner for stored
+workflows that still carry the removed type — the banner is in
+`PipelineEditorPage.tsx`, keyed by `pipeline.legacyStepsWarning`.
+The `workflow-executor.ts` default branch emits an error-level
+`step:log` for legacy types (loud failure beats silent pass-through).
