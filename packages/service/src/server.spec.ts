@@ -115,3 +115,44 @@ describe('createServer — auth mandatory by default (SEC-1 / TEST-GAP-4)', () =
     expect(response.statusCode).toBe(200);
   });
 });
+
+// A-3 + B-3 (audit v0.4.2 re-review): global error handler must not echo
+// raw `err.message` (which may include absolute FS paths) to the client.
+describe('global error handler (A-3 / B-3)', () => {
+  it('returns a sanitised 500 payload without leaking err.message', async () => {
+    server = await createServer({ dbPath: ':memory:', enableAuth: false, logger: false });
+    // Register a synthetic handler that throws an fs-style ErrnoException.
+    server.get('/test-boom', () => {
+      const err = new Error(
+        "EACCES: permission denied, open 'C:\\Users\\victim\\Documents\\secrets.txt'",
+      ) as NodeJS.ErrnoException;
+      err.code = 'EACCES';
+      throw err;
+    });
+    await server.ready();
+
+    const res = await server.inject({ method: 'GET', url: '/test-boom' });
+    expect(res.statusCode).toBe(500);
+    const body = res.json<{ error: string; code?: string }>();
+    expect(body.error).toBe('Internal server error');
+    expect(body.code).toBe('EACCES');
+    // Absolute paths from the raw error message must NOT be in the body
+    expect(JSON.stringify(body)).not.toContain('secrets.txt');
+    expect(JSON.stringify(body)).not.toContain('victim');
+  });
+
+  it('forwards 4xx errors verbatim (validation / auth messages are safe)', async () => {
+    server = await createServer({ dbPath: ':memory:', enableAuth: false, logger: false });
+    server.get('/test-bad-request', () => {
+      const err = new Error('Invalid request: missing foo') as Error & { statusCode: number };
+      err.statusCode = 400;
+      throw err;
+    });
+    await server.ready();
+
+    const res = await server.inject({ method: 'GET', url: '/test-bad-request' });
+    expect(res.statusCode).toBe(400);
+    const body = res.json<{ error: string }>();
+    expect(body.error).toBe('Invalid request: missing foo');
+  });
+});

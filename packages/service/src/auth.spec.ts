@@ -74,14 +74,36 @@ describe('Auth Plugin', () => {
     expect(body.status).toBe('ok');
   });
 
-  it('should allow access to /docs without auth', async () => {
-    const res = await app.inject({
-      method: 'GET',
-      url: '/docs/json',
-    });
+  // SEC-H3 (audit v0.4.2): /docs no longer auth-exempt. The swagger UI
+  // moved under /api/docs so the bearer-auth onRequest hook covers it,
+  // and enableDocs defaults to off unless SYNCVAULT_ALLOW_DOCS=1.
+  it('does not mount /docs when not enabled (default)', async () => {
+    const res = await app.inject({ method: 'GET', url: '/docs/json' });
+    expect(res.statusCode).toBe(404);
+  });
 
-    // Swagger UI routes should be accessible
-    expect(res.statusCode).toBe(200);
+  it('requires auth on /api/docs when docs are enabled (SEC-H3)', async () => {
+    const { createServer } = await import('./server.js');
+    const docsApp = await createServer({
+      dbPath: ':memory:',
+      logger: false,
+      enableAuth: true,
+      enableDocs: true,
+    });
+    try {
+      const unauth = await docsApp.inject({ method: 'GET', url: '/api/docs/json' });
+      expect(unauth.statusCode).toBe(401);
+
+      const token = docsApp.repos.settings.get('auth_token');
+      const authed = await docsApp.inject({
+        method: 'GET',
+        url: '/api/docs/json',
+        headers: { authorization: `Bearer ${token ?? ''}` },
+      });
+      expect(authed.statusCode).toBe(200);
+    } finally {
+      await docsApp.close();
+    }
   });
 
   it('should allow POST /api/jobs with valid auth', async () => {

@@ -98,6 +98,7 @@
   "jobEditor": {
     "title": "Job erstellen",
     "titleEdit": "Job bearbeiten",
+    "legacyAdapterWarning": "Dieser Job verwendet einen Adapter (FTP/SFTP), der aktuell nicht mit der Sync-Engine verbunden ist. Speichern schlägt fehl. Ändere Quelle und Ziel auf „Lokal“ oder lösche den Job.",
     "step": "Schritt {{current}} von {{total}}",
     "next": "Weiter",
     "back": "Zurück",
@@ -427,7 +428,11 @@
     "file": "Datei",
     "noMoves": "Keine Dateien zum Organisieren.",
     "noDuplicates": "Keine Duplikate gefunden.",
-    "noNoExif": "Alle Dateien haben EXIF-Datumsinformationen."
+    "noNoExif": "Alle Dateien haben EXIF-Datumsinformationen.",
+    "execute": "{{count}} Datei(en) organisieren",
+    "executing": "Wird organisiert…",
+    "overwriteExisting": "Vorhandene Zieldateien überschreiben",
+    "executeResult": "{{copied}} kopiert, {{skipped}} übersprungen, {{failed}} fehlgeschlagen von {{total}}"
   },
   "update": {
     "title": "Updates",
@@ -463,6 +468,7 @@
   },
   "pipeline": {
     "toolbar": "Pipeline-Werkzeugleiste",
+    "legacyStepsWarning": "Dieser Workflow enthält nicht mehr unterstützte Schritttypen ({{types}}). Entferne diese Knoten, bevor du speicherst — sonst schlägt das Speichern fehl.",
     "jobName": "Job-Name",
     "jobNamePlaceholder": "z. B. Tägliches Backup",
     "save": "Speichern",

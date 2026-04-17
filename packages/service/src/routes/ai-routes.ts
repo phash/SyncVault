@@ -234,8 +234,15 @@ export async function migrateAiKeysToKeytar(
     try {
       const decrypted = _legacyDecryptApiKey(stored);
       if (!decrypted) {
-        // Could not decrypt (different machine / corrupted) — leave for manual re-entry
-        logger.warn('Legacy AI key could not be decrypted — user must re-enter', {
+        // SEC-H4 (audit v0.4.2): before this fix the ciphertext stayed in
+        // SQLite when decrypt failed. The scrypt password is
+        // `'sv-ai-' + process.env.COMPUTERNAME` — trivially reversible on
+        // the same host — so a later DB exfil (support bundle, misplaced
+        // backup, etc.) could still recover the key if migration never
+        // completed. Blank the stored value so the DB row is worthless and
+        // the user gets an honest "re-enter your key" prompt in Settings.
+        repos.settings.set(settingsKey, '');
+        logger.warn('Legacy AI key could not be decrypted — cleared from DB, user must re-enter', {
           provider,
           settingsKey,
         });

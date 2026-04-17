@@ -7,6 +7,34 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { TriggerSchema, WorkflowStepSchema } from '@syncvault/core';
+import type { Workflow } from '@syncvault/core';
+
+// N3 (audit v0.4.2 re-review): valid step types AFTER B4 removed
+// `compare`/`encrypt`/`version-backup`/`email`. A workflow read from the
+// DB may still carry steps with legacy types — those steps can no longer
+// be saved (Zod rejects them) and the executor default-branch errors at
+// runtime. Surface that state in GET responses so the UI can warn.
+const VALID_STEP_TYPES = new Set([
+  'source',
+  'destination',
+  'copy',
+  'move',
+  'delete',
+  'delete-condition',
+  'pack',
+  'filter',
+  'wait',
+]);
+
+function legacyStepTypesIn(workflow: Workflow): string[] {
+  const found = new Set<string>();
+  for (const step of workflow.steps) {
+    if (!VALID_STEP_TYPES.has(step.type)) {
+      found.add(step.type);
+    }
+  }
+  return [...found];
+}
 
 const WorkflowEdgeSchema = z.object({
   id: z.string(),
@@ -52,7 +80,13 @@ export default function workflowRoutes(app: FastifyInstance): void {
   // ── GET /workflows ──────────────────────────────────────────────────────
   app.get('/workflows', async (_req: FastifyRequest, reply: FastifyReply) => {
     const workflows = app.repos.workflows.findAll();
-    return reply.send({ data: workflows });
+    // N3: annotate each workflow with its legacy step types (if any) so the
+    // UI can render a "this pipeline contains removed steps" banner.
+    const annotated = workflows.map((w) => ({
+      ...w,
+      legacyStepTypes: legacyStepTypesIn(w),
+    }));
+    return reply.send({ data: annotated });
   });
 
   // ── POST /workflows ─────────────────────────────────────────────────────
@@ -75,7 +109,9 @@ export default function workflowRoutes(app: FastifyInstance): void {
     if (!workflow) {
       return reply.status(404).send({ error: 'Workflow not found' });
     }
-    return reply.send({ data: workflow });
+    return reply.send({
+      data: { ...workflow, legacyStepTypes: legacyStepTypesIn(workflow) },
+    });
   });
 
   // ── PATCH /workflows/:id ────────────────────────────────────────────────

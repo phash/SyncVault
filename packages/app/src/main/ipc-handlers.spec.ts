@@ -330,13 +330,17 @@ describe('shell:openExternal allowlist', () => {
     expect(spy).toHaveBeenCalledWith('https://github.com/phash/SyncVault');
   });
 
-  it('allows http URLs', async () => {
+  // SEC-H5 (audit v0.4.2): http URLs no longer allowed by default.
+  // A compromised renderer can no longer force the OS to open arbitrary
+  // plain-HTTP content (e.g. attacker-controlled downloadable payload).
+  it('blocks http URLs by default (SEC-H5)', async () => {
     const { shell } = await import('electron');
     const spy = vi.spyOn(shell, 'openExternal').mockResolvedValue();
     await (
       await getHandler('shell:openExternal')
     )(undefined, 'http://example.com/');
-    expect(spy).toHaveBeenCalledWith('http://example.com/');
+    expect(spy).not.toHaveBeenCalled();
+    expect(consoleWarnSpy).toHaveBeenCalledWith(expect.stringContaining('disallowed scheme'));
   });
 
   it('allows mailto URLs', async () => {

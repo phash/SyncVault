@@ -113,6 +113,11 @@ function PipelineEditorInner(): React.JSX.Element {
   } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isLoading, setIsLoading] = useState(isEditing);
+  // N3 (audit v0.4.2 re-review): non-empty when the loaded workflow still
+  // carries step types removed by B4 (encrypt/compare/version-backup/email).
+  // The UI renders a warning banner + the user can't PATCH successfully
+  // until those nodes are removed.
+  const [legacyStepTypes, setLegacyStepTypes] = useState<string[]>([]);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   /** ID of a node that was just added but not yet confirmed via the config panel. */
   const [pendingNodeId, setPendingNodeId] = useState<string | null>(null);
@@ -171,10 +176,19 @@ function PipelineEditorInner(): React.JSX.Element {
 
     let cancelled = false;
     setIsLoading(true);
+    setLegacyStepTypes([]);
 
     const loadPromise = isWorkflowEdit
       ? api.fetchWorkflow(editId).then((workflow: Workflow) => {
           if (cancelled) return;
+          // N3 (audit v0.4.2 re-review): the service annotates GET responses
+          // with `legacyStepTypes` so the UI can warn the user about removed
+          // step types (compare/encrypt/version-backup/email). The Workflow
+          // type doesn't know about this field so we read it through an
+          // index access cast.
+          const legacy =
+            (workflow as Workflow & { legacyStepTypes?: string[] }).legacyStepTypes ?? [];
+          if (legacy.length > 0) setLegacyStepTypes(legacy);
           return decompileWorkflow(workflow);
         })
       : api.fetchJob(editId).then((job: Job) => {
@@ -673,6 +687,20 @@ function PipelineEditorInner(): React.JSX.Element {
 
   return (
     <div className="sv-page sv-pipeline-editor" data-testid="pipeline-editor">
+      {/* N3 (audit v0.4.2 re-review): warn when the loaded workflow carries
+          step types removed by B4. Saving such a workflow without removing
+          the legacy nodes will fail with a 400 at the Zod layer. */}
+      {legacyStepTypes.length > 0 && (
+        <div
+          role="alert"
+          className="sv-status-message sv-status-message--warning"
+          style={{ margin: 'var(--sv-space-3)' }}
+          data-testid="legacy-steps-banner"
+        >
+          <span aria-hidden="true">⚠</span>{' '}
+          {t('pipeline.legacyStepsWarning', { types: legacyStepTypes.join(', ') })}
+        </div>
+      )}
       <PipelineToolbar
         name={metadata.name}
         onNameChange={(name) => {

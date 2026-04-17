@@ -239,6 +239,36 @@ describe('RunRepository', () => {
     });
   });
 
+  // S4 (audit v0.4.2 re-review): startup sweep of orphan running rows.
+  describe('sweepOrphanRunningRuns', () => {
+    it('marks every status=running row as error + sets finished_at', () => {
+      const r1 = runRepo.create({ jobId: testJobId });
+      const r2 = runRepo.create({ jobId: testJobId });
+      // One completed run that must NOT be touched
+      const r3 = runRepo.create({ jobId: testJobId });
+      runRepo.markAsFinished(r3.id, RunStatus.Success);
+
+      const swept = runRepo.sweepOrphanRunningRuns('Service restarted mid-run');
+      expect(swept).toBe(2);
+
+      const u1 = runRepo.findById(r1.id)!;
+      const u2 = runRepo.findById(r2.id)!;
+      const u3 = runRepo.findById(r3.id)!;
+      expect(u1.status).toBe(RunStatus.Error);
+      expect(u1.errorMessage).toBe('Service restarted mid-run');
+      expect(u1.finishedAt).not.toBeNull();
+      expect(u2.status).toBe(RunStatus.Error);
+      expect(u3.status).toBe(RunStatus.Success); // untouched
+    });
+
+    it('returns 0 when no runs are in status=running', () => {
+      const r = runRepo.create({ jobId: testJobId });
+      runRepo.markAsFinished(r.id, RunStatus.Success);
+
+      expect(runRepo.sweepOrphanRunningRuns()).toBe(0);
+    });
+  });
+
   describe('clearRemainingPlan', () => {
     it('should set remaining_plan to null', () => {
       const run = runRepo.create({ jobId: testJobId });

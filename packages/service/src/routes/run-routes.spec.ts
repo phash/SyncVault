@@ -338,6 +338,37 @@ describe('Run Routes', () => {
         await fs.rm(work, { recursive: true, force: true });
       });
 
+      // A-2/N1 (audit v0.4.2 re-review): protect against silent overwrite
+      // when the user recreated a file at originalPath after deletion. Only
+      // applies to action='delete' — 'overwrite' undos are expected to
+      // clobber whatever is currently at the destination.
+      it('returns 409 when action=delete and a file re-appeared at originalPath', async () => {
+        const work = await mkTmpDir('targetexists');
+        const originalPath = path.join(work, 'doc.txt');
+        const backupPath = path.join(work, 'trash', 'doc.txt');
+        await fs.mkdir(path.dirname(backupPath), { recursive: true });
+        await fs.writeFile(backupPath, 'OLD content (from trash)');
+        // The user re-downloaded a NEW file to the same path.
+        await fs.writeFile(originalPath, 'NEW content (user-created)');
+
+        const item = await createUndoItem('delete', originalPath, backupPath);
+
+        const res = await app.inject({
+          method: 'POST',
+          url: `/api/undo/${item.id}/restore`,
+        });
+
+        expect(res.statusCode).toBe(409);
+        const body = res.json<{ code: string }>();
+        expect(body.code).toBe('target-exists');
+        // NEW file is untouched, backup still there, DB row stays
+        expect(await fs.readFile(originalPath, 'utf8')).toBe('NEW content (user-created)');
+        expect(await fs.readFile(backupPath, 'utf8')).toBe('OLD content (from trash)');
+        expect(app.repos.undo.findById(item.id)).not.toBeNull();
+
+        await fs.rm(work, { recursive: true, force: true });
+      });
+
       it('should recreate the parent directory if it was also deleted', async () => {
         const work = await mkTmpDir('parentmkdir');
         const originalPath = path.join(work, 'orig', 'nested', 'deep', 'doc.txt');

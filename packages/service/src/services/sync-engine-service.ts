@@ -249,6 +249,15 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * Start the scheduler with all enabled jobs and workflows.
    */
   start(): void {
+    // S4 (audit v0.4.2 re-review): sweep orphan `status='running'` rows
+    // left over by a previous crash / taskkill / power loss. Without this
+    // the Dashboard and `GET /api/runs` show a ghost active job forever.
+    const swept = this.repos.runs.sweepOrphanRunningRuns();
+    if (swept > 0) {
+      getFileLogger().info(`Startup: marked ${swept} orphan running run(s) as error`);
+      this.app.log.info(`Startup: marked ${swept} orphan running run(s) as error`);
+    }
+
     const enabledJobs = this.repos.jobs.findEnabled();
     this.scheduler.start(enabledJobs);
     getFileLogger().info(`Scheduler started with ${enabledJobs.length} enabled job(s)`);
@@ -780,7 +789,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         fileLogBuffer.push({
           runId: run.id,
           level: LogLevel.Info,
-          message: `${event.path} [gelöscht]`,
+          // FU3 (audit v0.4.2): log messages stay language-neutral at the
+          // service layer so all locales see the same content. Previously
+          // "[gelöscht]" leaked German into EN/IT/FR/ES renderings.
+          message: `${event.path} (deleted)`,
           filePath: event.path,
           timestamp: Date.now(),
         });
@@ -1041,7 +1053,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         fileLogBuffer.push({
           runId: run.id,
           level: LogLevel.Info,
-          message: `${event.path} [gelöscht]`,
+          // FU3 (audit v0.4.2): log messages stay language-neutral at the
+          // service layer so all locales see the same content. Previously
+          // "[gelöscht]" leaked German into EN/IT/FR/ES renderings.
+          message: `${event.path} (deleted)`,
           filePath: event.path,
           timestamp: Date.now(),
         });

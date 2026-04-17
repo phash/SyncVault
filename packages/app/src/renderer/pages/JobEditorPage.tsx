@@ -311,6 +311,23 @@ export function JobEditorPage({ jobId: propJobId }: JobEditorPageProps): React.J
         </ol>
       </nav>
 
+      {/* N2 (audit v0.4.2 re-review): warn when a loaded job uses a
+          non-local adapter. The B2 API gate rejects any save that keeps a
+          non-local source/destination, so silently prefilling the FTP/SFTP
+          form with the stored credentials would funnel the user into a
+          400 at the next click. The banner names the blocker + links the
+          resolution (switch to local or delete the job). */}
+      {(form.source.type !== 'local' || form.destination.type !== 'local') && (
+        <div
+          role="alert"
+          className="sv-status-message sv-status-message--warning"
+          style={{ margin: 'var(--sv-space-3)' }}
+          data-testid="legacy-adapter-banner"
+        >
+          <span aria-hidden="true">⚠</span> {t('jobEditor.legacyAdapterWarning')}
+        </div>
+      )}
+
       {/* ── Step Content ────────────────────────────────────────────── */}
       <div
         className="sv-wizard-content"

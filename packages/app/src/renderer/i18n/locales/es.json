@@ -96,6 +96,7 @@
     "noJobsHint": "Cree su primer trabajo usando el botón de arriba."
   },
   "jobEditor": {
+    "legacyAdapterWarning": "Este trabajo utiliza un adaptador (FTP/SFTP) que actualmente no está conectado al motor de sincronización. El guardado fallará. Cambie el origen y el destino a «Local» o elimine el trabajo.",
     "title": "Crear trabajo",
     "titleEdit": "Editar trabajo",
     "step": "Paso {{current}} de {{total}}",
@@ -427,7 +428,11 @@
     "file": "Archivo",
     "noMoves": "No hay archivos que organizar.",
     "noDuplicates": "No se encontraron duplicados.",
-    "noNoExif": "Todos los archivos tienen información de fecha EXIF."
+    "noNoExif": "Todos los archivos tienen información de fecha EXIF.",
+    "execute": "Organizar {{count}} archivo(s)",
+    "executing": "Organizando…",
+    "overwriteExisting": "Sobrescribir archivos de destino existentes",
+    "executeResult": "{{copied}} copiado(s), {{skipped}} omitido(s), {{failed}} fallido(s) de {{total}}"
   },
   "update": {
     "title": "Actualizaciones",
@@ -463,6 +468,7 @@
   },
   "pipeline": {
     "toolbar": "Barra de herramientas de la canalización",
+    "legacyStepsWarning": "Este flujo de trabajo contiene tipos de paso no admitidos ({{types}}). Elimine esos nodos antes de guardar — de lo contrario, el guardado fallará.",
     "jobName": "Nombre del trabajo",
     "jobNamePlaceholder": "p. ej. Copia de seguridad diaria",
     "save": "Guardar",

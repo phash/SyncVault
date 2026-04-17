@@ -168,6 +168,20 @@ export interface ServiceApi {
     pattern: string,
     destDir?: string,
   ) => Promise<OrganizePlan>;
+  /**
+   * FS2 (audit v0.4.2): apply a previously-computed OrganizePlan on disk.
+   * Returns a result summary with per-file success/failure.
+   */
+  executePhotoSyncMoves: (
+    moves: Array<{ from: string; to: string }>,
+    overwrite?: boolean,
+  ) => Promise<{
+    total: number;
+    copied: number;
+    skipped: number;
+    failed: number;
+    results: Array<{ from: string; to: string; ok: boolean; error?: string }>;
+  }>;
   /** Fetch a single workflow by ID. */
   fetchWorkflow: (id: string) => Promise<Workflow>;
   /** Fetch all workflows. */
@@ -384,6 +398,25 @@ export function useServiceApi(): ServiceApi {
       return request<OrganizePlan>('/api/photo-sync/plan', {
         method: 'POST',
         body: JSON.stringify({ sourceDir, pattern, ...(destDir ? { destDir } : {}) }),
+      });
+    },
+    [],
+  );
+
+  const executePhotoSyncMoves = useCallback(
+    (
+      moves: Array<{ from: string; to: string }>,
+      overwrite = false,
+    ): Promise<{
+      total: number;
+      copied: number;
+      skipped: number;
+      failed: number;
+      results: Array<{ from: string; to: string; ok: boolean; error?: string }>;
+    }> => {
+      return request('/api/photo-sync/execute', {
+        method: 'POST',
+        body: JSON.stringify({ moves, overwrite }),
       });
     },
     [],
@@ -617,6 +650,7 @@ export function useServiceApi(): ServiceApi {
       fetchUndoItems,
       restoreUndoItem,
       fetchPhotoSyncPlan,
+      executePhotoSyncMoves,
       fetchWorkflow,
       fetchWorkflows,
       createWorkflow,
@@ -655,6 +689,7 @@ export function useServiceApi(): ServiceApi {
       fetchUndoItems,
       restoreUndoItem,
       fetchPhotoSyncPlan,
+      executePhotoSyncMoves,
       fetchWorkflow,
       fetchWorkflows,
       createWorkflow,

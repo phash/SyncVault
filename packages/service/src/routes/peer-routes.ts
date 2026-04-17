@@ -198,7 +198,13 @@ export default function peerRoutes(app: FastifyInstance): void {
       const url = `http://${peer.host}:${peer.port}/api/peers/self/export`;
 
       try {
+        // B-7 (audit v0.4.2 re-review): `redirect: 'error'` prevents a
+        // compromised peer from 302-redirecting this proxy call to a
+        // public URL (SSRF chain). isPrivateHost only validates the
+        // ORIGINAL hostname; without this flag, the redirect target
+        // would be followed to an unconstrained destination.
         const res = await fetch(url, {
+          redirect: 'error',
           signal: AbortSignal.timeout(5000),
         });
 
@@ -214,8 +220,15 @@ export default function peerRoutes(app: FastifyInstance): void {
 
         return reply.send(data);
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-        return reply.status(502).send({ error: `Could not reach peer: ${message}` });
+        // A-3 (re-review): avoid forwarding raw error text; peer-host
+        // already identifies the target, err message adds no useful
+        // information to the client side.
+        const code = (err as NodeJS.ErrnoException).code;
+        app.log.warn({ err, url }, 'peer proxy fetch failed');
+        return reply.status(502).send({
+          error: 'Could not reach peer',
+          code: code ?? 'PEER_UNREACHABLE',
+        });
       }
     },
   );

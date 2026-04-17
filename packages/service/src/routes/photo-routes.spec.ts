@@ -7,15 +7,25 @@ import Fastify from 'fastify';
 import photoRoutes from './photo-routes.js';
 
 // ---------------------------------------------------------------------------
-// Mock PhotoOrganizer from @syncvault/core
+// Mock PhotoOrganizer + path-policy helpers from @syncvault/core
+// ---------------------------------------------------------------------------
+// FS2 (audit v0.4.2) added `resolveAllowedRootsForSync` + `resolveSafePath`
+// imports — the mock has to export them too, otherwise the route throws on
+// `undefined is not a function`. Defaults to "all paths allowed" so the
+// pre-existing /plan tests keep working unchanged; the /execute tests
+// override with stricter behaviour when they assert on policy violations.
 // ---------------------------------------------------------------------------
 
 const mockOrganize = vi.fn();
+const mockResolveSafePath = vi.fn();
+const mockResolveAllowedRootsForSync = vi.fn(() => ['/', 'C:\\']);
 
 vi.mock('@syncvault/core', () => ({
   PhotoOrganizer: vi.fn(function (this: { organize: typeof mockOrganize }) {
     this.organize = mockOrganize;
   }),
+  resolveSafePath: (...args: unknown[]) => mockResolveSafePath(...args),
+  resolveAllowedRootsForSync: (...args: unknown[]) => mockResolveAllowedRootsForSync(...args),
 }));
 
 // ---------------------------------------------------------------------------
@@ -24,6 +34,12 @@ vi.mock('@syncvault/core', () => ({
 
 async function buildApp() {
   const app = Fastify({ logger: false });
+  // Minimal decorate: photo-routes reads `app.repos.settings.get(...)` for
+  // the allowlist key. The mock above ignores the value, but Fastify still
+  // needs the decorator to exist at registration time.
+  app.decorate('repos', {
+    settings: { get: () => null },
+  } as unknown as Record<string, unknown>);
   await app.register(photoRoutes, { prefix: '/api' });
   await app.ready();
   return app;
@@ -161,6 +177,224 @@ describe('photo-routes', () => {
       const body = res.json<{ data: typeof plan }>();
       expect(body.data.duplicates).toHaveLength(1);
       expect(body.data.noExif).toHaveLength(1);
+    });
+
+    it('returns 403 when sourceDir is outside the path allowlist', async () => {
+      mockResolveSafePath.mockImplementationOnce(() => {
+        throw new Error('Path not allowed: /etc/passwd');
+      });
+
+      const app = await buildApp();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/photo-sync/plan',
+        payload: { sourceDir: '/etc/passwd', pattern: '{year}/{filename}' },
+      });
+
+      expect(res.statusCode).toBe(403);
+      expect(mockOrganize).not.toHaveBeenCalled();
+    });
+  });
+
+  // ── POST /api/photo-sync/execute ──────────────────────────────────────────
+  // FS2 (audit v0.4.2): apply the OrganizePlan on disk. Tests use real tmp
+  // files to exercise the copy + mkdir + overwrite behaviour end-to-end.
+
+  describe('POST /api/photo-sync/execute', () => {
+    it('returns 400 when moves[] is empty', async () => {
+      const app = await buildApp();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/photo-sync/execute',
+        payload: { moves: [] },
+      });
+      expect(res.statusCode).toBe(400);
+    });
+
+    it('returns 400 when moves exceeds 10000 entries', async () => {
+      const app = await buildApp();
+      const moves = Array.from({ length: 10_001 }, (_, i) => ({
+        from: `/src/${i}.jpg`,
+        to: `/dest/${i}.jpg`,
+      }));
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/photo-sync/execute',
+        payload: { moves },
+      });
+      expect(res.statusCode).toBe(400);
+    });
+
+    it('rejects with 403 when any move path fails the allowlist', async () => {
+      mockResolveSafePath
+        .mockImplementationOnce(() => 'ok') // from allowed
+        .mockImplementationOnce(() => {
+          throw new Error('Path not allowed');
+        }); // to rejected
+
+      const app = await buildApp();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/photo-sync/execute',
+        payload: {
+          moves: [{ from: '/tmp/a.jpg', to: '/etc/a.jpg' }],
+        },
+      });
+      expect(res.statusCode).toBe(403);
+    });
+
+    it('copies files to their destination with parent directory creation', async () => {
+      const { mkdtemp, writeFile, readFile, access } = await import('node:fs/promises');
+      const { tmpdir } = await import('node:os');
+      const { join } = await import('node:path');
+      const root = await mkdtemp(join(tmpdir(), 'sv-photo-exec-'));
+      const src = join(root, 'source', 'img.jpg');
+      const dest = join(root, 'sorted', '2024', '03', 'img.jpg');
+      await writeFile(src.replace('img.jpg', '.gitkeep'), '').catch(() => {});
+      const { mkdir } = await import('node:fs/promises');
+      await mkdir(join(root, 'source'), { recursive: true });
+      await writeFile(src, 'image-bytes');
+
+      // A-1 (audit v0.4.2 re-review): route now uses the CANONICAL return
+      // value of resolveSafePath for downstream fs ops, so the mock must
+      // echo the input path rather than a sentinel.
+      mockResolveSafePath.mockImplementation((p: string) => p);
+
+      const app = await buildApp();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/photo-sync/execute',
+        payload: {
+          moves: [{ from: src, to: dest }],
+        },
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = res.json<{
+        data: { total: number; copied: number; skipped: number; failed: number };
+      }>();
+      expect(body.data.total).toBe(1);
+      expect(body.data.copied).toBe(1);
+      expect(body.data.failed).toBe(0);
+
+      await expect(access(dest)).resolves.not.toThrow();
+      expect((await readFile(dest)).toString()).toBe('image-bytes');
+
+      const { rm } = await import('node:fs/promises');
+      await rm(root, { recursive: true, force: true });
+    });
+
+    it('skips the move when destination exists and overwrite is false (default)', async () => {
+      const { mkdtemp, writeFile, mkdir, readFile, rm } = await import('node:fs/promises');
+      const { tmpdir } = await import('node:os');
+      const { join } = await import('node:path');
+      const root = await mkdtemp(join(tmpdir(), 'sv-photo-skip-'));
+      const src = join(root, 'src.jpg');
+      const dest = join(root, 'dest.jpg');
+      await mkdir(root, { recursive: true });
+      await writeFile(src, 'NEW content');
+      await writeFile(dest, 'EXISTING content');
+
+      // A-1 (audit v0.4.2 re-review): route now uses the CANONICAL return
+      // value of resolveSafePath for downstream fs ops, so the mock must
+      // echo the input path rather than a sentinel.
+      mockResolveSafePath.mockImplementation((p: string) => p);
+
+      const app = await buildApp();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/photo-sync/execute',
+        payload: { moves: [{ from: src, to: dest }] },
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = res.json<{
+        data: { total: number; copied: number; skipped: number; failed: number };
+      }>();
+      expect(body.data.skipped).toBe(1);
+      expect(body.data.copied).toBe(0);
+      expect((await readFile(dest)).toString()).toBe('EXISTING content');
+
+      await rm(root, { recursive: true, force: true });
+    });
+
+    it('overwrites the destination when overwrite=true', async () => {
+      const { mkdtemp, writeFile, mkdir, readFile, rm } = await import('node:fs/promises');
+      const { tmpdir } = await import('node:os');
+      const { join } = await import('node:path');
+      const root = await mkdtemp(join(tmpdir(), 'sv-photo-over-'));
+      const src = join(root, 'src.jpg');
+      const dest = join(root, 'dest.jpg');
+      await mkdir(root, { recursive: true });
+      await writeFile(src, 'NEW content');
+      await writeFile(dest, 'OLD content');
+
+      // A-1 (audit v0.4.2 re-review): route now uses the CANONICAL return
+      // value of resolveSafePath for downstream fs ops, so the mock must
+      // echo the input path rather than a sentinel.
+      mockResolveSafePath.mockImplementation((p: string) => p);
+
+      const app = await buildApp();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/photo-sync/execute',
+        payload: { moves: [{ from: src, to: dest }], overwrite: true },
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = res.json<{ data: { copied: number; skipped: number } }>();
+      expect(body.data.copied).toBe(1);
+      expect(body.data.skipped).toBe(0);
+      expect((await readFile(dest)).toString()).toBe('NEW content');
+
+      await rm(root, { recursive: true, force: true });
+    });
+
+    it('records per-file failures without aborting the remaining moves', async () => {
+      const { mkdtemp, writeFile, mkdir, rm } = await import('node:fs/promises');
+      const { tmpdir } = await import('node:os');
+      const { join } = await import('node:path');
+      const root = await mkdtemp(join(tmpdir(), 'sv-photo-partial-'));
+      const good = join(root, 'good.jpg');
+      const goodDest = join(root, 'sorted', 'good.jpg');
+      const bad = join(root, 'does-not-exist.jpg');
+      const badDest = join(root, 'sorted', 'bad.jpg');
+      await mkdir(root, { recursive: true });
+      await writeFile(good, 'ok');
+      // deliberately do NOT create `bad`
+
+      // A-1 (audit v0.4.2 re-review): route now uses the CANONICAL return
+      // value of resolveSafePath for downstream fs ops, so the mock must
+      // echo the input path rather than a sentinel.
+      mockResolveSafePath.mockImplementation((p: string) => p);
+
+      const app = await buildApp();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/photo-sync/execute',
+        payload: {
+          moves: [
+            { from: good, to: goodDest },
+            { from: bad, to: badDest },
+          ],
+        },
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = res.json<{
+        data: {
+          total: number;
+          copied: number;
+          failed: number;
+          results: Array<{ ok: boolean; error?: string }>;
+        };
+      }>();
+      expect(body.data.total).toBe(2);
+      expect(body.data.copied).toBe(1);
+      expect(body.data.failed).toBe(1);
+      expect(body.data.results[1]?.ok).toBe(false);
+
+      await rm(root, { recursive: true, force: true });
     });
   });
 });

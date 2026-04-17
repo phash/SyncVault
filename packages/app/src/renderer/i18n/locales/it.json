@@ -96,6 +96,7 @@
     "noJobsHint": "Creare il primo job usando il pulsante qui sopra."
   },
   "jobEditor": {
+    "legacyAdapterWarning": "Questo job usa un adapter (FTP/SFTP) non ancora collegato al motore di sincronizzazione. Il salvataggio fallirà. Cambia origine e destinazione in «Locale» oppure elimina il job.",
     "title": "Crea job",
     "titleEdit": "Modifica job",
     "step": "Passaggio {{current}} di {{total}}",
@@ -427,7 +428,11 @@
     "file": "File",
     "noMoves": "Nessun file da organizzare.",
     "noDuplicates": "Nessun duplicato trovato.",
-    "noNoExif": "Tutti i file hanno informazioni sulla data EXIF."
+    "noNoExif": "Tutti i file hanno informazioni sulla data EXIF.",
+    "execute": "Organizza {{count}} file",
+    "executing": "Organizzazione in corso…",
+    "overwriteExisting": "Sovrascrivi i file di destinazione esistenti",
+    "executeResult": "{{copied}} copiati, {{skipped}} saltati, {{failed}} falliti su {{total}}"
   },
   "update": {
     "title": "Aggiornamenti",
@@ -463,6 +468,7 @@
   },
   "pipeline": {
     "toolbar": "Barra degli strumenti pipeline",
+    "legacyStepsWarning": "Questo workflow contiene tipi di step non più supportati ({{types}}). Rimuovi questi nodi prima di salvare — altrimenti il salvataggio fallirà.",
     "jobName": "Nome del job",
     "jobNamePlaceholder": "es. Backup giornaliero",
     "save": "Salva",

@@ -23,6 +23,17 @@ export function PhotoSyncPage(): React.JSX.Element {
   const [plan, setPlan] = useState<OrganizePlan | null>(null);
   const [activeTab, setActiveTab] = useState<ResultTab>('moves');
 
+  // FS2 (audit v0.4.2): execute state — separate from scan state so the user
+  // sees per-step progress and can re-scan after applying.
+  const [executing, setExecuting] = useState(false);
+  const [overwrite, setOverwrite] = useState(false);
+  const [executeResult, setExecuteResult] = useState<{
+    total: number;
+    copied: number;
+    skipped: number;
+    failed: number;
+  } | null>(null);
+
   const canScan = sourceDir.trim().length > 0 && pattern.trim().length > 0 && !scanning;
 
   const handleBrowseSource = useCallback(() => {
@@ -52,6 +63,7 @@ export function PhotoSyncPage(): React.JSX.Element {
     setScanning(true);
     setError(null);
     setPlan(null);
+    setExecuteResult(null);
     try {
       const result = await api.fetchPhotoSyncPlan(
         sourceDir.trim(),
@@ -66,6 +78,29 @@ export function PhotoSyncPage(): React.JSX.Element {
       setScanning(false);
     }
   }, [api, canScan, sourceDir, destDir, pattern]);
+
+  // FS2 (audit v0.4.2): apply the computed moves via /photo-sync/execute.
+  // The server re-validates every path; the client does not need to retry
+  // or hash-check — a failed move is reported in the summary below.
+  const handleExecute = useCallback(async () => {
+    if (!plan || plan.moves.length === 0 || executing) return;
+    setExecuting(true);
+    setError(null);
+    setExecuteResult(null);
+    try {
+      const result = await api.executePhotoSyncMoves(plan.moves, overwrite);
+      setExecuteResult({
+        total: result.total,
+        copied: result.copied,
+        skipped: result.skipped,
+        failed: result.failed,
+      });
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExecuting(false);
+    }
+  }, [api, plan, overwrite, executing]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -246,6 +281,63 @@ export function PhotoSyncPage(): React.JSX.Element {
               </span>
             </div>
           </div>
+
+          {/* FS2 (audit v0.4.2): Execute controls */}
+          {plan.moves.length > 0 && (
+            <div
+              className="sv-form-group"
+              style={{ marginBottom: 'var(--sv-space-3)' }}
+              data-testid="execute-controls"
+            >
+              <label className="sv-checkbox-label" style={{ marginBottom: 'var(--sv-space-2)' }}>
+                <input
+                  type="checkbox"
+                  checked={overwrite}
+                  onChange={(e) => setOverwrite(e.target.checked)}
+                  disabled={executing}
+                />
+                <span>{t('photoSync.overwriteExisting')}</span>
+              </label>
+              <div className="sv-btn-group">
+                <button
+                  type="button"
+                  className="sv-btn sv-btn--primary"
+                  disabled={executing || plan.moves.length === 0}
+                  onClick={() => void handleExecute()}
+                  aria-busy={executing}
+                  data-testid="execute-button"
+                >
+                  {executing ? (
+                    <>
+                      <span className="sv-spinner" aria-hidden="true" />
+                      {t('photoSync.executing')}
+                    </>
+                  ) : (
+                    t('photoSync.execute', { count: plan.moves.length })
+                  )}
+                </button>
+              </div>
+              {executeResult && (
+                <div
+                  role="status"
+                  className={`sv-status-message ${
+                    executeResult.failed > 0
+                      ? 'sv-status-message--warning'
+                      : 'sv-status-message--success'
+                  }`}
+                  data-testid="execute-result"
+                  style={{ marginTop: 'var(--sv-space-3)' }}
+                >
+                  {t('photoSync.executeResult', {
+                    copied: executeResult.copied,
+                    skipped: executeResult.skipped,
+                    failed: executeResult.failed,
+                    total: executeResult.total,
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           <Tabs
             tabs={resultTabs}

@@ -242,7 +242,11 @@ describe('Peer Routes', () => {
     });
 
     it('should return 502 when fetch throws a network error', async () => {
-      vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new Error('ECONNREFUSED')));
+      // A-3 (re-review): handler now returns { error, code } without the
+      // raw error message. The errno code is still exposed so the UI can
+      // show a useful hint.
+      const netErr = Object.assign(new Error('fetch failed'), { code: 'ECONNREFUSED' });
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(netErr));
 
       const registerRes = await app.inject({
         method: 'POST',
@@ -257,8 +261,35 @@ describe('Peer Routes', () => {
       });
 
       expect(res.statusCode).toBe(502);
-      const body = res.json<{ error: string }>();
-      expect(body.error).toContain('ECONNREFUSED');
+      const body = res.json<{ error: string; code: string }>();
+      expect(body.error).toBe('Could not reach peer');
+      expect(body.code).toBe('ECONNREFUSED');
+      vi.unstubAllGlobals();
+    });
+
+    it('passes redirect: "error" to fetch (B-7 SSRF hardening)', async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          data: { version: '0.4', exportedAt: 0, sourceHostname: 'x', jobs: [] },
+        }),
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const registerRes = await app.inject({
+        method: 'POST',
+        url: '/api/peers',
+        payload: { name: 'Peer', host: '10.0.0.3', port: 7432 },
+      });
+      const peer = registerRes.json<{ data: { id: string } }>().data;
+
+      await app.inject({
+        method: 'GET',
+        url: `/api/peers/${peer.id}/jobs`,
+      });
+
+      const [, opts] = fetchMock.mock.calls[0] ?? [];
+      expect(opts).toEqual(expect.objectContaining({ redirect: 'error' }));
       vi.unstubAllGlobals();
     });
   });

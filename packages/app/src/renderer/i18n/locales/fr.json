@@ -96,6 +96,7 @@
     "noJobsHint": "Créez votre première tâche en utilisant le bouton ci-dessus."
   },
   "jobEditor": {
+    "legacyAdapterWarning": "Cette tâche utilise un adaptateur (FTP/SFTP) qui n'est pas actuellement connecté au moteur de synchronisation. L'enregistrement échouera. Changez la source et la destination en « Local » ou supprimez la tâche.",
     "title": "Créer une tâche",
     "titleEdit": "Modifier la tâche",
     "step": "Étape {{current}} sur {{total}}",
@@ -427,7 +428,11 @@
     "file": "Fichier",
     "noMoves": "Aucun fichier à organiser.",
     "noDuplicates": "Aucun doublon trouvé.",
-    "noNoExif": "Tous les fichiers ont des informations de date EXIF."
+    "noNoExif": "Tous les fichiers ont des informations de date EXIF.",
+    "execute": "Organiser {{count}} fichier(s)",
+    "executing": "Organisation…",
+    "overwriteExisting": "Écraser les fichiers de destination existants",
+    "executeResult": "{{copied}} copié(s), {{skipped}} ignoré(s), {{failed}} échoué(s) sur {{total}}"
   },
   "update": {
     "title": "Mises à jour",
@@ -463,6 +468,7 @@
   },
   "pipeline": {
     "toolbar": "Barre d’outils du pipeline",
+    "legacyStepsWarning": "Ce workflow contient des types d’étapes non pris en charge ({{types}}). Supprimez ces nœuds avant d’enregistrer — sinon l’enregistrement échouera.",
     "jobName": "Nom de la tâche",
     "jobNamePlaceholder": "ex. Sauvegarde quotidienne",
     "save": "Enregistrer",

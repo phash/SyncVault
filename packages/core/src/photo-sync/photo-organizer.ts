@@ -69,7 +69,16 @@ export class PhotoOrganizer {
     // Hash → first file path (for duplicate detection)
     const hashMap = new Map<string, string>();
 
-    const entries = await readdir(sourceDir, { withFileTypes: true });
+    // FS1 (audit v0.4.2): recurse into subdirectories. A typical camera
+    // import puts files under DCIM/100MSDCF/... ; the pre-fix flat scan
+    // silently skipped every nested file. `readdir({ recursive: true })`
+    // yields Dirents with a `parentPath` field (Node 20.12+). The existing
+    // `IMAGE_EXTENSIONS` filter still guards non-image files inside those
+    // subdirs (e.g. `.thm`, `.xmp`, DCIM's `MEDIA` metadata folder).
+    const entries = await readdir(sourceDir, {
+      withFileTypes: true,
+      recursive: true,
+    });
 
     for (const entry of entries) {
       if (!entry.isFile()) continue;
@@ -77,7 +86,13 @@ export class PhotoOrganizer {
       const ext = extname(entry.name).toLowerCase();
       if (!IMAGE_EXTENSIONS.has(ext)) continue;
 
-      const filePath = join(sourceDir, entry.name);
+      // parentPath is the containing dir (absolute for absolute sourceDir).
+      // Older Node returns `path` instead; guard both for safety.
+      const parent =
+        (entry as { parentPath?: string; path?: string }).parentPath ??
+        (entry as { parentPath?: string; path?: string }).path ??
+        sourceDir;
+      const filePath = join(parent, entry.name);
 
       // Read EXIF data
       const exif = await this.exifReader.readExif(filePath);

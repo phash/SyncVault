@@ -187,41 +187,91 @@ export default function runRoutes(app: FastifyInstance): void {
         return reply.status(410).send({ error: 'Backup file no longer exists' });
       }
 
+      // A-2/N1 (audit v0.4.2 re-review): for action='delete' undos, if the
+      // user recreated a file at originalPath (e.g. re-downloaded Report.pdf
+      // after the sync deleted the old one), silently overwriting it would
+      // be exactly the "silent data loss" the product's stability rule
+      // forbids. Refuse with 409 so the UI can surface a "target already
+      // exists" prompt.
+      //
+      // For action='overwrite' we intentionally DO overwrite whatever is
+      // currently at originalPath — the whole point of that undo is to roll
+      // back the sync-overwrite. The backup is the OLD content; the current
+      // file is either the NEW sync-written content (wanted rollback) or a
+      // post-sync user edit (user made an informed choice by clicking
+      // Restore on an overwrite undo item).
+      if (item.action === 'delete') {
+        try {
+          await fs.access(item.originalPath);
+          return reply.status(409).send({
+            error: 'A file already exists at the original path',
+            code: 'target-exists',
+            path: item.originalPath,
+          });
+        } catch {
+          // Expected path — original slot is empty, continue with restore.
+        }
+      }
+
       // Make sure the parent directory of originalPath exists. The original
       // file may have been inside a directory that was itself deleted since.
       try {
         await fs.mkdir(path.dirname(item.originalPath), { recursive: true });
       } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
         app.log.error({ err, item }, 'Undo restore: mkdir parent failed');
+        // A-3 (re-review): return only the error code, not the raw message.
+        // Node's errno messages include absolute paths and leak the user's
+        // filesystem layout. Full detail stays in the server log.
         return reply.status(500).send({
           error: 'Restore failed',
-          detail: err instanceof Error ? err.message : String(err),
+          code: code ?? 'MKDIR_FAILED',
         });
       }
 
       // Rename the backup back over the original path. Cross-device rename
       // fails with EXDEV on POSIX / `EXDEV`-like on Windows when trash lives
       // on a different volume than the source — fall back to copy + unlink.
+      //
+      // A-2 (re-review): the EXDEV fallback is not atomic. Treat `copyFile`
+      // success as "file restored" regardless of whether `unlink` then
+      // succeeds — an orphaned backup is a retention-cleanup problem, not
+      // a data-safety problem. Only the DELETE of the DB row must wait for
+      // the successful write to originalPath.
+      let copyOk = false;
       try {
         await fs.rename(item.backupPath, item.originalPath);
+        copyOk = true;
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
         if (code === 'EXDEV') {
           try {
             await fs.copyFile(item.backupPath, item.originalPath);
-            await fs.unlink(item.backupPath);
+            copyOk = true;
+            // unlink is best-effort — if it throws we log + continue.
+            // The file is already back in place; the leftover backup will
+            // be swept by the normal retention logic.
+            try {
+              await fs.unlink(item.backupPath);
+            } catch (unlinkErr) {
+              app.log.warn(
+                { err: unlinkErr, backup: item.backupPath },
+                'Undo restore: unlink of backup copy failed (orphan left behind)',
+              );
+            }
           } catch (copyErr) {
+            const copyCode = (copyErr as NodeJS.ErrnoException).code;
             app.log.error({ err: copyErr, item }, 'Undo restore: cross-device copy failed');
             return reply.status(500).send({
               error: 'Restore failed',
-              detail: copyErr instanceof Error ? copyErr.message : String(copyErr),
+              code: copyCode ?? 'COPY_FAILED',
             });
           }
         } else {
           app.log.error({ err, item }, 'Undo restore: rename failed');
           return reply.status(500).send({
             error: 'Restore failed',
-            detail: err instanceof Error ? err.message : String(err),
+            code: code ?? 'RENAME_FAILED',
           });
         }
       }
@@ -229,7 +279,7 @@ export default function runRoutes(app: FastifyInstance): void {
       // Only delete the DB row AFTER the filesystem operation succeeded —
       // otherwise a mid-operation crash would leave the file in the trash
       // with no record of where it belonged.
-      repos.undo.delete(item.id);
+      if (copyOk) repos.undo.delete(item.id);
 
       return reply.send({ data: { restored: true, item } });
     },

@@ -98,6 +98,7 @@
   "jobEditor": {
     "title": "Create Job",
     "titleEdit": "Edit Job",
+    "legacyAdapterWarning": "This job uses an adapter (FTP/SFTP) that isn't currently wired into the sync engine. Saving will fail. Change source and destination to \"Local\" or delete the job.",
     "step": "Step {{current}} of {{total}}",
     "next": "Next",
     "back": "Back",
@@ -427,7 +428,11 @@
     "file": "File",
     "noMoves": "No files to organize.",
     "noDuplicates": "No duplicates found.",
-    "noNoExif": "All files have EXIF date information."
+    "noNoExif": "All files have EXIF date information.",
+    "execute": "Organize {{count}} file(s)",
+    "executing": "Organizing…",
+    "overwriteExisting": "Overwrite existing destination files",
+    "executeResult": "{{copied}} copied, {{skipped}} skipped, {{failed}} failed of {{total}}"
   },
   "update": {
     "title": "Updates",
@@ -463,6 +468,7 @@
   },
   "pipeline": {
     "toolbar": "Pipeline toolbar",
+    "legacyStepsWarning": "This workflow contains unsupported step types ({{types}}). Remove those nodes before saving — otherwise the save will fail.",
     "jobName": "Job Name",
     "jobNamePlaceholder": "e.g. Daily Backup",
     "save": "Save",

@@ -192,10 +192,11 @@ npm run build --workspaces --if-present
 cd packages/app && CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist
 ```
 
-Output (on Windows): `packages/app/dist/installer/SyncVault Setup 0.3.0.exe`
-(~109 MB) + `SyncVault-Portable-0.3.0.exe`. On Linux: `SyncVault-0.3.0.AppImage`
-(~128 MB) + `SyncVault_0.3.0_amd64.deb` (~100 MB). Full runbook at
-`planung/audit-v0.1.9/CODE-SIGNING.md`.
+Output (on Windows): `packages/app/dist/installer/SyncVault Setup <version>.exe`
+(~109 MB) + `SyncVault-Portable-<version>.exe`. On Linux:
+`SyncVault-<version>.AppImage` (~128 MB) + `SyncVault_<version>_amd64.deb`
+(~100 MB). `<version>` matches the root `package.json` (currently **0.4.1**).
+Full runbook at `planung/audit-v0.1.9/CODE-SIGNING.md`.
 
 **Hard rule — Windows release builds run on a Windows host, never cross-built
 from Linux.** `electron-builder` will happily cross-build a Windows NSIS wrapper

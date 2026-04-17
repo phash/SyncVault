@@ -7,6 +7,104 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2] — 2026-04-17
+
+Audit-response release. Two passes of intensive review (UI/UX,
+Security, Functional, Clean-Code, Tests) produced 55 findings; the
+20 highest-priority ones closed here. Follow-up re-review fixed a
+symlink-race in the fix itself + hardened unrelated paths.
+
+### Security
+
+- **SEC-C1/C2** — Companion PWA and relay WebSocket default OFF.
+  New `enableCompanion` / `enableRelay` server options. Identity-
+  pairing flow (SEC-L09) still has to land before these protocols
+  are shippable by default.
+- **SEC-C3** — `/ws` fails closed when `auth_token` is unset.
+  Uses `timingSafeEqual` for the token comparison.
+- **SEC-H1** — FTP/SFTP credentials scrubbed from every API
+  response, Pino log record, and the peer-export payload.
+- **SEC-H2** — `PUT /api/settings` derives its forbidden-keys list
+  from `SENSITIVE_KEYS`, closing the back-door where `smtp_pass` or
+  `ai_mistral_key` could be written via the generic endpoint.
+- **SEC-H3** — `/docs` (Swagger UI) moved under `/api/docs` so the
+  bearer-auth hook covers it. Defaults to disabled unless
+  `SYNCVAULT_ALLOW_DOCS=1` is set.
+- **SEC-H4** — Legacy AI scrypt ciphertext is overwritten with ''
+  on decrypt failure. Previously the blob survived in SQLite and
+  remained recoverable via COMPUTERNAME-derived key.
+- **SEC-H5** — `shell.openExternal` rejects `http:` by default;
+  only `https:` and `mailto:` pass. Opt-in via
+  `SYNCVAULT_ALLOW_HTTP_OPEN=1`.
+- **A-1 (re-review)** — `POST /api/photo-sync/execute` uses
+  realpath-canonicalised paths for every fs op and re-validates
+  after mkdir, closing a TOCTOU symlink-race window.
+- **A-3 / B-3 (re-review)** — Global Fastify `setErrorHandler`
+  strips raw `err.message` from 500 responses. Clients receive
+  `{ error, code }` — full stack only in the server log.
+- **B-7 (re-review)** — `/api/peers/:id/jobs` uses
+  `redirect: 'error'` to close an SSRF chain where a compromised
+  peer could 302 to a public URL.
+
+### Fixed
+
+- **B1** — `POST /api/undo/:id/restore` physically restores the
+  backup file (was a silent no-op). Handles cross-volume rename via
+  copy+unlink fallback, recreates parent directories, validates
+  paths against the runtime allowlist. **409 `target-exists`**
+  guard for `action='delete'` undos prevents silent clobber when
+  the user recreated a file at the same path.
+- **B2** — Non-local jobs (FTP/SFTP/S3/OneDrive) are rejected at
+  the API with `400 adapter-not-wired`. JobEditor hides non-local
+  options for new jobs and shows a warning banner on legacy ones.
+- **B4** — Removed stub workflow step types `compare`, `encrypt`,
+  `version-backup`, `email`. `encrypt` was an active safety lie
+  (files copied in clear). Legacy workflows get annotated with
+  `legacyStepTypes[]` on GET — Pipeline Editor renders a warning
+  banner.
+- **B3** — AI chat renamed "AI Job Creator" → "AI Assistant"
+  across 5 locales. Welcome message clarifies the feature does not
+  auto-create jobs.
+- **FS1** — `PhotoOrganizer.organize()` scans subdirectories
+  recursively. Camera imports under `DCIM/100MSDCF/…` were silently
+  ignored before.
+- **FS2** — New `POST /api/photo-sync/execute` endpoint + "Organize
+  files" button. Applies the computed plan on disk with per-file
+  result reporting and an overwrite toggle.
+- **S4 (re-review)** — Startup sweeps orphan `status='running'`
+  run rows. After a crash the Dashboard no longer shows a ghost
+  active job.
+- **FU1/FU2/FU3** — AI system prompt no longer mentions removed
+  workflow steps; CLAUDE.md "Release build" section version-neutral;
+  `[gelöscht]` German log string replaced with language-neutral
+  `(deleted)`.
+
+### UX
+
+- **K1** — Wired the orphaned Help page into navigation + sidebar
+  with Ctrl+8. Sidebar shortcut numbers re-aligned with visible
+  order.
+- **K2** — Settings "Restart service" button triggers
+  `app.relaunch()` via a new `service:restart` IPC channel.
+- **K3** — Activity feed status labels use i18n keys.
+- **K4** — `ConfirmDialog` focuses Cancel on mount for
+  `variant='danger'` (WCAG 3.3.4).
+
+### Tests
+
+- +150 new tests across audit + re-review scope.
+  `workflow-routes.spec.ts` (last route without an integration
+  spec) added. New `server-gate.spec.ts`, `ConfirmDialog.spec.tsx`.
+  Photo-sync execute, undo path-policy / overwrite / EXDEV fallback,
+  legacy-workflow annotation, orphan run sweep, and global error
+  handler all have regression guards.
+  2056 vitest + 53 Playwright e2e green.
+
+### Dependencies
+
+- `npm audit fix` moved `@fastify/static`, `basic-ftp`, and
+  `fastify` to patched versions. Three HIGH advisories cleared.
+
 ## [0.4.1] — 2026-04-14
 
 Patch release. Wires up the "Beim Systemstart ausf\u00fchren" checkbox

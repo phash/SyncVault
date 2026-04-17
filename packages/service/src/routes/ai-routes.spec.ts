@@ -350,6 +350,29 @@ describe('AI Routes', () => {
       await expect(migrateAiKeysToKeytar(mockRepos)).resolves.toBeUndefined();
     });
 
+    // SEC-H4 (audit v0.4.2): when decrypt fails, the stale ciphertext must
+    // be overwritten with '' so a later DB exfil cannot re-derive the key
+    // (scrypt password is derived from the host COMPUTERNAME).
+    it('clears the DB entry when decrypt fails (SEC-H4 regression guard)', async () => {
+      const settingsMap = new Map<string, string>();
+      // Blob that roundtrips through base64 but fails the GCM auth-tag check
+      settingsMap.set('ai_anthropic_key', Buffer.alloc(64, 0xaa).toString('base64'));
+      const mockRepos = {
+        settings: {
+          get: vi.fn((k: string) => settingsMap.get(k) ?? null),
+          set: vi.fn((k: string, v: string) => {
+            settingsMap.set(k, v);
+          }),
+        },
+      };
+
+      await migrateAiKeysToKeytar(mockRepos);
+
+      // DB entry is now empty — no more "recoverable from COMPUTERNAME" risk
+      expect(settingsMap.get('ai_anthropic_key')).toBe('');
+      expect(mockRepos.settings.set).toHaveBeenCalledWith('ai_anthropic_key', '');
+    });
+
     it('decrypts a legacy-encrypted entry, stores it in keytar, and marks the DB', async () => {
       // Reproduce the old scrypt+AES-256-GCM encryption inline to produce a realistic
       // legacy blob. Format must match _legacyDecryptApiKey in ai-routes.ts exactly:

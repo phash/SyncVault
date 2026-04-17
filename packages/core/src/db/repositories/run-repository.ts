@@ -70,6 +70,24 @@ export class RunRepository {
     return row ? rowToRun(row) : null;
   }
 
+  /**
+   * S4 (audit v0.4.2 re-review): mark every `status='running'` row as
+   * cancelled at service startup. Without this sweep, a process crash
+   * (OOM, power loss, taskkill) leaves rows stuck in 'running' forever,
+   * and the UI shows a ghost active job on the Dashboard + `GET /api/runs`
+   * returns a run that never finishes.
+   *
+   * Returns the number of rows that were swept.
+   */
+  sweepOrphanRunningRuns(errorMessage = 'Service restarted mid-run'): number {
+    const result = this.db
+      .prepare(
+        "UPDATE runs SET status = 'error', finished_at = ?, error_message = ? WHERE status = 'running'",
+      )
+      .run(Date.now(), errorMessage);
+    return result.changes;
+  }
+
   create(data: { jobId: string }): Run {
     const id = crypto.randomUUID();
     const now = Date.now();

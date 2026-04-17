@@ -166,7 +166,24 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   // production builds via explicit enableDocs: false). Dynamic imports keep
   // the swagger packages out of the require-time module graph so they can be
   // safely excluded from the packaged Electron ASAR.
-  if (options?.enableDocs ?? process.env['NODE_ENV'] !== 'production') {
+  //
+  // SEC-H3 (audit v0.4.2): previously the docs were ALSO unauthenticated in
+  // dev — served outside the /api prefix, so the auth hook never fired.
+  // That leaked the full API surface to any browser tab that could reach
+  // http://localhost:7432 (DNS-rebinding-friendly discovery accelerator,
+  // even though the actual routes still require bearer auth). Two fixes:
+  //   1. Require an explicit SYNCVAULT_ALLOW_DOCS=1 env var to even load
+  //      the swagger packages — default OFF even in dev so a contributor
+  //      who doesn't need them doesn't expose them.
+  //   2. When docs ARE loaded, mount the swagger-ui at /api/docs so the
+  //      bearer-auth hook covers it too.
+  const docsExplicit = options?.enableDocs;
+  const docsEnvAllow = process.env['SYNCVAULT_ALLOW_DOCS'] === '1';
+  const docsEnabled =
+    docsExplicit !== undefined
+      ? docsExplicit
+      : process.env['NODE_ENV'] !== 'production' && docsEnvAllow;
+  if (docsEnabled) {
     const [{ default: swagger }, { default: swaggerUi }] = await Promise.all([
       import('@fastify/swagger'),
       import('@fastify/swagger-ui'),
@@ -180,7 +197,9 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
         },
       },
     });
-    await app.register(swaggerUi, { routePrefix: '/docs' });
+    // /api/docs so the bearer-auth onRequest hook (which guards /api/*)
+    // covers the swagger UI. Fetching /api/docs without a token → 401.
+    await app.register(swaggerUi, { routePrefix: '/api/docs' });
   }
   await app.register(websocket);
 
@@ -270,6 +289,35 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     registrations.push(app.register(relayRoutes));
   }
   await Promise.all(registrations);
+
+  // SEC-B3 + A-3 (audit v0.4.2 re-review): global error handler. Fastify's
+  // default handler echoes `err.message` back to the client — for Node fs
+  // errors that message includes the absolute path (e.g.
+  // `EACCES: permission denied, open '/home/user/Documents/secret.txt'`),
+  // leaking filesystem layout to anyone who can observe the response body
+  // (browser dev tools, any XSS). The handler below logs the full error
+  // server-side via Pino and returns a sanitised payload to the client:
+  //   - keep `statusCode` and user-provided validation messages (Fastify
+  //     rate-limit / schema errors set these explicitly)
+  //   - for unhandled errors, return just the errno code if present,
+  //     otherwise a generic 'internal' marker
+  app.setErrorHandler((err, request, reply) => {
+    request.log.error({ err, url: request.url }, 'unhandled request error');
+    const typedErr = err as { statusCode?: number; message?: string; code?: string };
+    const statusRaw = typedErr.statusCode;
+    const status = typeof statusRaw === 'number' && statusRaw >= 400 ? statusRaw : 500;
+    if (status < 500) {
+      // 4xx errors set by route-level code (Zod, rate-limit, auth) are safe
+      // to forward — the message is already scrubbed at the call site.
+      const msg = typeof typedErr.message === 'string' ? typedErr.message : 'Bad request';
+      return reply.status(status).send({ error: msg });
+    }
+    const code = typeof typedErr.code === 'string' ? typedErr.code : 'INTERNAL';
+    return reply.status(500).send({
+      error: 'Internal server error',
+      code,
+    });
+  });
 
   // Health check endpoint
   app.get('/health', () => {

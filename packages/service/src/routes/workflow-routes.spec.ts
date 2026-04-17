@@ -201,6 +201,55 @@ describe('Workflow Routes', () => {
       });
       expect(res.statusCode).toBe(404);
     });
+
+    // N3 (audit v0.4.2 re-review): surface legacy step types on reads
+    // so the UI can warn the user before they try to save.
+    it('annotates responses with legacyStepTypes when steps contain removed types', async () => {
+      // Bypass the schema (which rejects legacy types) to simulate a DB
+      // row that survived the B4 removal — this is the exact case the
+      // annotation guards.
+      const row = app.repos.workflows.create({
+        name: 'Legacy Workflow',
+        description: '',
+        steps: [
+          {
+            id: 's1',
+            type: 'encrypt', // no longer a valid WorkflowStepType
+            config: {},
+            retryCount: 0,
+            retryDelayMs: 0,
+          } as never,
+          {
+            id: 's2',
+            type: 'copy',
+            config: {},
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+        ],
+        edges: [],
+        triggers: [],
+        enabled: true,
+      });
+
+      const res = await app.inject({ method: 'GET', url: `/api/workflows/${row.id}` });
+      expect(res.statusCode).toBe(200);
+      const body = res.json<{ data: { legacyStepTypes: string[] } }>();
+      expect(body.data.legacyStepTypes).toContain('encrypt');
+    });
+
+    it('returns empty legacyStepTypes for clean workflows', async () => {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/workflows',
+        payload: makeWorkflowPayload(),
+      });
+      const id = created.json<{ data: { id: string } }>().data.id;
+
+      const res = await app.inject({ method: 'GET', url: `/api/workflows/${id}` });
+      const body = res.json<{ data: { legacyStepTypes: string[] } }>();
+      expect(body.data.legacyStepTypes).toEqual([]);
+    });
   });
 
   // ── PATCH /api/workflows/:id ───────────────────────────────────────────
