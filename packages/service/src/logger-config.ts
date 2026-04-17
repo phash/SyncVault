@@ -41,15 +41,41 @@ export const LOGGER_REDACT_PATHS: readonly string[] = [
   'req.body.openaiKey',
   'req.body.geminiKey',
   'req.body.customKey',
+  'req.body.mistralKey',
   'req.body.privateKey',
   'req.body.passphrase',
   'req.body.ftpPassword',
   'req.body.sftpPassword',
+  // Job source/destination credentials (FTP/SFTP location fields).
+  // Pino fast-redact does NOT recurse; every nested path must be listed.
+  // H1 (v0.4.2 audit): before these paths existed, a single POST /api/jobs
+  // with an SFTP destination wrote the raw privateKey into app-*.log.
+  'req.body.source.password',
+  'req.body.source.privateKey',
+  'req.body.source.passphrase',
+  'req.body.destination.password',
+  'req.body.destination.privateKey',
+  'req.body.destination.passphrase',
   // Query string — defense-in-depth over the URL serializer below
   'req.query.token',
   // Response body — some routes return the token on create
   'res.body.token',
   'res.body.authToken',
+  // Response body — job CRUD returns source/destination verbatim.
+  // Single-object responses (GET /jobs/:id, POST /jobs, PUT /jobs/:id).
+  'res.body.data.source.password',
+  'res.body.data.source.privateKey',
+  'res.body.data.source.passphrase',
+  'res.body.data.destination.password',
+  'res.body.data.destination.privateKey',
+  'res.body.data.destination.passphrase',
+  // Array responses (GET /jobs). fast-redact `[*]` = array index wildcard.
+  'res.body.data[*].source.password',
+  'res.body.data[*].source.privateKey',
+  'res.body.data[*].source.passphrase',
+  'res.body.data[*].destination.password',
+  'res.body.data[*].destination.privateKey',
+  'res.body.data[*].destination.passphrase',
 ];
 
 /**

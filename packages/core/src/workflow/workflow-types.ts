@@ -8,7 +8,17 @@
 
 import type { Trigger } from '../models/types.js';
 
-/** Step types available in a workflow DAG. */
+/**
+ * Step types available in a workflow DAG.
+ *
+ * B4 (audit v0.4.2) removed `compare`, `encrypt`, `version-backup`, `email`.
+ * Those steps existed in the type system and the executor switch, but their
+ * implementations were silent pass-throughs — an `encrypt` step in a pipeline
+ * copied files unencrypted while appearing to "work". Removing them from the
+ * type + schema rejects such pipelines at save time with a clear validation
+ * error instead of silently doing the wrong thing. Re-introduce only when
+ * accompanied by a real implementation + integration test.
+ */
 export type WorkflowStepType =
   | 'source'
   | 'copy'
@@ -16,12 +26,8 @@ export type WorkflowStepType =
   | 'delete'
   | 'delete-condition'
   | 'pack'
-  | 'compare'
-  | 'encrypt'
-  | 'version-backup'
   | 'filter'
   | 'wait'
-  | 'email'
   | 'destination';
 
 /** Condition under which a DAG edge is followed. */

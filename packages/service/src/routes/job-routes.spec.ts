@@ -301,6 +301,212 @@ describe('Job Routes', () => {
       expect(body.error).toContain('not running');
     });
   });
+
+  // ── H1 (audit v0.4.2): credential redaction on responses ────────────────
+  describe('credential redaction (H1)', () => {
+    // After B2 (audit v0.4.2) the API-side gate rejects new SFTP/FTP jobs.
+    // These tests therefore create a legacy-style SFTP job directly via
+    // the repository (simulating a DB row from before the gate landed) and
+    // verify that the READ paths still redact credentials in responses.
+    function createLegacySftpJob(): string {
+      return app.repos.jobs.create({
+        name: 'Legacy SFTP Job',
+        description: 'H1 redaction regression guard',
+        type: 'backup' as never,
+        source: { type: 'local', path: '/tmp/src' },
+        destination: {
+          type: 'sftp',
+          host: 'sftp.example.com',
+          port: 22,
+          username: 'alice',
+          password: 'super-secret-password-123',
+          privateKey:
+            '-----BEGIN OPENSSH PRIVATE KEY-----\nAAA...\n-----END OPENSSH PRIVATE KEY-----',
+          path: '/backups',
+        },
+        triggers: [],
+        filters: {},
+        options: {
+          conflictStrategy: 'newer-wins' as never,
+          retryCount: 3,
+          retryDelayMs: 1000,
+          versionBackup: false,
+          deleteOrphans: false,
+        },
+        enabled: true,
+      }).id;
+    }
+
+    it('GET /api/jobs must redact credentials on list responses', async () => {
+      createLegacySftpJob();
+
+      const res = await app.inject({ method: 'GET', url: '/api/jobs' });
+      const body = res.json<{
+        data: Array<{ destination: { password?: string; privateKey?: string } }>;
+      }>();
+      expect(body.data).toHaveLength(1);
+      expect(body.data[0]?.destination.password).toBe('***');
+      expect(body.data[0]?.destination.privateKey).toBe('***');
+    });
+
+    it('GET /api/jobs/:id must redact credentials on detail response', async () => {
+      const id = createLegacySftpJob();
+
+      const res = await app.inject({ method: 'GET', url: `/api/jobs/${id}` });
+      const body = res.json<{
+        data: { destination: { password?: string; privateKey?: string } };
+      }>();
+      expect(body.data.destination.password).toBe('***');
+      expect(body.data.destination.privateKey).toBe('***');
+    });
+
+    it('redaction must NOT mutate the stored job — the engine still sees real credentials', async () => {
+      const id = createLegacySftpJob();
+
+      // Read straight from the repo (bypasses HTTP serialization)
+      const stored = app.repos.jobs.findById(id);
+      expect(stored).not.toBeNull();
+      const dest = stored!.destination as {
+        type: string;
+        password?: string;
+        privateKey?: string;
+      };
+      expect(dest.password).toBe('super-secret-password-123');
+      expect(dest.privateKey).toContain('BEGIN OPENSSH PRIVATE KEY');
+    });
+
+    it('GET /api/jobs/:id does not leak credentials even after multiple reads', async () => {
+      const id = createLegacySftpJob();
+
+      for (let i = 0; i < 3; i++) {
+        const res = await app.inject({ method: 'GET', url: `/api/jobs/${id}` });
+        const body = res.json<{
+          data: { destination: { password?: string; privateKey?: string } };
+        }>();
+        expect(body.data.destination.password).toBe('***');
+        expect(body.data.destination.privateKey).toBe('***');
+      }
+
+      // And the stored data remains intact (no accidental self-mutation)
+      const stored = app.repos.jobs.findById(id);
+      const dest = stored!.destination as { password?: string };
+      expect(dest.password).toBe('super-secret-password-123');
+    });
+  });
+
+  // B2 (audit v0.4.2): save-then-fail-at-run trap closed at the API
+  describe('non-local-adapter gate (B2)', () => {
+    it('POST /api/jobs with FTP destination returns 400 adapter-not-wired', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        payload: {
+          name: 'FTP Backup',
+          description: '',
+          type: 'backup',
+          source: { type: 'local', path: '/tmp/src' },
+          destination: {
+            type: 'ftp',
+            host: 'ftp.example.com',
+            port: 21,
+            username: 'u',
+            password: 'p',
+            path: '/',
+            secure: false,
+          },
+          triggers: [],
+          filters: {},
+          options: {
+            conflictStrategy: 'newer-wins',
+            retryCount: 3,
+            retryDelayMs: 1000,
+            versionBackup: false,
+            deleteOrphans: false,
+          },
+          enabled: true,
+        },
+      });
+      expect(res.statusCode).toBe(400);
+      const body = res.json<{ error: string; code: string; field: string; adapter: string }>();
+      expect(body.code).toBe('adapter-not-wired');
+      expect(body.field).toBe('destination');
+      expect(body.adapter).toBe('ftp');
+    });
+
+    it('POST /api/jobs with SFTP source returns 400 adapter-not-wired (field=source)', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        payload: {
+          name: 'SFTP Source',
+          description: '',
+          type: 'backup',
+          source: {
+            type: 'sftp',
+            host: 'sftp.example.com',
+            port: 22,
+            username: 'u',
+            password: 'p',
+            path: '/',
+          },
+          destination: { type: 'local', path: '/tmp/dest' },
+          triggers: [],
+          filters: {},
+          options: {
+            conflictStrategy: 'newer-wins',
+            retryCount: 3,
+            retryDelayMs: 1000,
+            versionBackup: false,
+            deleteOrphans: false,
+          },
+          enabled: true,
+        },
+      });
+      expect(res.statusCode).toBe(400);
+      const body = res.json<{ code: string; field: string; adapter: string }>();
+      expect(body.code).toBe('adapter-not-wired');
+      expect(body.field).toBe('source');
+      expect(body.adapter).toBe('sftp');
+    });
+
+    it('PUT /api/jobs/:id rejects a change to a non-local adapter', async () => {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        payload: makeJobPayload(),
+      });
+      const id = created.json<{ data: { id: string } }>().data.id;
+
+      const res = await app.inject({
+        method: 'PUT',
+        url: `/api/jobs/${id}`,
+        payload: {
+          destination: {
+            type: 'ftp',
+            host: 'ftp.example.com',
+            port: 21,
+            username: 'u',
+            password: 'p',
+            path: '/',
+            secure: false,
+          },
+        },
+      });
+
+      expect(res.statusCode).toBe(400);
+      const body = res.json<{ code: string }>();
+      expect(body.code).toBe('adapter-not-wired');
+    });
+
+    it('allows local-to-local (baseline)', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        payload: makeJobPayload(),
+      });
+      expect(res.statusCode).toBe(201);
+    });
+  });
 });
 
 // ── Auth enforcement ─────────────────────────────────────────────────────────

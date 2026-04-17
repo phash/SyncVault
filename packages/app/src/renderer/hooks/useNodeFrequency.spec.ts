@@ -36,9 +36,9 @@ describe('useNodeFrequency', () => {
 
   it('calculates proportional bonus for low counts', () => {
     const { result } = renderHook(() => useNodeFrequency());
-    act(() => result.current.recordEdge('filter', 'encrypt'));
-    act(() => result.current.recordEdge('filter', 'encrypt'));
-    act(() => result.current.recordEdge('filter', 'encrypt'));
-    expect(result.current.getBonus('filter', 'encrypt')).toBeCloseTo(0.3);
+    act(() => result.current.recordEdge('filter', 'pack-action'));
+    act(() => result.current.recordEdge('filter', 'pack-action'));
+    act(() => result.current.recordEdge('filter', 'pack-action'));
+    expect(result.current.getBonus('filter', 'pack-action')).toBeCloseTo(0.3);
   });
 });

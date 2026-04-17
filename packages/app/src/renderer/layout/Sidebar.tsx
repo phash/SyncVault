@@ -22,14 +22,18 @@ interface NavItem {
   shortcutKey: string;
 }
 
+// K1/W2 (audit v0.4.2): shortcuts now follow the visible order (Ctrl+N
+// lands on the Nth visible item). Help entry added — HelpPage used to be
+// orphaned.
 const NAV_ITEMS: NavItem[] = [
   { id: 'dashboard', labelKey: 'nav.dashboard', icon: 'grid', shortcutKey: '1' },
   { id: 'jobs', labelKey: 'nav.jobs', icon: 'briefcase', shortcutKey: '2' },
   { id: 'logs', labelKey: 'nav.logs', icon: 'list', shortcutKey: '3' },
-  { id: 'photo-sync', labelKey: 'nav.photoSync', icon: 'camera', shortcutKey: '6' },
+  { id: 'photo-sync', labelKey: 'nav.photoSync', icon: 'camera', shortcutKey: '4' },
   { id: 'undo', labelKey: 'nav.undo', icon: 'undo', shortcutKey: '5' },
-  { id: 'settings', labelKey: 'nav.settings', icon: 'settings', shortcutKey: '4' },
+  { id: 'settings', labelKey: 'nav.settings', icon: 'settings', shortcutKey: '6' },
   { id: 'update', labelKey: 'nav.update', icon: 'refresh', shortcutKey: '7' },
+  { id: 'help', labelKey: 'nav.help', icon: 'help', shortcutKey: '8' },
 ];
 
 /** SVG icon map — minimal, clean line icons */
@@ -227,6 +231,26 @@ function NavIcon({ name, className }: { name: string; className?: string }): Rea
             strokeLinecap="round"
             strokeLinejoin="round"
           />
+        </svg>
+      );
+    case 'help':
+      return (
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 18 18"
+          fill="none"
+          aria-hidden="true"
+          className={cls}
+        >
+          <circle cx="9" cy="9" r="7" stroke="currentColor" strokeWidth="1.5" />
+          <path
+            d="M7 7a2 2 0 1 1 3 1.5c-.6.4-1 .8-1 1.5"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          />
+          <circle cx="9" cy="13" r="0.75" fill="currentColor" />
         </svg>
       );
     default:

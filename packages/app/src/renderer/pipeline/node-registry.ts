@@ -147,55 +147,10 @@ const filterAction: NodeDefinition = {
   validSuccessors: ['action', 'destination'],
 };
 
-const encryptAction: NodeDefinition = {
-  type: 'encrypt',
-  category: 'action',
-  labelKey: 'pipeline.nodes.encrypt',
-  descriptionKey: 'pipeline.nodes.encryptDesc',
-  icon: 'shield',
-  group: 'transforms',
-  configFields: [
-    {
-      key: 'keyMode',
-      labelKey: 'pipeline.config.encryptKeyMode',
-      type: 'select',
-      defaultValue: 'generate-save',
-      options: [
-        { value: 'generate-save', labelKey: 'pipeline.config.encryptKeyGenerateSave' },
-        { value: 'generate-export', labelKey: 'pipeline.config.encryptKeyGenerateExport' },
-        { value: 'import', labelKey: 'pipeline.config.encryptKeyImport' },
-      ],
-    },
-    {
-      key: 'keyPath',
-      labelKey: 'pipeline.config.encryptKeyPath',
-      type: 'path',
-      required: true,
-      dependsOn: { key: 'keyMode', value: 'import' },
-    },
-    {
-      key: 'keyExportPath',
-      labelKey: 'pipeline.config.encryptKeyExportPath',
-      type: 'path',
-      required: true,
-      dependsOn: { key: 'keyMode', value: 'generate-export' },
-    },
-    {
-      key: 'algorithm',
-      labelKey: 'pipeline.config.encryptAlgorithm',
-      type: 'select',
-      defaultValue: 'aes-256-gcm',
-      section: 'advanced',
-      options: [
-        { value: 'aes-256-gcm', labelKey: 'pipeline.config.encryptAlgAes256Gcm' },
-        { value: 'aes-256-cbc', labelKey: 'pipeline.config.encryptAlgAes256Cbc' },
-      ],
-    },
-    ...RETRY_FIELDS,
-  ],
-  validPredecessors: ['source', 'action'],
-  validSuccessors: ['action', 'destination'],
-};
+// B4 (audit v0.4.2): `encryptAction` removed. The executor stub silently
+// copied files unencrypted, which was an active safety lie. Re-introduce
+// alongside a real AES-GCM implementation that ships encrypted bytes to
+// the destination + a round-trip integration test.
 
 const copyAction: NodeDefinition = {
   type: 'copy-action',
@@ -278,42 +233,8 @@ const packAction: NodeDefinition = {
   validSuccessors: ['action', 'destination'],
 };
 
-const compareAction: NodeDefinition = {
-  type: 'compare-action',
-  category: 'action',
-  labelKey: 'pipeline.nodes.compareAction',
-  descriptionKey: 'pipeline.nodes.compareActionDesc',
-  icon: 'compare',
-  group: 'transforms',
-  advanced: true,
-  configFields: [
-    {
-      key: 'mode',
-      labelKey: 'pipeline.config.compareMode',
-      type: 'select',
-      defaultValue: 'checksum',
-      options: [
-        { value: 'checksum', labelKey: 'pipeline.config.compareModeChecksum' },
-        { value: 'size-mtime', labelKey: 'pipeline.config.compareModeSizeMtime' },
-      ],
-    },
-    ...RETRY_FIELDS,
-  ],
-  validPredecessors: ['action'],
-  validSuccessors: ['action'],
-};
-
-const versionBackupAction: NodeDefinition = {
-  type: 'version-backup',
-  category: 'action',
-  labelKey: 'pipeline.nodes.versionBackup',
-  descriptionKey: 'pipeline.nodes.versionBackupDesc',
-  icon: 'layers',
-  group: 'transforms',
-  configFields: [...RETRY_FIELDS],
-  validPredecessors: ['source', 'action'],
-  validSuccessors: ['action', 'destination'],
-};
+// B4 (audit v0.4.2): `compareAction` and `versionBackupAction` removed —
+// both executor branches were pass-through warnings that changed nothing.
 
 const waitAction: NodeDefinition = {
   type: 'wait-action',
@@ -354,42 +275,9 @@ const waitAction: NodeDefinition = {
   validSuccessors: ['action', 'destination'],
 };
 
-const emailAction: NodeDefinition = {
-  type: 'email-action',
-  category: 'action',
-  labelKey: 'pipeline.nodes.emailAction',
-  descriptionKey: 'pipeline.nodes.emailActionDesc',
-  icon: 'email',
-  group: 'notifications',
-  configFields: [
-    {
-      key: 'emailMode',
-      labelKey: 'pipeline.config.emailMode',
-      type: 'select',
-      defaultValue: 'notification',
-      options: [
-        { value: 'notification', labelKey: 'pipeline.config.emailModeNotification' },
-        { value: 'attachment', labelKey: 'pipeline.config.emailModeAttachment' },
-      ],
-    },
-    {
-      key: 'subject',
-      labelKey: 'pipeline.config.emailSubject',
-      type: 'text',
-      required: true,
-      placeholder: 'SyncVault — {filename}',
-    },
-    {
-      key: 'body',
-      labelKey: 'pipeline.config.emailBody',
-      type: 'text',
-      placeholder: 'Backed up {filename} on {date} at {time}',
-    },
-    ...RETRY_FIELDS,
-  ],
-  validPredecessors: ['source', 'action'],
-  validSuccessors: ['action', 'destination'],
-};
+// B4 (audit v0.4.2): `emailAction` removed — the executor branch only
+// logged "pass-through" and did not actually trigger the EmailService.
+// The real email-on-job-completion flow lives on the JobOptions side.
 
 // ── Destination Nodes ──────────────────────────────────────────────────────
 
@@ -467,16 +355,12 @@ export const NODE_REGISTRY: readonly NodeDefinition[] = [
   sftpSource,
   // Actions
   filterAction,
-  encryptAction,
-  versionBackupAction,
   copyAction,
   moveAction,
   deleteAction,
   deleteConditionAction,
   packAction,
-  compareAction,
   waitAction,
-  emailAction,
   // Destinations
   localDest,
   ftpDest,
@@ -493,27 +377,20 @@ export const RELEVANCE_MAP: Record<string, Record<string, number>> = {
     filter: 1.0,
     'copy-action': 0.8,
     'move-action': 0.6,
-    encrypt: 0.5,
     'local-dest': 0.4,
-    'version-backup': 0.4,
   },
-  'ftp-source': { filter: 1.0, 'copy-action': 0.8, 'local-dest': 0.6, encrypt: 0.5 },
-  'sftp-source': { filter: 1.0, 'copy-action': 0.8, 'local-dest': 0.6, encrypt: 0.5 },
+  'ftp-source': { filter: 1.0, 'copy-action': 0.8, 'local-dest': 0.6 },
+  'sftp-source': { filter: 1.0, 'copy-action': 0.8, 'local-dest': 0.6 },
   filter: {
     'copy-action': 1.0,
     'move-action': 0.8,
-    encrypt: 0.7,
     'pack-action': 0.6,
     'local-dest': 0.5,
   },
-  encrypt: { 'copy-action': 0.9, 'local-dest': 0.8, 'ftp-dest': 0.6, 'sftp-dest': 0.6 },
-  'copy-action': { 'local-dest': 1.0, 'ftp-dest': 0.8, 'sftp-dest': 0.8, 'email-action': 0.4 },
+  'copy-action': { 'local-dest': 1.0, 'ftp-dest': 0.8, 'sftp-dest': 0.8 },
   'move-action': { 'local-dest': 1.0, 'ftp-dest': 0.8, 'sftp-dest': 0.8 },
-  'pack-action': { 'copy-action': 0.9, 'local-dest': 0.8, 'ftp-dest': 0.6, encrypt: 0.5 },
-  'version-backup': { 'copy-action': 0.9, 'local-dest': 0.8, 'email-action': 0.4 },
-  'compare-action': { 'copy-action': 0.9, 'move-action': 0.7, 'delete-action': 0.5 },
-  'email-action': { 'local-dest': 0.5, 'ftp-dest': 0.4 },
-  'wait-action': { 'copy-action': 0.8, 'move-action': 0.7, 'email-action': 0.5 },
+  'pack-action': { 'copy-action': 0.9, 'local-dest': 0.8, 'ftp-dest': 0.6 },
+  'wait-action': { 'copy-action': 0.8, 'move-action': 0.7 },
   'delete-action': {}, // terminal — no successors
   'delete-condition-action': {}, // terminal — no successors
   'ftp-dest': {}, // terminal — destination
@@ -535,12 +412,8 @@ export const VALID_TRIGGER_EVENTS: Record<string, string[]> = {
   'delete-action': ['on-delete'],
   'delete-condition-action': ['on-delete'],
   'pack-action': ['on-create', 'on-change'],
-  encrypt: ['on-create', 'on-change'],
-  'version-backup': ['on-change'],
   filter: ['on-create', 'on-change', 'on-delete'],
-  'compare-action': ['on-create', 'on-change'],
   'wait-action': ['on-create', 'on-change', 'on-delete'],
-  'email-action': ['on-create', 'on-change', 'on-delete'],
 };
 
 /** Get valid file-watcher events for a set of action types in a pipeline. */

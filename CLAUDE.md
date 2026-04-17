@@ -496,183 +496,17 @@ chore:           dependencies, config
 | Installer    | electron-builder 26 (NSIS + portable)               |
 | Auto-Update  | electron-updater                                    |
 
-## Current version
+## Current state & backlog
 
-**v0.4.1** is the current release on `master`.
-Phase 3 second-wave work (PR #73) squash-merged in `acf6cee`.
-Local CI pipeline landed in `955c770` / `50c585f`.
+Current release: **v0.4.1** on `master`. **1922 vitest tests** +
+**53 Playwright e2e tests**, all green locally. Phase 3 wave 2
+(PR #73) merged in `acf6cee`; local CI landed in `955c770` /
+`50c585f`. Path-policy tests are platform-aware (`itWin` + `ABS()`).
 
-**Totals on current master:**
-
-- **1922 vitest tests** across 121 spec files — all green locally
-- **53 Playwright e2e tests** across 13 spec files — all green locally
-- Path-policy tests are platform-aware via `itWin` helper + `ABS()` —
-  the same spec runs green on both Windows and Linux hosts.
-
-All original product phases 0-8 are complete. The audit work since
-v0.1.9 is split across four waves, summarised in
-`planung/audit-v0.1.9/README.md`. The highlights:
-
-- **Phase 1 + 2** (tagged v0.2.0) — 21 critical + hardening tasks
-  covering auth, path policy, workflow schemas, SFTP TOFU, keytar,
-  rate limiting, code splitting, code signing setup.
-  See `planung/audit-v0.1.9/phase-1-2-plan.md`.
-- **Phase 3 first wave** (tagged v0.2.0) — SEC-C3, CODE-C5, TEST-T1.
-  See the "Closed in v0.2.0" appendix in
-  `planung/audit-v0.1.9/phase-3-backlog.md`.
-- **Phase 3 second wave** (merged in `acf6cee`) — shared Pino
-  redact (CODE-C1), Winston-routed logs (CODE-C2), Zod `.strict()`
-  on workflow configs (CODE-C4), legacy key decrypt deprecation
-  (SEC-H3), 4 ADRs under `planung/adr/` (DOC-D1), CSP without
-  `'unsafe-inline'` for style-src (SEC-M2), security CI with npm
-  audit + Semgrep + eslint-security (TEST-T3), IT/FR/ES locales
-  (769 keys each with parity tests), Welle D performance baseline
-  (bundle-size guard, cold-start / navigation benchmarks), Welle E
-  real-sync e2e (25 new Playwright tests), and the **ENGINE-B1**
-  discovery + fix (sync-two bidirectional merge via
-  `SyncAction.direction`).
-- **Local CI wave** (`955c770`, `50c585f`) — GitHub Actions
-  `disabled_manually`, `scripts/ci/*.sh` mirrors every remote
-  check. See the "CI — local-first" hard rule above.
-
-**Phase 3 backlog remaining** (v0.3.0+ — see `phase-3-backlog.md`)
-
-- SEC-M1: Electron `sandbox: true` retest (MEDIUM)
-- SEC-M3: PBKDF2 → Argon2id (MEDIUM, crypto migration)
-- SEC-L09: Relay peer identity via ed25519 (LOW, mitigated)
-- TEST-T2: `@fast-check` fuzzing for FilePathPolicy + workflow
-- PERF-A1/A2: bare HTTP layer, single-process IPC
-
-## Audit results — historical summary
-
-Full detail in the audit directory:
-
-- `planung/audit-v0.1.9/README.md` — overall summary
-- `planung/audit-v0.1.9/welle-d-report.md` — performance + i18n metrics
-- `planung/audit-v0.1.9/pr-73-deep-review.md` — PR #73 five-layer review
-
-Headline numbers:
-
-- **v0.1.9 → v0.2.0:** 7/7 CRITICAL + 8/8 HIGH security findings closed,
-  `npm audit --audit-level=high` → 0 findings, installer 372 → 109 MB
-  (-70%), main renderer bundle 814 → 285 KB (-65%), +286 unit tests,
-  Playwright wired up, cold start ~1-2 s faster.
-- **v0.2.0 → `acf6cee` (PR #73):** 5 locales with 769 keys each,
-  +147 unit + 29 e2e tests, cold start 1143 ms median on Linux,
-  navigation 18-60 ms per page, bundle gzip 282 KB / 8 chunks all
-  under budget, ENGINE-B1 discovered + fixed.
-
-### Completed highlights
-
-- All storage adapters: Local, FTP, SFTP, S3, OneDrive
-- AES-256-GCM encryption at rest
-- Backup verification with SHA-256 hash check
-- VSS shadow copy provider (open-file backup)
-- Photo-sync: EXIF reader + organizer (core + REST API + UI page)
-- Email notifications (SMTP, test-email endpoint)
-- Mobile companion API routes + companion web app (`GET /companion`)
-- Shell extension / Windows Explorer context menu
-- CLI: 8 commands — `list`, `run`, `status`, `logs`, `service`, `export`, `import`, `completion`
-- CLI shell-completion for bash, zsh, PowerShell
-- Accessibility: axe-core in CI, WCAG 2.1 AA verified, Windows High Contrast CSS
-- Page transitions (CSS, respects `prefers-reduced-motion`)
-- Responsive layout: sidebar auto-collapse <1100 px, min-width 900 px
-- Full i18n: German, English, Italian, French, Spanish
-  (769 keys per locale, enforced by 49 parity + 70 jsdom smoke tests)
-- **Phase 7**: electron-builder.yml (NSIS + Portable), icon generation script (pure Node.js),
-  GitHub release pipeline (windows-latest runner, SHA256 checksums, artifact upload)
-- **Phase 8**: Multi-computer peer sync REST API (`/api/peers/*`), job config export/import,
-  mobile companion web app served at `/companion`
-- **Post-phase fixes (#24–28)**:
-  - AI job creator bot (Anthropic API chat → auto-creates jobs, premium feature)
-  - `sv-btn--ghost` CSS class added (browse buttons now visible)
-  - SyncVault logo in titlebar + pipeline FAB button redesign ("Ordner"/"Aktion hinzufügen")
-  - FotoSync: destination folder picker + `destDir` propagated through full stack
-  - Pipeline FAB layout fixed (no canvas overlap), file picker `sandbox: false` fix
-- **Pipeline Editor Upgrade (#50–#53)**: Inline node config, grid snap, auto-layout (dagre),
-  undo/redo, trigger filtering, edge conditions, smart suggestions
-- **Run-Log Modal (#54)**: Per-run log viewer with log icon buttons on Dashboard + LogsPage
-- **Silent Job Skip (#55)**: Duplicate-run emits `job:skipped` event instead of throwing
-- **Audit v0.1.9 → v0.2.0**: 7 CRITICAL + 8 HIGH security findings closed,
-  -70% installer, -65% main bundle, +286 tests, Playwright wired up.
-  Full detail in `planung/audit-v0.1.9/`.
-
-### Open items
-
-- Issue #56: AI ChatBot comprehensive testing
-- **Orphaned `status=running` rows after abrupt service shutdown.**
-  If the service process is killed mid-run (taskkill, crash, OOM,
-  SIGKILL, also Electron `before-quit` timeout), the current Run
-  row in SQLite stays at `status='running'` forever — the service
-  does not sweep stale runs on startup. Result: a ghost "running"
-  entry lingers in the activity feed and in every
-  `GET /api/runs` response until manually `UPDATE`d in SQLite.
-  Fix is a small startup sweep in
-  `SyncEngineService.start()` / server bootstrap:
-  `UPDATE runs SET status='cancelled', errorMessage='Service restarted mid-run' WHERE status='running'`.
-  Discovered during the v0.4.0 live-progress debug session (killed
-  SyncVault.exe mid-run to redeploy, ended up with a ghost row in
-  the job's run history).
-- **FILE-POLICY-H1** (HIGH, shipped in v0.2.1) — Linux path policy
-  is effectively NOT enforced on a fresh install. Three compounding
-  bugs: (a) `getAlwaysDeniedPaths()` is Windows-only, (b)
-  `getDefaultAllowedRoots()` reads only `USERPROFILE` so returns
-  `[]` on Linux, (c) `executeSync()` falls back to `undefined` (skip
-  allowlist) when settings are unset, not to the defaults. A Linux
-  user can create a job with `source=/etc` on day one and it runs.
-  Full writeup in
-  [`planung/audit-v0.2.1/review-findings.md`](planung/audit-v0.2.1/review-findings.md).
-  **Fix before promoting the Linux build beyond beta.** Supersedes
-  and subsumes the older FILE-POLICY-L1 one-line mention.
-- **SEC-M4** — Symlink/junction bypass of `FilePathPolicy`.
-  `resolveSafePath()` is purely lexical; symlinks and NTFS junctions
-  inside allowed roots can point outside them. Combined with
-  ENGINE-B1 reverse-copy the write path makes this worse. Fix by
-  calling `fs.realpathSync()` before the allowlist check. See
-  review-findings.md.
-- **SEC-M5** — `POST /api/known-hosts` overwrites fingerprints
-  without audit log. CODE-C5 audit-logged the connect path, not the
-  API write path. Attacker with auth token can silently replace an
-  approved SFTP fingerprint. See review-findings.md.
-- ~~**ENGINE-B2**~~ — fixed in v0.2.3 (commit `bca814f`, STABILITY-H3).
-  `SyncExecutor` now receives `undoDir` from `SyncEngineService` via
-  `ServerOptions`, `backupIfExists` emits `undo-backup-created`, and
-  the service listens + persists `undo_items` rows via
-  `UndoRepository.create()` with 30-day retention. Undo page UI is
-  functional.
-- **ENGINE-B3** — `SyncExecutor.deleteAction()` ignores
-  `action.direction` (latent — no current mode emits reverse deletes,
-  but convention-only protection). See review-findings.md.
-- **ENGINE-B4** — `DiffCalculator.makeSkipAction()` returns
-  `type: 'copy'` (semantic mislabel, no current exploit but a
-  refactor landmine). See review-findings.md.
-- ~~**CI-M1**~~ — fixed in v0.2.2 (commit `1337f67`). GitHub workflow
-  YAMLs moved to `.github/workflows-disabled/` so there is no path
-  for an accidental re-enable via soft-disable flip.
-- **TEST-GAP-1..7** — Seven test-suite gaps identified in the v0.2.1
-  closing review. TEST-GAP-3 and TEST-GAP-4 are fixed in v0.2.2
-  (workflow `.strict()` negative tests + `createServer` auth-default
-  assertion). TEST-GAP-1, 2, 5, 6, 7 remain open for v0.2.4+.
-- ~~**STABILITY-H1..H4**~~ — all fixed in v0.2.3. Commits `2ef0b53`
-  (H1 AbortSignal + H4 buffer flush) and `bca814f` (H2 awaited
-  before-quit + H3 undoDir wiring). Kept in this doc as a pointer
-  to the regression guards: `sync-executor.spec.ts`
-  `AbortSignal (STABILITY-H1)` describe block +
-  `undo-backup-created event fires` tests, plus the hard rule about
-  `signal?.aborted` checks in the executor's copy + delete loops.
-- **STABILITY-M1/M2/M5 + L1/L2/L4 + TEST-GAP-1/2/5/6/7** — medium +
-  low stability concerns remaining after v0.2.3:
-  error-code propagation (M1), empty intermediate dirs (M2),
-  VSS exported but never called (M5), wallclock timestamps (L1),
-  transactional markAsFinished+logs (L2), scanner unbounded RAM (L4).
-  Fixed in v0.2.3: M3 mtime tolerance, M4 doc, M6 chokidar atomic,
-  L3 LocalFsAdapter warn, L5 awaited AI migration. Full list in
-  [`planung/audit-v0.2.1/review-findings.md`](planung/audit-v0.2.1/review-findings.md).
-- Phase 3 backlog items for v0.3.0+ (see `phase-3-backlog.md`) —
-  SEC-M1 sandbox retest, SEC-M3 Argon2id, SEC-L09 ed25519 peer
-  identity, TEST-T2 fuzzing, PERF-A1/A2 HTTP / IPC refactor
-- Mobile companion: native app (would require React Native / Flutter — out of scope)
-- Multi-computer sync: cloud relay server (local peer discovery + relay WS implemented)
+Full version history, audit headlines, completed highlights, and the
+open backlog (FILE-POLICY-H1, SEC-M4/M5, ENGINE-B3/B4, TEST-GAP-\*,
+STABILITY-M/L, Phase 3 remaining, Issue #56, orphan-running-rows) live
+in [`planung/status-and-backlog.md`](planung/status-and-backlog.md).
 
 ## Patterns worth copying (from PR #73)
 
@@ -757,6 +591,18 @@ it by key.
 percentage) budgets. When adding a new chunk via Vite `manualChunks`,
 add a budget row at the same time. Budgets grow only with a commit
 message justifying the bump.
+
+### i18n startup flow
+
+The persisted language is loaded from the service DB (`GET /api/settings`
+→ `language` key) in `main.tsx` `applySavedLanguage()` **before** React
+mounts, so the first render uses the user's chosen language. The i18n
+init in `i18n/index.ts` sets `lng: 'de'` as the compile-time default —
+the runtime override happens in `applySavedLanguage()`. If you add a new
+persisted UI preference that affects first render, follow the same
+pattern: load it in `bootstrap()` before `createRoot().render()`.
+`SettingsPage.loadSettings()` also calls `i18n.changeLanguage()` on load
+to keep the dropdown and actual i18n state in sync.
 
 ### Shared `StructuredLogger` interface
 

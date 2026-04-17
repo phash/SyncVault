@@ -31,11 +31,21 @@ export function ConfirmDialog({
   onCancel,
 }: ConfirmDialogProps): React.JSX.Element {
   const confirmRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
 
-  // Focus the confirm button on mount
+  // K4 (audit v0.4.2): for destructive prompts (variant='danger') focus the
+  // Cancel button on mount instead of Confirm. This follows WCAG 3.3.4
+  // (Error Prevention for Legal/Financial/Data): an Enter-press without
+  // reading must not delete data. Non-danger prompts keep the old
+  // "Confirm focused" default so Enter still acts as "OK" for info
+  // dialogs (single-button alerts also work unchanged).
   useEffect(() => {
-    confirmRef.current?.focus();
-  }, []);
+    if (variant === 'danger' && cancelRef.current) {
+      cancelRef.current.focus();
+    } else {
+      confirmRef.current?.focus();
+    }
+  }, [variant]);
 
   // Close on Escape
   useEffect(() => {
@@ -108,7 +118,12 @@ export function ConfirmDialog({
         </p>
         <div className="sv-confirm-dialog__actions">
           {cancelLabel && (
-            <button type="button" className="sv-btn sv-btn--ghost" onClick={onCancel}>
+            <button
+              type="button"
+              className="sv-btn sv-btn--ghost"
+              onClick={onCancel}
+              ref={cancelRef}
+            >
               {cancelLabel}
             </button>
           )}

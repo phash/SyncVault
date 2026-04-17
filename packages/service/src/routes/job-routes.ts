@@ -11,6 +11,38 @@ import {
   JobOptionsSchema,
   JobTypeSchema,
 } from '@syncvault/core';
+import { redactJobSecrets, redactJobListSecrets } from '../redact-job.js';
+
+/**
+ * B2 (audit v0.4.2): FTP/SFTP/S3/OneDrive adapters exist and are unit-tested,
+ * but the `SyncEngineService` currently hard-codes the sync-engine read/write
+ * loops to local file-system paths only. Creating a job with a non-local
+ * source or destination is therefore a "save now, fail at first run" trap.
+ *
+ * Until the adapters are wired into the sync engine (a sizable refactor
+ * touching FileScanner, DiffCalculator, SyncExecutor, and the resume /
+ * dedup paths), reject non-local jobs at the API boundary with a clear
+ * error so the UI can render a 400 next to the dropdown instead of creating
+ * a job that silently errors on every schedule tick. The same guard in the
+ * engine (`sync-engine-service.ts:625-642`) stays as a second line of
+ * defense for any row that slips through (legacy installs, direct DB edits,
+ * future refactor mistakes).
+ */
+function rejectNonLocalLocation(
+  reply: FastifyReply,
+  which: 'source' | 'destination',
+  type: string,
+): FastifyReply {
+  return reply.status(400).send({
+    error:
+      `Adapter "${type}" is not yet wired into the sync engine. ` +
+      `Only local ${which}s are currently supported. ` +
+      'Remove the adapter or change to "local" to save this job.',
+    code: 'adapter-not-wired',
+    field: which,
+    adapter: type,
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Request schemas
@@ -56,9 +88,11 @@ export default function jobRoutes(app: FastifyInstance): void {
   const syncEngine = app.syncEngine;
 
   // ── GET /jobs ─────────────────────────────────────────────────────────
+  // H1 (audit v0.4.2): source/destination credentials are scrubbed from
+  // every response. Job execution reads the unredacted copy from the DB.
   app.get('/jobs', async (_request: FastifyRequest, reply: FastifyReply) => {
     const jobs = repos.jobs.findAll();
-    return reply.send({ data: jobs });
+    return reply.send({ data: redactJobListSecrets(jobs) });
   });
 
   // ── POST /jobs ────────────────────────────────────────────────────────
@@ -73,9 +107,16 @@ export default function jobRoutes(app: FastifyInstance): void {
         });
       }
 
+      if (parsed.data.source.type !== 'local') {
+        return rejectNonLocalLocation(reply, 'source', parsed.data.source.type);
+      }
+      if (parsed.data.destination.type !== 'local') {
+        return rejectNonLocalLocation(reply, 'destination', parsed.data.destination.type);
+      }
+
       const job = repos.jobs.create(parsed.data);
       syncEngine.addJobToScheduler(job);
-      return reply.status(201).send({ data: job });
+      return reply.status(201).send({ data: redactJobSecrets(job) });
     },
   );
 
@@ -85,7 +126,7 @@ export default function jobRoutes(app: FastifyInstance): void {
     if (!job) {
       return reply.status(404).send({ error: 'Job not found' });
     }
-    return reply.send({ data: job });
+    return reply.send({ data: redactJobSecrets(job) });
   });
 
   // ── PUT /jobs/:id ─────────────────────────────────────────────────────
@@ -103,6 +144,13 @@ export default function jobRoutes(app: FastifyInstance): void {
       });
     }
 
+    if (parsed.data.source && parsed.data.source.type !== 'local') {
+      return rejectNonLocalLocation(reply, 'source', parsed.data.source.type);
+    }
+    if (parsed.data.destination && parsed.data.destination.type !== 'local') {
+      return rejectNonLocalLocation(reply, 'destination', parsed.data.destination.type);
+    }
+
     const updated = repos.jobs.update(request.params.id, parsed.data);
 
     // Re-register with scheduler
@@ -111,7 +159,7 @@ export default function jobRoutes(app: FastifyInstance): void {
       syncEngine.addJobToScheduler(updated);
     }
 
-    return reply.send({ data: updated });
+    return reply.send({ data: redactJobSecrets(updated) });
   });
 
   // ── DELETE /jobs/:id ──────────────────────────────────────────────────

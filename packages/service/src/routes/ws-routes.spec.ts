@@ -32,7 +32,17 @@ async function startListening(app: FastifyInstance): Promise<number> {
  * The buffer captures messages that arrive before any test listener is attached
  * (e.g. the initial service:status sent right on connect).
  */
-function connectWs(port: number, path = '/ws'): Promise<BufWs> {
+// SEC-C3 (v0.4.2): /ws is fail-closed. Tests that want a successful
+// connection must seed `auth_token` AND pass `?token=<value>` on the URL.
+// Fail-closed tests (missing/wrong token, missing server-side token) don't
+// need the seed but must expect a 4401 close.
+const TEST_TOKEN = 'test-auth-token-for-ws-specs';
+
+function enableAuthToken(app: FastifyInstance, token = TEST_TOKEN): void {
+  app.repos.settings.set('auth_token', token);
+}
+
+function connectWs(port: number, path = `/ws?token=${TEST_TOKEN}`): Promise<BufWs> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`) as BufWs;
     ws._msgs = [];
@@ -126,6 +136,7 @@ describe('WebSocket Routes', () => {
 
   describe('WebSocket connection lifecycle', () => {
     it('should send service:status on connect', async () => {
+      enableAuthToken(app);
       const port = await startListening(app);
       const ws = await connectWs(port);
 
@@ -139,6 +150,7 @@ describe('WebSocket Routes', () => {
     });
 
     it('should respond to ping with pong', async () => {
+      enableAuthToken(app);
       const port = await startListening(app);
       const ws = await connectWs(port);
 
@@ -152,6 +164,7 @@ describe('WebSocket Routes', () => {
     });
 
     it('should ignore invalid JSON messages without crashing', async () => {
+      enableAuthToken(app);
       const port = await startListening(app);
       const ws = await connectWs(port);
 
@@ -168,6 +181,7 @@ describe('WebSocket Routes', () => {
     });
 
     it('should broadcast job:started event to connected clients', async () => {
+      enableAuthToken(app);
       const port = await startListening(app);
       const ws = await connectWs(port);
 
@@ -185,6 +199,7 @@ describe('WebSocket Routes', () => {
     }, 10000);
 
     it('should broadcast job:progress event to connected clients', async () => {
+      enableAuthToken(app);
       const port = await startListening(app);
       const ws = await connectWs(port);
 
@@ -205,6 +220,7 @@ describe('WebSocket Routes', () => {
     }, 10000);
 
     it('should broadcast job:finished event to connected clients', async () => {
+      enableAuthToken(app);
       const port = await startListening(app);
       const ws = await connectWs(port);
 
@@ -217,6 +233,7 @@ describe('WebSocket Routes', () => {
     }, 10000);
 
     it('should broadcast job:error event to connected clients', async () => {
+      enableAuthToken(app);
       const port = await startListening(app);
       const ws = await connectWs(port);
 
@@ -233,6 +250,7 @@ describe('WebSocket Routes', () => {
     }, 10000);
 
     it('should broadcast service:status event via syncEngine', async () => {
+      enableAuthToken(app);
       const port = await startListening(app);
       const ws = await connectWs(port);
 
@@ -249,6 +267,7 @@ describe('WebSocket Routes', () => {
     }, 10000);
 
     it('should broadcast to multiple connected clients', async () => {
+      enableAuthToken(app);
       const port = await startListening(app);
       const ws1 = await connectWs(port);
       const ws2 = await connectWs(port);
@@ -267,6 +286,7 @@ describe('WebSocket Routes', () => {
     }, 10000);
 
     it('should handle client close gracefully', async () => {
+      enableAuthToken(app);
       const port = await startListening(app);
       const ws = await connectWs(port);
 
@@ -284,6 +304,7 @@ describe('WebSocket Routes', () => {
     });
 
     it('should not broadcast to closed clients (no throw)', async () => {
+      enableAuthToken(app);
       const port = await startListening(app);
       const ws = await connectWs(port);
 
@@ -297,6 +318,91 @@ describe('WebSocket Routes', () => {
       expect(() => {
         app.syncEngine.emit('job:started', { jobId: 'j1', runId: 'r1' });
       }).not.toThrow();
+    });
+  });
+
+  // ── SEC-C3 (v0.4.2): fail-closed auth ─────────────────────────────────────
+  // Before v0.4.2 the check was `if (currentToken && ...)` — if the server
+  // had no auth_token stored, the entire check was skipped and /ws accepted
+  // anyone. Mirrors the SEC-L12 v0.2.2 fix that was only applied to /relay.
+
+  describe('WebSocket auth (SEC-C3)', () => {
+    it('should close with 4401 when server has NO auth_token stored (fail-closed)', async () => {
+      // Deliberately DO NOT call enableAuthToken() — simulates DB wipe
+      // / first-boot race / future bug where settings.get returns empty.
+      app.repos.settings.set('auth_token', '');
+
+      const port = await startListening(app);
+
+      const closeCode = await new Promise<number>((resolve) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=anything`);
+        ws.on('close', (code) => resolve(code));
+        ws.on('error', () => {
+          /* ignore */
+        });
+      });
+
+      expect(closeCode).toBe(4401);
+    });
+
+    it('should close with 4401 when client token does not match server token', async () => {
+      enableAuthToken(app);
+      const port = await startListening(app);
+
+      const closeCode = await new Promise<number>((resolve) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=wrong-token`);
+        ws.on('close', (code) => resolve(code));
+        ws.on('error', () => {
+          /* ignore */
+        });
+      });
+
+      expect(closeCode).toBe(4401);
+    });
+
+    it('should close with 4401 when no token at all is provided', async () => {
+      enableAuthToken(app);
+      const port = await startListening(app);
+
+      const closeCode = await new Promise<number>((resolve) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+        ws.on('close', (code) => resolve(code));
+        ws.on('error', () => {
+          /* ignore */
+        });
+      });
+
+      expect(closeCode).toBe(4401);
+    });
+
+    it('should close with 4401 when client token has different length than server token', async () => {
+      // Guards the `provided.length !== actual.length` early-out before
+      // timingSafeEqual (which throws on unequal lengths).
+      enableAuthToken(app, 'long-server-token-64chars');
+      const port = await startListening(app);
+
+      const closeCode = await new Promise<number>((resolve) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=short`);
+        ws.on('close', (code) => resolve(code));
+        ws.on('error', () => {
+          /* ignore */
+        });
+      });
+
+      expect(closeCode).toBe(4401);
+    });
+
+    it('should accept the connection when token matches server token', async () => {
+      enableAuthToken(app);
+      const port = await startListening(app);
+      const ws = await connectWs(port); // default path uses ?token=TEST_TOKEN
+
+      const msg = await waitForMessage<{
+        type: string;
+        payload: { running: boolean };
+      }>(ws, 'service:status');
+      expect(msg.type).toBe('service:status');
+      expect(msg.payload.running).toBe(true);
     });
   });
 });

@@ -27,12 +27,12 @@ describe('WorkflowWizard', () => {
     expect(container.innerHTML).toBe('');
   });
 
+  // B4 (audit v0.4.2): `templateSync` and `templateEncrypted` removed —
+  // they referenced stub action nodes that did nothing at runtime.
   it('renders template cards when open', () => {
     render(<WorkflowWizard open={true} onClose={noop} onSave={noop} onOpenEditor={noop} />);
     expect(screen.getByText('wizard.templateBackup')).toBeInTheDocument();
-    expect(screen.getByText('wizard.templateSync')).toBeInTheDocument();
     expect(screen.getByText('wizard.templatePhoto')).toBeInTheDocument();
-    expect(screen.getByText('wizard.templateEncrypted')).toBeInTheDocument();
     expect(screen.getByText('wizard.templateBlank')).toBeInTheDocument();
   });
 

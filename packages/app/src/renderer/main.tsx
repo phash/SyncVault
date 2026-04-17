@@ -2,8 +2,34 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App.js';
 import { NavigationProvider } from './context/NavigationContext.js';
-import './i18n/index.js';
+import i18n, { SUPPORTED_LANGUAGES } from './i18n/index.js';
+import type { SupportedLanguage } from './i18n/index.js';
 import './styles/global.css';
+
+/** Load the persisted language from the service DB and apply it to i18n. */
+async function applySavedLanguage(): Promise<void> {
+  try {
+    const token = (await window.syncvault?.service?.getAuthToken?.()) ?? '';
+    const headers: Record<string, string> = {};
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const res = await fetch('http://localhost:7432/api/settings', { headers });
+    if (!res.ok) return;
+    const json = (await res.json()) as Record<string, unknown>;
+    const settings = (json && typeof json === 'object' && 'data' in json ? json.data : json) as
+      | Record<string, string>
+      | undefined;
+    const lang = settings?.['language'];
+    if (
+      lang &&
+      (SUPPORTED_LANGUAGES as readonly string[]).includes(lang) &&
+      lang !== i18n.language
+    ) {
+      await i18n.changeLanguage(lang as SupportedLanguage);
+    }
+  } catch {
+    // Fail silently — default language (de) is fine as fallback
+  }
+}
 
 async function bootstrap(): Promise<void> {
   // Wait for the embedded service to be ready before mounting the React app.
@@ -38,6 +64,10 @@ async function bootstrap(): Promise<void> {
     console.error('Service readiness check failed:', err);
     // Continue anyway — the WS reconnect loop will handle late-starting services
   }
+
+  // Apply persisted language before React mounts so the first render is in
+  // the user's chosen language (not always the default 'de').
+  await applySavedLanguage();
 
   const container = document.getElementById('root');
   if (!container) throw new Error('Root element not found');

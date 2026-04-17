@@ -4,7 +4,19 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { tmpdir } from 'node:os';
 import { createTestServer, makeJobPayload } from '../test-helpers.js';
+
+async function mkTmpDir(label: string): Promise<string> {
+  const dir = path.join(
+    tmpdir(),
+    `sv-undo-${label}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+  );
+  await fs.mkdir(dir, { recursive: true });
+  return dir;
+}
 
 describe('Run Routes', () => {
   let app: FastifyInstance;
@@ -254,36 +266,149 @@ describe('Run Routes', () => {
       expect(body.error).toContain('expired');
     });
 
-    it('should restore and return 200 for a valid (non-expired) undo item', async () => {
-      // Need a real run for the FK constraint
-      const jobRes = await app.inject({
-        method: 'POST',
-        url: '/api/jobs',
-        payload: makeJobPayload(),
+    // B1 (v0.4.2): restore must actually restore the file, not just delete
+    // the DB row. Tests below exercise the real filesystem.
+    describe('actual file restore (B1)', () => {
+      async function createUndoItem(
+        action: 'overwrite' | 'delete',
+        originalPath: string,
+        backupPath: string,
+      ): Promise<{ id: string }> {
+        const jobRes = await app.inject({
+          method: 'POST',
+          url: '/api/jobs',
+          payload: makeJobPayload(),
+        });
+        const job = jobRes.json<{ data: { id: string } }>().data;
+        const run = app.repos.runs.create({ jobId: job.id });
+
+        return app.repos.undo.create({
+          runId: run.id,
+          originalPath,
+          backupPath,
+          action,
+          size: 100,
+          expiresAt: Date.now() + 60_000,
+        });
+      }
+
+      it('should physically restore the file for a "delete" undo (file was removed)', async () => {
+        const work = await mkTmpDir('delete');
+        const originalPath = path.join(work, 'orig', 'doc.txt');
+        const backupPath = path.join(work, 'trash', 'doc.txt');
+        await fs.mkdir(path.dirname(backupPath), { recursive: true });
+        await fs.writeFile(backupPath, 'original content');
+
+        const item = await createUndoItem('delete', originalPath, backupPath);
+
+        const res = await app.inject({
+          method: 'POST',
+          url: `/api/undo/${item.id}/restore`,
+        });
+
+        expect(res.statusCode).toBe(200);
+        const restored = await fs.readFile(originalPath, 'utf8');
+        expect(restored).toBe('original content');
+        await expect(fs.access(backupPath)).rejects.toThrow();
+        expect(app.repos.undo.findById(item.id)).toBeNull();
+
+        await fs.rm(work, { recursive: true, force: true });
       });
-      const job = jobRes.json<{ data: { id: string } }>().data;
-      const run = app.repos.runs.create({ jobId: job.id });
 
-      const item = app.repos.undo.create({
-        runId: run.id,
-        originalPath: '/orig/valid.txt',
-        backupPath: '/backup/valid.txt',
-        action: 'delete',
-        size: 50,
-        expiresAt: Date.now() + 60_000, // expires in 60s
+      it('should physically restore the file for an "overwrite" undo (replacing the newer version)', async () => {
+        const work = await mkTmpDir('overwrite');
+        const originalPath = path.join(work, 'orig', 'doc.txt');
+        const backupPath = path.join(work, 'trash', 'doc.txt');
+        await fs.mkdir(path.dirname(originalPath), { recursive: true });
+        await fs.writeFile(originalPath, 'NEW content (to be rolled back)');
+        await fs.mkdir(path.dirname(backupPath), { recursive: true });
+        await fs.writeFile(backupPath, 'OLD content');
+
+        const item = await createUndoItem('overwrite', originalPath, backupPath);
+
+        const res = await app.inject({
+          method: 'POST',
+          url: `/api/undo/${item.id}/restore`,
+        });
+
+        expect(res.statusCode).toBe(200);
+        const restored = await fs.readFile(originalPath, 'utf8');
+        expect(restored).toBe('OLD content');
+
+        await fs.rm(work, { recursive: true, force: true });
       });
 
-      const res = await app.inject({
-        method: 'POST',
-        url: `/api/undo/${item.id}/restore`,
+      it('should recreate the parent directory if it was also deleted', async () => {
+        const work = await mkTmpDir('parentmkdir');
+        const originalPath = path.join(work, 'orig', 'nested', 'deep', 'doc.txt');
+        const backupPath = path.join(work, 'trash', 'doc.txt');
+        await fs.mkdir(path.dirname(backupPath), { recursive: true });
+        await fs.writeFile(backupPath, 'content');
+        // Deliberately do NOT create path.dirname(originalPath)
+
+        const item = await createUndoItem('delete', originalPath, backupPath);
+
+        const res = await app.inject({
+          method: 'POST',
+          url: `/api/undo/${item.id}/restore`,
+        });
+
+        expect(res.statusCode).toBe(200);
+        const restored = await fs.readFile(originalPath, 'utf8');
+        expect(restored).toBe('content');
+
+        await fs.rm(work, { recursive: true, force: true });
       });
 
-      expect(res.statusCode).toBe(200);
-      const body = res.json<{ data: { restored: boolean } }>();
-      expect(body.data.restored).toBe(true);
+      it('should return 410 and drop the DB row when the backup file is gone', async () => {
+        const work = await mkTmpDir('nobackup');
+        const originalPath = path.join(work, 'orig', 'doc.txt');
+        const backupPath = path.join(work, 'trash', 'vanished.txt');
+        // Deliberately do NOT create backupPath.
 
-      // Item should be deleted after restore
-      expect(app.repos.undo.findById(item.id)).toBeNull();
+        const item = await createUndoItem('delete', originalPath, backupPath);
+
+        const res = await app.inject({
+          method: 'POST',
+          url: `/api/undo/${item.id}/restore`,
+        });
+
+        expect(res.statusCode).toBe(410);
+        const body = res.json<{ error: string }>();
+        expect(body.error).toContain('no longer exists');
+        // Row should be dropped so the UI stops showing a ghost entry.
+        expect(app.repos.undo.findById(item.id)).toBeNull();
+
+        await fs.rm(work, { recursive: true, force: true });
+      });
+
+      it('should return 403 when paths fall outside the allowlist (policy enforcement)', async () => {
+        // Shrink the allowlist so tmp is NOT covered.
+        app.repos.settings.set(
+          'file_path_allowed_roots',
+          JSON.stringify([path.join(tmpdir(), 'sv-allowed-only-for-test')]),
+        );
+
+        const work = await mkTmpDir('policy');
+        const originalPath = path.join(work, 'orig.txt');
+        const backupPath = path.join(work, 'trash.txt');
+        await fs.writeFile(backupPath, 'content');
+
+        const item = await createUndoItem('delete', originalPath, backupPath);
+
+        const res = await app.inject({
+          method: 'POST',
+          url: `/api/undo/${item.id}/restore`,
+        });
+
+        expect(res.statusCode).toBe(403);
+        // Backup file should still be there — we did not touch the FS.
+        await expect(fs.access(backupPath)).resolves.not.toThrow();
+        // DB row must stay so the user can fix their allowlist and retry.
+        expect(app.repos.undo.findById(item.id)).not.toBeNull();
+
+        await fs.rm(work, { recursive: true, force: true });
+      });
     });
   });
 });

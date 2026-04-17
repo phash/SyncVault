@@ -11,19 +11,19 @@ export type NodeCategory = 'source' | 'action' | 'destination';
 /** Available source types (maps to Location.type). */
 export type SourceType = 'local' | 'ftp' | 'sftp';
 
-/** Available action types (intermediate pipeline steps). */
+/** Available action types (intermediate pipeline steps).
+ *
+ * B4 (audit v0.4.2) removed `encrypt`, `version-backup`, `compare-action`,
+ * `email-action` — their executor stubs did nothing but the UI presented
+ * them as working. See workflow-types.ts for the core-level rationale. */
 export type ActionType =
   | 'filter'
-  | 'encrypt'
-  | 'version-backup'
   | 'copy-action'
   | 'move-action'
   | 'delete-action'
   | 'delete-condition-action'
   | 'pack-action'
-  | 'compare-action'
-  | 'wait-action'
-  | 'email-action';
+  | 'wait-action';
 
 /** Condition on a pipeline edge. */
 export type EdgeCondition = 'always' | 'on-success' | 'on-failure';

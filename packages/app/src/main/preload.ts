@@ -32,6 +32,11 @@ contextBridge.exposeInMainWorld('syncvault', {
     getAuthToken: (): Promise<string | null> => ipcRenderer.invoke('service:authToken'),
     waitReady: (): Promise<{ success: boolean; error?: string }> =>
       ipcRenderer.invoke('service:waitReady'),
+    /**
+     * K2 (audit v0.4.2): relaunches the whole app, which re-runs the embedded
+     * service startup path. The Settings page exposes this as "Restart service".
+     */
+    restart: (): Promise<void> => ipcRenderer.invoke('service:restart'),
   },
 
   // Update management

@@ -9,6 +9,7 @@ import { CompareViewPage } from './pages/CompareViewPage.js';
 import { UndoPage } from './pages/UndoPage.js';
 import { PhotoSyncPage } from './pages/PhotoSyncPage.js';
 import { UpdatePage } from './pages/UpdatePage.js';
+import { HelpPage } from './pages/HelpPage.js';
 import { PageSkeleton } from './components/PageSkeleton.js';
 
 // Lazy-loaded pages — heavy dependencies only fetched when the user navigates there.
@@ -30,6 +31,11 @@ export function App(): React.JSX.Element {
       {currentPage === 'undo' && <UndoPage />}
       {currentPage === 'photo-sync' && <PhotoSyncPage />}
       {currentPage === 'update' && <UpdatePage />}
+      {/* K1 (audit v0.4.2): HelpPage was orphaned — NavigationContext's
+          Page union did not include 'help', there was no App-level render
+          case, and neither sidebar nor titlebar exposed a link. Fixed here
+          along with the Page-union + sidebar entry. */}
+      {currentPage === 'help' && <HelpPage />}
       <Suspense fallback={<PageSkeleton />}>
         {currentPage === 'job-editor' && <PipelineEditorPage />}
       </Suspense>

@@ -514,6 +514,10 @@ function Step2SourceDest({
             {/* Location type selector */}
             <div className="sv-form-group">
               {/* TODO: replace with <Select> from design system */}
+              {/* B2 (audit v0.4.2): FTP/SFTP options hidden — the adapters
+                   exist but are not yet wired into the sync engine. The
+                   service also rejects non-local jobs with a 400 to close
+                   the save-then-fail-at-run trap. */}
               <select
                 className="sv-select"
                 value={loc.type}
@@ -523,8 +527,11 @@ function Step2SourceDest({
                 aria-label={`${t(`jobEditor.step2.${target}`)} type`}
               >
                 <option value="local">{t('jobEditor.step2.local')}</option>
-                <option value="ftp">{t('jobEditor.step2.ftp')}</option>
-                <option value="sftp">{t('jobEditor.step2.sftp')}</option>
+                {/* Legacy jobs that already have a non-local type still show
+                    it here (to avoid a ghost "local" selection that hides
+                    the real config), but new jobs can only pick local. */}
+                {loc.type === 'ftp' && <option value="ftp">{t('jobEditor.step2.ftp')}</option>}
+                {loc.type === 'sftp' && <option value="sftp">{t('jobEditor.step2.sftp')}</option>}
               </select>
             </div>
 

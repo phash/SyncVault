@@ -2,6 +2,7 @@
 // SyncVault — WebSocket Routes
 // ---------------------------------------------------------------------------
 
+import { timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { WebSocket } from 'ws';
 
@@ -88,12 +89,26 @@ export default function wsRoutes(app: FastifyInstance): void {
   // Auth: WebSocket connections cannot pass custom headers easily, so we
   // accept the auth token via the `?token=` query parameter. The token is
   // validated against the same value used by the REST API bearer auth.
+  //
+  // SEC-C3 (v0.4.2): fail closed on missing server token. The old check
+  // was `if (currentToken && ...)` — if `settings.get('auth_token')`
+  // ever returned `null`/`undefined` (test DB wipe, future bug, race on
+  // first boot), the entire check was skipped and /ws accepted anyone.
+  // Same pattern as /relay's SEC-L12 v0.2.2 fix. timingSafeEqual matches
+  // the REST auth plugin so token comparison is constant-time.
   app.get('/ws', { websocket: true }, (socket: WebSocket, request) => {
     const url = new URL(request.url ?? '/', 'http://localhost');
     const token = url.searchParams.get('token');
     const currentToken = app.repos.settings.get('auth_token');
 
-    if (currentToken && (!token || token !== currentToken)) {
+    if (!currentToken) {
+      socket.close(4401, 'Server not ready');
+      return;
+    }
+
+    const provided = Buffer.from(token ?? '', 'utf8');
+    const actual = Buffer.from(currentToken, 'utf8');
+    if (provided.length !== actual.length || !timingSafeEqual(provided, actual)) {
       socket.close(4401, 'Unauthorized');
       return;
     }

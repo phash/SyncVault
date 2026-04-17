@@ -15,7 +15,8 @@ export type Page =
   | 'compare-view'
   | 'undo'
   | 'photo-sync'
-  | 'update';
+  | 'update'
+  | 'help';
 
 /** Navigation context shape. */
 export interface NavigationContextValue {

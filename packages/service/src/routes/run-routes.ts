@@ -2,7 +2,10 @@
 // SyncVault — Run & Log Routes
 // ---------------------------------------------------------------------------
 
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import { resolveAllowedRootsForSync, resolveSafePath } from '@syncvault/core';
 
 // ---------------------------------------------------------------------------
 // Param/Query interfaces
@@ -158,8 +161,74 @@ export default function runRoutes(app: FastifyInstance): void {
         return reply.status(410).send({ error: 'Undo item has expired' });
       }
 
-      // In a real implementation, we would restore the backup file.
-      // For now, we mark the undo item as consumed by deleting it.
+      // SEC (review B1): validate both paths against the path policy before
+      // touching the filesystem. An attacker who edits the DB directly
+      // (or a corrupted undo row) should not be able to trick the restore
+      // path into writing outside the allowlist.
+      const allowedRoots = resolveAllowedRootsForSync(
+        repos.settings.get('file_path_allowed_roots'),
+      );
+      try {
+        resolveSafePath(item.originalPath, { allowedRoots });
+        resolveSafePath(item.backupPath, { allowedRoots });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Path not allowed';
+        app.log.error({ err, item }, 'Undo restore path policy violation');
+        return reply.status(403).send({ error: msg });
+      }
+
+      // Verify the backup file still exists. If it was manually deleted (or
+      // retention cleanup already reclaimed it) there is nothing to restore —
+      // drop the stale DB row so the UI is consistent and return 410.
+      try {
+        await fs.access(item.backupPath);
+      } catch {
+        repos.undo.delete(item.id);
+        return reply.status(410).send({ error: 'Backup file no longer exists' });
+      }
+
+      // Make sure the parent directory of originalPath exists. The original
+      // file may have been inside a directory that was itself deleted since.
+      try {
+        await fs.mkdir(path.dirname(item.originalPath), { recursive: true });
+      } catch (err) {
+        app.log.error({ err, item }, 'Undo restore: mkdir parent failed');
+        return reply.status(500).send({
+          error: 'Restore failed',
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      }
+
+      // Rename the backup back over the original path. Cross-device rename
+      // fails with EXDEV on POSIX / `EXDEV`-like on Windows when trash lives
+      // on a different volume than the source — fall back to copy + unlink.
+      try {
+        await fs.rename(item.backupPath, item.originalPath);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === 'EXDEV') {
+          try {
+            await fs.copyFile(item.backupPath, item.originalPath);
+            await fs.unlink(item.backupPath);
+          } catch (copyErr) {
+            app.log.error({ err: copyErr, item }, 'Undo restore: cross-device copy failed');
+            return reply.status(500).send({
+              error: 'Restore failed',
+              detail: copyErr instanceof Error ? copyErr.message : String(copyErr),
+            });
+          }
+        } else {
+          app.log.error({ err, item }, 'Undo restore: rename failed');
+          return reply.status(500).send({
+            error: 'Restore failed',
+            detail: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      // Only delete the DB row AFTER the filesystem operation succeeded —
+      // otherwise a mid-operation crash would leave the file in the trash
+      // with no record of where it belonged.
       repos.undo.delete(item.id);
 
       return reply.send({ data: { restored: true, item } });

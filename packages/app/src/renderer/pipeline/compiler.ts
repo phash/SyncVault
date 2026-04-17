@@ -194,7 +194,11 @@ export function compilePipeline(
   let destination: Location = { type: 'local', path: '' };
   const filters: FileFilter = {};
   const jobType: JobType = JobType.Backup;
-  let versionBackup = false;
+  // B4 (audit v0.4.2): versionBackup is a JobOption-level flag; the pipeline
+  // editor no longer has a dedicated node that toggles it. Existing jobs that
+  // have versionBackup=true in the DB still work — the sync engine reads it
+  // directly from JobOptions.
+  const versionBackup = false;
 
   for (const node of ordered) {
     const { category, nodeType, config } = node.data;
@@ -226,10 +230,10 @@ export function compilePipeline(
         if (config['includeHidden']) {
           filters.includeHidden = true;
         }
-      } else if (nodeType === 'version-backup') {
-        versionBackup = true;
       }
-      // encrypt is handled at backup level, no special mapping needed
+      // B4 (audit v0.4.2): `version-backup`, `encrypt` branches removed —
+      // those node types no longer exist in the registry; the Job-level
+      // versionBackup JobOption covers the real use case.
     }
   }
 
@@ -400,31 +404,9 @@ export function decompilePipeline(job: Job): {
     lastId = filterId;
   }
 
-  // Create version-backup action node if enabled
-  if (job.options.versionBackup) {
-    const vbId = `node-${nodeIndex++}`;
-    nodes.push({
-      id: vbId,
-      type: 'pipelineNode',
-      position: { x: NODE_START_X + NODE_SPACING_X * nodes.length, y: NODE_Y },
-      data: {
-        category: 'action',
-        nodeType: 'version-backup',
-        label: 'pipeline.nodes.versionBackup',
-        icon: 'layers',
-        config: {},
-        isConfigured: true,
-      },
-    });
-    edges.push({
-      id: `edge-${lastId}-${vbId}`,
-      source: lastId,
-      target: vbId,
-      type: 'pipelineEdge',
-      data: { condition: 'always' },
-    });
-    lastId = vbId;
-  }
+  // B4 (audit v0.4.2): the version-backup pipeline node used to be emitted
+  // when `job.options.versionBackup === true`. That node type has been
+  // removed — the JobOption is still honoured by the sync engine directly.
 
   // Create destination node
   const destNodeType = `${job.destination.type}-dest`;
@@ -482,12 +464,8 @@ function mapStepTypeToNodeType(stepType: string, config: Record<string, unknown>
       return 'delete-condition-action';
     case 'pack':
       return 'pack-action';
-    case 'compare':
-      return 'compare-action';
     case 'wait':
       return 'wait-action';
-    case 'email':
-      return 'email-action';
     case 'filter':
       return 'filter';
     case 'destination': {
@@ -658,16 +636,12 @@ function mapNodeTypeToStepType(nodeType: string): string {
     'ftp-source': 'source',
     'sftp-source': 'source',
     filter: 'filter',
-    encrypt: 'encrypt',
-    'version-backup': 'version-backup',
     'copy-action': 'copy',
     'move-action': 'move',
     'delete-action': 'delete',
     'delete-condition-action': 'delete-condition',
     'pack-action': 'pack',
-    'compare-action': 'compare',
     'wait-action': 'wait',
-    'email-action': 'email',
     'local-dest': 'destination',
     'ftp-dest': 'destination',
     'sftp-dest': 'destination',

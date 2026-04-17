@@ -25,6 +25,7 @@ const CHANNELS = [
   'service:status',
   'service:authToken',
   'service:waitReady',
+  'service:restart',
   'app:version',
   'app:getDocsPath',
   'app:openDocs',
@@ -88,6 +89,16 @@ export function registerIpcHandlers(
 
   ipcMain.handle('service:waitReady', async () => {
     return waitForService();
+  });
+
+  // K2 (audit v0.4.2): relaunch the app. The embedded Fastify service
+  // lives inside the Electron main process, so "restart service" without
+  // closing the window is a no-op. Relaunching the app is the honest
+  // implementation: it re-triggers startEmbeddedService on the fresh
+  // process, which also recovers from a failed initial start.
+  ipcMain.handle('service:restart', () => {
+    app.relaunch();
+    app.exit(0);
   });
 
   ipcMain.handle('app:version', () => {

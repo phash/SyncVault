@@ -16,6 +16,7 @@ import { randomUUID } from 'crypto';
 import { hostname } from 'os';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { SERVICE_VERSION } from '../index.js';
+import { redactJobListSecrets } from '../redact-job.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -146,7 +147,13 @@ export default function peerRoutes(app: FastifyInstance): void {
   });
 
   // ── GET /api/peers/self/export ──────────────────────────────────────────
-  // Returns all local jobs as a portable export (for peer import)
+  // Returns all local jobs as a portable export (for peer import).
+  // H1 (audit v0.4.2): peer export scrubs source/destination credentials.
+  // The transport is plain HTTP on the local network — shipping raw FTP/SFTP
+  // passwords across it is the worst-case instance of the H1 finding.
+  // A future signed-pairing / encrypted-channel flow (SEC-L09 backlog)
+  // could reintroduce credentials as an explicit opt-in; until then, exports
+  // describe WHAT to sync, not HOW to authenticate at the remote.
   app.get('/peers/self/export', async (_request: FastifyRequest, reply: FastifyReply) => {
     const jobs = app.repos.jobs.findAll();
     return reply.send({
@@ -154,7 +161,7 @@ export default function peerRoutes(app: FastifyInstance): void {
         version: SERVICE_VERSION,
         exportedAt: Date.now(),
         sourceHostname: hostname(),
-        jobs,
+        jobs: redactJobListSecrets(jobs),
       },
     });
   });

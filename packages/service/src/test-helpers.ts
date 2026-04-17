@@ -51,12 +51,20 @@ function applyTestAllowlist(app: FastifyInstance): void {
 
 /**
  * Creates a test server with in-memory DB and auth disabled.
+ *
+ * C1/C2 (audit v0.4.2): default to `enableCompanion: true, enableRelay: true`
+ * for tests so the existing companion/mobile/relay specs continue to reach
+ * their routes without each test file having to flip the flag. Specs that
+ * want to assert "not mounted when flag is off" should call
+ * `createTestServerWithoutOptionalRoutes()` instead.
  */
 export async function createTestServer(): Promise<FastifyInstance> {
   const app = await createServer({
     dbPath: ':memory:',
     logger: false,
     enableAuth: false,
+    enableCompanion: true,
+    enableRelay: true,
   });
 
   await app.ready();
@@ -72,6 +80,27 @@ export async function createAuthTestServer(): Promise<FastifyInstance> {
     dbPath: ':memory:',
     logger: false,
     enableAuth: true,
+    enableCompanion: true,
+    enableRelay: true,
+  });
+
+  await app.ready();
+  applyTestAllowlist(app);
+  return app;
+}
+
+/**
+ * C1/C2 (audit v0.4.2): a test server with companion + relay explicitly
+ * disabled, for regression tests that assert those endpoints are not mounted
+ * when the respective flags are off.
+ */
+export async function createTestServerWithoutOptionalRoutes(): Promise<FastifyInstance> {
+  const app = await createServer({
+    dbPath: ':memory:',
+    logger: false,
+    enableAuth: false,
+    enableCompanion: false,
+    enableRelay: false,
   });
 
   await app.ready();

@@ -97,6 +97,23 @@ export interface ServerOptions {
    * packages in packaged builds.
    */
   enableDocs?: boolean;
+  /**
+   * C1 (audit v0.4.2): gate the Companion PWA behind an explicit opt-in.
+   * The companion HTML currently ships without auth while its fetch targets
+   * (`/api/mobile/*`) do require auth — which means the page is either
+   * silently broken in production or a DNS-rebinding-friendly open door
+   * depending on how a future fix lands. Until the signed-pairing flow
+   * (SEC-L09 backlog) ships, the feature must be opt-in. Default: false.
+   */
+  enableCompanion?: boolean;
+  /**
+   * C2 (audit v0.4.2): gate the relay WebSocket behind an explicit opt-in.
+   * The current relay protocol trusts client-supplied `peerId` with no
+   * identity binding, which allows a peer-impersonation attack by anyone
+   * who has the service bearer token. Until ed25519 peer identities land
+   * (SEC-L09 backlog), the relay must be opt-in. Default: false.
+   */
+  enableRelay?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -221,25 +238,38 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     await app.register(authPlugin);
   }
 
+  // C1/C2 (audit v0.4.2): companion + relay default OFF. See ServerOptions
+  // doc blocks above. Callers that genuinely need them (explicit user
+  // opt-in, an internal staging environment, etc.) pass `true`.
+  const enableCompanion = options?.enableCompanion === true;
+  const enableRelay = options?.enableRelay === true;
+
   // Register routes in parallel — order within this batch is not significant
   // (auth plugin is already registered above, so all hooks are in place).
-  await Promise.all([
+  const registrations: Array<Promise<unknown>> = [
     app.register(jobRoutes, { prefix: '/api' }),
     app.register(runRoutes, { prefix: '/api' }),
     app.register(settingsRoutes, { prefix: '/api' }),
     app.register(emailRoutes, { prefix: '/api' }),
     app.register(verificationRoutes, { prefix: '/api' }),
-    app.register(mobileRoutes, { prefix: '/api' }),
     app.register(photoRoutes, { prefix: '/api' }),
-    app.register(companionRoutes),
     app.register(peerRoutes, { prefix: '/api' }),
-    app.register(relayRoutes),
     app.register(wsRoutes),
     app.register(workflowRoutes, { prefix: '/api' }),
     app.register(aiRoutes, { prefix: '/api' }),
     app.register(pathPolicyRoutes, { prefix: '/api' }),
     app.register(knownHostsRoutes, { prefix: '/api' }),
-  ]);
+  ];
+  if (enableCompanion) {
+    registrations.push(
+      app.register(companionRoutes),
+      app.register(mobileRoutes, { prefix: '/api' }),
+    );
+  }
+  if (enableRelay) {
+    registrations.push(app.register(relayRoutes));
+  }
+  await Promise.all(registrations);
 
   // Health check endpoint
   app.get('/health', () => {

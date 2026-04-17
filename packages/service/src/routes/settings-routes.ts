@@ -19,16 +19,20 @@ const SENSITIVE_KEYS = new Set([
   'ai_custom_key',
 ]);
 
-// Keys that must be set via their dedicated endpoint.  The generic PUT /settings
+// Keys that must be set via their dedicated endpoint. The generic PUT /settings
 // cannot be used for these because the dedicated routes apply strict validation
-// (e.g. path normalization, keytar storage) that the generic handler skips.
-const FORBIDDEN_GENERIC_SETTINGS_KEYS = new Set([
-  'auth_token', // already rejected below, but explicit is safer
+// (e.g. path normalization, keytar storage, SMTP verification) that the
+// generic handler skips.
+//
+// H2 (audit v0.4.2): derive from SENSITIVE_KEYS so that adding a new sensitive
+// key automatically closes the generic back-door. The previous hand-maintained
+// list forgot `smtp_pass` and `ai_mistral_key`, allowing a caller to
+// `PUT /api/settings { ai_mistral_key: "sk-..." }` which bypassed the keytar
+// migration and left the raw key in SQLite while `PATCH /api/ai/settings`
+// still reported the provider as unconfigured.
+const FORBIDDEN_GENERIC_SETTINGS_KEYS = new Set<string>([
+  ...SENSITIVE_KEYS,
   'file_path_allowed_roots', // PUT /api/settings/allowed-roots (path-policy-routes)
-  'ai_anthropic_key', // PATCH /api/ai/settings
-  'ai_openai_key',
-  'ai_gemini_key',
-  'ai_custom_key',
 ]);
 
 const UpdateSettingsBodySchema = z.record(z.string(), z.string());

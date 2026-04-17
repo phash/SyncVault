@@ -1,8 +1,15 @@
 // ---------------------------------------------------------------------------
-// SyncVault — AI Job Creator Chat Panel (Premium — Local Bot)
+// SyncVault — AI Job Assistant Chat Panel (Premium)
 // ---------------------------------------------------------------------------
-// Floating panel for creating backup jobs via local AI conversation.
-// Requires a one-time license key + configured GGUF model (llama.cpp).
+// Floating Q&A panel that helps users plan backup jobs via AI conversation.
+// The panel does NOT create jobs automatically — it answers questions about
+// SyncVault features, suggests job shapes, and leaves final creation to the
+// user in the job editor. A future "auto-create" flow (Claude tool-use
+// structured output → POST /jobs with user confirmation) is tracked as a
+// follow-up to the v0.4.2 audit (finding B3).
+//
+// Requires a valid license key + either cloud (Anthropic) or local (Ollama)
+// backend configured in settings.
 // ---------------------------------------------------------------------------
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';

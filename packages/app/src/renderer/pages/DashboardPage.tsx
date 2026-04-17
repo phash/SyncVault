@@ -38,24 +38,27 @@ function formatBytes(bytes: number): string {
   return `${val.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
-function statusLabel(status: RunStatus): { text: string; className: string } {
+// K3 (audit v0.4.2): previously returned hardcoded English strings, so
+// the activity feed ignored the user's language. Now returns the i18n key
+// and the caller applies `t(...)`.
+function statusLabel(status: RunStatus): { labelKey: string; className: string } {
   switch (status) {
     case RunStatus.Running:
-      return { text: 'Running', className: 'sv-activity-feed__status--running' };
+      return { labelKey: 'jobs.running', className: 'sv-activity-feed__status--running' };
     case RunStatus.Success:
-      return { text: 'Success', className: 'sv-activity-feed__status--success' };
+      return { labelKey: 'jobs.success', className: 'sv-activity-feed__status--success' };
     case RunStatus.Warning:
-      return { text: 'Warning', className: 'sv-activity-feed__status--warning' };
+      return { labelKey: 'jobs.warning', className: 'sv-activity-feed__status--warning' };
     case RunStatus.Error:
-      return { text: 'Error', className: 'sv-activity-feed__status--error' };
+      return { labelKey: 'jobs.error', className: 'sv-activity-feed__status--error' };
     case RunStatus.Cancelled:
-      return { text: 'Cancelled', className: 'sv-activity-feed__status--cancelled' };
+      return { labelKey: 'jobs.cancelled', className: 'sv-activity-feed__status--cancelled' };
     case RunStatus.Skipped:
-      return { text: 'Skipped', className: 'sv-activity-feed__status--skipped' };
+      return { labelKey: 'jobs.skipped', className: 'sv-activity-feed__status--skipped' };
     case RunStatus.Paused:
-      return { text: 'Paused', className: 'sv-activity-feed__status--paused' };
+      return { labelKey: 'jobs.paused', className: 'sv-activity-feed__status--paused' };
     default:
-      return { text: status, className: '' };
+      return { labelKey: 'common.unknown', className: '' };
   }
 }
 
@@ -527,7 +530,8 @@ export function DashboardPage(): React.JSX.Element {
             <ul className="sv-activity-feed" aria-label={t('dashboard.recentActivity')}>
               {runs.map((run) => {
                 const job = jobs.find((j) => j.id === run.jobId);
-                const { text, className } = statusLabel(run.status);
+                const { labelKey, className } = statusLabel(run.status);
+                const text = t(labelKey);
                 return (
                   /* eslint-disable jsx-a11y/no-noninteractive-element-to-interactive-role */
                   <li

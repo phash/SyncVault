@@ -2,8 +2,10 @@ import { describe, it, expect } from 'vitest';
 import { WORKFLOW_TEMPLATES } from './templates.js';
 
 describe('WORKFLOW_TEMPLATES', () => {
-  it('has at least 5 templates', () => {
-    expect(WORKFLOW_TEMPLATES.length).toBeGreaterThanOrEqual(5);
+  // B4 (audit v0.4.2): reduced from 5 to 3 after removing `two-way-sync`
+  // and `encrypted-backup` templates (they referenced stub step types).
+  it('has at least 3 templates', () => {
+    expect(WORKFLOW_TEMPLATES.length).toBeGreaterThanOrEqual(3);
   });
 
   it('all templates have valid i18n keys', () => {

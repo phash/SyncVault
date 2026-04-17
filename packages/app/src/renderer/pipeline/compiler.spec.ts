@@ -130,18 +130,10 @@ describe('compilePipeline', () => {
     expect(result.filters.includeHidden).toBe(true);
   });
 
-  it('enables version backup when version-backup action is present', () => {
-    const nodes = [
-      makeNode('s1', 'source', 'local-source', { path: 'C:\\Source' }),
-      makeNode('v1', 'action', 'version-backup'),
-      makeNode('d1', 'destination', 'local-dest', { path: 'D:\\Backup' }),
-    ];
-    const edges = [makeEdge('s1', 'v1'), makeEdge('v1', 'd1')];
-
-    const result = compilePipeline(nodes, edges, baseMeta);
-
-    expect(result.options.versionBackup).toBe(true);
-  });
+  // B4 (audit v0.4.2): the `version-backup` action node was removed —
+  // the corresponding executor branch was a pass-through stub. The
+  // Job-level `options.versionBackup` flag is still honoured directly
+  // by the sync engine (no longer via a pipeline node).
 
   it('defaults to manual trigger when no triggers provided', () => {
     const nodes = [
@@ -241,7 +233,10 @@ describe('decompilePipeline', () => {
     expect(edges.length).toBe(3);
   });
 
-  it('creates version-backup node when option enabled', () => {
+  // B4 (audit v0.4.2): decompile no longer emits a version-backup pipeline
+  // node — the option is stored on the Job directly and the executor does
+  // not need a graph node for it.
+  it('does NOT emit a version-backup node even when option is enabled', () => {
     const jobWithVersions: Job = {
       ...baseJob,
       options: { ...baseJob.options, versionBackup: true },
@@ -249,9 +244,7 @@ describe('decompilePipeline', () => {
 
     const { nodes } = decompilePipeline(jobWithVersions);
 
-    const vbNode = nodes.find((n) => n.data.nodeType === 'version-backup');
-    expect(vbNode).toBeDefined();
-    expect(vbNode?.data.category).toBe('action');
+    expect(nodes.find((n) => n.data.nodeType === 'version-backup')).toBeUndefined();
   });
 
   it('extracts metadata correctly', () => {
@@ -302,7 +295,11 @@ describe('roundtrip', () => {
         conflictStrategy: ConflictStrategy.NewerWins,
         retryCount: 3,
         retryDelayMs: 5000,
-        versionBackup: true,
+        // B4 (audit v0.4.2): versionBackup is no longer roundtrip-preserved
+        // by the pipeline editor — it is a JobOption that does not have a
+        // visual node. Existing jobs keep the flag; a pipeline-edit roundtrip
+        // resets it to false. Set it on the JobOptions form directly.
+        versionBackup: false,
         deleteOrphans: false,
       },
       enabled: true,
@@ -317,7 +314,7 @@ describe('roundtrip', () => {
     expect(payload.source).toEqual(job.source);
     expect(payload.destination).toEqual(job.destination);
     expect(payload.filters.include).toEqual(job.filters.include);
-    expect(payload.options.versionBackup).toBe(true);
+    expect(payload.options.versionBackup).toBe(false);
   });
 });
 

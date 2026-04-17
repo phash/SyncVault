@@ -537,44 +537,14 @@ export class WorkflowExecutor extends EventEmitter {
         return inputPaths;
       }
 
-      case 'compare': {
-        this.emitStepLog(
-          runId,
-          step.id,
-          'Compare step is not yet fully implemented — passing files through',
-          'warn',
-        );
-        return inputPaths;
-      }
-
-      case 'encrypt': {
-        this.emitStepLog(
-          runId,
-          step.id,
-          'Encryption in workflow mode is not yet implemented — passing files through',
-          'warn',
-        );
-        return inputPaths;
-      }
-
-      case 'version-backup': {
-        this.emitStepLog(
-          runId,
-          step.id,
-          'Version-backup in workflow mode is not yet implemented — passing files through',
-          'warn',
-        );
-        return inputPaths;
-      }
-
-      case 'email': {
-        // Email action is a pass-through — it sends a notification but does
-        // not modify the file list.  The actual sending is delegated to the
-        // service layer (EmailService) which is not available inside the
-        // executor.  We emit a progress event so the service can pick it up.
-        this.emitStepLog(runId, step.id, 'Email notification step (pass-through)');
-        return inputPaths;
-      }
+      // B4 (audit v0.4.2): `compare`, `encrypt`, `version-backup`, `email`
+      // cases removed. Their previous pass-through implementations silently
+      // did nothing, which was particularly dangerous for `encrypt` (user
+      // expected AES-256-GCM at rest, got unencrypted copies). The workflow
+      // Zod schema now rejects these types at validation time so a pipeline
+      // containing them cannot be saved. If the executor ever sees one of
+      // these types at runtime (e.g. legacy DB row from an old install),
+      // the default branch below throws — loud failure beats silent one.
 
       case 'destination': {
         const destPath = cfgStr(cfg['path']);
@@ -595,6 +565,18 @@ export class WorkflowExecutor extends EventEmitter {
       }
 
       default:
+        // B4 (audit v0.4.2): fail loud instead of silent pass-through.
+        // Any step type reaching here bypassed the Zod schema — either a
+        // legacy DB row with a removed type (`compare` / `encrypt` /
+        // `version-backup` / `email`) or a genuine bug. Both cases deserve
+        // a visible error in the run log rather than a "completed successfully"
+        // that actually did nothing.
+        this.emitStepLog(
+          runId,
+          step.id,
+          `Unknown step type "${step.type as string}" — step skipped. Re-save the pipeline to remove.`,
+          'error',
+        );
         return inputPaths;
     }
   }

@@ -98,7 +98,12 @@ export function SettingsPage(): React.JSX.Element {
     setLoading(true);
     try {
       const settings = await api.fetchSettings();
-      if (settings['language']) setLanguage(settings['language']);
+      if (settings['language']) {
+        setLanguage(settings['language']);
+        if (settings['language'] !== i18n.language) {
+          await i18n.changeLanguage(settings['language']);
+        }
+      }
       if (settings['theme']) setTheme(settings['theme'] as Theme);
       // Read autostart state from the OS (authoritative) rather than from the
       // DB — the user may have toggled the login item via Windows Task Manager.
@@ -443,28 +448,26 @@ export function SettingsPage(): React.JSX.Element {
             <div className="sv-form-group">
               <span className="sv-label">{t('settings.serviceActions')}</span>
               <div className="sv-btn-group" style={{ marginTop: 'var(--sv-space-2)' }}>
-                <button
-                  type="button"
-                  className="sv-btn sv-btn--secondary"
-                  aria-label={t('settings.startService')}
-                >
-                  {t('settings.startService')}
-                </button>
-                <button
-                  type="button"
-                  className="sv-btn sv-btn--secondary"
-                  aria-label={t('settings.stopService')}
-                >
-                  {t('settings.stopService')}
-                </button>
+                {/* K2 (audit v0.4.2): the service is embedded in the Electron
+                     main process. Start/Stop without closing the window is
+                     meaningless — the window would keep running against a
+                     dead backend. We collapse Start/Stop into a single
+                     Restart action that relaunches the app (which also
+                     recovers from a failed initial start). */}
                 <button
                   type="button"
                   className="sv-btn sv-btn--secondary"
                   aria-label={t('settings.restartService')}
+                  onClick={() => {
+                    if (window.syncvault?.service?.restart) {
+                      void window.syncvault.service.restart();
+                    }
+                  }}
                 >
                   {t('settings.restartService')}
                 </button>
               </div>
+              <p className="sv-help-text">{t('settings.restartServiceHint')}</p>
             </div>
 
             <div className="sv-form-group">

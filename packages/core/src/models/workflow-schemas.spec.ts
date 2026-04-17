@@ -361,56 +361,25 @@ describe('WorkflowStepSchema', () => {
     });
   });
 
-  describe('compare', () => {
-    it('accepts a valid compare step', () => {
-      const step = {
-        id: 's1',
-        type: 'compare',
-        config: {},
-        retryCount: 0,
-        retryDelayMs: 0,
-      };
-      expect(() => WorkflowStepSchema.parse(step)).not.toThrow();
-    });
-  });
-
-  describe('email', () => {
-    it('accepts a valid email step', () => {
-      const step = {
-        id: 's1',
-        type: 'email',
-        config: {},
-        retryCount: 0,
-        retryDelayMs: 0,
-      };
-      expect(() => WorkflowStepSchema.parse(step)).not.toThrow();
-    });
-  });
-
-  describe('encrypt', () => {
-    it('accepts a valid encrypt step', () => {
-      const step = {
-        id: 's1',
-        type: 'encrypt',
-        config: {},
-        retryCount: 0,
-        retryDelayMs: 0,
-      };
-      expect(() => WorkflowStepSchema.parse(step)).not.toThrow();
-    });
-  });
-
-  describe('version-backup', () => {
-    it('accepts a valid version-backup step', () => {
-      const step = {
-        id: 's1',
-        type: 'version-backup',
-        config: {},
-        retryCount: 0,
-        retryDelayMs: 0,
-      };
-      expect(() => WorkflowStepSchema.parse(step)).not.toThrow();
-    });
+  // B4 (audit v0.4.2): the compare / email / encrypt / version-backup step
+  // types have been removed from the discriminated union. Their stub
+  // executor branches did nothing and misled users (especially `encrypt`,
+  // which implied encryption-at-rest that wasn't happening). The tests
+  // below are the regression guards against accidentally re-introducing
+  // them without a real implementation.
+  describe('B4: removed stub step types are rejected', () => {
+    for (const type of ['compare', 'encrypt', 'version-backup', 'email']) {
+      it(`rejects the removed '${type}' step type`, () => {
+        const step = {
+          id: 's1',
+          type,
+          config: {},
+          retryCount: 0,
+          retryDelayMs: 0,
+        };
+        expect(() => WorkflowStepSchema.parse(step)).toThrow();
+      });
+    }
   });
 
   describe('unknown type', () => {
@@ -460,9 +429,6 @@ describe('WorkflowStepSchema', () => {
       'move',
       'delete',
       'pack',
-      'compare',
-      'encrypt',
-      'version-backup',
     ] as const;
 
     for (const type of variantsWithDefaultableConfig) {

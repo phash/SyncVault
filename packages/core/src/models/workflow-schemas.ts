@@ -136,22 +136,13 @@ const FilterConfigSchema = z
   })
   .strict();
 
-const CompareConfigSchema = z.object({}).strict();
-
-const EncryptConfigSchema = z.object({}).strict();
-
-const VersionBackupConfigSchema = z.object({}).strict();
-
-const EmailConfigSchema = z
-  .object({
-    /** Email address to send notification to. */
-    to: z.string().email().optional(),
-    /** Email subject line. Max 255 chars. */
-    subject: z.string().max(255).optional(),
-    /** Email body / message. Max 4096 chars. */
-    body: z.string().max(4096).optional(),
-  })
-  .strict();
+// B4 (audit v0.4.2): CompareConfigSchema, EncryptConfigSchema,
+// VersionBackupConfigSchema, EmailConfigSchema removed. The executor
+// branches for these step types were pass-through stubs that silently
+// did nothing — particularly dangerous for `encrypt`, which promised
+// encryption-at-rest but copied files in clear. When real implementations
+// ship, re-introduce the schemas along with the executor logic AND a
+// real-run integration test that asserts the on-disk state.
 
 // ── Discriminated union ────────────────────────────────────────────────────
 //
@@ -229,34 +220,8 @@ export const WorkflowStepSchema = z.discriminatedUnion('type', [
       config: FilterConfigSchema.default({}),
     })
     .strict(),
-  z
-    .object({
-      ...CommonStepFields,
-      type: z.literal('compare'),
-      config: CompareConfigSchema.default({}),
-    })
-    .strict(),
-  z
-    .object({
-      ...CommonStepFields,
-      type: z.literal('encrypt'),
-      config: EncryptConfigSchema.default({}),
-    })
-    .strict(),
-  z
-    .object({
-      ...CommonStepFields,
-      type: z.literal('version-backup'),
-      config: VersionBackupConfigSchema.default({}),
-    })
-    .strict(),
-  z
-    .object({
-      ...CommonStepFields,
-      type: z.literal('email'),
-      config: EmailConfigSchema.default({}),
-    })
-    .strict(),
+  // B4 (audit v0.4.2): `compare`, `encrypt`, `version-backup`, `email`
+  // removed — see workflow-types.ts for rationale.
 ]);
 
 /** Inferred TypeScript type for a validated workflow step. */

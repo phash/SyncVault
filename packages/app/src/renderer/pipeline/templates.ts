@@ -44,23 +44,10 @@ export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       { fromIndex: 1, toIndex: 2 },
     ],
   },
-  {
-    id: 'two-way-sync',
-    nameKey: 'wizard.templateSync',
-    descriptionKey: 'wizard.templateSyncDesc',
-    icon: '\uD83D\uDD04',
-    steps: [
-      { type: 'source-local', category: 'source', defaultConfig: {} },
-      { type: 'compare-action', category: 'action', defaultConfig: {} },
-      { type: 'copy-action', category: 'action', defaultConfig: {} },
-      { type: 'dest-local', category: 'destination', defaultConfig: {} },
-    ],
-    edges: [
-      { fromIndex: 0, toIndex: 1 },
-      { fromIndex: 1, toIndex: 2 },
-      { fromIndex: 2, toIndex: 3 },
-    ],
-  },
+  // B4 (audit v0.4.2): `two-way-sync` and `encrypted-backup` templates
+  // removed — they referenced step types (`compare-action`, `encrypt-action`)
+  // whose executor branches did nothing. Re-add when real implementations
+  // ship.
   {
     id: 'photo-archive',
     nameKey: 'wizard.templatePhoto',
@@ -74,23 +61,6 @@ export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
         defaultConfig: { pattern: '*.{jpg,jpeg,png,heic,raw}' },
       },
       { type: 'copy-action', category: 'action', defaultConfig: {} },
-      { type: 'dest-local', category: 'destination', defaultConfig: {} },
-    ],
-    edges: [
-      { fromIndex: 0, toIndex: 1 },
-      { fromIndex: 1, toIndex: 2 },
-      { fromIndex: 2, toIndex: 3 },
-    ],
-  },
-  {
-    id: 'encrypted-backup',
-    nameKey: 'wizard.templateEncrypted',
-    descriptionKey: 'wizard.templateEncryptedDesc',
-    icon: '\uD83D\uDD12',
-    steps: [
-      { type: 'source-local', category: 'source', defaultConfig: {} },
-      { type: 'copy-action', category: 'action', defaultConfig: {} },
-      { type: 'encrypt-action', category: 'action', defaultConfig: { algorithm: 'aes-256-gcm' } },
       { type: 'dest-local', category: 'destination', defaultConfig: {} },
     ],
     edges: [

@@ -74,11 +74,12 @@ describe('registerIpcHandlers', () => {
     mockServiceManager.checkStatus.mockResolvedValue('running');
   });
 
-  it('registers all 16 IPC channels', async () => {
+  it('registers all IPC channels', async () => {
     const { ipcMain } = await import('electron');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
     registerIpcHandlers(mockWindow as never, mockServiceManager as never);
-    expect(ipcMain.handle).toHaveBeenCalledTimes(18);
+    // K2 (audit v0.4.2) added 'service:restart' — update count when channels change.
+    expect(ipcMain.handle).toHaveBeenCalledTimes(19);
   });
 
   it('window:minimize calls mainWindow.minimize', async () => {
@@ -391,11 +392,12 @@ describe('removeIpcHandlers', () => {
     vi.clearAllMocks();
   });
 
-  it('removes all 16 IPC channels', async () => {
+  it('removes all IPC channels', async () => {
     const { ipcMain } = await import('electron');
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(18);
+    // K2 (audit v0.4.2) added 'service:restart' — update count when channels change.
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(19);
   });
 
   it('removes each expected channel', async () => {

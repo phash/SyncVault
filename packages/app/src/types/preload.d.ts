@@ -20,6 +20,7 @@ export interface SyncVaultAPI {
     getStatus: () => Promise<'running' | 'stopped' | 'error'>;
     getAuthToken: () => Promise<string | null>;
     waitReady: () => Promise<{ success: boolean; error?: string }>;
+    restart: () => Promise<void>;
   };
   update: {
     getStatus: () => Promise<UpdateStatusResult>;

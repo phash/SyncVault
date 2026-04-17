@@ -111,6 +111,55 @@ describe('Settings Routes', () => {
       expect(body.error).toContain('ai_anthropic_key');
     });
 
+    // H2 (audit v0.4.2): the previous hand-maintained forbidden list omitted
+    // smtp_pass and ai_mistral_key. These tests are the regression guards
+    // against re-introducing the bypass.
+    it('should reject smtp_pass via the generic endpoint (must use PUT /settings/email)', async () => {
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings',
+        payload: { smtp_pass: 'secret-smtp-password' },
+      });
+      expect(res.statusCode).toBe(400);
+      const body = res.json<{ error: string }>();
+      expect(body.error).toContain('smtp_pass');
+    });
+
+    it('should reject ai_mistral_key via the generic endpoint (must use PATCH /ai/settings)', async () => {
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings',
+        payload: { ai_mistral_key: 'mistral-api-key' },
+      });
+      expect(res.statusCode).toBe(400);
+      const body = res.json<{ error: string }>();
+      expect(body.error).toContain('ai_mistral_key');
+    });
+
+    it('should reject every SENSITIVE_KEYS member via the generic endpoint', async () => {
+      // Guards against a new sensitive key being added to SENSITIVE_KEYS
+      // without someone also remembering to block it in the forbidden list.
+      // Since we now derive forbidden from SENSITIVE, this test is a
+      // tautology-breaker that will catch a refactor mistake.
+      const sensitiveKeys = [
+        'auth_token',
+        'smtp_pass',
+        'ai_anthropic_key',
+        'ai_openai_key',
+        'ai_mistral_key',
+        'ai_gemini_key',
+        'ai_custom_key',
+      ];
+      for (const key of sensitiveKeys) {
+        const res = await app.inject({
+          method: 'PUT',
+          url: '/api/settings',
+          payload: { [key]: 'value' },
+        });
+        expect(res.statusCode, `expected 400 for ${key}`).toBe(400);
+      }
+    });
+
     it('should allow regular keys via the generic endpoint', async () => {
       const res = await app.inject({
         method: 'PUT',
