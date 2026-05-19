@@ -18,17 +18,17 @@
     "dev": "tsc -p tsconfig.build.json --watch"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1000.0",
-    "basic-ftp": "^5.2.0",
-    "better-sqlite3": "^12.6.2",
+    "@aws-sdk/client-s3": "^3.1049.0",
+    "basic-ftp": "^6.0.1",
+    "better-sqlite3": "^12.10.0",
     "chokidar": "^5.0.0",
-    "exifreader": "^4.36.2",
-    "minimatch": "^10.2.4",
+    "exifreader": "^4.39.0",
+    "minimatch": "^10.2.5",
     "node-cron": "^4.2.1",
-    "safe-regex2": "^5.1.0",
+    "safe-regex2": "^5.1.1",
     "ssh2": "^1.17.0",
-    "ws": "^8.19.0",
-    "zod": "^4.3.6"
+    "ws": "^8.20.1",
+    "zod": "^4.4.3"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.13",
