@@ -80,6 +80,74 @@ describe('UndoRepository', () => {
     });
   });
 
+  describe('createMany', () => {
+    // Perf audit (2026-05) H2: the sync executor emits one undo-backup event
+    // per overwritten/deleted file. Per-file `create()` ran each as its own
+    // implicit WAL transaction (~1 fsync/file). createMany batches them into a
+    // single transaction, mirroring LogRepository.createMany.
+    it('inserts every item in the batch with unique generated ids', () => {
+      const expiresAt = Date.now() + 86_400_000;
+      undoRepo.createMany([
+        {
+          runId,
+          originalPath: '/a',
+          backupPath: '/a.bak',
+          action: 'overwrite',
+          size: 10,
+          expiresAt,
+        },
+        { runId, originalPath: '/b', backupPath: '/b.bak', action: 'delete', size: 20, expiresAt },
+        {
+          runId,
+          originalPath: '/c',
+          backupPath: '/c.bak',
+          action: 'overwrite',
+          size: 30,
+          expiresAt,
+        },
+      ]);
+
+      const all = undoRepo.findAll();
+      expect(all).toHaveLength(3);
+      const ids = new Set(all.map((i) => i.id));
+      expect(ids.size).toBe(3);
+    });
+
+    it('is a no-op for an empty batch', () => {
+      undoRepo.createMany([]);
+      expect(undoRepo.findAll()).toEqual([]);
+    });
+
+    it('rolls back the entire batch if any row fails (atomic transaction)', () => {
+      const expiresAt = Date.now() + 86_400_000;
+      // The second row references a non-existent run — with foreign_keys=ON
+      // this throws. A per-row (non-transactional) insert would leave the
+      // first row committed; a single transaction must roll back to zero.
+      expect(() =>
+        undoRepo.createMany([
+          {
+            runId,
+            originalPath: '/ok',
+            backupPath: '/ok.bak',
+            action: 'overwrite',
+            size: 10,
+            expiresAt,
+          },
+          {
+            runId: 'no-such-run',
+            originalPath: '/bad',
+            backupPath: '/bad.bak',
+            action: 'delete',
+            size: 20,
+            expiresAt,
+          },
+        ]),
+      ).toThrow();
+
+      expect(undoRepo.findAll()).toHaveLength(0);
+    });
+  });
+
   describe('findAll', () => {
     it('should return empty array when no items', () => {
       expect(undoRepo.findAll()).toEqual([]);
@@ -135,8 +203,22 @@ describe('UndoRepository', () => {
       const job2 = jobRepo.create({ ...makeJobInput(), name: 'Job 2' });
       const run2 = runRepo.create({ jobId: job2.id });
 
-      undoRepo.create({ runId, originalPath: '/a', backupPath: '/b', action: 'overwrite', size: 100, expiresAt: Date.now() + 86_400_000 });
-      undoRepo.create({ runId: run2.id, originalPath: '/c', backupPath: '/d', action: 'delete', size: 200, expiresAt: Date.now() + 86_400_000 });
+      undoRepo.create({
+        runId,
+        originalPath: '/a',
+        backupPath: '/b',
+        action: 'overwrite',
+        size: 100,
+        expiresAt: Date.now() + 86_400_000,
+      });
+      undoRepo.create({
+        runId: run2.id,
+        originalPath: '/c',
+        backupPath: '/d',
+        action: 'delete',
+        size: 200,
+        expiresAt: Date.now() + 86_400_000,
+      });
 
       const items = undoRepo.findByRunId(runId);
       expect(items).toHaveLength(1);
@@ -165,9 +247,30 @@ describe('UndoRepository', () => {
       const pastTime = Date.now() - 1000;
       const futureTime = Date.now() + 86_400_000;
 
-      undoRepo.create({ runId, originalPath: '/expired1', backupPath: '/b1', action: 'overwrite', size: 100, expiresAt: pastTime });
-      undoRepo.create({ runId, originalPath: '/expired2', backupPath: '/b2', action: 'delete', size: 200, expiresAt: pastTime });
-      undoRepo.create({ runId, originalPath: '/valid', backupPath: '/b3', action: 'overwrite', size: 300, expiresAt: futureTime });
+      undoRepo.create({
+        runId,
+        originalPath: '/expired1',
+        backupPath: '/b1',
+        action: 'overwrite',
+        size: 100,
+        expiresAt: pastTime,
+      });
+      undoRepo.create({
+        runId,
+        originalPath: '/expired2',
+        backupPath: '/b2',
+        action: 'delete',
+        size: 200,
+        expiresAt: pastTime,
+      });
+      undoRepo.create({
+        runId,
+        originalPath: '/valid',
+        backupPath: '/b3',
+        action: 'overwrite',
+        size: 300,
+        expiresAt: futureTime,
+      });
 
       const deletedCount = undoRepo.deleteExpired();
       expect(deletedCount).toBe(2);
@@ -179,7 +282,14 @@ describe('UndoRepository', () => {
 
     it('should return 0 when no items are expired', () => {
       const futureTime = Date.now() + 86_400_000;
-      undoRepo.create({ runId, originalPath: '/a', backupPath: '/b', action: 'overwrite', size: 100, expiresAt: futureTime });
+      undoRepo.create({
+        runId,
+        originalPath: '/a',
+        backupPath: '/b',
+        action: 'overwrite',
+        size: 100,
+        expiresAt: futureTime,
+      });
 
       const deletedCount = undoRepo.deleteExpired();
       expect(deletedCount).toBe(0);

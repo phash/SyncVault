@@ -2,14 +2,18 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { LogLevel } from '@syncvault/core';
-import { RunLogModal } from './RunLogModal.js';
+import type { LogEntry } from '@syncvault/core';
+import { RunLogModal, RUN_LOG_PAGE_SIZE } from './RunLogModal.js';
 
-// Mock useServiceApi
+// Mock useServiceApi. The REAL hook returns a STABLE (useMemo) reference, so
+// the modal's fetch effect (deps: [runId, api]) runs once per run. The mock
+// must mirror that — returning a fresh object each call would make the effect
+// re-fire on every render and consume the queued mockResolvedValueOnce pages
+// during mount, breaking the offset assertions in the load-more test.
 const mockFetchRunDetails = vi.fn();
+const mockApi = { fetchRunDetails: mockFetchRunDetails };
 vi.mock('../hooks/useServiceApi.js', () => ({
-  useServiceApi: () => ({
-    fetchRunDetails: mockFetchRunDetails,
-  }),
+  useServiceApi: () => mockApi,
 }));
 
 // Mock react-i18next
@@ -22,6 +26,7 @@ vi.mock('react-i18next', () => ({
         'runLog.close': 'Schließen',
         'runLog.loading': 'Log wird geladen…',
         'runLog.error': 'Log konnte nicht geladen werden',
+        'runLog.loadMore': 'Weitere Einträge laden',
       };
       return map[key] ?? key;
     },
@@ -134,6 +139,78 @@ describe('RunLogModal', () => {
     const backdrop = screen.getByRole('dialog').parentElement!;
     await userEvent.click(backdrop);
     expect(onClose).toHaveBeenCalled();
+  });
+
+  // Perf audit (2026-05) H3: the run-detail endpoint is now paginated, so the
+  // modal loads one page and offers "load more" instead of receiving every
+  // log row at once.
+  function makePage(start: number, count: number): LogEntry[] {
+    return Array.from({ length: count }, (_unused, i) => ({
+      id: start + i,
+      runId: 'run-1',
+      level: LogLevel.Info,
+      message: `entry-${start + i}`,
+      filePath: null,
+      timestamp: 1709380392000 + start + i,
+    }));
+  }
+
+  it('requests the first page with a bounded limit', async () => {
+    mockFetchRunDetails.mockResolvedValue({ id: 'run-1', logs: [] });
+    render(<RunLogModal runId="run-1" jobName="J" onClose={onClose} />);
+
+    await waitFor(() => {
+      expect(mockFetchRunDetails).toHaveBeenCalledWith('run-1', {
+        limit: RUN_LOG_PAGE_SIZE,
+        offset: 0,
+      });
+    });
+  });
+
+  it('shows a load-more button only when the first page is full', async () => {
+    mockFetchRunDetails.mockResolvedValue({ id: 'run-1', logs: makePage(0, RUN_LOG_PAGE_SIZE) });
+    render(<RunLogModal runId="run-1" jobName="J" onClose={onClose} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Weitere Einträge laden' })).toBeInTheDocument();
+    });
+  });
+
+  it('does not show load-more when the first page is not full', async () => {
+    mockFetchRunDetails.mockResolvedValue({ id: 'run-1', logs: makePage(0, 3) });
+    render(<RunLogModal runId="run-1" jobName="J" onClose={onClose} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('entry-0')).toBeInTheDocument();
+    });
+    expect(
+      screen.queryByRole('button', { name: 'Weitere Einträge laden' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('fetches the next page at the right offset and appends it on load-more', async () => {
+    mockFetchRunDetails
+      .mockResolvedValueOnce({ id: 'run-1', logs: makePage(0, RUN_LOG_PAGE_SIZE) })
+      .mockResolvedValueOnce({ id: 'run-1', logs: makePage(RUN_LOG_PAGE_SIZE, 2) });
+
+    render(<RunLogModal runId="run-1" jobName="J" onClose={onClose} />);
+
+    const loadMore = await screen.findByRole('button', { name: 'Weitere Einträge laden' });
+    await userEvent.click(loadMore);
+
+    await waitFor(() => {
+      expect(mockFetchRunDetails).toHaveBeenLastCalledWith('run-1', {
+        limit: RUN_LOG_PAGE_SIZE,
+        offset: RUN_LOG_PAGE_SIZE,
+      });
+    });
+
+    // Both the first page's last entry and the appended page are present.
+    expect(screen.getByText(`entry-${RUN_LOG_PAGE_SIZE + 1}`)).toBeInTheDocument();
+    // Second page was short → button disappears.
+    expect(
+      screen.queryByRole('button', { name: 'Weitere Einträge laden' }),
+    ).not.toBeInTheDocument();
   });
 
   it('applies error styling to error-level log entries', async () => {

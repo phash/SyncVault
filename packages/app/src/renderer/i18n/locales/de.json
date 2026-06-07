@@ -229,7 +229,8 @@
     "noLogs": "Keine Log-Einträge vorhanden",
     "close": "Schließen",
     "loading": "Log wird geladen…",
-    "error": "Log konnte nicht geladen werden"
+    "error": "Log konnte nicht geladen werden",
+    "loadMore": "Weitere Einträge laden"
   },
   "settings": {
     "title": "Einstellungen",

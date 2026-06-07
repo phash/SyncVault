@@ -229,7 +229,8 @@
     "noLogs": "Aucune entrée de journal disponible",
     "close": "Fermer",
     "loading": "Chargement du journal…",
-    "error": "Échec du chargement du journal"
+    "error": "Échec du chargement du journal",
+    "loadMore": "Charger plus d’entrées"
   },
   "settings": {
     "title": "Paramètres",

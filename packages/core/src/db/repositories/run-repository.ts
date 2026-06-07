@@ -52,6 +52,20 @@ export class RunRepository {
     return row ? rowToRun(row) : null;
   }
 
+  /** Total run count — lets list endpoints report `pagination.total`. */
+  count(): number {
+    const row = this.db.prepare('SELECT COUNT(*) AS c FROM runs').get() as { c: number };
+    return row.c;
+  }
+
+  /** Run count for one job — `pagination.total` on `GET /jobs/:id/runs`. */
+  countByJobId(jobId: string): number {
+    const row = this.db.prepare('SELECT COUNT(*) AS c FROM runs WHERE job_id = ?').get(jobId) as {
+      c: number;
+    };
+    return row.c;
+  }
+
   findByJobId(jobId: string, options?: { limit?: number; offset?: number }): Run[] {
     const limit = options?.limit ?? 100;
     const offset = options?.offset ?? 0;

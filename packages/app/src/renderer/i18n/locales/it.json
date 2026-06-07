@@ -229,7 +229,8 @@
     "noLogs": "Nessuna voce di log disponibile",
     "close": "Chiudi",
     "loading": "Caricamento log…",
-    "error": "Impossibile caricare il log"
+    "error": "Impossibile caricare il log",
+    "loadMore": "Carica altre voci"
   },
   "settings": {
     "title": "Impostazioni",

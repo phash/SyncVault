@@ -8,6 +8,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { createTestServer, makeJobPayload } from '../test-helpers.js';
+import { LogLevel } from '@syncvault/core';
 
 async function mkTmpDir(label: string): Promise<string> {
   const dir = path.join(
@@ -39,9 +40,12 @@ describe('Run Routes', () => {
       });
 
       expect(res.statusCode).toBe(200);
-      const body = res.json<{ data: unknown[]; pagination: { limit: number; offset: number } }>();
+      const body = res.json<{
+        data: unknown[];
+        pagination: { limit: number; offset: number; total: number };
+      }>();
       expect(body.data).toEqual([]);
-      expect(body.pagination).toEqual({ limit: 20, offset: 0 });
+      expect(body.pagination).toEqual({ limit: 20, offset: 0, total: 0 });
     });
 
     it('should support pagination parameters', async () => {
@@ -51,8 +55,8 @@ describe('Run Routes', () => {
       });
 
       expect(res.statusCode).toBe(200);
-      const body = res.json<{ pagination: { limit: number; offset: number } }>();
-      expect(body.pagination).toEqual({ limit: 10, offset: 5 });
+      const body = res.json<{ pagination: { limit: number; offset: number; total: number } }>();
+      expect(body.pagination).toEqual({ limit: 10, offset: 5, total: 0 });
     });
 
     it('should return 400 for non-numeric limit', async () => {
@@ -150,6 +154,63 @@ describe('Run Routes', () => {
       expect(body.data.logs).toBeDefined();
       expect(Array.isArray(body.data.logs)).toBe(true);
     });
+
+    // Perf audit (2026-05) H3: the endpoint must not return an unbounded log
+    // set. Seed an exact number of rows so the assertions are deterministic.
+    async function seedRunWithLogs(count: number): Promise<string> {
+      const createRes = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        payload: makeJobPayload(),
+      });
+      const job = createRes.json<{ data: { id: string } }>().data;
+      const run = app.repos.runs.create({ jobId: job.id });
+      const base = Date.now();
+      app.repos.logs.createMany(
+        Array.from({ length: count }, (_unused, i) => ({
+          runId: run.id,
+          level: LogLevel.Info,
+          message: `seed-${i}`,
+          filePath: null,
+          timestamp: base + i,
+        })),
+      );
+      return run.id;
+    }
+
+    it('paginates the log set and reports the total', async () => {
+      const runId = await seedRunWithLogs(5);
+
+      const res = await app.inject({ method: 'GET', url: `/api/runs/${runId}?limit=2&offset=0` });
+      expect(res.statusCode).toBe(200);
+
+      const body = res.json<{
+        data: { logs: Array<{ message: string }> };
+        pagination: { limit: number; offset: number; total: number };
+      }>();
+      expect(body.data.logs).toHaveLength(2);
+      expect(body.data.logs.map((l) => l.message)).toEqual(['seed-0', 'seed-1']);
+      expect(body.pagination).toEqual({ limit: 2, offset: 0, total: 5 });
+    });
+
+    it('clamps an excessive limit to 200', async () => {
+      const runId = await seedRunWithLogs(3);
+
+      const res = await app.inject({ method: 'GET', url: `/api/runs/${runId}?limit=999999` });
+      const body = res.json<{
+        data: { logs: unknown[] };
+        pagination: { limit: number; total: number };
+      }>();
+      expect(body.pagination.limit).toBe(200);
+      expect(body.data.logs).toHaveLength(3); // only 3 exist
+      expect(body.pagination.total).toBe(3);
+    });
+
+    it('returns 400 for invalid pagination on the run-detail endpoint', async () => {
+      const runId = await seedRunWithLogs(1);
+      const res = await app.inject({ method: 'GET', url: `/api/runs/${runId}?limit=-1` });
+      expect(res.statusCode).toBe(400);
+    });
   });
 
   // ── GET /api/jobs/:id/runs ─────────────────────────────────────────
@@ -211,15 +272,51 @@ describe('Run Routes', () => {
   // ── GET /api/undo ──────────────────────────────────────────────────
 
   describe('GET /api/undo', () => {
-    it('should return empty array when no undo items exist', async () => {
+    it('should return empty array + paginated envelope when no undo items exist', async () => {
       const res = await app.inject({
         method: 'GET',
         url: '/api/undo',
       });
 
       expect(res.statusCode).toBe(200);
-      const body = res.json<{ data: unknown[] }>();
+      const body = res.json<{
+        data: unknown[];
+        pagination: { limit: number; offset: number; total: number };
+      }>();
       expect(body.data).toEqual([]);
+      // SEC/Perf (v0.4.2 audit): the endpoint is now paginated + clamped so a
+      // large undo table can't ship an unbounded payload.
+      expect(body.pagination).toEqual({ limit: 200, offset: 0, total: 0 });
+    });
+
+    it('should report total and clamp limit to MAX_PAGE_LIMIT', async () => {
+      const jobRes = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        payload: makeJobPayload(),
+      });
+      const job = jobRes.json<{ data: { id: string } }>().data;
+      const run = app.repos.runs.create({ jobId: job.id });
+      for (let i = 0; i < 3; i++) {
+        app.repos.undo.create({
+          runId: run.id,
+          originalPath: `/orig/file-${i}.txt`,
+          backupPath: `/backup/file-${i}.txt`,
+          action: 'overwrite',
+          size: 1,
+          expiresAt: Date.now() + 60_000,
+        });
+      }
+
+      const res = await app.inject({ method: 'GET', url: '/api/undo?limit=1000000&offset=0' });
+      expect(res.statusCode).toBe(200);
+      const body = res.json<{
+        data: unknown[];
+        pagination: { limit: number; offset: number; total: number };
+      }>();
+      expect(body.pagination.limit).toBe(200); // clamped
+      expect(body.pagination.total).toBe(3);
+      expect(body.data).toHaveLength(3);
     });
   });
 
@@ -359,8 +456,11 @@ describe('Run Routes', () => {
         });
 
         expect(res.statusCode).toBe(409);
-        const body = res.json<{ code: string }>();
+        const body = res.json<{ code: string; path?: string }>();
         expect(body.code).toBe('target-exists');
+        // A-3 (v0.4.2 audit): the 409 must NOT echo the absolute originalPath —
+        // that leaks the user's filesystem layout. `code` alone drives the UI.
+        expect(body).not.toHaveProperty('path');
         // NEW file is untouched, backup still there, DB row stays
         expect(await fs.readFile(originalPath, 'utf8')).toBe('NEW content (user-created)');
         expect(await fs.readFile(backupPath, 'utf8')).toBe('OLD content (from trash)');

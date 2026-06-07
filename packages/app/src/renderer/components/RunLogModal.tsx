@@ -4,10 +4,9 @@ import { useServiceApi } from '../hooks/useServiceApi.js';
 import { LogLevel } from '@syncvault/core';
 import type { LogEntry } from '@syncvault/core';
 
-interface RunWithLogs {
+interface RunMeta {
   id: string;
   startedAt?: number;
-  logs: LogEntry[];
 }
 
 export interface RunLogModalProps {
@@ -16,25 +15,42 @@ export interface RunLogModalProps {
   onClose: () => void;
 }
 
+/**
+ * Perf audit (2026-05) H3: the run-detail endpoint paginates logs (the sync
+ * engine writes one row per copied/deleted file). The modal loads one page and
+ * offers "load more" rather than receiving an unbounded set. Kept in sync with
+ * the server clamp (MAX_PAGE_LIMIT = 200).
+ */
+export const RUN_LOG_PAGE_SIZE = 200;
+
 export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): React.JSX.Element {
   const { t } = useTranslation();
   const api = useServiceApi();
-  const [run, setRun] = useState<RunWithLogs | null>(null);
+  const [run, setRun] = useState<RunMeta | null>(null);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState(false);
 
   const fetchIdRef = useRef(0);
 
+  // The modal is mounted with `key={runId}` at every call site, so switching
+  // to a different run REMOUNTS it — the per-run state reset then falls out of
+  // initial state for free. That lets this effect avoid the synchronous
+  // setState-in-effect anti-pattern (react-hooks/set-state-in-effect), which
+  // triggers a cascading re-render and a React dev-mode error.
   useEffect(() => {
     const fetchId = ++fetchIdRef.current;
-
     api
-      .fetchRunDetails(runId)
+      .fetchRunDetails(runId, { limit: RUN_LOG_PAGE_SIZE, offset: 0 })
       .then((data) => {
-        if (fetchId === fetchIdRef.current) {
-          setRun(data as RunWithLogs);
-          setLoading(false);
-        }
+        if (fetchId !== fetchIdRef.current) return;
+        setRun({ id: data.id, startedAt: data.startedAt });
+        setLogs(data.logs);
+        // A full page implies there may be more rows to fetch.
+        setHasMore(data.logs.length === RUN_LOG_PAGE_SIZE);
+        setLoading(false);
       })
       .catch(() => {
         if (fetchId === fetchIdRef.current) {
@@ -43,6 +59,22 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
         }
       });
   }, [runId, api]);
+
+  const handleLoadMore = useCallback(() => {
+    const fetchId = fetchIdRef.current;
+    setLoadingMore(true);
+    api
+      .fetchRunDetails(runId, { limit: RUN_LOG_PAGE_SIZE, offset: logs.length })
+      .then((data) => {
+        if (fetchId !== fetchIdRef.current) return;
+        setLogs((prev) => [...prev, ...data.logs]);
+        setHasMore(data.logs.length === RUN_LOG_PAGE_SIZE);
+        setLoadingMore(false);
+      })
+      .catch(() => {
+        if (fetchId === fetchIdRef.current) setLoadingMore(false);
+      });
+  }, [api, runId, logs.length]);
 
   // Close on Escape
   useEffect(() => {
@@ -103,21 +135,33 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
         <div className="sv-modal__body">
           {loading && <p className="sv-run-log__empty">{t('runLog.loading')}</p>}
           {error && <p className="sv-run-log__empty">{t('runLog.error')}</p>}
-          {!loading && !error && run && run.logs.length === 0 && (
+          {!loading && !error && run && logs.length === 0 && (
             <p className="sv-run-log__empty">{t('runLog.noLogs')}</p>
           )}
-          {!loading && !error && run && run.logs.length > 0 && (
-            <ul className="sv-run-log" aria-label={t('runLog.title')}>
-              {run.logs.map((entry) => (
-                <li
-                  key={entry.id}
-                  className={`sv-run-log__entry${entry.level === LogLevel.Warn ? ' sv-run-log__entry--warn' : ''}${entry.level === LogLevel.Error ? ' sv-run-log__entry--error' : ''}`}
+          {!loading && !error && run && logs.length > 0 && (
+            <>
+              <ul className="sv-run-log" aria-label={t('runLog.title')}>
+                {logs.map((entry) => (
+                  <li
+                    key={entry.id}
+                    className={`sv-run-log__entry${entry.level === LogLevel.Warn ? ' sv-run-log__entry--warn' : ''}${entry.level === LogLevel.Error ? ' sv-run-log__entry--error' : ''}`}
+                  >
+                    <span className="sv-run-log__time">{formatTime(entry.timestamp)}</span>
+                    <span className="sv-run-log__message">{entry.message}</span>
+                  </li>
+                ))}
+              </ul>
+              {hasMore && (
+                <button
+                  type="button"
+                  className="sv-run-log__load-more"
+                  onClick={handleLoadMore}
+                  disabled={loadingMore}
                 >
-                  <span className="sv-run-log__time">{formatTime(entry.timestamp)}</span>
-                  <span className="sv-run-log__message">{entry.message}</span>
-                </li>
-              ))}
-            </ul>
+                  {loadingMore ? t('runLog.loading') : t('runLog.loadMore')}
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>

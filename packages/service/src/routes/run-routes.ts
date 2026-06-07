@@ -59,12 +59,19 @@ export default function runRoutes(app: FastifyInstance): void {
       const offset = rawOffset;
 
       const runs = repos.runs.findAll({ limit, offset });
-      return reply.send({ data: runs, pagination: { limit, offset } });
+      const total = repos.runs.count();
+      return reply.send({ data: runs, pagination: { limit, offset, total } });
     },
   );
 
   // ── GET /runs/:id ─────────────────────────────────────────────────────
-  app.get<{ Params: IdParams }>(
+  // Perf audit (2026-05) H3: the sync engine writes one log row per copied/
+  // deleted file, so a large run can hold tens of thousands of rows. This
+  // endpoint used to return all of them in a single synchronous query +
+  // multi-MB JSON payload, blocking the event loop. Paginate like the list
+  // endpoints (clamped to MAX_PAGE_LIMIT) and report the total so the UI can
+  // page through.
+  app.get<{ Params: IdParams; Querystring: PaginationQuery }>(
     '/runs/:id',
     {
       schema: {
@@ -75,6 +82,13 @@ export default function runRoutes(app: FastifyInstance): void {
           },
           required: ['id'],
         },
+        querystring: {
+          type: 'object',
+          properties: {
+            limit: { type: 'string' },
+            offset: { type: 'string' },
+          },
+        },
       },
     },
     async (request, reply) => {
@@ -83,8 +97,19 @@ export default function runRoutes(app: FastifyInstance): void {
         return reply.status(404).send({ error: 'Run not found' });
       }
 
-      const logs = repos.logs.findByRunId(run.id);
-      return reply.send({ data: { ...run, logs } });
+      const rawLimit = request.query.limit ? parseInt(request.query.limit, 10) : MAX_PAGE_LIMIT;
+      const rawOffset = request.query.offset ? parseInt(request.query.offset, 10) : 0;
+
+      if (isNaN(rawLimit) || isNaN(rawOffset) || rawLimit < 0 || rawOffset < 0) {
+        return reply.status(400).send({ error: 'Invalid pagination parameters' });
+      }
+
+      const limit = Math.min(rawLimit, MAX_PAGE_LIMIT);
+      const offset = rawOffset;
+
+      const logs = repos.logs.findByRunId(run.id, { limit, offset });
+      const total = repos.logs.countByRunId(run.id);
+      return reply.send({ data: { ...run, logs }, pagination: { limit, offset, total } });
     },
   );
 
@@ -126,15 +151,44 @@ export default function runRoutes(app: FastifyInstance): void {
       const offset = rawOffset;
 
       const runs = repos.runs.findByJobId(request.params.id, { limit, offset });
-      return reply.send({ data: runs, pagination: { limit, offset } });
+      const total = repos.runs.countByJobId(request.params.id);
+      return reply.send({ data: runs, pagination: { limit, offset, total } });
     },
   );
 
   // ── GET /undo ─────────────────────────────────────────────────────────
-  app.get('/undo', async (_request: FastifyRequest, reply: FastifyReply) => {
-    const items = repos.undo.findAll();
-    return reply.send({ data: items });
-  });
+  // Paginated + clamped: the undo table grows one row per overwritten/deleted
+  // file across every run, so an unbounded `findAll()` could ship a multi-MB
+  // payload and stall the event loop (same Perf-H3 issue fixed for run logs).
+  app.get<{ Querystring: PaginationQuery }>(
+    '/undo',
+    {
+      schema: {
+        querystring: {
+          type: 'object',
+          properties: {
+            limit: { type: 'string' },
+            offset: { type: 'string' },
+          },
+        },
+      },
+    },
+    async (request: FastifyRequest<{ Querystring: PaginationQuery }>, reply: FastifyReply) => {
+      const rawLimit = request.query.limit ? parseInt(request.query.limit, 10) : MAX_PAGE_LIMIT;
+      const rawOffset = request.query.offset ? parseInt(request.query.offset, 10) : 0;
+
+      if (isNaN(rawLimit) || isNaN(rawOffset) || rawLimit < 0 || rawOffset < 0) {
+        return reply.status(400).send({ error: 'Invalid pagination parameters' });
+      }
+
+      const limit = Math.min(rawLimit, MAX_PAGE_LIMIT);
+      const offset = rawOffset;
+
+      const items = repos.undo.findAll({ limit, offset });
+      const total = repos.undo.count();
+      return reply.send({ data: items, pagination: { limit, offset, total } });
+    },
+  );
 
   // ── POST /undo/:id/restore ────────────────────────────────────────────
   app.post<{ Params: IdParams }>(
@@ -168,9 +222,16 @@ export default function runRoutes(app: FastifyInstance): void {
       const allowedRoots = resolveAllowedRootsForSync(
         repos.settings.get('file_path_allowed_roots'),
       );
+      // Audit A-1: capture the CANONICAL (symlink-dereferenced) paths and use
+      // them for every downstream fs op. Using the raw DB values after
+      // validation would re-open the SEC-M4 symlink race — an attacker with
+      // local FS write could plant a symlink between this check and the
+      // rename/copy and redirect the restore outside the allowlist.
+      let safeOriginal: string;
+      let safeBackup: string;
       try {
-        resolveSafePath(item.originalPath, { allowedRoots });
-        resolveSafePath(item.backupPath, { allowedRoots });
+        safeOriginal = resolveSafePath(item.originalPath, { allowedRoots });
+        safeBackup = resolveSafePath(item.backupPath, { allowedRoots });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Path not allowed';
         app.log.error({ err, item }, 'Undo restore path policy violation');
@@ -181,7 +242,7 @@ export default function runRoutes(app: FastifyInstance): void {
       // retention cleanup already reclaimed it) there is nothing to restore —
       // drop the stale DB row so the UI is consistent and return 410.
       try {
-        await fs.access(item.backupPath);
+        await fs.access(safeBackup);
       } catch {
         repos.undo.delete(item.id);
         return reply.status(410).send({ error: 'Backup file no longer exists' });
@@ -202,11 +263,13 @@ export default function runRoutes(app: FastifyInstance): void {
       // Restore on an overwrite undo item).
       if (item.action === 'delete') {
         try {
-          await fs.access(item.originalPath);
+          await fs.access(safeOriginal);
+          // A-3: do NOT echo the absolute originalPath back — Node paths leak
+          // the user's filesystem layout. The `code` is enough for the UI to
+          // surface a "target already exists" prompt.
           return reply.status(409).send({
             error: 'A file already exists at the original path',
             code: 'target-exists',
-            path: item.originalPath,
           });
         } catch {
           // Expected path — original slot is empty, continue with restore.
@@ -216,7 +279,7 @@ export default function runRoutes(app: FastifyInstance): void {
       // Make sure the parent directory of originalPath exists. The original
       // file may have been inside a directory that was itself deleted since.
       try {
-        await fs.mkdir(path.dirname(item.originalPath), { recursive: true });
+        await fs.mkdir(path.dirname(safeOriginal), { recursive: true });
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
         app.log.error({ err, item }, 'Undo restore: mkdir parent failed');
@@ -240,19 +303,19 @@ export default function runRoutes(app: FastifyInstance): void {
       // the successful write to originalPath.
       let copyOk = false;
       try {
-        await fs.rename(item.backupPath, item.originalPath);
+        await fs.rename(safeBackup, safeOriginal);
         copyOk = true;
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
         if (code === 'EXDEV') {
           try {
-            await fs.copyFile(item.backupPath, item.originalPath);
+            await fs.copyFile(safeBackup, safeOriginal);
             copyOk = true;
             // unlink is best-effort — if it throws we log + continue.
             // The file is already back in place; the leftover backup will
             // be swept by the normal retention logic.
             try {
-              await fs.unlink(item.backupPath);
+              await fs.unlink(safeBackup);
             } catch (unlinkErr) {
               app.log.warn(
                 { err: unlinkErr, backup: item.backupPath },

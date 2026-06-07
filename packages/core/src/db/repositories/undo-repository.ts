@@ -27,13 +27,39 @@ function rowToUndoItem(row: UndoRow): UndoItem {
 export class UndoRepository {
   constructor(private db: Database.Database) {}
 
-  findAll(): UndoItem[] {
-    const rows = this.db.prepare('SELECT * FROM undo_items ORDER BY expires_at ASC').all() as UndoRow[];
+  /**
+   * SEC/Perf (v0.4.2 audit): paginate. Undo rows accrue one per
+   * overwritten/deleted file across every run, so the table is unbounded —
+   * returning all of them in one synchronous `.all()` blocks the event loop
+   * and ships a multi-MB payload (the same Perf-H3 problem already fixed for
+   * run logs). `limit`/`offset` are optional so existing callers keep the
+   * all-items behaviour.
+   */
+  findAll(options?: { limit?: number; offset?: number }): UndoItem[] {
+    if (options?.limit === undefined && options?.offset === undefined) {
+      const rows = this.db
+        .prepare('SELECT * FROM undo_items ORDER BY expires_at ASC')
+        .all() as UndoRow[];
+      return rows.map(rowToUndoItem);
+    }
+
+    const limit = options?.limit ?? 200;
+    const offset = options?.offset ?? 0;
+    const rows = this.db
+      .prepare('SELECT * FROM undo_items ORDER BY expires_at ASC LIMIT ? OFFSET ?')
+      .all(limit, offset) as UndoRow[];
     return rows.map(rowToUndoItem);
   }
 
+  count(): number {
+    const row = this.db.prepare('SELECT COUNT(*) AS c FROM undo_items').get() as { c: number };
+    return row.c;
+  }
+
   findById(id: string): UndoItem | null {
-    const row = this.db.prepare('SELECT * FROM undo_items WHERE id = ?').get(id) as UndoRow | undefined;
+    const row = this.db.prepare('SELECT * FROM undo_items WHERE id = ?').get(id) as
+      | UndoRow
+      | undefined;
     return row ? rowToUndoItem(row) : null;
   }
 
@@ -47,12 +73,54 @@ export class UndoRepository {
   create(data: Omit<UndoItem, 'id'>): UndoItem {
     const id = crypto.randomUUID();
 
-    this.db.prepare(`
+    this.db
+      .prepare(
+        `
       INSERT INTO undo_items (id, run_id, original_path, backup_path, action, size, expires_at)
       VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(id, data.runId, data.originalPath, data.backupPath, data.action, data.size, data.expiresAt);
+    `,
+      )
+      .run(
+        id,
+        data.runId,
+        data.originalPath,
+        data.backupPath,
+        data.action,
+        data.size,
+        data.expiresAt,
+      );
 
     return this.findById(id)!;
+  }
+
+  /**
+   * Perf audit (2026-05) H2: batch-insert undo items in a single transaction.
+   * The sync executor emits one undo-backup event per overwritten/deleted
+   * file; running each through `create()` meant ~1 WAL fsync per file, which
+   * throttled delete/overwrite-heavy syncs. Prepare-once + one transaction,
+   * mirroring LogRepository.createMany. A generated id is assigned per row.
+   */
+  createMany(items: Omit<UndoItem, 'id'>[]): void {
+    if (items.length === 0) return;
+
+    const insert = this.db.prepare(`
+      INSERT INTO undo_items (id, run_id, original_path, backup_path, action, size, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    this.db.transaction(() => {
+      for (const item of items) {
+        insert.run(
+          crypto.randomUUID(),
+          item.runId,
+          item.originalPath,
+          item.backupPath,
+          item.action,
+          item.size,
+          item.expiresAt,
+        );
+      }
+    })();
   }
 
   delete(id: string): void {

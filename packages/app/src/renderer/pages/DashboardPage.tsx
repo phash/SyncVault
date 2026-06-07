@@ -772,6 +772,7 @@ export function DashboardPage(): React.JSX.Element {
 
       {logModalRunId && (
         <RunLogModal
+          key={logModalRunId}
           runId={logModalRunId}
           jobName={logModalJobName}
           onClose={() => setLogModalRunId(null)}

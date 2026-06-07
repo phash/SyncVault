@@ -1,4 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { createDatabase } from './database.js';
 
@@ -79,12 +82,12 @@ describe('createDatabase', () => {
     expect(table?.name).toBe('schema_version');
   });
 
-  it('should set schema version to 6', () => {
+  it('should set schema version to 7', () => {
     const db = makeDb();
     const row = db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as {
       ver: number;
     };
-    expect(row.ver).toBe(6);
+    expect(row.ver).toBe(7);
   });
 
   it('V6 migration — creates known_hosts table with expected columns', () => {
@@ -160,6 +163,121 @@ describe('createDatabase', () => {
     });
     expect(db.prepare('SELECT COUNT(*) AS c FROM undo_items WHERE run_id = ?').get('r1')).toEqual({
       c: 0,
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // C2 (perf audit 2026-05): V7 adds indexes for the hot Logs/Runs/Undo
+  // queries (previously full table scans) + performance PRAGMAs.
+  // -------------------------------------------------------------------------
+
+  describe('V7 migration — performance indexes', () => {
+    function indexNames(db: Database.Database): string[] {
+      return (
+        db
+          .prepare("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_%'")
+          .all() as Array<{ name: string }>
+      ).map((r) => r.name);
+    }
+
+    it('creates the six hot-path indexes', () => {
+      const db = makeDb();
+      expect(indexNames(db)).toEqual(
+        expect.arrayContaining([
+          'idx_logs_run_id_ts',
+          'idx_runs_job_started',
+          'idx_runs_status',
+          'idx_runs_started',
+          'idx_undo_run_id',
+          'idx_undo_expires',
+        ]),
+      );
+    });
+
+    it('serves the run-detail log query from the covering index without a temp sort', () => {
+      const db = makeDb();
+      const plan = (
+        db
+          .prepare(
+            'EXPLAIN QUERY PLAN SELECT * FROM logs WHERE run_id = ? ORDER BY timestamp ASC, id ASC',
+          )
+          .all('r1') as Array<{ detail: string }>
+      )
+        .map((r) => r.detail)
+        .join(' | ');
+      expect(plan).toContain('idx_logs_run_id_ts');
+      // Composite (run_id, timestamp, id) means the ORDER BY is satisfied by
+      // the index order — no separate sort step.
+      expect(plan).not.toContain('TEMP B-TREE');
+    });
+
+    it('serves runs-by-job from the composite index', () => {
+      const db = makeDb();
+      const plan = (
+        db
+          .prepare(
+            'EXPLAIN QUERY PLAN SELECT * FROM runs WHERE job_id = ? ORDER BY started_at DESC LIMIT ? OFFSET ?',
+          )
+          .all('j1', 20, 0) as Array<{ detail: string }>
+      )
+        .map((r) => r.detail)
+        .join(' | ');
+      expect(plan).toContain('idx_runs_job_started');
+      expect(plan).not.toContain('TEMP B-TREE');
+    });
+
+    it('serves the orphan-run sweep from the status index', () => {
+      const db = makeDb();
+      const plan = (
+        db
+          .prepare("EXPLAIN QUERY PLAN SELECT id FROM runs WHERE status = 'running'")
+          .all() as Array<{ detail: string }>
+      )
+        .map((r) => r.detail)
+        .join(' | ');
+      expect(plan).toContain('idx_runs_status');
+    });
+
+    it('serves expired-undo cleanup from the expires_at index', () => {
+      const db = makeDb();
+      const plan = (
+        db
+          .prepare('EXPLAIN QUERY PLAN SELECT id FROM undo_items WHERE expires_at <= ?')
+          .all(Date.now()) as Array<{ detail: string }>
+      )
+        .map((r) => r.detail)
+        .join(' | ');
+      expect(plan).toContain('idx_undo_expires');
+    });
+  });
+
+  describe('performance PRAGMAs', () => {
+    it('sets busy_timeout to 5000ms', () => {
+      const db = makeDb();
+      const result = db.pragma('busy_timeout') as Array<{ timeout: number }>;
+      expect(result[0]?.timeout).toBe(5000);
+    });
+
+    it('sets a negative cache_size (KiB-based budget)', () => {
+      const db = makeDb();
+      const result = db.pragma('cache_size') as Array<{ cache_size: number }>;
+      expect(result[0]?.cache_size).toBe(-16000);
+    });
+
+    it('requests synchronous=NORMAL on a file-backed database (WAL durability trade-off)', () => {
+      const dir = mkdtempSync(join(tmpdir(), 'svault-db-pragma-'));
+      const file = join(dir, 'test.db');
+      const db = createDatabase(file);
+      try {
+        // 0=OFF, 1=NORMAL, 2=FULL, 3=EXTRA
+        const sync = db.pragma('synchronous') as Array<{ synchronous: number }>;
+        expect(sync[0]?.synchronous).toBe(1);
+        const journal = db.pragma('journal_mode') as Array<{ journal_mode: string }>;
+        expect(journal[0]?.journal_mode).toBe('wal');
+      } finally {
+        db.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
     });
   });
 });

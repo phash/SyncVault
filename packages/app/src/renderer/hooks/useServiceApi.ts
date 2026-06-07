@@ -148,8 +148,11 @@ export interface ServiceApi {
   resumeJob: (id: string) => Promise<{ runId: string }>;
   /** Fetch run history with optional filters. */
   fetchRuns: (options?: FetchRunsOptions) => Promise<Run[]>;
-  /** Fetch a single run with its log entries. */
-  fetchRunDetails: (runId: string) => Promise<Run & { logs: LogEntry[] }>;
+  /** Fetch a single run with a page of its log entries (H3: paginated). */
+  fetchRunDetails: (
+    runId: string,
+    options?: { limit?: number; offset?: number },
+  ) => Promise<Run & { logs: LogEntry[] }>;
   /** Fetch a single job by ID. */
   fetchJob: (id: string) => Promise<Job>;
   /** Fetch application settings. */
@@ -355,8 +358,20 @@ export function useServiceApi(): ServiceApi {
   }, []);
 
   const fetchRunDetails = useCallback(
-    (runId: string): Promise<Run & { logs: LogEntry[] }> =>
-      request<Run & { logs: LogEntry[] }>(`/api/runs/${encodeURIComponent(runId)}`),
+    (
+      runId: string,
+      options?: { limit?: number; offset?: number },
+    ): Promise<Run & { logs: LogEntry[] }> => {
+      // H3 (perf audit 2026-05): the run-detail logs are paginated server-side
+      // (clamped to 200). Pass through the requested page.
+      const params = new URLSearchParams();
+      if (options?.limit !== undefined) params.set('limit', String(options.limit));
+      if (options?.offset !== undefined) params.set('offset', String(options.offset));
+      const qs = params.toString();
+      return request<Run & { logs: LogEntry[] }>(
+        `/api/runs/${encodeURIComponent(runId)}${qs ? `?${qs}` : ''}`,
+      );
+    },
     [],
   );
 

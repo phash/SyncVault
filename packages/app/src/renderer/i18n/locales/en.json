@@ -229,7 +229,8 @@
     "noLogs": "No log entries available",
     "close": "Close",
     "loading": "Loading log…",
-    "error": "Failed to load log"
+    "error": "Failed to load log",
+    "loadMore": "Load more entries"
   },
   "settings": {
     "title": "Settings",

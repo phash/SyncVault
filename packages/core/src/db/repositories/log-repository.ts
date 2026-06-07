@@ -24,18 +24,49 @@ function rowToLogEntry(row: LogRow): LogEntry {
 export class LogRepository {
   constructor(private db: Database.Database) {}
 
-  findByRunId(runId: string): LogEntry[] {
+  /**
+   * Perf audit (2026-05) H3: paginate the run-detail log query. The sync
+   * engine writes one log row per copied/deleted file, so a large run can
+   * produce tens of thousands of rows; returning them all in one response
+   * blocked the event loop (synchronous better-sqlite3 `.all()`) and shipped
+   * a multi-MB payload. The `idx_logs_run_id_ts` covering index (V7) serves
+   * both the filter and the `ORDER BY` directly. `limit`/`offset` are optional
+   * so existing callers keep the all-logs behaviour.
+   */
+  findByRunId(runId: string, options?: { limit?: number; offset?: number }): LogEntry[] {
+    if (options?.limit === undefined && options?.offset === undefined) {
+      const rows = this.db
+        .prepare('SELECT * FROM logs WHERE run_id = ? ORDER BY timestamp ASC, id ASC')
+        .all(runId) as LogRow[];
+      return rows.map(rowToLogEntry);
+    }
+
+    const limit = options?.limit ?? 200;
+    const offset = options?.offset ?? 0;
     const rows = this.db
-      .prepare('SELECT * FROM logs WHERE run_id = ? ORDER BY timestamp ASC, id ASC')
-      .all(runId) as LogRow[];
+      .prepare(
+        'SELECT * FROM logs WHERE run_id = ? ORDER BY timestamp ASC, id ASC LIMIT ? OFFSET ?',
+      )
+      .all(runId, limit, offset) as LogRow[];
     return rows.map(rowToLogEntry);
   }
 
+  countByRunId(runId: string): number {
+    const row = this.db.prepare('SELECT COUNT(*) AS c FROM logs WHERE run_id = ?').get(runId) as {
+      c: number;
+    };
+    return row.c;
+  }
+
   create(data: Omit<LogEntry, 'id'>): LogEntry {
-    const result = this.db.prepare(`
+    const result = this.db
+      .prepare(
+        `
       INSERT INTO logs (run_id, level, message, file_path, timestamp)
       VALUES (?, ?, ?, ?, ?)
-    `).run(data.runId, data.level, data.message, data.filePath, data.timestamp);
+    `,
+      )
+      .run(data.runId, data.level, data.message, data.filePath, data.timestamp);
 
     const id = Number(result.lastInsertRowid);
     return {

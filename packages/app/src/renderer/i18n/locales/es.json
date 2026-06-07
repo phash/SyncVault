@@ -229,7 +229,8 @@
     "noLogs": "No hay entradas de registro disponibles",
     "close": "Cerrar",
     "loading": "Cargando registro…",
-    "error": "Error al cargar el registro"
+    "error": "Error al cargar el registro",
+    "loadMore": "Cargar más entradas"
   },
   "settings": {
     "title": "Configuración",

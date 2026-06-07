@@ -127,6 +127,21 @@ const V5_MIGRATIONS: string[] = [
   `ALTER TABLE runs_new RENAME TO runs`,
 ];
 
+const V7_MIGRATIONS: string[] = [
+  // Perf audit (2026-05) C2: every hot query below was a full table scan +
+  // in-memory sort because the schema declared no indexes beyond PKs. These
+  // cover the exact WHERE/ORDER BY clauses in LogRepository / RunRepository /
+  // UndoRepository. The composite (run_id, timestamp, id) is a *covering*
+  // index for the run-detail log query — SQLite serves both the filter and
+  // the ORDER BY from the index with no separate sort step.
+  `CREATE INDEX IF NOT EXISTS idx_logs_run_id_ts ON logs(run_id, timestamp, id)`,
+  `CREATE INDEX IF NOT EXISTS idx_runs_job_started ON runs(job_id, started_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status)`,
+  `CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_undo_run_id ON undo_items(run_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_undo_expires ON undo_items(expires_at)`,
+];
+
 function runMigrations(db: Database.Database): void {
   db.transaction(() => {
     // Create schema_version tracking table
@@ -192,6 +207,14 @@ function runMigrations(db: Database.Database): void {
       );
       db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(6);
     }
+
+    // Version 7: add performance indexes for the hot Logs/Runs/Undo queries
+    if (currentVersion < 7) {
+      for (const sql of V7_MIGRATIONS) {
+        db.exec(sql);
+      }
+      db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(7);
+    }
   })();
 }
 
@@ -200,6 +223,20 @@ export function createDatabase(dbPath: string): Database.Database {
 
   // Performance and safety pragmas
   db.pragma('journal_mode = WAL');
+  // synchronous=NORMAL is the documented safe-with-WAL setting: it cannot
+  // corrupt the database, the only risk is losing the *last* committed
+  // transaction on an OS-level crash/power loss. For a backup tool that is
+  // an acceptable trade for the logs/runs metadata (NOT the file data, which
+  // is written by the sync executor's atomic temp+rename, not SQLite). Under
+  // the default FULL, every one of the thousands of per-run commits fsyncs
+  // the WAL — roughly halved here. (perf audit 2026-05, C2)
+  db.pragma('synchronous = NORMAL');
+  // Wait up to 5s for a competing writer (scheduler vs. manual run vs. REST
+  // read) instead of throwing SQLITE_BUSY immediately.
+  db.pragma('busy_timeout = 5000');
+  // ~16 MB page cache (negative = KiB budget) keeps the hot logs/runs pages
+  // resident for the scan/sort-heavy Logs page.
+  db.pragma('cache_size = -16000');
   db.pragma('foreign_keys = ON');
 
   runMigrations(db);

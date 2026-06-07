@@ -5,7 +5,14 @@ import { LogRepository } from './log-repository.js';
 import { RunRepository } from './run-repository.js';
 import { JobRepository } from './job-repository.js';
 import { LogLevel, JobType, ConflictStrategy, TriggerType } from '../../models/types.js';
-import type { Job, LogEntry, Location, Trigger, FileFilter, JobOptions } from '../../models/types.js';
+import type {
+  Job,
+  LogEntry,
+  Location,
+  Trigger,
+  FileFilter,
+  JobOptions,
+} from '../../models/types.js';
 
 function makeJobInput(): Omit<Job, 'id' | 'createdAt' | 'updatedAt'> {
   return {
@@ -102,9 +109,27 @@ describe('LogRepository', () => {
 
     it('should return all logs for a given run ordered by timestamp', () => {
       const now = Date.now();
-      logRepo.create({ runId, level: LogLevel.Info, message: 'Second', filePath: null, timestamp: now + 1 });
-      logRepo.create({ runId, level: LogLevel.Debug, message: 'First', filePath: null, timestamp: now });
-      logRepo.create({ runId, level: LogLevel.Error, message: 'Third', filePath: null, timestamp: now + 2 });
+      logRepo.create({
+        runId,
+        level: LogLevel.Info,
+        message: 'Second',
+        filePath: null,
+        timestamp: now + 1,
+      });
+      logRepo.create({
+        runId,
+        level: LogLevel.Debug,
+        message: 'First',
+        filePath: null,
+        timestamp: now,
+      });
+      logRepo.create({
+        runId,
+        level: LogLevel.Error,
+        message: 'Third',
+        filePath: null,
+        timestamp: now + 2,
+      });
 
       const logs = logRepo.findByRunId(runId);
       expect(logs).toHaveLength(3);
@@ -119,12 +144,79 @@ describe('LogRepository', () => {
       const job2 = jobRepo.create({ ...makeJobInput(), name: 'Job 2' });
       const run2 = runRepo.create({ jobId: job2.id });
 
-      logRepo.create({ runId, level: LogLevel.Info, message: 'Run 1 log', filePath: null, timestamp: Date.now() });
-      logRepo.create({ runId: run2.id, level: LogLevel.Info, message: 'Run 2 log', filePath: null, timestamp: Date.now() });
+      logRepo.create({
+        runId,
+        level: LogLevel.Info,
+        message: 'Run 1 log',
+        filePath: null,
+        timestamp: Date.now(),
+      });
+      logRepo.create({
+        runId: run2.id,
+        level: LogLevel.Info,
+        message: 'Run 2 log',
+        filePath: null,
+        timestamp: Date.now(),
+      });
 
       const logs = logRepo.findByRunId(runId);
       expect(logs).toHaveLength(1);
       expect(logs[0]!.message).toBe('Run 1 log');
+    });
+
+    // Perf audit (2026-05) H3: the run-detail endpoint previously returned
+    // every log row for a run unbounded (one row per copied/deleted file).
+    // findByRunId now takes limit/offset so the route can paginate.
+    describe('pagination (H3)', () => {
+      function seed(n: number): void {
+        const base = Date.now();
+        for (let i = 0; i < n; i++) {
+          logRepo.create({
+            runId,
+            level: LogLevel.Info,
+            message: `log-${i}`,
+            filePath: null,
+            timestamp: base + i,
+          });
+        }
+      }
+
+      it('honours limit and returns the oldest-first page', () => {
+        seed(10);
+        const page = logRepo.findByRunId(runId, { limit: 3, offset: 0 });
+        expect(page.map((l) => l.message)).toEqual(['log-0', 'log-1', 'log-2']);
+      });
+
+      it('honours offset for subsequent pages', () => {
+        seed(10);
+        const page = logRepo.findByRunId(runId, { limit: 3, offset: 3 });
+        expect(page.map((l) => l.message)).toEqual(['log-3', 'log-4', 'log-5']);
+      });
+
+      it('preserves the all-logs default for callers that pass no options', () => {
+        seed(5);
+        expect(logRepo.findByRunId(runId)).toHaveLength(5);
+      });
+    });
+  });
+
+  describe('countByRunId (H3)', () => {
+    it('returns the total number of log rows for a run', () => {
+      const base = Date.now();
+      for (let i = 0; i < 7; i++) {
+        logRepo.create({
+          runId,
+          level: LogLevel.Info,
+          message: `m${i}`,
+          filePath: null,
+          timestamp: base + i,
+        });
+      }
+      expect(logRepo.countByRunId(runId)).toBe(7);
+    });
+
+    it('returns 0 for a run with no logs', () => {
+      expect(logRepo.countByRunId(runId)).toBe(0);
     });
   });
 
@@ -154,8 +246,20 @@ describe('LogRepository', () => {
 
   describe('deleteByRunId', () => {
     it('should delete all logs for a run', () => {
-      logRepo.create({ runId, level: LogLevel.Info, message: 'Log 1', filePath: null, timestamp: Date.now() });
-      logRepo.create({ runId, level: LogLevel.Info, message: 'Log 2', filePath: null, timestamp: Date.now() });
+      logRepo.create({
+        runId,
+        level: LogLevel.Info,
+        message: 'Log 1',
+        filePath: null,
+        timestamp: Date.now(),
+      });
+      logRepo.create({
+        runId,
+        level: LogLevel.Info,
+        message: 'Log 2',
+        filePath: null,
+        timestamp: Date.now(),
+      });
 
       logRepo.deleteByRunId(runId);
 
@@ -168,8 +272,20 @@ describe('LogRepository', () => {
       const job2 = jobRepo.create({ ...makeJobInput(), name: 'Job 2' });
       const run2 = runRepo.create({ jobId: job2.id });
 
-      logRepo.create({ runId, level: LogLevel.Info, message: 'Run 1', filePath: null, timestamp: Date.now() });
-      logRepo.create({ runId: run2.id, level: LogLevel.Info, message: 'Run 2', filePath: null, timestamp: Date.now() });
+      logRepo.create({
+        runId,
+        level: LogLevel.Info,
+        message: 'Run 1',
+        filePath: null,
+        timestamp: Date.now(),
+      });
+      logRepo.create({
+        runId: run2.id,
+        level: LogLevel.Info,
+        message: 'Run 2',
+        filePath: null,
+        timestamp: Date.now(),
+      });
 
       logRepo.deleteByRunId(runId);
 
@@ -180,7 +296,13 @@ describe('LogRepository', () => {
 
   describe('cascade delete', () => {
     it('should delete logs when parent run is deleted via job cascade', () => {
-      logRepo.create({ runId, level: LogLevel.Info, message: 'Test', filePath: null, timestamp: Date.now() });
+      logRepo.create({
+        runId,
+        level: LogLevel.Info,
+        message: 'Test',
+        filePath: null,
+        timestamp: Date.now(),
+      });
 
       // Deleting the job should cascade to runs, then to logs
       const jobRepo = new JobRepository(db);
