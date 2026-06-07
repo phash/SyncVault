@@ -304,6 +304,28 @@ describe('AI Routes', () => {
       expect(getPasswordMock).toHaveBeenCalledWith('SyncVault', 'ai-key-gemini');
       expect(getPasswordMock).toHaveBeenCalledWith('SyncVault', 'ai-key-custom');
     });
+
+    it('rejects an unsafe customUrl at write time and does not persist it (SSRF)', async () => {
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/ai/settings',
+        // http:// → INSECURE_PROTOCOL (and a metadata IP) — must be refused
+        // BEFORE it ever reaches the settings DB.
+        payload: { customUrl: 'http://169.254.169.254/latest/meta-data/' },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(app.repos.settings.get('ai_custom_url') ?? '').not.toContain('169.254.169.254');
+    });
+
+    it('allows clearing customUrl with an empty string (no validation)', async () => {
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/ai/settings',
+        payload: { customUrl: '' },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(app.repos.settings.get('ai_custom_url')).toBe('');
+    });
   });
 
   // ── migrateAiKeysToKeytar ───────────────────────────────────────────

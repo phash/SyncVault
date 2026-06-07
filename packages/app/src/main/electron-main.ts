@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, nativeImage } from 'electron';
+import { app, BrowserWindow, dialog, nativeImage, shell } from 'electron';
 import path from 'node:path';
 import { appendFileSync } from 'node:fs';
 import type { FastifyInstance } from 'fastify';
@@ -6,7 +6,11 @@ import type { Repositories } from '@syncvault/service';
 import type { SyncEngineService } from '@syncvault/service';
 import { ServiceManager } from './service-manager.js';
 import { TrayManager } from './tray-manager.js';
-import { registerIpcHandlers, removeIpcHandlers } from './ipc-handlers.js';
+import {
+  registerIpcHandlers,
+  removeIpcHandlers,
+  ALLOWED_EXTERNAL_SCHEMES,
+} from './ipc-handlers.js';
 import { setupAutoUpdater } from './auto-updater.js';
 import { setupDeepLinks } from './deep-links.js';
 import { setEmbeddedAuthToken, getEmbeddedAuthToken } from './auth-state.js';
@@ -153,6 +157,36 @@ function createWindow(): void {
             ],
       },
     });
+  });
+
+  // SEC (v0.4.2 audit): lock down window creation and navigation.
+  //
+  // Without these, a `target="_blank"` link (the About page has a few) or any
+  // future content injection could spawn a child BrowserWindow that INHERITS
+  // this window's webPreferences — including the preload bridge `window.syncvault`
+  // and the embedded-service auth token it can fetch — and point it at a remote
+  // origin. We therefore NEVER create an in-app window: external links are
+  // handed to the user's real browser through the same scheme allowlist the
+  // shell:openExternal IPC uses, and everything else is denied. `will-navigate`
+  // pins the top frame to its own origin (dev: Vite; prod: file://) so the app
+  // can't be navigated off its trusted document while keeping the preload.
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      if (ALLOWED_EXTERNAL_SCHEMES.has(new URL(url).protocol)) {
+        void shell.openExternal(url);
+      }
+    } catch {
+      /* invalid URL — fall through to deny */
+    }
+    return { action: 'deny' };
+  });
+
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    const allowed =
+      process.env['NODE_ENV'] === 'development'
+        ? url.startsWith('http://localhost:5173')
+        : url.startsWith('file://');
+    if (!allowed) event.preventDefault();
   });
 
   // Load renderer (in dev: localhost, in prod: file://)

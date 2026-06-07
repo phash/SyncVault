@@ -149,20 +149,29 @@ export default function workflowRoutes(app: FastifyInstance): void {
   });
 
   // ── POST /workflows/:id/run ─────────────────────────────────────────────
-  app.post('/workflows/:id/run', async (request: FastifyRequest, reply: FastifyReply) => {
-    const { id } = request.params as IdParams;
-    const workflow = app.repos.workflows.findById(id);
-    if (!workflow) {
-      return reply.status(404).send({ error: 'Workflow not found' });
-    }
+  // Rate-limited like POST /jobs/:id/run — workflow steps (pack/copy/delete)
+  // can exhaust disk/CPU, so an unthrottled trigger is a DoS vector.
+  app.post(
+    '/workflows/:id/run',
+    { config: { rateLimit: { max: 20, timeWindow: 60_000 } } },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const { id } = request.params as IdParams;
+      const workflow = app.repos.workflows.findById(id);
+      if (!workflow) {
+        return reply.status(404).send({ error: 'Workflow not found' });
+      }
 
-    try {
-      // Delegate to the SyncEngine which creates a DB run entry and manages execution
-      const runId = await app.syncEngine.runWorkflow(id);
-      return reply.status(202).send({ data: { runId } });
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      return reply.status(500).send({ error: message });
-    }
-  });
+      try {
+        // Delegate to the SyncEngine which creates a DB run entry and manages execution
+        const runId = await app.syncEngine.runWorkflow(id);
+        return reply.status(202).send({ data: { runId } });
+      } catch (err: unknown) {
+        // Do NOT echo err.message — a path-policy / fs error embeds absolute
+        // paths (Node ErrnoException.message). Full detail stays server-side.
+        app.log.error({ err, workflowId: id }, 'Workflow run failed');
+        const code = (err as NodeJS.ErrnoException).code;
+        return reply.status(500).send({ error: 'Workflow execution failed', code });
+      }
+    },
+  );
 }

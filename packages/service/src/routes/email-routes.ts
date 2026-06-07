@@ -37,32 +37,42 @@ export default function emailRoutes(app: FastifyInstance): void {
   });
 
   // ── PUT /settings/email ─────────────────────────────────────────────
-  app.put('/settings/email', async (request: FastifyRequest<{ Body: UpdateEmailConfigBody }>, reply: FastifyReply) => {
-    const parsed = UpdateEmailConfigSchema.safeParse(request.body);
-    if (!parsed.success) {
-      return reply.status(400).send({
-        error: 'Validation failed',
-        details: parsed.error.issues,
-      });
-    }
+  app.put(
+    '/settings/email',
+    async (request: FastifyRequest<{ Body: UpdateEmailConfigBody }>, reply: FastifyReply) => {
+      const parsed = UpdateEmailConfigSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({
+          error: 'Validation failed',
+          details: parsed.error.issues,
+        });
+      }
 
-    emailService.updateConfig(parsed.data);
+      emailService.updateConfig(parsed.data);
 
-    const config = emailService.getConfigRedacted();
-    return reply.send({ data: config });
-  });
+      const config = emailService.getConfigRedacted();
+      return reply.send({ data: config });
+    },
+  );
 
   // ── POST /settings/test-email ───────────────────────────────────────
-  app.post('/settings/test-email', async (_request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      await emailService.sendTestEmail();
-      return reply.send({ data: { success: true } });
-    } catch (err: unknown) {
-      if (err instanceof EmailError) {
-        return reply.send({ data: { success: false, error: err.message } });
+  // Strict rate limit (matches POST /settings/test-ftp): each call opens a
+  // real SMTP connection, so an unthrottled endpoint lets a token-holder
+  // flood the configured relay and get the user's SMTP account throttled.
+  app.post(
+    '/settings/test-email',
+    { config: { rateLimit: { max: 5, timeWindow: 60_000 } } },
+    async (_request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        await emailService.sendTestEmail();
+        return reply.send({ data: { success: true } });
+      } catch (err: unknown) {
+        if (err instanceof EmailError) {
+          return reply.send({ data: { success: false, error: err.message } });
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        return reply.send({ data: { success: false, error: message } });
       }
-      const message = err instanceof Error ? err.message : String(err);
-      return reply.send({ data: { success: false, error: message } });
-    }
-  });
+    },
+  );
 }

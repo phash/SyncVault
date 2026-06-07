@@ -8,6 +8,7 @@
 //   GET /api/relay/peers    List connected peer IDs
 // ---------------------------------------------------------------------------
 
+import { timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { RelayServer } from '@syncvault/core';
 
@@ -37,7 +38,12 @@ export default function relayRoutes(app: FastifyInstance): void {
       return;
     }
 
-    if (!token || token !== currentToken) {
+    // Constant-time comparison — mirrors /ws (ws-routes.ts) and the REST auth
+    // plugin. A plain `!==` is a timing side-channel that leaks the token
+    // prefix-by-prefix to a local attacker.
+    const provided = Buffer.from(token ?? '', 'utf8');
+    const actual = Buffer.from(currentToken, 'utf8');
+    if (provided.length !== actual.length || !timingSafeEqual(provided, actual)) {
       socket.close(4401, 'Unauthorized');
       return;
     }

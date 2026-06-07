@@ -160,8 +160,11 @@ export default function mobileRoutes(app: FastifyInstance): void {
         }
         return reply.status(202).send({ data: { runId } });
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-        return reply.status(500).send({ error: message });
+        // Don't leak err.message — a path-policy / fs error embeds absolute
+        // paths. Log full, return generic + errno code.
+        app.log.error({ err, jobId: request.params.id }, 'Mobile job run failed');
+        const code = (err as NodeJS.ErrnoException).code;
+        return reply.status(500).send({ error: 'Job run failed', code });
       }
     },
   );

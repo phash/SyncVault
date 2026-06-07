@@ -15,6 +15,7 @@
 import { randomUUID } from 'crypto';
 import { hostname } from 'os';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import { z } from 'zod';
 import { SERVICE_VERSION } from '../index.js';
 import { redactJobListSecrets } from '../redact-job.js';
 
@@ -32,12 +33,19 @@ export interface Peer {
   lastSeen: number | null;
 }
 
-interface RegisterPeerBody {
-  name: string;
-  host: string;
-  port?: number;
-  relayUrl?: string;
-}
+// SEC (v0.4.2 audit): validate peer registration with Zod (consistent with
+// every other write route) instead of a hand-rolled type-guard. Bounds every
+// string so a token-holder can't store multi-MB peer rows, and constrains
+// `relayUrl` to a well-formed URL (the old guard accepted any string and
+// stored it unchecked — a latent SSRF sink for any future code that dials it).
+const RegisterPeerSchema = z.object({
+  name: z.string().min(1).max(255),
+  host: z.string().min(1).max(255),
+  port: z.number().int().min(1).max(65535).optional(),
+  relayUrl: z.string().url().max(2048).optional(),
+});
+
+type RegisterPeerBody = z.infer<typeof RegisterPeerSchema>;
 
 interface IdParams {
   id: string;
@@ -87,16 +95,6 @@ function isPrivateHost(host: string): boolean {
   return false;
 }
 
-function validateRegisterBody(body: unknown): body is RegisterPeerBody {
-  if (typeof body !== 'object' || body === null) return false;
-  const b = body as Record<string, unknown>;
-  if (typeof b['name'] !== 'string' || b['name'].trim() === '') return false;
-  if (typeof b['host'] !== 'string' || b['host'].trim() === '') return false;
-  if (b['port'] !== undefined && typeof b['port'] !== 'number') return false;
-  if (b['relayUrl'] !== undefined && typeof b['relayUrl'] !== 'string') return false;
-  return true;
-}
-
 // ---------------------------------------------------------------------------
 // Plugin
 // ---------------------------------------------------------------------------
@@ -109,11 +107,12 @@ export default function peerRoutes(app: FastifyInstance): void {
 
   // ── POST /api/peers ─────────────────────────────────────────────────────
   app.post('/peers', async (request: FastifyRequest, reply: FastifyReply) => {
-    if (!validateRegisterBody(request.body)) {
-      return reply.status(400).send({ error: 'name and host are required' });
+    const parsed = RegisterPeerSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: 'Validation failed', details: parsed.error.issues });
     }
 
-    const body = request.body;
+    const body: RegisterPeerBody = parsed.data;
 
     if (!isPrivateHost(body.host)) {
       return reply.status(400).send({ error: 'Only private/local network hosts are allowed' });

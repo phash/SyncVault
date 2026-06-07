@@ -73,8 +73,12 @@ export default function photoRoutes(app: FastifyInstance): void {
       const plan = await organizer.organize(sourceDir, pattern, destDir);
       return reply.status(200).send({ data: plan });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      return reply.status(500).send({ error: `Photo scan failed: ${message}` });
+      // Don't interpolate err.message — the organizer scans the filesystem so
+      // its errno messages embed absolute paths. Match the /execute loop in
+      // this file (returns code only). Full detail stays server-side.
+      app.log.error({ err }, 'Photo scan failed');
+      const code = (err as NodeJS.ErrnoException).code;
+      return reply.status(500).send({ error: 'Photo scan failed', code });
     }
   });
 

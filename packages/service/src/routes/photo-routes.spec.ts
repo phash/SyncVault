@@ -116,7 +116,10 @@ describe('photo-routes', () => {
 
       expect(res.statusCode).toBe(500);
       const body = res.json<{ error: string }>();
-      expect(body.error).toContain('Permission denied');
+      // SEC (v0.4.2 audit): the raw error ('Permission denied') embeds the
+      // scanned path, so it must NOT be echoed — only a generic message.
+      expect(body.error).toBe('Photo scan failed');
+      expect(body.error).not.toContain('Permission denied');
     });
 
     it('should handle empty organize plan (no photos)', async () => {

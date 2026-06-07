@@ -26,7 +26,7 @@ import {
 //
 // Callers that legitimately need http (e.g. plain-HTTP corporate intranet
 // link) can still set `SYNCVAULT_ALLOW_HTTP_OPEN=1`. Default is off.
-const ALLOWED_EXTERNAL_SCHEMES = new Set(
+export const ALLOWED_EXTERNAL_SCHEMES = new Set(
   process.env['SYNCVAULT_ALLOW_HTTP_OPEN'] === '1'
     ? ['https:', 'http:', 'mailto:']
     : ['https:', 'mailto:'],

@@ -12,6 +12,7 @@ import {
   JobTypeSchema,
 } from '@syncvault/core';
 import { redactJobSecrets, redactJobListSecrets } from '../redact-job.js';
+import { JobStateError } from '../services/job-state-error.js';
 
 /**
  * B2 (audit v0.4.2): FTP/SFTP/S3/OneDrive adapters exist and are unit-tested,
@@ -191,8 +192,11 @@ export default function jobRoutes(app: FastifyInstance): void {
         }
         return reply.status(202).send({ data: { runId } });
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-        return reply.status(500).send({ error: message });
+        // A path-policy / fs error here embeds absolute paths in err.message —
+        // log it server-side, return only a generic message + errno code.
+        app.log.error({ err, jobId: request.params.id }, 'Job run failed');
+        const code = (err as NodeJS.ErrnoException).code;
+        return reply.status(500).send({ error: 'Job run failed', code });
       }
     },
   );
@@ -203,11 +207,14 @@ export default function jobRoutes(app: FastifyInstance): void {
       syncEngine.cancelJob(request.params.id);
       return reply.send({ data: { cancelled: true } });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (message.includes('not running')) {
-        return reply.status(409).send({ error: message });
+      // Status is derived from the typed error CODE, not the message text, so
+      // rewording the engine message can't silently turn a 409 into a 500.
+      if (err instanceof JobStateError) {
+        return reply.status(409).send({ error: err.message, code: err.code });
       }
-      return reply.status(500).send({ error: message });
+      app.log.error({ err, jobId: request.params.id }, 'Job cancel failed');
+      const code = (err as NodeJS.ErrnoException).code;
+      return reply.status(500).send({ error: 'Cancel failed', code });
     }
   });
 
@@ -217,11 +224,12 @@ export default function jobRoutes(app: FastifyInstance): void {
       syncEngine.pauseJob(request.params.id);
       return reply.send({ data: { paused: true } });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (message.includes('not running')) {
-        return reply.status(409).send({ error: message });
+      if (err instanceof JobStateError) {
+        return reply.status(409).send({ error: err.message, code: err.code });
       }
-      return reply.status(500).send({ error: message });
+      app.log.error({ err, jobId: request.params.id }, 'Job pause failed');
+      const code = (err as NodeJS.ErrnoException).code;
+      return reply.status(500).send({ error: 'Pause failed', code });
     }
   });
 
@@ -231,11 +239,12 @@ export default function jobRoutes(app: FastifyInstance): void {
       const runId = syncEngine.resumeJob(request.params.id);
       return reply.status(202).send({ data: { runId } });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (message.includes('No paused run') || message.includes('already running')) {
-        return reply.status(409).send({ error: message });
+      if (err instanceof JobStateError) {
+        return reply.status(409).send({ error: err.message, code: err.code });
       }
-      return reply.status(500).send({ error: message });
+      app.log.error({ err, jobId: request.params.id }, 'Job resume failed');
+      const code = (err as NodeJS.ErrnoException).code;
+      return reply.status(500).send({ error: 'Resume failed', code });
     }
   });
 }

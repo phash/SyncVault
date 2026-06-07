@@ -782,7 +782,22 @@ export default function aiRoutes(app: FastifyInstance): void {
       }
       if (body.geminiModel) repos.settings.set(SETTINGS_GEMINI_MODEL, body.geminiModel);
 
-      if (body.customUrl !== undefined) repos.settings.set(SETTINGS_CUSTOM_URL, body.customUrl);
+      if (body.customUrl !== undefined) {
+        // SSRF: validate at write time, not just at chat/test time. Persisting
+        // an unchecked URL lets an attacker store a private-IP / metadata
+        // endpoint (e.g. 169.254.169.254) that a later code path could dial.
+        // Empty string is the "clear it" signal and is allowed through.
+        if (body.customUrl !== '') {
+          try {
+            await assertSafeExternalUrl(body.customUrl);
+          } catch (err) {
+            return reply
+              .status(400)
+              .send({ error: err instanceof Error ? err.message : 'Invalid custom URL' });
+          }
+        }
+        repos.settings.set(SETTINGS_CUSTOM_URL, body.customUrl);
+      }
       if (body.customKey !== undefined) {
         await storeApiKey('custom', body.customKey);
         repos.settings.set(SETTINGS_CUSTOM_KEY, body.customKey ? '***' : '');
