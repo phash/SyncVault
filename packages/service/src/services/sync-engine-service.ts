@@ -4,6 +4,7 @@
 // ---------------------------------------------------------------------------
 
 import { EventEmitter } from 'node:events';
+import { stat } from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
 import cron from 'node-cron';
 import { watch, type FSWatcher } from 'chokidar';
@@ -35,6 +36,28 @@ import type {
 } from '@syncvault/core';
 import type { Repositories } from '../server.js';
 import { getFileLogger } from '../logger.js';
+import { ProgressThrottle } from '../progress-throttle.js';
+import { JobStateError, JobStateErrorCode } from './job-state-error.js';
+
+// Perf audit (2026-05) C1: coalesce the per-file `job:progress` stream to at
+// most one emit per this interval before it fans out to WebSocket clients.
+// ~10 fps is already beyond what the UI can paint; the executor's per-file
+// `progress` events (which also drive the log buffer) are untouched.
+const PROGRESS_THROTTLE_MS = 100;
+
+/**
+ * True if a filesystem node (file, directory, or the target of a symlink)
+ * exists at `p`. Used by `executeSync` to treat a missing destination root
+ * as an empty tree rather than a hard scan error.
+ */
+async function pathExists(p: string): Promise<boolean> {
+  try {
+    await stat(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Event types
@@ -142,7 +165,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   cancelJob(jobId: string): void {
     const entry = this.runningJobs.get(jobId);
     if (!entry) {
-      throw new Error(`Job "${jobId}" is not running`);
+      throw new JobStateError(`Job "${jobId}" is not running`, JobStateErrorCode.NotRunning);
     }
 
     // Signal abort but do NOT delete from runningJobs here — let executeSync
@@ -178,7 +201,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   pauseJob(jobId: string): void {
     const entry = this.runningJobs.get(jobId);
     if (!entry) {
-      throw new Error(`Job "${jobId}" is not running`);
+      throw new JobStateError(`Job "${jobId}" is not running`, JobStateErrorCode.NotRunning);
     }
 
     getFileLogger().info(`Job "${jobId}" pause requested (run: ${entry.runId})`, {
@@ -200,14 +223,20 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
     // Prevent resuming if already running
     if (this.runningJobs.has(jobId)) {
-      throw new Error(`Job "${jobId}" is already running`);
+      throw new JobStateError(
+        `Job "${jobId}" is already running`,
+        JobStateErrorCode.AlreadyRunning,
+      );
     }
 
     // Find the paused run — use a status-filtered query so a later skipped run
     // (inserted by the silent-skip logic from issue #55) cannot mask it.
     const pausedRun = this.repos.runs.findLatestByJobIdAndStatus(jobId, RunStatus.Paused);
     if (!pausedRun?.remainingPlan) {
-      throw new Error(`No paused run found for job "${jobId}"`);
+      throw new JobStateError(
+        `No paused run found for job "${jobId}"`,
+        JobStateErrorCode.NoPausedRun,
+      );
     }
 
     const remainingPlan: SyncPlan = JSON.parse(pausedRun.remainingPlan) as SyncPlan;
@@ -595,6 +624,17 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   // Private
   // ---------------------------------------------------------------------------
 
+  /**
+   * Perf audit (2026-05) C1: build a throttle that coalesces the executor's
+   * per-file progress events into the outward `job:progress` stream. Shared
+   * by executeSync + executeSyncResume so the two paths can't drift.
+   */
+  private createProgressThrottle(): ProgressThrottle<SyncProgress> {
+    return new ProgressThrottle<SyncProgress>(PROGRESS_THROTTLE_MS, (progress) => {
+      this.emit('job:progress', progress);
+    });
+  }
+
   private async executeSync(job: Job, run: Run, signal: AbortSignal): Promise<void> {
     // STABILITY-H4 (v0.2.3): file-log buffer lives at function scope so the
     // catch block can flush it too. Previously it was declared inside try
@@ -615,6 +655,34 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         // DB may be closed (service stopped) — swallow.
       }
     };
+
+    // Perf audit (2026-05) H2: buffer per-file undo-backup rows and flush them
+    // in a single transaction (UndoRepository.createMany) instead of one
+    // implicit WAL transaction per file. Same function-scope + flush-on-exit
+    // pattern as fileLogBuffer.
+    const undoBuffer: Array<{
+      runId: string;
+      originalPath: string;
+      backupPath: string;
+      action: 'overwrite' | 'delete';
+      size: number;
+      expiresAt: number;
+    }> = [];
+    const flushUndoBuffer = (): void => {
+      if (undoBuffer.length === 0) return;
+      try {
+        this.repos.undo.createMany(undoBuffer.splice(0));
+      } catch (err) {
+        // A failed undo flush must NOT abort the run — the backup files are
+        // already on disk (same guarantee as the old per-row create, now at
+        // batch granularity).
+        this.app.log.warn({ err, runId: run.id }, 'Failed to persist undo_items batch');
+      }
+    };
+
+    // Perf audit (2026-05) C1: function-scoped so the catch block can flush
+    // the final progress frame too (same pattern as fileLogBuffer above).
+    const progressThrottle = this.createProgressThrottle();
 
     try {
       if (signal.aborted || this.stopped) {
@@ -695,8 +763,24 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         return;
       }
 
-      // Scan destination
-      const destTree = await this.scanner.scan(destRoot, scanOptions);
+      // Scan destination. A missing destination directory is the normal
+      // state before the first run of a backup, so treat it as an empty
+      // tree: the diff then copies everything, and the executor creates the
+      // dest dirs per-file via `mkdir(..., { recursive: true })`. A missing
+      // SOURCE still fails above (scan(sourceRoot)) — you cannot back up from
+      // nothing. This source-strict / dest-lenient asymmetry is intentional
+      // and regression-guarded in sync-engine-service.spec.ts. The guard
+      // adds no fs write in this validated path, so it opens no new symlink
+      // race (audit A-1).
+      let destTree: typeof sourceTree;
+      if (await pathExists(destRoot)) {
+        destTree = await this.scanner.scan(destRoot, scanOptions);
+      } else {
+        // Empty tree — a direct typed assignment (not a ternary branch) so
+        // `new Map()` picks up the FileTree contextual type and stays clear
+        // of @typescript-eslint/no-unsafe-assignment.
+        destTree = new Map();
+      }
 
       if (signal.aborted) {
         this.runningJobs.delete(job.id);
@@ -729,7 +813,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       const executor = new SyncExecutor({ dryRun: false, undoDir: this.undoDir });
 
       executor.on('progress', (progress: SyncProgress) => {
-        this.emit('job:progress', progress);
+        progressThrottle.push(progress);
       });
 
       // STABILITY-H3 / ENGINE-B2 (v0.2.3): persist undo backups into the
@@ -745,26 +829,19 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           action: 'overwrite' | 'delete';
           size: number;
         }) => {
-          try {
-            this.repos.undo.create({
-              runId: event.runId,
-              originalPath: event.originalPath,
-              backupPath: event.backupPath,
-              action: event.action,
-              size: event.size,
-              // Default retention: 30 days. The UI will later allow users to
-              // override via settings, but for v0.2.3 a fixed 30-day window
-              // matches the original konzept.md spec (§2.5).
-              expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
-            });
-          } catch (err) {
-            // Swallowing the error here is intentional: a failed undo insert
-            // must NOT abort the sync run. The backup file is still on disk
-            // and can be recovered manually if needed.
-            this.app.log.warn(
-              { err, runId: event.runId, originalPath: event.originalPath },
-              'Failed to persist undo_items row',
-            );
+          undoBuffer.push({
+            runId: event.runId,
+            originalPath: event.originalPath,
+            backupPath: event.backupPath,
+            action: event.action,
+            size: event.size,
+            // Default retention: 30 days. The UI will later allow users to
+            // override via settings, but for v0.2.3 a fixed 30-day window
+            // matches the original konzept.md spec (§2.5).
+            expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
+          });
+          if (undoBuffer.length >= 100) {
+            flushUndoBuffer();
           }
         },
       );
@@ -816,6 +893,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // so up to 99 completed file-copy entries silently disappeared from
       // the logs table whenever a run was cancelled mid-way.
       flushFileLogBuffer();
+      flushUndoBuffer(); // H2: persist the remaining undo rows in one transaction
+      // C1: deliver the final (100 %-complete) progress frame synchronously
+      // before job:finished, instead of leaving it to a dropped trailing edge.
+      progressThrottle.flush();
 
       // If cancelled while executing, clean up and return without overwriting status
       if (signal.aborted) {
@@ -897,6 +978,9 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // discard errors that occur after shutdown.
       if (this.stopped) {
         this.runningJobs.delete(job.id);
+        // C1: drop any pending progress + kill the throttle timer; the
+        // service is going away and there are no clients left to notify.
+        progressThrottle.dispose();
         return;
       }
 
@@ -904,6 +988,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // returns in catch. The buffer is hoisted to function scope so it's
       // visible here.
       flushFileLogBuffer();
+      flushUndoBuffer(); // H2
+      progressThrottle.flush();
 
       // If the job was cancelled, don't overwrite the cancelled status
       if (signal.aborted) {
@@ -970,6 +1056,27 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       }
     };
 
+    // Perf audit (2026-05) H2: same batched undo buffer as executeSync.
+    const undoBuffer: Array<{
+      runId: string;
+      originalPath: string;
+      backupPath: string;
+      action: 'overwrite' | 'delete';
+      size: number;
+      expiresAt: number;
+    }> = [];
+    const flushUndoBuffer = (): void => {
+      if (undoBuffer.length === 0) return;
+      try {
+        this.repos.undo.createMany(undoBuffer.splice(0));
+      } catch (err) {
+        this.app.log.warn({ err, runId: run.id }, 'Failed to persist undo_items batch (resume)');
+      }
+    };
+
+    // Perf audit (2026-05) C1: same coalescing as executeSync.
+    const progressThrottle = this.createProgressThrottle();
+
     try {
       const sourceRoot = job.source.type === 'local' ? job.source.path : '';
       const destRoot = job.destination.type === 'local' ? job.destination.path : '';
@@ -1003,7 +1110,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       const executor = new SyncExecutor({ dryRun: false, undoDir: this.undoDir });
 
       executor.on('progress', (progress: SyncProgress) => {
-        this.emit('job:progress', progress);
+        progressThrottle.push(progress);
       });
 
       executor.on(
@@ -1015,20 +1122,16 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           action: 'overwrite' | 'delete';
           size: number;
         }) => {
-          try {
-            this.repos.undo.create({
-              runId: event.runId,
-              originalPath: event.originalPath,
-              backupPath: event.backupPath,
-              action: event.action,
-              size: event.size,
-              expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
-            });
-          } catch (err) {
-            this.app.log.warn(
-              { err, runId: event.runId, originalPath: event.originalPath },
-              'Failed to persist undo_items row (resume)',
-            );
+          undoBuffer.push({
+            runId: event.runId,
+            originalPath: event.originalPath,
+            backupPath: event.backupPath,
+            action: event.action,
+            size: event.size,
+            expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
+          });
+          if (undoBuffer.length >= 100) {
+            flushUndoBuffer();
           }
         },
       );
@@ -1076,6 +1179,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
       // STABILITY-H4 (v0.2.3): flush before any early return.
       flushFileLogBuffer();
+      flushUndoBuffer(); // H2
+      progressThrottle.flush(); // C1: final progress frame before job:finished
 
       if (signal.aborted) {
         this.runningJobs.delete(job.id);
@@ -1166,6 +1271,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // Previously any exception lost up to 99 completed file-copy entries.
       if (!this.stopped) {
         flushFileLogBuffer();
+        flushUndoBuffer(); // H2
+        progressThrottle.flush();
+      } else {
+        // C1: service going away — drop pending progress + kill the timer.
+        progressThrottle.dispose();
       }
 
       if (this.stopped || signal.aborted) {

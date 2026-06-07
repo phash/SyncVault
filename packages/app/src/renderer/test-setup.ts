@@ -65,6 +65,45 @@ function installStoragePolyfill(): void {
 
 installStoragePolyfill();
 
+// ---------------------------------------------------------------------------
+// WebSocket stub — keep unit tests off the network
+// ---------------------------------------------------------------------------
+// Renderer hooks (useWebSocket) open `ws://localhost:7432` on mount. Under
+// jsdom the global `WebSocket` resolves to Node's undici implementation, which
+// makes a REAL connection. When a SyncVault service is listening on :7432
+// (e.g. the installed app running during local dev), the connection succeeds
+// and undici's `onConnectionEstablished` trips a Node event-target bug
+// (`TypeError: The "event" argument must be an instance of Event`) that surfaces
+// as an unhandled error and fails the whole vitest run — non-deterministically,
+// depending only on whether the app happens to be running. A unit suite must
+// never touch the network. Install an inert stub that never connects or fires
+// events. Specs that actually exercise the socket (useWebSocket.spec,
+// DashboardPage.spec, …) call `vi.stubGlobal('WebSocket', …)` themselves, which
+// transparently overrides this default for the duration of those tests.
+class InertWebSocket {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+  readonly url: string;
+  readyState = InertWebSocket.CONNECTING;
+  constructor(url: string) {
+    this.url = url;
+  }
+  addEventListener(): void {}
+  removeEventListener(): void {}
+  send(): void {}
+  close(): void {
+    this.readyState = InertWebSocket.CLOSED;
+  }
+}
+
+Object.defineProperty(globalThis, 'WebSocket', {
+  value: InertWebSocket,
+  writable: true,
+  configurable: true,
+});
+
 import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
 import { afterEach, expect } from 'vitest';

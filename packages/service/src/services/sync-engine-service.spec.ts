@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type Database from 'better-sqlite3';
@@ -342,6 +342,93 @@ describe('SyncEngineService', () => {
       });
 
       expect(['error', 'finished']).toContain(result.type);
+    });
+
+    it('creates a missing destination and copies the source (missing dest = empty)', async () => {
+      // Regression for the production "Root path does not exist: <dest>"
+      // failure (W:\entwickelte bilder never created). The first run of a
+      // backup legitimately has no destination folder yet — a missing
+      // DESTINATION must be treated as an empty tree (copy everything),
+      // not as a hard error.
+      writeFileSync(join(srcDir, 'photo.jpg'), 'image-bytes');
+      const missingDest = join(dstDir, 'created-by-sync');
+      expect(existsSync(missingDest)).toBe(false);
+
+      const job = repos.jobs.create({
+        name: 'Backup to missing dest',
+        description: '',
+        type: 'backup' as never,
+        source: { type: 'local', path: srcDir },
+        destination: { type: 'local', path: missingDest },
+        triggers: [],
+        filters: {},
+        options: {
+          conflictStrategy: 'newer-wins' as never,
+          retryCount: 0,
+          retryDelayMs: 0,
+          versionBackup: false,
+          deleteOrphans: false,
+        },
+        enabled: true,
+      });
+
+      const settled = new Promise<{ type: 'finished' | 'error'; status?: string; error?: string }>(
+        (resolve) => {
+          syncEngine.once('job:finished', (event) =>
+            resolve({ type: 'finished', status: (event as { status: string }).status }),
+          );
+          syncEngine.once('job:error', (event) =>
+            resolve({ type: 'error', error: (event as { error: string }).error }),
+          );
+        },
+      );
+
+      const runId = syncEngine.runJob(job.id);
+      const outcome = await settled;
+
+      expect(outcome.type).toBe('finished');
+      expect(outcome.status).toBe('success');
+      expect(repos.runs.findById(runId)?.status).toBe(RunStatus.Success);
+
+      // The destination was created and the source file copied to disk.
+      expect(existsSync(join(missingDest, 'photo.jpg'))).toBe(true);
+      expect(readFileSync(join(missingDest, 'photo.jpg'), 'utf-8')).toBe('image-bytes');
+    });
+
+    it('still fails with Error when the SOURCE directory is missing (asymmetry guard)', async () => {
+      // Counterpart to the missing-destination case above: a missing SOURCE
+      // must still produce an Error run — you cannot back up from nothing.
+      // Guards the intentional asymmetry between source (strict scan) and
+      // destination (lenient, missing = empty) root handling.
+      const missingSource = join(srcDir, 'does-not-exist');
+
+      const job = repos.jobs.create({
+        name: 'Backup from missing source',
+        description: '',
+        type: 'backup' as never,
+        source: { type: 'local', path: missingSource },
+        destination: { type: 'local', path: dstDir },
+        triggers: [],
+        filters: {},
+        options: {
+          conflictStrategy: 'newer-wins' as never,
+          retryCount: 0,
+          retryDelayMs: 0,
+          versionBackup: false,
+          deleteOrphans: false,
+        },
+        enabled: true,
+      });
+
+      const settled = new Promise<void>((resolve) => {
+        syncEngine.once('job:error', () => resolve());
+        syncEngine.once('job:finished', () => resolve());
+      });
+
+      const runId = syncEngine.runJob(job.id);
+      await settled;
+
+      expect(repos.runs.findById(runId)?.status).toBe(RunStatus.Error);
     });
   });
 
