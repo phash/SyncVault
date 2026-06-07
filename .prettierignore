@@ -2,3 +2,6 @@ dist
 node_modules
 coverage
 *.sqlite
+# Lockfiles are owned by the package manager — don't let prettier (incl.
+# lint-staged) reformat them, or npm rewrites them on the next install.
+package-lock.json
