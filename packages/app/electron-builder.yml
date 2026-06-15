@@ -12,7 +12,7 @@
 
 appId: com.syncvault.app
 productName: SyncVault
-electronVersion: '40.8.5'
+electronVersion: '42.4.0'
 copyright: 'Copyright (c) 2026 SyncVault Contributors'
 asar: true
 asarUnpack:
