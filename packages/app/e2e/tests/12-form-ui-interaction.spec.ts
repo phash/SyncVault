@@ -33,8 +33,8 @@ test.describe('Form + UI interaction', () => {
 
     const { app, page } = await launchRealApp(dirs.userDataDir);
     try {
-      // Navigate to Settings via Ctrl+4
-      await page.keyboard.press('Control+4');
+      // Navigate to Settings via Ctrl+6 (photo-sync is Ctrl+4 — see Sidebar.tsx)
+      await page.keyboard.press('Control+6');
       await page.waitForSelector('[data-testid="page-settings"]', { timeout: 10_000 });
 
       // Click the About tab. The tab list uses role=tab and the label
@@ -71,8 +71,8 @@ test.describe('Form + UI interaction', () => {
       // should expose the DE label "Einstellungen".
       await expect(page.getByRole('button', { name: /Einstellungen/ }).first()).toBeVisible();
 
-      // Navigate to Settings and switch language to English
-      await page.keyboard.press('Control+4');
+      // Navigate to Settings (Ctrl+6) and switch language to English
+      await page.keyboard.press('Control+6');
       await page.waitForSelector('[data-testid="page-settings"]', { timeout: 10_000 });
 
       const languageSelect = page.locator('#settings-language');
@@ -106,9 +106,10 @@ test.describe('Form + UI interaction', () => {
         { shortcut: 'Control+1', testId: 'page-dashboard' },
         { shortcut: 'Control+2', testId: 'page-jobs' },
         { shortcut: 'Control+3', testId: 'page-logs' },
-        { shortcut: 'Control+4', testId: 'page-settings' },
+        // Order matches Sidebar.tsx NAV_ITEMS: photo-sync is Ctrl+4, settings Ctrl+6.
+        { shortcut: 'Control+4', testId: 'page-photo-sync' },
         { shortcut: 'Control+5', testId: 'page-undo' },
-        { shortcut: 'Control+6', testId: 'page-photo-sync' },
+        { shortcut: 'Control+6', testId: 'page-settings' },
         { shortcut: 'Control+7', testId: 'page-update' },
       ];
 

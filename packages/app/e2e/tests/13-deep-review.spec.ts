@@ -143,7 +143,7 @@ test.describe('Deep review exploration', () => {
     // Helper — change locale via Settings page
     // ──────────────────────────────────────────────────────────────────
     async function changeLanguage(lang: 'de' | 'en' | 'it' | 'fr' | 'es'): Promise<void> {
-      await page.keyboard.press('Control+4');
+      await page.keyboard.press('Control+6'); // settings is Ctrl+6 (Sidebar.tsx)
       await page.waitForSelector('[data-testid="page-settings"]', { timeout: 10_000 });
       await page.waitForTimeout(250);
 
@@ -183,9 +183,10 @@ test.describe('Deep review exploration', () => {
         { shortcut: 'Control+1', testId: 'page-dashboard', id: 'dashboard' },
         { shortcut: 'Control+2', testId: 'page-jobs', id: 'jobs' },
         { shortcut: 'Control+3', testId: 'page-logs', id: 'logs' },
-        { shortcut: 'Control+4', testId: 'page-settings', id: 'settings' },
+        // Order matches Sidebar.tsx NAV_ITEMS: photo-sync is Ctrl+4, settings Ctrl+6.
+        { shortcut: 'Control+4', testId: 'page-photo-sync', id: 'photos' },
         { shortcut: 'Control+5', testId: 'page-undo', id: 'undo' },
-        { shortcut: 'Control+6', testId: 'page-photo-sync', id: 'photos' },
+        { shortcut: 'Control+6', testId: 'page-settings', id: 'settings' },
         { shortcut: 'Control+7', testId: 'page-update', id: 'update' },
       ];
 
@@ -201,8 +202,8 @@ test.describe('Deep review exploration', () => {
     // ──────────────────────────────────────────────────────────────────
     await walkAllPages('01-de');
 
-    // Phase 2 — Settings About tab (has the BMC button)
-    await page.keyboard.press('Control+4');
+    // Phase 2 — Settings About tab (has the BMC button). Settings is Ctrl+6.
+    await page.keyboard.press('Control+6');
     await page.waitForSelector('[data-testid="page-settings"]');
     await page.waitForTimeout(200);
     const aboutTab = page.getByRole('tab', { name: /Info|About|Informazioni/ });
@@ -218,7 +219,7 @@ test.describe('Deep review exploration', () => {
       for (const [shortcut, testId, shortName] of [
         ['Control+1', 'page-dashboard', 'dashboard'],
         ['Control+2', 'page-jobs', 'jobs'],
-        ['Control+4', 'page-settings', 'settings'],
+        ['Control+6', 'page-settings', 'settings'], // settings is Ctrl+6 (Sidebar.tsx)
       ] as const) {
         await page.keyboard.press(shortcut);
         await page.waitForSelector(`[data-testid="${testId}"]`);
@@ -310,8 +311,8 @@ test.describe('Deep review exploration', () => {
     await page.waitForTimeout(500);
     await captureCell('07-logs-after-unicode-run');
 
-    // Phase 6 — About tab with the BMC button
-    await page.keyboard.press('Control+4');
+    // Phase 6 — About tab with the BMC button. Settings is Ctrl+6.
+    await page.keyboard.press('Control+6');
     await page.waitForSelector('[data-testid="page-settings"]');
     const aboutTab2 = page.getByRole('tab', { name: /Info|About/ });
     await aboutTab2.click();
