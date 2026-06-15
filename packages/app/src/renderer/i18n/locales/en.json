@@ -222,7 +222,8 @@
     "loading": "Loading history…",
     "previous": "Previous",
     "next": "Next",
-    "page": "Page {{current}} of {{total}}"
+    "page": "Page {{current}} of {{total}}",
+    "latestNotice": "Filters are applied to the latest {{count}} runs only. Older runs may not be included."
   },
   "runLog": {
     "title": "Run Log",
@@ -296,6 +297,7 @@
     "destination": "Destination",
     "legend": "Legend",
     "noFiles": "No files found.",
+    "showMore": "Show more ({{shown}} of {{total}})",
     "includeFile": "Include file: {{name}}",
     "startSync": "Start Sync",
     "summary": "Copy: {{copy}} | Delete: {{delete}} | Skip: {{skip}} | Conflicts: {{conflicts}} | Excluded: {{excluded}}",
@@ -314,6 +316,7 @@
     "fileName": "File Name",
     "originalPath": "Original Path",
     "backupTime": "Backup Time",
+    "expiresAt": "Expires",
     "size": "Size",
     "action": "Action",
     "actions": "Actions",
@@ -324,6 +327,7 @@
     "restoreSelected": "Restore Selected",
     "restoreSuccess": "File restored successfully.",
     "batchRestoreSuccess": "{{count}} files restored successfully.",
+    "partialRestoreResult": "{{restored}} restored, {{failed}} failed.",
     "restoreError": "Error restoring file.",
     "selectAll": "Select all",
     "selectItem": "Select {{name}}",
@@ -405,6 +409,7 @@
     "formSection": "Scan settings",
     "scanSettings": "Scan Settings",
     "totalFiles": "total files",
+    "showMore": "Show more ({{shown}} of {{total}})",
     "sourceDir": "Source Directory",
     "sourceDirPlaceholder": "e.g. C:\\Users\\You\\Pictures",
     "sourceDirHint": "Absolute path to the folder containing your photos.",

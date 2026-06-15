@@ -582,4 +582,68 @@ describe('DiffCalculator', () => {
       expect(sharedAction!.fileInfo.mtime).toBe(3000); // source is newer
     });
   });
+
+  // =========================================================================
+  // Hash-aware comparison (FUNC-H-01)
+  // =========================================================================
+  describe('hash-aware comparison (FUNC-H-01)', () => {
+    function withHash(relativePath: string, size: number, mtime: number, hash: string): FileInfo {
+      return { relativePath, size, mtime, hash };
+    }
+
+    it('treats same size+mtime but DIFFERENT hash as modified → copy (silent-edit detection)', () => {
+      // The charter's worst case: an in-place edit that preserves byte size
+      // AND mtime. With computeHash enabled this MUST be detected as changed,
+      // otherwise the run reports success without copying the new content.
+      const source = buildTree([withHash('a.txt', 100, 1000, 'aaaa')]);
+      const dest = buildTree([withHash('a.txt', 100, 1000, 'bbbb')]);
+
+      const plan = calc.calculate(source, dest, JobType.Backup, ConflictStrategy.SourceWins);
+
+      expect(plan.toCopy).toHaveLength(1);
+      expect(plan.toSkip).toHaveLength(0);
+    });
+
+    it('treats EQUAL hash as identical even when mtime drifts → skip (no needless re-copy)', () => {
+      const source = buildTree([withHash('a.txt', 100, 9000, 'aaaa')]);
+      const dest = buildTree([withHash('a.txt', 100, 1000, 'aaaa')]);
+
+      const plan = calc.calculate(source, dest, JobType.Backup, ConflictStrategy.SourceWins);
+
+      expect(plan.toSkip).toHaveLength(1);
+      expect(plan.toCopy).toHaveLength(0);
+    });
+
+    it('detects a same-size content edit in one-way sync via hash → copy', () => {
+      const source = buildTree([withHash('doc.bin', 2048, 5000, 'cafe')]);
+      const dest = buildTree([withHash('doc.bin', 2048, 5000, 'beef')]);
+
+      const plan = calc.calculate(source, dest, JobType.SyncOne, ConflictStrategy.SourceWins);
+
+      expect(plan.toCopy).toHaveLength(1);
+      expect(plan.toSkip).toHaveLength(0);
+    });
+
+    it('falls back to size+mtime when hash is absent on either side', () => {
+      // Hash only on source (computeHash mid-rollout / hash failed on dest):
+      // must not crash and must use the metadata heuristic.
+      const source = buildTree([withHash('a.txt', 100, 1000, 'aaaa')]);
+      const dest = buildTree([makeFileInfo('a.txt', 100, 1000)]);
+
+      const plan = calc.calculate(source, dest, JobType.Backup, ConflictStrategy.SourceWins);
+
+      expect(plan.toSkip).toHaveLength(1);
+      expect(plan.toCopy).toHaveLength(0);
+    });
+
+    it('equal hash overrides a size difference (defensive: hash is authoritative)', () => {
+      const source = buildTree([withHash('a.txt', 100, 1000, 'aaaa')]);
+      const dest = buildTree([withHash('a.txt', 200, 1000, 'aaaa')]);
+
+      const plan = calc.calculate(source, dest, JobType.Backup, ConflictStrategy.SourceWins);
+
+      expect(plan.toSkip).toHaveLength(1);
+      expect(plan.toCopy).toHaveLength(0);
+    });
+  });
 });

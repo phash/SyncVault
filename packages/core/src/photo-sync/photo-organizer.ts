@@ -2,8 +2,9 @@
 // SyncVault — Photo Organizer
 // ---------------------------------------------------------------------------
 
-import { readdir, readFile } from 'node:fs/promises';
-import { join, extname } from 'node:path';
+import { readdir } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { join, extname, posix } from 'node:path';
 import { createHash } from 'node:crypto';
 import { ExifReader } from './exif-reader.js';
 
@@ -35,6 +36,15 @@ export interface OrganizePlan {
 // ── Constants ───────────────────────────────────────────────────────────────
 
 const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.heic', '.raw', '.cr2', '.nef']);
+
+/**
+ * PERF-07: maximum number of images hashed concurrently. Hashing is I/O bound
+ * and parallelises well; an unbounded loop would either run strictly serial
+ * (slow on a large library) or, if naively parallelised, open thousands of
+ * file handles at once. A small bounded pool keeps the disk queue sane while
+ * still overlapping reads. Mirrors `FileScanner`'s `DEFAULT_SCAN_CONCURRENCY`.
+ */
+const DEFAULT_HASH_CONCURRENCY = 8;
 
 // ── PhotoOrganizer ──────────────────────────────────────────────────────────
 
@@ -68,6 +78,12 @@ export class PhotoOrganizer {
 
     // Hash → first file path (for duplicate detection)
     const hashMap = new Map<string, string>();
+    // FUNC-H-02: track every destination already assigned so two DISTINCT
+    // photos that resolve to the same `{year}/{month}/{filename}` never plan
+    // two writes to one path (the executor would clobber the first). The set
+    // is keyed on a normalised (forward-slash) destination so it matches
+    // regardless of OS separator.
+    const assignedDests = new Set<string>();
 
     // FS1 (audit v0.4.2): recurse into subdirectories. A typical camera
     // import puts files under DCIM/100MSDCF/... ; the pre-fix flat scan
@@ -80,6 +96,8 @@ export class PhotoOrganizer {
       recursive: true,
     });
 
+    // Collect candidate image files in deterministic readdir order.
+    const candidates: Array<{ filePath: string; filename: string }> = [];
     for (const entry of entries) {
       if (!entry.isFile()) continue;
 
@@ -92,36 +110,59 @@ export class PhotoOrganizer {
         (entry as { parentPath?: string; path?: string }).parentPath ??
         (entry as { parentPath?: string; path?: string }).path ??
         sourceDir;
-      const filePath = join(parent, entry.name);
+      candidates.push({ filePath: join(parent, entry.name), filename: entry.name });
+    }
 
-      // Read EXIF data
-      const exif = await this.exifReader.readExif(filePath);
+    // PERF-07: read EXIF + hash through a bounded pool so a large library is
+    // not processed strictly serially, while never opening an unbounded number
+    // of file handles. Results are gathered back in input order so the plan is
+    // deterministic (duplicate / collision resolution depends on order).
+    const probed = await mapWithConcurrency(
+      candidates,
+      DEFAULT_HASH_CONCURRENCY,
+      async ({ filePath }) => {
+        const exif = await this.exifReader.readExif(filePath);
+        // Only hash files that have a usable date — files routed to noExif
+        // never enter duplicate detection, so their hash is wasted work.
+        const hasValidDate = !!exif.dateTimeOriginal && this.parseExifDate(exif.dateTimeOriginal);
+        const hash = hasValidDate ? await this.hashFile(filePath) : undefined;
+        return { exif, hash };
+      },
+    );
 
-      if (!exif.dateTimeOriginal) {
+    // Assemble the plan serially in input order (cheap, in-memory).
+    for (let i = 0; i < candidates.length; i++) {
+      const { filePath, filename } = candidates[i]!;
+      const { exif, hash } = probed[i]!;
+
+      // FUNC-M-09: reject malformed / out-of-range EXIF dates. Anything that
+      // does not parse into a valid Y-M-D is routed to noExif instead of
+      // building a nonsense destination folder (e.g. "garbage/00/IMG.jpg").
+      const parsed = exif.dateTimeOriginal ? this.parseExifDate(exif.dateTimeOriginal) : undefined;
+      if (!parsed) {
         noExif.push(filePath);
         continue;
       }
 
-      // Compute file hash for duplicate detection
-      const fileHash = await this.hashFile(filePath);
+      // Content-hash duplicate detection (hash is always present here because
+      // a valid date implies it was computed above).
+      const fileHash = hash!;
       const existingFile = hashMap.get(fileHash);
-
       if (existingFile) {
         duplicates.push({ file: filePath, existingFile });
         continue;
       }
-
       hashMap.set(fileHash, filePath);
 
-      // Parse the EXIF date ("2024:03:15 14:30:45")
-      const parsed = this.parseExifDate(exif.dateTimeOriginal);
       const relPath = this.applyPattern(pattern, {
         year: parsed.year,
         month: parsed.month,
         day: parsed.day,
-        filename: entry.name,
+        filename,
       });
-      const destination = destDir ? join(destDir, relPath) : relPath;
+      // FUNC-H-02: ensure no two distinct photos share a destination.
+      const uniqueRel = this.disambiguateDestination(relPath, assignedDests);
+      const destination = destDir ? join(destDir, uniqueRel) : uniqueRel;
 
       moves.push({ from: filePath, to: destination });
     }
@@ -131,23 +172,82 @@ export class PhotoOrganizer {
 
   // ── Private helpers ─────────────────────────────────────────────────────
 
-  private async hashFile(filePath: string): Promise<string> {
-    const data = await readFile(filePath);
-    return createHash('sha256').update(data).digest('hex');
+  /**
+   * PERF-07: SHA-256 the file via `createReadStream` + incremental
+   * `hash.update`, mirroring `BackupVerifier.hashFile` and the scanner's
+   * `computeFileHash`. The previous `readFile` buffered the entire image into
+   * one Buffer — a 30–80 MB RAW per concurrent hash spiked RSS, and a file
+   * over Node's buffer ceiling threw `ERR_FS_FILE_TOO_LARGE` outright.
+   * Streaming keeps memory flat regardless of image size.
+   */
+  private hashFile(filePath: string): Promise<string> {
+    return new Promise<string>((resolve, reject) => {
+      const hash = createHash('sha256');
+      const stream = createReadStream(filePath);
+      stream.on('error', reject);
+      stream.on('data', (chunk) => hash.update(chunk));
+      stream.on('end', () => resolve(hash.digest('hex')));
+    });
   }
 
-  private parseExifDate(dateStr: string): {
-    year: string;
-    month: string;
-    day: string;
-  } {
-    // EXIF format: "2024:03:15 14:30:45"
-    const parts = dateStr.split(/[:\s]/);
-    return {
-      year: parts[0] ?? '0000',
-      month: parts[1] ?? '00',
-      day: parts[2] ?? '00',
-    };
+  /**
+   * FUNC-H-02: if `relPath` is already assigned to another (distinct) photo,
+   * append a `-1`, `-2`, … counter before the extension until the destination
+   * is unique. The set is updated with whichever destination is finally
+   * chosen. Comparison is done on a forward-slash-normalised key so the guard
+   * holds on both Windows and POSIX.
+   */
+  private disambiguateDestination(relPath: string, assigned: Set<string>): string {
+    const norm = (p: string): string => p.replace(/\\/g, '/');
+    if (!assigned.has(norm(relPath))) {
+      assigned.add(norm(relPath));
+      return relPath;
+    }
+
+    const ext = posix.extname(norm(relPath));
+    const base = norm(relPath).slice(0, norm(relPath).length - ext.length);
+    let counter = 1;
+    let candidate: string;
+    do {
+      candidate = `${base}-${counter}${ext}`;
+      counter++;
+    } while (assigned.has(candidate));
+    assigned.add(candidate);
+    // Return with the original separator style (relPath used forward slashes
+    // from `applyPattern`, so candidate already matches).
+    return candidate;
+  }
+
+  /**
+   * Parse the EXIF `DateTimeOriginal` field ("2024:03:15 14:30:45").
+   *
+   * FUNC-M-09: returns `undefined` for any value that is not a well-formed,
+   * in-range date. The caller routes those to `noExif` rather than building a
+   * garbage destination folder. Previously this blindly split on `[:\s]` and
+   * fell back to `'0000'/'00'/'00'`, so a vendor string or truncated value
+   * scattered photos into nonsense directories.
+   */
+  private parseExifDate(dateStr: string):
+    | {
+        year: string;
+        month: string;
+        day: string;
+      }
+    | undefined {
+    // EXIF format: "YYYY:MM:DD HH:MM:SS". We only require the date portion.
+    const match = /^(\d{4}):(\d{2}):(\d{2})(?:[\sT]|$)/.exec(dateStr);
+    if (!match) return undefined;
+
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+
+    // Range-check. Year 0000 is not a real capture date; cap to a sane window.
+    if (year < 1000 || year > 9999) return undefined;
+    if (month < 1 || month > 12) return undefined;
+    if (day < 1 || day > 31) return undefined;
+
+    return { year: match[1]!, month: match[2]!, day: match[3]! };
   }
 
   private applyPattern(
@@ -165,4 +265,33 @@ export class PhotoOrganizer {
       .replace(/\{day\}/g, values.day)
       .replace(/\{filename\}/g, values.filename);
   }
+}
+
+/**
+ * PERF-07: run `fn` over `items` with at most `concurrency` in flight at once,
+ * returning the results in the same order as the input. A bounded pool keeps
+ * the disk queue and open-handle count sane on a large photo library while
+ * still overlapping the I/O-bound EXIF reads and stream hashes.
+ */
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const limit = Math.max(1, Math.min(concurrency, items.length || 1));
+
+  async function worker(): Promise<void> {
+    for (;;) {
+      const i = next++;
+      if (i >= items.length) return;
+      results[i] = await fn(items[i]!, i);
+    }
+  }
+
+  const workers: Promise<void>[] = [];
+  for (let w = 0; w < limit; w++) workers.push(worker());
+  await Promise.all(workers);
+  return results;
 }

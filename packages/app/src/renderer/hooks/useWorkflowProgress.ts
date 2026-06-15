@@ -73,6 +73,25 @@ export function useWorkflowProgress(): UseWorkflowProgressReturn {
           break;
         }
 
+        // FUNC-S-51: per-step live progress. The early-return guard above
+        // already lets `step:progress` through, but there was no case here,
+        // so filesCopied/filesTotal/currentFile stayed frozen at their init
+        // 0/0/'' values. Write them through the same immutable pattern as
+        // step:completed so the pipeline UI updates during a run.
+        case 'step:progress': {
+          const { payload: e } = event;
+          const run = next.get(e.runId);
+          if (!run) break;
+          const step = run.steps.get(e.stepId);
+          if (!step) break;
+          step.filesCopied = e.filesCopied;
+          step.filesTotal = e.filesTotal;
+          step.currentFile = e.currentFile;
+          run.steps = new Map(run.steps);
+          next.set(e.runId, { ...run });
+          break;
+        }
+
         case 'step:completed': {
           const { payload: e } = event;
           const run = next.get(e.runId);

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, rm, mkdir, writeFile, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir, writeFile, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { LocalFsAdapter } from './local-fs-adapter.js';
@@ -116,6 +116,16 @@ describe('LocalFsAdapter', () => {
 
       const written = await readFile(fullPath, 'utf-8');
       expect(written).toBe('new');
+    });
+
+    it('leaves no temp file behind after an atomic write (REL-10)', async () => {
+      const filePath = join(tempDir, 'atomic.txt');
+      await adapter.write(filePath, Buffer.from('data'));
+
+      const entries = await readdir(tempDir);
+      expect(entries).toContain('atomic.txt');
+      // The temp sibling used for the atomic rename must not linger.
+      expect(entries.some((e) => e.includes('.svtmp-'))).toBe(false);
     });
   });
 

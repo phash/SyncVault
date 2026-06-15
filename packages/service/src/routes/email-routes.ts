@@ -6,6 +6,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { EmailError } from '@syncvault/core';
 import { EmailService } from '../services/email-service.js';
+import { RATE_LIMIT_TEST_CONNECTION_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
 
 // ---------------------------------------------------------------------------
 // Schemas
@@ -61,7 +62,11 @@ export default function emailRoutes(app: FastifyInstance): void {
   // flood the configured relay and get the user's SMTP account throttled.
   app.post(
     '/settings/test-email',
-    { config: { rateLimit: { max: 5, timeWindow: 60_000 } } },
+    {
+      config: {
+        rateLimit: { max: RATE_LIMIT_TEST_CONNECTION_MAX, timeWindow: RATE_LIMIT_WINDOW_MS },
+      },
+    },
     async (_request: FastifyRequest, reply: FastifyReply) => {
       try {
         await emailService.sendTestEmail();

@@ -10,6 +10,8 @@
 //   custom      — Any OpenAI-compatible endpoint
 // ---------------------------------------------------------------------------
 
+import { assertFetchOk } from './fetch-guard.js';
+
 export type AiProviderType = 'ollama' | 'anthropic' | 'openai' | 'mistral' | 'gemini' | 'custom';
 
 export const AI_PROVIDER_TYPES: AiProviderType[] = [
@@ -149,10 +151,11 @@ export async function openAiCompatibleChat(
     signal: AbortSignal.timeout(10_000),
   });
 
-  if (!res.ok) {
-    const text = await res.text().catch(() => 'API error');
-    throw new Error(`Provider API error ${res.status}: ${text}`);
-  }
+  await assertFetchOk(res, {
+    readBody: true,
+    bodyFallback: 'API error',
+    buildMessage: (status, body) => `Provider API error ${status}: ${body}`,
+  });
 
   const data = (await res.json()) as {
     choices?: Array<{ message?: { content?: string } }>;
@@ -205,10 +208,11 @@ export async function anthropicProviderChat(
     }),
   });
 
-  if (!res.ok) {
-    const text = await res.text().catch(() => 'Anthropic API error');
-    throw new Error(`Anthropic API error ${res.status}: ${text}`);
-  }
+  await assertFetchOk(res, {
+    readBody: true,
+    bodyFallback: 'Anthropic API error',
+    buildMessage: (status, body) => `Anthropic API error ${status}: ${body}`,
+  });
 
   const data = (await res.json()) as { content: Array<{ type: string; text: string }> };
   return data.content.find((c) => c.type === 'text')?.text ?? '';

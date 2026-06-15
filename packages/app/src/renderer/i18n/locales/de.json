@@ -222,7 +222,8 @@
     "loading": "Lade Verlauf…",
     "previous": "Zurück",
     "next": "Weiter",
-    "page": "Seite {{current}} von {{total}}"
+    "page": "Seite {{current}} von {{total}}",
+    "latestNotice": "Filter werden nur auf die letzten {{count}} Läufe angewendet. Ältere Läufe sind möglicherweise nicht enthalten."
   },
   "runLog": {
     "title": "Ausführungslog",
@@ -296,6 +297,7 @@
     "destination": "Ziel",
     "legend": "Legende",
     "noFiles": "Keine Dateien vorhanden.",
+    "showMore": "Mehr anzeigen ({{shown}} von {{total}})",
     "includeFile": "Datei einschließen: {{name}}",
     "startSync": "Synchronisation starten",
     "summary": "Kopieren: {{copy}} | Löschen: {{delete}} | Überspringen: {{skip}} | Konflikte: {{conflicts}} | Ausgeschlossen: {{excluded}}",
@@ -314,6 +316,7 @@
     "fileName": "Dateiname",
     "originalPath": "Originalpfad",
     "backupTime": "Sicherungszeit",
+    "expiresAt": "Läuft ab am",
     "size": "Größe",
     "action": "Aktion",
     "actions": "Aktionen",
@@ -324,6 +327,7 @@
     "restoreSelected": "Ausgewählte wiederherstellen",
     "restoreSuccess": "Datei erfolgreich wiederhergestellt.",
     "batchRestoreSuccess": "{{count}} Dateien erfolgreich wiederhergestellt.",
+    "partialRestoreResult": "{{restored}} wiederhergestellt, {{failed}} fehlgeschlagen.",
     "restoreError": "Fehler bei der Wiederherstellung.",
     "selectAll": "Alle auswählen",
     "selectItem": "{{name}} auswählen",
@@ -405,6 +409,7 @@
     "formSection": "Scan-Einstellungen",
     "scanSettings": "Scan-Einstellungen",
     "totalFiles": "Dateien gesamt",
+    "showMore": "Mehr anzeigen ({{shown}} von {{total}})",
     "sourceDir": "Quellverzeichnis",
     "sourceDirPlaceholder": "z.B. C:\\Benutzer\\Ich\\Bilder",
     "sourceDirHint": "Absoluter Pfad zum Ordner mit Ihren Fotos.",

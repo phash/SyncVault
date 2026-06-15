@@ -116,6 +116,29 @@ test.describe('Performance benchmarks', () => {
   // ──────────────────────────────────────────────────────────────────────
   // Cold start
   // ──────────────────────────────────────────────────────────────────────
+  //
+  // START-04 (perf review 2026-06-15) — HONEST MEASUREMENT CAVEAT:
+  // This benchmark launches with `SYNCVAULT_E2E: '1'`, which makes
+  // `startEmbeddedService()` in electron-main.ts return early WITHOUT
+  // creating the real Fastify server (and the renderer uses FETCH_MOCK_SCRIPT
+  // instead of a real /api). That means this run never:
+  //   - opens the SQLite DB or runs its migrations,
+  //   - performs the keytar AI-key migration,
+  //   - loads ssh2 / exifreader via the core barrel (START-01),
+  //   - serializes first paint behind the real /api/settings round-trip
+  //     (START-02).
+  // So the numbers here measure the Electron + renderer shell ONLY, not the
+  // real cold start. The product's "< 1.5 s cold start" target therefore
+  // CANNOT be validated by this test, and START-01/02/03 regressions are
+  // invisible to it.
+  //
+  // The 1.5 s figure must be measured MANUALLY on Windows against a real
+  // (non-stubbed) build: launch the packaged app with a fresh
+  // `--user-data-dir` and no `SYNCVAULT_E2E`, and time window-ready. We do
+  // not fake a benchmark here (a stubbed "1.5 s" would be a false green); the
+  // assertion below remains an explicit 15 s "fundamentally broken" tripwire,
+  // NOT a 1.5 s budget. A real automated cold-start gate requires a launch
+  // path that boots the embedded service, which is tracked as a follow-up.
 
   test('cold start — median of 5 runs after 3 warmups', async () => {
     const warmups: RunTiming[] = [];

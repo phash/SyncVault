@@ -68,7 +68,7 @@ beforeEach(() => {
     observe = vi.fn();
     unobserve = vi.fn();
     disconnect = vi.fn();
-  } as unknown as typeof globalThis.ResizeObserver;
+  };
 });
 
 // ---------------------------------------------------------------------------

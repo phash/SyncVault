@@ -7,6 +7,9 @@ import { Command } from 'commander';
 import chalk from 'chalk';
 import Table from 'cli-table3';
 import path from 'node:path';
+import os from 'node:os';
+import { readFile } from 'node:fs/promises';
+import { getDbPath } from '../paths.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -28,14 +31,77 @@ interface ApiResponse<T = unknown> {
   pagination?: { limit: number; offset: number };
 }
 
+// ---------------------------------------------------------------------------
+// Auth token resolution (FUNC-S-01)
+// ---------------------------------------------------------------------------
+// The embedded/standalone service requires a bearer token on every /api/*
+// route (auth is mandatory). Before this, the CLI sent no Authorization header,
+// so every command except `/health` returned 401 against a real service. We
+// resolve the same token the service uses, in priority order:
+//   1. SYNCVAULT_TOKEN env var (explicit override for scripts/CI).
+//   2. The dev sidecar file written by start.ts in development.
+//   3. The `auth_token` row in the persistent settings DB (Windows Service).
+// Resolution from disk is memoised; the env var is always re-checked first so
+// it can override without a process restart.
+
+let diskTokenMemo: { value: string | undefined } | undefined;
+
+async function resolveTokenFromDisk(): Promise<string | undefined> {
+  // Dev sidecar (start.ts writes the token here in development).
+  try {
+    const devTokenPath = path.join(
+      os.homedir(),
+      'AppData',
+      'Roaming',
+      '@syncvault',
+      'app',
+      'dev-auth-token',
+    );
+    const t = (await readFile(devTokenPath, 'utf-8')).trim();
+    if (t) return t;
+  } catch {
+    // not in dev / sidecar absent
+  }
+
+  // Persistent settings DB (Windows Service / POSIX daemon). Open read-only so
+  // we never take a write lock or run migrations against the live service DB.
+  try {
+    const { default: Database } = await import('better-sqlite3');
+    const db = new Database(getDbPath(), { readonly: true, fileMustExist: true });
+    try {
+      const row = db.prepare("SELECT value FROM settings WHERE key = 'auth_token'").get() as
+        | { value: string }
+        | undefined;
+      return row?.value;
+    } finally {
+      db.close();
+    }
+  } catch {
+    // DB absent (service never run) or unreadable — fall through.
+  }
+
+  return undefined;
+}
+
+async function getAuthToken(): Promise<string | undefined> {
+  const envToken = process.env['SYNCVAULT_TOKEN'];
+  if (envToken) return envToken;
+  if (!diskTokenMemo) {
+    diskTokenMemo = { value: await resolveTokenFromDisk() };
+  }
+  return diskTokenMemo.value;
+}
+
 async function apiFetch<T = unknown>(path: string, options?: RequestInit): Promise<ApiResponse<T>> {
   const url = `${API_BASE}${path}`;
+  const token = await getAuthToken();
 
   try {
     const res = await fetch(url, {
       ...options,
       headers: {
         'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...options?.headers,
       },
     });

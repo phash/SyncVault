@@ -7,35 +7,118 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import type { UndoItem } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
+import { formatBytes, formatDate } from '../utils/format.js';
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+const PAGE_SIZE = 20;
+// Backend clamps GET /api/undo to MAX_PAGE_LIMIT = 200; fetch the page max
+// and paginate client-side (consistent with LogsPage).
+const FETCH_LIMIT = 200;
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-function formatBytes(bytes: number): string {
-  if (bytes === 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB'];
-  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
-  const unit = units[i] ?? 'B';
-  return `${(bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)} ${unit}`;
-}
-
-function formatDate(ts: number): string {
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(new Date(ts));
-}
 
 /** Extract filename from an original path. */
 function fileName(originalPath: string): string {
   const segments = originalPath.replace(/\\/g, '/').split('/');
   return segments[segments.length - 1] ?? originalPath;
 }
+
+// ---------------------------------------------------------------------------
+// Row sub-component (UI-01: memoized so a selection toggle only re-renders
+// the affected row, not the whole list, and fileName is computed once)
+// ---------------------------------------------------------------------------
+
+interface UndoRowProps {
+  item: UndoItem;
+  isSelected: boolean;
+  restoring: boolean;
+  onToggleSelect: (id: string) => void;
+  onRestore: (id: string) => void;
+  t: TFunction;
+}
+
+const UndoRow = React.memo(function UndoRow({
+  item,
+  isSelected,
+  restoring,
+  onToggleSelect,
+  onRestore,
+  t,
+}: UndoRowProps): React.JSX.Element {
+  const name = useMemo(() => fileName(item.originalPath), [item.originalPath]);
+
+  return (
+    <tr
+      className={`sv-table__row sv-table__row--clickable${isSelected ? ' sv-table__row--selected' : ''}`}
+      aria-selected={isSelected}
+      onClick={() => onToggleSelect(item.id)}
+      data-testid={`undo-row-${item.id}`}
+    >
+      <td className="sv-table__td">
+        <input
+          type="checkbox"
+          checked={isSelected}
+          onChange={() => onToggleSelect(item.id)}
+          aria-label={t('undo.selectItem', { name })}
+          onClick={(e) => e.stopPropagation()}
+        />
+      </td>
+      <td className="sv-table__td" style={{ fontWeight: 500 }}>
+        {name}
+      </td>
+      <td className="sv-table__td" title={item.originalPath}>
+        <span
+          style={{
+            fontFamily: 'var(--sv-font-mono)',
+            fontSize: 'var(--sv-font-size-xs)',
+            color: 'var(--sv-text-muted)',
+            wordBreak: 'break-all',
+          }}
+        >
+          {item.originalPath}
+        </span>
+      </td>
+      <td className="sv-table__td" style={{ whiteSpace: 'nowrap' }}>
+        <time dateTime={new Date(item.expiresAt).toISOString()}>{formatDate(item.expiresAt)}</time>
+      </td>
+      <td
+        className="sv-table__td"
+        style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}
+      >
+        {formatBytes(item.size)}
+      </td>
+      <td className="sv-table__td">
+        <span className={`sv-badge sv-badge--${item.action}`}>
+          {item.action === 'overwrite' ? t('undo.actionOverwrite') : t('undo.actionDelete')}
+        </span>
+      </td>
+      <td className="sv-table__td sv-table__td--actions">
+        <button
+          type="button"
+          className="sv-btn sv-btn--secondary sv-btn--sm"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRestore(item.id);
+          }}
+          disabled={restoring}
+          aria-label={t('undo.restoreItem', { name })}
+        >
+          {t('undo.restore')}
+        </button>
+      </td>
+    </tr>
+  );
+});
 
 // ---------------------------------------------------------------------------
 // Component
@@ -52,6 +135,7 @@ export function UndoPage(): React.JSX.Element {
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [restoring, setRestoring] = useState(false);
+  const [page, setPage] = useState(0);
   const [statusMessage, setStatusMessage] = useState<{ text: string; isError: boolean } | null>(
     null,
   );
@@ -67,8 +151,9 @@ export function UndoPage(): React.JSX.Element {
     setLoading(true);
     setError(null);
     try {
-      const data = await api.fetchUndoItems();
+      const data = await api.fetchUndoItems({ limit: FETCH_LIMIT, offset: 0 });
       setItems(data);
+      setPage(0);
     } catch {
       setError(t('common.serviceUnavailable'));
     } finally {
@@ -110,12 +195,11 @@ export function UndoPage(): React.JSX.Element {
   }, []);
 
   const handleSelectAll = useCallback(() => {
-    if (selected.size === items.length) {
-      setSelected(new Set());
-    } else {
-      setSelected(new Set(items.map((item) => item.id)));
-    }
-  }, [items, selected.size]);
+    setSelected((prev) => {
+      if (prev.size === items.length) return new Set();
+      return new Set(items.map((item) => item.id));
+    });
+  }, [items]);
 
   const handleRestoreItem = useCallback(
     async (id: string) => {
@@ -139,22 +223,49 @@ export function UndoPage(): React.JSX.Element {
     [api, loadItems, t],
   );
 
+  // FUNC-S-55: resilient batch restore. Attempt every selected item even if
+  // some fail (e.g. the documented 409 target-exists), report the real
+  // success/failure counts, clear the succeeded ids, and ALWAYS reload.
   const handleRestoreSelected = useCallback(async () => {
     if (selected.size === 0) return;
     setRestoring(true);
     setStatusMessage(null);
-    try {
-      for (const id of selected) {
-        await api.restoreUndoItem(id);
+
+    const ids = Array.from(selected);
+    const results = await Promise.allSettled(ids.map((id) => api.restoreUndoItem(id)));
+
+    const succeededIds: string[] = [];
+    let failed = 0;
+    results.forEach((result, i) => {
+      if (result.status === 'fulfilled') {
+        succeededIds.push(ids[i]!);
+      } else {
+        failed += 1;
       }
-      setStatusMessage({
-        text: t('undo.batchRestoreSuccess', { count: selected.size }),
-        isError: false,
+    });
+
+    try {
+      if (failed === 0) {
+        setStatusMessage({
+          text: t('undo.batchRestoreSuccess', { count: succeededIds.length }),
+          isError: false,
+        });
+      } else {
+        setStatusMessage({
+          text: t('undo.partialRestoreResult', { restored: succeededIds.length, failed }),
+          isError: true,
+        });
+      }
+
+      // Drop only the ids that actually restored; keep failures selected so
+      // the user can see/retry them after the reload.
+      setSelected((prev) => {
+        const next = new Set(prev);
+        for (const id of succeededIds) next.delete(id);
+        return next;
       });
-      setSelected(new Set());
+
       await loadItems();
-    } catch {
-      setStatusMessage({ text: t('undo.restoreError'), isError: true });
     } finally {
       setRestoring(false);
     }
@@ -180,6 +291,12 @@ export function UndoPage(): React.JSX.Element {
   const totalSize = useMemo(() => items.reduce((sum, item) => sum + item.size, 0), [items]);
 
   const allSelected = items.length > 0 && selected.size === items.length;
+
+  const totalPages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+  const paginatedItems = useMemo(
+    () => items.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE),
+    [items, page],
+  );
 
   // -- Render ---------------------------------------------------------------
 
@@ -268,7 +385,7 @@ export function UndoPage(): React.JSX.Element {
       {/* Undo items table */}
       {items.length === 0 ? (
         <EmptyState
-          icon={'\u21B6'}
+          icon={'↶'}
           title={t('emptyStates.noUndoTitle')}
           description={t('emptyStates.noUndoDescription')}
         />
@@ -292,8 +409,11 @@ export function UndoPage(): React.JSX.Element {
                   <th className="sv-table__th" scope="col">
                     {t('undo.originalPath')}
                   </th>
+                  {/* FUNC-S-53: the bound field is `expiresAt` (cleanup date),
+                      so the header is now honestly labelled "Expires" rather
+                      than "Backup Time". */}
                   <th className="sv-table__th" scope="col">
-                    {t('undo.backupTime')}
+                    {t('undo.expiresAt')}
                   </th>
                   <th className="sv-table__th" scope="col">
                     {t('undo.size')}
@@ -307,78 +427,49 @@ export function UndoPage(): React.JSX.Element {
                 </tr>
               </thead>
               <tbody>
-                {items.map((item) => {
-                  const isSelected = selected.has(item.id);
-                  return (
-                    <tr
-                      key={item.id}
-                      className={`sv-table__row sv-table__row--clickable${isSelected ? ' sv-table__row--selected' : ''}`}
-                      aria-selected={isSelected}
-                      onClick={() => handleToggleSelect(item.id)}
-                      data-testid={`undo-row-${item.id}`}
-                    >
-                      <td className="sv-table__td">
-                        <input
-                          type="checkbox"
-                          checked={isSelected}
-                          onChange={() => handleToggleSelect(item.id)}
-                          aria-label={t('undo.selectItem', { name: fileName(item.originalPath) })}
-                          onClick={(e) => e.stopPropagation()}
-                        />
-                      </td>
-                      <td className="sv-table__td" style={{ fontWeight: 500 }}>
-                        {fileName(item.originalPath)}
-                      </td>
-                      <td className="sv-table__td" title={item.originalPath}>
-                        <span
-                          style={{
-                            fontFamily: 'var(--sv-font-mono)',
-                            fontSize: 'var(--sv-font-size-xs)',
-                            color: 'var(--sv-text-muted)',
-                            wordBreak: 'break-all',
-                          }}
-                        >
-                          {item.originalPath}
-                        </span>
-                      </td>
-                      <td className="sv-table__td" style={{ whiteSpace: 'nowrap' }}>
-                        <time dateTime={new Date(item.expiresAt).toISOString()}>
-                          {formatDate(item.expiresAt)}
-                        </time>
-                      </td>
-                      <td
-                        className="sv-table__td"
-                        style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}
-                      >
-                        {formatBytes(item.size)}
-                      </td>
-                      <td className="sv-table__td">
-                        <span className={`sv-badge sv-badge--${item.action}`}>
-                          {item.action === 'overwrite'
-                            ? t('undo.actionOverwrite')
-                            : t('undo.actionDelete')}
-                        </span>
-                      </td>
-                      <td className="sv-table__td sv-table__td--actions">
-                        <button
-                          type="button"
-                          className="sv-btn sv-btn--secondary sv-btn--sm"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleRestoreItem(item.id);
-                          }}
-                          disabled={restoring}
-                          aria-label={t('undo.restoreItem', { name: fileName(item.originalPath) })}
-                        >
-                          {t('undo.restore')}
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
+                {paginatedItems.map((item) => (
+                  <UndoRow
+                    key={item.id}
+                    item={item}
+                    isSelected={selected.has(item.id)}
+                    restoring={restoring}
+                    onToggleSelect={handleToggleSelect}
+                    onRestore={(id) => void handleRestoreItem(id)}
+                    t={t}
+                  />
+                ))}
               </tbody>
             </table>
           </div>
+
+          {/* Pagination (UI-01) — mirrors the LogsPage pattern */}
+          <nav
+            className="sv-pagination"
+            aria-label={t('logs.page', { current: page + 1, total: totalPages })}
+            style={{ borderTop: '1px solid var(--sv-border-subtle)' }}
+          >
+            <button
+              type="button"
+              className="sv-btn sv-btn--secondary sv-btn--sm"
+              disabled={page === 0}
+              onClick={() => setPage((p) => Math.max(0, p - 1))}
+              aria-label={t('logs.previous')}
+            >
+              {t('logs.previous')}
+            </button>
+            <span className="sv-pagination__info" aria-current="page">
+              {t('logs.page', { current: page + 1, total: totalPages })}
+            </span>
+            <button
+              type="button"
+              className="sv-btn sv-btn--secondary sv-btn--sm"
+              disabled={page >= totalPages - 1}
+              onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+              aria-label={t('logs.next')}
+            >
+              {t('logs.next')}
+            </button>
+          </nav>
         </div>
       )}
 

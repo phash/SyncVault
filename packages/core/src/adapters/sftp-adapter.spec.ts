@@ -232,6 +232,22 @@ describe('SftpAdapter', () => {
       triggerError(new Error('Connection refused'));
       await expect(p).rejects.toThrow('Connection refused');
     });
+
+    it('ends the ssh client when the handshake fails (REL-08)', async () => {
+      const p = adapter.connect();
+      triggerError(new Error('Connection refused'));
+      await expect(p).rejects.toThrow('Connection refused');
+      // The client socket + listeners must be torn down, not leaked.
+      expect(mockClientEnd).toHaveBeenCalled();
+    });
+
+    it('ends the ssh client when the sftp subsystem fails (REL-08)', async () => {
+      setSftpError(new Error('SFTP init failed'));
+      const p = adapter.connect();
+      triggerReady();
+      await expect(p).rejects.toThrow('SFTP init failed');
+      expect(mockClientEnd).toHaveBeenCalled();
+    });
   });
 
   // ── disconnect() ─────────────────────────────────────────────────────────
@@ -349,12 +365,30 @@ describe('SftpAdapter', () => {
       await expect(adapter.write('/a/b/f.txt', Buffer.from('x'))).rejects.toThrow('Write failed');
     });
 
-    it('should tolerate SSH error code 4 (directory exists) from mkdir', async () => {
+    it('tolerates a mkdir failure when the path already exists as a directory (FUNC-H-03)', async () => {
       const err = Object.assign(new Error('dir exists'), { code: '4' });
       mockSftp.mkdir.mockImplementation((_p: string, cb: (e: Error) => void) => cb(err));
+      // The hardened mkdirRecursive verifies via stat that the path really is
+      // a directory before tolerating the error.
+      mockSftp.stat.mockImplementation((_p: string, cb: (e: null, s: unknown) => void) =>
+        cb(null, { size: 0, mtime: 0, mode: 0o40755 }),
+      );
       const stream = makeWritableStream();
       mockSftp.createWriteStream.mockReturnValueOnce(stream);
       await expect(adapter.write('/p/q/f.txt', Buffer.from('x'))).resolves.toBeUndefined();
+    });
+
+    it('propagates a genuine mkdir failure when the path is not a directory (FUNC-H-03)', async () => {
+      const err = Object.assign(new Error('permission denied'), { code: '3' });
+      mockSftp.mkdir.mockImplementation((_p: string, cb: (e: Error) => void) => cb(err));
+      // stat also fails → the path does not exist as a directory → the error
+      // must surface instead of being silently swallowed.
+      mockSftp.stat.mockImplementation((_p: string, cb: (e: Error) => void) =>
+        cb(new Error('ENOENT')),
+      );
+      await expect(adapter.write('/p/q/f.txt', Buffer.from('x'))).rejects.toThrow(
+        'permission denied',
+      );
     });
   });
 

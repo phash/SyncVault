@@ -12,6 +12,15 @@ interface UndoRow {
   expires_at: number;
 }
 
+/**
+ * DB-03 (v0.5.x): hard ceiling for the "all items" (no limit/offset) branch
+ * so a runaway table cannot block the event loop or materialise a multi-MB
+ * array in one synchronous `.all()`. The API layer paginates with explicit
+ * limit/offset; this is purely a backstop. Generous enough for any realistic
+ * single-view set.
+ */
+const UNPAGINATED_SAFETY_CAP = 1000;
+
 function rowToUndoItem(row: UndoRow): UndoItem {
   return {
     id: row.id,
@@ -37,9 +46,10 @@ export class UndoRepository {
    */
   findAll(options?: { limit?: number; offset?: number }): UndoItem[] {
     if (options?.limit === undefined && options?.offset === undefined) {
+      // DB-03: bounded backstop even on the "all items" path.
       const rows = this.db
-        .prepare('SELECT * FROM undo_items ORDER BY expires_at ASC')
-        .all() as UndoRow[];
+        .prepare('SELECT * FROM undo_items ORDER BY expires_at ASC LIMIT ?')
+        .all(UNPAGINATED_SAFETY_CAP) as UndoRow[];
       return rows.map(rowToUndoItem);
     }
 

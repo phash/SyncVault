@@ -628,12 +628,12 @@ describe('SyncEngineService', () => {
 
     afterEach(() => {
       try {
-        rmdirSync(srcDir, { recursive: true } as never);
+        rmdirSync(srcDir, { recursive: true });
       } catch {
         /* ignore */
       }
       try {
-        rmdirSync(dstDir, { recursive: true } as never);
+        rmdirSync(dstDir, { recursive: true });
       } catch {
         /* ignore */
       }
@@ -685,7 +685,7 @@ describe('SyncEngineService', () => {
         result?: { filesCopied: number; bytesTotal: number };
       }> = [];
       syncEngine.on('job:finished', (event) => {
-        finishedEvents.push(event as (typeof finishedEvents)[0]);
+        finishedEvents.push(event);
       });
 
       // Resume the job
@@ -733,12 +733,12 @@ describe('SyncEngineService', () => {
 
     afterEach(() => {
       try {
-        rmdirSync(srcDir, { recursive: true } as never);
+        rmdirSync(srcDir, { recursive: true });
       } catch {
         /* ignore */
       }
       try {
-        rmdirSync(dstDir, { recursive: true } as never);
+        rmdirSync(dstDir, { recursive: true });
       } catch {
         /* ignore */
       }

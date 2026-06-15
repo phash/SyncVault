@@ -5,6 +5,8 @@
 // Provides status check, model pull (with progress + cancellation), and chat.
 // ---------------------------------------------------------------------------
 
+import { assertFetchOk } from './fetch-guard.js';
+
 export interface OllamaChatMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
@@ -33,7 +35,7 @@ export async function isOllamaRunning(): Promise<boolean> {
 /** Lists model names available in the local Ollama installation. */
 export async function listOllamaModels(): Promise<string[]> {
   const res = await fetch(`${OLLAMA_BASE}/api/tags`, { signal: AbortSignal.timeout(5000) });
-  if (!res.ok) throw new Error(`Ollama /api/tags responded ${res.status}`);
+  await assertFetchOk(res, { buildMessage: (status) => `Ollama /api/tags responded ${status}` });
   const json = (await res.json()) as { models?: Array<{ name: string }> };
   return (json.models ?? []).map((m) => m.name);
 }
@@ -54,7 +56,7 @@ export async function pullOllamaModel(
     body: JSON.stringify({ name: model, stream: true }),
     signal,
   });
-  if (!res.ok) throw new Error(`Ollama pull failed: ${res.status}`);
+  await assertFetchOk(res, { buildMessage: (status) => `Ollama pull failed: ${status}` });
 
   const reader = res.body?.getReader();
   if (!reader) throw new Error('No response body from Ollama pull');
@@ -104,7 +106,7 @@ export async function ollamaChat(model: string, messages: OllamaChatMessage[]): 
     body: JSON.stringify({ model, messages, stream: false }),
     signal: AbortSignal.timeout(120_000),
   });
-  if (!res.ok) throw new Error(`Ollama chat failed: ${res.status}`);
+  await assertFetchOk(res, { buildMessage: (status) => `Ollama chat failed: ${status}` });
   const json = (await res.json()) as { message?: { content?: string } };
   return json.message?.content ?? '';
 }

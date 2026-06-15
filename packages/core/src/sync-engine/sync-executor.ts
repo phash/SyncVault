@@ -1,7 +1,14 @@
 import { EventEmitter } from 'node:events';
-import { copyFile, mkdir, rm, stat, rename } from 'node:fs/promises';
+import { copyFile, mkdir, rm, rmdir, stat, rename } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import type { SyncPlan, SyncProgress, SyncResult } from '../models/types.js';
+import type {
+  SyncPlan,
+  SyncProgress,
+  SyncResult,
+  SyncCopyAction,
+  SyncDeleteAction,
+} from '../models/types.js';
+import { resolveSafePath } from '../models/file-path-policy.js';
 import type { PauseController } from './pause-controller.js';
 
 // ---------------------------------------------------------------------------
@@ -13,6 +20,33 @@ export interface SyncExecutorOptions {
   undoDir?: string;
   /** When true, no files are actually copied or deleted. */
   dryRun?: boolean;
+  /**
+   * PERF-01 (v0.5.x): maximum number of file copies/deletes processed
+   * concurrently. Defaults to 1, which is byte-for-byte equivalent to the
+   * historical serial loop (one in-flight op, dispatched in index order).
+   * The production caller raises this to overlap per-file syscall latency
+   * and saturate the disk on many-small-file backups.
+   */
+  concurrency?: number;
+  /**
+   * REL-03 (v0.5.x): when true, re-`stat` each freshly written destination
+   * file and compare its size against the planned size. Turns a silent bad
+   * write (AV quarantine, a network FS that lies about `rename`) into a loud
+   * per-file error instead of a falsely-successful run. Cheap (one stat per
+   * file); off by default to preserve the historical behaviour for callers
+   * that have not opted in.
+   */
+  verifyAfterWrite?: boolean;
+  /**
+   * REL-01 / audit A-1 (v0.5.x): when set, every per-file write/delete target
+   * is re-validated through {@link resolveSafePath} against these roots
+   * *after* the recursive `mkdir` and the canonical result is used for the
+   * actual fs op. Closes the symlink/junction TOCTOU the routes were already
+   * hardened against but the engine's own (higher-volume) write loop was not.
+   * Optional so existing unit-test call sites keep working without it
+   * (defense-in-depth, same posture as the LocalFsAdapter).
+   */
+  allowedRoots?: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -78,8 +112,8 @@ export class SyncExecutor extends EventEmitter {
     let filesCopied = 0;
     let filesDeleted = 0;
     let bytesCopied = 0;
-    let copyIndex = 0;
-    let deleteIndex = 0;
+    let nextCopyIndex = 0;
+    let nextDeleteIndex = 0;
     let cancelled = false;
 
     // v0.3.0: rolling-window samples for the 3s average copy speed in
@@ -91,127 +125,38 @@ export class SyncExecutor extends EventEmitter {
     // not share state (the executor instance itself may be reused).
     const speedSamples: Array<{ ts: number; bytes: number }> = [];
 
-    // -- Copy actions -------------------------------------------------------
+    // PERF-01 (v0.5.x): cap on concurrent file operations. Defaults to 1, so
+    // the behaviour is byte-for-byte identical to the historical serial loop
+    // (one in-flight op, dispatched in index order, abort/pause checked
+    // between dispatches); the service raises it for throughput.
+    const concurrency = Math.max(1, this.options.concurrency ?? 1);
 
-    for (; copyIndex < plan.toCopy.length; copyIndex++) {
-      // STABILITY-H1 (v0.2.3): check abort signal BEFORE starting the next
-      // file. Combined with the pause check, this ensures an in-flight plan
-      // terminates at the next file boundary rather than running to end.
-      if (signal?.aborted) {
-        cancelled = true;
-        break;
-      }
-      // Check pause signal before starting next file
-      if (pauseController?.isPaused) break;
+    // FUNC-M-05: directories that lose a file to a delete — candidates for
+    // empty-directory cleanup once the delete phase finishes.
+    const emptiedDirs = new Set<string>();
 
-      const action = plan.toCopy[copyIndex]!;
-      const relPath = action.fileInfo.relativePath;
-
-      // ENGINE-B1 fix: honour the per-action direction field.
-      // A 'reverse' action (sync-two dest-only merge, or newer-wins
-      // with dest newer than source) reads from the destination root
-      // and writes to the source root. Without this branch, every
-      // reverse action silently becomes a forward copy, which loses
-      // data for any file that only exists on the destination side.
-      // The default (undefined) is treated as 'forward' so older
-      // call sites and pre-ENGINE-B1 test fixtures keep working.
-      const isReverse = action.direction === 'reverse';
-      const readPath = isReverse ? join(destRoot, relPath) : join(sourceRoot, relPath);
-      const writePath = isReverse ? join(sourceRoot, relPath) : join(destRoot, relPath);
-
-      try {
-        if (!this.options.dryRun) {
-          if (this.options.undoDir) {
-            await this.backupIfExists(writePath, relPath, runId, 'overwrite');
-          }
-          await mkdir(dirname(writePath), { recursive: true });
-
-          // STABILITY-C2 (v0.2.2): atomic temp-file + rename.
-          // Writing directly to `writePath` with `copyFile` left a half-
-          // file with a fresh mtime if the process was killed mid-copy
-          // (crash, OOM, power loss, SIGKILL during stop()). On the next
-          // sync-two run with newer-wins the half-file was "newer" than
-          // both sides and silently reverse-overwrote the good source —
-          // a covert data-loss vector for a backup tool.
-          //
-          // Fix: copy to `writePath + .svtmp-<runId>` first, then
-          // `rename()` into place. Both fs.copyFile + fs.rename are
-          // atomic per-file on POSIX; rename is also atomic on NTFS
-          // same-volume (MoveFileExW). If rename crosses a filesystem
-          // boundary (rare for normal backup targets) rename falls
-          // back to copy+unlink which is not atomic — but the user
-          // still sees either the old file or the complete new file,
-          // never a truncated tail.
-          const tmpPath = `${writePath}.svtmp-${runId}`;
-          try {
-            await copyFile(readPath, tmpPath);
-            await rename(tmpPath, writePath);
-          } catch (copyErr) {
-            // Best-effort cleanup of the temp file. If this fails too we
-            // accept the orphan — a stray .svtmp-<runId> file is visible
-            // to the user in the next run's scanner output, which is
-            // strictly better than a half-file at the real destination.
-            await rm(tmpPath, { force: true }).catch(() => undefined);
-            throw copyErr;
-          }
-        }
-
-        filesCopied++;
-        bytesCopied += action.fileInfo.size;
-
-        this.emit('file-copied', {
-          source: readPath,
-          dest: writePath,
-          size: action.fileInfo.size,
-        });
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        errors.push({ path: relPath, error: message });
-        this.emit('file-error', { path: relPath, error: message });
-      }
-
-      this.emitProgress(
-        runId,
-        relPath,
-        filesTotal,
-        filesCopied,
-        bytesCopied,
-        bytesPlanned,
-        speedSamples,
-      );
-    }
-
-    // -- Delete actions -----------------------------------------------------
-
-    if (!pauseController?.isPaused && !cancelled) {
-      for (; deleteIndex < plan.toDelete.length; deleteIndex++) {
-        // STABILITY-H1 (v0.2.3): abort check also in delete loop.
-        if (signal?.aborted) {
-          cancelled = true;
-          break;
-        }
-        if (pauseController?.isPaused) break;
-
-        const action = plan.toDelete[deleteIndex]!;
+    // -- Copy actions: bounded-concurrency pool -----------------------------
+    // Files are dispatched strictly in index order, so the un-dispatched tail
+    // is always a clean suffix slice for the remaining-plan / cancel
+    // accounting. Already-dispatched files are awaited to completion even
+    // after an abort/pause (they stop at their own boundary), exactly as the
+    // serial loop let the current in-flight file finish. The ENGINE-B1
+    // reverse-direction handling and the STABILITY-C2 atomic temp+rename now
+    // live in copyOne().
+    {
+      const inFlight = new Set<Promise<void>>();
+      const runCopy = async (action: SyncCopyAction): Promise<void> => {
         const relPath = action.fileInfo.relativePath;
-        const destPath = join(destRoot, relPath);
-
         try {
-          if (!this.options.dryRun) {
-            if (this.options.undoDir) {
-              await this.backupIfExists(destPath, relPath, runId, 'delete');
-            }
-            await rm(destPath, { force: true });
-          }
-
-          filesDeleted++;
-          this.emit('file-deleted', { path: destPath });
+          const { source, dest } = await this.copyOne(action, sourceRoot, destRoot, runId);
+          filesCopied++;
+          bytesCopied += action.fileInfo.size;
+          this.emit('file-copied', { source, dest, size: action.fileInfo.size });
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           errors.push({ path: relPath, error: message });
           this.emit('file-error', { path: relPath, error: message });
         }
-
         this.emitProgress(
           runId,
           relPath,
@@ -221,19 +166,112 @@ export class SyncExecutor extends EventEmitter {
           bytesPlanned,
           speedSamples,
         );
+      };
+
+      while (nextCopyIndex < plan.toCopy.length) {
+        // STABILITY-H1: stop *dispatching* new copies at the next file
+        // boundary once aborted or paused.
+        if (signal?.aborted) {
+          cancelled = true;
+          break;
+        }
+        if (pauseController?.isPaused) break;
+
+        while (
+          inFlight.size < concurrency &&
+          nextCopyIndex < plan.toCopy.length &&
+          !signal?.aborted &&
+          !pauseController?.isPaused
+        ) {
+          const action = plan.toCopy[nextCopyIndex++]!;
+          const p = runCopy(action).finally(() => {
+            inFlight.delete(p);
+          });
+          inFlight.add(p);
+        }
+
+        if (inFlight.size === 0) break;
+        await Promise.race(inFlight);
       }
+      await Promise.all(inFlight);
+    }
+
+    if (signal?.aborted) cancelled = true;
+
+    // -- Delete actions: bounded-concurrency pool ---------------------------
+    if (!pauseController?.isPaused && !cancelled) {
+      const inFlight = new Set<Promise<void>>();
+      const runDelete = async (action: SyncDeleteAction): Promise<void> => {
+        const relPath = action.fileInfo.relativePath;
+        try {
+          const destPath = await this.deleteOne(action, destRoot, runId);
+          emptiedDirs.add(dirname(destPath));
+          filesDeleted++;
+          this.emit('file-deleted', { path: destPath });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          errors.push({ path: relPath, error: message });
+          this.emit('file-error', { path: relPath, error: message });
+        }
+        this.emitProgress(
+          runId,
+          relPath,
+          filesTotal,
+          filesCopied,
+          bytesCopied,
+          bytesPlanned,
+          speedSamples,
+        );
+      };
+
+      while (nextDeleteIndex < plan.toDelete.length) {
+        // STABILITY-H1: abort check in the delete loop too.
+        if (signal?.aborted) {
+          cancelled = true;
+          break;
+        }
+        if (pauseController?.isPaused) break;
+
+        while (
+          inFlight.size < concurrency &&
+          nextDeleteIndex < plan.toDelete.length &&
+          !signal?.aborted &&
+          !pauseController?.isPaused
+        ) {
+          const action = plan.toDelete[nextDeleteIndex++]!;
+          const p = runDelete(action).finally(() => {
+            inFlight.delete(p);
+          });
+          inFlight.add(p);
+        }
+
+        if (inFlight.size === 0) break;
+        await Promise.race(inFlight);
+      }
+      await Promise.all(inFlight);
+    }
+
+    if (signal?.aborted) cancelled = true;
+
+    // FUNC-M-05 (STABILITY-M2): remove directories the delete phase left
+    // empty so a mirror sync does not accumulate ghost folders. `rmdir` fails
+    // (and we stop climbing) on any directory that still holds an entry, so
+    // this can never delete a non-empty tree; skipped in dry-run.
+    if (!this.options.dryRun && emptiedDirs.size > 0) {
+      await this.removeEmptyDirs(emptiedDirs, destRoot);
     }
 
     // -- Build result -------------------------------------------------------
 
     const paused =
       pauseController?.isPaused === true &&
-      (copyIndex < plan.toCopy.length || deleteIndex < plan.toDelete.length);
+      (nextCopyIndex < plan.toCopy.length || nextDeleteIndex < plan.toDelete.length);
 
     // STABILITY-H1 (v0.2.3): if the plan was cancelled mid-run, surface a
     // `cancelled` flag + the remainingPlan so the service can mark the run
     // as Cancelled AND preserve what wasn't executed (useful for audit).
-    const hasUnfinished = copyIndex < plan.toCopy.length || deleteIndex < plan.toDelete.length;
+    const hasUnfinished =
+      nextCopyIndex < plan.toCopy.length || nextDeleteIndex < plan.toDelete.length;
     const cancelledMidRun = cancelled && hasUnfinished;
 
     const finishedAt = Date.now();
@@ -253,8 +291,8 @@ export class SyncExecutor extends EventEmitter {
       remainingPlan:
         paused || cancelledMidRun
           ? {
-              toCopy: plan.toCopy.slice(copyIndex),
-              toDelete: plan.toDelete.slice(deleteIndex),
+              toCopy: plan.toCopy.slice(nextCopyIndex),
+              toDelete: plan.toDelete.slice(nextDeleteIndex),
               toSkip: [],
               conflicts: [],
             }
@@ -269,43 +307,196 @@ export class SyncExecutor extends EventEmitter {
   // -------------------------------------------------------------------------
 
   /**
-   * If a file exists at `filePath`, move it into `undoDir/<runId>/relativePath`
-   * as a backup so that the operation can be undone.
+   * Copy a single file action, honouring the ENGINE-B1 `direction`, the
+   * STABILITY-C2 atomic temp+rename, REL-02 (stage-before-backup so a copy
+   * failure never destroys the existing destination), REL-01 (canonical
+   * write-target re-validation), and REL-03 (verify-after-write).
    *
-   * STABILITY-H3 / ENGINE-B2 (v0.2.3): after a successful rename, the
-   * executor now emits an `undo-backup-created` event with the metadata
-   * the `UndoRepository` needs to persist the entry. Before v0.2.3 the
-   * backup was written to disk but never tracked in the DB, so the Undo
-   * page was effectively a no-op. The service now listens for this
-   * event and inserts an `undo_items` row. `action` is set by the
-   * caller (copy → 'overwrite', delete → 'delete').
+   * @returns the resolved `{ source, dest }` paths for the `file-copied`
+   *          event. Throws on any failure (recorded as a per-file error).
+   */
+  private async copyOne(
+    action: SyncCopyAction,
+    sourceRoot: string,
+    destRoot: string,
+    runId: string,
+  ): Promise<{ source: string; dest: string }> {
+    const relPath = action.fileInfo.relativePath;
+
+    // ENGINE-B1: a 'reverse' action reads from the destination root and
+    // writes to the source root (sync-two dest-only merge / newer-wins with
+    // the winner on the dest side). The default (undefined) is 'forward'.
+    const isReverse = action.direction === 'reverse';
+    const readPath = isReverse ? join(destRoot, relPath) : join(sourceRoot, relPath);
+    let writePath = isReverse ? join(sourceRoot, relPath) : join(destRoot, relPath);
+
+    if (this.options.dryRun) {
+      return { source: readPath, dest: writePath };
+    }
+
+    await mkdir(dirname(writePath), { recursive: true });
+
+    // REL-01 / audit A-1: re-validate the canonical write target AFTER the
+    // recursive mkdir (which can resolve through a freshly-planted symlink or
+    // NTFS junction) and use the canonical value for every subsequent fs op.
+    writePath = this.assertAllowed(writePath);
+
+    // REL-02 / STABILITY-C2: stage the new content into a temp file FIRST.
+    // Only once the copy fully succeeds do we move the existing destination
+    // aside for undo and rename the temp into place. A copy failure therefore
+    // aborts the file with the original still present — closing the window
+    // where a failed overwrite left the destination (or, for a reverse
+    // action, the SOURCE) holding nothing but a 30-day-expiry trash copy.
+    const tmpPath = `${writePath}.svtmp-${runId}`;
+    try {
+      await copyFile(readPath, tmpPath);
+    } catch (err) {
+      await rm(tmpPath, { force: true }).catch(() => undefined);
+      throw err;
+    }
+
+    let backup: { backupPath: string; originalPath: string; size: number } | undefined;
+    try {
+      if (this.options.undoDir) {
+        backup = await this.backupIfExists(writePath, relPath, runId);
+      }
+      await rename(tmpPath, writePath);
+    } catch (err) {
+      // The new content never committed. Clean up the temp file and, if the
+      // original was already moved into the trash, restore it so the
+      // destination is never left empty.
+      await rm(tmpPath, { force: true }).catch(() => undefined);
+      if (backup) {
+        await rename(backup.backupPath, writePath).catch(() => undefined);
+      }
+      throw err;
+    }
+
+    // STABILITY-H3 / ENGINE-B2: surface the undo backup only now that the
+    // overwrite has actually committed, so the service never persists an
+    // undo_items row for a backup that was rolled back.
+    if (backup) {
+      this.emit('undo-backup-created', {
+        runId,
+        originalPath: backup.originalPath,
+        backupPath: backup.backupPath,
+        action: 'overwrite',
+        size: backup.size,
+      });
+    }
+
+    // REL-03: optional post-write verification — re-stat the destination and
+    // compare its size against the planned size. Cheap (one stat) and turns a
+    // silent bad write (AV quarantine, a network FS that lies about rename)
+    // into a loud per-file error instead of a falsely-successful run.
+    if (this.options.verifyAfterWrite) {
+      const written = await stat(writePath);
+      if (written.size !== action.fileInfo.size) {
+        throw new Error(
+          `post-write verification failed for ${relPath}: expected ${action.fileInfo.size} bytes, found ${written.size}`,
+        );
+      }
+    }
+
+    return { source: readPath, dest: writePath };
+  }
+
+  /**
+   * Delete a single file action. Honours REL-01 canonical re-validation and
+   * the undo-backup move (which, for a delete, IS the backup).
+   *
+   * @returns the resolved destination path for the `file-deleted` event.
+   */
+  private async deleteOne(
+    action: SyncDeleteAction,
+    destRoot: string,
+    runId: string,
+  ): Promise<string> {
+    const relPath = action.fileInfo.relativePath;
+    let destPath = join(destRoot, relPath);
+
+    if (this.options.dryRun) {
+      return destPath;
+    }
+
+    destPath = this.assertAllowed(destPath);
+
+    if (this.options.undoDir) {
+      const backup = await this.backupIfExists(destPath, relPath, runId);
+      if (backup) {
+        this.emit('undo-backup-created', {
+          runId,
+          originalPath: backup.originalPath,
+          backupPath: backup.backupPath,
+          action: 'delete',
+          size: backup.size,
+        });
+      }
+    }
+    await rm(destPath, { force: true });
+    return destPath;
+  }
+
+  /**
+   * REL-01: re-validate `p` against the configured allowedRoots and return
+   * the canonical safe path. A no-op (returns `p` unchanged) when no
+   * allowedRoots were configured — keeps unit-test call sites working.
+   */
+  private assertAllowed(p: string): string {
+    if (!this.options.allowedRoots) return p;
+    return resolveSafePath(p, { allowedRoots: this.options.allowedRoots });
+  }
+
+  /**
+   * If a file exists at `filePath`, move it into `undoDir/<runId>/relativePath`
+   * as a backup so that the operation can be undone, and return the backup
+   * metadata. Returns `undefined` when there was nothing to back up.
+   *
+   * STABILITY-H3 / ENGINE-B2 (v0.2.3): the caller emits `undo-backup-created`
+   * with this metadata — but only AFTER the operation it backs commits, so a
+   * rolled-back overwrite (REL-02) never persists a stale undo_items row.
    */
   private async backupIfExists(
     filePath: string,
     relativePath: string,
     runId: string,
-    action: 'overwrite' | 'delete',
-  ): Promise<void> {
+  ): Promise<{ backupPath: string; originalPath: string; size: number } | undefined> {
     let size = 0;
     try {
       const fileStat = await stat(filePath);
       size = fileStat.size;
     } catch {
       // File doesn't exist — nothing to back up.
-      return;
+      return undefined;
     }
 
     const backupPath = join(this.options.undoDir!, runId, relativePath);
     await mkdir(dirname(backupPath), { recursive: true });
     await rename(filePath, backupPath);
+    return { backupPath, originalPath: filePath, size };
+  }
 
-    this.emit('undo-backup-created', {
-      runId,
-      originalPath: filePath,
-      backupPath,
-      action,
-      size,
-    });
+  /**
+   * FUNC-M-05 (STABILITY-M2): remove directories left empty by the delete
+   * phase. Walks each emptied directory upward toward (but never including)
+   * `destRoot`, removing empty directories; `rmdir` throwing on a non-empty
+   * directory is the natural stop condition, so a directory that still holds
+   * any entry — and `destRoot` itself — is never removed.
+   */
+  private async removeEmptyDirs(dirs: Set<string>, destRoot: string): Promise<void> {
+    // Deepest paths first so children are removed before their parents.
+    const sorted = [...dirs].sort((a, b) => b.length - a.length);
+    for (const start of sorted) {
+      let dir = start;
+      while (dir !== destRoot && dir.startsWith(destRoot)) {
+        try {
+          await rmdir(dir);
+        } catch {
+          break; // non-empty, already gone, or denied — stop climbing.
+        }
+        dir = dirname(dir);
+      }
+    }
   }
 
   /** Emit a `progress` event.

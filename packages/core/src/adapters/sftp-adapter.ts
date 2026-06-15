@@ -2,13 +2,11 @@
 // SyncVault — SftpAdapter (ssh2)
 // ---------------------------------------------------------------------------
 
-import { createHash } from 'node:crypto';
 import { Client as SSHClient } from 'ssh2';
 import type { SFTPWrapper } from 'ssh2';
 import { posix } from 'node:path';
 import type { FileSystemAdapter, FileEntry, FileStat } from './file-system-adapter.js';
 import type { KnownHostsRepository } from '../db/repositories/known-hosts-repository.js';
-import { SyncVaultError } from '../models/errors.js';
 
 /** SSH file-mode bit that identifies a directory entry (SFTP attrs.mode). */
 const SSH_MODE_DIR = 0o40000;
@@ -33,72 +31,21 @@ export interface SftpConfig {
 import type { StructuredLogger } from '../logging/structured-logger.js';
 export type { StructuredLogger };
 
-// ---------------------------------------------------------------------------
-// Fingerprint helper (SEC-H1)
-// ---------------------------------------------------------------------------
-
-/**
- * Format a raw SSH host key buffer as an OpenSSH SHA256 fingerprint.
- *
- * Output format matches `ssh-keygen -lf` / `ssh-keyscan | ssh-keygen -lf -`:
- *
- *   SHA256:<base64-without-padding>
- *
- * e.g. `SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s`
- *
- * This lets users verify fingerprints out-of-band with standard SSH tools
- * and paste the result directly into the known-hosts approval endpoint.
- */
-export function formatSshFingerprint(rawKey: Buffer): string {
-  const b64 = createHash('sha256').update(rawKey).digest('base64');
-  return 'SHA256:' + b64.replace(/=+$/, '');
-}
-
-// ---------------------------------------------------------------------------
-// Error classes for TOFU host key verification (SEC-H1)
-// ---------------------------------------------------------------------------
-
-/**
- * Thrown when the server's host key has not been approved yet.
- * The `fingerprint` field contains the OpenSSH-format SHA256 fingerprint
- * (`SHA256:<base64-nopad>`) of the raw key data. The caller should prompt
- * the user to verify it out-of-band (e.g. via ssh-keyscan) and approve
- * it via POST /api/known-hosts, then retry the connection.
- */
-export class HostKeyUnknownError extends SyncVaultError {
-  constructor(
-    public readonly host: string,
-    public readonly port: number,
-    public readonly fingerprint: string,
-  ) {
-    super(
-      `Unknown SSH host key for ${host}:${port} (fingerprint ${fingerprint}). The host must be approved before the first connection.`,
-      'HOST_KEY_UNKNOWN',
-      { host, port, fingerprint },
-    );
-    this.name = 'HostKeyUnknownError';
-  }
-}
-
-/**
- * Thrown when the server presents a host key whose fingerprint differs from
- * the previously approved one — a potential MITM attack.
- */
-export class HostKeyChangedError extends SyncVaultError {
-  constructor(
-    public readonly host: string,
-    public readonly port: number,
-    public readonly expectedFingerprint: string,
-    public readonly actualFingerprint: string,
-  ) {
-    super(
-      `SSH host key for ${host}:${port} has changed. Expected ${expectedFingerprint}, got ${actualFingerprint}. Possible MITM attack.`,
-      'HOST_KEY_CHANGED',
-      { host, port, expectedFingerprint, actualFingerprint },
-    );
-    this.name = 'HostKeyChangedError';
-  }
-}
+// START-01 (v0.5.x): the host-key errors + fingerprint helper now live in a
+// dependency-free module so the adapters/core barrels can re-export them
+// without forcing this ssh2-importing file to evaluate eagerly. Re-exported
+// here for backwards compatibility with callers that import them from the
+// sftp-adapter module directly.
+import {
+  formatSshFingerprint,
+  HostKeyUnknownError,
+  HostKeyChangedError,
+} from './host-key-errors.js';
+export {
+  formatSshFingerprint,
+  HostKeyUnknownError,
+  HostKeyChangedError,
+} from './host-key-errors.js';
 
 /**
  * FileSystemAdapter backed by an SFTP connection via `ssh2`.
@@ -196,17 +143,27 @@ export class SftpAdapter implements FileSystemAdapter {
     };
 
     return new Promise<void>((resolve, reject) => {
+      // REL-08: tear down the ssh2 client on every failure path. A rejected
+      // handshake (unknown/changed host key, auth failure, network drop) would
+      // otherwise leak the open socket and its listeners — and a scheduled job
+      // pointing at a rotated-key host would accumulate half-open clients on
+      // every tick. end() is idempotent, so disconnect() may still call it.
+      const endAndReject = (err: Error): void => {
+        this.sshClient.end();
+        reject(err);
+      };
+
       this.sshClient
         .on('ready', () => {
           if (hostKeyError) {
             // Should not happen (ssh2 does not emit 'ready' after callback(false))
             // but guard just in case.
-            reject(hostKeyError);
+            endAndReject(hostKeyError);
             return;
           }
           this.sshClient.sftp((err, sftp) => {
             if (err) {
-              reject(err);
+              endAndReject(err);
               return;
             }
             this.sftp = sftp;
@@ -215,7 +172,7 @@ export class SftpAdapter implements FileSystemAdapter {
         })
         .on('error', (err) => {
           // Prefer the structured TOFU error over the raw ssh2 error message.
-          reject(hostKeyError ?? err);
+          endAndReject(hostKeyError ?? err);
         })
         .connect({
           host: this.config.host,
@@ -333,6 +290,13 @@ export class SftpAdapter implements FileSystemAdapter {
   /**
    * Recursively create directories from root to leaf, tolerating segments
    * that already exist.
+   *
+   * FUNC-H-03 (v0.5.x): the previous implementation swallowed EVERY mkdir
+   * error inside an empty conditional and always resolved — masking real
+   * failures (permission denied, a file in the way, a missing parent) so the
+   * subsequent write failed confusingly or, worse, silently. Now a mkdir
+   * error is tolerated ONLY when the path already exists as a directory
+   * (verified by stat); any other failure is propagated.
    */
   private async mkdirRecursive(dirPath: string): Promise<void> {
     const sftp = this.getSftp();
@@ -341,14 +305,22 @@ export class SftpAdapter implements FileSystemAdapter {
 
     for (const segment of segments) {
       current = current ? posix.join(current, segment) : segment;
-      await new Promise<void>((resolve) => {
-        sftp.mkdir(current, (err) => {
-          // Ignore errors — the directory may already exist.
-          if (err && (err as NodeJS.ErrnoException).code !== '4') {
-            // SSH2 error code 4 is SSH_FX_FAILURE, commonly "directory exists".
-            // We swallow it and continue.
+      const dir = current;
+      await new Promise<void>((resolve, reject) => {
+        sftp.mkdir(dir, (err) => {
+          if (!err) {
+            resolve();
+            return;
           }
-          resolve();
+          // mkdir failed — only tolerate it if the path already exists as a
+          // directory. Otherwise surface the original error.
+          sftp.stat(dir, (statErr, stats) => {
+            if (!statErr && stats && ((stats.mode ?? 0) & SSH_MODE_DIR) !== 0) {
+              resolve();
+            } else {
+              reject(err);
+            }
+          });
         });
       });
     }

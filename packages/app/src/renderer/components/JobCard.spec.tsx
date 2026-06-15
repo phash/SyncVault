@@ -203,3 +203,58 @@ describe('pause/resume buttons (CODE-H3)', () => {
     expect(screen.queryByLabelText('jobs.cardResume')).not.toBeInTheDocument();
   });
 });
+
+describe('stop button (FUNC-S-54)', () => {
+  const runningRun: Run = { ...lastRun, status: RunStatus.Running };
+
+  it('renders a Stop button while the job is running', () => {
+    render(
+      <JobCard job={baseJob} lastRun={runningRun} onStart={noop} onEdit={noop} onDelete={noop} />,
+    );
+    expect(screen.getByTestId('job-stop-j1')).toBeInTheDocument();
+  });
+
+  it('calls onStop with the job id and isWorkflow flag when clicked', async () => {
+    const user = userEvent.setup();
+    const onStop = vi.fn();
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={runningRun}
+        onStop={onStop}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    await user.click(screen.getByTestId('job-stop-j1'));
+    expect(onStop).toHaveBeenCalledWith('j1', false);
+  });
+
+  it('passes isWorkflow=true for a running workflow', async () => {
+    const user = userEvent.setup();
+    const onStop = vi.fn();
+    render(
+      <JobCard
+        job={{ ...baseJob, type: 'workflow' }}
+        lastRun={runningRun}
+        onStop={onStop}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    await user.click(screen.getByTestId('job-stop-j1'));
+    expect(onStop).toHaveBeenCalledWith('j1', true);
+  });
+
+  it('does not throw when the Stop button is clicked without an onStop handler', async () => {
+    const user = userEvent.setup();
+    render(
+      <JobCard job={baseJob} lastRun={runningRun} onStart={noop} onEdit={noop} onDelete={noop} />,
+    );
+    await user.click(screen.getByTestId('job-stop-j1'));
+    // No onStop provided — must be a safe no-op, not a crash.
+    expect(screen.getByTestId('job-stop-j1')).toBeInTheDocument();
+  });
+});

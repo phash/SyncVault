@@ -139,5 +139,5 @@ export function withRedactDefaults(
     merged['redact'] = { ...LOGGER_REDACT_CONFIG };
   }
 
-  return merged as FastifyServerOptions['logger'];
+  return merged;
 }

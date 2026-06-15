@@ -24,7 +24,6 @@ import { z } from 'zod';
 import { createConsoleLogger, type StructuredLogger } from '@syncvault/core';
 import { validateLicenseKey } from '../services/license-service.js';
 import { LlamaCppLlmService } from '../services/llm-service.js';
-import type { ChatMessage } from '../services/llm-service.js';
 import {
   isOllamaRunning,
   listOllamaModels,
@@ -44,6 +43,7 @@ import {
 } from '../services/ai-providers.js';
 import type { AiProviderType, AiChatMessage } from '../services/ai-providers.js';
 import { assertSafeExternalUrl } from './url-safety.js';
+import { RATE_LIMIT_AI_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
 
 // ---------------------------------------------------------------------------
 // Schemas
@@ -460,7 +460,7 @@ export default function aiRoutes(app: FastifyInstance): void {
         }
       }
       try {
-        const reply_text = await llmService.chat(parsed.data.messages as ChatMessage[]);
+        const reply_text = await llmService.chat(parsed.data.messages);
         return reply.send({ data: { reply: reply_text } });
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Inference failed';
@@ -652,7 +652,7 @@ export default function aiRoutes(app: FastifyInstance): void {
 
   app.post<{ Body: ProviderChatBodyType }>(
     '/ai/provider/chat',
-    { config: { rateLimit: { max: 10, timeWindow: 60_000 } } },
+    { config: { rateLimit: { max: RATE_LIMIT_AI_MAX, timeWindow: RATE_LIMIT_WINDOW_MS } } },
     async (request: FastifyRequest<{ Body: ProviderChatBodyType }>, reply: FastifyReply) => {
       const parsed = ProviderChatBody.safeParse(request.body);
       if (!parsed.success) {
@@ -681,11 +681,7 @@ export default function aiRoutes(app: FastifyInstance): void {
       };
 
       try {
-        const text = await runProviderChat(
-          backend,
-          ollamaCfg,
-          parsed.data.messages as AiChatMessage[],
-        );
+        const text = await runProviderChat(backend, ollamaCfg, parsed.data.messages);
         return reply.send({ data: { reply: text } });
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Chat failed';
@@ -699,7 +695,7 @@ export default function aiRoutes(app: FastifyInstance): void {
 
   app.post<{ Body: ProviderTestBodyType }>(
     '/ai/provider/test',
-    { config: { rateLimit: { max: 10, timeWindow: 60_000 } } },
+    { config: { rateLimit: { max: RATE_LIMIT_AI_MAX, timeWindow: RATE_LIMIT_WINDOW_MS } } },
     async (request: FastifyRequest<{ Body: ProviderTestBodyType }>, reply: FastifyReply) => {
       const parsed = ProviderTestBody.safeParse(request.body);
       if (!parsed.success) {
@@ -725,7 +721,7 @@ export default function aiRoutes(app: FastifyInstance): void {
         if (provider === 'ollama') {
           valid = await isOllamaRunning();
         } else if (provider === 'anthropic') {
-          valid = await testAnthropicProvider(apiKey, model || (ANTHROPIC_MODELS[0] as string));
+          valid = await testAnthropicProvider(apiKey, model || ANTHROPIC_MODELS[0]);
         } else if (provider === 'custom') {
           valid = await testOpenAiCompatible(baseUrl, apiKey, model);
         } else {
@@ -815,7 +811,7 @@ export default function aiRoutes(app: FastifyInstance): void {
     if (!parsed.success) {
       return reply.status(400).send({ error: 'Invalid request', details: parsed.error.issues });
     }
-    const valid = await testAnthropicProvider(parsed.data.key, ANTHROPIC_MODELS[0] as string);
+    const valid = await testAnthropicProvider(parsed.data.key, ANTHROPIC_MODELS[0]);
     return reply.send({ data: { valid } });
   });
 
@@ -828,12 +824,12 @@ export default function aiRoutes(app: FastifyInstance): void {
     }
     const settings = repos.settings.getAll();
     const cfg = await buildProviderConfig(settings);
-    const model = parsed.data.model ?? cfg.anthropicModel ?? (ANTHROPIC_MODELS[0] as string);
+    const model = parsed.data.model ?? cfg.anthropicModel ?? ANTHROPIC_MODELS[0];
     try {
       const text = await anthropicProviderChat(
         cfg['anthropicKey'] ?? '',
         model,
-        parsed.data.messages as AiChatMessage[],
+        parsed.data.messages,
       );
       return reply.send({ data: { reply: text } });
     } catch (err) {

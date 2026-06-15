@@ -18,7 +18,7 @@ describe('useWorkflowProgress', () => {
           stepIndex: 0,
           totalSteps: 3,
         },
-      } as ServiceEvent);
+      });
     });
 
     const run = result.current.runs.get('run-1');
@@ -40,11 +40,11 @@ describe('useWorkflowProgress', () => {
           stepIndex: 0,
           totalSteps: 1,
         },
-      } as ServiceEvent);
+      });
       result.current.handleEvent({
         type: 'step:completed',
         payload: { runId: 'run-1', stepId: 's1', status: 'success', durationMs: 500 },
-      } as ServiceEvent);
+      });
     });
 
     expect(result.current.runs.get('run-1')!.steps.get('s1')?.status).toBe('success');
@@ -64,7 +64,7 @@ describe('useWorkflowProgress', () => {
           stepIndex: 0,
           totalSteps: 1,
         },
-      } as ServiceEvent);
+      });
       result.current.handleEvent({
         type: 'run:summary',
         payload: {
@@ -79,7 +79,7 @@ describe('useWorkflowProgress', () => {
           skipped: 5,
           stepResults: [{ stepId: 's1', stepType: 'source', status: 'success', durationMs: 1000 }],
         },
-      } as ServiceEvent);
+      });
     });
 
     const run = result.current.runs.get('run-1')!;
@@ -101,7 +101,7 @@ describe('useWorkflowProgress', () => {
           stepIndex: 0,
           totalSteps: 1,
         },
-      } as ServiceEvent);
+      });
       result.current.handleEvent({
         type: 'step:log',
         payload: {
@@ -111,10 +111,71 @@ describe('useWorkflowProgress', () => {
           message: 'copying file.txt',
           level: 'info',
         },
-      } as ServiceEvent);
+      });
     });
 
     expect(result.current.runs.get('run-1')!.steps.get('s1')?.logs).toHaveLength(1);
+  });
+
+  it('applies step:progress events to the step (FUNC-S-51)', () => {
+    const { result } = renderHook(() => useWorkflowProgress());
+
+    act(() => {
+      result.current.handleEvent({
+        type: 'step:started',
+        payload: {
+          runId: 'run-1',
+          workflowId: 'wf-1',
+          stepId: 's1',
+          stepType: 'copy',
+          stepIndex: 0,
+          totalSteps: 1,
+        },
+      });
+    });
+
+    // Before the progress event, the counters are at their init values.
+    const initial = result.current.runs.get('run-1')!.steps.get('s1')!;
+    expect(initial.filesCopied).toBe(0);
+    expect(initial.filesTotal).toBe(0);
+    expect(initial.currentFile).toBe('');
+
+    act(() => {
+      result.current.handleEvent({
+        type: 'step:progress',
+        payload: {
+          runId: 'run-1',
+          stepId: 's1',
+          filesCopied: 7,
+          filesTotal: 20,
+          currentFile: 'docs/report.pdf',
+        },
+      });
+    });
+
+    const step = result.current.runs.get('run-1')!.steps.get('s1')!;
+    expect(step.filesCopied).toBe(7);
+    expect(step.filesTotal).toBe(20);
+    expect(step.currentFile).toBe('docs/report.pdf');
+  });
+
+  it('ignores a step:progress event for an unknown run', () => {
+    const { result } = renderHook(() => useWorkflowProgress());
+
+    act(() => {
+      result.current.handleEvent({
+        type: 'step:progress',
+        payload: {
+          runId: 'nope',
+          stepId: 's1',
+          filesCopied: 1,
+          filesTotal: 1,
+          currentFile: 'x',
+        },
+      });
+    });
+
+    expect(result.current.runs.size).toBe(0);
   });
 
   it('ignores non-step events', () => {
@@ -124,7 +185,7 @@ describe('useWorkflowProgress', () => {
       result.current.handleEvent({
         type: 'job:started',
         payload: { runId: 'run-1', jobId: 'j1' },
-      } as ServiceEvent);
+      });
     });
 
     expect(result.current.runs.size).toBe(0);

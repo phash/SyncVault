@@ -45,6 +45,12 @@ import { JobStateError, JobStateErrorCode } from './job-state-error.js';
 // `progress` events (which also drive the log buffer) are untouched.
 const PROGRESS_THROTTLE_MS = 100;
 
+// PERF-01 (v0.5.x): number of file copies/deletes the SyncExecutor processes
+// concurrently. Overlaps per-file syscall latency so a many-small-file backup
+// is bounded by the disk, not by serial syscall round-trips, while staying low
+// enough not to thrash the disk queue or exhaust file descriptors.
+const SYNC_FILE_CONCURRENCY = 4;
+
 /**
  * True if a filesystem node (file, directory, or the target of a symlink)
  * exists at `p`. Used by `executeSync` to treat a missing destination root
@@ -810,7 +816,19 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // when no undoDir is configured — the executor skips the backup
       // step entirely (preserves the pre-v0.2.3 behaviour for callers
       // that haven't migrated yet).
-      const executor = new SyncExecutor({ dryRun: false, undoDir: this.undoDir });
+      const executor = new SyncExecutor({
+        dryRun: false,
+        undoDir: this.undoDir,
+        // REL-01: re-validate every per-file write target against the same
+        // allowlist the roots were checked against above (defense-in-depth
+        // vs a mid-run symlink/junction plant).
+        allowedRoots,
+        // REL-03: cheap post-write size readback so a silent bad write
+        // downgrades the run to a loud Warning instead of a false Success.
+        verifyAfterWrite: true,
+        // PERF-01: overlap per-file syscall latency to saturate the disk.
+        concurrency: SYNC_FILE_CONCURRENCY,
+      });
 
       executor.on('progress', (progress: SyncProgress) => {
         progressThrottle.push(progress);
@@ -898,8 +916,19 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // before job:finished, instead of leaving it to a dropped trailing edge.
       progressThrottle.flush();
 
-      // If cancelled while executing, clean up and return without overwriting status
+      // If cancelled while executing, record the work ACTUALLY done before the
+      // abort (REL-05: previously the run row kept its pre-cancel stats, so the
+      // disk and the recorded counts disagreed for a backup tool) and return
+      // without overwriting the Cancelled status that cancelJob already set —
+      // markAsFinished is idempotent (REL-04), so even a race cannot clobber it.
       if (signal.aborted) {
+        this.repos.runs.updateStats(run.id, {
+          filesScanned: result.filesScanned,
+          filesCopied: result.filesCopied,
+          filesDeleted: result.filesDeleted,
+          filesSkipped: result.filesSkipped,
+          bytesTotal: result.bytesTotal,
+        });
         this.runningJobs.delete(job.id);
         return;
       }
@@ -1107,7 +1136,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
       // STABILITY-H3 (v0.2.3): same undoDir wiring + undo-backup listener
       // as executeSync. Resume keeps the same undo semantics.
-      const executor = new SyncExecutor({ dryRun: false, undoDir: this.undoDir });
+      const executor = new SyncExecutor({
+        dryRun: false,
+        undoDir: this.undoDir,
+        allowedRoots: resumeAllowedRoots, // REL-01
+        verifyAfterWrite: true, // REL-03
+        concurrency: SYNC_FILE_CONCURRENCY, // PERF-01
+      });
 
       executor.on('progress', (progress: SyncProgress) => {
         progressThrottle.push(progress);

@@ -82,12 +82,20 @@ describe('createDatabase', () => {
     expect(table?.name).toBe('schema_version');
   });
 
-  it('should set schema version to 7', () => {
+  it('should set schema version to 8', () => {
     const db = makeDb();
     const row = db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as {
       ver: number;
     };
-    expect(row.ver).toBe(7);
+    expect(row.ver).toBe(8);
+  });
+
+  it('V8 migration — creates the composite (job_id, status, started_at) runs index (DB-01)', () => {
+    const db = makeDb();
+    const idx = db
+      .prepare("SELECT name FROM sqlite_master WHERE type='index' AND name=?")
+      .get('idx_runs_job_status_started') as { name: string } | undefined;
+    expect(idx?.name).toBe('idx_runs_job_status_started');
   });
 
   it('V6 migration — creates known_hosts table with expected columns', () => {

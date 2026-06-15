@@ -5,7 +5,7 @@
 // Parses incoming events and exposes connection state + latest data.
 // ---------------------------------------------------------------------------
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type {
   SyncProgress,
   StepStartedEvent,
@@ -14,6 +14,7 @@ import type {
   StepLogEvent,
   RunSummaryEvent,
 } from '@syncvault/core';
+import { WebSocketSharedContext } from './websocket-shared-context.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -56,7 +57,13 @@ const MAX_RECONNECT_DELAY_MS = 30_000;
 // Hook
 // ---------------------------------------------------------------------------
 
-export function useWebSocket(): UseWebSocketReturn {
+/**
+ * UI-04: the actual connection-owning hook. When `enabled` is false it holds
+ * inert state and never opens a socket — used so the public `useWebSocket()`
+ * can call it unconditionally (rules-of-hooks) while a `WebSocketProvider`,
+ * when present, owns the single live connection instead.
+ */
+export function useWebSocketConnection(enabled = true): UseWebSocketReturn {
   const [lastEvent, setLastEvent] = useState<ServiceEvent | null>(null);
   const [isConnected, setIsConnected] = useState(false);
   const [jobProgress, setJobProgress] = useState<Map<string, SyncProgress>>(new Map());
@@ -169,6 +176,10 @@ export function useWebSocket(): UseWebSocketReturn {
   // -- Lifecycle ------------------------------------------------------------
 
   useEffect(() => {
+    // UI-04: when disabled (a WebSocketProvider owns the live connection),
+    // don't open a socket here.
+    if (!enabled) return;
+
     mountedRef.current = true;
 
     // Defer the first connect by one tick so that React 18 StrictMode's
@@ -188,7 +199,21 @@ export function useWebSocket(): UseWebSocketReturn {
         wsRef.current = null;
       }
     };
-  }, [connect]);
+  }, [connect, enabled]);
 
   return { lastEvent, isConnected, jobProgress };
+}
+
+/**
+ * Public hook. Returns the shared WebSocket state when a `WebSocketProvider`
+ * is mounted (single connection for the whole app — UI-04); otherwise falls
+ * back to opening its own connection so standalone usage (and unit tests that
+ * `renderHook(() => useWebSocket())` without a provider) keep working.
+ */
+export function useWebSocket(): UseWebSocketReturn {
+  const shared = useContext(WebSocketSharedContext);
+  // Call the connection hook unconditionally to keep hook order stable, but
+  // disable it when a provider already owns the live connection.
+  const local = useWebSocketConnection(shared === null);
+  return shared ?? local;
 }

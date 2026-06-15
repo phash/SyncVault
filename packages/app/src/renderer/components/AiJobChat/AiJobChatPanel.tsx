@@ -61,8 +61,7 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
   const checkStatus = useCallback(async () => {
     try {
       const ollamaStatus = await api.fetchOllamaStatus().catch(() => null);
-      const resolvedBackend: AiBackend =
-        (ollamaStatus?.backend as AiBackend | undefined) ?? 'ollama';
+      const resolvedBackend: AiBackend = ollamaStatus?.backend ?? 'ollama';
       setBackend(resolvedBackend);
       if (ollamaStatus?.ollamaModel) setOllamaModel(ollamaStatus.ollamaModel);
 

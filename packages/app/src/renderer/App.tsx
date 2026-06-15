@@ -1,6 +1,7 @@
-import React, { lazy, Suspense } from 'react';
+import React, { lazy, Suspense, useEffect } from 'react';
 import { AppShell } from './layout/AppShell.js';
 import { useNavigation } from './context/NavigationContext.js';
+import type { Page } from './context/NavigationContext.js';
 import { DashboardPage } from './pages/DashboardPage.js';
 import { JobsPage } from './pages/JobsPage.js';
 import { LogsPage } from './pages/LogsPage.js';
@@ -18,8 +19,61 @@ const PipelineEditorPage = lazy(() =>
   import('./pages/PipelineEditorPage.js').then((m) => ({ default: m.PipelineEditorPage })),
 );
 
+// FUNC-S-57: map a deep-link action (`syncvault://<host>/<path>`, parsed in
+// the main process to `action = host + pathname`) to an in-app page +
+// optional params. Unknown actions fall back to the dashboard.
+function resolveDeepLink(
+  action: string,
+  params: Record<string, string>,
+): { page: Page; params?: Record<string, string> } | null {
+  const known: Record<string, Page> = {
+    dashboard: 'dashboard',
+    jobs: 'jobs',
+    logs: 'logs',
+    settings: 'settings',
+    undo: 'undo',
+    'photo-sync': 'photo-sync',
+    update: 'update',
+    help: 'help',
+  };
+
+  // `open/job` (with `?id=`) opens the job editor for that id.
+  if (action === 'open/job' || action === 'job') {
+    const id = params['id'];
+    return id ? { page: 'job-editor', params: { jobId: id } } : { page: 'jobs' };
+  }
+  if (action === 'open/workflow' || action === 'workflow') {
+    const id = params['id'];
+    return id ? { page: 'job-editor', params: { workflowId: id } } : { page: 'jobs' };
+  }
+
+  const page = known[action];
+  return page ? { page } : null;
+}
+
 export function App(): React.JSX.Element {
   const { currentPage, navigate } = useNavigation();
+
+  // FUNC-S-57: listen for deep-link navigation pushed from the main process.
+  useEffect(() => {
+    const handler = (payload: unknown): void => {
+      if (!payload || typeof payload !== 'object') return;
+      const { action, params } = payload as {
+        action?: unknown;
+        params?: unknown;
+      };
+      if (typeof action !== 'string') return;
+      const safeParams =
+        params && typeof params === 'object' ? (params as Record<string, string>) : {};
+      const target = resolveDeepLink(action, safeParams);
+      if (target) navigate(target.page, target.params);
+    };
+
+    window.syncvault?.on?.('deep-link:navigate', handler);
+    return () => {
+      window.syncvault?.removeAllListeners?.('deep-link:navigate');
+    };
+  }, [navigate]);
 
   return (
     <AppShell activePage={currentPage} onNavigate={navigate}>

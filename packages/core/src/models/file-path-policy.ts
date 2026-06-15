@@ -239,9 +239,12 @@ function dereferenceSymlinks(absolutePath: string): string {
   //
   // Never throws. The caller always receives either a realpath-dereffed
   // path or (in the worst case) the lexical input itself.
+  // CLEAN-08: bounded walk-up depth (defense against a pathological path with
+  // an absurd number of segments). 1024 is far beyond any real filesystem depth.
+  const MAX_PATH_TRAVERSAL_DEPTH = 1024;
   let existingAncestor = absolutePath;
   const trailingSegments: string[] = [];
-  for (let i = 0; i < 1024; i++) {
+  for (let i = 0; i < MAX_PATH_TRAVERSAL_DEPTH; i++) {
     try {
       const real = fs.realpathSync.native(existingAncestor);
       return trailingSegments.length === 0 ? real : path.join(real, ...trailingSegments.reverse());

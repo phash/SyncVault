@@ -7,6 +7,11 @@ import path from 'node:path';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { PhotoOrganizer, resolveAllowedRootsForSync, resolveSafePath } from '@syncvault/core';
+import {
+  MAX_BATCH_MOVES,
+  RATE_LIMIT_PHOTO_EXECUTE_MAX,
+  RATE_LIMIT_WINDOW_MS,
+} from '../constants.js';
 
 // ---------------------------------------------------------------------------
 // Schemas
@@ -33,7 +38,7 @@ const ExecuteBodySchema = z.object({
       }),
     )
     .min(1)
-    .max(10_000), // guard against accidental runaway requests
+    .max(MAX_BATCH_MOVES), // guard against accidental runaway requests
   overwrite: z.boolean().default(false),
 });
 
@@ -91,7 +96,11 @@ export default function photoRoutes(app: FastifyInstance): void {
   // Returns per-file results so the UI can show a success/failure breakdown.
   app.post(
     '/photo-sync/execute',
-    { config: { rateLimit: { max: 10, timeWindow: 60_000 } } },
+    {
+      config: {
+        rateLimit: { max: RATE_LIMIT_PHOTO_EXECUTE_MAX, timeWindow: RATE_LIMIT_WINDOW_MS },
+      },
+    },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const parsed = ExecuteBodySchema.safeParse(request.body);
       if (!parsed.success) {

@@ -222,7 +222,8 @@
     "loading": "Cargando historial…",
     "previous": "Anterior",
     "next": "Siguiente",
-    "page": "Página {{current}} de {{total}}"
+    "page": "Página {{current}} de {{total}}",
+    "latestNotice": "Los filtros se aplican solo a las últimas {{count}} ejecuciones. Las ejecuciones más antiguas podrían no incluirse."
   },
   "runLog": {
     "title": "Registro de ejecución",
@@ -296,6 +297,7 @@
     "destination": "Destino",
     "legend": "Leyenda",
     "noFiles": "No se encontraron archivos.",
+    "showMore": "Mostrar más ({{shown}} de {{total}})",
     "includeFile": "Incluir archivo: {{name}}",
     "startSync": "Iniciar sincronización",
     "summary": "Copiar: {{copy}} | Eliminar: {{delete}} | Omitir: {{skip}} | Conflictos: {{conflicts}} | Excluidos: {{excluded}}",
@@ -314,6 +316,7 @@
     "fileName": "Nombre del archivo",
     "originalPath": "Ruta original",
     "backupTime": "Hora de la copia de seguridad",
+    "expiresAt": "Caduca el",
     "size": "Tamaño",
     "action": "Acción",
     "actions": "Acciones",
@@ -324,6 +327,7 @@
     "restoreSelected": "Restaurar seleccionados",
     "restoreSuccess": "Archivo restaurado correctamente.",
     "batchRestoreSuccess": "{{count}} archivos restaurados correctamente.",
+    "partialRestoreResult": "{{restored}} restaurados, {{failed}} fallidos.",
     "restoreError": "Error al restaurar el archivo.",
     "selectAll": "Seleccionar todo",
     "selectItem": "Seleccionar {{name}}",
@@ -405,6 +409,7 @@
     "formSection": "Ajustes de escaneo",
     "scanSettings": "Ajustes de escaneo",
     "totalFiles": "archivos en total",
+    "showMore": "Mostrar más ({{shown}} de {{total}})",
     "sourceDir": "Directorio de origen",
     "sourceDirPlaceholder": "p. ej. C:\\Users\\You\\Pictures",
     "sourceDirHint": "Ruta absoluta a la carpeta que contiene sus fotos.",

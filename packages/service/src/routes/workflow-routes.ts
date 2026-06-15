@@ -8,6 +8,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { TriggerSchema, WorkflowStepSchema } from '@syncvault/core';
 import type { Workflow } from '@syncvault/core';
+import { RATE_LIMIT_RUN_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
 
 // N3 (audit v0.4.2 re-review): valid step types AFTER B4 removed
 // `compare`/`encrypt`/`version-backup`/`email`. A workflow read from the
@@ -153,7 +154,7 @@ export default function workflowRoutes(app: FastifyInstance): void {
   // can exhaust disk/CPU, so an unthrottled trigger is a DoS vector.
   app.post(
     '/workflows/:id/run',
-    { config: { rateLimit: { max: 20, timeWindow: 60_000 } } },
+    { config: { rateLimit: { max: RATE_LIMIT_RUN_MAX, timeWindow: RATE_LIMIT_WINDOW_MS } } },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const { id } = request.params as IdParams;
       const workflow = app.repos.workflows.findById(id);

@@ -6,6 +6,12 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { resolveAllowedRootsForSync, resolveSafePath } from '@syncvault/core';
+import { MAX_PAGE_LIMIT } from '../constants.js';
+import {
+  parsePaginationQuery,
+  INVALID_PAGINATION_MESSAGE,
+  type PaginationQuery,
+} from '../pagination.js';
 
 // ---------------------------------------------------------------------------
 // Param/Query interfaces
@@ -14,17 +20,6 @@ import { resolveAllowedRootsForSync, resolveSafePath } from '@syncvault/core';
 interface IdParams {
   id: string;
 }
-
-interface PaginationQuery {
-  limit?: string;
-  offset?: string;
-}
-
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
-
-const MAX_PAGE_LIMIT = 200;
 
 // ---------------------------------------------------------------------------
 // Plugin
@@ -48,15 +43,11 @@ export default function runRoutes(app: FastifyInstance): void {
       },
     },
     async (request: FastifyRequest<{ Querystring: PaginationQuery }>, reply: FastifyReply) => {
-      const rawLimit = request.query.limit ? parseInt(request.query.limit, 10) : 20;
-      const rawOffset = request.query.offset ? parseInt(request.query.offset, 10) : 0;
-
-      if (isNaN(rawLimit) || isNaN(rawOffset) || rawLimit < 0 || rawOffset < 0) {
-        return reply.status(400).send({ error: 'Invalid pagination parameters' });
+      const page = parsePaginationQuery(request.query, 20);
+      if (!page.ok) {
+        return reply.status(400).send({ error: INVALID_PAGINATION_MESSAGE });
       }
-
-      const limit = Math.min(rawLimit, MAX_PAGE_LIMIT);
-      const offset = rawOffset;
+      const { limit, offset } = page;
 
       const runs = repos.runs.findAll({ limit, offset });
       const total = repos.runs.count();
@@ -97,15 +88,11 @@ export default function runRoutes(app: FastifyInstance): void {
         return reply.status(404).send({ error: 'Run not found' });
       }
 
-      const rawLimit = request.query.limit ? parseInt(request.query.limit, 10) : MAX_PAGE_LIMIT;
-      const rawOffset = request.query.offset ? parseInt(request.query.offset, 10) : 0;
-
-      if (isNaN(rawLimit) || isNaN(rawOffset) || rawLimit < 0 || rawOffset < 0) {
-        return reply.status(400).send({ error: 'Invalid pagination parameters' });
+      const page = parsePaginationQuery(request.query, MAX_PAGE_LIMIT);
+      if (!page.ok) {
+        return reply.status(400).send({ error: INVALID_PAGINATION_MESSAGE });
       }
-
-      const limit = Math.min(rawLimit, MAX_PAGE_LIMIT);
-      const offset = rawOffset;
+      const { limit, offset } = page;
 
       const logs = repos.logs.findByRunId(run.id, { limit, offset });
       const total = repos.logs.countByRunId(run.id);
@@ -140,15 +127,11 @@ export default function runRoutes(app: FastifyInstance): void {
         return reply.status(404).send({ error: 'Job not found' });
       }
 
-      const rawLimit = request.query.limit ? parseInt(request.query.limit, 10) : 20;
-      const rawOffset = request.query.offset ? parseInt(request.query.offset, 10) : 0;
-
-      if (isNaN(rawLimit) || isNaN(rawOffset) || rawLimit < 0 || rawOffset < 0) {
-        return reply.status(400).send({ error: 'Invalid pagination parameters' });
+      const page = parsePaginationQuery(request.query, 20);
+      if (!page.ok) {
+        return reply.status(400).send({ error: INVALID_PAGINATION_MESSAGE });
       }
-
-      const limit = Math.min(rawLimit, MAX_PAGE_LIMIT);
-      const offset = rawOffset;
+      const { limit, offset } = page;
 
       const runs = repos.runs.findByJobId(request.params.id, { limit, offset });
       const total = repos.runs.countByJobId(request.params.id);
@@ -174,15 +157,11 @@ export default function runRoutes(app: FastifyInstance): void {
       },
     },
     async (request: FastifyRequest<{ Querystring: PaginationQuery }>, reply: FastifyReply) => {
-      const rawLimit = request.query.limit ? parseInt(request.query.limit, 10) : MAX_PAGE_LIMIT;
-      const rawOffset = request.query.offset ? parseInt(request.query.offset, 10) : 0;
-
-      if (isNaN(rawLimit) || isNaN(rawOffset) || rawLimit < 0 || rawOffset < 0) {
-        return reply.status(400).send({ error: 'Invalid pagination parameters' });
+      const page = parsePaginationQuery(request.query, MAX_PAGE_LIMIT);
+      if (!page.ok) {
+        return reply.status(400).send({ error: INVALID_PAGINATION_MESSAGE });
       }
-
-      const limit = Math.min(rawLimit, MAX_PAGE_LIMIT);
-      const offset = rawOffset;
+      const { limit, offset } = page;
 
       const items = repos.undo.findAll({ limit, offset });
       const total = repos.undo.count();

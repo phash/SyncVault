@@ -161,8 +161,8 @@ export interface ServiceApi {
   updateSettings: (data: Record<string, string>) => Promise<void>;
   /** Fetch the compare/diff plan for a job. */
   fetchComparePlan: (jobId: string) => Promise<SyncPlan>;
-  /** Fetch all undo/restore items. */
-  fetchUndoItems: () => Promise<UndoItem[]>;
+  /** Fetch undo/restore items, optionally paginated (UI-01). */
+  fetchUndoItems: (options?: { limit?: number; offset?: number }) => Promise<UndoItem[]>;
   /** Restore a single undo item by ID. */
   restoreUndoItem: (id: string) => Promise<void>;
   /** Fetch a photo organize plan for a source directory. */
@@ -396,9 +396,16 @@ export function useServiceApi(): ServiceApi {
 
   // -- Undo / Restore -------------------------------------------------------
 
-  const fetchUndoItems = useCallback((): Promise<UndoItem[]> => {
-    return request<UndoItem[]>('/api/undo');
-  }, []);
+  const fetchUndoItems = useCallback(
+    (options?: { limit?: number; offset?: number }): Promise<UndoItem[]> => {
+      const params = new URLSearchParams();
+      if (options?.limit !== undefined) params.set('limit', String(options.limit));
+      if (options?.offset !== undefined) params.set('offset', String(options.offset));
+      const qs = params.toString();
+      return request<UndoItem[]>(`/api/undo${qs ? `?${qs}` : ''}`);
+    },
+    [],
+  );
 
   const restoreUndoItem = useCallback((id: string): Promise<void> => {
     return request<void>(`/api/undo/${encodeURIComponent(id)}/restore`, {

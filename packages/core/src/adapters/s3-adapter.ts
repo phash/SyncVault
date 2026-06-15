@@ -12,6 +12,7 @@ import {
 } from '@aws-sdk/client-s3';
 import type { FileSystemAdapter, FileEntry, FileStat } from './file-system-adapter.js';
 import { CloudStorageError } from '../models/errors.js';
+import { createConsoleLogger, type StructuredLogger } from '../logging/structured-logger.js';
 
 export interface S3AdapterConfig {
   bucket: string;
@@ -32,8 +33,10 @@ export interface S3AdapterConfig {
 export class S3FileSystemAdapter implements FileSystemAdapter {
   private client: S3Client;
   private bucket: string;
+  private readonly logger: StructuredLogger;
 
-  constructor(config: S3AdapterConfig) {
+  constructor(config: S3AdapterConfig, logger?: StructuredLogger) {
+    this.logger = logger ?? createConsoleLogger('s3-adapter');
     this.bucket = config.bucket;
     this.client = new S3Client({
       region: config.region,
@@ -95,16 +98,10 @@ export class S3FileSystemAdapter implements FileSystemAdapter {
           }
         }
 
-        continuationToken = response.IsTruncated
-          ? response.NextContinuationToken
-          : undefined;
+        continuationToken = response.IsTruncated ? response.NextContinuationToken : undefined;
       } while (continuationToken);
     } catch (err) {
-      throw new CloudStorageError(
-        'S3',
-        'list',
-        err instanceof Error ? err.message : String(err),
-      );
+      throw new CloudStorageError('S3', 'list', err instanceof Error ? err.message : String(err));
     }
 
     return entries;
@@ -126,11 +123,7 @@ export class S3FileSystemAdapter implements FileSystemAdapter {
       return Buffer.from(bytes);
     } catch (err) {
       if (err instanceof CloudStorageError) throw err;
-      throw new CloudStorageError(
-        'S3',
-        'read',
-        err instanceof Error ? err.message : String(err),
-      );
+      throw new CloudStorageError('S3', 'read', err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -144,11 +137,7 @@ export class S3FileSystemAdapter implements FileSystemAdapter {
       });
       await this.client.send(command);
     } catch (err) {
-      throw new CloudStorageError(
-        'S3',
-        'write',
-        err instanceof Error ? err.message : String(err),
-      );
+      throw new CloudStorageError('S3', 'write', err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -161,11 +150,7 @@ export class S3FileSystemAdapter implements FileSystemAdapter {
       });
       await this.client.send(command);
     } catch (err) {
-      throw new CloudStorageError(
-        'S3',
-        'delete',
-        err instanceof Error ? err.message : String(err),
-      );
+      throw new CloudStorageError('S3', 'delete', err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -195,8 +180,14 @@ export class S3FileSystemAdapter implements FileSystemAdapter {
         if (listResp.Contents && listResp.Contents.length > 0) {
           return { size: 0, mtime: 0, isDirectory: true };
         }
-      } catch {
-        // Fall through to return null.
+      } catch (err) {
+        // CLEAN-07: do not silently swallow — a permission/credential failure
+        // on the prefix-list path is otherwise indistinguishable from "object
+        // does not exist". Log the cause, then fall through to null.
+        this.logger.warn('S3 stat prefix-list fallback failed', {
+          path: filePath,
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
       return null;
     }
@@ -213,11 +204,7 @@ export class S3FileSystemAdapter implements FileSystemAdapter {
       });
       await this.client.send(command);
     } catch (err) {
-      throw new CloudStorageError(
-        'S3',
-        'mkdir',
-        err instanceof Error ? err.message : String(err),
-      );
+      throw new CloudStorageError('S3', 'mkdir', err instanceof Error ? err.message : String(err));
     }
   }
 

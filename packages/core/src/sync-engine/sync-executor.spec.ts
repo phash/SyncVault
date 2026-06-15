@@ -927,4 +927,244 @@ describe('SyncExecutor', () => {
       expect(result.cancelled).toBeFalsy();
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // Data-integrity & concurrency hardening (v0.5.x review)
+  //   REL-02 backup-after-stage · REL-01 canonical re-validation ·
+  //   REL-03 verify-after-write · FUNC-M-05 empty-dir cleanup · PERF-01 pool
+  // ---------------------------------------------------------------------------
+
+  describe('REL-02 — copy failure must not destroy the existing destination', () => {
+    it('leaves the original dest file in place when the copy source is unreadable (overwrite)', async () => {
+      // Source file is intentionally NOT created → copyFile throws ENOENT.
+      await createDestFile('keep.txt', 'precious original');
+
+      const plan: SyncPlan = {
+        toCopy: [makeCopyAction('keep.txt', 5)],
+        toDelete: [],
+        toSkip: [],
+        conflicts: [],
+      };
+
+      const executor = new SyncExecutor({ undoDir });
+      const result = await executor.execute(plan, sourceDir, destDir, 'run-rel02');
+
+      expect(result.filesCopied).toBe(0);
+      expect(result.errors).toHaveLength(1);
+      // The original destination content MUST still be there — not moved to trash.
+      expect(await fileExists(join(destDir, 'keep.txt'))).toBe(true);
+      expect(await readFile(join(destDir, 'keep.txt'), 'utf-8')).toBe('precious original');
+    });
+
+    it('leaves the source file in place when a reverse copy fails', async () => {
+      // Reverse copy reads dest → writes source. Dest (read side) is missing.
+      await createSourceFile('keep.txt', 'source original');
+
+      const plan: SyncPlan = {
+        toCopy: [
+          {
+            type: 'copy',
+            sourcePath: 'keep.txt',
+            destPath: 'keep.txt',
+            fileInfo: makeFileInfo('keep.txt', 5),
+            direction: 'reverse',
+          },
+        ],
+        toDelete: [],
+        toSkip: [],
+        conflicts: [],
+      };
+
+      const executor = new SyncExecutor({ undoDir });
+      const result = await executor.execute(plan, sourceDir, destDir, 'run-rel02-rev');
+
+      expect(result.errors).toHaveLength(1);
+      expect(await readFile(join(sourceDir, 'keep.txt'), 'utf-8')).toBe('source original');
+    });
+
+    it('still creates the undo backup and overwrites on a successful copy', async () => {
+      await createSourceFile('x.txt', 'NEW');
+      await createDestFile('x.txt', 'OLD');
+
+      const plan: SyncPlan = {
+        toCopy: [makeCopyAction('x.txt', 3)],
+        toDelete: [],
+        toSkip: [],
+        conflicts: [],
+      };
+
+      const executor = new SyncExecutor({ undoDir });
+      await executor.execute(plan, sourceDir, destDir, 'run-rel02-ok');
+
+      expect(await readFile(join(destDir, 'x.txt'), 'utf-8')).toBe('NEW');
+      const backup = join(undoDir, 'run-rel02-ok', 'x.txt');
+      expect(await readFile(backup, 'utf-8')).toBe('OLD');
+    });
+  });
+
+  describe('REL-01 — per-file canonical re-validation against allowedRoots', () => {
+    it('rejects a copy whose write target is outside allowedRoots', async () => {
+      await createSourceFile('a.txt', 'data');
+
+      const plan: SyncPlan = {
+        toCopy: [makeCopyAction('a.txt', 4)],
+        toDelete: [],
+        toSkip: [],
+        conflicts: [],
+      };
+
+      // allowedRoots includes the SOURCE but not the DEST → the forward
+      // write target (under destDir) must be rejected per-file.
+      const executor = new SyncExecutor({ allowedRoots: [sourceDir] });
+      const result = await executor.execute(plan, sourceDir, destDir, 'run-rel01');
+
+      expect(result.filesCopied).toBe(0);
+      expect(result.errors).toHaveLength(1);
+      expect(await fileExists(join(destDir, 'a.txt'))).toBe(false);
+    });
+
+    it('allows the write when the dest root is in allowedRoots', async () => {
+      await createSourceFile('a.txt', 'data');
+
+      const plan: SyncPlan = {
+        toCopy: [makeCopyAction('a.txt', 4)],
+        toDelete: [],
+        toSkip: [],
+        conflicts: [],
+      };
+
+      const executor = new SyncExecutor({ allowedRoots: [sourceDir, destDir] });
+      const result = await executor.execute(plan, sourceDir, destDir, 'run-rel01-ok');
+
+      expect(result.filesCopied).toBe(1);
+      expect(await readFile(join(destDir, 'a.txt'), 'utf-8')).toBe('data');
+    });
+  });
+
+  describe('REL-03 — verify-after-write', () => {
+    it('flags a per-file error when the written size does not match the planned size', async () => {
+      await createSourceFile('a.txt', 'hello'); // 5 bytes on disk
+
+      const plan: SyncPlan = {
+        toCopy: [makeCopyAction('a.txt', 999)], // planned size deliberately wrong
+        toDelete: [],
+        toSkip: [],
+        conflicts: [],
+      };
+
+      const executor = new SyncExecutor({ verifyAfterWrite: true });
+      const result = await executor.execute(plan, sourceDir, destDir, 'run-rel03');
+
+      expect(result.filesCopied).toBe(0);
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors[0].error).toMatch(/verification failed/i);
+    });
+
+    it('passes verification when the written size matches', async () => {
+      await createSourceFile('a.txt', 'hello');
+
+      const plan: SyncPlan = {
+        toCopy: [makeCopyAction('a.txt', 5)],
+        toDelete: [],
+        toSkip: [],
+        conflicts: [],
+      };
+
+      const executor = new SyncExecutor({ verifyAfterWrite: true });
+      const result = await executor.execute(plan, sourceDir, destDir, 'run-rel03-ok');
+
+      expect(result.filesCopied).toBe(1);
+      expect(result.errors).toHaveLength(0);
+    });
+  });
+
+  describe('FUNC-M-05 — directories emptied by deletes are removed', () => {
+    it('removes a directory left empty after its files are deleted', async () => {
+      await createDestFile('sub/a.txt', 'a');
+      await createDestFile('sub/b.txt', 'b');
+
+      const plan: SyncPlan = {
+        toCopy: [],
+        toDelete: [makeDeleteAction('sub/a.txt'), makeDeleteAction('sub/b.txt')],
+        toSkip: [],
+        conflicts: [],
+      };
+
+      const executor = new SyncExecutor();
+      await executor.execute(plan, sourceDir, destDir, 'run-m05');
+
+      expect(await fileExists(join(destDir, 'sub'))).toBe(false);
+    });
+
+    it('removes nested empty parents but keeps directories that still hold files', async () => {
+      await createDestFile('x/y/z/gone.txt', '1');
+      await createDestFile('x/keep.txt', 'k');
+
+      const plan: SyncPlan = {
+        toCopy: [],
+        toDelete: [makeDeleteAction('x/y/z/gone.txt')],
+        toSkip: [],
+        conflicts: [],
+      };
+
+      const executor = new SyncExecutor();
+      await executor.execute(plan, sourceDir, destDir, 'run-m05-nested');
+
+      // x/y/z and x/y are now empty → removed; x still has keep.txt → kept.
+      expect(await fileExists(join(destDir, 'x', 'y'))).toBe(false);
+      expect(await fileExists(join(destDir, 'x'))).toBe(true);
+      expect(await fileExists(join(destDir, 'x', 'keep.txt'))).toBe(true);
+    });
+  });
+
+  describe('PERF-01 — bounded concurrency preserves correctness', () => {
+    it('copies every file with concurrency > 1', async () => {
+      const n = 25;
+      const plan: SyncPlan = { toCopy: [], toDelete: [], toSkip: [], conflicts: [] };
+      for (let i = 0; i < n; i++) {
+        await createSourceFile(`f${i}.txt`, `content-${i}`);
+        plan.toCopy.push(makeCopyAction(`f${i}.txt`, Buffer.byteLength(`content-${i}`)));
+      }
+
+      const executor = new SyncExecutor({ concurrency: 6 });
+      const result = await executor.execute(plan, sourceDir, destDir, 'run-perf01');
+
+      expect(result.filesCopied).toBe(n);
+      expect(result.errors).toHaveLength(0);
+      for (let i = 0; i < n; i++) {
+        expect(await readFile(join(destDir, `f${i}.txt`), 'utf-8')).toBe(`content-${i}`);
+      }
+    });
+
+    it('honours abort with concurrency > 1 and keeps remaining + processed === total', async () => {
+      const n = 30;
+      const plan: SyncPlan = { toCopy: [], toDelete: [], toSkip: [], conflicts: [] };
+      for (let i = 0; i < n; i++) {
+        await createSourceFile(`f${i}.txt`, `c-${i}`);
+        plan.toCopy.push(makeCopyAction(`f${i}.txt`, Buffer.byteLength(`c-${i}`)));
+      }
+
+      const controller = new AbortController();
+      const executor = new SyncExecutor({ concurrency: 4 });
+      let copied = 0;
+      executor.on('file-copied', () => {
+        copied++;
+        if (copied === 5) controller.abort();
+      });
+
+      const result = await executor.execute(
+        plan,
+        sourceDir,
+        destDir,
+        'run-perf01-abort',
+        undefined,
+        controller.signal,
+      );
+
+      expect(result.cancelled).toBe(true);
+      expect(result.filesCopied).toBeLessThan(n);
+      const remaining = result.remainingPlan?.toCopy.length ?? 0;
+      expect(remaining + result.filesCopied).toBe(n);
+    });
+  });
 });

@@ -21,6 +21,14 @@ vi.mock('node:fs/promises', () => ({
   readFile: (...args: unknown[]) => mockReadFile(...args),
 }));
 
+// ── Mock fs (createReadStream — PERF-07 streamed hashing) ─────────────────────
+
+const mockCreateReadStream = vi.fn();
+
+vi.mock('node:fs', () => ({
+  createReadStream: (...args: unknown[]) => mockCreateReadStream(...args),
+}));
+
 // ── Mock crypto ─────────────────────────────────────────────────────────────
 
 const mockDigest = vi.fn();
@@ -33,8 +41,39 @@ vi.mock('node:crypto', () => ({
 
 function setupCryptoMocks(): void {
   mockDigest.mockReturnValue('abc123hash');
-  mockUpdate.mockReturnValue({ digest: mockDigest });
-  mockCreateHash.mockReturnValue({ update: mockUpdate });
+  // The streamed hash (PERF-07) calls `hash.update(chunk)` once per data
+  // chunk and then `hash.digest('hex')` on end. The hash object therefore
+  // exposes BOTH methods; `update` returns the same object so it stays
+  // chainable as the real crypto Hash does.
+  const hashObj = { update: mockUpdate, digest: mockDigest };
+  mockUpdate.mockReturnValue(hashObj);
+  mockCreateHash.mockReturnValue(hashObj);
+}
+
+/**
+ * PERF-07: `hashFile` now streams via `createReadStream` + incremental
+ * `hash.update`. The fake stream emits one `data` chunk then `end`, so the
+ * crypto mock's `digest()` still drives the resulting hash value used by the
+ * duplicate-detection tests.
+ */
+function setupStreamMock(): void {
+  mockCreateReadStream.mockImplementation(() => {
+    const handlers: Record<string, (arg?: unknown) => void> = {};
+    const stream = {
+      on(event: string, cb: (arg?: unknown) => void) {
+        handlers[event] = cb;
+        // Drive the stream asynchronously: one chunk, then end.
+        if (event === 'end') {
+          queueMicrotask(() => {
+            handlers['data']?.(Buffer.from('file-content'));
+            handlers['end']?.();
+          });
+        }
+        return stream;
+      },
+    };
+    return stream;
+  });
 }
 
 // ── Mock ExifReader ─────────────────────────────────────────────────────────
@@ -75,6 +114,7 @@ describe('PhotoOrganizer', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     setupCryptoMocks();
+    setupStreamMock();
     organizer = new PhotoOrganizer();
 
     // Get reference to the mocked readExif method
@@ -381,6 +421,109 @@ describe('PhotoOrganizer', () => {
       expect(plan.moves).toHaveLength(0);
       expect(plan.noExif).toHaveLength(0);
       expect(plan.duplicates).toHaveLength(0);
+    });
+  });
+
+  // ── FUNC-H-02: destination-path collision must not silently overwrite ──────
+  describe('destination collision de-duplication (FUNC-H-02)', () => {
+    it('disambiguates two distinct photos that map to the same destination', async () => {
+      // Two cameras both emit IMG_0001.jpg on the same day → both resolve to
+      // 2024/03/IMG_0001.jpg. Different bytes (distinct hashes) so they are
+      // NOT duplicates — both must be kept, with distinct destinations.
+      mockReaddir.mockResolvedValue([makeDirent('IMG_0001.jpg'), makeDirent('IMG_0001.jpg')]);
+      mockExifReadFn.mockResolvedValue(makeExifData({ dateTimeOriginal: '2024:03:15 14:30:45' }));
+
+      let calls = 0;
+      mockDigest.mockImplementation(() => `distinct-hash-${calls++}`);
+
+      const plan = await organizer.organize('/photos/source', '{year}/{month}/{filename}');
+
+      expect(plan.moves).toHaveLength(2);
+      expect(plan.duplicates).toHaveLength(0);
+      // The two destinations MUST be distinct — no silent overwrite.
+      const dests = plan.moves.map((m) => m.to);
+      expect(new Set(dests).size).toBe(2);
+      // First keeps the natural name, second is disambiguated.
+      expect(dests[0]).toBe('2024/03/IMG_0001.jpg');
+      expect(dests[1]).not.toBe(dests[0]);
+      // The disambiguated name preserves the original extension.
+      expect(dests[1]).toMatch(/\.jpg$/);
+    });
+
+    it('keeps three colliding distinct photos all separate', async () => {
+      mockReaddir.mockResolvedValue([
+        makeDirent('A.png'),
+        makeDirent('A.png'),
+        makeDirent('A.png'),
+      ]);
+      mockExifReadFn.mockResolvedValue(makeExifData({ dateTimeOriginal: '2024:01:01 00:00:00' }));
+      let calls = 0;
+      mockDigest.mockImplementation(() => `h-${calls++}`);
+
+      const plan = await organizer.organize('/photos/source', '{year}/{filename}');
+
+      expect(plan.moves).toHaveLength(3);
+      expect(new Set(plan.moves.map((m) => m.to)).size).toBe(3);
+    });
+  });
+
+  // ── FUNC-M-09: malformed EXIF dates must route to noExif, not garbage dirs ─
+  describe('malformed EXIF date validation (FUNC-M-09)', () => {
+    it('routes a garbage DateTimeOriginal to noExif, not moves', async () => {
+      mockReaddir.mockResolvedValue([makeDirent('weird.jpg')]);
+      mockExifReadFn.mockResolvedValue(makeExifData({ dateTimeOriginal: 'garbage' }));
+
+      const plan = await organizer.organize('/photos/source', '{year}/{month}/{filename}');
+
+      expect(plan.moves).toHaveLength(0);
+      expect(plan.noExif).toContain(join('/photos/source', 'weird.jpg'));
+    });
+
+    it('routes an out-of-range EXIF date (month 13) to noExif', async () => {
+      mockReaddir.mockResolvedValue([makeDirent('bad.jpg')]);
+      mockExifReadFn.mockResolvedValue(makeExifData({ dateTimeOriginal: '2024:13:40 10:00:00' }));
+
+      const plan = await organizer.organize('/photos/source', '{year}/{month}/{filename}');
+
+      expect(plan.moves).toHaveLength(0);
+      expect(plan.noExif).toContain(join('/photos/source', 'bad.jpg'));
+    });
+
+    it('routes a truncated EXIF date ("2024:03") to noExif', async () => {
+      mockReaddir.mockResolvedValue([makeDirent('trunc.jpg')]);
+      mockExifReadFn.mockResolvedValue(makeExifData({ dateTimeOriginal: '2024:03' }));
+
+      const plan = await organizer.organize('/photos/source', '{year}/{month}/{filename}');
+
+      expect(plan.moves).toHaveLength(0);
+      expect(plan.noExif).toContain(join('/photos/source', 'trunc.jpg'));
+    });
+
+    it('still accepts a well-formed EXIF date', async () => {
+      mockReaddir.mockResolvedValue([makeDirent('good.jpg')]);
+      mockExifReadFn.mockResolvedValue(makeExifData({ dateTimeOriginal: '2024:03:15 14:30:45' }));
+
+      const plan = await organizer.organize('/photos/source', '{year}/{month}/{filename}');
+
+      expect(plan.moves).toHaveLength(1);
+      expect(plan.moves[0]?.to).toBe('2024/03/IMG.jpg'.replace('IMG.jpg', 'good.jpg'));
+      expect(plan.noExif).toHaveLength(0);
+    });
+  });
+
+  // ── PERF-07: hashing must stream, not buffer the whole image into RAM ──────
+  describe('streamed hashing (PERF-07)', () => {
+    it('hashes via createReadStream and does NOT readFile the whole image', async () => {
+      mockReaddir.mockResolvedValue([makeDirent('big.cr2')]);
+      mockExifReadFn.mockResolvedValue(makeExifData({ dateTimeOriginal: '2024:05:05 12:00:00' }));
+
+      await organizer.organize('/photos/source', '{year}/{filename}');
+
+      // PERF-07: hashing must go through the stream, never a whole-file read.
+      expect(mockCreateReadStream).toHaveBeenCalledWith(join('/photos/source', 'big.cr2'));
+      // The organizer must NOT readFile() the image for hashing — only EXIF
+      // (which is mocked at the ExifReader boundary) may touch readFile.
+      expect(mockReadFile).not.toHaveBeenCalled();
     });
   });
 });

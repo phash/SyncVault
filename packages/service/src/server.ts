@@ -9,6 +9,12 @@ import rateLimit from '@fastify/rate-limit';
 import websocket from '@fastify/websocket';
 import { withRedactDefaults } from './logger-config.js';
 import {
+  RATE_LIMIT_GLOBAL_MAX,
+  RATE_LIMIT_WINDOW_MS,
+  SERVICE_BASE_URL,
+  SERVICE_PORT,
+} from './constants.js';
+import {
   createDatabase,
   JobRepository,
   RunRepository,
@@ -150,12 +156,12 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
 
   // Register plugins
   await app.register(cors, {
-    origin: ['http://localhost:7432', 'http://127.0.0.1:7432'],
+    origin: [SERVICE_BASE_URL, `http://127.0.0.1:${SERVICE_PORT}`],
   });
   await app.register(rateLimit, {
     global: true,
-    max: 100,
-    timeWindow: 60_000,
+    max: RATE_LIMIT_GLOBAL_MAX,
+    timeWindow: RATE_LIMIT_WINDOW_MS,
     errorResponseBuilder: (_req, context) => ({
       statusCode: 429,
       error: 'Too Many Requests',
@@ -227,7 +233,12 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   // CODE-C2: route all migration warnings through the shared Winston file
   // logger so they land in the same app-*.log stream as the rest of the
   // service instead of vanishing into stderr.
-  if (options?.dbPath !== ':memory:') {
+  // START-03 (v0.5.x): the keytar migration is a one-shot. Once it has run
+  // successfully we set a settings flag and skip the keyring entirely on every
+  // later boot — previously each boot paid DB reads per provider key plus at
+  // least one (cold-libsecret / Credential-Manager) keyring round-trip even
+  // though it was a no-op after the first run, on the cold-start critical path.
+  if (options?.dbPath !== ':memory:' && repos.settings.get('ai_keys_migrated') !== 'true') {
     const fileLogger = getFileLogger();
     // STABILITY-L5 (v0.2.3): `await` the migration instead of
     // fire-and-forget. Before v0.2.3 requests that hit AI routes in the
@@ -239,6 +250,7 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     // consistent.
     try {
       await migrateAiKeysToKeytar(repos, fileLogger);
+      repos.settings.set('ai_keys_migrated', 'true');
     } catch (err: unknown) {
       fileLogger.warn('AI key migration failed (non-fatal)', {
         error: err instanceof Error ? err.message : String(err),
@@ -304,6 +316,24 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   //     rate-limit / schema errors set these explicitly)
   //   - for unhandled errors, return just the errno code if present,
   //     otherwise a generic 'internal' marker
+  //
+  // ── HTTP error-envelope convention (CLEAN-05) ─────────────────────────────
+  // There are two shapes in this codebase and exactly one rule for choosing:
+  //
+  //   1. DEFAULT — throw a typed error and let THIS handler shape the envelope.
+  //      For a genuine domain failure, throw a `SyncVaultError` subclass
+  //      (e.g. `AiProviderError` from `service-errors.ts`); for a client-facing
+  //      4xx, throw an error with `statusCode` set and a safe, path-free
+  //      `message`. The handler forwards 4xx messages verbatim and reduces 5xx
+  //      to `{ error: 'Internal server error', code }`. This is the preferred
+  //      style for new code and avoids two divergent conventions.
+  //
+  //   2. RESERVED — return a bare `{ error, code }` (message stripped) DIRECTLY
+  //      from the handler. This is ONLY for filesystem routes whose error
+  //      messages embed absolute paths (photo-routes `/plan` + `/execute`, the
+  //      undo restore path). There the point IS to drop `err.message`, so those
+  //      routes build the envelope themselves rather than re-leaking the path
+  //      through the typed-throw path. Do NOT remove that stripping.
   app.setErrorHandler((err, request, reply) => {
     request.log.error({ err, url: request.url }, 'unhandled request error');
     const typedErr = err as { statusCode?: number; message?: string; code?: string };

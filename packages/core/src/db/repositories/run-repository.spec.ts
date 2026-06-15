@@ -11,17 +11,17 @@ function makeJobInput(): Omit<Job, 'id' | 'createdAt' | 'updatedAt'> {
     name: 'Test Job',
     description: '',
     type: JobType.Backup,
-    source: { type: 'local', path: '/src' } as Location,
-    destination: { type: 'local', path: '/dest' } as Location,
+    source: { type: 'local', path: '/src' },
+    destination: { type: 'local', path: '/dest' },
     triggers: [{ type: TriggerType.Manual }] as Trigger[],
-    filters: { include: ['*'], exclude: [] } as FileFilter,
+    filters: { include: ['*'], exclude: [] },
     options: {
       conflictStrategy: ConflictStrategy.NewerWins,
       retryCount: 3,
       retryDelayMs: 1000,
       versionBackup: false,
       deleteOrphans: false,
-    } as JobOptions,
+    },
     enabled: true,
   };
 }
@@ -210,6 +210,28 @@ describe('RunRepository', () => {
       const finished = runRepo.findById(run.id)!;
       expect(finished.status).toBe(RunStatus.Error);
       expect(finished.errorMessage).toBe('Disk full');
+      expect(finished.finishedAt).not.toBeNull();
+    });
+
+    it('is idempotent — a second finalize does not overwrite a terminal status (REL-04)', () => {
+      const run = runRepo.create({ jobId: testJobId });
+      // The shutdown-deadline path force-cancels the run...
+      runRepo.markAsFinished(run.id, RunStatus.Cancelled, 'Service shutting down');
+      // ...then executeSync's own finalize lands afterwards and must NOT win.
+      runRepo.markAsFinished(run.id, RunStatus.Success);
+
+      const finished = runRepo.findById(run.id)!;
+      expect(finished.status).toBe(RunStatus.Cancelled);
+      expect(finished.errorMessage).toBe('Service shutting down');
+    });
+
+    it('still finalizes a paused run (REL-04 active-state guard allows running OR paused)', () => {
+      const run = runRepo.create({ jobId: testJobId });
+      runRepo.markAsPaused(run.id, '{"toCopy":[],"toDelete":[],"toSkip":[],"conflicts":[]}');
+      runRepo.markAsFinished(run.id, RunStatus.Cancelled, 'Cancelled while paused');
+
+      const finished = runRepo.findById(run.id)!;
+      expect(finished.status).toBe(RunStatus.Cancelled);
       expect(finished.finishedAt).not.toBeNull();
     });
   });

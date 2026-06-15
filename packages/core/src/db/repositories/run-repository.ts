@@ -188,13 +188,22 @@ export class RunRepository {
 
   markAsFinished(id: string, status: RunStatus, errorMessage?: string): void {
     const now = Date.now();
+    // REL-04: idempotent finalize — only a still-active run (running or
+    // paused) may transition to a terminal status. A second finalize (e.g.
+    // the shutdown-deadline loop racing executeSync's own finalize, or
+    // cancelJob racing the executor's abort-return) is a no-op, so a
+    // force-cancelled run can never be flipped back to Success. The orphan
+    // sweep's `status='running'` targeting is unaffected.
+    const activeClause = "status IN ('running', 'paused')";
     if (errorMessage !== undefined) {
       this.db
-        .prepare('UPDATE runs SET status = ?, finished_at = ?, error_message = ? WHERE id = ?')
+        .prepare(
+          `UPDATE runs SET status = ?, finished_at = ?, error_message = ? WHERE id = ? AND ${activeClause}`,
+        )
         .run(status, now, errorMessage, id);
     } else {
       this.db
-        .prepare('UPDATE runs SET status = ?, finished_at = ? WHERE id = ?')
+        .prepare(`UPDATE runs SET status = ?, finished_at = ? WHERE id = ? AND ${activeClause}`)
         .run(status, now, id);
     }
   }

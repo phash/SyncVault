@@ -5,7 +5,7 @@
 // Subscribes to WebSocket events and accumulates log lines.
 // ---------------------------------------------------------------------------
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Job } from '@syncvault/core';
 import type { ServiceEvent } from '../hooks/useWebSocket.js';
@@ -15,6 +15,8 @@ import type { ServiceEvent } from '../hooks/useWebSocket.js';
 // ---------------------------------------------------------------------------
 
 export interface LogEntry {
+  /** Stable monotonic id so React keys survive the head-slice (UI-09). */
+  id: number;
   timestamp: number;
   type: string;
   message: string;
@@ -53,17 +55,22 @@ export function LogConsole({
   const [entries, setEntries] = useState<LogEntry[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const lastProgressRef = useRef<string>('');
+  // UI-09: monotonic id source for stable React keys (survives head-slicing).
+  const nextIdRef = useRef(0);
 
-  // Resolve jobId → name
-  const jobName = (jobId: string): string => {
-    const job = jobs.find((j) => j.id === jobId);
-    return job?.name ?? t('common.unknown');
-  };
+  // UI-09: O(1) jobId → name lookup instead of a `.find` per event.
+  const jobMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const job of jobs) map.set(job.id, job.name);
+    return map;
+  }, [jobs]);
+
+  const jobName = (jobId: string): string => jobMap.get(jobId) ?? t('common.unknown');
 
   useEffect(() => {
     if (!lastEvent) return;
 
-    let entry: LogEntry | null = null;
+    let entry: Omit<LogEntry, 'id'> | null = null;
     const now = Date.now();
 
     switch (lastEvent.type) {
@@ -118,8 +125,9 @@ export function LogConsole({
     }
 
     if (entry) {
+      const withId: LogEntry = { ...entry, id: nextIdRef.current++ };
       setEntries((prev) => {
-        const next = [...prev, entry];
+        const next = [...prev, withId];
         return next.length > maxLines ? next.slice(-maxLines) : next;
       });
     }
@@ -151,9 +159,9 @@ export function LogConsole({
             {t('dashboard.noLogs')}
           </div>
         ) : (
-          entries.map((entry, idx) => (
+          entries.map((entry) => (
             <div
-              key={idx}
+              key={entry.id}
               className={`sv-log-console__line sv-log-console__line--${entry.level}`}
               data-testid="log-line"
             >

@@ -123,7 +123,7 @@ export function SettingsPage(): React.JSX.Element {
       // AI settings
       const ollamaStatus = await api.fetchOllamaStatus().catch(() => null);
       if (ollamaStatus) {
-        setAiBackend((ollamaStatus.backend ?? 'ollama') as AiBackend);
+        setAiBackend(ollamaStatus.backend ?? 'ollama');
         setOllamaModel(ollamaStatus.ollamaModel ?? 'phi3:mini');
         setOllamaRunning(ollamaStatus.running ?? false);
         setOllamaModels(ollamaStatus.models ?? []);

@@ -327,5 +327,55 @@ describe('ServiceManager', () => {
       await vi.advanceTimersByTimeAsync(6000);
       expect(WsSpy).toHaveBeenCalledTimes(2);
     });
+
+    // FUNC-S-58/59: the WS events drive a real consumer (the tray).
+    it('drives the activity listener to "running" on job:progress', () => {
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      mockWs.emit('message', {
+        data: JSON.stringify({ type: 'job:progress', payload: { runId: 'r1', jobId: 'j1' } }),
+      });
+      expect(activity).toHaveBeenCalledWith('running');
+    });
+
+    it('drives the activity listener to "idle" when a job finishes successfully', () => {
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'job:finished',
+          payload: { runId: 'r1', jobId: 'j1', status: 'success' },
+        }),
+      });
+      expect(activity).toHaveBeenCalledWith('idle');
+    });
+
+    it('drives the activity listener to "error" when a job finishes with a non-success status', () => {
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'job:finished',
+          payload: { runId: 'r1', jobId: 'j1', status: 'error' },
+        }),
+      });
+      expect(activity).toHaveBeenCalledWith('error');
+    });
+
+    it('drives the activity listener to "error" on job:error', () => {
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'job:error',
+          payload: { runId: 'r1', jobId: 'j1', message: 'boom' },
+        }),
+      });
+      expect(activity).toHaveBeenCalledWith('error');
+    });
   });
 });

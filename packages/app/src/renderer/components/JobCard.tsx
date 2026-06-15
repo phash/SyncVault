@@ -1,22 +1,14 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Run, SyncProgress, Workflow } from '@syncvault/core';
 import { RunStatus } from '@syncvault/core';
 import { LivePipelineGraph } from './LivePipelineGraph.js';
 import { LiveLog } from './LiveLog.js';
 import { RunSummary } from './RunSummary.js';
-import type { WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
-
-/** Human-readable byte count — matches the pattern in DashboardPage /
- *  LogsPage / RunSummary (codebase convention: three components already
- *  duplicate this, keep it local rather than over-extracting). */
-function formatBytes(bytes: number): string {
-  if (bytes === 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(1024));
-  const val = bytes / Math.pow(1024, i);
-  return `${val.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
-}
+import type { StepStatus, WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
+// UI-03: shared singleton formatters (formatBytes/formatDate) — previously
+// duplicated locally in this component.
+import { formatBytes, formatDate } from '../utils/format.js';
 
 export interface DisplayJob {
   id: string;
@@ -41,16 +33,10 @@ interface JobCardProps {
   onStart: (id: string, isWorkflow: boolean) => void;
   onEdit: (id: string, isWorkflow: boolean) => void;
   onDelete: (id: string, isWorkflow: boolean) => void;
+  /** FUNC-S-54: cancel a running job/workflow from the Jobs grid. */
+  onStop?: (id: string, isWorkflow: boolean) => void | Promise<void>;
   onPause?: (jobId: string) => void | Promise<void>;
   onResume?: (jobId: string) => void | Promise<void>;
-}
-
-function formatDate(ts: number | null | undefined): string {
-  if (!ts) return '\u2014';
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(new Date(ts));
 }
 
 function getStatusClass(lastRun: Run | undefined, isRunning: boolean): string {
@@ -87,7 +73,11 @@ function getStatusKey(lastRun: Run | undefined, isRunning: boolean): string {
   }
 }
 
-export function JobCard({
+// UI-05: memoized so an unchanged card does not reconcile on every WS event.
+// JobsPage rebuilds the live-progress maps on each event, but the per-card
+// props (job, lastRun, runProgress, liveProgress) are stable for cards that
+// aren't the running one — React.memo's shallow compare skips them.
+function JobCardImpl({
   job,
   lastRun,
   workflow,
@@ -96,6 +86,7 @@ export function JobCard({
   onStart,
   onEdit,
   onDelete,
+  onStop,
   onPause,
   onResume,
 }: JobCardProps): React.JSX.Element {
@@ -125,12 +116,28 @@ export function JobCard({
       ? `${formatBytes(liveProgress.bytesPerSecond)}/s`
       : '—';
 
-  // Collect all logs from all steps for the live log view
-  const allLogs = runProgress
-    ? Array.from(runProgress.steps.values())
-        .flatMap((s) => s.logs)
-        .sort((a, b) => a.timestamp - b.timestamp)
-    : [];
+  // UI-05: collect all logs from all steps for the live log view — memoized
+  // so it only recomputes when the run progress object changes.
+  const allLogs = useMemo(
+    () =>
+      runProgress
+        ? Array.from(runProgress.steps.values())
+            .flatMap((s) => s.logs)
+            .sort((a, b) => a.timestamp - b.timestamp)
+        : [],
+    [runProgress],
+  );
+
+  // UI-05: build the step-status map once per runProgress change instead of
+  // on every render (it was previously rebuilt inline in the JSX, handing
+  // LivePipelineGraph a brand-new Map each render and defeating its memo).
+  const stepStatuses = useMemo(() => {
+    const map = new Map<string, StepStatus>();
+    if (runProgress?.steps) {
+      for (const [k, v] of runProgress.steps.entries()) map.set(k, v.status);
+    }
+    return map;
+  }, [runProgress]);
 
   return (
     <div
@@ -163,7 +170,12 @@ export function JobCard({
         <div className="sv-job-card__actions" onClick={(e) => e.stopPropagation()}>
           {isRunning ? (
             <button
+              type="button"
               className="sv-btn sv-btn--ghost sv-btn--sm"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (onStop) void onStop(job.id, isWorkflow);
+              }}
               aria-label={t('jobs.cardStop')}
               title={t('jobs.cardStop')}
               data-testid={`job-stop-${job.id}`}
@@ -286,11 +298,7 @@ export function JobCard({
           <LivePipelineGraph
             steps={workflow.steps}
             edges={workflow.edges}
-            stepStatuses={
-              runProgress?.steps
-                ? new Map(Array.from(runProgress.steps.entries()).map(([k, v]) => [k, v.status]))
-                : new Map()
-            }
+            stepStatuses={stepStatuses}
           />
         )}
 
@@ -303,3 +311,8 @@ export function JobCard({
     </div>
   );
 }
+
+// UI-05: export the memoized component. Callbacks from JobsPage are
+// `useCallback`'d and the data props are stable per-card, so memo skips
+// re-rendering cards that didn't change on a WS progress event.
+export const JobCard = React.memo(JobCardImpl);

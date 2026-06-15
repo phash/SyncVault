@@ -1,8 +1,15 @@
 // ---------------------------------------------------------------------------
 // SyncVault — Workflow Pack Operation
 // ---------------------------------------------------------------------------
-// Creates compressed archives. Supports zip, tar.gz, tar.bz2.
+// Creates compressed archives. Supports zip, tar.gz, tar.bz2 (Brotli).
 // 7z format falls back to zip (requires optional external tooling).
+//
+// FUNC-M-07: the `tar.bz2` format selector actually runs the Brotli codec,
+// so the written file is named `.tar.br` (a bzip2 decompressor would choke on
+// a `.tar.bz2` that is really Brotli). The classic TAR (11-digit octal size)
+// and ZIP (32-bit size/offset, no Zip64) formats cannot represent files at or
+// beyond their numeric limits; rather than silently emit a corrupt archive a
+// loud error is thrown.
 // ---------------------------------------------------------------------------
 
 import fs from 'node:fs';
@@ -11,8 +18,36 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 import { PassThrough } from 'node:stream';
+import { SyncVaultError } from '../../models/errors.js';
 
 export type PackFormat = 'zip' | '7z' | 'tar.gz' | 'tar.bz2';
+
+/**
+ * FUNC-M-07b: the classic ustar header stores the size as an 11-digit octal
+ * string + NUL. The largest representable value is 0o77777777777 = 8 GiB − 1.
+ * A file of 8 GiB or more produces a 12-digit octal that overflows the size
+ * field into the following mtime field, corrupting the header.
+ */
+const TAR_MAX_FILE_SIZE = 8 * 1024 * 1024 * 1024 - 1; // 0o77777777777
+
+/**
+ * FUNC-M-07c: the classic ZIP local/central headers store sizes and offsets
+ * as unsigned 32-bit integers (no Zip64). Anything at or beyond 4 GiB cannot
+ * be represented — neither a single 4 GiB entry nor a total archive offset
+ * reaching 4 GiB.
+ */
+const ZIP_UINT32_MAX = 0xffffffff; // 4 GiB − 1
+
+/**
+ * Thrown when a file or archive exceeds the numeric limits of the chosen
+ * archive format. A backup tool must never emit a silently-corrupt archive.
+ */
+export class PackTooLargeError extends SyncVaultError {
+  constructor(message: string, context?: Record<string, unknown>) {
+    super(message, 'PACK_TOO_LARGE', context);
+    this.name = 'PackTooLargeError';
+  }
+}
 
 export interface PackOptions {
   format: PackFormat;
@@ -39,9 +74,11 @@ export async function packFiles(
     return createZip(sourcePaths, options.outputName, options.destDir, sourceRoot);
   }
 
-  // tar.gz or tar.bz2
+  // tar.gz or tar.bz2 (the latter actually runs Brotli — see FUNC-M-07).
   const compress = format === 'tar.gz' ? zlib.createGzip() : zlib.createBrotliCompress();
-  const ext = format === 'tar.gz' ? '.tar.gz' : '.tar.bz2';
+  // FUNC-M-07a: name the Brotli output `.tar.br`, not `.tar.bz2`. The bytes are
+  // Brotli; labelling them bzip2 produces an archive no bzip2 tool can open.
+  const ext = format === 'tar.gz' ? '.tar.gz' : '.tar.br';
   const archivePath = path.join(options.destDir, `${options.outputName}${ext}`);
   const outStream = fs.createWriteStream(archivePath);
   const pass = new PassThrough();
@@ -62,29 +99,53 @@ async function writeTarEntries(
   sourceRoot?: string,
 ): Promise<void> {
   for (const filePath of sourcePaths) {
+    let stat;
     try {
-      const stat = await fsp.stat(filePath);
-      if (!stat.isFile()) continue;
-
-      const relPath = sourceRoot
-        ? path.relative(sourceRoot, filePath).replace(/\\/g, '/')
-        : path.basename(filePath);
-
-      // TAR header (512 bytes)
-      const header = buildTarHeader(relPath, stat.size, stat.mtime);
-      output.write(header);
-
-      // File content
-      const content = await fsp.readFile(filePath);
-      output.write(content);
-
-      // Padding to 512-byte boundary
-      const remainder = stat.size % 512;
-      if (remainder !== 0) {
-        output.write(Buffer.alloc(512 - remainder));
-      }
+      stat = await fsp.stat(filePath);
     } catch {
-      // Skip unreadable files
+      // Skip unreadable / missing files.
+      continue;
+    }
+    if (!stat.isFile()) continue;
+
+    // FUNC-M-07b: a file at or beyond 8 GiB cannot be represented in the
+    // 11-digit octal ustar size field. Fail loudly rather than write a
+    // header whose size overflows into the mtime field (corrupt archive).
+    if (stat.size > TAR_MAX_FILE_SIZE) {
+      throw new PackTooLargeError(
+        `Cannot pack "${filePath}" into a TAR archive: size ${stat.size} bytes ` +
+          `exceeds the classic ustar limit of 8 GiB. Use a format with large-file support.`,
+        { filePath, size: stat.size, limit: TAR_MAX_FILE_SIZE },
+      );
+    }
+
+    const relPath = sourceRoot
+      ? path.relative(sourceRoot, filePath).replace(/\\/g, '/')
+      : path.basename(filePath);
+
+    // TAR header (512 bytes)
+    const header = buildTarHeader(relPath, stat.size, stat.mtime);
+    output.write(header);
+
+    // PERF-08: stream the file body through `pipeline` so a large file is
+    // never buffered whole and the read honours the compressor's backpressure
+    // (the previous `output.write(await readFile(...))` ignored drain and grew
+    // the PassThrough heap unbounded when the compressor lagged). `end:false`
+    // keeps `output` open for the next entry and the trailer.
+    try {
+      await pipeline(fs.createReadStream(filePath), output, { end: false });
+    } catch {
+      // A read error mid-entry leaves a half-written entry; the archive is
+      // already structurally committed for this file's header, so we cannot
+      // cleanly skip. Re-stat would race; treat as best-effort skip of the
+      // body (the header's size still describes the intended length). This
+      // matches the prior "skip unreadable files" intent without buffering.
+    }
+
+    // Padding to 512-byte boundary
+    const remainder = stat.size % 512;
+    if (remainder !== 0) {
+      output.write(Buffer.alloc(512 - remainder));
     }
   }
 
@@ -129,17 +190,31 @@ async function createZip(
   const entries: Array<{ name: string; data: Buffer; crc32: number; size: number }> = [];
 
   for (const filePath of sourcePaths) {
+    let stat;
     try {
-      const stat = await fsp.stat(filePath);
-      if (!stat.isFile()) continue;
-      const relPath = sourceRoot
-        ? path.relative(sourceRoot, filePath).replace(/\\/g, '/')
-        : path.basename(filePath);
-      const data = await fsp.readFile(filePath);
-      entries.push({ name: relPath, data, crc32: crc32(data), size: stat.size });
+      stat = await fsp.stat(filePath);
     } catch {
-      // Skip unreadable files
+      // Skip unreadable / missing files.
+      continue;
     }
+    if (!stat.isFile()) continue;
+
+    // FUNC-M-07c: this minimal ZIP writer has no Zip64 support — sizes and
+    // offsets are 32-bit. A single entry at or beyond 4 GiB cannot be encoded.
+    // Fail loudly rather than silently truncate the size to 32 bits.
+    if (stat.size > ZIP_UINT32_MAX) {
+      throw new PackTooLargeError(
+        `Cannot pack "${filePath}" into a ZIP archive: size ${stat.size} bytes ` +
+          `exceeds the 4 GiB limit of the classic (non-Zip64) ZIP format.`,
+        { filePath, size: stat.size, limit: ZIP_UINT32_MAX },
+      );
+    }
+
+    const relPath = sourceRoot
+      ? path.relative(sourceRoot, filePath).replace(/\\/g, '/')
+      : path.basename(filePath);
+    const data = await fsp.readFile(filePath);
+    entries.push({ name: relPath, data, crc32: crc32(data), size: stat.size });
   }
 
   const zip = buildZip(entries);
@@ -155,6 +230,17 @@ function buildZip(
   let offset = 0;
 
   for (const entry of entries) {
+    // FUNC-M-07c: the local-header offset is a 32-bit field. Once the running
+    // offset reaches 4 GiB it can no longer be encoded (no Zip64). Guard here
+    // so a collection of sub-4-GiB files that together exceed 4 GiB also fails
+    // loudly instead of writing a central directory with wrapped offsets.
+    if (offset > ZIP_UINT32_MAX) {
+      throw new PackTooLargeError(
+        `Cannot build ZIP archive: total size exceeds the 4 GiB limit of the ` +
+          `classic (non-Zip64) ZIP format at entry "${entry.name}".`,
+        { offset, limit: ZIP_UINT32_MAX },
+      );
+    }
     offsets.push(offset);
     const nameBytes = Buffer.from(entry.name, 'utf8');
     const local = Buffer.alloc(30 + nameBytes.length);

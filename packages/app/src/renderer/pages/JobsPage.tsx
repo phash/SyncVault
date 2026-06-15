@@ -412,6 +412,22 @@ export function JobsPage(): React.JSX.Element {
     [api, loadData],
   );
 
+  // FUNC-S-54: cancel a running job from the Jobs grid. Both jobs and
+  // workflows are cancelled via the same job-cancel endpoint (workflows run
+  // through the job runner). Reload afterwards so the card status updates.
+  const handleStop = useCallback(
+    async (id: string, _isWorkflow: boolean) => {
+      try {
+        await api.cancelJob(id);
+        void loadData();
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setErrorDialog(msg);
+      }
+    },
+    [api, loadData],
+  );
+
   // -- Find matching workflow run progress ----------------------------------
 
   const getRunProgress = useCallback(
@@ -571,6 +587,7 @@ export function JobsPage(): React.JSX.Element {
                       onStart={handleStart}
                       onEdit={handleEdit}
                       onDelete={handleCardDelete}
+                      onStop={handleStop}
                       onPause={handlePause}
                       onResume={handleResume}
                     />
@@ -598,6 +615,7 @@ export function JobsPage(): React.JSX.Element {
                 onStart={handleStart}
                 onEdit={handleEdit}
                 onDelete={handleCardDelete}
+                onStop={handleStop}
                 onPause={handlePause}
                 onResume={handleResume}
               />

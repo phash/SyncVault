@@ -9,6 +9,8 @@ const VALID_CHANNELS = [
   'update:download-progress',
   'update:downloaded',
   'update:error',
+  // FUNC-S-57: main → renderer deep-link navigation (syncvault:// URLs).
+  'deep-link:navigate',
 ] as const;
 
 type ValidChannel = (typeof VALID_CHANNELS)[number];
@@ -52,7 +54,7 @@ contextBridge.exposeInMainWorld('syncvault', {
     getVersion: (): Promise<string> => ipcRenderer.invoke('app:version'),
     getDocsPath: (): Promise<string> => ipcRenderer.invoke('app:getDocsPath'),
     /** Open the bundled manual in the user's default browser. */
-    openDocs: (): Promise<{ success: boolean; error?: string }> =>
+    openDocs: (): Promise<{ success: boolean; code?: string; error?: string }> =>
       ipcRenderer.invoke('app:openDocs'),
     /** Set whether SyncVault opens at Windows login. */
     setAutostart: (enabled: boolean): Promise<void> =>

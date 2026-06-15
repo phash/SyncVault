@@ -63,12 +63,12 @@ const NODE_Y = 200;
 // ── Custom node/edge type maps ─────────────────────────────────────────────
 
 const nodeTypes: NodeTypes = {
-  pipelineNode: PipelineNode as unknown as NodeTypes[string],
-  addNode: AddNodeButton as unknown as NodeTypes[string],
+  pipelineNode: PipelineNode,
+  addNode: AddNodeButton,
 };
 
 const edgeTypes: EdgeTypes = {
-  pipelineEdge: PipelineEdge as unknown as EdgeTypes[string],
+  pipelineEdge: PipelineEdge,
 };
 
 // ── Helper to create add-node data ─────────────────────────────────────────

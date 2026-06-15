@@ -12,17 +12,17 @@ function makeJobInput(): Omit<Job, 'id' | 'createdAt' | 'updatedAt'> {
     name: 'Test Job',
     description: '',
     type: JobType.Backup,
-    source: { type: 'local', path: '/src' } as Location,
-    destination: { type: 'local', path: '/dest' } as Location,
+    source: { type: 'local', path: '/src' },
+    destination: { type: 'local', path: '/dest' },
     triggers: [{ type: TriggerType.Manual }] as Trigger[],
-    filters: { include: ['*'], exclude: [] } as FileFilter,
+    filters: { include: ['*'], exclude: [] },
     options: {
       conflictStrategy: ConflictStrategy.NewerWins,
       retryCount: 3,
       retryDelayMs: 1000,
       versionBackup: false,
       deleteOrphans: false,
-    } as JobOptions,
+    },
     enabled: true,
   };
 }

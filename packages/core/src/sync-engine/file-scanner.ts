@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { stat, readdir, readFile } from 'node:fs/promises';
+import { stat, readdir } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
 import { join, relative } from 'node:path';
 import { minimatch } from 'minimatch';
 import type { FileInfo, FileTree } from '../models/types.js';
@@ -14,6 +15,16 @@ export interface ScanOptions {
   maxSize?: number;
   includeHidden?: boolean;
   computeHash?: boolean;
+  /**
+   * PERF-03 (v0.5.x): maximum number of concurrent filesystem operations
+   * (readdir / stat / hash) the walk may have in flight at once. The
+   * recursive walk previously fanned out with an unbounded `Promise.all`,
+   * so effective parallelism equalled the tree size — on a large tree that
+   * opened thousands of simultaneous handles and risked `EMFILE` plus
+   * random-I/O thrash. A bounded semaphore keeps the disk queue sane.
+   * Defaults to {@link DEFAULT_SCAN_CONCURRENCY}.
+   */
+  concurrency?: number;
   /**
    * STABILITY-C1 (v0.2.2): optional sink for per-entry scanner errors.
    * When provided, the scanner calls `onError({ path, kind, message })`
@@ -79,7 +90,8 @@ export class FileScanner {
     }
 
     const result: FileTree = new Map();
-    await this.walkDirectory(rootPath, rootPath, options, result);
+    const limiter = new Semaphore(Math.max(1, options.concurrency ?? DEFAULT_SCAN_CONCURRENCY));
+    await this.walkDirectory(rootPath, rootPath, options, result, limiter);
     return result;
   }
 
@@ -92,10 +104,15 @@ export class FileScanner {
     rootPath: string,
     options: ScanOptions,
     result: FileTree,
+    limiter: Semaphore,
   ): Promise<void> {
     let entries;
     try {
-      entries = await readdir(dir, { withFileTypes: true });
+      // PERF-03: gate the readdir syscall through the shared limiter. The
+      // permit is released as soon as the readdir resolves (before we
+      // recurse into children), so a permit is never held across the
+      // recursive await — that would dead-lock the semaphore.
+      entries = await limiter.run(() => readdir(dir, { withFileTypes: true }));
     } catch (err) {
       // STABILITY-C1: permission denied or other read error. Must NOT be
       // silently swallowed. Route through the structured logger and surface
@@ -124,9 +141,9 @@ export class FileScanner {
       const fullPath = join(dir, name);
 
       if (entry.isDirectory()) {
-        tasks.push(this.walkDirectory(fullPath, rootPath, options, result));
+        tasks.push(this.walkDirectory(fullPath, rootPath, options, result, limiter));
       } else if (entry.isFile()) {
-        tasks.push(this.processFile(fullPath, rootPath, options, result));
+        tasks.push(this.processFile(fullPath, rootPath, options, result, limiter));
       }
       // Symlinks and other entry types are intentionally ignored.
     }
@@ -143,10 +160,11 @@ export class FileScanner {
     rootPath: string,
     options: ScanOptions,
     result: FileTree,
+    limiter: Semaphore,
   ): Promise<void> {
     let fileStat;
     try {
-      fileStat = await stat(filePath);
+      fileStat = await limiter.run(() => stat(filePath));
     } catch (err) {
       // STABILITY-C1: file exists in readdir() but we can't stat it —
       // likely permission-denied or the file was removed between the
@@ -176,7 +194,7 @@ export class FileScanner {
 
     if (options.computeHash) {
       try {
-        info.hash = await this.computeFileHash(filePath);
+        info.hash = await limiter.run(() => this.computeFileHash(filePath));
       } catch (err) {
         // STABILITY-C1: hash computation failed. The file IS still added
         // to the result map (without a hash) — this is a degraded-mode
@@ -228,9 +246,61 @@ export class FileScanner {
 
   /**
    * Compute the SHA-256 hex digest of the file at `filePath`.
+   *
+   * PERF-02 (v0.5.x): streamed via `createReadStream` + incremental
+   * `hash.update` instead of buffering the whole file with `readFile`.
+   * The old approach allocated the entire file into one Buffer before
+   * hashing — a 4 GB media file threw `ERR_FS_FILE_TOO_LARGE` outright
+   * and anything below that spiked RSS by the full file size per
+   * concurrent hash. Streaming keeps memory flat regardless of file size
+   * and matches the pattern already used by `BackupVerifier`.
    */
-  private async computeFileHash(filePath: string): Promise<string> {
-    const content = await readFile(filePath);
-    return createHash('sha256').update(content).digest('hex');
+  private computeFileHash(filePath: string): Promise<string> {
+    return new Promise<string>((resolve, reject) => {
+      const hash = createHash('sha256');
+      const stream = createReadStream(filePath);
+      stream.on('error', reject);
+      stream.on('data', (chunk) => hash.update(chunk));
+      stream.on('end', () => resolve(hash.digest('hex')));
+    });
+  }
+}
+
+/** Default cap on concurrent filesystem operations during a scan (PERF-03). */
+const DEFAULT_SCAN_CONCURRENCY = 32;
+
+/**
+ * Minimal counting semaphore used to bound the scanner's filesystem
+ * concurrency (PERF-03). A permit is handed directly to the next waiter on
+ * release, so at most `max` `run()` callbacks execute concurrently. Callers
+ * must only hold a permit for the duration of a single leaf operation
+ * (readdir / stat / hash) and never across the recursive walk, otherwise the
+ * permits would dead-lock.
+ */
+class Semaphore {
+  private permits: number;
+  private readonly waiters: Array<() => void> = [];
+
+  constructor(max: number) {
+    this.permits = max;
+  }
+
+  async run<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.permits > 0) {
+      this.permits--;
+    } else {
+      await new Promise<void>((resolve) => this.waiters.push(resolve));
+      // A permit was handed to us directly by release(); do not decrement.
+    }
+    try {
+      return await fn();
+    } finally {
+      const next = this.waiters.shift();
+      if (next) {
+        next(); // hand our permit straight to the next waiter
+      } else {
+        this.permits++;
+      }
+    }
   }
 }

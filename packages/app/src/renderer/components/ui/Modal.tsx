@@ -62,12 +62,7 @@ const closeButtonStyle: React.CSSProperties = {
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-export function Modal({
-  open,
-  onClose,
-  title,
-  children,
-}: ModalProps): React.JSX.Element | null {
+export function Modal({ open, onClose, title, children }: ModalProps): React.JSX.Element | null {
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const titleId = `modal-title-${title.replace(/\s+/g, '-').toLowerCase()}`;
@@ -81,8 +76,8 @@ export function Modal({
     const focusable = dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
     if (focusable.length === 0) return;
 
-    const first = focusable[0] as HTMLElement | undefined;
-    const last = focusable[focusable.length - 1] as HTMLElement | undefined;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
 
     if (!first || !last) return;
 
@@ -153,12 +148,7 @@ export function Modal({
           <h2 id={titleId} style={titleStyle}>
             {title}
           </h2>
-          <button
-            onClick={onClose}
-            style={closeButtonStyle}
-            aria-label="Close"
-            type="button"
-          >
+          <button onClick={onClose} style={closeButtonStyle} aria-label="Close" type="button">
             {'\u2715'}
           </button>
         </div>

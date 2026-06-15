@@ -2,7 +2,7 @@ import { ipcMain, app, dialog, shell, BrowserWindow } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import type { ServiceManager } from './service-manager.js';
 import { getEmbeddedAuthToken } from './auth-state.js';
 import { waitForService } from './service-state.js';
@@ -182,6 +182,14 @@ export function registerIpcHandlers(
   // while keeping the Help → "Benutzerhandbuch öffnen" button functional.
   ipcMain.handle('app:openDocs', async () => {
     const manualPath = resolveManualPath();
+    // FUNC-S-60: verify the manual exists before claiming success. If
+    // asarUnpack drift moved the file, shell.openPath returns '' on some
+    // platforms even when nothing opened — a silent no-op. Check first and
+    // return a distinct `code:'not-found'` so the Help page can surface it.
+    if (!existsSync(manualPath)) {
+      console.warn(`Manual not found at ${manualPath}`);
+      return { success: false, code: 'not-found', error: `Manual not found at ${manualPath}` };
+    }
     const err = await shell.openPath(manualPath);
     if (err) {
       console.warn(`Failed to open manual at ${manualPath}: ${err}`);

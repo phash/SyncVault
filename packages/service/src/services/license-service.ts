@@ -11,6 +11,7 @@
 // ---------------------------------------------------------------------------
 
 import { createHmac } from 'node:crypto';
+import { InvalidLicenseError } from '../service-errors.js';
 
 // ---------------------------------------------------------------------------
 // Embedded signing secret
@@ -62,7 +63,7 @@ export function validateLicenseKey(key: string): boolean {
  */
 export function generateLicenseKey(payload: string): string {
   if (!/^[A-Z0-9]{15}$/.test(payload)) {
-    throw new Error('Payload must be exactly 15 uppercase alphanumeric characters');
+    throw new InvalidLicenseError('Payload must be exactly 15 uppercase alphanumeric characters');
   }
   const groups = [payload.slice(0, 5), payload.slice(5, 10), payload.slice(10, 15)];
   const checksum = deriveChecksum(groups);

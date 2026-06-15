@@ -27,6 +27,7 @@ import os from 'node:os';
 import { mkdirSync } from 'node:fs';
 import { createServer } from './server.js';
 import { getFileLogger, initFileLogger } from './logger.js';
+import { SERVICE_BASE_URL, SERVICE_HOST, SERVICE_PORT } from './constants.js';
 
 // ── Paths ────────────────────────────────────────────────────────────────
 
@@ -91,12 +92,12 @@ export async function main(): Promise<void> {
     enableDocs: false,
   });
 
-  // Bind to localhost only — the service exposes REST on 7432 the same
+  // Bind to localhost only — the service exposes REST on SERVICE_PORT the same
   // way the embedded Electron server does.
-  await app.listen({ port: 7432, host: '127.0.0.1' });
+  await app.listen({ port: SERVICE_PORT, host: SERVICE_HOST });
   app.syncEngine.start();
 
-  log.info('SyncVault service ready on http://localhost:7432');
+  log.info(`SyncVault service ready on ${SERVICE_BASE_URL}`);
 
   // ── Graceful shutdown ──────────────────────────────────────────────────
   // node-windows stops the service by sending SIGTERM. `net stop SyncVault`

@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
@@ -160,7 +160,11 @@ describe('UndoPage', () => {
 
     expect(screen.getByText('Dateiname')).toBeInTheDocument();
     expect(screen.getByText('Originalpfad')).toBeInTheDocument();
-    expect(screen.getByText('Sicherungszeit')).toBeInTheDocument();
+    // FUNC-S-53: the column binds item.expiresAt (cleanup date), so the
+    // header must read "L\u00e4uft ab am" (Expires), not the misleading
+    // "Sicherungszeit" (Backup Time).
+    expect(screen.getByText('L\u00e4uft ab am')).toBeInTheDocument();
+    expect(screen.queryByText('Sicherungszeit')).not.toBeInTheDocument();
     // Multiple "Gr\u00f6\u00dfe" elements: column header + total size
     expect(screen.getByText('Gr\u00f6\u00dfe')).toBeInTheDocument();
     expect(screen.getByText('Aktion')).toBeInTheDocument();
@@ -432,5 +436,98 @@ describe('UndoPage', () => {
     expect(screen.getByText('3.0 MB')).toBeInTheDocument();
     // 512 bytes = 512 B
     expect(screen.getByText('512 B')).toBeInTheDocument();
+  });
+
+  // -------------------------------------------------------------------------
+  // FUNC-S-55 — batch restore must be resilient to per-item failure
+  // -------------------------------------------------------------------------
+
+  it('attempts every selected item even when one fails, then reloads', async () => {
+    // Reject the 2nd restore (POST /restore), succeed the others.
+    let restoreCalls = 0;
+    let undoFetches = 0;
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url.includes('/restore') && init?.method === 'POST') {
+        restoreCalls += 1;
+        // undo-2 is the second selected id → reject it
+        if (url.includes('undo-2')) {
+          return Promise.resolve({
+            ok: false,
+            status: 409,
+            text: () => Promise.resolve('target-exists'),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 204 });
+      }
+      if (url.includes('/api/undo')) {
+        undoFetches += 1;
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve(sampleUndoItems),
+        });
+      }
+      if (url.includes('/api/settings')) {
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+      }
+      return Promise.resolve({ ok: true, status: 204 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<UndoPage />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Wiederherstellen' });
+
+    const undoFetchesBefore = undoFetches;
+
+    // Select all three, then batch-restore.
+    const selectAll = screen.getAllByRole('checkbox')[0]!;
+    fireEvent.click(selectAll);
+    fireEvent.click(screen.getByText('Ausgewählte wiederherstellen'));
+
+    // All three restore POSTs must have been attempted (not aborted on #2).
+    await waitFor(() => expect(restoreCalls).toBe(3));
+
+    // The list must be reloaded after a partial failure.
+    await waitFor(() => expect(undoFetches).toBeGreaterThan(undoFetchesBefore));
+
+    // The status reflects the real partial result (2 restored, 1 failed).
+    const status = await screen.findByTestId('undo-status');
+    expect(status.textContent).toContain('2');
+    expect(status.textContent).toContain('1');
+    expect(status.className).toContain('sv-status-message--error');
+  });
+
+  // -------------------------------------------------------------------------
+  // UI-01 — pagination
+  // -------------------------------------------------------------------------
+
+  it('paginates the list at 20 rows per page', async () => {
+    const many: UndoItem[] = Array.from({ length: 25 }, (_, i) => ({
+      id: `u-${i}`,
+      runId: 'run-x',
+      originalPath: `C:\\data\\file-${i}.bin`,
+      backupPath: `C:\\bk\\u-${i}\\file-${i}.bin`,
+      action: 'overwrite' as const,
+      size: 1024,
+      expiresAt: Date.now() + 86400000,
+    }));
+    vi.stubGlobal('fetch', createMockFetch(many));
+
+    render(<UndoPage />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Wiederherstellen' });
+
+    // Page 1 shows 20 rows; row 0..19 present, row 20 not yet.
+    expect(screen.getByTestId('undo-row-u-0')).toBeInTheDocument();
+    expect(screen.getByTestId('undo-row-u-19')).toBeInTheDocument();
+    expect(screen.queryByTestId('undo-row-u-20')).not.toBeInTheDocument();
+
+    // Pagination nav is present.
+    const nav = screen.getByRole('navigation', { name: /Seite/ });
+    expect(nav).toBeInTheDocument();
+
+    // Advance to page 2 — the 21st..25th rows appear.
+    fireEvent.click(screen.getByRole('button', { name: 'Weiter' }));
+    expect(screen.getByTestId('undo-row-u-20')).toBeInTheDocument();
+    expect(screen.queryByTestId('undo-row-u-0')).not.toBeInTheDocument();
   });
 });

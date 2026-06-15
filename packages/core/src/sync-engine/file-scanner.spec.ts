@@ -250,6 +250,48 @@ describe('FileScanner', () => {
   });
 
   // ---------------------------------------------------------------------------
+  // PERF-02 / PERF-03: streamed hashing + bounded concurrency
+  // ---------------------------------------------------------------------------
+  describe('PERF-02 streamed hashing + PERF-03 bounded concurrency', () => {
+    it('computes a correct SHA-256 for a large multi-chunk file (streamed, not buffered)', async () => {
+      // ~1 MB exercises many 64 KB read-stream chunks through the
+      // incremental hash.update path (the old code read it all at once).
+      const content = 'x'.repeat(1024 * 1024 + 7);
+      await createFile('big.bin', content);
+
+      const tree = await scanner.scan(tempDir, { computeHash: true });
+
+      expect(tree.get('big.bin')!.hash).toBe(sha256(content));
+    });
+
+    it('finds every file and hashes correctly under a tight concurrency bound', async () => {
+      for (let i = 0; i < 40; i++) {
+        await createFile(`dir${i % 5}/file${i}.txt`, `content-${i}`);
+      }
+
+      const tree = await scanner.scan(tempDir, { computeHash: true, concurrency: 2 });
+
+      expect(tree.size).toBe(40);
+      for (let i = 0; i < 40; i++) {
+        const info = tree.get(`dir${i % 5}/file${i}.txt`);
+        expect(info, `file${i}`).toBeDefined();
+        expect(info!.hash).toBe(sha256(`content-${i}`));
+      }
+    });
+
+    it('clamps a non-positive concurrency to at least 1 and still completes', async () => {
+      await createFile('a.txt', 'a');
+      await createFile('b/c.txt', 'c');
+
+      const tree = await scanner.scan(tempDir, { concurrency: 0 });
+
+      expect(tree.size).toBe(2);
+      expect(tree.has('a.txt')).toBe(true);
+      expect(tree.has('b/c.txt')).toBe(true);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
   // STABILITY-C1: scanner errors are no longer silently swallowed
   // ---------------------------------------------------------------------------
   // Before v0.2.2, `readdir` / `stat` / hash errors were emitted as a single

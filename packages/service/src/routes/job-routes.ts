@@ -13,6 +13,7 @@ import {
 } from '@syncvault/core';
 import { redactJobSecrets, redactJobListSecrets } from '../redact-job.js';
 import { JobStateError } from '../services/job-state-error.js';
+import { RATE_LIMIT_RUN_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
 
 /**
  * B2 (audit v0.4.2): FTP/SFTP/S3/OneDrive adapters exist and are unit-tested,
@@ -178,7 +179,7 @@ export default function jobRoutes(app: FastifyInstance): void {
   // ── POST /jobs/:id/run ────────────────────────────────────────────────
   app.post<{ Params: IdParams }>(
     '/jobs/:id/run',
-    { config: { rateLimit: { max: 20, timeWindow: 60_000 } } },
+    { config: { rateLimit: { max: RATE_LIMIT_RUN_MAX, timeWindow: RATE_LIMIT_WINDOW_MS } } },
     async (request, reply) => {
       const job = repos.jobs.findById(request.params.id);
       if (!job) {

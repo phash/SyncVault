@@ -6,6 +6,7 @@
 import WebSocket from 'ws';
 import { randomUUID } from 'crypto';
 import type { RelayMessage } from './relay-server.js';
+import { createConsoleLogger, type StructuredLogger } from '../logging/structured-logger.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -31,8 +32,14 @@ export class RelayClient {
   private ws: WebSocket | null = null;
   private readonly pendingRequests = new Map<string, PendingRequest>();
   private forwardHandler: ForwardHandler | null = null;
+  private readonly logger: StructuredLogger;
 
-  constructor(private readonly localPeerId: string) {}
+  constructor(
+    private readonly localPeerId: string,
+    logger?: StructuredLogger,
+  ) {
+    this.logger = logger ?? createConsoleLogger('relay-client');
+  }
 
   /** Connect to the relay server and register this peer. */
   async connect(relayUrl: string): Promise<void> {
@@ -174,7 +181,14 @@ export class RelayClient {
         };
         this.ws?.send(JSON.stringify(responseMsg));
       })
-      .catch(() => {
+      .catch((err: unknown) => {
+        // CLEAN-07: record the original cause before replying with a generic
+        // 500 — a failing relay handler was previously invisible server-side.
+        this.logger.warn('Relay forward handler failed', {
+          requestId: msg.requestId,
+          sourcePeerId: msg.sourcePeerId,
+          error: err instanceof Error ? err.message : String(err),
+        });
         const errorMsg: RelayMessage = {
           type: 'response',
           requestId: msg.requestId,

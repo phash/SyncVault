@@ -8,6 +8,7 @@ import path from 'node:path';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { resolveAllowedRootsForSync } from '@syncvault/core';
+import { MAX_PATH_LEN } from '../constants.js';
 
 // ---------------------------------------------------------------------------
 // Schemas
@@ -19,7 +20,7 @@ const UpdateAllowedRootsBodySchema = z.object({
       z
         .string()
         .min(1)
-        .max(1024, { message: 'Path too long (max 1024 chars)' })
+        .max(MAX_PATH_LEN, { message: `Path too long (max ${MAX_PATH_LEN} chars)` })
         .refine((p) => path.isAbsolute(p), {
           message: 'Path must be absolute',
         }),

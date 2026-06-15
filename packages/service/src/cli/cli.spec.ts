@@ -21,9 +21,9 @@ const mockFetch = vi.fn();
 vi.stubGlobal('fetch', mockFetch);
 
 // Prevent process.exit from killing the test runner
-const mockExit = vi.spyOn(process, 'exit').mockImplementation((() => {
+const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
   throw new Error('process.exit called');
-}) as never);
+});
 
 // Capture console output
 const consoleLogs: string[] = [];
@@ -66,6 +66,26 @@ describe('CLI', () => {
   afterEach(() => {
     console.log = originalLog;
     console.error = originalError;
+  });
+
+  // ── authentication (FUNC-S-01) ────────────────────────────────────
+
+  describe('authentication', () => {
+    afterEach(() => {
+      delete process.env['SYNCVAULT_TOKEN'];
+    });
+
+    it('sends the bearer token from SYNCVAULT_TOKEN on /api/* calls', async () => {
+      process.env['SYNCVAULT_TOKEN'] = 'test-token-123';
+      mockFetch.mockResolvedValueOnce(jsonResponse(200, { data: [] }));
+
+      await runCommand(['list']);
+
+      expect(mockFetch).toHaveBeenCalled();
+      const init = mockFetch.mock.calls[0]?.[1] as RequestInit;
+      const headers = init.headers as Record<string, string>;
+      expect(headers['Authorization']).toBe('Bearer test-token-123');
+    });
   });
 
   // ── list ─────────────────────────────────────────────────────────

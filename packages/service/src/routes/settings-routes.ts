@@ -4,6 +4,7 @@
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
+import { RATE_LIMIT_TEST_CONNECTION_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
 
 // ---------------------------------------------------------------------------
 // Schemas
@@ -119,7 +120,11 @@ export default function settingsRoutes(app: FastifyInstance): void {
   // ── POST /settings/test-ftp ───────────────────────────────────────────
   app.post<{ Body: TestFtpBody }>(
     '/settings/test-ftp',
-    { config: { rateLimit: { max: 5, timeWindow: 60_000 } } },
+    {
+      config: {
+        rateLimit: { max: RATE_LIMIT_TEST_CONNECTION_MAX, timeWindow: RATE_LIMIT_WINDOW_MS },
+      },
+    },
     async (request: FastifyRequest<{ Body: TestFtpBody }>, reply: FastifyReply) => {
       const parsed = TestFtpBodySchema.safeParse(request.body);
       if (!parsed.success) {

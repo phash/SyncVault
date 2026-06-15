@@ -22,21 +22,12 @@ import {
   formatEstimatedDuration,
 } from '../utils/cron-utils.js';
 import { findScheduleTrigger } from '../utils/trigger-utils.js';
+// UI-03: shared singleton formatters (formatBytes/formatDate).
+import { formatBytes, formatDate } from '../utils/format.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-/** Human-readable byte count — matches the pattern used in LogsPage and
- *  RunSummary. Kept local per codebase convention (no shared formatter
- *  module, three components currently duplicate this). */
-function formatBytes(bytes: number): string {
-  if (bytes === 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(1024));
-  const val = bytes / Math.pow(1024, i);
-  return `${val.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
-}
 
 // K3 (audit v0.4.2): previously returned hardcoded English strings, so
 // the activity feed ignored the user's language. Now returns the i18n key
@@ -79,14 +70,6 @@ function statusDotClass(status: RunStatus): string {
     default:
       return 'sv-status-dot--idle';
   }
-}
-
-function formatDate(ts: number | null): string {
-  if (!ts) return '\u2014';
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(new Date(ts));
 }
 
 // ---------------------------------------------------------------------------
@@ -141,16 +124,39 @@ export function DashboardPage(): React.JSX.Element {
     }
   }, [lastEvent, loadData]);
 
-  // Derived stats (jobs + workflows)
-  const activeJobs =
-    jobs.filter((j) => j.enabled).length + workflows.filter((w) => w.enabled).length;
-  const lastRun = runs.length > 0 ? runs[0] : null;
-  const errorsToday = runs.filter((r) => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    return r.status === RunStatus.Error && r.startedAt >= today.getTime();
-  }).length;
-  const totalFilesSynced = runs.reduce((sum, r) => sum + r.filesCopied, 0);
+  // UI-02: O(1) job lookup map instead of an O(jobs) `.find` per activity row.
+  const jobMap = useMemo(() => {
+    const map = new Map<string, Job>();
+    for (const job of jobs) map.set(job.id, job);
+    return map;
+  }, [jobs]);
+
+  // UI-02: set of jobIds with a currently-running run (resolved once from the
+  // jobProgress stream) instead of an O(runs) scan per job row in the JSX.
+  const runningJobIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const progress of jobProgress.values()) {
+      const run = runs.find((r) => r.id === progress.runId);
+      if (run) ids.add(run.jobId);
+    }
+    return ids;
+  }, [jobProgress, runs]);
+
+  // UI-10: derived stats are memoized so they don't recompute on every
+  // WS-triggered re-render, and the today-midnight timestamp is hoisted out
+  // of the per-run filter.
+  const { activeJobs, lastRun, errorsToday, totalFilesSynced } = useMemo(() => {
+    const todayMidnight = new Date();
+    todayMidnight.setHours(0, 0, 0, 0);
+    const todayTs = todayMidnight.getTime();
+    return {
+      activeJobs: jobs.filter((j) => j.enabled).length + workflows.filter((w) => w.enabled).length,
+      lastRun: runs.length > 0 ? runs[0] : null,
+      errorsToday: runs.filter((r) => r.status === RunStatus.Error && r.startedAt >= todayTs)
+        .length,
+      totalFilesSynced: runs.reduce((sum, r) => sum + r.filesCopied, 0),
+    };
+  }, [runs, jobs, workflows]);
 
   const nextScheduledJobs = useMemo(() => {
     const now = new Date();
@@ -218,23 +224,23 @@ export function DashboardPage(): React.JSX.Element {
   const openLogForJob = useCallback(
     (jobId: string): void => {
       const lastRun = runs.find((r) => r.jobId === jobId);
-      const job = jobs.find((j) => j.id === jobId);
+      const job = jobMap.get(jobId);
       if (lastRun) {
         setLogModalRunId(lastRun.id);
         setLogModalJobName(job?.name ?? '');
       }
     },
-    [runs, jobs],
+    [runs, jobMap],
   );
 
   const openLogForRun = useCallback(
     (runId: string): void => {
       const run = runs.find((r) => r.id === runId);
-      const job = run ? jobs.find((j) => j.id === run.jobId) : undefined;
+      const job = run ? jobMap.get(run.jobId) : undefined;
       setLogModalRunId(runId);
       setLogModalJobName(job?.name ?? '');
     },
-    [runs, jobs],
+    [runs, jobMap],
   );
 
   if (loading) {
@@ -300,7 +306,7 @@ export function DashboardPage(): React.JSX.Element {
           <ul className="sv-running-jobs" aria-label={t('dashboard.runningJobs')}>
             {Array.from(jobProgress.values()).map((progress) => {
               const run = runs.find((r) => r.id === progress.runId);
-              const job = run ? jobs.find((j) => j.id === run.jobId) : undefined;
+              const job = run ? jobMap.get(run.jobId) : undefined;
               const name = job?.name ?? t('common.unknown');
               // v0.3.0: use bytesTotal (planned total) for the denominator
               // instead of filesTotal so the percentage reflects data copied,
@@ -529,7 +535,7 @@ export function DashboardPage(): React.JSX.Element {
           ) : (
             <ul className="sv-activity-feed" aria-label={t('dashboard.recentActivity')}>
               {runs.map((run) => {
-                const job = jobs.find((j) => j.id === run.jobId);
+                const job = jobMap.get(run.jobId);
                 const { labelKey, className } = statusLabel(run.status);
                 const text = t(labelKey);
                 return (
@@ -640,10 +646,7 @@ export function DashboardPage(): React.JSX.Element {
               const lastJobRun = runs.find((r) => r.jobId === job.id);
               const lastStatus = lastJobRun?.status;
               const dotClass = lastStatus ? statusDotClass(lastStatus) : 'sv-status-dot--idle';
-              const isRunning = Array.from(jobProgress.values()).some((p) => {
-                const run = runs.find((r) => r.id === p.runId);
-                return run?.jobId === job.id;
-              });
+              const isRunning = runningJobIds.has(job.id);
 
               // Schedule label from first schedule trigger
               const scheduleTrigger = findScheduleTrigger(job.triggers);

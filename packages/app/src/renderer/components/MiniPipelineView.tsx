@@ -141,7 +141,14 @@ export function MiniPipelineView({ jobId, progress }: MiniPipelineViewProps): Re
     return () => {
       cancelled = true;
     };
-  }, [jobId, api, t]);
+    // UI-06: intentionally exclude `t` from the deps. `t` changes identity on
+    // every i18n event, which previously re-fired this HTTP fetch (potentially
+    // once per WS progress event, since the parent re-mounts this component on
+    // each render). The pipeline nodes are static per job — refetching to pick
+    // up a label re-translation is wasteful. Labels resolve at fetch time;
+    // they refresh on the next genuine jobId change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jobId, api]);
 
   if (nodes.length === 0) return <></>;
 

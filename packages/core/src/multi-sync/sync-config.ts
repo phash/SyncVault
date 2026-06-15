@@ -216,24 +216,36 @@ export class SyncConfigManager {
    * Replace absolute paths with portable variables in a string value.
    */
   replacePathsWithVariables(value: string): string {
-    let result = value;
+    // Compare on forward-slash-normalised paths so the boundary check is
+    // separator-agnostic across Windows and POSIX.
+    const normalizedValue = value.replace(/\\/g, '/');
 
-    // Sort by resolved path length (longest first) to avoid partial matches.
+    // Sort by resolved path length (longest first) so the most specific
+    // variable wins (e.g. {DOCUMENTS} before {HOME}).
     const entries = Object.entries(PATH_VARIABLES)
-      .map(([variable, resolver]) => ({ variable, resolved: resolver() }))
+      .map(([variable, resolver]) => ({ variable, resolved: resolver().replace(/\\/g, '/') }))
       .sort((a, b) => b.resolved.length - a.resolved.length);
 
     for (const { variable, resolved } of entries) {
-      // Normalize both to forward slashes for comparison.
-      const normalizedResolved = resolved.replace(/\\/g, '/');
-      const normalizedResult = result.replace(/\\/g, '/');
-      if (normalizedResult.startsWith(normalizedResolved)) {
-        result = variable + result.slice(resolved.length);
-        break;
+      // FUNC-M-06: only substitute on a FULL path-segment boundary. A bare
+      // `startsWith` rewrote a sibling that merely shared a prefix — with
+      // HOME=/home/bob, the path /home/bobby/Docs became "{HOME}by/Docs",
+      // which re-expands to the wrong directory on another machine. Require
+      // an exact match OR a trailing-separator boundary.
+      //
+      // The boundary check runs on the normalised paths, but the remainder is
+      // sliced from the ORIGINAL `value` so the caller's separator style is
+      // preserved (the round-trip with `resolveVariablesToPaths` depends on
+      // this on Windows, where `resolved` uses native back-slashes).
+      if (normalizedValue === resolved) {
+        return variable;
+      }
+      if (normalizedValue.startsWith(resolved + '/')) {
+        return variable + value.slice(resolved.length);
       }
     }
 
-    return result;
+    return value;
   }
 
   /**
@@ -259,8 +271,10 @@ export class SyncConfigManager {
       description: job.description,
       type: job.type,
       source: this.replacePathsInLocation(job.source as unknown as Record<string, unknown>),
-      destination: this.replacePathsInLocation(job.destination as unknown as Record<string, unknown>),
-      triggers: job.triggers as unknown[],
+      destination: this.replacePathsInLocation(
+        job.destination as unknown as Record<string, unknown>,
+      ),
+      triggers: job.triggers,
       filters: job.filters as unknown as Record<string, unknown>,
       options: job.options as unknown as Record<string, unknown>,
       enabled: job.enabled,

@@ -12,7 +12,7 @@ import {
   ALLOWED_EXTERNAL_SCHEMES,
 } from './ipc-handlers.js';
 import { setupAutoUpdater } from './auto-updater.js';
-import { setupDeepLinks } from './deep-links.js';
+import { setupDeepLinks, handleDeepLink } from './deep-links.js';
 import { setEmbeddedAuthToken, getEmbeddedAuthToken } from './auth-state.js';
 import { setServiceReadyPromise } from './service-state.js';
 
@@ -54,13 +54,13 @@ async function startEmbeddedService(): Promise<{ success: boolean; error?: strin
     // Before v0.2.3 the executor was instantiated without undoDir so
     // `backupIfExists` never ran at all — overwrites were unconditional.
     const undoDir = path.join(app.getPath('userData'), 'undo-trash');
-    embeddedServer = (await createServer({
+    embeddedServer = await createServer({
       dbPath,
       logger: false,
       logDir,
       undoDir,
       enableDocs: false,
-    })) as EmbeddedFastify;
+    });
     await embeddedServer.listen({ port: 7432, host: '127.0.0.1' });
     const token = embeddedServer.repos.settings.get('auth_token');
     if (!token) {
@@ -201,6 +201,13 @@ function createWindow(): void {
 
   // Connect service manager to window for WebSocket notifications
   serviceManager.setMainWindow(mainWindow);
+  // FUNC-S-58/59: give the ServiceManager WS a real consumer — drive the tray
+  // icon + status line from sync activity instead of dead-ending the events.
+  serviceManager.setActivityListener((status) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      trayManager.updateStatus(status, mainWindow);
+    }
+  });
   serviceManager.connectWebSocket();
 
   // Tray icon
@@ -244,17 +251,54 @@ function createWindow(): void {
 // Deep links — must be set before app.whenReady()
 setupDeepLinks();
 
+/**
+ * FUNC-S-57: route a `syncvault://` URL into the renderer.
+ *
+ * `setupDeepLinks()` registers the protocol with the OS and
+ * `handleDeepLink()` parses the URL, but until now nothing dispatched the
+ * parsed result, so a deep link only focused the window. We now scan for a
+ * `syncvault://` entry, parse it, and forward `{action, params}` to the
+ * renderer over the whitelisted `deep-link:navigate` IPC channel. The
+ * renderer maps the action to a page navigation.
+ */
+function findDeepLinkArg(argv: readonly string[]): string | undefined {
+  return argv.find((a) => a.startsWith('syncvault://'));
+}
+
+function dispatchDeepLink(url: string): void {
+  const parsed = handleDeepLink(url);
+  if (!parsed) return;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
+    mainWindow.webContents.send('deep-link:navigate', {
+      action: parsed.action,
+      params: Object.fromEntries(parsed.params.entries()),
+    });
+  }
+}
+
+// macOS delivers deep links via the `open-url` event rather than argv.
+app.on('open-url', (event, url) => {
+  event.preventDefault();
+  dispatchDeepLink(url);
+});
+
 // Single instance lock
 const gotLock = app.requestSingleInstanceLock();
 
 if (!gotLock) {
   app.quit();
 } else {
-  app.on('second-instance', (_event, _argv) => {
+  app.on('second-instance', (_event, argv) => {
     if (mainWindow) {
       if (!mainWindow.isVisible()) mainWindow.show();
       mainWindow.focus();
     }
+    // FUNC-S-57: Windows delivers the deep-link URL as an argv entry to the
+    // already-running first instance. Parse it and route to the renderer.
+    const deepLink = findDeepLinkArg(argv);
+    if (deepLink) dispatchDeepLink(deepLink);
   });
 
   void app.whenReady().then(() => {
@@ -280,6 +324,16 @@ if (!gotLock) {
     // Open the window immediately — the splash screen is shown by inline HTML
     // and remains visible until the renderer's bootstrap() awaits service readiness.
     createWindow();
+
+    // FUNC-S-57: cold start — a deep link that launched the app arrives in
+    // process.argv. Wait for the renderer to finish loading (so the IPC
+    // listener is registered) before dispatching.
+    const coldStartLink = findDeepLinkArg(process.argv);
+    if (coldStartLink && mainWindow) {
+      mainWindow.webContents.once('did-finish-load', () => {
+        dispatchDeepLink(coldStartLink);
+      });
+    }
 
     app.on('activate', () => {
       // macOS: re-create window when dock icon is clicked

@@ -2,10 +2,22 @@
 // SyncVault — LocalFsAdapter (node:fs/promises)
 // ---------------------------------------------------------------------------
 
-import { readdir, readFile, writeFile, unlink, stat, mkdir, access } from 'node:fs/promises';
+import {
+  readdir,
+  readFile,
+  writeFile,
+  unlink,
+  stat,
+  mkdir,
+  access,
+  rename,
+  rm,
+} from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import type { FileSystemAdapter, FileEntry, FileStat } from './file-system-adapter.js';
 import { resolveSafePath } from '../models/file-path-policy.js';
+import { createConsoleLogger, type StructuredLogger } from '../logging/structured-logger.js';
 
 /**
  * FileSystemAdapter backed by the local file system via `node:fs/promises`.
@@ -23,7 +35,14 @@ import { resolveSafePath } from '../models/file-path-policy.js';
  * enforced even if the Zod schema layer is bypassed.
  */
 export class LocalFsAdapter implements FileSystemAdapter {
-  constructor(private readonly allowedRoots?: string[]) {}
+  private readonly logger: StructuredLogger;
+
+  constructor(
+    private readonly allowedRoots?: string[],
+    logger?: StructuredLogger,
+  ) {
+    this.logger = logger ?? createConsoleLogger('local-fs-adapter');
+  }
 
   /** Validate and canonicalise a path according to the path policy. */
   private checkPath(p: string): string {
@@ -52,16 +71,16 @@ export class LocalFsAdapter implements FileSystemAdapter {
       }
     }
 
-    // STABILITY-L3 (v0.2.3): surface the count via console.warn so a
-    // racy filesystem (e.g. a Dropbox folder during heavy write churn)
-    // becomes visible in logs instead of being completely invisible.
-    // Uses console.warn rather than a structured logger because
-    // LocalFsAdapter has no logger dependency injected today — future
-    // refactor can route it through StructuredLogger.
+    // STABILITY-L3 (v0.2.3): surface the count so a racy filesystem (e.g. a
+    // Dropbox folder during heavy write churn) becomes visible in logs
+    // instead of being completely invisible.
+    // CLEAN-01 (v0.5.x): routed through the injected StructuredLogger, the
+    // same interface the rest of core uses, instead of a raw console.warn.
     if (disappearedCount > 0) {
-      console.warn(
-        `[LocalFsAdapter] ${disappearedCount} entries disappeared between readdir and stat in ${safePath}`,
-      );
+      this.logger.warn('Entries disappeared between readdir and stat', {
+        path: safePath,
+        disappearedCount,
+      });
     }
 
     return results;
@@ -76,7 +95,19 @@ export class LocalFsAdapter implements FileSystemAdapter {
     const safePath = this.checkPath(filePath);
     const dir = dirname(safePath);
     await mkdir(dir, { recursive: true });
-    await writeFile(safePath, content);
+    // REL-10 / STABILITY-C2: atomic temp-file + rename, consistent with the
+    // SyncExecutor write path. A direct writeFile opens with O_TRUNC, so a
+    // crash mid-write leaves a truncated file at the real destination — a
+    // covert data-loss vector for a backup tool. Stage to a temp sibling, then
+    // rename into place (atomic per-file on POSIX and on same-volume NTFS).
+    const tmpPath = `${safePath}.svtmp-${randomBytes(6).toString('hex')}`;
+    try {
+      await writeFile(tmpPath, content);
+      await rename(tmpPath, safePath);
+    } catch (err) {
+      await rm(tmpPath, { force: true }).catch(() => undefined);
+      throw err;
+    }
   }
 
   async delete(filePath: string): Promise<void> {

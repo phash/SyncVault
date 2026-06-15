@@ -39,6 +39,20 @@ vi.mock('./service-state.js', () => ({
   waitForService: vi.fn().mockResolvedValue({ success: true }),
 }));
 
+// FUNC-S-60: app:openDocs now checks existsSync before claiming success.
+// Mock node:fs so tests control whether the manual "exists". Spread the real
+// module so all other fs exports keep working; only override existsSync (and
+// keep readFileSync, used by the dev-auth-token path).
+const mockExistsSync = vi.fn().mockReturnValue(true);
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    default: { ...(actual as { default?: object }).default, existsSync: mockExistsSync },
+    existsSync: mockExistsSync,
+  };
+});
+
 // ---------------------------------------------------------------------------
 // Shared fixtures
 // ---------------------------------------------------------------------------
@@ -199,6 +213,7 @@ describe('registerIpcHandlers', () => {
   describe('app:openDocs', () => {
     it('opens the manual via shell.openPath and returns success', async () => {
       const { app, shell } = await import('electron');
+      mockExistsSync.mockReturnValue(true);
       vi.mocked(app.getAppPath).mockReturnValue('C:/Program Files/SyncVault/resources/app.asar');
       vi.mocked(shell.openPath).mockResolvedValue('');
       const { registerIpcHandlers } = await import('./ipc-handlers.js');
@@ -219,6 +234,7 @@ describe('registerIpcHandlers', () => {
 
     it('returns { success: false, error } when shell.openPath fails', async () => {
       const { app, shell } = await import('electron');
+      mockExistsSync.mockReturnValue(true);
       vi.mocked(app.getAppPath).mockReturnValue('C:/Program Files/SyncVault/resources/app.asar');
       vi.mocked(shell.openPath).mockResolvedValue('No application associated with .html');
       const { registerIpcHandlers } = await import('./ipc-handlers.js');
@@ -231,6 +247,28 @@ describe('registerIpcHandlers', () => {
       };
       expect(result.success).toBe(false);
       expect(result.error).toContain('No application');
+    });
+
+    // FUNC-S-60: don't claim success (and don't even call openPath) when the
+    // manual file is missing — return a distinct code so the Help page can
+    // surface it.
+    it('returns { success: false, code: "not-found" } and skips openPath when the manual is missing', async () => {
+      const { app, shell } = await import('electron');
+      mockExistsSync.mockReturnValue(false);
+      vi.mocked(app.getAppPath).mockReturnValue('C:/Program Files/SyncVault/resources/app.asar');
+      vi.mocked(shell.openPath).mockClear();
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+      const result = (await (
+        await getHandler('app:openDocs')
+      )()) as {
+        success: boolean;
+        code?: string;
+        error?: string;
+      };
+      expect(result.success).toBe(false);
+      expect(result.code).toBe('not-found');
+      expect(vi.mocked(shell.openPath)).not.toHaveBeenCalled();
     });
   });
 

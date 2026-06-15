@@ -68,31 +68,41 @@ export class DiffCalculator {
   // ---------------------------------------------------------------------------
 
   /**
-   * Two files are considered identical when their sizes match and their
-   * mtimes are within a 1-second tolerance window.
+   * Decide whether two files are identical.
    *
-   * STABILITY-M3 (v0.2.3): cross-filesystem backups fell apart without
-   * this. NTFS has 100 ns mtime resolution, ext4 has nanoseconds, older
-   * filesystems round to the nearest second. Before v0.2.3 we did
+   * FUNC-H-01 (v0.5.x): when BOTH sides carry a content hash (produced by
+   * a `computeHash` scan) the hash is **authoritative** and short-circuits
+   * the metadata heuristic. This closes two gaps in the size+mtime-only
+   * comparison:
+   *   - a same-size, same-mtime in-place edit (the charter's worst case,
+   *     "reports success but didn't copy") is now detected as modified;
+   *   - a file whose mtime merely drifted across a cross-filesystem backup
+   *     (FAT32's 2 s rounding, REL-09) but whose bytes are provably
+   *     identical is no longer needlessly re-copied — and, in sync-two
+   *     newer-wins, no longer risks a spurious reverse-copy.
+   * Before FUNC-H-01 `computeHash` was effectively dead for diffing: the
+   * scanner spent the I/O to hash every file and the result was ignored.
+   *
+   * Metadata fallback (no hash on one/both sides):
+   * STABILITY-M3 (v0.2.3): cross-filesystem backups fell apart without a
+   * tolerance window. NTFS has 100 ns mtime resolution, ext4 nanoseconds,
+   * older filesystems round to the nearest second. Before v0.2.3 we did
    * `a.mtime === b.mtime` on ms-precision floats — any cross-FS backup
    * where one side rounded to the nearest second almost never matched
-   * exactly, so every run re-copied every file (massive throughput
-   * loss + the ENGINE-B1 reverse path fired on every sync-two run).
+   * exactly, so every run re-copied every file.
    *
-   * 1 s covers the common case of NTFS / ext4 → a filesystem with 1 s
-   * rounding precision. It does NOT fully cover FAT32 (2 s precision) —
-   * users syncing to FAT32 should set conflictStrategy to `source-wins`
-   * to avoid the occasional 2 s mtime mismatch re-copying files.
-   * Raising the tolerance to 2000 ms would require regenerating the
-   * existing diff-calculator test fixtures and the extra coverage is
-   * not worth the churn.
-   *
-   * A real edit almost always changes the file size too, which is
-   * caught by the `a.size === b.size` check — so the combination
-   * (tolerance window + size check) never false-positives an edit
-   * that makes any observable content change.
+   * The tolerance is kept at **1 s** on purpose: widening it would double
+   * the window in which a same-size in-place edit is silently treated as
+   * unchanged, which for a backup tool is worse than an occasional
+   * needless re-copy (priority #3: a silent miss beats a loud one). A real
+   * edit almost always changes the size too, caught by `a.size === b.size`.
+   * Users on coarse-mtime filesystems (FAT32) should enable `computeHash`,
+   * which takes the authoritative path above.
    */
   private isSameFile(a: FileInfo, b: FileInfo): boolean {
+    if (a.hash !== undefined && b.hash !== undefined) {
+      return a.hash === b.hash;
+    }
     const MTIME_TOLERANCE_MS = 1_000;
     return Math.abs(a.mtime - b.mtime) < MTIME_TOLERANCE_MS && a.size === b.size;
   }

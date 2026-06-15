@@ -81,7 +81,7 @@ export class LlamaCppLlmService implements LlmService {
     // Dynamic import keeps node-llama-cpp optional at the module level
     let llamaMod: { getLlama: () => Promise<unknown> };
     try {
-      llamaMod = (await import('node-llama-cpp')) as { getLlama: () => Promise<unknown> };
+      llamaMod = await import('node-llama-cpp');
     } catch {
       throw new Error(
         'Local LLM backend is not installed. Please select Anthropic or a custom provider.',

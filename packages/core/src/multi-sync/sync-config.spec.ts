@@ -134,7 +134,13 @@ describe('SyncConfigManager', () => {
     });
 
     it('should throw SyncConfigError for unsupported format version', () => {
-      const data = { formatVersion: 999, exportedAt: 0, machineFingerprint: '', machineName: '', jobs: [] };
+      const data = {
+        formatVersion: 999,
+        exportedAt: 0,
+        machineFingerprint: '',
+        machineName: '',
+        jobs: [],
+      };
       expect(() => manager.deserialize(JSON.stringify(data))).toThrow(SyncConfigError);
     });
 
@@ -209,6 +215,34 @@ describe('SyncConfigManager', () => {
       const result = manager.replacePathsWithVariables(path);
 
       expect(result).toBe(path);
+    });
+
+    // ── FUNC-M-06: prefix match must respect a path-segment boundary ─────────
+    it('does NOT substitute a sibling path that merely shares a prefix', () => {
+      // e.g. HOME = /home/bob ; a sibling /home/bobby must NOT be rewritten to
+      // "{HOME}by", which would corrupt to /home/aliceby on another machine.
+      const home = homedir();
+      const sibling = home + 'by'; // e.g. "/home/bobby" when home is "/home/bob"
+      const result = manager.replacePathsWithVariables(join(sibling, 'Docs'));
+
+      // The sibling must be left untouched (no {HOME} substitution).
+      expect(result).not.toContain('{HOME}');
+      // Normalised, the path is unchanged.
+      expect(result.replace(/\\/g, '/')).toBe(join(sibling, 'Docs').replace(/\\/g, '/'));
+    });
+
+    it('still substitutes the exact directory itself (boundary == end of string)', () => {
+      const home = homedir();
+      const result = manager.replacePathsWithVariables(home);
+      expect(result).toBe('{HOME}');
+    });
+
+    it('still substitutes a true child path of a variable', () => {
+      const home = homedir();
+      const result = manager.replacePathsWithVariables(join(home, 'child'));
+      expect(result).toContain('{HOME}');
+      // Must include the separator + child segment after the variable.
+      expect(result.replace(/\\/g, '/')).toBe('{HOME}/child');
     });
   });
 
@@ -287,11 +321,7 @@ describe('SyncConfigManager', () => {
     });
 
     it('should detect multiple conflicts', () => {
-      const portableJobs = [
-        { name: 'Job A' },
-        { name: 'Job B' },
-        { name: 'Job C' },
-      ] as never[];
+      const portableJobs = [{ name: 'Job A' }, { name: 'Job B' }, { name: 'Job C' }] as never[];
       const existingJobs = [
         makeJob({ id: 'a', name: 'Job A' }),
         makeJob({ id: 'c', name: 'Job C' }),

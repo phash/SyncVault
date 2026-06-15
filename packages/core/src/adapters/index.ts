@@ -8,9 +8,10 @@ export type { FileSystemAdapter, FileEntry, FileStat } from './file-system-adapt
 // Cheap always-loaded adapter
 export { LocalFsAdapter } from './local-fs-adapter.js';
 
-// Error classes + logger interface — used in catch blocks and callers across the codebase
-export { HostKeyUnknownError, HostKeyChangedError } from './sftp-adapter.js';
-export type { StructuredLogger } from './sftp-adapter.js';
+// Error classes — re-exported from the dependency-free host-key-errors module
+// (START-01) so importing this barrel does NOT eager-load sftp-adapter → ssh2.
+export { HostKeyUnknownError, HostKeyChangedError } from './host-key-errors.js';
+export type { StructuredLogger } from '../logging/structured-logger.js';
 
 // Config types only — no runtime import cost
 export type { S3AdapterConfig } from './s3-adapter.js';
@@ -19,8 +20,9 @@ export type { FtpConfig } from './ftp-adapter.js';
 export type { OneDriveAdapterConfig } from './onedrive-adapter.js';
 
 import type { KnownHostsRepository } from '../db/repositories/known-hosts-repository.js';
-import type { StructuredLogger } from './sftp-adapter.js';
+import type { StructuredLogger } from '../logging/structured-logger.js';
 import type { FileSystemAdapter } from './file-system-adapter.js';
+import { AdapterConfigError } from '../models/errors.js';
 
 export type AdapterType = 's3' | 'sftp' | 'ftp' | 'onedrive';
 
@@ -51,7 +53,9 @@ export async function createAdapter(
     case 'sftp': {
       const { SftpAdapter } = await import('./sftp-adapter.js');
       if (!options.knownHosts) {
-        throw new Error('createAdapter("sftp") requires options.knownHosts (SEC-H1)');
+        throw new AdapterConfigError('createAdapter("sftp") requires options.knownHosts (SEC-H1)', {
+          adapter: 'sftp',
+        });
       }
       return new SftpAdapter(config as never, options.knownHosts, options.logger);
     }

@@ -551,6 +551,14 @@
   text-align: right;
 }
 
+/* UI-08: monospace path cell — hoisted out of repeated inline styles in
+   PhotoSyncPage's moves/duplicates/noExif tables. */
+.sv-table__td--path {
+  font-family: var(--sv-font-mono);
+  font-size: var(--sv-font-size-sm);
+  word-break: break-all;
+}
+
 .sv-table__row {
   transition: background var(--sv-duration-fast) var(--sv-ease-standard);
 }

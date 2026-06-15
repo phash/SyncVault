@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
@@ -240,5 +240,95 @@ describe('LogsPage', () => {
     await user.click(screen.getByRole('button', { name: 'Als CSV exportieren' }));
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     expect(revokeObjectURL).toHaveBeenCalledTimes(1);
+  });
+
+  // -------------------------------------------------------------------------
+  // FUNC-S-50 — filter/WS refetch race: a slow earlier fetch must not
+  // overwrite the newer filtered result.
+  // -------------------------------------------------------------------------
+
+  it('does not let a slow earlier runs-fetch clobber a newer one (FUNC-S-50)', async () => {
+    const oldRun = {
+      ...sampleRuns[0],
+      id: 'run-old',
+      jobId: 'job-1',
+      status: 'error' as const,
+    };
+    const newRun = {
+      ...sampleRuns[0],
+      id: 'run-new',
+      jobId: 'job-1',
+      status: 'success' as const,
+    };
+
+    // Minimal WebSocket mock so we can emit `job:finished`, which is one of
+    // the two effects (filter effect + WS effect) that both call loadData and
+    // can therefore race. Emitting two events back-to-back puts two runs
+    // fetches in flight concurrently.
+    const wsListeners: Record<string, Array<(e?: unknown) => void>> = {};
+    const mockWs = {
+      addEventListener: (type: string, fn: (e?: unknown) => void) => {
+        (wsListeners[type] ??= []).push(fn);
+      },
+      close: vi.fn(),
+      readyState: 1,
+    };
+    vi.stubGlobal(
+      'WebSocket',
+      vi.fn(function MockWebSocket(this: object) {
+        Object.assign(this, mockWs);
+      }),
+    );
+    const emitWs = (data: unknown): void => {
+      for (const fn of wsListeners['message'] ?? []) fn({ data: JSON.stringify(data) });
+    };
+
+    // Hand out runs-fetch resolvers so the test controls resolution order.
+    const runsResolvers: Array<(runs: unknown[]) => void> = [];
+    let runsCall = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/api/jobs')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(sampleJobs),
+          });
+        }
+        const idx = runsCall++;
+        return new Promise((resolve) => {
+          runsResolvers[idx] = (runs: unknown[]) =>
+            resolve({ ok: true, status: 200, json: () => Promise.resolve(runs) });
+        });
+      }),
+    );
+
+    render(<LogsPage />, { wrapper: Wrapper });
+
+    // Resolve the initial load (fetch #0) so the table renders.
+    await waitFor(() => expect(runsResolvers[0]).toBeDefined());
+    runsResolvers[0]!([oldRun]);
+    await screen.findByRole('table');
+
+    // Fire two WS job:finished events back-to-back → two concurrent loadData
+    // calls (fetch #1 then fetch #2).
+    emitWs({ type: 'job:finished', payload: { runId: 'r1', jobId: 'job-1', status: 'success' } });
+    await waitFor(() => expect(runsResolvers[1]).toBeDefined());
+    emitWs({ type: 'job:finished', payload: { runId: 'r2', jobId: 'job-1', status: 'success' } });
+    await waitFor(() => expect(runsResolvers[2]).toBeDefined());
+
+    // Resolve the NEWER fetch (#2) first, then the STALE one (#1) last. The
+    // guard must drop the stale result so run-new survives.
+    runsResolvers[2]!([newRun]);
+    runsResolvers[1]!([oldRun]);
+
+    await screen.findByRole('table');
+    await waitFor(() => {
+      expect(screen.queryByText('run-old')).not.toBeInTheDocument();
+    });
+    const row = screen.getByRole('row', { name: /Daily Backup/ });
+    fireEvent.click(row);
+    expect(screen.getByText('run-new')).toBeInTheDocument();
   });
 });

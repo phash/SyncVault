@@ -142,6 +142,15 @@ const V7_MIGRATIONS: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_undo_expires ON undo_items(expires_at)`,
 ];
 
+const V8_MIGRATIONS: string[] = [
+  // DB-01 (v0.5.x): findLatestByJobIdAndStatus filters (job_id, status) and
+  // orders by started_at DESC. idx_runs_job_started covers job_id + order but
+  // applies `status` as a row-by-row residual filter — O(runs-per-job) on the
+  // hot resume/scheduler path for a job with thousands of historical runs.
+  // This composite serves the filter AND the order from one index seek.
+  `CREATE INDEX IF NOT EXISTS idx_runs_job_status_started ON runs(job_id, status, started_at DESC)`,
+];
+
 function runMigrations(db: Database.Database): void {
   db.transaction(() => {
     // Create schema_version tracking table
@@ -214,6 +223,15 @@ function runMigrations(db: Database.Database): void {
         db.exec(sql);
       }
       db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(7);
+    }
+
+    // Version 8: composite (job_id, status, started_at) index for
+    // findLatestByJobIdAndStatus (DB-01)
+    if (currentVersion < 8) {
+      for (const sql of V8_MIGRATIONS) {
+        db.exec(sql);
+      }
+      db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(8);
     }
   })();
 }

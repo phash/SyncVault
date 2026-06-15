@@ -17,7 +17,10 @@ export function computeLayout(nodes: Node[], edges: Edge[]): Node[] {
     g.setEdge(edge.source, edge.target);
   }
 
-  Dagre.layout(g);
+  // @dagrejs/dagre 3 types the chained graph builder as Graph<any,any,any>,
+  // but Dagre.layout expects the default-labelled Graph. The runtime graph is
+  // exactly that — assert the concrete parameter type the API declares.
+  Dagre.layout(g as Parameters<typeof Dagre.layout>[0]);
 
   return nodes.map((node) => {
     const pos = g.node(node.id) as { x?: number; y?: number } | undefined;

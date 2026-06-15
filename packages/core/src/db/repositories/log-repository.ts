@@ -10,6 +10,14 @@ interface LogRow {
   timestamp: number;
 }
 
+/**
+ * DB-03 (v0.5.x): hard ceiling for the "all logs" (no limit/offset) branch so
+ * a run with tens of thousands of per-file log rows cannot block the event
+ * loop or materialise a multi-MB array in one synchronous `.all()`. The API
+ * layer paginates with explicit limit/offset; this is purely a backstop.
+ */
+const UNPAGINATED_SAFETY_CAP = 1000;
+
 function rowToLogEntry(row: LogRow): LogEntry {
   return {
     id: row.id,
@@ -35,9 +43,10 @@ export class LogRepository {
    */
   findByRunId(runId: string, options?: { limit?: number; offset?: number }): LogEntry[] {
     if (options?.limit === undefined && options?.offset === undefined) {
+      // DB-03: bounded backstop even on the "all logs" path.
       const rows = this.db
-        .prepare('SELECT * FROM logs WHERE run_id = ? ORDER BY timestamp ASC, id ASC')
-        .all(runId) as LogRow[];
+        .prepare('SELECT * FROM logs WHERE run_id = ? ORDER BY timestamp ASC, id ASC LIMIT ?')
+        .all(runId, UNPAGINATED_SAFETY_CAP) as LogRow[];
       return rows.map(rowToLogEntry);
     }
 

@@ -2,7 +2,7 @@
 // SyncVault — Logs Page (Redesigned)
 // ---------------------------------------------------------------------------
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Job, Run } from '@syncvault/core';
 import { RunStatus } from '@syncvault/core';
@@ -11,8 +11,14 @@ import { useWebSocket } from '../hooks/useWebSocket.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
 import { RunLogModal } from '../components/RunLogModal.js';
+// UI-03: shared singleton formatters.
+import { formatBytes, formatDate } from '../utils/format.js';
 
 const PAGE_SIZE = 20;
+// Backend GET /api/runs only supports limit/offset (clamped to
+// MAX_PAGE_LIMIT = 200). Date/status/job filters are therefore applied
+// client-side over this window — see FETCH_LIMIT + the "latest N" notice.
+const FETCH_LIMIT = 200;
 
 function statusIcon(status: RunStatus): string {
   switch (status) {
@@ -75,22 +81,6 @@ function statusColorClass(status: RunStatus): string {
   }
 }
 
-function formatDate(ts: number | null): string {
-  if (!ts) return '\u2014';
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(new Date(ts));
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes === 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(1024));
-  const val = bytes / Math.pow(1024, i);
-  return `${val.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
-}
-
 export function LogsPage(): React.JSX.Element {
   const { t } = useTranslation();
   const api = useServiceApi();
@@ -100,6 +90,10 @@ export function LogsPage(): React.JSX.Element {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // FUNC-S-56: true when the unfiltered fetch hit the FETCH_LIMIT cap, so the
+  // client-side filters could be excluding older runs that fell off the
+  // window. We surface a notice rather than silently lying about completeness.
+  const [truncated, setTruncated] = useState(false);
 
   const [filterJobId, setFilterJobId] = useState<string>('');
   const [filterStatus, setFilterStatus] = useState<string>('');
@@ -111,17 +105,31 @@ export function LogsPage(): React.JSX.Element {
   const [logModalRunId, setLogModalRunId] = useState<string | null>(null);
   const [logModalJobName, setLogModalJobName] = useState('');
 
+  // FUNC-S-50: monotonic fetch id. Every loadData() captures the id it was
+  // started with; if a newer load has begun by the time this one resolves,
+  // its results are stale and must NOT overwrite the newer ones. Both the
+  // filter effect and the WebSocket effect trigger loadData(), so without
+  // this guard a slow earlier fetch can clobber newer filtered results.
+  const fetchIdRef = useRef(0);
+
   const loadData = useCallback(async () => {
+    const fetchId = ++fetchIdRef.current;
     setLoading(true);
     setError(null);
     try {
       const [fetchedJobs, fetchedRuns] = await Promise.all([
         api.fetchJobs(),
-        api.fetchRuns({ limit: 200 }),
+        api.fetchRuns({ limit: FETCH_LIMIT }),
       ]);
+
+      // Bail if a newer load superseded this one while we were awaiting.
+      if (fetchId !== fetchIdRef.current) return;
+
       setJobs(fetchedJobs);
+      setTruncated(fetchedRuns.length >= FETCH_LIMIT);
 
       // Client-side filtering — backend only supports limit/offset query params
+      // (see FETCH_LIMIT). The "latest N" notice below makes the bound explicit.
       let filtered = fetchedRuns;
       if (filterJobId) {
         filtered = filtered.filter((r) => r.jobId === filterJobId);
@@ -141,9 +149,10 @@ export function LogsPage(): React.JSX.Element {
       setRuns(filtered);
       setPage(0);
     } catch {
+      if (fetchId !== fetchIdRef.current) return;
       setError(t('common.serviceUnavailable'));
     } finally {
-      setLoading(false);
+      if (fetchId === fetchIdRef.current) setLoading(false);
     }
   }, [api, t, filterJobId, filterStatus, filterFrom, filterTo]);
 
@@ -345,6 +354,21 @@ export function LogsPage(): React.JSX.Element {
           </button>
         </div>
       </div>
+
+      {/* FUNC-S-56: explicit notice when filters run over a bounded window.
+          Shown only when the fetch was truncated AND a filter is active, so
+          the user knows older runs may be excluded (the backend GET /api/runs
+          has no server-side date/status filter — see FETCH_LIMIT). */}
+      {truncated && (filterJobId || filterStatus || filterFrom || filterTo) && (
+        <div
+          className="sv-status-message sv-status-message--warning"
+          role="status"
+          data-testid="logs-latest-notice"
+          style={{ marginBottom: 'var(--sv-space-3)' }}
+        >
+          <span aria-hidden="true">⚠</span> {t('logs.latestNotice', { count: FETCH_LIMIT })}
+        </div>
+      )}
 
       {/* ── Run History Table ─────────────────────────────────── */}
       {runs.length === 0 ? (

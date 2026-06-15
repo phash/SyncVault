@@ -222,7 +222,8 @@
     "loading": "Chargement de l’historique…",
     "previous": "Précédent",
     "next": "Suivant",
-    "page": "Page {{current}} sur {{total}}"
+    "page": "Page {{current}} sur {{total}}",
+    "latestNotice": "Les filtres ne s’appliquent qu’aux {{count}} dernières exécutions. Les exécutions plus anciennes peuvent ne pas être incluses."
   },
   "runLog": {
     "title": "Journal d’exécution",
@@ -296,6 +297,7 @@
     "destination": "Destination",
     "legend": "Légende",
     "noFiles": "Aucun fichier trouvé.",
+    "showMore": "Afficher plus ({{shown}} sur {{total}})",
     "includeFile": "Inclure le fichier : {{name}}",
     "startSync": "Démarrer la synchronisation",
     "summary": "Copier : {{copy}} | Supprimer : {{delete}} | Ignorer : {{skip}} | Conflits : {{conflicts}} | Exclus : {{excluded}}",
@@ -314,6 +316,7 @@
     "fileName": "Nom du fichier",
     "originalPath": "Chemin d’origine",
     "backupTime": "Heure de sauvegarde",
+    "expiresAt": "Expire le",
     "size": "Taille",
     "action": "Action",
     "actions": "Actions",
@@ -324,6 +327,7 @@
     "restoreSelected": "Restaurer la sélection",
     "restoreSuccess": "Fichier restauré avec succès.",
     "batchRestoreSuccess": "{{count}} fichiers restaurés avec succès.",
+    "partialRestoreResult": "{{restored}} restaurés, {{failed}} échoués.",
     "restoreError": "Erreur lors de la restauration du fichier.",
     "selectAll": "Tout sélectionner",
     "selectItem": "Sélectionner {{name}}",
@@ -405,6 +409,7 @@
     "formSection": "Paramètres d’analyse",
     "scanSettings": "Paramètres d’analyse",
     "totalFiles": "fichiers au total",
+    "showMore": "Afficher plus ({{shown}} sur {{total}})",
     "sourceDir": "Répertoire source",
     "sourceDirPlaceholder": "ex. C:\\Users\\Vous\\Pictures",
     "sourceDirHint": "Chemin absolu vers le dossier contenant vos photos.",

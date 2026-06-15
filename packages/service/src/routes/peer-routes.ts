@@ -18,6 +18,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { SERVICE_VERSION } from '../index.js';
 import { redactJobListSecrets } from '../redact-job.js';
+import { SERVICE_PORT } from '../constants.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -121,7 +122,7 @@ export default function peerRoutes(app: FastifyInstance): void {
       id: randomUUID(),
       name: body.name.trim(),
       host: body.host.trim(),
-      port: body.port ?? 7432,
+      port: body.port ?? SERVICE_PORT,
       ...(body.relayUrl ? { relayUrl: body.relayUrl } : {}),
       addedAt: Date.now(),
       lastSeen: null,

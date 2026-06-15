@@ -11,6 +11,12 @@ import type { TabItem } from '../components/ui/Tabs.js';
 
 type ResultTab = 'moves' | 'duplicates' | 'noExif';
 
+// UI-08: cap the number of rows rendered at once per result table. A photo
+// scan can return thousands of moves; rendering them all up-front blocks the
+// first paint. We reveal incrementally (consistent with the CompareView /
+// Undo windowing) rather than adding a virtualization dependency.
+const ROW_WINDOW_SIZE = 100;
+
 export function PhotoSyncPage(): React.JSX.Element {
   const { t } = useTranslation();
   const api = useServiceApi();
@@ -22,6 +28,8 @@ export function PhotoSyncPage(): React.JSX.Element {
   const [error, setError] = useState<string | null>(null);
   const [plan, setPlan] = useState<OrganizePlan | null>(null);
   const [activeTab, setActiveTab] = useState<ResultTab>('moves');
+  // UI-08: per-view row cap. Reset when the tab changes or a new scan runs.
+  const [visibleRows, setVisibleRows] = useState(ROW_WINDOW_SIZE);
 
   // FS2 (audit v0.4.2): execute state — separate from scan state so the user
   // sees per-step progress and can re-scan after applying.
@@ -72,6 +80,7 @@ export function PhotoSyncPage(): React.JSX.Element {
       );
       setPlan(result);
       setActiveTab('moves');
+      setVisibleRows(ROW_WINDOW_SIZE);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -342,7 +351,10 @@ export function PhotoSyncPage(): React.JSX.Element {
           <Tabs
             tabs={resultTabs}
             activeTab={activeTab}
-            onTabChange={(key) => setActiveTab(key as ResultTab)}
+            onTabChange={(key) => {
+              setActiveTab(key as ResultTab);
+              setVisibleRows(ROW_WINDOW_SIZE);
+            }}
           >
             {/* Moves */}
             {activeTab === 'moves' && (
@@ -359,32 +371,29 @@ export function PhotoSyncPage(): React.JSX.Element {
                         </tr>
                       </thead>
                       <tbody>
-                        {plan.moves.map((m, i) => (
+                        {plan.moves.slice(0, visibleRows).map((m, i) => (
                           <tr key={i} className="sv-table__row">
-                            <td
-                              className="sv-table__td"
-                              style={{
-                                fontFamily: 'var(--sv-font-mono)',
-                                fontSize: 'var(--sv-font-size-sm)',
-                                wordBreak: 'break-all',
-                              }}
-                            >
-                              {m.from}
-                            </td>
-                            <td
-                              className="sv-table__td"
-                              style={{
-                                fontFamily: 'var(--sv-font-mono)',
-                                fontSize: 'var(--sv-font-size-sm)',
-                                wordBreak: 'break-all',
-                              }}
-                            >
-                              {m.to}
-                            </td>
+                            <td className="sv-table__td sv-table__td--path">{m.from}</td>
+                            <td className="sv-table__td sv-table__td--path">{m.to}</td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
+                    {plan.moves.length > visibleRows && (
+                      <div className="sv-btn-group" style={{ marginTop: 'var(--sv-space-2)' }}>
+                        <button
+                          type="button"
+                          className="sv-btn sv-btn--ghost sv-btn--sm"
+                          onClick={() => setVisibleRows((c) => c + ROW_WINDOW_SIZE)}
+                          data-testid="photo-show-more"
+                        >
+                          {t('photoSync.showMore', {
+                            shown: Math.min(visibleRows, plan.moves.length),
+                            total: plan.moves.length,
+                          })}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -405,32 +414,29 @@ export function PhotoSyncPage(): React.JSX.Element {
                         </tr>
                       </thead>
                       <tbody>
-                        {plan.duplicates.map((d, i) => (
+                        {plan.duplicates.slice(0, visibleRows).map((d, i) => (
                           <tr key={i} className="sv-table__row">
-                            <td
-                              className="sv-table__td"
-                              style={{
-                                fontFamily: 'var(--sv-font-mono)',
-                                fontSize: 'var(--sv-font-size-sm)',
-                                wordBreak: 'break-all',
-                              }}
-                            >
-                              {d.file}
-                            </td>
-                            <td
-                              className="sv-table__td"
-                              style={{
-                                fontFamily: 'var(--sv-font-mono)',
-                                fontSize: 'var(--sv-font-size-sm)',
-                                wordBreak: 'break-all',
-                              }}
-                            >
-                              {d.existingFile}
-                            </td>
+                            <td className="sv-table__td sv-table__td--path">{d.file}</td>
+                            <td className="sv-table__td sv-table__td--path">{d.existingFile}</td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
+                    {plan.duplicates.length > visibleRows && (
+                      <div className="sv-btn-group" style={{ marginTop: 'var(--sv-space-2)' }}>
+                        <button
+                          type="button"
+                          className="sv-btn sv-btn--ghost sv-btn--sm"
+                          onClick={() => setVisibleRows((c) => c + ROW_WINDOW_SIZE)}
+                          data-testid="photo-show-more"
+                        >
+                          {t('photoSync.showMore', {
+                            shown: Math.min(visibleRows, plan.duplicates.length),
+                            total: plan.duplicates.length,
+                          })}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -450,22 +456,28 @@ export function PhotoSyncPage(): React.JSX.Element {
                         </tr>
                       </thead>
                       <tbody>
-                        {plan.noExif.map((f, i) => (
+                        {plan.noExif.slice(0, visibleRows).map((f, i) => (
                           <tr key={i} className="sv-table__row">
-                            <td
-                              className="sv-table__td"
-                              style={{
-                                fontFamily: 'var(--sv-font-mono)',
-                                fontSize: 'var(--sv-font-size-sm)',
-                                wordBreak: 'break-all',
-                              }}
-                            >
-                              {f}
-                            </td>
+                            <td className="sv-table__td sv-table__td--path">{f}</td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
+                    {plan.noExif.length > visibleRows && (
+                      <div className="sv-btn-group" style={{ marginTop: 'var(--sv-space-2)' }}>
+                        <button
+                          type="button"
+                          className="sv-btn sv-btn--ghost sv-btn--sm"
+                          onClick={() => setVisibleRows((c) => c + ROW_WINDOW_SIZE)}
+                          data-testid="photo-show-more"
+                        >
+                          {t('photoSync.showMore', {
+                            shown: Math.min(visibleRows, plan.noExif.length),
+                            total: plan.noExif.length,
+                          })}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

@@ -32,6 +32,19 @@ export class InvalidPathError extends SyncVaultError {
 }
 
 /**
+ * Thrown when an adapter is constructed with missing or invalid configuration
+ * — e.g. an SFTP adapter created without a `KnownHostsRepository` (SEC-H1).
+ * A discriminable domain error so callers can `instanceof`-branch at the
+ * boundary instead of matching on a bare `Error` message.
+ */
+export class AdapterConfigError extends SyncVaultError {
+  constructor(message: string, context?: Record<string, unknown>) {
+    super(message, 'ADAPTER_CONFIG_ERROR', context);
+    this.name = 'AdapterConfigError';
+  }
+}
+
+/**
  * Thrown when a job with the given ID cannot be found in the database.
  */
 export class JobNotFoundError extends SyncVaultError {
@@ -63,9 +76,7 @@ export class FtpConnectionError extends SyncVaultError {
 export class SyncAbortedError extends SyncVaultError {
   constructor(runId: string, reason?: string) {
     super(
-      reason
-        ? `Sync run "${runId}" aborted: ${reason}`
-        : `Sync run "${runId}" aborted`,
+      reason ? `Sync run "${runId}" aborted: ${reason}` : `Sync run "${runId}" aborted`,
       'SYNC_ABORTED',
       { runId },
     );
@@ -95,9 +106,7 @@ export class DatabaseError extends SyncVaultError {
 export class VSSError extends SyncVaultError {
   constructor(operation: string, reason?: string) {
     super(
-      reason
-        ? `VSS error during ${operation}: ${reason}`
-        : `VSS error during ${operation}`,
+      reason ? `VSS error during ${operation}: ${reason}` : `VSS error during ${operation}`,
       'VSS_ERROR',
       { operation },
     );
@@ -127,9 +136,7 @@ export class PhotoSyncError extends SyncVaultError {
 export class EmailError extends SyncVaultError {
   constructor(operation: string, reason?: string) {
     super(
-      reason
-        ? `Email error during ${operation}: ${reason}`
-        : `Email error during ${operation}`,
+      reason ? `Email error during ${operation}: ${reason}` : `Email error during ${operation}`,
       'EMAIL_ERROR',
       { operation },
     );

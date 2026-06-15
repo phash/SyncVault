@@ -11,6 +11,15 @@ import type { SyncPlan } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
+// UI-03: shared singleton byte formatter.
+import { formatBytes } from '../utils/format.js';
+
+// UI-07: cap the number of tree rows rendered at once. A real backup plan can
+// list tens of thousands of files; rendering them all (plus rebuilding the
+// flattened list on every expand) froze the UI for seconds. We window the
+// flattened list with an incremental "show more" instead of pulling in a
+// virtualization dependency, consistent with the UndoPage pagination approach.
+const TREE_WINDOW_SIZE = 200;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -61,14 +70,6 @@ const STATUS_ICONS: Record<FileStatus, string> = {
   unchanged: ' ',
   conflict: '!',
 };
-
-function formatBytes(bytes: number): string {
-  if (bytes === 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB'];
-  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
-  const unit = units[i] ?? 'B';
-  return `${(bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)} ${unit}`;
-}
 
 /** Build a tree from a flat list of actions with their statuses. */
 export function buildTree(
@@ -233,7 +234,12 @@ function FileTreePanel({
   const { t } = useTranslation();
   const flatNodes = useMemo(() => flattenTree(tree), [tree]);
   const [focusedIndex, setFocusedIndex] = useState(-1);
+  // UI-07: window the flattened list — render at most `visibleCount` rows.
+  const [visibleCount, setVisibleCount] = useState(TREE_WINDOW_SIZE);
   const treeRef = useRef<HTMLUListElement>(null);
+
+  const visibleNodes = useMemo(() => flatNodes.slice(0, visibleCount), [flatNodes, visibleCount]);
+  const hasMore = flatNodes.length > visibleNodes.length;
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -242,7 +248,7 @@ function FileTreePanel({
       switch (e.key) {
         case 'ArrowDown':
           e.preventDefault();
-          nextIndex = Math.min(focusedIndex + 1, flatNodes.length - 1);
+          nextIndex = Math.min(focusedIndex + 1, visibleNodes.length - 1);
           break;
         case 'ArrowUp':
           e.preventDefault();
@@ -250,7 +256,7 @@ function FileTreePanel({
           break;
         case 'ArrowRight': {
           e.preventDefault();
-          const currentNode = flatNodes[focusedIndex];
+          const currentNode = visibleNodes[focusedIndex];
           if (currentNode?.isDirectory && !currentNode.expanded) {
             onToggleExpand(currentNode.path);
           }
@@ -258,7 +264,7 @@ function FileTreePanel({
         }
         case 'ArrowLeft': {
           e.preventDefault();
-          const currentNode = flatNodes[focusedIndex];
+          const currentNode = visibleNodes[focusedIndex];
           if (currentNode?.isDirectory && currentNode.expanded) {
             onToggleExpand(currentNode.path);
           }
@@ -266,7 +272,7 @@ function FileTreePanel({
         }
         case ' ': {
           e.preventDefault();
-          const currentNodeSpace = flatNodes[focusedIndex];
+          const currentNodeSpace = visibleNodes[focusedIndex];
           if (currentNodeSpace && !currentNodeSpace.isDirectory) {
             onToggleExclude(currentNodeSpace.path);
           }
@@ -278,7 +284,7 @@ function FileTreePanel({
           break;
         case 'End':
           e.preventDefault();
-          nextIndex = flatNodes.length - 1;
+          nextIndex = visibleNodes.length - 1;
           break;
         default:
           return;
@@ -286,7 +292,7 @@ function FileTreePanel({
 
       setFocusedIndex(nextIndex);
     },
-    [flatNodes, focusedIndex, onToggleExclude, onToggleExpand],
+    [visibleNodes, focusedIndex, onToggleExclude, onToggleExpand],
   );
 
   return (
@@ -304,7 +310,7 @@ function FileTreePanel({
           }}
           style={{ listStyle: 'none', margin: 0, padding: 0 }}
         >
-          {flatNodes.map((node, index) => {
+          {visibleNodes.map((node, index) => {
             const isExcluded = excluded.has(node.path);
             const isFocused = index === focusedIndex;
             const statusClass = STATUS_CLASSES[node.status];
@@ -371,6 +377,23 @@ function FileTreePanel({
           {flatNodes.length === 0 && (
             <li role="treeitem" aria-selected={false} className="sv-file-panel__empty">
               {t('compareView.noFiles')}
+            </li>
+          )}
+          {/* UI-07: incremental reveal so a 10k-file plan doesn't render all
+              rows up-front (which froze the UI). */}
+          {hasMore && (
+            <li role="treeitem" aria-selected={false} className="sv-file-panel__more">
+              <button
+                type="button"
+                className="sv-btn sv-btn--ghost sv-btn--sm"
+                onClick={() => setVisibleCount((c) => c + TREE_WINDOW_SIZE)}
+                data-testid="tree-show-more"
+              >
+                {t('compareView.showMore', {
+                  shown: visibleNodes.length,
+                  total: flatNodes.length,
+                })}
+              </button>
             </li>
           )}
         </ul>
