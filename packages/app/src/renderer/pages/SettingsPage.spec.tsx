@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
@@ -553,6 +553,177 @@ describe('SettingsPage', () => {
       fireEvent.click(btn);
       expect(openExternalMock).toHaveBeenCalledTimes(1);
       expect(openExternalMock).toHaveBeenCalledWith('https://buymeacoffee.com/phash');
+    });
+  });
+
+  // ── Backup & Restore section ───────────────────────────────────────────
+  // The page talks to the service via the `useServiceApi` hook, which itself
+  // uses the global `fetch`. Matching the rest of this file, we stub `fetch`
+  // and route by URL + method:
+  //   GET  /api/backup → listBackups()  → BackupListItem[]
+  //   POST /api/backup → createBackup() → { backupDir, sizeBytes }
+  // The folder picker and restore go through the preload bridge
+  // (`window.syncvault.dialog.openDirectory` / `window.syncvault.backup.restore`).
+  describe('Backup & Restore section', () => {
+    interface BackupSetup {
+      backups?: Array<{
+        backupDir: string;
+        createdAt: string;
+        sizeBytes: number;
+        manifest: { appVersion: string; reason: string; schemaVersion: number } | null;
+      }>;
+      createResult?: { backupDir: string; sizeBytes: number };
+      openDirectory?: ReturnType<typeof vi.fn>;
+      restore?: ReturnType<typeof vi.fn>;
+    }
+
+    function setupBackupMocks(opts: BackupSetup = {}): {
+      fetchMock: ReturnType<typeof vi.fn>;
+      restoreMock: ReturnType<typeof vi.fn>;
+      openDirectoryMock: ReturnType<typeof vi.fn>;
+    } {
+      const backups = opts.backups ?? [];
+      const createResult = opts.createResult ?? { backupDir: '/x/manual-0.6.1', sizeBytes: 4096 };
+      const openDirectoryMock = opts.openDirectory ?? vi.fn().mockResolvedValue(null);
+      const restoreMock = opts.restore ?? vi.fn().mockResolvedValue({ success: true });
+
+      const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url.includes('/api/backup')) {
+          if (init?.method === 'POST') {
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              json: () => Promise.resolve(createResult),
+            });
+          }
+          // GET → list
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(backups),
+          });
+        }
+        // Everything else (settings, ollama status, …) → empty object
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      // Re-define window.syncvault to add the backup + dialog bridges the
+      // section depends on (the global beforeEach stub omits them).
+      Object.defineProperty(window, 'syncvault', {
+        value: {
+          service: { getStatus: vi.fn().mockResolvedValue('running') },
+          window: {
+            minimize: vi.fn(),
+            maximize: vi.fn(),
+            close: vi.fn(),
+            isMaximized: vi.fn().mockResolvedValue(false),
+          },
+          app: { getVersion: vi.fn().mockResolvedValue('9.9.9') },
+          shell: { openExternal: vi.fn().mockResolvedValue(undefined) },
+          dialog: { openDirectory: openDirectoryMock },
+          backup: { restore: restoreMock },
+          on: vi.fn(),
+          removeAllListeners: vi.fn(),
+        },
+        writable: true,
+        configurable: true,
+      });
+
+      return { fetchMock, restoreMock, openDirectoryMock };
+    }
+
+    async function renderBackupTab(opts: BackupSetup = {}): Promise<{
+      fetchMock: ReturnType<typeof vi.fn>;
+      restoreMock: ReturnType<typeof vi.fn>;
+      openDirectoryMock: ReturnType<typeof vi.fn>;
+    }> {
+      const mocks = setupBackupMocks(opts);
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Sicherung/i }));
+      // The section renders synchronously on tab switch; await its presence.
+      await screen.findByTestId('settings-backup-section');
+      return mocks;
+    }
+
+    const sampleBackup = {
+      backupDir: '/x/manual-0.6.1-2026-06-16T10-00-00',
+      createdAt: '2026-06-16T10:00:00.000Z',
+      sizeBytes: 4096,
+      manifest: { appVersion: '0.6.1', reason: 'manual', schemaVersion: 8 },
+    };
+
+    it('shows the empty state, section, and keyring note when there are no backups', async () => {
+      await renderBackupTab({ backups: [] });
+
+      expect(screen.getByTestId('settings-backup-section')).toBeInTheDocument();
+      // listBackups resolves [] → empty placeholder appears (async load).
+      expect(await screen.findByTestId('backup-empty')).toBeInTheDocument();
+      expect(screen.queryByTestId('backup-list')).not.toBeInTheDocument();
+      // The keyring caveat must always be visible.
+      expect(screen.getByTestId('backup-keyring-note')).toBeInTheDocument();
+    });
+
+    it('renders the backup list with a restore button per item', async () => {
+      await renderBackupTab({ backups: [sampleBackup] });
+
+      const list = await screen.findByTestId('backup-list');
+      expect(list).toBeInTheDocument();
+      const restoreButtons = screen.getAllByTestId('backup-restore-btn');
+      expect(restoreButtons.length).toBeGreaterThanOrEqual(1);
+      // No empty placeholder when at least one backup exists.
+      expect(screen.queryByTestId('backup-empty')).not.toBeInTheDocument();
+    });
+
+    it('creates a backup and shows the success message', async () => {
+      const { fetchMock, openDirectoryMock } = await renderBackupTab({
+        backups: [],
+        openDirectory: vi.fn().mockResolvedValue(null),
+        createResult: { backupDir: '/x/manual-0.6.1-new', sizeBytes: 4096 },
+      });
+
+      fireEvent.click(screen.getByTestId('backup-create-btn'));
+
+      // The folder picker is consulted (returns null → default dir server-side).
+      await vi.waitFor(() => {
+        expect(openDirectoryMock).toHaveBeenCalledTimes(1);
+      });
+
+      // createBackup() POSTs to /api/backup.
+      await vi.waitFor(() => {
+        const postCalls = fetchMock.mock.calls.filter(
+          (c) => (c[0] as string).includes('/api/backup') && c[1]?.method === 'POST',
+        );
+        expect(postCalls.length).toBe(1);
+      });
+
+      // The success message (settings.backup.created) eventually appears.
+      const msg = await screen.findByTestId('backup-msg');
+      expect(msg).toHaveTextContent(/Backup erstellt/i);
+    });
+
+    it('opens a confirm dialog on restore and invokes backup.restore on confirm', async () => {
+      const restoreMock = vi.fn().mockResolvedValue({ success: true });
+      await renderBackupTab({ backups: [sampleBackup], restore: restoreMock });
+
+      await screen.findByTestId('backup-list');
+      fireEvent.click(screen.getAllByTestId('backup-restore-btn')[0]!);
+
+      // The ConfirmDialog (role=alertdialog) appears with the confirm prompt.
+      const dialog = await screen.findByRole('alertdialog');
+      expect(dialog).toHaveTextContent(/Aktuelle Konfiguration durch dieses Backup ersetzen/i);
+
+      // Confirm → restore is invoked with the selected backupDir. The dialog
+      // confirm button shares its label with the per-item restore buttons, so
+      // scope the lookup to the dialog itself.
+      const confirmBtn = within(dialog).getByRole('button', { name: /Wiederherstellen/i });
+      fireEvent.click(confirmBtn);
+
+      await vi.waitFor(() => {
+        expect(restoreMock).toHaveBeenCalledTimes(1);
+      });
+      expect(restoreMock).toHaveBeenCalledWith(sampleBackup.backupDir);
     });
   });
 });
