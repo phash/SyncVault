@@ -4,7 +4,8 @@
 // ---------------------------------------------------------------------------
 
 import { EventEmitter } from 'node:events';
-import { stat } from 'node:fs/promises';
+import { stat, rm, rmdir } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import cron from 'node-cron';
 import { watch, type FSWatcher } from 'chokidar';
@@ -50,6 +51,47 @@ const PROGRESS_THROTTLE_MS = 100;
 // is bounded by the disk, not by serial syscall round-trips, while staying low
 // enough not to thrash the disk queue or exhaust file descriptors.
 const SYNC_FILE_CONCURRENCY = 4;
+
+// UNDO-RETENTION-1: how often the expired-undo sweep runs. The undo backups
+// carry a 30-day expiry; a 6h cadence keeps both the undo_items table and the
+// on-disk undo-trash bounded without adding meaningful load.
+const UNDO_CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+// REL-07: persisted paused-run state. The remaining plan holds RELATIVE paths,
+// so it is only safe to resume against the SAME roots that produced it. We
+// snapshot the resolved source/dest roots alongside the plan (versioned wrapper
+// for back-compat: a pre-REL-07 paused run stored the bare SyncPlan and has no
+// snapshot, so its check is skipped).
+interface PausedState {
+  __v: 2;
+  sourceRoot: string;
+  destRoot: string;
+  plan: SyncPlan;
+}
+
+function serializePausedState(plan: SyncPlan, sourceRoot: string, destRoot: string): string {
+  const state: PausedState = { __v: 2, sourceRoot, destRoot, plan };
+  return JSON.stringify(state);
+}
+
+function parsePausedState(raw: string): {
+  plan: SyncPlan;
+  sourceRoot?: string;
+  destRoot?: string;
+} {
+  const parsed = JSON.parse(raw) as unknown;
+  if (
+    parsed !== null &&
+    typeof parsed === 'object' &&
+    (parsed as { __v?: number }).__v === 2 &&
+    'plan' in parsed
+  ) {
+    const state = parsed as PausedState;
+    return { plan: state.plan, sourceRoot: state.sourceRoot, destRoot: state.destRoot };
+  }
+  // Legacy bare-SyncPlan format — no snapshot to compare against.
+  return { plan: parsed as SyncPlan };
+}
 
 /**
  * True if a filesystem node (file, directory, or the target of a symlink)
@@ -102,6 +144,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   private repos: Repositories;
   private stopped: boolean = false;
   private undoDir: string | undefined;
+  private undoCleanupTimer: NodeJS.Timeout | undefined;
 
   constructor(
     repos: Repositories,
@@ -245,7 +288,23 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       );
     }
 
-    const remainingPlan: SyncPlan = JSON.parse(pausedRun.remainingPlan) as SyncPlan;
+    const paused = parsePausedState(pausedRun.remainingPlan);
+    const remainingPlan: SyncPlan = paused.plan;
+
+    // REL-07: refuse to resume against a changed configuration. The remaining
+    // plan stores relative paths; if the job's source/destination was edited
+    // since the pause, replaying it would silently read/write the WRONG roots.
+    // Force a fresh run instead (409 via JobStateError).
+    if (paused.sourceRoot !== undefined && paused.destRoot !== undefined) {
+      const currentSourceRoot = job.source.type === 'local' ? job.source.path : '';
+      const currentDestRoot = job.destination.type === 'local' ? job.destination.path : '';
+      if (paused.sourceRoot !== currentSourceRoot || paused.destRoot !== currentDestRoot) {
+        throw new JobStateError(
+          `Job "${jobId}" configuration changed since it was paused — start a fresh run`,
+          JobStateErrorCode.ConfigChanged,
+        );
+      }
+    }
 
     // Mark run as running again
     this.repos.runs.updateStatus(pausedRun.id, RunStatus.Running);
@@ -309,10 +368,61 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     getFileLogger().info(`Workflow scheduler started with ${workflowsScheduled} workflow(s)`);
     this.app.log.info(`Workflow scheduler started with ${workflowsScheduled} workflow(s)`);
 
+    // UNDO-RETENTION-1: enforce the 30-day undo retention. Run once at startup,
+    // then periodically. `unref()` so this timer never keeps the event loop (or
+    // the e2e harness / before-quit path) alive on its own.
+    void this.sweepExpiredUndo();
+    this.undoCleanupTimer = setInterval(() => {
+      void this.sweepExpiredUndo();
+    }, UNDO_CLEANUP_INTERVAL_MS);
+    this.undoCleanupTimer.unref?.();
+
     this.emit('service:status', {
       running: true,
       activeJobs: this.getRunningJobs(),
     });
+  }
+
+  /**
+   * UNDO-RETENTION-1: delete expired undo rows AND their backup files. The
+   * 30-day expiry was previously written but never enforced — `deleteExpired`
+   * had no caller and nothing removed the on-disk undo-trash. Runs on a timer
+   * (see {@link start}). Best-effort and self-contained: a failure to unlink a
+   * single backup is logged and skipped, never throwing into the timer.
+   */
+  private async sweepExpiredUndo(): Promise<void> {
+    let backupPaths: string[];
+    try {
+      backupPaths = this.repos.undo.purgeExpired();
+    } catch (err) {
+      getFileLogger().warn('Undo retention sweep: DB purge failed', { err });
+      return;
+    }
+    if (backupPaths.length === 0) return;
+
+    const dirsToTry = new Set<string>();
+    let removed = 0;
+    for (const backupPath of backupPaths) {
+      try {
+        await rm(backupPath, { force: true });
+        dirsToTry.add(dirname(backupPath));
+        removed++;
+      } catch (err) {
+        getFileLogger().warn('Undo retention sweep: could not remove backup file', {
+          backupPath,
+          err,
+        });
+      }
+    }
+
+    // Best-effort: prune now-empty run directories under the undo-trash.
+    for (const dir of dirsToTry) {
+      await rmdir(dir).catch(() => undefined);
+    }
+
+    getFileLogger().info(
+      `Undo retention sweep: removed ${removed}/${backupPaths.length} expired backup file(s)`,
+    );
   }
 
   /**
@@ -477,6 +587,12 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     this.stopped = true;
     getFileLogger().info('Scheduler stopping');
     this.scheduler.stop();
+
+    // UNDO-RETENTION-1: stop the retention sweep timer.
+    if (this.undoCleanupTimer) {
+      clearInterval(this.undoCleanupTimer);
+      this.undoCleanupTimer = undefined;
+    }
 
     // Stop workflow cron tasks
     for (const tasks of this.workflowCronTasks.values()) {
@@ -760,6 +876,12 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         minSize: job.filters.minSize,
         maxSize: job.filters.maxSize,
         includeHidden: job.filters.includeHidden,
+        // FIND-2: when the job opts into integrity verification, hash every
+        // file during the scan so DiffCalculator can use the content hash as
+        // authoritative (FUNC-H-01). This catches an in-place edit that keeps
+        // the same byte size and mtime — the charter's worst case ("reports
+        // success but didn't copy"). Off by default (size+mtime heuristic).
+        computeHash: job.options.verifyIntegrity ?? false,
       };
 
       const sourceTree = await this.scanner.scan(sourceRoot, scanOptions);
@@ -799,6 +921,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         destTree,
         job.type,
         job.options.conflictStrategy,
+        // FIND-1: honour the user's deleteOrphans toggle for one-way sync.
+        job.options.deleteOrphans,
       );
 
       const totalFiles =
@@ -944,7 +1068,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
       // Handle pause
       if (result.paused && result.remainingPlan) {
-        this.repos.runs.markAsPaused(run.id, JSON.stringify(result.remainingPlan));
+        // REL-07: snapshot the resolved roots alongside the plan.
+        this.repos.runs.markAsPaused(
+          run.id,
+          serializePausedState(result.remainingPlan, sourceRoot, destRoot),
+        );
         this.repos.logs.create({
           runId: run.id,
           level: LogLevel.Info,
@@ -1237,7 +1365,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
       // Handle re-pause
       if (result.paused && result.remainingPlan) {
-        this.repos.runs.markAsPaused(run.id, JSON.stringify(result.remainingPlan));
+        // REL-07: snapshot the resolved roots alongside the plan.
+        this.repos.runs.markAsPaused(
+          run.id,
+          serializePausedState(result.remainingPlan, sourceRoot, destRoot),
+        );
         this.repos.logs.create({
           runId: run.id,
           level: LogLevel.Info,

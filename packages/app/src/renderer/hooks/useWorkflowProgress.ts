@@ -84,10 +84,17 @@ export function useWorkflowProgress(): UseWorkflowProgressReturn {
           if (!run) break;
           const step = run.steps.get(e.stepId);
           if (!step) break;
-          step.filesCopied = e.filesCopied;
-          step.filesTotal = e.filesTotal;
-          step.currentFile = e.currentFile;
+          // A2: clone the step instead of mutating it in place, so the previous
+          // state's Map (which shares step references after `new Map(...)`) is
+          // never retroactively mutated — keeps the update safe for any future
+          // per-step memoization.
           run.steps = new Map(run.steps);
+          run.steps.set(e.stepId, {
+            ...step,
+            filesCopied: e.filesCopied,
+            filesTotal: e.filesTotal,
+            currentFile: e.currentFile,
+          });
           next.set(e.runId, { ...run });
           break;
         }
@@ -98,9 +105,8 @@ export function useWorkflowProgress(): UseWorkflowProgressReturn {
           if (!run) break;
           const step = run.steps.get(e.stepId);
           if (!step) break;
-          step.status = e.status;
-          step.durationMs = e.durationMs;
           run.steps = new Map(run.steps);
+          run.steps.set(e.stepId, { ...step, status: e.status, durationMs: e.durationMs });
           next.set(e.runId, { ...run });
           break;
         }
@@ -111,13 +117,14 @@ export function useWorkflowProgress(): UseWorkflowProgressReturn {
           if (!run) break;
           const step = run.steps.get(e.stepId);
           if (!step) break;
-          if (step.logs.length < MAX_LOGS_PER_STEP) {
-            step.logs = [
-              ...step.logs,
-              { timestamp: e.timestamp, message: e.message, level: e.level },
-            ];
-          }
           run.steps = new Map(run.steps);
+          if (step.logs.length < MAX_LOGS_PER_STEP) {
+            // A2: clone the step (and its logs array) rather than mutating.
+            run.steps.set(e.stepId, {
+              ...step,
+              logs: [...step.logs, { timestamp: e.timestamp, message: e.message, level: e.level }],
+            });
+          }
           next.set(e.runId, { ...run });
           break;
         }

@@ -17,7 +17,20 @@ const UpdateEmailConfigSchema = z.object({
   smtp_port: z.number().int().min(1).max(65535),
   smtp_user: z.string().min(1),
   smtp_pass: z.string().min(1),
-  smtp_from: z.string().min(1),
+  // EMAIL-FROM-1: validate the From address at the boundary (it is handed to
+  // nodemailer at send time, where a malformed value would otherwise surface
+  // only on the next real job-completion email). Accept a bare address or the
+  // "Display Name <addr@host>" form.
+  smtp_from: z
+    .string()
+    .min(1)
+    .refine(
+      (v) => {
+        const addr = v.includes('<') ? (v.match(/<([^>]+)>/)?.[1] ?? '') : v;
+        return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(addr.trim());
+      },
+      { message: 'smtp_from must be a valid email address (optionally "Name <email>")' },
+    ),
   notification_email: z.string().email(),
   smtp_secure: z.boolean().optional(),
 });

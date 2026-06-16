@@ -10,6 +10,7 @@
 //   custom      — Any OpenAI-compatible endpoint
 // ---------------------------------------------------------------------------
 
+import type { Dispatcher } from 'undici';
 import { assertFetchOk } from './fetch-guard.js';
 
 export type AiProviderType = 'ollama' | 'anthropic' | 'openai' | 'mistral' | 'gemini' | 'custom';
@@ -133,13 +134,19 @@ export async function openAiCompatibleChat(
   apiKey: string,
   model: string,
   messages: AiChatMessage[],
+  dispatcher?: Dispatcher,
 ): Promise<string> {
   const chatMessages = [
     { role: 'system' as const, content: SYNCVAULT_SYSTEM_PROMPT },
     ...messages.filter((m) => m.role !== 'system'),
   ];
 
-  const res = await fetch(`${baseUrl}/chat/completions`, {
+  // SSRF-REBIND: for the custom provider the caller passes a `dispatcher`
+  // pinned (by url-safety.createPinnedDispatcher) to the addresses already
+  // validated as public, so the connection cannot be rebound to a private
+  // address between validation and connect. `dispatcher` is an undici-specific
+  // fetch option honoured by Node's global fetch at runtime.
+  const init: RequestInit & { dispatcher?: Dispatcher } = {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -149,7 +156,12 @@ export async function openAiCompatibleChat(
     // SEC-C3: block public→private redirect bypass; enforce request timeout
     redirect: 'error',
     signal: AbortSignal.timeout(10_000),
-  });
+  };
+  if (dispatcher) {
+    init.dispatcher = dispatcher;
+  }
+
+  const res = await fetch(`${baseUrl}/chat/completions`, init);
 
   await assertFetchOk(res, {
     readBody: true,
@@ -171,9 +183,16 @@ export async function testOpenAiCompatible(
   baseUrl: string,
   apiKey: string,
   model: string,
+  dispatcher?: Dispatcher,
 ): Promise<boolean> {
   try {
-    await openAiCompatibleChat(baseUrl, apiKey, model, [{ role: 'user', content: 'Say "ok"' }]);
+    await openAiCompatibleChat(
+      baseUrl,
+      apiKey,
+      model,
+      [{ role: 'user', content: 'Say "ok"' }],
+      dispatcher,
+    );
     return true;
   } catch {
     return false;

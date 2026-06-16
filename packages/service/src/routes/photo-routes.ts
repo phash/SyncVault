@@ -67,9 +67,11 @@ export default function photoRoutes(app: FastifyInstance): void {
       resolveSafePath(sourceDir, { allowedRoots });
       if (destDir) resolveSafePath(destDir, { allowedRoots });
     } catch (err) {
-      return reply.status(403).send({
-        error: err instanceof Error ? err.message : 'Path not allowed',
-      });
+      // PHOTO-PLAN-PATH-LEAK: the policy message embeds the attempted path;
+      // keep it server-side and return only a generic code, matching the
+      // /execute + scan branches in this file (CLEAN-05 envelope convention).
+      app.log.warn({ err }, 'Photo plan path rejected by policy');
+      return reply.status(403).send({ error: 'Path not allowed', code: 'PATH_POLICY' });
     }
 
     const organizer = new PhotoOrganizer();

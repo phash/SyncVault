@@ -115,6 +115,10 @@ export function DashboardPage(): React.JSX.Element {
 
   useEffect(() => {
     if (
+      // A1: refetch on job:started too, so the new run is in `runs` by the time
+      // job:progress renders the running-jobs card — otherwise the card resolves
+      // the job name to "Unbekannt" for the entire run.
+      lastEvent?.type === 'job:started' ||
       lastEvent?.type === 'job:finished' ||
       lastEvent?.type === 'job:skipped' ||
       lastEvent?.type === 'job:paused' ||

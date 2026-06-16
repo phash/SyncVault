@@ -49,8 +49,15 @@ function authPlugin(app: FastifyInstance): void {
     }
 
     const currentToken = repos.settings.get(AUTH_TOKEN_KEY);
+    // Defense-in-depth: if the token row is missing/empty (DB corruption, a
+    // manual wipe, a migration bug) the comparison below would otherwise pit
+    // two zero-length buffers against each other and timingSafeEqual would
+    // ACCEPT an empty bearer token. Fail closed instead of open.
+    if (!currentToken) {
+      return reply.status(503).send({ error: 'Service not ready' });
+    }
     const provided = Buffer.from(parts[1] ?? '', 'utf8');
-    const actual = Buffer.from(currentToken ?? '', 'utf8');
+    const actual = Buffer.from(currentToken, 'utf8');
     if (provided.length !== actual.length || !timingSafeEqual(provided, actual)) {
       return reply.status(401).send({ error: 'Invalid token' });
     }

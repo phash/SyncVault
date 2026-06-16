@@ -12,6 +12,11 @@
 
 appId: com.syncvault.app
 productName: SyncVault
+# Explicit executable name. Without this, electron-builder derives it from the
+# package name (@syncvault/app → "@syncvaultapp") and the Linux AppImage target
+# rejects the leftover "@" with "executableName contains characters that cannot
+# be safely used in file paths". Keep this a plain ASCII identifier.
+executableName: SyncVault
 electronVersion: '42.4.0'
 copyright: 'Copyright (c) 2026 SyncVault Contributors'
 asar: true
@@ -154,11 +159,16 @@ deb:
 # ============================================================================
 # Auto-update configuration (electron-updater)
 # ============================================================================
+# Updates are served from the self-hosted download site (Caddy) rather than
+# GitHub releases. electron-updater fetches `<url>/latest.yml` (Windows) /
+# `<url>/latest-linux.yml` (Linux) and the referenced installer from the same
+# directory — which is exactly where the website publishes the binaries
+# (downloads/). Rebuild the app after changing this so the new feed URL is
+# baked into app-update.yml.
 publish:
-  provider: github
-  owner: phash
-  repo: SyncVault
-  releaseType: draft
+  provider: generic
+  url: https://syncvault.mr-development.de/downloads/
+  channel: latest
 
 # ============================================================================
 # File associations (uncomment and configure as needed)

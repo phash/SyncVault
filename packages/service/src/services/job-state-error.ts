@@ -16,6 +16,8 @@ export const JobStateErrorCode = {
   AlreadyRunning: 'JOB_ALREADY_RUNNING',
   /** resume: no paused run with a persisted plan exists. → HTTP 409 */
   NoPausedRun: 'NO_PAUSED_RUN',
+  /** resume: the job's source/destination changed since pause. → HTTP 409 */
+  ConfigChanged: 'JOB_CONFIG_CHANGED',
 } as const;
 
 export type JobStateErrorCode = (typeof JobStateErrorCode)[keyof typeof JobStateErrorCode];

@@ -80,7 +80,7 @@ test.describe('Sync variants — JobType × ConflictStrategy', () => {
     }
   });
 
-  // ── E1.2 — sync-one mode deletes dest-only orphans ──────────────────
+  // ── E1.2 — sync-one mode deletes dest-only orphans (deleteOrphans=true) ──
   test('sync-one: mirrors source → dest and deletes dest-only orphans', async () => {
     const dirs = (currentDirs = makeRealSyncDirs('sv-e1-sync-one'));
 
@@ -93,6 +93,8 @@ test.describe('Sync variants — JobType × ConflictStrategy', () => {
       const jobId = await createJobViaApi(page, dirs.sourceDir, dirs.destDir, {
         name: 'E1.2 sync-one',
         type: 'sync-one',
+        // FIND-1: orphan deletion is opt-in; a mirror must request it.
+        deleteOrphans: true,
       });
       await clickStartInUi(page, jobId);
 
@@ -104,6 +106,34 @@ test.describe('Sync variants — JobType × ConflictStrategy', () => {
 
       expect(final.sort()).toEqual(['a.txt', 'b.txt']);
       expect(existsRel(dirs.destDir, 'orphan.txt')).toBe(false);
+    } finally {
+      await app.close();
+    }
+  });
+
+  // ── E1.2b — sync-one with deleteOrphans=false KEEPS dest-only files ──────
+  // Regression guard for FIND-1 (silent data loss): a one-way sync that did
+  // not opt into orphan deletion must never delete destination-only files.
+  test('sync-one: keeps dest-only orphans when deleteOrphans=false', async () => {
+    const dirs = (currentDirs = makeRealSyncDirs('sv-e1-sync-one-keep'));
+
+    writeFileRel(dirs.sourceDir, 'a.txt', 'source-a');
+    writeFileRel(dirs.destDir, 'orphan.txt', 'must-survive');
+
+    const { app, page } = await launchRealApp(dirs.userDataDir);
+    try {
+      const jobId = await createJobViaApi(page, dirs.sourceDir, dirs.destDir, {
+        name: 'E1.2b sync-one keep',
+        type: 'sync-one',
+        deleteOrphans: false,
+      });
+      await clickStartInUi(page, jobId);
+
+      await waitForDest(dirs.destDir, (paths) => paths.includes('a.txt'));
+
+      // The orphan must still be present and untouched.
+      expect(existsRel(dirs.destDir, 'orphan.txt')).toBe(true);
+      expect(readRel(dirs.destDir, 'orphan.txt')).toBe('must-survive');
     } finally {
       await app.close();
     }

@@ -7,16 +7,33 @@
 //   3. Does NOT resolve to a private / loopback / link-local address
 //      (prevents SSRF attacks against cloud metadata, localhost services, etc.)
 //
+// It resolves BOTH IPv4 (A) and IPv6 (AAAA) records (SSRF-REBIND fix: the old
+// dns.resolve() only checked A records, so a private AAAA could slip through),
+// and returns the validated addresses so the caller can PIN the outbound
+// connection to them via createPinnedDispatcher(). Pinning closes the
+// DNS-rebinding TOCTOU window where the validation lookup and the fetch's own
+// lookup could disagree (attacker-controlled DNS → public for the check,
+// private for the connect).
+//
 // Used by AI custom-provider routes (SEC-C3) and any future route that
 // forwards a user-supplied URL to fetch().
 // ---------------------------------------------------------------------------
 
-import { promises as dns } from 'node:dns';
+import { promises as dns, type LookupAddress } from 'node:dns';
+import { Agent } from 'undici';
 import { SyncVaultError } from '@syncvault/core';
 
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
+
+/** Result of a successful {@link assertSafeExternalUrl} check. */
+export interface SafeExternalUrl {
+  /** The parsed, validated URL. */
+  url: URL;
+  /** Validated resolved addresses (A + AAAA), every one confirmed public. */
+  addresses: LookupAddress[];
+}
 
 /**
  * Validates that `rawUrl` is safe to use as an external fetch target.
@@ -24,10 +41,14 @@ import { SyncVaultError } from '@syncvault/core';
  * Throws {@link SyncVaultError} with a machine-readable `code` if:
  * - The URL is malformed → `INVALID_URL`
  * - The protocol is not `https:` → `INSECURE_PROTOCOL`
- * - DNS resolution fails → `DNS_RESOLUTION_FAILED`
+ * - DNS resolution fails / empty → `DNS_RESOLUTION_FAILED`
  * - Any resolved address is private/loopback/link-local → `PRIVATE_ADDRESS_BLOCKED`
+ *
+ * On success returns the parsed URL plus the validated addresses; pass the
+ * result to {@link createPinnedDispatcher} and hand the dispatcher to `fetch`
+ * so the connection cannot be rebound to an unvalidated address.
  */
-export async function assertSafeExternalUrl(rawUrl: string): Promise<void> {
+export async function assertSafeExternalUrl(rawUrl: string): Promise<SafeExternalUrl> {
   // 1. Parse
   let url: URL;
   try {
@@ -44,24 +65,62 @@ export async function assertSafeExternalUrl(rawUrl: string): Promise<void> {
     );
   }
 
-  // 3. Resolve DNS once and verify all returned IPs are public.
-  // We check every address — if any resolves to a private range we block the
-  // request. This reduces the attack surface for DNS rebinding.
-  let addresses: string[];
+  // 3. Resolve both A and AAAA and verify every returned IP is public.
+  // `dns.lookup({ all: true })` consults the system resolver for both
+  // address families, closing the IPv6-only-AAAA bypass that `dns.resolve`
+  // (A records only) left open.
+  let addresses: LookupAddress[];
   try {
-    addresses = await dns.resolve(url.hostname);
+    addresses = await dns.lookup(url.hostname, { all: true, verbatim: true });
   } catch {
     throw new SyncVaultError(`Could not resolve hostname ${url.hostname}`, 'DNS_RESOLUTION_FAILED');
   }
 
-  for (const addr of addresses) {
-    if (isPrivateOrLoopback(addr)) {
+  if (addresses.length === 0) {
+    throw new SyncVaultError(`Could not resolve hostname ${url.hostname}`, 'DNS_RESOLUTION_FAILED');
+  }
+
+  for (const { address } of addresses) {
+    if (isPrivateOrLoopback(address)) {
       throw new SyncVaultError(
-        `Hostname ${url.hostname} resolves to a non-public address (${addr})`,
+        `Hostname ${url.hostname} resolves to a non-public address (${address})`,
         'PRIVATE_ADDRESS_BLOCKED',
       );
     }
   }
+
+  return { url, addresses };
+}
+
+/**
+ * Build an undici dispatcher that pins outbound connections to the addresses
+ * already validated by {@link assertSafeExternalUrl}. The custom `connect`
+ * lookup ignores the system resolver at connect time and hands back only the
+ * pre-validated, confirmed-public IPs — so a DNS-rebinding attacker cannot
+ * point the actual socket at `127.0.0.1` / `169.254.169.254` after the check
+ * passed. The original hostname is preserved for TLS SNI + certificate
+ * validation (we override resolution, not the host).
+ */
+export function createPinnedDispatcher(safe: SafeExternalUrl): Agent {
+  const validated = safe.addresses.map((a) => ({ address: a.address, family: a.family }));
+
+  return new Agent({
+    connect: {
+      lookup: (
+        _hostname: string,
+        _options: unknown,
+        callback: (err: NodeJS.ErrnoException | null, address: LookupAddress[]) => void,
+      ): void => {
+        if (validated.length === 0) {
+          const err: NodeJS.ErrnoException = new Error('No validated address to connect to');
+          err.code = 'ENOTFOUND';
+          callback(err, []);
+          return;
+        }
+        callback(null, validated);
+      },
+    },
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -75,9 +134,19 @@ export async function assertSafeExternalUrl(rawUrl: string): Promise<void> {
  * Covered ranges:
  *   IPv4: 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16,
  *         169.254.0.0/16 (link-local / cloud metadata), 0.0.0.0
- *   IPv6: ::1, fe80::/10 (link-local), fc00::/7 (ULA)
+ *   IPv6: ::1, fe80::/10 (link-local), fc00::/7 (ULA), ::ffff:x.x.x.x
+ *         (IPv4-mapped — re-checked against the embedded IPv4)
  */
 export function isPrivateOrLoopback(ip: string): boolean {
+  const lower = ip.toLowerCase();
+
+  // IPv4-mapped IPv6 (::ffff:127.0.0.1): unwrap and re-check the IPv4 part so
+  // a mapped private address cannot bypass the IPv4 rules below.
+  const mapped = lower.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
+  if (mapped?.[1]) {
+    return isPrivateOrLoopback(mapped[1]);
+  }
+
   // ── IPv4 ────────────────────────────────────────────────────────────────
 
   // 127.0.0.0/8 — loopback
@@ -94,9 +163,8 @@ export function isPrivateOrLoopback(ip: string): boolean {
   if (ip === '0.0.0.0') return true;
 
   // ── IPv6 ────────────────────────────────────────────────────────────────
-  const lower = ip.toLowerCase();
-  // ::1 — loopback
-  if (lower === '::1') return true;
+  // ::1 — loopback (also bare "::" unspecified)
+  if (lower === '::1' || lower === '::') return true;
   // fe80::/10 — link-local
   if (lower.startsWith('fe80:')) return true;
   // fc00::/7 — unique local (ULA): fc00:: – fdff::

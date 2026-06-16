@@ -334,6 +334,14 @@ export class SyncExecutor extends EventEmitter {
       return { source: readPath, dest: writePath };
     }
 
+    // FIND-4: pre-validate the target against the allowlist BEFORE creating any
+    // directories, so a write that the policy will reject cannot leave empty
+    // directories littered outside the allowed roots. resolveSafePath resolves
+    // the longest existing ancestor, so this works even though writePath does
+    // not exist yet. Throws (aborting this file) when the lexical target is out
+    // of bounds.
+    this.assertAllowed(writePath);
+
     await mkdir(dirname(writePath), { recursive: true });
 
     // REL-01 / audit A-1: re-validate the canonical write target AFTER the

@@ -27,9 +27,14 @@ vi.mock('keytar', () => ({
 
 vi.mock('node:dns', () => ({
   promises: {
-    resolve: vi.fn(),
+    lookup: vi.fn(),
   },
 }));
+
+/** Build the LookupAddress[] shape `dns.lookup(host, { all: true })` returns. */
+function lookupResult(...ips: string[]): { address: string; family: number }[] {
+  return ips.map((address) => ({ address, family: address.includes(':') ? 6 : 4 }));
+}
 
 // ---------------------------------------------------------------------------
 // Mock LLM service
@@ -474,17 +479,17 @@ describe('AI Routes', () => {
   // ── SSRF protection (SEC-C3) ───────────────────────────────────────────
 
   describe('SSRF protection', () => {
-    let mockDnsResolve: ReturnType<typeof vi.fn>;
+    let mockDnsLookup: ReturnType<typeof vi.fn>;
 
     beforeEach(async () => {
       const dnsMod = await import('node:dns');
-      mockDnsResolve = vi.mocked(dnsMod.promises.resolve);
-      mockDnsResolve.mockReset();
+      mockDnsLookup = vi.mocked(dnsMod.promises.lookup);
+      mockDnsLookup.mockReset();
     });
 
     // 1. https URL with public IP → accepted ─────────────────────────────
     it('POST /api/ai/provider/test: accepts https://api.anthropic.com with public IP', async () => {
-      mockDnsResolve.mockResolvedValueOnce(['52.31.0.1']);
+      mockDnsLookup.mockResolvedValueOnce(lookupResult('52.31.0.1'));
 
       // Use 'ollama' provider so we don't need a real custom URL
       vi.stubGlobal(
@@ -520,7 +525,7 @@ describe('AI Routes', () => {
 
     // 3. https resolving to 10.x → 400 ───────────────────────────────────
     it('POST /api/ai/provider/test: rejects https URL resolving to 10.x with 400', async () => {
-      mockDnsResolve.mockResolvedValueOnce(['10.0.0.1']);
+      mockDnsLookup.mockResolvedValueOnce(lookupResult('10.0.0.1'));
 
       const res = await app.inject({
         method: 'POST',
@@ -538,7 +543,7 @@ describe('AI Routes', () => {
 
     // 4. https resolving to 169.254.169.254 (cloud metadata) → 400 ───────
     it('POST /api/ai/provider/test: rejects https URL resolving to 169.254.169.254 with 400', async () => {
-      mockDnsResolve.mockResolvedValueOnce(['169.254.169.254']);
+      mockDnsLookup.mockResolvedValueOnce(lookupResult('169.254.169.254'));
 
       const res = await app.inject({
         method: 'POST',
@@ -556,7 +561,7 @@ describe('AI Routes', () => {
 
     // 5. https resolving to 127.0.0.1 → 400 ─────────────────────────────
     it('POST /api/ai/provider/test: rejects https URL resolving to 127.0.0.1 with 400', async () => {
-      mockDnsResolve.mockResolvedValueOnce(['127.0.0.1']);
+      mockDnsLookup.mockResolvedValueOnce(lookupResult('127.0.0.1'));
 
       const res = await app.inject({
         method: 'POST',
@@ -573,7 +578,7 @@ describe('AI Routes', () => {
 
     // 6. https resolving to ::1 → 400 ────────────────────────────────────
     it('POST /api/ai/provider/test: rejects https URL resolving to ::1 with 400', async () => {
-      mockDnsResolve.mockResolvedValueOnce(['::1']);
+      mockDnsLookup.mockResolvedValueOnce(lookupResult('::1'));
 
       const res = await app.inject({
         method: 'POST',
@@ -618,7 +623,7 @@ describe('AI Routes', () => {
 
     // 9. Valid https URL with public DNS → passes validation ───────────────
     it('POST /api/ai/provider/test with safe https URL passes validation (mock fetch)', async () => {
-      mockDnsResolve.mockResolvedValueOnce(['93.184.216.34']);
+      mockDnsLookup.mockResolvedValueOnce(lookupResult('93.184.216.34'));
 
       vi.stubGlobal(
         'fetch',

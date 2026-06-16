@@ -9,8 +9,25 @@ import type { VerificationReport } from '@syncvault/core';
 // ---------------------------------------------------------------------------
 // In-memory verification report store
 // ---------------------------------------------------------------------------
+//
+// REL-06: bounded LRU so a long-running service that verifies daily cannot
+// grow this Map without limit. Reports are intentionally in-memory only (they
+// do not survive a restart); persistence to a `verification_reports` table is
+// a tracked follow-up. The cap keeps memory bounded in the meantime.
 
 const verificationReports = new Map<string, VerificationReport>();
+const MAX_VERIFICATION_REPORTS = 500;
+
+function setVerificationReport(runId: string, report: VerificationReport): void {
+  // Move-to-end semantics: delete then re-insert so recency is the Map order.
+  verificationReports.delete(runId);
+  verificationReports.set(runId, report);
+  while (verificationReports.size > MAX_VERIFICATION_REPORTS) {
+    const oldest = verificationReports.keys().next().value;
+    if (oldest === undefined) break;
+    verificationReports.delete(oldest);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Param interfaces
@@ -60,7 +77,7 @@ export default function verificationRoutes(app: FastifyInstance): void {
 
       try {
         const report = await verifier.verifyRun(lastSuccess.id, sourceRoot, destRoot);
-        verificationReports.set(lastSuccess.id, report);
+        setVerificationReport(lastSuccess.id, report);
 
         return reply.status(200).send({ data: report });
       } catch (err: unknown) {
@@ -105,5 +122,5 @@ export function clearVerificationReports(): void {
  * Exposed for testing: store a verification report.
  */
 export function storeVerificationReport(runId: string, report: VerificationReport): void {
-  verificationReports.set(runId, report);
+  setVerificationReport(runId, report);
 }

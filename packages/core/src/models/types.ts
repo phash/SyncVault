@@ -153,6 +153,14 @@ export interface JobOptions {
   retryDelayMs: number;
   versionBackup: boolean;
   deleteOrphans: boolean;
+  /**
+   * FIND-2: when true, the scanner hashes every file so the diff uses content
+   * hashes as authoritative (FUNC-H-01) instead of the size+mtime heuristic.
+   * Catches same-size/same-mtime in-place edits and is recommended on
+   * coarse-mtime filesystems (FAT32). Optional for back-compat with stored
+   * job rows written before this field existed; defaults to `false`.
+   */
+  verifyIntegrity?: boolean;
 }
 
 // ── Job ────────────────────────────────────────────────────────────────────

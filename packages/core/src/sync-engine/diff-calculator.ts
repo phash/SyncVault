@@ -21,12 +21,19 @@ export class DiffCalculator {
    * @param dest - FileTree from destination location
    * @param jobType - backup, sync-one, or sync-two
    * @param conflictStrategy - how to resolve conflicts in bidirectional sync
+   * @param deleteOrphans - for one-way sync (SyncOne), whether destination-only
+   *   files are deleted to mirror the source. When `false`, orphans are kept
+   *   (emitted as skips) instead. Defaults to `true` to preserve the historical
+   *   mirror behaviour for direct callers; the service passes the job's
+   *   `options.deleteOrphans` so the user-facing toggle is honoured (FIND-1).
+   *   Has no effect on Backup (never deletes) or SyncTwo (copies back).
    */
   calculate(
     source: FileTree,
     dest: FileTree,
     jobType: JobType,
     conflictStrategy: ConflictStrategy,
+    deleteOrphans = true,
   ): SyncPlan {
     const plan: SyncPlan = {
       toCopy: [],
@@ -57,7 +64,7 @@ export class DiffCalculator {
         continue; // Already handled above.
       }
 
-      this.handleDestOnly(destInfo, jobType, plan);
+      this.handleDestOnly(destInfo, jobType, deleteOrphans, plan);
     }
 
     return plan;
@@ -173,7 +180,12 @@ export class DiffCalculator {
   /**
    * Handle a file that exists only in the destination tree.
    */
-  private handleDestOnly(destInfo: FileInfo, jobType: JobType, plan: SyncPlan): void {
+  private handleDestOnly(
+    destInfo: FileInfo,
+    jobType: JobType,
+    deleteOrphans: boolean,
+    plan: SyncPlan,
+  ): void {
     switch (jobType) {
       case JobType.Backup:
         // Backup never deletes destination-only files.
@@ -181,8 +193,16 @@ export class DiffCalculator {
         break;
 
       case JobType.SyncOne:
-        // One-way sync mirrors source → delete orphans in destination.
-        plan.toDelete.push(this.makeDeleteAction(destInfo));
+        // One-way sync mirrors source → destination. FIND-1: only delete
+        // destination-only files when the job opted into it. With
+        // `deleteOrphans: false` the user wants a non-destructive one-way
+        // copy, so keep the orphan (skip) instead of deleting it. Deleting
+        // here regardless of the flag was a silent data-loss bug.
+        if (deleteOrphans) {
+          plan.toDelete.push(this.makeDeleteAction(destInfo));
+        } else {
+          plan.toSkip.push(this.makeSkipAction(destInfo));
+        }
         break;
 
       case JobType.SyncTwo:

@@ -42,7 +42,8 @@ import {
   SYNCVAULT_SYSTEM_PROMPT,
 } from '../services/ai-providers.js';
 import type { AiProviderType, AiChatMessage } from '../services/ai-providers.js';
-import { assertSafeExternalUrl } from './url-safety.js';
+import { assertSafeExternalUrl, createPinnedDispatcher } from './url-safety.js';
+import type { Dispatcher } from 'undici';
 import { RATE_LIMIT_AI_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
 
 // ---------------------------------------------------------------------------
@@ -318,6 +319,7 @@ async function runProviderChat(
   provider: AiProviderType,
   cfg: Awaited<ReturnType<typeof buildProviderConfig>>,
   messages: AiChatMessage[],
+  customDispatcher?: Dispatcher,
 ): Promise<string> {
   switch (provider) {
     case 'anthropic':
@@ -353,6 +355,7 @@ async function runProviderChat(
         cfg['customKey'] ?? '',
         cfg['customModel'] ?? '',
         messages,
+        customDispatcher,
       );
     case 'ollama':
     default: {
@@ -662,12 +665,15 @@ export default function aiRoutes(app: FastifyInstance): void {
       const backend = (settings[SETTINGS_AI_BACKEND] ?? 'ollama') as AiProviderType;
       const cfg = await buildProviderConfig(settings);
 
-      // SEC-C3: When using the custom backend, validate the stored URL before
-      // forwarding it to fetch(). This catches URLs that were stored before
-      // SSRF validation was added, or URLs written by tests/direct DB edits.
+      // SEC-C3 / SSRF-REBIND: When using the custom backend, validate the
+      // stored URL before forwarding it to fetch() AND pin the outbound
+      // connection to the validated addresses so it cannot be DNS-rebound to a
+      // private address between the check and the connect.
+      let customDispatcher: Dispatcher | undefined;
       if (backend === 'custom' && cfg.customUrl) {
         try {
-          await assertSafeExternalUrl(cfg.customUrl);
+          const safe = await assertSafeExternalUrl(cfg.customUrl);
+          customDispatcher = createPinnedDispatcher(safe);
         } catch (err) {
           const message = err instanceof Error ? err.message : 'Invalid custom URL';
           return reply.status(400).send({ error: message });
@@ -681,11 +687,21 @@ export default function aiRoutes(app: FastifyInstance): void {
       };
 
       try {
-        const text = await runProviderChat(backend, ollamaCfg, parsed.data.messages);
+        const text = await runProviderChat(
+          backend,
+          ollamaCfg,
+          parsed.data.messages,
+          customDispatcher,
+        );
         return reply.send({ data: { reply: text } });
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Chat failed';
         return reply.status(500).send({ error: message });
+      } finally {
+        // Free the pinned connection pool (one-shot request).
+        if (customDispatcher) {
+          await customDispatcher.close().catch(() => undefined);
+        }
       }
     },
   );
@@ -703,13 +719,16 @@ export default function aiRoutes(app: FastifyInstance): void {
       }
       const { provider, apiKey = '', baseUrl = '', model = '' } = parsed.data;
 
-      // SEC-C3: Validate user-supplied baseUrl before any outbound fetch.
+      // SEC-C3 / SSRF-REBIND: Validate user-supplied baseUrl before any
+      // outbound fetch AND pin the connection to the validated addresses.
       // For 'custom' the baseUrl comes directly from the request body.
       // For known providers we use hardcoded PROVIDER_BASE_URLS, but if the
       // caller passed a baseUrl as a fallback we must still validate it.
+      let customDispatcher: Dispatcher | undefined;
       if (provider === 'custom' && baseUrl) {
         try {
-          await assertSafeExternalUrl(baseUrl);
+          const safe = await assertSafeExternalUrl(baseUrl);
+          customDispatcher = createPinnedDispatcher(safe);
         } catch (err) {
           const message = err instanceof Error ? err.message : 'Invalid URL';
           return reply.status(400).send({ error: message });
@@ -723,7 +742,7 @@ export default function aiRoutes(app: FastifyInstance): void {
         } else if (provider === 'anthropic') {
           valid = await testAnthropicProvider(apiKey, model || ANTHROPIC_MODELS[0]);
         } else if (provider === 'custom') {
-          valid = await testOpenAiCompatible(baseUrl, apiKey, model);
+          valid = await testOpenAiCompatible(baseUrl, apiKey, model, customDispatcher);
         } else {
           // openai / mistral / gemini
           const url = PROVIDER_BASE_URLS[provider] ?? baseUrl;
@@ -732,6 +751,10 @@ export default function aiRoutes(app: FastifyInstance): void {
         }
       } catch {
         valid = false;
+      } finally {
+        if (customDispatcher) {
+          await customDispatcher.close().catch(() => undefined);
+        }
       }
       return reply.send({ data: { valid } });
     },

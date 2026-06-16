@@ -133,6 +133,9 @@ export const JobOptionsSchema = z.object({
   retryDelayMs: z.number().int().nonnegative(),
   versionBackup: z.boolean(),
   deleteOrphans: z.boolean(),
+  // FIND-2: optional with a default so job rows persisted before this field
+  // existed still validate (parse to `false`), while new jobs can opt in.
+  verifyIntegrity: z.boolean().optional().default(false),
 });
 
 // ── Job Schema ─────────────────────────────────────────────────────────────

@@ -142,4 +142,23 @@ export class UndoRepository {
     const result = this.db.prepare('DELETE FROM undo_items WHERE expires_at <= ?').run(now);
     return result.changes;
   }
+
+  /**
+   * UNDO-RETENTION-1: atomically delete every expired undo row and return the
+   * backup file paths that were removed, so the caller can unlink the physical
+   * backup files from disk. Without a scheduled caller for this, the documented
+   * 30-day retention was never enforced and both the table and the on-disk
+   * undo-trash grew without bound. Select + delete run in one transaction so an
+   * item cannot expire between the two statements and leave an orphan file.
+   */
+  purgeExpired(): string[] {
+    const now = Date.now();
+    return this.db.transaction(() => {
+      const rows = this.db
+        .prepare('SELECT backup_path FROM undo_items WHERE expires_at <= ?')
+        .all(now) as { backup_path: string }[];
+      this.db.prepare('DELETE FROM undo_items WHERE expires_at <= ?').run(now);
+      return rows.map((r) => r.backup_path);
+    })();
+  }
 }

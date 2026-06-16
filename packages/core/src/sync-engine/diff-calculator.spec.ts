@@ -202,6 +202,30 @@ describe('DiffCalculator', () => {
       expect(plan.toCopy).toHaveLength(2);
       expect(plan.toDelete).toHaveLength(0);
     });
+
+    // FIND-1: deleteOrphans=false must NOT delete destination-only files.
+    it('should KEEP dest-only files (skip, not delete) when deleteOrphans=false', () => {
+      const source = buildTree([makeFileInfo('a.txt', 100, 1000)]);
+      const dest = buildTree([
+        makeFileInfo('a.txt', 100, 1000),
+        makeFileInfo('orphan.txt', 50, 500),
+      ]);
+
+      const plan = calc.calculate(source, dest, jobType, strategy, /* deleteOrphans */ false);
+
+      expect(plan.toDelete).toHaveLength(0);
+      expect(plan.toSkip.some((s) => s.fileInfo.relativePath === 'orphan.txt')).toBe(true);
+    });
+
+    it('should delete dest-only files when deleteOrphans=true (explicit)', () => {
+      const source: FileTree = new Map();
+      const dest = buildTree([makeFileInfo('orphan.txt', 50, 500)]);
+
+      const plan = calc.calculate(source, dest, jobType, strategy, /* deleteOrphans */ true);
+
+      expect(plan.toDelete).toHaveLength(1);
+      expect(plan.toDelete[0].fileInfo.relativePath).toBe('orphan.txt');
+    });
   });
 
   // =========================================================================

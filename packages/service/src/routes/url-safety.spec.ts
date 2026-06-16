@@ -11,14 +11,19 @@ import { SyncVaultError } from '@syncvault/core';
 
 vi.mock('node:dns', () => ({
   promises: {
-    resolve: vi.fn(),
+    lookup: vi.fn(),
   },
 }));
 
 import { assertSafeExternalUrl, isPrivateOrLoopback } from './url-safety.js';
 import { promises as dns } from 'node:dns';
 
-const mockResolve = vi.mocked(dns.resolve);
+const mockLookup = vi.mocked(dns.lookup);
+
+/** Build the LookupAddress[] shape `dns.lookup(host, { all: true })` returns. */
+function lookupResult(...ips: string[]): { address: string; family: number }[] {
+  return ips.map((address) => ({ address, family: address.includes(':') ? 6 : 4 }));
+}
 
 // ---------------------------------------------------------------------------
 // isPrivateOrLoopback — unit tests
@@ -110,6 +115,23 @@ describe('isPrivateOrLoopback', () => {
   it('returns false for 2001:4860:4860::8888 (Google public IPv6)', () => {
     expect(isPrivateOrLoopback('2001:4860:4860::8888')).toBe(false);
   });
+
+  // ── IPv4-mapped IPv6 + unspecified ───────────────────────────────────────
+  it('returns true for ::ffff:127.0.0.1 (IPv4-mapped loopback)', () => {
+    expect(isPrivateOrLoopback('::ffff:127.0.0.1')).toBe(true);
+  });
+
+  it('returns true for ::ffff:169.254.169.254 (IPv4-mapped metadata)', () => {
+    expect(isPrivateOrLoopback('::ffff:169.254.169.254')).toBe(true);
+  });
+
+  it('returns false for ::ffff:8.8.8.8 (IPv4-mapped public)', () => {
+    expect(isPrivateOrLoopback('::ffff:8.8.8.8')).toBe(false);
+  });
+
+  it('returns true for :: (unspecified)', () => {
+    expect(isPrivateOrLoopback('::')).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -122,9 +144,11 @@ describe('assertSafeExternalUrl', () => {
   });
 
   // 1. Happy path — public IP ──────────────────────────────────────────────
-  it('resolves without error for https URL with public IP', async () => {
-    mockResolve.mockResolvedValueOnce(['93.184.216.34']); // example.com-ish
-    await expect(assertSafeExternalUrl('https://api.anthropic.com')).resolves.toBeUndefined();
+  it('returns validated addresses for an https URL with a public IP', async () => {
+    mockLookup.mockResolvedValueOnce(lookupResult('93.184.216.34'));
+    const result = await assertSafeExternalUrl('https://api.anthropic.com');
+    expect(result.url.hostname).toBe('api.anthropic.com');
+    expect(result.addresses).toEqual([{ address: '93.184.216.34', family: 4 }]);
   });
 
   // 2. Non-https → INSECURE_PROTOCOL ───────────────────────────────────────
@@ -142,28 +166,44 @@ describe('assertSafeExternalUrl', () => {
 
   // 3. Private-range resolution → PRIVATE_ADDRESS_BLOCKED ─────────────────
   it('throws PRIVATE_ADDRESS_BLOCKED when hostname resolves to 10.x', async () => {
-    mockResolve.mockResolvedValueOnce(['10.0.0.1']);
+    mockLookup.mockResolvedValueOnce(lookupResult('10.0.0.1'));
     await expect(assertSafeExternalUrl('https://example.com')).rejects.toMatchObject({
       code: 'PRIVATE_ADDRESS_BLOCKED',
     });
   });
 
   it('throws PRIVATE_ADDRESS_BLOCKED when hostname resolves to 169.254.169.254', async () => {
-    mockResolve.mockResolvedValueOnce(['169.254.169.254']);
+    mockLookup.mockResolvedValueOnce(lookupResult('169.254.169.254'));
     await expect(assertSafeExternalUrl('https://example.com')).rejects.toMatchObject({
       code: 'PRIVATE_ADDRESS_BLOCKED',
     });
   });
 
   it('throws PRIVATE_ADDRESS_BLOCKED when hostname resolves to 127.0.0.1', async () => {
-    mockResolve.mockResolvedValueOnce(['127.0.0.1']);
+    mockLookup.mockResolvedValueOnce(lookupResult('127.0.0.1'));
     await expect(assertSafeExternalUrl('https://example.com')).rejects.toMatchObject({
       code: 'PRIVATE_ADDRESS_BLOCKED',
     });
   });
 
   it('throws PRIVATE_ADDRESS_BLOCKED when hostname resolves to ::1', async () => {
-    mockResolve.mockResolvedValueOnce(['::1']);
+    mockLookup.mockResolvedValueOnce(lookupResult('::1'));
+    await expect(assertSafeExternalUrl('https://example.com')).rejects.toMatchObject({
+      code: 'PRIVATE_ADDRESS_BLOCKED',
+    });
+  });
+
+  // SSRF-REBIND: a private IPv6 (AAAA) address must be blocked even when an
+  // IPv4 A record would have looked public — dns.lookup({all}) returns both.
+  it('throws PRIVATE_ADDRESS_BLOCKED when a private AAAA is present', async () => {
+    mockLookup.mockResolvedValueOnce(lookupResult('93.184.216.34', 'fd00::1'));
+    await expect(assertSafeExternalUrl('https://example.com')).rejects.toMatchObject({
+      code: 'PRIVATE_ADDRESS_BLOCKED',
+    });
+  });
+
+  it('throws PRIVATE_ADDRESS_BLOCKED for an IPv4-mapped loopback', async () => {
+    mockLookup.mockResolvedValueOnce(lookupResult('::ffff:127.0.0.1'));
     await expect(assertSafeExternalUrl('https://example.com')).rejects.toMatchObject({
       code: 'PRIVATE_ADDRESS_BLOCKED',
     });
@@ -171,7 +211,7 @@ describe('assertSafeExternalUrl', () => {
 
   it('throws PRIVATE_ADDRESS_BLOCKED when any resolved address is private', async () => {
     // Multiple addresses returned: first is public, second is private
-    mockResolve.mockResolvedValueOnce(['93.184.216.34', '192.168.1.1']);
+    mockLookup.mockResolvedValueOnce(lookupResult('93.184.216.34', '192.168.1.1'));
     await expect(assertSafeExternalUrl('https://example.com')).rejects.toMatchObject({
       code: 'PRIVATE_ADDRESS_BLOCKED',
     });
@@ -179,8 +219,15 @@ describe('assertSafeExternalUrl', () => {
 
   // 4. DNS failure → DNS_RESOLUTION_FAILED ─────────────────────────────────
   it('throws DNS_RESOLUTION_FAILED when DNS lookup throws', async () => {
-    mockResolve.mockRejectedValueOnce(new Error('ENOTFOUND'));
+    mockLookup.mockRejectedValueOnce(new Error('ENOTFOUND'));
     await expect(assertSafeExternalUrl('https://nonexistent.invalid')).rejects.toMatchObject({
+      code: 'DNS_RESOLUTION_FAILED',
+    });
+  });
+
+  it('throws DNS_RESOLUTION_FAILED when DNS returns no addresses', async () => {
+    mockLookup.mockResolvedValueOnce(lookupResult());
+    await expect(assertSafeExternalUrl('https://example.com')).rejects.toMatchObject({
       code: 'DNS_RESOLUTION_FAILED',
     });
   });
