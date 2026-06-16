@@ -2,6 +2,7 @@
 // SyncVault — Fastify Server Factory
 // ---------------------------------------------------------------------------
 
+import path from 'node:path';
 import Fastify from 'fastify';
 import type { FastifyInstance, FastifyServerOptions } from 'fastify';
 import cors from '@fastify/cors';
@@ -24,6 +25,7 @@ import {
   WorkflowRepository,
   KnownHostsRepository,
 } from '@syncvault/core';
+import type { Database } from '@syncvault/core';
 import { SyncEngineService } from './services/sync-engine-service.js';
 import { initFileLogger, getFileLogger } from './logger.js';
 import authPlugin from './auth.js';
@@ -66,6 +68,9 @@ declare module 'fastify' {
     repos: Repositories;
     syncEngine: SyncEngineService;
     authToken: string;
+    db: Database.Database;
+    dataDir: string;
+    appVersion: string;
   }
 }
 
@@ -120,6 +125,7 @@ export interface ServerOptions {
    * (SEC-L09 backlog), the relay must be opt-in. Default: false.
    */
   enableRelay?: boolean;
+  appVersion?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -224,6 +230,10 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   };
 
   app.decorate('repos', repos);
+  app.decorate('db', db);
+  const resolvedDbPath = options?.dbPath ?? ':memory:';
+  app.decorate('dataDir', resolvedDbPath === ':memory:' ? '' : path.dirname(resolvedDbPath));
+  app.decorate('appVersion', options?.appVersion ?? 'unknown');
 
   // One-shot migration: move any scrypt-encrypted AI keys to OS keyring (SEC-H3).
   // No-op after first pass (already-migrated entries are '***').
