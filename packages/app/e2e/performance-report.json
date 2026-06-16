@@ -1,74 +1,74 @@
 {
-  "generatedAt": "2026-04-17T16:06:31.090Z",
+  "generatedAt": "2026-06-15T22:46:13.876Z",
   "platform": "win32",
   "nodeVersion": "v24.14.1",
   "coldStart": {
     "runs": 5,
     "warmups": 3,
     "launch": {
-      "median": 426,
-      "p95": 443,
-      "min": 424,
-      "max": 443,
-      "samples": [424, 443, 424, 431, 426]
+      "median": 299,
+      "p95": 303,
+      "min": 289,
+      "max": 303,
+      "samples": [299, 303, 300, 289, 292]
     },
     "firstPaint": {
-      "median": 300,
-      "p95": 309,
-      "samples": [309, 296, 300, 305, 286]
+      "median": 234,
+      "p95": 240,
+      "samples": [233, 235, 220, 240, 234]
     },
     "appShellMount": {
-      "median": 76,
-      "p95": 81,
-      "samples": [81, 71, 72, 76, 77]
+      "median": 91,
+      "p95": 96,
+      "samples": [96, 91, 86, 92, 85]
     },
     "total": {
-      "median": 810,
-      "p95": 814,
-      "samples": [814, 810, 796, 812, 789]
+      "median": 621,
+      "p95": 629,
+      "samples": [628, 629, 606, 621, 611]
     }
   },
   "navigation": {
     "pages": [
       {
         "page": "dashboard",
-        "ms": 38,
-        "found": true
-      },
-      {
-        "page": "jobs",
-        "ms": 12,
-        "found": true
-      },
-      {
-        "page": "logs",
-        "ms": 11,
-        "found": true
-      },
-      {
-        "page": "settings",
-        "ms": 41,
-        "found": true
-      },
-      {
-        "page": "undo",
-        "ms": 19,
-        "found": true
-      },
-      {
-        "page": "photos",
         "ms": 22,
         "found": true
       },
       {
-        "page": "update",
-        "ms": 16,
+        "page": "jobs",
+        "ms": 10,
         "found": true
+      },
+      {
+        "page": "logs",
+        "ms": 10,
+        "found": true
+      },
+      {
+        "page": "settings",
+        "ms": 5020,
+        "found": false
+      },
+      {
+        "page": "undo",
+        "ms": 5042,
+        "found": false
+      },
+      {
+        "page": "photos",
+        "ms": 5011,
+        "found": false
+      },
+      {
+        "page": "update",
+        "ms": 5009,
+        "found": false
       }
     ],
     "memory": {
-      "usedJSHeapSize": 18200000,
-      "totalJSHeapSize": 24500000,
+      "usedJSHeapSize": 20500000,
+      "totalJSHeapSize": 26000000,
       "jsHeapSizeLimit": 3760000000
     }
   }
