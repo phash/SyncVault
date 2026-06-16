@@ -184,6 +184,7 @@ describe('auto-updater', () => {
       const { setupAutoUpdater, getUpdateStatus } = await import('./auto-updater.js');
       setupAutoUpdater(mockWindow as never);
       mockAutoUpdater.emit('update-downloaded', { version: '2.0.0' });
+      await Promise.resolve(); // handler is an async IIFE — let it settle
       expect(getUpdateStatus()).toEqual({ kind: 'ready', version: '2.0.0' });
       expect(mockWindow.webContents.send).toHaveBeenCalledWith('update:downloaded', {
         version: '2.0.0',
@@ -216,6 +217,7 @@ describe('auto-updater', () => {
         bytesPerSecond: 100,
       });
       mockAutoUpdater.emit('update-downloaded', { version: '1.0.0' });
+      await Promise.resolve(); // handler is an async IIFE — let it settle
       mockAutoUpdater.emit('error', new Error('fail'));
 
       expect(mockWindow.webContents.send).not.toHaveBeenCalled();
