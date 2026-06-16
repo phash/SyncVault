@@ -83,6 +83,7 @@ export {
   EncryptionError,
   VerificationError,
   RegistryError,
+  ConfigBackupError,
 } from './errors.js';
 
 // File path policy (SEC-C2, FILE-POLICY-H1, SEC-M4)
