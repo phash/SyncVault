@@ -288,7 +288,25 @@
     "showAdvancedTriggers": "Afficher les déclencheurs avancés",
     "showAdvancedTriggersDesc": "Affiche des types de déclencheurs supplémentaires comme l’ajout de fichier, la connexion d’un lecteur ou le démarrage du système.",
     "showAdvancedActions": "Afficher les actions avancées",
-    "showAdvancedActionsDesc": "Affiche des actions de pipeline supplémentaires comme attendre, comparer, suppression conditionnelle."
+    "showAdvancedActionsDesc": "Affiche des actions de pipeline supplémentaires comme attendre, comparer, suppression conditionnelle.",
+    "backup": {
+      "tab": "Sauvegarde",
+      "title": "Sauvegarde et restauration",
+      "description": "Sauvegarde la configuration de SyncVault (tâches, paramètres, historique). Une sauvegarde est créée automatiquement avant chaque mise à jour.",
+      "createBtn": "Créer une sauvegarde",
+      "chooseFolder": "Choisir un dossier …",
+      "creating": "Création de la sauvegarde …",
+      "created": "Sauvegarde créée : {{dir}}",
+      "createError": "Échec de la sauvegarde",
+      "listTitle": "Sauvegardes existantes",
+      "empty": "Aucune sauvegarde pour le moment.",
+      "restoreBtn": "Restaurer",
+      "restoring": "Restauration …",
+      "restored": "Restauré. L'application va se recharger.",
+      "restoreError": "Échec de la restauration",
+      "restoreConfirm": "Remplacer la configuration actuelle par cette sauvegarde ? La base actuelle est renommée par sécurité.",
+      "keyringNote": "Remarque : les secrets stockés dans le trousseau du système (p. ex. clés API IA) ne font PAS partie de cette sauvegarde."
+    }
   },
   "compareView": {
     "title": "Vue de comparaison",

@@ -288,7 +288,25 @@
     "showAdvancedTriggers": "Mostra trigger avanzati",
     "showAdvancedTriggersDesc": "Mostra tipi di trigger aggiuntivi come file aggiunto, unità collegata, avvio del sistema.",
     "showAdvancedActions": "Mostra azioni avanzate",
-    "showAdvancedActionsDesc": "Mostra azioni di pipeline aggiuntive come attesa, confronto, eliminazione condizionale."
+    "showAdvancedActionsDesc": "Mostra azioni di pipeline aggiuntive come attesa, confronto, eliminazione condizionale.",
+    "backup": {
+      "tab": "Backup",
+      "title": "Backup e ripristino",
+      "description": "Esegue il backup della configurazione di SyncVault (job, impostazioni, cronologia). Un backup viene creato automaticamente prima di ogni aggiornamento.",
+      "createBtn": "Crea backup ora",
+      "chooseFolder": "Scegli cartella …",
+      "creating": "Creazione del backup …",
+      "created": "Backup creato: {{dir}}",
+      "createError": "Backup non riuscito",
+      "listTitle": "Backup esistenti",
+      "empty": "Nessun backup disponibile.",
+      "restoreBtn": "Ripristina",
+      "restoring": "Ripristino in corso …",
+      "restored": "Ripristinato. L'app verrà ricaricata.",
+      "restoreError": "Ripristino non riuscito",
+      "restoreConfirm": "Sostituire la configurazione attuale con questo backup? L'attuale DB viene rinominato per sicurezza.",
+      "keyringNote": "Nota: i segreti nel portachiavi del sistema operativo (es. chiavi API AI) NON fanno parte di questo backup."
+    }
   },
   "compareView": {
     "title": "Vista confronto",

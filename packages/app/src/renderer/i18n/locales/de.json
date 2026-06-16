@@ -288,7 +288,25 @@
     "showAdvancedTriggers": "Erweiterte Trigger anzeigen",
     "showAdvancedTriggersDesc": "Zeigt zusätzliche Trigger-Typen wie Datei hinzugefügt, Laufwerk verbunden, Systemstart.",
     "showAdvancedActions": "Erweiterte Aktionen anzeigen",
-    "showAdvancedActionsDesc": "Zeigt zusätzliche Pipeline-Aktionen wie Warten, Vergleichen, Bedingte Löschung."
+    "showAdvancedActionsDesc": "Zeigt zusätzliche Pipeline-Aktionen wie Warten, Vergleichen, Bedingte Löschung.",
+    "backup": {
+      "tab": "Sicherung",
+      "title": "Sicherung & Wiederherstellung",
+      "description": "Sichert die SyncVault-Konfiguration (Jobs, Einstellungen, Verlauf). Vor jedem Update wird automatisch gesichert.",
+      "createBtn": "Backup jetzt erstellen",
+      "chooseFolder": "Ordner wählen …",
+      "creating": "Backup wird erstellt …",
+      "created": "Backup erstellt: {{dir}}",
+      "createError": "Backup fehlgeschlagen",
+      "listTitle": "Vorhandene Backups",
+      "empty": "Noch keine Backups vorhanden.",
+      "restoreBtn": "Wiederherstellen",
+      "restoring": "Wird wiederhergestellt …",
+      "restored": "Wiederhergestellt. Die App lädt neu.",
+      "restoreError": "Wiederherstellung fehlgeschlagen",
+      "restoreConfirm": "Aktuelle Konfiguration durch dieses Backup ersetzen? Die bisherige DB wird zur Sicherheit umbenannt.",
+      "keyringNote": "Hinweis: Im OS-Schlüsselbund gespeicherte Geheimnisse (z. B. KI-API-Schlüssel) sind NICHT Teil dieses Backups."
+    }
   },
   "compareView": {
     "title": "Vergleichsansicht",

@@ -288,7 +288,25 @@
     "showAdvancedTriggers": "Show advanced triggers",
     "showAdvancedTriggersDesc": "Shows additional trigger types like file added, drive connected, system start.",
     "showAdvancedActions": "Show advanced actions",
-    "showAdvancedActionsDesc": "Shows additional pipeline actions like wait, compare, conditional delete."
+    "showAdvancedActionsDesc": "Shows additional pipeline actions like wait, compare, conditional delete.",
+    "backup": {
+      "tab": "Backup",
+      "title": "Backup & Restore",
+      "description": "Backs up the SyncVault configuration (jobs, settings, history). A backup is created automatically before every update.",
+      "createBtn": "Create backup now",
+      "chooseFolder": "Choose folder …",
+      "creating": "Creating backup …",
+      "created": "Backup created: {{dir}}",
+      "createError": "Backup failed",
+      "listTitle": "Existing backups",
+      "empty": "No backups yet.",
+      "restoreBtn": "Restore",
+      "restoring": "Restoring …",
+      "restored": "Restored. The app will reload.",
+      "restoreError": "Restore failed",
+      "restoreConfirm": "Replace the current configuration with this backup? The current DB is renamed aside for safety.",
+      "keyringNote": "Note: Secrets stored in the OS keyring (e.g. AI API keys) are NOT part of this backup."
+    }
   },
   "compareView": {
     "title": "Compare View",

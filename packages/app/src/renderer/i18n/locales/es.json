@@ -288,7 +288,25 @@
     "showAdvancedTriggers": "Mostrar disparadores avanzados",
     "showAdvancedTriggersDesc": "Muestra tipos de disparadores adicionales como archivo añadido, unidad conectada o inicio del sistema.",
     "showAdvancedActions": "Mostrar acciones avanzadas",
-    "showAdvancedActionsDesc": "Muestra acciones de canalización adicionales como esperar, comparar o eliminación condicional."
+    "showAdvancedActionsDesc": "Muestra acciones de canalización adicionales como esperar, comparar o eliminación condicional.",
+    "backup": {
+      "tab": "Copia de seguridad",
+      "title": "Copia de seguridad y restauración",
+      "description": "Realiza una copia de la configuración de SyncVault (trabajos, ajustes, historial). Se crea una copia automáticamente antes de cada actualización.",
+      "createBtn": "Crear copia ahora",
+      "chooseFolder": "Elegir carpeta …",
+      "creating": "Creando copia …",
+      "created": "Copia creada: {{dir}}",
+      "createError": "Error al crear la copia",
+      "listTitle": "Copias existentes",
+      "empty": "Aún no hay copias.",
+      "restoreBtn": "Restaurar",
+      "restoring": "Restaurando …",
+      "restored": "Restaurado. La aplicación se recargará.",
+      "restoreError": "Error al restaurar",
+      "restoreConfirm": "¿Reemplazar la configuración actual por esta copia? La base actual se renombra por seguridad.",
+      "keyringNote": "Nota: los secretos del llavero del sistema (p. ej. claves API de IA) NO forman parte de esta copia."
+    }
   },
   "compareView": {
     "title": "Vista de comparación",
