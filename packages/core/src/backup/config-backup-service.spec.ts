@@ -16,7 +16,8 @@ describe('ConfigBackupService.createBackup', () => {
     tempDir = mkdtempSync(join(tmpdir(), 'svault-backup-'));
     dbPath = join(tempDir, 'syncvault.db');
     db = new Database(dbPath);
-    db.pragma('user_version = 7');
+    db.exec('CREATE TABLE schema_version (version INTEGER PRIMARY KEY)');
+    db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(7);
     db.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)');
     db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('theme', 'dark');
     svc = new ConfigBackupService(db, createConsoleLogger('test-backup'));

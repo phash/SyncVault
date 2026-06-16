@@ -81,7 +81,19 @@ export class ConfigBackupService {
       const dbDest = path.join(backupDir, DB_FILE_NAME);
       await this.db.backup(dbDest);
 
-      const schemaVersion = this.db.pragma('user_version', { simple: true }) as number;
+      // SyncVault tracks schema version in the `schema_version` table
+      // (database.ts runMigrations: SELECT MAX(version)), NOT the user_version
+      // pragma — which is never set, so reading it would record 0 on every
+      // real DB. Read the table; guard for non-SyncVault DBs where it's absent.
+      let schemaVersion = 0;
+      try {
+        const row = this.db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as
+          | { ver: number | null }
+          | undefined;
+        schemaVersion = row?.ver ?? 0;
+      } catch {
+        schemaVersion = 0; // table absent (non-SyncVault DB) — record 0 rather than throw
+      }
       const buf = await fsp.readFile(dbDest);
       const sha256 = createHash('sha256').update(buf).digest('hex');
 
