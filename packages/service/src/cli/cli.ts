@@ -9,7 +9,7 @@ import Table from 'cli-table3';
 import path from 'node:path';
 import os from 'node:os';
 import { readFile } from 'node:fs/promises';
-import { getDbPath } from '../paths.js';
+import { getDbPath, resolveDataDir } from '../paths.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -625,6 +625,51 @@ async function importJobs(file: string): Promise<void> {
   }
 }
 
+async function createBackup(opts: { out?: string }): Promise<void> {
+  const res = await apiFetch<{ backupDir: string; sizeBytes: number }>('/api/backup', {
+    method: 'POST',
+    body: JSON.stringify({ reason: 'cli', ...(opts.out ? { destDir: opts.out } : {}) }),
+  });
+  if (res.error) {
+    console.error(chalk.red(`Error: ${res.error}`));
+    process.exit(EXIT_ERROR);
+  }
+  console.log(chalk.green(`Backup created: ${res.data?.backupDir}`));
+}
+
+async function restoreBackup(source: string): Promise<void> {
+  // Restore is an OFFLINE operation: the service/app must not hold the DB.
+  const health = await fetch('http://localhost:7432/health').then(
+    () => true,
+    () => false,
+  );
+  if (health) {
+    console.error(
+      chalk.red(
+        'Refusing to restore while the SyncVault service is running.\n' +
+          'Stop it first:  syncvault service stop',
+      ),
+    );
+    process.exit(EXIT_ERROR);
+  }
+  const { ConfigBackupService, createConsoleLogger } = await import('@syncvault/core');
+  const dbPath = path.join(resolveDataDir(), 'syncvault.db');
+  try {
+    const res = await ConfigBackupService.restoreBackup({
+      source,
+      dbPath,
+      logger: createConsoleLogger('cli-restore'),
+    });
+    console.log(chalk.green(`Restored ${dbPath} from ${res.restoredFrom}`));
+    if (res.preRestoreBackup) {
+      console.log(chalk.gray(`Previous DB saved at ${res.preRestoreBackup}`));
+    }
+  } catch (err) {
+    console.error(chalk.red(`Restore failed: ${err instanceof Error ? err.message : String(err)}`));
+    process.exit(EXIT_ERROR);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Completion
 // ---------------------------------------------------------------------------
@@ -637,6 +682,8 @@ const SHELL_COMMANDS = [
   'service',
   'export',
   'import',
+  'backup',
+  'restore',
   'completion',
 ] as const;
 
@@ -785,6 +832,22 @@ export function createProgram(): Command {
     .argument('<file>', 'Path to JSON file containing jobs')
     .action(async (file: string) => {
       await importJobs(file);
+    });
+
+  program
+    .command('backup')
+    .description('Create a config backup (snapshot of the SyncVault DB)')
+    .option('-o, --out <dir>', 'Destination directory (default: data-dir/backups)')
+    .action(async (opts: { out?: string }) => {
+      await createBackup(opts);
+    });
+
+  program
+    .command('restore')
+    .description('Restore the config DB from a backup folder or a syncvault.db file')
+    .argument('<source>', 'Backup folder or syncvault.db path')
+    .action(async (source: string) => {
+      await restoreBackup(source);
     });
 
   program

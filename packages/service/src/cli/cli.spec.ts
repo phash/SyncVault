@@ -565,6 +565,17 @@ describe('CLI', () => {
     });
   });
 
+  // ── backup / restore ──────────────────────────────────────────
+
+  describe('backup/restore commands', () => {
+    it('registers backup and restore commands', () => {
+      const program = createProgram();
+      const names = program.commands.map((c) => c.name());
+      expect(names).toContain('backup');
+      expect(names).toContain('restore');
+    });
+  });
+
   // ── service start / stop ───────────────────────────────────────
 
   describe('service start', () => {
