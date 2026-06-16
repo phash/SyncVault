@@ -39,12 +39,19 @@ test.describe('Config backup — real round-trip', () => {
         name: 'Backup seed job',
       });
 
-      // Navigate to Settings via its sidebar nav item.
-      await page.getByTestId('nav-settings').click();
+      // Navigate to Settings via the keyboard shortcut (Ctrl+6). The sidebar
+      // auto-collapses in the narrow e2e window, so clicking nav items is
+      // unreliable — every spec navigates via shortcuts (cf. 06-real-sync).
+      await page.keyboard.press('Control+6');
       await page.waitForSelector('[data-testid="page-settings"]', { timeout: 10_000 });
 
-      // Click the Backup tab (data-testid="tab-backup" from the Tabs component).
-      await page.getByTestId('tab-backup').click();
+      // Open the Backup tab. The Settings page renders its Tabs only after
+      // loadSettings() resolves (the initial `loading` branch has no tabs), so
+      // wait for the tab to appear before clicking — mirrors the proven
+      // role-based tab click in 12-form-ui-interaction. German label = "Sicherung".
+      const backupTab = page.getByRole('tab', { name: /Sicherung|Backup/i });
+      await backupTab.waitFor({ state: 'visible', timeout: 15_000 });
+      await backupTab.click();
       await page
         .getByTestId('settings-backup-section')
         .waitFor({ state: 'visible', timeout: 10_000 });
