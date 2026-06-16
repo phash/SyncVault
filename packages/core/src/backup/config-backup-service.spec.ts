@@ -206,4 +206,48 @@ describe('ConfigBackupService.restoreBackup', () => {
       }),
     ).rejects.toThrow(/CONFIG_BACKUP_ERROR|syncvault\.db/i);
   });
+
+  it('preRestoreBackup contains the OLD data', async () => {
+    const backupDir = join(tempDir, 'backup');
+    mkdirSync(backupDir, { recursive: true });
+    seedDb(join(backupDir, 'syncvault.db'), 'GOOD');
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'STALE');
+
+    const res = await ConfigBackupService.restoreBackup({
+      source: backupDir,
+      dbPath,
+      logger: createConsoleLogger('test-restore'),
+    });
+    const old = new Database(res.preRestoreBackup as string, { readonly: true });
+    const row = old.prepare('SELECT value FROM settings WHERE key = ?').get('theme') as {
+      value: string;
+    };
+    old.close();
+    expect(row.value).toBe('STALE');
+  });
+
+  it('rejects a corrupt snapshot and leaves the live DB untouched', async () => {
+    const backupDir = join(tempDir, 'backup');
+    mkdirSync(backupDir, { recursive: true });
+    writeFileSync(join(backupDir, 'syncvault.db'), 'this is not a sqlite database at all');
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'STALE');
+
+    await expect(
+      ConfigBackupService.restoreBackup({
+        source: backupDir,
+        dbPath,
+        logger: createConsoleLogger('test-restore'),
+      }),
+    ).rejects.toThrow();
+
+    // Live DB must still hold the original data (integrity check ran before any rename).
+    const db = new Database(dbPath, { readonly: true });
+    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get('theme') as {
+      value: string;
+    };
+    db.close();
+    expect(row.value).toBe('STALE');
+  });
 });

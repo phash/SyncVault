@@ -172,14 +172,19 @@ export class ConfigBackupService {
     logger: StructuredLogger;
   }): Promise<RestoreResult> {
     const { source, dbPath, logger } = opts;
+    let preRestore: string | null = null;
     try {
       const st = await fsp.stat(source);
       const snapshot = st.isDirectory() ? path.join(source, DB_FILE_NAME) : source;
       if (!fssync.existsSync(snapshot)) {
         throw new ConfigBackupError('restore', `No ${DB_FILE_NAME} found at ${snapshot}`);
       }
+      // Guard against restoring a file onto itself (would destroy the only copy).
+      if (path.resolve(snapshot) === path.resolve(dbPath)) {
+        throw new ConfigBackupError('restore', 'source and dbPath resolve to the same file');
+      }
 
-      // Validate the snapshot is a sound SQLite DB before touching the live one.
+      // Validate the snapshot is a sound SQLite DB BEFORE any destructive step.
       const probe = new Database(snapshot, { readonly: true });
       try {
         const integrity = probe.pragma('integrity_check', { simple: true }) as string;
@@ -191,22 +196,37 @@ export class ConfigBackupService {
       }
 
       // Move the current DB (+ WAL/SHM) aside.
-      let preRestore: string | null = null;
       if (fssync.existsSync(dbPath)) {
         preRestore = `${dbPath}.pre-restore-${stamp()}`;
         await fsp.rename(dbPath, preRestore);
         for (const ext of ['-wal', '-shm']) {
           const side = `${dbPath}${ext}`;
           if (fssync.existsSync(side)) {
-            await fsp.rename(side, `${preRestore}${ext}`).catch(() => undefined);
+            try {
+              await fsp.rename(side, `${preRestore}${ext}`);
+            } catch {
+              // Must NOT leave a stale WAL/SHM beside the new DB — SQLite would
+              // replay it onto the restored file and corrupt it. Delete instead.
+              await fsp.unlink(side).catch(() => undefined);
+              logger.warn('restoreBackup: WAL/SHM rename failed; deleted to prevent stale replay', {
+                side,
+              });
+            }
           }
         }
       }
 
+      // Not atomic: a crash here leaves dbPath absent/truncated; preRestore is the
+      // recovery artifact, and the catch below rolls dbPath back on any failure.
       await fsp.copyFile(snapshot, dbPath);
       logger.info('Config restored', { source: snapshot, dbPath, preRestore });
       return { restoredFrom: snapshot, preRestoreBackup: preRestore };
     } catch (err) {
+      // Roll back so dbPath is never left absent/partial after a failed restore.
+      if (preRestore && fssync.existsSync(preRestore)) {
+        await fsp.rm(dbPath, { force: true }).catch(() => undefined);
+        await fsp.rename(preRestore, dbPath).catch(() => undefined);
+      }
       if (err instanceof ConfigBackupError) throw err;
       throw new ConfigBackupError('restore', err instanceof Error ? err.message : String(err));
     }
