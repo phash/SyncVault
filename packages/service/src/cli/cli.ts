@@ -9,7 +9,7 @@ import Table from 'cli-table3';
 import path from 'node:path';
 import os from 'node:os';
 import { readFile } from 'node:fs/promises';
-import { getDbPath, resolveDataDir } from '../paths.js';
+import { getDbPath } from '../paths.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -653,7 +653,7 @@ async function restoreBackup(source: string): Promise<void> {
     process.exit(EXIT_ERROR);
   }
   const { ConfigBackupService, createConsoleLogger } = await import('@syncvault/core');
-  const dbPath = path.join(resolveDataDir(), 'syncvault.db');
+  const dbPath = getDbPath();
   try {
     const res = await ConfigBackupService.restoreBackup({
       source,
