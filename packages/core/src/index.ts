@@ -79,6 +79,9 @@ export type {
 export { RelayServer, RelayClient } from './relay/index.js';
 export type { RelayMessage } from './relay/index.js';
 
+export { ConfigBackupService, KEYRING_NOTE } from './backup/index.js';
+export type { BackupManifest, BackupResult, BackupEntry, RestoreResult } from './backup/index.js';
+
 export {
   WorkflowExecutor,
   copyFiles,
