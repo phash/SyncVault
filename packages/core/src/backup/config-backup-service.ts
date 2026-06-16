@@ -11,6 +11,7 @@
 // keyring, not in the DB. The manifest records this caveat for the user.
 // ---------------------------------------------------------------------------
 
+import fssync from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -121,5 +122,57 @@ export class ConfigBackupService {
     } catch (err) {
       throw new ConfigBackupError('create', err instanceof Error ? err.message : String(err));
     }
+  }
+
+  /** List backup folders under `dir`, newest first (by manifest.createdAt, mtime fallback). */
+  listBackups(dir: string): BackupEntry[] {
+    if (!fssync.existsSync(dir)) return [];
+    const entries: BackupEntry[] = [];
+    for (const name of fssync.readdirSync(dir)) {
+      const backupDir = path.join(dir, name);
+      let st: fssync.Stats;
+      try {
+        st = fssync.statSync(backupDir);
+      } catch {
+        continue;
+      }
+      if (!st.isDirectory()) continue;
+      const dbFile = path.join(backupDir, DB_FILE_NAME);
+      if (!fssync.existsSync(dbFile)) continue;
+
+      let manifest: BackupManifest | null = null;
+      try {
+        manifest = JSON.parse(
+          fssync.readFileSync(path.join(backupDir, 'manifest.json'), 'utf-8'),
+        ) as BackupManifest;
+      } catch {
+        manifest = null;
+      }
+      const sizeBytes = fssync.statSync(dbFile).size;
+      entries.push({
+        backupDir,
+        manifest,
+        createdAt: manifest?.createdAt ?? st.mtime.toISOString(),
+        sizeBytes,
+      });
+    }
+    return entries.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  /** Keep the newest `keep` backups under `dir`; delete the rest. Returns removed dirs. */
+  pruneBackups(dir: string, keep: number): string[] {
+    const all = this.listBackups(dir);
+    const toRemove = all.slice(Math.max(0, keep));
+    for (const e of toRemove) {
+      try {
+        fssync.rmSync(e.backupDir, { recursive: true, force: true });
+      } catch (err) {
+        this.logger.warn('pruneBackups: failed to remove', {
+          backupDir: e.backupDir,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    return toRemove.map((e) => e.backupDir);
   }
 }

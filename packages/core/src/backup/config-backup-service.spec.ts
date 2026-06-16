@@ -57,3 +57,49 @@ describe('ConfigBackupService.createBackup', () => {
     expect(row.value).toBe('dark');
   });
 });
+
+describe('ConfigBackupService.listBackups + pruneBackups', () => {
+  let db: Database.Database;
+  let tempDir: string;
+  let svc: ConfigBackupService;
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'svault-backup-list-'));
+    db = new Database(join(tempDir, 'syncvault.db'));
+    db.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)');
+    svc = new ConfigBackupService(db, createConsoleLogger('test-backup'));
+  });
+
+  afterEach(() => {
+    db.close();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it('lists created backups newest-first with parsed manifests', async () => {
+    const destDir = join(tempDir, 'backups');
+    const a = await svc.createBackup({ destDir, reason: 'one', appVersion: '0.6.0' });
+    const b = await svc.createBackup({ destDir, reason: 'two', appVersion: '0.6.0' });
+    const list = svc.listBackups(destDir);
+    expect(list).toHaveLength(2);
+    expect(list.map((e) => e.backupDir).sort()).toEqual([a.backupDir, b.backupDir].sort());
+    expect(list.every((e) => e.manifest !== null)).toBe(true);
+    expect(list.every((e) => e.sizeBytes > 0)).toBe(true);
+  });
+
+  it('returns [] for a non-existent dir', () => {
+    expect(svc.listBackups(join(tempDir, 'nope'))).toEqual([]);
+  });
+
+  it('pruneBackups keeps the newest N and removes the rest', async () => {
+    const destDir = join(tempDir, 'backups');
+    const dirs: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const r = await svc.createBackup({ destDir, reason: `r${i}`, appVersion: '0.6.0' });
+      dirs.push(r.backupDir);
+    }
+    const removed = svc.pruneBackups(destDir, 2);
+    expect(removed).toHaveLength(2);
+    expect(svc.listBackups(destDir)).toHaveLength(2);
+    for (const r of removed) expect(existsSync(r)).toBe(false);
+  });
+});
