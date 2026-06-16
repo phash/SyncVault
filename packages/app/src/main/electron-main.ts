@@ -60,6 +60,7 @@ async function startEmbeddedService(): Promise<{ success: boolean; error?: strin
       logDir,
       undoDir,
       enableDocs: false,
+      appVersion: app.getVersion(),
     });
     await embeddedServer.listen({ port: 7432, host: '127.0.0.1' });
     const token = embeddedServer.repos.settings.get('auth_token');
@@ -224,7 +225,14 @@ function createWindow(): void {
   if (process.env['NODE_ENV'] !== 'development' && process.env['SYNCVAULT_E2E'] !== '1') {
     void import('@syncvault/service').then(({ getFileLogger }) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
-        setupAutoUpdater(mainWindow, getFileLogger());
+        setupAutoUpdater(mainWindow, getFileLogger(), async (version: string) => {
+          if (!embeddedServer) return;
+          const { ConfigBackupService } = await import('@syncvault/core');
+          const svc = new ConfigBackupService(embeddedServer.db, getFileLogger());
+          const dir = path.join(app.getPath('userData'), 'backups');
+          await svc.createBackup({ destDir: dir, reason: 'pre-update', appVersion: version });
+          svc.pruneBackups(dir, 5);
+        });
       }
     });
   }

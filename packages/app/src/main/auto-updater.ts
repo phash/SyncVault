@@ -71,6 +71,7 @@ export async function triggerUpdateDownload(): Promise<void> {
 export function setupAutoUpdater(
   mainWindow: BrowserWindow,
   logger: StructuredLogger = createConsoleLogger('auto-updater'),
+  onBeforeInstall?: (version: string) => Promise<void>,
 ): void {
   // Intentional: renderer gates downloads behind a user-visible Download button
   // (defense-in-depth, Task 1.6). Code signing (Task 2.3 / SEC-C7) adds the
@@ -120,10 +121,25 @@ export function setupAutoUpdater(
   });
 
   autoUpdater.on('update-downloaded', (info: UpdateInfo) => {
-    _status = { kind: 'ready', version: info.version };
-    if (!mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('update:downloaded', { version: info.version });
-    }
+    void (async () => {
+      if (onBeforeInstall) {
+        try {
+          await onBeforeInstall(info.version);
+        } catch (err) {
+          // Backup must NOT block the update — log loudly, surface to UI, continue.
+          logger.warn('Pre-update backup failed', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+          if (!mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('update:backup-failed');
+          }
+        }
+      }
+      _status = { kind: 'ready', version: info.version };
+      if (!mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('update:downloaded', { version: info.version });
+      }
+    })();
   });
 
   autoUpdater.on('error', (error: Error) => {
