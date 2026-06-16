@@ -31,7 +31,7 @@ import { ConflictStrategy, JobType } from '@syncvault/core';
  * Pushing the drive root of `process.cwd()` makes the tests work
  * regardless of which drive the repo is checked out on.
  */
-function applyTestAllowlist(app: FastifyInstance): void {
+export function applyTestAllowlist(app: FastifyInstance): void {
   const roots = new Set<string>([tmpdir()]);
   if (process.platform === 'win32') {
     // Cover the drive root of the current repo (E:\ when the repo lives

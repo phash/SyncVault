@@ -44,6 +44,7 @@ import workflowRoutes from './routes/workflow-routes.js';
 import aiRoutes, { migrateAiKeysToKeytar } from './routes/ai-routes.js';
 import pathPolicyRoutes from './routes/path-policy-routes.js';
 import knownHostsRoutes from './routes/known-hosts-routes.js';
+import backupRoutes from './routes/backup-routes.js';
 
 // ---------------------------------------------------------------------------
 // Repositories type
@@ -303,6 +304,7 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     app.register(aiRoutes, { prefix: '/api' }),
     app.register(pathPolicyRoutes, { prefix: '/api' }),
     app.register(knownHostsRoutes, { prefix: '/api' }),
+    app.register(backupRoutes, { prefix: '/api' }),
   ];
   if (enableCompanion) {
     registrations.push(
