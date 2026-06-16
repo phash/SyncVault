@@ -207,3 +207,19 @@ export class RegistryError extends SyncVaultError {
     this.name = 'RegistryError';
   }
 }
+
+/**
+ * Thrown when a config backup or restore operation fails.
+ */
+export class ConfigBackupError extends SyncVaultError {
+  constructor(operation: string, reason?: string) {
+    super(
+      reason
+        ? `Config backup error during ${operation}: ${reason}`
+        : `Config backup error during ${operation}`,
+      'CONFIG_BACKUP_ERROR',
+      { operation },
+    );
+    this.name = 'ConfigBackupError';
+  }
+}
