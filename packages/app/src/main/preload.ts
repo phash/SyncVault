@@ -9,6 +9,8 @@ const VALID_CHANNELS = [
   'update:download-progress',
   'update:downloaded',
   'update:error',
+  // Task 10: emitted by auto-updater hook when pre-update backup fails.
+  'update:backup-failed',
   // FUNC-S-57: main → renderer deep-link navigation (syncvault:// URLs).
   'deep-link:navigate',
 ] as const;
@@ -71,6 +73,12 @@ contextBridge.exposeInMainWorld('syncvault', {
   // Native dialogs
   dialog: {
     openDirectory: (): Promise<string | null> => ipcRenderer.invoke('dialog:openDirectory'),
+  },
+
+  // Backup & restore
+  backup: {
+    restore: (source: string): Promise<{ success: boolean; error?: string }> =>
+      ipcRenderer.invoke('backup:restore', source),
   },
 
   // Event listeners — only allow whitelisted channels

@@ -198,7 +198,32 @@ function createWindow(): void {
   }
 
   // Wire up IPC handlers
-  registerIpcHandlers(mainWindow, serviceManager);
+  registerIpcHandlers(mainWindow, serviceManager, {
+    restoreConfig: async (source: string) => {
+      const { ConfigBackupService, createConsoleLogger } = await import('@syncvault/core');
+      const dbPath = path.join(app.getPath('userData'), 'syncvault.db');
+      // Release the live DB handle before swapping the file.
+      if (embeddedServer) {
+        try {
+          embeddedServer.syncEngine.stop();
+        } catch {
+          /* best-effort */
+        }
+        try {
+          await embeddedServer.close();
+        } catch {
+          /* best-effort */
+        }
+        embeddedServer = null;
+      }
+      await ConfigBackupService.restoreBackup({
+        source,
+        dbPath,
+        logger: createConsoleLogger('restore'),
+      });
+      await startEmbeddedService();
+    },
+  });
 
   // Connect service manager to window for WebSocket notifications
   serviceManager.setMainWindow(mainWindow);

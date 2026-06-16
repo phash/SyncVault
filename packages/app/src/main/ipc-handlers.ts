@@ -53,11 +53,13 @@ const CHANNELS = [
   'update:download',
   'update:install',
   'dialog:openDirectory',
+  'backup:restore',
 ] as const;
 
 export function registerIpcHandlers(
   mainWindow: BrowserWindow,
   serviceManager: ServiceManager,
+  hooks: { restoreConfig: (source: string) => Promise<void> },
 ): void {
   // Remove any stale handlers first so re-registration never throws.
   for (const ch of CHANNELS) ipcMain.removeHandler(ch);
@@ -204,6 +206,18 @@ export function registerIpcHandlers(
       properties: ['openDirectory'],
     });
     return result.canceled ? null : (result.filePaths[0] ?? null);
+  });
+
+  ipcMain.handle('backup:restore', async (_event, source: unknown) => {
+    if (typeof source !== 'string' || source.length === 0) {
+      return { success: false, error: 'Invalid backup source' };
+    }
+    try {
+      await hooks.restoreConfig(source);
+      return { success: true };
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    }
   });
 }
 

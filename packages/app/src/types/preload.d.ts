@@ -41,6 +41,9 @@ export interface SyncVaultAPI {
   dialog: {
     openDirectory: () => Promise<string | null>;
   };
+  backup: {
+    restore: (source: string) => Promise<{ success: boolean; error?: string }>;
+  };
   on: (channel: string, callback: (...args: unknown[]) => void) => void;
   removeAllListeners: (channel: string) => void;
 }

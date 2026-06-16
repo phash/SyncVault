@@ -69,6 +69,10 @@ const mockServiceManager = {
   checkStatus: vi.fn(),
 };
 
+const stubHooks = {
+  restoreConfig: vi.fn<(source: string) => Promise<void>>().mockResolvedValue(undefined),
+};
+
 /** Return the callback registered for the given IPC channel. */
 async function getHandler(channel: string): Promise<(...args: unknown[]) => unknown> {
   const { ipcMain } = await import('electron');
@@ -86,19 +90,20 @@ describe('registerIpcHandlers', () => {
     vi.clearAllMocks();
     mockWindow.isMaximized.mockReturnValue(false);
     mockServiceManager.checkStatus.mockResolvedValue('running');
+    stubHooks.restoreConfig.mockResolvedValue(undefined);
   });
 
   it('registers all IPC channels', async () => {
     const { ipcMain } = await import('electron');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
-    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
-    // K2 (audit v0.4.2) added 'service:restart' — update count when channels change.
-    expect(ipcMain.handle).toHaveBeenCalledTimes(19);
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore' — update count when channels change.
+    expect(ipcMain.handle).toHaveBeenCalledTimes(20);
   });
 
   it('window:minimize calls mainWindow.minimize', async () => {
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
-    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     await (
       await getHandler('window:minimize')
     )();
@@ -108,7 +113,7 @@ describe('registerIpcHandlers', () => {
   it('window:maximize calls maximize when not maximized', async () => {
     mockWindow.isMaximized.mockReturnValue(false);
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
-    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     await (
       await getHandler('window:maximize')
     )();
@@ -119,7 +124,7 @@ describe('registerIpcHandlers', () => {
   it('window:maximize calls unmaximize when already maximized', async () => {
     mockWindow.isMaximized.mockReturnValue(true);
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
-    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     await (
       await getHandler('window:maximize')
     )();
@@ -129,7 +134,7 @@ describe('registerIpcHandlers', () => {
 
   it('window:close calls mainWindow.close', async () => {
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
-    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     await (
       await getHandler('window:close')
     )();
@@ -139,14 +144,14 @@ describe('registerIpcHandlers', () => {
   it('window:isMaximized returns current maximized state', async () => {
     mockWindow.isMaximized.mockReturnValue(true);
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
-    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     const result = await (await getHandler('window:isMaximized'))();
     expect(result).toBe(true);
   });
 
   it('service:status delegates to serviceManager.checkStatus', async () => {
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
-    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     await (
       await getHandler('service:status')
     )();
@@ -155,7 +160,7 @@ describe('registerIpcHandlers', () => {
 
   it('service:authToken returns the auth token', async () => {
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
-    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     const result = await (await getHandler('service:authToken'))();
     expect(result).toBe('test-token');
   });
@@ -165,7 +170,7 @@ describe('registerIpcHandlers', () => {
       const { waitForService } = await import('./service-state.js');
       vi.mocked(waitForService).mockResolvedValue({ success: true });
       const { registerIpcHandlers } = await import('./ipc-handlers.js');
-      registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
       const result = await (await getHandler('service:waitReady'))();
       expect(result).toEqual({ success: true });
       expect(waitForService).toHaveBeenCalled();
@@ -175,7 +180,7 @@ describe('registerIpcHandlers', () => {
       const { waitForService } = await import('./service-state.js');
       vi.mocked(waitForService).mockResolvedValue({ success: false, error: 'port in use' });
       const { registerIpcHandlers } = await import('./ipc-handlers.js');
-      registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
       const result = await (await getHandler('service:waitReady'))();
       expect(result).toEqual({ success: false, error: 'port in use' });
     });
@@ -183,7 +188,7 @@ describe('registerIpcHandlers', () => {
 
   it('app:version returns the application version', async () => {
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
-    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     const result = await (await getHandler('app:version'))();
     expect(result).toBe('1.0.0');
   });
@@ -192,7 +197,7 @@ describe('registerIpcHandlers', () => {
     const { app } = await import('electron');
     vi.mocked(app.getAppPath).mockReturnValue('C:/Program Files/SyncVault/resources/app.asar');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
-    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     const result = (await (await getHandler('app:getDocsPath'))()) as string;
     expect(result).toContain('app.asar.unpacked');
     expect(result).toMatch(/^file:\/\//);
@@ -203,7 +208,7 @@ describe('registerIpcHandlers', () => {
     const { app } = await import('electron');
     vi.mocked(app.getAppPath).mockReturnValue('E:/claude/fileSync/packages/app');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
-    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     const result = (await (await getHandler('app:getDocsPath'))()) as string;
     expect(result).not.toContain('app.asar');
     expect(result).toMatch(/^file:\/\//);
@@ -217,7 +222,7 @@ describe('registerIpcHandlers', () => {
       vi.mocked(app.getAppPath).mockReturnValue('C:/Program Files/SyncVault/resources/app.asar');
       vi.mocked(shell.openPath).mockResolvedValue('');
       const { registerIpcHandlers } = await import('./ipc-handlers.js');
-      registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
       const result = (await (
         await getHandler('app:openDocs')
       )()) as {
@@ -238,7 +243,7 @@ describe('registerIpcHandlers', () => {
       vi.mocked(app.getAppPath).mockReturnValue('C:/Program Files/SyncVault/resources/app.asar');
       vi.mocked(shell.openPath).mockResolvedValue('No application associated with .html');
       const { registerIpcHandlers } = await import('./ipc-handlers.js');
-      registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
       const result = (await (
         await getHandler('app:openDocs')
       )()) as {
@@ -258,7 +263,7 @@ describe('registerIpcHandlers', () => {
       vi.mocked(app.getAppPath).mockReturnValue('C:/Program Files/SyncVault/resources/app.asar');
       vi.mocked(shell.openPath).mockClear();
       const { registerIpcHandlers } = await import('./ipc-handlers.js');
-      registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
       const result = (await (
         await getHandler('app:openDocs')
       )()) as {
@@ -275,7 +280,7 @@ describe('registerIpcHandlers', () => {
   it('app:setAutostart calls app.setLoginItemSettings with openAtLogin', async () => {
     const { app: electronApp } = await import('electron');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
-    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     await (
       await getHandler('app:setAutostart')
     )(undefined, true);
@@ -297,7 +302,7 @@ describe('registerIpcHandlers', () => {
       restoreState: false,
     });
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
-    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     const result = await (await getHandler('app:getAutostart'))();
     expect(result).toBe(true);
   });
@@ -305,7 +310,7 @@ describe('registerIpcHandlers', () => {
   it('update:getStatus calls getUpdateStatus', async () => {
     const { getUpdateStatus } = await import('./auto-updater.js');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
-    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     await (
       await getHandler('update:getStatus')
     )();
@@ -315,7 +320,7 @@ describe('registerIpcHandlers', () => {
   it('update:check calls triggerUpdateCheck', async () => {
     const { triggerUpdateCheck } = await import('./auto-updater.js');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
-    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     await (
       await getHandler('update:check')
     )();
@@ -326,7 +331,7 @@ describe('registerIpcHandlers', () => {
     it('calls triggerUpdateDownload from auto-updater', async () => {
       const { triggerUpdateDownload } = await import('./auto-updater.js');
       const { registerIpcHandlers } = await import('./ipc-handlers.js');
-      registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
       await (
         await getHandler('update:download')
       )();
@@ -337,11 +342,46 @@ describe('registerIpcHandlers', () => {
   it('update:install calls triggerInstall', async () => {
     const { triggerInstall } = await import('./auto-updater.js');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
-    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     await (
       await getHandler('update:install')
     )();
     expect(triggerInstall).toHaveBeenCalled();
+  });
+
+  describe('backup:restore', () => {
+    it('calls hooks.restoreConfig and returns { success: true } on success', async () => {
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      stubHooks.restoreConfig.mockResolvedValue(undefined);
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const result = await (await getHandler('backup:restore'))(undefined, '/path/to/backup');
+      expect(stubHooks.restoreConfig).toHaveBeenCalledWith('/path/to/backup');
+      expect(result).toEqual({ success: true });
+    });
+
+    it('returns { success: false, error } when restoreConfig throws', async () => {
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      stubHooks.restoreConfig.mockRejectedValue(new Error('DB locked'));
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const result = await (await getHandler('backup:restore'))(undefined, '/path/to/backup');
+      expect(result).toEqual({ success: false, error: 'DB locked' });
+    });
+
+    it('returns { success: false, error: "Invalid backup source" } for empty string', async () => {
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const result = await (await getHandler('backup:restore'))(undefined, '');
+      expect(result).toEqual({ success: false, error: 'Invalid backup source' });
+      expect(stubHooks.restoreConfig).not.toHaveBeenCalled();
+    });
+
+    it('returns { success: false, error: "Invalid backup source" } for non-string input', async () => {
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const result = await (await getHandler('backup:restore'))(undefined, 42);
+      expect(result).toEqual({ success: false, error: 'Invalid backup source' });
+      expect(stubHooks.restoreConfig).not.toHaveBeenCalled();
+    });
   });
 });
 
@@ -351,7 +391,7 @@ describe('shell:openExternal allowlist', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
-    registerIpcHandlers(mockWindow as never, mockServiceManager as never);
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   });
 
@@ -438,8 +478,8 @@ describe('removeIpcHandlers', () => {
     const { ipcMain } = await import('electron');
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
-    // K2 (audit v0.4.2) added 'service:restart' — update count when channels change.
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(19);
+    // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore' — update count when channels change.
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(20);
   });
 
   it('removes each expected channel', async () => {
@@ -466,6 +506,7 @@ describe('removeIpcHandlers', () => {
       'update:download',
       'update:install',
       'dialog:openDirectory',
+      'backup:restore',
     ];
     for (const ch of expected) {
       expect(channels).toContain(ch);
