@@ -5,15 +5,24 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useServiceApi } from '../hooks/useServiceApi.js';
+import type { BackupListItem } from '../hooks/useServiceApi.js';
 import { usePipelineSettings } from '../hooks/usePipelineSettings.js';
 import { Tabs } from '../components/ui/Tabs.js';
 import type { TabItem } from '../components/ui/Tabs.js';
+import { ConfirmDialog } from '../components/ConfirmDialog.js';
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 
-type SettingsSection = 'general' | 'service' | 'notifications' | 'ai' | 'pipeline' | 'about';
+type SettingsSection =
+  | 'general'
+  | 'service'
+  | 'notifications'
+  | 'ai'
+  | 'pipeline'
+  | 'backup'
+  | 'about';
 type Theme = 'light' | 'dark' | 'system';
 type ServiceStatus = 'running' | 'stopped' | 'error' | 'unknown';
 
@@ -91,6 +100,14 @@ export function SettingsPage(): React.JSX.Element {
   const [customKeySet, setCustomKeySet] = useState(false);
   const [customTesting, setCustomTesting] = useState(false);
   const [customValid, setCustomValid] = useState<boolean | null>(null);
+
+  // Backup state
+  const [backups, setBackups] = useState<BackupListItem[]>([]);
+  const [backupMsg, setBackupMsg] = useState<string>('');
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [restoreConfirm, setRestoreConfirm] = useState<{
+    source: string;
+  } | null>(null);
 
   // -- Load -----------------------------------------------------------------
 
@@ -224,6 +241,55 @@ export function SettingsPage(): React.JSX.Element {
     t,
   ]);
 
+  // -- Backup ---------------------------------------------------------------
+
+  const loadBackups = useCallback(async () => {
+    try {
+      setBackups(await api.listBackups());
+    } catch {
+      /* listing is best-effort */
+    }
+  }, [api]);
+
+  useEffect(() => {
+    if (activeSection === 'backup') void loadBackups();
+  }, [activeSection, loadBackups]);
+
+  const handleCreateBackup = useCallback(async () => {
+    setBackupBusy(true);
+    setBackupMsg(t('settings.backup.creating'));
+    try {
+      let dir: string | undefined;
+      if (window.syncvault?.dialog?.openDirectory) {
+        dir = (await window.syncvault.dialog.openDirectory()) ?? undefined;
+      }
+      const res = await api.createBackup(dir);
+      setBackupMsg(t('settings.backup.created', { dir: res.backupDir }));
+      await loadBackups();
+    } catch {
+      setBackupMsg(t('settings.backup.createError'));
+    } finally {
+      setBackupBusy(false);
+    }
+  }, [api, t, loadBackups]);
+
+  const handleRestoreConfirmed = useCallback(
+    async (source: string) => {
+      setRestoreConfirm(null);
+      setBackupBusy(true);
+      setBackupMsg(t('settings.backup.restoring'));
+      const res = await window.syncvault?.backup?.restore(source);
+      if (res?.success) {
+        setBackupMsg(t('settings.backup.restored'));
+        setTimeout(() => window.location.reload(), 1500);
+      } else {
+        setBackupMsg(t('settings.backup.restoreError'));
+        setBackupBusy(false);
+      }
+    },
+    [t],
+  );
+
   // -- Render ---------------------------------------------------------------
 
   if (loading) {
@@ -353,6 +419,7 @@ export function SettingsPage(): React.JSX.Element {
     { key: 'notifications', label: t('settings.notifications') },
     { key: 'ai', label: t('ai.backend') },
     { key: 'pipeline', label: t('settings.pipelineSection') },
+    { key: 'backup', label: t('settings.backup.tab') },
     { key: 'about', label: t('settings.about') },
   ];
 
@@ -1158,6 +1225,62 @@ export function SettingsPage(): React.JSX.Element {
           </div>
         )}
 
+        {/* ── Backup & Restore ──────────────────────────────────── */}
+        {activeSection === 'backup' && (
+          <div className="sv-section-card" data-testid="settings-backup-section">
+            <h3 className="sv-section-card__title">{t('settings.backup.title')}</h3>
+            <p className="sv-help-text">{t('settings.backup.description')}</p>
+
+            <div className="sv-form-group">
+              <button
+                type="button"
+                className="sv-btn sv-btn--primary"
+                disabled={backupBusy}
+                data-testid="backup-create-btn"
+                onClick={() => void handleCreateBackup()}
+              >
+                {t('settings.backup.createBtn')}
+              </button>
+            </div>
+
+            <h4>{t('settings.backup.listTitle')}</h4>
+            {backups.length === 0 ? (
+              <p className="sv-help-text" data-testid="backup-empty">
+                {t('settings.backup.empty')}
+              </p>
+            ) : (
+              <ul data-testid="backup-list">
+                {backups.map((b) => (
+                  <li key={b.backupDir} className="sv-form-group">
+                    <span>
+                      {b.createdAt} · {b.manifest?.reason ?? '—'} · {Math.round(b.sizeBytes / 1024)}{' '}
+                      KB
+                    </span>
+                    <button
+                      type="button"
+                      className="sv-btn sv-btn--secondary"
+                      disabled={backupBusy}
+                      data-testid="backup-restore-btn"
+                      onClick={() => setRestoreConfirm({ source: b.backupDir })}
+                    >
+                      {t('settings.backup.restoreBtn')}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {backupMsg && (
+              <p className="sv-help-text" data-testid="backup-msg">
+                {backupMsg}
+              </p>
+            )}
+            <p className="sv-help-text" data-testid="backup-keyring-note">
+              ⚠ {t('settings.backup.keyringNote')}
+            </p>
+          </div>
+        )}
+
         {/* ── About ────────────────────────────────────────────── */}
         {activeSection === 'about' && (
           <div className="sv-section-card">
@@ -1220,7 +1343,7 @@ export function SettingsPage(): React.JSX.Element {
       </Tabs>
 
       {/* ── Save bar ─────────────────────────────────────────── */}
-      {activeSection !== 'about' && (
+      {activeSection !== 'about' && activeSection !== 'backup' && (
         <div className="sv-save-bar">
           {saveMessage && (
             <span
@@ -1241,6 +1364,18 @@ export function SettingsPage(): React.JSX.Element {
             {saving ? t('common.loading') : t('settings.save')}
           </button>
         </div>
+      )}
+      {/* ── Restore confirm dialog ───────────────────────────── */}
+      {restoreConfirm && (
+        <ConfirmDialog
+          title={t('settings.backup.restoreBtn')}
+          message={t('settings.backup.restoreConfirm')}
+          confirmLabel={t('settings.backup.restoreBtn')}
+          cancelLabel={t('common.cancel')}
+          variant="danger"
+          onConfirm={() => void handleRestoreConfirmed(restoreConfirm.source)}
+          onCancel={() => setRestoreConfirm(null)}
+        />
       )}
     </section>
   );
