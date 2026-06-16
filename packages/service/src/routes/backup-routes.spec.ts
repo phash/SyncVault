@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { createServer } from '../server.js';
-import { applyTestAllowlist } from '../test-helpers.js';
+import { applyTestAllowlist, createAuthTestServer } from '../test-helpers.js';
 
 describe('Backup Routes', () => {
   let app: FastifyInstance;
@@ -52,5 +52,17 @@ describe('Backup Routes', () => {
     });
     expect(res.statusCode).toBe(403);
     expect(res.json<{ code: string }>().code).toBe('PATH_POLICY');
+  });
+});
+
+describe('Backup Routes — auth', () => {
+  it('GET /api/backup requires a bearer token', async () => {
+    const app = await createAuthTestServer();
+    try {
+      const res = await app.inject({ method: 'GET', url: '/api/backup' });
+      expect(res.statusCode).toBe(401);
+    } finally {
+      await app.close();
+    }
   });
 });
