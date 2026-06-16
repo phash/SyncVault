@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
@@ -101,5 +101,34 @@ describe('ConfigBackupService.listBackups + pruneBackups', () => {
     expect(removed).toHaveLength(2);
     expect(svc.listBackups(destDir)).toHaveLength(2);
     for (const r of removed) expect(existsSync(r)).toBe(false);
+  });
+
+  it('does not throw when a backup folder has a corrupt manifest', async () => {
+    const destDir = join(tempDir, 'backups');
+    await svc.createBackup({ destDir, reason: 'good', appVersion: '0.6.0' });
+    const bad = join(destDir, 'corrupt-folder');
+    mkdirSync(bad, { recursive: true });
+    writeFileSync(join(bad, 'syncvault.db'), 'not-a-real-db-but-has-bytes');
+    writeFileSync(join(bad, 'manifest.json'), JSON.stringify({ createdAt: 123 }));
+    const list = svc.listBackups(destDir);
+    expect(list).toHaveLength(2);
+    expect(list.every((e) => typeof e.createdAt === 'string')).toBe(true);
+  });
+
+  it('pruneBackups with keep larger than count removes nothing', async () => {
+    const destDir = join(tempDir, 'backups');
+    await svc.createBackup({ destDir, reason: 'a', appVersion: '0.6.0' });
+    await svc.createBackup({ destDir, reason: 'b', appVersion: '0.6.0' });
+    expect(svc.pruneBackups(destDir, 10)).toEqual([]);
+    expect(svc.listBackups(destDir)).toHaveLength(2);
+  });
+
+  it('pruneBackups with keep=0 removes all backups', async () => {
+    const destDir = join(tempDir, 'backups');
+    const a = await svc.createBackup({ destDir, reason: 'a', appVersion: '0.6.0' });
+    const b = await svc.createBackup({ destDir, reason: 'b', appVersion: '0.6.0' });
+    const removed = svc.pruneBackups(destDir, 0);
+    expect(removed.sort()).toEqual([a.backupDir, b.backupDir].sort());
+    expect(svc.listBackups(destDir)).toEqual([]);
   });
 });

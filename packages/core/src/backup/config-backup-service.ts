@@ -152,7 +152,8 @@ export class ConfigBackupService {
       entries.push({
         backupDir,
         manifest,
-        createdAt: manifest?.createdAt ?? st.mtime.toISOString(),
+        createdAt:
+          typeof manifest?.createdAt === 'string' ? manifest.createdAt : st.mtime.toISOString(),
         sizeBytes,
       });
     }
