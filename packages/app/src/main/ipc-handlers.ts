@@ -201,6 +201,7 @@ export function registerIpcHandlers(
   });
 
   ipcMain.handle('dialog:openDirectory', async (event: IpcMainInvokeEvent) => {
+    if (process.env['SYNCVAULT_SKIP_DIALOGS'] === '1') return null;
     const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
     const result = await dialog.showOpenDialog(win, {
       properties: ['openDirectory'],

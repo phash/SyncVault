@@ -374,6 +374,7 @@ export function Sidebar({
               title={
                 isCollapsed ? `${label} (Ctrl+${item.shortcutKey})` : `Ctrl+${item.shortcutKey}`
               }
+              data-testid={`nav-${item.id}`}
             >
               <NavIcon name={item.icon} className="sv-sidebar__nav-icon" />
               {!isCollapsed && <span className="sv-sidebar__nav-label">{label}</span>}

@@ -120,9 +120,14 @@ export function existsRel(baseDir: string, relPath: string): boolean {
 /**
  * Launch Electron WITHOUT SYNCVAULT_E2E=1 so the real embedded Fastify
  * service starts. Returns the app + page, both ready to use.
+ *
+ * @param extraEnv - Optional extra environment variables merged on top of the
+ *   base env. Useful for e.g. `{ SYNCVAULT_SKIP_DIALOGS: '1' }` to suppress
+ *   native file-picker dialogs in headless e2e runs.
  */
 export async function launchRealApp(
   userDataDir: string,
+  extraEnv?: Record<string, string>,
 ): Promise<{ app: ElectronApplication; page: Page }> {
   const app = await electron.launch({
     args: [APP_ROOT, `--user-data-dir=${userDataDir}`],
@@ -134,6 +139,7 @@ export async function launchRealApp(
       // service runs for real. before-quit → syncEngine.stop() ensures
       // the cron scheduler + chokidar watchers release the event loop
       // on teardown (see electron-main.ts).
+      ...extraEnv,
     },
   });
   const page = await app.firstWindow();
