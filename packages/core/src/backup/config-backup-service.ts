@@ -160,6 +160,58 @@ export class ConfigBackupService {
     return entries.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
+  /**
+   * Restore the DB at `dbPath` from `source` (a backup folder or a bare
+   * syncvault.db). The CALLER must have closed any live DB handle on
+   * `dbPath` first. The current DB (+ -wal/-shm) is renamed aside before the
+   * snapshot is copied in, so a failed restore is recoverable.
+   */
+  static async restoreBackup(opts: {
+    source: string;
+    dbPath: string;
+    logger: StructuredLogger;
+  }): Promise<RestoreResult> {
+    const { source, dbPath, logger } = opts;
+    try {
+      const st = await fsp.stat(source);
+      const snapshot = st.isDirectory() ? path.join(source, DB_FILE_NAME) : source;
+      if (!fssync.existsSync(snapshot)) {
+        throw new ConfigBackupError('restore', `No ${DB_FILE_NAME} found at ${snapshot}`);
+      }
+
+      // Validate the snapshot is a sound SQLite DB before touching the live one.
+      const probe = new Database(snapshot, { readonly: true });
+      try {
+        const integrity = probe.pragma('integrity_check', { simple: true }) as string;
+        if (integrity !== 'ok') {
+          throw new ConfigBackupError('restore', `integrity_check failed: ${integrity}`);
+        }
+      } finally {
+        probe.close();
+      }
+
+      // Move the current DB (+ WAL/SHM) aside.
+      let preRestore: string | null = null;
+      if (fssync.existsSync(dbPath)) {
+        preRestore = `${dbPath}.pre-restore-${stamp()}`;
+        await fsp.rename(dbPath, preRestore);
+        for (const ext of ['-wal', '-shm']) {
+          const side = `${dbPath}${ext}`;
+          if (fssync.existsSync(side)) {
+            await fsp.rename(side, `${preRestore}${ext}`).catch(() => undefined);
+          }
+        }
+      }
+
+      await fsp.copyFile(snapshot, dbPath);
+      logger.info('Config restored', { source: snapshot, dbPath, preRestore });
+      return { restoredFrom: snapshot, preRestoreBackup: preRestore };
+    } catch (err) {
+      if (err instanceof ConfigBackupError) throw err;
+      throw new ConfigBackupError('restore', err instanceof Error ? err.message : String(err));
+    }
+  }
+
   /** Keep the newest `keep` backups under `dir`; delete the rest. Returns removed dirs. */
   pruneBackups(dir: string, keep: number): string[] {
     const all = this.listBackups(dir);

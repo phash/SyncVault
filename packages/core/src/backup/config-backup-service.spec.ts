@@ -132,3 +132,78 @@ describe('ConfigBackupService.listBackups + pruneBackups', () => {
     expect(svc.listBackups(destDir)).toEqual([]);
   });
 });
+
+describe('ConfigBackupService.restoreBackup', () => {
+  let tempDir: string;
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'svault-restore-'));
+  });
+  afterEach(() => {
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  function seedDb(p: string, value: string): void {
+    const d = new Database(p);
+    d.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)');
+    d.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('theme', value);
+    d.close();
+  }
+
+  it('restores from a backup folder, moving the current DB aside', async () => {
+    const backupDir = join(tempDir, 'backup');
+    mkdirSync(backupDir, { recursive: true });
+    seedDb(join(backupDir, 'syncvault.db'), 'GOOD');
+
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'STALE');
+
+    const res = await ConfigBackupService.restoreBackup({
+      source: backupDir,
+      dbPath,
+      logger: createConsoleLogger('test-restore'),
+    });
+
+    expect(res.preRestoreBackup).not.toBeNull();
+    expect(existsSync(res.preRestoreBackup as string)).toBe(true);
+
+    const db = new Database(dbPath, { readonly: true });
+    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get('theme') as {
+      value: string;
+    };
+    db.close();
+    expect(row.value).toBe('GOOD');
+  });
+
+  it('restores from a bare syncvault.db file path', async () => {
+    const bare = join(tempDir, 'standalone.db');
+    seedDb(bare, 'BARE');
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'STALE');
+
+    await ConfigBackupService.restoreBackup({
+      source: bare,
+      dbPath,
+      logger: createConsoleLogger('test-restore'),
+    });
+
+    const db = new Database(dbPath, { readonly: true });
+    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get('theme') as {
+      value: string;
+    };
+    db.close();
+    expect(row.value).toBe('BARE');
+  });
+
+  it('throws if the source has no syncvault.db', async () => {
+    const emptyDir = join(tempDir, 'empty');
+    mkdirSync(emptyDir, { recursive: true });
+    await expect(
+      ConfigBackupService.restoreBackup({
+        source: emptyDir,
+        dbPath: join(tempDir, 'syncvault.db'),
+        logger: createConsoleLogger('test-restore'),
+      }),
+    ).rejects.toThrow(/CONFIG_BACKUP_ERROR|syncvault\.db/i);
+  });
+});
