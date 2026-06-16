@@ -216,12 +216,25 @@ function createWindow(): void {
         }
         embeddedServer = null;
       }
-      await ConfigBackupService.restoreBackup({
-        source,
-        dbPath,
-        logger: createConsoleLogger('restore'),
-      });
-      await startEmbeddedService();
+      try {
+        await ConfigBackupService.restoreBackup({
+          source,
+          dbPath,
+          logger: createConsoleLogger('restore'),
+        });
+      } finally {
+        // Always bring the backend back up — even when restoreBackup threw.
+        // On failure restoreBackup has rolled the DB back to the original
+        // (Task 4), so this restarts the service with the working data
+        // instead of leaving the app with no backend until the next launch.
+        // The original error (if any) still propagates out of the finally,
+        // so the IPC handler returns { success: false } to the renderer.
+        //
+        // Use the boot wrapper, not bare startEmbeddedService(): it also
+        // calls setServiceReadyPromise() so a post-restore service:waitReady
+        // (Task 14's reload) awaits the NEW startup, not a stale promise.
+        await startEmbeddedServiceAsync();
+      }
     },
   });
 
