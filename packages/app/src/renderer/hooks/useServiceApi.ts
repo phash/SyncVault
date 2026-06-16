@@ -66,6 +66,13 @@ export interface FetchRunsOptions {
   to?: number;
 }
 
+export interface BackupListItem {
+  backupDir: string;
+  createdAt: string;
+  sizeBytes: number;
+  manifest: { appVersion: string; reason: string; schemaVersion: number } | null;
+}
+
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
@@ -280,6 +287,10 @@ export interface ServiceApi {
     customKey?: string;
     customModel?: string;
   }) => Promise<void>;
+  /** Create a new backup of SyncVault data. */
+  createBackup: (destDir?: string) => Promise<{ backupDir: string; sizeBytes: number }>;
+  /** List all available backups. */
+  listBackups: () => Promise<BackupListItem[]>;
 }
 
 /**
@@ -651,6 +662,22 @@ export function useServiceApi(): ServiceApi {
     [],
   );
 
+  // -- Backup ---------------------------------------------------------------
+
+  const createBackup = useCallback(
+    (destDir?: string): Promise<{ backupDir: string; sizeBytes: number }> =>
+      request<{ backupDir: string; sizeBytes: number }>('/api/backup', {
+        method: 'POST',
+        body: JSON.stringify(destDir ? { reason: 'manual', destDir } : { reason: 'manual' }),
+      }),
+    [],
+  );
+
+  const listBackups = useCallback(
+    (): Promise<BackupListItem[]> => request<BackupListItem[]>('/api/backup'),
+    [],
+  );
+
   // -- Return stable reference ----------------------------------------------
 
   return useMemo(
@@ -692,6 +719,8 @@ export function useServiceApi(): ServiceApi {
       anthropicChat,
       testProvider,
       updateAiSettings,
+      createBackup,
+      listBackups,
     }),
     [
       fetchJobs,
@@ -731,6 +760,8 @@ export function useServiceApi(): ServiceApi {
       anthropicChat,
       testProvider,
       updateAiSettings,
+      createBackup,
+      listBackups,
     ],
   );
 }
