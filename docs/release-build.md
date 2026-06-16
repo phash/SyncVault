@@ -73,3 +73,22 @@ The `predist` hook copies physical native modules into
 `dist` and break `npm run dev`. See
 [`docs/native-modules.md`](./native-modules.md) for the cleanup
 commands.
+
+### Uninstall backup (manual — not covered by CI)
+
+After building the installer and installing:
+
+1. Run the app once so `%APPDATA%\SyncVault\syncvault.db` exists.
+2. Uninstall via Apps & Features (or the Setup's uninstaller).
+3. Verify a `SyncVault-Backup-<timestamp>` folder appeared on the Desktop
+   containing `syncvault.db`.
+4. Re-run the uninstall in a VM with the **"Auch alle Einstellungen und
+   Daten entfernen"** component checked; verify `%APPDATA%\SyncVault` (and
+   `%ProgramData%\SyncVault` if service mode was used) are gone AND the
+   Desktop backup still exists.
+5. Confirm `%APPDATA%\SyncVault` survives a normal uninstall (checkbox
+   unchecked) — data must NOT be deleted by default.
+
+Caveat: the Desktop snapshot uses `$APPDATA`, which resolves to the elevated
+token's profile — correct under UAC consent, wrong under cross-user admin
+elevation. `$PROGRAMDATA` is unaffected.

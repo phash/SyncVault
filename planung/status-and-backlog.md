@@ -104,6 +104,17 @@ Headline numbers:
 - **Audit v0.1.9 → v0.2.0**: 7 CRITICAL + 8 HIGH security findings closed,
   -70% installer, -65% main bundle, +286 tests, Playwright wired up.
   Full detail in `planung/audit-v0.1.9/`.
+- **Config backup/restore** (2026-06-16): `ConfigBackupService` (core) snapshots
+  `syncvault.db` (better-sqlite3 online backup) into a timestamped folder
+  (`syncvault.db` + `manifest.json`). Triggers: automatic pre-update
+  (electron-updater `update-downloaded`), NSIS uninstall (Desktop snapshot +
+  opt-in data removal), and manual (Settings UI + `syncvault backup`/`restore`
+  CLI + `POST`/`GET /api/backup`). Restore swaps the DB with the live handle
+  closed first (IPC in-app / offline CLI), validates `integrity_check` before
+  any destructive step, and rolls back on failure.
+  - Caveat: OS-keyring secrets (keytar AI keys) are NOT in the backup.
+  - Deferred: single-file `.svbackup` ZIP export + ZIP restore (core has a zip
+    writer but no reader); scheduled/timed backups.
 
 ### Open items
 
