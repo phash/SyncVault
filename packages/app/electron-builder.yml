@@ -101,8 +101,8 @@ nsis:
   perMachine: true
   # Install directory
   installerSidebar: build/installerSidebar.bmp
-  # Include custom NSIS script for service installation if needed
-  # include: build/installer.nsh
+  # Include custom NSIS script: DB backup on uninstall + opt-in data removal
+  include: build/installer.nsh
 
 # ----------------------------------------------------------------------------
 # Portable configuration
