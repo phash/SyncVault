@@ -4,6 +4,37 @@ History, audit headlines, completed work, and the open backlog. Extracted
 from CLAUDE.md so that file can focus on rules and patterns that guide
 daily development. Linked from CLAUDE.md under "Current state & backlog".
 
+## 2026-06-22 — Simple "sentence" Job Builder (UX)
+
+The node-based pipeline editor was too complex for the core "back up a
+folder" case and had a layout bug (canvas zoomed to `maxZoom=2` on few
+nodes + never re-fit, so new nodes marched off-screen and the
+destination node became unreachable → save failed). Replaced as the
+**default** job-creation flow with a guided, sentence-style
+`SimpleJobBuilderPage` ("WENN folders change, DANN copy/mirror/two-way
+them into folder, WANN instant/schedule/manual"). The pipeline editor is
+retained as an opt-in **advanced** mode (`navigate('job-editor', {
+advanced: '1' })`, also used for existing workflows) and its zoom/fit bug
+is fixed (`minZoom`/`maxZoom` + re-fit after node add/drop/auto-layout).
+Mapping is a pure, unit-tested function (`simple-job-mapping.ts`): 1
+source → `createJob`, n sources → `createWorkflow`. Deletion semantics
+are derived from the mode (mirror ⇒ delete orphans), so no redundant
+toggle. New `simpleJob.*` i18n keys in all 5 locales. Spec +
+plan under `docs/superpowers/{specs,plans}/2026-06-22-simple-job-builder*`.
+
+**Follow-up enhancements (same day):** "Neuer Job" now opens a
+**template picker** (copy-on-change, copy-on-schedule, two-way sync,
+mirror, zip backup, custom). The action **mode** is chosen via cards
+that each carry an inline explanation (answers "what is mirror vs
+two-way"), with the bidirectional option labelled `abgleichen ⇄` and a
+new **`zip`** mode that compiles to a workflow with a `pack` step
+(`format:'zip'`). The trigger (**WANN**) is now selectable conditions:
+`auto` with per-event checkboxes (changed / new / deleted), `schedule`,
+or `manual` — `SimpleJobForm.when` is `'auto'|'schedule'|'manual'` plus
+`events`. Verified by 25 mapping + 6 component + 5 routing vitest specs,
+119 i18n-parity, and the `16-simple-job-builder` Playwright real-sync
+e2e (job created via the builder UI actually copies to disk).
+
 ## Current version
 
 **v0.4.1** is the current release on `master`.
