@@ -1,0 +1,121 @@
+// ---------------------------------------------------------------------------
+// SyncVault E2E — Simple Job Builder (sentence-style default) round-trip
+// ---------------------------------------------------------------------------
+// Proves the NEW default job-creation flow works end-to-end on a real
+// Electron app + real embedded service + real filesystem:
+//
+//   1. Real tmp source/dest dirs; seed a nested source file.
+//   2. Launch the real app (no fetch mock).
+//   3. Create a job through the sentence-style SimpleJobBuilder UI
+//      (name + source folder + destination folder + manual trigger),
+//      not via REST — this exercises the builder's real save path
+//      (createJob → real Zod → real DB).
+//   4. Start the job from the Jobs page and assert the file actually
+//      lands in the destination with the same relative structure.
+//
+// Also smoke-tests the "advanced pipeline editor" toggle so the demoted
+// node editor still mounts (with the zoom/fit fix) without crashing.
+// ---------------------------------------------------------------------------
+
+import { test, expect } from '@playwright/test';
+import {
+  makeRealSyncDirs,
+  writeFileRel,
+  launchRealApp,
+  setAllowedRootsViaApi,
+  clickStartInUi,
+  waitForDest,
+  readRel,
+  cleanupRealSync,
+  type RealSyncDirs,
+} from '../helpers/real-sync-helper.js';
+
+test.describe('SimpleJobBuilder — sentence-style job creation round-trip', () => {
+  let dirs: RealSyncDirs;
+
+  test.beforeEach(() => {
+    dirs = makeRealSyncDirs('sv-simple-builder');
+  });
+
+  test.afterEach(async () => {
+    await cleanupRealSync(dirs);
+  });
+
+  test('creates a job via the builder UI and actually copies the file', async () => {
+    const JOB_NAME = 'Builder Backup';
+    const REL = 'docs/note.txt';
+    const CONTENT = 'hello from the simple builder\n';
+    writeFileRel(dirs.sourceDir, REL, CONTENT);
+
+    const { app, page } = await launchRealApp(dirs.userDataDir, {
+      SYNCVAULT_SKIP_DIALOGS: '1',
+    });
+
+    try {
+      // The sync run reads/writes under os.tmpdir(), which is not in the
+      // default FilePathPolicy allowlist — seed it before creating the job.
+      await setAllowedRootsViaApi(page, [dirs.sourceDir, dirs.destDir]);
+
+      // Jobs page → New job → SimpleJobBuilder.
+      await page.keyboard.press('Control+2');
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+      await page.getByTestId('jobs-new-btn').click();
+      await page.waitForSelector('[data-testid="simple-template-picker"]', { timeout: 10_000 });
+      // Start from a blank "custom" template, then fill the sentence.
+      await page.getByTestId('simple-template-custom').click();
+      await page.waitForSelector('[data-testid="simple-name"]', { timeout: 10_000 });
+
+      // Fill the sentence.
+      await page.getByTestId('simple-name').fill(JOB_NAME);
+      await page.getByTestId('simple-source-0').fill(dirs.sourceDir);
+      await page.getByTestId('simple-destination').fill(dirs.destDir);
+      await page.getByTestId('simple-when-manual').check();
+
+      await page.getByTestId('simple-save').click();
+
+      // Builder navigates back to the Jobs list on success.
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+
+      // Resolve the created job's id (the UI flow doesn't expose it).
+      const jobId = await page.evaluate(async (name) => {
+        const token = await window.syncvault.service.getAuthToken();
+        const res = await fetch('http://localhost:7432/api/jobs', {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        const json = (await res.json()) as { data: Array<{ id: string; name: string }> };
+        return json.data.find((j) => j.name === name)?.id ?? '';
+      }, JOB_NAME);
+      expect(jobId, 'created job id resolved from /api/jobs').toBeTruthy();
+
+      // Start it from the real UI and wait for the file to land on disk.
+      await clickStartInUi(page, jobId);
+      const finalPaths = await waitForDest(dirs.destDir, (paths) => paths.includes(REL));
+      expect(finalPaths).toContain(REL);
+      expect(readRel(dirs.destDir, REL)).toBe(CONTENT);
+    } finally {
+      await app.close();
+    }
+  });
+
+  test('the advanced pipeline editor still mounts from the builder link', async () => {
+    const { app, page } = await launchRealApp(dirs.userDataDir, {
+      SYNCVAULT_SKIP_DIALOGS: '1',
+    });
+    try {
+      await page.keyboard.press('Control+2');
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+      await page.getByTestId('jobs-new-btn').click();
+      await page.waitForSelector('[data-testid="simple-template-picker"]', { timeout: 10_000 });
+      await page.getByTestId('simple-template-custom').click();
+      await page.waitForSelector('[data-testid="simple-advanced-link"]', { timeout: 10_000 });
+
+      // Switch to the advanced editor (form is untouched → no confirm dialog).
+      await page.getByTestId('simple-advanced-link').click();
+      await page.waitForSelector('[data-testid="pipeline-editor"]', { timeout: 10_000 });
+      // The drag-source sidebar renders → editor mounted without crashing.
+      await expect(page.getByTestId('pipeline-canvas')).toBeVisible();
+    } finally {
+      await app.close();
+    }
+  });
+});
