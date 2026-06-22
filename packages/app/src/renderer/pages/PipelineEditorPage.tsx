@@ -301,6 +301,16 @@ function PipelineEditorInner(): React.JSX.Element {
     [nodes],
   );
 
+  // Re-fit the viewport shortly after nodes change so freshly added nodes stay
+  // visible instead of marching off the right edge. The small delay lets React
+  // Flow register the new node before measuring the bounding box. maxZoom is
+  // capped so a 1–2 node graph never blows up to fill the screen.
+  const scheduleRefit = useCallback(() => {
+    window.setTimeout(() => {
+      void fitView({ maxZoom: 1, padding: 0.3, duration: 200 });
+    }, 60);
+  }, [fitView]);
+
   const handleAddNode = useCallback(
     (definition: NodeDefinition) => {
       history.push({ nodes: [...nodes], edges: [...edges] });
@@ -366,6 +376,7 @@ function PipelineEditorInner(): React.JSX.Element {
       });
 
       setShowSuggestion(null);
+      scheduleRefit();
 
       // Record edge frequency for smart suggestions
       if (showSuggestion?.fromNodeType) {
@@ -560,6 +571,7 @@ function PipelineEditorInner(): React.JSX.Element {
 
       setNodes((nds) => [...nds, newNode]);
       setIsDirty(true);
+      scheduleRefit();
 
       // Open inline config if node has config fields
       if (definition.configFields.length > 0) {
@@ -567,7 +579,7 @@ function PipelineEditorInner(): React.JSX.Element {
         setPendingNodeId(nodeId);
       }
     },
-    [screenToFlowPosition, setNodes],
+    [screenToFlowPosition, setNodes, scheduleRefit],
   );
 
   // Request deletion of a node (shows confirmation)
@@ -597,7 +609,8 @@ function PipelineEditorInner(): React.JSX.Element {
     const layouted = computeLayout(realNodes, realEdges);
     setNodes([...layouted, ...nodes.filter((n) => n.type === 'addNode')]);
     setIsDirty(true);
-  }, [nodes, edges, history, setNodes]);
+    scheduleRefit();
+  }, [nodes, edges, history, setNodes, scheduleRefit]);
 
   // ── Undo / Redo handlers ──────────────────────────────────────────────────
   const handleUndo = useCallback(() => {
@@ -780,7 +793,9 @@ function PipelineEditorInner(): React.JSX.Element {
               snapToGrid
               snapGrid={[20, 20]}
               fitView
-              fitViewOptions={{ padding: 0.3 }}
+              fitViewOptions={{ padding: 0.3, maxZoom: 1 }}
+              minZoom={0.2}
+              maxZoom={1.5}
               proOptions={{ hideAttribution: true }}
               deleteKeyCode="Delete"
             >
