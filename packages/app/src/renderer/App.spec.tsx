@@ -28,8 +28,19 @@ vi.mock('./hooks/useServiceApi.js', () => ({
     fetchWorkflows: vi.fn().mockResolvedValue([]),
     fetchRuns: vi.fn().mockResolvedValue([]),
     fetchJob: vi.fn().mockResolvedValue(null),
+    fetchWorkflow: vi.fn().mockResolvedValue({
+      id: 'w1',
+      name: '',
+      description: '',
+      steps: [],
+      edges: [],
+      triggers: [],
+      enabled: true,
+    }),
     createJob: vi.fn(),
     updateJob: vi.fn(),
+    createWorkflow: vi.fn(),
+    updateWorkflow: vi.fn(),
     runJob: vi.fn(),
     pauseJob: vi.fn(),
     resumeJob: vi.fn(),
@@ -43,7 +54,7 @@ vi.mock('./hooks/useServiceApi.js', () => ({
 }));
 
 vi.mock('./hooks/useWorkflowProgress.js', () => ({
-  useWorkflowProgress: () => ({}),
+  useWorkflowProgress: () => ({ handleEvent: vi.fn(), runs: new Map() }),
 }));
 
 // Mock matchMedia for AppShell responsive behaviour
@@ -107,7 +118,7 @@ describe('App', () => {
     expect(screen.getByTestId('app-shell')).toBeInTheDocument();
   });
 
-  it('renders the Pipeline editor lazily when navigated to job-editor', async () => {
+  it('renders the SimpleJobBuilder for a new job (job-editor, no params)', () => {
     render(
       <Wrapper>
         <NavigationProvider initialPage="job-editor">
@@ -115,17 +126,38 @@ describe('App', () => {
         </NavigationProvider>
       </Wrapper>,
     );
+    expect(screen.getByTestId('simple-job-builder')).toBeInTheDocument();
+  });
 
-    // While the lazy chunk resolves the Suspense fallback should appear
-    // (in Vitest with jsdom the module resolves synchronously, so we just
-    // confirm the editor mounts without error)
+  it('renders the Pipeline editor lazily when advanced=1', async () => {
+    render(
+      <Wrapper>
+        <NavigationProvider initialPage="job-editor" initialParams={{ advanced: '1' }}>
+          <App />
+        </NavigationProvider>
+      </Wrapper>,
+    );
     await act(async () => {
       await Promise.resolve();
     });
-
     await waitFor(() => {
-      // PipelineEditorPage renders a canvas element via React Flow
-      expect(screen.getByTestId('app-shell')).toBeInTheDocument();
+      expect(screen.getByTestId('pipeline-editor')).toBeInTheDocument();
+    });
+  });
+
+  it('renders the Pipeline editor for a workflowId', async () => {
+    render(
+      <Wrapper>
+        <NavigationProvider initialPage="job-editor" initialParams={{ workflowId: 'w1' }}>
+          <App />
+        </NavigationProvider>
+      </Wrapper>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('pipeline-editor')).toBeInTheDocument();
     });
   });
 });

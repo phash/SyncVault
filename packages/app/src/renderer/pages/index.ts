@@ -3,6 +3,7 @@ export { JobsPage } from './JobsPage.js';
 export { JobEditorPage } from './JobEditorPage.js';
 export type { JobEditorPageProps } from './JobEditorPage.js';
 export { PipelineEditorPage } from './PipelineEditorPage.js';
+export { SimpleJobBuilderPage } from './SimpleJobBuilderPage.js';
 export { LogsPage } from './LogsPage.js';
 export { SettingsPage } from './SettingsPage.js';
 export { CompareViewPage } from './CompareViewPage.js';

@@ -11,6 +11,7 @@ import { UndoPage } from './pages/UndoPage.js';
 import { PhotoSyncPage } from './pages/PhotoSyncPage.js';
 import { UpdatePage } from './pages/UpdatePage.js';
 import { HelpPage } from './pages/HelpPage.js';
+import { SimpleJobBuilderPage } from './pages/SimpleJobBuilderPage.js';
 import { PageSkeleton } from './components/PageSkeleton.js';
 
 // Lazy-loaded pages — heavy dependencies only fetched when the user navigates there.
@@ -52,7 +53,12 @@ function resolveDeepLink(
 }
 
 export function App(): React.JSX.Element {
-  const { currentPage, navigate } = useNavigation();
+  const { currentPage, navigate, params } = useNavigation();
+
+  // The simple "sentence" builder is the default for creating/editing jobs.
+  // The node-based pipeline editor is reserved for inherently advanced cases:
+  // existing workflows, or an explicit opt-in via the `advanced` param.
+  const useAdvancedEditor = Boolean(params['workflowId']) || params['advanced'] === '1';
 
   // FUNC-S-57: listen for deep-link navigation pushed from the main process.
   useEffect(() => {
@@ -90,8 +96,9 @@ export function App(): React.JSX.Element {
           case, and neither sidebar nor titlebar exposed a link. Fixed here
           along with the Page-union + sidebar entry. */}
       {currentPage === 'help' && <HelpPage />}
+      {currentPage === 'job-editor' && !useAdvancedEditor && <SimpleJobBuilderPage />}
       <Suspense fallback={<PageSkeleton />}>
-        {currentPage === 'job-editor' && <PipelineEditorPage />}
+        {currentPage === 'job-editor' && useAdvancedEditor && <PipelineEditorPage />}
       </Suspense>
     </AppShell>
   );

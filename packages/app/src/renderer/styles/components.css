@@ -4466,6 +4466,271 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 /* ==========================================================================
+   SIMPLE JOB BUILDER (sentence-style)
+   ========================================================================== */
+
+.sv-simple-job {
+  max-width: 760px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sv-space-5);
+  padding: var(--sv-space-5) var(--sv-space-5) var(--sv-space-6);
+  overflow-y: auto;
+}
+
+.sv-simple-job__name {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sv-space-2);
+}
+
+/* A clause: big WENN/DANN/WANN marker on the left, body on the right. */
+.sv-simple-job__clause {
+  display: grid;
+  grid-template-columns: 84px 1fr;
+  gap: var(--sv-space-4);
+  align-items: start;
+  padding: var(--sv-space-4);
+  background: var(--sv-surface-card);
+  border: 1px solid var(--sv-border-subtle);
+  border-radius: var(--sv-radius-lg);
+}
+
+.sv-simple-job__marker {
+  font-size: var(--sv-font-size-sm);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--sv-accent);
+  padding-top: var(--sv-space-2);
+}
+
+.sv-simple-job__clause-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sv-space-3);
+  min-width: 0;
+}
+
+.sv-simple-job__intro {
+  margin: 0;
+  color: var(--sv-text-secondary);
+}
+
+.sv-simple-job__hint {
+  margin: 0;
+  font-size: var(--sv-font-size-sm);
+  color: var(--sv-text-muted);
+}
+
+.sv-simple-job__folders {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sv-space-2);
+}
+
+.sv-simple-job__folder-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sv-space-2);
+}
+
+.sv-simple-job__folder-row .sv-input {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--sv-font-mono);
+}
+
+.sv-simple-job__add {
+  align-self: flex-start;
+}
+
+.sv-simple-job__action-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sv-space-3);
+  flex-wrap: wrap;
+}
+
+.sv-simple-job__action-row .sv-select {
+  min-width: 160px;
+}
+
+.sv-simple-job__same-structure {
+  color: var(--sv-text-secondary);
+}
+
+.sv-simple-job__radio {
+  display: flex;
+  align-items: center;
+  gap: var(--sv-space-2);
+  cursor: pointer;
+}
+
+.sv-simple-job__schedule {
+  margin-top: var(--sv-space-2);
+  padding-left: var(--sv-space-5);
+}
+
+.sv-simple-job__advanced {
+  border: 1px solid var(--sv-border-subtle);
+  border-radius: var(--sv-radius);
+  padding: var(--sv-space-3) var(--sv-space-4);
+  background: var(--sv-surface-base);
+}
+
+.sv-simple-job__advanced > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--sv-text-secondary);
+}
+
+.sv-simple-job__advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sv-space-3);
+  padding-top: var(--sv-space-3);
+}
+
+.sv-simple-job__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sv-space-3);
+  padding-top: var(--sv-space-2);
+}
+
+.sv-simple-job__footer-right {
+  display: flex;
+  align-items: center;
+  gap: var(--sv-space-3);
+}
+
+.sv-simple-job__advanced-link {
+  align-self: center;
+  color: var(--sv-text-muted);
+  font-size: var(--sv-font-size-sm);
+}
+
+/* ── Template picker ── */
+
+.sv-simple-job__templates {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: var(--sv-space-3);
+}
+
+.sv-simple-job__template {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sv-space-3);
+  text-align: left;
+  padding: var(--sv-space-4);
+  background: var(--sv-surface-card);
+  border: 1px solid var(--sv-border-subtle);
+  border-radius: var(--sv-radius-lg);
+  cursor: pointer;
+  transition:
+    border-color var(--sv-duration-fast) ease,
+    background var(--sv-duration-fast) ease,
+    transform var(--sv-duration-fast) ease;
+}
+
+.sv-simple-job__template:hover {
+  border-color: var(--sv-border-interactive, var(--sv-accent));
+  background: var(--sv-surface-elevated);
+  transform: translateY(-1px);
+}
+
+.sv-simple-job__template:focus-visible {
+  outline: 2px solid var(--sv-border-focus, var(--sv-accent));
+  outline-offset: 2px;
+}
+
+.sv-simple-job__template-icon {
+  font-size: 1.6rem;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.sv-simple-job__template-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sv-simple-job__template-label {
+  font-weight: 600;
+  color: var(--sv-text-primary);
+}
+
+.sv-simple-job__template-desc {
+  font-size: var(--sv-font-size-sm);
+  color: var(--sv-text-secondary);
+}
+
+/* ── Mode cards (DANN) ── */
+
+.sv-simple-job__modes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--sv-space-2);
+}
+
+.sv-simple-job__mode-card {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-rows: auto auto;
+  column-gap: var(--sv-space-2);
+  align-items: center;
+  padding: var(--sv-space-3);
+  border: 1px solid var(--sv-border-subtle);
+  border-radius: var(--sv-radius);
+  cursor: pointer;
+  transition:
+    border-color var(--sv-duration-fast) ease,
+    background var(--sv-duration-fast) ease;
+}
+
+.sv-simple-job__mode-card:hover {
+  border-color: var(--sv-border-interactive, var(--sv-accent));
+}
+
+.sv-simple-job__mode-card--active {
+  border-color: var(--sv-accent);
+  background: var(--sv-accent-subtle);
+}
+
+.sv-simple-job__mode-card input {
+  grid-row: 1 / span 2;
+}
+
+.sv-simple-job__mode-label {
+  font-weight: 600;
+  color: var(--sv-text-primary);
+}
+
+.sv-simple-job__mode-desc {
+  grid-column: 2;
+  font-size: var(--sv-font-size-sm);
+  color: var(--sv-text-secondary);
+}
+
+/* ── Trigger event checkboxes (WANN → auto) ── */
+
+.sv-simple-job__events {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sv-space-1);
+  padding-left: var(--sv-space-5);
+  margin-bottom: var(--sv-space-1);
+}
+
+/* ==========================================================================
    WORKFLOW WIZARD
    ========================================================================== */
 
