@@ -122,9 +122,9 @@ for example by `scripts/job-setup-entwickelte-bilder.mjs`:
 2. **Run the script from the REPO ROOT, not `packages/app`.**
    Node's `require.resolve('better-sqlite3')` walks up from
    `process.cwd()`, not from the script's file. From
-   `packages/app` it finds the app-local copy (Electron ABI 143,
+   `packages/app` it finds the app-local copy (Electron ABI,
    won't load under host Node). From the repo root it finds
-   `node_modules/better-sqlite3` (host ABI 137 — loadable).
+   `node_modules/better-sqlite3` (host Node ABI — loadable).
    Subtle, will burn you otherwise.
 3. **Include the auth header** on every `/api/*` request:
    `Authorization: Bearer ${token}`. `/health` is the one

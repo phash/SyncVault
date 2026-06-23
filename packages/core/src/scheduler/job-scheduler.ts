@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { EventEmitter } from 'node:events';
-import cron from 'node-cron';
+import cron, { type ScheduledTask } from 'node-cron';
 import { watch, type FSWatcher } from 'chokidar';
 import { TriggerType } from '../models/types.js';
 import type {
@@ -61,7 +61,7 @@ interface WatcherInfo {
 // ── JobScheduler ────────────────────────────────────────────────────────────
 
 export class JobScheduler extends EventEmitter<SchedulerEvents> {
-  private cronTasks: Map<string, cron.ScheduledTask[]> = new Map();
+  private cronTasks: Map<string, ScheduledTask[]> = new Map();
   private watchers: Map<string, WatcherInfo[]> = new Map();
   private running: boolean = false;
 

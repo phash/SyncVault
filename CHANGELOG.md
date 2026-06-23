@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-06-22
+
+Dependency-refresh / maintenance release. Folds both Dependabot groups
+(production + dev) into a single cut and adapts the code to a breaking
+TypeScript API change in node-cron 4.5. No product-facing feature
+changes relative to v0.6.2. Full local gate green (vitest 2208,
+lint 0 errors, e2e 55 passed, `npm audit` HIGH+ clean).
+
+### Changed
+
+- **Production dependencies** — `undici` 7 → 8, `@aws-sdk/client-s3`
+  → 3.1074, `node-cron` 4.2 → 4.5, `nodemailer` → 9.0.1,
+  `@xyflow/react` → 12.11, `cron-parser` → 5.6.
+- **Dev dependencies** — `@types/node` 25 → 26, `@types/minimatch`
+  5 → 6, `typescript-eslint` → 8.62, Storybook → 10.4, `electron`
+  → 42.4.1, `lint-staged` → 17.0.8, `memfs` → 4.57.
+
+### Fixed
+
+- **node-cron 4.5 type compatibility.** node-cron 4.5 moved
+  `ScheduledTask` from a property of the default-export namespace to a
+  standalone named type export. `job-scheduler.ts`,
+  `sync-engine-service.ts`, and the scheduler spec now import the named
+  `ScheduledTask` type instead of `cron.ScheduledTask`. Runtime cron
+  scheduling/validation behaviour is unchanged (`cron.schedule` /
+  `cron.validate` still resolve on the default export).
+
+### Internal
+
+- ESLint now ignores the gitignored `.remember/` local tooling
+  directory so stray handoff artifacts no longer break the lint gate.
+
 ## [0.4.2] — 2026-04-17
 
 Audit-response release. Two passes of intensive review (UI/UX,

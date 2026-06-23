@@ -1,0 +1,8 @@
+# Internal static file server (not internet-facing; the edge caddy-proxy
+# terminates TLS and reverse-proxies here over the caddy-proxy network).
+# No `encode`: the large installer downloads must keep their Content-Length and
+# stay range/resume-friendly; the HTML/CSS/JS are tiny so compression is moot.
+:80 {
+	root * /srv
+	file_server
+}

@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>SyncVault — Hilfe &amp; Handbuch</title>
+<meta name="description" content="Benutzerhandbuch für SyncVault: Dashboard, Jobs, Pipeline-Editor, Verlauf, Einstellungen, Foto-Sync, KI-Assistent und Tastaturkürzel." />
+<link rel="icon" type="image/png" href="assets/icon.png" />
+<link rel="stylesheet" href="assets/styles.css" />
+</head>
+<body>
+
+<header class="site-header">
+  <div class="wrap nav">
+    <a class="brand" href="index.html" aria-label="SyncVault Startseite">
+      <svg class="mark" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <defs><linearGradient id="g1" x1="0" y1="0" x2="40" y2="40"><stop offset="0" stop-color="#4cc3ff"/><stop offset="1" stop-color="#5ee9c4"/></linearGradient></defs>
+        <rect x="3" y="3" width="34" height="34" rx="10" fill="url(#g1)" opacity="0.16"/>
+        <rect x="3.5" y="3.5" width="33" height="33" rx="9.5" stroke="url(#g1)" stroke-width="1.5"/>
+        <circle cx="20" cy="20" r="8.5" stroke="url(#g1)" stroke-width="2"/>
+        <path d="M20 14.5a5.5 5.5 0 0 1 5 3.2" stroke="#5ee9c4" stroke-width="2" stroke-linecap="round"/>
+        <path d="M25.5 14v3.7h-3.7" stroke="#5ee9c4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="20" cy="20" r="2.4" fill="#4cc3ff"/>
+      </svg>
+      Sync<b>Vault</b>
+    </a>
+    <button class="nav-toggle" aria-label="Menü" aria-expanded="false">☰</button>
+    <ul class="nav-links">
+      <li><a href="index.html">Start</a></li>
+      <li><a href="index.html#funktionen">Funktionen</a></li>
+      <li><a href="hilfe.html" aria-current="page">Hilfe</a></li>
+      <li><a href="download.html">Download</a></li>
+      <li class="nav-cta"><a class="btn btn--primary" href="download.html">Herunterladen</a></li>
+    </ul>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="doc-layout">
+
+    <!-- TOC -->
+    <nav class="doc-toc" aria-label="Inhaltsverzeichnis">
+      <h4>Handbuch</h4>
+      <ol>
+        <li><a href="#intro">Einführung</a></li>
+        <li><a href="#dashboard">Dashboard</a></li>
+        <li><a href="#jobs">Jobs verwalten</a></li>
+        <li><a href="#create-job">Einen Job erstellen</a></li>
+        <li><a href="#pipeline">Pipeline-Editor</a></li>
+        <li><a href="#logs">Verlauf &amp; Protokoll</a></li>
+        <li><a href="#settings">Einstellungen</a></li>
+        <li><a href="#photo-sync">Foto-Synchronisierung</a></li>
+        <li><a href="#ai-assistant">KI-Job-Assistent</a></li>
+        <li><a href="#keyboard">Tastaturkürzel</a></li>
+      </ol>
+    </nav>
+
+    <!-- Body -->
+    <article class="doc-body">
+      <span class="kicker">Hilfe &amp; Handbuch</span>
+      <h1>SyncVault-Benutzerhandbuch</h1>
+      <p class="doc-intro">Alles, was Sie zum Einrichten von Backups, zum Arbeiten mit Pipelines und zum Verwalten Ihrer Jobs brauchen.</p>
+
+      <section id="intro">
+        <h2><span class="n">01</span> Einführung</h2>
+        <p>SyncVault ist eine Desktop-Anwendung für Datei-Backup und Synchronisierung. Sie besteht aus einem Hintergrunddienst, der die eigentlichen Dateioperationen durchführt, und einer grafischen Benutzeroberfläche.</p>
+        <p><strong>Jobs</strong> legen fest, was gesichert wird, wohin es gespeichert wird und wann die Ausführung stattfinden soll. Jeder Job besteht aus einer Pipeline von Knoten: einem oder mehreren Quellknoten, optionalen Transformationsaktionen und einem oder mehreren Zielknoten.</p>
+        <div class="callout"><b>Hinweis:</b> Für die Ausführung von Jobs muss der SyncVault-Dienst gestartet sein. Den Dienststatus sehen Sie in der unteren linken Ecke der Seitenleiste.</div>
+      </section>
+
+      <section id="dashboard">
+        <h2><span class="n">02</span> Dashboard</h2>
+        <p>Das Dashboard bietet einen Überblick über Ihre Backup-Aktivitäten. Die Statistikleiste oben zeigt aktive Jobs, den letzten Ausführungszeitpunkt und die Anzahl heutiger Fehler. Die Liste der letzten Aktivitäten darunter zeigt die fünf neuesten Job-Läufe mit ihrem Ergebnis.</p>
+        <p>Über den <strong>Starten</strong>-Button neben einem Job in der Schnellstart-Liste können Sie diesen sofort ausführen, ohne zur Jobs-Seite navigieren zu müssen.</p>
+        <figure>
+          <img src="assets/screenshots/screen-01-dashboard.png" alt="Dashboard-Übersicht mit Statistiken und aktueller Aktivität" loading="lazy" />
+          <figcaption>Dashboard — Übersicht über Job-Statistiken und aktuelle Aktivitäten</figcaption>
+        </figure>
+      </section>
+
+      <section id="jobs">
+        <h2><span class="n">03</span> Jobs verwalten</h2>
+        <p>Die Jobs-Seite listet alle konfigurierten Jobs auf. Sie können nach Status (Alle / Aktiv / Deaktiviert) filtern und nach Name suchen. Jede Zeile zeigt den Job-Typ, den Aktivierungsstatus, den letzten Ausführungszeitpunkt und den nächsten geplanten Trigger.</p>
+        <h3>Aktionen pro Job</h3>
+        <ul>
+          <li><strong>Ausführen</strong> — Job sofort starten</li>
+          <li><strong>Bearbeiten</strong> — im Pipeline-Editor öffnen</li>
+          <li><strong>Löschen</strong> — dauerhaft entfernen (mit Bestätigung)</li>
+        </ul>
+        <figure>
+          <img src="assets/screenshots/screen-02-jobs.png" alt="Jobs-Seite mit einer Liste von Backup-Jobs und Statusanzeigen" loading="lazy" />
+          <figcaption>Jobs-Seite — Ihre Backup-Jobs verwalten und starten</figcaption>
+        </figure>
+      </section>
+
+      <section id="create-job">
+        <h2><span class="n">04</span> Einen Job erstellen</h2>
+        <p>Führen Sie die folgenden Schritte aus, um einen neuen Job zu erstellen:</p>
+        <ol>
+          <li>Klicken Sie auf <strong>Neuer Job</strong> auf der Jobs-Seite (oder den <strong>+</strong>-Button in der Seitenleiste).</li>
+          <li>Der Pipeline-Editor öffnet sich. Geben Sie einen Job-Namen in der Werkzeugleiste oben ein.</li>
+          <li>Klicken Sie auf <strong>Ordner hinzufügen</strong>, um einen Quellknoten anzulegen und den Quellpfad zu konfigurieren.</li>
+          <li>Klicken Sie auf <strong>Aktion hinzufügen</strong>, um einen Transformationsschritt (z. B. Filter, Verschlüsseln, Packen) oder einen Zielknoten (z. B. lokaler Ordner, FTP-Server) hinzuzufügen.</li>
+          <li>Verbinden Sie Knoten, indem Sie von einem Ausgangsport zu einem Eingangsport ziehen.</li>
+          <li>Klicken Sie auf einen Knoten, um dessen Konfigurationspanel zu öffnen und die erforderlichen Felder auszufüllen.</li>
+          <li>Klicken Sie auf <strong>Speichern</strong>. SyncVault validiert die Pipeline und speichert den Job.</li>
+        </ol>
+        <figure>
+          <img src="assets/screenshots/screen-03-pipeline-empty.png" alt="Pipeline-Editor mit leerem Canvas für einen neuen Job" loading="lazy" />
+          <figcaption>Pipeline-Editor — leerer Canvas beim Erstellen eines neuen Jobs</figcaption>
+        </figure>
+        <figure>
+          <img src="assets/screenshots/screen-05-pipeline-save.png" alt="Pipeline-Editor mit hervorgehobenen Validierungsfehlern vor dem Speichern" loading="lazy" />
+          <figcaption>Pipeline-Editor — Validierungsfehler werden vor dem Speichern hervorgehoben</figcaption>
+        </figure>
+      </section>
+
+      <section id="pipeline">
+        <h2><span class="n">05</span> Pipeline-Editor</h2>
+        <p>Der Pipeline-Editor ist ein visueller Canvas, auf dem Sie den Datenfluss für einen Job aufbauen. Knoten stellen Operationen dar; Kanten repräsentieren den Dateifluss zwischen ihnen.</p>
+        <h3>Knotenkategorien</h3>
+        <ul>
+          <li><strong>Quelle</strong> — woher Dateien kommen (lokaler Ordner, FTP, SFTP)</li>
+          <li><strong>Aktion</strong> — was mit Dateien geschieht (Filter, Verschlüsseln, Packen, Kopieren, Verschieben, Vergleichen, Synchronisieren)</li>
+          <li><strong>Ziel</strong> — wohin Dateien gehen (lokaler Ordner, FTP, SFTP)</li>
+        </ul>
+        <h3>Validierungsregeln</h3>
+        <ul>
+          <li>Jede Pipeline muss mindestens einen Quellknoten haben.</li>
+          <li>Jede Pipeline muss mindestens einen Ziel- oder terminalen Aktionsknoten haben.</li>
+          <li>Alle Knoten müssen verbunden sein.</li>
+          <li>Alle Knoten müssen vollständig konfiguriert sein.</li>
+        </ul>
+        <figure>
+          <img src="assets/screenshots/screen-04-pipeline-node.png" alt="Pipeline-Editor mit geöffnetem Konfigurationspanel für einen Quellknoten" loading="lazy" />
+          <figcaption>Pipeline-Editor — Knoten-Konfigurationspanel</figcaption>
+        </figure>
+      </section>
+
+      <section id="logs">
+        <h2><span class="n">06</span> Verlauf &amp; Protokoll</h2>
+        <p>Die Verlauf-Seite zeichnet jeden Job-Lauf auf. Jeder Eintrag zeigt den Job-Namen, Status, Start- und Endzeiten sowie Dateistatistiken (gescannt, kopiert, gelöscht, übersprungen).</p>
+        <p>Klicken Sie auf eine Laufzeile, um deren detaillierte Protokolleinträge zu erweitern. Sie können Läufe nach Job, Status oder Datumsbereich filtern und die aktuelle Ansicht als CSV-Datei exportieren.</p>
+        <figure>
+          <img src="assets/screenshots/screen-06-logs.png" alt="Verlauf-Seite mit einer Liste von Job-Läufen und Statusindikatoren" loading="lazy" />
+          <figcaption>Verlauf — vollständiges Audit-Trail aller Job-Läufe</figcaption>
+        </figure>
+      </section>
+
+      <section id="settings">
+        <h2><span class="n">07</span> Einstellungen</h2>
+        <p>Die Einstellungsseite ist in mehrere Registerkarten unterteilt: Allgemein, Dienst, Benachrichtigungen und Info.</p>
+        <ul>
+          <li><strong>Allgemein</strong> — Sprache und Theme-Auswahl</li>
+          <li><strong>Dienst</strong> — Hintergrunddienst starten, stoppen und neu starten; Autostart beim Booten aktivieren</li>
+          <li><strong>Benachrichtigungen</strong> — Desktop-Toast-Benachrichtigungen und E-Mail-Berichte konfigurieren (SMTP-Einstellungen)</li>
+          <li><strong>Info</strong> — Version, Lizenz und Quellcode-Links</li>
+        </ul>
+        <figure>
+          <img src="assets/screenshots/screen-07-settings.png" alt="Einstellungsseite mit der Registerkarte 'Allgemein' und Sprach- und Theme-Optionen" loading="lazy" />
+          <figcaption>Einstellungen — Sprache, Dienst und Benachrichtigungen konfigurieren</figcaption>
+        </figure>
+      </section>
+
+      <section id="photo-sync">
+        <h2><span class="n">08</span> Foto-Synchronisierung</h2>
+        <p>Foto-Sync liest EXIF-Metadaten aus Ihren Fotos und organisiert sie in datierte Ordnerstrukturen. Konfigurieren Sie ein Quellverzeichnis, ein optionales Zielverzeichnis und ein Muster wie <code>{year}/{month}/{filename}</code>.</p>
+        <p>Klicken Sie auf <strong>Scannen</strong>, um eine Vorschau der Verschiebungen, Duplikate und Dateien ohne EXIF-Daten zu erhalten, bevor Sie den Vorgang bestätigen.</p>
+        <figure>
+          <img src="assets/screenshots/screen-08-photo-sync.png" alt="Foto-Sync-Seite mit Scan-Einstellungen und Ergebnisvorschau" loading="lazy" />
+          <figcaption>Foto-Sync — Fotos nach EXIF-Datum organisieren</figcaption>
+        </figure>
+      </section>
+
+      <section id="ai-assistant">
+        <h2><span class="n">09</span> KI-Job-Assistent</h2>
+        <p>Der KI-Job-Assistent ermöglicht es, eine Backup-Aufgabe in normaler Sprache zu beschreiben — SyncVault erstellt den Job automatisch. Er unterstützt mehrere Backends: Anthropic API, Ollama (lokal) und benutzerdefinierte OpenAI-kompatible Endpunkte.</p>
+        <p>Konfigurieren Sie das Backend unter <strong>Einstellungen → KI</strong>, öffnen Sie dann den Assistenten über das Chat-Symbol auf der Jobs-Seite oder dem Dashboard. Geben Sie Ihre Anfrage ein (z. B. „Sichere meinen Dokumente-Ordner täglich um 2 Uhr nachts nach D:\Backup“) und der Assistent schlägt eine Job-Konfiguration zur Überprüfung vor.</p>
+        <figure>
+          <img src="assets/screenshots/screen-09-ai-chat.png" alt="KI-Job-Assistent-Chat-Panel mit einer Konversation und vorgeschlagenem Job" loading="lazy" />
+          <figcaption>KI-Job-Assistent — Jobs mit natürlicher Sprache erstellen</figcaption>
+        </figure>
+      </section>
+
+      <section id="keyboard">
+        <h2><span class="n">10</span> Tastaturkürzel</h2>
+        <table class="kbd-table">
+          <thead><tr><th>Tastenkombination</th><th>Aktion</th></tr></thead>
+          <tbody>
+            <tr><td><kbd>Alt</kbd> + <kbd>1</kbd></td><td>Zum Dashboard wechseln</td></tr>
+            <tr><td><kbd>Alt</kbd> + <kbd>2</kbd></td><td>Zu Jobs wechseln</td></tr>
+            <tr><td><kbd>Alt</kbd> + <kbd>3</kbd></td><td>Zum Verlauf wechseln</td></tr>
+            <tr><td><kbd>Alt</kbd> + <kbd>4</kbd></td><td>Zu Einstellungen wechseln</td></tr>
+            <tr><td><kbd>?</kbd> oder <kbd>F1</kbd></td><td>Hilfeseite öffnen</td></tr>
+            <tr><td><kbd>Escape</kbd></td><td>Panel schließen / Aktion abbrechen</td></tr>
+            <tr><td><kbd>Strg</kbd> + <kbd>S</kbd></td><td>Speichern (Pipeline-Editor)</td></tr>
+            <tr><td><kbd>Entf</kbd></td><td>Ausgewählten Knoten löschen (Pipeline-Editor)</td></tr>
+            <tr><td><kbd>Strg</kbd> + <kbd>Z</kbd></td><td>Letzte Pipeline-Änderung rückgängig machen</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+    </article>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <a class="brand" href="index.html" aria-label="SyncVault">
+          <svg class="mark" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <defs><linearGradient id="gf" x1="0" y1="0" x2="40" y2="40"><stop offset="0" stop-color="#4cc3ff"/><stop offset="1" stop-color="#5ee9c4"/></linearGradient></defs>
+            <rect x="3.5" y="3.5" width="33" height="33" rx="9.5" stroke="url(#gf)" stroke-width="1.5"/>
+            <circle cx="20" cy="20" r="8.5" stroke="url(#gf)" stroke-width="2"/>
+            <circle cx="20" cy="20" r="2.4" fill="#4cc3ff"/>
+          </svg>
+          Sync<b>Vault</b>
+        </a>
+        <p>Datei-Backup und Synchronisierung für Profis und Power-User. Einfach, schnell, stabil.</p>
+      </div>
+      <div class="footer-col">
+        <h4>Produkt</h4>
+        <ul>
+          <li><a href="index.html#funktionen">Funktionen</a></li>
+          <li><a href="index.html#einblick">Einblick</a></li>
+          <li><a href="download.html">Download</a></li>
+          <li><a href="hilfe.html">Hilfe &amp; Handbuch</a></li>
+        </ul>
+      </div>
+      <div class="footer-col">
+        <h4>Rechtliches</h4>
+        <ul>
+          <li><a href="impressum.html">Impressum</a></li>
+          <li><a href="datenschutz.html">Datenschutz</a></li>
+        </ul>
+      </div>
+    </div>
+    <div class="footer-bottom">
+      <span>© <span data-year>2026</span> Manuel Rödig · SyncVault</span>
+      <span>v0.6.2</span>
+    </div>
+  </div>
+</footer>
+
+<script src="assets/app.js"></script>
+</body>
+</html>
