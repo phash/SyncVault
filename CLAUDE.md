@@ -446,9 +446,9 @@ chore:           dependencies, config
 
 ## Tech stack
 
-Runtime Node 24+ · TS 5 strict · Electron 42.4.1 · React 19 · Fastify 5 ·
+Runtime Node 24+ · TS 6 strict · Electron 42.4.1 · React 19 · Fastify 5 ·
 SQLite (better-sqlite3) · Zod 4 · Vitest 4 + Playwright + jest-axe ·
-ESLint 9 + Prettier · node-cron · chokidar · keytar · electron-builder
+ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 
 - electron-updater. Full table (every dep + role):
   **see [`docs/tech-stack.md`](./docs/tech-stack.md)**.
