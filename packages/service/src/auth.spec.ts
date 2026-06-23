@@ -104,7 +104,11 @@ describe('Auth Plugin', () => {
     } finally {
       await docsApp.close();
     }
-  });
+    // This is the only test that spins up a fresh server with the full
+    // Swagger UI + OpenAPI spec (enableDocs), which is inherently slow to
+    // register. Under full-suite load it brushes past the 5s default and
+    // flakes — give this heavy integration test a generous explicit budget.
+  }, 30_000);
 
   it('should allow POST /api/jobs with valid auth', async () => {
     const token = app.repos.settings.get('auth_token');

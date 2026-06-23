@@ -13,11 +13,8 @@
 // ---------------------------------------------------------------------------
 
 import { test, expect } from '../fixtures/electron-app.js';
-import {
-  resetMockDb,
-  queueAiReply,
-  getMockJobs,
-} from '../helpers/service-mock.js';
+import { resetMockDb, queueAiReply, getMockJobs } from '../helpers/service-mock.js';
+import { openPipelineEditorForNewJob } from '../helpers/navigation.js';
 
 // ---------------------------------------------------------------------------
 // Ergebnis-Typen
@@ -27,7 +24,7 @@ interface WorkflowResult {
   method: 'Manuell' | 'KI-Bot';
   interactions: number;
   durationMs: number;
-  cognitiveDecisions: number;  // Menü-Auswahlen + Pflichtfeld-Recherche
+  cognitiveDecisions: number; // Menü-Auswahlen + Pflichtfeld-Recherche
   aiMessages: number;
   jobCreated: boolean;
   validationErrors: number;
@@ -73,10 +70,9 @@ test.describe('Vergleich: Manuell vs. KI-Bot', () => {
     c.inc('Sidebar: Jobs anklicken');
     await page.getByTestId('jobs-new-btn').waitFor({ timeout: 15_000 });
 
-    // Schritt 2: Neuen Job anlegen
-    await page.getByTestId('jobs-new-btn').click();
-    c.inc('"Neuer Job" Button klicken');
-    await page.getByTestId('pipeline-editor').waitFor();
+    // Schritt 2: Neuen Job anlegen → SimpleJobBuilder → Erweitert
+    await openPipelineEditorForNewJob(page);
+    c.inc('"Neuer Job" → Erweitert öffnen');
     cognitiveDecisions++; // Nutzer muss wissen: Button existiert
 
     // Schritt 3: Job-Namen eingeben
@@ -100,9 +96,9 @@ test.describe('Vergleich: Manuell vs. KI-Bot', () => {
         c.inc('Knotentyp im Popup auswählen');
         cognitiveDecisions++; // Nutzer muss richtigen Typ wählen
       }
-      await popup.waitFor({ state: 'hidden', timeout: 1_000 }).catch(() =>
-        page.keyboard.press('Escape'),
-      );
+      await popup
+        .waitFor({ state: 'hidden', timeout: 1_000 })
+        .catch(() => page.keyboard.press('Escape'));
     }
 
     // Schritt 5: Aktion hinzufügen
@@ -117,9 +113,9 @@ test.describe('Vergleich: Manuell vs. KI-Bot', () => {
         c.inc('Aktionstyp im Popup auswählen');
         cognitiveDecisions++;
       }
-      await popup.waitFor({ state: 'hidden', timeout: 1_000 }).catch(() =>
-        page.keyboard.press('Escape'),
-      );
+      await popup
+        .waitFor({ state: 'hidden', timeout: 1_000 })
+        .catch(() => page.keyboard.press('Escape'));
     }
 
     // Schritt 6: Speichern (ohne vollständige Konfiguration → Validierungsfehler)
@@ -141,7 +137,12 @@ test.describe('Vergleich: Manuell vs. KI-Bot', () => {
       }
 
       // Prüfen ob zur Jobs-Liste navigiert wurde (Erfolg)
-      if (await page.getByTestId('page-jobs').isVisible({ timeout: 3_000 }).catch(() => false)) {
+      if (
+        await page
+          .getByTestId('page-jobs')
+          .isVisible({ timeout: 3_000 })
+          .catch(() => false)
+      ) {
         const jobs = await getMockJobs(page);
         jobCreated = jobs.length > 0;
       }
@@ -198,9 +199,11 @@ test.describe('Vergleich: Manuell vs. KI-Bot', () => {
     // Kein cognitiveDecision hier — FAB ist immer sichtbar
 
     // Schritt 3: Job beschreiben (eine Eingabe statt viele Menüs)
-    await page.getByTestId('ai-chat-input').fill(
-      'Erstelle einen Backup-Job der täglich um 2 Uhr meine Dokumente nach D:\\Backup sichert',
-    );
+    await page
+      .getByTestId('ai-chat-input')
+      .fill(
+        'Erstelle einen Backup-Job der täglich um 2 Uhr meine Dokumente nach D:\\Backup sichert',
+      );
     c.inc('Job-Anforderung eingeben');
     cognitiveDecisions++; // Nutzer beschreibt sein Ziel (natürliche Sprache)
 
@@ -217,10 +220,9 @@ test.describe('Vergleich: Manuell vs. KI-Bot', () => {
     await page.getByTestId('ai-chat-close').click();
     c.inc('Chat schließen');
 
-    // Schritt 5: Job anlegen (mit Bot-Wissen)
-    await page.getByTestId('jobs-new-btn').click();
-    c.inc('"Neuer Job" klicken');
-    await page.getByTestId('pipeline-editor').waitFor();
+    // Schritt 5: Job anlegen (mit Bot-Wissen) → SimpleJobBuilder → Erweitert
+    await openPipelineEditorForNewJob(page);
+    c.inc('"Neuer Job" → Erweitert öffnen');
 
     // Name direkt vom Bot — keine Entscheidung nötig
     await page.getByTestId('pipeline-name-input').fill('Dokumente Backup täglich');
@@ -239,9 +241,9 @@ test.describe('Vergleich: Manuell vs. KI-Bot', () => {
         c.inc('Knotentyp wählen (Bot-Empfehlung)');
         // cognitiveDecisions: 0 für diese Wahl — Bot hat sie vorgemacht
       }
-      await popup.waitFor({ state: 'hidden', timeout: 1_000 }).catch(() =>
-        page.keyboard.press('Escape'),
-      );
+      await popup
+        .waitFor({ state: 'hidden', timeout: 1_000 })
+        .catch(() => page.keyboard.press('Escape'));
     }
 
     await page.getByRole('button', { name: /aktion.*hinzufügen/i }).click();
@@ -253,9 +255,9 @@ test.describe('Vergleich: Manuell vs. KI-Bot', () => {
         await firstItem.click();
         c.inc('Aktionstyp wählen (Bot-Empfehlung)');
       }
-      await popup.waitFor({ state: 'hidden', timeout: 1_000 }).catch(() =>
-        page.keyboard.press('Escape'),
-      );
+      await popup
+        .waitFor({ state: 'hidden', timeout: 1_000 })
+        .catch(() => page.keyboard.press('Escape'));
     }
 
     // Speichern
@@ -266,7 +268,12 @@ test.describe('Vergleich: Manuell vs. KI-Bot', () => {
     if (saveVisible) {
       await saveBtn.click();
       c.inc('Speichern');
-      if (await page.getByTestId('page-jobs').isVisible({ timeout: 3_000 }).catch(() => false)) {
+      if (
+        await page
+          .getByTestId('page-jobs')
+          .isVisible({ timeout: 3_000 })
+          .catch(() => false)
+      ) {
         const jobs = await getMockJobs(page);
         jobCreated = jobs.length > 0;
       }
@@ -298,9 +305,9 @@ test.describe('Vergleich: Manuell vs. KI-Bot', () => {
 
   test('3.C · Vergleichsbericht ausgeben', async ({ page: _page }) => {
     // Dummmy-Route damit kein echter Service benötigt wird
-    const manual = (
-      globalThis as unknown as Record<string, WorkflowResult | undefined>
-    )['manualResult'] ?? {
+    const manual = (globalThis as unknown as Record<string, WorkflowResult | undefined>)[
+      'manualResult'
+    ] ?? {
       method: 'Manuell' as const,
       interactions: 8,
       durationMs: 15000,
@@ -310,9 +317,9 @@ test.describe('Vergleich: Manuell vs. KI-Bot', () => {
       validationErrors: 1,
     };
 
-    const ai = (
-      globalThis as unknown as Record<string, WorkflowResult | undefined>
-    )['aiResult'] ?? {
+    const ai = (globalThis as unknown as Record<string, WorkflowResult | undefined>)[
+      'aiResult'
+    ] ?? {
       method: 'KI-Bot' as const,
       interactions: 11,
       durationMs: 22000,
@@ -352,7 +359,9 @@ test.describe('Vergleich: Manuell vs. KI-Bot', () => {
       console.log(`║  ✓ KI spart ${Math.abs(interactionDiff)} Interaktionen.                    ║`);
     }
     if (manual.validationErrors > ai.validationErrors) {
-      console.log(`║  ✓ KI reduziert Validierungsfehler um ${manual.validationErrors - ai.validationErrors}.          ║`);
+      console.log(
+        `║  ✓ KI reduziert Validierungsfehler um ${manual.validationErrors - ai.validationErrors}.          ║`,
+      );
     }
     void durationDiff; // used for analysis, printed above
 

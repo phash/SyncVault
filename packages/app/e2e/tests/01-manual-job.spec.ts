@@ -12,6 +12,7 @@
 
 import { test, expect, createMetrics } from '../fixtures/electron-app.js';
 import { resetMockDb, getMockJobs } from '../helpers/service-mock.js';
+import { openPipelineEditorForNewJob } from '../helpers/navigation.js';
 
 const METRICS = {
   interactions: 0,
@@ -41,15 +42,14 @@ test.describe('Manuelle Job-Anlage via Pipeline-Editor', () => {
 
   // ── 2. Pipeline-Editor öffnen ────────────────────────────────────────
 
-  test('1.2 · "Neuer Job"-Button öffnet Pipeline-Editor', async ({ page }) => {
+  test('1.2 · "Neuer Job" → Erweitert öffnet Pipeline-Editor', async ({ page }) => {
     const m = createMetrics();
 
     await page.getByRole('button', { name: /jobs/i }).first().click();
     m.interactions++;
     await page.getByTestId('page-jobs').waitFor();
-    await page.getByTestId('jobs-new-btn').waitFor({ timeout: 15_000 });
 
-    await page.getByTestId('jobs-new-btn').click();
+    await openPipelineEditorForNewJob(page);
     m.interactions++;
 
     await expect(page.getByTestId('pipeline-editor')).toBeVisible();
@@ -66,10 +66,8 @@ test.describe('Manuelle Job-Anlage via Pipeline-Editor', () => {
     // Zur Editor-Seite navigieren
     await page.getByRole('button', { name: /jobs/i }).first().click();
     m.interactions++;
-    await page.getByTestId('jobs-new-btn').waitFor({ timeout: 15_000 });
-    await page.getByTestId('jobs-new-btn').click();
+    await openPipelineEditorForNewJob(page);
     m.interactions++;
-    await page.getByTestId('pipeline-editor').waitFor();
 
     // Job-Name eingeben
     const nameInput = page.getByTestId('pipeline-name-input');
@@ -91,10 +89,8 @@ test.describe('Manuelle Job-Anlage via Pipeline-Editor', () => {
 
     await page.getByRole('button', { name: /jobs/i }).first().click();
     m.interactions++;
-    await page.getByTestId('jobs-new-btn').waitFor({ timeout: 15_000 });
-    await page.getByTestId('jobs-new-btn').click();
+    await openPipelineEditorForNewJob(page);
     m.interactions++;
-    await page.getByTestId('pipeline-editor').waitFor();
 
     // Namen setzen (sonst dirty-Flag nicht gesetzt)
     await page.getByTestId('pipeline-name-input').fill('Dokumente Backup täglich');
@@ -115,7 +111,9 @@ test.describe('Manuelle Job-Anlage via Pipeline-Editor', () => {
     }
 
     METRICS.interactions += m.interactions;
-    console.log(`✓ Knoten hinzugefügt: ${m.interactions} Interaktionen, ${Date.now() - m.startMs}ms`);
+    console.log(
+      `✓ Knoten hinzugefügt: ${m.interactions} Interaktionen, ${Date.now() - m.startMs}ms`,
+    );
   });
 
   // ── 5. Speichern-Versuch ohne Knoten (Validierungsfehler) ────────────
@@ -125,10 +123,8 @@ test.describe('Manuelle Job-Anlage via Pipeline-Editor', () => {
 
     await page.getByRole('button', { name: /jobs/i }).first().click();
     m.interactions++;
-    await page.getByTestId('jobs-new-btn').waitFor({ timeout: 15_000 });
-    await page.getByTestId('jobs-new-btn').click();
+    await openPipelineEditorForNewJob(page);
     m.interactions++;
-    await page.getByTestId('pipeline-editor').waitFor();
 
     // Namen setzen → macht den Editor "dirty" → Save-Button erscheint
     await page.getByTestId('pipeline-name-input').fill('Test Job');
@@ -168,10 +164,8 @@ test.describe('Manuelle Job-Anlage via Pipeline-Editor', () => {
     // ── Navigation
     await page.getByRole('button', { name: /jobs/i }).first().click();
     m.interactions++;
-    await page.getByTestId('jobs-new-btn').waitFor({ timeout: 15_000 });
-    await page.getByTestId('jobs-new-btn').click();
+    await openPipelineEditorForNewJob(page);
     m.interactions++;
-    await page.getByTestId('pipeline-editor').waitFor();
 
     // ── Job-Name
     await page.getByTestId('pipeline-name-input').fill('Dokumente Backup täglich');
@@ -191,9 +185,9 @@ test.describe('Manuelle Job-Anlage via Pipeline-Editor', () => {
         m.interactions++;
       }
       // Dismiss popup so it doesn't block the next button
-      await popup.waitFor({ state: 'hidden', timeout: 1_000 }).catch(() =>
-        page.keyboard.press('Escape'),
-      );
+      await popup
+        .waitFor({ state: 'hidden', timeout: 1_000 })
+        .catch(() => page.keyboard.press('Escape'));
     }
 
     // ── Aktion via "Aktion hinzufügen"
@@ -207,9 +201,9 @@ test.describe('Manuelle Job-Anlage via Pipeline-Editor', () => {
         await firstItem.click();
         m.interactions++;
       }
-      await popup.waitFor({ state: 'hidden', timeout: 1_000 }).catch(() =>
-        page.keyboard.press('Escape'),
-      );
+      await popup
+        .waitFor({ state: 'hidden', timeout: 1_000 })
+        .catch(() => page.keyboard.press('Escape'));
     }
 
     // ── Speichern (wenn Save-Button sichtbar)

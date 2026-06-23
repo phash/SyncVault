@@ -15,6 +15,7 @@
 
 import { test, expect, createMetrics } from '../fixtures/electron-app.js';
 import { resetMockDb, queueAiReply, getMockJobs } from '../helpers/service-mock.js';
+import { openPipelineEditorForNewJob } from '../helpers/navigation.js';
 
 // ── Realistische KI-Antworten (in der App als Mock verwendet) ────────────
 
@@ -63,7 +64,9 @@ test.describe('KI-Bot-gestützte Job-Anlage', () => {
     await expect(page.getByTestId('ai-fab')).toBeVisible();
 
     METRICS.interactions += m.interactions;
-    console.log(`✓ AI-FAB sichtbar: ${m.interactions} Interaktion(en), ${Date.now() - m.startMs}ms`);
+    console.log(
+      `✓ AI-FAB sichtbar: ${m.interactions} Interaktion(en), ${Date.now() - m.startMs}ms`,
+    );
   });
 
   // ── 2. Chat-Panel öffnen ─────────────────────────────────────────────
@@ -147,7 +150,9 @@ test.describe('KI-Bot-gestützte Job-Anlage', () => {
     await page.getByTestId('ai-chat-panel').waitFor();
 
     // Erste Nachricht
-    await page.getByTestId('ai-chat-input').fill('Erstelle Backup-Job Dokumente → D:\\Backup täglich 2 Uhr');
+    await page
+      .getByTestId('ai-chat-input')
+      .fill('Erstelle Backup-Job Dokumente → D:\\Backup täglich 2 Uhr');
     m.interactions++;
     await page.getByTestId('ai-chat-send').click();
     m.interactions++;
@@ -200,9 +205,8 @@ test.describe('KI-Bot-gestützte Job-Anlage', () => {
     m.interactions++;
 
     // Jetzt den Job anlegen — mit dem Wissen vom Bot
-    await page.getByTestId('jobs-new-btn').click();
+    await openPipelineEditorForNewJob(page);
     m.interactions++;
-    await page.getByTestId('pipeline-editor').waitFor();
 
     // Job-Name direkt vom Bot übernehmen
     await page.getByTestId('pipeline-name-input').fill('Dokumente Backup täglich');
@@ -236,9 +240,11 @@ test.describe('KI-Bot-gestützte Job-Anlage', () => {
     await page.getByTestId('ai-chat-panel').waitFor();
 
     // ── 3. Job beschreiben
-    await page.getByTestId('ai-chat-input').fill(
-      'Erstelle einen Backup-Job der täglich um 2 Uhr meine Dokumente nach D:\\Backup sichert',
-    );
+    await page
+      .getByTestId('ai-chat-input')
+      .fill(
+        'Erstelle einen Backup-Job der täglich um 2 Uhr meine Dokumente nach D:\\Backup sichert',
+      );
     m.interactions++;
     await page.getByTestId('ai-chat-send').click();
     m.interactions++;
@@ -252,9 +258,8 @@ test.describe('KI-Bot-gestützte Job-Anlage', () => {
     m.interactions++;
 
     // ── 6. Job anlegen (Bot-Konfiguration anwenden)
-    await page.getByTestId('jobs-new-btn').click();
+    await openPipelineEditorForNewJob(page);
     m.interactions++;
-    await page.getByTestId('pipeline-editor').waitFor();
 
     // Name direkt vom Bot kopiert
     await page.getByTestId('pipeline-name-input').fill('Dokumente Backup täglich');
@@ -271,9 +276,9 @@ test.describe('KI-Bot-gestützte Job-Anlage', () => {
         await firstItem.click();
         m.interactions++;
       }
-      await popup.waitFor({ state: 'hidden', timeout: 1_000 }).catch(() =>
-        page.keyboard.press('Escape'),
-      );
+      await popup
+        .waitFor({ state: 'hidden', timeout: 1_000 })
+        .catch(() => page.keyboard.press('Escape'));
     }
 
     const addActionBtn = page.getByRole('button', { name: /aktion.*hinzufügen/i });
@@ -285,9 +290,9 @@ test.describe('KI-Bot-gestützte Job-Anlage', () => {
         await firstItem.click();
         m.interactions++;
       }
-      await popup.waitFor({ state: 'hidden', timeout: 1_000 }).catch(() =>
-        page.keyboard.press('Escape'),
-      );
+      await popup
+        .waitFor({ state: 'hidden', timeout: 1_000 })
+        .catch(() => page.keyboard.press('Escape'));
     }
 
     // Speichern

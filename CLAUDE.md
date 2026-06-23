@@ -26,7 +26,7 @@ against these three properties in order of priority:
    path that touches the filesystem gets an integration test that checks
    the destination on disk, not just the status code. See the Welle E
    real-sync test pattern (`packages/app/e2e/tests/06-real-sync.spec.ts`
-   through `12-form-ui-interaction.spec.ts`) for examples. The
+   through `16-simple-job-builder.spec.ts`) for examples. The
    **ENGINE-B1 post-mortem** below is the cautionary tale for what happens
    when an engine path is unit-tested but never real-sync tested.
 
@@ -38,7 +38,7 @@ least one and doesn't hurt the others, question whether it belongs.
 
 SyncVault is a Windows desktop application for file backup & synchronization.
 Architecture: Windows Service (Node.js) + Electron/React GUI, communicating via REST/WebSocket on localhost:7432.
-i18n: German (default), English, Italian, French, Spanish (769 keys per locale).
+i18n: German (default), English, Italian, French, Spanish (863 keys per locale).
 
 ## Monorepo Structure
 
@@ -60,7 +60,7 @@ packages/
 npm install --legacy-peer-deps   # Install all deps (flag required — see below)
 npm run dev              # Start dev mode for all packages
 npm run build            # Build all packages
-npm test                 # Run all tests (vitest) — 1922 tests
+npm test                 # Run all tests (vitest) — 2268 tests
 npm run test:core        # Run core package tests only
 npm run test:service     # Run service package tests only
 npm run test:app         # Run app package tests only
@@ -77,11 +77,11 @@ npm run ci:local           # Full suite: ci + security + e2e (~5 min)
 npm run ci:local:fast      # Skip build + e2e, inner loop (~1 min)
 npm run ci:local:ci        # typecheck + lint + vitest + build + bundle-size
 npm run ci:local:security  # npm audit + (optional) semgrep + eslint-security
-npm run ci:local:e2e       # Playwright e2e (53 Electron tests)
+npm run ci:local:e2e       # Playwright e2e (58 Electron tests)
 
 # Playwright e2e (from packages/app)
 cd packages/app
-npm run e2e              # Run all 53 Electron e2e tests
+npm run e2e              # Run all 58 Electron e2e tests
 npm run e2e:ui           # Playwright UI mode (interactive)
 npm run e2e:debug        # Step-through debug mode
 
@@ -455,8 +455,8 @@ ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 
 ## Current state & backlog
 
-Current release: **v0.4.2** on `master`. **2056 vitest tests** +
-**53 Playwright e2e tests**, all green locally. Path-policy tests
+Current release: **v0.8.0** on `master`. **2268 vitest tests** +
+**58 Playwright e2e tests**, all green locally. Path-policy tests
 platform-aware (`itWin` + `ABS()`).
 
 Full version history, audit headlines, completed highlights, and the

@@ -11,6 +11,7 @@
 
 import { test } from '../fixtures/electron-app.js';
 import { resetMockDb } from '../helpers/service-mock.js';
+import { openPipelineEditorForNewJob } from '../helpers/navigation.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -171,9 +172,7 @@ test('screen-02: Jobs-Liste', async ({ page }) => {
 test('screen-03: Pipeline-Editor (leer)', async ({ page }) => {
   await page.getByRole('button', { name: /jobs/i }).first().click();
   await page.getByTestId('page-jobs').waitFor({ timeout: 15_000 });
-  await page.getByTestId('jobs-new-btn').waitFor({ timeout: 10_000 });
-  await page.getByTestId('jobs-new-btn').click();
-  await page.getByTestId('pipeline-editor').waitFor({ timeout: 15_000 });
+  await openPipelineEditorForNewJob(page);
   await page.screenshot({
     path: path.join(SCREENSHOTS_DIR, 'screen-03-pipeline-empty.png'),
   });
@@ -183,9 +182,7 @@ test('screen-04: Pipeline-Editor (Node-Popup)', async ({ page }) => {
   // Open pipeline editor
   await page.getByRole('button', { name: /jobs/i }).first().click();
   await page.getByTestId('page-jobs').waitFor({ timeout: 15_000 });
-  await page.getByTestId('jobs-new-btn').waitFor({ timeout: 10_000 });
-  await page.getByTestId('jobs-new-btn').click();
-  await page.getByTestId('pipeline-editor').waitFor({ timeout: 15_000 });
+  await openPipelineEditorForNewJob(page);
 
   // Enter a job name
   const nameInput = page.getByTestId('pipeline-job-name');
@@ -209,9 +206,7 @@ test('screen-05: Pipeline-Editor (Validierungsfehler)', async ({ page }) => {
   // Open pipeline editor
   await page.getByRole('button', { name: /jobs/i }).first().click();
   await page.getByTestId('page-jobs').waitFor({ timeout: 15_000 });
-  await page.getByTestId('jobs-new-btn').waitFor({ timeout: 10_000 });
-  await page.getByTestId('jobs-new-btn').click();
-  await page.getByTestId('pipeline-editor').waitFor({ timeout: 15_000 });
+  await openPipelineEditorForNewJob(page);
 
   // Try to save without any nodes to trigger validation
   const saveBtn = page.getByTestId('pipeline-save-btn');

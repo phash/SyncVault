@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] — 2026-06-23
+
+Feature release. Headline is the **SimpleJobBuilder** — a sentence-style,
+template-driven job-creation flow that becomes the default way to create
+a sync job, keeping the node/pipeline editor available as an opt-in
+"advanced" mode. This release also folds the config backup/restore line
+(developed across the local v0.6.x cuts) onto the public master together
+with the v0.7.0 dependency-refresh / node-cron 4.5 maintenance work. Full local
+gate green (vitest 2257 passed / 11 skipped, lint 0 errors, 58/58 Playwright
+e2e passed, `npm audit --omit=dev` clean).
+
+### Added
+
+- **SimpleJobBuilder as default job creation.** Sentence-/template-style
+  form that maps directly to the job payload, with starter templates and
+  full i18n across the five locales. The node/pipeline editor is retained
+  as an opt-in advanced mode. Covered by a real-sync e2e that creates a
+  job through the builder and asserts against the destination filesystem.
+- **Config backup & restore.** `ConfigBackupService` (create / list /
+  prune / restore with manifest + schema-version guard) in core; `POST
+/api/backup` create + list routes (rate-limited, auth-gated) and
+  `syncvault backup` / `syncvault restore` CLI commands in the service; a
+  Backup & Restore settings section with IPC in the app. The config is
+  snapshotted before an update is installed, and the embedded server is
+  always restarted after a restore.
+
+### Changed
+
+- **NSIS uninstall** now offers an opt-in backup and opt-in data removal
+  instead of unconditionally leaving or wiping app data.
+
+### Fixed
+
+- **Pipeline canvas zoom** is capped and re-fits when a node is added, so
+  the advanced editor no longer over-zooms on the first node.
+- **Restore safety** — restore prevents stale-WAL replay and rolls back on
+  copy failure; `listBackups` is hardened against corrupt manifests.
+
+### Internal
+
+- Merges origin's v0.7.0 maintenance line: Dependabot production + dev
+  groups, `node-cron` 4.5 `ScheduledTask` named-export compatibility fix,
+  Electron 42.4.1, and the self-hosted download/marketing website.
+
 ## [0.7.0] — 2026-06-22
 
 Dependency-refresh / maintenance release. Folds both Dependabot groups
