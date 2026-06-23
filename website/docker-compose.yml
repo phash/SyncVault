@@ -1,0 +1,28 @@
+# SyncVault static download/marketing site.
+# Small Caddy file-server joined to the shared caddy-proxy network; the central
+# caddy-proxy reverse-proxies syncvault.mr-development.de to this container.
+services:
+  web:
+    image: caddy:2-alpine
+    container_name: syncvault-web
+    restart: unless-stopped
+    volumes:
+      - ./site:/srv:ro
+      - ./Caddyfile-web:/etc/caddy/Caddyfile:ro
+    networks:
+      - caddy-proxy
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+networks:
+  caddy-proxy:
+    external: true

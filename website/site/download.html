@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>SyncVault herunterladen — Version 0.6.2</title>
+<meta name="description" content="SyncVault 0.6.2 herunterladen: Windows-Installer, Portable, Linux-AppImage und .deb-Paket — mit SHA-256-Prüfsummen und Installationsanleitung." />
+<link rel="icon" type="image/png" href="assets/icon.png" />
+<link rel="stylesheet" href="assets/styles.css" />
+</head>
+<body>
+
+<header class="site-header">
+  <div class="wrap nav">
+    <a class="brand" href="index.html" aria-label="SyncVault Startseite">
+      <svg class="mark" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <defs><linearGradient id="g1" x1="0" y1="0" x2="40" y2="40"><stop offset="0" stop-color="#4cc3ff"/><stop offset="1" stop-color="#5ee9c4"/></linearGradient></defs>
+        <rect x="3" y="3" width="34" height="34" rx="10" fill="url(#g1)" opacity="0.16"/>
+        <rect x="3.5" y="3.5" width="33" height="33" rx="9.5" stroke="url(#g1)" stroke-width="1.5"/>
+        <circle cx="20" cy="20" r="8.5" stroke="url(#g1)" stroke-width="2"/>
+        <path d="M20 14.5a5.5 5.5 0 0 1 5 3.2" stroke="#5ee9c4" stroke-width="2" stroke-linecap="round"/>
+        <path d="M25.5 14v3.7h-3.7" stroke="#5ee9c4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="20" cy="20" r="2.4" fill="#4cc3ff"/>
+      </svg>
+      Sync<b>Vault</b>
+    </a>
+    <button class="nav-toggle" aria-label="Menü" aria-expanded="false">☰</button>
+    <ul class="nav-links">
+      <li><a href="index.html">Start</a></li>
+      <li><a href="index.html#funktionen">Funktionen</a></li>
+      <li><a href="hilfe.html">Hilfe</a></li>
+      <li><a href="download.html" aria-current="page">Download</a></li>
+      <li class="nav-cta"><a class="btn btn--primary" href="#downloads">Herunterladen</a></li>
+    </ul>
+  </div>
+</header>
+
+<main>
+<section class="block" style="padding-bottom:2.5rem">
+  <div class="wrap">
+    <div class="section-head center reveal" style="margin-bottom:2.4rem">
+      <span class="kicker">Download</span>
+      <h2>SyncVault 0.6.2</h2>
+      <p>Verfügbar für Windows und Linux (x86-64). Jedes Paket enthält den eingebetteten Dienst — keine separate Installation nötig.</p>
+    </div>
+
+    <!-- Windows -->
+    <h3 id="downloads" style="font-family:var(--display);font-size:1.4rem;margin:0 0 1.1rem;display:flex;align-items:center;gap:.6rem">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="var(--azure)" aria-hidden="true"><path d="M3 5.5l7.5-1v7H3v-6zM11.5 4.3L21 3v8.5h-9.5v-7.2zM3 12.5h7.5v7L3 18.5v-6zM11.5 12.5H21V21l-9.5-1.3v-7.2z"/></svg>
+      Windows
+    </h3>
+    <div class="dl-grid reveal" style="margin-bottom:2.5rem">
+      <div class="dl-card recommended">
+        <span class="dl-tag">Empfohlen</span>
+        <div class="os">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5l6-1v6H4zM10 5.3L20 4v8h-10zM4 12.5h6v6l-6-1zM10 12.5h10v8l-10-1.3z"/></svg>
+          <div><h3>Installer</h3><div class="fmt">Windows 10 / 11 · NSIS-Setup</div></div>
+        </div>
+        <p class="desc">Vollständige Installation mit Startmenü-Eintrag, Auto-Update und systemweitem Dienst. Empfohlen für den dauerhaften Einsatz.</p>
+        <div class="filemeta"><span>Größe <b>115 MB</b></span><span>Format <b>.exe</b></span><span>x64</span></div>
+        <a class="btn btn--primary" href="downloads/SyncVault-Setup-0.6.2.exe" download>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 21h16"/></svg>
+          Installer herunterladen
+        </a>
+        <div class="hashbox"><b>SHA-256</b><br>1d261fbc482884774caad68a7b1f849bf8bd515f712d65ce46840c06493cc84a</div>
+      </div>
+
+      <div class="dl-card">
+        <div class="os">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5l6-1v6H4zM10 5.3L20 4v8h-10zM4 12.5h6v6l-6-1zM10 12.5h10v8l-10-1.3z"/></svg>
+          <div><h3>Portable</h3><div class="fmt">Windows 10 / 11 · ohne Installation</div></div>
+        </div>
+        <p class="desc">Eine einzelne EXE, die ohne Installation läuft — ideal für USB-Sticks oder eingeschränkte Konten ohne Admin-Rechte.</p>
+        <div class="filemeta"><span>Größe <b>115 MB</b></span><span>Format <b>.exe</b></span><span>x64</span></div>
+        <a class="btn btn--ghost" href="downloads/SyncVault-Portable-0.6.2.exe" download>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 21h16"/></svg>
+          Portable herunterladen
+        </a>
+        <div class="hashbox"><b>SHA-256</b><br>ca6e3549a80c211b259008d2a869e11cef8bb1f37ec5e270d453f4633a9ccff7</div>
+      </div>
+    </div>
+
+    <!-- Linux -->
+    <h3 style="font-family:var(--display);font-size:1.4rem;margin:0 0 1.1rem;display:flex;align-items:center;gap:.6rem">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--azure)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3c-2 0-3 2-3 4 0 1.5.5 2.5.5 3.5S8 11 7 13s-2 3-2 4.5C5 19 6 20 8 20c1 0 1.5-.5 2-1h4c.5.5 1 1 2 1 2 0 3-1 3-2.5 0-1.5-1-2.5-2-4.5s-2.5-2.5-2.5-3.5.5-2 .5-3.5c0-2-1-4-3-4z"/></svg>
+      Linux
+    </h3>
+    <div class="dl-grid reveal">
+      <div class="dl-card recommended">
+        <span class="dl-tag">Empfohlen</span>
+        <div class="os">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2c-2 0-3 2-3 4 0 1.5.5 2.5.5 3.5S8 11 7 13s-2 3-2 4.5C5 19 6 20 8 20c1 0 1.5-.5 2-1h4c.5.5 1 1 2 1 2 0 3-1 3-2.5 0-1.5-1-2.5-2-4.5s-2.5-2.5-2.5-3.5.5-2 .5-3.5c0-2-1-4-3-4z"/><circle cx="10.5" cy="7" r=".6" fill="currentColor"/><circle cx="13.5" cy="7" r=".6" fill="currentColor"/></svg>
+          <div><h3>AppImage</h3><div class="fmt">Portabel · jede Distribution</div></div>
+        </div>
+        <p class="desc">Eine einzelne ausführbare Datei. Herunterladen, ausführbar machen, starten — keine Installation, keine Root-Rechte. Ideal zum Ausprobieren.</p>
+        <div class="filemeta"><span>Größe <b>138 MB</b></span><span>Format <b>.AppImage</b></span><span>x86-64</span></div>
+        <a class="btn btn--primary" href="downloads/SyncVault-0.6.2.AppImage" download>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 21h16"/></svg>
+          AppImage herunterladen
+        </a>
+        <div class="hashbox"><b>SHA-256</b><br>cafa4a23cf75c12c425182711ccc26e18a1ebf9e519d4f51b0210ff640f16297</div>
+      </div>
+
+      <div class="dl-card">
+        <div class="os">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 9 9"/><path d="M12 7v5l3 2"/><path d="M16 3.5l1.5 1.5L21 1.5"/></svg>
+          <div><h3>Debian-Paket</h3><div class="fmt">Debian · Ubuntu · Mint</div></div>
+        </div>
+        <p class="desc">Systemweite Installation über den Paketmanager mit Menüeintrag und automatischen Abhängigkeiten. Empfohlen für den dauerhaften Einsatz.</p>
+        <div class="filemeta"><span>Größe <b>107 MB</b></span><span>Format <b>.deb</b></span><span>amd64</span></div>
+        <a class="btn btn--ghost" href="downloads/SyncVault_0.6.2_amd64.deb" download>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 21h16"/></svg>
+          .deb herunterladen
+        </a>
+        <div class="hashbox"><b>SHA-256</b><br>0de7b64cbda5b7491778d68ac349e418dd4c28003aa55f261f45b4106a587b30</div>
+      </div>
+    </div>
+
+    <p style="text-align:center;margin-top:1.4rem;color:var(--text-faint);font-family:var(--mono);font-size:.82rem">
+      Alle Prüfsummen als Datei: <a href="downloads/SHA256SUMS.txt">SHA256SUMS.txt</a>
+    </p>
+  </div>
+</section>
+
+<!-- Install instructions -->
+<section class="block" style="padding-top:0">
+  <div class="wrap doc-body" style="max-width:880px;margin-inline:auto">
+    <section>
+      <h2><span class="n">01</span> Windows installieren</h2>
+      <p><strong>Installer:</strong> Doppelklick auf <code>SyncVault-Setup-0.6.2.exe</code> und dem Assistenten folgen. SyncVault wird systemweit installiert und richtet den Hintergrunddienst ein.</p>
+      <p><strong>Portable:</strong> <code>SyncVault-Portable-0.6.2.exe</code> einfach starten — keine Installation nötig.</p>
+      <div class="callout">
+        Da die Builds aktuell nicht mit einem kommerziellen Zertifikat signiert sind, zeigt Windows SmartScreen ggf. eine Warnung. Über <b>„Weitere Informationen“ → „Trotzdem ausführen“</b> starten. Prüfen Sie zuvor die SHA-256-Summe.
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="n">02</span> Linux: AppImage starten</h2>
+      <p>Nach dem Download die Datei ausführbar machen und starten:</p>
+      <div class="code"><span class="c"># Ausführbar machen</span>
+chmod +x SyncVault-0.6.2.AppImage
+
+<span class="c"># Starten</span>
+./SyncVault-0.6.2.AppImage</div>
+      <div class="callout">
+        Benötigt <b>FUSE</b>. Auf manchen Systemen: <code>sudo apt install libfuse2</code>.
+        Alternativ ohne FUSE: <code>./SyncVault-0.6.2.AppImage --appimage-extract</code>.
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="n">03</span> Linux: .deb installieren</h2>
+      <p>Mit <code>apt</code> installieren (zieht alle Abhängigkeiten automatisch):</p>
+      <div class="code">sudo apt install ./SyncVault_0.6.2_amd64.deb</div>
+      <p>Oder klassisch mit <code>dpkg</code> und anschließendem Abhängigkeits-Fix:</p>
+      <div class="code">sudo dpkg -i SyncVault_0.6.2_amd64.deb
+sudo apt-get install -f</div>
+      <p>SyncVault erscheint danach im Anwendungsmenü unter „Dienstprogramme“.</p>
+    </section>
+
+    <section>
+      <h2><span class="n">04</span> Download verifizieren</h2>
+      <p>Prüfen Sie die Integrität der heruntergeladenen Datei gegen die SHA-256-Prüfsumme. Unter Linux/macOS:</p>
+      <div class="code">sha256sum -c SHA256SUMS.txt</div>
+      <p>Unter Windows (PowerShell):</p>
+      <div class="code">Get-FileHash .\SyncVault-Setup-0.6.2.exe -Algorithm SHA256</div>
+      <p>Der ausgegebene Hash muss exakt mit dem auf dieser Seite angegebenen Wert übereinstimmen. Stimmt eine Prüfsumme nicht, laden Sie die Datei erneut herunter und installieren Sie sie nicht.</p>
+    </section>
+
+    <section>
+      <h2><span class="n">05</span> Systemvoraussetzungen</h2>
+      <ul>
+        <li><strong>Windows:</strong> Windows 10 oder 11 (64-Bit)</li>
+        <li><strong>Linux:</strong> 64-Bit (x86-64), glibc-basiert; GTK 3, libnotify, libnss3, libsecret (beim .deb automatisch installiert)</li>
+        <li>Ca. 350 MB freier Speicherplatz</li>
+        <li>Für den KI-Assistenten: ein API-Schlüssel (Anthropic) oder ein lokaler Ollama-Server — optional</li>
+      </ul>
+    </section>
+  </div>
+</section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <a class="brand" href="index.html" aria-label="SyncVault">
+          <svg class="mark" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <defs><linearGradient id="gf" x1="0" y1="0" x2="40" y2="40"><stop offset="0" stop-color="#4cc3ff"/><stop offset="1" stop-color="#5ee9c4"/></linearGradient></defs>
+            <rect x="3.5" y="3.5" width="33" height="33" rx="9.5" stroke="url(#gf)" stroke-width="1.5"/>
+            <circle cx="20" cy="20" r="8.5" stroke="url(#gf)" stroke-width="2"/>
+            <circle cx="20" cy="20" r="2.4" fill="#4cc3ff"/>
+          </svg>
+          Sync<b>Vault</b>
+        </a>
+        <p>Datei-Backup und Synchronisierung für Profis und Power-User. Einfach, schnell, stabil.</p>
+      </div>
+      <div class="footer-col">
+        <h4>Produkt</h4>
+        <ul>
+          <li><a href="index.html#funktionen">Funktionen</a></li>
+          <li><a href="index.html#einblick">Einblick</a></li>
+          <li><a href="download.html">Download</a></li>
+          <li><a href="hilfe.html">Hilfe &amp; Handbuch</a></li>
+        </ul>
+      </div>
+      <div class="footer-col">
+        <h4>Rechtliches</h4>
+        <ul>
+          <li><a href="impressum.html">Impressum</a></li>
+          <li><a href="datenschutz.html">Datenschutz</a></li>
+        </ul>
+      </div>
+    </div>
+    <div class="footer-bottom">
+      <span>© <span data-year>2026</span> Manuel Rödig · SyncVault</span>
+      <span>v0.6.2</span>
+    </div>
+  </div>
+</footer>
+
+<script src="assets/app.js"></script>
+</body>
+</html>
