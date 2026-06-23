@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import cron from 'node-cron';
+import cron, { type ScheduledTask } from 'node-cron';
 import type { Job, Trigger, ScheduleTrigger, FileWatcherTrigger } from '../models/types.js';
 import { JobType, ConflictStrategy, TriggerType } from '../models/types.js';
 import { JobScheduler } from './job-scheduler.js';
@@ -187,7 +187,7 @@ describe('JobScheduler', () => {
           prependListener: vi.fn(),
           prependOnceListener: vi.fn(),
           eventNames: vi.fn(),
-        } as unknown as cron.ScheduledTask;
+        } as unknown as ScheduledTask;
       },
     );
 
@@ -258,7 +258,7 @@ describe('JobScheduler', () => {
       prependListener: vi.fn(),
       prependOnceListener: vi.fn(),
       eventNames: vi.fn(),
-    } as unknown as cron.ScheduledTask);
+    } as unknown as ScheduledTask);
 
     const job = makeJob({ id: 'remove-me', triggers: [cronTrigger()] });
     scheduler.start([job]);
@@ -579,7 +579,7 @@ describe('JobScheduler', () => {
       prependListener: vi.fn(),
       prependOnceListener: vi.fn(),
       eventNames: vi.fn(),
-    } as unknown as cron.ScheduledTask);
+    } as unknown as ScheduledTask);
 
     const cronJob = makeJob({
       id: 'cron-cleanup',

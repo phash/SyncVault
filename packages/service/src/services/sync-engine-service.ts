@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 import { stat, rm, rmdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import cron from 'node-cron';
+import cron, { type ScheduledTask } from 'node-cron';
 import { watch, type FSWatcher } from 'chokidar';
 import {
   JobScheduler,
@@ -139,7 +139,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     string,
     { runId: string; abortController: AbortController; pauseController: PauseController }
   >;
-  private workflowCronTasks: Map<string, cron.ScheduledTask[]>;
+  private workflowCronTasks: Map<string, ScheduledTask[]>;
   private workflowWatchers: Map<string, FSWatcher[]>;
   private repos: Repositories;
   private stopped: boolean = false;
@@ -648,7 +648,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     steps: Array<{ type: string; config: Record<string, unknown> }>;
   }): void {
     if (!workflow.enabled) return;
-    const tasks: cron.ScheduledTask[] = [];
+    const tasks: ScheduledTask[] = [];
     const watchers: FSWatcher[] = [];
 
     for (const trigger of workflow.triggers) {
