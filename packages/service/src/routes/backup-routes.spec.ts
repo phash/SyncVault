@@ -45,10 +45,16 @@ describe('Backup Routes', () => {
   });
 
   it('POST /api/backup rejects a destDir outside the allowed roots', async () => {
+    // Platform-aware denied path. The test allowlist permits '/' on POSIX, so a
+    // Windows literal like `C:\…` resolves cwd-relative under '/' and would pass;
+    // use a path the FilePathPolicy denylist actually rejects on each platform
+    // (Windows system dir vs the POSIX /etc denylist entry).
+    const deniedDir =
+      process.platform === 'win32' ? 'C:\\Windows\\System32\\evil' : '/etc/svault-evil-backup';
     const res = await app.inject({
       method: 'POST',
       url: '/api/backup',
-      payload: { reason: 'manual', destDir: 'C:\\Windows\\System32\\evil' },
+      payload: { reason: 'manual', destDir: deniedDir },
     });
     expect(res.statusCode).toBe(403);
     expect(res.json<{ code: string }>().code).toBe('PATH_POLICY');
