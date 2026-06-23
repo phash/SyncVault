@@ -45,7 +45,10 @@ const ASSETS_DIR = join(REPO_ROOT, 'packages/app/dist/renderer/assets');
 
 const BUDGETS = [
   // Main entry bundle — everything that loads on first paint
-  { name: 'index (main entry)', pattern: /^index\.js$/, maxKbGzip: 115 },
+  // v0.8.0: 115 -> 116 — the SimpleJobBuilder page added ~0.83 KB gzip to the
+  // main entry (115.83 KB). Eagerly bundled with the rest of the renderer;
+  // a future React.lazy split could reclaim it.
+  { name: 'index (main entry)', pattern: /^index\.js$/, maxKbGzip: 116 },
 
   // React runtime — separate chunk via manualChunks
   { name: 'react runtime', pattern: /^react\.js$/, maxKbGzip: 65 },
