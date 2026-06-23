@@ -99,10 +99,12 @@ will still pass Zod validation. Rebuild first, then run the specs.
 
 ## Native modules & Node ABI
 
-Node 24.14.0+ required. Electron 40.8.5 ships its own Node at ABI
-143; host Node is ABI 137. Native modules compiled for one won't
-load in the other — `npm run rebuild:electron` switches to Electron
-ABI, `npm rebuild better-sqlite3 keytar` switches back to host.
+Node 24.14.0+ required (engines floor; dev host currently runs Node 26 /
+ABI 147). Electron 42.4.1 bundles its own Node at a different ABI (146).
+Native modules compiled for one won't load in the other — `npm run
+rebuild:electron` switches to Electron ABI, `npm rebuild better-sqlite3
+keytar` switches back to host. The rebuild scripts derive the Electron
+version from the installed package, so they never pin a stale version.
 
 Full details + failure modes + post-install / post-dist cleanup
 commands: **see [`docs/native-modules.md`](./docs/native-modules.md)**.
@@ -444,7 +446,7 @@ chore:           dependencies, config
 
 ## Tech stack
 
-Runtime Node 24 · TS 5 strict · Electron 40.8.5 · React 19 · Fastify 5 ·
+Runtime Node 24+ · TS 5 strict · Electron 42.4.1 · React 19 · Fastify 5 ·
 SQLite (better-sqlite3) · Zod 4 · Vitest 4 + Playwright + jest-axe ·
 ESLint 9 + Prettier · node-cron · chokidar · keytar · electron-builder
 

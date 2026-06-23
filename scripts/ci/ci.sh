@@ -29,8 +29,13 @@ require_bin npm
 require_bin node
 
 section "Environment"
+# Installed Electron version drives every @electron/rebuild call below, so the
+# native-module ABI always matches the real Electron — no hard-coded version to
+# go stale (mirrors packages/app/scripts/copy-workspace-deps.mjs). Don't pin it.
+export ELECTRON_VERSION="$(node -p "require('electron/package.json').version")"
 info "node $(node --version)"
 info "npm $(npm --version)"
+info "electron $ELECTRON_VERSION"
 info "pwd $(pwd)"
 
 run_step_fatal "Typecheck (tsc -b)" npm run typecheck
@@ -38,7 +43,8 @@ run_step       "Lint (eslint)"      npm run lint
 
 # ── Native module ABI management (v0.2.3) ───────────────────────────────
 #
-# Electron 40.8.5 ships Node 24.14.0 (ABI 143). Host Node 25.x = ABI 141.
+# Electron bundles its own Node with a different ABI than the host Node
+# (as of 2026-06: Electron 42.x = ABI 146, host Node 26.x = ABI 147).
 # vitest runs under the host Node, Electron (dev + e2e) runs under its
 # own Node. A single compiled binary can only match ONE of the two ABIs,
 # so we have to switch contexts around the vitest step.
@@ -62,7 +68,7 @@ run_step       "Unit tests (vitest)" npm test
 
 # Switch back to Electron ABI so subsequent e2e runs + dev sessions work.
 # Cheap (~2 s) when already aligned.
-run_step "Native module ABI → Electron (post-vitest restore)" bash -c 'npx @electron/rebuild -f --version 40.8.5 2>&1 | tail -3'
+run_step "Native module ABI → Electron (post-vitest restore)" bash -c 'npx @electron/rebuild -f --version "$ELECTRON_VERSION" 2>&1 | tail -3'
 
 if [[ -z "${CI_FAST:-}" ]]; then
   run_step "Build workspaces" npm run build

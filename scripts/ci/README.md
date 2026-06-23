@@ -60,7 +60,7 @@ local means:
    already know it's broken.
 3. No dependency on GitHub's Ubuntu runner shape (we package native modules
    for Electron's ABI; the remote `ubuntu-latest` runner had a different
-   ABI than our Node 22 + Electron 40 combo, which caused part of the
+   ABI than our local Node + Electron combo, which caused part of the
    recurring pain).
 4. The CI scripts double as the release runbook — `npm run ci:local` before
    a release is the same as what CI would do.

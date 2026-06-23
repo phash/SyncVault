@@ -25,8 +25,12 @@ require_bin npm
 require_bin node
 
 section "Environment"
+# Installed Electron version drives the @electron/rebuild call below — no
+# hard-coded version (mirrors packages/app/scripts/copy-workspace-deps.mjs).
+export ELECTRON_VERSION="$(node -p "require('electron/package.json').version")"
 info "node $(node --version)"
 info "npm $(npm --version)"
+info "electron $ELECTRON_VERSION"
 if [[ -n "${DISPLAY:-}" ]]; then
   info "DISPLAY=$DISPLAY"
 else
@@ -43,8 +47,8 @@ fi
 
 # ── Native module ABI rebuild (v0.2.3) ──────────────────────────────────
 #
-# Electron 40.8.5 ships Node 24.14.0 (ABI 143). If the host system Node
-# differs (e.g. Node 22.x with ABI 127 or Node 25.x with ABI 141), a
+# Electron bundles its own Node, whose ABI differs from the host Node's
+# (as of 2026-06: Electron 42.x = ABI 146 vs host Node 26.x = ABI 147). A
 # plain `npm install` compiles better-sqlite3 / keytar / ssh2 against
 # the host ABI and Electron can't load them — users see the "Der
 # eingebettete Service konnte nicht gestartet werden" error dialog.
@@ -58,7 +62,7 @@ fi
 # Running `npm test` (vitest) after e2e will fail to open SQLite. Either
 # re-run vitest BEFORE e2e (which `all.sh` does), or restore the Node
 # ABI afterwards with `npm rebuild better-sqlite3 keytar ssh2`.
-run_step "Electron ABI rebuild — root node_modules" bash -c 'npx @electron/rebuild -f --version 40.8.5'
+run_step "Electron ABI rebuild — root node_modules" bash -c 'npx @electron/rebuild -f --version "$ELECTRON_VERSION"'
 
 # ── CI-M2: rebuild packages/app physical native copies (v0.3.0) ─────────
 #

@@ -8,17 +8,21 @@ NODE_MODULE_VERSION, missing bindings, ABI drift).
 
 **Node 24.14.0 or newer is required** (`engines.node` is `>=24.14.0`)
 for `require(esm)` stability and newer V8, **NOT because it matches
-Electron's ABI**. Host Node 24.14.x reports
-`process.versions.modules` = `137`; Electron 40.8.5's bundled Node
-reports `143`. They are different Node forks with different
-module-version numbers despite sharing an upstream version string.
+Electron's ABI**. That floor is a minimum, not a pin — the dev host
+currently runs **Node 26.x (`process.versions.modules` = `147`)**, while
+**Electron 42.4.1's** bundled Node reports **ABI `146`**. Host Node and
+Electron are different Node forks with different module-version numbers
+regardless of the exact versions, so a single compiled `.node` only ever
+matches one of the two runtimes.
 
 An earlier CLAUDE.md note (commit `33313fe`, v0.3.0) claimed the
 bump "fundamentally fixes ABI drift" — that was wrong, verified
 live in v0.4.0 via
-`node -e "console.log(process.versions.modules)"` returning `137`
-on the same Windows host where Electron successfully loaded its
-native modules at ABI 143.
+`node -e "console.log(process.versions.modules)"` returning `137` (the
+host Node ABI at the time) on the same Windows host where Electron
+successfully loaded its native modules at its bundled ABI `143`. The
+exact numbers have since moved (now 147 host / 146 Electron); the lesson
+— host ABI ≠ Electron ABI regardless of version string — has not.
 
 **The actual defense against drift is CI-M2** — the
 `copy-workspace-deps.mjs` invocation in `scripts/ci/e2e.sh` that
@@ -27,23 +31,23 @@ against Electron headers via node-gyp. Don't remove.
 
 ## Native module ABI mismatch
 
-Electron 40.8.5 ships Node 24.14.0 / ABI 143. If your host Node drifts
-off ABI 143 (Node 22.x = ABI 127, Node 25.x = ABI 141), `npm install`
-compiles `better-sqlite3` / `keytar` / `ssh2` against the HOST ABI
-and Electron refuses to load them with:
+Electron 42.4.1 bundles Node at ABI 146; the host Node is whatever you
+have installed (currently Node 26.x = ABI 147). Whenever the host ABI
+differs from Electron's, `npm install` compiles `better-sqlite3` /
+`keytar` / `ssh2` against the HOST ABI and Electron refuses to load them with:
 
 ```
 The module '…/better-sqlite3.node' was compiled against a different
-Node.js version using NODE_MODULE_VERSION 141. This version of Node.js
-requires NODE_MODULE_VERSION 143.
+Node.js version using NODE_MODULE_VERSION 147. This version of Node.js
+requires NODE_MODULE_VERSION 146.
 ```
 
 Fix: rebuild for Electron's ABI:
 
 ```bash
 npm run rebuild:electron          # wrapper that runs @electron/rebuild
-# or equivalent:
-npx @electron/rebuild -f --version 40.8.5
+# or equivalent (version derived from the installed electron, never pinned):
+npx @electron/rebuild -f --version "$(node -p "require('electron/package.json').version")"
 ```
 
 Reverse direction (e.g. you rebuilt for Electron and now vitest fails):

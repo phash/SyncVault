@@ -1,32 +1,32 @@
 # Tech Stack
 
-| Area         | Technology                                          |
-| ------------ | --------------------------------------------------- |
-| Runtime      | Node.js 24 LTS (>=24.14.0 matches Electron ABI 143) |
-| Language     | TypeScript 5.x (strict)                             |
-| Desktop      | Electron 40.8.5                                     |
-| UI           | React 19 + CSS custom properties                    |
-| HTTP Server  | Fastify 5 + @fastify/rate-limit                     |
-| WebSocket    | ws                                                  |
-| Database     | SQLite (better-sqlite3)                             |
-| Validation   | Zod 4 (discriminated unions on triggers,            |
-|              | workflow steps, path policy)                        |
-| Tests (unit) | Vitest 4 + @testing-library/react                   |
-| Tests (e2e)  | Playwright (Electron driver)                        |
-| A11y Tests   | jest-axe (WCAG 2.1 AA)                              |
-| Linting      | ESLint 9 + Prettier                                 |
-| Service      | node-windows                                        |
-| Scheduler    | node-cron                                           |
-| File Watcher | chokidar                                            |
-| FTP          | basic-ftp                                           |
-| SFTP         | ssh2 (+ TOFU host key verification)                 |
-| S3           | @aws-sdk/client-s3 (lazy-loaded)                    |
-| Encryption   | Node.js crypto (AES-256-GCM)                        |
-| AI key store | keytar (OS keyring, DPAPI on Windows)               |
-| Regex safety | safe-regex2 (ReDoS prevention)                      |
-| Email        | nodemailer                                          |
-| CLI          | commander + chalk + cli-table3                      |
-| i18n         | react-i18next                                       |
-| Renderer bdl | Vite 7 + manualChunks + React.lazy                  |
-| Installer    | electron-builder 26 (NSIS + portable)               |
-| Auto-Update  | electron-updater                                    |
+| Area         | Technology                                             |
+| ------------ | ------------------------------------------------------ |
+| Runtime      | Node.js >=24.14.0 (engines floor; dev host on Node 26) |
+| Language     | TypeScript 5.x (strict)                                |
+| Desktop      | Electron 42.4.1                                        |
+| UI           | React 19 + CSS custom properties                       |
+| HTTP Server  | Fastify 5 + @fastify/rate-limit                        |
+| WebSocket    | ws                                                     |
+| Database     | SQLite (better-sqlite3)                                |
+| Validation   | Zod 4 (discriminated unions on triggers,               |
+|              | workflow steps, path policy)                           |
+| Tests (unit) | Vitest 4 + @testing-library/react                      |
+| Tests (e2e)  | Playwright (Electron driver)                           |
+| A11y Tests   | jest-axe (WCAG 2.1 AA)                                 |
+| Linting      | ESLint 9 + Prettier                                    |
+| Service      | node-windows                                           |
+| Scheduler    | node-cron                                              |
+| File Watcher | chokidar                                               |
+| FTP          | basic-ftp                                              |
+| SFTP         | ssh2 (+ TOFU host key verification)                    |
+| S3           | @aws-sdk/client-s3 (lazy-loaded)                       |
+| Encryption   | Node.js crypto (AES-256-GCM)                           |
+| AI key store | keytar (OS keyring, DPAPI on Windows)                  |
+| Regex safety | safe-regex2 (ReDoS prevention)                         |
+| Email        | nodemailer                                             |
+| CLI          | commander + chalk + cli-table3                         |
+| i18n         | react-i18next                                          |
+| Renderer bdl | Vite 7 + manualChunks + React.lazy                     |
+| Installer    | electron-builder 26 (NSIS + portable)                  |
+| Auto-Update  | electron-updater                                       |
