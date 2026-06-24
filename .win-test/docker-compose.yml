@@ -1,0 +1,25 @@
+services:
+  windows:
+    image: ghcr.io/dockur/windows
+    container_name: syncvault-windows
+    environment:
+      VERSION: '11'
+      RAM_SIZE: '4G'
+      CPU_CORES: '4'
+      DISK_SIZE: '48G'
+    devices:
+      - /dev/kvm
+      - /dev/net/tun
+    cap_add:
+      - NET_ADMIN
+    ports:
+      - '8006:8006' # noVNC web viewer — watch the install/test at http://localhost:8006
+    volumes:
+      - syncvault-win-data:/storage # VM disk (persists across runs)
+      - ./oem:/oem # install.bat runs as admin after OOBE
+      - ./share:/data # \\host.lan\Data — installer + result file
+    stop_grace_period: 2m
+    restart: 'no'
+
+volumes:
+  syncvault-win-data:
