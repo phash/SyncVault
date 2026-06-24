@@ -156,3 +156,26 @@ describe('global error handler (A-3 / B-3)', () => {
     expect(body.error).toBe('Invalid request: missing foo');
   });
 });
+
+describe('/health version reporting', () => {
+  it('reports the injected appVersion (not a hard-coded literal)', async () => {
+    server = await createServer({
+      dbPath: ':memory:',
+      enableAuth: false,
+      logger: false,
+      appVersion: '1.2.3',
+    });
+    const res = await server.inject({ method: 'GET', url: '/health' });
+    expect(res.statusCode).toBe(200);
+    const body = res.json<{ status: string; version: string }>();
+    expect(body.status).toBe('ok');
+    expect(body.version).toBe('1.2.3');
+  });
+
+  it("falls back to 'unknown' when appVersion is omitted", async () => {
+    server = await createServer({ dbPath: ':memory:', enableAuth: false, logger: false });
+    const res = await server.inject({ method: 'GET', url: '/health' });
+    const body = res.json<{ version: string }>();
+    expect(body.version).toBe('unknown');
+  });
+});

@@ -206,7 +206,7 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
         info: {
           title: 'SyncVault API',
           description: 'Backup & Synchronisation API',
-          version: '0.1.0',
+          version: options?.appVersion ?? 'unknown',
         },
       },
     });
@@ -368,7 +368,7 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   app.get('/health', () => {
     return {
       status: 'ok',
-      version: '0.1.0',
+      version: app.appVersion,
       uptime: process.uptime(),
     };
   });
