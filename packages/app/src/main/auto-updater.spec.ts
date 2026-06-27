@@ -193,12 +193,107 @@ describe('auto-updater', () => {
 
     // ── event handler: error ─────────────────────────────────────────────────
 
-    it('error handler sets status and sends IPC message', async () => {
+    it('error handler sets status and sends a structured IPC payload (message + category)', async () => {
       const { setupAutoUpdater, getUpdateStatus } = await import('./auto-updater.js');
       setupAutoUpdater(mockWindow as never);
       mockAutoUpdater.emit('error', new Error('Network failure'));
-      expect(getUpdateStatus()).toEqual({ kind: 'error', message: 'Network failure' });
-      expect(mockWindow.webContents.send).toHaveBeenCalledWith('update:error', 'Network failure');
+      expect(getUpdateStatus()).toEqual({
+        kind: 'error',
+        message: 'Network failure',
+        category: 'network',
+      });
+      expect(mockWindow.webContents.send).toHaveBeenCalledWith('update:error', {
+        message: 'Network failure',
+        category: 'network',
+      });
+    });
+
+    it('persists the failure via the injected logger (diagnosability)', async () => {
+      const { setupAutoUpdater } = await import('./auto-updater.js');
+      const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      setupAutoUpdater(mockWindow as never, logger);
+      mockAutoUpdater.emit(
+        'error',
+        Object.assign(new Error('not signed by the application owner'), {
+          code: 'ERR_UPDATER_INVALID_SIGNATURE',
+        }),
+      );
+      expect(logger.error).toHaveBeenCalledWith(
+        'Update failed',
+        expect.objectContaining({
+          category: 'signature',
+          message: 'not signed by the application owner',
+        }),
+      );
+    });
+
+    // ── error categorisation ─────────────────────────────────────────────────
+    // The category drives a friendly, actionable message in the renderer while
+    // the raw message is kept as a technical detail line. This is what turns
+    // "Update fehlgeschlagen" (no useful info) into "…not correctly signed,
+    // download manually" — the whole point of the fix.
+
+    describe('error categorisation', () => {
+      type Case = { name: string; error: Error; expected: string };
+      const cases: Case[] = [
+        {
+          name: 'electron-updater invalid-signature code',
+          error: Object.assign(new Error('boom'), { code: 'ERR_UPDATER_INVALID_SIGNATURE' }),
+          expected: 'signature',
+        },
+        {
+          name: 'invalid-signature message text',
+          error: new Error(
+            'New version 0.8.0 is not signed by the application owner: publisherNames: SyncVault',
+          ),
+          expected: 'signature',
+        },
+        {
+          name: 'sha512 checksum mismatch',
+          error: new Error('sha512 checksum mismatch, expected abc, got def'),
+          expected: 'checksum',
+        },
+        {
+          name: 'DNS failure code',
+          error: Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' }),
+          expected: 'network',
+        },
+        {
+          name: 'chromium net error message',
+          error: new Error('net::ERR_INTERNET_DISCONNECTED'),
+          expected: 'network',
+        },
+        {
+          name: 'electron-updater latest-version-not-found code',
+          error: Object.assign(new Error('not found'), {
+            code: 'ERR_UPDATER_LATEST_VERSION_NOT_FOUND',
+          }),
+          expected: 'not-found',
+        },
+        {
+          name: 'HTTP 404 message',
+          error: new Error('Cannot download "…/latest.yml", HTTP 404'),
+          expected: 'not-found',
+        },
+        {
+          name: 'anything else',
+          error: new Error('some opaque failure'),
+          expected: 'unknown',
+        },
+      ];
+
+      it.each(cases)('classifies $name as $expected', async ({ error, expected }) => {
+        const { setupAutoUpdater, getUpdateStatus } = await import('./auto-updater.js');
+        setupAutoUpdater(mockWindow as never);
+        mockAutoUpdater.emit('error', error);
+        const status = getUpdateStatus();
+        expect(status.kind).toBe('error');
+        expect(status).toMatchObject({ category: expected, message: error.message });
+        expect(mockWindow.webContents.send).toHaveBeenCalledWith('update:error', {
+          message: error.message,
+          category: expected,
+        });
+      });
     });
 
     // ── window destroyed guard ───────────────────────────────────────────────

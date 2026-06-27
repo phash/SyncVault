@@ -9,6 +9,8 @@ import { useTranslation } from 'react-i18next';
 // Types
 // ---------------------------------------------------------------------------
 
+type UpdateErrorCategory = 'signature' | 'checksum' | 'network' | 'not-found' | 'unknown';
+
 type UpdateStatus =
   | { kind: 'idle' }
   | { kind: 'checking' }
@@ -22,7 +24,39 @@ type UpdateStatus =
       bytesPerSecond: number;
     }
   | { kind: 'ready'; version: string }
-  | { kind: 'error'; message: string };
+  | { kind: 'error'; message: string; category?: UpdateErrorCategory };
+
+// Where users can grab the installer by hand when the auto-updater can't finish
+// (e.g. the downloaded build fails code-signature verification). This is the
+// website's download page, not the raw feed directory.
+const WEBSITE_DOWNLOAD_URL = 'https://syncvault.mr-development.de/download.html';
+
+// Maps an error category to its actionable i18n key. 'unknown' (and a missing
+// category) fall through to showing the raw electron-updater message.
+const ERROR_CATEGORY_KEY: Record<Exclude<UpdateErrorCategory, 'unknown'>, string> = {
+  signature: 'update.errorSignature',
+  checksum: 'update.errorChecksum',
+  network: 'update.errorNetwork',
+  'not-found': 'update.errorNotFound',
+};
+
+/**
+ * Turn an error status into a user-facing message and an optional technical
+ * detail line. Known categories get a friendly, actionable message and keep the
+ * raw text as detail; unknown errors show the raw text directly.
+ */
+function describeError(
+  status: { message: string; category?: UpdateErrorCategory },
+  t: (key: string) => string,
+): { message: string; detail?: string } {
+  if (status.category && status.category !== 'unknown') {
+    return {
+      message: t(ERROR_CATEGORY_KEY[status.category]),
+      detail: status.message || undefined,
+    };
+  }
+  return { message: status.message || t('update.unknownError') };
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -207,8 +241,20 @@ export function UpdatePage(): React.JSX.Element {
     };
 
     const onError = (...args: unknown[]): void => {
-      const msg = typeof args[0] === 'string' ? args[0] : t('update.unknownError');
-      setStatus({ kind: 'error', message: msg });
+      const payload = args[0];
+      if (payload && typeof payload === 'object' && 'message' in payload) {
+        const p = payload as { message: unknown; category?: unknown };
+        setStatus({
+          kind: 'error',
+          message: typeof p.message === 'string' ? p.message : t('update.unknownError'),
+          category:
+            typeof p.category === 'string' ? (p.category as UpdateErrorCategory) : 'unknown',
+        });
+      } else {
+        // Defensive fallback for a legacy/string payload.
+        const msg = typeof payload === 'string' ? payload : t('update.unknownError');
+        setStatus({ kind: 'error', message: msg, category: 'unknown' });
+      }
     };
 
     window.syncvault?.on('update:not-available', onNotAvailable);
@@ -228,12 +274,21 @@ export function UpdatePage(): React.JSX.Element {
 
   // -- Actions ------------------------------------------------------------
 
+  // The main-process 'update:error' event is the authoritative, categorised
+  // source of an update failure and fires for every electron-updater error.
+  // The catch blocks below must therefore NOT overwrite an error already on
+  // screen — doing so was the reported bug, where the descriptive
+  // "…not signed…" message got replaced by a generic "download failed".
   const handleCheck = useCallback(async (): Promise<void> => {
     setStatus({ kind: 'checking' });
     try {
       await window.syncvault?.update?.checkForUpdates();
     } catch {
-      setStatus({ kind: 'error', message: t('update.checkError') });
+      setStatus((prev) =>
+        prev.kind === 'error'
+          ? prev
+          : { kind: 'error', message: t('update.checkError'), category: 'unknown' },
+      );
     }
   }, [t]);
 
@@ -246,9 +301,17 @@ export function UpdatePage(): React.JSX.Element {
     try {
       await window.syncvault?.update?.downloadUpdate();
     } catch {
-      setStatus({ kind: 'error', message: t('update.downloadError') });
+      setStatus((prev) =>
+        prev.kind === 'error'
+          ? prev
+          : { kind: 'error', message: t('update.downloadError'), category: 'unknown' },
+      );
     }
   }, [t]);
+
+  const handleManualDownload = useCallback((): void => {
+    void window.syncvault?.shell?.openExternal(WEBSITE_DOWNLOAD_URL);
+  }, []);
 
   // -- Render -------------------------------------------------------------
 
@@ -450,27 +513,48 @@ export function UpdatePage(): React.JSX.Element {
           </div>
         )}
 
-        {status.kind === 'error' && (
-          <div className="sv-update-status-content">
-            <div className="sv-update-status-icon sv-update-status-icon--error">
-              <IconAlertCircle />
-            </div>
-            <div className="sv-update-status-body">
-              <p className="sv-update-status-title">{t('update.errorTitle')}</p>
-              <p className="sv-update-status-desc">{status.message}</p>
-            </div>
-            <div className="sv-btn-group">
-              <button
-                type="button"
-                className="sv-btn sv-btn--secondary"
-                onClick={() => void handleCheck()}
-              >
-                {t('common.retry')}
-              </button>
-            </div>
-          </div>
-        )}
+        {status.kind === 'error' &&
+          ((): React.JSX.Element => {
+            const { message, detail } = describeError(status, t);
+            return (
+              <div className="sv-update-status-content">
+                <div className="sv-update-status-icon sv-update-status-icon--error">
+                  <IconAlertCircle />
+                </div>
+                <div className="sv-update-status-body">
+                  <p className="sv-update-status-title">{t('update.errorTitle')}</p>
+                  <p className="sv-update-status-desc">{message}</p>
+                  {detail && <p className="sv-update-status-meta">{detail}</p>}
+                </div>
+                <div className="sv-btn-group">
+                  <button
+                    type="button"
+                    className="sv-btn sv-btn--secondary"
+                    onClick={() => void handleCheck()}
+                  >
+                    {t('common.retry')}
+                  </button>
+                  <button
+                    type="button"
+                    className="sv-btn sv-btn--primary"
+                    onClick={handleManualDownload}
+                  >
+                    {t('update.manualDownload')}
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
       </div>
+
+      {/* Persistent manual-download escape hatch — always reachable, e.g. when
+          the auto-updater can't finish (signature rejection, server down). */}
+      <p className="sv-update-manual">
+        <span className="sv-update-manual__hint">{t('update.manualDownloadHint')}</span>{' '}
+        <button type="button" className="sv-btn sv-btn--ghost" onClick={handleManualDownload}>
+          {t('update.manualDownload')}
+        </button>
+      </p>
     </section>
   );
 }

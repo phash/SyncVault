@@ -558,7 +558,13 @@
     "errorTitle": "Échec de la mise à jour",
     "checkError": "Impossible de rechercher des mises à jour.",
     "downloadError": "Échec du téléchargement de la mise à jour",
-    "unknownError": "Une erreur inconnue est survenue."
+    "unknownError": "Une erreur inconnue est survenue.",
+    "errorSignature": "La mise à jour téléchargée n'est pas correctement signée et a été refusée pour votre sécurité. Veuillez télécharger la nouvelle version manuellement depuis le site web.",
+    "errorChecksum": "Le fichier téléchargé est corrompu (somme de contrôle incorrecte). Veuillez réessayer ou le télécharger manuellement.",
+    "errorNetwork": "Le serveur de mise à jour est injoignable. Vérifiez votre connexion Internet et réessayez.",
+    "errorNotFound": "Aucun fichier correspondant trouvé sur le serveur de mise à jour. Veuillez télécharger la nouvelle version manuellement.",
+    "manualDownload": "Télécharger manuellement depuis le site web",
+    "manualDownloadHint": "Un problème avec la mise à jour automatique ?"
   },
   "pipeline": {
     "toolbar": "Barre d’outils du pipeline",

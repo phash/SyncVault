@@ -558,7 +558,13 @@
     "errorTitle": "Aggiornamento non riuscito",
     "checkError": "Impossibile cercare aggiornamenti.",
     "downloadError": "Download dell'aggiornamento non riuscito",
-    "unknownError": "Si è verificato un errore sconosciuto."
+    "unknownError": "Si è verificato un errore sconosciuto.",
+    "errorSignature": "L'aggiornamento scaricato non è firmato correttamente ed è stato rifiutato per la tua sicurezza. Scarica manualmente la nuova versione dal sito web.",
+    "errorChecksum": "Il file scaricato è danneggiato (checksum non corrispondente). Riprova oppure scaricalo manualmente.",
+    "errorNetwork": "Impossibile raggiungere il server degli aggiornamenti. Controlla la connessione a Internet e riprova.",
+    "errorNotFound": "Nessun file corrispondente trovato sul server degli aggiornamenti. Scarica manualmente la nuova versione.",
+    "manualDownload": "Download manuale dal sito web",
+    "manualDownloadHint": "Problemi con l'aggiornamento automatico?"
   },
   "pipeline": {
     "toolbar": "Barra degli strumenti pipeline",

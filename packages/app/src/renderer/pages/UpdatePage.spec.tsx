@@ -38,11 +38,16 @@ function makeSyncvaultMock(
     app: {
       getVersion: vi.fn().mockResolvedValue('1.2.3'),
     },
+    shell: {
+      openExternal: vi.fn().mockResolvedValue(undefined),
+    },
     on: vi.fn(),
     removeAllListeners: vi.fn(),
     ...extraProps,
   };
 }
+
+const WEBSITE_DOWNLOAD_URL = 'https://syncvault.mr-development.de/download.html';
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -351,7 +356,7 @@ describe('UpdatePage', () => {
     ).toBeInTheDocument();
   });
 
-  it('handles update:error IPC event and shows error state', async () => {
+  it('handles a structured update:error IPC event (unknown category shows raw message)', async () => {
     const syncvaultMock = makeSyncvaultMock({ kind: 'idle' });
     vi.stubGlobal('syncvault', syncvaultMock);
     render(<UpdatePage />, { wrapper: Wrapper });
@@ -360,10 +365,106 @@ describe('UpdatePage', () => {
     const callback = syncvaultMock.on.mock.calls.find((c) => c[0] === 'update:error')?.[1] as
       | ((...args: unknown[]) => void)
       | undefined;
-    act(() => callback?.('Connection refused'));
+    act(() => callback?.({ message: 'Connection refused', category: 'unknown' }));
 
     expect(await screen.findByText('Update fehlgeschlagen')).toBeInTheDocument();
     expect(screen.getByText('Connection refused')).toBeInTheDocument();
+  });
+
+  it('maps the signature error category to an actionable message + keeps the raw detail', async () => {
+    const syncvaultMock = makeSyncvaultMock({ kind: 'idle' });
+    vi.stubGlobal('syncvault', syncvaultMock);
+    render(<UpdatePage />, { wrapper: Wrapper });
+    await screen.findByRole('button', { name: /Jetzt prüfen/i });
+
+    const callback = syncvaultMock.on.mock.calls.find((c) => c[0] === 'update:error')?.[1] as
+      | ((...args: unknown[]) => void)
+      | undefined;
+    act(() =>
+      callback?.({
+        message: 'New version 0.8.0 is not signed by the application owner',
+        category: 'signature',
+      }),
+    );
+
+    // Friendly, actionable message (not the raw electron-updater text)
+    expect(await screen.findByText(/nicht korrekt signiert/i)).toBeInTheDocument();
+    // Raw detail kept for support / power users
+    expect(screen.getByText(/is not signed by the application owner/i)).toBeInTheDocument();
+  });
+
+  it('does NOT clobber the real error message when downloadUpdate also rejects', async () => {
+    // Reproduction of the reported bug: the descriptive update:error arrives, then
+    // downloadUpdate() rejects — the generic catch must not overwrite the real one.
+    const errorRef: { fire?: (payload: unknown) => void } = {};
+    const downloadUpdate = vi.fn().mockImplementation(async () => {
+      errorRef.fire?.({
+        message: 'is not signed by the application owner',
+        category: 'signature',
+      });
+      throw new Error('Error invoking remote method update:download');
+    });
+    const syncvaultMock = makeSyncvaultMock(
+      { kind: 'available', version: '0.8.0', releaseDate: '2026-06-23' },
+      {
+        update: {
+          getStatus: vi.fn().mockResolvedValue({
+            kind: 'available',
+            version: '0.8.0',
+            releaseDate: '2026-06-23',
+          }),
+          checkForUpdates: vi.fn(),
+          downloadUpdate,
+          installAndRestart: vi.fn(),
+        },
+      },
+    );
+    vi.stubGlobal('syncvault', syncvaultMock);
+    render(<UpdatePage />, { wrapper: Wrapper });
+
+    const downloadBtn = await screen.findByRole('button', { name: /^Herunterladen$/i });
+    errorRef.fire = syncvaultMock.on.mock.calls.find((c) => c[0] === 'update:error')?.[1] as (
+      payload: unknown,
+    ) => void;
+    fireEvent.click(downloadBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText(/nicht korrekt signiert/i)).toBeInTheDocument();
+    });
+    // The generic fallback must NOT be shown — that was the "no useful message" bug.
+    expect(screen.queryByText(/Update-Download fehlgeschlagen/i)).not.toBeInTheDocument();
+  });
+
+  // ── Manual download link (website) ─────────────────────────────────────────
+
+  it('offers a manual download link to the website on the update page', async () => {
+    const openExternal = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('syncvault', makeSyncvaultMock({ kind: 'idle' }, { shell: { openExternal } }));
+    render(<UpdatePage />, { wrapper: Wrapper });
+
+    const link = await screen.findByRole('button', { name: /Manueller Download/i });
+    fireEvent.click(link);
+
+    expect(openExternal).toHaveBeenCalledWith(WEBSITE_DOWNLOAD_URL);
+  });
+
+  it('shows a manual download button in the error state too', async () => {
+    const openExternal = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal(
+      'syncvault',
+      makeSyncvaultMock(
+        { kind: 'error', message: 'boom', category: 'signature' },
+        { shell: { openExternal } },
+      ),
+    );
+    render(<UpdatePage />, { wrapper: Wrapper });
+
+    // Two entry points to the manual download now: the error-card recovery
+    // action and the persistent page footer link. Both target the website.
+    const buttons = await screen.findAllByRole('button', { name: /Manueller Download/i });
+    expect(buttons.length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(buttons[0]!);
+    expect(openExternal).toHaveBeenCalledWith(WEBSITE_DOWNLOAD_URL);
   });
 
   it('should remove event listeners on unmount', () => {

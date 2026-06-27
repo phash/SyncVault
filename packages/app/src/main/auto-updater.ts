@@ -35,6 +35,14 @@ function setLastCheckTime(t: number): void {
   }
 }
 
+/**
+ * Coarse classification of an update failure. The renderer maps this to a
+ * friendly, actionable message (and shows the raw `message` as a technical
+ * detail). Keeping the raw electron-updater message alone produced the
+ * "Update fehlgeschlagen" with no useful hint the user reported.
+ */
+export type UpdateErrorCategory = 'signature' | 'checksum' | 'network' | 'not-found' | 'unknown';
+
 export type UpdateStatus =
   | { kind: 'idle' }
   | { kind: 'checking' }
@@ -48,7 +56,62 @@ export type UpdateStatus =
       bytesPerSecond: number;
     }
   | { kind: 'ready'; version: string }
-  | { kind: 'error'; message: string };
+  | { kind: 'error'; message: string; category: UpdateErrorCategory };
+
+/**
+ * Classify an electron-updater error so the UI can show actionable guidance.
+ *
+ * electron-updater attaches a stable `error.code` to most failures (via its
+ * internal `newError(message, code)` helper); we match on that first and fall
+ * back to message-text heuristics for the cases that only carry a message
+ * (chromium `net::` errors, sha512 mismatches, raw HTTP statuses).
+ */
+export function categorizeUpdateError(error: unknown): UpdateErrorCategory {
+  const code =
+    typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code : '';
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  const msg = message.toLowerCase();
+
+  // Signature verification (verifyUpdateCodeSignature: true) — the most likely
+  // failure for a self-hosted, possibly-unsigned build. Surfaced AFTER download.
+  if (
+    code === 'ERR_UPDATER_INVALID_SIGNATURE' ||
+    msg.includes('not signed') ||
+    msg.includes('signature')
+  ) {
+    return 'signature';
+  }
+  // Corrupted / tampered download — hash in latest.yml does not match the file.
+  if (msg.includes('sha512') || msg.includes('checksum')) {
+    return 'checksum';
+  }
+  // Could not reach / read from the update server.
+  if (
+    code === 'ENOTFOUND' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNREFUSED' ||
+    code === 'ECONNRESET' ||
+    code === 'EAI_AGAIN' ||
+    msg.includes('net::') ||
+    msg.includes('enotfound') ||
+    msg.includes('etimedout') ||
+    msg.includes('econnrefused') ||
+    msg.includes('network')
+  ) {
+    return 'network';
+  }
+  // Feed or installer missing on the server (404 / no published version).
+  if (
+    code === 'ERR_UPDATER_LATEST_VERSION_NOT_FOUND' ||
+    code === 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND' ||
+    code === 'ERR_UPDATER_NO_PUBLISHED_VERSIONS' ||
+    msg.includes('404') ||
+    msg.includes('not found')
+  ) {
+    return 'not-found';
+  }
+  return 'unknown';
+}
 
 let _status: UpdateStatus = { kind: 'idle' };
 
@@ -143,9 +206,15 @@ export function setupAutoUpdater(
   });
 
   autoUpdater.on('error', (error: Error) => {
-    _status = { kind: 'error', message: error.message };
+    const category = categorizeUpdateError(error);
+    const message = error.message;
+    // Persist the real failure — the UI may only show a friendly summary, so
+    // without this the actual cause (e.g. signature rejection) was invisible in
+    // app-*.log, which is what made this class of bug so hard to diagnose.
+    logger.error('Update failed', { category, message });
+    _status = { kind: 'error', message, category };
     if (!mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('update:error', error.message);
+      mainWindow.webContents.send('update:error', { message, category });
     }
   });
 

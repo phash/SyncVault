@@ -558,7 +558,13 @@
     "errorTitle": "Update failed",
     "checkError": "Unable to check for updates.",
     "downloadError": "Update download failed",
-    "unknownError": "An unknown error occurred."
+    "unknownError": "An unknown error occurred.",
+    "errorSignature": "The downloaded update is not correctly signed and was rejected for your safety. Please download the new version manually from the website.",
+    "errorChecksum": "The downloaded file is corrupted (checksum mismatch). Please try again or download it manually.",
+    "errorNetwork": "The update server could not be reached. Check your internet connection and try again.",
+    "errorNotFound": "No matching files were found on the update server. Please download the new version manually.",
+    "manualDownload": "Download manually from the website",
+    "manualDownloadHint": "Trouble with the automatic update?"
   },
   "pipeline": {
     "toolbar": "Pipeline toolbar",

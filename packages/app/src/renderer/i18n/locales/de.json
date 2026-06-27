@@ -558,7 +558,13 @@
     "errorTitle": "Update fehlgeschlagen",
     "checkError": "Updates konnten nicht geprüft werden.",
     "downloadError": "Update-Download fehlgeschlagen",
-    "unknownError": "Ein unbekannter Fehler ist aufgetreten."
+    "unknownError": "Ein unbekannter Fehler ist aufgetreten.",
+    "errorSignature": "Das heruntergeladene Update ist nicht korrekt signiert und wurde aus Sicherheitsgründen abgelehnt. Bitte laden Sie die neue Version manuell von der Webseite herunter.",
+    "errorChecksum": "Die heruntergeladene Datei ist beschädigt (Prüfsumme stimmt nicht überein). Bitte versuchen Sie es erneut oder laden Sie sie manuell herunter.",
+    "errorNetwork": "Der Update-Server ist nicht erreichbar. Prüfen Sie Ihre Internetverbindung und versuchen Sie es erneut.",
+    "errorNotFound": "Auf dem Update-Server wurden keine passenden Dateien gefunden. Bitte laden Sie die neue Version manuell herunter.",
+    "manualDownload": "Manueller Download von der Webseite",
+    "manualDownloadHint": "Probleme mit dem automatischen Update?"
   },
   "pipeline": {
     "toolbar": "Pipeline-Werkzeugleiste",

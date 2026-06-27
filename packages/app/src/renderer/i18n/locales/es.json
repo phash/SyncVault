@@ -558,7 +558,13 @@
     "errorTitle": "Error en la actualización",
     "checkError": "No se pudo buscar actualizaciones.",
     "downloadError": "Error al descargar la actualización",
-    "unknownError": "Se produjo un error desconocido."
+    "unknownError": "Se produjo un error desconocido.",
+    "errorSignature": "La actualización descargada no está firmada correctamente y se rechazó por tu seguridad. Descarga la nueva versión manualmente desde el sitio web.",
+    "errorChecksum": "El archivo descargado está dañado (la suma de verificación no coincide). Vuelve a intentarlo o descárgalo manualmente.",
+    "errorNetwork": "No se pudo conectar con el servidor de actualizaciones. Comprueba tu conexión a Internet e inténtalo de nuevo.",
+    "errorNotFound": "No se encontraron archivos correspondientes en el servidor de actualizaciones. Descarga la nueva versión manualmente.",
+    "manualDownload": "Descargar manualmente desde el sitio web",
+    "manualDownloadHint": "¿Problemas con la actualización automática?"
   },
   "pipeline": {
     "toolbar": "Barra de herramientas de la canalización",
