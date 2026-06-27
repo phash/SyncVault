@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] — 2026-06-27
+
+Bugfix release focused on how the auto-updater reports failures.
+
+### Fixed
+
+- **Update failures are now actionable.** A failed update used to show
+  "Update fehlgeschlagen" with no useful detail: the renderer's
+  download/check error handlers overwrote the real `update:error`
+  message with a generic string, and the underlying electron-updater
+  failure (e.g. a post-download code-signature rejection) was never
+  written to `app-*.log`. Update errors are now categorized
+  (signature / checksum / network / not-found), shown with a friendly,
+  actionable message plus the raw technical detail, and persisted to the
+  log via the injected logger.
+
+### Added
+
+- **Manual download link on the Update page.** When the auto-updater
+  cannot finish (e.g. the downloaded build is rejected by signature
+  verification), the Update page now links to the website download page —
+  both as a recovery action in the error card and as a persistent footer
+  link — across all five locales.
+
 ## [0.8.0] — 2026-06-23
 
 Feature release. Headline is the **SimpleJobBuilder** — a sentence-style,
