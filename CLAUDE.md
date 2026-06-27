@@ -60,7 +60,7 @@ packages/
 npm install --legacy-peer-deps   # Install all deps (flag required — see below)
 npm run dev              # Start dev mode for all packages
 npm run build            # Build all packages
-npm test                 # Run all tests (vitest) — 2268 tests
+npm test                 # Run all tests (vitest) — 2282 tests
 npm run test:core        # Run core package tests only
 npm run test:service     # Run service package tests only
 npm run test:app         # Run app package tests only
@@ -125,7 +125,11 @@ cd packages/app && CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist
 
 Outputs `SyncVault Setup <version>.exe` + portable +
 `.AppImage` + `.deb`. Windows builds MUST run on Windows — cross-
-building from Linux ships ELF `.node` files and breaks at load.
+building from Linux ships ELF `.node` files and breaks at load. To
+build (and **sign**) a Windows installer from a Linux host without a
+Windows machine, use the `.win-build/` dockur harness (real Windows 11
+VM, KVM) — see [`.win-build/README.md`](./.win-build/README.md). It is
+distinct from `.win-test/`, which only _verifies_ a prebuilt installer.
 
 Full runbook, verification commands, `gh release upload` gotchas:
 **see [`docs/release-build.md`](./docs/release-build.md)** and
@@ -419,6 +423,20 @@ code: <errno> }` — raw `err.message` leaks absolute filesystem
     `test-helpers.ts` enables them for `createTestServer`; the
     dedicated `createTestServerWithoutOptionalRoutes` asserts the
     404 gate.
+- **Auto-update signature verification is strict (the 0.8.0 lesson).**
+  `verifyUpdateCodeSignature: true` (`electron-builder.yml`) makes
+  electron-updater reject a downloaded installer unless its Authenticode
+  signature is **`Valid`** AND the signer cert's **CN exactly equals
+  `publisherName` (`SyncVault`)** — see
+  `windowsExecutableCodeSignatureVerifier.js` (`data.Status === 0` +
+  CN match). Consequences: (a) an **unsigned** release fails auto-update
+  _after_ the download finishes (`ERR_UPDATER_INVALID_SIGNATURE`) — this
+  is what broke 0.6.2→0.8.0, and the failure is invisible unless surfaced
+  (see the categorized error handling in `auto-updater.ts`); (b) a
+  self-signed cert only passes where it is **trusted** (imported to
+  `LocalMachine\Root`) on the target machine; (c) `create-test-cert.ps1`'s
+  `CN=SyncVault Test` does NOT match `publisherName` — sign with
+  `CN=SyncVault`. Never disable `verifyUpdateCodeSignature` to "fix" updates.
 
 ### Accessibility (A11y)
 
@@ -455,7 +473,7 @@ ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 
 ## Current state & backlog
 
-Current release: **v0.8.0** on `master`. **2268 vitest tests** +
+Current release: **v0.8.0** on `master`. **2282 vitest tests** +
 **58 Playwright e2e tests**, all green locally. Path-policy tests
 platform-aware (`itWin` + `ABS()`).
 

@@ -1,0 +1,3 @@
+# Runtime exchange dir — source snapshot, cert, build log, artifacts.
+# Never commit (contains the signing .pfx + password + large binaries).
+share/

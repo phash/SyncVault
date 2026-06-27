@@ -1,0 +1,45 @@
+# SyncVault — Windows BUILD harness (dockur/windows)
+#
+# Unlike .win-test/ (which only *installs+verifies* a prebuilt installer),
+# this stands up a full Windows build toolchain inside a KVM Windows 11 VM and
+# produces a *signed* Windows installer — because the native modules
+# (better-sqlite3, keytar) must be compiled against the Windows/Electron ABI
+# and electron-builder must run signtool, neither of which works cross-built
+# from Linux.
+#
+# Flow:
+#   oem/install.bat  runs once after OOBE -> installs Node/Python/Git/VS Build
+#                    Tools via Chocolatey, drops build.bat into the all-users
+#                    Startup folder, then reboots.
+#   build.bat        runs on every (auto-login) boot -> copies the source from
+#                    the share, npm install, build, electron-builder dist
+#                    (rebuilds native for Electron + signs with the self-signed
+#                    CN=SyncVault cert), copies artifacts back to ./share/out.
+#
+# Iterate by updating ./share/src (re-run stage.sh) and `docker compose restart`.
+# Watch live at http://localhost:8006 (noVNC). Poll ./share/build-log.txt.
+services:
+  windows:
+    image: ghcr.io/dockur/windows
+    container_name: syncvault-winbuild
+    environment:
+      VERSION: '11'
+      RAM_SIZE: '4G'
+      CPU_CORES: '4'
+      DISK_SIZE: '64G'
+    devices:
+      - /dev/kvm
+      - /dev/net/tun
+    cap_add:
+      - NET_ADMIN
+    ports:
+      - '8006:8006' # noVNC web viewer
+    volumes:
+      - syncvault-winbuild-data:/storage # VM disk (persists toolchain across runs)
+      - ./oem:/oem # install.bat runs as admin after OOBE
+      - ./share:/data # \\host.lan\Data — source in, artifacts + log out
+    stop_grace_period: 2m
+    restart: 'no'
+
+volumes:
+  syncvault-winbuild-data:
