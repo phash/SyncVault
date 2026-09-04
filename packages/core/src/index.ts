@@ -120,3 +120,10 @@ export {
   NAME_TOKENS,
 } from './workflow/operations/backup-name.js';
 export type { ResolveNameOptions } from './workflow/operations/backup-name.js';
+
+export { planRetention } from './workflow/operations/retention.js';
+export type {
+  RetentionAction,
+  RetentionDecision,
+  RetentionGuards,
+} from './workflow/operations/retention.js';
