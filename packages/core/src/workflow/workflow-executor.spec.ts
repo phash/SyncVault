@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fsp, { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
 import { existsSync, mkdirSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { WorkflowExecutor } from './workflow-executor.js';
 import { createDatabase } from '../db/database.js';
@@ -697,6 +697,97 @@ describe('backup + retention steps (Sicherung)', () => {
     expect(existsSync(outside)).toBe(true);
     expect(ledger.listByWorkflow('wf1').map((a) => a.id)).toEqual(['k', 'outside']);
     expect(logs.some((l) => l.startsWith('warn') && l.includes('Retention refused'))).toBe(true);
+    db.close();
+  });
+
+  it('applies keepCount per configured destDir, not across the whole workflow', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+
+    const destB = join(tempDir, 'destB');
+    mkdirSync(destB, { recursive: true });
+
+    // Destination A: two artifacts, the older one is surplus at keepCount 1.
+    const aNew = join(dest, 'sich_20260905');
+    const aOld = join(dest, 'sich_20260904');
+    // Destination B: two artifacts, both NEWER than A's. Workflow-wide they
+    // would win the keepCount race and A's would be pruned in their place.
+    const bNew = join(destB, 'sich_20260907');
+    const bOld = join(destB, 'sich_20260906');
+    for (const p of [aNew, aOld, bNew, bOld]) mkdirSync(p, { recursive: true });
+    ledger.insert(ledgerRow({ id: 'a-new', path: aNew, createdAt: 200 }));
+    ledger.insert(ledgerRow({ id: 'a-old', path: aOld, createdAt: 100 }));
+    ledger.insert(ledgerRow({ id: 'b-new', path: bNew, destDir: destB, createdAt: 400 }));
+    ledger.insert(ledgerRow({ id: 'b-old', path: bOld, destDir: destB, createdAt: 300 }));
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      steps: [
+        {
+          id: 'retention-1',
+          // A trailing separator must not split the set from `destDir: dest`.
+          config: { destDir: dest + sep, keepCount: 1 },
+          type: 'retention',
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [],
+    });
+
+    const result = await executor.execute(workflow, 'run-scoped');
+
+    expect(result.success).toBe(true);
+    // In scope: A's newest survives, A's surplus goes.
+    expect(existsSync(aNew)).toBe(true);
+    expect(existsSync(aOld)).toBe(false);
+    // Out of scope: B is untouched. Its newer artifacts neither consume A's
+    // budget nor get pruned by a rule that was not written for them.
+    expect(existsSync(bNew)).toBe(true);
+    expect(existsSync(bOld)).toBe(true);
+    expect([...ledger.listByWorkflow('wf1')].map((a) => a.id).sort()).toEqual([
+      'a-new',
+      'b-new',
+      'b-old',
+    ]);
+    db.close();
+  });
+
+  it('falls back to workflow-wide scope when the step configures no destDir', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+
+    const destB = join(tempDir, 'destB');
+    mkdirSync(destB, { recursive: true });
+    const aOld = join(dest, 'sich_20260904');
+    const bNew = join(destB, 'sich_20260907');
+    mkdirSync(aOld, { recursive: true });
+    mkdirSync(bNew, { recursive: true });
+    ledger.insert(ledgerRow({ id: 'a-old', path: aOld, createdAt: 100 }));
+    ledger.insert(ledgerRow({ id: 'b-new', path: bNew, destDir: destB, createdAt: 400 }));
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      steps: [
+        {
+          id: 'retention-1',
+          type: 'retention',
+          config: { keepCount: 1 },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [],
+    });
+
+    const result = await executor.execute(workflow, 'run-unscoped');
+
+    expect(result.success).toBe(true);
+    expect(existsSync(bNew)).toBe(true);
+    expect(existsSync(aOld)).toBe(false);
+    expect(ledger.listByWorkflow('wf1').map((a) => a.id)).toEqual(['b-new']);
     db.close();
   });
 

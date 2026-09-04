@@ -86,10 +86,13 @@ const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   'PACK_FORMAT_UNSUPPORTED',
   // The name template can never expand to a legal filename.
   'INVALID_NAME_TEMPLATE',
-  // Something already occupies the artifact's name. Nothing is overwritten,
-  // and re-running the whole (possibly very large) backup to find that out a
-  // second time helps nobody — the next scheduled run picks a fresh name.
-  'BACKUP_TARGET_EXISTS',
+  // DELIBERATELY ABSENT: 'BACKUP_TARGET_EXISTS'. It looks configuration-shaped
+  // — something already occupies the artifact's name — but it is the one
+  // collision this feature has a mechanism for. `resolveArtifactName` consults
+  // both disk and ledger and hands back the next free `_2`, `_3`, … name, so a
+  // second attempt resolves it by design. Listing it here would convert a
+  // recoverable collision into a hard failure and discard the counter we built
+  // for exactly this case. Do not add it back.
 ]);
 
 /** Archive formats a Sicherung artifact can be written as. */
@@ -660,16 +663,43 @@ export class WorkflowExecutor extends EventEmitter {
           return inputPaths;
         }
 
-        // Scope is the WORKFLOW, not `cfg['destDir']`. Each row carries the
-        // destination it was written to, and the guards below anchor on that
-        // recorded value rather than on the step's current config — a user who
-        // edits destDir must not thereby authorise deleting artifacts that
-        // live somewhere else. `cfg['destDir']` is kept in the schema because
-        // the pipeline UI shows the folder the rule applies to; it is
-        // deliberately not used as a filter here. A workflow with two backup
-        // steps writing to two folders therefore shares one keepCount budget
-        // — the Sicherung pipeline has exactly one backup step.
-        const rows = this.backupArtifacts.listByWorkflow(workflow.id);
+        // Scope. `keepCount` is a budget for ONE destination, so a retention
+        // step that names a destDir considers only the rows recorded against
+        // it. Without this, a workflow with two backup steps writing to two
+        // folders shares one budget: destination B producing a newer artifact
+        // would delete one out of destination A. The pipeline editor lets a
+        // user build exactly that shape.
+        //
+        // This narrows which rows are CONSIDERED. It never widens what may be
+        // deleted — every per-artifact guard below still anchors on the row's
+        // own recorded destDir, so editing this field can never authorise
+        // deleting an artifact that lives somewhere else. With no destDir
+        // configured the scope stays workflow-wide, as before.
+        const configuredDestDir = cfgStr(cfg['destDir']);
+        // Canonical, and compared the way `isInsideDestDir` compares: two
+        // spellings of one folder (a trailing separator, a case difference on
+        // Windows) must not split one destination into two budgets.
+        const scopeDir = configuredDestDir === '' ? null : this.safe(configuredDestDir);
+        const allRows = this.backupArtifacts.listByWorkflow(workflow.id);
+        const rows =
+          scopeDir === null
+            ? allRows
+            : allRows.filter((row) => {
+                try {
+                  return path.relative(scopeDir, this.safe(row.destDir)) === '';
+                } catch {
+                  // A row whose recorded destDir no longer passes the path
+                  // policy is left out of scope — i.e. never deleted.
+                  return false;
+                }
+              });
+        if (scopeDir !== null && rows.length !== allRows.length) {
+          this.emitStepLog(
+            runId,
+            step.id,
+            `Retention scope ${scopeDir}: ${rows.length} of ${allRows.length} recorded backup(s)`,
+          );
+        }
         const decisions = planRetention(rows, keepCount, {
           isInsideDestDir: (artifactPath, destDir) => {
             try {
