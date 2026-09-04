@@ -107,3 +107,14 @@ export type {
   RunSummaryEvent,
   DeleteConditionOptions,
 } from './workflow/index.js';
+
+export {
+  expandNameTemplate,
+  nameTemplatePrefix,
+  assertValidNameTemplate,
+  resolveArtifactName,
+  InvalidNameTemplateError,
+  BackupNameExhaustedError,
+  NAME_TOKENS,
+} from './workflow/operations/backup-name.js';
+export type { ResolveNameOptions } from './workflow/operations/backup-name.js';
