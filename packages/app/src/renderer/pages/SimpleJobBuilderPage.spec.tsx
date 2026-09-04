@@ -3,8 +3,9 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, act, fireEvent } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
+import { useEffect } from 'react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
@@ -71,6 +72,48 @@ function renderBuilder(): ReturnType<typeof render> {
 /** Render the builder with route params pre-seeded (editing an existing job/workflow). */
 function renderBuilderWithParams(params: Record<string, string>): ReturnType<typeof render> {
   return render(<SimpleJobBuilderPage />, { wrapper: wrapperWithParams(params) });
+}
+
+/**
+ * Renders `element` inside the standard providers, with a sibling that
+ * captures `navigate` so a test can change route params on an
+ * already-mounted tree WITHOUT unmounting it — exactly what a deep link
+ * (or any other in-app navigation) landing while the user is already
+ * editing a different entity does. `SimpleJobBuilderPage` itself carries
+ * no `key`, so — unlike going through `App.tsx`, which now keys this page
+ * on the edited id (STABILITY fix round 4) — this reproduces the page's
+ * own behaviour with no such protection above it, which is what its own
+ * internal defenses (Layer 2 in `handleSave`) exist to cover regardless
+ * of what any particular parent does.
+ */
+function renderWithNavigator(
+  element: React.JSX.Element,
+  initialParams: Record<string, string>,
+): { navigate: ReturnType<typeof useNavigation>['navigate'] } {
+  let navigateFn: ReturnType<typeof useNavigation>['navigate'] = () => {
+    throw new Error('navigate captured before NavTrigger mounted');
+  };
+  function NavTrigger(): null {
+    const { navigate } = useNavigation();
+    // Exposing `navigate` to the test is a side effect (mutating a variable
+    // outside this component) — belongs in an effect, not the render body,
+    // per react-hooks/globals. `navigate` is stable (see NavigationContext's
+    // `useCallback`), so this runs exactly once.
+    useEffect(() => {
+      navigateFn = navigate;
+    }, [navigate]);
+    return null;
+  }
+  render(
+    <I18nextProvider i18n={i18n}>
+      <NavigationProvider initialPage="job-editor" initialParams={initialParams}>
+        {element}
+        <NavTrigger />
+        <NavigationSpy />
+      </NavigationProvider>
+    </I18nextProvider>,
+  );
+  return { navigate: (page, params) => navigateFn(page, params) };
 }
 
 /**
@@ -480,5 +523,82 @@ describe('Editing an existing Sicherung workflow', () => {
 
     await user.click(screen.getByTestId('simple-save'));
     expect(screen.getByTestId('simple-error-packFormat')).toBeInTheDocument();
+  });
+
+  // STABILITY fix round 4: `App.tsx` now keys this page on the edited id,
+  // so a real deep link landing mid-edit always remounts it (see
+  // App.spec.tsx for that regression test). This test reproduces the
+  // race directly at THIS component's own level, with no such key above
+  // it — i.e. the worst case, the same shape as before the key fix — to
+  // give `handleSave`'s Layer 2 guard (`isEditing && !loadedOk`) its own
+  // dedicated, deterministic coverage. Round 3 already noted this guard
+  // was unreachable through any UI path the tests could construct; this
+  // is that path.
+  it('refuses to save when the edited id changes without a remount, before the new id has finished loading', async () => {
+    // wf-b's GET is deliberately never resolved — freezing it here is what
+    // makes the exposed window observable on demand instead of racing
+    // real microtask timing.
+    let resolveB: ((value: unknown) => void) | null = null;
+    const fetchMock = vi.fn((url: unknown, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      const urlStr = String(url);
+      if (method === 'GET' && urlStr.includes('/api/workflows/wf-a')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve(backupWorkflowFixture('wf-a')),
+          text: () => Promise.resolve(''),
+        });
+      }
+      if (method === 'GET' && urlStr.includes('/api/workflows/wf-b')) {
+        return new Promise((resolve) => {
+          resolveB = resolve;
+        });
+      }
+      return Promise.resolve({
+        ok: false,
+        status: 404,
+        json: () => Promise.resolve({ error: `unhandled ${method} ${urlStr}` }),
+        text: () => Promise.resolve('not found'),
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { navigate } = renderWithNavigator(<SimpleJobBuilderPage />, { workflowId: 'wf-a' });
+    expect(await screen.findByTestId('simple-destination')).toHaveValue('D:\\Sicherungen');
+
+    // A navigate() to a different id lands while this same instance is
+    // still mounted — no unmount, no key change.
+    act(() => {
+      navigate('job-editor', { workflowId: 'wf-b' });
+    });
+
+    // The race, reproduced deterministically: wf-b's own fetch is still
+    // pending (frozen above), yet entity A's already-confirmed form is
+    // still fully rendered and Save is still reachable, now under wf-b's
+    // id.
+    expect(screen.getByTestId('simple-destination')).toHaveValue('D:\\Sicherungen');
+    const saveButton = screen.getByTestId('simple-save');
+
+    fireEvent.click(saveButton);
+
+    // Layer 2: `handleSave` refuses outright, because `loadedOk` was reset
+    // to `false` the instant the id changed and was never confirmed for
+    // wf-b — no update, and critically no cross-kind delete, is possible
+    // from a save that never even reaches `buildJobPayload`.
+    expect(
+      await screen.findByText('Speichern fehlgeschlagen. Bitte erneut versuchen.'),
+    ).toBeInTheDocument();
+    const mutatingCalls = fetchMock.mock.calls.filter((c) => (c[1]?.method ?? 'GET') !== 'GET');
+    expect(mutatingCalls).toHaveLength(0);
+
+    // Not exercised further by this test, but resolve the frozen promise
+    // so no pending handle is left dangling into the next test.
+    resolveB?.({
+      ok: false,
+      status: 404,
+      json: () => Promise.resolve({}),
+      text: () => Promise.resolve(''),
+    });
   });
 });

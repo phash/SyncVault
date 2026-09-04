@@ -100,7 +100,20 @@ export function App(): React.JSX.Element {
           case, and neither sidebar nor titlebar exposed a link. Fixed here
           along with the Page-union + sidebar entry. */}
       {currentPage === 'help' && <HelpPage />}
-      {currentPage === 'job-editor' && !useAdvancedEditor && <SimpleJobBuilderPage />}
+      {/* STABILITY (fix round 4): `navigate()` replaces `params` wholesale
+          rather than merging, and this element has no key tied to the id
+          it edits — without one, a deep link or any other navigate() call
+          arriving for a DIFFERENT id while this same page is already
+          mounted re-renders the SAME component instance instead of
+          remounting it. `jobId`/`workflowId` would read the new id
+          immediately, but `loadedOk`/`legacy`/`isLoading`/`form` are React
+          state that survives a re-render — stale confirmed-loaded state
+          from the PREVIOUS entity could pair with the NEW entity's id for
+          one paintable frame. Keying on the id forces a clean remount on
+          every id change, so no state can ever cross that boundary. */}
+      {currentPage === 'job-editor' && !useAdvancedEditor && (
+        <SimpleJobBuilderPage key={params['jobId'] ?? params['workflowId'] ?? 'new'} />
+      )}
       <Suspense fallback={<PageSkeleton />}>
         {currentPage === 'job-editor' && useAdvancedEditor && <PipelineEditorPage />}
       </Suspense>
