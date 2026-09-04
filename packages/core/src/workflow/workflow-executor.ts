@@ -7,6 +7,7 @@
 
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
+import { statSync } from 'node:fs';
 import path from 'node:path';
 import { minimatch } from 'minimatch';
 import type {
@@ -25,7 +26,13 @@ import { moveFiles } from './operations/move.js';
 import { deleteFilesConditionally } from './operations/delete-condition.js';
 import { packFiles } from './operations/pack.js';
 import type { PackFormat } from './operations/pack.js';
+import { createBackup, sweepOrphanTempArtifacts, BackupEmptyError } from './operations/backup.js';
+import type { BackupArtifactResult } from './operations/backup.js';
+import { assertValidNameTemplate, nameTemplatePrefix } from './operations/backup-name.js';
+import { planRetention } from './operations/retention.js';
 import { resolveSafePath } from '../models/file-path-policy.js';
+import { SyncVaultError } from '../models/errors.js';
+import type { BackupArtifactRepository } from '../db/repositories/backup-artifact-repository.js';
 
 // ── Event types ────────────────────────────────────────────────────────────
 
@@ -53,6 +60,51 @@ export interface WorkflowExecutorEvents {
   'run:summary': (event: RunSummaryEvent) => void;
 }
 
+// ── Retry policy ──────────────────────────────────────────────────────────
+
+/**
+ * Error codes a retry cannot possibly fix.
+ *
+ * The executor's default is to retry: most step failures are I/O-shaped
+ * (a locked file, a drive that just went to sleep, a network share that
+ * dropped) and a second attempt genuinely helps. These five are not. They
+ * describe the *configuration* or the *machine*, and both are identical on
+ * attempt 3. Retrying `SEVENZIP_NOT_FOUND` three times with the default
+ * 5 s delay burns 15 seconds and ends with the same message the user already
+ * had — while the run sits in "retrying" and looks like it might still work.
+ *
+ * Deliberately a short, explicit allowlist and not a policy engine: every
+ * entry here is a decision that this specific failure is permanent, and
+ * that decision should be visible in one place and easy to argue with.
+ */
+const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
+  // The 7-Zip binary is not installed. Installing it mid-run does not happen.
+  'SEVENZIP_NOT_FOUND',
+  // The step is missing destDir / nameTemplate — a saved-config problem.
+  'BACKUP_CONFIG_INCOMPLETE',
+  // The archive format is not one this build can write.
+  'PACK_FORMAT_UNSUPPORTED',
+  // The name template can never expand to a legal filename.
+  'INVALID_NAME_TEMPLATE',
+  // Something already occupies the artifact's name. Nothing is overwritten,
+  // and re-running the whole (possibly very large) backup to find that out a
+  // second time helps nobody — the next scheduled run picks a fresh name.
+  'BACKUP_TARGET_EXISTS',
+]);
+
+/** Archive formats a Sicherung artifact can be written as. */
+const BACKUP_FORMATS = ['7z', 'zip', 'tar.gz'] as const;
+type BackupFormat = (typeof BACKUP_FORMATS)[number];
+
+function isBackupFormat(value: unknown): value is BackupFormat {
+  return typeof value === 'string' && BACKUP_FORMATS.some((f) => f === value);
+}
+
+/** True when retrying `err` would only repeat the same failure. */
+function isNonRetryableError(err: unknown): boolean {
+  return err instanceof SyncVaultError && NON_RETRYABLE_ERROR_CODES.has(err.code);
+}
+
 // ── Executor ──────────────────────────────────────────────────────────────
 
 export class WorkflowExecutor extends EventEmitter {
@@ -60,12 +112,19 @@ export class WorkflowExecutor extends EventEmitter {
   private stepTimings: Map<string, { start: number; end: number }> = new Map();
 
   /**
-   * Optional allowlist of root directories passed through to `resolveSafePath()`.
-   * - undefined (default): structural checks only (no allowlist)
-   * - [] (empty): reject all paths
-   * - [...roots]: only allow paths inside one of the roots
+   * @param allowedRoots Optional allowlist of root directories passed through
+   *   to `resolveSafePath()`.
+   *   - undefined (default): structural checks only (no allowlist)
+   *   - [] (empty): reject all paths
+   *   - [...roots]: only allow paths inside one of the roots
+   * @param backupArtifacts Ledger for Sicherung steps. WITHOUT it the
+   *   `retention` step refuses every deletion and warns — deleting without
+   *   bookkeeping is the one failure mode a backup tool must not have.
    */
-  constructor(private readonly allowedRoots?: string[]) {
+  constructor(
+    private readonly allowedRoots?: string[],
+    private readonly backupArtifacts?: BackupArtifactRepository,
+  ) {
     super();
   }
 
@@ -249,8 +308,19 @@ export class WorkflowExecutor extends EventEmitter {
         await this.followEdges(step.id, true, workflow, results, outputs, runId);
         return;
       } catch (err) {
-        if (attempt >= maxAttempts) {
+        // A failure whose cause is the configuration or the machine is
+        // identical on the next attempt — see NON_RETRYABLE_ERROR_CODES.
+        const nonRetryable = isNonRetryableError(err);
+        if (attempt >= maxAttempts || nonRetryable) {
           const error = err instanceof Error ? err.message : String(err);
+          if (nonRetryable && attempt < maxAttempts) {
+            this.emitStepLog(
+              runId,
+              step.id,
+              `Not retried — "${error}" cannot be fixed by trying again. Correct the step configuration (or the machine) and start the run once more.`,
+              'error',
+            );
+          }
           results.set(step.id, { stepId: step.id, success: false, error });
           this.stepTimings.set(step.id, { start: stepStartTime, end: Date.now() });
 
@@ -344,6 +414,22 @@ export class WorkflowExecutor extends EventEmitter {
     }
 
     return '';
+  }
+
+  /**
+   * Paths of the `source` steps feeding this step. `createBackup` needs them
+   * to reconstruct the per-source folder level, which the flat `inputPaths`
+   * list alone cannot express.
+   */
+  private resolveSourceRoots(step: WorkflowStep, workflow: Workflow): string[] {
+    const roots: string[] = [];
+    for (const edge of workflow.edges.filter((e) => e.to === step.id)) {
+      const predecessor = workflow.steps.find((s) => s.id === edge.from);
+      if (predecessor?.type !== 'source') continue;
+      const p = cfgStr(predecessor.config['path'] ?? predecessor.config['localPath']);
+      if (p) roots.push(p);
+    }
+    return roots;
   }
 
   /** Emit a step:log event. */
@@ -462,6 +548,191 @@ export class WorkflowExecutor extends EventEmitter {
         });
         this.emitStepLog(runId, step.id, `Created archive: ${archivePath}`);
         return [archivePath];
+      }
+
+      case 'backup': {
+        const destDir = cfgStr(cfg['destDir']);
+        const nameTemplate = cfgStr(cfg['nameTemplate']);
+        if (!destDir || !nameTemplate) {
+          throw new SyncVaultError(
+            'backup step needs destDir and nameTemplate',
+            'BACKUP_CONFIG_INCOMPLETE',
+          );
+        }
+        // Defence in depth. `WorkflowStepSchema` already rejects a template
+        // that cannot expand to a legal filename, but the executor also runs
+        // rows that were written to the DB by some other path; a bad template
+        // must fail here rather than produce a surprising artifact name.
+        assertValidNameTemplate(nameTemplate);
+        const safeDest = this.safe(destDir);
+        const safeInputs = this.safeAll(inputPaths);
+        const sourceRoots = this.resolveSourceRoots(step, workflow).map((r) => this.safe(r));
+        const packed = cfg['packed'] !== false;
+        // Narrowed, not cast. The Zod enum already rejects anything else on
+        // the way in, but `pack` accepts `tar.bz2` and the two step types sit
+        // next to each other in the UI — a config carrying that value must
+        // fail here rather than have `createBackup` label a brotli archive
+        // `.tar.gz`. Nothing about a mislabelled artifact is recoverable
+        // later, so it is refused up front.
+        const rawFormat = cfg['format'] === undefined ? '7z' : cfg['format'];
+        if (!isBackupFormat(rawFormat)) {
+          throw new SyncVaultError(
+            `Unsupported backup format: ${JSON.stringify(rawFormat)}`,
+            'PACK_FORMAT_UNSUPPORTED',
+            { format: rawFormat },
+          );
+        }
+        const format = rawFormat;
+
+        await sweepOrphanTempArtifacts(safeDest, nameTemplatePrefix(nameTemplate));
+
+        this.emitStepLog(
+          runId,
+          step.id,
+          `Creating ${packed ? format : 'unpacked'} backup of ${safeInputs.length} file(s)`,
+        );
+
+        let result: BackupArtifactResult;
+        try {
+          result = await createBackup(
+            safeInputs,
+            { destDir: safeDest, nameTemplate, packed, format, sourceRoots, now: new Date() },
+            {
+              onFileError: (file, err) => {
+                // Per-file errors must not abort the whole job.
+                this.emitStepLog(runId, step.id, `Skipped ${file}: ${String(err)}`, 'warn');
+                return true;
+              },
+              existsInLedger: (p) => Boolean(this.backupArtifacts?.findByPath(p)),
+            },
+          );
+        } catch (err) {
+          // "There was nothing to back up" is a finding about the SOURCE, not
+          // a malfunction of the tool. Failing the step for it would put a red
+          // run in front of a user whose only problem is an empty folder or a
+          // filter that matched nothing — and a red run they learn to ignore
+          // is worse than one they never see. It stays visible where it
+          // belongs: a warning in the run log, and — because no ledger row is
+          // written — no new entry in the list of backups the user can restore
+          // from. The "last backup" date does not advance, so nothing here can
+          // be mistaken for a backup that exists.
+          if (err instanceof BackupEmptyError) {
+            this.emitStepLog(
+              runId,
+              step.id,
+              'Found no files to back up — nothing was written and no backup was recorded. Check the source folder and the filters.',
+              'warn',
+            );
+            return [];
+          }
+          throw err;
+        }
+
+        this.backupArtifacts?.insert({
+          id: `ba-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          workflowId: workflow.id,
+          runId,
+          path: result.path,
+          kind: result.kind,
+          namePrefix: result.namePrefix,
+          destDir: safeDest,
+          size: result.size,
+          createdAt: Date.now(),
+        });
+
+        this.emitStepLog(runId, step.id, `Created backup: ${result.path}`);
+        return [result.path];
+      }
+
+      case 'retention': {
+        const keepCount = typeof cfg['keepCount'] === 'number' ? cfg['keepCount'] : 0;
+        if (keepCount <= 0) {
+          this.emitStepLog(runId, step.id, 'Retention disabled (keep all)');
+          return inputPaths;
+        }
+        if (!this.backupArtifacts) {
+          this.emitStepLog(
+            runId,
+            step.id,
+            'Retention skipped: no backup ledger available — refusing to delete without bookkeeping',
+            'warn',
+          );
+          return inputPaths;
+        }
+
+        // Scope is the WORKFLOW, not `cfg['destDir']`. Each row carries the
+        // destination it was written to, and the guards below anchor on that
+        // recorded value rather than on the step's current config — a user who
+        // edits destDir must not thereby authorise deleting artifacts that
+        // live somewhere else. `cfg['destDir']` is kept in the schema because
+        // the pipeline UI shows the folder the rule applies to; it is
+        // deliberately not used as a filter here. A workflow with two backup
+        // steps writing to two folders therefore shares one keepCount budget
+        // — the Sicherung pipeline has exactly one backup step.
+        const rows = this.backupArtifacts.listByWorkflow(workflow.id);
+        const decisions = planRetention(rows, keepCount, {
+          isInsideDestDir: (artifactPath, destDir) => {
+            try {
+              const canonicalDir = this.safe(destDir);
+              const canonicalPath = this.safe(artifactPath);
+              const rel = path.relative(canonicalDir, canonicalPath);
+              return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+            } catch {
+              return false;
+            }
+          },
+          existsOnDisk: (artifactPath, kind) => {
+            try {
+              const stat = statSync(artifactPath);
+              return kind === 'directory' ? stat.isDirectory() : stat.isFile();
+            } catch {
+              return false;
+            }
+          },
+        });
+
+        for (const decision of decisions) {
+          if (decision.action === 'keep') continue;
+          if (decision.action === 'skip-guard') {
+            this.emitStepLog(
+              runId,
+              step.id,
+              `Retention refused ${decision.artifact.path}: ${decision.reason ?? 'guard'}`,
+              'warn',
+            );
+            continue;
+          }
+          if (decision.action === 'skip-missing') {
+            this.backupArtifacts.deleteById(decision.artifact.id);
+            this.emitStepLog(
+              runId,
+              step.id,
+              `Backup already gone, dropped its ledger entry: ${decision.artifact.path}`,
+              'warn',
+            );
+            continue;
+          }
+          try {
+            await fs.rm(decision.artifact.path, {
+              recursive: decision.artifact.kind === 'directory',
+              force: false,
+            });
+            // Ledger row falls only after the deletion actually succeeded.
+            this.backupArtifacts.deleteById(decision.artifact.id);
+            this.emitStepLog(runId, step.id, `Removed old backup: ${decision.artifact.path}`);
+          } catch (err) {
+            // Never fail the step: the backup itself succeeded, and reporting
+            // a good backup as a failed run would be worse than a warning.
+            // The row survives, so the next run tries the deletion again.
+            this.emitStepLog(
+              runId,
+              step.id,
+              `Could not remove ${decision.artifact.path}: ${String(err)}`,
+              'error',
+            );
+          }
+        }
+        return inputPaths;
       }
 
       case 'filter': {

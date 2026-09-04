@@ -28,7 +28,13 @@ export type WorkflowStepType =
   | 'pack'
   | 'filter'
   | 'wait'
-  | 'destination';
+  | 'destination'
+  // Sicherung: `backup` writes exactly one dated artifact per run and records
+  // it in the artifact ledger; `retention` deletes the surplus ledger entries.
+  // They ship together with real executor branches — see the B4 note above for
+  // why a type without an implementation is not allowed back into this union.
+  | 'backup'
+  | 'retention';
 
 /** Condition under which a DAG edge is followed. */
 export type EdgeCondition = 'always' | 'on-success' | 'on-failure';

@@ -18,6 +18,7 @@
 
 import { z } from 'zod';
 import { resolveSafePath } from './file-path-policy.js';
+import { assertValidNameTemplate } from '../workflow/operations/backup-name.js';
 
 // ── Safe path validator (structural checks only, no allowlist) ─────────────
 
@@ -114,6 +115,47 @@ const PackConfigSchema = z
   })
   .strict();
 
+// ── Sicherung (backup + retention) ─────────────────────────────────────────
+// These two ship together with real executor branches in
+// workflow-executor.ts. `backup` writes exactly one dated artifact per run,
+// `retention` deletes the surplus ones through the artifact ledger.
+
+const BackupConfigSchema = z
+  .object({
+    /** Destination directory the artifact is written into. */
+    destDir: OptionalSafePathSchema,
+    /** Filename pattern with date tokens, e.g. `meinesicherung_%YYYY%MM%DD`. */
+    nameTemplate: z
+      .string()
+      .min(1)
+      .max(200)
+      .refine(
+        (t) => {
+          try {
+            assertValidNameTemplate(t);
+            return true;
+          } catch {
+            // The reason is already carried by the message below; re-throwing
+            // here would surface an InvalidNameTemplateError from a Zod parse.
+            return false;
+          }
+        },
+        { message: 'Name template would not produce a safe filename' },
+      ),
+    /** false = a dated run folder instead of an archive. */
+    packed: z.boolean().default(true),
+    format: z.enum(['7z', 'zip', 'tar.gz']).default('7z'),
+  })
+  .strict();
+
+const RetentionConfigSchema = z
+  .object({
+    destDir: OptionalSafePathSchema,
+    /** How many of the newest to keep. 0 = unlimited. */
+    keepCount: z.number().int().min(0).max(999).default(0),
+  })
+  .strict();
+
 const WaitConfigSchema = z
   .object({
     /** Minutes to sleep. Clamped to 0–1440 (24 h). Default 5. */
@@ -204,6 +246,28 @@ export const WorkflowStepSchema = z.discriminatedUnion('type', [
       ...CommonStepFields,
       type: z.literal('pack'),
       config: PackConfigSchema.default({}),
+    })
+    .strict(),
+  // NOTE: BackupConfigSchema gets NO `.default({})`. A backup step without a
+  // name template is a configuration error, not something to fill in silently
+  // — a user who never named their Sicherung must see a 400, not get a
+  // surprise default folder name.
+  z
+    .object({
+      ...CommonStepFields,
+      type: z.literal('backup'),
+      config: BackupConfigSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...CommonStepFields,
+      type: z.literal('retention'),
+      // `.default({ keepCount: 0 })`, not `.default({})`: Zod 4 types a
+      // schema default against the OUTPUT type, and `keepCount` is required
+      // there because of its own inner `.default(0)`. Same runtime result,
+      // spelled so the compiler agrees.
+      config: RetentionConfigSchema.default({ keepCount: 0 }),
     })
     .strict(),
   z

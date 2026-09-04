@@ -1,8 +1,12 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import fsp, { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
+import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { WorkflowExecutor } from './workflow-executor.js';
+import { createDatabase } from '../db/database.js';
+import { BackupArtifactRepository } from '../db/repositories/backup-artifact-repository.js';
+import type { BackupArtifact } from '../db/repositories/backup-artifact-repository.js';
 import type { Workflow } from './workflow-types.js';
 import type {
   StepStartedEvent,
@@ -570,5 +574,454 @@ describe('WorkflowExecutor — step-level events', () => {
 
       expect(result.success).toBe(true);
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Sicherung (Task 6) — backup + retention steps
+// ---------------------------------------------------------------------------
+
+describe('backup + retention steps (Sicherung)', () => {
+  let tempDir: string;
+  let srcA: string;
+  let dest: string;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(join(tmpdir(), 'syncvault-wfexec-sicherung-'));
+    srcA = join(tempDir, 'srcA');
+    dest = join(tempDir, 'dest');
+    await mkdir(srcA, { recursive: true });
+    await mkdir(dest, { recursive: true });
+    await writeFile(join(srcA, 'one.txt'), 'one');
+    await writeFile(join(srcA, 'two.txt'), 'two');
+  });
+
+  afterEach(async () => {
+    // Restore BEFORE the cleanup below — one test replaces `fsp.rm`.
+    vi.restoreAllMocks();
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  function ledgerRow(over: Partial<BackupArtifact> & Pick<BackupArtifact, 'id' | 'path'>) {
+    return {
+      workflowId: 'wf1',
+      runId: 'r',
+      kind: 'directory' as const,
+      namePrefix: 'sich_',
+      destDir: dest,
+      size: 0,
+      createdAt: 100,
+      ...over,
+    };
+  }
+
+  // ── The happy path: one artifact, one ledger row ─────────────────────────
+
+  it('creates one artifact and records it in the ledger', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      name: 'meinesicherung',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: srcA }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: { destDir: dest, nameTemplate: 'sich_%YYYY%MM%DD', packed: false, format: '7z' },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+    });
+
+    const result = await executor.execute(workflow, 'run-1');
+
+    expect(result.success).toBe(true);
+    const rows = ledger.listByWorkflow('wf1');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.kind).toBe('directory');
+    expect(existsSync(rows[0]!.path)).toBe(true);
+    // The source-folder level survives into the artifact, and both files with it.
+    expect(existsSync(join(rows[0]!.path, 'srcA', 'one.txt'))).toBe(true);
+    expect(existsSync(join(rows[0]!.path, 'srcA', 'two.txt'))).toBe(true);
+    expect(rows[0]?.namePrefix).toBe('sich_');
+    expect(rows[0]?.runId).toBe('run-1');
+    db.close();
+  });
+
+  // ── Retention ────────────────────────────────────────────────────────────
+
+  it('retention deletes surplus artifacts and reports success even when a guard blocks', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+
+    // Two real artifacts plus one row pointing outside destDir.
+    const keep = join(dest, 'sich_20260905');
+    const drop = join(dest, 'sich_20260904');
+    const outside = join(tempDir, 'elsewhere', 'sich_20260903');
+    mkdirSync(keep, { recursive: true });
+    mkdirSync(drop, { recursive: true });
+    mkdirSync(outside, { recursive: true });
+    ledger.insert(ledgerRow({ id: 'k', path: keep, createdAt: 200 }));
+    ledger.insert(ledgerRow({ id: 'd', path: drop, createdAt: 100 }));
+    ledger.insert(ledgerRow({ id: 'outside', path: outside, createdAt: 50 }));
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      name: 'meinesicherung',
+      steps: [
+        {
+          id: 'retention-1',
+          type: 'retention',
+          config: { destDir: dest, keepCount: 1 },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [],
+    });
+
+    const logs: string[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(`${e.level}:${e.message}`));
+    const result = await executor.execute(workflow, 'run-2');
+
+    expect(result.success).toBe(true);
+    expect(existsSync(keep)).toBe(true);
+    expect(existsSync(drop)).toBe(false);
+    // The guard-blocked artifact is untouched AND keeps its ledger row.
+    expect(existsSync(outside)).toBe(true);
+    expect(ledger.listByWorkflow('wf1').map((a) => a.id)).toEqual(['k', 'outside']);
+    expect(logs.some((l) => l.startsWith('warn') && l.includes('Retention refused'))).toBe(true);
+    db.close();
+  });
+
+  it('retention drops the ledger row of an artifact that is already gone', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+
+    const keep = join(dest, 'sich_20260905');
+    mkdirSync(keep, { recursive: true });
+    ledger.insert(ledgerRow({ id: 'k', path: keep, createdAt: 200 }));
+    // Never created on disk — a user deleted it in Explorer.
+    ledger.insert(ledgerRow({ id: 'ghost', path: join(dest, 'sich_20260904'), createdAt: 100 }));
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      steps: [
+        {
+          id: 'retention-1',
+          type: 'retention',
+          config: { destDir: dest, keepCount: 1 },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [],
+    });
+
+    const result = await executor.execute(workflow, 'run-ghost');
+
+    expect(result.success).toBe(true);
+    expect(ledger.listByWorkflow('wf1').map((a) => a.id)).toEqual(['k']);
+    db.close();
+  });
+
+  it('keepCount 0 means unlimited — nothing is deleted', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+
+    const a = join(dest, 'sich_20260905');
+    const b = join(dest, 'sich_20260904');
+    mkdirSync(a, { recursive: true });
+    mkdirSync(b, { recursive: true });
+    ledger.insert(ledgerRow({ id: 'a', path: a, createdAt: 200 }));
+    ledger.insert(ledgerRow({ id: 'b', path: b, createdAt: 100 }));
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      steps: [
+        {
+          id: 'retention-1',
+          type: 'retention',
+          config: { destDir: dest, keepCount: 0 },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [],
+    });
+
+    const result = await executor.execute(workflow, 'run-keepall');
+
+    expect(result.success).toBe(true);
+    expect(existsSync(a)).toBe(true);
+    expect(existsSync(b)).toBe(true);
+    expect(ledger.listByWorkflow('wf1')).toHaveLength(2);
+    db.close();
+  });
+
+  it('never deletes without a ledger repository', async () => {
+    const executor = new WorkflowExecutor(); // no repository injected
+    const orphan = join(dest, 'sich_20260901');
+    mkdirSync(orphan, { recursive: true });
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      name: 'x',
+      steps: [
+        {
+          id: 'retention-1',
+          type: 'retention',
+          config: { destDir: dest, keepCount: 1 },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [],
+    });
+
+    const logs: string[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(`${e.level}:${e.message}`));
+    const result = await executor.execute(workflow, 'run-3');
+
+    expect(result.success).toBe(true);
+    expect(existsSync(orphan)).toBe(true);
+    expect(logs.some((l) => l.startsWith('warn') && l.includes('ledger'))).toBe(true);
+  });
+
+  // ── Decision (c): retention never fails its own step ─────────────────────
+
+  it('reports success and keeps the ledger row when the deletion itself throws', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+
+    const keep = join(dest, 'sich_20260905');
+    const drop = join(dest, 'sich_20260904');
+    mkdirSync(keep, { recursive: true });
+    mkdirSync(drop, { recursive: true });
+    ledger.insert(ledgerRow({ id: 'k', path: keep, createdAt: 200 }));
+    ledger.insert(ledgerRow({ id: 'd', path: drop, createdAt: 100 }));
+
+    // The artifact is locked by another process / open handle.
+    const rmSpy = vi
+      .spyOn(fsp, 'rm')
+      .mockRejectedValue(Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' }));
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      steps: [
+        {
+          id: 'retention-1',
+          type: 'retention',
+          config: { destDir: dest, keepCount: 1 },
+          retryCount: 2,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [],
+    });
+
+    const logs: string[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(`${e.level}:${e.message}`));
+    const result = await executor.execute(workflow, 'run-locked');
+
+    // A backup that succeeded must never be reported as a failed run because
+    // housekeeping could not remove an old artifact.
+    expect(result.success).toBe(true);
+    expect(result.stepResults[0]?.success).toBe(true);
+    expect(rmSpy).toHaveBeenCalledTimes(1);
+    // The row survives so the next run retries the deletion.
+    expect(ledger.listByWorkflow('wf1').map((a) => a.id)).toEqual(['k', 'd']);
+    expect(logs.some((l) => l.startsWith('error') && l.includes('Could not remove'))).toBe(true);
+    db.close();
+  });
+
+  // ── Decision (b): BACKUP_NO_FILES is reported, not thrown ────────────────
+
+  it('warns instead of failing when the backup found no files, and writes no ledger row', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+
+    const emptySrc = join(tempDir, 'empty');
+    mkdirSync(emptySrc, { recursive: true });
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      steps: [
+        {
+          id: 'source-1',
+          type: 'source',
+          config: { path: emptySrc },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: { destDir: dest, nameTemplate: 'sich_%YYYY%MM%DD', packed: false, format: '7z' },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+    });
+
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+    const result = await executor.execute(workflow, 'run-empty');
+
+    expect(result.success).toBe(true);
+    const backupLogs = logs.filter((l) => l.stepId === 'backup-1');
+    expect(backupLogs.some((l) => l.level === 'warn' && /no files/i.test(l.message))).toBe(true);
+    // Nothing recorded — an empty run must not occupy a retention slot.
+    expect(ledger.listByWorkflow('wf1')).toHaveLength(0);
+    // And nothing written either.
+    expect(readdirSync(dest).filter((e) => e.startsWith('sich_'))).toEqual([]);
+    // The step produces no output paths, so a downstream step gets nothing.
+    expect(result.stepResults.find((r) => r.stepId === 'backup-1')?.outputPaths).toEqual([]);
+    db.close();
+  });
+
+  // ── Decision (a): non-retryable failures are attempted exactly once ──────
+
+  it('does not retry a backup step whose config is incomplete', async () => {
+    const executor = new WorkflowExecutor();
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      steps: [
+        {
+          id: 'backup-1',
+          type: 'backup',
+          // nameTemplate missing → BACKUP_CONFIG_INCOMPLETE
+          config: { destDir: dest },
+          retryCount: 2,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [],
+    });
+
+    const attempts: string[] = [];
+    executor.onProgress((e) => attempts.push(e.status));
+    const result = await executor.execute(workflow, 'run-badcfg');
+
+    expect(result.success).toBe(false);
+    expect(attempts.filter((s) => s === 'started' || s === 'retrying')).toEqual(['started']);
+    expect(attempts).not.toContain('retrying');
+  });
+
+  it('does not retry a backup step whose name template cannot produce a filename', async () => {
+    const executor = new WorkflowExecutor();
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      steps: [
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: { destDir: dest, nameTemplate: 'sich:%YYYY', packed: false, format: '7z' },
+          retryCount: 2,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [],
+    });
+
+    const attempts: string[] = [];
+    const logs: string[] = [];
+    executor.onProgress((e) => attempts.push(e.status));
+    executor.on('step:log', (e: StepLogEvent) => logs.push(`${e.level}:${e.message}`));
+    const result = await executor.execute(workflow, 'run-badtemplate');
+
+    expect(result.success).toBe(false);
+    expect(attempts).not.toContain('retrying');
+    expect(logs.some((l) => l.startsWith('error') && l.includes('Not retried'))).toBe(true);
+  });
+
+  it('does not retry — and refuses outright — a format the backup cannot write', async () => {
+    const executor = new WorkflowExecutor();
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: srcA }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          // `tar.bz2` is a legal `pack` format but not a legal backup format:
+          // createBackup would label the artifact `.tar.gz`.
+          config: {
+            destDir: dest,
+            nameTemplate: 'sich_%YYYY',
+            packed: true,
+            format: 'tar.bz2',
+          },
+          retryCount: 2,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+    });
+
+    const attempts: string[] = [];
+    executor.onProgress((e) => {
+      if (e.stepId === 'backup-1') attempts.push(e.status);
+    });
+    const result = await executor.execute(workflow, 'run-badformat');
+
+    expect(result.success).toBe(false);
+    expect(attempts).not.toContain('retrying');
+    expect(readdirSync(dest)).toEqual([]);
+  });
+
+  it('still retries an ordinary I/O failure (control for the non-retryable list)', async () => {
+    const executor = new WorkflowExecutor();
+    // A FILE where the backup wants a destination directory: mkdir fails with
+    // ENOTDIR, which is a plain Error and therefore retryable.
+    const blocker = join(tempDir, 'notadir');
+    await writeFile(blocker, 'x');
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: srcA }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: {
+            destDir: join(blocker, 'sub'),
+            nameTemplate: 'sich_%YYYY',
+            packed: false,
+            format: '7z',
+          },
+          retryCount: 2,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+    });
+
+    const attempts: string[] = [];
+    executor.onProgress((e) => {
+      if (e.stepId === 'backup-1') attempts.push(e.status);
+    });
+    const result = await executor.execute(workflow, 'run-ioretry');
+
+    expect(result.success).toBe(false);
+    expect(attempts.filter((s) => s === 'started' || s === 'retrying')).toEqual([
+      'started',
+      'retrying',
+      'retrying',
+    ]);
   });
 });

@@ -513,3 +513,101 @@ describe('WorkflowStepSchema', () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Sicherung (Task 6) — backup + retention step types
+// ---------------------------------------------------------------------------
+
+describe('backup + retention steps', () => {
+  const backupStep = {
+    id: 'backup-1',
+    type: 'backup',
+    config: {
+      destDir: 'd:\\sicherung',
+      nameTemplate: 'meinesicherung_%YYYY%MM%DD',
+      packed: true,
+      format: '7z',
+    },
+    retryCount: 3,
+    retryDelayMs: 5000,
+  };
+
+  it('accepts a backup step', () => {
+    expect(WorkflowStepSchema.safeParse(backupStep).success).toBe(true);
+  });
+
+  it('rejects an unknown key inside the backup config', () => {
+    const bad = { ...backupStep, config: { ...backupStep.config, sneaky: 1 } };
+    expect(WorkflowStepSchema.safeParse(bad).success).toBe(false);
+  });
+
+  it('rejects an unknown TOP-LEVEL key on a backup step', () => {
+    const bad = { ...backupStep, onError: 'stop' };
+    expect(WorkflowStepSchema.safeParse(bad).success).toBe(false);
+  });
+
+  it('rejects a name template containing a path traversal', () => {
+    const bad = { ...backupStep, config: { ...backupStep.config, nameTemplate: '..\\..\\evil' } };
+    expect(WorkflowStepSchema.safeParse(bad).success).toBe(false);
+  });
+
+  it('rejects an empty name template', () => {
+    const bad = { ...backupStep, config: { ...backupStep.config, nameTemplate: '' } };
+    expect(WorkflowStepSchema.safeParse(bad).success).toBe(false);
+  });
+
+  it('rejects a backup step with no config at all (no silent default)', () => {
+    const { config: _config, ...withoutConfig } = backupStep;
+    expect(WorkflowStepSchema.safeParse(withoutConfig).success).toBe(false);
+  });
+
+  it('defaults packed to true and format to 7z', () => {
+    const parsed = WorkflowStepSchema.safeParse({
+      ...backupStep,
+      config: { destDir: 'd:\\sicherung', nameTemplate: 'sich_%YYYY' },
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success && parsed.data.type === 'backup') {
+      expect(parsed.data.config.packed).toBe(true);
+      expect(parsed.data.config.format).toBe('7z');
+    }
+  });
+
+  it('accepts a retention step and defaults keepCount to 0', () => {
+    const parsed = WorkflowStepSchema.safeParse({
+      id: 'retention-1',
+      type: 'retention',
+      config: { destDir: 'd:\\sicherung' },
+      retryCount: 0,
+      retryDelayMs: 5000,
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success && parsed.data.type === 'retention') {
+      expect(parsed.data.config.keepCount).toBe(0);
+    }
+  });
+
+  it('rejects a keepCount beyond 999', () => {
+    expect(
+      WorkflowStepSchema.safeParse({
+        id: 'retention-1',
+        type: 'retention',
+        config: { destDir: 'd:\\sicherung', keepCount: 1000 },
+        retryCount: 0,
+        retryDelayMs: 5000,
+      }).success,
+    ).toBe(false);
+  });
+
+  it('rejects an unknown key inside the retention config', () => {
+    expect(
+      WorkflowStepSchema.safeParse({
+        id: 'retention-1',
+        type: 'retention',
+        config: { destDir: 'd:\\sicherung', keepCount: 3, alsoDelete: true },
+        retryCount: 0,
+        retryDelayMs: 5000,
+      }).success,
+    ).toBe(false);
+  });
+});

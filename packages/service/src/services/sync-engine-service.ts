@@ -454,7 +454,9 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       this.repos.settings.get('file_path_allowed_roots'),
     );
 
-    const executor = new WorkflowExecutor(allowedRoots);
+    // The ledger is injected here and nowhere else: without it the
+    // `retention` step refuses every deletion (see WorkflowExecutor).
+    const executor = new WorkflowExecutor(allowedRoots, this.repos.backupArtifacts);
     executor.onProgress((event) => {
       this.app.log.info(
         { workflowId, runId, event },

@@ -24,6 +24,7 @@ import {
   SettingsRepository,
   WorkflowRepository,
   KnownHostsRepository,
+  BackupArtifactRepository,
 } from '@syncvault/core';
 import type { Database } from '@syncvault/core';
 import { SyncEngineService } from './services/sync-engine-service.js';
@@ -58,6 +59,9 @@ export interface Repositories {
   settings: SettingsRepository;
   workflows: WorkflowRepository;
   knownHosts: KnownHostsRepository;
+  /** Ledger of Sicherung artifacts — the only authority the workflow
+   *  `retention` step consults before deleting a backup. */
+  backupArtifacts: BackupArtifactRepository;
 }
 
 // ---------------------------------------------------------------------------
@@ -228,6 +232,7 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     settings: new SettingsRepository(db),
     workflows: new WorkflowRepository(db),
     knownHosts: new KnownHostsRepository(db),
+    backupArtifacts: new BackupArtifactRepository(db),
   };
 
   app.decorate('repos', repos);
