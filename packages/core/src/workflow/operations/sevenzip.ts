@@ -131,9 +131,6 @@ export async function appendGroupToArchive(
   }
   if (group.relativePaths.length === 0) return;
 
-  // Whether the archive is ours to clean up if this invocation fails.
-  const existedBefore = fs.existsSync(archivePath);
-
   const listFile = path.join(await fsp.mkdtemp(path.join(os.tmpdir(), 'sv-7zlist-')), 'list.txt');
   try {
     await fsp.writeFile(listFile, group.relativePaths.join('\n'), 'utf8');
@@ -152,16 +149,18 @@ export async function appendGroupToArchive(
       { cwd: group.cwd, maxBuffer: 8 * 1024 * 1024 },
     );
   } catch (err) {
-    // 7-Zip writes the archive header before it reports a scan failure, so a
-    // failed CREATE leaves a 32-byte file that looks like a backup and holds
-    // nothing. Remove it. An archive that predates this call is never touched:
-    // a failed append must not destroy the groups already inside it.
-    if (!existedBefore) {
-      await fsp.rm(archivePath, { force: true }).catch(() => {
-        // Best-effort only — the SEVENZIP_FAILED below is the signal that
-        // matters, and masking it with a cleanup error would hide the cause.
-      });
-    }
+    // Deliberately NO cleanup of `archivePath` here, and none may be added.
+    // A mixed group — one readable file plus one unreadable path — exits 1,
+    // the same code as a total failure, yet 7-Zip has already written a real,
+    // listable archive holding the file it could read. Deleting on a non-zero
+    // exit would throw that away, turning one unreadable file into the loss of
+    // every other file in the group (CLAUDE.md: per-file errors must not abort
+    // the whole job; Sicherung §9: log the file, continue the backup).
+    //
+    // Artifact lifetime is owned one layer up: `createBackup` packs to
+    // `<target>.tmp` and renames into place only on success, removing the
+    // `.tmp` in its catch. One owner, and it is not this module. The loud
+    // throw below is this module's entire contribution to the failure path.
     const detail = err instanceof Error ? err.message : String(err);
     throw new SyncVaultError(`7-Zip failed: ${detail}`, 'SEVENZIP_FAILED', { archivePath });
   } finally {

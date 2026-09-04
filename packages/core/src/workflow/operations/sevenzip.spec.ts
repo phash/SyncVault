@@ -133,7 +133,7 @@ describe('appendGroupToArchive', () => {
     expect(fs.existsSync(archive)).toBe(false);
   });
 
-  it('reports a 7-Zip failure loudly and removes the stub archive it created', async () => {
+  it('reports a 7-Zip failure loudly', async () => {
     const binary = findSevenZip();
     if (!binary) return;
 
@@ -145,11 +145,40 @@ describe('appendGroupToArchive', () => {
         relativePaths: ['does-not-exist.txt'],
       }),
     ).rejects.toMatchObject({ code: 'SEVENZIP_FAILED' });
+  });
 
-    // 7-Zip writes the (empty, 32-byte) archive header before it reports the
-    // scan failure. A file that looks like a backup and holds nothing is the
-    // silent-misbehaviour class outright, so a failed CREATE cleans up.
-    expect(fs.existsSync(archive)).toBe(false);
+  // ── Why this module deletes nothing on failure ───────────────────────────
+  // A MIXED group — one readable file plus one unreadable path — makes 7-Zip
+  // exit 1, the SAME exit code as a total failure, while still writing a real,
+  // listable archive containing the file it could read. Any "clean up the
+  // failed archive" logic here would therefore throw away successfully packed
+  // data on a single unreadable file, which is precisely what CLAUDE.md ("per-
+  // file errors should not abort the entire job") and Sicherung §9 (log the
+  // unreadable file, continue the backup) forbid.
+  //
+  // Artifact lifetime belongs one layer up: `createBackup` packs to
+  // `<target>.tmp` and renames on success, removing the `.tmp` in its catch.
+  // One owner, and it is not this module. Do not reinstate a delete here.
+  it('leaves a partially successful archive on disk when one path in the group is unreadable', async () => {
+    const binary = findSevenZip();
+    if (!binary) return;
+
+    await fsp.mkdir(path.join(tmp, 'src'), { recursive: true });
+    await fsp.writeFile(path.join(tmp, 'src', 'good.txt'), 'real content');
+
+    const archive = path.join(tmp, 'mixed.7z');
+    await expect(
+      appendGroupToArchive(binary, archive, {
+        cwd: path.join(tmp, 'src'),
+        relativePaths: ['good.txt', 'missing.txt'],
+      }),
+    ).rejects.toMatchObject({ code: 'SEVENZIP_FAILED' });
+
+    // The archive 7-Zip produced must survive this module untouched, with the
+    // readable file still in it.
+    expect(fs.existsSync(archive)).toBe(true);
+    const { execFileSync } = await import('node:child_process');
+    expect(execFileSync(binary, ['l', '-ba', archive], { encoding: 'utf8' })).toContain('good.txt');
   });
 
   it('leaves an already-existing archive intact when an append fails', async () => {
