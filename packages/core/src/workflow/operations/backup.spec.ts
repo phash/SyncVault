@@ -22,6 +22,7 @@ import type { SevenZipGroup } from './sevenzip.js';
 import {
   createBackup,
   groupFilesByRoot,
+  relativeEntry,
   sweepOrphanTempArtifacts,
   type BackupIoContext,
 } from './backup.js';
@@ -145,12 +146,52 @@ describe('groupFilesByRoot', () => {
     expect(groups.get('_unzugeordnet')?.root).toBe('');
   });
 
+  it('does not let a source root named _unzugeordnet claim the unassigned bucket', () => {
+    // The reserved key must belong to the fallback bucket alone. A real root
+    // that happens to carry that basename gets the counter instead, or an
+    // unmatched file joins a group whose root does not contain it — and the
+    // entry name becomes `../../…`.
+    const trap = path.join(src, '_unzugeordnet');
+    const groups = groupFilesByRoot(
+      [path.join(trap, 'inside.txt'), path.join(tmp, 'stray.txt')],
+      [trap],
+    );
+
+    expect([...groups.keys()].sort()).toEqual(['_unzugeordnet', '_unzugeordnet_2']);
+    expect(groups.get('_unzugeordnet')?.root).toBe('');
+    expect(groups.get('_unzugeordnet')?.files).toEqual([path.join(tmp, 'stray.txt')]);
+    expect(groups.get('_unzugeordnet_2')?.root).toBe(trap);
+  });
+
   it('tolerates a trailing separator on a source root', () => {
     const groups = groupFilesByRoot(
       [path.join(src, 'b', 'two.txt')],
       [path.join(src, 'b') + path.sep],
     );
     expect(groups.get('b')?.files).toHaveLength(1);
+  });
+});
+
+describe('relativeEntry', () => {
+  it('keeps an ordinary path relative to the group root', () => {
+    expect(
+      relativeEntry(
+        { root: path.join(src, 'a'), files: [] },
+        path.join(src, 'a', 'sub', 'one.txt'),
+      ),
+    ).toBe(path.join('sub', 'one.txt'));
+  });
+
+  it('falls back to the basename when the relative path would escape the group', () => {
+    // Defence in depth: even if a group is ever built again with a root that
+    // does not contain the file, the entry name must not leave the group
+    // folder. `..` here means writing outside the artifact entirely.
+    const escaped = relativeEntry(
+      { root: path.join(tmp, 'src', 'deep', 'root'), files: [] },
+      path.join(tmp, 'stray.txt'),
+    );
+    expect(escaped).toBe('stray.txt');
+    expect(escaped.startsWith('..')).toBe(false);
   });
 });
 
@@ -173,7 +214,11 @@ describe('createBackup — unpacked', () => {
     expect(fs.existsSync(path.join(first.path, 'a', 'sub', 'one.txt'))).toBe(true);
   });
 
-  it('removes the half-written run folder when a copy fails', async () => {
+  it('writes nothing when onFileError refuses a missing input', async () => {
+    // NOTE: this does NOT exercise the run-folder cleanup — the missing input
+    // is rejected by the pre-flight before `writeRunFolder` runs, so no folder
+    // is ever created. The cleanup coverage is the next test, where the file
+    // survives the pre-flight and disappears during the copy.
     const failing: BackupIoContext = { ...ctx, onFileError: () => false };
     await expect(
       createBackup([...inputs(), path.join(src, 'does-not-exist.txt')], options(), failing),
@@ -252,6 +297,46 @@ describe('createBackup — unpacked', () => {
     expect(fs.readFileSync(path.join(result.path, '_unzugeordnet', 'stray.txt'), 'utf8')).toBe(
       'stray',
     );
+  });
+
+  it('keeps a stray file inside the artifact when a root is named _unzugeordnet', async () => {
+    const trap = path.join(src, '_unzugeordnet');
+    await fsp.mkdir(trap, { recursive: true });
+    await fsp.writeFile(path.join(trap, 'inside.txt'), 'inside');
+    await fsp.writeFile(path.join(tmp, 'stray.txt'), 'stray');
+
+    const result = await createBackup(
+      [path.join(trap, 'inside.txt'), path.join(tmp, 'stray.txt')],
+      options({ sourceRoots: [trap] }),
+      ctx,
+    );
+
+    // Before the fix the stray joined the REAL root's group, `relativeEntry`
+    // returned `../../stray.txt`, and the copy landed in destDir — outside the
+    // artifact (and above it for a deeper root).
+    expect(fs.existsSync(path.join(dest, 'stray.txt'))).toBe(false);
+    expect(fs.readFileSync(path.join(result.path, '_unzugeordnet', 'stray.txt'), 'utf8')).toBe(
+      'stray',
+    );
+    expect(fs.existsSync(path.join(result.path, '_unzugeordnet_2', 'inside.txt'))).toBe(true);
+  });
+
+  it('refuses an empty run folder when every file fails after the pre-flight', async () => {
+    // Realistic on Windows: `access(R_OK)` passes on a file held under an
+    // exclusive share lock and `copyFile` then fails EBUSY. Tolerating those
+    // per-file errors must not hand back an empty artifact that occupies a
+    // retention slot.
+    const errors: string[] = [];
+    const vanishing: BackupIoContext = {
+      ...collectingCtx(errors, true),
+      onFile: (p) => fs.rmSync(p),
+    };
+
+    await expect(createBackup(inputs(), options(), vanishing)).rejects.toMatchObject({
+      code: 'BACKUP_NO_FILES',
+    });
+    expect(errors).toHaveLength(2);
+    expect(fs.existsSync(path.join(dest, 'meinesicherung_20260905'))).toBe(false);
   });
 
   it('yields an absolute artifact path for a relative destDir', async () => {
@@ -497,6 +582,65 @@ describe('createBackup — packed', () => {
     // Nothing partial reaches the caller — not even the archive holding the
     // one file that did make it.
     expect(fs.readdirSync(dest)).toEqual([]);
+  });
+
+  it('refuses an empty archive when every file fails after the pre-flight', async () => {
+    const errors: string[] = [];
+    const vanishing: BackupIoContext = {
+      ...collectingCtx(errors, true),
+      onFile: (p) => fs.rmSync(p),
+    };
+
+    await expect(
+      createBackup(inputs(), options({ packed: true, format: 'zip' }), vanishing),
+    ).rejects.toMatchObject({ code: 'BACKUP_NO_FILES' });
+    // Not even a 22-byte zero-entry zip may reach the destination.
+    expect(fs.readdirSync(dest)).toEqual([]);
+  });
+
+  it('does not overwrite a target that appeared during the build', async () => {
+    // The build window is minutes for a large backup. Invariant 2 has to hold
+    // across it, exactly as the run-folder branch enforces with a
+    // non-recursive mkdir.
+    const target = path.join(dest, 'meinesicherung_20260905.zip');
+    const intruder: BackupIoContext = {
+      ...ctx,
+      onFile: (_p, index) => {
+        if (index === 0) fs.writeFileSync(target, 'someone else got here first');
+      },
+    };
+
+    await expect(
+      createBackup(inputs(), options({ packed: true, format: 'zip' }), intruder),
+    ).rejects.toThrow();
+    expect(fs.readFileSync(target, 'utf8')).toBe('someone else got here first');
+    expect(fs.readdirSync(dest)).toEqual(['meinesicherung_20260905.zip']);
+  });
+
+  it('reports a staging collision instead of silently losing one of the files', async () => {
+    const { findSevenZip } = await import('./sevenzip.js');
+    const binary = findSevenZip();
+    if (!binary) return;
+
+    // Two unmatched files share a basename, so both map to `_unzugeordnet/
+    // dup.txt` in the staging tree. Overwriting one with the other would put a
+    // single file in the archive where the user selected two, and say nothing.
+    await fsp.mkdir(path.join(tmp, 'x'), { recursive: true });
+    await fsp.mkdir(path.join(tmp, 'y'), { recursive: true });
+    await fsp.writeFile(path.join(tmp, 'x', 'dup.txt'), 'from-x');
+    await fsp.writeFile(path.join(tmp, 'y', 'dup.txt'), 'from-y');
+    const errors: string[] = [];
+
+    const result = await createBackup(
+      [path.join(tmp, 'x', 'dup.txt'), path.join(tmp, 'y', 'dup.txt')],
+      options({ packed: true, format: '7z' }),
+      collectingCtx(errors),
+    );
+
+    expect(errors).toEqual([path.join(tmp, 'y', 'dup.txt')]);
+    const { execFileSync } = await import('node:child_process');
+    const listing = execFileSync(binary, ['l', result.path], { encoding: 'utf8' });
+    expect(listing).toContain(path.join('_unzugeordnet', 'dup.txt'));
   });
 
   it('never overwrites an existing archive', async () => {

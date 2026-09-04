@@ -96,6 +96,18 @@ export class BackupEmptyError extends SyncVaultError {
   }
 }
 
+/**
+ * Thrown when the artifact's own name was taken between the moment the name
+ * counter chose it and the moment the finished archive was moved into place —
+ * minutes apart, for a large backup.
+ */
+export class BackupTargetExistsError extends SyncVaultError {
+  constructor(target: string) {
+    super(`Backup target already exists: "${target}"`, 'BACKUP_TARGET_EXISTS', { target });
+    this.name = 'BackupTargetExistsError';
+  }
+}
+
 /** Thrown when an input path exists but is not a regular file. */
 export class BackupSourceNotAFileError extends SyncVaultError {
   constructor(absolutePath: string) {
@@ -144,6 +156,12 @@ export function groupFilesByRoot(
   const nameOfRoot = new Map<string, string>();
   const resolvedRoots: string[] = [];
   const used = new Set<string>();
+  // Reserve the fallback key BEFORE any root can claim it. A real source root
+  // whose basename happens to be `_unzugeordnet` would otherwise own that
+  // entry with a non-empty root, and an unmatched file would join it instead
+  // of the `root: ''` bucket — making `relativeEntry` produce `../../file`
+  // and the writers put it outside the artifact. It gets `_unzugeordnet_2`.
+  used.add(UNASSIGNED_GROUP);
   for (const rawRoot of sourceRoots) {
     const root = path.resolve(rawRoot);
     if (nameOfRoot.has(root)) continue; // the same root listed twice
@@ -197,9 +215,24 @@ async function fileExists(p: string): Promise<boolean> {
   }
 }
 
-/** Path of `file` inside its group folder. Falls back to the basename. */
-function relativeEntry(group: BackupSourceGroup, file: string): string {
-  return group.root === '' ? path.basename(file) : path.relative(group.root, path.resolve(file));
+/**
+ * Path of `file` inside its group folder. Falls back to the basename.
+ *
+ * Exported for its own tests. The escape guard is defence in depth: the
+ * grouping above only ever puts a file in a group whose root contains it, so
+ * the `..` branch should be unreachable — but this exact escape has already
+ * appeared twice in this module, and an entry name that leaves its group
+ * folder means writing outside the artifact (or, for a deeper root, above the
+ * destination directory entirely). A wrong FOLDER for one file is a bug; a
+ * file written outside the backup is a different class of problem.
+ */
+export function relativeEntry(group: BackupSourceGroup, file: string): string {
+  if (group.root === '') return path.basename(file);
+  const relative = path.relative(group.root, path.resolve(file));
+  if (relative === '' || path.isAbsolute(relative) || relative.split(path.sep)[0] === '..') {
+    return path.basename(file);
+  }
+  return relative;
 }
 
 async function sizeOf(target: string, kind: BackupKind): Promise<number> {
@@ -332,6 +365,12 @@ async function writePackedArtifact(
   await fsp.rm(tmpDir, { recursive: true, force: true });
   await fsp.mkdir(tmpDir, { recursive: true });
   const staged = path.join(tmpDir, path.basename(target));
+  // How many files actually reached the archive. Tolerated per-file errors can
+  // empty a backup out completely, and an empty artifact must never be handed
+  // back: it would occupy exactly the retention slot `BackupEmptyError` exists
+  // to protect. Counting the input list is not enough — every one of those
+  // files can still fail after the pre-flight.
+  let packed = 0;
 
   try {
     if (options.format === '7z') {
@@ -344,6 +383,7 @@ async function writePackedArtifact(
         // back per file, so the whole group is announced before it is spawned.
         for (const file of group.files) ctx.onFile?.(file, index++, total);
         const plan = await planGroupForSevenZip(name, group, ctx);
+        packed += plan.relativePaths.length;
         try {
           await appendGroupToArchive(binary, staged, {
             cwd: plan.cwd,
@@ -372,6 +412,7 @@ async function writePackedArtifact(
           });
         }
       }
+      packed = entries.length;
       throwIfAborted(ctx.signal);
       const extension = extensionFor(options);
       // The zip / tar writers DROP an entry they cannot stat instead of
@@ -385,6 +426,7 @@ async function writePackedArtifact(
         outputName: path.basename(target).slice(0, -extension.length),
         destDir: tmpDir,
         onSkip: (file, err) => {
+          packed -= 1;
           if (!ctx.onFileError(file, err)) refusals.push(err);
         },
       });
@@ -396,7 +438,8 @@ async function writePackedArtifact(
       // one, move it onto the name we promised rather than failing the rename.
       if (written !== staged) await fsp.rename(written, staged);
     }
-    await fsp.rename(staged, target);
+    if (packed === 0) throw new BackupEmptyError(path.dirname(target));
+    await moveIntoPlace(staged, target);
   } finally {
     // The ONLY place a failed packed artifact is deleted (see the header):
     // on failure this discards whatever 7-Zip managed to write, on success it
@@ -441,6 +484,10 @@ async function planGroupForSevenZip(
 
   const anchor = group.root !== '' ? path.dirname(group.root) : path.dirname(group.files[0] ?? '.');
   const stagingDir = await makeStagingDir(anchor);
+  // Built from what ACTUALLY landed, never from the input list. A path that is
+  // in `relativePaths` but missing from the staging tree makes 7-Zip fail the
+  // whole group, which would make the per-file tolerance below illusory.
+  const stagedRelatives: string[] = [];
   for (let i = 0; i < group.files.length; i++) {
     const file = group.files[i];
     const rel = relatives[i];
@@ -453,18 +500,51 @@ async function planGroupForSevenZip(
       // EXDEV / EPERM / EMLINK: no hardlink available here. Copying is not a
       // per-file *error* — the file still reaches the archive — so it is not
       // reported; only a failing copy is.
+      //
+      // COPYFILE_EXCL is load-bearing: two selected files can map to the same
+      // name inside a group (the `_unzugeordnet` bucket maps every file to its
+      // bare basename), and a plain copy would overwrite one with the other,
+      // leaving one file in the archive where the user selected two, silently.
       try {
-        await fsp.copyFile(file, destination);
+        await fsp.copyFile(file, destination, fsConstants.COPYFILE_EXCL);
       } catch (copyErr) {
         if (!ctx.onFileError(file, copyErr)) throw copyErr;
+        continue; // tolerated — and therefore kept out of the 7-Zip list
       }
     }
+    stagedRelatives.push(path.join(name, rel));
   }
-  return {
-    cwd: stagingDir,
-    relativePaths: relatives.map((rel) => path.join(name, rel)),
-    stagingDir,
-  };
+  return { cwd: stagingDir, relativePaths: stagedRelatives, stagingDir };
+}
+
+/**
+ * Move the finished archive from the staging directory onto its real name
+ * WITHOUT the silent replacement `rename` would do.
+ *
+ * `rename` overwrites an existing destination. The name was chosen before the
+ * build, which for a large backup is minutes earlier, so a target appearing in
+ * between is entirely possible — and invariant 2 says nothing is ever
+ * overwritten. `link` refuses an existing destination, which is exactly the
+ * guarantee the run-folder branch gets from its non-recursive `mkdir`.
+ */
+async function moveIntoPlace(staged: string, target: string): Promise<void> {
+  try {
+    await fsp.link(staged, target);
+  } catch (err) {
+    if (await fileExists(target)) throw new BackupTargetExistsError(target);
+    // Not a collision: some destination filesystems (exFAT / FAT32 on an
+    // external drive — an entirely ordinary backup target) have no hard links
+    // at all. Fall back to `rename`, having just checked the target is free.
+    // Narrower than `link`'s atomicity, but it still refuses to clobber, and
+    // the alternative is failing every backup to such a drive.
+    if (err instanceof Error && 'code' in err && err.code === 'EEXIST') throw err;
+    await fsp.rename(staged, target);
+    return;
+  }
+  // The artifact is in place; the staging copy is now redundant. A failure
+  // here must not turn a finished backup into a reported one — the `finally`
+  // in the caller removes the whole staging directory anyway.
+  await fsp.unlink(staged).catch(() => undefined);
 }
 
 /**
@@ -500,6 +580,7 @@ async function writeRunFolder(
   await fsp.mkdir(target);
   try {
     let index = 0;
+    let copied = 0;
     for (const [name, group] of groups) {
       throwIfAborted(ctx.signal);
       for (const file of group.files) {
@@ -516,11 +597,16 @@ async function writeRunFolder(
             path.join(target, name),
             group.root === '' ? undefined : group.root,
           );
+          copied += 1;
         } catch (err) {
           if (!ctx.onFileError(file, err)) throw err;
         }
       }
     }
+    // Every file failed but each error was tolerated: `copy.ts` still created
+    // the group directories, so the artifact exists and is empty. Refuse it
+    // for the same reason the pre-flight refuses an empty input list.
+    if (copied === 0) throw new BackupEmptyError(path.dirname(target));
   } catch (err) {
     // Unlike the packed path, a failing cleanup here is NOT swallowed. A
     // leftover run folder carries the artifact's real name — nothing about it
