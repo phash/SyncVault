@@ -1,0 +1,548 @@
+// ---------------------------------------------------------------------------
+// SyncVault — Backup Operation (Sicherung)
+// ---------------------------------------------------------------------------
+// Produces EXACTLY ONE artifact per run: either a dated archive or a dated
+// run folder, both carrying the source-folder level (`a/…`, `b/…`).
+//
+// Two invariants a backup tool cannot compromise on:
+//   1. A partial artifact never survives. Archives are built inside a
+//      `<target>.tmp` staging directory and moved into place only after the
+//      last group succeeded; a failed run folder is removed entirely. Nothing
+//      partial reaches the caller, so nothing partial can later count as one
+//      of the kept backups.
+//   2. Nothing is ever overwritten. The name counter from backup-name.ts
+//      resolves collisions with `_2`, `_3`, …
+//
+// This module is the SOLE owner of artifact lifetime. `sevenzip.ts`
+// deliberately does not delete anything on a non-zero exit — a mixed group
+// (one readable file, one missing path) exits 1 while a real archive holding
+// the readable file is already on disk, and deleting that would turn one bad
+// file into the loss of the whole group. The `.tmp` cleanup below is the only
+// place a failed packed artifact is removed.
+// ---------------------------------------------------------------------------
+
+import { constants as fsConstants } from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { SyncVaultError } from '../../models/errors.js';
+import { expandNameTemplate, nameTemplatePrefix, resolveArtifactName } from './backup-name.js';
+import { appendGroupToArchive, findSevenZip, SevenZipNotFoundError } from './sevenzip.js';
+import { packEntries } from './pack.js';
+import { copyFiles } from './copy.js';
+
+export type BackupKind = 'archive' | 'directory';
+
+export interface BackupOptions {
+  destDir: string;
+  nameTemplate: string;
+  packed: boolean;
+  format: '7z' | 'zip' | 'tar.gz';
+  /** Paths of the predecessor `source` steps, used to group the inputs. */
+  sourceRoots: string[];
+  /** Injected so specs are deterministic. */
+  now: Date;
+}
+
+export interface BackupIoContext {
+  /** Return true to continue after a per-file error, false to abort the run. */
+  onFileError: (absolutePath: string, err: unknown) => boolean;
+  /** Lets the name counter reserve paths that only exist in the ledger. */
+  existsInLedger: (absolutePath: string) => boolean;
+  onFile?: (absolutePath: string, index: number, total: number) => void;
+  /** Abort at file boundaries — same contract as SyncExecutor (STABILITY-H1). */
+  signal?: AbortSignal;
+}
+
+/**
+ * Named `BackupArtifactResult`, not `BackupResult`: the latter is already
+ * exported from `core/src/index.ts` by the *config* backup service.
+ */
+export interface BackupArtifactResult {
+  path: string;
+  kind: BackupKind;
+  namePrefix: string;
+  size: number;
+}
+
+/** One source root and the input files that live under it. */
+export interface BackupSourceGroup {
+  /** Absolute source root, or `''` for the unassigned bucket. */
+  root: string;
+  files: string[];
+}
+
+const UNASSIGNED_GROUP = '_unzugeordnet';
+
+export class BackupAbortedError extends SyncVaultError {
+  constructor() {
+    super('Backup aborted before completion', 'BACKUP_ABORTED');
+    this.name = 'BackupAbortedError';
+  }
+}
+
+/**
+ * Thrown when there is nothing to back up.
+ *
+ * Deliberately loud rather than silently writing an empty artifact: an empty
+ * archive would occupy one of the retention slots and could push a real
+ * backup out of the kept set. A job whose filters matched nothing is a
+ * situation the user must see, not one the tool should paper over.
+ */
+export class BackupEmptyError extends SyncVaultError {
+  constructor(destDir: string) {
+    super('Backup produced no files — nothing was written', 'BACKUP_NO_FILES', { destDir });
+    this.name = 'BackupEmptyError';
+  }
+}
+
+/** Thrown when an input path exists but is not a regular file. */
+export class BackupSourceNotAFileError extends SyncVaultError {
+  constructor(absolutePath: string) {
+    super(`Not a regular file: "${absolutePath}"`, 'BACKUP_SOURCE_NOT_A_FILE', { absolutePath });
+    this.name = 'BackupSourceNotAFileError';
+  }
+}
+
+function extensionFor(o: BackupOptions): string {
+  if (!o.packed) return '';
+  if (o.format === '7z') return '.7z';
+  if (o.format === 'zip') return '.zip';
+  return '.tar.gz';
+}
+
+/**
+ * `startsWith` on paths, case-insensitively on Windows. Source roots come
+ * from the job config and file paths from the scanner; on Windows the two can
+ * differ in case for the very same folder, and a case-sensitive compare would
+ * silently park every file in the unassigned bucket.
+ */
+function isUnder(file: string, root: string): boolean {
+  const f = process.platform === 'win32' ? file.toLowerCase() : file;
+  const r = process.platform === 'win32' ? root.toLowerCase() : root;
+  return f === r || f.startsWith(r.endsWith(path.sep) ? r : r + path.sep);
+}
+
+/**
+ * Map each input file to the longest source root that contains it.
+ * Group keys are the root basenames; a duplicate basename gets `_2`, `_3`, …
+ * so two folders both called `data` stay distinguishable.
+ *
+ * A file under no root is parked under `_unzugeordnet` with an empty root, so
+ * the writers fall back to its basename. Never dropped: a backup that quietly
+ * omits a file the user selected is the silent misbehaviour we do not ship.
+ */
+export function groupFilesByRoot(
+  inputPaths: string[],
+  sourceRoots: string[],
+): Map<string, BackupSourceGroup> {
+  const groups = new Map<string, BackupSourceGroup>();
+
+  // Stable group name per root, assigned in the caller's root order.
+  // `path.resolve` also strips a trailing separator, which would otherwise
+  // make both the basename and the containment check fail.
+  const nameOfRoot = new Map<string, string>();
+  const resolvedRoots: string[] = [];
+  const used = new Set<string>();
+  for (const rawRoot of sourceRoots) {
+    const root = path.resolve(rawRoot);
+    if (nameOfRoot.has(root)) continue; // the same root listed twice
+    const base = path.basename(root) || 'root';
+    let name = base;
+    let n = 2;
+    while (used.has(name)) {
+      name = `${base}_${n}`;
+      n += 1;
+    }
+    used.add(name);
+    nameOfRoot.set(root, name);
+    resolvedRoots.push(root);
+    groups.set(name, { root, files: [] });
+  }
+
+  // Longest root first, so a nested root wins over its parent.
+  const byLength = [...resolvedRoots].sort((a, b) => b.length - a.length);
+
+  for (const file of inputPaths) {
+    const resolvedFile = path.resolve(file);
+    const root = byLength.find((r) => isUnder(resolvedFile, r));
+    const name = root === undefined ? UNASSIGNED_GROUP : nameOfRoot.get(root);
+    const bucket = name === undefined ? undefined : groups.get(name);
+    if (bucket === undefined) {
+      const unassigned = groups.get(UNASSIGNED_GROUP) ?? { root: '', files: [] };
+      unassigned.files.push(file);
+      groups.set(UNASSIGNED_GROUP, unassigned);
+      continue;
+    }
+    bucket.files.push(file);
+  }
+
+  // Drop roots that contributed nothing, keep a non-empty unassigned bucket.
+  for (const [name, bucket] of [...groups]) {
+    if (bucket.files.length === 0) groups.delete(name);
+  }
+  return groups;
+}
+
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw new BackupAbortedError();
+}
+
+async function fileExists(p: string): Promise<boolean> {
+  try {
+    await fsp.access(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Path of `file` inside its group folder. Falls back to the basename. */
+function relativeEntry(group: BackupSourceGroup, file: string): string {
+  return group.root === '' ? path.basename(file) : path.relative(group.root, path.resolve(file));
+}
+
+async function sizeOf(target: string, kind: BackupKind): Promise<number> {
+  if (kind === 'archive') return (await fsp.stat(target)).size;
+  let total = 0;
+  const walk = async (dir: string): Promise<void> => {
+    for (const entry of await fsp.readdir(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) await walk(full);
+      else total += (await fsp.stat(full)).size;
+    }
+  };
+  await walk(target);
+  return total;
+}
+
+/**
+ * Drop inputs that cannot be read, reporting each one through `onFileError`.
+ *
+ * Sicherung §9 and CLAUDE.md both require that a single unreadable source
+ * file is logged and the backup continues. `appendGroupToArchive` has no
+ * per-file tolerance — one bad path fails the entire group — so the filtering
+ * has to happen before the group list is built.
+ *
+ * CAVEAT, stated honestly: this NARROWS the window, it does not close it. A
+ * file can still vanish or lose its permissions between this check and the
+ * archiver or copier reading it. That residual case still fails its group;
+ * the `.tmp` / run-folder cleanup is what keeps it from leaving a partial
+ * artifact behind.
+ *
+ * Directories are reported as errors rather than passed through: 7-Zip would
+ * add a directory RECURSIVELY, silently re-including files the source step's
+ * filters had excluded.
+ */
+async function collectReadableInputs(
+  inputPaths: string[],
+  ctx: BackupIoContext,
+): Promise<string[]> {
+  const usable: string[] = [];
+  for (const file of inputPaths) {
+    throwIfAborted(ctx.signal);
+    try {
+      const stat = await fsp.stat(file);
+      if (!stat.isFile()) throw new BackupSourceNotAFileError(file);
+      await fsp.access(file, fsConstants.R_OK);
+    } catch (err) {
+      // Report the path the caller gave us, not the resolved one — that is
+      // what the user recognises in the log.
+      if (!ctx.onFileError(file, err)) throw err;
+      continue;
+    }
+    // Normalise once so the whole module downstream can assume absolute
+    // paths. The grouping and entry-name helpers resolve defensively too, so
+    // this is belt-and-braces rather than the single line holding containment
+    // up — but it keeps that assumption stated in one obvious place instead
+    // of depending on `path.relative` silently resolving both its arguments.
+    usable.push(path.resolve(file));
+  }
+  return usable;
+}
+
+export async function createBackup(
+  inputPaths: string[],
+  options: BackupOptions,
+  ctx: BackupIoContext,
+): Promise<BackupArtifactResult> {
+  throwIfAborted(ctx.signal);
+
+  // `resolveArtifactName` documents an absolute result but derives it from
+  // `destDir` — a relative `destDir` would silently yield a relative artifact
+  // path that later resolves against whatever cwd the caller happens to have
+  // (the service, the Electron main process and a test runner all differ).
+  // Resolve once, here, and use only the resolved value downstream.
+  const destDir = path.resolve(options.destDir);
+  await fsp.mkdir(destDir, { recursive: true });
+
+  const files = await collectReadableInputs(inputPaths, ctx);
+  if (files.length === 0) throw new BackupEmptyError(destDir);
+
+  const expanded = expandNameTemplate(options.nameTemplate, options.now);
+  const namePrefix = nameTemplatePrefix(options.nameTemplate);
+  const extension = extensionFor(options);
+
+  const target = await resolveArtifactName({
+    destDir,
+    expandedName: expanded,
+    extension,
+    existsOnDisk: fileExists,
+    existsInLedger: ctx.existsInLedger,
+  });
+
+  const groups = groupFilesByRoot(files, options.sourceRoots);
+  const kind: BackupKind = options.packed ? 'archive' : 'directory';
+
+  if (options.packed) {
+    await writePackedArtifact(target, groups, options, ctx, files.length);
+  } else {
+    await writeRunFolder(target, groups, ctx, files.length);
+  }
+
+  return { path: target, kind, namePrefix, size: await sizeOf(target, kind) };
+}
+
+/**
+ * Archive path: build inside `<target>.tmp/`, then move the finished archive
+ * to `target`. Never leave a partial archive at the artifact's real name.
+ *
+ * The staging directory (rather than a `<target>.tmp` FILE) is what makes the
+ * three formats share one code path: `packEntries` appends its own extension
+ * to the output name and cannot be told to write a `.tmp`-suffixed file, so
+ * it gets a private directory to write its natural name into. `.tmp` is still
+ * the suffix `sweepOrphanTempArtifacts` looks for.
+ *
+ * ABORT GRANULARITY: the signal is checked between groups, not inside them.
+ * One `7z` invocation per source group is a child process that cannot be
+ * interrupted from Node at a file boundary, and the zip / tar.gz path is a
+ * single `packEntries` call. Cancelling therefore stops the run before the
+ * next group is spawned; it does not tear down an archive already being
+ * written. No process is killed — a half-written archive inside the staging
+ * directory is simply discarded with it.
+ */
+async function writePackedArtifact(
+  target: string,
+  groups: Map<string, BackupSourceGroup>,
+  options: BackupOptions,
+  ctx: BackupIoContext,
+  total: number,
+): Promise<void> {
+  const tmpDir = `${target}.tmp`;
+  await fsp.rm(tmpDir, { recursive: true, force: true });
+  await fsp.mkdir(tmpDir, { recursive: true });
+  const staged = path.join(tmpDir, path.basename(target));
+
+  try {
+    if (options.format === '7z') {
+      const binary = findSevenZip();
+      if (!binary) throw new SevenZipNotFoundError();
+      let index = 0;
+      for (const [name, group] of groups) {
+        throwIfAborted(ctx.signal);
+        // Progress for a packed backup is per group: 7-Zip reports nothing
+        // back per file, so the whole group is announced before it is spawned.
+        for (const file of group.files) ctx.onFile?.(file, index++, total);
+        const plan = await planGroupForSevenZip(name, group, ctx);
+        try {
+          await appendGroupToArchive(binary, staged, {
+            cwd: plan.cwd,
+            relativePaths: plan.relativePaths,
+          });
+        } finally {
+          // The staging tree holds hardlinks, but leaving it behind would
+          // litter the user's source volume after every run.
+          if (plan.stagingDir) {
+            await fsp.rm(plan.stagingDir, { recursive: true, force: true });
+          }
+        }
+      }
+    } else {
+      // zip / tar.gz: ONE packEntries call for all groups. Calling it once per
+      // group would have each call overwrite the previous archive.
+      const entries: Array<{ absolutePath: string; entryName: string }> = [];
+      let index = 0;
+      for (const [name, group] of groups) {
+        throwIfAborted(ctx.signal);
+        for (const file of group.files) {
+          ctx.onFile?.(file, index++, total);
+          entries.push({
+            absolutePath: file,
+            entryName: path.posix.join(name, relativeEntry(group, file).split(path.sep).join('/')),
+          });
+        }
+      }
+      throwIfAborted(ctx.signal);
+      const extension = extensionFor(options);
+      const written = await packEntries(entries, {
+        format: options.format,
+        outputName: path.basename(target).slice(0, -extension.length),
+        destDir: tmpDir,
+      });
+      // `packEntries` picks the extension itself; if it ever picks a different
+      // one, move it onto the name we promised rather than failing the rename.
+      if (written !== staged) await fsp.rename(written, staged);
+    }
+    await fsp.rename(staged, target);
+  } finally {
+    // The ONLY place a failed packed artifact is deleted (see the header):
+    // on failure this discards whatever 7-Zip managed to write, on success it
+    // removes the now-empty staging directory. A cleanup error must not mask
+    // the real error — nor turn a finished backup into a reported failure —
+    // so it is left to `sweepOrphanTempArtifacts` on the next run.
+    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+interface SevenZipGroupPlan {
+  cwd: string;
+  relativePaths: string[];
+  /** Temporary hardlink tree to delete afterwards, or null when unused. */
+  stagingDir: string | null;
+}
+
+/**
+ * Work out the working directory and relative paths for one 7-Zip call.
+ *
+ * The common case needs no staging: with `cwd = dirname(root)` the entry
+ * names already read `<basename>/<rel>`. Staging is only needed when the
+ * folder name on disk is NOT the group name — a duplicate basename that was
+ * renamed to `data_2`, or the `_unzugeordnet` bucket whose files come from
+ * everywhere. 7-Zip has no rename switch, so the group is hardlinked into
+ * `<stage>/<groupName>/…` and archived from there.
+ */
+async function planGroupForSevenZip(
+  name: string,
+  group: BackupSourceGroup,
+  ctx: BackupIoContext,
+): Promise<SevenZipGroupPlan> {
+  const relatives = group.files.map((file) => relativeEntry(group, file));
+
+  if (group.root !== '' && path.basename(group.root) === name) {
+    return {
+      cwd: path.dirname(group.root),
+      relativePaths: relatives.map((rel) => path.join(name, rel)),
+      stagingDir: null,
+    };
+  }
+
+  const anchor = group.root !== '' ? path.dirname(group.root) : path.dirname(group.files[0] ?? '.');
+  const stagingDir = await makeStagingDir(anchor);
+  for (let i = 0; i < group.files.length; i++) {
+    const file = group.files[i];
+    const rel = relatives[i];
+    if (file === undefined || rel === undefined) continue;
+    const destination = path.join(stagingDir, name, rel);
+    await fsp.mkdir(path.dirname(destination), { recursive: true });
+    try {
+      await fsp.link(file, destination);
+    } catch {
+      // EXDEV / EPERM / EMLINK: no hardlink available here. Copying is not a
+      // per-file *error* — the file still reaches the archive — so it is not
+      // reported; only a failing copy is.
+      try {
+        await fsp.copyFile(file, destination);
+      } catch (copyErr) {
+        if (!ctx.onFileError(file, copyErr)) throw copyErr;
+      }
+    }
+  }
+  return {
+    cwd: stagingDir,
+    relativePaths: relatives.map((rel) => path.join(name, rel)),
+    stagingDir,
+  };
+}
+
+/**
+ * Staging tree next to the source, so hardlinks stay on the same filesystem.
+ * A read-only source volume falls back to the OS temp dir, where the links
+ * will degrade to copies.
+ */
+async function makeStagingDir(anchor: string): Promise<string> {
+  try {
+    return await fsp.mkdtemp(path.join(anchor, '.sv-stage-'));
+  } catch {
+    return await fsp.mkdtemp(path.join(os.tmpdir(), 'sv-stage-'));
+  }
+}
+
+/**
+ * Folder path: build the whole tree, remove it entirely if anything fails.
+ *
+ * ABORT GRANULARITY: here the signal really is honoured per file — the loop
+ * checks it before every copy, so cancelling a 10 000-file run folder stops
+ * within one file instead of running the plan to completion (STABILITY-H1).
+ */
+async function writeRunFolder(
+  target: string,
+  groups: Map<string, BackupSourceGroup>,
+  ctx: BackupIoContext,
+  total: number,
+): Promise<void> {
+  // Non-recursive on purpose: `resolveArtifactName` already proved the name is
+  // free, so an EEXIST here means something appeared in between and we must
+  // NOT write into it. It also stays outside the try — the cleanup below must
+  // never be able to delete a folder this run did not create.
+  await fsp.mkdir(target);
+  try {
+    let index = 0;
+    for (const [name, group] of groups) {
+      throwIfAborted(ctx.signal);
+      for (const file of group.files) {
+        throwIfAborted(ctx.signal);
+        ctx.onFile?.(file, index++, total);
+        try {
+          // One copyFiles call per file, not per group: a group-sized call
+          // aborts on its first bad file and would take the rest of the group
+          // with it. Per-file keeps the error tolerance the spec requires.
+          // The run folder is brand new, so COPYFILE_EXCL can only fire on a
+          // genuine bug — which is exactly when it should fire loudly.
+          await copyFiles(
+            [file],
+            path.join(target, name),
+            group.root === '' ? undefined : group.root,
+          );
+        } catch (err) {
+          if (!ctx.onFileError(file, err)) throw err;
+        }
+      }
+    }
+  } catch (err) {
+    // Unlike the packed path, a failing cleanup here is NOT swallowed. A
+    // leftover run folder carries the artifact's real name — nothing about it
+    // says "partial" the way a `.tmp` does — so a removal that fails must be
+    // loud even at the cost of masking `err`, which the run reports as a
+    // failure either way.
+    await fsp.rm(target, { recursive: true, force: true });
+    throw err;
+  }
+}
+
+/**
+ * Remove orphaned `.tmp` artifacts left by a crashed earlier run.
+ *
+ * Scoped to `namePrefix` so a sweep for one job can never touch another job's
+ * in-flight staging directory in a shared destination folder.
+ */
+export async function sweepOrphanTempArtifacts(destDir: string, namePrefix: string): Promise<void> {
+  // An empty prefix matches EVERY entry — a name template that starts with a
+  // date token produces one. Sweeping on that could delete another job's
+  // in-flight staging directory in a shared destination folder, so it does
+  // nothing instead: an orphan left behind costs disk, a wrong delete costs
+  // a running backup.
+  if (namePrefix === '') return;
+
+  const resolved = path.resolve(destDir);
+  let entries: string[];
+  try {
+    entries = await fsp.readdir(resolved);
+  } catch {
+    return; // destination does not exist yet — nothing to sweep
+  }
+  for (const entry of entries) {
+    if (entry.startsWith(namePrefix) && entry.endsWith('.tmp')) {
+      await fsp.rm(path.join(resolved, entry), { recursive: true, force: true });
+    }
+  }
+}

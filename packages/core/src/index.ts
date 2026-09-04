@@ -130,3 +130,22 @@ export type {
   RetentionDecision,
   RetentionGuards,
 } from './workflow/operations/retention.js';
+
+export {
+  createBackup,
+  groupFilesByRoot,
+  sweepOrphanTempArtifacts,
+  BackupAbortedError,
+  BackupEmptyError,
+  BackupSourceNotAFileError,
+} from './workflow/operations/backup.js';
+export type {
+  BackupOptions,
+  BackupIoContext,
+  BackupArtifactResult,
+  BackupKind,
+  BackupSourceGroup,
+} from './workflow/operations/backup.js';
+
+export { findSevenZip, SevenZipNotFoundError } from './workflow/operations/sevenzip.js';
+export type { SevenZipGroup, ArchiveEntry } from './workflow/operations/sevenzip.js';
