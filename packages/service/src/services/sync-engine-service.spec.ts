@@ -2,8 +2,8 @@
 // SyncVault — SyncEngineService Tests
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { mkdtempSync, rmdirSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type Database from 'better-sqlite3';
@@ -12,6 +12,28 @@ import { createTestServer } from '../test-helpers.js';
 import type { SyncEngineService } from './sync-engine-service.js';
 import type { Repositories } from '../server.js';
 import { RunStatus } from '@syncvault/core';
+
+// A stand-in for the Winston file logger. `getFileLogger()` hands back a fresh
+// silent logger whenever `initFileLogger` was never called, so spying on the
+// value it returns is useless — the module has to be intercepted instead.
+// `importOriginal` keeps `initFileLogger` real so nothing else in the graph
+// changes.
+const fileLoggerMock = vi.hoisted(() => ({
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  debug: vi.fn(),
+}));
+
+vi.mock('../logger.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../logger.js')>();
+  return {
+    ...actual,
+    // The four levels this service uses are all the mock needs to stand in
+    // for; the cast is what lets a 4-method double satisfy `winston.Logger`.
+    getFileLogger: () => fileLoggerMock as unknown as ReturnType<typeof actual.getFileLogger>,
+  };
+});
 
 describe('SyncEngineService', () => {
   let app: FastifyInstance;
@@ -841,6 +863,99 @@ describe('SyncEngineService', () => {
 
       const { existsSync } = await import('node:fs');
       expect(existsSync(join(dstDir, 'c.txt'))).toBe(false);
+    });
+  });
+  // ── Workflow step:log persistence (audit finding 4) ───────────────────────
+  //
+  // `step:log` is otherwise live-only. A scheduled overnight workflow has no
+  // WebSocket client attached, so without this the warnings that justify the
+  // Sicherung step types' "warn instead of fail" behaviour leave no trace at
+  // all. The level gate is the load-bearing part: `info` must NOT be
+  // persisted, or the per-file skip line floods the day's log file.
+  describe('workflow step:log persistence', () => {
+    let emptySrc: string;
+    let backupDest: string;
+
+    beforeEach(() => {
+      fileLoggerMock.info.mockClear();
+      fileLoggerMock.warn.mockClear();
+      fileLoggerMock.error.mockClear();
+      emptySrc = mkdtempSync(join(tmpdir(), 'syncvault-steplog-src-'));
+      backupDest = mkdtempSync(join(tmpdir(), 'syncvault-steplog-dest-'));
+    });
+
+    afterEach(() => {
+      rmSync(emptySrc, { recursive: true, force: true });
+      rmSync(backupDest, { recursive: true, force: true });
+    });
+
+    it('persists warn and error step logs with context, and never info', async () => {
+      const workflow = repos.workflows.create({
+        name: 'Step Log Workflow',
+        description: '',
+        steps: [
+          // Emits an `info` step log ("Scanning source directory: …").
+          {
+            id: 'source-1',
+            type: 'source',
+            config: { path: emptySrc },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+          // Empty source → the decision (b) `warn`.
+          {
+            id: 'backup-1',
+            type: 'backup',
+            config: { destDir: backupDest, nameTemplate: 'sich_%YYYY%MM%DD', packed: false },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+          // A legacy type the schema no longer accepts, written straight to
+          // the repository — the executor's default branch emits an `error`.
+          {
+            id: 'legacy-1',
+            type: 'encrypt',
+            config: {},
+            retryCount: 0,
+            retryDelayMs: 0,
+          } as never,
+        ],
+        edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+        triggers: [],
+        enabled: true,
+      });
+
+      const finished = new Promise<void>((resolve) => {
+        syncEngine.once('run:summary', () => resolve());
+      });
+      const runId = await syncEngine.runWorkflow(workflow.id);
+      await finished;
+
+      const warnCall = fileLoggerMock.warn.mock.calls.find(([message]) =>
+        String(message).includes('Found no files to back up'),
+      );
+      expect(warnCall).toBeDefined();
+      expect(warnCall?.[1]).toEqual({ workflowId: workflow.id, runId, stepId: 'backup-1' });
+
+      const errorCall = fileLoggerMock.error.mock.calls.find(([message]) =>
+        String(message).includes('Unknown step type'),
+      );
+      expect(errorCall).toBeDefined();
+      expect(errorCall?.[1]).toEqual({ workflowId: workflow.id, runId, stepId: 'legacy-1' });
+
+      // The level gate. Asserted across EVERY persistence level, not just
+      // `info`: the handler routes anything that passes the gate to `warn` or
+      // `error`, so checking only `fileLoggerMock.info` would still pass with
+      // the gate widened to let `info` events through — which is exactly the
+      // regression this assertion exists to catch.
+      const persisted = [
+        ...fileLoggerMock.info.mock.calls,
+        ...fileLoggerMock.warn.mock.calls,
+        ...fileLoggerMock.error.mock.calls,
+      ];
+      expect(
+        persisted.some(([message]) => String(message).includes('Scanning source directory')),
+      ).toBe(false);
     });
   });
 });

@@ -1099,6 +1099,65 @@ describe('backup + retention steps (Sicherung)', () => {
     db.close();
   });
 
+  it('reports skipped files as one warn summary and the per-file detail at info', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+
+    // Five unreadable files alongside the two readable ones from beforeEach.
+    for (let i = 1; i <= 5; i++) await writeFile(join(srcA, `skip-${i}.txt`), 'x');
+    const realAccess = fsp.access.bind(fsp);
+    vi.spyOn(fsp, 'access').mockImplementation(async (p, mode) => {
+      if (/skip-\d+\.txt$/.test(String(p))) {
+        throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      }
+      return realAccess(p, mode);
+    });
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: srcA }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: { destDir: dest, nameTemplate: 'sich_%YYYY%MM%DD', packed: false, format: '7z' },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+    });
+
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+    const result = await executor.execute(workflow, 'run-skipsummary');
+
+    expect(result.success).toBe(true);
+    const backupLogs = logs.filter((l) => l.stepId === 'backup-1');
+
+    // The per-file detail stays live-only: `info` is not persisted, so a
+    // source with a permissions regression cannot flood the day's log file.
+    // `Skipped <path>: <err>` — the summary below deliberately does not share
+    // this prefix, so the two are distinguishable in the log as well as here.
+    const perFile = backupLogs.filter((l) => l.message.startsWith('Skipped '));
+    expect(perFile).toHaveLength(5);
+    expect(perFile.every((l) => l.level === 'info')).toBe(true);
+
+    // Exactly ONE warn — the summary. This is the line that reaches disk, so
+    // its count must stay O(1) in the number of failing files.
+    const warns = backupLogs.filter((l) => l.level === 'warn');
+    expect(warns).toHaveLength(1);
+    expect(warns[0]?.message).toMatch(/5 file\(s\)/);
+    expect(warns[0]?.message).toMatch(/and 2 more/);
+
+    // The backup itself still happened, with the readable files in it.
+    const rows = ledger.listByWorkflow('wf1');
+    expect(rows).toHaveLength(1);
+    expect(existsSync(join(rows[0]!.path, 'srcA', 'one.txt'))).toBe(true);
+    db.close();
+  });
+
   // ── Decision (a): non-retryable failures are attempted exactly once ──────
 
   it('does not retry a backup step whose config is incomplete', async () => {

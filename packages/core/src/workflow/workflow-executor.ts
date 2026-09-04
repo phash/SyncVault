@@ -612,7 +612,14 @@ export class WorkflowExecutor extends EventEmitter {
               onFileError: (file, err) => {
                 // Per-file errors must not abort the whole job.
                 fileErrors.push(`${file}: ${String(err)}`);
-                this.emitStepLog(runId, step.id, `Skipped ${file}: ${String(err)}`, 'warn');
+                // `info`, deliberately: this fires once per failing file, and
+                // the service persists warn/error step logs to the daily log
+                // file. A source with a permissions regression would otherwise
+                // write one unbounded line per file into a log that rotates by
+                // day and not by size. The detail stays in the live stream,
+                // where a watching user sees every path; the ONE warn summary
+                // emitted after the backup is what reaches disk.
+                this.emitStepLog(runId, step.id, `Skipped ${file}: ${String(err)}`);
                 return true;
               },
               existsInLedger: (p) => Boolean(this.backupArtifacts?.findByPath(p)),
@@ -653,6 +660,21 @@ export class WorkflowExecutor extends EventEmitter {
             return [];
           }
           throw err;
+        }
+
+        // O(1) evidence that files were skipped, for an unattended run whose
+        // live log nobody was watching. Sampled rather than complete: the full
+        // list is in the `info` lines above, and this one has to stay a single
+        // bounded line whether three files failed or thirty thousand.
+        if (fileErrors.length > 0) {
+          const sample = fileErrors.slice(0, 3).join('; ');
+          const more = fileErrors.length > 3 ? ` (and ${fileErrors.length - 3} more)` : '';
+          this.emitStepLog(
+            runId,
+            step.id,
+            `${fileErrors.length} file(s) were skipped because they could not be read: ${sample}${more}`,
+            'warn',
+          );
         }
 
         if (this.backupArtifacts) {
