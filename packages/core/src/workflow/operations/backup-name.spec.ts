@@ -70,7 +70,7 @@ describe('assertValidNameTemplate', () => {
   );
 
   it('rejects a control character', () => {
-    expect(() => assertValidNameTemplate('backup')).toThrow(InvalidNameTemplateError);
+    expect(() => assertValidNameTemplate('backup\u0001')).toThrow(InvalidNameTemplateError);
   });
 
   it('rejects an empty or blank template', () => {
