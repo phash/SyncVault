@@ -69,6 +69,17 @@ win:
       arch:
         - x64
   icon: build/icon.ico
+  # 7-Zip standalone console, fetched by scripts/fetch-7zip.mjs (see the
+  # Sicherung design spec §7). Scoped to `win:` (not top-level) deliberately
+  # — a top-level `extraResources` entry is additive across every platform
+  # target in electron-builder (see app-builder-lib/out/fileMatcher.js
+  # getFileMatchers: the top-level config[name] patterns are always added,
+  # then the per-platform ones on top), so it would also land in the Linux
+  # AppImage/deb output. Linux/macOS fall back to `7z` on PATH instead.
+  extraResources:
+    - from: resources/7zip/win/
+      to: .
+      filter: ['**/*']
   # Require signature verification on every update install — a core
   # defense against a compromised update server.
   verifyUpdateCodeSignature: true

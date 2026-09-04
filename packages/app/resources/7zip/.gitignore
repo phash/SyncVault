@@ -1,0 +1,4 @@
+# Downloaded at build time by scripts/fetch-7zip.mjs, never committed.
+*
+!.gitignore
+!License.txt

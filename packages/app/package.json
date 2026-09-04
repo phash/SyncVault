@@ -22,7 +22,7 @@
     "dev:vite": "vite",
     "dev:electron": "cross-env NODE_ENV=development electron .",
     "generate-icons": "node scripts/generate-icons.mjs",
-    "predist": "node scripts/generate-icons.mjs && vite build && node scripts/copy-workspace-deps.mjs",
+    "predist": "node scripts/generate-icons.mjs && vite build && node scripts/copy-workspace-deps.mjs && node scripts/fetch-7zip.mjs",
     "dist": "electron-builder --config electron-builder.yml",
     "dist:nsis": "electron-builder --config electron-builder.yml --win nsis",
     "dist:portable": "electron-builder --config electron-builder.yml --win portable",
