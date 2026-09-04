@@ -150,6 +150,45 @@ Headline numbers:
 ### Open items
 
 - Issue #56: AI ChatBot comprehensive testing
+- **Workflow run history.** `runs` has no `workflow_id` column, so
+  workflow runs (including every Sicherung) leave no row and never
+  appear in the Dashboard or `GET /api/runs`. v0.9 works around this
+  with the ledger-backed backup history
+  (`GET /api/workflows/:id/backups`), which cannot show _failed_ runs.
+  A full fix is a table-rebuild migration in the V3/V4/V5 style plus
+  `RunRepository`, `run-routes`, Dashboard and Logs changes.
+  Side effects of the gap that are worth fixing together:
+  `SyncEngineService.runWorkflow` never enters the workflow id into
+  `runningJobs`, so nothing prevents two concurrent runs of the same
+  Sicherung racing for one artifact name; and
+  `17-backup-action.spec.ts` has to serialise its runs by listening
+  to `run:summary` on the WebSocket because no REST endpoint can say
+  whether a workflow run finished.
+- **`JobsPage.getRunProgress` returns the OLDEST run of a workflow,
+  not the newest.** It iterates the `useWorkflowProgress` map and
+  returns the first entry whose `workflowId` matches; the map is
+  keyed by runId in insertion order. Consequence: from the SECOND run
+  onwards a workflow card shows no "running" state, no live step
+  progress and no stop button — it keeps rendering the first run's
+  finished state. Visible on the Sicherung happy path (any repeat
+  run). Fix is to keep the last match rather than the first, plus a
+  `JobsPage` test that starts two runs.
+- **The simple builder's multi-source COPY workflow still cannot be
+  saved.** Same class as the `source` step `type` defect fixed in
+  v0.9: `simple-job-mapping.ts` emits a `copy` step config carrying
+  `conflictStrategy` / `deleteOrphans` / `filters` and a
+  `destination` step config carrying `type`, while `CopyConfigSchema`
+  and `DestinationConfigSchema` are `.strict()` and accept only
+  `destPath` / `path`. `POST /api/workflows` answers 400. Not fixed
+  alongside the Sicherung because the workflow `copy` step reads NONE
+  of those three keys: dropping them would turn a loud 400 into a
+  silent loss of the user's include/exclude filters. The real fix is
+  to compile the builder's filters into a `filter` step and the
+  conflict/orphan settings into something the executor honours —
+  a product decision, not a schema edit. Guarded against regression
+  only in the sense that `simple-job-mapping.spec.ts` now parses the
+  Sicherung output with the real `WorkflowStepSchema`; the copy path
+  is deliberately not asserted there.
 - **Orphaned `status=running` rows after abrupt service shutdown.**
   If the service process is killed mid-run (taskkill, crash, OOM,
   SIGKILL, also Electron `before-quit` timeout), the current Run

@@ -331,6 +331,54 @@ the user first. The re-enable commands are documented in
   shows a ghost active job and `GET /api/runs` returns non-
   terminating runs. When adding new terminal statuses or changing
   `RunStatus`, update the sweep SQL.
+- **A workflow step with several incoming edges runs ONCE, after all
+  of them resolve.** `WorkflowExecutor` counts each step's incoming
+  edges (`buildJoinState`) and `resolveOutgoingEdges` decrements that
+  counter synchronously, starting the step only when it reaches zero
+  with at least one satisfied edge. Do NOT go back to "start the
+  successor as soon as a predecessor finishes, de-duplicating against
+  steps that already finished": a Sicherung over two folders is
+  `source-1 → backup`, `source-2 → backup`, and under the old rule
+  BOTH sources started the `backup` step concurrently. The two runs
+  raced for one artifact name and the survivor had been handed only
+  the files of whichever source finished first — a GREEN run whose
+  archive was missing half the user's data. A step that settles with
+  no satisfied edge must still resolve its own outgoing edges, or the
+  subgraph below it waits forever. Regression guards:
+  `workflow-executor.spec.ts` `multi-predecessor join` describe block
+  and `17-backup-action.spec.ts` (both two-source cases).
+- **Retention only ever deletes ledger-recorded artifacts.** The
+  `retention` workflow step reads `backup_artifacts` and runs every
+  candidate past the five guards in
+  `core/src/workflow/operations/retention.ts` (row exists, path inside
+  the recorded `dest_dir`, basename matches the recorded `name_prefix`,
+  older than the newest `keepCount`, still present with the recorded
+  kind). Never replace this with a filename glob: a glob deletes a
+  stranger's file that happens to share the prefix. The ledger row is
+  removed only AFTER the deletion succeeded. Without a
+  `BackupArtifactRepository` the step deletes nothing and warns —
+  deleting without bookkeeping is the one failure mode a backup tool
+  must not have. Regression guards: `retention.spec.ts` (one test per
+  guard) and `17-backup-action.spec.ts` ("never touches a stranger
+  file").
+- **`retention` must never fail its step.** `WorkflowExecutor.execute`
+  computes success as `results.every(r => r.success)`, so a blocked
+  deletion would report a _successful backup_ as a failed run. Guard
+  violations and delete errors go out as `step:log` warnings/errors and
+  the step still returns success.
+- **No silent archive-format fallback.** `packFiles` rejects `'7z'`
+  outright (`PACK_FORMAT_UNSUPPORTED`) and `createBackup` throws
+  `SevenZipNotFoundError` when no binary is found. Before v0.9 a `.7z`
+  request silently produced a ZIP. Never restore a fallback to "fix"
+  a missing binary.
+- **Every workflow step `config` schema is `.strict()`.** An extra key
+  is not stripped — it is a 400 for the whole workflow. Any code that
+  BUILDS a step config (today: `simple-job-mapping.ts`) needs a test
+  that parses its output with the real `WorkflowStepSchema`, not a
+  shape assertion. A stray `type: 'local'` in the `source` step config
+  made every workflow the simple builder produced unsavable, and every
+  existing unit test was happy with it. Regression guard:
+  `simple-job-mapping.spec.ts` "passes the real service schema".
 
 ### Security — hard rules from the v0.1.9 audit
 

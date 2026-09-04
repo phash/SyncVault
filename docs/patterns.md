@@ -159,18 +159,20 @@ unrelated string.
 
 ## Adding or removing a workflow step type
 
-Touches 7 files. Missing any creates silent drift (UI offers a node
+Touches **8** files. Missing any creates silent drift (UI offers a node
 the API rejects, or legacy DB rows no longer save). Checklist from
-the B4 removal of `compare`/`encrypt`/`version-backup`/`email`:
+the B4 removal of `compare`/`encrypt`/`version-backup`/`email`, plus
+the v0.9 Sicherung addition of `backup`/`retention`:
 
 1. `packages/core/src/workflow/workflow-types.ts` — `WorkflowStepType` union
 2. `packages/core/src/models/workflow-schemas.ts` — Zod discriminated union
 3. `packages/core/src/workflow/workflow-executor.ts` — `switch` case
-4. `packages/app/src/renderer/pipeline/types.ts` — `ActionType` union
-5. `packages/app/src/renderer/pipeline/node-registry.ts` — `NodeDefinition`
-6. `packages/app/src/renderer/pipeline/compiler.ts` — `mapNodeTypeToStepType`
+4. `packages/service/src/routes/workflow-routes.ts` — `legacyStepTypesIn()`
+5. `packages/app/src/renderer/pipeline/types.ts` — `ActionType` union
+6. `packages/app/src/renderer/pipeline/node-registry.ts` — `NodeDefinition`
+7. `packages/app/src/renderer/pipeline/compiler.ts` — `mapNodeTypeToStepType`
    - any template-emitter code that adds nodes of that type
-7. `packages/app/src/renderer/pipeline/templates.ts` — any template that uses it
+8. `packages/app/src/renderer/pipeline/templates.ts` — any template that uses it
 
 Plus: all 5 locale JSON files if the node has labels. For REMOVALS,
 `GET /api/workflows` annotates responses with `legacyStepTypes[]`
@@ -179,3 +181,44 @@ workflows that still carry the removed type — the banner is in
 `PipelineEditorPage.tsx`, keyed by `pipeline.legacyStepsWarning`.
 The `workflow-executor.ts` default branch emits an error-level
 `step:log` for legacy types (loud failure beats silent pass-through).
+
+### The two traps in that list
+
+**Entry 4 was missing, and it cost a user-visible defect.**
+`legacyStepTypesIn()` used to keep its own hand-written copy of the
+valid step types. That copy went stale the moment the union grew:
+`backup` and `retention` were reported as removed types, so every
+working Sicherung greeted its owner with "this pipeline contains
+removed steps" on the feature's own happy path. It now DERIVES the
+set from `VALID_WORKFLOW_STEP_TYPES`, which is itself derived from
+`WorkflowStepSchema.options`. Do not re-introduce a second list —
+same lesson as `SENSITIVE_KEYS` in CLAUDE.md.
+
+**Entries 1 and 2 are still two hand-maintained lists, and getting
+only one of them wrong fails SILENTLY.** `WorkflowStepType` (the TS
+union) and the Zod discriminated union are separate declarations.
+Add a type to entry 1 only and everything compiles, the executor
+branch type-checks, the UI offers the node — and `POST /api/workflows`
+answers 400 for every workflow containing it, because Zod never
+learned the literal. There is no compile error anywhere to tell you.
+Until they are unified, adding a step type means editing both and
+proving it with a `WorkflowStepSchema.safeParse` test, not with a
+shape assertion.
+
+**Every step config schema is `.strict()`.** An extra key is not
+stripped, it is a 400 for the entire workflow. `simple-job-mapping.ts`
+put a `type: 'local'` into its `source` step config and made every
+workflow the simple builder produced unsavable — for months, because
+every unit test asserted on the payload's SHAPE and none ever fed it
+to the schema the service validates with. Any code that BUILDS a step
+config needs a test that parses its output with `WorkflowStepSchema`.
+
+## Adding a backup artifact kind
+
+`backup` writes exactly one artifact and records it in `backup_artifacts`;
+`retention` prunes from that ledger. A new artifact kind (say an encrypted
+container) touches: the `kind` CHECK constraint in the V9 migration, the
+narrowing in `rowToArtifact`, `extensionFor()` and the writer branch in
+`backup.ts`, the `existsOnDisk` guard in the executor's `retention` case,
+and a real-sync e2e case. Ship the migration and the writer together — a
+`kind` the guard cannot stat is a row that never prunes.
