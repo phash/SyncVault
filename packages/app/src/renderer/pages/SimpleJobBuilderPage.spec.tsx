@@ -10,10 +10,16 @@ import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
 import { NavigationProvider, useNavigation } from '../context/NavigationContext.js';
 import { SimpleJobBuilderPage } from './SimpleJobBuilderPage.js';
+import { buildJobPayload, defaultSimpleForm } from './simple-job-mapping.js';
 
 function NavigationSpy() {
-  const { currentPage } = useNavigation();
-  return <div data-testid="current-page">{currentPage}</div>;
+  const { currentPage, params } = useNavigation();
+  return (
+    <>
+      <div data-testid="current-page">{currentPage}</div>
+      <div data-testid="current-params">{JSON.stringify(params)}</div>
+    </>
+  );
 }
 
 function Wrapper({ children }: { children: ReactNode }) {
@@ -25,6 +31,22 @@ function Wrapper({ children }: { children: ReactNode }) {
       </NavigationProvider>
     </I18nextProvider>
   );
+}
+
+/** Same providers as `Wrapper`, but with route params pre-seeded (e.g. `{ workflowId: 'wf-1' }`). */
+function wrapperWithParams(
+  initialParams: Record<string, string>,
+): ({ children }: { children: ReactNode }) => React.JSX.Element {
+  return function ParamWrapper({ children }: { children: ReactNode }) {
+    return (
+      <I18nextProvider i18n={i18n}>
+        <NavigationProvider initialPage="job-editor" initialParams={initialParams}>
+          {children}
+          <NavigationSpy />
+        </NavigationProvider>
+      </I18nextProvider>
+    );
+  };
 }
 
 /** Last JSON body POSTed to a URL matching `urlPart`. */
@@ -44,6 +66,108 @@ async function gotoForm(user: ReturnType<typeof userEvent.setup>, tpl = 'custom'
 /** Render the builder inside the standard providers wrapper. */
 function renderBuilder(): ReturnType<typeof render> {
   return render(<SimpleJobBuilderPage />, { wrapper: Wrapper });
+}
+
+/** Render the builder with route params pre-seeded (editing an existing job/workflow). */
+function renderBuilderWithParams(params: Record<string, string>): ReturnType<typeof render> {
+  return render(<SimpleJobBuilderPage />, { wrapper: wrapperWithParams(params) });
+}
+
+/**
+ * A fetch mock dispatched by `"METHOD url-substring"` → JSON response body.
+ * Falls back to a 404 for anything unmatched, so an unexpected extra call
+ * fails loudly instead of silently returning stale data.
+ */
+function fetchRouter(routes: Record<string, unknown>): ReturnType<typeof vi.fn> {
+  return vi.fn((url: unknown, init?: RequestInit) => {
+    const method = init?.method ?? 'GET';
+    const key = Object.keys(routes).find(
+      (k) => k.startsWith(`${method} `) && String(url).includes(k.slice(method.length + 1)),
+    );
+    const body = key ? routes[key] : { error: `unhandled ${method} ${String(url)}` };
+    return Promise.resolve({
+      ok: Boolean(key),
+      status: key ? 200 : 404,
+      json: () => Promise.resolve(body),
+      text: () => Promise.resolve(JSON.stringify(body)),
+    });
+  });
+}
+
+/** A `backup`+`retention` Workflow shape, as `buildJobPayload` would produce and the server
+ * would store it — the fixture the round-trip tests read back through `fetchWorkflow`. */
+function backupWorkflowFixture(id: string): Record<string, unknown> {
+  const built = buildJobPayload({
+    ...defaultSimpleForm(),
+    name: 'meinesicherung',
+    sources: ['C:\\a'],
+    destination: 'D:\\Sicherungen',
+    mode: 'backup',
+    when: 'schedule',
+    cron: '0 3 * * *',
+    packed: true,
+    packFormat: 'zip',
+    nameTemplate: 'meinesicherung_%YYYY%MM%DD',
+    keepCount: 5,
+  });
+  if (built.kind !== 'workflow') throw new Error('expected a workflow payload');
+  return { id, createdAt: 0, updatedAt: 0, ...built.payload };
+}
+
+/** A workflow shape `workflowToSimpleForm` cannot represent: source(s) → copy → destination,
+ * no `backup`/`pack` step — the same shape a multi-source "copy" job compiles to. */
+function unrepresentableWorkflowFixture(id: string): Record<string, unknown> {
+  const built = buildJobPayload({
+    ...defaultSimpleForm(),
+    name: 'multi-copy',
+    sources: ['C:\\a', 'C:\\b'],
+    destination: 'D:\\out',
+    mode: 'copy',
+    when: 'manual',
+  });
+  if (built.kind !== 'workflow') throw new Error('expected a workflow payload');
+  return { id, createdAt: 0, updatedAt: 0, ...built.payload };
+}
+
+/** A legacy pre-v0.9 zip-mode workflow (`pack` step) carrying a format the current three-member
+ * union can't hold — the shape `workflowToSimpleForm`'s legacy branch reads back. */
+function legacyPackWorkflowFixture(id: string, format: string): Record<string, unknown> {
+  return {
+    id,
+    name: 'alt',
+    description: '',
+    enabled: true,
+    createdAt: 0,
+    updatedAt: 0,
+    triggers: [{ type: 'schedule', cron: '0 2 * * *' }],
+    steps: [
+      {
+        id: 'source-1',
+        type: 'source',
+        config: { type: 'local', path: 'C:\\a' },
+        retryCount: 0,
+        retryDelayMs: 5000,
+      },
+      {
+        id: 'pack-1',
+        type: 'pack',
+        config: { format, outputName: 'alt.zip' },
+        retryCount: 3,
+        retryDelayMs: 5000,
+      },
+      {
+        id: 'dest-1',
+        type: 'destination',
+        config: { type: 'local', path: 'D:\\alt' },
+        retryCount: 0,
+        retryDelayMs: 5000,
+      },
+    ],
+    edges: [
+      { id: 'e1', from: 'source-1', to: 'pack-1', condition: 'always' },
+      { id: 'e2', from: 'pack-1', to: 'dest-1', condition: 'always' },
+    ],
+  };
 }
 
 describe('SimpleJobBuilderPage', () => {
@@ -219,5 +343,106 @@ describe('Sicherung mode fields', () => {
     for (const id of ['simple-backup-format', 'simple-name-template', 'simple-keep-count']) {
       expect(screen.getByTestId(id)).toHaveAccessibleName();
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Editing an existing Sicherung (workflow-backed) job — the round-trip this
+// builder's whole promise depends on: a job created here must be editable
+// here again, not only in the advanced pipeline editor.
+// ---------------------------------------------------------------------------
+describe('Editing an existing Sicherung workflow', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('reopening a stored Sicherung populates every field: sources, destination, format, name template, keep count, schedule', async () => {
+    const fetchMock = fetchRouter({
+      'GET /api/workflows/wf-1': backupWorkflowFixture('wf-1'),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderBuilderWithParams({ workflowId: 'wf-1' });
+
+    expect(await screen.findByTestId('simple-source-0')).toHaveValue('C:\\a');
+    expect(screen.getByTestId('simple-destination')).toHaveValue('D:\\Sicherungen');
+    expect(screen.getByTestId('simple-mode-backup')).toBeChecked();
+    expect(screen.getByTestId('simple-backup-format')).toHaveValue('zip');
+    expect(screen.getByTestId('simple-name-template')).toHaveValue('meinesicherung_%YYYY%MM%DD');
+    expect(screen.getByTestId('simple-keep-count')).toHaveValue(5);
+    expect(screen.getByTestId('simple-when-schedule')).toBeChecked();
+  });
+
+  it('saving a reopened Sicherung updates it (PATCH), not a second workflow (POST)', async () => {
+    const fetchMock = fetchRouter({
+      'GET /api/workflows/wf-1': backupWorkflowFixture('wf-1'),
+      'PATCH /api/workflows/wf-1': { id: 'wf-1' },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilderWithParams({ workflowId: 'wf-1' });
+
+    await screen.findByTestId('simple-source-0');
+    await user.clear(screen.getByTestId('simple-keep-count'));
+    await user.type(screen.getByTestId('simple-keep-count'), '9');
+    await user.click(screen.getByTestId('simple-save'));
+
+    await waitFor(() => {
+      const patchCalls = fetchMock.mock.calls.filter(
+        (c) => String(c[0]).includes('/api/workflows/wf-1') && c[1]?.method === 'PATCH',
+      );
+      expect(patchCalls.length).toBeGreaterThan(0);
+      const body = JSON.parse(String(patchCalls[patchCalls.length - 1]?.[1]?.body)) as {
+        steps: Array<{ id: string; config: Record<string, unknown> }>;
+      };
+      const retention = body.steps.find((s) => s.id === 'retention-1');
+      expect(retention?.config['keepCount']).toBe(9);
+    });
+    const postToWorkflows = fetchMock.mock.calls.some(
+      (c) => String(c[0]).endsWith('/api/workflows') && c[1]?.method === 'POST',
+    );
+    expect(postToWorkflows).toBe(false);
+    expect(screen.getByTestId('current-page')).toHaveTextContent('jobs');
+  });
+
+  it('falls back to the advanced editor for a workflow the simple form cannot represent', async () => {
+    const fetchMock = fetchRouter({
+      'GET /api/workflows/wf-2': unrepresentableWorkflowFixture('wf-2'),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilderWithParams({ workflowId: 'wf-2' });
+
+    expect(await screen.findByText(/erweiterte Konfiguration/)).toBeInTheDocument();
+    expect(screen.queryByTestId('simple-name')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Erweiterten Editor/i }));
+
+    // The hand-off must carry the workflow id along — otherwise the
+    // advanced editor would open blank instead of showing this workflow.
+    const params = JSON.parse(screen.getByTestId('current-params').textContent ?? '{}') as Record<
+      string,
+      string
+    >;
+    expect(params['workflowId']).toBe('wf-2');
+    expect(params['advanced']).toBe('1');
+  });
+
+  it('shows a legacy pack format as a disabled option with an explanatory hint, and blocks saving until a current format is chosen', async () => {
+    const fetchMock = fetchRouter({
+      'GET /api/workflows/wf-3': legacyPackWorkflowFixture('wf-3', 'tar.bz2'),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilderWithParams({ workflowId: 'wf-3' });
+
+    const select = await screen.findByTestId('simple-backup-format');
+    expect(select).toHaveValue('tarbz2');
+    expect(screen.getByText('tar.bz2', { exact: false })).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('simple-save'));
+    expect(screen.getByTestId('simple-error-packFormat')).toBeInTheDocument();
   });
 });

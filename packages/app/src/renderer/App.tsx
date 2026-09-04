@@ -55,10 +55,14 @@ function resolveDeepLink(
 export function App(): React.JSX.Element {
   const { currentPage, navigate, params } = useNavigation();
 
-  // The simple "sentence" builder is the default for creating/editing jobs.
-  // The node-based pipeline editor is reserved for inherently advanced cases:
-  // existing workflows, or an explicit opt-in via the `advanced` param.
-  const useAdvancedEditor = Boolean(params['workflowId']) || params['advanced'] === '1';
+  // The simple "sentence" builder is the default for creating/editing jobs —
+  // including workflow-backed Sicherung jobs: SimpleJobBuilderPage loads a
+  // `workflowId` itself (via `workflowToSimpleForm`) and hands off to the
+  // advanced editor on its own when a workflow's shape can't be represented
+  // in the simple form. The node-based pipeline editor is reached either
+  // through that hand-off or via the explicit `advanced` opt-in param —
+  // never automatically just because the id happens to be a workflow's.
+  const useAdvancedEditor = params['advanced'] === '1';
 
   // FUNC-S-57: listen for deep-link navigation pushed from the main process.
   useEffect(() => {

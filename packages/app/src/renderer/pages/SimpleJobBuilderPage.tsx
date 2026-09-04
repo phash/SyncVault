@@ -14,7 +14,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ConflictStrategy } from '@syncvault/core';
-import type { Job } from '@syncvault/core';
+import type { Job, Workflow } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { SchedulePicker } from '../components/SchedulePicker.js';
@@ -24,6 +24,7 @@ import {
   jobToSimpleForm,
   previewBackupPath,
   validateSimpleForm,
+  workflowToSimpleForm,
   SIMPLE_TEMPLATES,
   type SimpleJobForm,
   type SimpleMode,
@@ -98,7 +99,8 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   const api = useServiceApi();
   const { navigate, params } = useNavigation();
   const jobId = params['jobId'];
-  const isEditing = Boolean(jobId);
+  const workflowId = params['workflowId'];
+  const isEditing = Boolean(jobId) || Boolean(workflowId);
 
   const [step, setStep] = useState<'template' | 'form'>(isEditing ? 'form' : 'template');
   const [form, setForm] = useState<SimpleJobForm>(() => applyTemplate('custom'));
@@ -115,20 +117,34 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   // before the user has touched anything.
   const [templateTouched, setTemplateTouched] = useState(isEditing);
 
-  // -- Load existing job for editing ----------------------------------------
+  // -- Load existing job/workflow for editing --------------------------------
+  // A Sicherung is always saved as a Workflow (buildJobPayload's mode==='backup'
+  // branch), so `workflowId` — not just `jobId` — must be able to load back
+  // into this same form. `workflowToSimpleForm` returning null means the
+  // stored workflow's shape genuinely can't be represented here (a
+  // multi-node pipeline, say) — that's the `legacy` hand-off to the advanced
+  // editor, the same mechanism `jobToSimpleForm` already uses for a Job this
+  // form can't represent (e.g. a non-local adapter).
   useEffect(() => {
-    if (!jobId) return;
+    if (!jobId && !workflowId) return;
     let cancelled = false;
-    api
-      .fetchJob(jobId)
-      .then((job: Job) => {
+    // The `workflowId` branch is only ever reached when `jobId` is falsy and
+    // the guard above already required one of the two to be set — so
+    // `workflowId` is real here without needing a cast, just a second
+    // (structurally dead, but type-narrowing) fallback.
+    const loaded: Promise<SimpleJobForm | null> = jobId
+      ? api.fetchJob(jobId).then((job: Job) => jobToSimpleForm(job))
+      : workflowId
+        ? api.fetchWorkflow(workflowId).then((wf: Workflow) => workflowToSimpleForm(wf))
+        : Promise.resolve(null);
+    loaded
+      .then((f) => {
         if (cancelled) return;
-        const f = jobToSimpleForm(job);
         if (f) setForm(f.sources.length > 0 ? f : { ...f, sources: [''] });
         else setLegacy(true);
       })
       .catch(() => {
-        /* job not found / service down — keep empty form */
+        /* job/workflow not found / service down — keep empty form */
       })
       .finally(() => {
         if (!cancelled) setIsLoading(false);
@@ -136,7 +152,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     return (): void => {
       cancelled = true;
     };
-  }, [jobId, api]);
+  }, [jobId, workflowId, api]);
 
   // -- Sicherung: pre-fill the name template from the job name -------------
   // Runs until the user edits the template themselves (`templateTouched`),
@@ -195,11 +211,25 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     setSaveError(null);
     try {
       const result = buildJobPayload(form);
+      // Same entity kind as what we loaded → a straight update, never a
+      // second create. Different kind (the mode/source-count change moved
+      // the job across the Job/Workflow line while editing) → create the
+      // new entity first, then remove the stale one — never the reverse
+      // order, so a failed create never loses the original.
       if (result.kind === 'job') {
-        if (isEditing && jobId) await api.updateJob(jobId, result.payload);
-        else await api.createJob(result.payload);
+        if (jobId) {
+          await api.updateJob(jobId, result.payload);
+        } else {
+          await api.createJob(result.payload);
+          if (workflowId) await api.deleteWorkflow(workflowId);
+        }
       } else {
-        await api.createWorkflow(result.payload);
+        if (workflowId) {
+          await api.updateWorkflow(workflowId, result.payload);
+        } else {
+          await api.createWorkflow(result.payload);
+          if (jobId) await api.deleteJob(jobId);
+        }
       }
       navigate('jobs');
     } catch {
@@ -207,14 +237,19 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     } finally {
       setIsSaving(false);
     }
-  }, [form, isEditing, jobId, api, navigate]);
+  }, [form, jobId, workflowId, api, navigate]);
 
   const handleCancel = useCallback(() => navigate('jobs'), [navigate]);
 
   const openAdvanced = useCallback(() => {
     if (isDirty && !window.confirm(t('simpleJob.advancedEditorConfirm'))) return;
-    navigate('job-editor', jobId ? { jobId, advanced: '1' } : { advanced: '1' });
-  }, [isDirty, t, navigate, jobId]);
+    // Carry whichever id we were editing along so the advanced editor opens
+    // showing this same job/workflow instead of a blank one.
+    const idParam: Record<string, string> = {};
+    if (jobId) idParam['jobId'] = jobId;
+    else if (workflowId) idParam['workflowId'] = workflowId;
+    navigate('job-editor', { ...idParam, advanced: '1' });
+  }, [isDirty, t, navigate, jobId, workflowId]);
 
   const browseSource = useCallback(
     async (idx: number) => {

@@ -145,10 +145,32 @@ describe('App', () => {
     });
   });
 
-  it('renders the Pipeline editor for a workflowId', async () => {
+  // A Sicherung is stored as a workflow, and this builder is meant to be
+  // able to reopen its own jobs — so a bare `workflowId` must no longer
+  // force the advanced editor. SimpleJobBuilderPage loads the workflow
+  // itself and hands off to the advanced editor only if the shape can't be
+  // represented (see its own `legacy` tests for the representable case).
+  it('renders the SimpleJobBuilder for a workflowId, not the advanced editor directly', async () => {
     render(
       <Wrapper>
         <NavigationProvider initialPage="job-editor" initialParams={{ workflowId: 'w1' }}>
+          <App />
+        </NavigationProvider>
+      </Wrapper>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('simple-job-builder')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('pipeline-editor')).not.toBeInTheDocument();
+  });
+
+  it('still reaches the Pipeline editor for a workflowId when advanced=1 is explicit', async () => {
+    render(
+      <Wrapper>
+        <NavigationProvider
+          initialPage="job-editor"
+          initialParams={{ workflowId: 'w1', advanced: '1' }}
+        >
           <App />
         </NavigationProvider>
       </Wrapper>,
