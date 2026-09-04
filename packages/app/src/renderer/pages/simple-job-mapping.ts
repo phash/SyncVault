@@ -125,9 +125,22 @@ function cleanSourcesOf(f: SimpleJobForm): string[] {
   return f.sources.map((s) => s.trim()).filter(Boolean);
 }
 
-/** Build a `source` workflow step for a local path. */
+/**
+ * Build a `source` workflow step for a local path.
+ *
+ * NO `type: 'local'` in the config. `SourceConfigSchema` in
+ * `core/src/models/workflow-schemas.ts` is `.strict()` and accepts only
+ * `path` / `localPath`, so an extra key is not stripped — the whole POST
+ * comes back 400 `Unrecognized key: "type"`. This step builder feeds every
+ * workflow the simple builder can produce (a multi-source copy AND every
+ * Sicherung), so the stray key meant none of them could be saved at all.
+ * The decompiler reads `config.type` with a `'local'` fallback
+ * (`pipeline/compiler.ts` → `mapStepTypeToNodeType`), so omitting it
+ * round-trips unchanged. Guarded by the schema round-trip test in
+ * `simple-job-mapping.spec.ts`.
+ */
 function sourceStep(id: string, path: string): CreateWorkflowPayload['steps'][number] {
-  return { id, type: 'source', config: { type: 'local', path }, retryCount: 0, retryDelayMs: 5000 };
+  return { id, type: 'source', config: { path }, retryCount: 0, retryDelayMs: 5000 };
 }
 
 const EXTENSION: Record<SimpleJobForm['packFormat'], string> = {

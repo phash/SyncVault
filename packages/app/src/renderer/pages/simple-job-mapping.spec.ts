@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from 'vitest';
-import { JobType, TriggerType, ConflictStrategy } from '@syncvault/core';
+import { JobType, TriggerType, ConflictStrategy, WorkflowStepSchema } from '@syncvault/core';
 import type { Job, Workflow } from '@syncvault/core';
 import {
   buildJobPayload,
@@ -475,5 +475,65 @@ describe('workflowToSimpleForm', () => {
     expect(back?.packFormat).toBe('zip');
     expect(back?.keepCount).toBe(0);
     expect(back?.nameTemplate).toBe('alt');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Schema round-trip
+// ---------------------------------------------------------------------------
+// Every other test in this file asserts on the SHAPE of the payload the
+// builder produces. Not one of them ever fed that payload to the schema the
+// service actually validates with — and that gap hid a defect that made the
+// Sicherung unsavable: the `source` step carried `config.type = 'local'`,
+// `SourceConfigSchema` is `.strict()`, and `POST /api/workflows` answered
+// every single save with 400 `Unrecognized key: "type"`. It was the real-sync
+// e2e (`17-backup-action.spec.ts`) that finally surfaced it.
+//
+// So: parse the produced steps with the real `WorkflowStepSchema`. A shape
+// assertion cannot replace this, because the failure mode is an extra key
+// that every shape assertion is happy to ignore.
+//
+// Scope note: only the Sicherung (`mode: 'backup'`) workflow is asserted
+// here. The multi-source COPY workflow has the same class of defect in its
+// `copy` and `destination` step configs and is still rejected — fixing it
+// means deciding where the builder's include/exclude filters go, since the
+// workflow `copy` step reads none of them. Tracked in
+// `planung/status-and-backlog.md`.
+describe('buildJobPayload — the Sicherung workflow passes the real service schema', () => {
+  const cases: Array<[string, Partial<SimpleJobForm>]> = [
+    ['one source, packed 7z', { sources: ['C:\\a'] }],
+    ['two sources, packed 7z', { sources: ['C:\\a', 'C:\\b'] }],
+    ['unpacked run folder', { sources: ['C:\\a'], packed: false }],
+    ['zip with unlimited retention', { sources: ['C:\\a'], packFormat: 'zip', keepCount: 0 }],
+    ['tar.gz with a date template', { sources: ['C:\\a'], packFormat: 'tar.gz' }],
+  ];
+
+  for (const [label, over] of cases) {
+    it(`accepts every step of: ${label}`, () => {
+      const built = buildJobPayload(
+        form({ mode: 'backup', nameTemplate: 'meinesicherung_%YYYY%MM%DD', ...over }),
+      );
+      expect(built.kind).toBe('workflow');
+      if (built.kind !== 'workflow') return;
+
+      for (const step of built.payload.steps) {
+        const parsed = WorkflowStepSchema.safeParse(step);
+        expect(
+          parsed.success,
+          `step "${step.id}" (${step.type}) rejected: ${
+            parsed.success ? '' : JSON.stringify(parsed.error.issues)
+          }`,
+        ).toBe(true);
+      }
+    });
+  }
+
+  it('emits no location `type` key on the source step config', () => {
+    const built = buildJobPayload(form({ mode: 'backup', sources: ['C:\\a', 'C:\\b'] }));
+    expect(built.kind).toBe('workflow');
+    if (built.kind !== 'workflow') return;
+    for (const step of built.payload.steps.filter((s) => s.type === 'source')) {
+      expect(Object.keys(step.config)).toEqual(['path']);
+    }
   });
 });
