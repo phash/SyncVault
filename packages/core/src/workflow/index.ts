@@ -25,4 +25,5 @@ export { copyFiles } from './operations/copy.js';
 export { moveFiles } from './operations/move.js';
 export { deleteFilesConditionally } from './operations/delete-condition.js';
 export type { DeleteConditionOptions } from './operations/delete-condition.js';
-export { packFiles } from './operations/pack.js';
+export { packFiles, packEntries } from './operations/pack.js';
+export type { PackEntry, PackOptions } from './operations/pack.js';

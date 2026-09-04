@@ -2,7 +2,8 @@
 // SyncVault — Workflow Pack Operation
 // ---------------------------------------------------------------------------
 // Creates compressed archives. Supports zip, tar.gz, tar.bz2 (Brotli).
-// 7z format falls back to zip (requires optional external tooling).
+// 7z is NOT produced here — it needs the external 7-Zip binary and lives in
+// `sevenzip.ts` / `createBackup`. A 7z request is rejected, never substituted.
 //
 // FUNC-M-07: the `tar.bz2` format selector actually runs the Brotli codec,
 // so the written file is named `.tar.br` (a bzip2 decompressor would choke on
@@ -57,48 +58,101 @@ export interface PackOptions {
   destDir: string;
 }
 
+/** A file plus the name it should carry inside the archive. */
+export interface PackEntry {
+  absolutePath: string;
+  /** Forward-slash path inside the archive, e.g. `a/sub/file.txt`. */
+  entryName: string;
+}
+
+/**
+ * Pack an explicit list of (file, entry-name) pairs.
+ *
+ * `packFiles` is the convenience wrapper that derives entry names from one
+ * `sourceRoot`. A Sicherung has several roots and needs the group level in
+ * the entry names, so it calls this directly.
+ */
+export async function packEntries(entries: PackEntry[], options: PackOptions): Promise<string> {
+  // A '7z' request reaching this module is a caller bug: 7z needs the external
+  // binary driven by `sevenzip.ts`. Silently writing a ZIP under a .7z name was
+  // the pre-v0.9 behaviour and is exactly the "silent misbehaviour" the
+  // stability rules forbid — reject before creating anything on disk.
+  if (options.format === '7z') {
+    throw new SyncVaultError(
+      'packEntries cannot produce 7z archives — use createBackup() instead',
+      'PACK_FORMAT_UNSUPPORTED',
+      { format: options.format },
+    );
+  }
+
+  await fsp.mkdir(options.destDir, { recursive: true });
+
+  if (options.format === 'zip') {
+    return createZipFromEntries(entries, options.outputName, options.destDir);
+  }
+
+  // tar.gz or tar.bz2 (the latter actually runs Brotli — see FUNC-M-07).
+  const compress = options.format === 'tar.gz' ? zlib.createGzip() : zlib.createBrotliCompress();
+  return createTarFromEntries(entries, options, compress);
+}
+
 /**
  * Pack all `sourcePaths` into a single archive file.
  * Returns the path of the created archive.
+ *
+ * Entry names come from `sourceRoot` (or the basename when it is omitted);
+ * `packEntries` is the entry point for callers that need to choose them.
  */
 export async function packFiles(
   sourcePaths: string[],
   options: PackOptions,
   sourceRoot?: string,
 ): Promise<string> {
-  await fsp.mkdir(options.destDir, { recursive: true });
-
-  const format: PackFormat = options.format === '7z' ? 'zip' : options.format;
-
-  if (format === 'zip') {
-    return createZip(sourcePaths, options.outputName, options.destDir, sourceRoot);
+  // Same rejection as `packEntries`, but naming the function the caller
+  // actually called — a `packEntries` message would send them hunting for a
+  // call site that does not exist.
+  if (options.format === '7z') {
+    throw new SyncVaultError(
+      'packFiles cannot produce 7z archives — use createBackup() instead',
+      'PACK_FORMAT_UNSUPPORTED',
+      { format: options.format },
+    );
   }
 
-  // tar.gz or tar.bz2 (the latter actually runs Brotli — see FUNC-M-07).
-  const compress = format === 'tar.gz' ? zlib.createGzip() : zlib.createBrotliCompress();
+  const entries: PackEntry[] = sourcePaths.map((absolutePath) => ({
+    absolutePath,
+    entryName: (sourceRoot
+      ? path.relative(sourceRoot, absolutePath)
+      : path.basename(absolutePath)
+    ).replace(/\\/g, '/'),
+  }));
+  return packEntries(entries, options);
+}
+
+// ── Minimal TAR writer ─────────────────────────────────────────────────────
+
+async function createTarFromEntries(
+  entries: PackEntry[],
+  options: PackOptions,
+  compress: zlib.Gzip | zlib.BrotliCompress,
+): Promise<string> {
   // FUNC-M-07a: name the Brotli output `.tar.br`, not `.tar.bz2`. The bytes are
   // Brotli; labelling them bzip2 produces an archive no bzip2 tool can open.
-  const ext = format === 'tar.gz' ? '.tar.gz' : '.tar.br';
+  const ext = options.format === 'tar.gz' ? '.tar.gz' : '.tar.br';
   const archivePath = path.join(options.destDir, `${options.outputName}${ext}`);
   const outStream = fs.createWriteStream(archivePath);
   const pass = new PassThrough();
   const pipelinePromise = pipeline(pass, compress, outStream);
 
-  await writeTarEntries(sourcePaths, pass, sourceRoot);
+  await writeTarEntries(entries, pass);
   pass.end();
   await pipelinePromise;
 
   return archivePath;
 }
 
-// ── Minimal TAR writer ─────────────────────────────────────────────────────
-
-async function writeTarEntries(
-  sourcePaths: string[],
-  output: PassThrough,
-  sourceRoot?: string,
-): Promise<void> {
-  for (const filePath of sourcePaths) {
+async function writeTarEntries(entries: PackEntry[], output: PassThrough): Promise<void> {
+  for (const { absolutePath: filePath, entryName } of entries) {
     let stat;
     try {
       stat = await fsp.stat(filePath);
@@ -119,12 +173,8 @@ async function writeTarEntries(
       );
     }
 
-    const relPath = sourceRoot
-      ? path.relative(sourceRoot, filePath).replace(/\\/g, '/')
-      : path.basename(filePath);
-
     // TAR header (512 bytes)
-    const header = buildTarHeader(relPath, stat.size, stat.mtime);
+    const header = buildTarHeader(entryName, stat.size, stat.mtime);
     output.write(header);
 
     // PERF-08: stream the file body through `pipeline` so a large file is
@@ -180,16 +230,15 @@ function padOctal(value: number, length: number): string {
 
 // ── Minimal ZIP writer ─────────────────────────────────────────────────────
 
-async function createZip(
-  sourcePaths: string[],
+async function createZipFromEntries(
+  packEntryList: PackEntry[],
   outputName: string,
   destDir: string,
-  sourceRoot?: string,
 ): Promise<string> {
   const archivePath = path.join(destDir, `${outputName}.zip`);
   const entries: Array<{ name: string; data: Buffer; crc32: number; size: number }> = [];
 
-  for (const filePath of sourcePaths) {
+  for (const { absolutePath: filePath, entryName } of packEntryList) {
     let stat;
     try {
       stat = await fsp.stat(filePath);
@@ -210,11 +259,8 @@ async function createZip(
       );
     }
 
-    const relPath = sourceRoot
-      ? path.relative(sourceRoot, filePath).replace(/\\/g, '/')
-      : path.basename(filePath);
     const data = await fsp.readFile(filePath);
-    entries.push({ name: relPath, data, crc32: crc32(data), size: stat.size });
+    entries.push({ name: entryName, data, crc32: crc32(data), size: stat.size });
   }
 
   const zip = buildZip(entries);

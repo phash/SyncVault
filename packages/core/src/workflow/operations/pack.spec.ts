@@ -4,10 +4,32 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm, writeFile, readFile, stat } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import zlib from 'node:zlib';
-import { packFiles } from './pack.js';
+import { packFiles, packEntries } from './pack.js';
+
+/**
+ * Read the entry names out of a ZIP central directory.
+ *
+ * Deliberately naive: this writer stores entries uncompressed, so a file whose
+ * *content* happened to hold the central-directory signature could produce a
+ * phantom name. The fixtures here are a few bytes of ASCII, so that cannot
+ * happen — and a stricter parser would be more code than the thing it checks.
+ */
+async function readZipEntryNames(archivePath: string): Promise<string[]> {
+  const buf = await readFile(archivePath);
+  const CENTRAL_SIG = 0x02014b50;
+  const names: string[] = [];
+  for (let i = 0; i + 46 <= buf.length; i++) {
+    if (buf.readUInt32LE(i) !== CENTRAL_SIG) continue;
+    const nameLen = buf.readUInt16LE(i + 28);
+    if (i + 46 + nameLen > buf.length) continue;
+    names.push(buf.toString('utf8', i + 46, i + 46 + nameLen));
+  }
+  return names;
+}
 
 describe('packFiles', () => {
   let dir: string;
@@ -151,6 +173,113 @@ describe('packFiles', () => {
       const tar = zlib.gunzipSync(await readFile(archivePath));
       // The payload bytes must survive intact somewhere in the tar stream.
       expect(tar.includes(payload)).toBe(true);
+    });
+  });
+
+  // ── No silent format substitution ────────────────────────────────────────
+  describe('7z requests (no silent fallback)', () => {
+    it('refuses a 7z request instead of silently writing a zip', async () => {
+      const f = join(dir, 'f.txt');
+      await writeFile(f, 'not a 7z');
+
+      await expect(
+        packFiles([f], {
+          format: '7z',
+          outputName: 'archive',
+          destDir: dest,
+        }),
+      ).rejects.toMatchObject({ code: 'PACK_FORMAT_UNSUPPORTED' });
+
+      // And nothing was written under the requested name either.
+      expect(existsSync(join(dest, 'archive.zip'))).toBe(false);
+      expect(existsSync(join(dest, 'archive.7z'))).toBe(false);
+    });
+  });
+
+  // ── Entry-name control (the Sicherung entry point) ────────────────────────
+  describe('packEntries', () => {
+    it('honours explicit entry names', async () => {
+      const f = join(dir, 'f.txt');
+      await writeFile(f, 'named');
+
+      const out = await packEntries([{ absolutePath: f, entryName: 'a/sub/f.txt' }], {
+        format: 'zip',
+        outputName: 'archive',
+        destDir: dest,
+      });
+
+      expect(existsSync(out)).toBe(true);
+      // The entry keeps the requested path, not the basename.
+      expect(await readZipEntryNames(out)).toContain('a/sub/f.txt');
+    });
+
+    it('honours explicit entry names in a tar archive too', async () => {
+      const f = join(dir, 'g.txt');
+      await writeFile(f, 'tar-named');
+
+      const out = await packEntries([{ absolutePath: f, entryName: 'b/deep/g.txt' }], {
+        format: 'tar.gz',
+        outputName: 'tarnamed',
+        destDir: dest,
+      });
+
+      const tar = zlib.gunzipSync(await readFile(out));
+      // The ustar name field starts at byte 0 of the entry's header block.
+      expect(tar.subarray(0, 100).toString('utf8').replace(/\0+$/, '')).toBe('b/deep/g.txt');
+      expect(tar.includes(Buffer.from('tar-named'))).toBe(true);
+    });
+
+    it('keeps two roots apart in one archive', async () => {
+      const one = join(dir, 'one.txt');
+      const two = join(dir, 'two.txt');
+      await writeFile(one, '1');
+      await writeFile(two, '2');
+
+      const out = await packEntries(
+        [
+          { absolutePath: one, entryName: 'a/one.txt' },
+          { absolutePath: two, entryName: 'b/two.txt' },
+        ],
+        { format: 'zip', outputName: 'twoRoots', destDir: dest },
+      );
+
+      const names = await readZipEntryNames(out);
+      expect(names).toContain('a/one.txt');
+      expect(names).toContain('b/two.txt');
+    });
+
+    it('refuses a 7z request', async () => {
+      const f = join(dir, 'f.txt');
+      await writeFile(f, 'nope');
+
+      await expect(
+        packEntries([{ absolutePath: f, entryName: 'f.txt' }], {
+          format: '7z',
+          outputName: 'archive',
+          destDir: dest,
+        }),
+      ).rejects.toMatchObject({ code: 'PACK_FORMAT_UNSUPPORTED' });
+    });
+
+    it('still enforces the ZIP 4 GiB guard per entry', async () => {
+      const big = join(dir, 'bigentry.bin');
+      const FOUR_GIB = 4 * 1024 * 1024 * 1024;
+      const handle = await import('node:fs/promises').then((m) => m.open(big, 'w'));
+      try {
+        await handle.truncate(FOUR_GIB);
+      } finally {
+        await handle.close();
+      }
+      const s = await stat(big);
+      if (s.size < FOUR_GIB) return; // Filesystem refused the sparse allocation.
+
+      await expect(
+        packEntries([{ absolutePath: big, entryName: 'a/big.bin' }], {
+          format: 'zip',
+          outputName: 'hugeentry',
+          destDir: dest,
+        }),
+      ).rejects.toMatchObject({ code: 'PACK_TOO_LARGE' });
     });
   });
 });

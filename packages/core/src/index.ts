@@ -90,6 +90,7 @@ export {
   moveFiles,
   deleteFilesConditionally,
   packFiles,
+  packEntries,
 } from './workflow/index.js';
 export type {
   Workflow,
@@ -108,6 +109,8 @@ export type {
   StepLogEvent,
   RunSummaryEvent,
   DeleteConditionOptions,
+  PackEntry,
+  PackOptions,
 } from './workflow/index.js';
 
 export {
