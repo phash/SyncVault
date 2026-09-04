@@ -45,6 +45,20 @@
     "eventChanged": "file modificati",
     "eventAdded": "file nuovi",
     "eventDeleted": "file eliminati",
+    "backupSectionTitle": "Backup",
+    "fieldFormat": "Formato",
+    "fieldNameTemplate": "Schema del nome",
+    "fieldKeepCount": "Numero da conservare",
+    "format7z": "7-Zip (.7z)",
+    "formatZip": "ZIP (.zip)",
+    "formatTarGz": "tar.gz",
+    "formatUnpacked": "Non compresso (cartella)",
+    "formatLegacyHint": "Questo formato non è più disponibile qui. Il valore salvato resta invariato finché non scegli un formato attuale.",
+    "nameTemplateHint": "Segnaposto: %YYYY anno, %MM mese, %DD giorno, %HH ora, %mm minuto, %ss secondo",
+    "keepCountHint": "0 significa: conserva tutti i backup",
+    "previewNext": "Prossimo backup: {{path}}",
+    "previewKeep": "poi ne verranno conservati {{count}}",
+    "previewChooseDestination": "L'anteprima comparirà non appena scegli una cartella di destinazione.",
     "tpl": {
       "copyChange": "Copia alla modifica",
       "copyChangeDesc": "Copia subito quando i file cambiano",
@@ -70,7 +84,9 @@
       "nameTemplate": "Inserisci uno schema di nome per il backup.",
       "nameTemplateInvalid": "Lo schema del nome contiene un carattere non consentito nei nomi dei file.",
       "keepCount": "Il numero di backup da conservare deve essere compreso tra 0 e 999.",
-      "destInsideSource": "La destinazione non può trovarsi all'interno di una cartella di origine, altrimenti l'esecuzione successiva includerebbe nel backup anche il backup precedente."
+      "destInsideSource": "La destinazione non può trovarsi all'interno di una cartella di origine, altrimenti l'esecuzione successiva includerebbe nel backup anche il backup precedente.",
+      "packFormat": "Il formato salvato non è più supportato qui. Scegli un formato attuale.",
+      "allFilesUnreadable": "Sono stati trovati dei file, ma nessuno di essi è risultato leggibile: non è stato eseguito alcun backup. Controlla i permessi di accesso alla cartella di origine."
     }
   },
   "nav": {

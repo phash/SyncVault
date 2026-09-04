@@ -136,6 +136,15 @@ const EXTENSION: Record<SimpleJobForm['packFormat'], string> = {
   'tar.gz': '.tar.gz',
 };
 
+/**
+ * The three formats the builder itself can produce. Checked with `.has()`,
+ * not a `switch`/literal comparison, because a value read back through
+ * `workflowToSimpleForm`'s legacy branch can hold a string outside the
+ * `SimpleJobForm['packFormat']` union at runtime (e.g. the old `pack` step's
+ * `'tar.bz2'`) even though the type checker believes it can't.
+ */
+const PACK_FORMATS = new Set<SimpleJobForm['packFormat']>(['7z', 'zip', 'tar.gz']);
+
 /** The path the next run would write. Drives the live preview line. */
 export function previewBackupPath(f: SimpleJobForm, at: Date): string {
   const template = f.nameTemplate.trim() || f.name.trim() || 'backup';
@@ -284,6 +293,11 @@ export function validateSimpleForm(f: SimpleJobForm): Partial<Record<keyof Simpl
     }
     if (!Number.isInteger(f.keepCount) || f.keepCount < 0 || f.keepCount > 999) {
       e.keepCount = 'simpleJob.error.keepCount';
+    }
+    // Only matters when packed: an unpacked backup never reads packFormat,
+    // so a stale value sitting in the field must not block saving it.
+    if (f.packed && !PACK_FORMATS.has(f.packFormat)) {
+      e.packFormat = 'simpleJob.error.packFormat';
     }
     const dest = f.destination.trim();
     if (dest && sources.some((s) => dest.startsWith(s + '\\') || dest.startsWith(s + '/'))) {

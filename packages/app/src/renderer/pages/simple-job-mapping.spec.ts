@@ -372,6 +372,33 @@ describe('backup mode validation', () => {
     const errors = validateSimpleForm({ ...base, sources: ['c:\\a'], destination: 'c:\\a\\sich' });
     expect(errors.destination).toBeTruthy();
   });
+
+  it('rejects an unrecognised pack format when packed (e.g. a legacy tar.bz2 value)', () => {
+    // Runtime-only cast, same justification as the two in
+    // workflowToSimpleForm: SimpleJobForm['packFormat'] narrows to the
+    // three current members, but workflowToSimpleForm's legacy branch
+    // (reading an old `pack` step) can still produce a string outside it.
+    // This must be caught here, before it ever reaches the server
+    // unconstrained.
+    const legacyValue = 'tar.bz2' as SimpleJobForm['packFormat'];
+    const errors = validateSimpleForm({ ...base, packed: true, packFormat: legacyValue });
+    expect(errors.packFormat).toBeTruthy();
+  });
+
+  it('does not flag packFormat when unpacked is chosen, even if the stored value is stale', () => {
+    // Runtime-only cast — see comment above.
+    const legacyValue = 'tar.bz2' as SimpleJobForm['packFormat'];
+    const errors = validateSimpleForm({ ...base, packed: false, packFormat: legacyValue });
+    expect(errors.packFormat).toBeUndefined();
+  });
+
+  it('accepts every current packFormat member when packed', () => {
+    for (const packFormat of ['7z', 'zip', 'tar.gz'] as const) {
+      expect(
+        validateSimpleForm({ ...base, nameTemplate: 'x', packed: true, packFormat }).packFormat,
+      ).toBeUndefined();
+    }
+  });
 });
 
 describe('workflowToSimpleForm', () => {

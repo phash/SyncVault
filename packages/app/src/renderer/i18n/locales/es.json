@@ -45,6 +45,20 @@
     "eventChanged": "archivos modificados",
     "eventAdded": "archivos nuevos",
     "eventDeleted": "archivos eliminados",
+    "backupSectionTitle": "Copia de seguridad",
+    "fieldFormat": "Formato",
+    "fieldNameTemplate": "Patrón de nombre",
+    "fieldKeepCount": "Número a conservar",
+    "format7z": "7-Zip (.7z)",
+    "formatZip": "ZIP (.zip)",
+    "formatTarGz": "tar.gz",
+    "formatUnpacked": "Sin comprimir (carpeta)",
+    "formatLegacyHint": "Este formato ya no está disponible aquí. El valor guardado se conserva hasta que elijas otro formato.",
+    "nameTemplateHint": "Marcadores: %YYYY año, %MM mes, %DD día, %HH hora, %mm minuto, %ss segundo",
+    "keepCountHint": "0 significa: conservar todas las copias de seguridad",
+    "previewNext": "Próxima copia de seguridad: {{path}}",
+    "previewKeep": "después se conservarán {{count}}",
+    "previewChooseDestination": "La vista previa aparecerá en cuanto elijas una carpeta de destino.",
     "tpl": {
       "copyChange": "Copiar al cambiar",
       "copyChangeDesc": "Copiar al instante cuando los archivos cambian",
@@ -70,7 +84,9 @@
       "nameTemplate": "Indica un patrón de nombre para la copia de seguridad.",
       "nameTemplateInvalid": "El patrón de nombre contiene un carácter no permitido en los nombres de archivo.",
       "keepCount": "El número de copias de seguridad a conservar debe estar entre 0 y 999.",
-      "destInsideSource": "El destino no puede estar dentro de una carpeta de origen; de lo contrario, la siguiente ejecución incluiría también la copia de seguridad anterior."
+      "destInsideSource": "El destino no puede estar dentro de una carpeta de origen; de lo contrario, la siguiente ejecución incluiría también la copia de seguridad anterior.",
+      "packFormat": "El formato guardado ya no es compatible aquí. Elige un formato actual.",
+      "allFilesUnreadable": "Se encontraron archivos, pero ninguno pudo leerse: no se realizó ninguna copia de seguridad. Comprueba los permisos de acceso de la carpeta de origen."
     }
   },
   "nav": {

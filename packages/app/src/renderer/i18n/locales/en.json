@@ -45,6 +45,20 @@
     "eventChanged": "changed files",
     "eventAdded": "new files",
     "eventDeleted": "deleted files",
+    "backupSectionTitle": "Backup",
+    "fieldFormat": "Format",
+    "fieldNameTemplate": "Name pattern",
+    "fieldKeepCount": "Number to keep",
+    "format7z": "7-Zip (.7z)",
+    "formatZip": "ZIP (.zip)",
+    "formatTarGz": "tar.gz",
+    "formatUnpacked": "Unpacked (folder)",
+    "formatLegacyHint": "This format is no longer offered here. The stored value is kept until you choose a different format.",
+    "nameTemplateHint": "Placeholders: %YYYY year, %MM month, %DD day, %HH hour, %mm minute, %ss second",
+    "keepCountHint": "0 means: keep every backup",
+    "previewNext": "Next backup: {{path}}",
+    "previewKeep": "then {{count}} will be kept",
+    "previewChooseDestination": "The preview appears once a destination folder is chosen.",
     "tpl": {
       "copyChange": "Copy on change",
       "copyChangeDesc": "Copy instantly whenever files change",
@@ -70,7 +84,9 @@
       "nameTemplate": "Please give the backup a name pattern.",
       "nameTemplateInvalid": "The name pattern contains a character that isn't allowed in filenames.",
       "keepCount": "The number of backups to keep must be between 0 and 999.",
-      "destInsideSource": "The destination can't be inside a source folder — otherwise the next run would back up the previous backup too."
+      "destInsideSource": "The destination can't be inside a source folder — otherwise the next run would back up the previous backup too.",
+      "packFormat": "The stored format is no longer supported here. Please choose a current format.",
+      "allFilesUnreadable": "Files were found, but none of them could be read — nothing was backed up. Please check the source folder's access permissions."
     }
   },
   "nav": {

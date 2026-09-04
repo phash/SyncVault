@@ -22,6 +22,7 @@ import {
   applyTemplate,
   buildJobPayload,
   jobToSimpleForm,
+  previewBackupPath,
   validateSimpleForm,
   SIMPLE_TEMPLATES,
   type SimpleJobForm,
@@ -60,6 +61,38 @@ const EVENT_LABEL: Record<keyof TriggerEvents, string> = {
   deleted: 'simpleJob.eventDeleted',
 };
 
+/**
+ * One select, four entries, mapping to the two config fields `packed` and
+ * `format`. The user makes ONE decision — "how should this be stored?" —
+ * instead of a checkbox plus a dropdown that can contradict each other.
+ */
+const FORMAT_CHOICES: ReadonlyArray<{
+  value: string;
+  labelKey: string;
+  packed: boolean;
+  format: SimpleJobForm['packFormat'];
+}> = [
+  { value: '7z', labelKey: 'simpleJob.format7z', packed: true, format: '7z' },
+  { value: 'zip', labelKey: 'simpleJob.formatZip', packed: true, format: 'zip' },
+  { value: 'targz', labelKey: 'simpleJob.formatTarGz', packed: true, format: 'tar.gz' },
+  { value: 'unpacked', labelKey: 'simpleJob.formatUnpacked', packed: false, format: '7z' },
+];
+
+const KNOWN_FORMAT_VALUES = new Set(FORMAT_CHOICES.map((c) => c.value));
+
+/**
+ * The <select> value for the current packed/format combination — used both
+ * to drive the control and to detect a stored value the four choices above
+ * cannot represent (carried item (c): a legacy `tar.bz2` job read back via
+ * `workflowToSimpleForm`'s `pack`-step fallback). `packFormat` is typed as
+ * the three current members, but a value read back from a legacy workflow
+ * can hold a string outside that union at runtime — this still has to
+ * render sensibly rather than silently matching the wrong option.
+ */
+function formatSelectValue(f: Pick<SimpleJobForm, 'packed' | 'packFormat'>): string {
+  return f.packed ? f.packFormat.replace('.', '') : 'unpacked';
+}
+
 export function SimpleJobBuilderPage(): React.JSX.Element {
   const { t } = useTranslation();
   const api = useServiceApi();
@@ -75,6 +108,12 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   const [isDirty, setIsDirty] = useState(false);
   const [isLoading, setIsLoading] = useState(isEditing);
   const [legacy, setLegacy] = useState(false);
+  // Component-only state, never persisted: once the user edits the name
+  // template themselves, the job-name → template auto-fill effect below
+  // must stop overwriting it. Starts `true` when editing an existing job so
+  // the same effect can't clobber a template already loaded from storage
+  // before the user has touched anything.
+  const [templateTouched, setTemplateTouched] = useState(isEditing);
 
   // -- Load existing job for editing ----------------------------------------
   useEffect(() => {
@@ -98,6 +137,15 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
       cancelled = true;
     };
   }, [jobId, api]);
+
+  // -- Sicherung: pre-fill the name template from the job name -------------
+  // Runs until the user edits the template themselves (`templateTouched`),
+  // so a rename never clobbers a template they already customised.
+  useEffect(() => {
+    if (form.mode !== 'backup' || templateTouched) return;
+    const base = form.name.trim();
+    setForm((f) => ({ ...f, nameTemplate: base ? `${base}_%YYYY%MM%DD` : '' }));
+  }, [form.name, form.mode, templateTouched]);
 
   // -- Template selection ---------------------------------------------------
   const selectTemplate = useCallback((id: string) => {
@@ -189,6 +237,10 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
 
   const title = isEditing ? t('simpleJob.titleEdit') : t('simpleJob.titleNew');
   const isBackup = form.mode === 'backup';
+  const currentFormatValue = formatSelectValue(form);
+  // See formatSelectValue's doc comment: true only for a packed format none
+  // of the four current choices can represent.
+  const isLegacyFormat = form.packed && !KNOWN_FORMAT_VALUES.has(currentFormatValue);
 
   const conflictOptions = useMemo(
     () => [
@@ -401,6 +453,129 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
             <p className="sv-error-text" role="alert">
               {t(errors.destination)}
             </p>
+          )}
+
+          {isBackup && (
+            <fieldset className="sv-simple-job__backup">
+              <legend className="sv-simple-job__backup-legend">
+                {t('simpleJob.backupSectionTitle')}
+              </legend>
+
+              <div className="sv-form-group">
+                <label htmlFor="backup-format" className="sv-label">
+                  {t('simpleJob.fieldFormat')}
+                </label>
+                <select
+                  id="backup-format"
+                  data-testid="simple-backup-format"
+                  className="sv-select"
+                  value={currentFormatValue}
+                  aria-describedby={isLegacyFormat ? 'backup-format-hint' : undefined}
+                  aria-invalid={Boolean(errors.packFormat)}
+                  onChange={(e) => {
+                    const choice = FORMAT_CHOICES.find((c) => c.value === e.target.value);
+                    if (choice) {
+                      patch('packed', choice.packed);
+                      patch('packFormat', choice.format);
+                    }
+                  }}
+                >
+                  {isLegacyFormat && (
+                    // Carried item (c): a stored format none of the four
+                    // current choices represent (e.g. a legacy `tar.bz2`
+                    // pack step) renders as its own disabled option instead
+                    // of silently falling back to whatever option happens
+                    // to render first — see NodeConfigFields.tsx's
+                    // `legacyOptions` for the pipeline editor's version of
+                    // the same fix.
+                    <option value={currentFormatValue} disabled>
+                      {form.packFormat} {t('pipeline.config.legacyOptionSuffix')}
+                    </option>
+                  )}
+                  {FORMAT_CHOICES.map((c) => (
+                    <option key={c.value} value={c.value}>
+                      {t(c.labelKey)}
+                    </option>
+                  ))}
+                </select>
+                {isLegacyFormat && (
+                  <p id="backup-format-hint" className="sv-simple-job__hint">
+                    {t('simpleJob.formatLegacyHint')}
+                  </p>
+                )}
+                {errors.packFormat && (
+                  <p className="sv-error-text" role="alert" data-testid="simple-error-packFormat">
+                    {t(errors.packFormat)}
+                  </p>
+                )}
+              </div>
+
+              <div className="sv-form-group">
+                <label htmlFor="backup-template" className="sv-label">
+                  {t('simpleJob.fieldNameTemplate')}
+                </label>
+                <input
+                  id="backup-template"
+                  data-testid="simple-name-template"
+                  type="text"
+                  className="sv-input"
+                  value={form.nameTemplate}
+                  placeholder="sicherung_%YYYY%MM%DD"
+                  aria-describedby="backup-template-hint"
+                  aria-invalid={Boolean(errors.nameTemplate)}
+                  onChange={(e) => {
+                    setTemplateTouched(true);
+                    patch('nameTemplate', e.target.value);
+                  }}
+                />
+                <p id="backup-template-hint" className="sv-simple-job__hint">
+                  {t('simpleJob.nameTemplateHint')}
+                </p>
+                {errors.nameTemplate && (
+                  <p className="sv-error-text" role="alert" data-testid="simple-error-nameTemplate">
+                    {t(errors.nameTemplate)}
+                  </p>
+                )}
+              </div>
+
+              <div className="sv-form-group">
+                <label htmlFor="backup-keep" className="sv-label">
+                  {t('simpleJob.fieldKeepCount')}
+                </label>
+                <input
+                  id="backup-keep"
+                  data-testid="simple-keep-count"
+                  type="number"
+                  className="sv-input sv-input--narrow"
+                  min={0}
+                  max={999}
+                  value={form.keepCount}
+                  aria-describedby="backup-keep-hint"
+                  aria-invalid={Boolean(errors.keepCount)}
+                  onChange={(e) => patch('keepCount', Number(e.target.value))}
+                />
+                <p id="backup-keep-hint" className="sv-simple-job__hint">
+                  {t('simpleJob.keepCountHint')}
+                </p>
+                {errors.keepCount && (
+                  <p className="sv-error-text" role="alert" data-testid="simple-error-keepCount">
+                    {t(errors.keepCount)}
+                  </p>
+                )}
+              </div>
+
+              <p className="sv-simple-job__preview" data-testid="backup-preview">
+                {form.destination.trim() ? (
+                  <>
+                    {t('simpleJob.previewNext', { path: previewBackupPath(form, new Date()) })}
+                    {form.keepCount > 0 &&
+                      ` · ${t('simpleJob.previewKeep', { count: form.keepCount })}`}
+                  </>
+                ) : (
+                  t('simpleJob.previewChooseDestination')
+                )}
+              </p>
+            </fieldset>
           )}
         </div>
       </div>

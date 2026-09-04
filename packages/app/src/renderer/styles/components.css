@@ -4563,6 +4563,30 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   color: var(--sv-text-secondary);
 }
 
+/* Sicherung mode: format / name template / keep count + live preview. */
+.sv-simple-job__backup {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: var(--sv-space-4);
+  border: 1px solid var(--sv-border-subtle);
+  border-radius: var(--sv-radius);
+  background: var(--sv-surface-base);
+}
+
+.sv-simple-job__backup-legend {
+  padding: 0 0 var(--sv-space-3);
+  font-weight: 600;
+  color: var(--sv-text-secondary);
+}
+
+.sv-simple-job__preview {
+  margin: var(--sv-space-2) 0 0;
+  font-size: var(--sv-font-size-sm);
+  color: var(--sv-text-secondary);
+  font-family: var(--sv-font-mono);
+}
+
 .sv-simple-job__radio {
   display: flex;
   align-items: center;
