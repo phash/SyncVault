@@ -2,9 +2,9 @@
 // SyncVault — packFiles tests (FUNC-M-07 archive correctness, PERF-08 streaming)
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtemp, rm, writeFile, readFile, stat } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import fs, { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import zlib from 'node:zlib';
@@ -42,8 +42,25 @@ describe('packFiles', () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await rm(dir, { recursive: true, force: true });
   });
+
+  /**
+   * Make one file's read stream fail after its first chunk, so the entry body
+   * is SHORT of the size its tar header already declared. Everything else
+   * reads normally.
+   */
+  function failReadMidBody(target: string): void {
+    const original = fs.createReadStream;
+    vi.spyOn(fs, 'createReadStream').mockImplementation((p, opts) => {
+      const stream = original(p, opts);
+      if (String(p) === target) {
+        stream.once('data', () => stream.destroy(new Error('simulated mid-read failure')));
+      }
+      return stream;
+    });
+  }
 
   // ── FUNC-M-07 (a): the codec must match the extension ─────────────────────
   describe('format/extension labelling (FUNC-M-07a)', () => {
@@ -193,6 +210,69 @@ describe('packFiles', () => {
       // And nothing was written under the requested name either.
       expect(existsSync(join(dest, 'archive.zip'))).toBe(false);
       expect(existsSync(join(dest, 'archive.7z'))).toBe(false);
+    });
+  });
+
+  // ── A short entry body must never become a silently corrupt archive ───────
+  //
+  // The tar header commits to `stat.size` BEFORE the body is streamed, and the
+  // padding is computed from `stat.size` too. If fewer bytes than that reach
+  // the stream, every subsequent entry header lands at the wrong offset: the
+  // rest of the archive is unreadable, not just that one file. Swallowing the
+  // read error therefore reports success over a corrupt archive — far worse
+  // than the omitted-file case `onSkip` covers, and a different event, so it
+  // is deliberately NOT routed through that hook.
+  describe('mid-entry read failure (tar alignment)', () => {
+    it('rejects instead of emitting an archive misaligned from the failing entry on', async () => {
+      const failing = join(dir, 'failing.bin');
+      const after = join(dir, 'after.txt');
+      // Bigger than one read chunk, so the stream really does fail mid-body.
+      await writeFile(failing, Buffer.alloc(256 * 1024, 0x41));
+      await writeFile(after, 'this entry comes after the failing one');
+      failReadMidBody(failing);
+
+      await expect(
+        packEntries(
+          [
+            { absolutePath: failing, entryName: 'a/failing.bin' },
+            { absolutePath: after, entryName: 'a/after.txt' },
+          ],
+          { format: 'tar.gz', outputName: 'misaligned', destDir: dest },
+        ),
+      ).rejects.toThrow(/simulated mid-read failure/);
+
+      // The later entry is what makes this the alignment test: its header
+      // would have been written at a wrong offset. No archive may survive.
+      expect(existsSync(join(dest, 'misaligned.tar.gz'))).toBe(false);
+    });
+
+    it('does not report the failure through onSkip — a corrupt archive is not a skipped file', async () => {
+      const failing = join(dir, 'failing2.bin');
+      await writeFile(failing, Buffer.alloc(256 * 1024, 0x42));
+      failReadMidBody(failing);
+      const skipped: string[] = [];
+
+      await expect(
+        packEntries([{ absolutePath: failing, entryName: 'a/failing2.bin' }], {
+          format: 'tar.gz',
+          outputName: 'notaskip',
+          destDir: dest,
+          onSkip: (p) => skipped.push(p),
+        }),
+      ).rejects.toThrow();
+
+      expect(skipped).toEqual([]);
+    });
+
+    it('propagates through packFiles too (legacy pack step: throw, never corrupt output)', async () => {
+      const failing = join(dir, 'failing3.bin');
+      await writeFile(failing, Buffer.alloc(256 * 1024, 0x43));
+      failReadMidBody(failing);
+
+      await expect(
+        packFiles([failing], { format: 'tar.gz', outputName: 'legacytar', destDir: dest }),
+      ).rejects.toThrow();
+      expect(existsSync(join(dest, 'legacytar.tar.gz'))).toBe(false);
     });
   });
 

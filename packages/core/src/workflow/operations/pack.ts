@@ -170,9 +170,20 @@ async function createTarFromEntries(
   const pass = new PassThrough();
   const pipelinePromise = pipeline(pass, compress, outStream);
 
-  await writeTarEntries(entries, pass, options.onSkip);
-  pass.end();
-  await pipelinePromise;
+  try {
+    await writeTarEntries(entries, pass, options.onSkip);
+    pass.end();
+    await pipelinePromise;
+  } catch (err) {
+    // Tear the pipeline down (otherwise `pipelinePromise` is left dangling as
+    // an unhandled rejection and the write stream keeps the file open), then
+    // delete the half-written archive. Nothing partial may survive a throw:
+    // the caller must be able to treat a rejection as "no archive exists".
+    pass.destroy();
+    await pipelinePromise.catch(() => undefined);
+    await fsp.rm(archivePath, { force: true });
+    throw err;
+  }
 
   return archivePath;
 }
@@ -217,15 +228,20 @@ async function writeTarEntries(
     // (the previous `output.write(await readFile(...))` ignored drain and grew
     // the PassThrough heap unbounded when the compressor lagged). `end:false`
     // keeps `output` open for the next entry and the trailer.
-    try {
-      await pipeline(fs.createReadStream(filePath), output, { end: false });
-    } catch {
-      // A read error mid-entry leaves a half-written entry; the archive is
-      // already structurally committed for this file's header, so we cannot
-      // cleanly skip. Re-stat would race; treat as best-effort skip of the
-      // body (the header's size still describes the intended length). This
-      // matches the prior "skip unreadable files" intent without buffering.
-    }
+    // A read failure here is NOT swallowed, and NOT reported through `onSkip`.
+    // The header above already committed to `stat.size`, and the padding below
+    // is computed from it, so a body short of that size misaligns every
+    // SUBSEQUENT entry header — the rest of the archive becomes unreadable,
+    // not just this file. That is a corrupt archive reported as a success, the
+    // worst outcome a backup tool has; it is a different event from a skipped
+    // file and must not share that channel.
+    //
+    // Padding the shortfall to keep the structure valid was considered and
+    // rejected: it would trade an obviously broken archive for one that looks
+    // fine with a zero-filled tail on that file. Silent corruption is worse
+    // than a loud failure. So the error propagates out of `packEntries`, and
+    // `createTarFromEntries` removes the partial archive before rethrowing.
+    await pipeline(fs.createReadStream(filePath), output, { end: false });
 
     // Padding to 512-byte boundary
     const remainder = stat.size % 512;
