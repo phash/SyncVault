@@ -12,6 +12,7 @@ import path from 'node:path';
 import { minimatch } from 'minimatch';
 import type {
   Workflow,
+  WorkflowEdge,
   WorkflowStep,
   StepResult,
   WorkflowRunResult,
@@ -111,6 +112,64 @@ function isNonRetryableError(err: unknown): boolean {
   return err instanceof SyncVaultError && NON_RETRYABLE_ERROR_CODES.has(err.code);
 }
 
+// ── DAG join bookkeeping ──────────────────────────────────────────────────
+
+/**
+ * Per-run bookkeeping that makes a step with MORE THAN ONE incoming edge run
+ * exactly ONCE, and only after every one of those edges has been resolved.
+ *
+ * Why this exists (the Sicherung post-mortem): a Sicherung over two source
+ * folders compiles to `source-1 → backup`, `source-2 → backup`. The previous
+ * implementation started a successor the moment ANY predecessor finished and
+ * only de-duplicated against steps that had already FINISHED — so both source
+ * steps started the backup step concurrently. Two backups raced for one
+ * artifact name; the loser threw `BACKUP_TARGET_EXISTS` and the winner had
+ * been handed only the files of whichever source happened to finish first.
+ * The run reported SUCCESS with an archive that was missing half the user's
+ * data. That is the silent-misbehaviour failure mode a backup tool must never
+ * have, and it is why `17-backup-action.spec.ts` asserts on the ARCHIVE'S
+ * ENTRY NAMES rather than on the run status.
+ *
+ * The counting join below is the fix: every step knows how many incoming
+ * edges it is still waiting for, and runs when that count reaches zero with
+ * at least one edge satisfied. A step whose count reaches zero with NO
+ * satisfied edge is "skipped", and its own outgoing edges are resolved as
+ * not-taken so the cascade settles the whole unreachable subgraph instead of
+ * leaving it waiting forever.
+ */
+interface JoinState {
+  /** Incoming edges not yet resolved, per step id. */
+  remaining: Map<string, number>;
+  /** Steps for which at least one incoming edge was satisfied. */
+  activated: Set<string>;
+  /** Steps already started (or settled as skipped) — never entered twice. */
+  settled: Set<string>;
+}
+
+/** True when `edge` is followed, given the outcome of its source step. */
+function edgeIsSatisfied(edge: WorkflowEdge, success: boolean): boolean {
+  if (edge.condition === 'always') return true;
+  if (edge.condition === 'on-success') return success;
+  if (edge.condition === 'on-failure') return !success;
+  return false;
+}
+
+/**
+ * Count each step's incoming edges.
+ *
+ * Only edges whose `from` names a real step are counted: a dangling edge
+ * would otherwise never be resolved and its target would wait forever.
+ */
+function buildJoinState(workflow: Workflow): JoinState {
+  const stepIds = new Set(workflow.steps.map((s) => s.id));
+  const remaining = new Map<string, number>();
+  for (const edge of workflow.edges) {
+    if (!stepIds.has(edge.from) || !stepIds.has(edge.to)) continue;
+    remaining.set(edge.to, (remaining.get(edge.to) ?? 0) + 1);
+  }
+  return { remaining, activated: new Set(), settled: new Set() };
+}
+
 // ── Executor ──────────────────────────────────────────────────────────────
 
 export class WorkflowExecutor extends EventEmitter {
@@ -157,11 +216,12 @@ export class WorkflowExecutor extends EventEmitter {
     const stepOutputs = new Map<string, string[]>();
 
     // Find root steps (no incoming edges)
-    const incomingEdges = new Set(workflow.edges.map((e) => e.to));
-    const rootSteps = workflow.steps.filter((s) => !incomingEdges.has(s.id));
+    const join = buildJoinState(workflow);
+    const rootSteps = workflow.steps.filter((s) => (join.remaining.get(s.id) ?? 0) === 0);
+    for (const root of rootSteps) join.settled.add(root.id);
 
     // Execute all roots and propagate through the DAG
-    await this.executeSteps(rootSteps, workflow, stepResults, stepOutputs, runId);
+    await this.executeSteps(rootSteps, workflow, stepResults, stepOutputs, runId, join);
 
     const results = Array.from(stepResults.values());
     const success = results.every((r) => r.success);
@@ -235,10 +295,11 @@ export class WorkflowExecutor extends EventEmitter {
     results: Map<string, StepResult>,
     outputs: Map<string, string[]>,
     runId: string,
+    join: JoinState,
   ): Promise<void> {
     // Execute steps in parallel within the same "level"
     await Promise.all(
-      steps.map((step) => this.executeStep(step, workflow, results, outputs, runId)),
+      steps.map((step) => this.executeStep(step, workflow, results, outputs, runId, join)),
     );
   }
 
@@ -248,6 +309,7 @@ export class WorkflowExecutor extends EventEmitter {
     results: Map<string, StepResult>,
     outputs: Map<string, string[]>,
     runId: string,
+    join: JoinState,
   ): Promise<void> {
     const stepStartTime = Date.now();
     this.stepTimings.set(step.id, { start: stepStartTime, end: stepStartTime });
@@ -311,7 +373,7 @@ export class WorkflowExecutor extends EventEmitter {
         }
 
         // Follow outgoing edges on success
-        await this.followEdges(step.id, true, workflow, results, outputs, runId);
+        await this.followEdges(step.id, true, workflow, results, outputs, runId, join);
         return;
       } catch (err) {
         // A failure whose cause is the configuration or the machine is
@@ -350,7 +412,7 @@ export class WorkflowExecutor extends EventEmitter {
           }
 
           // Follow outgoing edges on failure
-          await this.followEdges(step.id, false, workflow, results, outputs, runId);
+          await this.followEdges(step.id, false, workflow, results, outputs, runId, join);
           return;
         }
 
@@ -367,24 +429,66 @@ export class WorkflowExecutor extends EventEmitter {
     results: Map<string, StepResult>,
     outputs: Map<string, string[]>,
     runId: string,
+    join: JoinState,
   ): Promise<void> {
-    const outEdges = workflow.edges.filter((e) => {
-      if (e.from !== fromStepId) return false;
-      if (e.condition === 'always') return true;
-      if (e.condition === 'on-success') return success;
-      if (e.condition === 'on-failure') return !success;
-      return false;
-    });
-
-    const nextSteps = outEdges
-      .map((e) => workflow.steps.find((s) => s.id === e.to))
-      .filter((s): s is WorkflowStep => s !== undefined)
-      // Skip steps already executed (handles diamond shapes)
-      .filter((s) => !results.has(s.id));
-
+    const nextSteps = this.resolveOutgoingEdges(workflow, join, fromStepId, success);
     if (nextSteps.length > 0) {
-      await this.executeSteps(nextSteps, workflow, results, outputs, runId);
+      await this.executeSteps(nextSteps, workflow, results, outputs, runId, join);
     }
+  }
+
+  /**
+   * Resolve every outgoing edge of `fromStepId` and return the steps that
+   * became ready to run because of it.
+   *
+   * Fully synchronous on purpose. JavaScript runs it to completion without
+   * interleaving, so the decrement-and-test below is atomic with respect to
+   * the other predecessors' completions — which is precisely the property
+   * that stops two predecessors from both starting the same successor.
+   */
+  private resolveOutgoingEdges(
+    workflow: Workflow,
+    join: JoinState,
+    fromStepId: string,
+    success: boolean,
+  ): WorkflowStep[] {
+    const ready: WorkflowStep[] = [];
+    // Steps that settled with no satisfied incoming edge. Their own outgoing
+    // edges still have to be resolved (as not-taken) or everything downstream
+    // would wait for a predecessor that is never going to report.
+    const skippedQueue: string[] = [];
+
+    const resolveFrom = (from: string, fromSucceeded: boolean, fromSkipped: boolean): void => {
+      for (const edge of workflow.edges) {
+        if (edge.from !== from) continue;
+        const target = workflow.steps.find((s) => s.id === edge.to);
+        if (target === undefined) continue;
+
+        const taken = !fromSkipped && edgeIsSatisfied(edge, fromSucceeded);
+        const left = (join.remaining.get(target.id) ?? 0) - 1;
+        join.remaining.set(target.id, left);
+        if (taken) join.activated.add(target.id);
+
+        // Still waiting for another predecessor — or already dealt with
+        // (a duplicate edge, or a cycle that drove the counter negative).
+        if (left > 0 || join.settled.has(target.id)) continue;
+
+        join.settled.add(target.id);
+        if (join.activated.has(target.id)) ready.push(target);
+        else skippedQueue.push(target.id);
+      }
+    };
+
+    resolveFrom(fromStepId, success, false);
+    // Each step is queued at most once (guarded by `join.settled`), so this
+    // terminates even for a malformed graph containing a cycle.
+    for (;;) {
+      const skipped = skippedQueue.shift();
+      if (skipped === undefined) break;
+      resolveFrom(skipped, false, true);
+    }
+
+    return ready;
   }
 
   // ── Path-policy helpers ───────────────────────────────────────────────────

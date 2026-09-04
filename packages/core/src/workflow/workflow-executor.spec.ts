@@ -1292,3 +1292,192 @@ describe('backup + retention steps (Sicherung)', () => {
     ]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// DAG join semantics (the Sicherung two-source post-mortem)
+// ---------------------------------------------------------------------------
+// A Sicherung over two source folders compiles to `source-1 → backup`,
+// `source-2 → backup`. The executor used to start a successor as soon as ANY
+// predecessor finished, de-duplicating only against steps that had already
+// COMPLETED — so both sources started the backup step concurrently. One of
+// the two races won the artifact name and had been handed only the files of
+// whichever source finished first: a SUCCESSFUL run with an archive missing
+// half the user's data. These tests pin the join that fixes it; the on-disk
+// proof is `packages/app/e2e/tests/17-backup-action.spec.ts`.
+describe('WorkflowExecutor — multi-predecessor join', () => {
+  let tempDir: string;
+  let srcA: string;
+  let srcB: string;
+  let destDir: string;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(join(tmpdir(), 'syncvault-wfjoin-'));
+    srcA = join(tempDir, 'a');
+    srcB = join(tempDir, 'b');
+    destDir = join(tempDir, 'dest');
+    await mkdir(srcA, { recursive: true });
+    await mkdir(srcB, { recursive: true });
+    await mkdir(destDir, { recursive: true });
+    await writeFile(join(srcA, 'one.txt'), 'one');
+    await writeFile(join(srcB, 'two.txt'), 'two');
+  });
+
+  afterEach(async () => {
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  function twoSourceWorkflow(condition: 'always' | 'on-success' | 'on-failure'): Workflow {
+    return makeWorkflow({
+      steps: [
+        {
+          id: 'source-1',
+          type: 'source',
+          config: { path: srcA },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+        {
+          id: 'source-2',
+          type: 'source',
+          config: { path: srcB },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+        {
+          id: 'dest-1',
+          type: 'destination',
+          config: { path: destDir },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [
+        { id: 'e1', from: 'source-1', to: 'dest-1', condition: 'always' },
+        { id: 'e2', from: 'source-2', to: 'dest-1', condition },
+      ],
+    });
+  }
+
+  it('runs a two-predecessor step exactly once', async () => {
+    const executor = new WorkflowExecutor([tempDir]);
+    const starts: string[] = [];
+    executor.on('step:started', (e: StepStartedEvent) => starts.push(e.stepId));
+
+    const result = await executor.execute(twoSourceWorkflow('always'), 'run-join-1');
+
+    expect(result.success).toBe(true);
+    expect(starts.filter((id) => id === 'dest-1')).toHaveLength(1);
+  });
+
+  it('waits for BOTH predecessors and passes their combined outputs', async () => {
+    const executor = new WorkflowExecutor([tempDir]);
+    const result = await executor.execute(twoSourceWorkflow('always'), 'run-join-2');
+
+    const dest = result.stepResults.find((r) => r.stepId === 'dest-1');
+    expect(dest?.success).toBe(true);
+    // One file from each source — the whole point. Before the join fix this
+    // was 1, because the step ran on the first predecessor's outputs alone.
+    expect(dest?.outputPaths).toHaveLength(2);
+    expect(existsSync(join(destDir, 'one.txt'))).toBe(true);
+    expect(existsSync(join(destDir, 'two.txt'))).toBe(true);
+  });
+
+  it('still runs the join when only one of its incoming edges is satisfied', async () => {
+    // `source-2` succeeds, so its `on-failure` edge is NOT followed. The step
+    // must still run — one satisfied edge is enough — and only once.
+    const executor = new WorkflowExecutor([tempDir]);
+    const starts: string[] = [];
+    executor.on('step:started', (e: StepStartedEvent) => starts.push(e.stepId));
+
+    const result = await executor.execute(twoSourceWorkflow('on-failure'), 'run-join-3');
+
+    expect(result.success).toBe(true);
+    expect(starts.filter((id) => id === 'dest-1')).toHaveLength(1);
+    expect(existsSync(join(destDir, 'one.txt'))).toBe(true);
+  });
+
+  it('skips a step whose only incoming edge is not satisfied, and everything below it', async () => {
+    // `source-1` fails (its path is outside the allowlist — a missing folder
+    // would NOT do, `scanDirectory` returns an empty list for that). Its
+    // `on-success` edge is therefore not followed, and the step BELOW the
+    // skipped one must not run either: the unreachable subgraph has to settle
+    // instead of waiting forever for a predecessor that never reports.
+    const executor = new WorkflowExecutor([tempDir]);
+    const starts: string[] = [];
+    executor.on('step:started', (e: StepStartedEvent) => starts.push(e.stepId));
+
+    const workflow = makeWorkflow({
+      steps: [
+        {
+          id: 'source-1',
+          type: 'source',
+          config: { path: join(tmpdir(), 'syncvault-outside-the-allowlist') },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+        {
+          id: 'dest-1',
+          type: 'destination',
+          config: { path: destDir },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+        {
+          id: 'dest-2',
+          type: 'destination',
+          config: { path: destDir },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [
+        { id: 'e1', from: 'source-1', to: 'dest-1', condition: 'on-success' },
+        { id: 'e2', from: 'dest-1', to: 'dest-2', condition: 'always' },
+      ],
+    });
+
+    const result = await executor.execute(workflow, 'run-join-4');
+
+    expect(result.success).toBe(false);
+    expect(starts).toEqual(['source-1']);
+  });
+
+  it('terminates on a cyclic graph instead of hanging', async () => {
+    // Malformed input, not a supported shape — but the counting join must not
+    // turn it into a hung run. The cycle members simply never become ready.
+    const executor = new WorkflowExecutor([tempDir]);
+    const workflow = makeWorkflow({
+      steps: [
+        {
+          id: 'source-1',
+          type: 'source',
+          config: { path: srcA },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+        {
+          id: 'dest-1',
+          type: 'destination',
+          config: { path: destDir },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+        {
+          id: 'dest-2',
+          type: 'destination',
+          config: { path: destDir },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [
+        { id: 'e1', from: 'source-1', to: 'dest-1', condition: 'always' },
+        { id: 'e2', from: 'dest-1', to: 'dest-2', condition: 'always' },
+        { id: 'e3', from: 'dest-2', to: 'dest-1', condition: 'always' },
+      ],
+    });
+
+    const result = await executor.execute(workflow, 'run-join-5');
+    expect(result.stepResults.map((r) => r.stepId)).toEqual(['source-1']);
+  });
+});
