@@ -459,6 +459,46 @@ describe('createBackup — packed', () => {
     expect(listing).toContain(path.join('_unzugeordnet', 'stray.txt'));
   });
 
+  it('reports a file the zip writer had to skip through onFileError', async () => {
+    // Same input, same channel, whatever the format: the 7z path fails loudly
+    // on an unreadable file, so the zip path must not finish one file short in
+    // silence. The pre-flight cannot catch this one — the file disappears
+    // after it, in the window before the writer stats it.
+    const errors: string[] = [];
+    const vanishing: BackupIoContext = {
+      ...collectingCtx(errors, true),
+      onFile: (_p, index) => {
+        if (index === 0) fs.rmSync(path.join(src, 'b', 'two.txt'));
+      },
+    };
+
+    const result = await createBackup(
+      inputs(),
+      options({ packed: true, format: 'zip' }),
+      vanishing,
+    );
+
+    expect(errors).toEqual([path.join(src, 'b', 'two.txt')]);
+    expect(fs.existsSync(result.path)).toBe(true);
+  });
+
+  it('discards the artifact when onFileError refuses a skipped zip entry', async () => {
+    const refusing: BackupIoContext = {
+      onFileError: () => false,
+      existsInLedger: () => false,
+      onFile: (_p, index) => {
+        if (index === 0) fs.rmSync(path.join(src, 'b', 'two.txt'));
+      },
+    };
+
+    await expect(
+      createBackup(inputs(), options({ packed: true, format: 'zip' }), refusing),
+    ).rejects.toThrow();
+    // Nothing partial reaches the caller — not even the archive holding the
+    // one file that did make it.
+    expect(fs.readdirSync(dest)).toEqual([]);
+  });
+
   it('never overwrites an existing archive', async () => {
     const first = await createBackup(inputs(), options({ packed: true, format: 'zip' }), ctx);
     const second = await createBackup(inputs(), options({ packed: true, format: 'zip' }), ctx);

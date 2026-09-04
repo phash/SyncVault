@@ -374,11 +374,24 @@ async function writePackedArtifact(
       }
       throwIfAborted(ctx.signal);
       const extension = extensionFor(options);
+      // The zip / tar writers DROP an entry they cannot stat instead of
+      // failing. Without this hook that drop is silent, and a zip Sicherung
+      // could be recorded as a success while being a file short — the exact
+      // outcome the 7-Zip path fails loudly to avoid. Same input, same
+      // channel, whichever format the user picked.
+      const refusals: unknown[] = [];
       const written = await packEntries(entries, {
         format: options.format,
         outputName: path.basename(target).slice(0, -extension.length),
         destDir: tmpDir,
+        onSkip: (file, err) => {
+          if (!ctx.onFileError(file, err)) refusals.push(err);
+        },
       });
+      // `onSkip` cannot abort the writer mid-archive, so a refusal is honoured
+      // here — before the rename, so the staging directory takes the partial
+      // archive with it and nothing incomplete reaches the caller.
+      if (refusals.length > 0) throw refusals[0];
       // `packEntries` picks the extension itself; if it ever picks a different
       // one, move it onto the name we promised rather than failing the rename.
       if (written !== staged) await fsp.rename(written, staged);

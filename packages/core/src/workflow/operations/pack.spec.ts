@@ -196,6 +196,89 @@ describe('packFiles', () => {
     });
   });
 
+  // ── Skipped entries must be reportable, never silent ──────────────────────
+  //
+  // Both writers drop an entry they cannot `stat`, and one that is not a
+  // regular file. Dropping it is right — a whole archive must not be lost to
+  // one bad path — but doing it SILENTLY lets a backup report success while
+  // being a file short. `onSkip` is the channel that makes it observable.
+  describe('skip reporting (onSkip)', () => {
+    it('reports a vanished file in the zip path and omits it from the archive', async () => {
+      const good = join(dir, 'good.txt');
+      const gone = join(dir, 'gone.txt');
+      await writeFile(good, 'good');
+      const skipped: Array<{ path: string; err: unknown }> = [];
+
+      const out = await packEntries(
+        [
+          { absolutePath: good, entryName: 'a/good.txt' },
+          { absolutePath: gone, entryName: 'a/gone.txt' },
+        ],
+        {
+          format: 'zip',
+          outputName: 'skipzip',
+          destDir: dest,
+          onSkip: (p, err) => skipped.push({ path: p, err }),
+        },
+      );
+
+      expect(skipped.map((s) => s.path)).toEqual([gone]);
+      expect(skipped[0]?.err).toBeDefined();
+      const names = await readZipEntryNames(out);
+      expect(names).toEqual(['a/good.txt']);
+    });
+
+    it('reports a vanished file in the tar.gz path and omits it from the archive', async () => {
+      const good = join(dir, 'good.txt');
+      const gone = join(dir, 'gone.txt');
+      await writeFile(good, 'tarred');
+      const skipped: string[] = [];
+
+      const out = await packEntries(
+        [
+          { absolutePath: good, entryName: 'a/good.txt' },
+          { absolutePath: gone, entryName: 'a/gone.txt' },
+        ],
+        { format: 'tar.gz', outputName: 'skiptar', destDir: dest, onSkip: (p) => skipped.push(p) },
+      );
+
+      expect(skipped).toEqual([gone]);
+      const unpacked = zlib.gunzipSync(await readFile(out)).toString('binary');
+      expect(unpacked).toContain('a/good.txt');
+      expect(unpacked).not.toContain('a/gone.txt');
+    });
+
+    it('reports a directory handed in as an entry', async () => {
+      const sub = join(dir, 'adir');
+      await (await import('node:fs/promises')).mkdir(sub, { recursive: true });
+      const skipped: string[] = [];
+
+      await packEntries([{ absolutePath: sub, entryName: 'a/adir' }], {
+        format: 'zip',
+        outputName: 'skipdir',
+        destDir: dest,
+        onSkip: (p) => skipped.push(p),
+      });
+
+      expect(skipped).toEqual([sub]);
+    });
+
+    it('keeps packFiles silent when no hook is given (legacy pack step unchanged)', async () => {
+      const good = join(dir, 'good.txt');
+      await writeFile(good, 'legacy');
+
+      // No `onSkip`: the existing `pack` workflow step must behave exactly as
+      // before — the missing file is dropped and nothing throws.
+      const out = await packFiles([good, join(dir, 'missing.txt')], {
+        format: 'zip',
+        outputName: 'legacy',
+        destDir: dest,
+      });
+
+      expect(await readZipEntryNames(out)).toEqual(['good.txt']);
+    });
+  });
+
   // ── Entry-name control (the Sicherung entry point) ────────────────────────
   describe('packEntries', () => {
     it('honours explicit entry names', async () => {

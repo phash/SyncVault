@@ -50,12 +50,38 @@ export class PackTooLargeError extends SyncVaultError {
   }
 }
 
+/**
+ * The reason handed to `PackOptions.onSkip` when an entry exists but is not a
+ * regular file — there is no `errno` for that case, and the hook must never
+ * be called with a bare `undefined` reason.
+ */
+export class PackEntrySkippedError extends SyncVaultError {
+  constructor(absolutePath: string, reason: string) {
+    super(`Skipped "${absolutePath}": ${reason}`, 'PACK_ENTRY_SKIPPED', { absolutePath, reason });
+    this.name = 'PackEntrySkippedError';
+  }
+}
+
 export interface PackOptions {
   format: PackFormat;
   /** Output filename without extension. */
   outputName: string;
   /** Directory where the archive is written. */
   destDir: string;
+  /**
+   * Called for every entry the writer drops — one it cannot `stat`, or one
+   * that is not a regular file.
+   *
+   * Dropping such an entry is deliberate: a whole archive must not be lost to
+   * a single bad path. Dropping it SILENTLY is the problem this hook closes.
+   * Without it a zip/tar backup can finish, be recorded, and be one file
+   * short with nobody told — while the 7-Zip path fails loudly on the same
+   * input. Same input, same reporting, whichever format the user picked.
+   *
+   * Optional on purpose: callers that pass nothing (the legacy `pack`
+   * workflow step) keep their exact previous behaviour.
+   */
+  onSkip?: (absolutePath: string, err: unknown) => void;
 }
 
 /** A file plus the name it should carry inside the archive. */
@@ -88,7 +114,7 @@ export async function packEntries(entries: PackEntry[], options: PackOptions): P
   await fsp.mkdir(options.destDir, { recursive: true });
 
   if (options.format === 'zip') {
-    return createZipFromEntries(entries, options.outputName, options.destDir);
+    return createZipFromEntries(entries, options.outputName, options.destDir, options.onSkip);
   }
 
   // tar.gz or tar.bz2 (the latter actually runs Brotli — see FUNC-M-07).
@@ -144,23 +170,32 @@ async function createTarFromEntries(
   const pass = new PassThrough();
   const pipelinePromise = pipeline(pass, compress, outStream);
 
-  await writeTarEntries(entries, pass);
+  await writeTarEntries(entries, pass, options.onSkip);
   pass.end();
   await pipelinePromise;
 
   return archivePath;
 }
 
-async function writeTarEntries(entries: PackEntry[], output: PassThrough): Promise<void> {
+async function writeTarEntries(
+  entries: PackEntry[],
+  output: PassThrough,
+  onSkip?: PackOptions['onSkip'],
+): Promise<void> {
   for (const { absolutePath: filePath, entryName } of entries) {
     let stat;
     try {
       stat = await fsp.stat(filePath);
-    } catch {
-      // Skip unreadable / missing files.
+    } catch (err) {
+      // Skip unreadable / missing files — but never in silence when the
+      // caller asked to hear about it (see `PackOptions.onSkip`).
+      onSkip?.(filePath, err);
       continue;
     }
-    if (!stat.isFile()) continue;
+    if (!stat.isFile()) {
+      onSkip?.(filePath, new PackEntrySkippedError(filePath, 'not a regular file'));
+      continue;
+    }
 
     // FUNC-M-07b: a file at or beyond 8 GiB cannot be represented in the
     // 11-digit octal ustar size field. Fail loudly rather than write a
@@ -234,6 +269,7 @@ async function createZipFromEntries(
   packEntryList: PackEntry[],
   outputName: string,
   destDir: string,
+  onSkip?: PackOptions['onSkip'],
 ): Promise<string> {
   const archivePath = path.join(destDir, `${outputName}.zip`);
   const entries: Array<{ name: string; data: Buffer; crc32: number; size: number }> = [];
@@ -242,11 +278,16 @@ async function createZipFromEntries(
     let stat;
     try {
       stat = await fsp.stat(filePath);
-    } catch {
-      // Skip unreadable / missing files.
+    } catch (err) {
+      // Skip unreadable / missing files — but never in silence when the
+      // caller asked to hear about it (see `PackOptions.onSkip`).
+      onSkip?.(filePath, err);
       continue;
     }
-    if (!stat.isFile()) continue;
+    if (!stat.isFile()) {
+      onSkip?.(filePath, new PackEntrySkippedError(filePath, 'not a regular file'));
+      continue;
+    }
 
     // FUNC-M-07c: this minimal ZIP writer has no Zip64 support — sizes and
     // offsets are 32-bit. A single entry at or beyond 4 GiB cannot be encoded.
