@@ -156,9 +156,17 @@ export async function createSevenZipArchive(
 
 - `ArchiveEntry = { absolutePath: string; entryName: string }` — `entryName`
   ist der Pfad **im** Archiv, also `a/unterordner/datei.txt`.
-- Die Dateiliste geht über eine UTF-16LE-Listendatei (`@liste.txt`) an 7-Zip,
-  nicht über die Kommandozeile. Zehntausende Pfade sprengen sonst das
-  Windows-Kommandozeilenlimit von 32 767 Zeichen.
+- Die Dateiliste geht über eine Listendatei (`@liste.txt`, UTF-8, dazu das
+  Schalterpaar `-scsUTF-8`) an 7-Zip, nicht über die Kommandozeile.
+  Zehntausende Pfade sprengen sonst das Windows-Kommandozeilenlimit von
+  32 767 Zeichen.
+- Die Namen **im** Archiv steuert 7-Zip über das Arbeitsverzeichnis, nicht
+  über einen Umbenennungsschalter: pro Quellgruppe ein `7za a`-Aufruf mit
+  `cwd = dirname(root)` und Listeneinträgen relativ dazu. Der zweite Aufruf
+  hängt an dasselbe Archiv an. Nur im seltenen Fall zweier gleichnamiger
+  Quellordner wird die zweite Gruppe über Hardlinks in einem Temp-Ordner
+  `<tmp>/<gruppe>` gestellt (Fallback auf Kopieren bei `EXDEV`, mit
+  Warnung) — der Preis fällt dann nur für die kollidierende Gruppe an.
 - Aufruf über `execFile` mit Argument-Array, **niemals** über eine Shell.
 - Exit-Code ≠ 0 → Fehler mit dem 7-Zip-Ausgabetext (der Text enthält keine
   Pfade außerhalb des Ziels, ist also unbedenklich fürs Log).
@@ -215,7 +223,7 @@ export async function createBackup(
   inputPaths: string[],
   options: BackupOptions,
   ctx: BackupIoContext,
-): Promise<BackupResult>;
+): Promise<BackupArtifactResult>;
 ```
 
 **Gruppierung.** Jede Eingabedatei wird der längsten passenden
