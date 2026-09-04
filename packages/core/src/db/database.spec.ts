@@ -82,12 +82,12 @@ describe('createDatabase', () => {
     expect(table?.name).toBe('schema_version');
   });
 
-  it('should set schema version to 8', () => {
+  it('should set schema version to 9', () => {
     const db = makeDb();
     const row = db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as {
       ver: number;
     };
-    expect(row.ver).toBe(8);
+    expect(row.ver).toBe(9);
   });
 
   it('V8 migration — creates the composite (job_id, status, started_at) runs index (DB-01)', () => {

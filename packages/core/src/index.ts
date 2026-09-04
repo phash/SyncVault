@@ -17,6 +17,8 @@ export {
   KnownHostsRepository,
 } from './db/index.js';
 export type { CreateWorkflowData, UpdateWorkflowData, KnownHost } from './db/index.js';
+export { BackupArtifactRepository } from './db/repositories/index.js';
+export type { BackupArtifact } from './db/repositories/index.js';
 
 export { FileScanner, DiffCalculator } from './sync-engine/index.js';
 export type { ScanOptions } from './sync-engine/index.js';

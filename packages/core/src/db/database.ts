@@ -151,6 +151,36 @@ const V8_MIGRATIONS: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_runs_job_status_started ON runs(job_id, status, started_at DESC)`,
 ];
 
+const V9_MIGRATIONS: string[] = [
+  // Sicherung (v0.9): the ledger of backup artifacts a workflow produced.
+  // Retention deletes ONLY what is recorded here — never a filename glob —
+  // so a stranger's file in the destination folder is structurally safe.
+  //
+  // `dest_dir` is stored per row rather than read from the step config at
+  // prune time: if the user later re-points the job, old artifacts must not
+  // fall under the new destination's guard.
+  //
+  // Deliberately NO foreign key to `workflows`: deleting a job must not
+  // cascade away the record of backups that still sit on disk. Orphan rows
+  // are harmless; lost backups are not.
+  `CREATE TABLE IF NOT EXISTS backup_artifacts (
+    id           TEXT PRIMARY KEY,
+    workflow_id  TEXT NOT NULL,
+    run_id       TEXT NOT NULL,
+    path         TEXT NOT NULL,
+    kind         TEXT NOT NULL CHECK(kind IN ('archive','directory')),
+    name_prefix  TEXT NOT NULL,
+    dest_dir     TEXT NOT NULL,
+    size         INTEGER NOT NULL,
+    created_at   INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_backup_artifacts_wf_created
+     ON backup_artifacts(workflow_id, created_at DESC)`,
+  // Two rows for one path would make the retention counter miscount.
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_backup_artifacts_path
+     ON backup_artifacts(path)`,
+];
+
 function runMigrations(db: Database.Database): void {
   db.transaction(() => {
     // Create schema_version tracking table
@@ -232,6 +262,14 @@ function runMigrations(db: Database.Database): void {
         db.exec(sql);
       }
       db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(8);
+    }
+
+    // Version 9: add backup_artifacts ledger for Sicherung retention
+    if (currentVersion < 9) {
+      for (const sql of V9_MIGRATIONS) {
+        db.exec(sql);
+      }
+      db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(9);
     }
   })();
 }

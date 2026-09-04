@@ -5,3 +5,5 @@ export { UndoRepository } from './undo-repository.js';
 export { SettingsRepository } from './settings-repository.js';
 export { KnownHostsRepository } from './known-hosts-repository.js';
 export type { KnownHost } from './known-hosts-repository.js';
+export { BackupArtifactRepository } from './backup-artifact-repository.js';
+export type { BackupArtifact } from './backup-artifact-repository.js';
