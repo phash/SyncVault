@@ -45,6 +45,11 @@ vi.mock('./hooks/useServiceApi.js', () => ({
     pauseJob: vi.fn(),
     resumeJob: vi.fn(),
     deleteJob: vi.fn(),
+    // Round 3 note: SimpleJobBuilderPage's save path can now call
+    // deleteWorkflow (the Job<->Workflow cross-kind cleanup). No App-level
+    // test exercises save today, but leaving this out would turn a future
+    // one into a TypeError instead of a clean assertion failure.
+    deleteWorkflow: vi.fn(),
     fetchSettings: vi.fn().mockResolvedValue({}),
     saveSettings: vi.fn(),
     fetchAiStatus: vi.fn().mockResolvedValue({ configured: false }),

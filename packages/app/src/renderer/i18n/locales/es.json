@@ -36,6 +36,7 @@
     "advancedEditor": "Editor de canalización avanzado",
     "advancedEditorConfirm": "Se perderán los cambios sin guardar. ¿Cambiar al editor avanzado?",
     "legacyHint": "Esta tarea usa una configuración avanzada y se abre en el editor de canalización.",
+    "loadError": "No se pudo cargar la tarea. Inténtalo de nuevo más tarde.",
     "openInAdvanced": "Abrir en el editor avanzado",
     "templateIntro": "¿Qué quieres hacer?",
     "modeBackup": "hacer copia de seguridad",

@@ -359,6 +359,33 @@ describe('Editing an existing Sicherung workflow', () => {
     vi.unstubAllGlobals();
   });
 
+  // STABILITY fix round 3: a failed load used to leave `isEditing`/`workflowId`
+  // set while silently presenting the default blank form as if it were a
+  // fresh new job — filling that in and saving would create a new entity
+  // and then unconditionally delete the original by id, without that
+  // original ever having been fetched, shown, or confirmed. The two
+  // assertions below are the two independent guarantees that close it: the
+  // UI never offers that blank form (no name/source/save controls reach
+  // the screen), and — the stronger, network-level check — nothing but the
+  // one failed GET is ever sent, so there is no path left by which a save
+  // could fire a create *or* a delete.
+  it('shows an error state instead of a blank editable form when loading fails, and issues no mutating request', async () => {
+    // No route registered for GET /api/workflows/wf-err — fetchRouter's 404
+    // fallback reproduces exactly what a "not found" or "service down"
+    // response looks like to `fetchWorkflow`/`request()` in production.
+    const fetchMock = fetchRouter({});
+    vi.stubGlobal('fetch', fetchMock);
+    renderBuilderWithParams({ workflowId: 'wf-err' });
+
+    expect(await screen.findByTestId('simple-load-error')).toBeInTheDocument();
+    expect(screen.queryByTestId('simple-name')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('simple-source-0')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('simple-save')).not.toBeInTheDocument();
+
+    const mutatingCalls = fetchMock.mock.calls.filter((c) => (c[1]?.method ?? 'GET') !== 'GET');
+    expect(mutatingCalls).toHaveLength(0);
+  });
+
   it('reopening a stored Sicherung populates every field: sources, destination, format, name template, keep count, schedule', async () => {
     const fetchMock = fetchRouter({
       'GET /api/workflows/wf-1': backupWorkflowFixture('wf-1'),
@@ -394,6 +421,10 @@ describe('Editing an existing Sicherung workflow', () => {
         (c) => String(c[0]).includes('/api/workflows/wf-1') && c[1]?.method === 'PATCH',
       );
       expect(patchCalls.length).toBeGreaterThan(0);
+      // Test-only cast: `JSON.parse` returns `any`, and this is just the
+      // request body this same test's own `handleSave` call produced —
+      // shaped exactly like `CreateWorkflowPayload`'s `steps`, not
+      // untrusted external input.
       const body = JSON.parse(String(patchCalls[patchCalls.length - 1]?.[1]?.body)) as {
         steps: Array<{ id: string; config: Record<string, unknown> }>;
       };
@@ -422,6 +453,11 @@ describe('Editing an existing Sicherung workflow', () => {
 
     // The hand-off must carry the workflow id along — otherwise the
     // advanced editor would open blank instead of showing this workflow.
+    // Test-only cast: `JSON.parse` returns `any`; `NavigationSpy` above
+    // serialises `useNavigation().params`, which is itself typed as
+    // `Record<string, string>` (see `NavigationContext.tsx`) — this is
+    // that same shape coming back through a `textContent` round-trip, not
+    // untrusted external input.
     const params = JSON.parse(screen.getByTestId('current-params').textContent ?? '{}') as Record<
       string,
       string

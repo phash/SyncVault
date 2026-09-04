@@ -36,6 +36,7 @@
     "advancedEditor": "Advanced pipeline editor",
     "advancedEditorConfirm": "Unsaved changes will be lost. Switch to the advanced editor?",
     "legacyHint": "This job uses an advanced configuration and opens in the pipeline editor.",
+    "loadError": "The job could not be loaded. Please try again later.",
     "openInAdvanced": "Open in advanced editor",
     "templateIntro": "What would you like to do?",
     "modeBackup": "back up",

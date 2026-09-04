@@ -110,6 +110,22 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   const [isDirty, setIsDirty] = useState(false);
   const [isLoading, setIsLoading] = useState(isEditing);
   const [legacy, setLegacy] = useState(false);
+  // STABILITY (fix round 3): true once — and only once — the entity we are
+  // editing has actually been fetched AND successfully mapped into `form`,
+  // i.e. the user has genuinely seen it on screen. `false` from the start
+  // when editing; a fetch/network failure must never flip it to `true`.
+  // `handleSave` refuses to run at all while this is `false` and we are
+  // editing — the single gate that stops a failed load from ever reaching
+  // the create-then-delete cross-kind cleanup below. Starts `true` only for
+  // a brand new job, where there is nothing to lose in the first place.
+  const [loadedOk, setLoadedOk] = useState(!isEditing);
+  // True when fetching the existing job/workflow failed (network error,
+  // 404, or a response `workflowToSimpleForm`/`jobToSimpleForm` couldn't
+  // even parse). Renders a dedicated error state instead of the form — a
+  // failed load must never silently present what looks like an empty new
+  // job, because saving that would create a fresh entity and (see
+  // `loadedOk` above) is refused from deleting anything to compensate.
+  const [loadError, setLoadError] = useState(false);
   // Component-only state, never persisted: once the user edits the name
   // template themselves, the job-name → template auto-fill effect below
   // must stop overwriting it. Starts `true` when editing an existing job so
@@ -128,6 +144,12 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   useEffect(() => {
     if (!jobId && !workflowId) return;
     let cancelled = false;
+    // Re-running for a different id (params changed under an already-
+    // mounted page) must not leave the PREVIOUS id's success/failure
+    // sitting on the NEW id — `loadedOk` in particular gates a delete by
+    // this id below, so it has to describe this fetch, not the last one.
+    setLoadedOk(false);
+    setLoadError(false);
     // The `workflowId` branch is only ever reached when `jobId` is falsy and
     // the guard above already required one of the two to be set — so
     // `workflowId` is real here without needing a cast, just a second
@@ -140,11 +162,22 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     loaded
       .then((f) => {
         if (cancelled) return;
-        if (f) setForm(f.sources.length > 0 ? f : { ...f, sources: [''] });
-        else setLegacy(true);
+        if (f) {
+          setForm(f.sources.length > 0 ? f : { ...f, sources: [''] });
+          // Only now — the fetch succeeded AND the result rendered into
+          // `form` — is it true that the user has actually seen this
+          // entity. `handleSave`'s cross-kind cleanup depends on this.
+          setLoadedOk(true);
+        } else {
+          setLegacy(true);
+        }
       })
       .catch(() => {
-        /* job/workflow not found / service down — keep empty form */
+        // Job/workflow not found, or the service is down: `loadedOk` stays
+        // `false` (its initial value) and `form` stays whatever it was
+        // (the untouched default) — the `loadError` render branch below
+        // hides that default form instead of presenting it as editable.
+        if (!cancelled) setLoadError(true);
       })
       .finally(() => {
         if (!cancelled) setIsLoading(false);
@@ -207,6 +240,17 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     setErrors(validation);
     if (Object.keys(validation).length > 0) return;
 
+    // STABILITY (fix round 3): defense-in-depth, on top of the `loadError`
+    // render branch already hiding the Save button in this state — never
+    // let a save proceed while editing an entity this session hasn't
+    // confirmed it actually fetched. Without this, the cross-kind cleanup
+    // below could delete a job/workflow that was never loaded, never shown,
+    // and never confirmed by the user — see the `loadedOk` doc comment.
+    if (isEditing && !loadedOk) {
+      setSaveError('simpleJob.error.save');
+      return;
+    }
+
     setIsSaving(true);
     setSaveError(null);
     try {
@@ -237,7 +281,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     } finally {
       setIsSaving(false);
     }
-  }, [form, jobId, workflowId, api, navigate]);
+  }, [form, jobId, workflowId, isEditing, loadedOk, api, navigate]);
 
   const handleCancel = useCallback(() => navigate('jobs'), [navigate]);
 
@@ -310,6 +354,32 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
           </button>
           <button type="button" className="sv-btn sv-btn--primary" onClick={openAdvanced}>
             {t('simpleJob.openInAdvanced')}
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  // STABILITY (fix round 3): a failed fetch must never present the default
+  // blank form as if it were a fresh new job — that invites the user to
+  // fill it in and save, which would create a new entity while this page
+  // has no confirmed knowledge of the original to safely replace. Only a
+  // "try again" affordance (re-opening this job from the list) here, never
+  // a form.
+  if (loadError) {
+    return (
+      <section className="sv-page sv-simple-job" data-testid="simple-job-builder">
+        <h2 className="sv-page__title">{title}</h2>
+        <div
+          role="alert"
+          className="sv-status-message sv-status-message--error"
+          data-testid="simple-load-error"
+        >
+          <span aria-hidden="true">⚠</span> {t('simpleJob.loadError')}
+        </div>
+        <div className="sv-simple-job__footer">
+          <button type="button" className="sv-btn sv-btn--ghost" onClick={handleCancel}>
+            {t('simpleJob.cancel')}
           </button>
         </div>
       </section>

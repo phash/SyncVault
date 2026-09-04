@@ -36,6 +36,7 @@
     "advancedEditor": "Éditeur de pipeline avancé",
     "advancedEditorConfirm": "Les modifications non enregistrées seront perdues. Passer à l'éditeur avancé ?",
     "legacyHint": "Cette tâche utilise une configuration avancée et s'ouvre dans l'éditeur de pipeline.",
+    "loadError": "Impossible de charger la tâche. Veuillez réessayer plus tard.",
     "openInAdvanced": "Ouvrir dans l'éditeur avancé",
     "templateIntro": "Que souhaitez-vous faire ?",
     "modeBackup": "sauvegarder",

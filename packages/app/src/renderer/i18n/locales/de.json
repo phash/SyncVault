@@ -36,6 +36,7 @@
     "advancedEditor": "Erweiterter Pipeline-Editor",
     "advancedEditorConfirm": "Ungespeicherte Änderungen gehen verloren. Zum erweiterten Editor wechseln?",
     "legacyHint": "Dieser Job nutzt eine erweiterte Konfiguration und wird im Pipeline-Editor geöffnet.",
+    "loadError": "Der Job konnte nicht geladen werden. Bitte versuche es später erneut.",
     "openInAdvanced": "Im erweiterten Editor öffnen",
     "templateIntro": "Was möchtest du tun?",
     "modeBackup": "sichern",

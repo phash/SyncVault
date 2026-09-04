@@ -36,6 +36,7 @@
     "advancedEditor": "Editor pipeline avanzato",
     "advancedEditorConfirm": "Le modifiche non salvate andranno perse. Passare all'editor avanzato?",
     "legacyHint": "Questo job usa una configurazione avanzata e si apre nell'editor pipeline.",
+    "loadError": "Impossibile caricare il job. Riprova più tardi.",
     "openInAdvanced": "Apri nell'editor avanzato",
     "templateIntro": "Cosa vuoi fare?",
     "modeBackup": "esegui il backup",
