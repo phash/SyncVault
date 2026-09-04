@@ -550,12 +550,17 @@ Spezifikationen zuerst, in dieser Reihenfolge.
   Key → Fehler; `nameTemplate` mit `..\` → Fehler; `keepCount: 1000` →
   Fehler.
 - `workflow-routes.spec.ts` — POST mit Sicherungs-Workflow → 201; mit
-  ungültigem Muster → 400.
+  ungültigem Muster → 400; `GET /api/workflows/:id/backups` liefert die
+  Ledger-Zeilen absteigend, klemmt `limit`, verlangt Auth, und setzt
+  `exists: false` für eine von Hand gelöschte Sicherung.
 
 **Renderer**
 
 - `simple-job-mapping.spec.ts` — Formular → DAG mit `on-success`-Kante;
   Rückweg für einen alten Zip-Workflow; Validierungsfälle.
+- Liste „Letzte Sicherungen" — Sortierung, fehlende Datei wird als solche
+  ausgewiesen, Einträge jenseits von `keepCount` sind markiert, leerer
+  Zustand vor dem ersten Lauf.
 - `SimpleJobBuilderPage.spec.tsx` — Felder erscheinen nur im
   Sicherungs-Modus; Vorschauzeile aktualisiert sich; Tastaturbedienbarkeit
   und ARIA-Beschriftung der neuen Felder.
@@ -580,6 +585,8 @@ Dateisystem**, nicht gegen Statuscodes:
    mtime).
 6. Fehlgeschlagener Lauf (Ziel während des Laufs entzogen) → keine
    Löschung, alle vorhandenen Sicherungen unversehrt.
+7. Nach den vier Läufen zeigt „Letzte Sicherungen" genau drei Einträge,
+   deren Dateinamen mit den Dateien auf der Platte übereinstimmen.
 
 **Gate:** `npm run ci:local` vollständig grün vor jedem Commit, gemäß der
 Local-First-CI-Regel. Kein Push zum „CI anstoßen".
@@ -599,53 +606,46 @@ Jede Stufe endet grün und ist für sich sinnvoll:
 8. `simple-job-mapping.ts` + `SimpleJobBuilderPage.tsx` + Specs + fünf
    Locales.
 9. `electron-builder.yml` + `scripts/fetch-7zip.mjs`.
-10. e2e `17-backup-action.spec.ts`.
-11. Doku: `CLAUDE.md` (neue Stabilitätsregel zum Löschpfad),
+10. `GET /api/workflows/:id/backups` + Liste „Letzte Sicherungen" im
+    Job-Detail (§12) + Specs + Locale-Keys.
+11. e2e `17-backup-action.spec.ts`.
+12. Doku: `CLAUDE.md` (neue Stabilitätsregel zum Löschpfad),
     `docs/patterns.md`, `planung/status-and-backlog.md`.
 
-## 12. Offener Punkt: Lauf-Historie
+## 12. Lauf-Historie
 
-Die vier Designentscheidungen aus dem Brainstorming sind getroffen und in
-dieser Spec verbaut. Bei der Selbstdurchsicht ist aber ein Punkt
-aufgetaucht, den ich beim Entwurf noch nicht kannte und der nicht
-stillschweigend entschieden werden sollte:
+Sicherungen laufen als Workflow, und Workflow-Läufe schreiben keine
+`runs`-Zeile: `runWorkflow` (`sync-engine-service.ts:430`) hält im Kommentar
+fest „Workflow runs are tracked via logs only (no FK to jobs table)", und
+die `runs`-Tabelle referenziert `jobs(id)` ohne `workflow_id`-Spalte
+(`database.ts:22`). Ein 03:00-Uhr-Lauf erscheint daher weder im Dashboard
+noch unter `GET /api/runs`.
 
-> **Workflow-Läufe schreiben keine `runs`-Zeile.**
-> `runWorkflow` (`sync-engine-service.ts:430`) hält im Kommentar fest:
-> „Workflow runs are tracked via logs only (no FK to jobs table)".
-> Die `runs`-Tabelle referenziert `jobs(id)` und kennt keine
-> `workflow_id`-Spalte (`database.ts:22`).
+**Entscheidung: die Historie kommt aus dem Ledger.** Die
+`backup_artifacts`-Tabelle führt Pfad, Größe, Art und Zeitstempel jeder
+Sicherung ohnehin — sie ist bereits die Wahrheit darüber, was existiert.
+Statt das `runs`-Schema für alle Workflows umzubauen, wird sie sichtbar
+gemacht.
 
-Konsequenz für dieses Feature: eine Sicherung ist ein Workflow, also
-erscheint der 03:00-Uhr-Lauf **nicht** in der Lauf-Historie des Dashboards
-und nicht unter `GET /api/runs`. Sichtbar ist er nur live über
-`step:log`-WebSocket-Ereignisse und danach in der Logdatei. Wer morgens
-wissen will „lief die Sicherung heute Nacht durch?", findet in der
-Oberfläche keine Antwort.
+**Route.** `GET /api/workflows/:id/backups` in `workflow-routes.ts`, hinter
+demselben Bearer-Auth-Hook wie alles andere. Antwort ist die Ledger-Liste
+für diese `workflow_id`, `created_at DESC`, mit `limit`-Klemmung auf
+`MAX_PAGE_LIMIT` wie jeder andere Paginierungs-Handler. Jede Zeile trägt
+zusätzlich ein zur Laufzeit ermitteltes `exists`-Flag, damit eine von Hand
+gelöschte Sicherung als solche erkennbar ist statt als Karteileiche.
 
-Für ein Backup-Werkzeug wiegt das schwer — die Retention löscht auf Basis
-von Läufen, die der Benutzer nirgends nachschlagen kann. Das ist kein
-Datenverlust, aber es verfehlt „Very stable" im Sinne von
-Nachvollziehbarkeit.
+**Oberfläche.** Eine Liste „Letzte Sicherungen" im Job-Detail der
+Sicherungs-Jobs: Zeitpunkt, Dateiname, Größe, und ob die Datei noch da ist.
+Die Einträge jenseits von `keepCount` sind als „wird beim nächsten Lauf
+entfernt" markiert — der Benutzer sieht die Retention voraus, statt sie
+nachträglich zu bemerken.
 
-Drei Wege, Aufwand aufsteigend:
-
-1. **So lassen.** Kleinster Umfang. Der Benutzer sieht die Sicherungen als
-   Dateien im Zielordner — was ehrlich gesagt die Hauptevidenz ist — aber
-   keinen Verlauf mit Dauer, Größe und Fehlern.
-2. **Ledger als Historie zeigen.** Die neue `backup_artifacts`-Tabelle
-   enthält bereits Pfad, Größe und Zeitstempel jeder Sicherung. Eine
-   schmale Liste im Job-Detail („letzte Sicherungen") kostet eine
-   GET-Route und eine Tabelle im Renderer, ohne Schemaeingriff an `runs`.
-   Fehlgeschlagene Läufe fehlen darin allerdings — es steht nur drin, was
-   entstanden ist.
-3. **`runs` um `workflow_id` erweitern.** Migration nach dem
-   Tabellen-Neubau-Muster von V3/V4/V5, plus `RunRepository`, `run-routes`,
-   Dashboard und Logs-Seite. Vollständige Historie für alle Workflows,
-   nicht nur für Sicherungen — aber deutlich größerer Eingriff und er
-   berührt Code, den dieses Feature sonst nicht anfasst.
-
-Empfehlung: **Weg 2** für diese Änderung, Weg 3 als eigener Eintrag im
-Backlog. Weg 2 beantwortet die eigentliche Frage („welche Sicherungen habe
-ich?") mit Daten, die wir ohnehin führen, und hält das Feature in einem
-Umfang, der in einem Durchgang sauber testbar bleibt.
+**Grenze, offen benannt.** Im Ledger steht nur, was _entstanden_ ist. Ein
+Lauf, der beim Packen scheitert, hinterlässt dort nichts und taucht in
+dieser Liste nicht auf. Sichtbar ist er über `step:log` und in der
+Logdatei. Die vollständige Historie inklusive Fehlschläge bräuchte eine
+`workflow_id`-Spalte in `runs` (Migration nach dem Tabellen-Neubau-Muster
+von V3/V4/V5, plus `RunRepository`, `run-routes`, Dashboard, Logs-Seite).
+Das gilt für alle Workflows, nicht nur für Sicherungen, ist deutlich
+größer als dieses Feature und geht als eigener Eintrag nach
+`planung/status-and-backlog.md`.
