@@ -528,6 +528,28 @@ describe('GET /workflows/:id/backups', () => {
   });
 
   it('clamps the limit to MAX_PAGE_LIMIT', async () => {
+    // Fix round 1 (CRITICAL): the previous version of this test inserted
+    // ZERO artifacts before asserting `data.length <= MAX_PAGE_LIMIT` — an
+    // assertion that holds whether or not the clamp exists at all (0 <= N is
+    // always true). It was a no-op regression guard. Insert MORE rows than
+    // the limit and assert the response is EXACTLY MAX_PAGE_LIMIT long, so
+    // deleting `Math.min(rawLimit, MAX_PAGE_LIMIT)` from `pagination.ts`
+    // actually fails this test.
+    const overflow = MAX_PAGE_LIMIT + 10;
+    for (let i = 0; i < overflow; i++) {
+      app.repos.backupArtifacts.insert({
+        id: `overflow-${i}`,
+        workflowId: 'wf1',
+        runId: 'r',
+        path: path.join(tmp, `overflow-${i}.7z`),
+        kind: 'archive',
+        namePrefix: 'sich_',
+        destDir: tmp,
+        size: 1,
+        createdAt: i,
+      });
+    }
+
     const res = await app.inject({
       method: 'GET',
       url: '/api/workflows/wf1/backups?limit=99999',
@@ -535,7 +557,7 @@ describe('GET /workflows/:id/backups', () => {
     });
     expect(res.statusCode).toBe(200);
     const body = res.json<{ data: unknown[] }>();
-    expect(body.data.length).toBeLessThanOrEqual(MAX_PAGE_LIMIT);
+    expect(body.data.length).toBe(MAX_PAGE_LIMIT);
   });
 
   it('rejects a negative offset with 400', async () => {

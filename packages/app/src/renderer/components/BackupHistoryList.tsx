@@ -10,12 +10,23 @@
 //
 // This is deliberately NOT an answer to "did last night's run fail": a
 // failed run creates no artifact and therefore leaves no row here either.
-// The empty state below says so explicitly rather than reading as "all
-// good" by omission.
+// Fix round 1 (IMPORTANT 3): that limitation used to live only in this
+// comment — invisible to the person actually using the feature, for whom an
+// empty OR an unchanged list could read as reassurance ("nothing to worry
+// about") when it might mean the opposite. `limitationNote` below is
+// rendered as persistent, always-visible text near the list (every state:
+// loading, empty, and populated) — not a tooltip, not something the user
+// has to go looking for.
 // ---------------------------------------------------------------------------
 
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+// UI-03: shared singleton formatters — previously duplicated locally in this
+// component (fix round 1, IMPORTANT 2). `formatBytes` is also the single
+// source of truth for the GB-rounding precision (.toFixed(1) at KB/MB/GB),
+// so this list and every other size display in the app (JobCard, LogsPage,
+// ...) never disagree about the same byte count.
+import { formatBytes, formatDate } from '../utils/format.js';
 
 export interface BackupHistoryEntry {
   id: string;
@@ -40,13 +51,6 @@ export interface BackupHistoryListProps {
 function basename(p: string): string {
   const parts = p.split(/[\\/]/);
   return parts[parts.length - 1] ?? p;
-}
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
 export function BackupHistoryList({
@@ -84,8 +88,10 @@ export function BackupHistoryList({
     };
   }, [api, workflowId]);
 
+  let content: React.JSX.Element;
+
   if (entries === null) {
-    return (
+    content = (
       <p
         className="sv-backup-history__loading"
         data-testid="backup-history-loading"
@@ -95,10 +101,8 @@ export function BackupHistoryList({
         {t('backupHistory.loading')}
       </p>
     );
-  }
-
-  if (entries.length === 0) {
-    return (
+  } else if (entries.length === 0) {
+    content = (
       <p
         className="sv-backup-history__empty"
         data-testid="backup-history-empty"
@@ -108,53 +112,82 @@ export function BackupHistoryList({
         {t('backupHistory.empty')}
       </p>
     );
+  } else {
+    content = (
+      <table className="sv-backup-history" data-testid="backup-history-table">
+        <caption>{t('backupHistory.title')}</caption>
+        <thead>
+          <tr>
+            <th scope="col">{t('backupHistory.colWhen')}</th>
+            <th scope="col">{t('backupHistory.colName')}</th>
+            <th scope="col">{t('backupHistory.colSize')}</th>
+            <th scope="col">{t('backupHistory.colState')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {entries.map((entry, index) => {
+            const willPrune = keepCount > 0 && index >= keepCount;
+            return (
+              <tr key={entry.id} data-testid={`row-${entry.id}`}>
+                <td>{formatDate(entry.createdAt)}</td>
+                <td>{basename(entry.path)}</td>
+                <td>{formatBytes(entry.size)}</td>
+                <td>
+                  {/* Status is icon + text, never colour alone (A11y rule).
+                      "Gone" and "due for pruning" are independent facts
+                      about the same row — a manually-deleted backup that
+                      also sits past `keepCount` shows both, so neither
+                      fact is hidden behind the other.
+
+                      Fix round 1 (wording): "will be pruned" must NOT say
+                      the same thing for a row whose FILE no longer exists
+                      as for a row whose file is still there. Retention's
+                      `skip-missing` branch (workflow-executor.ts) only
+                      calls `deleteById` for an already-gone artifact — it
+                      never touches the filesystem, because there is
+                      nothing left to delete. So a missing+pruned row gets
+                      "the ledger entry will be cleaned up" wording; a
+                      present+pruned row gets "the file will be deleted"
+                      wording — never the same sentence for both. */}
+                  {!entry.exists && (
+                    <span data-testid={`state-missing-${entry.id}`}>
+                      <span aria-hidden="true">⚠</span> {t('backupHistory.missing')}
+                    </span>
+                  )}
+                  {willPrune && !entry.exists && (
+                    <span data-testid={`state-prune-entry-${entry.id}`}>
+                      <span aria-hidden="true">🕓</span> {t('backupHistory.willPruneEntry')}
+                    </span>
+                  )}
+                  {willPrune && entry.exists && (
+                    <span data-testid={`state-prune-file-${entry.id}`}>
+                      <span aria-hidden="true">🕓</span> {t('backupHistory.willPruneFile')}
+                    </span>
+                  )}
+                  {entry.exists && !willPrune && (
+                    <span data-testid={`state-present-${entry.id}`}>
+                      <span aria-hidden="true">✔</span> {t('backupHistory.present')}
+                    </span>
+                  )}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    );
   }
 
   return (
-    <table className="sv-backup-history" data-testid="backup-history-table">
-      <caption>{t('backupHistory.title')}</caption>
-      <thead>
-        <tr>
-          <th scope="col">{t('backupHistory.colWhen')}</th>
-          <th scope="col">{t('backupHistory.colName')}</th>
-          <th scope="col">{t('backupHistory.colSize')}</th>
-          <th scope="col">{t('backupHistory.colState')}</th>
-        </tr>
-      </thead>
-      <tbody>
-        {entries.map((entry, index) => {
-          const willPrune = keepCount > 0 && index >= keepCount;
-          return (
-            <tr key={entry.id} data-testid={`row-${entry.id}`}>
-              <td>{new Date(entry.createdAt).toLocaleString()}</td>
-              <td>{basename(entry.path)}</td>
-              <td>{formatSize(entry.size)}</td>
-              <td>
-                {/* Status is icon + text, never colour alone (A11y rule).
-                    "Gone" and "will be pruned" are independent facts about
-                    the same row — a manually-deleted backup that also sits
-                    past `keepCount` shows both, so neither fact is hidden
-                    behind the other. */}
-                {!entry.exists && (
-                  <span data-testid={`state-missing-${entry.id}`}>
-                    <span aria-hidden="true">⚠</span> {t('backupHistory.missing')}
-                  </span>
-                )}
-                {willPrune && (
-                  <span data-testid={`state-prune-${entry.id}`}>
-                    <span aria-hidden="true">🕓</span> {t('backupHistory.willPrune')}
-                  </span>
-                )}
-                {entry.exists && !willPrune && (
-                  <span data-testid={`state-present-${entry.id}`}>
-                    <span aria-hidden="true">✔</span> {t('backupHistory.present')}
-                  </span>
-                )}
-              </td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
+    <div className="sv-backup-history-wrap" data-testid="backup-history">
+      {content}
+      {/* Persistent, always-visible — not a tooltip. Renders in every state
+          (loading/empty/populated) so it can't be missed by only looking at
+          the table, and so a non-empty list never reads as "everything is
+          fine" by itself. */}
+      <p className="sv-backup-history__limitation" data-testid="backup-history-limitation">
+        {t('backupHistory.limitationNote')}
+      </p>
+    </div>
   );
 }

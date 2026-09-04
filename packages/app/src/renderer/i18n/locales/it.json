@@ -1003,6 +1003,8 @@
     "colState": "Stato",
     "present": "presente",
     "missing": "non più presente",
-    "willPrune": "verrà rimosso alla prossima esecuzione"
+    "willPruneEntry": "La voce verrà rimossa alla prossima esecuzione",
+    "willPruneFile": "Il file verrà eliminato alla prossima esecuzione",
+    "limitationNote": "Questo elenco mostra solo i backup effettivamente creati. Un'esecuzione non riuscita non genera alcuna voce e non compare qui."
   }
 }

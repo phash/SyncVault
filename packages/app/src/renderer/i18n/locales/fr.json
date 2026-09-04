@@ -1003,6 +1003,8 @@
     "colState": "État",
     "present": "présente",
     "missing": "n’existe plus",
-    "willPrune": "sera supprimée à la prochaine exécution"
+    "willPruneEntry": "L’entrée sera nettoyée à la prochaine exécution",
+    "willPruneFile": "Le fichier sera supprimé à la prochaine exécution",
+    "limitationNote": "Cette liste n’affiche que les sauvegardes réellement créées. Une exécution en échec ne crée aucune entrée et n’apparaîtra pas ici."
   }
 }

@@ -1003,6 +1003,8 @@
     "colState": "Zustand",
     "present": "vorhanden",
     "missing": "nicht mehr vorhanden",
-    "willPrune": "wird beim nächsten Lauf entfernt"
+    "willPruneEntry": "Eintrag wird beim nächsten Lauf entfernt",
+    "willPruneFile": "Datei wird beim nächsten Lauf gelöscht",
+    "limitationNote": "Diese Liste zeigt nur erfolgreich erstellte Sicherungen. Ein fehlgeschlagener Lauf legt keinen Eintrag an und erscheint hier nicht."
   }
 }

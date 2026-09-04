@@ -1003,6 +1003,8 @@
     "colState": "Estado",
     "present": "presente",
     "missing": "ya no está",
-    "willPrune": "se eliminará en la próxima ejecución"
+    "willPruneEntry": "La entrada se depurará en la próxima ejecución",
+    "willPruneFile": "El archivo se eliminará en la próxima ejecución",
+    "limitationNote": "Esta lista solo muestra las copias de seguridad que se crearon realmente. Una ejecución fallida no genera ninguna entrada y no aparecerá aquí."
   }
 }

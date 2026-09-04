@@ -4,7 +4,7 @@
 // REST API for the DAG-based Workflow model (parallel to Job routes).
 // ---------------------------------------------------------------------------
 
-import fs from 'node:fs';
+import { promises as fs } from 'node:fs';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { TriggerSchema, WorkflowStepSchema, VALID_WORKFLOW_STEP_TYPES } from '@syncvault/core';
@@ -122,6 +122,17 @@ export default function workflowRoutes(app: FastifyInstance): void {
   // where "which backups do I have?" gets answered — see the Sicherung
   // design spec. `exists` is resolved per request so a backup someone
   // deleted by hand shows as gone instead of as a phantom entry.
+  //
+  // Fix round 1: a Sicherung's `destDir` is plausibly a NAS/UNC share — the
+  // exact kind of path this product's users point backups at. The
+  // synchronous `fs.existsSync` this used to call blocks Fastify's single
+  // thread for the full network-stat timeout, for every one of up to
+  // `MAX_PAGE_LIMIT` rows, in sequence — an offline share would stall the
+  // ENTIRE service (every route, every running job), not just this one
+  // request. `fs.promises.access`, resolved concurrently via `Promise.all`,
+  // matches the async pattern every other exists-check in this service
+  // already uses (`photo-routes.ts`, `run-routes.ts`) and never blocks the
+  // event loop.
   app.get('/workflows/:id/backups', async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = request.params as IdParams;
     const page = parsePaginationQuery(request.query as PaginationQuery, 50);
@@ -130,7 +141,15 @@ export default function workflowRoutes(app: FastifyInstance): void {
     }
 
     const rows = app.repos.backupArtifacts.listByWorkflow(id, page.limit, page.offset);
-    const data = rows.map((a) => ({ ...a, exists: fs.existsSync(a.path) }));
+    const data = await Promise.all(
+      rows.map(async (a) => {
+        const exists = await fs
+          .access(a.path)
+          .then(() => true)
+          .catch(() => false);
+        return { ...a, exists };
+      }),
+    );
     return reply.send({ data });
   });
 
