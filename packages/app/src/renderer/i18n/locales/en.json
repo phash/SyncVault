@@ -659,6 +659,8 @@
       "packFormat7z": "7-Zip",
       "packFormatTarGz": "TAR.GZ",
       "packFormatTarBz2": "TAR.BZ2",
+      "packFormatLegacyHint": "7-Zip is no longer offered by this step. A stored Pack step with \"7-Zip\" still runs, but fails loudly when executed instead of silently producing a ZIP. Use the Backup node for new backups.",
+      "legacyOptionSuffix": "(no longer available)",
       "outputName": "Output filename",
       "destDir": "Destination Directory",
       "nameTemplate": "Name Pattern",

@@ -223,6 +223,14 @@ const packAction: NodeDefinition = {
       // run time, exactly as intended; only the UI offer is gone. Contrast
       // `backupAction` below, whose 'backup' step type runs through
       // `createBackup()` — a real 7-Zip binary path — so it keeps '7z'.
+      //
+      // Fix round 1: a stored `format: '7z'` no longer matches any option,
+      // which would otherwise render the select BLANK — not required, no
+      // badge, isConfigured stays true, nothing draws the eye to it. A user
+      // could "fix" the blank box by picking zip, silently changing their
+      // backup's compression format. `legacyOptions` renders the actual
+      // stored value as a disabled option instead of a blank box, and
+      // `hintKey` explains why it is there and what to do next.
       key: 'format',
       labelKey: 'pipeline.config.packFormat',
       type: 'select',
@@ -232,6 +240,8 @@ const packAction: NodeDefinition = {
         { value: 'tar.gz', labelKey: 'pipeline.config.packFormatTarGz' },
         { value: 'tar.bz2', labelKey: 'pipeline.config.packFormatTarBz2' },
       ],
+      legacyOptions: [{ value: '7z', labelKey: 'pipeline.config.packFormat7z' }],
+      hintKey: 'pipeline.config.packFormatLegacyHint',
     },
     { key: 'outputName', labelKey: 'pipeline.config.outputName', type: 'text', required: true },
     ...RETRY_FIELDS,

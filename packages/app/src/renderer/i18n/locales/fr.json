@@ -659,6 +659,8 @@
       "packFormat7z": "7-Zip",
       "packFormatTarGz": "TAR.GZ",
       "packFormatTarBz2": "TAR.BZ2",
+      "packFormatLegacyHint": "7-Zip n’est plus proposé par cette étape. Une étape Archiver enregistrée avec « 7-Zip » continue de s’exécuter, mais échoue de façon explicite au lieu de produire silencieusement un ZIP. Utilisez le nœud Sauvegarde pour les nouvelles sauvegardes.",
+      "legacyOptionSuffix": "(plus disponible)",
       "outputName": "Nom du fichier de sortie",
       "destDir": "Répertoire de destination",
       "nameTemplate": "Modèle de nom",

@@ -47,14 +47,30 @@ function renderFieldInput(
     );
   }
   if (field.type === 'select') {
+    const currentValue = configToStr(config[field.key] ?? field.defaultValue);
+    const isKnownOption = field.options?.some((opt) => opt.value === currentValue) ?? false;
+    // A stored value that fell out of `options` (a removed choice, e.g.
+    // pack-action's '7z') would otherwise leave the <select> showing
+    // nothing selected — inviting a "fix" that silently overwrites it. If
+    // the field declares a matching `legacyOptions` entry, render the
+    // actual stored value as a disabled option instead.
+    const legacyOption =
+      !isKnownOption && currentValue !== ''
+        ? field.legacyOptions?.find((opt) => opt.value === currentValue)
+        : undefined;
     return (
       <select
         id={`cfg-${nodeId}-${field.key}`}
         className={`sv-node-config-panel__input${errorCls}`}
-        value={configToStr(config[field.key] ?? field.defaultValue)}
+        value={currentValue}
         onChange={(e) => onChange(field.key, e.target.value)}
         aria-describedby={describedBy}
       >
+        {legacyOption && (
+          <option value={legacyOption.value} disabled>
+            {t(legacyOption.labelKey)} {t('pipeline.config.legacyOptionSuffix')}
+          </option>
+        )}
         {field.options?.map((opt) => (
           <option key={opt.value} value={opt.value}>
             {t(opt.labelKey)}

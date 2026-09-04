@@ -213,6 +213,91 @@ describe('NodeConfigFields', () => {
     expect(document.getElementById('cfg-node-1-host-hint')).not.toBeInTheDocument();
   });
 
+  // ── Legacy select values (Task 7 fix round 1) ───────────────────────────
+  // A select field whose stored config value was removed from `options`
+  // (e.g. pack-action's format field losing '7z') must not render as a
+  // blank, unlabeled box — that invites a user to "fix" it by picking a
+  // different value, silently changing a setting they never touched.
+
+  it('renders the stored value as a disabled option when it matches legacyOptions', () => {
+    vi.mocked(getNodeDefinition).mockReturnValue({
+      type: 'pack-action',
+      category: 'action',
+      labelKey: 'pipeline.nodes.packAction',
+      descriptionKey: 'pipeline.nodes.packActionDesc',
+      icon: 'archive',
+      configFields: [
+        {
+          key: 'format',
+          labelKey: 'pipeline.config.packFormat',
+          type: 'select',
+          options: [
+            { value: 'zip', labelKey: 'pipeline.config.packFormatZip' },
+            { value: 'tar.gz', labelKey: 'pipeline.config.packFormatTarGz' },
+          ],
+          legacyOptions: [{ value: '7z', labelKey: 'pipeline.config.packFormat7z' }],
+        },
+      ],
+      validPredecessors: [],
+      validSuccessors: [],
+    });
+    render(
+      <NodeConfigFields
+        nodeId="node-1"
+        nodeType="pack-action"
+        config={{ format: '7z' }}
+        onChange={vi.fn()}
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+      { wrapper: Wrapper },
+    );
+    const select = document.getElementById('cfg-node-1-format') as HTMLSelectElement;
+    expect(select.value).toBe('7z');
+    const legacyOption = Array.from(select.options).find((o) => o.value === '7z');
+    expect(legacyOption).toBeDefined();
+    expect(legacyOption?.disabled).toBe(true);
+    expect(legacyOption?.textContent).toContain('7-Zip');
+  });
+
+  it('does NOT render a legacy option when the stored value is a normal, offered option', () => {
+    vi.mocked(getNodeDefinition).mockReturnValue({
+      type: 'pack-action',
+      category: 'action',
+      labelKey: 'pipeline.nodes.packAction',
+      descriptionKey: 'pipeline.nodes.packActionDesc',
+      icon: 'archive',
+      configFields: [
+        {
+          key: 'format',
+          labelKey: 'pipeline.config.packFormat',
+          type: 'select',
+          options: [
+            { value: 'zip', labelKey: 'pipeline.config.packFormatZip' },
+            { value: 'tar.gz', labelKey: 'pipeline.config.packFormatTarGz' },
+          ],
+          legacyOptions: [{ value: '7z', labelKey: 'pipeline.config.packFormat7z' }],
+        },
+      ],
+      validPredecessors: [],
+      validSuccessors: [],
+    });
+    render(
+      <NodeConfigFields
+        nodeId="node-1"
+        nodeType="pack-action"
+        config={{ format: 'zip' }}
+        onChange={vi.fn()}
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+      { wrapper: Wrapper },
+    );
+    const select = document.getElementById('cfg-node-1-format') as HTMLSelectElement;
+    expect(select.options.length).toBe(2);
+    expect(Array.from(select.options).some((o) => o.value === '7z')).toBe(false);
+  });
+
   it('calls onSave with config when validation passes', () => {
     const onSave = vi.fn();
     vi.mocked(getNodeDefinition).mockReturnValue({

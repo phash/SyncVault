@@ -659,6 +659,8 @@
       "packFormat7z": "7-Zip",
       "packFormatTarGz": "TAR.GZ",
       "packFormatTarBz2": "TAR.BZ2",
+      "packFormatLegacyHint": "7-Zip ya no se ofrece en este paso. Un paso Empaquetar guardado con «7-Zip» sigue ejecutándose, pero falla de forma explícita en lugar de producir silenciosamente un ZIP. Use el nodo Copia de seguridad para las nuevas copias de seguridad.",
+      "legacyOptionSuffix": "(ya no disponible)",
       "outputName": "Nombre del archivo de salida",
       "destDir": "Directorio de destino",
       "nameTemplate": "Patrón de nombre",

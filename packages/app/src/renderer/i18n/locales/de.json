@@ -659,6 +659,8 @@
       "packFormat7z": "7-Zip",
       "packFormatTarGz": "TAR.GZ",
       "packFormatTarBz2": "TAR.BZ2",
+      "packFormatLegacyHint": "7-Zip wird von diesem Schritt nicht mehr angeboten. Ein gespeicherter Packen-Schritt mit „7-Zip“ läuft weiter, schlägt beim Ausführen jedoch laut fehl, statt still ein ZIP zu erzeugen. Für neue Sicherungen den Sicherung-Knoten verwenden.",
+      "legacyOptionSuffix": "(nicht mehr verfügbar)",
       "outputName": "Ausgabedateiname",
       "destDir": "Zielverzeichnis",
       "nameTemplate": "Namensmuster",

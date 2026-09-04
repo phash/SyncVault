@@ -58,6 +58,18 @@ export interface ConfigField {
   defaultValue?: unknown;
   options?: Array<{ value: string; labelKey: string }>;
   /**
+   * Values `select`-type fields used to offer but no longer do (e.g.
+   * pack-action's format field dropping '7z' in Task 7). A stored config
+   * whose value matches a `legacyOptions` entry — not the current `options`
+   * — is rendered as a disabled option carrying that value, so the select
+   * shows the actual stored value instead of falling back to whichever
+   * option happens to be first. Without this, a removed option makes a
+   * *configured* node look unconfigured: nothing selected, no error, no
+   * badge — and the obvious "fix" (picking any visible option) silently
+   * overwrites a setting the user never meant to touch.
+   */
+  legacyOptions?: Array<{ value: string; labelKey: string }>;
+  /**
    * i18n key for a persistent help line rendered under the field, wired via
    * `aria-describedby`. Use this — not `placeholder`, which disappears once
    * the field has a value or is focused — for any field whose meaning

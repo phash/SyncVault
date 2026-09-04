@@ -482,4 +482,17 @@ describe('backup + retention nodes', () => {
     const back = decompileWorkflow({ id: 'wf1', createdAt: 0, updatedAt: 0, ...payload } as never);
     expect(back.nodes[0]?.data.nodeType).toBe('backup-action');
   });
+
+  it('round-trips an EMPTY-STRING destDir as an empty string, not dropped or defaulted', () => {
+    // Fix round 1: an empty destDir on a retention step is the deliberate
+    // "prune every destination in this workflow" state (decision b) — a
+    // future refactor that helpfully strips or defaults empty strings would
+    // silently widen a delete path. Pin the exact round-trip behavior so a
+    // regression here is loud, not a passed-by-coincidence test.
+    const nodes = [node('retention-1', 'retention-action', { destDir: '', keepCount: 3 })];
+    const payload = compileWorkflow(nodes, [], metadata);
+    expect(payload.steps[0]?.config['destDir']).toBe('');
+    const back = decompileWorkflow({ id: 'wf1', createdAt: 0, updatedAt: 0, ...payload } as never);
+    expect(back.nodes[0]?.data.config['destDir']).toBe('');
+  });
 });

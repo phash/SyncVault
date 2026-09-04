@@ -659,6 +659,8 @@
       "packFormat7z": "7-Zip",
       "packFormatTarGz": "TAR.GZ",
       "packFormatTarBz2": "TAR.BZ2",
+      "packFormatLegacyHint": "7-Zip non è più offerto da questo passaggio. Un passaggio Comprimi salvato con «7-Zip» continua a essere eseguito, ma fallisce in modo esplicito invece di produrre silenziosamente uno ZIP. Per i nuovi backup usare il nodo Backup.",
+      "legacyOptionSuffix": "(non più disponibile)",
       "outputName": "Nome file di output",
       "destDir": "Directory di destinazione",
       "nameTemplate": "Schema del nome",
