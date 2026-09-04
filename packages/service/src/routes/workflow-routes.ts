@@ -6,31 +6,27 @@
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
-import { TriggerSchema, WorkflowStepSchema } from '@syncvault/core';
+import { TriggerSchema, WorkflowStepSchema, VALID_WORKFLOW_STEP_TYPES } from '@syncvault/core';
 import type { Workflow } from '@syncvault/core';
 import { RATE_LIMIT_RUN_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
 
-// N3 (audit v0.4.2 re-review): valid step types AFTER B4 removed
-// `compare`/`encrypt`/`version-backup`/`email`. A workflow read from the
-// DB may still carry steps with legacy types — those steps can no longer
-// be saved (Zod rejects them) and the executor default-branch errors at
-// runtime. Surface that state in GET responses so the UI can warn.
-const VALID_STEP_TYPES = new Set([
-  'source',
-  'destination',
-  'copy',
-  'move',
-  'delete',
-  'delete-condition',
-  'pack',
-  'filter',
-  'wait',
-]);
-
+// N3 (audit v0.4.2 re-review): a workflow read from the DB may still carry
+// steps with legacy types — `compare`/`encrypt`/`version-backup`/`email`,
+// removed by B4. Those steps can no longer be saved (Zod rejects them) and
+// the executor default-branch errors at runtime. Surface that state in GET
+// responses so the UI can warn.
+//
+// The valid set is DERIVED from `WorkflowStepSchema` (see
+// `VALID_WORKFLOW_STEP_TYPES` in core) and is deliberately not maintained
+// here. The hand-written copy that used to live at this spot went stale the
+// moment the union grew: `backup` and `retention` were reported as removed
+// types, so a working Sicherung workflow greeted its owner with a "these step
+// types were removed" banner. Same anti-pattern, and same fix, as
+// `SENSITIVE_KEYS` in CLAUDE.md — derive, never duplicate.
 function legacyStepTypesIn(workflow: Workflow): string[] {
   const found = new Set<string>();
   for (const step of workflow.steps) {
-    if (!VALID_STEP_TYPES.has(step.type)) {
+    if (!VALID_WORKFLOW_STEP_TYPES.has(step.type)) {
       found.add(step.type);
     }
   }

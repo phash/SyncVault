@@ -290,3 +290,23 @@ export const WorkflowStepSchema = z.discriminatedUnion('type', [
 
 /** Inferred TypeScript type for a validated workflow step. */
 export type WorkflowStep = z.infer<typeof WorkflowStepSchema>;
+
+/**
+ * Every step type the schema above accepts — DERIVED from the union, never
+ * written out by hand.
+ *
+ * `workflow-routes.ts` reports any step type NOT in this set as
+ * `legacyStepTypes`, which the pipeline editor turns into a "these step types
+ * were removed" banner. It used to keep its own copy of this list, and that
+ * copy went stale the moment the union grew: `backup` and `retention` were
+ * reported as removed types on a working Sicherung workflow, telling the user
+ * their backup was broken while it ran fine.
+ *
+ * Same lesson as `SENSITIVE_KEYS` in CLAUDE.md: one source of truth, derived,
+ * so a new union member cannot be forgotten in a second place. The union here
+ * is the right source because "legacy" means precisely "the schema will no
+ * longer accept this".
+ */
+export const VALID_WORKFLOW_STEP_TYPES: ReadonlySet<string> = new Set(
+  WorkflowStepSchema.options.map((member) => member.shape.type.value),
+);

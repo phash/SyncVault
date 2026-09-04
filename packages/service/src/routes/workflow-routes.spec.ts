@@ -238,6 +238,63 @@ describe('Workflow Routes', () => {
       expect(body.data.legacyStepTypes).toContain('encrypt');
     });
 
+    // The Sicherung step types must not trip the legacy warning: they are
+    // current, and `VALID_STEP_TYPES` used to be a hand-maintained parallel
+    // list that silently went stale whenever the Zod union grew.
+    it('does not flag the Sicherung step types (backup / retention) as legacy', async () => {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/workflows',
+        payload: makeWorkflowPayload({
+          steps: [
+            {
+              id: 'source-1',
+              type: 'source',
+              config: { path: '/tmp/wf-src' },
+              retryCount: 0,
+              retryDelayMs: 0,
+            },
+            {
+              id: 'backup-1',
+              type: 'backup',
+              config: {
+                destDir: '/tmp/wf-dest',
+                nameTemplate: 'sich_%YYYY%MM%DD',
+                packed: true,
+                format: '7z',
+              },
+              retryCount: 0,
+              retryDelayMs: 0,
+            },
+            {
+              id: 'retention-1',
+              type: 'retention',
+              config: { destDir: '/tmp/wf-dest', keepCount: 3 },
+              retryCount: 0,
+              retryDelayMs: 0,
+            },
+          ],
+          edges: [
+            { id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' },
+            { id: 'e2', from: 'backup-1', to: 'retention-1', condition: 'always' },
+          ],
+        }),
+      });
+      expect(created.statusCode).toBe(201);
+      const id = created.json<{ data: { id: string } }>().data.id;
+
+      const single = await app.inject({ method: 'GET', url: `/api/workflows/${id}` });
+      expect(single.json<{ data: { legacyStepTypes: string[] } }>().data.legacyStepTypes).toEqual(
+        [],
+      );
+
+      const list = await app.inject({ method: 'GET', url: '/api/workflows' });
+      const listed = list
+        .json<{ data: Array<{ id: string; legacyStepTypes: string[] }> }>()
+        .data.find((w) => w.id === id);
+      expect(listed?.legacyStepTypes).toEqual([]);
+    });
+
     it('returns empty legacyStepTypes for clean workflows', async () => {
       const created = await app.inject({
         method: 'POST',

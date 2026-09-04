@@ -72,6 +72,14 @@ export function planRetention(
         reason: `path is outside its recorded destDir (${artifact.destDir})`,
       };
     }
+    // Guard 3 (name prefix). NOTE: this is a NO-OP for a name template that
+    // begins with a date token — `nameTemplatePrefix('%YYYY%MM%DD')` is `''`
+    // and `startsWith('')` is true for every string. That is not an escape:
+    // guard 2 above has already confined the path to its recorded destDir and
+    // guard 5 below confirms it is still the recorded kind, so the worst case
+    // is that this particular guard adds nothing rather than that it lets
+    // something through. Stated plainly so nobody reads this line as
+    // protection it does not provide for token-leading templates.
     if (!path.basename(artifact.path).startsWith(artifact.namePrefix)) {
       return {
         artifact,

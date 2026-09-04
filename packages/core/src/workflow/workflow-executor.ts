@@ -67,7 +67,7 @@ export interface WorkflowExecutorEvents {
  *
  * The executor's default is to retry: most step failures are I/O-shaped
  * (a locked file, a drive that just went to sleep, a network share that
- * dropped) and a second attempt genuinely helps. These five are not. They
+ * dropped) and a second attempt genuinely helps. These are not. They
  * describe the *configuration* or the *machine*, and both are identical on
  * attempt 3. Retrying `SEVENZIP_NOT_FOUND` three times with the default
  * 5 s delay burns 15 seconds and ends with the same message the user already
@@ -86,6 +86,9 @@ const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   'PACK_FORMAT_UNSUPPORTED',
   // The name template can never expand to a legal filename.
   'INVALID_NAME_TEMPLATE',
+  // All 999 name suffixes are taken. That is a property of the destination
+  // folder's contents, and nothing about it changes within a run.
+  'BACKUP_NAME_EXHAUSTED',
   // DELIBERATELY ABSENT: 'BACKUP_TARGET_EXISTS'. It looks configuration-shaped
   // — something already occupies the artifact's name — but it is the one
   // collision this feature has a mechanism for. `resolveArtifactName` consults
@@ -595,6 +598,11 @@ export class WorkflowExecutor extends EventEmitter {
           `Creating ${packed ? format : 'unpacked'} backup of ${safeInputs.length} file(s)`,
         );
 
+        // Every tolerated per-file failure, kept so the empty-artifact case
+        // below can tell "there was nothing here" from "there was plenty here
+        // and none of it could be read".
+        const fileErrors: string[] = [];
+
         let result: BackupArtifactResult;
         try {
           result = await createBackup(
@@ -603,6 +611,7 @@ export class WorkflowExecutor extends EventEmitter {
             {
               onFileError: (file, err) => {
                 // Per-file errors must not abort the whole job.
+                fileErrors.push(`${file}: ${String(err)}`);
                 this.emitStepLog(runId, step.id, `Skipped ${file}: ${String(err)}`, 'warn');
                 return true;
               },
@@ -620,6 +629,21 @@ export class WorkflowExecutor extends EventEmitter {
           // from. The "last backup" date does not advance, so nothing here can
           // be mistaken for a backup that exists.
           if (err instanceof BackupEmptyError) {
+            // `createBackup` raises one error for two very different
+            // situations, because it only knows that nothing reached the
+            // artifact. Splitting them here is the difference between correct
+            // advice and dangerously wrong advice: a source folder that lost
+            // its permissions would otherwise go GREEN every night, telling
+            // its owner to "check the filters" while no backup existed.
+            if (fileErrors.length > 0) {
+              const shown = fileErrors.slice(0, 3).join('; ');
+              const more = fileErrors.length > 3 ? ` (and ${fileErrors.length - 3} more)` : '';
+              throw new SyncVaultError(
+                `Found ${fileErrors.length} file(s) but none of them could be read — nothing was backed up. ${shown}${more}`,
+                'BACKUP_ALL_FILES_UNREADABLE',
+                { destDir: safeDest, failed: fileErrors.length },
+              );
+            }
             this.emitStepLog(
               runId,
               step.id,
@@ -631,17 +655,29 @@ export class WorkflowExecutor extends EventEmitter {
           throw err;
         }
 
-        this.backupArtifacts?.insert({
-          id: `ba-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          workflowId: workflow.id,
-          runId,
-          path: result.path,
-          kind: result.kind,
-          namePrefix: result.namePrefix,
-          destDir: safeDest,
-          size: result.size,
-          createdAt: Date.now(),
-        });
+        if (this.backupArtifacts) {
+          this.backupArtifacts.insert({
+            id: `ba-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            workflowId: workflow.id,
+            runId,
+            path: result.path,
+            kind: result.kind,
+            namePrefix: result.namePrefix,
+            destDir: safeDest,
+            size: result.size,
+            createdAt: Date.now(),
+          });
+        } else {
+          // The mirror of the retention branch's warning. Without a ledger the
+          // artifact is real but invisible to the tool: retention will never
+          // count it and never remove it, so it accumulates forever.
+          this.emitStepLog(
+            runId,
+            step.id,
+            `No backup ledger available — the backup was created but is not recorded, so retention can neither count nor remove it: ${result.path}`,
+            'warn',
+          );
+        }
 
         this.emitStepLog(runId, step.id, `Created backup: ${result.path}`);
         return [result.path];
@@ -679,7 +715,25 @@ export class WorkflowExecutor extends EventEmitter {
         // Canonical, and compared the way `isInsideDestDir` compares: two
         // spellings of one folder (a trailing separator, a case difference on
         // Windows) must not split one destination into two budgets.
-        const scopeDir = configuredDestDir === '' ? null : this.safe(configuredDestDir);
+        let scopeDir: string | null = null;
+        if (configuredDestDir !== '') {
+          try {
+            scopeDir = this.safe(configuredDestDir);
+          } catch (err) {
+            // `resolveSafePath` THROWS, and production always passes a real
+            // allowlist. Letting it escape would fail the retention step —
+            // and with it a run whose backup succeeded — over a stale or
+            // mistyped folder. Behave like every other guard in this branch:
+            // say what was refused, and do nothing.
+            this.emitStepLog(
+              runId,
+              step.id,
+              `Retention skipped: destination "${configuredDestDir}" is not an allowed path (${String(err)})`,
+              'warn',
+            );
+            return inputPaths;
+          }
+        }
         const allRows = this.backupArtifacts.listByWorkflow(workflow.id);
         const rows =
           scopeDir === null
@@ -700,20 +754,33 @@ export class WorkflowExecutor extends EventEmitter {
             `Retention scope ${scopeDir}: ${rows.length} of ${allRows.length} recorded backup(s)`,
           );
         }
+        // Audit A-1: capture the CANONICAL path at the point it is validated
+        // and use that value for every downstream fs op. Re-deriving the path
+        // from the raw ledger string at deletion time would leave a window in
+        // which a symlink planted between the guard and the `rm` redirects the
+        // deletion somewhere else.
+        const canonicalPaths = new Map<string, string>();
         const decisions = planRetention(rows, keepCount, {
           isInsideDestDir: (artifactPath, destDir) => {
             try {
               const canonicalDir = this.safe(destDir);
               const canonicalPath = this.safe(artifactPath);
               const rel = path.relative(canonicalDir, canonicalPath);
-              return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+              const inside = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+              if (inside) canonicalPaths.set(artifactPath, canonicalPath);
+              return inside;
             } catch {
               return false;
             }
           },
           existsOnDisk: (artifactPath, kind) => {
+            const canonical = canonicalPaths.get(artifactPath);
+            // Unreachable in practice — `planRetention` only reaches this
+            // guard after `isInsideDestDir` returned true — but a missing
+            // canonical value must never fall back to the raw path.
+            if (canonical === undefined) return false;
             try {
-              const stat = statSync(artifactPath);
+              const stat = statSync(canonical);
               return kind === 'directory' ? stat.isDirectory() : stat.isFile();
             } catch {
               return false;
@@ -742,8 +809,20 @@ export class WorkflowExecutor extends EventEmitter {
             );
             continue;
           }
+          const canonicalPath = canonicalPaths.get(decision.artifact.path);
+          if (canonicalPath === undefined) {
+            // Cannot happen for a `delete` decision, which is exactly why it
+            // must refuse rather than reach for the unvalidated path.
+            this.emitStepLog(
+              runId,
+              step.id,
+              `Retention refused ${decision.artifact.path}: no validated path was captured for it`,
+              'warn',
+            );
+            continue;
+          }
           try {
-            await fs.rm(decision.artifact.path, {
+            await fs.rm(canonicalPath, {
               recursive: decision.artifact.kind === 'directory',
               force: false,
             });

@@ -887,6 +887,79 @@ describe('backup + retention steps (Sicherung)', () => {
     expect(logs.some((l) => l.startsWith('warn') && l.includes('ledger'))).toBe(true);
   });
 
+  it('skips retention with a warning when its destDir is outside the allowlist', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    // A REAL allowlist, as production always passes. `dest` is outside it.
+    const executor = new WorkflowExecutor([srcA], ledger);
+
+    const keep = join(dest, 'sich_20260905');
+    const drop = join(dest, 'sich_20260904');
+    mkdirSync(keep, { recursive: true });
+    mkdirSync(drop, { recursive: true });
+    ledger.insert(ledgerRow({ id: 'k', path: keep, createdAt: 200 }));
+    ledger.insert(ledgerRow({ id: 'd', path: drop, createdAt: 100 }));
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      steps: [
+        {
+          id: 'retention-1',
+          type: 'retention',
+          config: { destDir: dest, keepCount: 1 },
+          retryCount: 2,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [],
+    });
+
+    const logs: string[] = [];
+    const attempts: string[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(`${e.level}:${e.message}`));
+    executor.onProgress((e) => attempts.push(e.status));
+    const result = await executor.execute(workflow, 'run-badscope');
+
+    // A rejected retention path must not fail a run whose backup succeeded —
+    // that is the whole point of decision (c).
+    expect(result.success).toBe(true);
+    expect(attempts).not.toContain('retrying');
+    expect(existsSync(keep)).toBe(true);
+    expect(existsSync(drop)).toBe(true);
+    expect(ledger.listByWorkflow('wf1')).toHaveLength(2);
+    expect(logs.some((l) => l.startsWith('warn') && l.includes(dest))).toBe(true);
+    db.close();
+  });
+
+  it('warns when a backup is created with no ledger to record it in', async () => {
+    const executor = new WorkflowExecutor(); // no repository injected
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: srcA }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: { destDir: dest, nameTemplate: 'sich_%YYYY%MM%DD', packed: false, format: '7z' },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+    });
+
+    const logs: string[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(`${e.level}:${e.message}`));
+    const result = await executor.execute(workflow, 'run-noledger');
+
+    expect(result.success).toBe(true);
+    // The artifact exists but nothing tracks it — say so, exactly as the
+    // retention branch does in the same state.
+    expect(readdirSync(dest).some((e) => e.startsWith('sich_'))).toBe(true);
+    expect(logs.some((l) => l.startsWith('warn') && l.includes('not recorded'))).toBe(true);
+  });
+
   // ── Decision (c): retention never fails its own step ─────────────────────
 
   it('reports success and keeps the ledger row when the deletion itself throws', async () => {
@@ -979,6 +1052,50 @@ describe('backup + retention steps (Sicherung)', () => {
     expect(readdirSync(dest).filter((e) => e.startsWith('sich_'))).toEqual([]);
     // The step produces no output paths, so a downstream step gets nothing.
     expect(result.stepResults.find((r) => r.stepId === 'backup-1')?.outputPaths).toEqual([]);
+    db.close();
+  });
+
+  it('FAILS when files were found but none of them could be read', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+
+    // Every source file stats fine but is unreadable — a source folder that
+    // lost its permissions, not a source folder that is empty.
+    vi.spyOn(fsp, 'access').mockRejectedValue(
+      Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }),
+    );
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: srcA }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: { destDir: dest, nameTemplate: 'sich_%YYYY%MM%DD', packed: false, format: '7z' },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+    });
+
+    const result = await executor.execute(workflow, 'run-unreadable');
+
+    // This must NOT be reported the way an empty source is: the run found
+    // files and failed to back a single one of them up.
+    expect(result.success).toBe(false);
+    const backupResult = result.stepResults.find((r) => r.stepId === 'backup-1');
+    expect(backupResult?.success).toBe(false);
+    expect(backupResult?.error).toMatch(/none of them could be read/i);
+    expect(backupResult?.error).toMatch(/EACCES/);
+    // And emphatically NOT the empty-source advice, which would send the user
+    // to look at their filters while the real cause is file permissions.
+    expect(backupResult?.error).not.toMatch(/check the source folder and the filters/i);
+    // Still nothing in the ledger, and nothing written.
+    expect(ledger.listByWorkflow('wf1')).toHaveLength(0);
+    expect(readdirSync(dest).filter((e) => e.startsWith('sich_'))).toEqual([]);
     db.close();
   });
 

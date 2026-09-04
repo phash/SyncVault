@@ -482,6 +482,26 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     });
     executor.on('step:log', (event: StepLogEvent) => {
       this.emit('step:log', event);
+      // `step:log` is otherwise live-only: it reaches WebSocket clients and
+      // nowhere else. A scheduled overnight workflow has no client attached,
+      // so every warning it emitted would be gone by morning — including the
+      // two the Sicherung step types lean on to justify NOT failing a run
+      // ("no files were backed up", "could not remove an old backup"). A
+      // decision that rests on "the user sees a warning" is only as good as
+      // the warning surviving the night.
+      //
+      // Narrow on purpose: warn + error only, to the file logger that already
+      // carries every other unattended event in this service. Full workflow
+      // log persistence needs a `runs` row that workflows do not have, and is
+      // tracked separately.
+      if (event.level === 'warn' || event.level === 'error') {
+        const context = { workflowId, runId, stepId: event.stepId };
+        if (event.level === 'error') {
+          getFileLogger().error(`Workflow step ${event.stepId}: ${event.message}`, context);
+        } else {
+          getFileLogger().warn(`Workflow step ${event.stepId}: ${event.message}`, context);
+        }
+      }
     });
     executor.on('run:summary', (event: RunSummaryEvent) => {
       this.emit('run:summary', event);
