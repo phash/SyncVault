@@ -374,3 +374,17 @@ export interface SyncProgress {
    */
   bytesPerSecond: number;
 }
+
+// ── Sicherung name templates ────────────────────────────────────────────────
+// Imported from `backup-name-pure.js`, NOT the sibling `backup-name.js` —
+// that file imports `node:path` at module scope (for `resolveArtifactName`,
+// which this module never uses). `backup-name-pure.js` has zero `node:*`
+// imports by construction, so this re-export is browser-safe without
+// depending on a bundler's tree-shaking to keep `node:path` out of the
+// renderer bundle. Used by the renderer's live Sicherung path preview
+// (simple-job-mapping.ts) so it expands/validates names exactly the way the
+// executor does.
+export {
+  assertValidNameTemplate,
+  expandNameTemplate,
+} from '../workflow/operations/backup-name-pure.js';

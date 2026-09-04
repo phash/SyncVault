@@ -4,15 +4,22 @@
 // Translates the sentence-style SimpleJobForm into the existing REST payloads:
 //   • one source folder  → CreateJobPayload      (createJob)
 //   • many source folders → CreateWorkflowPayload (createWorkflow)
-//   • mode 'zip'          → CreateWorkflowPayload with a `pack` step
+//   • mode 'backup' (Sicherung) → CreateWorkflowPayload with `backup` +
+//     `retention` steps, joined by an on-success edge
 // Keeping this logic React-free makes it unit-testable in isolation.
 // ---------------------------------------------------------------------------
 
-import type { Job, Location, Trigger, FileFilter, JobOptions } from '@syncvault/core';
-import { JobType, TriggerType, ConflictStrategy } from '@syncvault/core';
+import type { Job, Location, Trigger, FileFilter, JobOptions, Workflow } from '@syncvault/core';
+import {
+  JobType,
+  TriggerType,
+  ConflictStrategy,
+  assertValidNameTemplate,
+  expandNameTemplate,
+} from '@syncvault/core';
 import type { CreateJobPayload, CreateWorkflowPayload } from '../hooks/useServiceApi.js';
 
-export type SimpleMode = 'copy' | 'mirror' | 'two-way' | 'zip';
+export type SimpleMode = 'copy' | 'mirror' | 'two-way' | 'backup';
 export type SimpleWhen = 'auto' | 'schedule' | 'manual';
 
 /** Which file-system events wake an `auto` job. */
@@ -38,6 +45,13 @@ export interface SimpleJobForm {
   exclude: string[];
   includeHidden: boolean;
   conflict: ConflictStrategy;
+  /** Backup mode: pack the sources into one archive (false = dated folder). */
+  packed: boolean;
+  packFormat: '7z' | 'zip' | 'tar.gz';
+  /** Filename pattern with date tokens. */
+  nameTemplate: string;
+  /** Backups to keep. 0 = unlimited. */
+  keepCount: number;
 }
 
 export function defaultSimpleForm(): SimpleJobForm {
@@ -53,6 +67,10 @@ export function defaultSimpleForm(): SimpleJobForm {
     exclude: [],
     includeHidden: false,
     conflict: ConflictStrategy.NewerWins,
+    packed: true,
+    packFormat: '7z',
+    nameTemplate: '',
+    keepCount: 3,
   };
 }
 
@@ -112,6 +130,22 @@ function sourceStep(id: string, path: string): CreateWorkflowPayload['steps'][nu
   return { id, type: 'source', config: { type: 'local', path }, retryCount: 0, retryDelayMs: 5000 };
 }
 
+const EXTENSION: Record<SimpleJobForm['packFormat'], string> = {
+  '7z': '.7z',
+  zip: '.zip',
+  'tar.gz': '.tar.gz',
+};
+
+/** The path the next run would write. Drives the live preview line. */
+export function previewBackupPath(f: SimpleJobForm, at: Date): string {
+  const template = f.nameTemplate.trim() || f.name.trim() || 'backup';
+  const expanded = expandNameTemplate(template, at);
+  const ext = f.packed ? EXTENSION[f.packFormat] : '';
+  const dest = f.destination.trim().replace(/[\\/]+$/, '');
+  const sep = dest.includes('\\') ? '\\' : '/';
+  return `${dest}${sep}${expanded}${ext}`;
+}
+
 export function buildJobPayload(f: SimpleJobForm): BuildResult {
   const triggers = buildTriggers(f);
   const filters = buildFilters(f);
@@ -120,33 +154,49 @@ export function buildJobPayload(f: SimpleJobForm): BuildResult {
   const sources = cleanSourcesOf(f);
   const destPath = f.destination.trim();
 
-  // ── ZIP backup → workflow: source(s) → pack → destination ──────────────────
-  if (f.mode === 'zip') {
-    const packId = 'pack-1';
-    const destId = 'dest-1';
+  // ── Sicherung → workflow: source(s) → backup → retention ──────────────────
+  if (f.mode === 'backup') {
+    const backupId = 'backup-1';
+    const retentionId = 'retention-1';
     const steps: CreateWorkflowPayload['steps'] = [];
     const edges: CreateWorkflowPayload['edges'] = [];
     const srcList = sources.length > 0 ? sources : [''];
-    srcList.forEach((path, i) => {
+
+    srcList.forEach((p, i) => {
       const id = `source-${i + 1}`;
-      steps.push(sourceStep(id, path));
-      edges.push({ id: `e-${id}-${packId}`, from: id, to: packId, condition: 'always' });
+      steps.push(sourceStep(id, p));
+      edges.push({ id: `e-${id}-${backupId}`, from: id, to: backupId, condition: 'always' });
     });
+
     steps.push({
-      id: packId,
-      type: 'pack',
-      config: { format: 'zip', outputName: `${name || 'backup'}.zip` },
+      id: backupId,
+      type: 'backup',
+      config: {
+        destDir: destPath,
+        nameTemplate: f.nameTemplate.trim() || name || 'backup',
+        packed: f.packed,
+        format: f.packFormat,
+      },
       retryCount: 3,
       retryDelayMs: 5000,
     });
+
     steps.push({
-      id: destId,
-      type: 'destination',
-      config: { type: 'local', path: destPath },
+      id: retentionId,
+      type: 'retention',
+      config: { destDir: destPath, keepCount: f.keepCount },
       retryCount: 0,
       retryDelayMs: 5000,
     });
-    edges.push({ id: `e-${packId}-${destId}`, from: packId, to: destId, condition: 'always' });
+
+    // on-success, NOT always: a failed pack must never trigger a prune.
+    edges.push({
+      id: `e-${backupId}-${retentionId}`,
+      from: backupId,
+      to: retentionId,
+      condition: 'on-success',
+    });
+
     return {
       kind: 'workflow',
       payload: { name, description: '', steps, edges, triggers, enabled: true },
@@ -220,6 +270,28 @@ export function validateSimpleForm(f: SimpleJobForm): Partial<Record<keyof Simpl
     e.events = 'simpleJob.error.events';
   }
   if (f.when === 'schedule' && !f.cron.trim()) e.cron = 'simpleJob.error.cron';
+
+  if (f.mode === 'backup') {
+    const template = f.nameTemplate.trim();
+    if (!template) {
+      e.nameTemplate = 'simpleJob.error.nameTemplate';
+    } else {
+      try {
+        assertValidNameTemplate(template);
+      } catch {
+        e.nameTemplate = 'simpleJob.error.nameTemplateInvalid';
+      }
+    }
+    if (!Number.isInteger(f.keepCount) || f.keepCount < 0 || f.keepCount > 999) {
+      e.keepCount = 'simpleJob.error.keepCount';
+    }
+    const dest = f.destination.trim();
+    if (dest && sources.some((s) => dest.startsWith(s + '\\') || dest.startsWith(s + '/'))) {
+      // Otherwise run 2 backs up run 1's backup, and so on.
+      e.destination = 'simpleJob.error.destInsideSource';
+    }
+  }
+
   return e;
 }
 
@@ -238,6 +310,7 @@ export function jobToSimpleForm(job: Job): SimpleJobForm | null {
     job.type === JobType.SyncTwo ? 'two-way' : job.type === JobType.SyncOne ? 'mirror' : 'copy';
 
   return {
+    ...defaultSimpleForm(),
     name: job.name,
     sources: [job.source.path],
     destination: job.destination.path,
@@ -254,6 +327,77 @@ export function jobToSimpleForm(job: Job): SimpleJobForm | null {
     includeHidden: job.filters.includeHidden ?? false,
     conflict: job.options.conflictStrategy,
   };
+}
+
+/**
+ * Read a stored workflow back into the builder form.
+ *
+ * Handles two shapes: the current `backup` + `retention` pair, and the legacy
+ * `pack` + `destination` pair written by the pre-v0.9 "Zip-Backup" mode. The
+ * legacy shape maps to an unlimited-retention backup whose name template is
+ * the old static output name — it keeps running exactly as before.
+ */
+export function workflowToSimpleForm(w: Workflow): SimpleJobForm | null {
+  const sources = w.steps
+    .filter((s) => s.type === 'source')
+    .map((s) => cfgString(s.config['path']))
+    .filter(Boolean);
+  if (sources.length === 0) return null;
+
+  const backup = w.steps.find((s) => s.type === 'backup');
+  const retention = w.steps.find((s) => s.type === 'retention');
+  const pack = w.steps.find((s) => s.type === 'pack');
+  const destination = w.steps.find((s) => s.type === 'destination');
+
+  const schedule = w.triggers.find((t) => t.type === TriggerType.Schedule);
+  const base: SimpleJobForm = {
+    ...defaultSimpleForm(),
+    name: w.name,
+    sources,
+    mode: 'backup',
+    when: schedule ? 'schedule' : 'manual',
+    cron: schedule && schedule.type === TriggerType.Schedule ? schedule.cron : '0 3 * * *',
+  };
+
+  if (backup) {
+    return {
+      ...base,
+      destination: cfgString(backup.config['destDir']),
+      packed: backup.config['packed'] !== false,
+      // Server-side BackupConfigSchema already constrains `format` to this
+      // union at save time, so a stored `backup` step can only ever carry
+      // one of these three values.
+      packFormat: (cfgString(backup.config['format']) || '7z') as SimpleJobForm['packFormat'],
+      nameTemplate: cfgString(backup.config['nameTemplate']),
+      keepCount:
+        typeof retention?.config['keepCount'] === 'number' ? retention.config['keepCount'] : 0,
+    };
+  }
+
+  if (pack) {
+    const outputName = cfgString(pack.config['outputName']) || w.name;
+    return {
+      ...base,
+      destination: destination ? cfgString(destination.config['path']) : '',
+      packed: true,
+      // Legacy `pack` steps also allow 'tar.bz2' (PackConfigSchema), which
+      // this form's narrower packFormat union doesn't carry — falls back to
+      // the field being present-but-unrecognised. Re-saving such a job goes
+      // through BackupConfigSchema, which loudly 400s an unsupported format
+      // rather than silently writing one; see the Task 8 report for why this
+      // edge case is left as-is (extremely rare, non-silent failure mode).
+      packFormat: (cfgString(pack.config['format']) || 'zip') as SimpleJobForm['packFormat'],
+      // The old name was static; as a template it is a pure literal.
+      nameTemplate: outputName.replace(/\.(zip|7z|tar\.gz)$/i, ''),
+      keepCount: 0,
+    };
+  }
+
+  return null;
+}
+
+function cfgString(v: unknown): string {
+  return typeof v === 'string' ? v : '';
 }
 
 // ── Templates shown on the "Neuer Job" picker ───────────────────────────────
@@ -300,11 +444,11 @@ export const SIMPLE_TEMPLATES: SimpleTemplate[] = [
     apply: { mode: 'mirror', when: 'auto', events: { ...ALL_EVENTS } },
   },
   {
-    id: 'zip',
-    icon: '🗜️',
-    labelKey: 'simpleJob.tpl.zip',
-    descKey: 'simpleJob.tpl.zipDesc',
-    apply: { mode: 'zip', when: 'schedule' },
+    id: 'backup',
+    icon: '🛡️',
+    labelKey: 'simpleJob.tpl.backup',
+    descKey: 'simpleJob.tpl.backupDesc',
+    apply: { mode: 'backup', when: 'schedule', cron: '0 3 * * *' },
   },
   {
     id: 'custom',

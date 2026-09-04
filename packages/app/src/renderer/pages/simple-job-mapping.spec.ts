@@ -4,13 +4,15 @@
 
 import { describe, it, expect } from 'vitest';
 import { JobType, TriggerType, ConflictStrategy } from '@syncvault/core';
-import type { Job } from '@syncvault/core';
+import type { Job, Workflow } from '@syncvault/core';
 import {
   buildJobPayload,
   validateSimpleForm,
   defaultSimpleForm,
   jobToSimpleForm,
+  workflowToSimpleForm,
   applyTemplate,
+  previewBackupPath,
   SIMPLE_TEMPLATES,
   type SimpleJobForm,
 } from './simple-job-mapping.js';
@@ -50,18 +52,15 @@ describe('buildJobPayload — mode', () => {
     expect(r.payload.type).toBe(JobType.SyncTwo);
   });
 
-  it('mode=zip → workflow with a pack step (format zip) named after the job', () => {
-    const r = buildJobPayload(form({ mode: 'zip', name: 'Archive' }));
+  // Detailed compile-shape coverage (steps, edge condition, step configs,
+  // path preview) lives in the "backup mode" describe block below — this
+  // mode replaced the old zip-only mode (see ENGINE-B1-adjacent Task 8).
+  it('mode=backup → workflow, not a single-source job', () => {
+    const r = buildJobPayload(form({ mode: 'backup', name: 'Archive', nameTemplate: 'Archive' }));
     expect(r.kind).toBe('workflow');
     if (r.kind !== 'workflow') return;
-    const pack = r.payload.steps.find((s) => s.type === 'pack');
-    expect(pack).toBeTruthy();
-    expect(pack?.config).toMatchObject({ format: 'zip' });
-    expect(String(pack?.config['outputName'])).toContain('Archive');
-    expect(r.payload.steps.some((s) => s.type === 'source')).toBe(true);
-    expect(r.payload.steps.some((s) => s.type === 'destination')).toBe(true);
-    // source → pack → destination
-    expect(r.payload.edges).toHaveLength(2);
+    expect(r.payload.steps.some((s) => s.type === 'backup')).toBe(true);
+    expect(r.payload.steps.some((s) => s.type === 'retention')).toBe(true);
   });
 });
 
@@ -242,7 +241,7 @@ describe('SIMPLE_TEMPLATES / applyTemplate', () => {
         'copy-schedule',
         'two-way',
         'mirror',
-        'zip',
+        'backup',
         'custom',
       ]),
     );
@@ -254,8 +253,8 @@ describe('SIMPLE_TEMPLATES / applyTemplate', () => {
     expect(f.when).toBe('auto');
   });
 
-  it('applyTemplate("zip") selects the zip mode', () => {
-    expect(applyTemplate('zip').mode).toBe('zip');
+  it('applyTemplate("backup") selects the backup mode', () => {
+    expect(applyTemplate('backup').mode).toBe('backup');
   });
 
   it('applyTemplate("custom") returns a clean default form', () => {
@@ -266,5 +265,188 @@ describe('SIMPLE_TEMPLATES / applyTemplate', () => {
 
   it('applyTemplate(unknown) falls back to defaults', () => {
     expect(applyTemplate('nope').mode).toBe('copy');
+  });
+});
+
+describe('backup mode', () => {
+  function form(): SimpleJobForm {
+    return {
+      ...defaultSimpleForm(),
+      name: 'meinesicherung',
+      sources: ['c:\\a', 'c:\\b'],
+      destination: 'd:\\sicherung',
+      mode: 'backup',
+      when: 'schedule',
+      cron: '0 3 * * *',
+      packed: true,
+      packFormat: '7z',
+      nameTemplate: 'meinesicherung_%YYYY%MM%DD',
+      keepCount: 3,
+    };
+  }
+
+  it('compiles to source-per-folder → backup → retention', () => {
+    const built = buildJobPayload(form());
+    expect(built.kind).toBe('workflow');
+    if (built.kind !== 'workflow') return;
+
+    expect(built.payload.steps.map((s) => s.type)).toEqual([
+      'source',
+      'source',
+      'backup',
+      'retention',
+    ]);
+  });
+
+  it('joins backup to retention with an on-success edge', () => {
+    const built = buildJobPayload(form());
+    if (built.kind !== 'workflow') return;
+    const edge = built.payload.edges.find((e) => e.to === 'retention-1');
+    expect(edge?.from).toBe('backup-1');
+    expect(edge?.condition).toBe('on-success');
+  });
+
+  it('carries the template, format and keep count into the step configs', () => {
+    const built = buildJobPayload(form());
+    if (built.kind !== 'workflow') return;
+    const backup = built.payload.steps.find((s) => s.id === 'backup-1');
+    const retention = built.payload.steps.find((s) => s.id === 'retention-1');
+    expect(backup?.config).toMatchObject({
+      destDir: 'd:\\sicherung',
+      nameTemplate: 'meinesicherung_%YYYY%MM%DD',
+      packed: true,
+      format: '7z',
+    });
+    expect(retention?.config).toMatchObject({ destDir: 'd:\\sicherung', keepCount: 3 });
+  });
+
+  it('stays a workflow even with a single source folder', () => {
+    const built = buildJobPayload({ ...form(), sources: ['c:\\a'] });
+    expect(built.kind).toBe('workflow');
+  });
+
+  it('sets packed false for the unpacked choice', () => {
+    const built = buildJobPayload({ ...form(), packed: false });
+    if (built.kind !== 'workflow') return;
+    expect(built.payload.steps.find((s) => s.id === 'backup-1')?.config).toMatchObject({
+      packed: false,
+    });
+  });
+
+  it('previews the next artifact path', () => {
+    expect(previewBackupPath(form(), new Date(2026, 8, 5))).toBe(
+      'd:\\sicherung\\meinesicherung_20260905.7z',
+    );
+  });
+
+  it('previews a folder path when unpacked', () => {
+    expect(previewBackupPath({ ...form(), packed: false }, new Date(2026, 8, 5))).toBe(
+      'd:\\sicherung\\meinesicherung_20260905',
+    );
+  });
+});
+
+describe('backup mode validation', () => {
+  const base = {
+    ...defaultSimpleForm(),
+    name: 'x',
+    sources: ['c:\\a'],
+    destination: 'd:\\s',
+    mode: 'backup' as const,
+  };
+
+  it('rejects an empty name template', () => {
+    expect(validateSimpleForm({ ...base, nameTemplate: '' }).nameTemplate).toBeTruthy();
+  });
+
+  it('rejects a template with a forbidden character', () => {
+    expect(validateSimpleForm({ ...base, nameTemplate: 'a:b' }).nameTemplate).toBeTruthy();
+  });
+
+  it('rejects a keep count above 999', () => {
+    expect(validateSimpleForm({ ...base, keepCount: 1000 }).keepCount).toBeTruthy();
+  });
+
+  it('rejects a destination inside one of the sources', () => {
+    // Otherwise the second run backs up the first run's backup.
+    const errors = validateSimpleForm({ ...base, sources: ['c:\\a'], destination: 'c:\\a\\sich' });
+    expect(errors.destination).toBeTruthy();
+  });
+});
+
+describe('workflowToSimpleForm', () => {
+  it('reads a stored Sicherung workflow back into the form', () => {
+    const built = buildJobPayload({
+      ...defaultSimpleForm(),
+      name: 'meinesicherung',
+      sources: ['c:\\a'],
+      destination: 'd:\\sicherung',
+      mode: 'backup',
+      when: 'schedule',
+      cron: '0 3 * * *',
+      packed: true,
+      packFormat: '7z',
+      nameTemplate: 'meinesicherung_%YYYY%MM%DD',
+      keepCount: 3,
+    });
+    if (built.kind !== 'workflow') return;
+
+    const back = workflowToSimpleForm({
+      id: 'wf1',
+      createdAt: 0,
+      updatedAt: 0,
+      ...built.payload,
+    } as unknown as Workflow);
+
+    expect(back?.mode).toBe('backup');
+    expect(back?.nameTemplate).toBe('meinesicherung_%YYYY%MM%DD');
+    expect(back?.keepCount).toBe(3);
+    expect(back?.sources).toEqual(['c:\\a']);
+  });
+
+  it('reads a legacy zip workflow as an unlimited-retention backup', () => {
+    const legacy = {
+      id: 'wf-old',
+      name: 'alt',
+      description: '',
+      enabled: true,
+      createdAt: 0,
+      updatedAt: 0,
+      triggers: [{ type: 'schedule', cron: '0 2 * * *' }],
+      steps: [
+        {
+          id: 'source-1',
+          type: 'source',
+          config: { type: 'local', path: 'c:\\a' },
+          retryCount: 0,
+          retryDelayMs: 5000,
+        },
+        {
+          id: 'pack-1',
+          type: 'pack',
+          config: { format: 'zip', outputName: 'alt.zip' },
+          retryCount: 3,
+          retryDelayMs: 5000,
+        },
+        {
+          id: 'dest-1',
+          type: 'destination',
+          config: { type: 'local', path: 'd:\\alt' },
+          retryCount: 0,
+          retryDelayMs: 5000,
+        },
+      ],
+      edges: [
+        { id: 'e1', from: 'source-1', to: 'pack-1', condition: 'always' },
+        { id: 'e2', from: 'pack-1', to: 'dest-1', condition: 'always' },
+      ],
+    } as unknown as Workflow;
+
+    const back = workflowToSimpleForm(legacy);
+    expect(back?.mode).toBe('backup');
+    expect(back?.packed).toBe(true);
+    expect(back?.packFormat).toBe('zip');
+    expect(back?.keepCount).toBe(0);
+    expect(back?.nameTemplate).toBe('alt');
   });
 });

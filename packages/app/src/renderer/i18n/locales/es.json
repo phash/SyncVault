@@ -38,9 +38,9 @@
     "legacyHint": "Esta tarea usa una configuración avanzada y se abre en el editor de canalización.",
     "openInAdvanced": "Abrir en el editor avanzado",
     "templateIntro": "¿Qué quieres hacer?",
-    "modeZip": "guardar como ZIP",
-    "modeZipHint": "Empaquetar todos los archivos en un archivo ZIP",
-    "zipDestIntro": "El archivo ZIP se guarda en esta carpeta:",
+    "modeBackup": "hacer copia de seguridad",
+    "modeBackupHint": "Crear una copia de seguridad y limpiar automáticamente las versiones antiguas",
+    "backupDestIntro": "La copia de seguridad se guarda en esta carpeta:",
     "whenAuto": "Automáticamente al haber cambios",
     "eventChanged": "archivos modificados",
     "eventAdded": "archivos nuevos",
@@ -54,8 +54,8 @@
       "twoWayDesc": "Mantener dos carpetas sincronizadas en ambos sentidos",
       "mirror": "Reflejar (1:1)",
       "mirrorDesc": "Mantener el destino idéntico al origen (elimina sobrantes)",
-      "zip": "Copia en .zip",
-      "zipDesc": "Empaquetar el origen en un archivo ZIP",
+      "backup": "Copia de seguridad",
+      "backupDesc": "Copia de seguridad periódica con limpieza automática de versiones antiguas",
       "custom": "Tarea personalizada",
       "customDesc": "Empezar en blanco y configurarlo todo"
     },
@@ -66,7 +66,11 @@
       "destination": "Elige una carpeta de destino.",
       "sameAsSource": "La carpeta de destino y la de origen no pueden ser idénticas.",
       "cron": "Indica una programación.",
-      "save": "Error al guardar. Inténtalo de nuevo."
+      "save": "Error al guardar. Inténtalo de nuevo.",
+      "nameTemplate": "Indica un patrón de nombre para la copia de seguridad.",
+      "nameTemplateInvalid": "El patrón de nombre contiene un carácter no permitido en los nombres de archivo.",
+      "keepCount": "El número de copias de seguridad a conservar debe estar entre 0 y 999.",
+      "destInsideSource": "El destino no puede estar dentro de una carpeta de origen; de lo contrario, la siguiente ejecución incluiría también la copia de seguridad anterior."
     }
   },
   "nav": {

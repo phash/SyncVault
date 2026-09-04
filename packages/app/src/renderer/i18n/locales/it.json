@@ -38,9 +38,9 @@
     "legacyHint": "Questo job usa una configurazione avanzata e si apre nell'editor pipeline.",
     "openInAdvanced": "Apri nell'editor avanzato",
     "templateIntro": "Cosa vuoi fare?",
-    "modeZip": "salva come ZIP",
-    "modeZipHint": "Comprimi tutti i file in un archivio ZIP",
-    "zipDestIntro": "L'archivio ZIP viene salvato in questa cartella:",
+    "modeBackup": "esegui il backup",
+    "modeBackupHint": "Crea un backup e ripulisci automaticamente le versioni precedenti",
+    "backupDestIntro": "Il backup viene salvato in questa cartella:",
     "whenAuto": "Automaticamente alle modifiche",
     "eventChanged": "file modificati",
     "eventAdded": "file nuovi",
@@ -54,8 +54,8 @@
       "twoWayDesc": "Mantieni due cartelle sincronizzate in entrambe le direzioni",
       "mirror": "Rispecchia (1:1)",
       "mirrorDesc": "Mantieni la destinazione identica all'origine (elimina i file in più)",
-      "zip": "Backup in .zip",
-      "zipDesc": "Comprimi l'origine in un archivio ZIP",
+      "backup": "Backup",
+      "backupDesc": "Backup regolare con pulizia automatica delle versioni precedenti",
       "custom": "Job personalizzato",
       "customDesc": "Parti da zero e imposta tutto manualmente"
     },
@@ -66,7 +66,11 @@
       "destination": "Scegli una cartella di destinazione.",
       "sameAsSource": "La cartella di destinazione e di origine non possono essere identiche.",
       "cron": "Specifica una pianificazione.",
-      "save": "Salvataggio non riuscito. Riprova."
+      "save": "Salvataggio non riuscito. Riprova.",
+      "nameTemplate": "Inserisci uno schema di nome per il backup.",
+      "nameTemplateInvalid": "Lo schema del nome contiene un carattere non consentito nei nomi dei file.",
+      "keepCount": "Il numero di backup da conservare deve essere compreso tra 0 e 999.",
+      "destInsideSource": "La destinazione non può trovarsi all'interno di una cartella di origine, altrimenti l'esecuzione successiva includerebbe nel backup anche il backup precedente."
     }
   },
   "nav": {

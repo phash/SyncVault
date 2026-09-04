@@ -38,9 +38,9 @@
     "legacyHint": "This job uses an advanced configuration and opens in the pipeline editor.",
     "openInAdvanced": "Open in advanced editor",
     "templateIntro": "What would you like to do?",
-    "modeZip": "back up as ZIP",
-    "modeZipHint": "Pack all files into a ZIP archive",
-    "zipDestIntro": "The ZIP archive is placed in this folder:",
+    "modeBackup": "back up",
+    "modeBackupHint": "Create a backup and automatically clean up old ones",
+    "backupDestIntro": "The backup is placed in this folder:",
     "whenAuto": "Automatically on changes",
     "eventChanged": "changed files",
     "eventAdded": "new files",
@@ -54,8 +54,8 @@
       "twoWayDesc": "Keep two folders in sync in both directions",
       "mirror": "Mirror (1:1)",
       "mirrorDesc": "Keep the destination identical to the source (deletes extras)",
-      "zip": "Back up to .zip",
-      "zipDesc": "Pack the source into a ZIP archive",
+      "backup": "Backup",
+      "backupDesc": "Regular backup with automatic cleanup of old ones",
       "custom": "Custom job",
       "customDesc": "Start blank and set everything yourself"
     },
@@ -66,7 +66,11 @@
       "destination": "Please choose a destination folder.",
       "sameAsSource": "Destination and source folder must not be identical.",
       "cron": "Please specify a schedule.",
-      "save": "Saving failed. Please try again."
+      "save": "Saving failed. Please try again.",
+      "nameTemplate": "Please give the backup a name pattern.",
+      "nameTemplateInvalid": "The name pattern contains a character that isn't allowed in filenames.",
+      "keepCount": "The number of backups to keep must be between 0 and 999.",
+      "destInsideSource": "The destination can't be inside a source folder — otherwise the next run would back up the previous backup too."
     }
   },
   "nav": {

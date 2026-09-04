@@ -54,7 +54,7 @@ describe('SimpleJobBuilderPage', () => {
     expect(screen.getByTestId('simple-job-builder')).toBeInTheDocument();
     expect(screen.getByTestId('simple-template-picker')).toBeInTheDocument();
     expect(screen.getByTestId('simple-template-two-way')).toBeInTheDocument();
-    expect(screen.getByTestId('simple-template-zip')).toBeInTheDocument();
+    expect(screen.getByTestId('simple-template-backup')).toBeInTheDocument();
   });
 
   it('selecting "Eigener Job" opens the form', async () => {

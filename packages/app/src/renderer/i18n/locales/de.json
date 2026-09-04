@@ -38,9 +38,9 @@
     "legacyHint": "Dieser Job nutzt eine erweiterte Konfiguration und wird im Pipeline-Editor geöffnet.",
     "openInAdvanced": "Im erweiterten Editor öffnen",
     "templateIntro": "Was möchtest du tun?",
-    "modeZip": "als ZIP sichern",
-    "modeZipHint": "Alle Dateien in ein ZIP-Archiv packen",
-    "zipDestIntro": "Das ZIP-Archiv landet in diesem Ordner:",
+    "modeBackup": "sichern",
+    "modeBackupHint": "Sicherung erstellen und alte Stände automatisch aufräumen",
+    "backupDestIntro": "Die Sicherung landet in diesem Ordner:",
     "whenAuto": "Automatisch bei Änderungen",
     "eventChanged": "geänderte Dateien",
     "eventAdded": "neue Dateien",
@@ -54,8 +54,8 @@
       "twoWayDesc": "Zwei Ordner in beide Richtungen synchron halten",
       "mirror": "Spiegeln (1:1)",
       "mirrorDesc": "Ziel exakt wie Quelle halten (löscht Überzähliges im Ziel)",
-      "zip": "Sicherung als .zip",
-      "zipDesc": "Die Quelle in ein ZIP-Archiv packen",
+      "backup": "Sicherung",
+      "backupDesc": "Regelmäßige Sicherung mit automatischer Aufbewahrung",
       "custom": "Eigener Job",
       "customDesc": "Leer starten und alles selbst festlegen"
     },
@@ -66,7 +66,11 @@
       "destination": "Bitte wähle einen Zielordner.",
       "sameAsSource": "Ziel- und Quellordner dürfen nicht identisch sein.",
       "cron": "Bitte gib einen Zeitplan an.",
-      "save": "Speichern fehlgeschlagen. Bitte erneut versuchen."
+      "save": "Speichern fehlgeschlagen. Bitte erneut versuchen.",
+      "nameTemplate": "Bitte gib ein Namensmuster für die Sicherung an.",
+      "nameTemplateInvalid": "Das Namensmuster enthält ein in Dateinamen nicht erlaubtes Zeichen.",
+      "keepCount": "Die Aufbewahrungsanzahl muss zwischen 0 und 999 liegen.",
+      "destInsideSource": "Das Ziel darf nicht innerhalb eines Quellordners liegen — sonst sichert der nächste Lauf die vorherige Sicherung mit."
     }
   },
   "nav": {

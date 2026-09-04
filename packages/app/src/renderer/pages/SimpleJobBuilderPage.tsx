@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 // The default "create a job" experience. Flow:
 //   1. Template picker — pick a common job shape (copy on change, schedule,
-//      two-way sync, mirror, zip backup) or start blank.
+//      two-way sync, mirror, Sicherung/backup) or start blank.
 //   2. Sentence-style form — WENN <folders> change, DANN <mode> them into
 //      <folder>, WANN <conditions>. Every mode/condition carries an inline
 //      explanation so terms like "spiegeln"/"abgleichen" are self-evident.
@@ -39,18 +39,18 @@ async function pickFolder(): Promise<string | null> {
   }
 }
 
-const MODES: SimpleMode[] = ['copy', 'mirror', 'two-way', 'zip'];
+const MODES: SimpleMode[] = ['copy', 'mirror', 'two-way', 'backup'];
 const MODE_LABEL: Record<SimpleMode, string> = {
   copy: 'simpleJob.modeCopy',
   mirror: 'simpleJob.modeMirror',
   'two-way': 'simpleJob.modeTwoWay',
-  zip: 'simpleJob.modeZip',
+  backup: 'simpleJob.modeBackup',
 };
 const MODE_HINT: Record<SimpleMode, string> = {
   copy: 'simpleJob.modeCopyHint',
   mirror: 'simpleJob.modeMirrorHint',
   'two-way': 'simpleJob.modeTwoWayHint',
-  zip: 'simpleJob.modeZipHint',
+  backup: 'simpleJob.modeBackupHint',
 };
 
 const EVENT_KEYS: Array<keyof TriggerEvents> = ['changed', 'added', 'deleted'];
@@ -188,7 +188,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
       .filter(Boolean);
 
   const title = isEditing ? t('simpleJob.titleEdit') : t('simpleJob.titleNew');
-  const isZip = form.mode === 'zip';
+  const isBackup = form.mode === 'backup';
 
   const conflictOptions = useMemo(
     () => [
@@ -374,9 +374,9 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
             ))}
           </div>
 
-          {!isZip && <p className="sv-simple-job__hint">{t('simpleJob.sameStructure')}</p>}
+          {!isBackup && <p className="sv-simple-job__hint">{t('simpleJob.sameStructure')}</p>}
           <p className="sv-simple-job__intro">
-            {isZip ? t('simpleJob.zipDestIntro') : t('simpleJob.destIntro')}
+            {isBackup ? t('simpleJob.backupDestIntro') : t('simpleJob.destIntro')}
           </p>
           <div className="sv-simple-job__folder-row">
             <input

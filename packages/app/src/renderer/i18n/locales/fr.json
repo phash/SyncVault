@@ -38,9 +38,9 @@
     "legacyHint": "Cette tâche utilise une configuration avancée et s'ouvre dans l'éditeur de pipeline.",
     "openInAdvanced": "Ouvrir dans l'éditeur avancé",
     "templateIntro": "Que souhaitez-vous faire ?",
-    "modeZip": "sauvegarder en ZIP",
-    "modeZipHint": "Compresser tous les fichiers dans une archive ZIP",
-    "zipDestIntro": "L'archive ZIP est placée dans ce dossier :",
+    "modeBackup": "sauvegarder",
+    "modeBackupHint": "Créer une sauvegarde et nettoyer automatiquement les anciennes versions",
+    "backupDestIntro": "La sauvegarde est placée dans ce dossier :",
     "whenAuto": "Automatiquement lors des modifications",
     "eventChanged": "fichiers modifiés",
     "eventAdded": "nouveaux fichiers",
@@ -54,8 +54,8 @@
       "twoWayDesc": "Garder deux dossiers synchronisés dans les deux sens",
       "mirror": "Miroir (1:1)",
       "mirrorDesc": "Garder la destination identique à la source (supprime les surplus)",
-      "zip": "Sauvegarde en .zip",
-      "zipDesc": "Compresser la source dans une archive ZIP",
+      "backup": "Sauvegarde",
+      "backupDesc": "Sauvegarde régulière avec nettoyage automatique des anciennes versions",
       "custom": "Tâche personnalisée",
       "customDesc": "Partir de zéro et tout définir soi-même"
     },
@@ -66,7 +66,11 @@
       "destination": "Veuillez choisir un dossier de destination.",
       "sameAsSource": "Le dossier de destination et le dossier source ne peuvent pas être identiques.",
       "cron": "Veuillez indiquer une planification.",
-      "save": "Échec de l'enregistrement. Veuillez réessayer."
+      "save": "Échec de l'enregistrement. Veuillez réessayer.",
+      "nameTemplate": "Veuillez indiquer un modèle de nom pour la sauvegarde.",
+      "nameTemplateInvalid": "Le modèle de nom contient un caractère interdit dans les noms de fichiers.",
+      "keepCount": "Le nombre de sauvegardes à conserver doit être compris entre 0 et 999.",
+      "destInsideSource": "La destination ne peut pas se trouver à l'intérieur d'un dossier source, sinon la prochaine exécution sauvegarderait aussi la sauvegarde précédente."
     }
   },
   "nav": {
