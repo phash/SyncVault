@@ -14,6 +14,11 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import { BackupHistoryList } from './BackupHistoryList.js';
+// Fix round 2: pin the date column to the SAME shared helper the component
+// is supposed to call, rather than a hard-coded locale-dependent string —
+// see `format.spec.ts`'s own tests for why (host locale/timezone vary
+// across CI runners). Not re-implementing formatDate here.
+import { formatDate } from '../utils/format.js';
 
 const rows = [
   {
@@ -73,6 +78,23 @@ const rowsPresentOverflow = [
   },
 ];
 
+// Fix round 2 (item 3): every fixture size above is 1000-3000 bytes, so
+// both `formatBytes` (.toFixed(1) for GB+) and a duplicated `.toFixed(2)`
+// implementation render the SAME KB-path string ("1000 B"-range never even
+// reaches the GB branch) — round 1's own regression test could not have
+// caught the exact bug it was written to guard against. A GB-sized value
+// is required to exercise the branch where the two implementations diverge.
+const rowsWithGbSize = [
+  {
+    id: 'gb1',
+    path: 'd:\\s\\sich_20260906.7z',
+    kind: 'archive',
+    size: 5368709120, // 5 GiB exactly — formatBytes → "5.0 GB"
+    createdAt: 300,
+    exists: true,
+  },
+];
+
 function mockApi(data: unknown[] = rows) {
   return { listBackups: vi.fn().mockResolvedValue(data) };
 }
@@ -82,6 +104,27 @@ describe('BackupHistoryList', () => {
     render(<BackupHistoryList workflowId="wf1" keepCount={2} api={mockApi()} />);
     await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(4)); // header + 3
     expect(screen.getAllByRole('row')[1]).toHaveTextContent('sich_20260905.7z');
+  });
+
+  // Fix round 2 (item 3): round 1's fix removed the local `formatSize`/
+  // `toLocaleString()` duplicate in favour of the shared `formatBytes`/
+  // `formatDate` helpers, but no fixture ever reached the GB branch or
+  // asserted a date string — reintroducing a local `.toFixed(2)` GB
+  // formatter (the exact bug that shipped) left every existing test green.
+  // This test uses a GB-sized fixture and pins BOTH the byte precision and
+  // the date format to the shared helpers' own output.
+  it('renders size and date via the shared formatBytes/formatDate helpers', async () => {
+    render(<BackupHistoryList workflowId="wf1" keepCount={0} api={mockApi(rowsWithGbSize)} />);
+    const row = await screen.findByTestId('row-gb1');
+    // formatBytes rounds GB to ONE decimal place. A reintroduced local
+    // `.toFixed(2)` formatter renders "5.00 GB" instead — a DIFFERENT
+    // string, not a superset/substring of this one.
+    expect(row).toHaveTextContent('5.0 GB');
+    expect(row).not.toHaveTextContent('5.00 GB');
+    // Pinned against the shared helper's own output, not a hard-coded
+    // locale-dependent literal — still fails if the component stops
+    // calling `formatDate` (e.g. reverts to `toLocaleString()`).
+    expect(row).toHaveTextContent(formatDate(300));
   });
 
   it('marks a backup that is no longer on disk', async () => {
