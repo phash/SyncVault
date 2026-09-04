@@ -63,14 +63,7 @@ export function planRetention(
         reason: `path is outside its recorded destDir (${artifact.destDir})`,
       };
     }
-    // Ledger paths are recorded in whatever form the OS that ran the backup
-    // used. `path.win32.basename` (unlike the platform-default `path`, which
-    // is POSIX on Linux/macOS) splits on BOTH `\` and `/`, so a Windows-style
-    // path (`d:\sicherung\...`) is parsed correctly even when this code runs
-    // on a Linux dev/CI host — the default `path.basename` would treat the
-    // whole backslash-separated string as one segment there and make Guard 3
-    // reject every legitimate artifact.
-    if (!path.win32.basename(artifact.path).startsWith(artifact.namePrefix)) {
+    if (!path.basename(artifact.path).startsWith(artifact.namePrefix)) {
       return {
         artifact,
         action: 'skip-guard' as const,

@@ -1,6 +1,17 @@
 import { describe, it, expect } from 'vitest';
+import path from 'node:path';
 import type { BackupArtifact } from '../../db/repositories/backup-artifact-repository.js';
 import { planRetention, type RetentionGuards } from './retention.js';
+
+// Absolute, platform-native destination directory. Built from the current
+// filesystem root — the same idiom `packages/service/src/test-helpers.ts`
+// (`applyTestAllowlist`) and `file-path-policy.spec.ts` use to avoid a
+// hard-coded drive letter — so these fixtures are valid on whichever OS
+// runs the suite, and Guard 3's `path.basename` call (production code,
+// platform-native — see retention.ts) parses them exactly the way it would
+// parse a real ledger row recorded by this same host.
+const ROOT = path.parse(process.cwd()).root;
+const DEST_DIR = path.join(ROOT, 'sicherung');
 
 function artifact(
   id: string,
@@ -11,10 +22,10 @@ function artifact(
     id,
     workflowId: 'wf1',
     runId: `run-${id}`,
-    path: `d:\\sicherung\\meinesicherung_${id}.7z`,
+    path: path.join(DEST_DIR, `meinesicherung_${id}.7z`),
     kind: 'archive',
     namePrefix: 'meinesicherung_',
-    destDir: 'd:\\sicherung',
+    destDir: DEST_DIR,
     size: 10,
     createdAt,
     ...over,
@@ -33,6 +44,14 @@ const four = [artifact('d', 400), artifact('c', 300), artifact('b', 200), artifa
 function actionsOf(decisions: ReturnType<typeof planRetention>): Record<string, string> {
   return Object.fromEntries(decisions.map((d) => [d.artifact.id, d.action]));
 }
+
+/**
+ * A backslash is a LEGAL POSIX filename character but the path separator on
+ * Windows, so a basename containing a literal backslash can only exist on
+ * POSIX — on win32 the string would already have been split into separate
+ * path segments before `path.basename` ever saw it.
+ */
+const itPosix = process.platform !== 'win32' ? it : it.skip;
 
 describe('planRetention', () => {
   it('keeps the newest N and deletes the rest', () => {
@@ -61,10 +80,12 @@ describe('planRetention', () => {
 
   // ── Guard 2: inside the recorded destination directory ───────────────────
   it('refuses to delete an artifact outside its recorded destDir', () => {
-    const escaped = artifact('a', 100, { path: 'c:\\windows\\system32\\meinesicherung_a.7z' });
+    const escaped = artifact('a', 100, {
+      path: path.join(ROOT, 'elsewhere', 'meinesicherung_a.7z'),
+    });
     const guards: RetentionGuards = {
       ...allowAll,
-      isInsideDestDir: (p) => p.startsWith('d:\\sicherung'),
+      isInsideDestDir: (p) => p.startsWith(DEST_DIR),
     };
     const decision = planRetention([...four.slice(0, 3), escaped], 3, guards).find(
       (d) => d.artifact.id === 'a',
@@ -75,7 +96,7 @@ describe('planRetention', () => {
 
   // ── Guard 3: basename starts with the recorded prefix ────────────────────
   it('refuses to delete an artifact whose name does not match the prefix', () => {
-    const foreign = artifact('a', 100, { path: 'd:\\sicherung\\urlaubsfotos.7z' });
+    const foreign = artifact('a', 100, { path: path.join(DEST_DIR, 'urlaubsfotos.7z') });
     const decision = planRetention([...four.slice(0, 3), foreign], 3, allowAll).find(
       (d) => d.artifact.id === 'a',
     );
@@ -84,12 +105,38 @@ describe('planRetention', () => {
   });
 
   it('accepts a name that starts with the prefix but continues differently', () => {
-    const ours = artifact('a', 100, { path: 'd:\\sicherung\\meinesicherung_manuell.7z' });
+    const ours = artifact('a', 100, { path: path.join(DEST_DIR, 'meinesicherung_manuell.7z') });
     const decision = planRetention([...four.slice(0, 3), ours], 3, allowAll).find(
       (d) => d.artifact.id === 'a',
     );
     expect(decision?.action).toBe('delete');
   });
+
+  // Regression: an earlier version of Guard 3 used `path.win32.basename`
+  // unconditionally (to make Windows-style fixture paths parse correctly on
+  // a Linux test host). That silently weakened the guard in PRODUCTION too:
+  // on POSIX a backslash has no separator meaning, so a stranger's file
+  // literally named "evil\meinesicherung_x.7z" is one filename whose
+  // basename does not start with the prefix. `path.win32.basename` treats
+  // the backslash as a directory separator and returns
+  // "meinesicherung_x.7z" instead — incorrectly satisfying Guard 3 and
+  // making the stranger's file eligible for deletion. This pins the
+  // correct, platform-native behaviour. POSIX-only: on Windows a backslash
+  // IS the separator, so a basename can never contain one and this exact
+  // scenario cannot arise there.
+  itPosix(
+    'refuses to delete a POSIX file whose literal backslash-containing name does not match the prefix',
+    () => {
+      const stranger = artifact('a', 100, {
+        path: path.join(DEST_DIR, 'evil\\meinesicherung_2026.7z'),
+      });
+      const decision = planRetention([...four.slice(0, 3), stranger], 3, allowAll).find(
+        (d) => d.artifact.id === 'a',
+      );
+      expect(decision?.action).toBe('skip-guard');
+      expect(decision?.reason).toContain('prefix');
+    },
+  );
 
   // ── Guard 5: still present, and of the recorded kind ─────────────────────
   it('reports a vanished artifact as skip-missing so only the row is dropped', () => {
