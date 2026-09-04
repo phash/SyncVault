@@ -146,6 +146,73 @@ describe('NodeConfigFields', () => {
 
   // ── Successful save ──────────────────────────────────────────────────────
 
+  // ── Hint text (Task 7, decision b) ──────────────────────────────────────
+
+  it('renders a persistent hint below a field that declares hintKey', () => {
+    vi.mocked(getNodeDefinition).mockReturnValue({
+      type: 'retention-action',
+      category: 'action',
+      labelKey: 'pipeline.nodes.retentionAction',
+      descriptionKey: 'pipeline.nodes.retentionActionDesc',
+      icon: 'trash',
+      configFields: [
+        {
+          key: 'destDir',
+          labelKey: 'pipeline.config.retentionDestDir',
+          type: 'path',
+          hintKey: 'pipeline.config.retentionDestDirHint',
+        },
+      ],
+      validPredecessors: [],
+      validSuccessors: [],
+    });
+    render(
+      <NodeConfigFields
+        nodeId="node-1"
+        nodeType="retention-action"
+        config={{}}
+        onChange={vi.fn()}
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+      { wrapper: Wrapper },
+    );
+    const hint = document.getElementById('cfg-node-1-destDir-hint');
+    expect(hint).toBeInTheDocument();
+    expect(hint).toHaveTextContent(
+      /Bleibt das Feld leer, gilt die Aufbewahrung für alle Zielverzeichnisse dieser Pipeline/,
+    );
+    const input = document.getElementById('cfg-node-1-destDir');
+    expect(input).toHaveAttribute('aria-describedby', 'cfg-node-1-destDir-hint');
+  });
+
+  it('renders no hint element when a field has no hintKey', () => {
+    vi.mocked(getNodeDefinition).mockReturnValue({
+      type: 'local-source',
+      category: 'source',
+      labelKey: 'pipeline.nodes.localSource',
+      descriptionKey: 'pipeline.nodes.localSourceDesc',
+      icon: 'folder',
+      configFields: [
+        { key: 'host', labelKey: 'pipeline.config.host', type: 'text', required: true },
+      ],
+      validPredecessors: [],
+      validSuccessors: [],
+    });
+    render(
+      <NodeConfigFields
+        nodeId="node-1"
+        nodeType="local-source"
+        config={{}}
+        onChange={vi.fn()}
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+      { wrapper: Wrapper },
+    );
+    expect(document.getElementById('cfg-node-1-host-hint')).not.toBeInTheDocument();
+  });
+
   it('calls onSave with config when validation passes', () => {
     const onSave = vi.fn();
     vi.mocked(getNodeDefinition).mockReturnValue({

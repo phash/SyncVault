@@ -215,13 +215,20 @@ const packAction: NodeDefinition = {
   group: 'transforms',
   configFields: [
     {
+      // Task 7 (decision a): '7z' removed from the offered options. Task 4
+      // made `packFiles()` throw `PACK_FORMAT_UNSUPPORTED` for a '7z'
+      // request — it used to silently write a ZIP under a .7z name. The
+      // schema (`PackConfigSchema.format`) still accepts '7z' so a stored
+      // legacy workflow with that value keeps loading and fails loudly at
+      // run time, exactly as intended; only the UI offer is gone. Contrast
+      // `backupAction` below, whose 'backup' step type runs through
+      // `createBackup()` — a real 7-Zip binary path — so it keeps '7z'.
       key: 'format',
       labelKey: 'pipeline.config.packFormat',
       type: 'select',
       defaultValue: 'zip',
       options: [
         { value: 'zip', labelKey: 'pipeline.config.packFormatZip' },
-        { value: '7z', labelKey: 'pipeline.config.packFormat7z' },
         { value: 'tar.gz', labelKey: 'pipeline.config.packFormatTarGz' },
         { value: 'tar.bz2', labelKey: 'pipeline.config.packFormatTarBz2' },
       ],
@@ -235,6 +242,80 @@ const packAction: NodeDefinition = {
 
 // B4 (audit v0.4.2): `compareAction` and `versionBackupAction` removed —
 // both executor branches were pass-through warnings that changed nothing.
+
+// ── Sicherung (backup + retention, Task 7) ──────────────────────────────
+// Editor-side counterpart to the core `backup` / `retention` step types
+// (Task 6). `backup` writes exactly one dated artifact per run via
+// `createBackup()`; `retention` deletes the surplus ones through the
+// artifact ledger.
+
+const backupAction: NodeDefinition = {
+  type: 'backup-action',
+  category: 'action',
+  labelKey: 'pipeline.nodes.backupAction',
+  descriptionKey: 'pipeline.nodes.backupActionDesc',
+  icon: 'shield',
+  group: 'transforms',
+  configFields: [
+    { key: 'destDir', labelKey: 'pipeline.config.destDir', type: 'path', required: true },
+    {
+      key: 'nameTemplate',
+      labelKey: 'pipeline.config.nameTemplate',
+      type: 'text',
+      required: true,
+      placeholder: 'sicherung_%YYYY%MM%DD',
+    },
+    { key: 'packed', labelKey: 'pipeline.config.packed', type: 'checkbox', defaultValue: true },
+    {
+      key: 'format',
+      labelKey: 'pipeline.config.packFormat',
+      type: 'select',
+      defaultValue: '7z',
+      options: [
+        { value: '7z', labelKey: 'pipeline.config.packFormat7z' },
+        { value: 'zip', labelKey: 'pipeline.config.packFormatZip' },
+        { value: 'tar.gz', labelKey: 'pipeline.config.packFormatTarGz' },
+      ],
+    },
+    ...RETRY_FIELDS,
+  ],
+  validPredecessors: ['source', 'action'],
+  validSuccessors: ['action'],
+};
+
+const retentionAction: NodeDefinition = {
+  type: 'retention-action',
+  category: 'action',
+  labelKey: 'pipeline.nodes.retentionAction',
+  descriptionKey: 'pipeline.nodes.retentionActionDesc',
+  icon: 'trash',
+  group: 'transforms',
+  configFields: [
+    // Task 7 (decision b): NOT required, and carries a hintKey. Task 6 made
+    // this field's empty state meaningful — SET scopes the prune to
+    // artifacts recorded for that one folder, EMPTY prunes across every
+    // destination recorded for this workflow. A bare required path field
+    // would both block the (valid, common) "prune everywhere" choice in the
+    // editor AND let a clear-to-empty read as an oversight instead of the
+    // deliberate blast-radius change it is. The label + hint (see
+    // pipeline.config.retentionDestDir / retentionDestDirHint) spell out
+    // both states explicitly.
+    {
+      key: 'destDir',
+      labelKey: 'pipeline.config.retentionDestDir',
+      type: 'path',
+      hintKey: 'pipeline.config.retentionDestDirHint',
+    },
+    {
+      key: 'keepCount',
+      labelKey: 'pipeline.config.keepCount',
+      type: 'number',
+      defaultValue: 0,
+    },
+  ],
+  validPredecessors: ['action'],
+  validSuccessors: [],
+};
 
 const waitAction: NodeDefinition = {
   type: 'wait-action',
@@ -360,6 +441,8 @@ export const NODE_REGISTRY: readonly NodeDefinition[] = [
   deleteAction,
   deleteConditionAction,
   packAction,
+  backupAction,
+  retentionAction,
   waitAction,
   // Destinations
   localDest,

@@ -23,6 +23,8 @@ export type ActionType =
   | 'delete-action'
   | 'delete-condition-action'
   | 'pack-action'
+  | 'backup-action'
+  | 'retention-action'
   | 'wait-action';
 
 /** Condition on a pipeline edge. */
@@ -55,6 +57,15 @@ export interface ConfigField {
   required?: boolean;
   defaultValue?: unknown;
   options?: Array<{ value: string; labelKey: string }>;
+  /**
+   * i18n key for a persistent help line rendered under the field, wired via
+   * `aria-describedby`. Use this — not `placeholder`, which disappears once
+   * the field has a value or is focused — for any field whose meaning
+   * changes when it is left empty (e.g. the retention node's `destDir`:
+   * empty is a deliberate "prune every destination in this workflow", not
+   * an unset value).
+   */
+  hintKey?: string;
   /** Only render this field when another field has a specific value. */
   dependsOn?: { key: string; value: unknown };
   /** If 'advanced', the field is placed in the collapsible Advanced section. */

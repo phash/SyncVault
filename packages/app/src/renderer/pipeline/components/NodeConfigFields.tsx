@@ -16,6 +16,11 @@ function configToStr(val: unknown, fallback = ''): string {
   return typeof val === 'string' ? val : typeof val === 'number' ? String(val) : fallback;
 }
 
+/** id of the persistent hint element for a field, if it declares one. */
+function hintId(nodeId: string, field: ConfigField): string | undefined {
+  return field.hintKey ? `cfg-${nodeId}-${field.key}-hint` : undefined;
+}
+
 /** Renders the input control for a single config field. */
 function renderFieldInput(
   field: ConfigField,
@@ -26,6 +31,7 @@ function renderFieldInput(
   hasError = false,
 ): React.ReactNode {
   const errorCls = hasError ? ' sv-node-config-panel__input--error' : '';
+  const describedBy = hintId(nodeId, field);
   if (field.type === 'checkbox') {
     return (
       <label className="sv-node-config-panel__checkbox">
@@ -34,6 +40,7 @@ function renderFieldInput(
           type="checkbox"
           checked={Boolean(config[field.key] ?? field.defaultValue ?? false)}
           onChange={(e) => onChange(field.key, e.target.checked)}
+          aria-describedby={describedBy}
         />
         <span>{t(field.labelKey)}</span>
       </label>
@@ -46,6 +53,7 @@ function renderFieldInput(
         className={`sv-node-config-panel__input${errorCls}`}
         value={configToStr(config[field.key] ?? field.defaultValue)}
         onChange={(e) => onChange(field.key, e.target.value)}
+        aria-describedby={describedBy}
       >
         {field.options?.map((opt) => (
           <option key={opt.value} value={opt.value}>
@@ -65,6 +73,7 @@ function renderFieldInput(
           value={configToStr(config[field.key] ?? field.defaultValue)}
           placeholder={field.placeholder}
           onChange={(e) => onChange(field.key, e.target.value)}
+          aria-describedby={describedBy}
         />
         <button
           type="button"
@@ -93,6 +102,7 @@ function renderFieldInput(
       type={field.type === 'number' ? 'number' : field.type === 'password' ? 'password' : 'text'}
       value={configToStr(config[field.key] ?? field.defaultValue)}
       placeholder={field.placeholder}
+      aria-describedby={describedBy}
       onChange={(e) =>
         onChange(
           field.key,
@@ -191,6 +201,11 @@ export function NodeConfigFields({
           </label>
         )}
         {renderFieldInput(field, nodeId, config, handleChange, t, hasError)}
+        {field.hintKey && (
+          <span id={hintId(nodeId, field)} className="sv-help-text">
+            {t(field.hintKey)}
+          </span>
+        )}
         {hasError && (
           <span className="sv-node-config-panel__error" role="alert">
             {t('pipeline.config.required')}

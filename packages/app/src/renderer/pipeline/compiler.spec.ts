@@ -6,7 +6,13 @@ import { describe, it, expect } from 'vitest';
 import type { Node, Edge } from '@xyflow/react';
 import type { Job } from '@syncvault/core';
 import { JobType, TriggerType, ConflictStrategy } from '@syncvault/core';
-import { compilePipeline, decompilePipeline, validatePipeline } from './compiler.js';
+import {
+  compilePipeline,
+  decompilePipeline,
+  validatePipeline,
+  compileWorkflow,
+  decompileWorkflow,
+} from './compiler.js';
 import type { PipelineNodeData, PipelineMetadata } from './types.js';
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -388,5 +394,92 @@ describe('validatePipeline', () => {
     const errors = validatePipeline(nodes, edges);
 
     expect(errors.some((e) => e.type === 'no-destination')).toBe(true);
+  });
+});
+
+// ── Task 7: backup + retention nodes ────────────────────────────────────
+
+describe('backup + retention nodes', () => {
+  function node(id: string, nodeType: string, config: Record<string, unknown>) {
+    return {
+      id,
+      type: 'pipelineNode',
+      position: { x: 0, y: 0 },
+      data: {
+        category: 'action' as const,
+        nodeType,
+        label: nodeType,
+        icon: 'archive',
+        config,
+        isConfigured: true,
+      },
+    };
+  }
+
+  // No explicit PipelineMetadata annotation: `enabled` is not part of that
+  // interface, and TS only excess-property-checks fresh object literals
+  // assigned directly to a typed target — passing this named `const` through
+  // compileWorkflow()'s parameter is a normal structural-assignability check,
+  // which allows (and ignores) the extra field.
+  const metadata = { name: 'meinesicherung', description: '', enabled: true, triggers: [] };
+
+  it('compiles the backup node to a backup step, config intact', () => {
+    const nodes = [
+      node('backup-1', 'backup-action', {
+        destDir: 'd:\\sicherung',
+        nameTemplate: 'meinesicherung_%YYYY%MM%DD',
+        packed: true,
+        format: '7z',
+      }),
+    ];
+    const payload = compileWorkflow(nodes, [], metadata);
+    expect(payload.steps[0]?.type).toBe('backup');
+    expect(payload.steps[0]?.config['nameTemplate']).toBe('meinesicherung_%YYYY%MM%DD');
+  });
+
+  it('compiles the retention node to a retention step', () => {
+    const nodes = [
+      node('retention-1', 'retention-action', { destDir: 'd:\\sicherung', keepCount: 3 }),
+    ];
+    const payload = compileWorkflow(nodes, [], metadata);
+    expect(payload.steps[0]?.type).toBe('retention');
+    expect(payload.steps[0]?.config['keepCount']).toBe(3);
+  });
+
+  it('preserves an on-success edge between the two', () => {
+    const nodes = [
+      node('backup-1', 'backup-action', {
+        destDir: 'd:\\s',
+        nameTemplate: 'x',
+        packed: true,
+        format: '7z',
+      }),
+      node('retention-1', 'retention-action', { destDir: 'd:\\s', keepCount: 3 }),
+    ];
+    const edges = [
+      { id: 'e1', source: 'backup-1', target: 'retention-1', data: { condition: 'on-success' } },
+    ];
+    const payload = compileWorkflow(nodes, edges, metadata);
+    expect(payload.edges[0]?.condition).toBe('on-success');
+  });
+
+  it('round-trips through decompileWorkflow without losing the node types', () => {
+    const nodes = [
+      node('backup-1', 'backup-action', {
+        destDir: 'd:\\s',
+        nameTemplate: 'x',
+        packed: true,
+        format: '7z',
+      }),
+    ];
+    const payload = compileWorkflow(nodes, [], metadata);
+    // Test-only cast: CreateWorkflowPayload uses a loose `type: string` per
+    // step, while Workflow.steps is a literal-union discriminated type.
+    // `as never` (never is assignable to/from anything) is the established
+    // pattern for this in the codebase — see LogConsole.spec.tsx,
+    // tray-manager.spec.ts. The runtime shape is exactly what
+    // decompileWorkflow expects; only the compile-time type is loosened.
+    const back = decompileWorkflow({ id: 'wf1', createdAt: 0, updatedAt: 0, ...payload } as never);
+    expect(back.nodes[0]?.data.nodeType).toBe('backup-action');
   });
 });

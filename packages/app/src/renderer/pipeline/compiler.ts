@@ -464,6 +464,10 @@ function mapStepTypeToNodeType(stepType: string, config: Record<string, unknown>
       return 'delete-condition-action';
     case 'pack':
       return 'pack-action';
+    case 'backup':
+      return 'backup-action';
+    case 'retention':
+      return 'retention-action';
     case 'wait':
       return 'wait-action';
     case 'filter':
@@ -641,6 +645,8 @@ function mapNodeTypeToStepType(nodeType: string): string {
     'delete-action': 'delete',
     'delete-condition-action': 'delete-condition',
     'pack-action': 'pack',
+    'backup-action': 'backup',
+    'retention-action': 'retention',
     'wait-action': 'wait',
     'local-dest': 'destination',
     'ftp-dest': 'destination',
