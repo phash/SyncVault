@@ -18,6 +18,7 @@ import type { Job, Workflow } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { SchedulePicker } from '../components/SchedulePicker.js';
+import { BackupHistoryList, type BackupHistoryApi } from '../components/BackupHistoryList.js';
 import {
   applyTemplate,
   buildJobPayload,
@@ -328,6 +329,18 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
       { value: ConflictStrategy.Manual, label: t('simpleJob.conflictManual') },
     ],
     [t],
+  );
+
+  // `BackupHistoryList` takes its own narrow `api` shape (just `listBackups`)
+  // rather than the full `useServiceApi()` surface — memoized so its
+  // identity stays stable across renders and doesn't retrigger the list's
+  // fetch effect on every keystroke elsewhere in this form.
+  const backupHistoryApi = useMemo<BackupHistoryApi>(
+    () => ({
+      listBackups: (id: string): ReturnType<typeof api.fetchWorkflowBackups> =>
+        api.fetchWorkflowBackups(id),
+    }),
+    [api],
   );
 
   if (isLoading) {
@@ -681,6 +694,18 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                 )}
               </p>
             </fieldset>
+          )}
+
+          {/* History: only meaningful for a Sicherung that has already been
+              saved (and can therefore already have produced artifacts) —
+              a brand-new, unsaved one has no workflowId and no history to
+              show yet. */}
+          {isBackup && workflowId && (
+            <BackupHistoryList
+              workflowId={workflowId}
+              keepCount={form.keepCount}
+              api={backupHistoryApi}
+            />
           )}
         </div>
       </div>

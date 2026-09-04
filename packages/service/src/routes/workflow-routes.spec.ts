@@ -15,8 +15,12 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
 import type { FastifyInstance } from 'fastify';
-import { createTestServer } from '../test-helpers.js';
+import { createTestServer, createAuthTestServer } from '../test-helpers.js';
+import { MAX_PAGE_LIMIT } from '../constants.js';
 
 function makeWorkflowPayload(overrides?: Record<string, unknown>): Record<string, unknown> {
   return {
@@ -416,5 +420,130 @@ describe('Workflow Routes', () => {
         expect(body.data.runId).toBeTruthy();
       }
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/workflows/:id/backups — the backup history (Task 11)
+// ---------------------------------------------------------------------------
+// A dedicated top-level describe (its own auth-enabled server + tmp dir)
+// rather than nesting inside `describe('Workflow Routes', ...)` above: that
+// outer block's shared `app` has auth disabled (see `createTestServer`), so
+// the "requires authentication" case needs its own server instance with
+// `enableAuth: true` — mirroring the `describe('auth enforcement', ...)`
+// pattern in `job-routes.spec.ts`.
+// ---------------------------------------------------------------------------
+
+describe('GET /workflows/:id/backups', () => {
+  let app: FastifyInstance;
+  let authHeaders: Record<string, string>;
+  let tmp: string;
+
+  beforeEach(async () => {
+    app = await createAuthTestServer();
+    const token = app.repos.settings.get('auth_token');
+    authHeaders = { Authorization: `Bearer ${token ?? ''}` };
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-backup-history-'));
+  });
+
+  afterEach(async () => {
+    await app.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('requires authentication', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/workflows/wf1/backups' });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('returns the ledger rows newest first', async () => {
+    app.repos.backupArtifacts.insert({
+      id: 'a',
+      workflowId: 'wf1',
+      runId: 'r1',
+      path: path.join(tmp, 'old.7z'),
+      kind: 'archive',
+      namePrefix: 'sich_',
+      destDir: tmp,
+      size: 10,
+      createdAt: 100,
+    });
+    app.repos.backupArtifacts.insert({
+      id: 'b',
+      workflowId: 'wf1',
+      runId: 'r2',
+      path: path.join(tmp, 'new.7z'),
+      kind: 'archive',
+      namePrefix: 'sich_',
+      destDir: tmp,
+      size: 20,
+      createdAt: 200,
+    });
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/workflows/wf1/backups',
+      headers: authHeaders,
+    });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json<{ data: Array<{ id: string }> }>();
+    expect(body.data.map((a) => a.id)).toEqual(['b', 'a']);
+  });
+
+  it('marks a manually deleted backup as gone instead of hiding it', async () => {
+    const present = path.join(tmp, 'here.7z');
+    fs.writeFileSync(present, 'x');
+    app.repos.backupArtifacts.insert({
+      id: 'here',
+      workflowId: 'wf1',
+      runId: 'r',
+      path: present,
+      kind: 'archive',
+      namePrefix: 'sich_',
+      destDir: tmp,
+      size: 1,
+      createdAt: 200,
+    });
+    app.repos.backupArtifacts.insert({
+      id: 'gone',
+      workflowId: 'wf1',
+      runId: 'r',
+      path: path.join(tmp, 'gone.7z'),
+      kind: 'archive',
+      namePrefix: 'sich_',
+      destDir: tmp,
+      size: 1,
+      createdAt: 100,
+    });
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/workflows/wf1/backups',
+      headers: authHeaders,
+    });
+    const body = res.json<{ data: Array<{ id: string; exists: boolean }> }>();
+    const byId = Object.fromEntries(body.data.map((a) => [a.id, a.exists]));
+    expect(byId).toEqual({ here: true, gone: false });
+  });
+
+  it('clamps the limit to MAX_PAGE_LIMIT', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/workflows/wf1/backups?limit=99999',
+      headers: authHeaders,
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json<{ data: unknown[] }>();
+    expect(body.data.length).toBeLessThanOrEqual(MAX_PAGE_LIMIT);
+  });
+
+  it('rejects a negative offset with 400', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/workflows/wf1/backups?offset=-1',
+      headers: authHeaders,
+    });
+    expect(res.statusCode).toBe(400);
   });
 });

@@ -4,11 +4,17 @@
 // REST API for the DAG-based Workflow model (parallel to Job routes).
 // ---------------------------------------------------------------------------
 
+import fs from 'node:fs';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { TriggerSchema, WorkflowStepSchema, VALID_WORKFLOW_STEP_TYPES } from '@syncvault/core';
 import type { Workflow } from '@syncvault/core';
 import { RATE_LIMIT_RUN_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
+import {
+  parsePaginationQuery,
+  INVALID_PAGINATION_MESSAGE,
+  type PaginationQuery,
+} from '../pagination.js';
 
 // N3 (audit v0.4.2 re-review): a workflow read from the DB may still carry
 // steps with legacy types — `compare`/`encrypt`/`version-backup`/`email`,
@@ -109,6 +115,23 @@ export default function workflowRoutes(app: FastifyInstance): void {
     return reply.send({
       data: { ...workflow, legacyStepTypes: legacyStepTypesIn(workflow) },
     });
+  });
+
+  // ── GET /workflows/:id/backups ──────────────────────────────────────────
+  // The backup history. Workflow runs write no `runs` row, so the ledger is
+  // where "which backups do I have?" gets answered — see the Sicherung
+  // design spec. `exists` is resolved per request so a backup someone
+  // deleted by hand shows as gone instead of as a phantom entry.
+  app.get('/workflows/:id/backups', async (request: FastifyRequest, reply: FastifyReply) => {
+    const { id } = request.params as IdParams;
+    const page = parsePaginationQuery(request.query as PaginationQuery, 50);
+    if (!page.ok) {
+      return reply.status(400).send({ error: INVALID_PAGINATION_MESSAGE });
+    }
+
+    const rows = app.repos.backupArtifacts.listByWorkflow(id, page.limit, page.offset);
+    const data = rows.map((a) => ({ ...a, exists: fs.existsSync(a.path) }));
+    return reply.send({ data });
   });
 
   // ── PATCH /workflows/:id ────────────────────────────────────────────────

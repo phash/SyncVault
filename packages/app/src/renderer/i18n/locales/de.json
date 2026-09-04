@@ -992,5 +992,17 @@
     "actions": "Aktionen",
     "destinations": "Ziele",
     "dragHint": "Ziehe einen Baustein auf den Canvas"
+  },
+  "backupHistory": {
+    "title": "Letzte Sicherungen",
+    "loading": "Wird geladen …",
+    "empty": "Noch keine Sicherung vorhanden — der erste Lauf legt eine an.",
+    "colWhen": "Zeitpunkt",
+    "colName": "Dateiname",
+    "colSize": "Größe",
+    "colState": "Zustand",
+    "present": "vorhanden",
+    "missing": "nicht mehr vorhanden",
+    "willPrune": "wird beim nächsten Lauf entfernt"
   }
 }

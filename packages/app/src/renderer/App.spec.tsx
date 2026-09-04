@@ -54,6 +54,12 @@ vi.mock('./hooks/useServiceApi.js', () => ({
     // test exercises save today, but leaving this out would turn a future
     // one into a TypeError instead of a clean assertion failure.
     deleteWorkflow: mockDeleteWorkflow,
+    // Task 11: SimpleJobBuilderPage renders <BackupHistoryList> for a
+    // Sicherung being edited, which calls this on mount. Same rationale as
+    // deleteWorkflow above — BackupHistoryList itself degrades a missing/
+    // throwing api method to its empty state (defense-in-depth), but the
+    // mock should still describe the real hook surface.
+    fetchWorkflowBackups: vi.fn().mockResolvedValue([]),
     fetchSettings: vi.fn().mockResolvedValue({}),
     saveSettings: vi.fn(),
     fetchAiStatus: vi.fn().mockResolvedValue({ configured: false }),

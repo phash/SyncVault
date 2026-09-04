@@ -992,5 +992,17 @@
     "actions": "Acciones",
     "destinations": "Destinos",
     "dragHint": "Arrastre un bloque al lienzo"
+  },
+  "backupHistory": {
+    "title": "Copias de seguridad recientes",
+    "loading": "Cargando …",
+    "empty": "Todavía no hay ninguna copia de seguridad — la primera ejecución creará una.",
+    "colWhen": "Fecha",
+    "colName": "Nombre de archivo",
+    "colSize": "Tamaño",
+    "colState": "Estado",
+    "present": "presente",
+    "missing": "ya no está",
+    "willPrune": "se eliminará en la próxima ejecución"
   }
 }

@@ -992,5 +992,17 @@
     "actions": "Azioni",
     "destinations": "Destinazioni",
     "dragHint": "Trascina un blocco sul canvas"
+  },
+  "backupHistory": {
+    "title": "Backup recenti",
+    "loading": "Caricamento in corso …",
+    "empty": "Nessun backup ancora presente — la prima esecuzione ne creerà uno.",
+    "colWhen": "Data e ora",
+    "colName": "Nome file",
+    "colSize": "Dimensione",
+    "colState": "Stato",
+    "present": "presente",
+    "missing": "non più presente",
+    "willPrune": "verrà rimosso alla prossima esecuzione"
   }
 }

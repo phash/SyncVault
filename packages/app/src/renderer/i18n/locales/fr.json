@@ -992,5 +992,17 @@
     "actions": "Actions",
     "destinations": "Destinations",
     "dragHint": "Faites glisser un bloc sur le canevas"
+  },
+  "backupHistory": {
+    "title": "Sauvegardes récentes",
+    "loading": "Chargement en cours …",
+    "empty": "Aucune sauvegarde pour l’instant — la première exécution en créera une.",
+    "colWhen": "Date",
+    "colName": "Nom du fichier",
+    "colSize": "Taille",
+    "colState": "État",
+    "present": "présente",
+    "missing": "n’existe plus",
+    "willPrune": "sera supprimée à la prochaine exécution"
   }
 }

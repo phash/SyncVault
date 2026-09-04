@@ -992,5 +992,17 @@
     "actions": "Actions",
     "destinations": "Destinations",
     "dragHint": "Drag a block onto the canvas"
+  },
+  "backupHistory": {
+    "title": "Recent backups",
+    "loading": "Loading …",
+    "empty": "No backup yet — the first run will create one.",
+    "colWhen": "When",
+    "colName": "File name",
+    "colSize": "Size",
+    "colState": "Status",
+    "present": "present",
+    "missing": "no longer present",
+    "willPrune": "will be removed on the next run"
   }
 }
