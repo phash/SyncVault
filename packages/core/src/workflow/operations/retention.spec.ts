@@ -94,6 +94,27 @@ describe('planRetention', () => {
     expect(decision?.reason).toContain('destDir');
   });
 
+  // The test above never inspects the SECOND argument `isInsideDestDir`
+  // receives, so an accidental positional swap at the call site (passing
+  // e.g. `(artifact.destDir, artifact.path)`, or a hardcoded destDir shared
+  // across every artifact) would go uncaught. Capture the exact call and
+  // assert both positions against the artifact's own recorded fields.
+  it("calls isInsideDestDir with the artifact's own path AND its own recorded destDir", () => {
+    const calls: Array<[string, string]> = [];
+    const guards: RetentionGuards = {
+      ...allowAll,
+      isInsideDestDir: (p, destDir) => {
+        calls.push([p, destDir]);
+        return true;
+      },
+    };
+    // keepCount 3 on `four` — only 'a' (index 3) is past the cutoff, so
+    // exactly one call reaches the guard.
+    planRetention(four, 3, guards);
+    const target = four[3]!; // 'a', createdAt 100 — the only row that clears the keep cutoff
+    expect(calls).toEqual([[target.path, target.destDir]]);
+  });
+
   // ── Guard 3: basename starts with the recorded prefix ────────────────────
   it('refuses to delete an artifact whose name does not match the prefix', () => {
     const foreign = artifact('a', 100, { path: path.join(DEST_DIR, 'urlaubsfotos.7z') });
@@ -155,6 +176,32 @@ describe('planRetention', () => {
     expect(decision?.action).toBe('skip-missing');
   });
 
+  // The test above cannot fail on a broken implementation: every fixture in
+  // `four` has `kind: 'archive'` (the default), so a hardcoded
+  // `guards.existsOnDisk(artifact.path, 'archive')` — ignoring the recorded
+  // kind entirely — would satisfy it too. Force a mismatch through the
+  // artifact's OWN recorded kind instead of the guard's returned answer,
+  // and capture what the guard was actually called with.
+  it("forwards the artifact's own recorded kind to existsOnDisk, not a hardcoded value", () => {
+    const calls: Array<[string, BackupArtifact['kind']]> = [];
+    // Ledger says "directory"; the guard only reports "archive" as present.
+    const directoryArtifact = artifact('a', 100, { kind: 'directory' });
+    const guards: RetentionGuards = {
+      ...allowAll,
+      existsOnDisk: (p, kind) => {
+        calls.push([p, kind]);
+        return kind === 'archive';
+      },
+    };
+    const rows = [...four.slice(0, 3), directoryArtifact];
+    const decision = planRetention(rows, 3, guards).find((d) => d.artifact.id === 'a');
+    // If the recorded kind ('directory') were not forwarded — e.g. a
+    // hardcoded 'archive' — the guard would answer true and this would be
+    // 'delete' instead.
+    expect(decision?.action).toBe('skip-missing');
+    expect(calls).toEqual([[directoryArtifact.path, 'directory']]);
+  });
+
   it('never reports delete for an empty ledger', () => {
     expect(planRetention([], 3, allowAll)).toEqual([]);
   });
@@ -162,5 +209,17 @@ describe('planRetention', () => {
   it('treats a negative keepCount as unlimited rather than deleting everything', () => {
     const actions = Object.values(actionsOf(planRetention(four, -1, allowAll)));
     expect(actions).toEqual(['keep', 'keep', 'keep', 'keep']);
+  });
+
+  // ── Defensive re-sort: matches the repository's own tiebreak ─────────────
+  it('breaks a createdAt tie using ascending id, matching the repository ORDER BY created_at DESC, id ASC', () => {
+    const tie1 = artifact('tie-1', 500);
+    const tie2 = artifact('tie-2', 500);
+    // Deliberately pass them in reverse-id order — if planRetention trusted
+    // the caller's array order (or a bare stable sort with no tiebreaker)
+    // instead of re-sorting with the repository's own secondary key, the
+    // one kept would flip depending on this input order alone.
+    const decisions = planRetention([tie2, tie1], 1, allowAll);
+    expect(actionsOf(decisions)).toEqual({ 'tie-1': 'keep', 'tie-2': 'delete' });
   });
 });

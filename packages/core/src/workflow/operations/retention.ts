@@ -46,7 +46,16 @@ export function planRetention(
 ): RetentionDecision[] {
   // Do not trust the caller's ordering — a wrong order here deletes the wrong
   // backup, and the repository's ORDER BY is one refactor away from changing.
-  const sorted = [...rows].sort((a, b) => b.createdAt - a.createdAt);
+  // Tiebreak on `id` ascending to match
+  // `BackupArtifactRepository.listByWorkflow`'s
+  // `ORDER BY created_at DESC, id ASC` exactly — two rows written in the
+  // same millisecond must land on the same side of the keepCount cutoff
+  // regardless of which order the caller happened to pass them in. Without
+  // this, "which backup gets deleted" degenerates into a coin flip decided
+  // by Array.prototype.sort's stability plus the caller's array order.
+  const sorted = [...rows].sort(
+    (a, b) => b.createdAt - a.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
 
   if (keepCount <= 0) {
     return sorted.map((artifact) => ({ artifact, action: 'keep' as const }));
