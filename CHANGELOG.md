@@ -7,6 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-09-05
+
+Adds **Sicherung**, a backup job mode built for the case the sync modes never
+covered well: several folders, one destination, a dated archive per run, and
+only the last N kept.
+
+### Added
+
+- **Sicherung job mode.** Pick one or more source folders and one destination,
+  choose 7-Zip / ZIP / tar.gz / unpacked, give the archive a name pattern with
+  date placeholders (`meinesicherung_%YYYY%MM%DD`), and say how many backups to
+  keep. A run at 03:00 produces `meinesicherung_20260905.7z`; the fourth run
+  removes the oldest. Unpacked runs produce a dated folder with one subfolder
+  per source, so a run stays one unit.
+- **7-Zip ships with the app.** A `.7z` backup works on a machine with no 7-Zip
+  installed. The binary is downloaded at build time against a pinned SHA-256
+  cross-checked against two independent sources, and verified again on every
+  build.
+- **"Letzte Sicherungen" list** in the job detail: when each backup ran, what it
+  is called, how big it is, whether the file is still there, and which entries
+  the next run will remove. It also states plainly that a failed run leaves no
+  entry, so an unchanged list is not a clean bill of health.
+- **Name collisions never overwrite.** A second run on the same day produces
+  `_2`, `_3`, … The first archive is left untouched.
+
+### Changed
+
+- The old **"Zip-Backup" mode is now "Sicherung"**. Existing zip jobs keep
+  running unchanged and open in the builder as a Sicherung with unlimited
+  retention.
+- **Exclude patterns now match the folder path in a Sicherung.** Excluding
+  `node_modules` excludes the folder's contents, not just a file of that name.
+  Copy and mirror jobs still match on the file name alone — aligning them
+  changes what `deleteOrphans` removes on the next run and needs its own
+  release.
+- **Cold start is faster.** Only the active language is loaded at startup; the
+  other four load when selected. The main bundle went from 135 KB to 87 KB gzip.
+- **Archive entry names are sanitised.** A file whose name would resolve outside
+  the extraction folder on Windows (`..\`, trailing dots or spaces, a
+  drive-letter prefix) is stored under a safe name, and the run reports how many
+  were renamed.
+- **Windows service mode refuses to start** when `%ProgramData%\SyncVault`
+  already exists and is owned by neither SYSTEM nor Administrators, rather than
+  adopting a database it cannot trust. `SYNCVAULT_TRUST_DATA_DIR=1` overrides.
+
+### Fixed
+
+- A backup that could not finish writing no longer reports success. Previously a
+  full disk or a disconnected destination mid-run produced a partial folder that
+  counted as a good backup — and retention then deleted a complete older one to
+  make room for it.
+- A source folder that is gone, unreadable, or not a folder now fails the run
+  instead of quietly producing an empty backup.
+- `tar.gz` no longer truncates entry names at 99 bytes, which silently collided
+  two files inside one archive.
+- A `.7z` request no longer falls back to writing a ZIP under a `.7z` name.
+
 ## [0.8.1] — 2026-06-27
 
 Bugfix release focused on how the auto-updater reports failures.
