@@ -510,6 +510,15 @@ ci:              CI/CD pipeline
 chore:           dependencies, config
 ```
 
+Enforced by the husky `commit-msg` hook (`.husky/commit-msg` →
+`commitlint --edit`), checked against `.commitlintrc.json`'s
+`type-enum`. Until v0.8.2 this statement was aspirational: only a
+`pre-commit` hook existed, so no message type was ever validated and a
+`build(app):` commit landed on a feature branch unnoticed. Regression
+guard: `packages/app/src/main/repo-tooling.spec.ts`. A type outside the
+list above fails the commit — pick one from the list rather than
+reaching for `--no-verify`, which also skips prettier and eslint.
+
 ## Tech stack
 
 Runtime Node 24+ · TS 6 strict · Electron 42.4.1 · React 19 · Fastify 5 ·

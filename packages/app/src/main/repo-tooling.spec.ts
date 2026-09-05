@@ -2,7 +2,7 @@
 // SyncVault — packaging / build-script / repo-tooling guards
 // ---------------------------------------------------------------------------
 // Configuration that is never exercised by ordinary code, so nothing else
-// notices when it drifts. Both of these only ever show up in a released
+// notices when it drifts. Two of these only ever show up in a released
 // installer, which is the worst possible place to find them:
 //
 //   1. npm's `pre` hook fires ONLY for the exactly-named script. `dist:nsis`
@@ -15,17 +15,23 @@
 //      build host usually has no `7z` on PATH — the build died with a bare
 //      `spawnSync 7z ENOENT` in the middle of `predist`.
 //
+// The third is the commit-msg hook: CLAUDE.md states that Conventional
+// Commits are "enforced via commitlint", but only a `pre-commit` hook existed,
+// so message types were never actually checked — a `build(app):` commit landed
+// on this very branch and had to be caught by hand.
+//
 // Lives under `src/` because the vitest `app` project only includes
 // `src/**/*.spec.ts`; it tests repo configuration, not the main process.
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from 'vitest';
-import { readFileSync, mkdirSync, copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, copyFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 
 const APP_DIR = path.resolve(__dirname, '..', '..');
+const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 
 function scripts(): Record<string, string> {
   const raw = readFileSync(path.join(APP_DIR, 'package.json'), 'utf8');
@@ -94,6 +100,50 @@ describe('fetch-7zip.mjs build-host extractor', () => {
       expect(err).toContain('SKIP_7ZIP_FETCH=1');
       // And it never spent the download to find this out.
       expect(run.stdout).not.toContain('downloading');
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
+describe('commit-msg hook (CLAUDE.md says commitlint is enforced)', () => {
+  it('installs a commit-msg hook that runs commitlint', () => {
+    // Without this file husky never runs commitlint on a message, and the
+    // documented enforcement is a claim rather than a fact.
+    const hook = readFileSync(path.join(REPO_ROOT, '.husky', 'commit-msg'), 'utf8');
+    expect(hook).toContain('commitlint');
+    expect(hook).toContain('--edit');
+  });
+
+  it('rejects a type outside .commitlintrc.json type-enum', () => {
+    // `build(app):` is the exact type that slipped through on this branch.
+    const scratch = mkdtempSync(path.join(tmpdir(), 'sv-commitlint-'));
+    try {
+      const msg = path.join(scratch, 'COMMIT_EDITMSG');
+      writeFileSync(msg, 'build(app): bundle the 7-Zip console\n');
+      const run = spawnSync(
+        process.execPath,
+        [path.join(REPO_ROOT, 'node_modules', '@commitlint', 'cli', 'cli.js'), '--edit', msg],
+        { encoding: 'utf8', cwd: REPO_ROOT },
+      );
+      expect(run.status).not.toBe(0);
+      expect(`${run.stdout}${run.stderr}`).toContain('type-enum');
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('accepts a type that IS in the enum', () => {
+    const scratch = mkdtempSync(path.join(tmpdir(), 'sv-commitlint-'));
+    try {
+      const msg = path.join(scratch, 'COMMIT_EDITMSG');
+      writeFileSync(msg, 'chore(app): bundle the 7-Zip console\n');
+      const run = spawnSync(
+        process.execPath,
+        [path.join(REPO_ROOT, 'node_modules', '@commitlint', 'cli', 'cli.js'), '--edit', msg],
+        { encoding: 'utf8', cwd: REPO_ROOT },
+      );
+      expect(run.status).toBe(0);
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }
