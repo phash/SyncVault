@@ -51,6 +51,34 @@ export interface SevenZipGroup {
  */
 export const SEVENZIP_TIMEOUT_MS = 6 * 60 * 60 * 1000;
 
+/**
+ * Ceiling on the output ONE 7-Zip invocation may produce, per stream.
+ *
+ * L5. This was 8 MB, on a child whose output is never read. 7-Zip writes a
+ * `WARNING:` line per unreadable path to stderr and repeats the whole list in
+ * a summary on stdout — measured at ~163 bytes per entry on each stream — so
+ * roughly 50 000 unreadable files crosses 8 MB. Past the ceiling Node kills
+ * the child and rejects with "stdout maxBuffer length exceeded"; because that
+ * error carries `killed: true`, the backup then failed as SEVENZIP_KILLED,
+ * i.e. reported as a cancellation, for a reason nothing in the product
+ * explains.
+ *
+ * Why not `stdio: 'ignore'`: `execFile` does not forward a `stdio` option —
+ * it sets up its own pipes so it can collect output for the callback
+ * (verified empirically on this Node). Discarding stdout would mean dropping
+ * `execFile` for a hand-rolled `spawn`, which would also mean re-implementing
+ * the timeout / abort / `killed` classification that the failure path below
+ * depends on and that the audit signed off on.
+ *
+ * Why not `-bso0`: it does not remove the output, it MOVES the summary from
+ * stdout to stderr (verified against 7-Zip 26.02), so the same volume arrives
+ * on the stream we actually read for the error message.
+ *
+ * 64 MB covers ~400 000 unreadable paths and is only ever reached on a run
+ * that is already failing.
+ */
+export const SEVENZIP_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
+
 /** Per-invocation controls. Both optional; both default to "as before". */
 export interface SevenZipRunOptions {
   /** Kills the child as soon as it aborts. Same contract as BackupIoContext. */
@@ -262,7 +290,7 @@ export async function appendGroupToArchive(
       ],
       {
         cwd: group.cwd,
-        maxBuffer: 8 * 1024 * 1024,
+        maxBuffer: SEVENZIP_MAX_BUFFER_BYTES,
         // `timeout: 0` is Node's own "no ceiling", so an explicit 0 disables it.
         timeout: options.timeoutMs ?? SEVENZIP_TIMEOUT_MS,
         // SIGTERM is what `timeout` sends by default and what 7-Zip handles

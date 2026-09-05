@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtemp, rm, writeFile, readFile, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile, readFile, stat } from 'node:fs/promises';
 import fs, { existsSync } from 'node:fs';
 import fspNs from 'node:fs/promises';
 import { join } from 'node:path';
@@ -251,6 +251,117 @@ describe('packFiles', () => {
   });
 
   // ── PERF-08: streaming round-trips file contents correctly ────────────────
+  // ── L10 — long tar entry names ──────────────────────────────────────────
+  // `buildTarHeader` did `name.slice(0, 99)` and nothing else. Two files
+  // sharing the first 99 characters therefore produced two IDENTICAL tar
+  // entries — a silent collision inside a backup — and the slice counted
+  // UTF-16 code units into a BYTE field, so a multi-byte name both cut
+  // mid-character and (because `Buffer.write` defaults its length to the rest
+  // of the buffer) overwrote mode, uid, gid, size and mtime.
+  describe('long entry names (L10)', () => {
+    /** Read entry names back, following GNU `L` long-name records. */
+    function tarEntryNames(tarBuf: Buffer): string[] {
+      const names: string[] = [];
+      let pending: string | null = null;
+      for (let off = 0; off + 512 <= tarBuf.length; ) {
+        const block = tarBuf.subarray(off, off + 512);
+        if (block.every((b) => b === 0)) break;
+        const sizeField = block.toString('ascii', 124, 135).replace(/\0/g, '').trim();
+        const size = parseInt(sizeField, 8) || 0;
+        const typeflag = String.fromCharCode(block[156] ?? 48);
+        const body = tarBuf.subarray(off + 512, off + 512 + size);
+        if (typeflag === 'L') {
+          const zero = body.indexOf(0);
+          pending = body.toString('utf8', 0, zero === -1 ? body.length : zero);
+        } else {
+          const raw = block.subarray(0, 100);
+          const end = raw.indexOf(0);
+          names.push(pending ?? raw.toString('utf8', 0, end === -1 ? raw.length : end));
+          pending = null;
+        }
+        off += 512 + Math.ceil(size / 512) * 512;
+      }
+      return names;
+    }
+
+    /** Every 512-byte header block must carry a correct ustar checksum. */
+    function checksumsValid(tarBuf: Buffer): boolean {
+      for (let off = 0; off + 512 <= tarBuf.length; ) {
+        const block = tarBuf.subarray(off, off + 512);
+        if (block.every((b) => b === 0)) return true;
+        const stored = parseInt(block.toString('ascii', 148, 154).trim(), 8);
+        let sum = 0;
+        for (let i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? 32 : (block[i] ?? 0);
+        if (sum !== stored) return false;
+        const sizeField = block.toString('ascii', 124, 135).replace(/\0/g, '').trim();
+        off += 512 + Math.ceil((parseInt(sizeField, 8) || 0) / 512) * 512;
+      }
+      return true;
+    }
+
+    const deep = 'ein-ziemlich-langer-ordnername-im-backup/'.repeat(3);
+
+    it('keeps two names that share their first 99 characters distinct', async () => {
+      const a = join(dir, 'a.txt');
+      const b = join(dir, 'b.txt');
+      await writeFile(a, 'AAA');
+      await writeFile(b, 'BBB');
+      const archivePath = await packEntries(
+        [
+          { absolutePath: a, entryName: `${deep}gleicher-anfang-eins.txt` },
+          { absolutePath: b, entryName: `${deep}gleicher-anfang-zwei.txt` },
+        ],
+        { format: 'tar.gz', outputName: 'long', destDir: dest },
+      );
+      const names = tarEntryNames(zlib.gunzipSync(await readFile(archivePath)));
+      expect(names).toEqual([`${deep}gleicher-anfang-eins.txt`, `${deep}gleicher-anfang-zwei.txt`]);
+      expect(new Set(names).size).toBe(2);
+    });
+
+    it('never cuts a multi-byte name mid-character or over the size field', async () => {
+      const f = join(dir, 'u.txt');
+      await writeFile(f, 'x'.repeat(1234));
+      // 188 bytes of UTF-8 in 172 UTF-16 code units — the old slice(0, 99)
+      // would have produced 99 code units = up to 198 bytes into a 100-byte
+      // field, walking over mode/uid/gid/size/mtime.
+      const entryName = `${'ümläute-äöüß-'.repeat(8)}datei.txt`;
+      expect(Buffer.byteLength(entryName, 'utf8')).toBeGreaterThan(100);
+      const archivePath = await packEntries([{ absolutePath: f, entryName }], {
+        format: 'tar.gz',
+        outputName: 'uml',
+        destDir: dest,
+      });
+      const tarBuf = zlib.gunzipSync(await readFile(archivePath));
+      expect(tarEntryNames(tarBuf)).toEqual([entryName]);
+      // The size field survived, so the archive is still parseable end to end.
+      expect(checksumsValid(tarBuf)).toBe(true);
+    });
+
+    it('produces an archive the system tar can list and extract', async () => {
+      const { execFileSync } = await import('node:child_process');
+      try {
+        execFileSync('tar', ['--version'], { stdio: 'ignore' });
+      } catch {
+        return; // no tar on this host
+      }
+      const f = join(dir, 'real.txt');
+      await writeFile(f, 'echte bytes');
+      const entryName = `${deep}eine-datei-mit-einem-sehr-langen-namen.txt`;
+      const archivePath = await packEntries([{ absolutePath: f, entryName }], {
+        format: 'tar.gz',
+        outputName: 'system',
+        destDir: dest,
+      });
+      const listing = execFileSync('tar', ['-tzf', archivePath], { encoding: 'utf8' });
+      expect(listing.trim()).toBe(entryName);
+
+      const out = join(dir, 'extracted');
+      await mkdir(out, { recursive: true });
+      execFileSync('tar', ['-xzf', archivePath, '-C', out], { stdio: 'ignore' });
+      expect(await readFile(join(out, entryName), 'utf8')).toBe('echte bytes');
+    });
+  });
+
   describe('streamed tar entries (PERF-08)', () => {
     it('round-trips multi-chunk file contents through the streamed tar writer', async () => {
       // ~256 KB exercises multiple read-stream chunks + 512-byte tar padding.

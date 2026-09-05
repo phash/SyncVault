@@ -241,9 +241,11 @@ async function writeTarEntries(
       );
     }
 
-    // TAR header (512 bytes)
-    const header = buildTarHeader(entryName, stat.size, stat.mtime);
-    output.write(header);
+    // TAR header (512 bytes), preceded by a GNU long-name entry when the name
+    // does not fit the 100-byte `name` field (L10).
+    for (const block of buildTarHeaderBlocks(entryName, stat.size, stat.mtime)) {
+      output.write(block);
+    }
 
     // PERF-08: stream the file body through `pipeline` so a large file is
     // never buffered whole and the read honours the compressor's backpressure
@@ -276,17 +278,91 @@ async function writeTarEntries(
   output.write(Buffer.alloc(1024));
 }
 
-function buildTarHeader(name: string, size: number, mtime: Date): Buffer {
+/** The ustar `name` field: 100 bytes, and the last one has to be the NUL. */
+const TAR_NAME_FIELD = 100;
+
+/** GNU tar's marker for "the next entry's real name is in this entry's body". */
+const GNU_LONGNAME_TYPEFLAG = 'L'.charCodeAt(0);
+const GNU_LONGNAME_MARKER = '././@LongLink';
+
+/**
+ * Truncate to at most `maxBytes` UTF-8 bytes WITHOUT splitting a character.
+ *
+ * `String.prototype.slice` counts UTF-16 code units, which is neither what
+ * the field measures nor safe: `name.slice(0, 99)` of a German or Japanese
+ * name is up to 297 bytes, and `Buffer.write(str, 0, 'utf8')` defaults its
+ * length to the whole remaining buffer — so those extra bytes overwrote the
+ * mode, uid, gid, size and mtime fields and produced a corrupt archive.
+ */
+function truncateUtf8(value: string, maxBytes: number): string {
+  if (Buffer.byteLength(value, 'utf8') <= maxBytes) return value;
+  let out = '';
+  let used = 0;
+  // Iterating the string yields whole code points, so a surrogate pair is
+  // never cut in half either.
+  for (const char of value) {
+    const width = Buffer.byteLength(char, 'utf8');
+    if (used + width > maxBytes) break;
+    out += char;
+    used += width;
+  }
+  return out;
+}
+
+/**
+ * The header blocks for one entry: a GNU long-name pair first when needed,
+ * then the entry's own header.
+ *
+ * L10. `buildTarHeader` used to do `name.slice(0, 99)` and nothing else, so
+ * two files whose names shared the first 99 characters produced two IDENTICAL
+ * tar entries — a silent collision inside a backup, in a format the Sicherung
+ * offers as one of three. Entry names now also carry a group prefix
+ * (`fotos/…`), so deep trees cross 99 bytes routinely rather than
+ * exceptionally.
+ *
+ * The remedy is GNU tar's long-name extension rather than a louder refusal:
+ * refusing would mean a backup that cannot contain a file the user asked for,
+ * over a name length. The extension is a pseudo-entry named `././@LongLink`
+ * with typeflag `L` whose BODY is the real name; the real header follows and
+ * keeps a truncated name for readers that do not understand `L`. It matches
+ * the `ustar  \0` (GNU) magic this writer already emits and is understood by
+ * GNU tar, bsdtar, 7-Zip and Windows' own tar.
+ */
+export function buildTarHeaderBlocks(name: string, size: number, mtime: Date): Buffer[] {
+  const nameBytes = Buffer.from(name, 'utf8');
+  if (nameBytes.length < TAR_NAME_FIELD) {
+    return [buildTarHeader(name, size, mtime)];
+  }
+
+  // Body = the full name plus its terminating NUL, padded to a 512 boundary.
+  const bodyLength = nameBytes.length + 1;
+  const body = Buffer.alloc(Math.ceil(bodyLength / 512) * 512);
+  nameBytes.copy(body, 0);
+  return [
+    buildTarHeader(GNU_LONGNAME_MARKER, bodyLength, new Date(0), GNU_LONGNAME_TYPEFLAG),
+    body,
+    // The truncated name is a fallback only; `L` above is what a reader uses.
+    buildTarHeader(truncateUtf8(name, TAR_NAME_FIELD - 1), size, mtime),
+  ];
+}
+
+function buildTarHeader(
+  name: string,
+  size: number,
+  mtime: Date,
+  typeflag: number = 48 /* '0', a regular file */,
+): Buffer {
   const header = Buffer.alloc(512);
-  const truncatedName = name.slice(0, 99);
-  header.write(truncatedName, 0, 'utf8'); // name
+  // Bounded to the FIELD, not to the rest of the buffer: without the explicit
+  // length a multi-byte name walks straight over mode/uid/gid/size/mtime.
+  header.write(truncateUtf8(name, TAR_NAME_FIELD - 1), 0, TAR_NAME_FIELD - 1, 'utf8');
   header.write('0000644\0', 100, 'ascii'); // mode
   header.write('0000000\0', 108, 'ascii'); // uid
   header.write('0000000\0', 116, 'ascii'); // gid
   header.write(padOctal(size, 11), 124, 'ascii'); // size
   header.write(padOctal(Math.floor(mtime.getTime() / 1000), 11), 136, 'ascii'); // mtime
   header.write('        ', 148, 'ascii'); // checksum placeholder
-  header[156] = 48; // typeflag '0'
+  header[156] = typeflag;
   header.write('ustar  \0', 257, 'ascii'); // magic
 
   // Compute checksum

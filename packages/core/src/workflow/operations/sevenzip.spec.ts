@@ -17,6 +17,7 @@ import {
   findBundledSevenZip,
   appendGroupToArchive,
   SevenZipNotFoundError,
+  SEVENZIP_MAX_BUFFER_BYTES,
 } from './sevenzip.js';
 
 let tmp: string;
@@ -146,6 +147,36 @@ describe('appendGroupToArchive', () => {
   // entire backup; an absolute fragment on a line WOULD be archived, pulling
   // a sibling of the source root into the artifact. The format cannot express
   // these, so they are refused rather than written and hoped for.
+  // L5. 7-Zip writes a WARNING line per unreadable path to stderr and repeats
+  // the whole list in a summary on stdout — ~163 bytes per entry on each
+  // stream. At the old 8 MB ceiling, roughly 50 000 of them made Node kill
+  // the child with "stdout maxBuffer length exceeded"; that error carries
+  // `killed: true`, so the backup failed as SEVENZIP_KILLED — reported to the
+  // user as a cancellation, for a reason nothing explains.
+  //
+  // Reverting `maxBuffer` to 8 MB makes this fail with SEVENZIP_KILLED.
+  it('survives a 7-Zip run whose output exceeds the old 8 MB ceiling', async () => {
+    const binary = findSevenZip();
+    if (!binary) return;
+    expect(SEVENZIP_MAX_BUFFER_BYTES).toBeGreaterThan(8 * 1024 * 1024);
+
+    fs.writeFileSync(path.join(tmp, 'real.txt'), 'a real file');
+    // ~60 000 missing paths of ~110 bytes each: over 9 MB on stdout alone.
+    const missing = Array.from({ length: 60_000 }, (_, i) => `${'m'.repeat(100)}${i}.txt`);
+
+    const err = await appendGroupToArchive(binary, path.join(tmp, 'noisy.7z'), {
+      cwd: tmp,
+      relativePaths: ['real.txt', ...missing],
+    }).catch((e: unknown) => e);
+
+    // 7-Zip exits 1 on the missing paths — that is expected and is reported
+    // as a real 7-Zip failure. What must NOT happen is a buffer kill.
+    expect(err).toMatchObject({ code: 'SEVENZIP_FAILED' });
+    expect(String((err as Error).message)).not.toContain('maxBuffer');
+    // And the archive holding the one readable file really was written.
+    expect(fs.existsSync(path.join(tmp, 'noisy.7z'))).toBe(true);
+  }, 60_000);
+
   it('refuses a relative path containing a line break', async () => {
     await expect(
       appendGroupToArchive(process.execPath, path.join(tmp, 'a.7z'), {
