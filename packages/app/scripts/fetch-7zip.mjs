@@ -93,7 +93,73 @@ const SHA256 = '191894e6acb3647ffb69ce630479ff318523b2e2b9890aa7f05c1127c2e59b8f
 const SHA256_EXE = 'e0b1d095d464c1051381a775a166e9650e74a95529dc4274a5adfd5515b406b0';
 
 async function sha256Of(filePath) {
-  return createHash('sha256').update(await fsp.readFile(filePath)).digest('hex');
+  return createHash('sha256')
+    .update(await fsp.readFile(filePath))
+    .digest('hex');
+}
+
+/**
+ * Candidate 7-Zip extractors on the BUILD host, in preference order.
+ *
+ * The archive we download is a `.7z` (LZMA), so extracting it needs 7-Zip
+ * itself. Windows installers MUST be built on Windows (see CLAUDE.md), and a
+ * Windows build host does not usually have `7z` on PATH even when 7-Zip is
+ * installed — it lands in Program Files and the installer does not add it.
+ * The default install locations are therefore probed as well.
+ *
+ * Bare names are resolved by the OS through PATH; absolute paths only count
+ * when the file is actually there.
+ */
+const EXTRACTOR_CANDIDATES = process.env.SYNCVAULT_7ZIP_EXTRACTOR
+  ? // Explicit build-host override. Deliberately the ONLY candidate when set:
+    // an override that does not work must fail loudly rather than quietly
+    // fall through to something else on PATH.
+    [process.env.SYNCVAULT_7ZIP_EXTRACTOR]
+  : process.platform === 'win32'
+    ? ['7z', '7za', 'C:\\Program Files\\7-Zip\\7z.exe', 'C:\\Program Files (x86)\\7-Zip\\7z.exe']
+    : ['7z', '7za', '7zz'];
+
+/**
+ * Find a working extractor, or throw an error that names what to install.
+ *
+ * Detected UP FRONT, before the download: without this the build died with a
+ * bare `spawnSync 7z ENOENT` in the middle of `predist`, after a 3 MB
+ * download, with nothing in the message saying what was missing or how to fix
+ * it. `7z` with no arguments prints the banner and exits non-zero on some
+ * builds, so presence is probed rather than the exit code — anything other
+ * than a spawn failure means the executable is there.
+ */
+function findExtractor(execFileSync) {
+  const tried = [];
+  for (const candidate of EXTRACTOR_CANDIDATES) {
+    if (path.isAbsolute(candidate) && !fs.existsSync(candidate)) {
+      tried.push(`${candidate} (not present)`);
+      continue;
+    }
+    try {
+      execFileSync(candidate, ['i'], { stdio: 'ignore' });
+      return candidate;
+    } catch (err) {
+      if (err && (err.code === 'ENOENT' || err.code === 'EACCES')) {
+        tried.push(`${candidate} (${err.code})`);
+        continue;
+      }
+      // Spawned fine, just exited non-zero — that is a working binary.
+      return candidate;
+    }
+  }
+  throw new Error(
+    'no 7-Zip extractor found on this build host, so the downloaded ' +
+      '.7z archive cannot be unpacked.\n' +
+      `  tried: ${tried.join(', ')}\n` +
+      '  install one of:\n' +
+      '    Windows : winget install 7zip.7zip   (or choco install 7zip)\n' +
+      '    Debian  : sudo apt install p7zip-full\n' +
+      '    macOS   : brew install sevenzip\n' +
+      '  then re-run the build. To build without the bundled binary (7z ' +
+      'Sicherungen will then fail on user machines without 7-Zip), set ' +
+      'SKIP_7ZIP_FETCH=1.',
+  );
 }
 
 async function main() {
@@ -133,6 +199,12 @@ async function main() {
     );
   }
 
+  // Before the download, not after: a missing extractor is a build-host
+  // problem and there is no point spending 3 MB to discover it.
+  const { execFileSync } = await import('node:child_process');
+  const extractor = findExtractor(execFileSync);
+  console.log(`[fetch-7zip] using extractor: ${extractor}`);
+
   console.log(`[fetch-7zip] downloading ${URL}`);
   const response = await fetch(URL, { redirect: 'error' });
   if (!response.ok) {
@@ -150,12 +222,13 @@ async function main() {
   }
 
   await fsp.mkdir(OUT_DIR, { recursive: true });
-  // The archive holds 7za.exe; extract it with the host 7-Zip.
-  const { execFileSync } = await import('node:child_process');
+  // The archive holds 7za.exe; extract it with the host 7-Zip found above.
   const tmpArchive = path.join(OUT_DIR, 'extra.7z');
   await fsp.writeFile(tmpArchive, bytes);
   try {
-    execFileSync('7z', ['e', '-y', `-o${OUT_DIR}`, tmpArchive, '7za.exe'], { stdio: 'inherit' });
+    execFileSync(extractor, ['e', '-y', `-o${OUT_DIR}`, tmpArchive, '7za.exe'], {
+      stdio: 'inherit',
+    });
   } finally {
     // Never leave the intermediate archive behind, extraction failure or not.
     await fsp.rm(tmpArchive, { force: true });
