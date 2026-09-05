@@ -15,7 +15,14 @@ export type SourceType = 'local' | 'ftp' | 'sftp';
  *
  * B4 (audit v0.4.2) removed `encrypt`, `version-backup`, `compare-action`,
  * `email-action` — their executor stubs did nothing but the UI presented
- * them as working. See workflow-types.ts for the core-level rationale. */
+ * them as working. See workflow-types.ts for the core-level rationale.
+ *
+ * Load-bearing, not documentation: `node-registry.ts` pins its action table
+ * to this union with `satisfies Record<ActionType, NodeDefinition>`, and
+ * `compiler.ts` types its Job-API routing sets with it. Add an action node
+ * without adding it here (or the reverse) and the build fails — which is what
+ * the two node types added for the Sicherung, and `wait-action` before them,
+ * silently did not do. */
 export type ActionType =
   | 'filter'
   | 'copy-action'

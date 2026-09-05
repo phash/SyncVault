@@ -564,6 +564,31 @@ describe('advanced editor routing for the Sicherung node types', () => {
     expect(() => compilePipeline(nodes, edges, baseMeta)).toThrow(/backup-action/);
   });
 
+  // ── W2-17: `wait-action` had CRITICAL 4's exact defect ───────────────────
+  //
+  // Missing from the routing set, `source → wait-action → dest` went to the
+  // OLD Job API. `compilePipeline` has no branch for it, a `Job` has nowhere
+  // to put `waitMinutes`, and the save reported success — so the user built a
+  // pipeline that waits and got one that does not.
+  it('routes a wait-action graph to the Workflow API and keeps waitMinutes', () => {
+    const nodes = [
+      makeNode('src', 'source', 'local-source', { path: 'C:\\Daten' }),
+      makeNode('wait', 'action', 'wait-action', { waitMode: 'time', waitMinutes: 15 }),
+      makeNode('dst', 'destination', 'local-dest', { path: 'D:\\Kopie' }),
+    ];
+    const edges = [makeEdge('src', 'wait'), makeEdge('wait', 'dst')];
+
+    expect(requiresWorkflowApi(nodes)).toBe(true);
+
+    // …and the Job path refuses rather than silently dropping the wait.
+    expect(() => compilePipeline(nodes, edges, baseMeta)).toThrow(/wait-action/);
+
+    // The configuration survives the path it is actually routed to.
+    const payload = compileWorkflow(nodes, edges, baseMeta);
+    const waitStep = payload.steps.find((s) => s.type === 'wait');
+    expect(waitStep?.config['waitMinutes']).toBe(15);
+  });
+
   it('emits steps that the real WorkflowStepSchema accepts, retry fields and all', () => {
     // IMPORTANT 12: node-registry spreads RETRY_FIELDS into `backupAction`'s
     // configFields, so ticking "retry on failure" wrote `retry` /

@@ -4,7 +4,7 @@
 // Defines all available node types, their config fields, and connection rules.
 // ---------------------------------------------------------------------------
 
-import type { NodeDefinition } from './types.js';
+import type { ActionType, NodeDefinition } from './types.js';
 
 // ── Source Nodes ────────────────────────────────────────────────────────────
 
@@ -438,6 +438,30 @@ const sftpDest: NodeDefinition = {
 
 // ── Registry ───────────────────────────────────────────────────────────────
 
+/**
+ * Every ACTION node, keyed by its own node type.
+ *
+ * `satisfies Record<ActionType, NodeDefinition>` is the point of the shape:
+ * `ActionType` (pipeline/types.ts) was imported by nothing, so it could drift
+ * away from this registry — and away from `compiler.ts`'s routing sets, which
+ * decide whether a graph is saved through the Job API or the Workflow API —
+ * without anything failing. Now adding an action here without adding it to
+ * `ActionType`, or removing one from `ActionType` that still exists here, is a
+ * type error. Insertion order is the sidebar order and is preserved by
+ * `Object.values`.
+ */
+const ACTION_NODES = {
+  filter: filterAction,
+  'copy-action': copyAction,
+  'move-action': moveAction,
+  'delete-action': deleteAction,
+  'delete-condition-action': deleteConditionAction,
+  'pack-action': packAction,
+  'backup-action': backupAction,
+  'retention-action': retentionAction,
+  'wait-action': waitAction,
+} satisfies Record<ActionType, NodeDefinition>;
+
 /** All registered pipeline node definitions. */
 export const NODE_REGISTRY: readonly NodeDefinition[] = [
   // Sources
@@ -445,20 +469,12 @@ export const NODE_REGISTRY: readonly NodeDefinition[] = [
   ftpSource,
   sftpSource,
   // Actions
-  filterAction,
-  copyAction,
-  moveAction,
-  deleteAction,
-  deleteConditionAction,
-  packAction,
-  backupAction,
-  retentionAction,
-  waitAction,
+  ...Object.values(ACTION_NODES),
   // Destinations
   localDest,
   ftpDest,
   sftpDest,
-] as const;
+];
 
 /**
  * Static relevance scores: for each node type, maps successor types to a

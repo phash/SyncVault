@@ -7,7 +7,13 @@
 import type { Node, Edge } from '@xyflow/react';
 import type { Job, Location, FileFilter, JobOptions, Trigger, Workflow } from '@syncvault/core';
 import { JobType, TriggerType, ConflictStrategy } from '@syncvault/core';
-import type { PipelineNodeData, PipelineMetadata, PipelineError, EdgeCondition } from './types.js';
+import type {
+  ActionType,
+  PipelineNodeData,
+  PipelineMetadata,
+  PipelineError,
+  EdgeCondition,
+} from './types.js';
 import type { CreateJobPayload, CreateWorkflowPayload } from '../hooks/useServiceApi.js';
 import { getNodeDefinition } from './node-registry.js';
 
@@ -123,6 +129,30 @@ function buildLocation(nodeType: string, config: Record<string, unknown>): Locat
 // ── Validate ───────────────────────────────────────────────────────────────
 
 /**
+ * Node types whose configuration a `Job` cannot carry at all, so compiling one
+ * into a `CreateJobPayload` can only LOSE it — `nameTemplate`, `packed`,
+ * `format`, `keepCount`, `waitMinutes` have no Job equivalent.
+ *
+ * Deliberately narrower than `WORKFLOW_ONLY_NODE_TYPES`: `copy-action` is in
+ * the routing set but must NOT be refused here, because `decompilePipeline`
+ * emits exactly that node for every existing Job and the
+ * decompile → edit → `compilePipeline` round-trip is its normal path. Nothing
+ * listed here is ever produced by `decompilePipeline`.
+ *
+ * Typed as `ActionType[]` rather than as bare strings: the union in
+ * `pipeline/types.ts` is otherwise imported nowhere and free to drift away
+ * from the registry it describes, and a typo here would silently route a
+ * Sicherung back to the Job API.
+ */
+const JOB_INEXPRESSIBLE: readonly ActionType[] = [
+  'backup-action',
+  'retention-action',
+  'wait-action',
+];
+
+const JOB_INEXPRESSIBLE_NODE_TYPES: ReadonlySet<string> = new Set(JOB_INEXPRESSIBLE);
+
+/**
  * Node types the Job API cannot express, so a graph containing any of them
  * MUST be compiled with `compileWorkflow`.
  *
@@ -133,27 +163,21 @@ function buildLocation(nodeType: string, config: Record<string, unknown>): Locat
  * `compilePipeline` — which has no branch for either type — emitted a plain
  * copy job, silently discarding `nameTemplate`, `packed`, `format` and
  * `keepCount`. The save reported success. One list, one place.
- */
-/**
- * Node types whose configuration a `Job` cannot carry at all, so compiling one
- * into a `CreateJobPayload` can only LOSE it — `nameTemplate`, `packed`,
- * `format`, `keepCount` have no Job equivalent.
  *
- * Deliberately narrower than `WORKFLOW_ONLY_NODE_TYPES`: `copy-action` is in
- * the routing set but must NOT be refused here, because `decompilePipeline`
- * emits exactly that node for every existing Job and the
- * decompile → edit → `compilePipeline` round-trip is its normal path.
+ * `wait-action` carried the identical defect until W2-17: absent from this
+ * set, `source → wait-action → dest` routed to the Job API and dropped
+ * `waitMinutes` on the floor.
  */
-const JOB_INEXPRESSIBLE_NODE_TYPES = ['backup-action', 'retention-action'] as const;
-
-export const WORKFLOW_ONLY_NODE_TYPES: ReadonlySet<string> = new Set<string>([
+const WORKFLOW_ONLY: readonly ActionType[] = [
   'copy-action',
   'move-action',
   'delete-action',
   'delete-condition-action',
   'pack-action',
-  ...JOB_INEXPRESSIBLE_NODE_TYPES,
-]);
+  ...JOB_INEXPRESSIBLE,
+];
+
+export const WORKFLOW_ONLY_NODE_TYPES: ReadonlySet<string> = new Set(WORKFLOW_ONLY);
 
 /**
  * Which of the two save paths a graph must take.
@@ -182,7 +206,7 @@ export function requiresWorkflowApi(nodes: Node<PipelineNodeData>[]): boolean {
  * Sicherung, and without them here it was rejected with a false
  * "no destination" error that blocked the save outright.
  */
-const ALWAYS_TERMINAL = new Set([
+const ALWAYS_TERMINAL: ReadonlySet<string> = new Set<ActionType>([
   'delete-action',
   'delete-condition-action',
   'backup-action',
@@ -275,7 +299,7 @@ export function compilePipeline(
     // reachable path; a plain `Error` because the renderer resolves
     // `@syncvault/core` to the browser-safe `models/types.ts`, which does not
     // carry `SyncVaultError`.
-    if ((JOB_INEXPRESSIBLE_NODE_TYPES as readonly string[]).includes(nodeType)) {
+    if (JOB_INEXPRESSIBLE_NODE_TYPES.has(nodeType)) {
       throw new Error(
         `compilePipeline cannot express node type "${nodeType}" — compile this graph with compileWorkflow()`,
       );
