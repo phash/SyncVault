@@ -390,10 +390,35 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   }
 
   /**
-   * Get list of currently running job IDs.
+   * Currently running legacy Job ids — the ones that have a row in `jobs` and
+   * a row in `runs`.
+   *
+   * Job-shaped, on purpose. `runningJobs` is keyed by job id OR workflow id
+   * since workflow runs were registered in it, and handing the mixed set to a
+   * caller that counts it against `jobs` made `/mobile/status` report more
+   * active jobs than it has jobs at all. Callers that want everything
+   * currently executing ask for {@link getRunningIds}.
    */
   getRunningJobs(): string[] {
+    return this.runningIdsOfKind('job');
+  }
+
+  /** Currently running workflow ids (a Sicherung is one of these). */
+  getRunningWorkflows(): string[] {
+    return this.runningIdsOfKind('workflow');
+  }
+
+  /** Everything currently executing, jobs and workflows together. */
+  getRunningIds(): string[] {
     return Array.from(this.runningJobs.keys());
+  }
+
+  private runningIdsOfKind(kind: 'job' | 'workflow'): string[] {
+    const ids: string[] = [];
+    for (const [id, entry] of this.runningJobs) {
+      if (entry.kind === kind) ids.push(id);
+    }
+    return ids;
   }
 
   /**
@@ -436,7 +461,9 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
     this.emit('service:status', {
       running: true,
-      activeJobs: this.getRunningJobs(),
+      // Everything executing, jobs and workflows — this is a status
+      // broadcast, not a count measured against the `jobs` table.
+      activeJobs: this.getRunningIds(),
     });
   }
 

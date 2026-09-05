@@ -570,7 +570,10 @@ describe('SyncEngineService', () => {
 
       await syncEngine.runWorkflow(workflow.id);
       // The entry the dedup guard, `cancelJob` and `stop()` all read.
-      expect(syncEngine.getRunningJobs()).toContain(workflow.id);
+      expect(syncEngine.getRunningWorkflows()).toContain(workflow.id);
+      // …and NOT among the job-shaped ids, which are counted against the
+      // `jobs` table by `/mobile/status`.
+      expect(syncEngine.getRunningJobs()).toEqual([]);
 
       // A cron tick or file-watcher trigger arriving mid-run is refused.
       const second = await syncEngine.runWorkflow(workflow.id);
@@ -588,7 +591,7 @@ describe('SyncEngineService', () => {
       // separates them.
       await new Promise((resolve) => setTimeout(resolve, 0));
       // …and the id is free again for the next scheduled run.
-      expect(syncEngine.getRunningJobs()).not.toContain(workflow.id);
+      expect(syncEngine.getRunningWorkflows()).not.toContain(workflow.id);
     });
 
     it('aborts a running workflow on stop() so shutdown does not leave it writing', async () => {
@@ -600,13 +603,43 @@ describe('SyncEngineService', () => {
       });
 
       await syncEngine.runWorkflow(workflow.id);
-      expect(syncEngine.getRunningJobs()).toContain(workflow.id);
+      expect(syncEngine.getRunningWorkflows()).toContain(workflow.id);
 
       // The Electron `before-quit` path.
       syncEngine.stop();
 
       await finished;
       expect(started).toEqual(['wait-1']);
+    });
+
+    // ── W2-4: a shut-down run must not deregister the restarted one ────────
+    //
+    // `stop()` clears the whole map while the previous run's deregistering
+    // `.finally` is still pending. A same-id restart before it settles then
+    // had the STALE `.finally` delete the FRESH entry — leaving a live
+    // Sicherung unregistered again, with no dedup, no cancel and no shutdown
+    // abort, which is the whole failure CRITICAL 3 was about.
+    it('does not let a shut-down run deregister the restarted one', async () => {
+      const workflow = slowWorkflow('Restart Workflow');
+      const summaries: string[] = [];
+      syncEngine.on('run:summary', (e) => summaries.push(e.runId));
+
+      await syncEngine.runWorkflow(workflow.id);
+      // Electron `before-quit`: the map is cleared, but the run is still
+      // finishing its current step and its `.finally` has not fired yet.
+      syncEngine.stop();
+
+      const second = await syncEngine.runWorkflow(workflow.id);
+      expect(second).toMatch(/^wf-run-/);
+
+      // Past the point where the FIRST run's `.finally` fires (it observes the
+      // abort only after its current `wait` step ends) and before the second
+      // run's own two steps are done.
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      expect(syncEngine.getRunningWorkflows()).toContain(workflow.id);
+
+      syncEngine.cancelJob(workflow.id);
+      await vi.waitFor(() => expect(summaries).toHaveLength(2));
     });
 
     // ── W2-1: the registration must not leak on a synchronous throw ─────────
@@ -628,7 +661,7 @@ describe('SyncEngineService', () => {
       });
 
       await expect(syncEngine.runWorkflow(workflow.id)).rejects.toThrow('database is locked');
-      expect(syncEngine.getRunningJobs()).not.toContain(workflow.id);
+      expect(syncEngine.getRunningWorkflows()).not.toContain(workflow.id);
 
       settingsGet.mockRestore();
 

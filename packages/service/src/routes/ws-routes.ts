@@ -123,7 +123,7 @@ export default function wsRoutes(app: FastifyInstance): void {
         type: 'service:status',
         payload: {
           running: true,
-          activeJobs: syncEngine.getRunningJobs(),
+          activeJobs: syncEngine.getRunningIds(),
         },
       }),
     );
