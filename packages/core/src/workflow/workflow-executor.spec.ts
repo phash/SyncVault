@@ -795,6 +795,53 @@ describe('backup + retention steps (Sicherung)', () => {
     db.close();
   });
 
+  // ── CRITICAL 3: a cancelled run must stop, not run to completion ─────────
+  //
+  // `WorkflowExecutor` had no `AbortSignal` at all, so the `BackupIoContext`
+  // it built never carried one and every `throwIfAborted` in backup.ts was
+  // unreachable in production: `BackupAbortedError` could only be raised by a
+  // unit test. Stop did nothing and `before-quit` left a Sicherung writing.
+  it('does not start the next step once the run is aborted, and writes no artifact', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+    const controller = new AbortController();
+
+    const started: string[] = [];
+    executor.on('step:started', (e: StepStartedEvent) => {
+      started.push(e.stepId);
+      // The Stop button, pressed while the source scan is running.
+      if (e.stepId === 'source-1') controller.abort();
+    });
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      name: 'meinesicherung',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: srcA }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: { destDir: dest, nameTemplate: 'sich_%YYYY%MM%DD', packed: false, format: '7z' },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+    });
+
+    const result = await executor.execute(workflow, 'run-abort', controller.signal);
+
+    // The backup step never started at all — not "started and produced
+    // nothing", which is the shape a status-only assertion cannot tell apart.
+    expect(started).toEqual(['source-1']);
+    expect(result.success).toBe(false);
+    expect(result.stepResults.find((r) => r.stepId === 'backup-1')?.error).toMatch(/cancelled/i);
+    expect(ledger.listByWorkflow('wf1')).toHaveLength(0);
+    expect(readdirSync(dest)).toEqual([]);
+    db.close();
+  });
+
   // ── Retention ────────────────────────────────────────────────────────────
 
   it('retention deletes surplus artifacts and reports success even when a guard blocks', async () => {

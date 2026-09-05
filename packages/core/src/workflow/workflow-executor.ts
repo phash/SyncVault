@@ -110,6 +110,18 @@ function isBackupFormat(value: unknown): value is BackupFormat {
   return typeof value === 'string' && BACKUP_FORMATS.some((f) => f === value);
 }
 
+/**
+ * Read `signal.aborted` fresh.
+ *
+ * A bare `signal?.aborted` is NARROWED by TypeScript from an earlier check in
+ * the same function, which is exactly wrong for an abort flag: it flips during
+ * the awaited work between the two reads. Going through a call defeats the
+ * narrowing and keeps the second read honest.
+ */
+function isAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
 /** True when retrying `err` would only repeat the same failure. */
 function isNonRetryableError(err: unknown): boolean {
   return err instanceof SyncVaultError && NON_RETRYABLE_ERROR_CODES.has(err.code);
@@ -212,7 +224,18 @@ export class WorkflowExecutor extends EventEmitter {
     return this.on('finished', listener as (...args: unknown[]) => void);
   }
 
-  async execute(workflow: Workflow, runId: string = ''): Promise<WorkflowRunResult> {
+  /**
+   * @param signal Abort at STEP boundaries, and — inside a `backup` step — at
+   *   file boundaries via `BackupIoContext.signal`. Same contract as
+   *   `SyncExecutor` (STABILITY-H1): a cancelled run stops where it stands
+   *   instead of running the rest of the plan to completion. Omitted in unit
+   *   tests and in any caller that has nothing to cancel with.
+   */
+  async execute(
+    workflow: Workflow,
+    runId: string = '',
+    signal?: AbortSignal,
+  ): Promise<WorkflowRunResult> {
     const startedAt = Date.now();
     const stepResults = new Map<string, StepResult>();
     // Map from step ID to list of output paths it produced
@@ -224,7 +247,7 @@ export class WorkflowExecutor extends EventEmitter {
     for (const root of rootSteps) join.settled.add(root.id);
 
     // Execute all roots and propagate through the DAG
-    await this.executeSteps(rootSteps, workflow, stepResults, stepOutputs, runId, join);
+    await this.executeSteps(rootSteps, workflow, stepResults, stepOutputs, runId, join, signal);
 
     const results = Array.from(stepResults.values());
     const success = results.every((r) => r.success);
@@ -299,10 +322,11 @@ export class WorkflowExecutor extends EventEmitter {
     outputs: Map<string, string[]>,
     runId: string,
     join: JoinState,
+    signal?: AbortSignal,
   ): Promise<void> {
     // Execute steps in parallel within the same "level"
     await Promise.all(
-      steps.map((step) => this.executeStep(step, workflow, results, outputs, runId, join)),
+      steps.map((step) => this.executeStep(step, workflow, results, outputs, runId, join, signal)),
     );
   }
 
@@ -313,9 +337,31 @@ export class WorkflowExecutor extends EventEmitter {
     outputs: Map<string, string[]>,
     runId: string,
     join: JoinState,
+    signal?: AbortSignal,
   ): Promise<void> {
     const stepStartTime = Date.now();
     this.stepTimings.set(step.id, { start: stepStartTime, end: stepStartTime });
+
+    // A cancel (Stop button) or a shutdown landed while an earlier step was
+    // running. Never START another step after that — a Sicherung whose cancel
+    // still wrote its artifact is exactly the "reported one thing, did
+    // another" behaviour this tool must not have. Recorded as a failure so
+    // the DAG settles through `followEdges` instead of leaving successors
+    // waiting, and so `on-success` edges (retention!) are not taken.
+    if (isAborted(signal)) {
+      const message = 'Step not started: the run was cancelled';
+      results.set(step.id, { stepId: step.id, success: false, error: message });
+      this.emitProgress({
+        workflowId: workflow.id,
+        stepId: step.id,
+        stepType: step.type,
+        status: 'failed',
+        attempt: 0,
+      });
+      this.emitStepLog(runId, step.id, message, 'warn');
+      await this.followEdges(step.id, false, workflow, results, outputs, runId, join, signal);
+      return;
+    }
 
     // Emit step:started before the retry loop
     if (runId) {
@@ -352,7 +398,7 @@ export class WorkflowExecutor extends EventEmitter {
       });
 
       try {
-        const outputPaths = await this.runStep(step, inputPaths, workflow, runId, results);
+        const outputPaths = await this.runStep(step, inputPaths, workflow, runId, results, signal);
         outputs.set(step.id, outputPaths);
         results.set(step.id, { stepId: step.id, success: true, outputPaths });
         this.stepTimings.set(step.id, { start: stepStartTime, end: Date.now() });
@@ -376,15 +422,20 @@ export class WorkflowExecutor extends EventEmitter {
         }
 
         // Follow outgoing edges on success
-        await this.followEdges(step.id, true, workflow, results, outputs, runId, join);
+        await this.followEdges(step.id, true, workflow, results, outputs, runId, join, signal);
         return;
       } catch (err) {
         // A failure whose cause is the configuration or the machine is
         // identical on the next attempt — see NON_RETRYABLE_ERROR_CODES.
         const nonRetryable = isNonRetryableError(err);
-        if (attempt >= maxAttempts || nonRetryable) {
+        // A cancelled run must not sit through `retryCount` x `retryDelayMs`
+        // before it stops. Checked here rather than only before the sleep so
+        // an abort raised BY the step (BackupAbortedError from the file loop)
+        // ends the step on the spot too.
+        const aborted = isAborted(signal);
+        if (attempt >= maxAttempts || nonRetryable || aborted) {
           const error = err instanceof Error ? err.message : String(err);
-          if (nonRetryable && attempt < maxAttempts) {
+          if (nonRetryable && !aborted && attempt < maxAttempts) {
             this.emitStepLog(
               runId,
               step.id,
@@ -415,7 +466,7 @@ export class WorkflowExecutor extends EventEmitter {
           }
 
           // Follow outgoing edges on failure
-          await this.followEdges(step.id, false, workflow, results, outputs, runId, join);
+          await this.followEdges(step.id, false, workflow, results, outputs, runId, join, signal);
           return;
         }
 
@@ -433,10 +484,11 @@ export class WorkflowExecutor extends EventEmitter {
     outputs: Map<string, string[]>,
     runId: string,
     join: JoinState,
+    signal?: AbortSignal,
   ): Promise<void> {
     const nextSteps = this.resolveOutgoingEdges(workflow, join, fromStepId, success);
     if (nextSteps.length > 0) {
-      await this.executeSteps(nextSteps, workflow, results, outputs, runId, join);
+      await this.executeSteps(nextSteps, workflow, results, outputs, runId, join, signal);
     }
   }
 
@@ -618,6 +670,7 @@ export class WorkflowExecutor extends EventEmitter {
     workflow: Workflow,
     runId: string,
     results: Map<string, StepResult>,
+    signal?: AbortSignal,
   ): Promise<string[]> {
     const cfg = step.config;
 
@@ -833,6 +886,11 @@ export class WorkflowExecutor extends EventEmitter {
                 return true;
               },
               existsInLedger: (p) => Boolean(this.backupArtifacts?.findByPath(p)),
+              // CRITICAL 3: without this every `throwIfAborted` in backup.ts
+              // was dead code in production — `BackupAbortedError` could only
+              // ever be raised by a unit test, and a cancelled Sicherung ran
+              // its whole plan to completion.
+              ...(signal === undefined ? {} : { signal }),
             },
           );
         } catch (err) {

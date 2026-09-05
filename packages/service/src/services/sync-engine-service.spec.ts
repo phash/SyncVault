@@ -528,6 +528,86 @@ describe('SyncEngineService', () => {
       expect(typeof runId).toBe('string');
       expect(runId).toMatch(/^wf-run-/);
     });
+
+    // ── CRITICAL 3: workflow runs were never registered in `runningJobs` ────
+    //
+    // `runWorkflow` checked `this.runningJobs.has(workflowId)` but never set
+    // it, so the dedup guard was dead code for every workflow. Consequences,
+    // all confirmed: two concurrent runs of one Sicherung resolved the same
+    // artifact name and the second one's `fsp.rm` of `<target>.tmp` wiped the
+    // first one's half-written archive; the Stop button threw
+    // `JobStateError('is not running')`; and shutdown left the run alive.
+
+    /** Two chained `wait` steps — long enough to observe, short enough to run. */
+    function slowWorkflow(name: string) {
+      const waitStep = (id: string) => ({
+        id,
+        type: 'wait',
+        // 0.004 min = 240 ms.
+        config: { waitMinutes: 0.004 },
+        retryCount: 0,
+        retryDelayMs: 0,
+      });
+      return repos.workflows.create({
+        name,
+        description: '',
+        steps: [waitStep('wait-1'), waitStep('wait-2')],
+        edges: [{ id: 'e1', from: 'wait-1', to: 'wait-2', condition: 'always' }],
+        triggers: [],
+        enabled: true,
+      });
+    }
+
+    it('registers a running workflow, skips a concurrent trigger, and cancels it', async () => {
+      const workflow = slowWorkflow('Registered Workflow');
+      const skipped: unknown[] = [];
+      const started: string[] = [];
+      syncEngine.on('job:skipped', (e) => skipped.push(e));
+      syncEngine.on('step:started', (e) => started.push(e.stepId));
+      const finished = new Promise<void>((resolve) => {
+        syncEngine.once('run:summary', () => resolve());
+      });
+
+      await syncEngine.runWorkflow(workflow.id);
+      // The entry the dedup guard, `cancelJob` and `stop()` all read.
+      expect(syncEngine.getRunningJobs()).toContain(workflow.id);
+
+      // A cron tick or file-watcher trigger arriving mid-run is refused.
+      const second = await syncEngine.runWorkflow(workflow.id);
+      expect(second).toBe('');
+      expect(skipped).toEqual([{ jobId: workflow.id, reason: 'already-running' }]);
+
+      // The Stop button. This threw before.
+      expect(() => syncEngine.cancelJob(workflow.id)).not.toThrow();
+
+      await finished;
+      // The abort actually reached the executor: the second step never ran.
+      expect(started).toEqual(['wait-1']);
+      // `run:summary` is emitted from INSIDE `execute()`, so the deregistering
+      // `finally` has not run yet at this point — one turn of the event loop
+      // separates them.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      // …and the id is free again for the next scheduled run.
+      expect(syncEngine.getRunningJobs()).not.toContain(workflow.id);
+    });
+
+    it('aborts a running workflow on stop() so shutdown does not leave it writing', async () => {
+      const workflow = slowWorkflow('Shutdown Workflow');
+      const started: string[] = [];
+      syncEngine.on('step:started', (e) => started.push(e.stepId));
+      const finished = new Promise<void>((resolve) => {
+        syncEngine.once('run:summary', () => resolve());
+      });
+
+      await syncEngine.runWorkflow(workflow.id);
+      expect(syncEngine.getRunningJobs()).toContain(workflow.id);
+
+      // The Electron `before-quit` path.
+      syncEngine.stop();
+
+      await finished;
+      expect(started).toEqual(['wait-1']);
+    });
   });
 
   describe('start/stop', () => {
