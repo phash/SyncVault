@@ -325,3 +325,30 @@ describe('commit-msg hook (CLAUDE.md says commitlint is enforced)', () => {
     }
   }, 30_000);
 });
+
+// ---------------------------------------------------------------------------
+// The Windows build harness must not be able to report success while producing
+// nothing. The 0.9.0 build did exactly that: `VER` was hardcoded to the previous
+// release, so electron-builder correctly built and signed `SyncVault Setup
+// 0.9.0.exe` while the collect step copied `…0.8.1.exe` (absent), the signature
+// check inspected a file that did not exist, and BUILD_RESULT=SUCCESS was still
+// written. A release gate that cannot detect its own failure is worse than none.
+// ---------------------------------------------------------------------------
+describe('.win-build/build.bat', () => {
+  const buildBat = readFileSync(path.join(REPO_ROOT, '.win-build', 'build.bat'), 'utf8');
+
+  it('derives the version from package.json instead of hardcoding it', () => {
+    expect(buildBat).not.toMatch(/set\s+"VER=\d+\.\d+\.\d+"/);
+    expect(buildBat).toMatch(/node -p "require\('\.\/package\.json'\)\.version"/);
+    expect(buildBat).toMatch(/set \/p VER=<"%TEMP%\\sv-ver\.txt"/);
+  });
+
+  it('fails the build when a collected artifact is missing', () => {
+    expect(buildBat).toMatch(/if not exist "%SHARE%\\out\\%%~A".*goto :fail/);
+  });
+
+  it('fails the build when the installer is unsigned or signed by the wrong CN', () => {
+    expect(buildBat).toMatch(/CN=SyncVault/);
+    expect(buildBat).toMatch(/ERROR: installer is unsigned or the signer CN is not SyncVault/);
+  });
+});

@@ -6,9 +6,12 @@ REM Iterate: refresh .\share\src on the host, then `docker compose restart`.
 set "SHARE=\\host.lan\Data"
 set "LOG=%SHARE%\build-log.txt"
 set "SRC=C:\b"
-set "VER=0.8.1"
+REM VER is derived from the source package.json after step 1 — never hardcode it.
+REM A stale literal here silently collects the PREVIOUS release's filenames and
+ REM the build still reported SUCCESS. See the 0.9.0 build.
+set "VER="
 
-> "%LOG%" echo ===== SyncVault %VER% Windows build =====
+> "%LOG%" echo ===== SyncVault Windows build =====
 >> "%LOG%" echo Start: %date% %time%
 
 REM Deep node_modules paths exceed MAX_PATH without this.
@@ -36,6 +39,14 @@ set "HUSKY=0"
 
 cd /d "%SRC%"
 
+REM Read the version via a temp file: cmd's `for /f ('...')` mangles the single
+REM quotes inside the node expression, and a half-parsed VER is how the 0.9.0
+REM build collected the previous release's filenames.
+call node -p "require('./package.json').version" > "%TEMP%\sv-ver.txt" 2>>"%LOG%"
+set /p VER=<"%TEMP%\sv-ver.txt"
+if not defined VER ( >> "%LOG%" echo ERROR: could not read version from package.json & goto :fail )
+>> "%LOG%" echo   building version %VER%
+
 >> "%LOG%" echo [2/6] npm install --legacy-peer-deps ...
 call npm install --legacy-peer-deps >> "%LOG%" 2>&1
 if errorlevel 1 ( >> "%LOG%" echo ERROR: npm install failed & goto :fail )
@@ -54,15 +65,17 @@ if errorlevel 1 ( >> "%LOG%" echo ERROR: electron-builder dist failed & goto :fa
 
 >> "%LOG%" echo [6/6] collect artifacts + verify ...
 if not exist "%SHARE%\out" mkdir "%SHARE%\out"
-copy /Y "dist\installer\SyncVault Setup %VER%.exe" "%SHARE%\out\" >> "%LOG%" 2>&1
-copy /Y "dist\installer\latest.yml" "%SHARE%\out\" >> "%LOG%" 2>&1
-copy /Y "dist\installer\SyncVault-Portable-%VER%.exe" "%SHARE%\out\" >> "%LOG%" 2>&1
+for %%A in ("SyncVault Setup %VER%.exe" "latest.yml" "SyncVault-Portable-%VER%.exe") do (
+  copy /Y "dist\installer\%%~A" "%SHARE%\out\" >> "%LOG%" 2>&1
+  if not exist "%SHARE%\out\%%~A" ( >> "%LOG%" echo ERROR: artifact missing after copy: %%~A & goto :fail )
+)
 
 >> "%LOG%" echo --- native .node header check (PE-OK expected, NOT-PE = broken cross-build) ---
 powershell -NoProfile -Command "$r=(Resolve-Path 'dist\installer\win-unpacked\resources\app.asar.unpacked' -ErrorAction SilentlyContinue); if($r){ Get-ChildItem -Recurse $r -Filter *.node | ForEach-Object { $b=[IO.File]::ReadAllBytes($_.FullName)[0..1]; ('  {0} {1}' -f $_.Name, $(if($b[0]-eq77 -and $b[1]-eq90){'PE-OK'}else{'NOT-PE!'})) } } else { '  (win-unpacked not found)' }" >> "%LOG%" 2>&1
 
 >> "%LOG%" echo --- Authenticode subject (Status=UnknownError is EXPECTED: self-signed not trusted on this VM) ---
-powershell -NoProfile -Command "$s=Get-AuthenticodeSignature 'dist\installer\SyncVault Setup %VER%.exe'; ('  Status={0} Subject={1}' -f $s.Status, $s.SignerCertificate.Subject)" >> "%LOG%" 2>&1
+powershell -NoProfile -Command "$s=Get-AuthenticodeSignature 'dist\installer\SyncVault Setup %VER%.exe'; ('  Status={0} Subject={1}' -f $s.Status, $s.SignerCertificate.Subject); if(-not $s.SignerCertificate){ exit 1 }; if($s.SignerCertificate.Subject -notmatch 'CN=SyncVault'){ exit 1 }" >> "%LOG%" 2>&1
+if errorlevel 1 ( >> "%LOG%" echo ERROR: installer is unsigned or the signer CN is not SyncVault & goto :fail )
 
 >> "%LOG%" echo BUILD_RESULT=SUCCESS
 >> "%LOG%" echo End: %date% %time%
