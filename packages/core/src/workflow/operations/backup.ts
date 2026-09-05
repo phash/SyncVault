@@ -382,13 +382,14 @@ export async function createBackup(
  * it gets a private directory to write its natural name into. `.tmp` is still
  * the suffix `sweepOrphanTempArtifacts` looks for.
  *
- * ABORT GRANULARITY: the signal is checked between groups, not inside them.
- * One `7z` invocation per source group is a child process that cannot be
- * interrupted from Node at a file boundary, and the zip / tar.gz path is a
- * single `packEntries` call. Cancelling therefore stops the run before the
- * next group is spawned; it does not tear down an archive already being
- * written. No process is killed — a half-written archive inside the staging
- * directory is simply discarded with it.
+ * ABORT GRANULARITY: per group for the loop, and INTO the child for 7-Zip.
+ * The signal is checked between groups AND handed to every `7za` invocation,
+ * so a Stop pressed during a multi-GB group kills that child rather than
+ * waiting the invocation out (`SEVENZIP_KILLED`). The zip / tar.gz path is a
+ * single `packEntries` call that takes no signal, so cancelling it lands at
+ * the boundary before or after that call. Either way nothing incomplete
+ * escapes: the half-written archive lives in the staging directory and is
+ * discarded with it.
  */
 async function writePackedArtifact(
   target: string,

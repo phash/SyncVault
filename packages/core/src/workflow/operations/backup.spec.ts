@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { SevenZipGroup } from './sevenzip.js';
+import type { SevenZipGroup, SevenZipRunOptions } from './sevenzip.js';
 import {
   createBackup,
   groupFilesByRoot,
@@ -35,13 +35,19 @@ vi.mock('./sevenzip.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./sevenzip.js')>();
   return {
     ...actual,
+    // W2-5: the fourth argument is FORWARDED. It used to be dropped here, so
+    // the `signal` `createBackup` passes into every 7-Zip invocation reached
+    // nothing in this suite — deleting that argument from the production call
+    // site left the whole core suite green, and the one test that looked like
+    // it covered cancellation was really measuring the mock.
     appendGroupToArchive: async (
       binary: string,
       archivePath: string,
       group: SevenZipGroup,
+      options?: SevenZipRunOptions,
     ): Promise<void> => {
       hooks.beforeAppend?.(archivePath, group);
-      return actual.appendGroupToArchive(binary, archivePath, group);
+      return actual.appendGroupToArchive(binary, archivePath, group, options);
     },
   };
 });
@@ -488,13 +494,25 @@ describe('createBackup — packed', () => {
     expect(fs.readdirSync(dest)).toEqual([]);
   });
 
-  it('checks the signal between source groups', async () => {
+  // ── W2-5: the signal reaches INTO the 7-Zip child ────────────────────────
+  //
+  // `createBackup` passes `ctx.signal` to every `appendGroupToArchive` call so
+  // a Stop pressed during a multi-GB group kills the child instead of waiting
+  // the invocation out. Nothing tested it: this file's mock dropped the
+  // argument, so removing it from the production call site left the entire
+  // core suite green.
+  //
+  // The case below used to be that green test. It aborted from
+  // `beforeAppend` — i.e. while the FIRST invocation was about to run — and
+  // asserted `BACKUP_ABORTED`, which is what you get only when the child
+  // survives the abort and the loop notices at the NEXT group. That was the
+  // mock's behaviour, not the executor's: it asserted the harness, and its
+  // "one `7z` invocation cannot be interrupted from Node" rationale was
+  // wrong. Rewritten to the real contract, not deleted.
+  it('kills the running 7-Zip child when the signal aborts mid-group', async () => {
     const { findSevenZip } = await import('./sevenzip.js');
     if (!findSevenZip()) return;
 
-    // Cancellation granularity for a packed backup is the GROUP boundary: one
-    // `7z` invocation cannot be interrupted from Node. Group `a` therefore
-    // completes, and the run stops before group `b` is spawned.
     const controller = new AbortController();
     const spawned: string[][] = [];
     hooks.beforeAppend = (_archivePath, group) => {
@@ -507,9 +525,37 @@ describe('createBackup — packed', () => {
         ...ctx,
         signal: controller.signal,
       }),
-    ).rejects.toMatchObject({ code: 'BACKUP_ABORTED' });
+    ).rejects.toMatchObject({ code: 'SEVENZIP_KILLED' });
 
+    // The run stopped inside the first group; the second was never reached.
     expect(spawned).toHaveLength(1);
+    expect(fs.readdirSync(dest)).toEqual([]);
+  });
+
+  it('stops a single-group backup the moment the signal aborts, instead of finishing it', async () => {
+    const { findSevenZip } = await import('./sevenzip.js');
+    if (!findSevenZip()) return;
+
+    // ONE group, so nothing downstream can catch the abort for us: the group
+    // loop's own `throwIfAborted` has already run for this group, and there is
+    // no next iteration. If the signal does not reach `execFileAsync`, this
+    // backup COMPLETES and is handed back as a finished artifact — which is a
+    // cancelled Sicherung that wrote its backup anyway.
+    const controller = new AbortController();
+    const onlyA = path.join(src, 'a');
+    await expect(
+      createBackup(
+        [path.join(onlyA, 'sub', 'one.txt')],
+        options({ packed: true, format: '7z', sourceRoots: [onlyA] }),
+        {
+          ...ctx,
+          // Fires immediately before the group is handed to 7-Zip.
+          onFile: () => controller.abort(),
+          signal: controller.signal,
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'SEVENZIP_KILLED' });
+
     expect(fs.readdirSync(dest)).toEqual([]);
   });
 

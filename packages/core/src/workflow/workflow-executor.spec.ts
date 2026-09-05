@@ -10,6 +10,7 @@ import type { BackupArtifact } from '../db/repositories/backup-artifact-reposito
 import type { Workflow } from './workflow-types.js';
 import type {
   StepStartedEvent,
+  StepProgressEvent,
   StepCompletedEvent,
   StepLogEvent,
   RunSummaryEvent,
@@ -948,6 +949,50 @@ describe('backup + retention steps (Sicherung)', () => {
     expect(logs.some((l) => l.level === 'error' && l.code === 'BACKUP_LEDGER_WRITE_FAILED')).toBe(
       true,
     );
+    db.close();
+  });
+
+  // ── W2-11: the backup step is the only source of `step:progress` ─────────
+  //
+  // `step:progress` is declared on the executor's emitter, forwarded by the
+  // service to every WebSocket client and handled by the renderer's
+  // `useWorkflowProgress` — and was emitted by NOTHING, so a running
+  // Sicherung showed a card frozen at 0/0 for the whole backup.
+  it('reports per-file progress while writing the backup', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      name: 'meinesicherung',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: srcA }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: { destDir: dest, nameTemplate: 'sich_%YYYY%MM%DD', packed: false, format: '7z' },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+    });
+
+    const progress: StepProgressEvent[] = [];
+    executor.on('step:progress', (e: StepProgressEvent) => progress.push(e));
+    const result = await executor.execute(workflow, 'run-progress');
+
+    expect(result.success).toBe(true);
+    expect(progress.length).toBeGreaterThan(0);
+    const last = progress[progress.length - 1]!;
+    expect(last.runId).toBe('run-progress');
+    expect(last.stepId).toBe('backup-1');
+    // The source has two files, and the LAST one always reports — a bar that
+    // stops at 1 of 2 on a finished step is its own kind of lie.
+    expect(last.filesTotal).toBe(2);
+    expect(last.filesCopied).toBe(2);
+    expect(last.currentFile).toContain('two.txt');
     db.close();
   });
 

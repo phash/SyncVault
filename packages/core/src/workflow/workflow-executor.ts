@@ -110,6 +110,16 @@ const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   // for exactly this case. Do not add it back.
 ]);
 
+/**
+ * Minimum gap between two `step:progress` events from one backup step.
+ *
+ * The hook behind it fires once per FILE. 100 ms is already beyond what the
+ * UI can paint, and matches the service's own `PROGRESS_THROTTLE_MS` for the
+ * legacy job stream. The final file always reports regardless, so a finished
+ * step never leaves the bar short of its total.
+ */
+const BACKUP_PROGRESS_INTERVAL_MS = 100;
+
 /** Archive formats a Sicherung artifact can be written as. */
 const BACKUP_FORMATS = ['7z', 'zip', 'tar.gz'] as const;
 type BackupFormat = (typeof BACKUP_FORMATS)[number];
@@ -884,6 +894,8 @@ export class WorkflowExecutor extends EventEmitter {
         // below can tell "there was nothing here" from "there was plenty here
         // and none of it could be read".
         const fileErrors: string[] = [];
+        /** Coalescing clock for the `step:progress` stream — see `onFile`. */
+        let lastProgressAt = 0;
 
         let result: BackupArtifactResult;
         try {
@@ -905,6 +917,30 @@ export class WorkflowExecutor extends EventEmitter {
                 return true;
               },
               existsInLedger: (p) => Boolean(this.backupArtifacts?.findByPath(p)),
+              // W2-11: the per-file progress hook. `step:progress` was
+              // declared on this emitter, forwarded by the service and
+              // handled by the renderer's `useWorkflowProgress` — and emitted
+              // by nothing, so a Sicherung showed a running card with a frozen
+              // 0/0 for however long the backup took. This is the only step
+              // type that can report per-file progress at all.
+              onFile: (file, index, total) => {
+                if (!runId) return;
+                const now = Date.now();
+                // Coalesced: a 100 000-file backup must not put 100 000
+                // messages on the WebSocket. The LAST file always reports, so
+                // the bar always reaches its total.
+                if (now - lastProgressAt < BACKUP_PROGRESS_INTERVAL_MS && index + 1 < total) {
+                  return;
+                }
+                lastProgressAt = now;
+                this.emit('step:progress', {
+                  runId,
+                  stepId: step.id,
+                  filesCopied: index + 1,
+                  filesTotal: total,
+                  currentFile: file,
+                } satisfies StepProgressEvent);
+              },
               // CRITICAL 3: without this every `throwIfAborted` in backup.ts
               // was dead code in production — `BackupAbortedError` could only
               // ever be raised by a unit test, and a cancelled Sicherung ran
