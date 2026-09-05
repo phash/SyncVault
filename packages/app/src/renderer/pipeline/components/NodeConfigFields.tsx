@@ -16,6 +16,11 @@ function configToStr(val: unknown, fallback = ''): string {
   return typeof val === 'string' ? val : typeof val === 'number' ? String(val) : fallback;
 }
 
+/** id of the persistent hint element for a field, if it declares one. */
+function hintId(nodeId: string, field: ConfigField): string | undefined {
+  return field.hintKey ? `cfg-${nodeId}-${field.key}-hint` : undefined;
+}
+
 /** Renders the input control for a single config field. */
 function renderFieldInput(
   field: ConfigField,
@@ -26,6 +31,7 @@ function renderFieldInput(
   hasError = false,
 ): React.ReactNode {
   const errorCls = hasError ? ' sv-node-config-panel__input--error' : '';
+  const describedBy = hintId(nodeId, field);
   if (field.type === 'checkbox') {
     return (
       <label className="sv-node-config-panel__checkbox">
@@ -34,19 +40,37 @@ function renderFieldInput(
           type="checkbox"
           checked={Boolean(config[field.key] ?? field.defaultValue ?? false)}
           onChange={(e) => onChange(field.key, e.target.checked)}
+          aria-describedby={describedBy}
         />
         <span>{t(field.labelKey)}</span>
       </label>
     );
   }
   if (field.type === 'select') {
+    const currentValue = configToStr(config[field.key] ?? field.defaultValue);
+    const isKnownOption = field.options?.some((opt) => opt.value === currentValue) ?? false;
+    // A stored value that fell out of `options` (a removed choice, e.g.
+    // pack-action's '7z') would otherwise leave the <select> showing
+    // nothing selected — inviting a "fix" that silently overwrites it. If
+    // the field declares a matching `legacyOptions` entry, render the
+    // actual stored value as a disabled option instead.
+    const legacyOption =
+      !isKnownOption && currentValue !== ''
+        ? field.legacyOptions?.find((opt) => opt.value === currentValue)
+        : undefined;
     return (
       <select
         id={`cfg-${nodeId}-${field.key}`}
         className={`sv-node-config-panel__input${errorCls}`}
-        value={configToStr(config[field.key] ?? field.defaultValue)}
+        value={currentValue}
         onChange={(e) => onChange(field.key, e.target.value)}
+        aria-describedby={describedBy}
       >
+        {legacyOption && (
+          <option value={legacyOption.value} disabled>
+            {t(legacyOption.labelKey)} {t('pipeline.config.legacyOptionSuffix')}
+          </option>
+        )}
         {field.options?.map((opt) => (
           <option key={opt.value} value={opt.value}>
             {t(opt.labelKey)}
@@ -65,6 +89,7 @@ function renderFieldInput(
           value={configToStr(config[field.key] ?? field.defaultValue)}
           placeholder={field.placeholder}
           onChange={(e) => onChange(field.key, e.target.value)}
+          aria-describedby={describedBy}
         />
         <button
           type="button"
@@ -93,6 +118,7 @@ function renderFieldInput(
       type={field.type === 'number' ? 'number' : field.type === 'password' ? 'password' : 'text'}
       value={configToStr(config[field.key] ?? field.defaultValue)}
       placeholder={field.placeholder}
+      aria-describedby={describedBy}
       onChange={(e) =>
         onChange(
           field.key,
@@ -191,6 +217,11 @@ export function NodeConfigFields({
           </label>
         )}
         {renderFieldInput(field, nodeId, config, handleChange, t, hasError)}
+        {field.hintKey && (
+          <span id={hintId(nodeId, field)} className="sv-help-text">
+            {t(field.hintKey)}
+          </span>
+        )}
         {hasError && (
           <span className="sv-node-config-panel__error" role="alert">
             {t('pipeline.config.required')}

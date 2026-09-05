@@ -11,7 +11,12 @@ import { RegistryError } from '@syncvault/core';
 
 const mockExecFileSync = vi.fn();
 
-vi.mock('node:child_process', () => ({
+// PARTIAL mock: only `execFileSync` is stubbed. Replacing the whole module
+// starves every other importer in the graph — `@syncvault/core` reaches
+// `sevenzip.ts`, which promisifies `execFile` at module scope, and a total
+// mock made that a load-time "No execFile export is defined" failure here.
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:child_process')>()),
   execFileSync: (...args: unknown[]) => mockExecFileSync(...args),
 }));
 

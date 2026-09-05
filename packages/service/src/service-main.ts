@@ -24,7 +24,9 @@
 
 import path from 'node:path';
 import os from 'node:os';
-import { mkdirSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { findBundledSevenZip, findSevenZip, SyncVaultError } from '@syncvault/core';
 import { createServer } from './server.js';
 import { getFileLogger, initFileLogger } from './logger.js';
 import { SERVICE_BASE_URL, SERVICE_HOST, SERVICE_PORT } from './constants.js';
@@ -63,6 +65,273 @@ function resolveDataDir(): string {
   return path.join(base, 'syncvault');
 }
 
+// ── Data-directory trust (S4) ────────────────────────────────────────────
+
+/**
+ * Thrown when the service is asked to adopt a database it cannot prove is its
+ * own.
+ *
+ * The message is the remediation: this reaches an operator through the winsw
+ * error log or the console, with no UI in front of it.
+ */
+export class UntrustedDataDirError extends SyncVaultError {
+  constructor(dir: string, owner: string) {
+    super(
+      `Refusing to start: the data directory "${dir}" already exists and is not owned by this ` +
+        `machine's administrators (owner: ${owner}). It holds the SyncVault database, which ` +
+        'decides what this service — running with full privileges — copies, overwrites and ' +
+        'deletes, so adopting one that a standard user could have written is not something a ' +
+        'backup tool may do quietly. Fix it by taking ownership of the directory (on Windows: ' +
+        'icacls "<dir>" /setowner Administrators /T), by deleting it if it is not yours, or by ' +
+        'pointing SYNCVAULT_DATA_DIR somewhere you control. Set SYNCVAULT_TRUST_DATA_DIR=1 only ' +
+        'if you are certain the directory and the database in it are yours.',
+      'DATA_DIR_UNTRUSTED',
+      { dir, owner },
+    );
+    this.name = 'UntrustedDataDirError';
+  }
+}
+
+/** Owner SIDs a pre-existing data directory may legitimately have on Windows. */
+const TRUSTED_OWNER_SIDS = new Set([
+  'S-1-5-18', // NT AUTHORITY\SYSTEM — what `mkdirSync` under the service produces
+  'S-1-5-32-544', // BUILTIN\Administrators — what `secureDataDir` sets
+]);
+
+export interface DataDirTrustDeps {
+  platform: NodeJS.Platform;
+  env: NodeJS.ProcessEnv;
+  /** Does the path exist? Both the directory and the database are asked. */
+  exists: (p: string) => boolean;
+  /** POSIX: owner uid + permission bits of the directory. */
+  statDir: (p: string) => { uid: number; mode: number };
+  /** POSIX: the effective uid of this process. */
+  euid: () => number;
+  /** Windows: owner SID of the directory, or null when it cannot be read. */
+  ownerSid: (p: string) => string | null;
+}
+
+/**
+ * Read a directory's owner SID, language-independently.
+ *
+ * `icacls` prints the DACL and not the owner, so this is PowerShell — but it
+ * asks for the SID rather than the account NAME for the same reason
+ * `windowsHardeningCommands` writes SIDs: `BUILTIN\Administrators` is
+ * `VORDEFINIERT\Administratoren` on a German install, and a name comparison
+ * would silently mis-classify most of the world's machines.
+ */
+function readWindowsOwnerSid(dir: string): string | null {
+  try {
+    const literal = dir.replace(/'/g, "''");
+    const out = execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `(Get-Acl -LiteralPath '${literal}').GetOwner([System.Security.Principal.SecurityIdentifier]).Value`,
+      ],
+      { encoding: 'utf8', windowsHide: true, timeout: 15_000 },
+    );
+    const sid = out.trim();
+    return /^S-1-[\d-]+$/.test(sid) ? sid : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Refuse to adopt a database this service cannot prove is its own (S4).
+ *
+ * WHY `secureDataDir` IS NOT ENOUGH. It takes ownership and rewrites the DACL
+ * unconditionally, but never looks at who owned the directory BEFORE — so the
+ * scenario it was written for still worked end to end. `C:\ProgramData` grants
+ * BUILTIN\Users "create folders" and CREATOR OWNER full control, so a standard
+ * user creates `C:\ProgramData\SyncVault` ahead of the first service start,
+ * plants `syncvault.db`, and the SYSTEM service adopts an attacker-authored
+ * database — `workflows` rows carrying `delete` steps and cron triggers
+ * included. The directory only became a trust boundary from the SECOND start
+ * onward. This is the first.
+ *
+ * REFUSE, RATHER THAN QUARANTINE-AND-START-CLEAN. Both stop the adoption. The
+ * difference is what a user experiences when the check is WRONG — an
+ * administrator who created the folder by hand, or restored it from a backup.
+ * Quarantining renames the database aside and the service comes up healthy
+ * with no jobs, no workflows and no ledger: the Dashboard looks fine, the
+ * nightly Sicherung stops, and nobody is told. That is precisely the silent
+ * misbehaviour CLAUDE.md ranks below a loud error. Refusing destroys nothing,
+ * is visible immediately (the SCM reports a failed start, the UI cannot
+ * reach the service), and names its own remedy above.
+ *
+ * SCOPED TO ADOPTION, so a first install cannot trip it. The check only runs
+ * when the database ALREADY EXISTS: with no database there is nothing to
+ * adopt, and hardening the directory — which happens either way — is the
+ * whole answer.
+ *
+ * `SYNCVAULT_TRUST_DATA_DIR=1` is the escape hatch, for the developer running
+ * `node service-main.js` unelevated on Windows (where `secureDataDir`'s
+ * `icacls` cannot have succeeded, so the directory is owned by them) and for
+ * anyone whose owner cannot be read.
+ */
+export function assertTrustedDataDir(dir: string, dbPath: string, deps: DataDirTrustDeps): void {
+  if (deps.env['SYNCVAULT_TRUST_DATA_DIR'] === '1') return;
+  // Nothing on disk yet, or nothing to adopt: `secureDataDir` owns the rest.
+  if (!deps.exists(dir) || !deps.exists(dbPath)) return;
+
+  if (deps.platform === 'win32') {
+    const sid = deps.ownerSid(dir);
+    // An unreadable owner is not a pass. The point of the check is that an
+    // unproven database does not get adopted, and "we could not tell" is
+    // unproven — the escape hatch above is the one-step way out.
+    if (sid === null) throw new UntrustedDataDirError(dir, 'unreadable');
+    if (!TRUSTED_OWNER_SIDS.has(sid)) throw new UntrustedDataDirError(dir, sid);
+    return;
+  }
+
+  // POSIX equivalent. The directory lives under the user's own state dir, so
+  // "owned by me or by root" is the norm; anything else means another local
+  // account authored the database. Group/other-writable is the direct analogue
+  // of the inherited `BUILTIN\Users:(AD)` ACE — whoever can write into the
+  // directory can replace the database in it.
+  let stat: { uid: number; mode: number };
+  try {
+    stat = deps.statDir(dir);
+  } catch {
+    throw new UntrustedDataDirError(dir, 'unreadable');
+  }
+  if (stat.uid !== deps.euid() && stat.uid !== 0) {
+    throw new UntrustedDataDirError(dir, `uid ${stat.uid}`);
+  }
+  if ((stat.mode & 0o022) !== 0) {
+    throw new UntrustedDataDirError(dir, `mode ${(stat.mode & 0o777).toString(8)}`);
+  }
+}
+
+/** The production wiring for {@link assertTrustedDataDir}. */
+function dataDirTrustDeps(): DataDirTrustDeps {
+  return {
+    platform: process.platform,
+    env: process.env,
+    exists: existsSync,
+    statDir: (p): { uid: number; mode: number } => {
+      const s = statSync(p);
+      return { uid: s.uid, mode: s.mode };
+    },
+    euid: () => (typeof process.geteuid === 'function' ? process.geteuid() : 0),
+    ownerSid: readWindowsOwnerSid,
+  };
+}
+
+// ── Data-directory hardening (L2) ────────────────────────────────────────
+
+/**
+ * Well-known SIDs, used instead of account names.
+ *
+ * `icacls` resolves names through the local language pack — `Users` is
+ * `Benutzer` on a German install and `Utilisateurs` on a French one — so a
+ * name-based ACE silently fails to apply on most of the world's machines.
+ * SIDs are the same everywhere; `*` is how icacls is told the string is one.
+ */
+const SID_LOCAL_SYSTEM = '*S-1-5-18';
+const SID_ADMINISTRATORS = '*S-1-5-32-544';
+const SID_USERS = '*S-1-5-32-545';
+
+/** The `icacls` invocations that lock down `dir`, in the order they must run. */
+export function windowsHardeningCommands(dir: string): string[][] {
+  return [
+    // Ownership FIRST. An owner always holds WRITE_DAC implicitly, so a
+    // directory a standard user created (and therefore owns) can have its
+    // permissions rewritten by that user no matter what DACL we set below.
+    ['icacls', dir, '/setowner', SID_ADMINISTRATORS, '/T', '/C', '/Q'],
+    // Then the DACL: drop every inherited ACE and grant exactly three.
+    // `/inheritance:r` is the load-bearing switch — what is inherited from
+    // `C:\ProgramData` is precisely the problem (see `secureDataDir`).
+    [
+      'icacls',
+      dir,
+      '/inheritance:r',
+      '/grant:r',
+      `${SID_LOCAL_SYSTEM}:(OI)(CI)F`,
+      `${SID_ADMINISTRATORS}:(OI)(CI)F`,
+      `${SID_USERS}:(OI)(CI)RX`,
+      '/T',
+      '/C',
+      '/Q',
+    ],
+  ];
+}
+
+export interface SecureDataDirDeps {
+  platform: NodeJS.Platform;
+  chmod: (p: string, mode: number) => void;
+  run: (file: string, args: string[]) => void;
+  warn: (message: string, meta: Record<string, unknown>) => void;
+}
+
+/**
+ * Restrict the service's data directory to the account the service runs as.
+ *
+ * WHY (L2, and it is a real finding, not a theoretical one). The service runs
+ * as **LocalSystem**, and its SQLite database — including the backup ledger,
+ * which is the SOLE authority for what retention may delete — lives at
+ * `%ProgramData%\SyncVault\syncvault.db`. `mkdirSync` applies no ACL of its
+ * own, so the directory simply INHERITS `C:\ProgramData`'s, and that ACL
+ * contains two entries that matter:
+ *
+ *   BUILTIN\Users:(CI)(AD)        create folders / append data
+ *   CREATOR OWNER:(OI)(CI)(IO)(F) full control, to whoever created it
+ *
+ * A standard user can therefore create `C:\ProgramData\SyncVault` BEFORE the
+ * service ever starts, become its CREATOR OWNER with full control, and plant
+ * or later rewrite `syncvault.db`. A crafted row then reaches `fs.rm(...,
+ * { recursive: true })` running as SYSTEM — and the workflows table in the
+ * same file is worse still, since a `delete` step is arbitrary by design. The
+ * database file is the trust boundary for the whole service, so the directory
+ * holding it has to be one too.
+ *
+ * The remedy is ownership plus an explicit DACL, both of which need
+ * administrative rights — which the service has and a developer running
+ * `node service-main.js` by hand does not. A failure is therefore LOUD but
+ * not fatal: refusing to start would break every unprivileged invocation, and
+ * a service that will not start is not more secure than one that warns.
+ *
+ * POSIX gets the equivalent: `0700`, so the data directory is not readable by
+ * other local accounts.
+ */
+export function secureDataDir(dir: string, deps: SecureDataDirDeps): void {
+  if (deps.platform !== 'win32') {
+    try {
+      deps.chmod(dir, 0o700);
+    } catch (err) {
+      deps.warn('Could not restrict the data directory to this account', {
+        dir,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    return;
+  }
+
+  for (const [file, ...args] of windowsHardeningCommands(dir)) {
+    try {
+      // `file` is always 'icacls' — the array shape is what keeps the command
+      // and its arguments together for the test to assert on.
+      deps.run(file as string, args);
+    } catch (err) {
+      deps.warn(
+        'Could not take ownership of / restrict the data directory. It may be writable by ' +
+          'standard users, which would let them rewrite the SyncVault database this service ' +
+          'runs as SYSTEM. Re-run the service install elevated, or set the permissions by hand.',
+        {
+          dir,
+          command: [file, ...args].join(' '),
+          error: err instanceof Error ? err.message : String(err),
+        },
+      );
+      return;
+    }
+  }
+}
+
 // ── Main ─────────────────────────────────────────────────────────────────
 
 export async function main(): Promise<void> {
@@ -71,6 +340,11 @@ export async function main(): Promise<void> {
   const logDir = path.join(dataDir, 'logs');
   const undoDir = path.join(dataDir, 'undo-trash');
 
+  // S4: BEFORE anything is created, opened or written. If the directory is
+  // already there and holds a database this service cannot prove is its own,
+  // it is not adopted — and no log file is written into it either.
+  assertTrustedDataDir(dataDir, dbPath, dataDirTrustDeps());
+
   // Ensure the data dir exists before Fastify tries to open the DB.
   mkdirSync(dataDir, { recursive: true });
   mkdirSync(logDir, { recursive: true });
@@ -78,11 +352,41 @@ export async function main(): Promise<void> {
 
   initFileLogger(logDir);
   const log = getFileLogger();
+
+  // L2: before anything writes into it. `/T` applies the change to the log
+  // and undo-trash directories created just above as well.
+  secureDataDir(dataDir, {
+    platform: process.platform,
+    chmod: chmodSync,
+    run: (file, args) => {
+      execFileSync(file, args, { stdio: 'ignore', windowsHide: true });
+    },
+    warn: (message, meta) => log.warn(message, meta),
+  });
   log.info('SyncVault service starting', {
     platform: process.platform,
     dataDir,
     pid: process.pid,
   });
+
+  // M1. This process is NOT Electron, so `process.resourcesPath` is
+  // undefined and the bundled, digest-pinned 7-Zip is only reachable through
+  // `SYNCVAULT_RESOURCES_DIR` or a `resources` directory next to
+  // `process.execPath`. On Windows a missing bundled binary no longer falls
+  // through to a `PATH` scan (that scan ran as LocalSystem — see
+  // `findSevenZip`), so 7z backups simply fail until it is configured. Say so
+  // at startup rather than letting an operator discover it at 03:00 from a
+  // red nightly run.
+  const bundledSevenZip = findBundledSevenZip();
+  if (bundledSevenZip) {
+    log.info('7-Zip: using the bundled binary', { path: bundledSevenZip });
+  } else {
+    const fallback = findSevenZip();
+    log.warn('7-Zip: no bundled binary found for this process', {
+      hint: 'set SYNCVAULT_RESOURCES_DIR to the directory holding 7za.exe, or SYNCVAULT_SEVENZIP_PATH to the binary itself',
+      resolvedInstead: fallback ?? 'none — 7z backups will fail',
+    });
+  }
 
   const app = await createServer({
     dbPath,

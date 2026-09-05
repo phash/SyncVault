@@ -2,8 +2,8 @@
 // SyncVault — SyncEngineService Tests
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { mkdtempSync, rmdirSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type Database from 'better-sqlite3';
@@ -12,6 +12,28 @@ import { createTestServer } from '../test-helpers.js';
 import type { SyncEngineService } from './sync-engine-service.js';
 import type { Repositories } from '../server.js';
 import { RunStatus } from '@syncvault/core';
+
+// A stand-in for the Winston file logger. `getFileLogger()` hands back a fresh
+// silent logger whenever `initFileLogger` was never called, so spying on the
+// value it returns is useless — the module has to be intercepted instead.
+// `importOriginal` keeps `initFileLogger` real so nothing else in the graph
+// changes.
+const fileLoggerMock = vi.hoisted(() => ({
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  debug: vi.fn(),
+}));
+
+vi.mock('../logger.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../logger.js')>();
+  return {
+    ...actual,
+    // The four levels this service uses are all the mock needs to stand in
+    // for; the cast is what lets a 4-method double satisfy `winston.Logger`.
+    getFileLogger: () => fileLoggerMock as unknown as ReturnType<typeof actual.getFileLogger>,
+  };
+});
 
 describe('SyncEngineService', () => {
   let app: FastifyInstance;
@@ -506,6 +528,156 @@ describe('SyncEngineService', () => {
       expect(typeof runId).toBe('string');
       expect(runId).toMatch(/^wf-run-/);
     });
+
+    // ── CRITICAL 3: workflow runs were never registered in `runningJobs` ────
+    //
+    // `runWorkflow` checked `this.runningJobs.has(workflowId)` but never set
+    // it, so the dedup guard was dead code for every workflow. Consequences,
+    // all confirmed: two concurrent runs of one Sicherung resolved the same
+    // artifact name and the second one's `fsp.rm` of `<target>.tmp` wiped the
+    // first one's half-written archive; the Stop button threw
+    // `JobStateError('is not running')`; and shutdown left the run alive.
+
+    /** Two chained `wait` steps — long enough to observe, short enough to run. */
+    function slowWorkflow(name: string) {
+      const waitStep = (id: string) => ({
+        id,
+        type: 'wait',
+        // 0.004 min = 240 ms.
+        config: { waitMinutes: 0.004 },
+        retryCount: 0,
+        retryDelayMs: 0,
+      });
+      return repos.workflows.create({
+        name,
+        description: '',
+        steps: [waitStep('wait-1'), waitStep('wait-2')],
+        edges: [{ id: 'e1', from: 'wait-1', to: 'wait-2', condition: 'always' }],
+        triggers: [],
+        enabled: true,
+      });
+    }
+
+    it('registers a running workflow, skips a concurrent trigger, and cancels it', async () => {
+      const workflow = slowWorkflow('Registered Workflow');
+      const skipped: unknown[] = [];
+      const started: string[] = [];
+      syncEngine.on('job:skipped', (e) => skipped.push(e));
+      syncEngine.on('step:started', (e) => started.push(e.stepId));
+      const finished = new Promise<void>((resolve) => {
+        syncEngine.once('run:summary', () => resolve());
+      });
+
+      await syncEngine.runWorkflow(workflow.id);
+      // The entry the dedup guard, `cancelJob` and `stop()` all read.
+      expect(syncEngine.getRunningWorkflows()).toContain(workflow.id);
+      // …and NOT among the job-shaped ids, which are counted against the
+      // `jobs` table by `/mobile/status`.
+      expect(syncEngine.getRunningJobs()).toEqual([]);
+
+      // A cron tick or file-watcher trigger arriving mid-run is refused.
+      const second = await syncEngine.runWorkflow(workflow.id);
+      expect(second).toBe('');
+      expect(skipped).toEqual([{ jobId: workflow.id, reason: 'already-running' }]);
+
+      // The Stop button. This threw before.
+      expect(() => syncEngine.cancelJob(workflow.id)).not.toThrow();
+
+      await finished;
+      // The abort actually reached the executor: the second step never ran.
+      expect(started).toEqual(['wait-1']);
+      // `run:summary` is emitted from INSIDE `execute()`, so the deregistering
+      // `finally` has not run yet at this point — one turn of the event loop
+      // separates them.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      // …and the id is free again for the next scheduled run.
+      expect(syncEngine.getRunningWorkflows()).not.toContain(workflow.id);
+    });
+
+    it('aborts a running workflow on stop() so shutdown does not leave it writing', async () => {
+      const workflow = slowWorkflow('Shutdown Workflow');
+      const started: string[] = [];
+      syncEngine.on('step:started', (e) => started.push(e.stepId));
+      const finished = new Promise<void>((resolve) => {
+        syncEngine.once('run:summary', () => resolve());
+      });
+
+      await syncEngine.runWorkflow(workflow.id);
+      expect(syncEngine.getRunningWorkflows()).toContain(workflow.id);
+
+      // The Electron `before-quit` path.
+      syncEngine.stop();
+
+      await finished;
+      expect(started).toEqual(['wait-1']);
+    });
+
+    // ── W2-4: a shut-down run must not deregister the restarted one ────────
+    //
+    // `stop()` clears the whole map while the previous run's deregistering
+    // `.finally` is still pending. A same-id restart before it settles then
+    // had the STALE `.finally` delete the FRESH entry — leaving a live
+    // Sicherung unregistered again, with no dedup, no cancel and no shutdown
+    // abort, which is the whole failure CRITICAL 3 was about.
+    it('does not let a shut-down run deregister the restarted one', async () => {
+      const workflow = slowWorkflow('Restart Workflow');
+      const summaries: string[] = [];
+      syncEngine.on('run:summary', (e) => summaries.push(e.runId));
+
+      await syncEngine.runWorkflow(workflow.id);
+      // Electron `before-quit`: the map is cleared, but the run is still
+      // finishing its current step and its `.finally` has not fired yet.
+      syncEngine.stop();
+
+      const second = await syncEngine.runWorkflow(workflow.id);
+      expect(second).toMatch(/^wf-run-/);
+
+      // Past the point where the FIRST run's `.finally` fires (it observes the
+      // abort only after its current `wait` step ends) and before the second
+      // run's own two steps are done.
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      expect(syncEngine.getRunningWorkflows()).toContain(workflow.id);
+
+      syncEngine.cancelJob(workflow.id);
+      await vi.waitFor(() => expect(summaries).toHaveLength(2));
+    });
+
+    // ── W2-1: the registration must not leak on a synchronous throw ─────────
+    //
+    // `runWorkflow` registers the id and THEN does a better-sqlite3 read
+    // (`settings.get('file_path_allowed_roots')`), resolves the allowlist and
+    // constructs the executor — all synchronous, all able to throw. On any of
+    // them the id stayed in `runningJobs` forever, so every later cron tick
+    // hit the dedup guard, logged `job:skipped`, and that Sicherung never ran
+    // again until the service was restarted.
+    it('frees the workflow id when the run cannot even be started', async () => {
+      const workflow = slowWorkflow('Locked DB Workflow');
+      const skipped: unknown[] = [];
+      syncEngine.on('job:skipped', (e) => skipped.push(e));
+
+      // What SQLITE_BUSY / a closed or corrupt DB looks like from here.
+      const settingsGet = vi.spyOn(repos.settings, 'get').mockImplementation(() => {
+        throw new Error('database is locked');
+      });
+
+      await expect(syncEngine.runWorkflow(workflow.id)).rejects.toThrow('database is locked');
+      expect(syncEngine.getRunningWorkflows()).not.toContain(workflow.id);
+
+      settingsGet.mockRestore();
+
+      // The point of the fix: tonight's failure must not disable tomorrow's
+      // run. A leaked entry would make this a silent `job:skipped` with an
+      // empty run id instead.
+      const finished = new Promise<void>((resolve) => {
+        syncEngine.once('run:summary', () => resolve());
+      });
+      const runId = await syncEngine.runWorkflow(workflow.id);
+      expect(runId).toMatch(/^wf-run-/);
+      expect(skipped).toEqual([]);
+
+      syncEngine.cancelJob(workflow.id);
+      await finished;
+    });
   });
 
   describe('start/stop', () => {
@@ -841,6 +1013,99 @@ describe('SyncEngineService', () => {
 
       const { existsSync } = await import('node:fs');
       expect(existsSync(join(dstDir, 'c.txt'))).toBe(false);
+    });
+  });
+  // ── Workflow step:log persistence (audit finding 4) ───────────────────────
+  //
+  // `step:log` is otherwise live-only. A scheduled overnight workflow has no
+  // WebSocket client attached, so without this the warnings that justify the
+  // Sicherung step types' "warn instead of fail" behaviour leave no trace at
+  // all. The level gate is the load-bearing part: `info` must NOT be
+  // persisted, or the per-file skip line floods the day's log file.
+  describe('workflow step:log persistence', () => {
+    let emptySrc: string;
+    let backupDest: string;
+
+    beforeEach(() => {
+      fileLoggerMock.info.mockClear();
+      fileLoggerMock.warn.mockClear();
+      fileLoggerMock.error.mockClear();
+      emptySrc = mkdtempSync(join(tmpdir(), 'syncvault-steplog-src-'));
+      backupDest = mkdtempSync(join(tmpdir(), 'syncvault-steplog-dest-'));
+    });
+
+    afterEach(() => {
+      rmSync(emptySrc, { recursive: true, force: true });
+      rmSync(backupDest, { recursive: true, force: true });
+    });
+
+    it('persists warn and error step logs with context, and never info', async () => {
+      const workflow = repos.workflows.create({
+        name: 'Step Log Workflow',
+        description: '',
+        steps: [
+          // Emits an `info` step log ("Scanning source directory: …").
+          {
+            id: 'source-1',
+            type: 'source',
+            config: { path: emptySrc },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+          // Empty source → the decision (b) `warn`.
+          {
+            id: 'backup-1',
+            type: 'backup',
+            config: { destDir: backupDest, nameTemplate: 'sich_%YYYY%MM%DD', packed: false },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+          // A legacy type the schema no longer accepts, written straight to
+          // the repository — the executor's default branch emits an `error`.
+          {
+            id: 'legacy-1',
+            type: 'encrypt',
+            config: {},
+            retryCount: 0,
+            retryDelayMs: 0,
+          } as never,
+        ],
+        edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+        triggers: [],
+        enabled: true,
+      });
+
+      const finished = new Promise<void>((resolve) => {
+        syncEngine.once('run:summary', () => resolve());
+      });
+      const runId = await syncEngine.runWorkflow(workflow.id);
+      await finished;
+
+      const warnCall = fileLoggerMock.warn.mock.calls.find(([message]) =>
+        String(message).includes('Found no files to back up'),
+      );
+      expect(warnCall).toBeDefined();
+      expect(warnCall?.[1]).toEqual({ workflowId: workflow.id, runId, stepId: 'backup-1' });
+
+      const errorCall = fileLoggerMock.error.mock.calls.find(([message]) =>
+        String(message).includes('Unknown step type'),
+      );
+      expect(errorCall).toBeDefined();
+      expect(errorCall?.[1]).toEqual({ workflowId: workflow.id, runId, stepId: 'legacy-1' });
+
+      // The level gate. Asserted across EVERY persistence level, not just
+      // `info`: the handler routes anything that passes the gate to `warn` or
+      // `error`, so checking only `fileLoggerMock.info` would still pass with
+      // the gate widened to let `info` events through — which is exactly the
+      // regression this assertion exists to catch.
+      const persisted = [
+        ...fileLoggerMock.info.mock.calls,
+        ...fileLoggerMock.warn.mock.calls,
+        ...fileLoggerMock.error.mock.calls,
+      ];
+      expect(
+        persisted.some(([message]) => String(message).includes('Scanning source directory')),
+      ).toBe(false);
     });
   });
 });

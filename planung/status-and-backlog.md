@@ -150,6 +150,45 @@ Headline numbers:
 ### Open items
 
 - Issue #56: AI ChatBot comprehensive testing
+- **Workflow run history.** `runs` has no `workflow_id` column, so
+  workflow runs (including every Sicherung) leave no row and never
+  appear in the Dashboard or `GET /api/runs`. v0.9 works around this
+  with the ledger-backed backup history
+  (`GET /api/workflows/:id/backups`), which cannot show _failed_ runs.
+  A full fix is a table-rebuild migration in the V3/V4/V5 style plus
+  `RunRepository`, `run-routes`, Dashboard and Logs changes.
+  Side effects of the gap that are worth fixing together:
+  `SyncEngineService.runWorkflow` never enters the workflow id into
+  `runningJobs`, so nothing prevents two concurrent runs of the same
+  Sicherung racing for one artifact name; and
+  `17-backup-action.spec.ts` has to serialise its runs by listening
+  to `run:summary` on the WebSocket because no REST endpoint can say
+  whether a workflow run finished.
+- **`JobsPage.getRunProgress` returns the OLDEST run of a workflow,
+  not the newest.** It iterates the `useWorkflowProgress` map and
+  returns the first entry whose `workflowId` matches; the map is
+  keyed by runId in insertion order. Consequence: from the SECOND run
+  onwards a workflow card shows no "running" state, no live step
+  progress and no stop button — it keeps rendering the first run's
+  finished state. Visible on the Sicherung happy path (any repeat
+  run). Fix is to keep the last match rather than the first, plus a
+  `JobsPage` test that starts two runs.
+- **The simple builder's multi-source COPY workflow still cannot be
+  saved.** Same class as the `source` step `type` defect fixed in
+  v0.9: `simple-job-mapping.ts` emits a `copy` step config carrying
+  `conflictStrategy` / `deleteOrphans` / `filters` and a
+  `destination` step config carrying `type`, while `CopyConfigSchema`
+  and `DestinationConfigSchema` are `.strict()` and accept only
+  `destPath` / `path`. `POST /api/workflows` answers 400. Not fixed
+  alongside the Sicherung because the workflow `copy` step reads NONE
+  of those three keys: dropping them would turn a loud 400 into a
+  silent loss of the user's include/exclude filters. The real fix is
+  to compile the builder's filters into a `filter` step and the
+  conflict/orphan settings into something the executor honours —
+  a product decision, not a schema edit. Guarded against regression
+  only in the sense that `simple-job-mapping.spec.ts` now parses the
+  Sicherung output with the real `WorkflowStepSchema`; the copy path
+  is deliberately not asserted there.
 - **Orphaned `status=running` rows after abrupt service shutdown.**
   If the service process is killed mid-run (taskkill, crash, OOM,
   SIGKILL, also Electron `before-quit` timeout), the current Run
@@ -223,3 +262,57 @@ Headline numbers:
   identity, TEST-T2 fuzzing, PERF-A1/A2 HTTP / IPC refactor
 - Mobile companion: native app (would require React Native / Flutter — out of scope)
 - Multi-computer sync: cloud relay server (local peer discovery + relay WS implemented)
+
+### Sicherung (backup action) — known follow-ups from the merge-blocker round
+
+Full history: `.superpowers/sdd/2026-09-04-sicherung-action/progress.md`,
+`security-residuals.md`, `security-residuals-report.md`. These four were
+recorded rather than fixed when the branch's two remaining merge blockers
+(WATCHER-B1 and the S5 wiring test) were closed:
+
+- **S4 discoverability.** `assertTrustedDataDir`'s refusal message names good
+  remedies, but it runs BEFORE `initFileLogger`, so the message never reaches
+  `%ProgramData%\SyncVault\logs` — the one place an operator actually looks.
+  `console.error` output lands in node-windows' `<script dir>/daemon/*.err.log`,
+  buried under `app.asar.unpacked`. `SYNCVAULT_TRUST_DATA_DIR` (the escape
+  hatch) appears nowhere outside the source, and for a Windows _service_ a
+  machine environment variable is not reliably picked up by the SCM without a
+  reboot. There is also a concrete false-positive path: `ConfigBackupService.
+restoreBackup` does not `mkdir` its parent directory, so the documented
+  manual-restore route requires the operator to create the directory by hand —
+  and Windows' default owner policy makes even an elevated admin's
+  hand-created folder owned by their personal user SID, so the very next
+  service start is refused by the same S4 check that was supposed to protect
+  them. Needs: surface the refusal somewhere durable and pre-authentication
+  (event log?), document `SYNCVAULT_TRUST_DATA_DIR`, and make
+  `restoreBackup` `mkdir(parent, { recursive: true })` before writing.
+- **`readWindowsOwnerSid` has zero test coverage on any platform.** Every
+  `service-main.spec.ts` case stubs `ownerSid` directly and every call-site
+  test in `service-main-startup.spec.ts` is POSIX-only (`itPosix`). The one
+  function whose failure mode is "the service refuses to start on every
+  Windows host" (a `powershell.exe` `Get-Acl` shell-out) has never actually
+  been run against a real ACL. Needs either a Windows CI leg or a
+  child-process-level integration test that doesn't stub the function itself.
+- **Reserved Windows device names pass `sanitiseComponent` unchanged.**
+  `NUL`, `CON`, `COM1`, `CON.txt` etc. are not folded, so extracting an entry
+  literally named `NUL` on a Windows restore target silently discards the
+  bytes (the OS treats it as the null device, not a file) — breaking the
+  entry-name module's own stated promise that a sanitised name could exist on
+  a Windows restore target. Same family of gap as S1 (Win32 name
+  normalisation), not a new attack surface. Needs a device-name blocklist
+  check alongside the trailing dot/space strip in `sanitiseComponent`.
+- **WATCHER-B1 secondary, judged not closed:** since S7 put a Sicherung's 7z
+  staging tree INSIDE the source root, it is visible to every OTHER step or
+  workflow that scans that root — only `createBackup` filters it out (via the
+  marker-verified `isInsideOwnStagingTree`). A concurrent `copy` or `pack`
+  step, or a `backup` step's own crash-orphan sweep (which only runs once a
+  day and only from within `createBackup` itself), can see and act on another
+  Sicherung's staging hardlinks while they exist. No data loss is possible —
+  they are hardlinks to the same bytes already in the backup's own selection —
+  but a `copy`/`pack` artifact can end up containing a transient extra copy of
+  part of itself under a `.sv-stage-*` name. Left open because the fix (making
+  every OTHER step/workflow's file collection also marker-aware, or moving
+  staging out of any user-visible root entirely) is a bigger structural change
+  than either of this round's two required fixes, and the concrete harm is
+  cosmetic (an extra file with our internal name inside someone else's
+  artifact) rather than data loss or a security boundary crossing.

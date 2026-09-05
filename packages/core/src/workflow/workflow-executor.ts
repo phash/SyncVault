@@ -7,10 +7,12 @@
 
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
+import { statSync } from 'node:fs';
 import path from 'node:path';
 import { minimatch } from 'minimatch';
 import type {
   Workflow,
+  WorkflowEdge,
   WorkflowStep,
   StepResult,
   WorkflowRunResult,
@@ -25,7 +27,14 @@ import { moveFiles } from './operations/move.js';
 import { deleteFilesConditionally } from './operations/delete-condition.js';
 import { packFiles } from './operations/pack.js';
 import type { PackFormat } from './operations/pack.js';
+import { createBackup, sweepOrphanTempArtifacts, BackupEmptyError } from './operations/backup.js';
+import type { BackupArtifactResult } from './operations/backup.js';
+import { assertValidNameTemplate, nameTemplatePrefix } from './operations/backup-name.js';
+import { planRetention } from './operations/retention.js';
 import { resolveSafePath } from '../models/file-path-policy.js';
+import { assertPathUnchanged, mkdirAndReverify } from './operations/safe-fs.js';
+import { SyncVaultError } from '../models/errors.js';
+import type { BackupArtifactRepository } from '../db/repositories/backup-artifact-repository.js';
 
 // ── Event types ────────────────────────────────────────────────────────────
 
@@ -53,19 +62,238 @@ export interface WorkflowExecutorEvents {
   'run:summary': (event: RunSummaryEvent) => void;
 }
 
+// ── Retry policy ──────────────────────────────────────────────────────────
+
+/**
+ * Error codes a retry cannot possibly fix.
+ *
+ * The executor's default is to retry: most step failures are I/O-shaped
+ * (a locked file, a drive that just went to sleep, a network share that
+ * dropped) and a second attempt genuinely helps. These are not. They
+ * describe the *configuration* or the *machine*, and both are identical on
+ * attempt 3. Retrying `SEVENZIP_NOT_FOUND` three times with the default
+ * 5 s delay burns 15 seconds and ends with the same message the user already
+ * had — while the run sits in "retrying" and looks like it might still work.
+ *
+ * Deliberately a short, explicit allowlist and not a policy engine: every
+ * entry here is a decision that this specific failure is permanent, and
+ * that decision should be visible in one place and easy to argue with.
+ */
+const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
+  // The 7-Zip binary is not installed. Installing it mid-run does not happen.
+  'SEVENZIP_NOT_FOUND',
+  // The 7-Zip child was killed — a cancel, or the six-hour ceiling. Retrying a
+  // cancel contradicts the user; retrying a six-hour hang three times spends
+  // eighteen hours arriving at the same place.
+  'SEVENZIP_KILLED',
+  // The step is missing destDir / nameTemplate — a saved-config problem.
+  'BACKUP_CONFIG_INCOMPLETE',
+  // The archive format is not one this build can write.
+  'PACK_FORMAT_UNSUPPORTED',
+  // The name template can never expand to a legal filename.
+  'INVALID_NAME_TEMPLATE',
+  // All 999 name suffixes are taken. That is a property of the destination
+  // folder's contents, and nothing about it changes within a run.
+  'BACKUP_NAME_EXHAUSTED',
+  // A step feeding the backup failed, so the file list is short by a whole
+  // source tree. Retrying the backup re-reads the same short list.
+  'BACKUP_INCOMPLETE_SOURCES',
+  // The artifact was written but could not be recorded. A retry does not
+  // repair the database — it writes ANOTHER complete archive under the next
+  // free `_2`, `_3`, … name and fails to record that one too.
+  'BACKUP_LEDGER_WRITE_FAILED',
+  // DELIBERATELY ABSENT: 'BACKUP_TARGET_EXISTS'. It looks configuration-shaped
+  // — something already occupies the artifact's name — but it is the one
+  // collision this feature has a mechanism for. `resolveArtifactName` consults
+  // both disk and ledger and hands back the next free `_2`, `_3`, … name, so a
+  // second attempt resolves it by design. Listing it here would convert a
+  // recoverable collision into a hard failure and discard the counter we built
+  // for exactly this case. Do not add it back.
+]);
+
+/**
+ * Minimum gap between two `step:progress` events from one backup step.
+ *
+ * The hook behind it fires once per FILE. 100 ms is already beyond what the
+ * UI can paint, and matches the service's own `PROGRESS_THROTTLE_MS` for the
+ * legacy job stream. The final file always reports regardless, so a finished
+ * step never leaves the bar short of its total.
+ */
+const BACKUP_PROGRESS_INTERVAL_MS = 100;
+
+/** Archive formats a Sicherung artifact can be written as. */
+const BACKUP_FORMATS = ['7z', 'zip', 'tar.gz'] as const;
+type BackupFormat = (typeof BACKUP_FORMATS)[number];
+
+function isBackupFormat(value: unknown): value is BackupFormat {
+  return typeof value === 'string' && BACKUP_FORMATS.some((f) => f === value);
+}
+
+/**
+ * Read `signal.aborted` fresh.
+ *
+ * A bare `signal?.aborted` is NARROWED by TypeScript from an earlier check in
+ * the same function, which is exactly wrong for an abort flag: it flips during
+ * the awaited work between the two reads. Going through a call defeats the
+ * narrowing and keeps the second read honest.
+ */
+function isAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
+/** True when retrying `err` would only repeat the same failure. */
+function isNonRetryableError(err: unknown): boolean {
+  return err instanceof SyncVaultError && NON_RETRYABLE_ERROR_CODES.has(err.code);
+}
+
+// ── DAG join bookkeeping ──────────────────────────────────────────────────
+
+/**
+ * Per-run bookkeeping that makes a step with MORE THAN ONE incoming edge run
+ * exactly ONCE, and only after every one of those edges has been resolved.
+ *
+ * Why this exists (the Sicherung post-mortem): a Sicherung over two source
+ * folders compiles to `source-1 → backup`, `source-2 → backup`. The previous
+ * implementation started a successor the moment ANY predecessor finished and
+ * only de-duplicated against steps that had already FINISHED — so both source
+ * steps started the backup step concurrently. Two backups raced for one
+ * artifact name; the loser threw `BACKUP_TARGET_EXISTS` and the winner had
+ * been handed only the files of whichever source happened to finish first.
+ * The run reported SUCCESS with an archive that was missing half the user's
+ * data. That is the silent-misbehaviour failure mode a backup tool must never
+ * have, and it is why `17-backup-action.spec.ts` asserts on the ARCHIVE'S
+ * ENTRY NAMES rather than on the run status.
+ *
+ * The counting join below is the fix: every step knows how many incoming
+ * edges it is still waiting for, and runs when that count reaches zero with
+ * at least one edge satisfied. A step whose count reaches zero with NO
+ * satisfied edge is "skipped", and its own outgoing edges are resolved as
+ * not-taken so the cascade settles the whole unreachable subgraph instead of
+ * leaving it waiting forever.
+ */
+interface JoinState {
+  /** Incoming edges not yet resolved, per step id. */
+  remaining: Map<string, number>;
+  /** Steps for which at least one incoming edge was satisfied. */
+  activated: Set<string>;
+  /** Steps already started (or settled as skipped) — never entered twice. */
+  settled: Set<string>;
+}
+
+/** True when `edge` is followed, given the outcome of its source step. */
+function edgeIsSatisfied(edge: WorkflowEdge, success: boolean): boolean {
+  if (edge.condition === 'always') return true;
+  if (edge.condition === 'on-success') return success;
+  if (edge.condition === 'on-failure') return !success;
+  return false;
+}
+
+/**
+ * Count each step's incoming edges.
+ *
+ * Only edges whose `from` names a real step are counted: a dangling edge
+ * would otherwise never be resolved and its target would wait forever.
+ */
+function buildJoinState(workflow: Workflow): JoinState {
+  const stepIds = new Set(workflow.steps.map((s) => s.id));
+  const remaining = new Map<string, number>();
+  for (const edge of workflow.edges) {
+    if (!stepIds.has(edge.from) || !stepIds.has(edge.to)) continue;
+    remaining.set(edge.to, (remaining.get(edge.to) ?? 0) + 1);
+  }
+  return { remaining, activated: new Set(), settled: new Set() };
+}
+
 // ── Executor ──────────────────────────────────────────────────────────────
+
+/**
+ * How many paths `safeAllYielding` validates before handing the event loop
+ * back (L12).
+ *
+ * `resolveSafePath` is synchronous by design — it realpaths every path, and
+ * that dereference IS the security boundary (SEC-M4). 500 realpath calls is a
+ * few milliseconds even on a cold cache, which keeps the process responsive
+ * without turning a 200 000-file validation into 200 000 macrotasks.
+ */
+const PATH_VALIDATION_BATCH = 500;
+
+/**
+ * Apply a SYNCHRONOUS path validator to a list, handing the event loop back
+ * every `batch` entries (L12).
+ *
+ * Exported so the yielding behaviour can be tested for what it is — a
+ * responsiveness property — without a six-figure fixture. The validation is
+ * deliberately still synchronous and still `resolveSafePath`: dereferencing
+ * symlinks IS the security boundary (SEC-M4), and swapping it for an async
+ * lookalike would weaken the boundary to buy the responsiveness. Total CPU is
+ * unchanged; only the scheduling is.
+ */
+export async function validatePathsYielding(
+  paths: readonly string[],
+  validate: (p: string) => string,
+  batch: number = PATH_VALIDATION_BATCH,
+): Promise<string[]> {
+  const out: string[] = [];
+  const width = Math.max(1, batch);
+  for (let i = 0; i < paths.length; i++) {
+    if (i > 0 && i % width === 0) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    // `noUncheckedIndexedAccess` — the loop bound guarantees this.
+    out.push(validate(paths[i] as string));
+  }
+  return out;
+}
+
+/**
+ * Make one log message occupy exactly one line (L13).
+ *
+ * Every `emitStepLog` call interpolates a filesystem path, and warn/error
+ * lines are persisted to `app-*.log`. POSIX filenames may contain control
+ * characters — a newline in a filename let an attacker who can create a file
+ * inside a backed-up folder write arbitrary lines into the log file,
+ * fabricating entries with any level, timestamp and text they liked. Folding
+ * the controls to visible escapes keeps the path readable while making the
+ * record unforgeable.
+ */
+export function escapeForLog(message: string): string {
+  // eslint-disable-next-line no-control-regex
+  return message.replace(/[\u0000-\u001f\u007f]/g, (ch) => {
+    const code = ch.charCodeAt(0);
+    if (code === 10) return '\\n';
+    if (code === 13) return '\\r';
+    if (code === 9) return '\\t';
+    return `\\x${code.toString(16).padStart(2, '0')}`;
+  });
+}
 
 export class WorkflowExecutor extends EventEmitter {
   /** Internal tracking for step durations (stepId -> { start, end }) */
   private stepTimings: Map<string, { start: number; end: number }> = new Map();
 
   /**
-   * Optional allowlist of root directories passed through to `resolveSafePath()`.
-   * - undefined (default): structural checks only (no allowlist)
-   * - [] (empty): reject all paths
-   * - [...roots]: only allow paths inside one of the roots
+   * L12: memoised `collectUpstreamSteps` results, keyed by workflow + step.
+   *
+   * That walk is O(V*E) and runs twice for every `backup` step and once for
+   * every `filter`. Cleared at the start of each `execute` so an edited
+   * workflow is never answered from a stale cone.
    */
-  constructor(private readonly allowedRoots?: string[]) {
+  private upstreamCache: Map<string, WorkflowStep[]> = new Map();
+
+  /**
+   * @param allowedRoots Optional allowlist of root directories passed through
+   *   to `resolveSafePath()`.
+   *   - undefined (default): structural checks only (no allowlist)
+   *   - [] (empty): reject all paths
+   *   - [...roots]: only allow paths inside one of the roots
+   * @param backupArtifacts Ledger for Sicherung steps. WITHOUT it the
+   *   `retention` step refuses every deletion and warns — deleting without
+   *   bookkeeping is the one failure mode a backup tool must not have.
+   */
+  constructor(
+    private readonly allowedRoots?: string[],
+    private readonly backupArtifacts?: BackupArtifactRepository,
+  ) {
     super();
   }
 
@@ -85,18 +313,31 @@ export class WorkflowExecutor extends EventEmitter {
     return this.on('finished', listener as (...args: unknown[]) => void);
   }
 
-  async execute(workflow: Workflow, runId: string = ''): Promise<WorkflowRunResult> {
+  /**
+   * @param signal Abort at STEP boundaries, and — inside a `backup` step — at
+   *   file boundaries via `BackupIoContext.signal`. Same contract as
+   *   `SyncExecutor` (STABILITY-H1): a cancelled run stops where it stands
+   *   instead of running the rest of the plan to completion. Omitted in unit
+   *   tests and in any caller that has nothing to cancel with.
+   */
+  async execute(
+    workflow: Workflow,
+    runId: string = '',
+    signal?: AbortSignal,
+  ): Promise<WorkflowRunResult> {
     const startedAt = Date.now();
+    this.upstreamCache.clear();
     const stepResults = new Map<string, StepResult>();
     // Map from step ID to list of output paths it produced
     const stepOutputs = new Map<string, string[]>();
 
     // Find root steps (no incoming edges)
-    const incomingEdges = new Set(workflow.edges.map((e) => e.to));
-    const rootSteps = workflow.steps.filter((s) => !incomingEdges.has(s.id));
+    const join = buildJoinState(workflow);
+    const rootSteps = workflow.steps.filter((s) => (join.remaining.get(s.id) ?? 0) === 0);
+    for (const root of rootSteps) join.settled.add(root.id);
 
     // Execute all roots and propagate through the DAG
-    await this.executeSteps(rootSteps, workflow, stepResults, stepOutputs, runId);
+    await this.executeSteps(rootSteps, workflow, stepResults, stepOutputs, runId, join, signal);
 
     const results = Array.from(stepResults.values());
     const success = results.every((r) => r.success);
@@ -170,10 +411,12 @@ export class WorkflowExecutor extends EventEmitter {
     results: Map<string, StepResult>,
     outputs: Map<string, string[]>,
     runId: string,
+    join: JoinState,
+    signal?: AbortSignal,
   ): Promise<void> {
     // Execute steps in parallel within the same "level"
     await Promise.all(
-      steps.map((step) => this.executeStep(step, workflow, results, outputs, runId)),
+      steps.map((step) => this.executeStep(step, workflow, results, outputs, runId, join, signal)),
     );
   }
 
@@ -183,9 +426,32 @@ export class WorkflowExecutor extends EventEmitter {
     results: Map<string, StepResult>,
     outputs: Map<string, string[]>,
     runId: string,
+    join: JoinState,
+    signal?: AbortSignal,
   ): Promise<void> {
     const stepStartTime = Date.now();
     this.stepTimings.set(step.id, { start: stepStartTime, end: stepStartTime });
+
+    // A cancel (Stop button) or a shutdown landed while an earlier step was
+    // running. Never START another step after that — a Sicherung whose cancel
+    // still wrote its artifact is exactly the "reported one thing, did
+    // another" behaviour this tool must not have. Recorded as a failure so
+    // the DAG settles through `followEdges` instead of leaving successors
+    // waiting, and so `on-success` edges (retention!) are not taken.
+    if (isAborted(signal)) {
+      const message = 'Step not started: the run was cancelled';
+      results.set(step.id, { stepId: step.id, success: false, error: message });
+      this.emitProgress({
+        workflowId: workflow.id,
+        stepId: step.id,
+        stepType: step.type,
+        status: 'failed',
+        attempt: 0,
+      });
+      this.emitStepLog(runId, step.id, message, 'warn');
+      await this.followEdges(step.id, false, workflow, results, outputs, runId, join, signal);
+      return;
+    }
 
     // Emit step:started before the retry loop
     if (runId) {
@@ -200,13 +466,24 @@ export class WorkflowExecutor extends EventEmitter {
       } satisfies StepStartedEvent);
     }
 
-    // Collect input paths from predecessor steps
+    // Collect input paths from predecessor steps.
+    //
+    // DE-DUPLICATED, order-preserving. Nested or duplicated sources — scanning
+    // `/data` AND `/data/sub` — hand the successor the same absolute path
+    // twice, and nothing downstream removed it: `groupFilesByRoot` dedupes
+    // ROOTS but not FILES. The dated-folder writer then hit `EEXIST` from
+    // `COPYFILE_EXCL` and failed the whole run, every attempt, while the ZIP
+    // writer succeeded with the file stored twice. Deduping here rather than
+    // inside the backup step because handing any step the same file twice is
+    // wrong for the same reasons everywhere (a `copy` step copies it twice, a
+    // `delete` step unlinks a path that is already gone).
     const inEdges = workflow.edges.filter((e) => e.to === step.id);
-    const inputPaths: string[] = [];
+    const collectedPaths: string[] = [];
     for (const edge of inEdges) {
       const predOutputs = outputs.get(edge.from) ?? [];
-      inputPaths.push(...predOutputs);
+      collectedPaths.push(...predOutputs);
     }
+    const inputPaths = [...new Set(collectedPaths)];
 
     let attempt = 0;
     const maxAttempts = step.retryCount + 1;
@@ -222,7 +499,7 @@ export class WorkflowExecutor extends EventEmitter {
       });
 
       try {
-        const outputPaths = await this.runStep(step, inputPaths, workflow, runId);
+        const outputPaths = await this.runStep(step, inputPaths, workflow, runId, results, signal);
         outputs.set(step.id, outputPaths);
         results.set(step.id, { stepId: step.id, success: true, outputPaths });
         this.stepTimings.set(step.id, { start: stepStartTime, end: Date.now() });
@@ -246,11 +523,47 @@ export class WorkflowExecutor extends EventEmitter {
         }
 
         // Follow outgoing edges on success
-        await this.followEdges(step.id, true, workflow, results, outputs, runId);
+        await this.followEdges(step.id, true, workflow, results, outputs, runId, join, signal);
         return;
       } catch (err) {
-        if (attempt >= maxAttempts) {
+        // W2-8: ONE place where a failed step's error CODE reaches the live
+        // log, for every step type and every attempt.
+        //
+        // `StepLogEvent.code` is what `step-log-codes.ts` turns into a
+        // sentence in the user's own language — the message itself is
+        // deliberately English and diagnostic, because it is also what lands
+        // in `app-*.log`. Emitting per throw site meant only the four codes
+        // whose throw sites remembered to call `emitStepLog(..., code)` could
+        // ever be explained: a German user whose disk filled up got
+        // `Could not write "…" into the backup: ENOSPC…` and nothing else,
+        // for what is arguably the most important message in the feature.
+        //
+        // Here rather than in `runStep` so it also covers the throws that
+        // happen before a step's own try block (a bad name template, a
+        // destination outside the allowlist), and here rather than at the
+        // throw sites so a code can never be added to the map and quietly
+        // never fire.
+        if (err instanceof SyncVaultError) {
+          this.emitStepLog(runId, step.id, err.message, 'error', err.code);
+        }
+        // A failure whose cause is the configuration or the machine is
+        // identical on the next attempt — see NON_RETRYABLE_ERROR_CODES.
+        const nonRetryable = isNonRetryableError(err);
+        // A cancelled run must not sit through `retryCount` x `retryDelayMs`
+        // before it stops. Checked here rather than only before the sleep so
+        // an abort raised BY the step (BackupAbortedError from the file loop)
+        // ends the step on the spot too.
+        const aborted = isAborted(signal);
+        if (attempt >= maxAttempts || nonRetryable || aborted) {
           const error = err instanceof Error ? err.message : String(err);
+          if (nonRetryable && !aborted && attempt < maxAttempts) {
+            this.emitStepLog(
+              runId,
+              step.id,
+              `Not retried — "${error}" cannot be fixed by trying again. Correct the step configuration (or the machine) and start the run once more.`,
+              'error',
+            );
+          }
           results.set(step.id, { stepId: step.id, success: false, error });
           this.stepTimings.set(step.id, { start: stepStartTime, end: Date.now() });
 
@@ -274,7 +587,7 @@ export class WorkflowExecutor extends EventEmitter {
           }
 
           // Follow outgoing edges on failure
-          await this.followEdges(step.id, false, workflow, results, outputs, runId);
+          await this.followEdges(step.id, false, workflow, results, outputs, runId, join, signal);
           return;
         }
 
@@ -291,24 +604,67 @@ export class WorkflowExecutor extends EventEmitter {
     results: Map<string, StepResult>,
     outputs: Map<string, string[]>,
     runId: string,
+    join: JoinState,
+    signal?: AbortSignal,
   ): Promise<void> {
-    const outEdges = workflow.edges.filter((e) => {
-      if (e.from !== fromStepId) return false;
-      if (e.condition === 'always') return true;
-      if (e.condition === 'on-success') return success;
-      if (e.condition === 'on-failure') return !success;
-      return false;
-    });
-
-    const nextSteps = outEdges
-      .map((e) => workflow.steps.find((s) => s.id === e.to))
-      .filter((s): s is WorkflowStep => s !== undefined)
-      // Skip steps already executed (handles diamond shapes)
-      .filter((s) => !results.has(s.id));
-
+    const nextSteps = this.resolveOutgoingEdges(workflow, join, fromStepId, success);
     if (nextSteps.length > 0) {
-      await this.executeSteps(nextSteps, workflow, results, outputs, runId);
+      await this.executeSteps(nextSteps, workflow, results, outputs, runId, join, signal);
     }
+  }
+
+  /**
+   * Resolve every outgoing edge of `fromStepId` and return the steps that
+   * became ready to run because of it.
+   *
+   * Fully synchronous on purpose. JavaScript runs it to completion without
+   * interleaving, so the decrement-and-test below is atomic with respect to
+   * the other predecessors' completions — which is precisely the property
+   * that stops two predecessors from both starting the same successor.
+   */
+  private resolveOutgoingEdges(
+    workflow: Workflow,
+    join: JoinState,
+    fromStepId: string,
+    success: boolean,
+  ): WorkflowStep[] {
+    const ready: WorkflowStep[] = [];
+    // Steps that settled with no satisfied incoming edge. Their own outgoing
+    // edges still have to be resolved (as not-taken) or everything downstream
+    // would wait for a predecessor that is never going to report.
+    const skippedQueue: string[] = [];
+
+    const resolveFrom = (from: string, fromSucceeded: boolean, fromSkipped: boolean): void => {
+      for (const edge of workflow.edges) {
+        if (edge.from !== from) continue;
+        const target = workflow.steps.find((s) => s.id === edge.to);
+        if (target === undefined) continue;
+
+        const taken = !fromSkipped && edgeIsSatisfied(edge, fromSucceeded);
+        const left = (join.remaining.get(target.id) ?? 0) - 1;
+        join.remaining.set(target.id, left);
+        if (taken) join.activated.add(target.id);
+
+        // Still waiting for another predecessor — or already dealt with
+        // (a duplicate edge, or a cycle that drove the counter negative).
+        if (left > 0 || join.settled.has(target.id)) continue;
+
+        join.settled.add(target.id);
+        if (join.activated.has(target.id)) ready.push(target);
+        else skippedQueue.push(target.id);
+      }
+    };
+
+    resolveFrom(fromStepId, success, false);
+    // Each step is queued at most once (guarded by `join.settled`), so this
+    // terminates even for a malformed graph containing a cycle.
+    for (;;) {
+      const skipped = skippedQueue.shift();
+      if (skipped === undefined) break;
+      resolveFrom(skipped, false, true);
+    }
+
+    return ready;
   }
 
   // ── Path-policy helpers ───────────────────────────────────────────────────
@@ -318,9 +674,52 @@ export class WorkflowExecutor extends EventEmitter {
     return resolveSafePath(p, { allowedRoots: this.allowedRoots });
   }
 
-  /** Validate an array of paths against the allowedRoots policy. */
-  private safeAll(paths: string[]): string[] {
-    return paths.map((p) => this.safe(p));
+  /**
+   * Validate an array of paths against the allowedRoots policy, yielding to
+   * the event loop every
+   * {@link PATH_VALIDATION_BATCH} paths.
+   *
+   * L12. `resolveSafePath` is SYNCHRONOUS — it calls `fs.realpathSync.native`
+   * on every path, because dereferencing symlinks is the security boundary
+   * (SEC-M4) and there is no async variant that could be trusted to behave
+   * identically. A six-figure `backup` step therefore froze the whole
+   * process: the HTTP server, the WebSocket, the cron scheduler and every
+   * other job waited for the entire list.
+   *
+   * The validation itself is DELIBERATELY unchanged — same function, same
+   * checks, same order, so the boundary is exactly as strong as before. What
+   * changes is only that the main thread is handed back between batches, so
+   * a health check answers and a Stop is noticed while a 200 000-file source
+   * is being validated. Total CPU is identical; the wall-clock cost is one
+   * macrotask per batch.
+   */
+  private async safeAllYielding(paths: string[]): Promise<string[]> {
+    return validatePathsYielding(paths, (p) => this.safe(p));
+  }
+
+  /**
+   * Audit A-1, second half (M3): validate a destination, create it, and
+   * validate it AGAIN.
+   *
+   * `resolveSafePath` canonicalises by realpath-ing the longest EXISTING
+   * ancestor, so on a first run into a destination that does not exist yet
+   * the final component is LEXICAL. An attacker who plants a directory
+   * junction there between `this.safe()` and the recursive `mkdir` gets the
+   * `mkdir` to succeed ON the junction and every byte of the step written
+   * through it, outside the allowlist — as SYSTEM, in Windows Service mode.
+   *
+   * Creating the directory HERE also closes the same window inside
+   * `copyFiles`, `packEntries` and `createBackup`: their own
+   * `mkdir(..., { recursive: true })` is a no-op by the time they run, so
+   * there is no second, unguarded creation.
+   */
+  private async safeDestDir(destPath: string): Promise<string> {
+    return mkdirAndReverify(destPath, {
+      resolve: (p) => this.safe(p),
+      mkdir: async (p) => {
+        await fs.mkdir(p, { recursive: true });
+      },
+    });
   }
 
   /**
@@ -346,20 +745,103 @@ export class WorkflowExecutor extends EventEmitter {
     return '';
   }
 
-  /** Emit a step:log event. */
+  /**
+   * Every step that can reach `stepId`, in breadth-first order, nearest first.
+   *
+   * Walks the whole upstream cone rather than the direct predecessors, and
+   * does NOT stop at a particular step type. That generality is the point:
+   * the previous direct-predecessors-only version broke the moment a step was
+   * inserted between the sources and their consumer, and any list of
+   * "pass-through" step types would have had to be extended by hand every
+   * time a new step type appeared — the same hand-maintained-list failure
+   * mode that has already produced three separate defects in this feature.
+   *
+   * Deterministic: `workflow.edges` order decides sibling order, and the
+   * `seen` set makes a cycle or a diamond terminate after one visit each.
+   */
+  private collectUpstreamSteps(stepId: string, workflow: Workflow): WorkflowStep[] {
+    // L12: O(V*E), and called twice per `backup` step (`resolveSourceRoots`
+    // and the R38 upstream-failure check) plus once per `filter`. The cone
+    // cannot change during one `execute`, so it is computed once per
+    // (workflow, step) and reused. The cache is cleared at the start of every
+    // `execute`, so an edited workflow is never answered from a stale cone.
+    const cacheKey = `${workflow.id} ${stepId}`;
+    const cached = this.upstreamCache.get(cacheKey);
+    if (cached) return cached;
+
+    const byId = new Map(workflow.steps.map((s) => [s.id, s]));
+    const seen = new Set<string>([stepId]);
+    const queue: string[] = [stepId];
+    const upstream: WorkflowStep[] = [];
+    for (;;) {
+      const current = queue.shift();
+      if (current === undefined) break;
+      for (const edge of workflow.edges) {
+        if (edge.to !== current) continue;
+        if (seen.has(edge.from)) continue;
+        seen.add(edge.from);
+        const predecessor = byId.get(edge.from);
+        if (predecessor === undefined) continue;
+        upstream.push(predecessor);
+        queue.push(predecessor.id);
+      }
+    }
+    this.upstreamCache.set(cacheKey, upstream);
+    return upstream;
+  }
+
+  /**
+   * Paths of the `source` steps feeding this step. `createBackup` needs them
+   * to reconstruct the per-source folder level, which the flat `inputPaths`
+   * list alone cannot express.
+   *
+   * TRANSITIVE, and it has to be. A Sicherung with one include/exclude
+   * pattern compiles to `source-N → filter-1 → backup-1`, so the backup's
+   * only direct predecessor is the filter. Reading direct predecessors only
+   * returned `[]`, `groupFilesByRoot` then parked every file in the
+   * unassigned bucket under its bare basename, and a ZIP holding
+   * `2024/Q1/report.pdf` and `2025/report.pdf` collapsed to a single
+   * `report.pdf` on extraction — a green run that had silently lost a file.
+   */
+  private resolveSourceRoots(step: WorkflowStep, workflow: Workflow): string[] {
+    const roots: string[] = [];
+    for (const predecessor of this.collectUpstreamSteps(step.id, workflow)) {
+      if (predecessor.type !== 'source') continue;
+      const p = cfgStr(predecessor.config['path'] ?? predecessor.config['localPath']);
+      if (p) roots.push(p);
+    }
+    return roots;
+  }
+
+  /**
+   * Emit a step:log event.
+   *
+   * `code` is the `SyncVaultError.code` for failures the UI can explain in the
+   * user's language (see `StepLogEvent.code`). Omit it for ordinary progress
+   * lines — an event without a code renders exactly as it always did.
+   *
+   * L13: every caller interpolates a filesystem path, and `warn`/`error`
+   * lines are persisted to `app-*.log`. A POSIX filename may contain a
+   * newline, so a crafted name injected arbitrary lines into that file —
+   * inventing whole log entries with any level, timestamp and message the
+   * attacker chose. `escapeForLog` folds every control character to a visible
+   * escape, so one event is always exactly one line.
+   */
   private emitStepLog(
     runId: string,
     stepId: string,
     message: string,
     level: 'info' | 'warn' | 'error' = 'info',
+    code?: string,
   ): void {
     if (!runId) return;
     this.emit('step:log', {
       runId,
       stepId,
       timestamp: Date.now(),
-      message,
+      message: escapeForLog(message),
       level,
+      ...(code === undefined ? {} : { code }),
     } satisfies StepLogEvent);
   }
 
@@ -368,6 +850,8 @@ export class WorkflowExecutor extends EventEmitter {
     inputPaths: string[],
     workflow: Workflow,
     runId: string,
+    results: Map<string, StepResult>,
+    signal?: AbortSignal,
   ): Promise<string[]> {
     const cfg = step.config;
 
@@ -378,6 +862,16 @@ export class WorkflowExecutor extends EventEmitter {
         // SEC-C2: validate source path before any I/O
         const safeSourcePath = this.safe(sourcePath);
         this.emitStepLog(runId, step.id, `Scanning source directory: ${safeSourcePath}`);
+        // `scanDirectory` swallows EVERYTHING and returns []. An unmounted
+        // drive, a renamed folder and an EACCES on the folder itself all used
+        // to read as "found 0 file(s)" at `info` level — and the backup step
+        // then took its quiet "nothing to back up" branch, marking the step a
+        // success. A nightly Sicherung stopped producing backups and said so
+        // nowhere. Fixed HERE and not inside `scanDirectory`, which has other
+        // callers whose contract genuinely is "best effort".
+        // The failure is announced with its code by `executeStep`'s single
+        // catch, so this only has to throw.
+        await assertDirectoryListable(safeSourcePath);
         const files = await scanDirectory(safeSourcePath);
         this.emitStepLog(runId, step.id, `Found ${files.length} file(s) in source`);
         return files;
@@ -387,8 +881,8 @@ export class WorkflowExecutor extends EventEmitter {
         const destPath = this.resolveDestPath(step, workflow);
         if (!destPath || inputPaths.length === 0) return inputPaths;
         // SEC-C2: validate destination path and all input paths
-        const safeDest = this.safe(destPath);
-        const safeInputs = this.safeAll(inputPaths);
+        const safeDest = await this.safeDestDir(destPath);
+        const safeInputs = await this.safeAllYielding(inputPaths);
         this.emitStepLog(runId, step.id, `Copying ${safeInputs.length} file(s) to ${safeDest}`);
         const result = await copyFiles(safeInputs, safeDest);
         this.emitStepLog(runId, step.id, `Copied ${result.length} file(s)`);
@@ -399,8 +893,8 @@ export class WorkflowExecutor extends EventEmitter {
         const destPath = this.resolveDestPath(step, workflow);
         if (!destPath || inputPaths.length === 0) return inputPaths;
         // SEC-C2: validate destination path and all input paths
-        const safeDest = this.safe(destPath);
-        const safeInputs = this.safeAll(inputPaths);
+        const safeDest = await this.safeDestDir(destPath);
+        const safeInputs = await this.safeAllYielding(inputPaths);
         this.emitStepLog(runId, step.id, `Moving ${safeInputs.length} file(s) to ${safeDest}`);
         const result = await moveFiles(safeInputs, safeDest);
         this.emitStepLog(runId, step.id, `Moved ${result.length} file(s)`);
@@ -452,8 +946,8 @@ export class WorkflowExecutor extends EventEmitter {
         const format = (typeof cfg['format'] === 'string' ? cfg['format'] : 'zip') as PackFormat;
         if (!destPath || inputPaths.length === 0) return inputPaths;
         // SEC-C2: validate destination path and all input paths
-        const safeDest = this.safe(destPath);
-        const safeInputs = this.safeAll(inputPaths);
+        const safeDest = await this.safeDestDir(destPath);
+        const safeInputs = await this.safeAllYielding(inputPaths);
         this.emitStepLog(runId, step.id, `Packing ${safeInputs.length} file(s) as ${format}`);
         const archivePath = await packFiles(safeInputs, {
           format,
@@ -464,9 +958,496 @@ export class WorkflowExecutor extends EventEmitter {
         return [archivePath];
       }
 
+      case 'backup': {
+        // R38. A backup is only a backup if it contains everything it claims
+        // to contain, so a failure anywhere in its upstream cone refuses the
+        // whole artifact rather than writing a short one.
+        //
+        // Why here and not on the edges: the simple builder wires every
+        // `source-N → …` edge `always` ON PURPOSE, so the run reaches the
+        // backup step and the user gets one red run naming what broke instead
+        // of a green run with a silently skipped subgraph. Changing those to
+        // `on-success` would fix the two-source case and nothing else — the
+        // advanced editor can still build `always`, and a `filter` in between
+        // would mask a failed source behind its own success either way. The
+        // check has to live where the artifact is written, and it has to be
+        // TRANSITIVE for the same reason `resolveSourceRoots` is.
+        //
+        // Without this: two sources, one on an unplugged drive. source-2
+        // fails, `backup` runs on source-1 alone, produces a real non-empty
+        // artifact, SUCCEEDS, writes its ledger row — and the `on-success`
+        // edge then runs retention, which deletes the oldest COMPLETE backup
+        // to keep the partial one. After `keepCount` nights every retained
+        // backup is missing a whole source tree.
+        //
+        // A step with no recorded result was skipped, not failed: it
+        // contributed nothing by design (an `on-failure` branch that was never
+        // taken), so it is not counted here.
+        const failedUpstream = this.collectUpstreamSteps(step.id, workflow)
+          .filter((s) => results.get(s.id)?.success === false)
+          .map((s) => s.id);
+        if (failedUpstream.length > 0) {
+          const incomplete = new SyncVaultError(
+            `Refusing to write a backup: ${failedUpstream.length} step(s) feeding it failed (${failedUpstream.join(', ')}). A backup that is missing a whole source is not a backup — fix the failing step and start the run again.`,
+            'BACKUP_INCOMPLETE_SOURCES',
+            { failedSteps: failedUpstream },
+          );
+          throw incomplete;
+        }
+
+        const destDir = cfgStr(cfg['destDir']);
+        const nameTemplate = cfgStr(cfg['nameTemplate']);
+        if (!destDir || !nameTemplate) {
+          throw new SyncVaultError(
+            'backup step needs destDir and nameTemplate',
+            'BACKUP_CONFIG_INCOMPLETE',
+          );
+        }
+        // Defence in depth. `WorkflowStepSchema` already rejects a template
+        // that cannot expand to a legal filename, but the executor also runs
+        // rows that were written to the DB by some other path; a bad template
+        // must fail here rather than produce a surprising artifact name.
+        assertValidNameTemplate(nameTemplate);
+        const safeDest = await this.safeDestDir(destDir);
+        const safeInputs = await this.safeAllYielding(inputPaths);
+        const sourceRoots = this.resolveSourceRoots(step, workflow).map((r) => this.safe(r));
+        const packed = cfg['packed'] !== false;
+        // Narrowed, not cast. The Zod enum already rejects anything else on
+        // the way in, but `pack` accepts `tar.bz2` and the two step types sit
+        // next to each other in the UI — a config carrying that value must
+        // fail here rather than have `createBackup` label a brotli archive
+        // `.tar.gz`. Nothing about a mislabelled artifact is recoverable
+        // later, so it is refused up front.
+        const rawFormat = cfg['format'] === undefined ? '7z' : cfg['format'];
+        if (!isBackupFormat(rawFormat)) {
+          throw new SyncVaultError(
+            `Unsupported backup format: ${JSON.stringify(rawFormat)}`,
+            'PACK_FORMAT_UNSUPPORTED',
+            { format: rawFormat },
+          );
+        }
+        const format = rawFormat;
+
+        await sweepOrphanTempArtifacts(safeDest, nameTemplatePrefix(nameTemplate));
+
+        this.emitStepLog(
+          runId,
+          step.id,
+          `Creating ${packed ? format : 'unpacked'} backup of ${safeInputs.length} file(s)`,
+        );
+
+        // Every tolerated per-file failure, kept so the empty-artifact case
+        // below can tell "there was nothing here" from "there was plenty here
+        // and none of it could be read".
+        const fileErrors: string[] = [];
+        /**
+         * M2/L7: files whose name inside the artifact is not their name on
+         * disk. Bounded the same way `fileErrors` is — one summary line, not
+         * one line per file — because a source tree with a systematic naming
+         * problem would otherwise write an unbounded number of lines into a
+         * log that rotates by day and not by size.
+         */
+        const renamedEntries: string[] = [];
+        /** Coalescing clock for the `step:progress` stream — see `onFile`. */
+        let lastProgressAt = 0;
+
+        let result: BackupArtifactResult;
+        try {
+          result = await createBackup(
+            safeInputs,
+            { destDir: safeDest, nameTemplate, packed, format, sourceRoots, now: new Date() },
+            {
+              onFileError: (file, err) => {
+                // Per-file errors must not abort the whole job.
+                fileErrors.push(`${file}: ${String(err)}`);
+                // `info`, deliberately: this fires once per failing file, and
+                // the service persists warn/error step logs to the daily log
+                // file. A source with a permissions regression would otherwise
+                // write one unbounded line per file into a log that rotates by
+                // day and not by size. The detail stays in the live stream,
+                // where a watching user sees every path; the ONE warn summary
+                // emitted after the backup is what reaches disk.
+                this.emitStepLog(runId, step.id, `Skipped ${file}: ${String(err)}`);
+                return true;
+              },
+              existsInLedger: (p) => Boolean(this.backupArtifacts?.findByPath(p)),
+              // M2/L7. A zip-slip-shaped filename (`..\..\evil.exe` is ONE
+              // legal component on Linux) is folded into a single safe name,
+              // and two files that would share one name inside the artifact
+              // get a `_2` suffix instead of one silently overwriting the
+              // other. The file IS in the backup either way — which is why
+              // this is a rename notice and not a per-file error — but a user
+              // restoring it has to be able to find it.
+              onEntryRenamed: (file, entryName, reason) => {
+                renamedEntries.push(`${file} -> ${entryName} (${reason})`);
+              },
+              // W2-11: the per-file progress hook. `step:progress` was
+              // declared on this emitter, forwarded by the service and
+              // handled by the renderer's `useWorkflowProgress` — and emitted
+              // by nothing, so a Sicherung showed a running card with a frozen
+              // 0/0 for however long the backup took. This is the only step
+              // type that can report per-file progress at all.
+              onFile: (file, index, total) => {
+                if (!runId) return;
+                const now = Date.now();
+                // Coalesced: a 100 000-file backup must not put 100 000
+                // messages on the WebSocket. The LAST file always reports, so
+                // the bar always reaches its total.
+                if (now - lastProgressAt < BACKUP_PROGRESS_INTERVAL_MS && index + 1 < total) {
+                  return;
+                }
+                lastProgressAt = now;
+                this.emit('step:progress', {
+                  runId,
+                  stepId: step.id,
+                  filesCopied: index + 1,
+                  filesTotal: total,
+                  currentFile: file,
+                } satisfies StepProgressEvent);
+              },
+              // CRITICAL 3: without this every `throwIfAborted` in backup.ts
+              // was dead code in production — `BackupAbortedError` could only
+              // ever be raised by a unit test, and a cancelled Sicherung ran
+              // its whole plan to completion.
+              ...(signal === undefined ? {} : { signal }),
+            },
+          );
+        } catch (err) {
+          // "There was nothing to back up" is a finding about the SOURCE, not
+          // a malfunction of the tool. Failing the step for it would put a red
+          // run in front of a user whose only problem is an empty folder or a
+          // filter that matched nothing — and a red run they learn to ignore
+          // is worse than one they never see. It stays visible where it
+          // belongs: a warning in the run log, and — because no ledger row is
+          // written — no new entry in the list of backups the user can restore
+          // from. The "last backup" date does not advance, so nothing here can
+          // be mistaken for a backup that exists.
+          if (err instanceof BackupEmptyError) {
+            // `createBackup` raises one error for two very different
+            // situations, because it only knows that nothing reached the
+            // artifact. Splitting them here is the difference between correct
+            // advice and dangerously wrong advice: a source folder that lost
+            // its permissions would otherwise go GREEN every night, telling
+            // its owner to "check the filters" while no backup existed.
+            if (fileErrors.length > 0) {
+              const shown = fileErrors.slice(0, 3).join('; ');
+              const more = fileErrors.length > 3 ? ` (and ${fileErrors.length - 3} more)` : '';
+              const unreadable = new SyncVaultError(
+                `Found ${fileErrors.length} file(s) but none of them could be read — nothing was backed up. ${shown}${more}`,
+                'BACKUP_ALL_FILES_UNREADABLE',
+                { destDir: safeDest, failed: fileErrors.length },
+              );
+              // D18: the code carries the translated explanation to the live
+              // log. Emitted by `executeStep`'s single catch, along with every
+              // other coded failure.
+              throw unreadable;
+            }
+            this.emitStepLog(
+              runId,
+              step.id,
+              'Found no files to back up — nothing was written and no backup was recorded. Check the source folder and the filters.',
+              'warn',
+            );
+            return [];
+          }
+          throw err;
+        }
+
+        // O(1) evidence that files were skipped, for an unattended run whose
+        // live log nobody was watching. Sampled rather than complete: the full
+        // list is in the `info` lines above, and this one has to stay a single
+        // bounded line whether three files failed or thirty thousand.
+        if (fileErrors.length > 0) {
+          const sample = fileErrors.slice(0, 3).join('; ');
+          const more = fileErrors.length > 3 ? ` (and ${fileErrors.length - 3} more)` : '';
+          this.emitStepLog(
+            runId,
+            step.id,
+            `${fileErrors.length} file(s) were skipped because they could not be read: ${sample}${more}`,
+            'warn',
+          );
+        }
+
+        if (renamedEntries.length > 0) {
+          const sample = renamedEntries.slice(0, 3).join('; ');
+          const more = renamedEntries.length > 3 ? ` (and ${renamedEntries.length - 3} more)` : '';
+          this.emitStepLog(
+            runId,
+            step.id,
+            `${renamedEntries.length} file(s) were stored under a different name inside the backup: ${sample}${more}`,
+            'warn',
+          );
+        }
+
+        if (this.backupArtifacts) {
+          try {
+            this.backupArtifacts.insert({
+              id: `ba-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              workflowId: workflow.id,
+              runId,
+              path: result.path,
+              kind: result.kind,
+              namePrefix: result.namePrefix,
+              destDir: safeDest,
+              size: result.size,
+              createdAt: Date.now(),
+            });
+          } catch (err) {
+            // `insert` is a bare better-sqlite3 `.run()`: a locked database, a
+            // full disk or a corrupt file throws a plain Error. Unhandled, it
+            // left the step's retry loop to write up to FOUR complete archives
+            // — each attempt saw the previous one on disk and took the next
+            // free `_2`, `_3`, … name — none of them recorded, so invisible to
+            // retention and to the history list forever, while the user was
+            // told the backup had failed.
+            //
+            // Fails LOUDLY and exactly once instead. The artifact on disk is
+            // real and valid, but SyncVault's bookkeeping for it is not: it
+            // will never be counted, pruned or listed. That is a broken tool,
+            // and a broken backup tool has to say so.
+            const ledgerFailed = new SyncVaultError(
+              `The backup was written to ${result.path} but could not be recorded in the backup list (${String(err)}). It will not appear in the history and retention can neither count nor remove it.`,
+              'BACKUP_LEDGER_WRITE_FAILED',
+              { path: result.path },
+            );
+            throw ledgerFailed;
+          }
+        } else {
+          // The mirror of the retention branch's warning. Without a ledger the
+          // artifact is real but invisible to the tool: retention will never
+          // count it and never remove it, so it accumulates forever.
+          this.emitStepLog(
+            runId,
+            step.id,
+            `No backup ledger available — the backup was created but is not recorded, so retention can neither count nor remove it: ${result.path}`,
+            'warn',
+          );
+        }
+
+        this.emitStepLog(runId, step.id, `Created backup: ${result.path}`);
+        return [result.path];
+      }
+
+      case 'retention': {
+        // L3: `typeof NaN === 'number'`, so the narrowing alone is not a
+        // bound. `planRetention` guards this too — both, deliberately, since
+        // this is the delete path and each is the other's backstop.
+        const rawKeepCount = cfg['keepCount'];
+        const keepCount =
+          typeof rawKeepCount === 'number' && Number.isFinite(rawKeepCount) ? rawKeepCount : 0;
+        if (keepCount <= 0) {
+          this.emitStepLog(runId, step.id, 'Retention disabled (keep all)');
+          return inputPaths;
+        }
+        if (!this.backupArtifacts) {
+          this.emitStepLog(
+            runId,
+            step.id,
+            'Retention skipped: no backup ledger available — refusing to delete without bookkeeping',
+            'warn',
+          );
+          return inputPaths;
+        }
+
+        // Scope. `keepCount` is a budget for ONE destination, so a retention
+        // step that names a destDir considers only the rows recorded against
+        // it. Without this, a workflow with two backup steps writing to two
+        // folders shares one budget: destination B producing a newer artifact
+        // would delete one out of destination A. The pipeline editor lets a
+        // user build exactly that shape.
+        //
+        // This narrows which rows are CONSIDERED. It never widens what may be
+        // deleted — every per-artifact guard below still anchors on the row's
+        // own recorded destDir, so editing this field can never authorise
+        // deleting an artifact that lives somewhere else. With no destDir
+        // configured the scope stays workflow-wide, as before.
+        const configuredDestDir = cfgStr(cfg['destDir']);
+        // Canonical, and compared the way `isInsideDestDir` compares: two
+        // spellings of one folder (a trailing separator, a case difference on
+        // Windows) must not split one destination into two budgets.
+        let scopeDir: string | null = null;
+        if (configuredDestDir !== '') {
+          try {
+            scopeDir = this.safe(configuredDestDir);
+          } catch (err) {
+            // `resolveSafePath` THROWS, and production always passes a real
+            // allowlist. Letting it escape would fail the retention step —
+            // and with it a run whose backup succeeded — over a stale or
+            // mistyped folder. Behave like every other guard in this branch:
+            // say what was refused, and do nothing.
+            this.emitStepLog(
+              runId,
+              step.id,
+              `Retention skipped: destination "${configuredDestDir}" is not an allowed path (${String(err)})`,
+              'warn',
+            );
+            return inputPaths;
+          }
+        }
+        const allRows = this.backupArtifacts.listByWorkflow(workflow.id);
+        const rows =
+          scopeDir === null
+            ? allRows
+            : allRows.filter((row) => {
+                try {
+                  return path.relative(scopeDir, this.safe(row.destDir)) === '';
+                } catch {
+                  // A row whose recorded destDir no longer passes the path
+                  // policy is left out of scope — i.e. never deleted.
+                  return false;
+                }
+              });
+        if (scopeDir !== null && rows.length !== allRows.length) {
+          this.emitStepLog(
+            runId,
+            step.id,
+            `Retention scope ${scopeDir}: ${rows.length} of ${allRows.length} recorded backup(s)`,
+          );
+        }
+        // Audit A-1: capture the CANONICAL path at the point it is validated
+        // and use that value for every downstream fs op. Re-deriving the path
+        // from the raw ledger string at deletion time would leave a window in
+        // which a symlink planted between the guard and the `rm` redirects the
+        // deletion somewhere else.
+        const canonicalPaths = new Map<string, string>();
+        const decisions = planRetention(
+          rows,
+          keepCount,
+          {
+            isInsideDestDir: (artifactPath, destDir) => {
+              try {
+                const canonicalDir = this.safe(destDir);
+                const canonicalPath = this.safe(artifactPath);
+                const rel = path.relative(canonicalDir, canonicalPath);
+                const inside = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+                if (inside) canonicalPaths.set(artifactPath, canonicalPath);
+                return inside;
+              } catch {
+                return false;
+              }
+            },
+            probeOnDisk: (artifactPath, kind) => {
+              const canonical = canonicalPaths.get(artifactPath);
+              // Unreachable in practice — `planRetention` only reaches this
+              // guard after `isInsideDestDir` returned true — but a missing
+              // canonical value must never fall back to the raw path, and
+              // must not be read as "the artifact is gone" either.
+              if (canonical === undefined) return 'unverifiable';
+              try {
+                const stat = statSync(canonical);
+                // Something of the wrong kind at the recorded path means the
+                // artifact itself is gone: the check RAN and answered.
+                return (kind === 'directory' ? stat.isDirectory() : stat.isFile())
+                  ? 'present'
+                  : 'missing';
+              } catch (err) {
+                // Only a definite answer drops the ledger row. Everything else
+                // — EACCES, EBUSY, EPERM, an SMB share re-authenticating, an
+                // AV scanner holding the handle for a moment — is the check
+                // failing, not the backup being gone, and a dropped row is
+                // permanent: the artifact would never again be listed,
+                // counted or pruned.
+                const code = errnoCode(err);
+                if (code === 'ENOENT' || code === 'ENOTDIR') return 'missing';
+                this.emitStepLog(
+                  runId,
+                  step.id,
+                  `Could not check ${artifactPath} (${code}) — keeping both the backup and its entry, and counting it as present.`,
+                  'warn',
+                );
+                return 'unverifiable';
+              }
+            },
+          },
+          // IMPORTANT 7: the artifact this run just wrote is exempt from this
+          // run's own prune, whatever the clock says.
+          { currentRunId: runId },
+        );
+
+        for (const decision of decisions) {
+          if (decision.action === 'keep') continue;
+          if (decision.action === 'skip-guard') {
+            this.emitStepLog(
+              runId,
+              step.id,
+              `Retention refused ${decision.artifact.path}: ${decision.reason ?? 'guard'}`,
+              'warn',
+            );
+            continue;
+          }
+          if (decision.action === 'skip-missing') {
+            this.backupArtifacts.deleteById(decision.artifact.id);
+            this.emitStepLog(
+              runId,
+              step.id,
+              `Backup already gone, dropped its ledger entry: ${decision.artifact.path}`,
+              'warn',
+            );
+            continue;
+          }
+          const canonicalPath = canonicalPaths.get(decision.artifact.path);
+          if (canonicalPath === undefined) {
+            // Cannot happen for a `delete` decision, which is exactly why it
+            // must refuse rather than reach for the unvalidated path.
+            this.emitStepLog(
+              runId,
+              step.id,
+              `Retention refused ${decision.artifact.path}: no validated path was captured for it`,
+              'warn',
+            );
+            continue;
+          }
+          try {
+            // L1. `probeOnDisk` stat-ed this path while the plan was being
+            // built; the whole plan is then walked before the first removal,
+            // so a PARENT component swapped for a junction in between would
+            // redirect the `rm`. Re-prove the canonical path resolves to
+            // itself immediately before acting on it. This narrows the window
+            // to two adjacent calls — no API can close it, since nothing
+            // removes a path atomically with respect to its own ancestors.
+            assertPathUnchanged(canonicalPath, (p) => this.safe(p));
+            await fs.rm(canonicalPath, {
+              recursive: decision.artifact.kind === 'directory',
+              force: false,
+            });
+            // Ledger row falls only after the deletion actually succeeded.
+            this.backupArtifacts.deleteById(decision.artifact.id);
+            this.emitStepLog(runId, step.id, `Removed old backup: ${decision.artifact.path}`);
+          } catch (err) {
+            // Never fail the step: the backup itself succeeded, and reporting
+            // a good backup as a failed run would be worse than a warning.
+            // The row survives, so the next run tries the deletion again.
+            this.emitStepLog(
+              runId,
+              step.id,
+              `Could not remove ${decision.artifact.path}: ${String(err)}`,
+              'error',
+            );
+          }
+        }
+        return inputPaths;
+      }
+
       case 'filter': {
         this.emitStepLog(runId, step.id, `Filtering ${inputPaths.length} file(s)`);
         let filtered = [...inputPaths];
+
+        // R40 / W2-7: patterns match the path RELATIVE TO THE SOURCE ROOT, not
+        // the bare basename. `exclude: node_modules` used to exclude a FILE
+        // called `node_modules` and nothing else — the folder's contents sailed
+        // straight through, which is worse than not filtering at all because it
+        // looks like it worked. The legacy job editor's own placeholder text is
+        // "z. B. node_modules, .git", so that is exactly what users type.
+        //
+        // Roots come from the same transitive walk `backup` uses, so a filter
+        // anywhere downstream of its sources still knows what the paths are
+        // relative to. A file under none of them falls back to its basename —
+        // the old behaviour, for the case where there is nothing better.
+        const matchRoots = this.resolveSourceRoots(step, workflow).map((r) => path.resolve(r));
+        const relativeForMatch = new Map<string, string>();
+        for (const p of filtered) relativeForMatch.set(p, relativeToRoot(p, matchRoots));
+        const matchesAny = (p: string, patterns: string[]): boolean =>
+          patternsMatchPath(relativeForMatch.get(p) ?? path.basename(p), patterns);
 
         // Include patterns (comma-separated globs)
         const includeRaw = cfgStr(cfg['include']);
@@ -476,10 +1457,7 @@ export class WorkflowExecutor extends EventEmitter {
             .map((s) => s.trim())
             .filter(Boolean);
           if (patterns.length > 0) {
-            filtered = filtered.filter((p) => {
-              const basename = path.basename(p);
-              return patterns.some((pat) => minimatch(basename, pat, { nocase: true }));
-            });
+            filtered = filtered.filter((p) => matchesAny(p, patterns));
           }
         }
 
@@ -491,10 +1469,7 @@ export class WorkflowExecutor extends EventEmitter {
             .map((s) => s.trim())
             .filter(Boolean);
           if (patterns.length > 0) {
-            filtered = filtered.filter((p) => {
-              const basename = path.basename(p);
-              return !patterns.some((pat) => minimatch(basename, pat, { nocase: true }));
-            });
+            filtered = filtered.filter((p) => !matchesAny(p, patterns));
           }
         }
 
@@ -552,8 +1527,8 @@ export class WorkflowExecutor extends EventEmitter {
         // SEC-C2: validate destination path and all input paths — matches the
         // copy/move/pack branches so a standalone `destination` step cannot be
         // used to bypass the allowlist.
-        const safeDest = this.safe(destPath);
-        const safeInputs = this.safeAll(inputPaths);
+        const safeDest = await this.safeDestDir(destPath);
+        const safeInputs = await this.safeAllYielding(inputPaths);
         this.emitStepLog(
           runId,
           step.id,
@@ -587,6 +1562,107 @@ export class WorkflowExecutor extends EventEmitter {
 /** Safely extract a string from an unknown config value. */
 function cfgStr(val: unknown): string {
   return typeof val === 'string' ? val : typeof val === 'number' ? String(val) : '';
+}
+
+/**
+ * Fail loudly when a source folder is not there, is not a folder, or cannot be
+ * listed — as distinct from a folder that is genuinely empty.
+ *
+ * The distinction is the whole point: "empty" is a finding about the user's
+ * data and the backup step treats it as a successful no-op; "gone" and
+ * "unreadable" are findings about the MACHINE and must fail the run. Without
+ * this, an unplugged external drive produced a green nightly backup job that
+ * had not backed anything up since the day it was unplugged.
+ *
+ * Deliberately retryable (absent from NON_RETRYABLE_ERROR_CODES): a share that
+ * dropped or a drive that went to sleep is exactly the transient case the
+ * retry loop exists for.
+ */
+async function assertDirectoryListable(dir: string): Promise<void> {
+  let stats;
+  try {
+    stats = await fs.stat(dir);
+  } catch (err) {
+    const code = errnoCode(err);
+    throw new SyncVaultError(
+      `Source folder is not available: "${dir}" (${code}). Check that the drive ` +
+        'is connected and the folder still exists — nothing was backed up.',
+      code === 'ENOENT' ? 'SOURCE_NOT_FOUND' : 'SOURCE_UNREADABLE',
+      { path: dir, cause: code },
+    );
+  }
+  if (!stats.isDirectory()) {
+    throw new SyncVaultError(
+      `Source is not a folder: "${dir}". Pick a folder as the source — nothing was backed up.`,
+      'SOURCE_NOT_A_DIRECTORY',
+      { path: dir },
+    );
+  }
+  try {
+    // Top level only. The recursive walk below is still best-effort per
+    // subfolder; what must never pass silently is the ROOT being unlistable,
+    // because that is the case that yields zero files for the whole job.
+    await fs.readdir(dir);
+  } catch (err) {
+    const code = errnoCode(err);
+    throw new SyncVaultError(
+      `Source folder cannot be read: "${dir}" (${code}). Check the folder's ` +
+        'access permissions — nothing was backed up.',
+      'SOURCE_UNREADABLE',
+      { path: dir, cause: code },
+    );
+  }
+}
+
+/**
+ * `file`'s path relative to the deepest source root that contains it, in
+ * forward-slash form. Falls back to the basename when no root contains it.
+ *
+ * Deepest wins for the same reason `groupFilesByRoot` picks the longest
+ * matching root: with `/data` and `/data/sub` both configured, a file under
+ * `sub` belongs to `sub`.
+ */
+function relativeToRoot(file: string, roots: string[]): string {
+  const resolved = path.resolve(file);
+  let best: string | null = null;
+  for (const root of roots) {
+    const rel = path.relative(root, resolved);
+    if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+    if (best === null || root.length > best.length) best = root;
+  }
+  if (best === null) return path.basename(resolved);
+  return path.relative(best, resolved).split(path.sep).join('/');
+}
+
+/**
+ * True when any pattern matches `relPath` OR one of its ancestor directories.
+ *
+ * The ancestor rule is what makes a pattern that names a FOLDER cover
+ * everything inside it: `node_modules` matches `node_modules` and therefore
+ * `node_modules/lib/x.js`, `build/*` matches `build/out/app.js`. Without it a
+ * user typing the folder name — which is what the editor's placeholder tells
+ * them to type — filters nothing at all.
+ *
+ * `matchBase` keeps bare `*.tmp` working against a nested path; `dot` lets a
+ * pattern address hidden files (the separate `includeHidden` toggle still has
+ * the last word); `nocase` matches the primary target platform.
+ */
+function patternsMatchPath(relPath: string, patterns: string[]): boolean {
+  const segments = relPath.split('/');
+  const candidates = [relPath];
+  for (let i = segments.length - 1; i > 0; i--) candidates.push(segments.slice(0, i).join('/'));
+  return patterns.some((pattern) =>
+    candidates.some((candidate) =>
+      minimatch(candidate, pattern, { dot: true, matchBase: true, nocase: true }),
+    ),
+  );
+}
+
+/** The errno string of a Node fs rejection, or `unknown` for anything else. */
+function errnoCode(err: unknown): string {
+  return err instanceof Error && 'code' in err && typeof err.code === 'string'
+    ? err.code
+    : 'unknown';
 }
 
 async function scanDirectory(dir: string): Promise<string[]> {

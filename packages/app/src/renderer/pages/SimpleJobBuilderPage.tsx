@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 // The default "create a job" experience. Flow:
 //   1. Template picker — pick a common job shape (copy on change, schedule,
-//      two-way sync, mirror, zip backup) or start blank.
+//      two-way sync, mirror, Sicherung/backup) or start blank.
 //   2. Sentence-style form — WENN <folders> change, DANN <mode> them into
 //      <folder>, WANN <conditions>. Every mode/condition carries an inline
 //      explanation so terms like "spiegeln"/"abgleichen" are self-evident.
@@ -14,15 +14,18 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ConflictStrategy } from '@syncvault/core';
-import type { Job } from '@syncvault/core';
+import type { Job, Workflow } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { SchedulePicker } from '../components/SchedulePicker.js';
+import { BackupHistoryList, type BackupHistoryApi } from '../components/BackupHistoryList.js';
 import {
   applyTemplate,
   buildJobPayload,
   jobToSimpleForm,
+  previewBackupPath,
   validateSimpleForm,
+  workflowToSimpleForm,
   SIMPLE_TEMPLATES,
   type SimpleJobForm,
   type SimpleMode,
@@ -39,18 +42,18 @@ async function pickFolder(): Promise<string | null> {
   }
 }
 
-const MODES: SimpleMode[] = ['copy', 'mirror', 'two-way', 'zip'];
+const MODES: SimpleMode[] = ['copy', 'mirror', 'two-way', 'backup'];
 const MODE_LABEL: Record<SimpleMode, string> = {
   copy: 'simpleJob.modeCopy',
   mirror: 'simpleJob.modeMirror',
   'two-way': 'simpleJob.modeTwoWay',
-  zip: 'simpleJob.modeZip',
+  backup: 'simpleJob.modeBackup',
 };
 const MODE_HINT: Record<SimpleMode, string> = {
   copy: 'simpleJob.modeCopyHint',
   mirror: 'simpleJob.modeMirrorHint',
   'two-way': 'simpleJob.modeTwoWayHint',
-  zip: 'simpleJob.modeZipHint',
+  backup: 'simpleJob.modeBackupHint',
 };
 
 const EVENT_KEYS: Array<keyof TriggerEvents> = ['changed', 'added', 'deleted'];
@@ -60,12 +63,45 @@ const EVENT_LABEL: Record<keyof TriggerEvents, string> = {
   deleted: 'simpleJob.eventDeleted',
 };
 
+/**
+ * One select, four entries, mapping to the two config fields `packed` and
+ * `format`. The user makes ONE decision — "how should this be stored?" —
+ * instead of a checkbox plus a dropdown that can contradict each other.
+ */
+const FORMAT_CHOICES: ReadonlyArray<{
+  value: string;
+  labelKey: string;
+  packed: boolean;
+  format: SimpleJobForm['packFormat'];
+}> = [
+  { value: '7z', labelKey: 'simpleJob.format7z', packed: true, format: '7z' },
+  { value: 'zip', labelKey: 'simpleJob.formatZip', packed: true, format: 'zip' },
+  { value: 'targz', labelKey: 'simpleJob.formatTarGz', packed: true, format: 'tar.gz' },
+  { value: 'unpacked', labelKey: 'simpleJob.formatUnpacked', packed: false, format: '7z' },
+];
+
+const KNOWN_FORMAT_VALUES = new Set(FORMAT_CHOICES.map((c) => c.value));
+
+/**
+ * The <select> value for the current packed/format combination — used both
+ * to drive the control and to detect a stored value the four choices above
+ * cannot represent (carried item (c): a legacy `tar.bz2` job read back via
+ * `workflowToSimpleForm`'s `pack`-step fallback). `packFormat` is typed as
+ * the three current members, but a value read back from a legacy workflow
+ * can hold a string outside that union at runtime — this still has to
+ * render sensibly rather than silently matching the wrong option.
+ */
+function formatSelectValue(f: Pick<SimpleJobForm, 'packed' | 'packFormat'>): string {
+  return f.packed ? f.packFormat.replace('.', '') : 'unpacked';
+}
+
 export function SimpleJobBuilderPage(): React.JSX.Element {
   const { t } = useTranslation();
   const api = useServiceApi();
   const { navigate, params } = useNavigation();
   const jobId = params['jobId'];
-  const isEditing = Boolean(jobId);
+  const workflowId = params['workflowId'];
+  const isEditing = Boolean(jobId) || Boolean(workflowId);
 
   const [step, setStep] = useState<'template' | 'form'>(isEditing ? 'form' : 'template');
   const [form, setForm] = useState<SimpleJobForm>(() => applyTemplate('custom'));
@@ -75,21 +111,74 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   const [isDirty, setIsDirty] = useState(false);
   const [isLoading, setIsLoading] = useState(isEditing);
   const [legacy, setLegacy] = useState(false);
+  // STABILITY (fix round 3): true once — and only once — the entity we are
+  // editing has actually been fetched AND successfully mapped into `form`,
+  // i.e. the user has genuinely seen it on screen. `false` from the start
+  // when editing; a fetch/network failure must never flip it to `true`.
+  // `handleSave` refuses to run at all while this is `false` and we are
+  // editing — the single gate that stops a failed load from ever reaching
+  // the create-then-delete cross-kind cleanup below. Starts `true` only for
+  // a brand new job, where there is nothing to lose in the first place.
+  const [loadedOk, setLoadedOk] = useState(!isEditing);
+  // True when fetching the existing job/workflow failed (network error,
+  // 404, or a response `workflowToSimpleForm`/`jobToSimpleForm` couldn't
+  // even parse). Renders a dedicated error state instead of the form — a
+  // failed load must never silently present what looks like an empty new
+  // job, because saving that would create a fresh entity and (see
+  // `loadedOk` above) is refused from deleting anything to compensate.
+  const [loadError, setLoadError] = useState(false);
+  // Component-only state, never persisted: once the user edits the name
+  // template themselves, the job-name → template auto-fill effect below
+  // must stop overwriting it. Starts `true` when editing an existing job so
+  // the same effect can't clobber a template already loaded from storage
+  // before the user has touched anything.
+  const [templateTouched, setTemplateTouched] = useState(isEditing);
 
-  // -- Load existing job for editing ----------------------------------------
+  // -- Load existing job/workflow for editing --------------------------------
+  // A Sicherung is always saved as a Workflow (buildJobPayload's mode==='backup'
+  // branch), so `workflowId` — not just `jobId` — must be able to load back
+  // into this same form. `workflowToSimpleForm` returning null means the
+  // stored workflow's shape genuinely can't be represented here (a
+  // multi-node pipeline, say) — that's the `legacy` hand-off to the advanced
+  // editor, the same mechanism `jobToSimpleForm` already uses for a Job this
+  // form can't represent (e.g. a non-local adapter).
   useEffect(() => {
-    if (!jobId) return;
+    if (!jobId && !workflowId) return;
     let cancelled = false;
-    api
-      .fetchJob(jobId)
-      .then((job: Job) => {
+    // Re-running for a different id (params changed under an already-
+    // mounted page) must not leave the PREVIOUS id's success/failure
+    // sitting on the NEW id — `loadedOk` in particular gates a delete by
+    // this id below, so it has to describe this fetch, not the last one.
+    setLoadedOk(false);
+    setLoadError(false);
+    // The `workflowId` branch is only ever reached when `jobId` is falsy and
+    // the guard above already required one of the two to be set — so
+    // `workflowId` is real here without needing a cast, just a second
+    // (structurally dead, but type-narrowing) fallback.
+    const loaded: Promise<SimpleJobForm | null> = jobId
+      ? api.fetchJob(jobId).then((job: Job) => jobToSimpleForm(job))
+      : workflowId
+        ? api.fetchWorkflow(workflowId).then((wf: Workflow) => workflowToSimpleForm(wf))
+        : Promise.resolve(null);
+    loaded
+      .then((f) => {
         if (cancelled) return;
-        const f = jobToSimpleForm(job);
-        if (f) setForm(f.sources.length > 0 ? f : { ...f, sources: [''] });
-        else setLegacy(true);
+        if (f) {
+          setForm(f.sources.length > 0 ? f : { ...f, sources: [''] });
+          // Only now — the fetch succeeded AND the result rendered into
+          // `form` — is it true that the user has actually seen this
+          // entity. `handleSave`'s cross-kind cleanup depends on this.
+          setLoadedOk(true);
+        } else {
+          setLegacy(true);
+        }
       })
       .catch(() => {
-        /* job not found / service down — keep empty form */
+        // Job/workflow not found, or the service is down: `loadedOk` stays
+        // `false` (its initial value) and `form` stays whatever it was
+        // (the untouched default) — the `loadError` render branch below
+        // hides that default form instead of presenting it as editable.
+        if (!cancelled) setLoadError(true);
       })
       .finally(() => {
         if (!cancelled) setIsLoading(false);
@@ -97,7 +186,16 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     return (): void => {
       cancelled = true;
     };
-  }, [jobId, api]);
+  }, [jobId, workflowId, api]);
+
+  // -- Sicherung: pre-fill the name template from the job name -------------
+  // Runs until the user edits the template themselves (`templateTouched`),
+  // so a rename never clobbers a template they already customised.
+  useEffect(() => {
+    if (form.mode !== 'backup' || templateTouched) return;
+    const base = form.name.trim();
+    setForm((f) => ({ ...f, nameTemplate: base ? `${base}_%YYYY%MM%DD` : '' }));
+  }, [form.name, form.mode, templateTouched]);
 
   // -- Template selection ---------------------------------------------------
   const selectTemplate = useCallback((id: string) => {
@@ -143,15 +241,40 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     setErrors(validation);
     if (Object.keys(validation).length > 0) return;
 
+    // STABILITY (fix round 3): defense-in-depth, on top of the `loadError`
+    // render branch already hiding the Save button in this state — never
+    // let a save proceed while editing an entity this session hasn't
+    // confirmed it actually fetched. Without this, the cross-kind cleanup
+    // below could delete a job/workflow that was never loaded, never shown,
+    // and never confirmed by the user — see the `loadedOk` doc comment.
+    if (isEditing && !loadedOk) {
+      setSaveError('simpleJob.error.save');
+      return;
+    }
+
     setIsSaving(true);
     setSaveError(null);
     try {
       const result = buildJobPayload(form);
+      // Same entity kind as what we loaded → a straight update, never a
+      // second create. Different kind (the mode/source-count change moved
+      // the job across the Job/Workflow line while editing) → create the
+      // new entity first, then remove the stale one — never the reverse
+      // order, so a failed create never loses the original.
       if (result.kind === 'job') {
-        if (isEditing && jobId) await api.updateJob(jobId, result.payload);
-        else await api.createJob(result.payload);
+        if (jobId) {
+          await api.updateJob(jobId, result.payload);
+        } else {
+          await api.createJob(result.payload);
+          if (workflowId) await api.deleteWorkflow(workflowId);
+        }
       } else {
-        await api.createWorkflow(result.payload);
+        if (workflowId) {
+          await api.updateWorkflow(workflowId, result.payload);
+        } else {
+          await api.createWorkflow(result.payload);
+          if (jobId) await api.deleteJob(jobId);
+        }
       }
       navigate('jobs');
     } catch {
@@ -159,14 +282,19 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     } finally {
       setIsSaving(false);
     }
-  }, [form, isEditing, jobId, api, navigate]);
+  }, [form, jobId, workflowId, isEditing, loadedOk, api, navigate]);
 
   const handleCancel = useCallback(() => navigate('jobs'), [navigate]);
 
   const openAdvanced = useCallback(() => {
     if (isDirty && !window.confirm(t('simpleJob.advancedEditorConfirm'))) return;
-    navigate('job-editor', jobId ? { jobId, advanced: '1' } : { advanced: '1' });
-  }, [isDirty, t, navigate, jobId]);
+    // Carry whichever id we were editing along so the advanced editor opens
+    // showing this same job/workflow instead of a blank one.
+    const idParam: Record<string, string> = {};
+    if (jobId) idParam['jobId'] = jobId;
+    else if (workflowId) idParam['workflowId'] = workflowId;
+    navigate('job-editor', { ...idParam, advanced: '1' });
+  }, [isDirty, t, navigate, jobId, workflowId]);
 
   const browseSource = useCallback(
     async (idx: number) => {
@@ -188,7 +316,11 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
       .filter(Boolean);
 
   const title = isEditing ? t('simpleJob.titleEdit') : t('simpleJob.titleNew');
-  const isZip = form.mode === 'zip';
+  const isBackup = form.mode === 'backup';
+  const currentFormatValue = formatSelectValue(form);
+  // See formatSelectValue's doc comment: true only for a packed format none
+  // of the four current choices can represent.
+  const isLegacyFormat = form.packed && !KNOWN_FORMAT_VALUES.has(currentFormatValue);
 
   const conflictOptions = useMemo(
     () => [
@@ -197,6 +329,18 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
       { value: ConflictStrategy.Manual, label: t('simpleJob.conflictManual') },
     ],
     [t],
+  );
+
+  // `BackupHistoryList` takes its own narrow `api` shape (just `listBackups`)
+  // rather than the full `useServiceApi()` surface — memoized so its
+  // identity stays stable across renders and doesn't retrigger the list's
+  // fetch effect on every keystroke elsewhere in this form.
+  const backupHistoryApi = useMemo<BackupHistoryApi>(
+    () => ({
+      listBackups: (id: string): ReturnType<typeof api.fetchWorkflowBackups> =>
+        api.fetchWorkflowBackups(id),
+    }),
+    [api],
   );
 
   if (isLoading) {
@@ -223,6 +367,32 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
           </button>
           <button type="button" className="sv-btn sv-btn--primary" onClick={openAdvanced}>
             {t('simpleJob.openInAdvanced')}
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  // STABILITY (fix round 3): a failed fetch must never present the default
+  // blank form as if it were a fresh new job — that invites the user to
+  // fill it in and save, which would create a new entity while this page
+  // has no confirmed knowledge of the original to safely replace. Only a
+  // "try again" affordance (re-opening this job from the list) here, never
+  // a form.
+  if (loadError) {
+    return (
+      <section className="sv-page sv-simple-job" data-testid="simple-job-builder">
+        <h2 className="sv-page__title">{title}</h2>
+        <div
+          role="alert"
+          className="sv-status-message sv-status-message--error"
+          data-testid="simple-load-error"
+        >
+          <span aria-hidden="true">⚠</span> {t('simpleJob.loadError')}
+        </div>
+        <div className="sv-simple-job__footer">
+          <button type="button" className="sv-btn sv-btn--ghost" onClick={handleCancel}>
+            {t('simpleJob.cancel')}
           </button>
         </div>
       </section>
@@ -374,9 +544,9 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
             ))}
           </div>
 
-          {!isZip && <p className="sv-simple-job__hint">{t('simpleJob.sameStructure')}</p>}
+          {!isBackup && <p className="sv-simple-job__hint">{t('simpleJob.sameStructure')}</p>}
           <p className="sv-simple-job__intro">
-            {isZip ? t('simpleJob.zipDestIntro') : t('simpleJob.destIntro')}
+            {isBackup ? t('simpleJob.backupDestIntro') : t('simpleJob.destIntro')}
           </p>
           <div className="sv-simple-job__folder-row">
             <input
@@ -401,6 +571,151 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
             <p className="sv-error-text" role="alert">
               {t(errors.destination)}
             </p>
+          )}
+
+          {isBackup && (
+            <fieldset className="sv-simple-job__backup">
+              <legend className="sv-simple-job__backup-legend">
+                {t('simpleJob.backupSectionTitle')}
+              </legend>
+
+              <div className="sv-form-group">
+                <label htmlFor="backup-format" className="sv-label">
+                  {t('simpleJob.fieldFormat')}
+                </label>
+                <select
+                  id="backup-format"
+                  data-testid="simple-backup-format"
+                  className="sv-select"
+                  value={currentFormatValue}
+                  aria-describedby={
+                    isLegacyFormat
+                      ? 'backup-format-zip-hint backup-format-hint'
+                      : 'backup-format-zip-hint'
+                  }
+                  aria-invalid={Boolean(errors.packFormat)}
+                  onChange={(e) => {
+                    const choice = FORMAT_CHOICES.find((c) => c.value === e.target.value);
+                    if (choice) {
+                      patch('packed', choice.packed);
+                      patch('packFormat', choice.format);
+                    }
+                  }}
+                >
+                  {isLegacyFormat && (
+                    // Carried item (c): a stored format none of the four
+                    // current choices represent (e.g. a legacy `tar.bz2`
+                    // pack step) renders as its own disabled option instead
+                    // of silently falling back to whatever option happens
+                    // to render first — see NodeConfigFields.tsx's
+                    // `legacyOptions` for the pipeline editor's version of
+                    // the same fix.
+                    <option value={currentFormatValue} disabled>
+                      {form.packFormat} {t('pipeline.config.legacyOptionSuffix')}
+                    </option>
+                  )}
+                  {FORMAT_CHOICES.map((c) => (
+                    <option key={c.value} value={c.value}>
+                      {t(c.labelKey)}
+                    </option>
+                  ))}
+                </select>
+                {/* Always visible, not only once it fails: the ZIP writer
+                    assembles the whole archive in memory, so the limit is a
+                    property of the choice the user is making right now. */}
+                <p id="backup-format-zip-hint" className="sv-simple-job__hint">
+                  {t('simpleJob.formatZipLimitHint')}
+                </p>
+                {isLegacyFormat && (
+                  <p id="backup-format-hint" className="sv-simple-job__hint">
+                    {t('simpleJob.formatLegacyHint')}
+                  </p>
+                )}
+                {errors.packFormat && (
+                  <p className="sv-error-text" role="alert" data-testid="simple-error-packFormat">
+                    {t(errors.packFormat)}
+                  </p>
+                )}
+              </div>
+
+              <div className="sv-form-group">
+                <label htmlFor="backup-template" className="sv-label">
+                  {t('simpleJob.fieldNameTemplate')}
+                </label>
+                <input
+                  id="backup-template"
+                  data-testid="simple-name-template"
+                  type="text"
+                  className="sv-input"
+                  value={form.nameTemplate}
+                  placeholder="sicherung_%YYYY%MM%DD"
+                  aria-describedby="backup-template-hint"
+                  aria-invalid={Boolean(errors.nameTemplate)}
+                  onChange={(e) => {
+                    setTemplateTouched(true);
+                    patch('nameTemplate', e.target.value);
+                  }}
+                />
+                <p id="backup-template-hint" className="sv-simple-job__hint">
+                  {t('simpleJob.nameTemplateHint')}
+                </p>
+                {errors.nameTemplate && (
+                  <p className="sv-error-text" role="alert" data-testid="simple-error-nameTemplate">
+                    {t(errors.nameTemplate)}
+                  </p>
+                )}
+              </div>
+
+              <div className="sv-form-group">
+                <label htmlFor="backup-keep" className="sv-label">
+                  {t('simpleJob.fieldKeepCount')}
+                </label>
+                <input
+                  id="backup-keep"
+                  data-testid="simple-keep-count"
+                  type="number"
+                  className="sv-input sv-input--narrow"
+                  min={0}
+                  max={999}
+                  value={form.keepCount}
+                  aria-describedby="backup-keep-hint"
+                  aria-invalid={Boolean(errors.keepCount)}
+                  onChange={(e) => patch('keepCount', Number(e.target.value))}
+                />
+                <p id="backup-keep-hint" className="sv-simple-job__hint">
+                  {t('simpleJob.keepCountHint')}
+                </p>
+                {errors.keepCount && (
+                  <p className="sv-error-text" role="alert" data-testid="simple-error-keepCount">
+                    {t(errors.keepCount)}
+                  </p>
+                )}
+              </div>
+
+              <p className="sv-simple-job__preview" data-testid="backup-preview">
+                {form.destination.trim() ? (
+                  <>
+                    {t('simpleJob.previewNext', { path: previewBackupPath(form, new Date()) })}
+                    {form.keepCount > 0 &&
+                      ` · ${t('simpleJob.previewKeep', { count: form.keepCount })}`}
+                  </>
+                ) : (
+                  t('simpleJob.previewChooseDestination')
+                )}
+              </p>
+            </fieldset>
+          )}
+
+          {/* History: only meaningful for a Sicherung that has already been
+              saved (and can therefore already have produced artifacts) —
+              a brand-new, unsaved one has no workflowId and no history to
+              show yet. */}
+          {isBackup && workflowId && (
+            <BackupHistoryList
+              workflowId={workflowId}
+              keepCount={form.keepCount}
+              api={backupHistoryApi}
+            />
           )}
         </div>
       </div>
@@ -511,31 +826,43 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
               onChange={(e) => patch('exclude', csvToList(e.target.value))}
             />
           </div>
-          <label className="sv-checkbox-label">
-            <input
-              type="checkbox"
-              checked={form.includeHidden}
-              onChange={(e) => patch('includeHidden', e.target.checked)}
-            />
-            <span>{t('simpleJob.includeHidden')}</span>
-          </label>
-          <div className="sv-form-group">
-            <label htmlFor="simple-conflict" className="sv-label">
-              {t('simpleJob.conflict')}
-            </label>
-            <select
-              id="simple-conflict"
-              className="sv-select"
-              value={form.conflict}
-              onChange={(e) => patch('conflict', e.target.value as ConflictStrategy)}
-            >
-              {conflictOptions.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          {/* Both of these are meaningless for a Sicherung, and showing an
+              inert control is the same lie the discarded filters were.
+              — hidden files: a backup always contains them (see the
+                `includeHidden: true` in simple-job-mapping's backup branch),
+              — conflict strategy: a Sicherung writes a NEW dated artifact
+                every run and never overwrites (invariant 2), so there is no
+                conflict to have a strategy about. */}
+          {!isBackup && (
+            <>
+              <label className="sv-checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={form.includeHidden}
+                  onChange={(e) => patch('includeHidden', e.target.checked)}
+                />
+                <span>{t('simpleJob.includeHidden')}</span>
+              </label>
+              <div className="sv-form-group">
+                <label htmlFor="simple-conflict" className="sv-label">
+                  {t('simpleJob.conflict')}
+                </label>
+                <select
+                  id="simple-conflict"
+                  className="sv-select"
+                  value={form.conflict}
+                  onChange={(e) => patch('conflict', e.target.value as ConflictStrategy)}
+                >
+                  {conflictOptions.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </>
+          )}
+          {isBackup && <p className="sv-simple-job__hint">{t('simpleJob.backupFilterHint')}</p>}
         </div>
       </details>
 

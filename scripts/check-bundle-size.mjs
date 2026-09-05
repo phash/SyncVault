@@ -48,7 +48,21 @@ const BUDGETS = [
   // v0.8.0: 115 -> 116 — the SimpleJobBuilder page added ~0.83 KB gzip to the
   // main entry (115.83 KB). Eagerly bundled with the rest of the renderer;
   // a future React.lazy split could reclaim it.
+  // v0.8.1: the four non-default locales moved out of this chunk into their
+  // own lazy chunks (see the `locale (xx)` rows below), taking it from
+  // 135.38 -> 87.27 KB gzip. The budget deliberately stays at 116: the
+  // headroom is for feature code, not for locale data.
   { name: 'index (main entry)', pattern: /^index\.js$/, maxKbGzip: 116 },
+
+  // Lazy locale chunks — one per non-default language, loaded only when the
+  // user actually selects that language. German is NOT here: it is bundled
+  // into the main entry so the first paint is translated (i18n/index.ts).
+  // ~13 KB each at 933 keys; the budget leaves room for roughly 15% key
+  // growth before someone has to look at it.
+  { name: 'locale (en)', pattern: /^en\.js$/, maxKbGzip: 16 },
+  { name: 'locale (it)', pattern: /^it\.js$/, maxKbGzip: 16 },
+  { name: 'locale (fr)', pattern: /^fr\.js$/, maxKbGzip: 16 },
+  { name: 'locale (es)', pattern: /^es\.js$/, maxKbGzip: 16 },
 
   // React runtime — separate chunk via manualChunks
   { name: 'react runtime', pattern: /^react\.js$/, maxKbGzip: 65 },
@@ -170,7 +184,9 @@ for (const budget of BUDGETS) {
 const unmatched = assets.filter((a) => !matched.has(a.file));
 if (unmatched.length > 0) {
   console.log('');
-  console.log(`  \x1b[2m${'Unbudgeted asset'.padEnd(24)} ${'File'.padEnd(32)} ${'raw KB'.padStart(10)} ${'gzip KB'.padStart(10)}\x1b[0m`);
+  console.log(
+    `  \x1b[2m${'Unbudgeted asset'.padEnd(24)} ${'File'.padEnd(32)} ${'raw KB'.padStart(10)} ${'gzip KB'.padStart(10)}\x1b[0m`,
+  );
   console.log(`  \x1b[2m${'─'.repeat(100)}\x1b[0m`);
   for (const u of unmatched) {
     console.log(
@@ -198,9 +214,7 @@ if (violations.length > 0) {
     );
   }
   console.error('');
-  console.error(
-    '  Either trim the change that caused the regression or bump the budget in',
-  );
+  console.error('  Either trim the change that caused the regression or bump the budget in');
   console.error('  scripts/check-bundle-size.mjs with a justification in the commit message.');
   console.error('');
   process.exit(1);

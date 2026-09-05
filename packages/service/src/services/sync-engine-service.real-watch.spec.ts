@@ -1,0 +1,109 @@
+// ---------------------------------------------------------------------------
+// SyncVault — SyncEngineService real-chokidar workflow watcher tests
+// (WATCHER-B1)
+// ---------------------------------------------------------------------------
+// `addWorkflowToScheduler`'s file-watcher trigger watches the upstream
+// `source` step's directory with NO `ignored` filter before this fix. Since
+// S7 moved the `backup` step's 7z hardlink staging tree INSIDE that same
+// source root, a Sicherung workflow with a file-watcher trigger re-triggered
+// itself on its own staging churn — unboundedly, because the 30 s debounce is
+// re-armed by the run's own output.
+//
+// This drives REAL chokidar events (no mock) rather than asserting on the
+// `watch()` options object, which would pass even if the `ignored` pattern
+// never matched anything or matched everything.
+// ---------------------------------------------------------------------------
+
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { FastifyInstance } from 'fastify';
+import { TriggerType, STAGING_MARKER_NAME } from '@syncvault/core';
+import { createTestServer } from '../test-helpers.js';
+import type { SyncEngineService } from './sync-engine-service.js';
+
+const DEBOUNCE_MS = 40;
+/** Comfortably past one debounce window, short enough to keep the suite fast. */
+const SETTLE_MS = 350;
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+describe('SyncEngineService workflow file watcher vs. Sicherung staging (WATCHER-B1)', () => {
+  let app: FastifyInstance;
+  let syncEngine: SyncEngineService;
+  let dir: string;
+
+  beforeEach(async () => {
+    app = await createTestServer();
+    syncEngine = app.syncEngine;
+    dir = mkdtempSync(join(tmpdir(), 'sv-wf-watcher-b1-'));
+  });
+
+  afterEach(async () => {
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('does not re-trigger runWorkflow on our own staging tree, but does on an ordinary file', async () => {
+    // Spied, not mocked: the call itself is the signal a trigger fired.
+    // `runWorkflow` is left free to run for real against a workflow id that
+    // does not exist in the DB — it rejects with "Workflow not found", which
+    // `addWorkflowToScheduler`'s own `.catch(...)` swallows into a log call,
+    // exactly like a real cron/file-watcher error would be handled.
+    const runWorkflowSpy = vi.spyOn(syncEngine, 'runWorkflow');
+
+    syncEngine.addWorkflowToScheduler({
+      id: 'watcher-b1-workflow',
+      enabled: true,
+      triggers: [{ type: TriggerType.FileWatcher, debounceMs: DEBOUNCE_MS }],
+      steps: [{ type: 'source', config: { path: dir } }],
+    });
+    // Let chokidar finish arming before the real assertions start.
+    await wait(SETTLE_MS);
+
+    // Real gaps between steps — see the sibling JobScheduler test for why a
+    // synchronous burst is not a reliable proof either way.
+    const staging = join(dir, '.sv-stage-abc123');
+    mkdirSync(staging);
+    await wait(100);
+    writeFileSync(
+      join(staging, STAGING_MARKER_NAME),
+      JSON.stringify({
+        tool: 'SyncVault',
+        purpose: 'backup-staging',
+        version: 1,
+        pid: process.pid,
+        createdAt: new Date().toISOString(),
+      }),
+      'utf8',
+    );
+    await wait(100);
+    writeFileSync(join(staging, 'existing.txt'), 'hardlinked content');
+    await wait(100);
+    // The cleanup `finally`: a further change plus two unlinks.
+    writeFileSync(join(staging, 'existing.txt'), 'hardlinked content, bumped');
+    await wait(100);
+    rmSync(join(staging, 'existing.txt'));
+    await wait(100);
+    rmSync(join(staging, STAGING_MARKER_NAME));
+    await wait(100);
+    rmSync(staging, { recursive: true, force: true });
+
+    await wait(SETTLE_MS);
+    expect(runWorkflowSpy).not.toHaveBeenCalled();
+
+    // An ordinary file in the same watched directory MUST still fire the
+    // trigger — otherwise an over-broad `ignored` silently disabled the
+    // watcher entirely, which is the worse bug the re-review called out.
+    writeFileSync(join(dir, 'urlaub.jpg'), 'echtes foto');
+    await vi.waitFor(() => expect(runWorkflowSpy).toHaveBeenCalledTimes(1), {
+      timeout: 5_000,
+    });
+    expect(runWorkflowSpy).toHaveBeenCalledWith('watcher-b1-workflow');
+
+    syncEngine.removeWorkflowFromScheduler('watcher-b1-workflow');
+  });
+});

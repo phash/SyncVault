@@ -15,7 +15,14 @@ export type SourceType = 'local' | 'ftp' | 'sftp';
  *
  * B4 (audit v0.4.2) removed `encrypt`, `version-backup`, `compare-action`,
  * `email-action` — their executor stubs did nothing but the UI presented
- * them as working. See workflow-types.ts for the core-level rationale. */
+ * them as working. See workflow-types.ts for the core-level rationale.
+ *
+ * Load-bearing, not documentation: `node-registry.ts` pins its action table
+ * to this union with `satisfies Record<ActionType, NodeDefinition>`, and
+ * `compiler.ts` types its Job-API routing sets with it. Add an action node
+ * without adding it here (or the reverse) and the build fails — which is what
+ * the two node types added for the Sicherung, and `wait-action` before them,
+ * silently did not do. */
 export type ActionType =
   | 'filter'
   | 'copy-action'
@@ -23,6 +30,8 @@ export type ActionType =
   | 'delete-action'
   | 'delete-condition-action'
   | 'pack-action'
+  | 'backup-action'
+  | 'retention-action'
   | 'wait-action';
 
 /** Condition on a pipeline edge. */
@@ -55,6 +64,27 @@ export interface ConfigField {
   required?: boolean;
   defaultValue?: unknown;
   options?: Array<{ value: string; labelKey: string }>;
+  /**
+   * Values `select`-type fields used to offer but no longer do (e.g.
+   * pack-action's format field dropping '7z' in Task 7). A stored config
+   * whose value matches a `legacyOptions` entry — not the current `options`
+   * — is rendered as a disabled option carrying that value, so the select
+   * shows the actual stored value instead of falling back to whichever
+   * option happens to be first. Without this, a removed option makes a
+   * *configured* node look unconfigured: nothing selected, no error, no
+   * badge — and the obvious "fix" (picking any visible option) silently
+   * overwrites a setting the user never meant to touch.
+   */
+  legacyOptions?: Array<{ value: string; labelKey: string }>;
+  /**
+   * i18n key for a persistent help line rendered under the field, wired via
+   * `aria-describedby`. Use this — not `placeholder`, which disappears once
+   * the field has a value or is focused — for any field whose meaning
+   * changes when it is left empty (e.g. the retention node's `destDir`:
+   * empty is a deliberate "prune every destination in this workflow", not
+   * an unset value).
+   */
+  hintKey?: string;
   /** Only render this field when another field has a specific value. */
   dependsOn?: { key: string; value: unknown };
   /** If 'advanced', the field is placed in the collapsible Advanced section. */

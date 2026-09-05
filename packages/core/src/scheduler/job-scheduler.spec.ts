@@ -3,6 +3,7 @@ import cron, { type ScheduledTask } from 'node-cron';
 import type { Job, Trigger, ScheduleTrigger, FileWatcherTrigger } from '../models/types.js';
 import { JobType, ConflictStrategy, TriggerType } from '../models/types.js';
 import { JobScheduler } from './job-scheduler.js';
+import { isStagingWatchPath } from '../workflow/operations/backup.js';
 // Event types available from './job-scheduler.js' if needed
 
 // ── Mock chokidar ───────────────────────────────────────────────────────────
@@ -286,6 +287,11 @@ describe('JobScheduler', () => {
       // STABILITY-M6 (v0.2.3): explicit atomic flag to coalesce
       // editor tmp-rename bursts into one event.
       atomic: true,
+      // WATCHER-B1: this options-object assertion is necessarily weak on its
+      // own (it would pass even with a wrong or inert `ignored` value) — the
+      // behavioural proof that it actually filters real events, without
+      // over-filtering, is `job-scheduler.real-watch.spec.ts`.
+      ignored: isStagingWatchPath,
     });
   });
 

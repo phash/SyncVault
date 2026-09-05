@@ -7,7 +7,13 @@
 import type { Node, Edge } from '@xyflow/react';
 import type { Job, Location, FileFilter, JobOptions, Trigger, Workflow } from '@syncvault/core';
 import { JobType, TriggerType, ConflictStrategy } from '@syncvault/core';
-import type { PipelineNodeData, PipelineMetadata, PipelineError, EdgeCondition } from './types.js';
+import type {
+  ActionType,
+  PipelineNodeData,
+  PipelineMetadata,
+  PipelineError,
+  EdgeCondition,
+} from './types.js';
 import type { CreateJobPayload, CreateWorkflowPayload } from '../hooks/useServiceApi.js';
 import { getNodeDefinition } from './node-registry.js';
 
@@ -122,8 +128,90 @@ function buildLocation(nodeType: string, config: Record<string, unknown>): Locat
 
 // ── Validate ───────────────────────────────────────────────────────────────
 
-/** Action types that are always terminal (no output). */
-const ALWAYS_TERMINAL = new Set(['delete-action', 'delete-condition-action']);
+/**
+ * Node types whose configuration a `Job` cannot carry at all, so compiling one
+ * into a `CreateJobPayload` can only LOSE it — `nameTemplate`, `packed`,
+ * `format`, `keepCount`, `waitMinutes` have no Job equivalent.
+ *
+ * Deliberately narrower than `WORKFLOW_ONLY_NODE_TYPES`: `copy-action` is in
+ * the routing set but must NOT be refused here, because `decompilePipeline`
+ * emits exactly that node for every existing Job and the
+ * decompile → edit → `compilePipeline` round-trip is its normal path. Nothing
+ * listed here is ever produced by `decompilePipeline`.
+ *
+ * Typed as `ActionType[]` rather than as bare strings: the union in
+ * `pipeline/types.ts` is otherwise imported nowhere and free to drift away
+ * from the registry it describes, and a typo here would silently route a
+ * Sicherung back to the Job API.
+ */
+const JOB_INEXPRESSIBLE: readonly ActionType[] = [
+  'backup-action',
+  'retention-action',
+  'wait-action',
+];
+
+const JOB_INEXPRESSIBLE_NODE_TYPES: ReadonlySet<string> = new Set(JOB_INEXPRESSIBLE);
+
+/**
+ * Node types the Job API cannot express, so a graph containing any of them
+ * MUST be compiled with `compileWorkflow`.
+ *
+ * Exported and consumed by `PipelineEditorPage.handleSave` rather than
+ * duplicated there. The hand-maintained copy that used to live in that file
+ * was never extended when `backup-action` / `retention-action` were added, so
+ * a Sicherung built in the advanced editor was routed to the OLD Job API and
+ * `compilePipeline` — which has no branch for either type — emitted a plain
+ * copy job, silently discarding `nameTemplate`, `packed`, `format` and
+ * `keepCount`. The save reported success. One list, one place.
+ *
+ * `wait-action` carried the identical defect until W2-17: absent from this
+ * set, `source → wait-action → dest` routed to the Job API and dropped
+ * `waitMinutes` on the floor.
+ */
+const WORKFLOW_ONLY: readonly ActionType[] = [
+  'copy-action',
+  'move-action',
+  'delete-action',
+  'delete-condition-action',
+  'pack-action',
+  ...JOB_INEXPRESSIBLE,
+];
+
+export const WORKFLOW_ONLY_NODE_TYPES: ReadonlySet<string> = new Set(WORKFLOW_ONLY);
+
+/**
+ * Which of the two save paths a graph must take.
+ *
+ * Lives here, next to `WORKFLOW_ONLY_NODE_TYPES` and the `compilePipeline`
+ * guard that refuses the same node types, so the routing decision can be
+ * tested against a real node array instead of only through a React Flow
+ * canvas. `PipelineEditorPage.handleSave` is its only production caller.
+ */
+export function requiresWorkflowApi(nodes: Node<PipelineNodeData>[]): boolean {
+  const realNodes = nodes.filter((n) => n.type !== 'addNode');
+  if (realNodes.some((n) => WORKFLOW_ONLY_NODE_TYPES.has(n.data.nodeType))) return true;
+  const sourceCount = realNodes.filter((n) => n.data.category === 'source').length;
+  const destCount = realNodes.filter((n) => n.data.category === 'destination').length;
+  return sourceCount > 1 || destCount > 1;
+}
+
+/**
+ * Action types that satisfy the "a pipeline needs somewhere to put its
+ * output" rule on their own, so `validatePipeline` must not demand a separate
+ * destination node next to them.
+ *
+ * `delete` / `delete-condition` qualify because they produce no output at all.
+ * `backup` / `retention` qualify because they carry their own `destDir`: a
+ * `source → backup-action → retention-action` graph is the SIMPLEST correct
+ * Sicherung, and without them here it was rejected with a false
+ * "no destination" error that blocked the save outright.
+ */
+const ALWAYS_TERMINAL: ReadonlySet<string> = new Set<ActionType>([
+  'delete-action',
+  'delete-condition-action',
+  'backup-action',
+  'retention-action',
+]);
 
 /** Validate a pipeline graph, returning errors if any. */
 export function validatePipeline(nodes: Node<PipelineNodeData>[], edges: Edge[]): PipelineError[] {
@@ -202,6 +290,20 @@ export function compilePipeline(
 
   for (const node of ordered) {
     const { category, nodeType, config } = node.data;
+
+    // Loud beats silent. A Job cannot carry a `nameTemplate`, a `keepCount` or
+    // a pack format, so compiling one of these into a `CreateJobPayload` can
+    // only lose the user's configuration — which is exactly what happened
+    // before `WORKFLOW_ONLY_NODE_TYPES` covered the Sicherung node types. The
+    // caller routes on the same set, so this is defence in depth rather than a
+    // reachable path; a plain `Error` because the renderer resolves
+    // `@syncvault/core` to the browser-safe `models/types.ts`, which does not
+    // carry `SyncVaultError`.
+    if (JOB_INEXPRESSIBLE_NODE_TYPES.has(nodeType)) {
+      throw new Error(
+        `compilePipeline cannot express node type "${nodeType}" — compile this graph with compileWorkflow()`,
+      );
+    }
 
     if (category === 'source') {
       source = buildLocation(nodeType, config);
@@ -464,6 +566,10 @@ function mapStepTypeToNodeType(stepType: string, config: Record<string, unknown>
       return 'delete-condition-action';
     case 'pack':
       return 'pack-action';
+    case 'backup':
+      return 'backup-action';
+    case 'retention':
+      return 'retention-action';
     case 'wait':
       return 'wait-action';
     case 'filter':
@@ -573,7 +679,7 @@ export function compileWorkflow(
   const steps = realNodes.map((node) => ({
     id: node.id,
     type: mapNodeTypeToStepType(node.data.nodeType),
-    config: node.data.config,
+    config: toStepConfig(node.data.config),
     retryCount:
       typeof node.data.config['retryCount'] === 'number' ? node.data.config['retryCount'] : 0,
     retryDelayMs:
@@ -630,6 +736,34 @@ export function compileWorkflow(
   };
 }
 
+/**
+ * Keys the node registry puts in a node's config for the EDITOR's benefit that
+ * are NOT part of a workflow step's `config`: they become the step-level
+ * `retryCount` / `retryDelayMs` fields instead.
+ *
+ * Every `*ConfigSchema` in `core/src/models/workflow-schemas.ts` is
+ * `.strict()`, so forwarding the node config verbatim made
+ * `WorkflowStepSchema.safeParse` fail with `Unrecognized keys: retry,
+ * retryCount, retryDelayMs` the moment a user ticked "retry on failure" in the
+ * advanced editor. Loud, but the same bug class already fixed once in
+ * `simple-job-mapping.ts` — this is its sibling construction site.
+ */
+const EDITOR_ONLY_CONFIG_KEYS: ReadonlySet<string> = new Set([
+  'retry',
+  'retryCount',
+  'retryDelayMs',
+]);
+
+/** A node's config minus the keys that belong on the step, not in it. */
+function toStepConfig(config: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(config)) {
+    if (EDITOR_ONLY_CONFIG_KEYS.has(key)) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
 function mapNodeTypeToStepType(nodeType: string): string {
   const mapping: Record<string, string> = {
     'local-source': 'source',
@@ -641,6 +775,8 @@ function mapNodeTypeToStepType(nodeType: string): string {
     'delete-action': 'delete',
     'delete-condition-action': 'delete-condition',
     'pack-action': 'pack',
+    'backup-action': 'backup',
+    'retention-action': 'retention',
     'wait-action': 'wait',
     'local-dest': 'destination',
     'ftp-dest': 'destination',

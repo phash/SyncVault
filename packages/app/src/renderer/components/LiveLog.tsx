@@ -1,10 +1,13 @@
 import React, { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { stepLogCodeKey } from './step-log-codes.js';
 
 export interface LogEntry {
   timestamp: number;
   message: string;
   level: 'info' | 'warn' | 'error';
+  /** `SyncVaultError.code`, when the step reported one — see step-log-codes.ts. */
+  code?: string;
 }
 
 interface LiveLogProps {
@@ -46,12 +49,29 @@ export function LiveLog({ logs, maxHeight = 200 }: LiveLogProps): React.JSX.Elem
       aria-live="polite"
       aria-label={t('liveLog.title')}
     >
-      {logs.map((entry, i) => (
-        <div key={i} className={`sv-live-log__entry sv-live-log__entry--${entry.level}`}>
-          <time className="sv-live-log__time">{formatTime(entry.timestamp)}</time>
-          <span className="sv-live-log__msg">{entry.message}</span>
-        </div>
-      ))}
+      {logs.map((entry, i) => {
+        // The diagnostic message stays exactly as the engine wrote it (it is
+        // the same text that reaches the log file); the translated sentence is
+        // ADDED next to it, never a replacement, so nothing is lost in a
+        // language the reader does not have.
+        const explanationKey = stepLogCodeKey(entry.code);
+        return (
+          <div key={i} className={`sv-live-log__entry sv-live-log__entry--${entry.level}`}>
+            <time className="sv-live-log__time">{formatTime(entry.timestamp)}</time>
+            <span className="sv-live-log__msg">
+              {entry.message}
+              {explanationKey !== null && (
+                <span
+                  className="sv-live-log__explain"
+                  data-testid={`live-log-explain-${entry.code ?? ''}`}
+                >
+                  {t(explanationKey)}
+                </span>
+              )}
+            </span>
+          </div>
+        );
+      })}
     </div>
   );
 }

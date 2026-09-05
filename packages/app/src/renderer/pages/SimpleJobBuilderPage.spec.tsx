@@ -3,17 +3,24 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, act, fireEvent } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
+import { useEffect } from 'react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
 import { NavigationProvider, useNavigation } from '../context/NavigationContext.js';
 import { SimpleJobBuilderPage } from './SimpleJobBuilderPage.js';
+import { buildJobPayload, defaultSimpleForm } from './simple-job-mapping.js';
 
 function NavigationSpy() {
-  const { currentPage } = useNavigation();
-  return <div data-testid="current-page">{currentPage}</div>;
+  const { currentPage, params } = useNavigation();
+  return (
+    <>
+      <div data-testid="current-page">{currentPage}</div>
+      <div data-testid="current-params">{JSON.stringify(params)}</div>
+    </>
+  );
 }
 
 function Wrapper({ children }: { children: ReactNode }) {
@@ -25,6 +32,22 @@ function Wrapper({ children }: { children: ReactNode }) {
       </NavigationProvider>
     </I18nextProvider>
   );
+}
+
+/** Same providers as `Wrapper`, but with route params pre-seeded (e.g. `{ workflowId: 'wf-1' }`). */
+function wrapperWithParams(
+  initialParams: Record<string, string>,
+): ({ children }: { children: ReactNode }) => React.JSX.Element {
+  return function ParamWrapper({ children }: { children: ReactNode }) {
+    return (
+      <I18nextProvider i18n={i18n}>
+        <NavigationProvider initialPage="job-editor" initialParams={initialParams}>
+          {children}
+          <NavigationSpy />
+        </NavigationProvider>
+      </I18nextProvider>
+    );
+  };
 }
 
 /** Last JSON body POSTed to a URL matching `urlPart`. */
@@ -41,6 +64,155 @@ async function gotoForm(user: ReturnType<typeof userEvent.setup>, tpl = 'custom'
   await user.click(screen.getByTestId(`simple-template-${tpl}`));
 }
 
+/** Render the builder inside the standard providers wrapper. */
+function renderBuilder(): ReturnType<typeof render> {
+  return render(<SimpleJobBuilderPage />, { wrapper: Wrapper });
+}
+
+/** Render the builder with route params pre-seeded (editing an existing job/workflow). */
+function renderBuilderWithParams(params: Record<string, string>): ReturnType<typeof render> {
+  return render(<SimpleJobBuilderPage />, { wrapper: wrapperWithParams(params) });
+}
+
+/**
+ * Renders `element` inside the standard providers, with a sibling that
+ * captures `navigate` so a test can change route params on an
+ * already-mounted tree WITHOUT unmounting it — exactly what a deep link
+ * (or any other in-app navigation) landing while the user is already
+ * editing a different entity does. `SimpleJobBuilderPage` itself carries
+ * no `key`, so — unlike going through `App.tsx`, which now keys this page
+ * on the edited id (STABILITY fix round 4) — this reproduces the page's
+ * own behaviour with no such protection above it, which is what its own
+ * internal defenses (Layer 2 in `handleSave`) exist to cover regardless
+ * of what any particular parent does.
+ */
+function renderWithNavigator(
+  element: React.JSX.Element,
+  initialParams: Record<string, string>,
+): { navigate: ReturnType<typeof useNavigation>['navigate'] } {
+  let navigateFn: ReturnType<typeof useNavigation>['navigate'] = () => {
+    throw new Error('navigate captured before NavTrigger mounted');
+  };
+  function NavTrigger(): null {
+    const { navigate } = useNavigation();
+    // Exposing `navigate` to the test is a side effect (mutating a variable
+    // outside this component) — belongs in an effect, not the render body,
+    // per react-hooks/globals. `navigate` is stable (see NavigationContext's
+    // `useCallback`), so this runs exactly once.
+    useEffect(() => {
+      navigateFn = navigate;
+    }, [navigate]);
+    return null;
+  }
+  render(
+    <I18nextProvider i18n={i18n}>
+      <NavigationProvider initialPage="job-editor" initialParams={initialParams}>
+        {element}
+        <NavTrigger />
+        <NavigationSpy />
+      </NavigationProvider>
+    </I18nextProvider>,
+  );
+  return { navigate: (page, params) => navigateFn(page, params) };
+}
+
+/**
+ * A fetch mock dispatched by `"METHOD url-substring"` → JSON response body.
+ * Falls back to a 404 for anything unmatched, so an unexpected extra call
+ * fails loudly instead of silently returning stale data.
+ */
+function fetchRouter(routes: Record<string, unknown>): ReturnType<typeof vi.fn> {
+  return vi.fn((url: unknown, init?: RequestInit) => {
+    const method = init?.method ?? 'GET';
+    const key = Object.keys(routes).find(
+      (k) => k.startsWith(`${method} `) && String(url).includes(k.slice(method.length + 1)),
+    );
+    const body = key ? routes[key] : { error: `unhandled ${method} ${String(url)}` };
+    return Promise.resolve({
+      ok: Boolean(key),
+      status: key ? 200 : 404,
+      json: () => Promise.resolve(body),
+      text: () => Promise.resolve(JSON.stringify(body)),
+    });
+  });
+}
+
+/** A `backup`+`retention` Workflow shape, as `buildJobPayload` would produce and the server
+ * would store it — the fixture the round-trip tests read back through `fetchWorkflow`. */
+function backupWorkflowFixture(id: string): Record<string, unknown> {
+  const built = buildJobPayload({
+    ...defaultSimpleForm(),
+    name: 'meinesicherung',
+    sources: ['C:\\a'],
+    destination: 'D:\\Sicherungen',
+    mode: 'backup',
+    when: 'schedule',
+    cron: '0 3 * * *',
+    packed: true,
+    packFormat: 'zip',
+    nameTemplate: 'meinesicherung_%YYYY%MM%DD',
+    keepCount: 5,
+  });
+  if (built.kind !== 'workflow') throw new Error('expected a workflow payload');
+  return { id, createdAt: 0, updatedAt: 0, ...built.payload };
+}
+
+/** A workflow shape `workflowToSimpleForm` cannot represent: source(s) → copy → destination,
+ * no `backup`/`pack` step — the same shape a multi-source "copy" job compiles to. */
+function unrepresentableWorkflowFixture(id: string): Record<string, unknown> {
+  const built = buildJobPayload({
+    ...defaultSimpleForm(),
+    name: 'multi-copy',
+    sources: ['C:\\a', 'C:\\b'],
+    destination: 'D:\\out',
+    mode: 'copy',
+    when: 'manual',
+  });
+  if (built.kind !== 'workflow') throw new Error('expected a workflow payload');
+  return { id, createdAt: 0, updatedAt: 0, ...built.payload };
+}
+
+/** A legacy pre-v0.9 zip-mode workflow (`pack` step) carrying a format the current three-member
+ * union can't hold — the shape `workflowToSimpleForm`'s legacy branch reads back. */
+function legacyPackWorkflowFixture(id: string, format: string): Record<string, unknown> {
+  return {
+    id,
+    name: 'alt',
+    description: '',
+    enabled: true,
+    createdAt: 0,
+    updatedAt: 0,
+    triggers: [{ type: 'schedule', cron: '0 2 * * *' }],
+    steps: [
+      {
+        id: 'source-1',
+        type: 'source',
+        config: { type: 'local', path: 'C:\\a' },
+        retryCount: 0,
+        retryDelayMs: 5000,
+      },
+      {
+        id: 'pack-1',
+        type: 'pack',
+        config: { format, outputName: 'alt.zip' },
+        retryCount: 3,
+        retryDelayMs: 5000,
+      },
+      {
+        id: 'dest-1',
+        type: 'destination',
+        config: { type: 'local', path: 'D:\\alt' },
+        retryCount: 0,
+        retryDelayMs: 5000,
+      },
+    ],
+    edges: [
+      { id: 'e1', from: 'source-1', to: 'pack-1', condition: 'always' },
+      { id: 'e2', from: 'pack-1', to: 'dest-1', condition: 'always' },
+    ],
+  };
+}
+
 describe('SimpleJobBuilderPage', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -50,30 +222,30 @@ describe('SimpleJobBuilderPage', () => {
   });
 
   it('renders the template picker first for a new job', () => {
-    render(<SimpleJobBuilderPage />, { wrapper: Wrapper });
+    renderBuilder();
     expect(screen.getByTestId('simple-job-builder')).toBeInTheDocument();
     expect(screen.getByTestId('simple-template-picker')).toBeInTheDocument();
     expect(screen.getByTestId('simple-template-two-way')).toBeInTheDocument();
-    expect(screen.getByTestId('simple-template-zip')).toBeInTheDocument();
+    expect(screen.getByTestId('simple-template-backup')).toBeInTheDocument();
   });
 
   it('selecting "Eigener Job" opens the form', async () => {
     const user = userEvent.setup();
-    render(<SimpleJobBuilderPage />, { wrapper: Wrapper });
+    renderBuilder();
     await gotoForm(user, 'custom');
     expect(screen.getByTestId('simple-name')).toBeInTheDocument();
   });
 
   it('a template pre-selects the mode (two-way)', async () => {
     const user = userEvent.setup();
-    render(<SimpleJobBuilderPage />, { wrapper: Wrapper });
+    renderBuilder();
     await gotoForm(user, 'two-way');
     expect(screen.getByTestId('simple-mode-two-way')).toBeChecked();
   });
 
   it('shows a validation error when saving an empty form', async () => {
     const user = userEvent.setup();
-    render(<SimpleJobBuilderPage />, { wrapper: Wrapper });
+    renderBuilder();
     await gotoForm(user, 'custom');
     await user.click(screen.getByTestId('simple-save'));
     expect(await screen.findByText('Bitte gib dem Job einen Namen.')).toBeInTheDocument();
@@ -87,7 +259,7 @@ describe('SimpleJobBuilderPage', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     const user = userEvent.setup();
-    render(<SimpleJobBuilderPage />, { wrapper: Wrapper });
+    renderBuilder();
 
     await gotoForm(user, 'custom');
     await user.type(screen.getByTestId('simple-name'), 'Backup');
@@ -110,9 +282,366 @@ describe('SimpleJobBuilderPage', () => {
 
   it('navigates to jobs when cancel is clicked', async () => {
     const user = userEvent.setup();
-    render(<SimpleJobBuilderPage />, { wrapper: Wrapper });
+    renderBuilder();
     await gotoForm(user, 'custom');
     await user.click(screen.getByTestId('simple-cancel'));
     expect(screen.getByTestId('current-page')).toHaveTextContent('jobs');
+  });
+});
+
+describe('Sicherung mode fields', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  async function pickBackupMode(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+    await user.click(screen.getByTestId('simple-template-backup'));
+  }
+
+  it('hides the backup fields in copy mode', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await user.click(screen.getByTestId('simple-template-copy-change'));
+    expect(screen.queryByTestId('simple-name-template')).not.toBeInTheDocument();
+  });
+
+  it('shows format, template and keep count in Sicherung mode', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await pickBackupMode(user);
+    expect(screen.getByTestId('simple-backup-format')).toBeInTheDocument();
+    expect(screen.getByTestId('simple-name-template')).toBeInTheDocument();
+    expect(screen.getByTestId('simple-keep-count')).toBeInTheDocument();
+  });
+
+  // Deviation from the task-9 brief's given snippet for this test: the
+  // brief's version never sets a destination, which would exercise the
+  // leading-separator bug carried item (a) closes (see the "neutral
+  // placeholder" test below), not the actual live-preview line. A
+  // destination is set here so this test targets real preview behaviour.
+  it('shows a live preview of the next artifact path', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await pickBackupMode(user);
+    await user.type(screen.getByTestId('simple-destination'), 'D:\\Sicherungen');
+    await user.type(screen.getByTestId('simple-name'), 'meinesicherung');
+    await user.clear(screen.getByTestId('simple-name-template'));
+    await user.type(screen.getByTestId('simple-name-template'), 'meinesicherung_%YYYY%MM%DD');
+    expect(screen.getByTestId('backup-preview')).toHaveTextContent(/meinesicherung_\d{8}\.7z/);
+  });
+
+  // Carried item (a): previewBackupPath with an empty destination renders a
+  // leading separator (`/meinesicherung_...`), which reads like a path at
+  // the filesystem root. Nothing — or a neutral placeholder — until a
+  // destination is chosen.
+  it('shows a neutral placeholder instead of a path preview until a destination is chosen', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await pickBackupMode(user);
+    await user.type(screen.getByTestId('simple-name'), 'meinesicherung');
+    const preview = screen.getByTestId('backup-preview');
+    expect(preview).not.toHaveTextContent('meinesicherung');
+    expect(preview.textContent ?? '').not.toMatch(/^[/\\]/);
+  });
+
+  it('drops the extension from the preview when unpacked is chosen', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await pickBackupMode(user);
+    await user.selectOptions(screen.getByTestId('simple-backup-format'), 'unpacked');
+    expect(screen.getByTestId('backup-preview')).not.toHaveTextContent('.7z');
+  });
+
+  it('reports an invalid name template inline instead of saving', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await pickBackupMode(user);
+    await user.clear(screen.getByTestId('simple-name-template'));
+    await user.type(screen.getByTestId('simple-name-template'), 'a:b');
+    await user.click(screen.getByTestId('simple-save'));
+    expect(screen.getByTestId('simple-error-nameTemplate')).toBeInTheDocument();
+  });
+
+  it('pre-fills the template from the job name until the user edits it', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await pickBackupMode(user);
+    await user.type(screen.getByTestId('simple-name'), 'meinesicherung');
+    expect(screen.getByTestId('simple-name-template')).toHaveValue('meinesicherung_%YYYY%MM%DD');
+
+    await user.clear(screen.getByTestId('simple-name-template'));
+    await user.type(screen.getByTestId('simple-name-template'), 'eigenes');
+    await user.type(screen.getByTestId('simple-name'), '2');
+    // The user took over: renaming the job must not clobber their template.
+    expect(screen.getByTestId('simple-name-template')).toHaveValue('eigenes');
+  });
+
+  it('gives every new control an accessible name', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await pickBackupMode(user);
+    for (const id of ['simple-backup-format', 'simple-name-template', 'simple-keep-count']) {
+      expect(screen.getByTestId(id)).toHaveAccessibleName();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Editing an existing Sicherung (workflow-backed) job — the round-trip this
+// builder's whole promise depends on: a job created here must be editable
+// here again, not only in the advanced pipeline editor.
+// ---------------------------------------------------------------------------
+describe('Editing an existing Sicherung workflow', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  // STABILITY fix round 3: a failed load used to leave `isEditing`/`workflowId`
+  // set while silently presenting the default blank form as if it were a
+  // fresh new job — filling that in and saving would create a new entity
+  // and then unconditionally delete the original by id, without that
+  // original ever having been fetched, shown, or confirmed. The two
+  // assertions below are the two independent guarantees that close it: the
+  // UI never offers that blank form (no name/source/save controls reach
+  // the screen), and — the stronger, network-level check — nothing but the
+  // one failed GET is ever sent, so there is no path left by which a save
+  // could fire a create *or* a delete.
+  it('shows an error state instead of a blank editable form when loading fails, and issues no mutating request', async () => {
+    // No route registered for GET /api/workflows/wf-err — fetchRouter's 404
+    // fallback reproduces exactly what a "not found" or "service down"
+    // response looks like to `fetchWorkflow`/`request()` in production.
+    const fetchMock = fetchRouter({});
+    vi.stubGlobal('fetch', fetchMock);
+    renderBuilderWithParams({ workflowId: 'wf-err' });
+
+    expect(await screen.findByTestId('simple-load-error')).toBeInTheDocument();
+    expect(screen.queryByTestId('simple-name')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('simple-source-0')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('simple-save')).not.toBeInTheDocument();
+
+    const mutatingCalls = fetchMock.mock.calls.filter((c) => (c[1]?.method ?? 'GET') !== 'GET');
+    expect(mutatingCalls).toHaveLength(0);
+  });
+
+  it('offers include/exclude in Sicherung mode but hides the two inapplicable controls', async () => {
+    // The "Erweiterte Optionen" block used to render whole for a Sicherung and
+    // then have every one of its settings thrown away by `buildJobPayload`.
+    // include/exclude now compile to a real `filter` step; the other two
+    // cannot apply to a backup at all, so they are not offered:
+    //   - hidden files: a Sicherung always contains them,
+    //   - conflict strategy: a Sicherung writes a NEW dated artifact and
+    //     never overwrites, so there is no conflict to resolve.
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'backup');
+
+    expect(screen.getByLabelText(i18n.t('simpleJob.filterInclude'))).toBeInTheDocument();
+    expect(screen.getByLabelText(i18n.t('simpleJob.filterExclude'))).toBeInTheDocument();
+    expect(screen.queryByLabelText(i18n.t('simpleJob.conflict'))).not.toBeInTheDocument();
+    expect(screen.queryByText(i18n.t('simpleJob.includeHidden'))).not.toBeInTheDocument();
+    expect(screen.getByText(i18n.t('simpleJob.backupFilterHint'))).toBeInTheDocument();
+  });
+
+  it('keeps both controls for a non-backup mode, where they do apply', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'copy-change');
+
+    expect(screen.getByLabelText(i18n.t('simpleJob.conflict'))).toBeInTheDocument();
+    expect(screen.getByText(i18n.t('simpleJob.includeHidden'))).toBeInTheDocument();
+  });
+
+  it('states the ZIP size limit next to the format picker, before it can be hit', async () => {
+    // The ZIP writer assembles the whole archive in memory and refuses a total
+    // above 1 GiB. Saying so only in the error message would make the choice a
+    // trap; the hint is permanent and wired to the select via aria-describedby.
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'backup');
+
+    const hint = screen.getByText(i18n.t('simpleJob.formatZipLimitHint'));
+    expect(hint).toBeInTheDocument();
+    expect(screen.getByTestId('simple-backup-format').getAttribute('aria-describedby')).toContain(
+      hint.id,
+    );
+  });
+
+  it('reopening a stored Sicherung populates every field: sources, destination, format, name template, keep count, schedule', async () => {
+    const fetchMock = fetchRouter({
+      'GET /api/workflows/wf-1': backupWorkflowFixture('wf-1'),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderBuilderWithParams({ workflowId: 'wf-1' });
+
+    expect(await screen.findByTestId('simple-source-0')).toHaveValue('C:\\a');
+    expect(screen.getByTestId('simple-destination')).toHaveValue('D:\\Sicherungen');
+    expect(screen.getByTestId('simple-mode-backup')).toBeChecked();
+    expect(screen.getByTestId('simple-backup-format')).toHaveValue('zip');
+    expect(screen.getByTestId('simple-name-template')).toHaveValue('meinesicherung_%YYYY%MM%DD');
+    expect(screen.getByTestId('simple-keep-count')).toHaveValue(5);
+    expect(screen.getByTestId('simple-when-schedule')).toBeChecked();
+  });
+
+  it('saving a reopened Sicherung updates it (PATCH), not a second workflow (POST)', async () => {
+    const fetchMock = fetchRouter({
+      'GET /api/workflows/wf-1': backupWorkflowFixture('wf-1'),
+      'PATCH /api/workflows/wf-1': { id: 'wf-1' },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilderWithParams({ workflowId: 'wf-1' });
+
+    await screen.findByTestId('simple-source-0');
+    await user.clear(screen.getByTestId('simple-keep-count'));
+    await user.type(screen.getByTestId('simple-keep-count'), '9');
+    await user.click(screen.getByTestId('simple-save'));
+
+    await waitFor(() => {
+      const patchCalls = fetchMock.mock.calls.filter(
+        (c) => String(c[0]).includes('/api/workflows/wf-1') && c[1]?.method === 'PATCH',
+      );
+      expect(patchCalls.length).toBeGreaterThan(0);
+      // Test-only cast: `JSON.parse` returns `any`, and this is just the
+      // request body this same test's own `handleSave` call produced —
+      // shaped exactly like `CreateWorkflowPayload`'s `steps`, not
+      // untrusted external input.
+      const body = JSON.parse(String(patchCalls[patchCalls.length - 1]?.[1]?.body)) as {
+        steps: Array<{ id: string; config: Record<string, unknown> }>;
+      };
+      const retention = body.steps.find((s) => s.id === 'retention-1');
+      expect(retention?.config['keepCount']).toBe(9);
+    });
+    const postToWorkflows = fetchMock.mock.calls.some(
+      (c) => String(c[0]).endsWith('/api/workflows') && c[1]?.method === 'POST',
+    );
+    expect(postToWorkflows).toBe(false);
+    expect(screen.getByTestId('current-page')).toHaveTextContent('jobs');
+  });
+
+  it('falls back to the advanced editor for a workflow the simple form cannot represent', async () => {
+    const fetchMock = fetchRouter({
+      'GET /api/workflows/wf-2': unrepresentableWorkflowFixture('wf-2'),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilderWithParams({ workflowId: 'wf-2' });
+
+    expect(await screen.findByText(/erweiterte Konfiguration/)).toBeInTheDocument();
+    expect(screen.queryByTestId('simple-name')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Erweiterten Editor/i }));
+
+    // The hand-off must carry the workflow id along — otherwise the
+    // advanced editor would open blank instead of showing this workflow.
+    // Test-only cast: `JSON.parse` returns `any`; `NavigationSpy` above
+    // serialises `useNavigation().params`, which is itself typed as
+    // `Record<string, string>` (see `NavigationContext.tsx`) — this is
+    // that same shape coming back through a `textContent` round-trip, not
+    // untrusted external input.
+    const params = JSON.parse(screen.getByTestId('current-params').textContent ?? '{}') as Record<
+      string,
+      string
+    >;
+    expect(params['workflowId']).toBe('wf-2');
+    expect(params['advanced']).toBe('1');
+  });
+
+  it('shows a legacy pack format as a disabled option with an explanatory hint, and blocks saving until a current format is chosen', async () => {
+    const fetchMock = fetchRouter({
+      'GET /api/workflows/wf-3': legacyPackWorkflowFixture('wf-3', 'tar.bz2'),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilderWithParams({ workflowId: 'wf-3' });
+
+    const select = await screen.findByTestId('simple-backup-format');
+    expect(select).toHaveValue('tarbz2');
+    expect(screen.getByText('tar.bz2', { exact: false })).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('simple-save'));
+    expect(screen.getByTestId('simple-error-packFormat')).toBeInTheDocument();
+  });
+
+  // STABILITY fix round 4: `App.tsx` now keys this page on the edited id,
+  // so a real deep link landing mid-edit always remounts it (see
+  // App.spec.tsx for that regression test). This test reproduces the
+  // race directly at THIS component's own level, with no such key above
+  // it — i.e. the worst case, the same shape as before the key fix — to
+  // give `handleSave`'s Layer 2 guard (`isEditing && !loadedOk`) its own
+  // dedicated, deterministic coverage. Round 3 already noted this guard
+  // was unreachable through any UI path the tests could construct; this
+  // is that path.
+  it('refuses to save when the edited id changes without a remount, before the new id has finished loading', async () => {
+    // wf-b's GET is deliberately never resolved — freezing it here is what
+    // makes the exposed window observable on demand instead of racing
+    // real microtask timing.
+    let resolveB: ((value: unknown) => void) | null = null;
+    const fetchMock = vi.fn((url: unknown, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      const urlStr = String(url);
+      if (method === 'GET' && urlStr.includes('/api/workflows/wf-a')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve(backupWorkflowFixture('wf-a')),
+          text: () => Promise.resolve(''),
+        });
+      }
+      if (method === 'GET' && urlStr.includes('/api/workflows/wf-b')) {
+        return new Promise((resolve) => {
+          resolveB = resolve;
+        });
+      }
+      return Promise.resolve({
+        ok: false,
+        status: 404,
+        json: () => Promise.resolve({ error: `unhandled ${method} ${urlStr}` }),
+        text: () => Promise.resolve('not found'),
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { navigate } = renderWithNavigator(<SimpleJobBuilderPage />, { workflowId: 'wf-a' });
+    expect(await screen.findByTestId('simple-destination')).toHaveValue('D:\\Sicherungen');
+
+    // A navigate() to a different id lands while this same instance is
+    // still mounted — no unmount, no key change.
+    act(() => {
+      navigate('job-editor', { workflowId: 'wf-b' });
+    });
+
+    // The race, reproduced deterministically: wf-b's own fetch is still
+    // pending (frozen above), yet entity A's already-confirmed form is
+    // still fully rendered and Save is still reachable, now under wf-b's
+    // id.
+    expect(screen.getByTestId('simple-destination')).toHaveValue('D:\\Sicherungen');
+    const saveButton = screen.getByTestId('simple-save');
+
+    fireEvent.click(saveButton);
+
+    // Layer 2: `handleSave` refuses outright, because `loadedOk` was reset
+    // to `false` the instant the id changed and was never confirmed for
+    // wf-b — no update, and critically no cross-kind delete, is possible
+    // from a save that never even reaches `buildJobPayload`.
+    expect(
+      await screen.findByText('Speichern fehlgeschlagen. Bitte erneut versuchen.'),
+    ).toBeInTheDocument();
+    const mutatingCalls = fetchMock.mock.calls.filter((c) => (c[1]?.method ?? 'GET') !== 'GET');
+    expect(mutatingCalls).toHaveLength(0);
+
+    // Not exercised further by this test, but resolve the frozen promise
+    // so no pending handle is left dangling into the next test.
+    resolveB?.({
+      ok: false,
+      status: 404,
+      json: () => Promise.resolve({}),
+      text: () => Promise.resolve(''),
+    });
   });
 });

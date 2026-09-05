@@ -32,6 +32,31 @@ export interface UseWorkflowProgressReturn {
 
 const MAX_LOGS_PER_STEP = 200;
 
+/**
+ * The run to SHOW for `workflowId`: the one still running, else the most
+ * recently tracked.
+ *
+ * The map is keyed by run id and accumulates every run of the session, so the
+ * naive "first entry whose workflowId matches" returns the OLDEST one — which
+ * from the second run onwards is a finished run with `isRunning: false`. The
+ * card then shows no running state, no progress and no Stop button while the
+ * backup is actually running. Insertion order is arrival order, so the last
+ * match is the newest.
+ */
+export function currentRunForWorkflow(
+  runs: Map<string, WorkflowRunProgress>,
+  workflowId: string,
+): WorkflowRunProgress | undefined {
+  let latest: WorkflowRunProgress | undefined;
+  let running: WorkflowRunProgress | undefined;
+  for (const run of runs.values()) {
+    if (run.workflowId !== workflowId) continue;
+    latest = run;
+    if (run.isRunning) running = run;
+  }
+  return running ?? latest;
+}
+
 export function useWorkflowProgress(): UseWorkflowProgressReturn {
   const [runs, setRuns] = useState<Map<string, WorkflowRunProgress>>(new Map());
 
@@ -122,7 +147,17 @@ export function useWorkflowProgress(): UseWorkflowProgressReturn {
             // A2: clone the step (and its logs array) rather than mutating.
             run.steps.set(e.stepId, {
               ...step,
-              logs: [...step.logs, { timestamp: e.timestamp, message: e.message, level: e.level }],
+              logs: [
+                ...step.logs,
+                {
+                  timestamp: e.timestamp,
+                  message: e.message,
+                  level: e.level,
+                  // Carried through so `LiveLog` can add the translated
+                  // explanation; absent on every ordinary progress line.
+                  ...(e.code === undefined ? {} : { code: e.code }),
+                },
+              ],
             });
           }
           next.set(e.runId, { ...run });

@@ -1,0 +1,232 @@
+// ---------------------------------------------------------------------------
+// SyncVault — Backup history ("Letzte Sicherungen")
+// ---------------------------------------------------------------------------
+// Workflow runs write no `runs` row (see `sync-engine-service.ts`: "Workflow
+// runs are tracked via logs only"), so the Dashboard's run history never
+// shows a Sicherung — a scheduled 03:00 backup leaves no trace anywhere in
+// the product. This list answers the question that actually matters —
+// "which backups do I have, and which one goes next?" — straight from the
+// `backup_artifacts` ledger (`GET /api/workflows/:id/backups`).
+//
+// This is deliberately NOT an answer to "did last night's run fail": a
+// failed run creates no artifact and therefore leaves no row here either.
+// Fix round 1 (IMPORTANT 3): that limitation used to live only in this
+// comment — invisible to the person actually using the feature, for whom an
+// empty OR an unchanged list could read as reassurance ("nothing to worry
+// about") when it might mean the opposite. `limitationNote` below is
+// rendered as persistent, always-visible text near the list (every state:
+// loading, empty, and populated) — not a tooltip, not something the user
+// has to go looking for.
+// ---------------------------------------------------------------------------
+
+import React, { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+// UI-03: shared singleton formatters — previously duplicated locally in this
+// component (fix round 1, IMPORTANT 2). `formatBytes` is also the single
+// source of truth for the GB-rounding precision (.toFixed(1) at KB/MB/GB),
+// so this list and every other size display in the app (JobCard, LogsPage,
+// ...) never disagree about the same byte count.
+import { formatBytes, formatDate } from '../utils/format.js';
+import { ErrorState } from './ui/ErrorState.js';
+
+export interface BackupHistoryEntry {
+  id: string;
+  path: string;
+  kind: 'archive' | 'directory';
+  size: number;
+  createdAt: number;
+  /**
+   * Does the artifact still exist on disk?
+   *
+   * `null` means the destination did not answer inside
+   * `BACKUP_HISTORY_STAT_TIMEOUT_MS` — a NAS that is asleep or gone. It is
+   * deliberately NOT folded into `false`: "your backup is no longer there" is
+   * a claim, and making it because a share was slow is the kind of confident
+   * wrong answer a backup tool must never give.
+   */
+  exists: boolean | null;
+}
+
+export interface BackupHistoryApi {
+  listBackups: (workflowId: string) => Promise<BackupHistoryEntry[]>;
+}
+
+export interface BackupHistoryListProps {
+  workflowId: string;
+  /** 0 = unlimited; nothing is marked for pruning. */
+  keepCount: number;
+  api: BackupHistoryApi;
+}
+
+function basename(p: string): string {
+  const parts = p.split(/[\\/]/);
+  return parts[parts.length - 1] ?? p;
+}
+
+export function BackupHistoryList({
+  workflowId,
+  keepCount,
+  api,
+}: BackupHistoryListProps): React.JSX.Element {
+  const { t } = useTranslation();
+  const [entries, setEntries] = useState<BackupHistoryEntry[] | null>(null);
+  // W2-9: a failed fetch used to degrade to the EMPTY state, which in this
+  // list reads "no backup yet — the first run will make one". For a user
+  // whose service is down or whose destination is unreachable that is
+  // reassurance in exactly the situation that warrants the opposite. Failure
+  // is now its own state, and it offers the retry the empty state cannot.
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [reloadToken, setReloadToken] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    setEntries(null);
+    setLoadFailed(false);
+    // `Promise.resolve().then(...)` rather than calling `api.listBackups`
+    // directly: a caller-supplied `api` that throws SYNCHRONOUSLY (a stub
+    // missing the method, a bug in the caller's adapter) must still land in
+    // the `.catch` below and degrade to the empty state — not escape as an
+    // uncaught exception during the effect's commit phase.
+    void Promise.resolve()
+      .then(() => api.listBackups(workflowId))
+      .then((rows) => {
+        if (cancelled) return;
+        // Defense-in-depth: never let a malformed/unexpected response shape
+        // crash the render (`entries.map` below). A stability rule everywhere
+        // in this codebase — see CLAUDE.md's ENGINE-B1 post-mortem — is that
+        // a code path touching data the caller does not fully control must
+        // degrade to the empty state rather than throw.
+        setEntries(Array.isArray(rows) ? rows : []);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setLoadFailed(true);
+        setEntries([]);
+      });
+    return (): void => {
+      cancelled = true;
+    };
+  }, [api, workflowId, reloadToken]);
+
+  let content: React.JSX.Element;
+
+  if (loadFailed) {
+    content = (
+      <ErrorState
+        message={t('backupHistory.loadFailed')}
+        onRetry={() => setReloadToken((n) => n + 1)}
+        retryLabel={t('common.retry')}
+      />
+    );
+  } else if (entries === null) {
+    content = (
+      <p
+        className="sv-backup-history__loading"
+        data-testid="backup-history-loading"
+        role="status"
+        aria-live="polite"
+      >
+        {t('backupHistory.loading')}
+      </p>
+    );
+  } else if (entries.length === 0) {
+    content = (
+      <p
+        className="sv-backup-history__empty"
+        data-testid="backup-history-empty"
+        role="status"
+        aria-live="polite"
+      >
+        {t('backupHistory.empty')}
+      </p>
+    );
+  } else {
+    content = (
+      <table className="sv-backup-history" data-testid="backup-history-table">
+        <caption>{t('backupHistory.title')}</caption>
+        <thead>
+          <tr>
+            <th scope="col">{t('backupHistory.colWhen')}</th>
+            <th scope="col">{t('backupHistory.colName')}</th>
+            <th scope="col">{t('backupHistory.colSize')}</th>
+            <th scope="col">{t('backupHistory.colState')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {entries.map((entry, index) => {
+            const willPrune = keepCount > 0 && index >= keepCount;
+            return (
+              <tr key={entry.id} data-testid={`row-${entry.id}`}>
+                <td>{formatDate(entry.createdAt)}</td>
+                <td>{basename(entry.path)}</td>
+                <td>{formatBytes(entry.size)}</td>
+                <td>
+                  {/* Status is icon + text, never colour alone (A11y rule).
+                      "Gone" and "due for pruning" are independent facts
+                      about the same row — a manually-deleted backup that
+                      also sits past `keepCount` shows both, so neither
+                      fact is hidden behind the other.
+
+                      Fix round 1 (wording): "will be pruned" must NOT say
+                      the same thing for a row whose FILE no longer exists
+                      as for a row whose file is still there. Retention's
+                      `skip-missing` branch (workflow-executor.ts) only
+                      calls `deleteById` for an already-gone artifact — it
+                      never touches the filesystem, because there is
+                      nothing left to delete. So a missing+pruned row gets
+                      "the ledger entry will be cleaned up" wording; a
+                      present+pruned row gets "the file will be deleted"
+                      wording — never the same sentence for both. */}
+                  {entry.exists === false && (
+                    <span data-testid={`state-missing-${entry.id}`}>
+                      <span aria-hidden="true">⚠</span> {t('backupHistory.missing')}
+                    </span>
+                  )}
+                  {/* M4: the destination did not answer in time. Its own
+                      state — never "missing", which would accuse a sleeping
+                      NAS of having eaten the user's backup. */}
+                  {entry.exists === null && (
+                    <span
+                      data-testid={`state-unknown-${entry.id}`}
+                      title={t('backupHistory.unknownHint')}
+                    >
+                      <span aria-hidden="true">？</span> {t('backupHistory.unknown')}
+                    </span>
+                  )}
+                  {willPrune && entry.exists === false && (
+                    <span data-testid={`state-prune-entry-${entry.id}`}>
+                      <span aria-hidden="true">🕓</span> {t('backupHistory.willPruneEntry')}
+                    </span>
+                  )}
+                  {willPrune && entry.exists !== false && (
+                    <span data-testid={`state-prune-file-${entry.id}`}>
+                      <span aria-hidden="true">🕓</span> {t('backupHistory.willPruneFile')}
+                    </span>
+                  )}
+                  {entry.exists === true && !willPrune && (
+                    <span data-testid={`state-present-${entry.id}`}>
+                      <span aria-hidden="true">✔</span> {t('backupHistory.present')}
+                    </span>
+                  )}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    );
+  }
+
+  return (
+    <div className="sv-backup-history-wrap" data-testid="backup-history">
+      {content}
+      {/* Persistent, always-visible — not a tooltip. Renders in every state
+          (loading/empty/populated) so it can't be missed by only looking at
+          the table, and so a non-empty list never reads as "everything is
+          fine" by itself. */}
+      <p className="sv-backup-history__limitation" data-testid="backup-history-limitation">
+        {t('backupHistory.limitationNote')}
+      </p>
+    </div>
+  );
+}

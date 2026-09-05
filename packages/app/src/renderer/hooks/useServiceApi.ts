@@ -14,6 +14,7 @@ import type {
   SyncPlan,
   OrganizePlan,
   Workflow,
+  BackupArtifact,
 } from '@syncvault/core';
 
 // ---------------------------------------------------------------------------
@@ -72,6 +73,15 @@ export interface BackupListItem {
   sizeBytes: number;
   manifest: { appVersion: string; reason: string; schemaVersion: number } | null;
 }
+
+/**
+ * One row of a Sicherung workflow's backup history — the `backup_artifacts`
+ * ledger row plus the request-time `exists` flag. Not to be confused with
+ * `BackupListItem` above, which lists SyncVault's own config-DB backups
+ * (`GET /api/backup`); this is the *user's* backup artifacts produced by a
+ * Sicherung job (`GET /api/workflows/:id/backups`).
+ */
+export type WorkflowBackupEntry = BackupArtifact & { exists: boolean | null };
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -204,6 +214,14 @@ export interface ServiceApi {
   deleteWorkflow: (id: string) => Promise<void>;
   /** Trigger a manual run for a workflow. */
   runWorkflow: (id: string) => Promise<{ runId: string }>;
+  /**
+   * Fetch a Sicherung workflow's backup history (the `backup_artifacts`
+   * ledger), newest first. This is the ONLY place "which backups do I
+   * have?" gets answered — workflow runs write no `runs` row, so the run
+   * history never shows a Sicherung. NOT an answer to "did last night's
+   * run fail" — a failed run creates no artifact and leaves no row here.
+   */
+  fetchWorkflowBackups: (workflowId: string) => Promise<WorkflowBackupEntry[]>;
   /** Get AI bot feature status (license, model). */
   fetchAiStatus: () => Promise<{
     licensed: boolean;
@@ -494,6 +512,12 @@ export function useServiceApi(): ServiceApi {
     });
   }, []);
 
+  const fetchWorkflowBackups = useCallback((workflowId: string): Promise<WorkflowBackupEntry[]> => {
+    return request<WorkflowBackupEntry[]>(
+      `/api/workflows/${encodeURIComponent(workflowId)}/backups`,
+    );
+  }, []);
+
   // -- AI Bot ---------------------------------------------------------------
 
   const fetchAiStatus = useCallback((): Promise<{
@@ -706,6 +730,7 @@ export function useServiceApi(): ServiceApi {
       updateWorkflow,
       deleteWorkflow,
       runWorkflow,
+      fetchWorkflowBackups,
       fetchAiStatus,
       activateAiLicense,
       setAiModel,
@@ -747,6 +772,7 @@ export function useServiceApi(): ServiceApi {
       updateWorkflow,
       deleteWorkflow,
       runWorkflow,
+      fetchWorkflowBackups,
       fetchAiStatus,
       activateAiLicense,
       setAiModel,

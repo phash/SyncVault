@@ -4,33 +4,90 @@
 // REST API for the DAG-based Workflow model (parallel to Job routes).
 // ---------------------------------------------------------------------------
 
+import { promises as fs } from 'node:fs';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
-import { TriggerSchema, WorkflowStepSchema } from '@syncvault/core';
+import { TriggerSchema, WorkflowStepSchema, VALID_WORKFLOW_STEP_TYPES } from '@syncvault/core';
 import type { Workflow } from '@syncvault/core';
-import { RATE_LIMIT_RUN_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
+import {
+  BACKUP_HISTORY_MAX_LIMIT,
+  MAX_WORKFLOW_EDGES,
+  MAX_WORKFLOW_STEPS,
+  BACKUP_HISTORY_STAT_CONCURRENCY,
+  BACKUP_HISTORY_STAT_TIMEOUT_MS,
+  RATE_LIMIT_BACKUP_HISTORY_MAX,
+  RATE_LIMIT_RUN_MAX,
+  RATE_LIMIT_WINDOW_MS,
+} from '../constants.js';
+import {
+  parsePaginationQuery,
+  INVALID_PAGINATION_MESSAGE,
+  type PaginationQuery,
+} from '../pagination.js';
+import { createGate } from '../concurrency.js';
 
-// N3 (audit v0.4.2 re-review): valid step types AFTER B4 removed
-// `compare`/`encrypt`/`version-backup`/`email`. A workflow read from the
-// DB may still carry steps with legacy types — those steps can no longer
-// be saved (Zod rejects them) and the executor default-branch errors at
-// runtime. Surface that state in GET responses so the UI can warn.
-const VALID_STEP_TYPES = new Set([
-  'source',
-  'destination',
-  'copy',
-  'move',
-  'delete',
-  'delete-condition',
-  'pack',
-  'filter',
-  'wait',
-]);
+/**
+ * M4: the backup-history `exists` probes, bounded across the WHOLE process.
+ *
+ * Module scope on purpose. `mapWithConcurrency` bounds one request, and the
+ * route's own 30/min allows thirty of them inside a single second — thirty
+ * per-request bounds were never a bound on the four-thread libuv pool that
+ * every other async `fs`, `dns` and `crypto` operation in the service shares.
+ */
+const backupStatGate = createGate(BACKUP_HISTORY_STAT_CONCURRENCY);
 
+/**
+ * Does this artifact still exist? `null` when the answer did not arrive in
+ * time.
+ *
+ * `fs.promises.access` accepts no `AbortSignal`, so the losing stat keeps its
+ * pool thread until the OS gives up — the timeout bounds the RESPONSE, not
+ * the pool, and the gate above is what bounds the pool. Reporting `false` on
+ * a timeout would tell a user their backup is gone because a share was slow;
+ * `null` says "could not check", which the UI renders as its own state.
+ */
+async function probeArtifactExists(artifactPath: string): Promise<boolean | null> {
+  // The deadline covers the WAIT FOR THE GATE as well as the stat. Putting it
+  // inside the gate would have every row after the first two inherit the full
+  // stall of a dead share while queueing, which is the very thing the
+  // deadline exists to stop. The gate slot is still held until the stat
+  // really settles — that is what keeps the pool bounded.
+  const probe = backupStatGate.run(() =>
+    fs
+      .access(artifactPath)
+      .then(() => true)
+      .catch(() => false),
+  );
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), BACKUP_HISTORY_STAT_TIMEOUT_MS);
+    // Never keep the process alive for a probe nobody is waiting on.
+    timer.unref();
+  });
+  try {
+    return await Promise.race([probe, deadline]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+// N3 (audit v0.4.2 re-review): a workflow read from the DB may still carry
+// steps with legacy types — `compare`/`encrypt`/`version-backup`/`email`,
+// removed by B4. Those steps can no longer be saved (Zod rejects them) and
+// the executor default-branch errors at runtime. Surface that state in GET
+// responses so the UI can warn.
+//
+// The valid set is DERIVED from `WorkflowStepSchema` (see
+// `VALID_WORKFLOW_STEP_TYPES` in core) and is deliberately not maintained
+// here. The hand-written copy that used to live at this spot went stale the
+// moment the union grew: `backup` and `retention` were reported as removed
+// types, so a working Sicherung workflow greeted its owner with a "these step
+// types were removed" banner. Same anti-pattern, and same fix, as
+// `SENSITIVE_KEYS` in CLAUDE.md — derive, never duplicate.
 function legacyStepTypesIn(workflow: Workflow): string[] {
   const found = new Set<string>();
   for (const step of workflow.steps) {
-    if (!VALID_STEP_TYPES.has(step.type)) {
+    if (!VALID_WORKFLOW_STEP_TYPES.has(step.type)) {
       found.add(step.type);
     }
   }
@@ -54,8 +111,8 @@ const WorkflowEdgeSchema = z.object({
 const CreateWorkflowBodySchema = z.object({
   name: z.string().min(1),
   description: z.string().default(''),
-  steps: z.array(WorkflowStepSchema).min(1),
-  edges: z.array(WorkflowEdgeSchema).default([]),
+  steps: z.array(WorkflowStepSchema).min(1).max(MAX_WORKFLOW_STEPS),
+  edges: z.array(WorkflowEdgeSchema).max(MAX_WORKFLOW_EDGES).default([]),
   triggers: z.array(TriggerSchema).default([]),
   enabled: z.boolean().default(true),
 });
@@ -63,8 +120,8 @@ const CreateWorkflowBodySchema = z.object({
 const UpdateWorkflowBodySchema = z.object({
   name: z.string().min(1).optional(),
   description: z.string().optional(),
-  steps: z.array(WorkflowStepSchema).optional(),
-  edges: z.array(WorkflowEdgeSchema).optional(),
+  steps: z.array(WorkflowStepSchema).max(MAX_WORKFLOW_STEPS).optional(),
+  edges: z.array(WorkflowEdgeSchema).max(MAX_WORKFLOW_EDGES).optional(),
   triggers: z.array(TriggerSchema).optional(),
   enabled: z.boolean().optional(),
 });
@@ -114,6 +171,61 @@ export default function workflowRoutes(app: FastifyInstance): void {
       data: { ...workflow, legacyStepTypes: legacyStepTypesIn(workflow) },
     });
   });
+
+  // ── GET /workflows/:id/backups ──────────────────────────────────────────
+  // The backup history. Workflow runs write no `runs` row, so the ledger is
+  // where "which backups do I have?" gets answered — see the Sicherung
+  // design spec. `exists` is resolved per request so a backup someone
+  // deleted by hand shows as gone instead of as a phantom entry.
+  //
+  // Fix round 1: a Sicherung's `destDir` is plausibly a NAS/UNC share — the
+  // exact kind of path this product's users point backups at. The
+  // synchronous `fs.existsSync` this used to call blocks Fastify's single
+  // thread for the full network-stat timeout, for every one of up to
+  // `MAX_PAGE_LIMIT` rows, in sequence — an offline share would stall the
+  // ENTIRE service (every route, every running job), not just this one
+  // request. `fs.promises.access` never blocks the event loop.
+  //
+  // M4: async was necessary but not sufficient. `fs.promises.access` runs on
+  // the LIBUV THREADPOOL — four threads by default, and nothing in this repo
+  // raises `UV_THREADPOOL_SIZE` — so `Promise.all(rows.map(…))` fired up to
+  // `MAX_PAGE_LIMIT` (200) concurrent stats, and against an offline share
+  // four of them are enough to stall every other async `fs`, `dns` and
+  // `crypto` operation in the process, a Sicherung mid-copy included. Three
+  // bounds now apply: a small fixed fan-out, a page ceiling well below 200,
+  // and a per-route rate limit (this route does filesystem work per row; the
+  // global 100/min allowed 20 000 queued stats a minute).
+  app.get(
+    '/workflows/:id/backups',
+    {
+      config: {
+        rateLimit: { max: RATE_LIMIT_BACKUP_HISTORY_MAX, timeWindow: RATE_LIMIT_WINDOW_MS },
+      },
+    },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const { id } = request.params as IdParams;
+      const page = parsePaginationQuery(request.query as PaginationQuery, BACKUP_HISTORY_MAX_LIMIT);
+      if (!page.ok) {
+        return reply.status(400).send({ error: INVALID_PAGINATION_MESSAGE });
+      }
+      // The shared clamp caps at `MAX_PAGE_LIMIT`; this route needs a much
+      // lower ceiling, and it has to apply to an explicit `?limit=200` and
+      // not only to the default.
+      const limit = Math.min(page.limit, BACKUP_HISTORY_MAX_LIMIT);
+
+      const rows = app.repos.backupArtifacts.listByWorkflow(id, limit, page.offset);
+      // Every row's deadline starts NOW, and `backupStatGate` is what limits
+      // how many stats are actually in flight. Draining the rows through a
+      // per-request width instead would make each wave wait out the previous
+      // one's deadline — a 25-row page against a dead share would take
+      // ceil(25 / width) × the timeout to answer, which is the stall this is
+      // supposed to remove.
+      const data = await Promise.all(
+        rows.map(async (a) => ({ ...a, exists: await probeArtifactExists(a.path) })),
+      );
+      return reply.send({ data });
+    },
+  );
 
   // ── PATCH /workflows/:id ────────────────────────────────────────────────
   app.patch('/workflows/:id', async (request: FastifyRequest, reply: FastifyReply) => {

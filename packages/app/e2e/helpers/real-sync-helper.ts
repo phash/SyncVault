@@ -34,6 +34,7 @@ import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 
 // Launch Electron with the app ROOT directory (not the main JS file) so
 // it reads packages/app/package.json and `app.getVersion()` returns the
@@ -336,6 +337,298 @@ export async function waitForDest(
     await new Promise((r) => setTimeout(r, pollMs));
   }
   return snapshot;
+}
+
+// ---------------------------------------------------------------------------
+// Sicherung (backup workflow) REST helpers
+// ---------------------------------------------------------------------------
+// A Sicherung is a WORKFLOW, not a Job: `source…` → `backup` → `retention`,
+// with the backup→retention edge carrying `on-success` so a failed pack can
+// never trigger a prune. `JobsPage` folds workflows into the same card list
+// as jobs, so the UI start control is still `job-start-<id>` and
+// `clickStartInUi` above works unchanged.
+// ---------------------------------------------------------------------------
+
+export interface CreateBackupWorkflowOptions {
+  name: string;
+  sources: string[];
+  destDir: string;
+  /** 'unpacked' maps to packed:false; the others to packed:true. */
+  format: '7z' | 'zip' | 'tar.gz' | 'unpacked';
+  nameTemplate: string;
+  keepCount: number;
+}
+
+/**
+ * POST a Sicherung workflow through the renderer's own fetch.
+ *
+ * The source step config carries ONLY `path`. `SourceConfigSchema` is
+ * `.strict()`, so a stray `type: 'local'` is not stripped — the whole POST
+ * comes back 400. That is exactly the defect this suite found in
+ * `simple-job-mapping.ts`; keeping the shapes identical here means the e2e
+ * exercises the same payload the builder now sends.
+ */
+export async function createBackupWorkflowViaApi(
+  page: Page,
+  opts: CreateBackupWorkflowOptions,
+): Promise<string> {
+  await setAllowedRootsViaApi(page, [...opts.sources, opts.destDir]);
+
+  const steps: Array<Record<string, unknown>> = opts.sources.map((p, i) => ({
+    id: `source-${i + 1}`,
+    type: 'source',
+    config: { path: p },
+    retryCount: 0,
+    retryDelayMs: 5000,
+  }));
+  steps.push({
+    id: 'backup-1',
+    type: 'backup',
+    config: {
+      destDir: opts.destDir,
+      nameTemplate: opts.nameTemplate,
+      packed: opts.format !== 'unpacked',
+      format: opts.format === 'unpacked' ? '7z' : opts.format,
+    },
+    // 0, not the builder's 3: several tests inject a deliberate failure and
+    // then assert on the destination. Retries would only repeat the same
+    // failure while the test waits out three 5 s delays.
+    retryCount: 0,
+    retryDelayMs: 0,
+  });
+  steps.push({
+    id: 'retention-1',
+    type: 'retention',
+    config: { destDir: opts.destDir, keepCount: opts.keepCount },
+    retryCount: 0,
+    retryDelayMs: 0,
+  });
+
+  const edges = [
+    ...opts.sources.map((_p, i) => ({
+      id: `e-s${i + 1}`,
+      from: `source-${i + 1}`,
+      to: 'backup-1',
+      condition: 'always',
+    })),
+    { id: 'e-backup', from: 'backup-1', to: 'retention-1', condition: 'on-success' },
+  ];
+
+  const id = await page.evaluate(
+    async (payload) => {
+      const token = await window.syncvault.service.getAuthToken();
+      // `localhost`, never 127.0.0.1 — the renderer CSP connect-src lists
+      // only http://localhost:7432.
+      const res = await fetch('http://localhost:7432/api/workflows', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        // Never swallow this. A 400 here reads as "the run produced nothing"
+        // three assertions later, which is the slowest possible way to find
+        // out the payload was rejected.
+        const text = await res.text();
+        throw new Error(`POST /api/workflows failed: ${res.status} ${text}`);
+      }
+      const json = (await res.json()) as { data: { id: string } };
+      return json.data.id;
+    },
+    {
+      name: opts.name,
+      description: '',
+      steps,
+      edges,
+      triggers: [{ type: 'manual' }],
+      enabled: true,
+    },
+  );
+  expect(id, 'workflow id returned from POST /api/workflows').toBeTruthy();
+  return id;
+}
+
+/**
+ * A finished workflow run, as reported by the service's `run:summary` event.
+ *
+ * Workflow runs write NO `runs` row (see the backlog entry in
+ * `planung/status-and-backlog.md`), so there is no REST endpoint that can
+ * answer "has this run finished, and did it succeed?". Polling the artifact
+ * ledger answers it for a run that SUCCEEDED and says nothing at all about
+ * one that failed — which is precisely the case the "a failed run deletes
+ * nothing" scenario has to observe. The service already broadcasts the
+ * answer over its WebSocket; the recorder below just listens.
+ */
+export interface RecordedRun {
+  runId: string;
+  workflowId: string;
+  success: boolean;
+  errors: number;
+}
+
+export interface RecordedStepLog {
+  runId: string;
+  stepId: string;
+  level: 'info' | 'warn' | 'error';
+  message: string;
+}
+
+/** Shape the recorder parks on `window`. Test-only, hence not in preload.d.ts. */
+interface RecorderWindow {
+  __svRuns?: RecordedRun[];
+  __svStepLogs?: RecordedStepLog[];
+  __svRecorderOpen?: boolean;
+}
+
+/**
+ * Open a SECOND WebSocket from the renderer and record every `run:summary`
+ * and `step:log` the service broadcasts.
+ *
+ * A second socket rather than a hook into the app's own: the renderer's
+ * `useWebSocket` connects during mount, long before a test gets the page, so
+ * there is no un-raced moment at which to patch it. The service broadcasts to
+ * every connected client, so a passive extra listener changes nothing about
+ * what the app itself sees.
+ *
+ * `ws://localhost:7432` — the renderer CSP `connect-src` lists that exact
+ * origin and NOT `127.0.0.1`.
+ */
+export async function startRunRecorder(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    // Test-only bag of state on `window`; the cast is what lets a spec read
+    // it back without polluting the app's real preload typings.
+    const w = window as unknown as RecorderWindow;
+    if (w.__svRecorderOpen === true) return;
+    w.__svRuns = [];
+    w.__svStepLogs = [];
+
+    const token = await window.syncvault.service.getAuthToken();
+    const url = token
+      ? `ws://localhost:7432/ws?token=${encodeURIComponent(token)}`
+      : 'ws://localhost:7432/ws';
+    const ws = new WebSocket(url);
+
+    ws.addEventListener('message', (ev: MessageEvent<unknown>) => {
+      if (typeof ev.data !== 'string') return;
+      let msg: { type?: string; payload?: Record<string, unknown> };
+      try {
+        msg = JSON.parse(ev.data) as { type?: string; payload?: Record<string, unknown> };
+      } catch {
+        return;
+      }
+      const payload = msg.payload;
+      if (payload === undefined) return;
+      if (msg.type === 'run:summary') {
+        w.__svRuns?.push({
+          runId: String(payload['runId'] ?? ''),
+          workflowId: String(payload['workflowId'] ?? ''),
+          success: payload['success'] === true,
+          errors: typeof payload['errors'] === 'number' ? payload['errors'] : 0,
+        });
+      } else if (msg.type === 'step:log') {
+        const level = payload['level'];
+        w.__svStepLogs?.push({
+          runId: String(payload['runId'] ?? ''),
+          stepId: String(payload['stepId'] ?? ''),
+          level: level === 'warn' || level === 'error' ? level : 'info',
+          message: String(payload['message'] ?? ''),
+        });
+      }
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener('open', () => {
+        w.__svRecorderOpen = true;
+        resolve();
+      });
+      ws.addEventListener('error', () => reject(new Error('recorder WebSocket failed to open')));
+    });
+  });
+}
+
+/** Every run the recorder has seen for `workflowId`, oldest first. */
+export async function recordedRuns(page: Page, workflowId: string): Promise<RecordedRun[]> {
+  return page.evaluate((id) => {
+    const w = window as unknown as RecorderWindow;
+    return (w.__svRuns ?? []).filter((r) => r.workflowId === id);
+  }, workflowId);
+}
+
+/** Every step log the recorder has seen for `runId`. */
+export async function recordedStepLogs(page: Page, runId: string): Promise<RecordedStepLog[]> {
+  return page.evaluate((id) => {
+    const w = window as unknown as RecorderWindow;
+    return (w.__svStepLogs ?? []).filter((l) => l.runId === id);
+  }, runId);
+}
+
+/**
+ * Click the real UI Start control and wait for THIS run's `run:summary`.
+ *
+ * Waiting matters beyond convenience: workflow ids are never entered into the
+ * service's `runningJobs` map, so nothing stops a second click from starting
+ * a concurrent run — and two concurrent Sicherung runs race for the same
+ * artifact name. Every multi-run test below depends on this serialising them.
+ */
+export async function runBackupWorkflowInUi(
+  page: Page,
+  workflowId: string,
+  timeoutMs = 60_000,
+): Promise<RecordedRun> {
+  const before = (await recordedRuns(page, workflowId)).length;
+  await clickStartInUi(page, workflowId);
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const runs = await recordedRuns(page, workflowId);
+    const latest = runs[before];
+    if (latest !== undefined) return latest;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error(`workflow ${workflowId} produced no run:summary within ${timeoutMs} ms`);
+}
+
+export interface BackupHistoryEntry {
+  path: string;
+  kind: 'archive' | 'directory';
+  size: number;
+  createdAt: number;
+  exists: boolean;
+}
+
+/** `GET /api/workflows/:id/backups` — the ledger-backed backup history. */
+export async function getBackupHistoryViaApi(
+  page: Page,
+  workflowId: string,
+): Promise<BackupHistoryEntry[]> {
+  return page.evaluate(async (id) => {
+    const token = await window.syncvault.service.getAuthToken();
+    const res = await fetch(`http://localhost:7432/api/workflows/${id}/backups`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(`GET /api/workflows/${id}/backups failed: ${res.status} ${text}`);
+    }
+    const json = (await res.json()) as { data: BackupHistoryEntry[] };
+    return json.data;
+  }, workflowId);
+}
+
+/**
+ * List an archive's entry names via the same binary the app uses.
+ *
+ * Entry names are normalised to `/` so a test asserting `a/sub/one.txt`
+ * reads the same on both platforms.
+ */
+export function listArchiveEntries(archivePath: string): string[] {
+  const binary = process.env['SYNCVAULT_SEVENZIP_PATH'] ?? '7z';
+  const out = execFileSync(binary, ['l', '-ba', '-slt', archivePath], { encoding: 'utf8' });
+  return out
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith('Path = '))
+    .map((line) => line.slice('Path = '.length).split('\\').join('/'));
 }
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars

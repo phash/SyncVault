@@ -55,10 +55,14 @@ function resolveDeepLink(
 export function App(): React.JSX.Element {
   const { currentPage, navigate, params } = useNavigation();
 
-  // The simple "sentence" builder is the default for creating/editing jobs.
-  // The node-based pipeline editor is reserved for inherently advanced cases:
-  // existing workflows, or an explicit opt-in via the `advanced` param.
-  const useAdvancedEditor = Boolean(params['workflowId']) || params['advanced'] === '1';
+  // The simple "sentence" builder is the default for creating/editing jobs —
+  // including workflow-backed Sicherung jobs: SimpleJobBuilderPage loads a
+  // `workflowId` itself (via `workflowToSimpleForm`) and hands off to the
+  // advanced editor on its own when a workflow's shape can't be represented
+  // in the simple form. The node-based pipeline editor is reached either
+  // through that hand-off or via the explicit `advanced` opt-in param —
+  // never automatically just because the id happens to be a workflow's.
+  const useAdvancedEditor = params['advanced'] === '1';
 
   // FUNC-S-57: listen for deep-link navigation pushed from the main process.
   useEffect(() => {
@@ -96,7 +100,20 @@ export function App(): React.JSX.Element {
           case, and neither sidebar nor titlebar exposed a link. Fixed here
           along with the Page-union + sidebar entry. */}
       {currentPage === 'help' && <HelpPage />}
-      {currentPage === 'job-editor' && !useAdvancedEditor && <SimpleJobBuilderPage />}
+      {/* STABILITY (fix round 4): `navigate()` replaces `params` wholesale
+          rather than merging, and this element has no key tied to the id
+          it edits — without one, a deep link or any other navigate() call
+          arriving for a DIFFERENT id while this same page is already
+          mounted re-renders the SAME component instance instead of
+          remounting it. `jobId`/`workflowId` would read the new id
+          immediately, but `loadedOk`/`legacy`/`isLoading`/`form` are React
+          state that survives a re-render — stale confirmed-loaded state
+          from the PREVIOUS entity could pair with the NEW entity's id for
+          one paintable frame. Keying on the id forces a clean remount on
+          every id change, so no state can ever cross that boundary. */}
+      {currentPage === 'job-editor' && !useAdvancedEditor && (
+        <SimpleJobBuilderPage key={params['jobId'] ?? params['workflowId'] ?? 'new'} />
+      )}
       <Suspense fallback={<PageSkeleton />}>
         {currentPage === 'job-editor' && useAdvancedEditor && <PipelineEditorPage />}
       </Suspense>

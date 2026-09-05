@@ -60,6 +60,52 @@ describe('Mobile Routes', () => {
       const body = res.json<{ data: { totalJobs: number } }>();
       expect(body.data.totalJobs).toBe(2);
     });
+
+    // ── W2-3: workflow ids must not leak into the job-shaped counters ──────
+    //
+    // `runningJobs` is keyed by job id OR workflow id since workflow runs
+    // started being registered in it. Handing that mixed set to this route —
+    // whose `totalJobs` counts `jobs` rows only, and whose sibling endpoints
+    // can neither list nor start a workflow — made `activeJobs` exceed
+    // `totalJobs` while a Sicherung was running, and put an id in
+    // `runningJobIds` that no other mobile endpoint can resolve.
+    it('does not count a running workflow among the jobs', async () => {
+      const workflow = app.repos.workflows.create({
+        name: 'Running Sicherung',
+        description: '',
+        steps: [
+          {
+            id: 'wait-1',
+            type: 'wait',
+            // 0.004 min = 240 ms — long enough to still be running below.
+            config: { waitMinutes: 0.004 },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+        ],
+        edges: [],
+        triggers: [],
+        enabled: true,
+      });
+
+      const finished = new Promise<void>((resolve) => {
+        app.syncEngine.once('run:summary', () => resolve());
+      });
+      await app.syncEngine.runWorkflow(workflow.id);
+
+      const res = await app.inject({ method: 'GET', url: '/api/mobile/status' });
+      const body = res.json<{
+        data: { activeJobs: number; totalJobs: number; runningJobIds: string[] };
+      }>();
+
+      expect(body.data.activeJobs).toBe(0);
+      expect(body.data.totalJobs).toBe(0);
+      expect(body.data.activeJobs).toBeLessThanOrEqual(body.data.totalJobs);
+      expect(body.data.runningJobIds).toEqual([]);
+
+      app.syncEngine.cancelJob(workflow.id);
+      await finished;
+    });
   });
 
   // ── GET /api/mobile/jobs ──────────────────────────────────────────────
@@ -89,7 +135,15 @@ describe('Mobile Routes', () => {
       });
 
       expect(res.statusCode).toBe(200);
-      const body = res.json<{ data: Array<{ id: string; name: string; type: string; lastRun: number | null; nextRun: number | null }> }>();
+      const body = res.json<{
+        data: Array<{
+          id: string;
+          name: string;
+          type: string;
+          lastRun: number | null;
+          nextRun: number | null;
+        }>;
+      }>();
       expect(body.data).toHaveLength(1);
       expect(body.data[0]!.name).toBe('Test Mobile Job');
       expect(body.data[0]!.type).toBeDefined();
@@ -203,7 +257,7 @@ describe('Mobile Routes', () => {
     });
 
     it('should filter out notifications older than 24h', async () => {
-      const twentyFiveHoursAgo = Date.now() - (25 * 60 * 60 * 1000);
+      const twentyFiveHoursAgo = Date.now() - 25 * 60 * 60 * 1000;
 
       addMobileNotification({
         id: 'notif-old',

@@ -6,6 +6,7 @@ import { EventEmitter } from 'node:events';
 import cron, { type ScheduledTask } from 'node-cron';
 import { watch, type FSWatcher } from 'chokidar';
 import { TriggerType } from '../models/types.js';
+import { isStagingWatchPath } from '../workflow/operations/backup.js';
 import type {
   Job,
   ScheduleTrigger,
@@ -230,10 +231,17 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
     // write-tmp-then-rename burst into a single add event. Chokidar's
     // default is true ONLY when `usePolling` is false — making it
     // explicit here is defensive against future default changes.
+    //
+    // WATCHER-B1: a Sicherung workflow may point a `backup` step at the same
+    // folder this job's `source` watches (staging lives INSIDE the source
+    // root since S7). Without `ignored`, this job's own watcher re-triggers
+    // itself on that OTHER feature's staging churn too. `isStagingWatchPath`
+    // is name-only by design — see its doc comment.
     const watcher = watch(watchPath, {
       ignoreInitial: true,
       persistent: true,
       atomic: true,
+      ignored: isStagingWatchPath,
     });
 
     const info: WatcherInfo = {

@@ -17,6 +17,8 @@ export {
   KnownHostsRepository,
 } from './db/index.js';
 export type { CreateWorkflowData, UpdateWorkflowData, KnownHost } from './db/index.js';
+export { BackupArtifactRepository } from './db/repositories/index.js';
+export type { BackupArtifact } from './db/repositories/index.js';
 
 export { FileScanner, DiffCalculator } from './sync-engine/index.js';
 export type { ScanOptions } from './sync-engine/index.js';
@@ -88,6 +90,7 @@ export {
   moveFiles,
   deleteFilesConditionally,
   packFiles,
+  packEntries,
 } from './workflow/index.js';
 export type {
   Workflow,
@@ -106,4 +109,66 @@ export type {
   StepLogEvent,
   RunSummaryEvent,
   DeleteConditionOptions,
+  PackEntry,
+  PackOptions,
 } from './workflow/index.js';
+
+export {
+  expandNameTemplate,
+  nameTemplatePrefix,
+  assertValidNameTemplate,
+  resolveArtifactName,
+  InvalidNameTemplateError,
+  BackupNameExhaustedError,
+  NAME_TOKENS,
+} from './workflow/operations/backup-name.js';
+export type { ResolveNameOptions } from './workflow/operations/backup-name.js';
+
+export { planRetention } from './workflow/operations/retention.js';
+export type {
+  RetentionAction,
+  RetentionDecision,
+  RetentionGuards,
+} from './workflow/operations/retention.js';
+
+export {
+  createBackup,
+  groupFilesByRoot,
+  isInsideOwnStagingTree,
+  isOwnStagingDir,
+  isStagingWatchPath,
+  STAGING_MARKER_NAME,
+  sweepOrphanStagingDirs,
+  sweepOrphanTempArtifacts,
+  BackupAbortedError,
+  BackupEmptyError,
+  BackupSourceNotAFileError,
+  BackupTargetExistsError,
+  BackupWriteFailedError,
+} from './workflow/operations/backup.js';
+export type {
+  BackupOptions,
+  BackupIoContext,
+  BackupArtifactResult,
+  BackupKind,
+  BackupSourceGroup,
+} from './workflow/operations/backup.js';
+
+export {
+  findSevenZip,
+  findBundledSevenZip,
+  findSevenZipInDir,
+  SevenZipNotFoundError,
+} from './workflow/operations/sevenzip.js';
+export type { SevenZipGroup } from './workflow/operations/sevenzip.js';
+export {
+  planEntryNames,
+  sanitiseComponent,
+  sanitiseEntryPath,
+} from './workflow/operations/entry-name.js';
+export type { EntryRewriteReason, PlannedEntry } from './workflow/operations/entry-name.js';
+export {
+  assertPathUnchanged,
+  mkdirAndReverify,
+  PathChangedError,
+} from './workflow/operations/safe-fs.js';

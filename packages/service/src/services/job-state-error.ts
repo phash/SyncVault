@@ -18,6 +18,13 @@ export const JobStateErrorCode = {
   NoPausedRun: 'NO_PAUSED_RUN',
   /** resume: the job's source/destination changed since pause. → HTTP 409 */
   ConfigChanged: 'JOB_CONFIG_CHANGED',
+  /**
+   * pause/resume: the id names a running WORKFLOW, and a workflow run has no
+   * pause/resume mechanism — the executor's granularity is a whole step.
+   * Distinct from `NotRunning` on purpose: "there is nothing to pause" and
+   * "this thing cannot be paused" call for different UI. → HTTP 409
+   */
+  NotPausable: 'JOB_NOT_PAUSABLE',
 } as const;
 
 export type JobStateErrorCode = (typeof JobStateErrorCode)[keyof typeof JobStateErrorCode];

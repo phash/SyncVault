@@ -41,6 +41,7 @@ import {
   compileWorkflow,
   decompilePipeline,
   decompileWorkflow,
+  requiresWorkflowApi,
   validatePipeline,
 } from '../pipeline/compiler.js';
 import { getNodeDefinition } from '../pipeline/node-registry.js';
@@ -460,19 +461,14 @@ function PipelineEditorInner(): React.JSX.Element {
     setSaveError(null);
     setNameErrorVisible(false);
 
-    // Determine if we should use the Workflow API (new action types or multi-source/dest)
-    const hasWorkflowNodes = realNodes.some((n) =>
-      [
-        'copy-action',
-        'move-action',
-        'delete-action',
-        'delete-condition-action',
-        'pack-action',
-      ].includes(n.data.nodeType),
-    );
-    const sourceCount = realNodes.filter((n) => n.data.category === 'source').length;
-    const destCount = realNodes.filter((n) => n.data.category === 'destination').length;
-    const useWorkflowApi = hasWorkflowNodes || sourceCount > 1 || destCount > 1;
+    // Determine if we should use the Workflow API (new action types or
+    // multi-source/dest). The decision lives in compiler.ts next to the
+    // `compilePipeline` guard that refuses the same node types — the second
+    // hand-maintained copy that used to sit here is what let `backup-action`
+    // and `retention-action` fall through to the Job API, which cannot carry
+    // `nameTemplate`, `packed`, `format` or `keepCount` and dropped all four
+    // while reporting a successful save.
+    const useWorkflowApi = requiresWorkflowApi(realNodes);
 
     setIsSaving(true);
     try {

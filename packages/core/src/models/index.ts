@@ -98,4 +98,4 @@ export {
 export type { PathPolicyOptions } from './file-path-policy.js';
 
 // Workflow step schemas (SEC-C6)
-export { WorkflowStepSchema } from './workflow-schemas.js';
+export { WorkflowStepSchema, VALID_WORKFLOW_STEP_TYPES } from './workflow-schemas.js';

@@ -106,6 +106,11 @@ export default function mobileRoutes(app: FastifyInstance): void {
   // ── GET /mobile/status ────────────────────────────────────────────────
   // Returns lightweight service status + active jobs.
   app.get('/mobile/status', async (_request: FastifyRequest, reply: FastifyReply) => {
+    // Jobs only, matched to `totalJobs` below — and to the rest of this API
+    // surface, which can neither list (`GET /mobile/jobs`) nor start
+    // (`POST /mobile/jobs/:id/run`) a workflow. Counting workflow runs here
+    // let `activeJobs` exceed `totalJobs` and put ids in `runningJobIds` that
+    // no other mobile endpoint can resolve.
     const runningJobs = syncEngine.getRunningJobs();
     const allJobs = repos.jobs.findAll();
 

@@ -28,7 +28,13 @@ export type WorkflowStepType =
   | 'pack'
   | 'filter'
   | 'wait'
-  | 'destination';
+  | 'destination'
+  // Sicherung: `backup` writes exactly one dated artifact per run and records
+  // it in the artifact ledger; `retention` deletes the surplus ledger entries.
+  // They ship together with real executor branches — see the B4 note above for
+  // why a type without an implementation is not allowed back into this union.
+  | 'backup'
+  | 'retention';
 
 /** Condition under which a DAG edge is followed. */
 export type EdgeCondition = 'always' | 'on-success' | 'on-failure';
@@ -133,6 +139,19 @@ export interface StepLogEvent {
   timestamp: number;
   message: string;
   level: 'info' | 'warn' | 'error';
+  /**
+   * `SyncVaultError.code` for the small set of failures the UI can explain in
+   * the user's own language.
+   *
+   * Workflow runs have no `runs` row (see `SyncEngineService.runWorkflow`), so
+   * a step failure reaches a human ONLY through this event — the live log in
+   * `JobCard`, and the daily file log for warn/error. `message` stays English
+   * and diagnostic; `code` is what lets the renderer add a translated line
+   * next to it without threading an error code through the DB and the API.
+   * Optional and additive on purpose: every existing emitter keeps working and
+   * an unknown code renders nothing extra.
+   */
+  code?: string;
 }
 
 /** Emitted once after all steps have finished. */

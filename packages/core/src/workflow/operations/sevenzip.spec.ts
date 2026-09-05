@@ -1,0 +1,385 @@
+// ---------------------------------------------------------------------------
+// SyncVault — 7-Zip driver tests
+// ---------------------------------------------------------------------------
+// The archive cases run against the REAL 7-Zip binary when one is on PATH
+// (this dev host has /usr/bin/7z). They short-circuit only where no binary
+// exists at all — an unsigned skip is better than a green test that never
+// spawned anything.
+// ---------------------------------------------------------------------------
+
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  findSevenZip,
+  findBundledSevenZip,
+  appendGroupToArchive,
+  SevenZipNotFoundError,
+  SEVENZIP_MAX_BUFFER_BYTES,
+} from './sevenzip.js';
+
+let tmp: string;
+
+beforeEach(async () => {
+  tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'sv-7z-'));
+});
+
+afterEach(async () => {
+  await fsp.rm(tmp, { recursive: true, force: true });
+  vi.restoreAllMocks();
+  // `restoreAllMocks` does NOT undo `stubGlobal`, and this config does not set
+  // `unstubGlobals` — without this the stubbed `process` would leak into every
+  // later case in this file.
+  vi.unstubAllGlobals();
+});
+
+describe('findSevenZip', () => {
+  it('prefers the bundled resource when it exists', () => {
+    const bundled = path.join(tmp, process.platform === 'win32' ? '7za.exe' : '7za');
+    fs.writeFileSync(bundled, '');
+    vi.stubGlobal('process', { ...process, resourcesPath: tmp });
+    expect(findSevenZip({})).toBe(bundled);
+  });
+
+  it('honours the SYNCVAULT_SEVENZIP_PATH override', () => {
+    const custom = path.join(tmp, 'my7z');
+    fs.writeFileSync(custom, '');
+    expect(findSevenZip({ SYNCVAULT_SEVENZIP_PATH: custom })).toBe(custom);
+  });
+
+  it('ignores an override that points at nothing', () => {
+    const bad = path.join(tmp, 'absent');
+    const found = findSevenZip({ SYNCVAULT_SEVENZIP_PATH: bad });
+    // Falls through to PATH — either a real binary or null, never the bad path.
+    // `?? ''` because this env carries no PATH either, so `found` is null here
+    // and `toContain` rejects null outright.
+    expect(found).not.toBe(bad);
+    expect(found ?? '').not.toContain('absent');
+  });
+
+  // ── M1 ────────────────────────────────────────────────────────────────
+  // The bundled binary has to be reachable from a plain `node` process too.
+  // `process.resourcesPath` exists ONLY under Electron, so before this the
+  // Windows Service deployment could not see the signed, digest-pinned copy
+  // at all and resolution fell through to `PATH`.
+  it('finds the bundled binary through SYNCVAULT_RESOURCES_DIR (no Electron)', () => {
+    const resources = path.join(tmp, 'resources');
+    fs.mkdirSync(resources);
+    const bundled = path.join(resources, process.platform === 'win32' ? '7za.exe' : '7z');
+    fs.writeFileSync(bundled, '');
+    // No `resourcesPath` anywhere — exactly what `node service-main.js` sees.
+    expect(findBundledSevenZip({ SYNCVAULT_RESOURCES_DIR: resources })).toBe(bundled);
+    expect(findSevenZip({ SYNCVAULT_RESOURCES_DIR: resources })).toBe(bundled);
+  });
+
+  it('finds the bundled binary next to process.execPath', () => {
+    const home = path.join(tmp, 'app');
+    const resources = path.join(home, 'resources');
+    fs.mkdirSync(resources, { recursive: true });
+    const bundled = path.join(resources, process.platform === 'win32' ? '7za.exe' : '7z');
+    fs.writeFileSync(bundled, '');
+    vi.stubGlobal('process', {
+      ...process,
+      resourcesPath: undefined,
+      execPath: path.join(home, 'SyncVault'),
+    });
+    expect(findBundledSevenZip({})).toBe(bundled);
+  });
+
+  it('prefers the bundled copy over an explicit SYNCVAULT_SEVENZIP_PATH', () => {
+    const resources = path.join(tmp, 'resources');
+    fs.mkdirSync(resources);
+    const bundled = path.join(resources, process.platform === 'win32' ? '7za.exe' : '7z');
+    fs.writeFileSync(bundled, '');
+    const other = path.join(tmp, 'other7z');
+    fs.writeFileSync(other, '');
+    expect(
+      findSevenZip({ SYNCVAULT_RESOURCES_DIR: resources, SYNCVAULT_SEVENZIP_PATH: other }),
+    ).toBe(bundled);
+  });
+
+  // ── M1, the security half ─────────────────────────────────────────────
+  // The Windows Service runs as LocalSystem. A `PATH` scan there resolves
+  // against the MACHINE PATH, so a non-admin who can write to any directory
+  // on it plants a `7za.exe` and gets SYSTEM. Windows therefore refuses to
+  // look at PATH at all: no bundled binary means SevenZipNotFoundError.
+  it('never resolves a PATH-planted binary on Windows', () => {
+    const planted = path.join(tmp, 'evil');
+    fs.mkdirSync(planted);
+    // BINARY_NAMES is captured at module load, so on a POSIX host the planted
+    // name has to be a POSIX one. The branch under test is the PATH scan
+    // itself, and that is what the stubbed platform selects.
+    for (const name of ['7za.exe', '7z.exe', '7zz', '7z', '7za']) {
+      fs.writeFileSync(path.join(planted, name), '');
+    }
+    // Sanity: without the platform stub this PATH *is* searched and found.
+    expect(findSevenZip({ PATH: planted })).not.toBeNull();
+
+    vi.stubGlobal('process', { ...process, platform: 'win32', resourcesPath: undefined });
+    expect(findSevenZip({ PATH: planted })).toBeNull();
+  });
+
+  it('falls through to PATH when the override points at nothing', () => {
+    // No argument: the real env, so PATH is searched.
+    const real = findSevenZip();
+    if (!real) return; // No 7-Zip on this host.
+
+    const found = findSevenZip({
+      SYNCVAULT_SEVENZIP_PATH: path.join(tmp, 'absent'),
+      PATH: process.env['PATH'],
+    });
+    expect(found).toBe(real);
+  });
+});
+
+describe('appendGroupToArchive', () => {
+  it('throws SevenZipNotFoundError when the binary is missing', async () => {
+    await expect(
+      appendGroupToArchive('', path.join(tmp, 'a.7z'), { cwd: tmp, relativePaths: ['x.txt'] }),
+    ).rejects.toBeInstanceOf(SevenZipNotFoundError);
+  });
+
+  // M2 / L4: the list file is newline-delimited, and POSIX filenames may
+  // contain newlines. A `\n` splits one entry into two — the second is a path
+  // 7-Zip cannot find, which fails the WHOLE group (exit 1) and so denies the
+  // entire backup; an absolute fragment on a line WOULD be archived, pulling
+  // a sibling of the source root into the artifact. The format cannot express
+  // these, so they are refused rather than written and hoped for.
+  // L5. 7-Zip writes a WARNING line per unreadable path to stderr and repeats
+  // the whole list in a summary on stdout — ~163 bytes per entry on each
+  // stream. At the old 8 MB ceiling, roughly 50 000 of them made Node kill
+  // the child with "stdout maxBuffer length exceeded"; that error carries
+  // `killed: true`, so the backup failed as SEVENZIP_KILLED — reported to the
+  // user as a cancellation, for a reason nothing explains.
+  //
+  // Reverting `maxBuffer` to 8 MB makes this fail with SEVENZIP_KILLED.
+  it('survives a 7-Zip run whose output exceeds the old 8 MB ceiling', async () => {
+    const binary = findSevenZip();
+    if (!binary) return;
+    expect(SEVENZIP_MAX_BUFFER_BYTES).toBeGreaterThan(8 * 1024 * 1024);
+
+    fs.writeFileSync(path.join(tmp, 'real.txt'), 'a real file');
+    // ~60 000 missing paths of ~110 bytes each: over 9 MB on stdout alone.
+    const missing = Array.from({ length: 60_000 }, (_, i) => `${'m'.repeat(100)}${i}.txt`);
+
+    const err = await appendGroupToArchive(binary, path.join(tmp, 'noisy.7z'), {
+      cwd: tmp,
+      relativePaths: ['real.txt', ...missing],
+    }).catch((e: unknown) => e);
+
+    // 7-Zip exits 1 on the missing paths — that is expected and is reported
+    // as a real 7-Zip failure. What must NOT happen is a buffer kill.
+    expect(err).toMatchObject({ code: 'SEVENZIP_FAILED' });
+    expect(String((err as Error).message)).not.toContain('maxBuffer');
+    // And the archive holding the one readable file really was written.
+    expect(fs.existsSync(path.join(tmp, 'noisy.7z'))).toBe(true);
+  }, 60_000);
+
+  it('refuses a relative path containing a line break', async () => {
+    await expect(
+      appendGroupToArchive(process.execPath, path.join(tmp, 'a.7z'), {
+        cwd: tmp,
+        relativePaths: ['ok.txt', 'two\nlines.txt'],
+      }),
+    ).rejects.toMatchObject({ code: 'SEVENZIP_UNSAFE_PATH' });
+
+    await expect(
+      appendGroupToArchive(process.execPath, path.join(tmp, 'a.7z'), {
+        cwd: tmp,
+        relativePaths: ['carriage\rreturn.txt'],
+      }),
+    ).rejects.toMatchObject({ code: 'SEVENZIP_UNSAFE_PATH' });
+
+    // Nothing was spawned and nothing was written.
+    expect(fs.existsSync(path.join(tmp, 'a.7z'))).toBe(false);
+  });
+
+  it('refuses an absolute path in the list file', async () => {
+    await expect(
+      appendGroupToArchive(process.execPath, path.join(tmp, 'a.7z'), {
+        cwd: tmp,
+        relativePaths: [path.join(tmp, 'elsewhere.txt')],
+      }),
+    ).rejects.toMatchObject({ code: 'SEVENZIP_UNSAFE_PATH' });
+  });
+
+  it('creates an archive whose entry names come from the group cwd', async () => {
+    // No argument: the real env, so PATH is searched. `findSevenZip({})`
+    // would hand it an empty PATH and silently skip this test everywhere.
+    const binary = findSevenZip();
+    if (!binary) return; // No 7-Zip on this host — covered by the e2e run instead.
+
+    await fsp.mkdir(path.join(tmp, 'src', 'a', 'sub'), { recursive: true });
+    await fsp.writeFile(path.join(tmp, 'src', 'a', 'sub', 'f.txt'), 'hello');
+
+    const archive = path.join(tmp, 'out.7z');
+    await appendGroupToArchive(binary, archive, {
+      cwd: path.join(tmp, 'src'),
+      relativePaths: [path.join('a', 'sub', 'f.txt')],
+    });
+
+    expect(fs.existsSync(archive)).toBe(true);
+    // Listing must show the path relative to cwd, not the absolute path.
+    // `-ba` drops 7-Zip's banner/header block, which would otherwise echo the
+    // archive's own absolute path (inside `tmp`) and defeat the assertion.
+    const { execFileSync } = await import('node:child_process');
+    const listing = execFileSync(binary, ['l', '-ba', archive], { encoding: 'utf8' });
+    expect(listing).toContain(path.join('a', 'sub', 'f.txt'));
+    expect(listing).not.toContain(tmp);
+  });
+
+  it('appends a second group to the same archive', async () => {
+    const binary = findSevenZip();
+    if (!binary) return;
+
+    await fsp.mkdir(path.join(tmp, 'src', 'a'), { recursive: true });
+    await fsp.mkdir(path.join(tmp, 'src', 'b'), { recursive: true });
+    await fsp.writeFile(path.join(tmp, 'src', 'a', 'one.txt'), '1');
+    await fsp.writeFile(path.join(tmp, 'src', 'b', 'two.txt'), '2');
+
+    const archive = path.join(tmp, 'out.7z');
+    const cwd = path.join(tmp, 'src');
+    await appendGroupToArchive(binary, archive, {
+      cwd,
+      relativePaths: [path.join('a', 'one.txt')],
+    });
+    await appendGroupToArchive(binary, archive, {
+      cwd,
+      relativePaths: [path.join('b', 'two.txt')],
+    });
+
+    const { execFileSync } = await import('node:child_process');
+    const listing = execFileSync(binary, ['l', '-ba', archive], { encoding: 'utf8' });
+    expect(listing).toContain('one.txt');
+    expect(listing).toContain('two.txt');
+  });
+
+  it('does nothing (and does not spawn) for an empty group', async () => {
+    const binary = findSevenZip();
+    if (!binary) return;
+
+    const archive = path.join(tmp, 'empty.7z');
+    await appendGroupToArchive(binary, archive, { cwd: tmp, relativePaths: [] });
+    expect(fs.existsSync(archive)).toBe(false);
+  });
+
+  it('reports a 7-Zip failure loudly', async () => {
+    const binary = findSevenZip();
+    if (!binary) return;
+
+    const archive = path.join(tmp, 'bad.7z');
+    // The listed path does not exist — 7-Zip exits non-zero.
+    await expect(
+      appendGroupToArchive(binary, archive, {
+        cwd: tmp,
+        relativePaths: ['does-not-exist.txt'],
+      }),
+    ).rejects.toMatchObject({ code: 'SEVENZIP_FAILED' });
+  });
+
+  // ── IMPORTANT 11: the child process is killable ──────────────────────────
+  //
+  // `execFileAsync` was called with `cwd` and `maxBuffer` only: no timeout and
+  // no signal. A wedged network share or a hung 7-Zip blocked the step, and
+  // the whole run, forever, with no way to kill it short of restarting the
+  // process — and the Stop button, once it worked at all, could not reach
+  // INTO the invocation.
+
+  it('kills the child and reports it when the signal aborts', async () => {
+    const binary = findSevenZip();
+    if (!binary) return;
+
+    await fsp.mkdir(path.join(tmp, 'sig'), { recursive: true });
+    await fsp.writeFile(path.join(tmp, 'sig', 'f.txt'), 'x');
+
+    // Already aborted: `execFile` refuses to let the child run at all, which
+    // is the same code path a mid-run abort takes and is fully deterministic.
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      appendGroupToArchive(
+        binary,
+        path.join(tmp, 'aborted.7z'),
+        { cwd: path.join(tmp, 'sig'), relativePaths: ['f.txt'] },
+        { signal: controller.signal },
+      ),
+    ).rejects.toMatchObject({ code: 'SEVENZIP_KILLED' });
+  });
+
+  it('kills the child when it outlives the timeout', async () => {
+    const binary = findSevenZip();
+    if (!binary) return;
+
+    await fsp.mkdir(path.join(tmp, 'slow'), { recursive: true });
+    await fsp.writeFile(path.join(tmp, 'slow', 'f.txt'), 'x');
+
+    // 1 ms is shorter than a process spawn, so this fires every time. The
+    // real default is six hours (SEVENZIP_TIMEOUT_MS) — long enough that no
+    // legitimate archive hits it.
+    await expect(
+      appendGroupToArchive(
+        binary,
+        path.join(tmp, 'slow.7z'),
+        { cwd: path.join(tmp, 'slow'), relativePaths: ['f.txt'] },
+        { timeoutMs: 1 },
+      ),
+    ).rejects.toMatchObject({ code: 'SEVENZIP_KILLED' });
+  });
+
+  // ── Why this module deletes nothing on failure ───────────────────────────
+  // A MIXED group — one readable file plus one unreadable path — makes 7-Zip
+  // exit 1, the SAME exit code as a total failure, while still writing a real,
+  // listable archive containing the file it could read. Any "clean up the
+  // failed archive" logic here would therefore throw away successfully packed
+  // data on a single unreadable file, which is precisely what CLAUDE.md ("per-
+  // file errors should not abort the entire job") and Sicherung §9 (log the
+  // unreadable file, continue the backup) forbid.
+  //
+  // Artifact lifetime belongs one layer up: `createBackup` packs to
+  // `<target>.tmp` and renames on success, removing the `.tmp` in its catch.
+  // One owner, and it is not this module. Do not reinstate a delete here.
+  it('leaves a partially successful archive on disk when one path in the group is unreadable', async () => {
+    const binary = findSevenZip();
+    if (!binary) return;
+
+    await fsp.mkdir(path.join(tmp, 'src'), { recursive: true });
+    await fsp.writeFile(path.join(tmp, 'src', 'good.txt'), 'real content');
+
+    const archive = path.join(tmp, 'mixed.7z');
+    await expect(
+      appendGroupToArchive(binary, archive, {
+        cwd: path.join(tmp, 'src'),
+        relativePaths: ['good.txt', 'missing.txt'],
+      }),
+    ).rejects.toMatchObject({ code: 'SEVENZIP_FAILED' });
+
+    // The archive 7-Zip produced must survive this module untouched, with the
+    // readable file still in it.
+    expect(fs.existsSync(archive)).toBe(true);
+    const { execFileSync } = await import('node:child_process');
+    expect(execFileSync(binary, ['l', '-ba', archive], { encoding: 'utf8' })).toContain('good.txt');
+  });
+
+  it('leaves an already-existing archive intact when an append fails', async () => {
+    const binary = findSevenZip();
+    if (!binary) return;
+
+    await fsp.mkdir(path.join(tmp, 'src'), { recursive: true });
+    await fsp.writeFile(path.join(tmp, 'src', 'one.txt'), '1');
+    const archive = path.join(tmp, 'out.7z');
+    const cwd = path.join(tmp, 'src');
+    await appendGroupToArchive(binary, archive, { cwd, relativePaths: ['one.txt'] });
+
+    await expect(
+      appendGroupToArchive(binary, archive, { cwd, relativePaths: ['does-not-exist.txt'] }),
+    ).rejects.toMatchObject({ code: 'SEVENZIP_FAILED' });
+
+    // The cleanup must never destroy groups that were already archived.
+    expect(fs.existsSync(archive)).toBe(true);
+    const { execFileSync } = await import('node:child_process');
+    expect(execFileSync(binary, ['l', '-ba', archive], { encoding: 'utf8' })).toContain('one.txt');
+  });
+});

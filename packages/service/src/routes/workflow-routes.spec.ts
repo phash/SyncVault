@@ -15,8 +15,18 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
 import type { FastifyInstance } from 'fastify';
-import { createTestServer } from '../test-helpers.js';
+import { createTestServer, createAuthTestServer } from '../test-helpers.js';
+import {
+  BACKUP_HISTORY_MAX_LIMIT,
+  MAX_PAGE_LIMIT,
+  MAX_WORKFLOW_EDGES,
+  MAX_WORKFLOW_STEPS,
+  RATE_LIMIT_BACKUP_HISTORY_MAX,
+} from '../constants.js';
 
 function makeWorkflowPayload(overrides?: Record<string, unknown>): Record<string, unknown> {
   return {
@@ -44,6 +54,117 @@ function makeWorkflowPayload(overrides?: Record<string, unknown>): Record<string
     ...overrides,
   };
 }
+
+// ── L12 ─────────────────────────────────────────────────────────────────
+// `collectUpstreamSteps` is O(V*E) and runs at least once per backup,
+// retention and filter step, so an unbounded `steps`/`edges` array is
+// quadratic work the API accepts from one request — and the executor then
+// pays it on every run of the stored workflow, not just once.
+describe('Workflow size bounds (L12)', () => {
+  let app: FastifyInstance;
+  let authHeaders: Record<string, string>;
+
+  beforeEach(async () => {
+    app = await createAuthTestServer();
+    const token = app.repos.settings.get('auth_token');
+    authHeaders = { Authorization: `Bearer ${token ?? ''}` };
+  });
+
+  afterEach(async () => {
+    await app.close();
+  });
+
+  function manySteps(count: number): unknown[] {
+    return Array.from({ length: count }, (_, i) => ({
+      id: `source-${i}`,
+      type: 'source',
+      config: { path: '/tmp/wf-src' },
+      retryCount: 0,
+      retryDelayMs: 0,
+    }));
+  }
+
+  it('rejects a workflow with more than MAX_WORKFLOW_STEPS steps', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/workflows',
+      headers: authHeaders,
+      payload: {
+        name: 'Zu gross',
+        description: '',
+        steps: manySteps(MAX_WORKFLOW_STEPS + 1),
+        edges: [],
+        triggers: [{ type: 'manual' }],
+        enabled: true,
+      },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('accepts a workflow of exactly MAX_WORKFLOW_STEPS steps', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/workflows',
+      headers: authHeaders,
+      payload: {
+        name: 'Gerade noch',
+        description: '',
+        steps: manySteps(MAX_WORKFLOW_STEPS),
+        edges: [],
+        triggers: [{ type: 'manual' }],
+        enabled: true,
+      },
+    });
+    expect(res.statusCode).toBe(201);
+  });
+
+  it('rejects more than MAX_WORKFLOW_EDGES edges', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/workflows',
+      headers: authHeaders,
+      payload: {
+        name: 'Zu viele Kanten',
+        description: '',
+        steps: manySteps(2),
+        edges: Array.from({ length: MAX_WORKFLOW_EDGES + 1 }, (_, i) => ({
+          id: `e${i}`,
+          from: 'source-0',
+          to: 'source-1',
+          condition: 'always',
+        })),
+        triggers: [{ type: 'manual' }],
+        enabled: true,
+      },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('applies the same bound to PATCH, not only to POST', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/workflows',
+      headers: authHeaders,
+      payload: {
+        name: 'Klein',
+        description: '',
+        steps: manySteps(1),
+        edges: [],
+        triggers: [{ type: 'manual' }],
+        enabled: true,
+      },
+    });
+    const id = created.json<{ data: { id: string } }>().data.id;
+
+    const res = await app.inject({
+      method: 'PATCH',
+      url: `/api/workflows/${id}`,
+      headers: authHeaders,
+      payload: { steps: manySteps(MAX_WORKFLOW_STEPS + 1) },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+});
 
 describe('Workflow Routes', () => {
   let app: FastifyInstance;
@@ -238,6 +359,63 @@ describe('Workflow Routes', () => {
       expect(body.data.legacyStepTypes).toContain('encrypt');
     });
 
+    // The Sicherung step types must not trip the legacy warning: they are
+    // current, and `VALID_STEP_TYPES` used to be a hand-maintained parallel
+    // list that silently went stale whenever the Zod union grew.
+    it('does not flag the Sicherung step types (backup / retention) as legacy', async () => {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/workflows',
+        payload: makeWorkflowPayload({
+          steps: [
+            {
+              id: 'source-1',
+              type: 'source',
+              config: { path: '/tmp/wf-src' },
+              retryCount: 0,
+              retryDelayMs: 0,
+            },
+            {
+              id: 'backup-1',
+              type: 'backup',
+              config: {
+                destDir: '/tmp/wf-dest',
+                nameTemplate: 'sich_%YYYY%MM%DD',
+                packed: true,
+                format: '7z',
+              },
+              retryCount: 0,
+              retryDelayMs: 0,
+            },
+            {
+              id: 'retention-1',
+              type: 'retention',
+              config: { destDir: '/tmp/wf-dest', keepCount: 3 },
+              retryCount: 0,
+              retryDelayMs: 0,
+            },
+          ],
+          edges: [
+            { id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' },
+            { id: 'e2', from: 'backup-1', to: 'retention-1', condition: 'always' },
+          ],
+        }),
+      });
+      expect(created.statusCode).toBe(201);
+      const id = created.json<{ data: { id: string } }>().data.id;
+
+      const single = await app.inject({ method: 'GET', url: `/api/workflows/${id}` });
+      expect(single.json<{ data: { legacyStepTypes: string[] } }>().data.legacyStepTypes).toEqual(
+        [],
+      );
+
+      const list = await app.inject({ method: 'GET', url: '/api/workflows' });
+      const listed = list
+        .json<{ data: Array<{ id: string; legacyStepTypes: string[] }> }>()
+        .data.find((w) => w.id === id);
+      expect(listed?.legacyStepTypes).toEqual([]);
+    });
+
     it('returns empty legacyStepTypes for clean workflows', async () => {
       const created = await app.inject({
         method: 'POST',
@@ -359,5 +537,197 @@ describe('Workflow Routes', () => {
         expect(body.data.runId).toBeTruthy();
       }
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/workflows/:id/backups — the backup history (Task 11)
+// ---------------------------------------------------------------------------
+// A dedicated top-level describe (its own auth-enabled server + tmp dir)
+// rather than nesting inside `describe('Workflow Routes', ...)` above: that
+// outer block's shared `app` has auth disabled (see `createTestServer`), so
+// the "requires authentication" case needs its own server instance with
+// `enableAuth: true` — mirroring the `describe('auth enforcement', ...)`
+// pattern in `job-routes.spec.ts`.
+// ---------------------------------------------------------------------------
+
+describe('GET /workflows/:id/backups', () => {
+  let app: FastifyInstance;
+  let authHeaders: Record<string, string>;
+  let tmp: string;
+
+  beforeEach(async () => {
+    app = await createAuthTestServer();
+    const token = app.repos.settings.get('auth_token');
+    authHeaders = { Authorization: `Bearer ${token ?? ''}` };
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-backup-history-'));
+  });
+
+  afterEach(async () => {
+    await app.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('requires authentication', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/workflows/wf1/backups' });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('returns the ledger rows newest first', async () => {
+    app.repos.backupArtifacts.insert({
+      id: 'a',
+      workflowId: 'wf1',
+      runId: 'r1',
+      path: path.join(tmp, 'old.7z'),
+      kind: 'archive',
+      namePrefix: 'sich_',
+      destDir: tmp,
+      size: 10,
+      createdAt: 100,
+    });
+    app.repos.backupArtifacts.insert({
+      id: 'b',
+      workflowId: 'wf1',
+      runId: 'r2',
+      path: path.join(tmp, 'new.7z'),
+      kind: 'archive',
+      namePrefix: 'sich_',
+      destDir: tmp,
+      size: 20,
+      createdAt: 200,
+    });
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/workflows/wf1/backups',
+      headers: authHeaders,
+    });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json<{ data: Array<{ id: string }> }>();
+    expect(body.data.map((a) => a.id)).toEqual(['b', 'a']);
+  });
+
+  it('marks a manually deleted backup as gone instead of hiding it', async () => {
+    const present = path.join(tmp, 'here.7z');
+    fs.writeFileSync(present, 'x');
+    app.repos.backupArtifacts.insert({
+      id: 'here',
+      workflowId: 'wf1',
+      runId: 'r',
+      path: present,
+      kind: 'archive',
+      namePrefix: 'sich_',
+      destDir: tmp,
+      size: 1,
+      createdAt: 200,
+    });
+    app.repos.backupArtifacts.insert({
+      id: 'gone',
+      workflowId: 'wf1',
+      runId: 'r',
+      path: path.join(tmp, 'gone.7z'),
+      kind: 'archive',
+      namePrefix: 'sich_',
+      destDir: tmp,
+      size: 1,
+      createdAt: 100,
+    });
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/workflows/wf1/backups',
+      headers: authHeaders,
+    });
+    const body = res.json<{ data: Array<{ id: string; exists: boolean }> }>();
+    const byId = Object.fromEntries(body.data.map((a) => [a.id, a.exists]));
+    expect(byId).toEqual({ here: true, gone: false });
+  });
+
+  // M4. Rewritten in place: the ceiling for THIS route is no longer
+  // `MAX_PAGE_LIMIT`. `fs.promises.access` runs on the four-thread libuv
+  // pool, so 200 rows per request was 200 concurrent stats, and against an
+  // offline share that stalls every other async operation in the process.
+  //
+  // Fix round 1 (CRITICAL), still true: an earlier version of this test
+  // inserted ZERO artifacts before asserting `data.length <= LIMIT` — an
+  // assertion that holds whether or not the clamp exists (0 <= N always). It
+  // inserts MORE rows than the limit and asserts an EXACT length, so removing
+  // either clamp fails it.
+  it('clamps the limit to BACKUP_HISTORY_MAX_LIMIT, well below MAX_PAGE_LIMIT', async () => {
+    expect(BACKUP_HISTORY_MAX_LIMIT).toBeLessThan(MAX_PAGE_LIMIT);
+    const overflow = BACKUP_HISTORY_MAX_LIMIT + 10;
+    for (let i = 0; i < overflow; i++) {
+      app.repos.backupArtifacts.insert({
+        id: `overflow-${i}`,
+        workflowId: 'wf1',
+        runId: 'r',
+        path: path.join(tmp, `overflow-${i}.7z`),
+        kind: 'archive',
+        namePrefix: 'sich_',
+        destDir: tmp,
+        size: 1,
+        createdAt: i,
+      });
+    }
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/workflows/wf1/backups?limit=99999',
+      headers: authHeaders,
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json<{ data: unknown[] }>();
+    expect(body.data.length).toBe(BACKUP_HISTORY_MAX_LIMIT);
+  });
+
+  it('applies the ceiling to an explicit limit, not only to the default', async () => {
+    // `parsePaginationQuery`'s shared clamp stops at MAX_PAGE_LIMIT, so
+    // `?limit=200` used to be honoured verbatim. The route's own
+    // `Math.min(page.limit, BACKUP_HISTORY_MAX_LIMIT)` is what makes the
+    // ceiling real; deleting it makes this return 200 rows.
+    for (let i = 0; i < MAX_PAGE_LIMIT; i++) {
+      app.repos.backupArtifacts.insert({
+        id: `explicit-${i}`,
+        workflowId: 'wf1',
+        runId: 'r',
+        path: path.join(tmp, `explicit-${i}.7z`),
+        kind: 'archive',
+        namePrefix: 'sich_',
+        destDir: tmp,
+        size: 1,
+        createdAt: i,
+      });
+    }
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/workflows/wf1/backups?limit=${MAX_PAGE_LIMIT}`,
+      headers: authHeaders,
+    });
+    expect(res.json<{ data: unknown[] }>().data.length).toBe(BACKUP_HISTORY_MAX_LIMIT);
+  });
+
+  // M4: the run route was rate-limited and this one was not, so the global
+  // 100/min was the only bound on a route that does a filesystem stat per row.
+  it('rate-limits the history route below the global ceiling', async () => {
+    let lastStatus = 200;
+    for (let i = 0; i < RATE_LIMIT_BACKUP_HISTORY_MAX + 1; i++) {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/workflows/wf1/backups',
+        headers: authHeaders,
+      });
+      lastStatus = res.statusCode;
+    }
+    expect(lastStatus).toBe(429);
+  });
+
+  it('rejects a negative offset with 400', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/workflows/wf1/backups?offset=-1',
+      headers: authHeaders,
+    });
+    expect(res.statusCode).toBe(400);
   });
 });

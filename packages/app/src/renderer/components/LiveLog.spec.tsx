@@ -1,6 +1,13 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { LiveLog } from './LiveLog.js';
+import { STEP_LOG_CODE_KEYS } from './step-log-codes.js';
+// Aliased: `it` would shadow vitest's own `it`.
+import localeDe from '../i18n/locales/de.json';
+import localeEn from '../i18n/locales/en.json';
+import localeIt from '../i18n/locales/it.json';
+import localeFr from '../i18n/locales/fr.json';
+import localeEs from '../i18n/locales/es.json';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (k: string) => k }),
@@ -42,5 +49,83 @@ describe('LiveLog', () => {
     const logEl = screen.getByRole('log');
     expect(logEl).toBeInTheDocument();
     expect(logEl).toHaveAttribute('aria-live', 'polite');
+  });
+
+  // ── D18: a coded failure gets a translated explanation ───────────────────
+  //
+  // Workflow runs have no `runs` row, so this live log is the only place a
+  // step failure reaches the user. `BACKUP_ALL_FILES_UNREADABLE` had a locale
+  // string in all five languages from the day it was introduced and nothing
+  // ever rendered it.
+
+  it('adds the translated explanation next to a coded failure', () => {
+    const logs = [
+      {
+        timestamp: 1709300000000,
+        message: 'Found 3 file(s) but none of them could be read',
+        level: 'error' as const,
+        code: 'BACKUP_ALL_FILES_UNREADABLE',
+      },
+    ];
+    render(<LiveLog logs={logs} />);
+    // The diagnostic line survives verbatim — the explanation is additive.
+    expect(screen.getByText(/none of them could be read/)).toBeInTheDocument();
+    expect(screen.getByTestId('live-log-explain-BACKUP_ALL_FILES_UNREADABLE')).toHaveTextContent(
+      'simpleJob.error.allFilesUnreadable',
+    );
+  });
+
+  it('explains a source-availability failure too', () => {
+    const logs = [
+      {
+        timestamp: 1709300000000,
+        message: 'Source folder is not available: "E:\\Fotos" (ENOENT)',
+        level: 'error' as const,
+        code: 'SOURCE_NOT_FOUND',
+      },
+    ];
+    render(<LiveLog logs={logs} />);
+    expect(screen.getByTestId('live-log-explain-SOURCE_NOT_FOUND')).toHaveTextContent(
+      'simpleJob.error.sourceUnavailable',
+    );
+  });
+
+  it('renders nothing extra for an entry with no code, or an unknown one', () => {
+    const logs = [
+      { timestamp: 1709300000000, message: 'Copying file.txt', level: 'info' as const },
+      {
+        timestamp: 1709300001000,
+        message: 'Something else',
+        level: 'error' as const,
+        code: 'SOME_FUTURE_CODE',
+      },
+    ];
+    const { container } = render(<LiveLog logs={logs} />);
+    expect(container.querySelector('.sv-live-log__explain')).toBeNull();
+  });
+
+  it('has a real string in all five locales for every mapped code', () => {
+    // Half of the D18 fix is the map; the other half is the strings actually
+    // existing. A key that resolves to itself renders the key to the user.
+    const locales: Array<[string, Record<string, unknown>]> = [
+      ['de', localeDe],
+      ['en', localeEn],
+      ['it', localeIt],
+      ['fr', localeFr],
+      ['es', localeEs],
+    ];
+    const lookup = (bundle: Record<string, unknown>, dotted: string): unknown =>
+      dotted.split('.').reduce<unknown>((acc, part) => {
+        if (acc === null || typeof acc !== 'object') return undefined;
+        return (acc as Record<string, unknown>)[part];
+      }, bundle);
+
+    for (const key of Object.values(STEP_LOG_CODE_KEYS)) {
+      for (const [name, bundle] of locales) {
+        const value = lookup(bundle, key);
+        expect(typeof value, `${name} is missing "${key}"`).toBe('string');
+        expect(String(value).length, `${name}:"${key}" is empty`).toBeGreaterThan(10);
+      }
+    }
   });
 });

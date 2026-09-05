@@ -3,14 +3,66 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { writeFileSync, unlinkSync } from 'node:fs';
+import { writeFileSync, unlinkSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createProgram } from './cli.js';
+import { createProgram, windowsServiceOptions } from './cli.js';
 
-// Mock node:child_process for service start/stop tests
-const mockExecFileSync = vi.fn();
-vi.mock('node:child_process', () => ({ execFileSync: mockExecFileSync }));
+// Mock node:child_process for service start/stop tests.
+//
+// `vi.hoisted` is load-bearing: `vi.mock` is hoisted above every import, and
+// `cli.ts` now imports `@syncvault/core` (for `findSevenZipInDir`, S5), whose
+// barrel pulls in `vss-provider.ts` — which imports `node:child_process` at
+// module scope. The factory therefore runs during that import, and a plain
+// `const` declared below it is still in its temporal dead zone.
+const mockExecFileSync = vi.hoisted(() => vi.fn());
+vi.mock('node:child_process', async (importOriginal) => ({
+  // The REST of the module is passed through. Replacing the whole of
+  // `node:child_process` with a single function breaks any transitive import
+  // that needs another one of its exports — `sevenzip.ts` uses `execFile`.
+  ...(await importOriginal<typeof import('node:child_process')>()),
+  execFileSync: mockExecFileSync,
+}));
+
+// Mock node-windows so `installWindowsService()` can be driven all the way
+// to `new nw.Service(...)` on this (Linux) host — S5's re-review found that
+// reverting `installWindowsService()` to the old inline literal (so
+// `windowsServiceOptions(scriptPath)` is never called) left every service
+// test green, because the two tests above only exercise the
+// "node-windows isn't installed / not on Windows" early-return branch and
+// never reach the actual registration call.
+//
+// `node-windows` IS a real dependency in this workspace (it is only
+// Windows-only at RUNTIME, via `loadNodeWindows`'s own `process.platform`
+// check — the package itself installs fine cross-platform), so this can
+// mock the real module rather than a virtual one.
+const nodeWindowsServiceCalls = vi.hoisted(() => [] as import('node-windows').ServiceOptions[]);
+vi.mock('node-windows', () => {
+  class FakeService {
+    private handlers = new Map<string, Array<(err?: unknown) => void>>();
+    constructor(options: import('node-windows').ServiceOptions) {
+      nodeWindowsServiceCalls.push(options);
+    }
+    on(event: string, listener: (err?: unknown) => void): void {
+      const existing = this.handlers.get(event) ?? [];
+      existing.push(listener);
+      this.handlers.set(event, existing);
+    }
+    install(): void {
+      for (const cb of this.handlers.get('install') ?? []) cb();
+    }
+    uninstall(): void {
+      for (const cb of this.handlers.get('uninstall') ?? []) cb();
+    }
+    start(): void {
+      /* no-op stub */
+    }
+    stop(): void {
+      /* no-op stub */
+    }
+  }
+  return { Service: FakeService, EventLogger: class {} };
+});
 
 // ---------------------------------------------------------------------------
 // Mock fetch globally
@@ -306,6 +358,62 @@ describe('CLI', () => {
       await expect(runCommand(['service', 'uninstall'])).rejects.toThrow('process.exit');
       const output = consoleErrors.join('\n');
       expect(output).toMatch(/only supported on Windows|node-windows/);
+    });
+
+    // S5: the helper (`windowsServiceOptions`) is well covered in
+    // `windows-service-options.spec.ts` — its CALL SITE was not. Reverting
+    // `installWindowsService()` to `new nw.Service({ name, description,
+    // script })` (no `windowsServiceOptions(...)`, no `env`) left every
+    // service test — this file included — green. This drives the REAL
+    // `service install` command (through `createProgram()`, exactly how a
+    // user invokes it) with `node-windows` mocked and `process.platform`
+    // stubbed to `win32` so the real registration path is reached.
+    describe('service install wiring (S5)', () => {
+      const originalPlatform = process.platform;
+      let tmp: string;
+      let scriptPath: string;
+      let resourcesDir: string;
+
+      beforeEach(() => {
+        Object.defineProperty(process, 'platform', { value: 'win32' });
+        tmp = mkdtempSync(join(tmpdir(), 'sv-cli-svc-install-'));
+        scriptPath = join(tmp, 'service-main.js');
+        writeFileSync(scriptPath, '// entry point');
+        resourcesDir = join(tmp, 'resources');
+        // `BINARY_NAMES` in `sevenzip.ts` is fixed at module load time from
+        // the REAL `process.platform` (this host is Linux), independent of
+        // the stub above — so the fixture binary must match `7zz`, not
+        // `7za.exe`, or `findSevenZipInDir` finds nothing and the whole
+        // point of the test (a real `env` entry) never gets exercised.
+        mkdirSync(resourcesDir);
+        writeFileSync(join(resourcesDir, '7zz'), 'binary');
+        process.env['SYNCVAULT_SERVICE_MAIN'] = scriptPath;
+        process.env['SYNCVAULT_RESOURCES_DIR'] = resourcesDir;
+        nodeWindowsServiceCalls.length = 0;
+      });
+
+      afterEach(() => {
+        Object.defineProperty(process, 'platform', { value: originalPlatform });
+        delete process.env['SYNCVAULT_SERVICE_MAIN'];
+        delete process.env['SYNCVAULT_RESOURCES_DIR'];
+        rmSync(tmp, { recursive: true, force: true });
+      });
+
+      it('passes windowsServiceOptions(scriptPath) — including the resources env entry — to new nw.Service', async () => {
+        await runCommand(['service', 'install']);
+
+        expect(nodeWindowsServiceCalls).toHaveLength(1);
+        // The whole point of S5: an operator who never touches an
+        // environment variable still gets a working default-format
+        // Sicherung in service mode.
+        expect(nodeWindowsServiceCalls[0]?.env).toEqual([
+          { name: 'SYNCVAULT_RESOURCES_DIR', value: resourcesDir },
+        ]);
+        // And not JUST the env entry — the whole options object has to be
+        // what `windowsServiceOptions` computes, not a hand-rolled subset
+        // that happens to also carry an `env` field.
+        expect(nodeWindowsServiceCalls[0]).toEqual(windowsServiceOptions(scriptPath));
+      });
     });
   });
 
