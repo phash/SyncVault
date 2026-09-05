@@ -9,6 +9,7 @@ import Table from 'cli-table3';
 import path from 'node:path';
 import os from 'node:os';
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { findSevenZipInDir } from '@syncvault/core';
 import { getDbPath } from '../paths.js';
 
@@ -392,6 +393,40 @@ async function loadNodeWindows(): Promise<typeof import('node-windows') | null> 
 }
 
 /**
+ * Convert a module's `file://` URL to the filesystem directory it lives in.
+ *
+ * This is the ONE place in the CLI that turns a `file://` URL into a
+ * filesystem path — exported (rather than inlined in
+ * `resolveServiceMainPath`) so the regression test can call the exact
+ * conversion production uses with a synthetic Windows-shaped URL, since
+ * this host's real `import.meta.url` never has a space in it to catch a
+ * regression with.
+ *
+ * `fileURLToPath` — NOT raw `URL.pathname` — is REQUIRED here. On Windows,
+ * `new URL(...).pathname` keeps the leading slash and leaves spaces
+ * percent-encoded (`/C:/Program%20Files/...`), which is a URL path, not a
+ * filesystem path. `node-windows`'s `winsw.js` then sees a string that
+ * doesn't look like an absolute Windows path, treats it as relative, and
+ * prepends the process's own drive — producing the doubled
+ * `C:\C:\Program Files\...` that broke `syncvault service install` for
+ * every default-location Windows install (`C:\Program Files\SyncVault`
+ * contains a space) since v0.2.3 (`92a869c`). `fileURLToPath` strips the
+ * leading slash and decodes the percent-escapes correctly.
+ *
+ * `options.windows` is forwarded straight to `fileURLToPath` (and picks
+ * `path.win32` vs `path` for the `dirname` call) so a test can force
+ * Windows semantics deterministically on any host — `fileURLToPath`'s
+ * default (no `options`) follows the ACTUAL current OS, which is correct
+ * for production (this path only ever runs on a real Windows Service
+ * host) but means a Linux CI host can't otherwise exercise the Windows
+ * branch at all.
+ */
+export function moduleUrlToDir(moduleUrl: string, options?: { windows?: boolean }): string {
+  const modulePath = fileURLToPath(moduleUrl, options);
+  return (options?.windows ? path.win32 : path).dirname(modulePath);
+}
+
+/**
  * Resolve the absolute path to the standalone service entry point.
  *
  * After `npm run build` this lives at
@@ -402,12 +437,10 @@ async function loadNodeWindows(): Promise<typeof import('node-windows') | null> 
 function resolveServiceMainPath(): string {
   const override = process.env['SYNCVAULT_SERVICE_MAIN'];
   if (override) return override;
-  // __dirname is not available in ESM; derive from import.meta.url.
   // cli.ts is at packages/service/src/cli/cli.ts → after build it's at
   // packages/service/dist/cli/cli.js. service-main.js is a sibling
   // directory away.
-  const cliUrl = new URL(import.meta.url);
-  const cliDir = path.dirname(cliUrl.pathname);
+  const cliDir = moduleUrlToDir(import.meta.url);
   return path.join(cliDir, '..', 'service-main.js');
 }
 

@@ -20,7 +20,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { resolveBundledResourcesDir, windowsServiceOptions } from './cli.js';
+import { resolveBundledResourcesDir, windowsServiceOptions, moduleUrlToDir } from './cli.js';
 
 /** The binary names `findSevenZipInDir` looks for on this platform. */
 const BINARY_NAME = process.platform === 'win32' ? '7za.exe' : '7zz';
@@ -77,6 +77,44 @@ describe('resolveBundledResourcesDir', () => {
 
   it('returns null when nothing on the way up holds the binary', () => {
     expect(resolveBundledResourcesDir(scriptPath, {})).toBeNull();
+  });
+});
+
+describe('moduleUrlToDir (Windows service-install path bug)', () => {
+  // `resolveServiceMainPath()` cannot be exercised end-to-end here: this
+  // spec's own real `import.meta.url` is a Linux path with no space in it,
+  // so the bug (a SPACE in the install path — `C:\Program Files\SyncVault`
+  // is the actual default) would never reproduce through it on this host.
+  // Test the pure conversion function directly instead, forcing Windows
+  // semantics via `{ windows: true }` so it is NOT vacuously skipped here —
+  // this is not gated behind `itWin`, it runs (and fails on revert) on any
+  // host, Linux included.
+  const WINDOWS_MODULE_URL =
+    'file:///C:/Program%20Files/SyncVault/resources/app.asar/node_modules/' +
+    '@syncvault/service/dist/cli/cli.js';
+
+  it('decodes a percent-encoded space and drops the leading slash instead of leaving a URL path', () => {
+    const dir = moduleUrlToDir(WINDOWS_MODULE_URL, { windows: true });
+
+    // The whole bug in one assertion: a real space, not "%20".
+    expect(dir).toContain('Program Files');
+    expect(dir).not.toContain('%20');
+
+    expect(dir).toBe(
+      'C:\\Program Files\\SyncVault\\resources\\app.asar\\node_modules\\@syncvault\\service\\dist\\cli',
+    );
+  });
+
+  it('does not leave the malformed shape that made node-windows double the drive letter', () => {
+    // Reverting to `new URL(moduleUrl).pathname` would produce
+    // "/C:/Program%20Files/..." — a leading slash AND undecoded escapes.
+    // node-windows's winsw.js then treats that as relative and prepends
+    // the process's own drive, yielding "C:\C:\Program Files\...". Assert
+    // both malformations are absent, not just the end-to-end string once.
+    const dir = moduleUrlToDir(WINDOWS_MODULE_URL, { windows: true });
+
+    expect(dir.startsWith('/')).toBe(false);
+    expect(dir).not.toMatch(/^[A-Za-z]:\\[A-Za-z]:\\/);
   });
 });
 
