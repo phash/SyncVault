@@ -35,7 +35,7 @@ function artifact(
 /** All guards pass — the baseline every test starts from. */
 const allowAll: RetentionGuards = {
   isInsideDestDir: () => true,
-  existsOnDisk: () => true,
+  probeOnDisk: () => 'present',
 };
 
 /** Four backups, newest first, matching the spec's `keepCount: 3` scenario. */
@@ -163,7 +163,7 @@ describe('planRetention', () => {
 
   // ── Guard 5: still present, and of the recorded kind ─────────────────────
   it('reports a vanished artifact as skip-missing so only the row is dropped', () => {
-    const guards: RetentionGuards = { ...allowAll, existsOnDisk: () => false };
+    const guards: RetentionGuards = { ...allowAll, probeOnDisk: () => 'missing' };
     const decision = planRetention(four, 3, guards).find((d) => d.artifact.id === 'a');
     expect(decision?.action).toBe('skip-missing');
   });
@@ -172,7 +172,7 @@ describe('planRetention', () => {
     // Recorded as an archive, but a directory sits there now.
     const guards: RetentionGuards = {
       ...allowAll,
-      existsOnDisk: (_p, kind) => kind === 'directory',
+      probeOnDisk: (_p, kind) => (kind === 'directory' ? 'present' : 'missing'),
     };
     const decision = planRetention(four, 3, guards).find((d) => d.artifact.id === 'a');
     expect(decision?.action).toBe('skip-missing');
@@ -180,25 +180,25 @@ describe('planRetention', () => {
 
   // The test above cannot fail on a broken implementation: every fixture in
   // `four` has `kind: 'archive'` (the default), so a hardcoded
-  // `guards.existsOnDisk(artifact.path, 'archive')` — ignoring the recorded
+  // `guards.probeOnDisk(artifact.path, 'archive')` — ignoring the recorded
   // kind entirely — would satisfy it too. Force a mismatch through the
   // artifact's OWN recorded kind instead of the guard's returned answer,
   // and capture what the guard was actually called with.
-  it("forwards the artifact's own recorded kind to existsOnDisk, not a hardcoded value", () => {
+  it("forwards the artifact's own recorded kind to probeOnDisk, not a hardcoded value", () => {
     const calls: Array<[string, BackupArtifact['kind']]> = [];
     // Ledger says "directory"; the guard only reports "archive" as present.
     const directoryArtifact = artifact('a', 100, { kind: 'directory' });
     const guards: RetentionGuards = {
       ...allowAll,
-      existsOnDisk: (p, kind) => {
+      probeOnDisk: (p, kind) => {
         calls.push([p, kind]);
-        return kind === 'archive';
+        return kind === 'archive' ? 'present' : 'missing';
       },
     };
     const rows = [...four.slice(0, 3), directoryArtifact];
     const decision = planRetention(rows, 3, guards).find((d) => d.artifact.id === 'a');
     // If the recorded kind ('directory') were not forwarded — e.g. a
-    // hardcoded 'archive' — the guard would answer true and this would be
+    // hardcoded 'archive' — the guard would answer 'present' and this would be
     // 'delete' instead.
     expect(decision?.action).toBe('skip-missing');
     // Paired with its OWN recorded kind. (Every row is consulted now — see the
@@ -211,7 +211,7 @@ describe('planRetention', () => {
 
   // ── IMPORTANT 6: a ledger row whose file is gone occupies no keep slot ───
   //
-  // `existsOnDisk` used to be consulted only PAST the `index < keepCount`
+  // The disk probe used to be consulted only PAST the `index < keepCount`
   // cutoff, so rows inside the keep window were never validated. A user who
   // deleted their two newest backups in Explorer to free space had their
   // remaining real backup deleted on the next run and ended up with ONE
@@ -224,7 +224,7 @@ describe('planRetention', () => {
     ]);
     const guards: RetentionGuards = {
       isInsideDestDir: () => true,
-      existsOnDisk: (p) => !gone.has(p),
+      probeOnDisk: (p) => (gone.has(p) ? 'missing' : 'present'),
     };
     expect(actionsOf(planRetention(four, 3, guards))).toEqual({
       d: 'keep',
@@ -240,11 +240,11 @@ describe('planRetention', () => {
   it('still refuses to drop the row of a guard-blocked artifact it cannot stat', () => {
     // A row that fails the destDir guard must NOT be existence-checked (there
     // is no path we are willing to resolve for it), so it keeps its slot and
-    // its ledger row rather than being reported as vanished. `existsOnDisk`
+    // its ledger row rather than being reported as vanished. `probeOnDisk`
     // answering "gone" for everything proves the guard short-circuits it.
     const guards: RetentionGuards = {
       isInsideDestDir: (p) => !p.endsWith('meinesicherung_c.7z'),
-      existsOnDisk: () => false,
+      probeOnDisk: () => 'missing',
     };
     expect(actionsOf(planRetention(four, 3, guards))).toEqual({
       // Real path, reported gone → row dropped.
@@ -254,6 +254,54 @@ describe('planRetention', () => {
       b: 'skip-missing',
       a: 'skip-missing',
     });
+  });
+
+  // ── W2-2: "I could not look" is not "it is gone" ─────────────────────────
+  //
+  // The probe used to be a boolean whose `catch` swallowed every errno, and
+  // `skip-missing` unconditionally deletes the ledger row. One EACCES / EBUSY
+  // / SMB re-auth — ordinary on Windows, where an AV scanner or the indexer
+  // can hold a handle for a moment — therefore orphaned an artifact that
+  // really existed: never listed, never counted, never prunable, and the
+  // `keepCount` budget silently broken from then on.
+
+  it('keeps the ledger row of an artifact it could not check, instead of dropping it', () => {
+    const guards: RetentionGuards = { ...allowAll, probeOnDisk: () => 'unverifiable' };
+    const actions = actionsOf(planRetention(four, 3, guards));
+    // Nothing is dropped and nothing is deleted — a `skip-missing` anywhere
+    // here would be a permanently orphaned backup.
+    expect(Object.values(actions)).not.toContain('skip-missing');
+    expect(Object.values(actions)).not.toContain('delete');
+  });
+
+  it('counts an unverifiable artifact as present, so it holds its keep slot', () => {
+    // Newest first: d unverifiable (a transient), c/b/a real. keepCount 3.
+    const guards: RetentionGuards = {
+      isInsideDestDir: () => true,
+      probeOnDisk: (p) => (p.endsWith('meinesicherung_d.7z') ? 'unverifiable' : 'present'),
+    };
+    expect(actionsOf(planRetention(four, 3, guards))).toEqual({
+      // Presumed to be there — because it almost certainly is — so it takes a
+      // slot. Treating it as gone would free the slot and keep a FOURTH
+      // backup; treating its row as gone would orphan it forever.
+      d: 'keep',
+      c: 'keep',
+      b: 'keep',
+      a: 'delete',
+    });
+  });
+
+  it('refuses to delete an artifact past the keep window that it could not check', () => {
+    const guards: RetentionGuards = {
+      isInsideDestDir: () => true,
+      probeOnDisk: (p) => (p.endsWith('meinesicherung_a.7z') ? 'unverifiable' : 'present'),
+    };
+    const decision = planRetention(four, 3, guards).find((d) => d.artifact.id === 'a');
+    // Deleting on the strength of a check that failed would also mean deleting
+    // without having confirmed the recorded KIND — the difference between
+    // removing one archive and removing a directory tree.
+    expect(decision?.action).toBe('skip-guard');
+    expect(decision?.reason).toContain('could not be checked');
   });
 
   // ── IMPORTANT 7: never delete the artifact this run just created ─────────

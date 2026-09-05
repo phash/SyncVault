@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fsp, { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
-import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { WorkflowExecutor } from './workflow-executor.js';
@@ -580,6 +580,14 @@ describe('WorkflowExecutor — step-level events', () => {
 // ---------------------------------------------------------------------------
 // Sicherung (Task 6) — backup + retention steps
 // ---------------------------------------------------------------------------
+
+/**
+ * `chmod 000` is the portable POSIX way to force a non-ENOENT stat failure.
+ * Windows has no one-line equivalent, and root ignores the mode bits, so the
+ * cases that need a real EACCES are skipped there rather than passing
+ * vacuously.
+ */
+const itPosix = process.platform !== 'win32' && process.getuid?.() !== 0 ? it : it.skip;
 
 describe('backup + retention steps (Sicherung)', () => {
   let tempDir: string;
@@ -1166,6 +1174,78 @@ describe('backup + retention steps (Sicherung)', () => {
 
     expect(result.success).toBe(true);
     expect(ledger.listByWorkflow('wf1').map((a) => a.id)).toEqual(['k']);
+    db.close();
+  });
+
+  // ── W2-2: a transient stat failure must NOT orphan a real backup ─────────
+  //
+  // The probe's `catch` swallowed every errno and answered "gone", and
+  // `skip-missing` deletes the ledger row unconditionally. One EACCES on a
+  // keep-window row therefore orphaned an artifact that really exists —
+  // invisible to the history list, never counted, never prunable.
+  //
+  // POSIX-only: it needs a real, deterministic non-ENOENT stat failure, and
+  // `chmod 000` on the parent directory is the portable POSIX way to get one.
+  // Windows has no equivalent one-liner (and the ACL dance would be testing
+  // Windows, not this branch) — the classification itself is covered
+  // cross-platform by retention.spec.ts's probe tests.
+  itPosix('keeps the ledger row when the artifact cannot be stat-ed', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+
+    // Two real backups, both inside a keepCount of 2 — so nothing is due for
+    // deletion and the ONLY thing this test can observe is whether the
+    // unreadable one keeps its bookkeeping.
+    const locked = join(dest, 'locked');
+    const artifact = join(locked, 'sich_20260905');
+    mkdirSync(artifact, { recursive: true });
+    const older = join(dest, 'sich_20260904');
+    mkdirSync(older, { recursive: true });
+    ledger.insert(ledgerRow({ id: 'new', path: artifact, destDir: locked, createdAt: 200 }));
+    ledger.insert(ledgerRow({ id: 'old', path: older, createdAt: 100 }));
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      steps: [
+        {
+          id: 'retention-1',
+          type: 'retention',
+          // Workflow-wide scope: both rows are considered.
+          config: { keepCount: 2 },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [],
+    });
+
+    const logs: string[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(`${e.level}:${e.message}`));
+
+    // Search permission gone: stat of anything inside fails with EACCES.
+    chmodSync(locked, 0o000);
+    let result;
+    try {
+      result = await executor.execute(workflow, 'run-eacces');
+    } finally {
+      chmodSync(locked, 0o755);
+    }
+
+    expect(result.success).toBe(true);
+    // The unreadable artifact keeps its row — that row is the only thing that
+    // can ever find the backup again. Before the fix the EACCES was read as
+    // "gone" and `skip-missing` deleted it.
+    expect(
+      ledger
+        .listByWorkflow('wf1')
+        .map((a) => a.id)
+        .sort(),
+    ).toEqual(['new', 'old']);
+    // Nothing was deleted on either side of the ledger.
+    expect(existsSync(older)).toBe(true);
+    expect(existsSync(artifact)).toBe(true);
+    expect(logs.some((l) => l.startsWith('warn') && l.includes('Could not check'))).toBe(true);
     db.close();
   });
 

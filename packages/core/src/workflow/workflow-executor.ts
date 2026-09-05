@@ -1114,17 +1114,36 @@ export class WorkflowExecutor extends EventEmitter {
                 return false;
               }
             },
-            existsOnDisk: (artifactPath, kind) => {
+            probeOnDisk: (artifactPath, kind) => {
               const canonical = canonicalPaths.get(artifactPath);
               // Unreachable in practice — `planRetention` only reaches this
               // guard after `isInsideDestDir` returned true — but a missing
-              // canonical value must never fall back to the raw path.
-              if (canonical === undefined) return false;
+              // canonical value must never fall back to the raw path, and
+              // must not be read as "the artifact is gone" either.
+              if (canonical === undefined) return 'unverifiable';
               try {
                 const stat = statSync(canonical);
-                return kind === 'directory' ? stat.isDirectory() : stat.isFile();
-              } catch {
-                return false;
+                // Something of the wrong kind at the recorded path means the
+                // artifact itself is gone: the check RAN and answered.
+                return (kind === 'directory' ? stat.isDirectory() : stat.isFile())
+                  ? 'present'
+                  : 'missing';
+              } catch (err) {
+                // Only a definite answer drops the ledger row. Everything else
+                // — EACCES, EBUSY, EPERM, an SMB share re-authenticating, an
+                // AV scanner holding the handle for a moment — is the check
+                // failing, not the backup being gone, and a dropped row is
+                // permanent: the artifact would never again be listed,
+                // counted or pruned.
+                const code = errnoCode(err);
+                if (code === 'ENOENT' || code === 'ENOTDIR') return 'missing';
+                this.emitStepLog(
+                  runId,
+                  step.id,
+                  `Could not check ${artifactPath} (${code}) — keeping both the backup and its entry, and counting it as present.`,
+                  'warn',
+                );
+                return 'unverifiable';
               }
             },
           },

@@ -28,11 +28,31 @@ export interface RetentionDecision {
   reason?: string;
 }
 
+/**
+ * What a look at the artifact's path actually established.
+ *
+ * Three states, not a boolean, because "I could not look" is NOT "it is gone".
+ * A `skip-missing` decision drops the ledger row permanently, so answering
+ * `false` to a transient EACCES / EBUSY / SMB re-auth — all ordinary on
+ * Windows, where an AV scanner or the indexer can hold a handle for a moment —
+ * would orphan a backup that really exists: invisible to the history list,
+ * never counted by retention, never prunable, and the `keepCount` budget
+ * quietly broken from then on.
+ *
+ *  - `present`      — it is there, and it is the recorded kind.
+ *  - `missing`      — definitely not there (ENOENT / ENOTDIR), or something of
+ *                     a different kind has taken its place. The row is dropped.
+ *  - `unverifiable` — the check itself failed. Assume the artifact IS there:
+ *                     it keeps its slot and its ledger row, and nothing is
+ *                     deleted on the strength of a check that did not run.
+ */
+export type DiskProbe = 'present' | 'missing' | 'unverifiable';
+
 export interface RetentionGuards {
   /** Guard 2: the canonical artifact path must sit inside its recorded destDir. */
   isInsideDestDir: (artifactPath: string, destDir: string) => boolean;
   /** Guard 5: the path must still exist AND be of the recorded kind. */
-  existsOnDisk: (artifactPath: string, kind: BackupArtifact['kind']) => boolean;
+  probeOnDisk: (artifactPath: string, kind: BackupArtifact['kind']) => DiskProbe;
 }
 
 export interface RetentionPlanOptions {
@@ -92,6 +112,14 @@ export function planRetention(
   for (const artifact of sorted) {
     const inside = guards.isInsideDestDir(artifact.path, artifact.destDir);
 
+    // A row that failed the destDir guard cannot be safely resolved to a path
+    // to look at, and must not have its bookkeeping dropped — nor be deleted —
+    // on the strength of a check that never ran. Same state as a check that
+    // ran and failed.
+    const probe: DiskProbe = inside
+      ? guards.probeOnDisk(artifact.path, artifact.kind)
+      : 'unverifiable';
+
     // A ledger row whose artifact is GONE is not a backup, wherever it sits in
     // the order. The existence check used to run only PAST the keepCount
     // cutoff, so rows inside the keep window were never validated: with
@@ -99,11 +127,7 @@ export function planRetention(
     // came out keep/keep/keep/DELETE, and a user who deleted their two newest
     // backups in Explorer to free space lost the remaining real one on the
     // next run — ending with ONE backup after asking for three.
-    //
-    // Guarded by `inside`, because a row that failed the destDir guard cannot
-    // be safely resolved to a path to stat, and must not have its bookkeeping
-    // dropped on the strength of a check that never ran.
-    if (inside && !guards.existsOnDisk(artifact.path, artifact.kind)) {
+    if (probe === 'missing') {
       decisions.push({ artifact, action: 'skip-missing' as const });
       continue;
     }
@@ -125,6 +149,18 @@ export function planRetention(
         artifact,
         action: 'skip-guard' as const,
         reason: `path is outside its recorded destDir (${artifact.destDir})`,
+      });
+      continue;
+    }
+    // The artifact is presumed to be there (it consumed a keep slot above),
+    // but the check that would have confirmed it — and confirmed it is still
+    // the recorded KIND — did not run. Deleting on that basis is exactly the
+    // move this planner exists to refuse.
+    if (probe === 'unverifiable') {
+      decisions.push({
+        artifact,
+        action: 'skip-guard' as const,
+        reason: 'could not be checked on disk, so it was left alone',
       });
       continue;
     }
