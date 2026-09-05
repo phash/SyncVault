@@ -219,6 +219,24 @@ export class FileScanner {
    *   one**.
    * - Exclude patterns: if **any** match, the file is excluded.
    * - Size: must be within [minSize, maxSize] when specified.
+   *
+   * KNOWN DIVERGENCE from the workflow `filter` step (W2-7), stated rather
+   * than quietly carried: that step also matches a pattern against each
+   * ANCESTOR DIRECTORY of the relative path, so `node_modules` excludes the
+   * folder's contents. Here `matchBase` matches the pattern against the
+   * FILE's basename only, so `node_modules` — which is literally what the job
+   * editor's placeholder tells users to type — excludes nothing.
+   *
+   * NOT fixed in the same pass on purpose. This matcher decides which files
+   * exist as far as the sync engine is concerned, and a file that disappears
+   * from the source tree is an ORPHAN at the destination: for a job with
+   * `deleteOrphans`, widening these patterns would make the next scheduled
+   * run DELETE the user's existing destination copy of everything newly
+   * matched. Changing what an installed job's saved patterns mean is a
+   * migration, not a bug fix, and it belongs in a change that can warn about
+   * it. The Sicherung path has no such coupling — it writes a new artifact
+   * each run and never prunes by file — which is why it was safe to fix
+   * there first.
    */
   private matchesFilters(relativePath: string, size: number, options: ScanOptions): boolean {
     // Include patterns — file must match at least one.

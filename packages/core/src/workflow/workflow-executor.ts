@@ -1248,6 +1248,23 @@ export class WorkflowExecutor extends EventEmitter {
         this.emitStepLog(runId, step.id, `Filtering ${inputPaths.length} file(s)`);
         let filtered = [...inputPaths];
 
+        // R40 / W2-7: patterns match the path RELATIVE TO THE SOURCE ROOT, not
+        // the bare basename. `exclude: node_modules` used to exclude a FILE
+        // called `node_modules` and nothing else — the folder's contents sailed
+        // straight through, which is worse than not filtering at all because it
+        // looks like it worked. The legacy job editor's own placeholder text is
+        // "z. B. node_modules, .git", so that is exactly what users type.
+        //
+        // Roots come from the same transitive walk `backup` uses, so a filter
+        // anywhere downstream of its sources still knows what the paths are
+        // relative to. A file under none of them falls back to its basename —
+        // the old behaviour, for the case where there is nothing better.
+        const matchRoots = this.resolveSourceRoots(step, workflow).map((r) => path.resolve(r));
+        const relativeForMatch = new Map<string, string>();
+        for (const p of filtered) relativeForMatch.set(p, relativeToRoot(p, matchRoots));
+        const matchesAny = (p: string, patterns: string[]): boolean =>
+          patternsMatchPath(relativeForMatch.get(p) ?? path.basename(p), patterns);
+
         // Include patterns (comma-separated globs)
         const includeRaw = cfgStr(cfg['include']);
         if (includeRaw) {
@@ -1256,10 +1273,7 @@ export class WorkflowExecutor extends EventEmitter {
             .map((s) => s.trim())
             .filter(Boolean);
           if (patterns.length > 0) {
-            filtered = filtered.filter((p) => {
-              const basename = path.basename(p);
-              return patterns.some((pat) => minimatch(basename, pat, { nocase: true }));
-            });
+            filtered = filtered.filter((p) => matchesAny(p, patterns));
           }
         }
 
@@ -1271,10 +1285,7 @@ export class WorkflowExecutor extends EventEmitter {
             .map((s) => s.trim())
             .filter(Boolean);
           if (patterns.length > 0) {
-            filtered = filtered.filter((p) => {
-              const basename = path.basename(p);
-              return !patterns.some((pat) => minimatch(basename, pat, { nocase: true }));
-            });
+            filtered = filtered.filter((p) => !matchesAny(p, patterns));
           }
         }
 
@@ -1417,6 +1428,50 @@ async function assertDirectoryListable(dir: string): Promise<void> {
       { path: dir, cause: code },
     );
   }
+}
+
+/**
+ * `file`'s path relative to the deepest source root that contains it, in
+ * forward-slash form. Falls back to the basename when no root contains it.
+ *
+ * Deepest wins for the same reason `groupFilesByRoot` picks the longest
+ * matching root: with `/data` and `/data/sub` both configured, a file under
+ * `sub` belongs to `sub`.
+ */
+function relativeToRoot(file: string, roots: string[]): string {
+  const resolved = path.resolve(file);
+  let best: string | null = null;
+  for (const root of roots) {
+    const rel = path.relative(root, resolved);
+    if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+    if (best === null || root.length > best.length) best = root;
+  }
+  if (best === null) return path.basename(resolved);
+  return path.relative(best, resolved).split(path.sep).join('/');
+}
+
+/**
+ * True when any pattern matches `relPath` OR one of its ancestor directories.
+ *
+ * The ancestor rule is what makes a pattern that names a FOLDER cover
+ * everything inside it: `node_modules` matches `node_modules` and therefore
+ * `node_modules/lib/x.js`, `build/*` matches `build/out/app.js`. Without it a
+ * user typing the folder name — which is what the editor's placeholder tells
+ * them to type — filters nothing at all.
+ *
+ * `matchBase` keeps bare `*.tmp` working against a nested path; `dot` lets a
+ * pattern address hidden files (the separate `includeHidden` toggle still has
+ * the last word); `nocase` matches the primary target platform.
+ */
+function patternsMatchPath(relPath: string, patterns: string[]): boolean {
+  const segments = relPath.split('/');
+  const candidates = [relPath];
+  for (let i = segments.length - 1; i > 0; i--) candidates.push(segments.slice(0, i).join('/'));
+  return patterns.some((pattern) =>
+    candidates.some((candidate) =>
+      minimatch(candidate, pattern, { dot: true, matchBase: true, nocase: true }),
+    ),
+  );
 }
 
 /** The errno string of a Node fs rejection, or `unknown` for anything else. */

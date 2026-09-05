@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fsp, { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
 import { chmodSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
-import { join, sep } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { WorkflowExecutor } from './workflow-executor.js';
 import { createDatabase } from '../db/database.js';
@@ -2081,5 +2081,82 @@ describe('WorkflowExecutor — multi-predecessor join', () => {
 
     const result = await executor.execute(workflow, 'run-join-5');
     expect(result.stepResults.map((r) => r.stepId)).toEqual(['source-1']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// R40 / W2-7 — the filter matches the RELATIVE PATH, not the basename
+// ---------------------------------------------------------------------------
+// `exclude: node_modules` used to exclude a FILE named `node_modules` and
+// nothing else: every file inside the folder sailed through. That is worse
+// than not filtering at all, because it looks like it worked — and the job
+// editor's own placeholder text ("z. B. node_modules, .git") tells users to
+// type exactly that.
+// ---------------------------------------------------------------------------
+
+describe('filter step — pattern semantics', () => {
+  let tempDir: string;
+  let src: string;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(join(tmpdir(), 'syncvault-wfexec-filter-'));
+    src = join(tempDir, 'projekt');
+    await mkdir(join(src, 'node_modules', 'lib'), { recursive: true });
+    await mkdir(join(src, 'src'), { recursive: true });
+    await writeFile(join(src, 'node_modules', 'lib', 'dep.js'), 'dep');
+    await writeFile(join(src, 'src', 'app.js'), 'app');
+    await writeFile(join(src, 'src', 'notes.txt'), 'notes');
+    await writeFile(join(src, 'scratch.tmp'), 'tmp');
+  });
+
+  afterEach(async () => {
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  /** Run `source → filter` and return the filter's output paths. */
+  async function filterOutputs(config: Record<string, unknown>): Promise<string[]> {
+    const executor = new WorkflowExecutor();
+    const workflow = makeWorkflow({
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: src }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'filter-1',
+          type: 'filter',
+          config: { includeHidden: true, ...config },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'filter-1', condition: 'always' }],
+    });
+    const result = await executor.execute(workflow, 'run-filter-semantics');
+    const filterResult = result.stepResults.find((r) => r.stepId === 'filter-1');
+    return (filterResult?.outputPaths ?? []).map((p) => relative(src, p).split(sep).join('/'));
+  }
+
+  it('excludes a whole folder named by an exclude pattern, not just a file of that name', async () => {
+    const kept = await filterOutputs({ exclude: 'node_modules' });
+    expect(kept.sort()).toEqual(['scratch.tmp', 'src/app.js', 'src/notes.txt']);
+  });
+
+  it('excludes by a path pattern that names a folder explicitly', async () => {
+    const kept = await filterOutputs({ exclude: 'node_modules/**' });
+    expect(kept).not.toContain('node_modules/lib/dep.js');
+  });
+
+  it('still matches a bare extension glob against a nested file', async () => {
+    const kept = await filterOutputs({ include: '*.js' });
+    expect(kept.sort()).toEqual(['node_modules/lib/dep.js', 'src/app.js']);
+  });
+
+  it('still excludes by a bare extension glob', async () => {
+    const kept = await filterOutputs({ exclude: '*.tmp' });
+    expect(kept).not.toContain('scratch.tmp');
+    expect(kept).toContain('src/app.js');
+  });
+
+  it('includes a whole folder named by an include pattern', async () => {
+    const kept = await filterOutputs({ include: 'src' });
+    expect(kept.sort()).toEqual(['src/app.js', 'src/notes.txt']);
   });
 });
