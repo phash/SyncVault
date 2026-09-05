@@ -68,6 +68,22 @@ describe('planRetention', () => {
     expect(actions).toEqual(['keep', 'keep', 'keep', 'keep']);
   });
 
+  // L3. `NaN <= 0` is FALSE, so a non-finite keepCount used to walk past the
+  // unlimited guard, and then `kept < NaN` is false for EVERY row — so every
+  // artifact was deleted. Reverting the `Number.isFinite` guard makes both of
+  // these come back all-`delete`.
+  it('keeps everything when keepCount is NaN', () => {
+    const actions = Object.values(actionsOf(planRetention(four, Number.NaN, allowAll)));
+    expect(actions).toEqual(['keep', 'keep', 'keep', 'keep']);
+  });
+
+  it('keeps everything when keepCount is Infinity', () => {
+    const actions = Object.values(
+      actionsOf(planRetention(four, Number.POSITIVE_INFINITY, allowAll)),
+    );
+    expect(actions).toEqual(['keep', 'keep', 'keep', 'keep']);
+  });
+
   it('deletes nothing when there are fewer artifacts than keepCount', () => {
     const actions = Object.values(actionsOf(planRetention(four.slice(0, 2), 3, allowAll)));
     expect(actions).toEqual(['keep', 'keep']);

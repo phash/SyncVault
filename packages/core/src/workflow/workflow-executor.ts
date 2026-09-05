@@ -1123,7 +1123,12 @@ export class WorkflowExecutor extends EventEmitter {
       }
 
       case 'retention': {
-        const keepCount = typeof cfg['keepCount'] === 'number' ? cfg['keepCount'] : 0;
+        // L3: `typeof NaN === 'number'`, so the narrowing alone is not a
+        // bound. `planRetention` guards this too — both, deliberately, since
+        // this is the delete path and each is the other's backstop.
+        const rawKeepCount = cfg['keepCount'];
+        const keepCount =
+          typeof rawKeepCount === 'number' && Number.isFinite(rawKeepCount) ? rawKeepCount : 0;
         if (keepCount <= 0) {
           this.emitStepLog(runId, step.id, 'Retention disabled (keep all)');
           return inputPaths;

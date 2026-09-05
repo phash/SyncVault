@@ -78,7 +78,8 @@ export interface RetentionPlanOptions {
 
 /**
  * @param rows      Ledger rows for ONE workflow. Re-sorted defensively.
- * @param keepCount How many of the newest to keep. 0 (or negative) = unlimited.
+ * @param keepCount How many of the newest to keep. 0, negative or non-finite
+ *                  = unlimited (nothing is deleted).
  */
 export function planRetention(
   rows: BackupArtifact[],
@@ -99,7 +100,15 @@ export function planRetention(
     (a, b) => b.createdAt - a.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
 
-  if (keepCount <= 0) {
+  // L3. `NaN <= 0` is FALSE, so a non-finite `keepCount` walked straight past
+  // this guard — and then `kept < NaN` is false for every row, so every
+  // artifact past the other guards was deleted. Zod rejects it on the way in
+  // today, but this function is exported and `workflow-executor.ts` only
+  // checks `typeof cfg['keepCount'] === 'number'`, which `NaN` and `Infinity`
+  // both satisfy. In a delete path, "not reachable today" is not a reason to
+  // leave the guard incomplete. `Infinity` lands here too and means the same
+  // thing it would have meant anyway: keep everything.
+  if (!Number.isFinite(keepCount) || keepCount <= 0) {
     return sorted.map((artifact) => ({ artifact, action: 'keep' as const }));
   }
 
