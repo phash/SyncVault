@@ -24,7 +24,8 @@
 
 import path from 'node:path';
 import os from 'node:os';
-import { mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { findBundledSevenZip, findSevenZip } from '@syncvault/core';
 import { createServer } from './server.js';
 import { getFileLogger, initFileLogger } from './logger.js';
@@ -64,6 +65,116 @@ function resolveDataDir(): string {
   return path.join(base, 'syncvault');
 }
 
+// ── Data-directory hardening (L2) ────────────────────────────────────────
+
+/**
+ * Well-known SIDs, used instead of account names.
+ *
+ * `icacls` resolves names through the local language pack — `Users` is
+ * `Benutzer` on a German install and `Utilisateurs` on a French one — so a
+ * name-based ACE silently fails to apply on most of the world's machines.
+ * SIDs are the same everywhere; `*` is how icacls is told the string is one.
+ */
+const SID_LOCAL_SYSTEM = '*S-1-5-18';
+const SID_ADMINISTRATORS = '*S-1-5-32-544';
+const SID_USERS = '*S-1-5-32-545';
+
+/** The `icacls` invocations that lock down `dir`, in the order they must run. */
+export function windowsHardeningCommands(dir: string): string[][] {
+  return [
+    // Ownership FIRST. An owner always holds WRITE_DAC implicitly, so a
+    // directory a standard user created (and therefore owns) can have its
+    // permissions rewritten by that user no matter what DACL we set below.
+    ['icacls', dir, '/setowner', SID_ADMINISTRATORS, '/T', '/C', '/Q'],
+    // Then the DACL: drop every inherited ACE and grant exactly three.
+    // `/inheritance:r` is the load-bearing switch — what is inherited from
+    // `C:\ProgramData` is precisely the problem (see `secureDataDir`).
+    [
+      'icacls',
+      dir,
+      '/inheritance:r',
+      '/grant:r',
+      `${SID_LOCAL_SYSTEM}:(OI)(CI)F`,
+      `${SID_ADMINISTRATORS}:(OI)(CI)F`,
+      `${SID_USERS}:(OI)(CI)RX`,
+      '/T',
+      '/C',
+      '/Q',
+    ],
+  ];
+}
+
+export interface SecureDataDirDeps {
+  platform: NodeJS.Platform;
+  chmod: (p: string, mode: number) => void;
+  run: (file: string, args: string[]) => void;
+  warn: (message: string, meta: Record<string, unknown>) => void;
+}
+
+/**
+ * Restrict the service's data directory to the account the service runs as.
+ *
+ * WHY (L2, and it is a real finding, not a theoretical one). The service runs
+ * as **LocalSystem**, and its SQLite database — including the backup ledger,
+ * which is the SOLE authority for what retention may delete — lives at
+ * `%ProgramData%\SyncVault\syncvault.db`. `mkdirSync` applies no ACL of its
+ * own, so the directory simply INHERITS `C:\ProgramData`'s, and that ACL
+ * contains two entries that matter:
+ *
+ *   BUILTIN\Users:(CI)(AD)        create folders / append data
+ *   CREATOR OWNER:(OI)(CI)(IO)(F) full control, to whoever created it
+ *
+ * A standard user can therefore create `C:\ProgramData\SyncVault` BEFORE the
+ * service ever starts, become its CREATOR OWNER with full control, and plant
+ * or later rewrite `syncvault.db`. A crafted row then reaches `fs.rm(...,
+ * { recursive: true })` running as SYSTEM — and the workflows table in the
+ * same file is worse still, since a `delete` step is arbitrary by design. The
+ * database file is the trust boundary for the whole service, so the directory
+ * holding it has to be one too.
+ *
+ * The remedy is ownership plus an explicit DACL, both of which need
+ * administrative rights — which the service has and a developer running
+ * `node service-main.js` by hand does not. A failure is therefore LOUD but
+ * not fatal: refusing to start would break every unprivileged invocation, and
+ * a service that will not start is not more secure than one that warns.
+ *
+ * POSIX gets the equivalent: `0700`, so the data directory is not readable by
+ * other local accounts.
+ */
+export function secureDataDir(dir: string, deps: SecureDataDirDeps): void {
+  if (deps.platform !== 'win32') {
+    try {
+      deps.chmod(dir, 0o700);
+    } catch (err) {
+      deps.warn('Could not restrict the data directory to this account', {
+        dir,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    return;
+  }
+
+  for (const [file, ...args] of windowsHardeningCommands(dir)) {
+    try {
+      // `file` is always 'icacls' — the array shape is what keeps the command
+      // and its arguments together for the test to assert on.
+      deps.run(file as string, args);
+    } catch (err) {
+      deps.warn(
+        'Could not take ownership of / restrict the data directory. It may be writable by ' +
+          'standard users, which would let them rewrite the SyncVault database this service ' +
+          'runs as SYSTEM. Re-run the service install elevated, or set the permissions by hand.',
+        {
+          dir,
+          command: [file, ...args].join(' '),
+          error: err instanceof Error ? err.message : String(err),
+        },
+      );
+      return;
+    }
+  }
+}
+
 // ── Main ─────────────────────────────────────────────────────────────────
 
 export async function main(): Promise<void> {
@@ -79,6 +190,17 @@ export async function main(): Promise<void> {
 
   initFileLogger(logDir);
   const log = getFileLogger();
+
+  // L2: before anything writes into it. `/T` applies the change to the log
+  // and undo-trash directories created just above as well.
+  secureDataDir(dataDir, {
+    platform: process.platform,
+    chmod: chmodSync,
+    run: (file, args) => {
+      execFileSync(file, args, { stdio: 'ignore', windowsHide: true });
+    },
+    warn: (message, meta) => log.warn(message, meta),
+  });
   log.info('SyncVault service starting', {
     platform: process.platform,
     dataDir,
