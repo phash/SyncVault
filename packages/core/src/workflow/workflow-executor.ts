@@ -527,15 +527,57 @@ export class WorkflowExecutor extends EventEmitter {
   }
 
   /**
+   * Every step that can reach `stepId`, in breadth-first order, nearest first.
+   *
+   * Walks the whole upstream cone rather than the direct predecessors, and
+   * does NOT stop at a particular step type. That generality is the point:
+   * the previous direct-predecessors-only version broke the moment a step was
+   * inserted between the sources and their consumer, and any list of
+   * "pass-through" step types would have had to be extended by hand every
+   * time a new step type appeared — the same hand-maintained-list failure
+   * mode that has already produced three separate defects in this feature.
+   *
+   * Deterministic: `workflow.edges` order decides sibling order, and the
+   * `seen` set makes a cycle or a diamond terminate after one visit each.
+   */
+  private collectUpstreamSteps(stepId: string, workflow: Workflow): WorkflowStep[] {
+    const byId = new Map(workflow.steps.map((s) => [s.id, s]));
+    const seen = new Set<string>([stepId]);
+    const queue: string[] = [stepId];
+    const upstream: WorkflowStep[] = [];
+    for (;;) {
+      const current = queue.shift();
+      if (current === undefined) break;
+      for (const edge of workflow.edges) {
+        if (edge.to !== current) continue;
+        if (seen.has(edge.from)) continue;
+        seen.add(edge.from);
+        const predecessor = byId.get(edge.from);
+        if (predecessor === undefined) continue;
+        upstream.push(predecessor);
+        queue.push(predecessor.id);
+      }
+    }
+    return upstream;
+  }
+
+  /**
    * Paths of the `source` steps feeding this step. `createBackup` needs them
    * to reconstruct the per-source folder level, which the flat `inputPaths`
    * list alone cannot express.
+   *
+   * TRANSITIVE, and it has to be. A Sicherung with one include/exclude
+   * pattern compiles to `source-N → filter-1 → backup-1`, so the backup's
+   * only direct predecessor is the filter. Reading direct predecessors only
+   * returned `[]`, `groupFilesByRoot` then parked every file in the
+   * unassigned bucket under its bare basename, and a ZIP holding
+   * `2024/Q1/report.pdf` and `2025/report.pdf` collapsed to a single
+   * `report.pdf` on extraction — a green run that had silently lost a file.
    */
   private resolveSourceRoots(step: WorkflowStep, workflow: Workflow): string[] {
     const roots: string[] = [];
-    for (const edge of workflow.edges.filter((e) => e.to === step.id)) {
-      const predecessor = workflow.steps.find((s) => s.id === edge.from);
-      if (predecessor?.type !== 'source') continue;
+    for (const predecessor of this.collectUpstreamSteps(step.id, workflow)) {
+      if (predecessor.type !== 'source') continue;
       const p = cfgStr(predecessor.config['path'] ?? predecessor.config['localPath']);
       if (p) roots.push(p);
     }

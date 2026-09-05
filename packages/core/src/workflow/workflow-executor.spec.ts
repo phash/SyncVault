@@ -653,6 +653,70 @@ describe('backup + retention steps (Sicherung)', () => {
     db.close();
   });
 
+  // ── Source roots reach the backup step THROUGH intermediate steps ────────
+  //
+  // Regression for the filter-flattens-the-backup defect. One exclude pattern
+  // makes the simple builder emit `source-N → filter-1 → backup-1`, and the
+  // executor used to read only DIRECT predecessors of type `source`. The
+  // backup then got `sourceRoots: []`, `groupFilesByRoot` parked every file
+  // in the unassigned bucket, and each entry name collapsed to its bare
+  // basename: two files called `report.pdf` in different subfolders became
+  // one entry. In a ZIP that is a green run that lost a file; in a dated
+  // folder it is an EEXIST that never produces a backup at all.
+  //
+  // Asserts on ENTRY NAMES inside the artifact, not on the run status —
+  // status was already green while the data was gone.
+  it('keeps the source hierarchy when a filter sits between the sources and the backup', async () => {
+    await mkdir(join(srcA, '2024', 'Q1'), { recursive: true });
+    await mkdir(join(srcA, '2025'), { recursive: true });
+    await writeFile(join(srcA, '2024', 'Q1', 'report.pdf'), 'old');
+    await writeFile(join(srcA, '2025', 'report.pdf'), 'new');
+
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      name: 'meinesicherung',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: srcA }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'filter-1',
+          type: 'filter',
+          config: { exclude: '*.tmp', includeHidden: true },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: { destDir: dest, nameTemplate: 'sich_%YYYY%MM%DD', packed: false, format: '7z' },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [
+        { id: 'e1', from: 'source-1', to: 'filter-1', condition: 'always' },
+        { id: 'e2', from: 'filter-1', to: 'backup-1', condition: 'always' },
+      ],
+    });
+
+    const result = await executor.execute(workflow, 'run-filter');
+
+    expect(result.success).toBe(true);
+    const rows = ledger.listByWorkflow('wf1');
+    expect(rows).toHaveLength(1);
+    const artifact = rows[0]!.path;
+    // Both `report.pdf` files survive, each under its own subfolder, below the
+    // source-root level. Without the transitive walk both would have been
+    // written as `_unzugeordnet/report.pdf` and only one could exist.
+    expect(existsSync(join(artifact, 'srcA', '2024', 'Q1', 'report.pdf'))).toBe(true);
+    expect(existsSync(join(artifact, 'srcA', '2025', 'report.pdf'))).toBe(true);
+    expect(existsSync(join(artifact, '_unzugeordnet'))).toBe(false);
+    db.close();
+  });
+
   // ── Retention ────────────────────────────────────────────────────────────
 
   it('retention deletes surplus artifacts and reports success even when a guard blocks', async () => {
