@@ -76,6 +76,27 @@ export const BACKUP_HISTORY_MAX_LIMIT = 25;
 /** Per-route rate limit for backup history — it does filesystem work per row. */
 export const RATE_LIMIT_BACKUP_HISTORY_MAX = 30;
 
+/**
+ * Steps one workflow may contain (L12).
+ *
+ * `collectUpstreamSteps` is O(V*E) and runs at least once per `backup`,
+ * `retention` and `filter` step, so an unbounded `steps` array is quadratic
+ * work the API accepts from a single request. It is also far beyond anything
+ * the pipeline editor can build or a person would draw: 200 nodes is a very
+ * large pipeline, and refusing at the boundary is better than discovering the
+ * limit as a slow run.
+ */
+export const MAX_WORKFLOW_STEPS = 200;
+
+/**
+ * Edges one workflow may contain (L12).
+ *
+ * The `E` in that O(V*E): every upstream walk iterates the whole edge list
+ * once per visited node, so bounding the steps alone still leaves the cost
+ * unbounded. A DAG of 200 nodes needs nowhere near 2000 edges.
+ */
+export const MAX_WORKFLOW_EDGES = 2000;
+
 // ── Pagination ──────────────────────────────────────────────────────────────
 /** Hard upper bound on any client-supplied page `limit` (clamp, not reject). */
 export const MAX_PAGE_LIMIT = 200;

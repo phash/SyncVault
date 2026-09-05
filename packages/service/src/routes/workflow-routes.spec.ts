@@ -23,6 +23,8 @@ import { createTestServer, createAuthTestServer } from '../test-helpers.js';
 import {
   BACKUP_HISTORY_MAX_LIMIT,
   MAX_PAGE_LIMIT,
+  MAX_WORKFLOW_EDGES,
+  MAX_WORKFLOW_STEPS,
   RATE_LIMIT_BACKUP_HISTORY_MAX,
 } from '../constants.js';
 
@@ -52,6 +54,117 @@ function makeWorkflowPayload(overrides?: Record<string, unknown>): Record<string
     ...overrides,
   };
 }
+
+// ── L12 ─────────────────────────────────────────────────────────────────
+// `collectUpstreamSteps` is O(V*E) and runs at least once per backup,
+// retention and filter step, so an unbounded `steps`/`edges` array is
+// quadratic work the API accepts from one request — and the executor then
+// pays it on every run of the stored workflow, not just once.
+describe('Workflow size bounds (L12)', () => {
+  let app: FastifyInstance;
+  let authHeaders: Record<string, string>;
+
+  beforeEach(async () => {
+    app = await createAuthTestServer();
+    const token = app.repos.settings.get('auth_token');
+    authHeaders = { Authorization: `Bearer ${token ?? ''}` };
+  });
+
+  afterEach(async () => {
+    await app.close();
+  });
+
+  function manySteps(count: number): unknown[] {
+    return Array.from({ length: count }, (_, i) => ({
+      id: `source-${i}`,
+      type: 'source',
+      config: { path: '/tmp/wf-src' },
+      retryCount: 0,
+      retryDelayMs: 0,
+    }));
+  }
+
+  it('rejects a workflow with more than MAX_WORKFLOW_STEPS steps', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/workflows',
+      headers: authHeaders,
+      payload: {
+        name: 'Zu gross',
+        description: '',
+        steps: manySteps(MAX_WORKFLOW_STEPS + 1),
+        edges: [],
+        triggers: [{ type: 'manual' }],
+        enabled: true,
+      },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('accepts a workflow of exactly MAX_WORKFLOW_STEPS steps', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/workflows',
+      headers: authHeaders,
+      payload: {
+        name: 'Gerade noch',
+        description: '',
+        steps: manySteps(MAX_WORKFLOW_STEPS),
+        edges: [],
+        triggers: [{ type: 'manual' }],
+        enabled: true,
+      },
+    });
+    expect(res.statusCode).toBe(201);
+  });
+
+  it('rejects more than MAX_WORKFLOW_EDGES edges', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/workflows',
+      headers: authHeaders,
+      payload: {
+        name: 'Zu viele Kanten',
+        description: '',
+        steps: manySteps(2),
+        edges: Array.from({ length: MAX_WORKFLOW_EDGES + 1 }, (_, i) => ({
+          id: `e${i}`,
+          from: 'source-0',
+          to: 'source-1',
+          condition: 'always',
+        })),
+        triggers: [{ type: 'manual' }],
+        enabled: true,
+      },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('applies the same bound to PATCH, not only to POST', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/workflows',
+      headers: authHeaders,
+      payload: {
+        name: 'Klein',
+        description: '',
+        steps: manySteps(1),
+        edges: [],
+        triggers: [{ type: 'manual' }],
+        enabled: true,
+      },
+    });
+    const id = created.json<{ data: { id: string } }>().data.id;
+
+    const res = await app.inject({
+      method: 'PATCH',
+      url: `/api/workflows/${id}`,
+      headers: authHeaders,
+      payload: { steps: manySteps(MAX_WORKFLOW_STEPS + 1) },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+});
 
 describe('Workflow Routes', () => {
   let app: FastifyInstance;

@@ -206,9 +206,79 @@ function buildJoinState(workflow: Workflow): JoinState {
 
 // ── Executor ──────────────────────────────────────────────────────────────
 
+/**
+ * How many paths `safeAllYielding` validates before handing the event loop
+ * back (L12).
+ *
+ * `resolveSafePath` is synchronous by design — it realpaths every path, and
+ * that dereference IS the security boundary (SEC-M4). 500 realpath calls is a
+ * few milliseconds even on a cold cache, which keeps the process responsive
+ * without turning a 200 000-file validation into 200 000 macrotasks.
+ */
+const PATH_VALIDATION_BATCH = 500;
+
+/**
+ * Apply a SYNCHRONOUS path validator to a list, handing the event loop back
+ * every `batch` entries (L12).
+ *
+ * Exported so the yielding behaviour can be tested for what it is — a
+ * responsiveness property — without a six-figure fixture. The validation is
+ * deliberately still synchronous and still `resolveSafePath`: dereferencing
+ * symlinks IS the security boundary (SEC-M4), and swapping it for an async
+ * lookalike would weaken the boundary to buy the responsiveness. Total CPU is
+ * unchanged; only the scheduling is.
+ */
+export async function validatePathsYielding(
+  paths: readonly string[],
+  validate: (p: string) => string,
+  batch: number = PATH_VALIDATION_BATCH,
+): Promise<string[]> {
+  const out: string[] = [];
+  const width = Math.max(1, batch);
+  for (let i = 0; i < paths.length; i++) {
+    if (i > 0 && i % width === 0) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    // `noUncheckedIndexedAccess` — the loop bound guarantees this.
+    out.push(validate(paths[i] as string));
+  }
+  return out;
+}
+
+/**
+ * Make one log message occupy exactly one line (L13).
+ *
+ * Every `emitStepLog` call interpolates a filesystem path, and warn/error
+ * lines are persisted to `app-*.log`. POSIX filenames may contain control
+ * characters — a newline in a filename let an attacker who can create a file
+ * inside a backed-up folder write arbitrary lines into the log file,
+ * fabricating entries with any level, timestamp and text they liked. Folding
+ * the controls to visible escapes keeps the path readable while making the
+ * record unforgeable.
+ */
+export function escapeForLog(message: string): string {
+  // eslint-disable-next-line no-control-regex
+  return message.replace(/[\u0000-\u001f\u007f]/g, (ch) => {
+    const code = ch.charCodeAt(0);
+    if (code === 10) return '\\n';
+    if (code === 13) return '\\r';
+    if (code === 9) return '\\t';
+    return `\\x${code.toString(16).padStart(2, '0')}`;
+  });
+}
+
 export class WorkflowExecutor extends EventEmitter {
   /** Internal tracking for step durations (stepId -> { start, end }) */
   private stepTimings: Map<string, { start: number; end: number }> = new Map();
+
+  /**
+   * L12: memoised `collectUpstreamSteps` results, keyed by workflow + step.
+   *
+   * That walk is O(V*E) and runs twice for every `backup` step and once for
+   * every `filter`. Cleared at the start of each `execute` so an edited
+   * workflow is never answered from a stale cone.
+   */
+  private upstreamCache: Map<string, WorkflowStep[]> = new Map();
 
   /**
    * @param allowedRoots Optional allowlist of root directories passed through
@@ -256,6 +326,7 @@ export class WorkflowExecutor extends EventEmitter {
     signal?: AbortSignal,
   ): Promise<WorkflowRunResult> {
     const startedAt = Date.now();
+    this.upstreamCache.clear();
     const stepResults = new Map<string, StepResult>();
     // Map from step ID to list of output paths it produced
     const stepOutputs = new Map<string, string[]>();
@@ -603,9 +674,27 @@ export class WorkflowExecutor extends EventEmitter {
     return resolveSafePath(p, { allowedRoots: this.allowedRoots });
   }
 
-  /** Validate an array of paths against the allowedRoots policy. */
-  private safeAll(paths: string[]): string[] {
-    return paths.map((p) => this.safe(p));
+  /**
+   * Validate an array of paths against the allowedRoots policy, yielding to
+   * the event loop every
+   * {@link PATH_VALIDATION_BATCH} paths.
+   *
+   * L12. `resolveSafePath` is SYNCHRONOUS — it calls `fs.realpathSync.native`
+   * on every path, because dereferencing symlinks is the security boundary
+   * (SEC-M4) and there is no async variant that could be trusted to behave
+   * identically. A six-figure `backup` step therefore froze the whole
+   * process: the HTTP server, the WebSocket, the cron scheduler and every
+   * other job waited for the entire list.
+   *
+   * The validation itself is DELIBERATELY unchanged — same function, same
+   * checks, same order, so the boundary is exactly as strong as before. What
+   * changes is only that the main thread is handed back between batches, so
+   * a health check answers and a Stop is noticed while a 200 000-file source
+   * is being validated. Total CPU is identical; the wall-clock cost is one
+   * macrotask per batch.
+   */
+  private async safeAllYielding(paths: string[]): Promise<string[]> {
+    return validatePathsYielding(paths, (p) => this.safe(p));
   }
 
   /**
@@ -671,6 +760,15 @@ export class WorkflowExecutor extends EventEmitter {
    * `seen` set makes a cycle or a diamond terminate after one visit each.
    */
   private collectUpstreamSteps(stepId: string, workflow: Workflow): WorkflowStep[] {
+    // L12: O(V*E), and called twice per `backup` step (`resolveSourceRoots`
+    // and the R38 upstream-failure check) plus once per `filter`. The cone
+    // cannot change during one `execute`, so it is computed once per
+    // (workflow, step) and reused. The cache is cleared at the start of every
+    // `execute`, so an edited workflow is never answered from a stale cone.
+    const cacheKey = `${workflow.id} ${stepId}`;
+    const cached = this.upstreamCache.get(cacheKey);
+    if (cached) return cached;
+
     const byId = new Map(workflow.steps.map((s) => [s.id, s]));
     const seen = new Set<string>([stepId]);
     const queue: string[] = [stepId];
@@ -688,6 +786,7 @@ export class WorkflowExecutor extends EventEmitter {
         queue.push(predecessor.id);
       }
     }
+    this.upstreamCache.set(cacheKey, upstream);
     return upstream;
   }
 
@@ -720,6 +819,13 @@ export class WorkflowExecutor extends EventEmitter {
    * `code` is the `SyncVaultError.code` for failures the UI can explain in the
    * user's language (see `StepLogEvent.code`). Omit it for ordinary progress
    * lines — an event without a code renders exactly as it always did.
+   *
+   * L13: every caller interpolates a filesystem path, and `warn`/`error`
+   * lines are persisted to `app-*.log`. A POSIX filename may contain a
+   * newline, so a crafted name injected arbitrary lines into that file —
+   * inventing whole log entries with any level, timestamp and message the
+   * attacker chose. `escapeForLog` folds every control character to a visible
+   * escape, so one event is always exactly one line.
    */
   private emitStepLog(
     runId: string,
@@ -733,7 +839,7 @@ export class WorkflowExecutor extends EventEmitter {
       runId,
       stepId,
       timestamp: Date.now(),
-      message,
+      message: escapeForLog(message),
       level,
       ...(code === undefined ? {} : { code }),
     } satisfies StepLogEvent);
@@ -776,7 +882,7 @@ export class WorkflowExecutor extends EventEmitter {
         if (!destPath || inputPaths.length === 0) return inputPaths;
         // SEC-C2: validate destination path and all input paths
         const safeDest = await this.safeDestDir(destPath);
-        const safeInputs = this.safeAll(inputPaths);
+        const safeInputs = await this.safeAllYielding(inputPaths);
         this.emitStepLog(runId, step.id, `Copying ${safeInputs.length} file(s) to ${safeDest}`);
         const result = await copyFiles(safeInputs, safeDest);
         this.emitStepLog(runId, step.id, `Copied ${result.length} file(s)`);
@@ -788,7 +894,7 @@ export class WorkflowExecutor extends EventEmitter {
         if (!destPath || inputPaths.length === 0) return inputPaths;
         // SEC-C2: validate destination path and all input paths
         const safeDest = await this.safeDestDir(destPath);
-        const safeInputs = this.safeAll(inputPaths);
+        const safeInputs = await this.safeAllYielding(inputPaths);
         this.emitStepLog(runId, step.id, `Moving ${safeInputs.length} file(s) to ${safeDest}`);
         const result = await moveFiles(safeInputs, safeDest);
         this.emitStepLog(runId, step.id, `Moved ${result.length} file(s)`);
@@ -841,7 +947,7 @@ export class WorkflowExecutor extends EventEmitter {
         if (!destPath || inputPaths.length === 0) return inputPaths;
         // SEC-C2: validate destination path and all input paths
         const safeDest = await this.safeDestDir(destPath);
-        const safeInputs = this.safeAll(inputPaths);
+        const safeInputs = await this.safeAllYielding(inputPaths);
         this.emitStepLog(runId, step.id, `Packing ${safeInputs.length} file(s) as ${format}`);
         const archivePath = await packFiles(safeInputs, {
           format,
@@ -903,7 +1009,7 @@ export class WorkflowExecutor extends EventEmitter {
         // must fail here rather than produce a surprising artifact name.
         assertValidNameTemplate(nameTemplate);
         const safeDest = await this.safeDestDir(destDir);
-        const safeInputs = this.safeAll(inputPaths);
+        const safeInputs = await this.safeAllYielding(inputPaths);
         const sourceRoots = this.resolveSourceRoots(step, workflow).map((r) => this.safe(r));
         const packed = cfg['packed'] !== false;
         // Narrowed, not cast. The Zod enum already rejects anything else on
@@ -1421,8 +1527,8 @@ export class WorkflowExecutor extends EventEmitter {
         // SEC-C2: validate destination path and all input paths — matches the
         // copy/move/pack branches so a standalone `destination` step cannot be
         // used to bypass the allowlist.
-        const safeDest = this.safe(destPath);
-        const safeInputs = this.safeAll(inputPaths);
+        const safeDest = await this.safeDestDir(destPath);
+        const safeInputs = await this.safeAllYielding(inputPaths);
         this.emitStepLog(
           runId,
           step.id,

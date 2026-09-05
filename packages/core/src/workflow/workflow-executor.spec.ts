@@ -3,7 +3,7 @@ import fsp, { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
 import { chmodSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { tmpdir } from 'node:os';
-import { WorkflowExecutor } from './workflow-executor.js';
+import { WorkflowExecutor, escapeForLog, validatePathsYielding } from './workflow-executor.js';
 import { createDatabase } from '../db/database.js';
 import { BackupArtifactRepository } from '../db/repositories/backup-artifact-repository.js';
 import type { BackupArtifact } from '../db/repositories/backup-artifact-repository.js';
@@ -590,6 +590,109 @@ describe('WorkflowExecutor — step-level events', () => {
  */
 const itPosix = process.platform !== 'win32' && process.getuid?.() !== 0 ? it : it.skip;
 
+// ---------------------------------------------------------------------------
+// L13 — log-line injection through a filename
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// L12 — a six-figure input list must not freeze the process
+// ---------------------------------------------------------------------------
+
+describe('validatePathsYielding (L12)', () => {
+  /** Counts how many times the macrotask queue got a turn. */
+  function tickCounter(): { readonly ticks: number; stop: () => void } {
+    const state = { ticks: 0, running: true };
+    const tick = (): void => {
+      if (!state.running) return;
+      state.ticks += 1;
+      setImmediate(tick);
+    };
+    setImmediate(tick);
+    return {
+      get ticks() {
+        return state.ticks;
+      },
+      stop: () => {
+        state.running = false;
+      },
+    };
+  }
+
+  it('hands the event loop back between batches', async () => {
+    // `resolveSafePath` calls `fs.realpathSync.native` per path, so a
+    // 200 000-file backup used to hold the main thread — and with it the HTTP
+    // server, the WebSocket, the scheduler and every other job — for the
+    // whole list. Reverting to a plain `paths.map(...)` leaves the counter at
+    // 0: a synchronous body resolves in a microtask, before any `setImmediate`
+    // callback can run.
+    const counter = tickCounter();
+    const paths = Array.from({ length: 2001 }, (_, i) => `/nicht/vorhanden/${i}`);
+    const result = await validatePathsYielding(paths, (p) => p, 500);
+    counter.stop();
+
+    expect(result).toHaveLength(2001);
+    expect(counter.ticks).toBeGreaterThanOrEqual(3);
+  });
+
+  it('validates every path exactly once, in order', () => {
+    const seen: string[] = [];
+    return validatePathsYielding(
+      ['a', 'b', 'c', 'd', 'e'],
+      (p) => {
+        seen.push(p);
+        return p.toUpperCase();
+      },
+      2,
+    ).then((out) => {
+      expect(seen).toEqual(['a', 'b', 'c', 'd', 'e']);
+      expect(out).toEqual(['A', 'B', 'C', 'D', 'E']);
+    });
+  });
+
+  it('propagates a rejection from the validator, as the policy must', () => {
+    return expect(
+      validatePathsYielding(
+        ['ok', 'verboten'],
+        (p) => {
+          if (p === 'verboten') throw new Error('PathNotAllowed');
+          return p;
+        },
+        1,
+      ),
+    ).rejects.toThrow('PathNotAllowed');
+  });
+});
+
+describe('escapeForLog (L13)', () => {
+  it('folds a newline in a filename so one event stays one line', () => {
+    const evil = [
+      'Skipped /home/u/',
+      String.fromCharCode(10),
+      '2026-01-01 ERROR erfundene Zeile',
+    ].join('');
+    const out = escapeForLog(evil);
+    expect(out).not.toContain(String.fromCharCode(10));
+    expect(out).toContain('\\n');
+    // The path is still readable — the point is a faithful record, not a
+    // redacted one.
+    expect(out).toContain('/home/u/');
+  });
+
+  it('folds every C0 control and DEL', () => {
+    for (let code = 0; code <= 0x1f; code++) {
+      const out = escapeForLog(`a${String.fromCharCode(code)}b`);
+      expect(out.charCodeAt(1)).toBe(92); // a backslash, not the control
+      expect(out).not.toContain(String.fromCharCode(code));
+    }
+    expect(escapeForLog(`a${String.fromCharCode(0x7f)}b`)).toBe('a\\x7fb');
+  });
+
+  it('leaves an ordinary message untouched', () => {
+    const msg = 'Created backup: /home/u/Dokumente/sicherung_20260905.7z';
+    expect(escapeForLog(msg)).toBe(msg);
+  });
+});
+
 describe('backup + retention steps (Sicherung)', () => {
   let tempDir: string;
   let srcA: string;
@@ -623,6 +726,123 @@ describe('backup + retention steps (Sicherung)', () => {
       ...over,
     };
   }
+
+  // ── L13: a filename cannot forge log lines ───────────────────────────────
+
+  const itPosixNames = process.platform !== 'win32' ? it : it.skip;
+
+  itPosixNames('never emits a step:log message that spans two lines', async () => {
+    // A POSIX directory name MAY contain a newline, and warn/error step logs
+    // are persisted to `app-*.log`. Before the escape, backing up a folder
+    // named like this wrote a second, fabricated log line with any level,
+    // timestamp and text the name carried.
+    const evil = join(
+      tempDir,
+      ['quelle', String.fromCharCode(10), '2026-01-01 ERROR erfunden'].join(''),
+    );
+    await mkdir(evil, { recursive: true });
+    await writeFile(join(evil, 'x.txt'), 'x');
+
+    const executor = new WorkflowExecutor();
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+
+    await executor.execute(
+      makeWorkflow({
+        id: 'wf-evil',
+        steps: [
+          {
+            id: 'source-1',
+            type: 'source',
+            config: { path: evil },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+        ],
+        edges: [],
+      }),
+      'run-evil',
+    );
+
+    expect(logs.length).toBeGreaterThan(0);
+    for (const entry of logs) {
+      expect(entry.message).not.toContain(String.fromCharCode(10));
+      expect(entry.message).not.toContain(String.fromCharCode(13));
+    }
+    // The name is still legible in the log, just neutralised.
+    expect(logs.some((e) => e.message.includes('\\n2026-01-01 ERROR erfunden'))).toBe(true);
+  });
+
+  // ── L12: the memoised upstream cone must not go stale ────────────────────
+
+  it('does not answer a changed workflow from a cached upstream cone', async () => {
+    // `collectUpstreamSteps` is memoised per (workflow, step) for the length
+    // of one `execute`. If the cache were not cleared between runs, editing a
+    // pipeline and running it again would use the PREVIOUS shape — and for a
+    // `backup` step the upstream cone decides the source roots, i.e. the
+    // folder level every file gets inside the artifact. A stale cone is a
+    // wrong artifact, not merely a slow one.
+    const srcB = join(tempDir, 'srcB');
+    await mkdir(srcB, { recursive: true });
+    await writeFile(join(srcB, 'drei.txt'), 'drei');
+
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+
+    const steps = [
+      {
+        id: 'source-1',
+        type: 'source' as const,
+        config: { path: srcA },
+        retryCount: 0,
+        retryDelayMs: 0,
+      },
+      {
+        id: 'source-2',
+        type: 'source' as const,
+        config: { path: srcB },
+        retryCount: 0,
+        retryDelayMs: 0,
+      },
+      {
+        id: 'backup-1',
+        type: 'backup' as const,
+        config: { destDir: dest, nameTemplate: 'sich_%YYYY%MM%DD', packed: false, format: '7z' },
+        retryCount: 0,
+        retryDelayMs: 0,
+      },
+    ];
+
+    await executor.execute(
+      makeWorkflow({
+        id: 'wf-cone',
+        steps,
+        edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+      }),
+      'run-1',
+    );
+
+    // The user rewires the pipeline onto the OTHER source and runs again.
+    await executor.execute(
+      makeWorkflow({
+        id: 'wf-cone',
+        steps,
+        edges: [{ id: 'e2', from: 'source-2', to: 'backup-1', condition: 'always' }],
+      }),
+      'run-2',
+    );
+
+    const rows = ledger.listByWorkflow('wf-cone');
+    const second = rows.find((r) => r.runId === 'run-2');
+    expect(second).toBeDefined();
+    // srcB is the source root NOW, so its level is the one in the artifact.
+    // A stale cone would still name srcA, park the file in the unassigned
+    // bucket and write `_unzugeordnet/drei.txt` instead.
+    expect(existsSync(join(second!.path, 'srcB', 'drei.txt'))).toBe(true);
+    expect(existsSync(join(second!.path, '_unzugeordnet', 'drei.txt'))).toBe(false);
+    db.close();
+  });
 
   // ── The happy path: one artifact, one ledger row ─────────────────────────
 

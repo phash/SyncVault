@@ -11,6 +11,8 @@ import { TriggerSchema, WorkflowStepSchema, VALID_WORKFLOW_STEP_TYPES } from '@s
 import type { Workflow } from '@syncvault/core';
 import {
   BACKUP_HISTORY_MAX_LIMIT,
+  MAX_WORKFLOW_EDGES,
+  MAX_WORKFLOW_STEPS,
   BACKUP_HISTORY_STAT_CONCURRENCY,
   RATE_LIMIT_BACKUP_HISTORY_MAX,
   RATE_LIMIT_RUN_MAX,
@@ -63,8 +65,8 @@ const WorkflowEdgeSchema = z.object({
 const CreateWorkflowBodySchema = z.object({
   name: z.string().min(1),
   description: z.string().default(''),
-  steps: z.array(WorkflowStepSchema).min(1),
-  edges: z.array(WorkflowEdgeSchema).default([]),
+  steps: z.array(WorkflowStepSchema).min(1).max(MAX_WORKFLOW_STEPS),
+  edges: z.array(WorkflowEdgeSchema).max(MAX_WORKFLOW_EDGES).default([]),
   triggers: z.array(TriggerSchema).default([]),
   enabled: z.boolean().default(true),
 });
@@ -72,8 +74,8 @@ const CreateWorkflowBodySchema = z.object({
 const UpdateWorkflowBodySchema = z.object({
   name: z.string().min(1).optional(),
   description: z.string().optional(),
-  steps: z.array(WorkflowStepSchema).optional(),
-  edges: z.array(WorkflowEdgeSchema).optional(),
+  steps: z.array(WorkflowStepSchema).max(MAX_WORKFLOW_STEPS).optional(),
+  edges: z.array(WorkflowEdgeSchema).max(MAX_WORKFLOW_EDGES).optional(),
   triggers: z.array(TriggerSchema).optional(),
   enabled: z.boolean().optional(),
 });
