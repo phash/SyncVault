@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { useWorkflowProgress } from './useWorkflowProgress.js';
+import { currentRunForWorkflow, useWorkflowProgress } from './useWorkflowProgress.js';
+import type { WorkflowRunProgress } from './useWorkflowProgress.js';
 import type { ServiceEvent } from './useWebSocket.js';
 
 describe('useWorkflowProgress', () => {
@@ -252,5 +253,46 @@ describe('useWorkflowProgress', () => {
     });
 
     expect(result.current.runs.size).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// W2-16 — the card must follow the CURRENT run, not the first one ever seen
+// ---------------------------------------------------------------------------
+// `runs` is keyed by run id and keeps every run of the session. `JobsPage`
+// used to take the first entry whose `workflowId` matched, which from the
+// second run onwards is a FINISHED run: the Sicherung card then showed no
+// running state, no progress and no Stop button while the backup was
+// actually running.
+// ---------------------------------------------------------------------------
+
+describe('currentRunForWorkflow', () => {
+  function run(id: string, workflowId: string, isRunning: boolean): WorkflowRunProgress {
+    return { runId: id, workflowId, steps: new Map(), summary: null, isRunning };
+  }
+
+  it('returns the running run, not the finished earlier one', () => {
+    const runs = new Map([
+      ['wf-run-1', run('wf-run-1', 'wf-1', false)],
+      ['wf-run-2', run('wf-run-2', 'wf-1', true)],
+    ]);
+    expect(currentRunForWorkflow(runs, 'wf-1')?.runId).toBe('wf-run-2');
+  });
+
+  it('returns the newest run when none is running', () => {
+    const runs = new Map([
+      ['wf-run-1', run('wf-run-1', 'wf-1', false)],
+      ['wf-run-2', run('wf-run-2', 'wf-1', false)],
+    ]);
+    expect(currentRunForWorkflow(runs, 'wf-1')?.runId).toBe('wf-run-2');
+  });
+
+  it('ignores runs of other workflows', () => {
+    const runs = new Map([
+      ['wf-run-1', run('wf-run-1', 'wf-other', true)],
+      ['wf-run-2', run('wf-run-2', 'wf-1', false)],
+    ]);
+    expect(currentRunForWorkflow(runs, 'wf-1')?.runId).toBe('wf-run-2');
+    expect(currentRunForWorkflow(runs, 'wf-missing')).toBeUndefined();
   });
 });

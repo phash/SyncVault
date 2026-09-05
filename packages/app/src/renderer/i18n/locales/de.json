@@ -1020,6 +1020,7 @@
     "missing": "nicht mehr vorhanden",
     "willPruneEntry": "Eintrag wird beim nächsten Lauf entfernt",
     "willPruneFile": "Datei wird beim nächsten Lauf gelöscht",
-    "limitationNote": "Diese Liste zeigt nur erfolgreich erstellte Sicherungen. Ein fehlgeschlagener Lauf legt keinen Eintrag an und erscheint hier nicht."
+    "limitationNote": "Diese Liste zeigt nur erfolgreich erstellte Sicherungen. Ein fehlgeschlagener Lauf legt keinen Eintrag an und erscheint hier nicht.",
+    "loadFailed": "Die Liste der Sicherungen konnte nicht geladen werden. Das heißt NICHT, dass keine Sicherungen vorhanden sind — bitte prüfen, ob der SyncVault-Dienst läuft, und es erneut versuchen."
   }
 }

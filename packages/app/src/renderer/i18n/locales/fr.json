@@ -1020,6 +1020,7 @@
     "missing": "n’existe plus",
     "willPruneEntry": "L’entrée sera nettoyée à la prochaine exécution",
     "willPruneFile": "Le fichier sera supprimé à la prochaine exécution",
-    "limitationNote": "Cette liste n’affiche que les sauvegardes réellement créées. Une exécution en échec ne crée aucune entrée et n’apparaîtra pas ici."
+    "limitationNote": "Cette liste n’affiche que les sauvegardes réellement créées. Une exécution en échec ne crée aucune entrée et n’apparaîtra pas ici.",
+    "loadFailed": "La liste des sauvegardes n'a pas pu être chargée. Cela ne signifie PAS qu'il n'existe aucune sauvegarde — vérifiez que le service SyncVault est démarré, puis réessayez."
   }
 }

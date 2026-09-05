@@ -1020,6 +1020,7 @@
     "missing": "ya no está",
     "willPruneEntry": "La entrada se depurará en la próxima ejecución",
     "willPruneFile": "El archivo se eliminará en la próxima ejecución",
-    "limitationNote": "Esta lista solo muestra las copias de seguridad que se crearon realmente. Una ejecución fallida no genera ninguna entrada y no aparecerá aquí."
+    "limitationNote": "Esta lista solo muestra las copias de seguridad que se crearon realmente. Una ejecución fallida no genera ninguna entrada y no aparecerá aquí.",
+    "loadFailed": "No se pudo cargar la lista de copias de seguridad. Esto NO significa que no haya copias — comprueba que el servicio SyncVault esté en ejecución e inténtalo de nuevo."
   }
 }

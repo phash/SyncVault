@@ -1020,6 +1020,7 @@
     "missing": "non più presente",
     "willPruneEntry": "La voce verrà rimossa alla prossima esecuzione",
     "willPruneFile": "Il file verrà eliminato alla prossima esecuzione",
-    "limitationNote": "Questo elenco mostra solo i backup effettivamente creati. Un'esecuzione non riuscita non genera alcuna voce e non compare qui."
+    "limitationNote": "Questo elenco mostra solo i backup effettivamente creati. Un'esecuzione non riuscita non genera alcuna voce e non compare qui.",
+    "loadFailed": "Non è stato possibile caricare l'elenco dei backup. Questo NON significa che non esistano backup: verifica che il servizio SyncVault sia in esecuzione e riprova."
   }
 }

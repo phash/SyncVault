@@ -12,7 +12,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { BackupHistoryList } from './BackupHistoryList.js';
 // Fix round 2: pin the date column to the SAME shared helper the component
 // is supposed to call, rather than a hard-coded locale-dependent string —
@@ -186,6 +186,40 @@ describe('BackupHistoryList', () => {
     expect(screen.getByTestId('backup-history-limitation')).toHaveTextContent(
       /fehlgeschlagener Lauf/i,
     );
+  });
+
+  // ── W2-9: a failed fetch is not "no backups yet" ────────────────────────
+  //
+  // Both used to render the same reassuring empty state — "noch keine
+  // Sicherung vorhanden — der erste Lauf legt eine an" — so a user whose
+  // service was down, or whose destination was unreachable, was told the one
+  // thing that is definitely not known to be true.
+  it('distinguishes a failed load from "no backups yet"', async () => {
+    const api = { listBackups: vi.fn().mockRejectedValue(new Error('service unavailable')) };
+    render(<BackupHistoryList workflowId="wf1" keepCount={3} api={api} />);
+
+    const error = await screen.findByTestId('error-state');
+    expect(error).toHaveTextContent(/konnte nicht geladen werden/i);
+    // The reassuring sentence must NOT be what a broken fetch shows.
+    expect(screen.queryByTestId('backup-history-empty')).not.toBeInTheDocument();
+    expect(screen.queryByText(/noch keine Sicherung/i)).not.toBeInTheDocument();
+  });
+
+  it('reloads when the failed load is retried', async () => {
+    const api = {
+      listBackups: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('service unavailable'))
+        .mockResolvedValueOnce(rows),
+    };
+    render(<BackupHistoryList workflowId="wf1" keepCount={3} api={api} />);
+
+    const retry = await screen.findByRole('button', { name: /erneut versuchen/i });
+    fireEvent.click(retry);
+
+    expect(await screen.findByTestId('row-c')).toBeInTheDocument();
+    expect(screen.queryByTestId('error-state')).not.toBeInTheDocument();
+    expect(api.listBackups).toHaveBeenCalledTimes(2);
   });
 
   it('shows the persistent note in the empty state too, not only once backups exist', async () => {

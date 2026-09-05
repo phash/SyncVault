@@ -27,6 +27,7 @@ import { useTranslation } from 'react-i18next';
 // so this list and every other size display in the app (JobCard, LogsPage,
 // ...) never disagree about the same byte count.
 import { formatBytes, formatDate } from '../utils/format.js';
+import { ErrorState } from './ui/ErrorState.js';
 
 export interface BackupHistoryEntry {
   id: string;
@@ -60,10 +61,18 @@ export function BackupHistoryList({
 }: BackupHistoryListProps): React.JSX.Element {
   const { t } = useTranslation();
   const [entries, setEntries] = useState<BackupHistoryEntry[] | null>(null);
+  // W2-9: a failed fetch used to degrade to the EMPTY state, which in this
+  // list reads "no backup yet — the first run will make one". For a user
+  // whose service is down or whose destination is unreachable that is
+  // reassurance in exactly the situation that warrants the opposite. Failure
+  // is now its own state, and it offers the retry the empty state cannot.
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [reloadToken, setReloadToken] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     setEntries(null);
+    setLoadFailed(false);
     // `Promise.resolve().then(...)` rather than calling `api.listBackups`
     // directly: a caller-supplied `api` that throws SYNCHRONOUSLY (a stub
     // missing the method, a bug in the caller's adapter) must still land in
@@ -81,16 +90,26 @@ export function BackupHistoryList({
         setEntries(Array.isArray(rows) ? rows : []);
       })
       .catch(() => {
-        if (!cancelled) setEntries([]);
+        if (cancelled) return;
+        setLoadFailed(true);
+        setEntries([]);
       });
     return (): void => {
       cancelled = true;
     };
-  }, [api, workflowId]);
+  }, [api, workflowId, reloadToken]);
 
   let content: React.JSX.Element;
 
-  if (entries === null) {
+  if (loadFailed) {
+    content = (
+      <ErrorState
+        message={t('backupHistory.loadFailed')}
+        onRetry={() => setReloadToken((n) => n + 1)}
+        retryLabel={t('common.retry')}
+      />
+    );
+  } else if (entries === null) {
     content = (
       <p
         className="sv-backup-history__loading"

@@ -10,7 +10,7 @@ import { useTranslation } from 'react-i18next';
 import type { Job, Run, SyncProgress, Workflow } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useNavigation } from '../context/NavigationContext.js';
-import { useWorkflowProgress } from '../hooks/useWorkflowProgress.js';
+import { currentRunForWorkflow, useWorkflowProgress } from '../hooks/useWorkflowProgress.js';
 import { useWebSocket } from '../hooks/useWebSocket.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
@@ -437,13 +437,13 @@ export function JobsPage(): React.JSX.Element {
 
   // -- Find matching workflow run progress ----------------------------------
 
+  // W2-16: the NEWEST run, not the first match. `workflowRuns` is keyed by run
+  // id and keeps every run of the session, so scanning for the first match
+  // returned the OLDEST — a finished run with `isRunning: false` — from the
+  // second run onwards, and the card of a running Sicherung showed no progress
+  // and no Stop button.
   const getRunProgress = useCallback(
-    (jobId: string) => {
-      for (const [, run] of workflowRuns) {
-        if (run.workflowId === jobId) return run;
-      }
-      return undefined;
-    },
+    (jobId: string) => currentRunForWorkflow(workflowRuns, jobId),
     [workflowRuns],
   );
 
