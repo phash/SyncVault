@@ -31,7 +31,12 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { SyncVaultError } from '../../models/errors.js';
-import { expandNameTemplate, nameTemplatePrefix, resolveArtifactName } from './backup-name.js';
+import {
+  expandNameTemplate,
+  nameTemplatePrefix,
+  resolveArtifactName,
+  stagingPathFor,
+} from './backup-name.js';
 import { appendGroupToArchive, findSevenZip, SevenZipNotFoundError } from './sevenzip.js';
 import { packEntries } from './pack.js';
 import { copyFileTo } from './copy.js';
@@ -89,6 +94,64 @@ export interface BackupSourceGroup {
 }
 
 const UNASSIGNED_GROUP = '_unzugeordnet';
+
+/**
+ * Prefix of the hardlink staging trees `planGroupForSevenZip` builds NEXT TO
+ * THE USER'S SOURCE (so the links stay on one filesystem).
+ *
+ * L9: they are removed in a `finally`, which a `taskkill`, a crash or a power
+ * cut does not run — and `sweepOrphanTempArtifacts` only ever looks at the
+ * DESTINATION. An orphan therefore sits inside a folder the user backs up,
+ * and the next run happily archives it: the backup then contains a second,
+ * hardlinked copy of part of itself, growing every night.
+ */
+const STAGING_PREFIX = '.sv-stage-';
+
+/** True when `file` sits inside one of our own staging trees. */
+export function isInsideStagingTree(file: string): boolean {
+  return path
+    .resolve(file)
+    .split(path.sep)
+    .some((segment) => segment.startsWith(STAGING_PREFIX));
+}
+
+/**
+ * Remove staging trees left behind by a killed earlier run.
+ *
+ * Best effort, and deliberately AGE-BOUNDED: a staging tree lives for exactly
+ * as long as one 7-Zip invocation, so anything older than a day belongs to a
+ * run that is not coming back. Without the age bound this could delete a
+ * CONCURRENT run's staging tree — two different workflows may share a source
+ * root, and `SyncEngineService` only serialises runs of the same workflow.
+ *
+ * Failures are swallowed: a leftover directory costs disk, and failing a
+ * backup over one would be the wrong trade.
+ */
+export async function sweepOrphanStagingDirs(
+  anchors: readonly string[],
+  now: number,
+  maxAgeMs = 24 * 60 * 60 * 1000,
+): Promise<void> {
+  for (const anchor of new Set(anchors.map((a) => path.resolve(a)))) {
+    let entries: import('node:fs').Dirent[];
+    try {
+      entries = await fsp.readdir(anchor, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !entry.name.startsWith(STAGING_PREFIX)) continue;
+      const full = path.join(anchor, entry.name);
+      try {
+        const stat = await fsp.stat(full);
+        if (now - stat.mtimeMs < maxAgeMs) continue;
+        await fsp.rm(full, { recursive: true, force: true });
+      } catch {
+        // Best effort — see above.
+      }
+    }
+  }
+}
 
 export class BackupAbortedError extends SyncVaultError {
   constructor() {
@@ -380,6 +443,13 @@ async function collectReadableInputs(
   const usable: string[] = [];
   for (const file of inputPaths) {
     throwIfAborted(ctx.signal);
+    // L9: never back up our own leftovers. A killed run leaves a
+    // `.sv-stage-*` hardlink tree beside the user's SOURCE, and if a parent
+    // of that source is also configured, the next run archives it — a second
+    // copy of part of the backup, inside the backup, every night. Silently
+    // skipped rather than reported: it is not the user's file and there is
+    // nothing for them to act on.
+    if (isInsideStagingTree(file)) continue;
     try {
       const stat = await fsp.stat(file);
       if (!stat.isFile()) throw new BackupSourceNotAFileError(file);
@@ -414,6 +484,14 @@ export async function createBackup(
   // Resolve once, here, and use only the resolved value downstream.
   const destDir = path.resolve(options.destDir);
   await fsp.mkdir(destDir, { recursive: true });
+
+  // L9: collect the orphans a killed earlier run left beside the sources,
+  // before this run's inputs are read. `sweepOrphanTempArtifacts` covers the
+  // destination; nothing covered this side.
+  await sweepOrphanStagingDirs(
+    options.sourceRoots.map((root) => path.dirname(path.resolve(root))),
+    options.now.getTime(),
+  );
 
   const files = await collectReadableInputs(inputPaths, ctx);
   if (files.length === 0) throw new BackupEmptyError(destDir);
@@ -474,9 +552,21 @@ async function writePackedArtifact(
   ctx: BackupIoContext,
   total: number,
 ): Promise<void> {
-  const tmpDir = `${target}.tmp`;
-  await fsp.rm(tmpDir, { recursive: true, force: true });
-  await fsp.mkdir(tmpDir, { recursive: true });
+  const tmpDir = stagingPathFor(target);
+  // L6: NOT `rm -rf` followed by a recursive mkdir. `resolveArtifactName`
+  // proved `<name><ext>` free but said nothing about `<name><ext>.tmp`, so a
+  // user folder that happened to carry that exact name was destroyed by every
+  // run. It now proves BOTH free, which means a non-recursive `mkdir` is the
+  // right call here: EEXIST can only mean something appeared in between, and
+  // the answer to that is to refuse, exactly as the run-folder branch does.
+  try {
+    await fsp.mkdir(tmpDir);
+  } catch (err) {
+    if (err instanceof Error && 'code' in err && err.code === 'EEXIST') {
+      throw new BackupTargetExistsError(tmpDir);
+    }
+    throw err;
+  }
   const staged = path.join(tmpDir, path.basename(target));
   // How many files actually reached the archive. Tolerated per-file errors can
   // empty a backup out completely, and an empty artifact must never be handed
@@ -667,13 +757,35 @@ async function moveIntoPlace(staged: string, target: string): Promise<void> {
   try {
     await fsp.link(staged, target);
   } catch (err) {
-    if (await fileExists(target)) throw new BackupTargetExistsError(target);
+    if (err instanceof Error && 'code' in err && err.code === 'EEXIST') {
+      throw new BackupTargetExistsError(target);
+    }
     // Not a collision: some destination filesystems (exFAT / FAT32 on an
     // external drive — an entirely ordinary backup target) have no hard links
-    // at all. Fall back to `rename`, having just checked the target is free.
-    // Narrower than `link`'s atomicity, but it still refuses to clobber, and
-    // the alternative is failing every backup to such a drive.
-    if (err instanceof Error && 'code' in err && err.code === 'EEXIST') throw err;
+    // at all. `rename` is the only way to finish a backup to such a drive,
+    // and `rename` REPLACES its destination silently.
+    //
+    // L6: the old code checked `fileExists(target)` and then renamed, which
+    // left a window in which anything appearing at the name was destroyed
+    // without a word. Reserve the name EXCLUSIVELY first instead: `open(…,
+    // 'wx')` fails with EEXIST if anything is already there, and the rename
+    // that follows then replaces a zero-byte file THIS function created. The
+    // window does not vanish — nothing renames atomically-if-absent on either
+    // platform — but taking the name now requires deleting our reservation
+    // rather than merely creating a file, and the ordinary collision is a
+    // clean `BackupTargetExistsError` instead of silent data loss.
+    let reservation;
+    try {
+      reservation = await fsp.open(target, 'wx');
+    } catch (openErr) {
+      if (openErr instanceof Error && 'code' in openErr && openErr.code === 'EEXIST') {
+        throw new BackupTargetExistsError(target);
+      }
+      throw openErr;
+    }
+    // Closed before the rename: Windows refuses to replace a file that still
+    // has an open handle.
+    await reservation.close();
     await fsp.rename(staged, target);
     return;
   }
@@ -690,7 +802,7 @@ async function moveIntoPlace(staged: string, target: string): Promise<void> {
  */
 async function makeStagingDir(anchor: string): Promise<string> {
   try {
-    return await fsp.mkdtemp(path.join(anchor, '.sv-stage-'));
+    return await fsp.mkdtemp(path.join(anchor, STAGING_PREFIX));
   } catch {
     return await fsp.mkdtemp(path.join(os.tmpdir(), 'sv-stage-'));
   }

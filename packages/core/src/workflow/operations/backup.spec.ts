@@ -23,7 +23,9 @@ import type { SevenZipGroup, SevenZipRunOptions } from './sevenzip.js';
 import {
   createBackup,
   groupFilesByRoot,
+  isInsideStagingTree,
   relativeEntry,
+  sweepOrphanStagingDirs,
   sweepOrphanTempArtifacts,
   type BackupIoContext,
 } from './backup.js';
@@ -291,6 +293,129 @@ describe('zip-slip in produced archives (M2)', () => {
       ctx,
     );
     expect(zipEntryNames(result.path)).toEqual(['we_ird/x.txt']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// L6 — the `.tmp` staging name, and the rename fallback
+// ---------------------------------------------------------------------------
+
+describe('artifact lifetime (L6)', () => {
+  it('never destroys a user folder that happens to be named <artifact>.tmp', async () => {
+    // `resolveArtifactName` proved `<name>.zip` free and said nothing about
+    // `<name>.zip.tmp`; `writePackedArtifact` then `rm -rf`-ed exactly that
+    // path. A folder of the user's carrying that name was destroyed on every
+    // run, silently.
+    const decoy = path.join(dest, 'meinesicherung_20260905.zip.tmp');
+    await fsp.mkdir(decoy, { recursive: true });
+    await fsp.writeFile(path.join(decoy, 'wichtig.txt'), 'nicht loeschen');
+
+    const result = await createBackup(inputs(), options({ packed: true, format: 'zip' }), ctx);
+
+    // The user's folder and its content are untouched...
+    expect(fs.readFileSync(path.join(decoy, 'wichtig.txt'), 'utf8')).toBe('nicht loeschen');
+    // ...and the backup took the next free name rather than failing.
+    expect(path.basename(result.path)).toBe('meinesicherung_20260905_2.zip');
+  });
+
+  it('does not let a crashed run’s leftover .tmp block the name forever', async () => {
+    // The leftover reserves ONE name; the counter moves past it, run after
+    // run. Without the `.tmp` check the first run would delete the leftover
+    // and claim the base name instead.
+    await fsp.mkdir(path.join(dest, 'meinesicherung_20260905.zip.tmp'), { recursive: true });
+    const first = await createBackup(inputs(), options({ packed: true, format: 'zip' }), ctx);
+    const second = await createBackup(inputs(), options({ packed: true, format: 'zip' }), ctx);
+    expect(path.basename(first.path)).toBe('meinesicherung_20260905_2.zip');
+    expect(path.basename(second.path)).toBe('meinesicherung_20260905_3.zip');
+    expect(fs.existsSync(path.join(dest, 'meinesicherung_20260905.zip.tmp'))).toBe(true);
+  });
+
+  it('refuses instead of silently replacing a target that appeared mid-run', async () => {
+    // The `link` path is unavailable (mocked to fail with a NON-EEXIST code,
+    // as it does on exFAT/FAT32), so the writer falls back to `rename` —
+    // which REPLACES its destination. The old code checked `fileExists` and
+    // then renamed; a file created in that window was destroyed without a
+    // word. The exclusive reservation turns that into a clean error.
+    const target = path.join(dest, 'meinesicherung_20260905.zip');
+    vi.spyOn(fsp, 'link').mockRejectedValue(Object.assign(new Error('EPERM'), { code: 'EPERM' }));
+    const realOpen = fsp.open.bind(fsp);
+    vi.spyOn(fsp, 'open').mockImplementation(async (p, ...rest) => {
+      // Someone takes the name in the instant before the reservation.
+      if (p === target) await fsp.writeFile(target, 'jemand anderes war schneller');
+      // @ts-expect-error — forwarding the original variadic signature.
+      return realOpen(p, ...rest);
+    });
+
+    await expect(
+      createBackup(inputs(), options({ packed: true, format: 'zip' }), ctx),
+    ).rejects.toMatchObject({ code: 'BACKUP_TARGET_EXISTS' });
+    expect(fs.readFileSync(target, 'utf8')).toBe('jemand anderes war schneller');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// L9 — hardlink staging trees left beside the user's SOURCE
+// ---------------------------------------------------------------------------
+
+describe('orphan staging trees (L9)', () => {
+  it('recognises a path inside a staging tree', () => {
+    expect(isInsideStagingTree(path.join(src, '.sv-stage-abc123', 'a', 'x.txt'))).toBe(true);
+    expect(isInsideStagingTree(path.join(src, 'a', 'x.txt'))).toBe(false);
+    // Not a false positive on a name that merely starts similarly.
+    expect(isInsideStagingTree(path.join(src, '.sv-staged', 'x.txt'))).toBe(false);
+  });
+
+  it('never backs up a leftover staging tree', async () => {
+    // The scenario: a run was killed, its `.sv-stage-*` tree survived beside
+    // the source, and a PARENT of that source is also configured — so the
+    // scan hands its contents to the next backup, which then archives a
+    // second copy of part of itself.
+    const orphan = path.join(src, '.sv-stage-deadbeef', 'a');
+    await fsp.mkdir(orphan, { recursive: true });
+    await fsp.writeFile(path.join(orphan, 'one.txt'), 'one');
+
+    const result = await createBackup(
+      [...inputs(), path.join(orphan, 'one.txt')],
+      options({ packed: true, format: 'zip', sourceRoots: [src] }),
+      ctx,
+    );
+    const names = zipEntryNames(result.path);
+    expect(names.some((n) => n.includes('.sv-stage-'))).toBe(false);
+    expect(names.sort()).toEqual(['src/a/sub/one.txt', 'src/b/two.txt']);
+  });
+
+  it('sweeps a stale staging tree and leaves a fresh one alone', async () => {
+    const stale = path.join(src, '.sv-stage-alt');
+    const fresh = path.join(src, '.sv-stage-neu');
+    const notOurs = path.join(src, 'echter-ordner');
+    for (const d of [stale, fresh, notOurs]) await fsp.mkdir(d, { recursive: true });
+    const now = Date.now();
+    const twoDaysAgo = new Date(now - 2 * 24 * 60 * 60 * 1000);
+    await fsp.utimes(stale, twoDaysAgo, twoDaysAgo);
+
+    await sweepOrphanStagingDirs([src], now);
+
+    expect(fs.existsSync(stale)).toBe(false);
+    // A CONCURRENT run's tree — two workflows can share a source root, and
+    // only same-workflow runs are serialised — must survive.
+    expect(fs.existsSync(fresh)).toBe(true);
+    expect(fs.existsSync(notOurs)).toBe(true);
+  });
+
+  it('sweeps beside the sources as part of a real backup run', async () => {
+    // Pins the CALL SITE, not just the helper: `sweepOrphanTempArtifacts`
+    // only ever looked at the destination, so nothing collected this side.
+    // `makeStagingDir` anchors on `dirname(sourceRoot)`, so for roots
+    // `src/a` and `src/b` the trees land in `src` — and that is where the
+    // sweep has to look.
+    const stale = path.join(src, '.sv-stage-alt');
+    await fsp.mkdir(stale, { recursive: true });
+    const old = new Date(AT.getTime() - 2 * 24 * 60 * 60 * 1000);
+    await fsp.utimes(stale, old, old);
+
+    await createBackup(inputs(), options({ packed: true, format: 'zip' }), ctx);
+
+    expect(fs.existsSync(stale)).toBe(false);
   });
 });
 
