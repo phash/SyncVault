@@ -108,6 +108,40 @@ export class BackupTargetExistsError extends SyncVaultError {
   }
 }
 
+/**
+ * Thrown when a file that passed the pre-flight could not be written into the
+ * artifact.
+ *
+ * WHY THIS IS NOT TOLERATED — the rule invariant 1 rests on. `collectReadableInputs`
+ * has already absorbed spec §9's source-read tolerance: every input reaching a
+ * write loop was stat-able and readable moments ago. A failure from here on is
+ * therefore either a DESTINATION fault (`ENOSPC`, `EACCES` on the target, an
+ * unplugged drive, a dropped share) or a source that vanished mid-run. Neither
+ * is a "skipped file"; both mean the artifact is short of what the user asked
+ * for.
+ *
+ * DECISION, stated because the alternative is tempting: we do NOT classify by
+ * errno and tolerate the "source-side" ones. `copyFile` reports one errno for
+ * a two-sided operation — `EACCES`, `ENOENT`, `EBUSY` and `EPERM` all occur on
+ * either side — so an allowlist would be a guess, and the wrong branch of that
+ * guess silently records a partial backup as complete and lets retention prune
+ * a complete one to make room for it. Tolerating nothing has one failure
+ * direction, and it is the safe one: a loud error, the partial artifact
+ * removed, and no ledger row.
+ */
+export class BackupWriteFailedError extends SyncVaultError {
+  constructor(absolutePath: string, cause: unknown) {
+    super(
+      `Could not write "${absolutePath}" into the backup: ${String(cause)}. ` +
+        'Nothing was recorded — check free space and write permissions on the ' +
+        'destination, then run the backup again.',
+      'BACKUP_WRITE_FAILED',
+      { absolutePath, cause: String(cause) },
+    );
+    this.name = 'BackupWriteFailedError';
+  }
+}
+
 /** Thrown when an input path exists but is not a regular file. */
 export class BackupSourceNotAFileError extends SyncVaultError {
   constructor(absolutePath: string) {
@@ -259,9 +293,11 @@ async function sizeOf(target: string, kind: BackupKind): Promise<number> {
  *
  * CAVEAT, stated honestly: this NARROWS the window, it does not close it. A
  * file can still vanish or lose its permissions between this check and the
- * archiver or copier reading it. That residual case still fails its group;
- * the `.tmp` / run-folder cleanup is what keeps it from leaving a partial
- * artifact behind.
+ * archiver or copier reading it. That residual case is NOT tolerated a second
+ * time — it fails the run (`BackupWriteFailedError` on the unpacked and
+ * staging paths, 7-Zip's own non-zero exit on the packed one), and the `.tmp`
+ * / run-folder cleanup is what keeps it from leaving a partial artifact
+ * behind. Tolerance lives here and only here.
  *
  * Directories are reported as errors rather than passed through: 7-Zip would
  * add a directory RECURSIVELY, silently re-including files the source step's
@@ -382,7 +418,7 @@ async function writePackedArtifact(
         // Progress for a packed backup is per group: 7-Zip reports nothing
         // back per file, so the whole group is announced before it is spawned.
         for (const file of group.files) ctx.onFile?.(file, index++, total);
-        const plan = await planGroupForSevenZip(name, group, ctx);
+        const plan = await planGroupForSevenZip(name, group);
         packed += plan.relativePaths.length;
         try {
           await appendGroupToArchive(binary, staged, {
@@ -470,7 +506,6 @@ interface SevenZipGroupPlan {
 async function planGroupForSevenZip(
   name: string,
   group: BackupSourceGroup,
-  ctx: BackupIoContext,
 ): Promise<SevenZipGroupPlan> {
   const relatives = group.files.map((file) => relativeEntry(group, file));
 
@@ -508,8 +543,13 @@ async function planGroupForSevenZip(
       try {
         await fsp.copyFile(file, destination, fsConstants.COPYFILE_EXCL);
       } catch (copyErr) {
-        if (!ctx.onFileError(file, copyErr)) throw copyErr;
-        continue; // tolerated — and therefore kept out of the 7-Zip list
+        // NOT tolerated (see BackupWriteFailedError). Dropping the file here
+        // and carrying on would hand 7-Zip a shorter list than the user
+        // selected and still produce an archive the ledger calls complete.
+        // A staging failure is a full-disk / permission / collision fault,
+        // not a per-file source problem — `collectReadableInputs` already
+        // filtered those out.
+        throw new BackupWriteFailedError(file, copyErr);
       }
     }
     stagedRelatives.push(path.join(name, rel));
@@ -599,13 +639,21 @@ async function writeRunFolder(
           );
           copied += 1;
         } catch (err) {
-          if (!ctx.onFileError(file, err)) throw err;
+          // NOT tolerated — this is the whole point of BackupWriteFailedError.
+          // `copyFiles` throws on ANY failure, destination-side included, and
+          // asking `ctx.onFileError` here got an unconditional "carry on":
+          // ENOSPC, an unplugged drive or a dropped share all counted as
+          // "skipped files", the run needed only `copied >= 1` to declare the
+          // artifact good, and the on-success edge then let retention prune a
+          // COMPLETE backup to make room for the partial one.
+          throw new BackupWriteFailedError(file, err);
         }
       }
     }
-    // Every file failed but each error was tolerated: `copy.ts` still created
-    // the group directories, so the artifact exists and is empty. Refuse it
-    // for the same reason the pre-flight refuses an empty input list.
+    // Defensive backstop only, now that no write error is swallowed: the
+    // pre-flight already refuses an empty input list, so reaching zero here
+    // means the grouping produced no files at all. Refuse it for the same
+    // reason — an empty artifact would occupy a retention slot.
     if (copied === 0) throw new BackupEmptyError(path.dirname(target));
   } catch (err) {
     // Unlike the packed path, a failing cleanup here is NOT swallowed. A

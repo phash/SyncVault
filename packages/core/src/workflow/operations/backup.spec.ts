@@ -248,7 +248,17 @@ describe('createBackup — unpacked', () => {
     expect(fs.existsSync(target)).toBe(false);
   });
 
-  it('keeps going when onFileError tolerates the vanished source', async () => {
+  it('fails the run even when onFileError says "continue", and leaves no folder', async () => {
+    // THE REGRESSION THIS PINS. The copy loop used to ask `onFileError`
+    // whether to carry on, and the executor answers `true` unconditionally.
+    // `copyFiles` throws on ANY failure — ENOSPC, EACCES on the destination,
+    // an unplugged drive, a dropped share — so all of those were recorded as
+    // "skipped files", the run needed only one successful copy to declare the
+    // artifact good, wrote a ledger row, reported success, and the on-success
+    // edge fired retention, which pruned a COMPLETE backup to make room for
+    // the partial one.
+    //
+    // Reverting the fix makes this test RESOLVE with a one-file artifact.
     const errors: string[] = [];
     const tolerant: BackupIoContext = {
       ...collectingCtx(errors, true),
@@ -257,10 +267,15 @@ describe('createBackup — unpacked', () => {
       },
     };
 
-    const result = await createBackup(inputs(), options(), tolerant);
-    expect(errors).toEqual([path.join(src, 'b', 'two.txt')]);
-    expect(fs.existsSync(path.join(result.path, 'a', 'sub', 'one.txt'))).toBe(true);
-    expect(fs.existsSync(path.join(result.path, 'b', 'two.txt'))).toBe(false);
+    await expect(createBackup(inputs(), options(), tolerant)).rejects.toMatchObject({
+      code: 'BACKUP_WRITE_FAILED',
+    });
+    // `onFileError` is not even consulted in the write loop any more —
+    // tolerance lives in `collectReadableInputs` and nowhere else.
+    expect(errors).toEqual([]);
+    // No partial artifact, so nothing for retention to count as a backup.
+    expect(fs.existsSync(path.join(dest, 'meinesicherung_20260905'))).toBe(false);
+    expect(fs.readdirSync(dest)).toEqual([]);
   });
 
   it('stops at a file boundary when the signal aborts', async () => {
@@ -321,11 +336,12 @@ describe('createBackup — unpacked', () => {
     expect(fs.existsSync(path.join(result.path, '_unzugeordnet_2', 'inside.txt'))).toBe(true);
   });
 
-  it('refuses an empty run folder when every file fails after the pre-flight', async () => {
+  it('fails on the FIRST unwritable file rather than emptying the artifact out', async () => {
     // Realistic on Windows: `access(R_OK)` passes on a file held under an
-    // exclusive share lock and `copyFile` then fails EBUSY. Tolerating those
-    // per-file errors must not hand back an empty artifact that occupies a
-    // retention slot.
+    // exclusive share lock and `copyFile` then fails EBUSY. That is a write
+    // failure, so the run stops at the first one — it no longer walks the
+    // whole list collecting "skips" and then decides whether what is left is
+    // worth calling a backup.
     const errors: string[] = [];
     const vanishing: BackupIoContext = {
       ...collectingCtx(errors, true),
@@ -333,9 +349,9 @@ describe('createBackup — unpacked', () => {
     };
 
     await expect(createBackup(inputs(), options(), vanishing)).rejects.toMatchObject({
-      code: 'BACKUP_NO_FILES',
+      code: 'BACKUP_WRITE_FAILED',
     });
-    expect(errors).toHaveLength(2);
+    expect(errors).toEqual([]);
     expect(fs.existsSync(path.join(dest, 'meinesicherung_20260905'))).toBe(false);
   });
 
@@ -617,30 +633,35 @@ describe('createBackup — packed', () => {
     expect(fs.readdirSync(dest)).toEqual(['meinesicherung_20260905.zip']);
   });
 
-  it('reports a staging collision instead of silently losing one of the files', async () => {
+  it('fails the backup on a staging collision instead of archiving a short list', async () => {
     const { findSevenZip } = await import('./sevenzip.js');
     const binary = findSevenZip();
     if (!binary) return;
 
     // Two unmatched files share a basename, so both map to `_unzugeordnet/
-    // dup.txt` in the staging tree. Overwriting one with the other would put a
-    // single file in the archive where the user selected two, and say nothing.
+    // dup.txt` in the staging tree. `planGroupForSevenZip` used to drop the
+    // loser and continue, so 7-Zip was handed a shorter list than the user
+    // selected and the archive was silently one file short. Same class as the
+    // run-folder bug, lower blast radius, same remedy: fail loudly.
+    //
+    // Reverting the fix makes this test RESOLVE with a one-entry archive.
     await fsp.mkdir(path.join(tmp, 'x'), { recursive: true });
     await fsp.mkdir(path.join(tmp, 'y'), { recursive: true });
     await fsp.writeFile(path.join(tmp, 'x', 'dup.txt'), 'from-x');
     await fsp.writeFile(path.join(tmp, 'y', 'dup.txt'), 'from-y');
     const errors: string[] = [];
 
-    const result = await createBackup(
-      [path.join(tmp, 'x', 'dup.txt'), path.join(tmp, 'y', 'dup.txt')],
-      options({ packed: true, format: '7z' }),
-      collectingCtx(errors),
-    );
+    await expect(
+      createBackup(
+        [path.join(tmp, 'x', 'dup.txt'), path.join(tmp, 'y', 'dup.txt')],
+        options({ packed: true, format: '7z' }),
+        collectingCtx(errors),
+      ),
+    ).rejects.toMatchObject({ code: 'BACKUP_WRITE_FAILED' });
 
-    expect(errors).toEqual([path.join(tmp, 'y', 'dup.txt')]);
-    const { execFileSync } = await import('node:child_process');
-    const listing = execFileSync(binary, ['l', result.path], { encoding: 'utf8' });
-    expect(listing).toContain(path.join('_unzugeordnet', 'dup.txt'));
+    expect(errors).toEqual([]);
+    // Not even the `.tmp` staging directory survives.
+    expect(fs.readdirSync(dest)).toEqual([]);
   });
 
   it('never overwrites an existing archive', async () => {

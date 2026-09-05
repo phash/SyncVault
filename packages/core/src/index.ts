@@ -139,6 +139,7 @@ export {
   BackupEmptyError,
   BackupSourceNotAFileError,
   BackupTargetExistsError,
+  BackupWriteFailedError,
 } from './workflow/operations/backup.js';
 export type {
   BackupOptions,
