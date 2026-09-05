@@ -88,7 +88,8 @@
       "destInsideSource": "La destination ne peut pas se trouver à l'intérieur d'un dossier source, sinon la prochaine exécution sauvegarderait aussi la sauvegarde précédente.",
       "packFormat": "Le format enregistré n'est plus pris en charge ici. Veuillez choisir un format actuel.",
       "allFilesUnreadable": "Des fichiers ont été trouvés, mais aucun n'a pu être lu — aucune sauvegarde n'a été effectuée. Vérifiez les droits d'accès au dossier source.",
-      "sourceUnavailable": "Le dossier source est indisponible ou illisible — rien n’a été sauvegardé. Vérifier que le lecteur est connecté, que le dossier existe toujours et que les droits d’accès sont corrects."
+      "sourceUnavailable": "Le dossier source est indisponible ou illisible — rien n’a été sauvegardé. Vérifier que le lecteur est connecté, que le dossier existe toujours et que les droits d’accès sont corrects.",
+      "incompleteSources": "Une étape qui alimente cette sauvegarde a échoué — rien n'a été écrit. Une sauvegarde à laquelle il manque une source entière n'est pas une sauvegarde. Corrigez l'étape en échec et relancez l'exécution."
     },
     "formatZipLimitHint": "Le ZIP est assemblé entièrement en mémoire et est limité à 1,0 Go au total. Pour des sauvegardes plus volumineuses, choisir 7z — il n’a pas cette limite.",
     "backupFilterHint": "Une sauvegarde contient toujours tous les fichiers — y compris les fichiers cachés — sauf ceux exclus ici. Il n’y a aucun comportement d’écrasement à régler : chaque sauvegarde écrit un nouveau dossier ou une nouvelle archive daté(e)."

@@ -717,6 +717,84 @@ describe('backup + retention steps (Sicherung)', () => {
     db.close();
   });
 
+  // ── R38: a failed source must not yield a ledgered artifact ──────────────
+  //
+  // Two sources, one on an unplugged drive. Before the guard: source-2 failed
+  // correctly, the `always` edge carried the run on, `backup` ran on source-1
+  // alone, produced a real non-empty artifact (so no BackupEmptyError), the
+  // STEP succeeded, the ledger row was written — and the `on-success` edge
+  // then ran retention, which deleted the oldest COMPLETE backup to keep the
+  // partial one. The run was red, but nothing said the artifact was short and
+  // the pruning had already happened.
+  it('refuses to write a backup when a step feeding it failed, and leaves retention alone', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+
+    // One complete backup from a previous night. keepCount 1 means a new
+    // artifact would evict it.
+    const previous = join(dest, 'sich_20260101');
+    mkdirSync(previous, { recursive: true });
+    await writeFile(join(previous, 'complete.txt'), 'from a night when both drives were there');
+    ledger.insert(ledgerRow({ id: 'prev', path: previous, createdAt: 100 }));
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      name: 'meinesicherung',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: srcA }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'source-2',
+          type: 'source',
+          config: { path: join(tempDir, 'unplugged-drive') },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: { destDir: dest, nameTemplate: 'sich_%YYYY%MM%DD', packed: false, format: '7z' },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+        {
+          id: 'retention-1',
+          type: 'retention',
+          config: { destDir: dest, keepCount: 1 },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [
+        { id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' },
+        { id: 'e2', from: 'source-2', to: 'backup-1', condition: 'always' },
+        { id: 'e3', from: 'backup-1', to: 'retention-1', condition: 'on-success' },
+      ],
+    });
+
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+    const result = await executor.execute(workflow, 'run-partial');
+
+    expect(result.success).toBe(false);
+    const backupResult = result.stepResults.find((r) => r.stepId === 'backup-1');
+    expect(backupResult?.success).toBe(false);
+    expect(backupResult?.error).toMatch(/source-2/);
+    expect(
+      logs.some(
+        (l) =>
+          l.stepId === 'backup-1' && l.level === 'error' && l.code === 'BACKUP_INCOMPLETE_SOURCES',
+      ),
+    ).toBe(true);
+    // No short artifact was written, and none was recorded.
+    expect(readdirSync(dest).filter((e) => e !== 'sich_20260101')).toEqual([]);
+    expect(ledger.listByWorkflow('wf1').map((a) => a.id)).toEqual(['prev']);
+    // The complete backup from the previous night is still there — retention
+    // never ran, because the `on-success` edge was never taken.
+    expect(existsSync(join(previous, 'complete.txt'))).toBe(true);
+    db.close();
+  });
+
   // ── Retention ────────────────────────────────────────────────────────────
 
   it('retention deletes surplus artifacts and reports success even when a guard blocks', async () => {

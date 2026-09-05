@@ -31,6 +31,10 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   SOURCE_NOT_FOUND: 'simpleJob.error.sourceUnavailable',
   SOURCE_UNREADABLE: 'simpleJob.error.sourceUnavailable',
   SOURCE_NOT_A_DIRECTORY: 'simpleJob.error.sourceUnavailable',
+  // R38: the backup step refused because a step feeding it failed. The line
+  // above it names the failing step; this one says why that is fatal rather
+  // than something the tool could have worked around.
+  BACKUP_INCOMPLETE_SOURCES: 'simpleJob.error.incompleteSources',
 };
 
 /** The locale key explaining `code`, or `null` when there is nothing to add. */

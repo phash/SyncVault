@@ -90,6 +90,9 @@ const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   // All 999 name suffixes are taken. That is a property of the destination
   // folder's contents, and nothing about it changes within a run.
   'BACKUP_NAME_EXHAUSTED',
+  // A step feeding the backup failed, so the file list is short by a whole
+  // source tree. Retrying the backup re-reads the same short list.
+  'BACKUP_INCOMPLETE_SOURCES',
   // DELIBERATELY ABSENT: 'BACKUP_TARGET_EXISTS'. It looks configuration-shaped
   // — something already occupies the artifact's name — but it is the one
   // collision this feature has a mechanism for. `resolveArtifactName` consults
@@ -349,7 +352,7 @@ export class WorkflowExecutor extends EventEmitter {
       });
 
       try {
-        const outputPaths = await this.runStep(step, inputPaths, workflow, runId);
+        const outputPaths = await this.runStep(step, inputPaths, workflow, runId, results);
         outputs.set(step.id, outputPaths);
         results.set(step.id, { stepId: step.id, success: true, outputPaths });
         this.stepTimings.set(step.id, { start: stepStartTime, end: Date.now() });
@@ -614,6 +617,7 @@ export class WorkflowExecutor extends EventEmitter {
     inputPaths: string[],
     workflow: Workflow,
     runId: string,
+    results: Map<string, StepResult>,
   ): Promise<string[]> {
     const cfg = step.config;
 
@@ -726,6 +730,43 @@ export class WorkflowExecutor extends EventEmitter {
       }
 
       case 'backup': {
+        // R38. A backup is only a backup if it contains everything it claims
+        // to contain, so a failure anywhere in its upstream cone refuses the
+        // whole artifact rather than writing a short one.
+        //
+        // Why here and not on the edges: the simple builder wires every
+        // `source-N → …` edge `always` ON PURPOSE, so the run reaches the
+        // backup step and the user gets one red run naming what broke instead
+        // of a green run with a silently skipped subgraph. Changing those to
+        // `on-success` would fix the two-source case and nothing else — the
+        // advanced editor can still build `always`, and a `filter` in between
+        // would mask a failed source behind its own success either way. The
+        // check has to live where the artifact is written, and it has to be
+        // TRANSITIVE for the same reason `resolveSourceRoots` is.
+        //
+        // Without this: two sources, one on an unplugged drive. source-2
+        // fails, `backup` runs on source-1 alone, produces a real non-empty
+        // artifact, SUCCEEDS, writes its ledger row — and the `on-success`
+        // edge then runs retention, which deletes the oldest COMPLETE backup
+        // to keep the partial one. After `keepCount` nights every retained
+        // backup is missing a whole source tree.
+        //
+        // A step with no recorded result was skipped, not failed: it
+        // contributed nothing by design (an `on-failure` branch that was never
+        // taken), so it is not counted here.
+        const failedUpstream = this.collectUpstreamSteps(step.id, workflow)
+          .filter((s) => results.get(s.id)?.success === false)
+          .map((s) => s.id);
+        if (failedUpstream.length > 0) {
+          const incomplete = new SyncVaultError(
+            `Refusing to write a backup: ${failedUpstream.length} step(s) feeding it failed (${failedUpstream.join(', ')}). A backup that is missing a whole source is not a backup — fix the failing step and start the run again.`,
+            'BACKUP_INCOMPLETE_SOURCES',
+            { failedSteps: failedUpstream },
+          );
+          this.emitStepLog(runId, step.id, incomplete.message, 'error', incomplete.code);
+          throw incomplete;
+        }
+
         const destDir = cfgStr(cfg['destDir']);
         const nameTemplate = cfgStr(cfg['nameTemplate']);
         if (!destDir || !nameTemplate) {
