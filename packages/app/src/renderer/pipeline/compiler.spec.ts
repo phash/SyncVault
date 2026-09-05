@@ -5,13 +5,14 @@
 import { describe, it, expect } from 'vitest';
 import type { Node, Edge } from '@xyflow/react';
 import type { Job } from '@syncvault/core';
-import { JobType, TriggerType, ConflictStrategy } from '@syncvault/core';
+import { JobType, TriggerType, ConflictStrategy, WorkflowStepSchema } from '@syncvault/core';
 import {
   compilePipeline,
   decompilePipeline,
   validatePipeline,
   compileWorkflow,
   decompileWorkflow,
+  requiresWorkflowApi,
 } from './compiler.js';
 import type { PipelineNodeData, PipelineMetadata } from './types.js';
 
@@ -494,5 +495,108 @@ describe('backup + retention nodes', () => {
     expect(payload.steps[0]?.config['destDir']).toBe('');
     const back = decompileWorkflow({ id: 'wf1', createdAt: 0, updatedAt: 0, ...payload } as never);
     expect(back.nodes[0]?.data.config['destDir']).toBe('');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// CRITICAL 4 — the advanced editor must not silently discard a Sicherung
+// ---------------------------------------------------------------------------
+// Three hand-maintained lists were never extended when `backup-action` and
+// `retention-action` were added. Building the simplest correct graph
+// (`source → backup-action → retention-action`) hit all three:
+//   • `ALWAYS_TERMINAL` omitted both, so `validatePipeline` reported a false
+//     "no destination" and blocked the save outright.
+//   • adding a `local-dest` node to satisfy that made the graph valid — and
+//     the routing then sent it to the OLD Job API, where `compilePipeline`
+//     has no branch for either type and silently dropped `nameTemplate`,
+//     `packed`, `format` and `keepCount`. The save reported success.
+// Nothing drove either node type through `validatePipeline` or the routing
+// decision, which is why it survived.
+
+describe('advanced editor routing for the Sicherung node types', () => {
+  function sicherungGraph(): Node<PipelineNodeData>[] {
+    return [
+      makeNode('src', 'source', 'local-source', { path: 'C:\\Daten' }),
+      makeNode('bak', 'action', 'backup-action', {
+        destDir: 'D:\\Sicherung',
+        nameTemplate: 'meinesicherung_%YYYY%MM%DD',
+        packed: true,
+        format: '7z',
+      }),
+      makeNode('ret', 'action', 'retention-action', { destDir: 'D:\\Sicherung', keepCount: 3 }),
+    ];
+  }
+
+  it('accepts source → backup → retention as a complete pipeline, with no destination node', () => {
+    const nodes = sicherungGraph();
+    const edges = [makeEdge('src', 'bak'), makeEdge('bak', 'ret')];
+    const errors = validatePipeline(nodes, edges);
+    expect(errors.map((e) => e.type)).not.toContain('no-destination');
+    expect(errors).toEqual([]);
+  });
+
+  it('routes a graph containing either Sicherung node to the Workflow API', () => {
+    expect(requiresWorkflowApi(sicherungGraph())).toBe(true);
+    expect(
+      requiresWorkflowApi([
+        makeNode('src', 'source', 'local-source', { path: 'C:\\Daten' }),
+        makeNode('ret', 'action', 'retention-action', { destDir: 'D:\\S', keepCount: 3 }),
+      ]),
+    ).toBe(true);
+    // Unchanged for the plain single-source/single-destination job.
+    expect(
+      requiresWorkflowApi([
+        makeNode('src', 'source', 'local-source', { path: 'C:\\Daten' }),
+        makeNode('dst', 'destination', 'local-dest', { path: 'D:\\Kopie' }),
+      ]),
+    ).toBe(false);
+  });
+
+  it('refuses to compile a Sicherung node into a Job instead of dropping its config', () => {
+    // Even with a destination node present — the shape a user reached for to
+    // get past the false "no destination" error — the Job path must refuse
+    // rather than emit a copy job that has lost nameTemplate/keepCount.
+    const nodes = [
+      ...sicherungGraph(),
+      makeNode('dst', 'destination', 'local-dest', { path: 'D:\\K' }),
+    ];
+    const edges = [makeEdge('src', 'bak'), makeEdge('bak', 'ret'), makeEdge('ret', 'dst')];
+    expect(() => compilePipeline(nodes, edges, baseMeta)).toThrow(/backup-action/);
+  });
+
+  it('emits steps that the real WorkflowStepSchema accepts, retry fields and all', () => {
+    // IMPORTANT 12: node-registry spreads RETRY_FIELDS into `backupAction`'s
+    // configFields, so ticking "retry on failure" wrote `retry` /
+    // `retryCount` / `retryDelayMs` into the step CONFIG — which every
+    // `*ConfigSchema` rejects, being `.strict()`. Same bug class as the one
+    // already fixed in simple-job-mapping.ts; this is its sibling site.
+    const nodes = [
+      makeNode('bak', 'action', 'backup-action', {
+        destDir: 'D:\\Sicherung',
+        nameTemplate: 'meinesicherung_%YYYY%MM%DD',
+        packed: true,
+        format: '7z',
+        retry: true,
+        retryCount: 3,
+        retryDelayMs: 5000,
+      }),
+      makeNode('ret', 'action', 'retention-action', {
+        destDir: 'D:\\Sicherung',
+        keepCount: 3,
+        retry: false,
+        retryCount: 3,
+        retryDelayMs: 5000,
+      }),
+    ];
+    const payload = compileWorkflow(nodes, [], baseMeta);
+    for (const step of payload.steps) {
+      const parsed = WorkflowStepSchema.safeParse(step);
+      expect(parsed.success, `step ${step.id}: ${JSON.stringify(parsed.error?.issues)}`).toBe(true);
+    }
+    // The configuration itself is still there — stripping must not overreach.
+    expect(payload.steps[0]?.config['nameTemplate']).toBe('meinesicherung_%YYYY%MM%DD');
+    expect(payload.steps[1]?.config['keepCount']).toBe(3);
+    // …and the retry intent survives where it belongs: on the step.
+    expect(payload.steps[0]?.retryCount).toBe(3);
   });
 });
