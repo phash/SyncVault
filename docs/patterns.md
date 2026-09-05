@@ -86,16 +86,37 @@ message justifying the bump.
 
 ## i18n startup flow
 
-The persisted language is loaded from the service DB
-(`GET /api/settings` → `language` key) in `main.tsx`
-`applySavedLanguage()` **before** React mounts, so the first render
-uses the user's chosen language. The i18n init in `i18n/index.ts`
-sets `lng: 'de'` as the compile-time default — the runtime override
-happens in `applySavedLanguage()`. If you add a new persisted UI
-preference that affects first render, follow the same pattern: load
-it in `bootstrap()` before `createRoot().render()`.
-`SettingsPage.loadSettings()` also calls `i18n.changeLanguage()` on
-load to keep the dropdown and actual i18n state in sync.
+**German is bundled, the other four locales are lazy.** `i18n/index.ts`
+statically imports `locales/de.json` only and registers a tiny i18next
+backend plugin whose `read()` resolves `en` / `it` / `fr` / `es` through
+a `import('./locales/<lng>.json')` — one chunk per language, ~13 KB gzip
+each, fetched the first time that language is selected. Bundling all
+five cost ~48 KB gzip in the page-load-critical entry chunk and blew the
+116 KB budget in `scripts/check-bundle-size.mjs` (each chunk now has its
+own budget row there). Two rules follow:
+
+- **Never add a static `import … from './locales/<x>.json'`** for a
+  non-default locale — it silently folds that locale back into the entry
+  chunk. `i18n-lazy.spec.ts` guards this (`hasResourceBundle` must be
+  `false` for all four before a switch).
+- **Always `await i18n.changeLanguage(...)`.** i18next loads the
+  resources first and only then applies the language and emits
+  `languageChanged`, so an awaited call never renders a half-populated
+  store; a fire-and-forget call renders the _old_ language until the
+  chunk lands. `fallbackLng` is `de` (not `en`) precisely because `de` is
+  the only always-in-memory locale — an `en` fallback would pull the
+  English chunk in on every cold start.
+
+Startup ordering (START-02): `bootstrap()` in `main.tsx` mounts React
+**immediately** with the bundled German while the splash is still up,
+and runs `waitReady()` + `applySavedLanguage()` concurrently in the
+background. `applySavedLanguage()` reads the persisted language from the
+service DB (`GET /api/settings` → `language` key) and awaits
+`i18n.changeLanguage()`, which re-renders the tree once the locale chunk
+is in. Do not serialize the first paint behind that fetch.
+`SettingsPage.loadSettings()` and `handleSave()` also await
+`i18n.changeLanguage()` to keep the dropdown and the actual i18n state in
+sync.
 
 ## Shared `StructuredLogger` interface
 
