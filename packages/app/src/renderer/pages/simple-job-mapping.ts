@@ -122,7 +122,57 @@ export type BuildResult =
   | { kind: 'workflow'; payload: CreateWorkflowPayload };
 
 function cleanSourcesOf(f: SimpleJobForm): string[] {
-  return f.sources.map((s) => s.trim()).filter(Boolean);
+  // De-duplicated: the same folder listed twice produces two `source` steps
+  // that scan it twice and hand the backup every file twice.
+  return [...new Set(f.sources.map((s) => s.trim()).filter(Boolean))];
+}
+
+// ── Folder comparison for the self-backup guards ────────────────────────────
+//
+// The guards below decide whether a destination sits inside a source. Getting
+// that wrong is not cosmetic: a `false` where `true` belonged means every run
+// archives the previous run's artifact, and the backup folder grows
+// exponentially until the disk is full.
+//
+// The previous implementation compared with `dest.startsWith(s + '\\')` and
+// exact `===`, which missed two ordinary spellings on the PRIMARY TARGET
+// PLATFORM: a source with a trailing separator (`C:\\Data\\` builds
+// `C:\\Data\\\\`, which nothing starts with) and a case difference
+// (`C:\\Data` vs `c:\\data\\Backups`).
+
+/** True for a path that looks like Windows — a drive letter or a backslash. */
+function looksLikeWindowsPath(p: string): boolean {
+  return p.includes('\\') || /^[a-z]:/i.test(p);
+}
+
+/**
+ * Separator- and trailing-slash-normalised folder path.
+ *
+ * Case is folded only for Windows-shaped paths. SyncVault also ships an
+ * AppImage and a .deb, where `/data` and `/DATA` are genuinely different
+ * folders — folding case there would REJECT a legal configuration, and a
+ * guard that blocks valid input is its own kind of defect.
+ */
+function normalizeFolder(p: string, foldCase: boolean): string {
+  const unified = p.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  return foldCase ? unified.toLowerCase() : unified;
+}
+
+function comparableFolders(a: string, b: string): [string, string] {
+  const foldCase = looksLikeWindowsPath(a) || looksLikeWindowsPath(b);
+  return [normalizeFolder(a, foldCase), normalizeFolder(b, foldCase)];
+}
+
+/** True when `a` and `b` name the same folder. */
+export function isSameFolder(a: string, b: string): boolean {
+  const [x, y] = comparableFolders(a, b);
+  return x !== '' && x === y;
+}
+
+/** True when `child` lies strictly below `parent`. */
+export function isInsideFolder(child: string, parent: string): boolean {
+  const [c, p] = comparableFolders(child, parent);
+  return p !== '' && c !== p && c.startsWith(p + '/');
 }
 
 /**
@@ -329,7 +379,7 @@ export function validateSimpleForm(f: SimpleJobForm): Partial<Record<keyof Simpl
   if (sources.length === 0) e.sources = 'simpleJob.error.sources';
   if (!f.destination.trim()) {
     e.destination = 'simpleJob.error.destination';
-  } else if (sources.some((s) => s === f.destination.trim())) {
+  } else if (sources.some((s) => isSameFolder(s, f.destination.trim()))) {
     e.destination = 'simpleJob.error.sameAsSource';
   }
   if (f.when === 'auto' && !f.events.changed && !f.events.added && !f.events.deleted) {
@@ -357,8 +407,10 @@ export function validateSimpleForm(f: SimpleJobForm): Partial<Record<keyof Simpl
       e.packFormat = 'simpleJob.error.packFormat';
     }
     const dest = f.destination.trim();
-    if (dest && sources.some((s) => dest.startsWith(s + '\\') || dest.startsWith(s + '/'))) {
-      // Otherwise run 2 backs up run 1's backup, and so on.
+    if (dest && sources.some((s) => isInsideFolder(dest, s))) {
+      // Otherwise run 2 backs up run 1's backup, and so on — exponential
+      // growth to ENOSPC. See `isInsideFolder` for why the naive
+      // `startsWith(s + sep)` this replaced missed the common spellings.
       e.destination = 'simpleJob.error.destInsideSource';
     }
   }
@@ -422,6 +474,16 @@ export function workflowToSimpleForm(w: Workflow): SimpleJobForm | null {
   const destination = w.steps.find((s) => s.type === 'destination');
 
   const schedule = w.triggers.find((t) => t.type === TriggerType.Schedule);
+  // The three file-event triggers have to be reconstructed, exactly as
+  // `jobToSimpleForm` does. Without this, `when` collapsed to
+  // `schedule ? 'schedule' : 'manual'` — so opening an automatic Sicherung and
+  // pressing Save rewrote it as a MANUAL job. The card still showed it as
+  // enabled and the backup simply stopped happening.
+  const hasEvent = (tt: TriggerType): boolean => w.triggers.some((t) => t.type === tt);
+  const isAuto =
+    hasEvent(TriggerType.FileWatcher) ||
+    hasEvent(TriggerType.FileAdded) ||
+    hasEvent(TriggerType.FileDeleted);
   const base: SimpleJobForm = {
     ...defaultSimpleForm(),
     name: w.name,
@@ -431,7 +493,20 @@ export function workflowToSimpleForm(w: Workflow): SimpleJobForm | null {
     include: csvConfigToList(filter?.config['include']),
     exclude: csvConfigToList(filter?.config['exclude']),
     mode: 'backup',
-    when: schedule ? 'schedule' : 'manual',
+    when: isAuto ? 'auto' : schedule ? 'schedule' : 'manual',
+    // Only overridden for an `auto` workflow. A scheduled or manual one has no
+    // events to preserve, and blanking all three would leave the form in a
+    // state that fails its own validation the moment the user picks
+    // "automatisch" — `defaultSimpleForm()`'s safe defaults stay instead.
+    ...(isAuto
+      ? {
+          events: {
+            changed: hasEvent(TriggerType.FileWatcher),
+            added: hasEvent(TriggerType.FileAdded),
+            deleted: hasEvent(TriggerType.FileDeleted),
+          },
+        }
+      : {}),
     cron: schedule && schedule.type === TriggerType.Schedule ? schedule.cron : '0 3 * * *',
   };
 

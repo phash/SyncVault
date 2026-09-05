@@ -655,3 +655,122 @@ describe('buildJobPayload — the Sicherung workflow passes the real service sch
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// IMPORTANT 9 — the recursive-self-backup guards
+// ---------------------------------------------------------------------------
+// A destination inside a source means run 2 archives run 1's artifact, run 3
+// archives both, and the folder grows exponentially to ENOSPC. The guards
+// compared with `dest.startsWith(source + '\\')` and exact `===`, both of
+// which missed two ordinary spellings on the PRIMARY target platform.
+
+describe('validateSimpleForm — destination inside a source', () => {
+  function backupForm(sources: string[], destination: string): SimpleJobForm {
+    return {
+      ...defaultSimpleForm(),
+      name: 'meinesicherung',
+      sources,
+      destination,
+      mode: 'backup',
+      when: 'manual',
+      nameTemplate: 'meinesicherung_%YYYY%MM%DD',
+    };
+  }
+
+  it('rejects a destination below a source that carries a trailing separator', () => {
+    // `'C:\\Daten\\' + '\\'` is `C:\\Daten\\\\`, which no real path starts with.
+    const errors = validateSimpleForm(backupForm(['C:\\Daten\\'], 'C:\\Daten\\Sicherung'));
+    expect(errors.destination).toBe('simpleJob.error.destInsideSource');
+  });
+
+  it('rejects a destination below a source spelled in a different case', () => {
+    const errors = validateSimpleForm(backupForm(['C:\\Daten'], 'c:\\daten\\Sicherung'));
+    expect(errors.destination).toBe('simpleJob.error.destInsideSource');
+  });
+
+  it('rejects a destination that IS the source, however it is spelled', () => {
+    const errors = validateSimpleForm(backupForm(['C:\\Daten\\'], 'c:\\DATEN'));
+    expect(errors.destination).toBe('simpleJob.error.sameAsSource');
+  });
+
+  it('still accepts a sibling folder whose name merely starts the same way', () => {
+    // `C:\Daten-Sicherung` is NOT inside `C:\Daten`; a prefix compare without
+    // the separator would wrongly reject it.
+    const errors = validateSimpleForm(backupForm(['C:\\Daten'], 'C:\\Daten-Sicherung'));
+    expect(errors.destination).toBeUndefined();
+  });
+
+  it('does not fold case for POSIX paths, where /Daten and /daten differ', () => {
+    // SyncVault ships an AppImage and a .deb. Folding case there would block a
+    // legal configuration.
+    const errors = validateSimpleForm(backupForm(['/daten'], '/Daten/sicherung'));
+    expect(errors.destination).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// IMPORTANT 10 — reopening an auto-triggered Sicherung must not disarm it
+// ---------------------------------------------------------------------------
+// `workflowToSimpleForm` computed `when: schedule ? 'schedule' : 'manual'` and
+// never reconstructed the FileWatcher / FileAdded / FileDeleted triggers,
+// while the page offers all three `when` options in Sicherung mode. Opening
+// such a job and pressing Save rewrote it as MANUAL — the automatic backup
+// stopped firing and the card still showed it as enabled.
+
+describe('workflowToSimpleForm — automatic triggers survive a round trip', () => {
+  function autoSicherung(): Workflow {
+    const built = buildJobPayload({
+      ...defaultSimpleForm(),
+      name: 'meinesicherung',
+      sources: ['c:\\a'],
+      destination: 'd:\\sicherung',
+      mode: 'backup',
+      when: 'auto',
+      events: { changed: true, added: false, deleted: true },
+      nameTemplate: 'meinesicherung_%YYYY%MM%DD',
+      keepCount: 3,
+    });
+    if (built.kind !== 'workflow') throw new Error('expected a workflow payload');
+    return { id: 'wf1', createdAt: 0, updatedAt: 0, ...built.payload } as unknown as Workflow;
+  }
+
+  it('reads the file-event triggers back as an auto job with the same events', () => {
+    const back = workflowToSimpleForm(autoSicherung());
+    expect(back?.when).toBe('auto');
+    expect(back?.events).toEqual({ changed: true, added: false, deleted: true });
+  });
+
+  it('re-saving without touching anything keeps the same triggers', () => {
+    const back = workflowToSimpleForm(autoSicherung());
+    expect(back).not.toBeNull();
+    const resaved = buildJobPayload(back!);
+    expect(resaved.payload.triggers.map((t) => t.type)).toEqual([
+      TriggerType.FileWatcher,
+      TriggerType.FileDeleted,
+    ]);
+  });
+
+  it('leaves a scheduled Sicherung on schedule, with the safe default events', () => {
+    const built = buildJobPayload({
+      ...defaultSimpleForm(),
+      name: 'meinesicherung',
+      sources: ['c:\\a'],
+      destination: 'd:\\sicherung',
+      mode: 'backup',
+      when: 'schedule',
+      cron: '0 3 * * *',
+      nameTemplate: 'meinesicherung_%YYYY%MM%DD',
+    });
+    if (built.kind !== 'workflow') throw new Error('expected a workflow payload');
+    const back = workflowToSimpleForm({
+      id: 'wf1',
+      createdAt: 0,
+      updatedAt: 0,
+      ...built.payload,
+    } as unknown as Workflow);
+    expect(back?.when).toBe('schedule');
+    // Not blanked: switching the form to "automatisch" must not land on a
+    // state that immediately fails its own validation.
+    expect(back?.events).toEqual(defaultSimpleForm().events);
+  });
+});
