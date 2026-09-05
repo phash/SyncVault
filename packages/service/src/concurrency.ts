@@ -44,3 +44,54 @@ export async function mapWithConcurrency<T, R>(
   await Promise.all(Array.from({ length: width }, worker));
   return results;
 }
+
+/**
+ * A PROCESS-WIDE cap on how many of something may run at once.
+ *
+ * `mapWithConcurrency` bounds ONE call. That is not the same thing: the
+ * backup-history route's own rate limit allows 30 requests inside a single
+ * second, and thirty per-request bounds of four are one hundred and twenty
+ * concurrent `access()` calls against a libuv pool of four. A gate shared by
+ * every request is what actually bounds the pool occupancy.
+ *
+ * Waiters are served first-in-first-out, so a burst cannot starve the request
+ * that arrived first.
+ */
+export interface ConcurrencyGate {
+  run<T>(task: () => Promise<T>): Promise<T>;
+  /** For tests and diagnostics. */
+  readonly inFlight: number;
+}
+
+export function createGate(width: number): ConcurrencyGate {
+  const limit = Math.max(1, Math.floor(width));
+  const waiting: Array<() => void> = [];
+  let active = 0;
+
+  // The slot is TRANSFERRED to the next waiter rather than freed and re-taken.
+  // Freeing it first would leave a window in which a fresh caller sees
+  // `active < limit` and takes it too, putting `limit + 1` tasks in flight.
+  function release(): void {
+    const next = waiting.shift();
+    if (next) next();
+    else active -= 1;
+  }
+
+  return {
+    get inFlight(): number {
+      return active;
+    },
+    async run<T>(task: () => Promise<T>): Promise<T> {
+      if (active >= limit) {
+        await new Promise<void>((resolve) => waiting.push(resolve));
+      } else {
+        active += 1;
+      }
+      try {
+        return await task();
+      } finally {
+        release();
+      }
+    },
+  };
+}

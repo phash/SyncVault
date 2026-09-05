@@ -8,9 +8,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createProgram } from './cli.js';
 
-// Mock node:child_process for service start/stop tests
-const mockExecFileSync = vi.fn();
-vi.mock('node:child_process', () => ({ execFileSync: mockExecFileSync }));
+// Mock node:child_process for service start/stop tests.
+//
+// `vi.hoisted` is load-bearing: `vi.mock` is hoisted above every import, and
+// `cli.ts` now imports `@syncvault/core` (for `findSevenZipInDir`, S5), whose
+// barrel pulls in `vss-provider.ts` — which imports `node:child_process` at
+// module scope. The factory therefore runs during that import, and a plain
+// `const` declared below it is still in its temporal dead zone.
+const mockExecFileSync = vi.hoisted(() => vi.fn());
+vi.mock('node:child_process', async (importOriginal) => ({
+  // The REST of the module is passed through. Replacing the whole of
+  // `node:child_process` with a single function breaks any transitive import
+  // that needs another one of its exports — `sevenzip.ts` uses `execFile`.
+  ...(await importOriginal<typeof import('node:child_process')>()),
+  execFileSync: mockExecFileSync,
+}));
 
 // ---------------------------------------------------------------------------
 // Mock fetch globally

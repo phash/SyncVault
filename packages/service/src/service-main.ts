@@ -24,9 +24,9 @@
 
 import path from 'node:path';
 import os from 'node:os';
-import { chmodSync, mkdirSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { findBundledSevenZip, findSevenZip } from '@syncvault/core';
+import { findBundledSevenZip, findSevenZip, SyncVaultError } from '@syncvault/core';
 import { createServer } from './server.js';
 import { getFileLogger, initFileLogger } from './logger.js';
 import { SERVICE_BASE_URL, SERVICE_HOST, SERVICE_PORT } from './constants.js';
@@ -63,6 +63,163 @@ function resolveDataDir(): string {
   const base =
     xdgState && path.isAbsolute(xdgState) ? xdgState : path.join(os.homedir(), '.local', 'state');
   return path.join(base, 'syncvault');
+}
+
+// ── Data-directory trust (S4) ────────────────────────────────────────────
+
+/**
+ * Thrown when the service is asked to adopt a database it cannot prove is its
+ * own.
+ *
+ * The message is the remediation: this reaches an operator through the winsw
+ * error log or the console, with no UI in front of it.
+ */
+export class UntrustedDataDirError extends SyncVaultError {
+  constructor(dir: string, owner: string) {
+    super(
+      `Refusing to start: the data directory "${dir}" already exists and is not owned by this ` +
+        `machine's administrators (owner: ${owner}). It holds the SyncVault database, which ` +
+        'decides what this service — running with full privileges — copies, overwrites and ' +
+        'deletes, so adopting one that a standard user could have written is not something a ' +
+        'backup tool may do quietly. Fix it by taking ownership of the directory (on Windows: ' +
+        'icacls "<dir>" /setowner Administrators /T), by deleting it if it is not yours, or by ' +
+        'pointing SYNCVAULT_DATA_DIR somewhere you control. Set SYNCVAULT_TRUST_DATA_DIR=1 only ' +
+        'if you are certain the directory and the database in it are yours.',
+      'DATA_DIR_UNTRUSTED',
+      { dir, owner },
+    );
+    this.name = 'UntrustedDataDirError';
+  }
+}
+
+/** Owner SIDs a pre-existing data directory may legitimately have on Windows. */
+const TRUSTED_OWNER_SIDS = new Set([
+  'S-1-5-18', // NT AUTHORITY\SYSTEM — what `mkdirSync` under the service produces
+  'S-1-5-32-544', // BUILTIN\Administrators — what `secureDataDir` sets
+]);
+
+export interface DataDirTrustDeps {
+  platform: NodeJS.Platform;
+  env: NodeJS.ProcessEnv;
+  /** Does the path exist? Both the directory and the database are asked. */
+  exists: (p: string) => boolean;
+  /** POSIX: owner uid + permission bits of the directory. */
+  statDir: (p: string) => { uid: number; mode: number };
+  /** POSIX: the effective uid of this process. */
+  euid: () => number;
+  /** Windows: owner SID of the directory, or null when it cannot be read. */
+  ownerSid: (p: string) => string | null;
+}
+
+/**
+ * Read a directory's owner SID, language-independently.
+ *
+ * `icacls` prints the DACL and not the owner, so this is PowerShell — but it
+ * asks for the SID rather than the account NAME for the same reason
+ * `windowsHardeningCommands` writes SIDs: `BUILTIN\Administrators` is
+ * `VORDEFINIERT\Administratoren` on a German install, and a name comparison
+ * would silently mis-classify most of the world's machines.
+ */
+function readWindowsOwnerSid(dir: string): string | null {
+  try {
+    const literal = dir.replace(/'/g, "''");
+    const out = execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `(Get-Acl -LiteralPath '${literal}').GetOwner([System.Security.Principal.SecurityIdentifier]).Value`,
+      ],
+      { encoding: 'utf8', windowsHide: true, timeout: 15_000 },
+    );
+    const sid = out.trim();
+    return /^S-1-[\d-]+$/.test(sid) ? sid : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Refuse to adopt a database this service cannot prove is its own (S4).
+ *
+ * WHY `secureDataDir` IS NOT ENOUGH. It takes ownership and rewrites the DACL
+ * unconditionally, but never looks at who owned the directory BEFORE — so the
+ * scenario it was written for still worked end to end. `C:\ProgramData` grants
+ * BUILTIN\Users "create folders" and CREATOR OWNER full control, so a standard
+ * user creates `C:\ProgramData\SyncVault` ahead of the first service start,
+ * plants `syncvault.db`, and the SYSTEM service adopts an attacker-authored
+ * database — `workflows` rows carrying `delete` steps and cron triggers
+ * included. The directory only became a trust boundary from the SECOND start
+ * onward. This is the first.
+ *
+ * REFUSE, RATHER THAN QUARANTINE-AND-START-CLEAN. Both stop the adoption. The
+ * difference is what a user experiences when the check is WRONG — an
+ * administrator who created the folder by hand, or restored it from a backup.
+ * Quarantining renames the database aside and the service comes up healthy
+ * with no jobs, no workflows and no ledger: the Dashboard looks fine, the
+ * nightly Sicherung stops, and nobody is told. That is precisely the silent
+ * misbehaviour CLAUDE.md ranks below a loud error. Refusing destroys nothing,
+ * is visible immediately (the SCM reports a failed start, the UI cannot
+ * reach the service), and names its own remedy above.
+ *
+ * SCOPED TO ADOPTION, so a first install cannot trip it. The check only runs
+ * when the database ALREADY EXISTS: with no database there is nothing to
+ * adopt, and hardening the directory — which happens either way — is the
+ * whole answer.
+ *
+ * `SYNCVAULT_TRUST_DATA_DIR=1` is the escape hatch, for the developer running
+ * `node service-main.js` unelevated on Windows (where `secureDataDir`'s
+ * `icacls` cannot have succeeded, so the directory is owned by them) and for
+ * anyone whose owner cannot be read.
+ */
+export function assertTrustedDataDir(dir: string, dbPath: string, deps: DataDirTrustDeps): void {
+  if (deps.env['SYNCVAULT_TRUST_DATA_DIR'] === '1') return;
+  // Nothing on disk yet, or nothing to adopt: `secureDataDir` owns the rest.
+  if (!deps.exists(dir) || !deps.exists(dbPath)) return;
+
+  if (deps.platform === 'win32') {
+    const sid = deps.ownerSid(dir);
+    // An unreadable owner is not a pass. The point of the check is that an
+    // unproven database does not get adopted, and "we could not tell" is
+    // unproven — the escape hatch above is the one-step way out.
+    if (sid === null) throw new UntrustedDataDirError(dir, 'unreadable');
+    if (!TRUSTED_OWNER_SIDS.has(sid)) throw new UntrustedDataDirError(dir, sid);
+    return;
+  }
+
+  // POSIX equivalent. The directory lives under the user's own state dir, so
+  // "owned by me or by root" is the norm; anything else means another local
+  // account authored the database. Group/other-writable is the direct analogue
+  // of the inherited `BUILTIN\Users:(AD)` ACE — whoever can write into the
+  // directory can replace the database in it.
+  let stat: { uid: number; mode: number };
+  try {
+    stat = deps.statDir(dir);
+  } catch {
+    throw new UntrustedDataDirError(dir, 'unreadable');
+  }
+  if (stat.uid !== deps.euid() && stat.uid !== 0) {
+    throw new UntrustedDataDirError(dir, `uid ${stat.uid}`);
+  }
+  if ((stat.mode & 0o022) !== 0) {
+    throw new UntrustedDataDirError(dir, `mode ${(stat.mode & 0o777).toString(8)}`);
+  }
+}
+
+/** The production wiring for {@link assertTrustedDataDir}. */
+function dataDirTrustDeps(): DataDirTrustDeps {
+  return {
+    platform: process.platform,
+    env: process.env,
+    exists: existsSync,
+    statDir: (p): { uid: number; mode: number } => {
+      const s = statSync(p);
+      return { uid: s.uid, mode: s.mode };
+    },
+    euid: () => (typeof process.geteuid === 'function' ? process.geteuid() : 0),
+    ownerSid: readWindowsOwnerSid,
+  };
 }
 
 // ── Data-directory hardening (L2) ────────────────────────────────────────
@@ -182,6 +339,11 @@ export async function main(): Promise<void> {
   const dbPath = path.join(dataDir, 'syncvault.db');
   const logDir = path.join(dataDir, 'logs');
   const undoDir = path.join(dataDir, 'undo-trash');
+
+  // S4: BEFORE anything is created, opened or written. If the directory is
+  // already there and holds a database this service cannot prove is its own,
+  // it is not adopted — and no log file is written into it either.
+  assertTrustedDataDir(dataDir, dbPath, dataDirTrustDeps());
 
   // Ensure the data dir exists before Fastify tries to open the DB.
   mkdirSync(dataDir, { recursive: true });

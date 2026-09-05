@@ -14,16 +14,62 @@ import {
   MAX_WORKFLOW_EDGES,
   MAX_WORKFLOW_STEPS,
   BACKUP_HISTORY_STAT_CONCURRENCY,
+  BACKUP_HISTORY_STAT_TIMEOUT_MS,
   RATE_LIMIT_BACKUP_HISTORY_MAX,
   RATE_LIMIT_RUN_MAX,
   RATE_LIMIT_WINDOW_MS,
 } from '../constants.js';
-import { mapWithConcurrency } from '../concurrency.js';
 import {
   parsePaginationQuery,
   INVALID_PAGINATION_MESSAGE,
   type PaginationQuery,
 } from '../pagination.js';
+import { createGate } from '../concurrency.js';
+
+/**
+ * M4: the backup-history `exists` probes, bounded across the WHOLE process.
+ *
+ * Module scope on purpose. `mapWithConcurrency` bounds one request, and the
+ * route's own 30/min allows thirty of them inside a single second — thirty
+ * per-request bounds were never a bound on the four-thread libuv pool that
+ * every other async `fs`, `dns` and `crypto` operation in the service shares.
+ */
+const backupStatGate = createGate(BACKUP_HISTORY_STAT_CONCURRENCY);
+
+/**
+ * Does this artifact still exist? `null` when the answer did not arrive in
+ * time.
+ *
+ * `fs.promises.access` accepts no `AbortSignal`, so the losing stat keeps its
+ * pool thread until the OS gives up — the timeout bounds the RESPONSE, not
+ * the pool, and the gate above is what bounds the pool. Reporting `false` on
+ * a timeout would tell a user their backup is gone because a share was slow;
+ * `null` says "could not check", which the UI renders as its own state.
+ */
+async function probeArtifactExists(artifactPath: string): Promise<boolean | null> {
+  // The deadline covers the WAIT FOR THE GATE as well as the stat. Putting it
+  // inside the gate would have every row after the first two inherit the full
+  // stall of a dead share while queueing, which is the very thing the
+  // deadline exists to stop. The gate slot is still held until the stat
+  // really settles — that is what keeps the pool bounded.
+  const probe = backupStatGate.run(() =>
+    fs
+      .access(artifactPath)
+      .then(() => true)
+      .catch(() => false),
+  );
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), BACKUP_HISTORY_STAT_TIMEOUT_MS);
+    // Never keep the process alive for a probe nobody is waiting on.
+    timer.unref();
+  });
+  try {
+    return await Promise.race([probe, deadline]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 // N3 (audit v0.4.2 re-review): a workflow read from the DB may still carry
 // steps with legacy types — `compare`/`encrypt`/`version-backup`/`email`,
@@ -168,13 +214,15 @@ export default function workflowRoutes(app: FastifyInstance): void {
       const limit = Math.min(page.limit, BACKUP_HISTORY_MAX_LIMIT);
 
       const rows = app.repos.backupArtifacts.listByWorkflow(id, limit, page.offset);
-      const data = await mapWithConcurrency(rows, BACKUP_HISTORY_STAT_CONCURRENCY, async (a) => {
-        const exists = await fs
-          .access(a.path)
-          .then(() => true)
-          .catch(() => false);
-        return { ...a, exists };
-      });
+      // Every row's deadline starts NOW, and `backupStatGate` is what limits
+      // how many stats are actually in flight. Draining the rows through a
+      // per-request width instead would make each wave wait out the previous
+      // one's deadline — a 25-row page against a dead share would take
+      // ceil(25 / width) × the timeout to answer, which is the stall this is
+      // supposed to remove.
+      const data = await Promise.all(
+        rows.map(async (a) => ({ ...a, exists: await probeArtifactExists(a.path) })),
+      );
       return reply.send({ data });
     },
   );

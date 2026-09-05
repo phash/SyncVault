@@ -18,7 +18,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { secureDataDir, windowsHardeningCommands } from './service-main.js';
+import { assertTrustedDataDir, secureDataDir, windowsHardeningCommands } from './service-main.js';
 
 let tmp: string;
 
@@ -130,5 +130,137 @@ describe('secureDataDir on Windows', () => {
     expect(calls).toBe(1);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain('writable by standard users');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// S4 — the attack L2 diagnosed but did not stop
+// ---------------------------------------------------------------------------
+// `secureDataDir` rewrites ownership and the DACL unconditionally, and never
+// asks who owned the directory BEFORE. So the scenario it was written for
+// survived on a FIRST start: a standard user creates
+// `C:\ProgramData\SyncVault` (BUILTIN\Users holds "create folders" there, and
+// CREATOR OWNER gets full control), plants `syncvault.db`, and the SYSTEM
+// service adopts an attacker-authored database — `workflows` rows carrying
+// `delete` steps and cron triggers included. The directory became a trust
+// boundary from the SECOND start onward.
+// ---------------------------------------------------------------------------
+
+describe('assertTrustedDataDir (S4)', () => {
+  const DIR = 'C:\\ProgramData\\SyncVault';
+  const DB = 'C:\\ProgramData\\SyncVault\\syncvault.db';
+
+  function trustDeps(over: Partial<Parameters<typeof assertTrustedDataDir>[2]> = {}) {
+    return {
+      platform: 'win32' as NodeJS.Platform,
+      env: {} as NodeJS.ProcessEnv,
+      exists: () => true,
+      statDir: () => ({ uid: 0, mode: 0o40700 }),
+      euid: () => 0,
+      ownerSid: () => 'S-1-5-32-544',
+      ...over,
+    };
+  }
+
+  it('refuses a database in a directory a standard user owns', () => {
+    expect(() =>
+      assertTrustedDataDir(DIR, DB, trustDeps({ ownerSid: () => 'S-1-5-21-1-2-3-1001' })),
+    ).toThrow(/Refusing to start/);
+    try {
+      assertTrustedDataDir(DIR, DB, trustDeps({ ownerSid: () => 'S-1-5-21-1-2-3-1001' }));
+    } catch (err) {
+      expect((err as { code?: string }).code).toBe('DATA_DIR_UNTRUSTED');
+      // The message is the remediation — there is no UI in front of this.
+      expect((err as Error).message).toMatch(/SYNCVAULT_DATA_DIR|setowner/);
+    }
+  });
+
+  it('accepts the two owners the service itself produces', () => {
+    // SYSTEM: what `mkdirSync` under the service leaves behind.
+    // Administrators: what `secureDataDir`'s `/setowner` sets.
+    expect(() =>
+      assertTrustedDataDir(DIR, DB, trustDeps({ ownerSid: () => 'S-1-5-18' })),
+    ).not.toThrow();
+    expect(() =>
+      assertTrustedDataDir(DIR, DB, trustDeps({ ownerSid: () => 'S-1-5-32-544' })),
+    ).not.toThrow();
+  });
+
+  it('treats an unreadable owner as unproven, not as a pass', () => {
+    expect(() => assertTrustedDataDir(DIR, DB, trustDeps({ ownerSid: () => null }))).toThrow(
+      /unreadable|Refusing to start/,
+    );
+  });
+
+  it('does not fire on a first install, when there is no database to adopt', () => {
+    // Scoped to ADOPTION. With nothing to adopt, hardening the directory is
+    // the whole answer — and a fresh install must not be refused.
+    const noDb = trustDeps({
+      ownerSid: () => 'S-1-5-21-1-2-3-1001',
+      exists: (p: string) => p === DIR,
+    });
+    expect(() => assertTrustedDataDir(DIR, DB, noDb)).not.toThrow();
+    const nothing = trustDeps({ ownerSid: () => 'S-1-5-21-1-2-3-1001', exists: () => false });
+    expect(() => assertTrustedDataDir(DIR, DB, nothing)).not.toThrow();
+  });
+
+  it('honours SYNCVAULT_TRUST_DATA_DIR=1', () => {
+    expect(() =>
+      assertTrustedDataDir(
+        DIR,
+        DB,
+        trustDeps({
+          ownerSid: () => 'S-1-5-21-1-2-3-1001',
+          env: { SYNCVAULT_TRUST_DATA_DIR: '1' },
+        }),
+      ),
+    ).not.toThrow();
+  });
+
+  describe('POSIX', () => {
+    function posixDeps(over: Partial<Parameters<typeof assertTrustedDataDir>[2]> = {}) {
+      return trustDeps({ platform: 'linux', euid: () => 1000, ...over });
+    }
+
+    it('refuses a directory owned by another local account', () => {
+      expect(() =>
+        assertTrustedDataDir(
+          '/var/lib/syncvault',
+          '/var/lib/syncvault/syncvault.db',
+          posixDeps({ statDir: () => ({ uid: 1001, mode: 0o40700 }) }),
+        ),
+      ).toThrow(/Refusing to start/);
+    });
+
+    it('refuses a group- or other-writable directory', () => {
+      // The direct analogue of the inherited `BUILTIN\Users:(AD)` ACE: whoever
+      // may write into the directory may replace the database in it.
+      for (const mode of [0o40777, 0o40770, 0o40702]) {
+        expect(() =>
+          assertTrustedDataDir(
+            '/var/lib/syncvault',
+            '/var/lib/syncvault/syncvault.db',
+            posixDeps({ statDir: () => ({ uid: 1000, mode }) }),
+          ),
+        ).toThrow(/Refusing to start/);
+      }
+    });
+
+    it('accepts a directory owned by this account or by root, kept private', () => {
+      expect(() =>
+        assertTrustedDataDir(
+          '/var/lib/syncvault',
+          '/var/lib/syncvault/syncvault.db',
+          posixDeps({ statDir: () => ({ uid: 1000, mode: 0o40700 }) }),
+        ),
+      ).not.toThrow();
+      expect(() =>
+        assertTrustedDataDir(
+          '/var/lib/syncvault',
+          '/var/lib/syncvault/syncvault.db',
+          posixDeps({ statDir: () => ({ uid: 0, mode: 0o40755 }) }),
+        ),
+      ).not.toThrow();
+    });
   });
 });

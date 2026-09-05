@@ -1019,6 +1019,8 @@
     "colState": "Stato",
     "present": "presente",
     "missing": "non più presente",
+    "unknown": "non verificabile",
+    "unknownHint": "La posizione di archiviazione non ha risposto in tempo. Il backup probabilmente esiste, ma non è stato verificato.",
     "willPruneEntry": "La voce verrà rimossa alla prossima esecuzione",
     "willPruneFile": "Il file verrà eliminato alla prossima esecuzione",
     "limitationNote": "Questo elenco mostra solo i backup effettivamente creati. Un'esecuzione non riuscita non genera alcuna voce e non compare qui.",

@@ -1019,6 +1019,8 @@
     "colState": "Zustand",
     "present": "vorhanden",
     "missing": "nicht mehr vorhanden",
+    "unknown": "nicht prüfbar",
+    "unknownHint": "Der Speicherort hat nicht rechtzeitig geantwortet. Die Sicherung ist wahrscheinlich vorhanden — geprüft wurde sie nicht.",
     "willPruneEntry": "Eintrag wird beim nächsten Lauf entfernt",
     "willPruneFile": "Datei wird beim nächsten Lauf gelöscht",
     "limitationNote": "Diese Liste zeigt nur erfolgreich erstellte Sicherungen. Ein fehlgeschlagener Lauf legt keinen Eintrag an und erscheint hier nicht.",

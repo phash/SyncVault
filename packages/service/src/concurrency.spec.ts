@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from 'vitest';
-import { mapWithConcurrency } from './concurrency.js';
+import { createGate, mapWithConcurrency } from './concurrency.js';
 
 /** Records the highest number of tasks that were ever in flight together. */
 function tracker(): { peak: number; run: <R>(body: () => Promise<R>) => Promise<R> } {
@@ -90,5 +90,69 @@ describe('mapWithConcurrency', () => {
   it('clamps a nonsensical limit instead of stalling', async () => {
     expect(await mapWithConcurrency([1, 2, 3], 0, async (n) => n * 2)).toEqual([2, 4, 6]);
     expect(await mapWithConcurrency([1, 2, 3], -5, async (n) => n * 2)).toEqual([2, 4, 6]);
+  });
+});
+
+describe('createGate (M4)', () => {
+  it('never lets more than `width` tasks run at once, across callers', async () => {
+    // The point a per-call bound cannot make: two SEPARATE callers still add
+    // up to `width`, not to `2 × width`.
+    const gate = createGate(2);
+    let inFlight = 0;
+    let peak = 0;
+    const task = async (): Promise<void> => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight -= 1;
+    };
+
+    await Promise.all([
+      ...Array.from({ length: 6 }, () => gate.run(task)),
+      ...Array.from({ length: 6 }, () => gate.run(task)),
+    ]);
+
+    expect(peak).toBe(2);
+    expect(gate.inFlight).toBe(0);
+  });
+
+  it('frees the slot when a task rejects', async () => {
+    const gate = createGate(1);
+    await expect(gate.run(async () => Promise.reject(new Error('kaputt')))).rejects.toThrow(
+      'kaputt',
+    );
+    expect(gate.inFlight).toBe(0);
+    await expect(gate.run(async () => 'weiter')).resolves.toBe('weiter');
+  });
+
+  it('serves waiters first-in-first-out', async () => {
+    const gate = createGate(1);
+    const order: number[] = [];
+    await Promise.all(
+      [1, 2, 3, 4].map((n) =>
+        gate.run(async () => {
+          order.push(n);
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        }),
+      ),
+    );
+    expect(order).toEqual([1, 2, 3, 4]);
+  });
+
+  it('treats a width below one as one', async () => {
+    const gate = createGate(0);
+    let peak = 0;
+    let inFlight = 0;
+    await Promise.all(
+      [1, 2, 3].map(() =>
+        gate.run(async () => {
+          inFlight += 1;
+          peak = Math.max(peak, inFlight);
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          inFlight -= 1;
+        }),
+      ),
+    );
+    expect(peak).toBe(1);
   });
 });

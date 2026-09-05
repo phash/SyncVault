@@ -81,7 +81,7 @@ export interface BackupListItem {
  * (`GET /api/backup`); this is the *user's* backup artifacts produced by a
  * Sicherung job (`GET /api/workflows/:id/backups`).
  */
-export type WorkflowBackupEntry = BackupArtifact & { exists: boolean };
+export type WorkflowBackupEntry = BackupArtifact & { exists: boolean | null };
 
 // ---------------------------------------------------------------------------
 // Internal helpers

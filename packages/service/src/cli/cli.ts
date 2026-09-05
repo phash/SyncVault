@@ -9,6 +9,7 @@ import Table from 'cli-table3';
 import path from 'node:path';
 import os from 'node:os';
 import { readFile } from 'node:fs/promises';
+import { findSevenZipInDir } from '@syncvault/core';
 import { getDbPath } from '../paths.js';
 
 // ---------------------------------------------------------------------------
@@ -410,6 +411,92 @@ function resolveServiceMainPath(): string {
   return path.join(cliDir, '..', 'service-main.js');
 }
 
+/**
+ * How far up from the service entry point to look for the resources directory.
+ *
+ * In a packaged install `service-main.js` sits under
+ * `<install>/resources/app.asar.unpacked/node_modules/@syncvault/service/dist/`
+ * — six levels below `<install>/resources`. Twelve is generous headroom and
+ * still terminates on any layout.
+ */
+const RESOURCES_SEARCH_DEPTH = 12;
+
+/**
+ * The directory holding the bundled 7-Zip binary, or null when there is none.
+ *
+ * S5, and it is why every 7z Sicherung failed in Windows Service mode.
+ * `svc.install()` registers the service to run under the SYSTEM `node.exe`,
+ * where `process.resourcesPath` is undefined (that is an Electron global) and
+ * `dirname(process.execPath)/resources` does not exist. M1 correctly removed
+ * the `PATH` fallback on Windows — a `PATH` scan running as LocalSystem is a
+ * code-execution primitive — so `findSevenZip()` returned null and the
+ * DEFAULT archive format could not work until an operator set an environment
+ * variable nobody had told them about. Failing closed is right; shipping a
+ * mode whose default never works is not.
+ *
+ * The answer is to name the directory at install time, when the CLI is still
+ * running inside the installed app and can see it. Candidates are probed with
+ * `findSevenZipInDir` — the same binary names the service will look for — so
+ * only a directory that genuinely holds the binary is ever handed over.
+ */
+export function resolveBundledResourcesDir(
+  scriptPath: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  const candidates: string[] = [];
+  const explicit = env['SYNCVAULT_RESOURCES_DIR'];
+  if (explicit) candidates.push(path.resolve(explicit));
+  // Set by Electron only — present when the CLI runs inside the packaged app.
+  const resources = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  if (resources) candidates.push(resources);
+  if (process.execPath) candidates.push(path.join(path.dirname(process.execPath), 'resources'));
+  // Walk up from the entry point the service will run: in a packaged install
+  // one of its ancestors IS the resources directory.
+  let dir = path.dirname(path.resolve(scriptPath));
+  for (let i = 0; i < RESOURCES_SEARCH_DEPTH; i++) {
+    candidates.push(dir);
+    candidates.push(path.join(dir, 'resources'));
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  for (const candidate of candidates) {
+    if (findSevenZipInDir(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * The `node-windows` service definition, built where a test can read it.
+ *
+ * `env` entries become `<env name= value=/>` in the winsw XML that wraps the
+ * service; winsw applies them to the wrapper process, and node-windows's
+ * wrapper forks the script with `{ env: process.env }`
+ * (`node-windows/lib/wrapper.js`), so they really do reach `service-main.js`
+ * — verified against the installed package rather than assumed.
+ */
+export function windowsServiceOptions(
+  scriptPath: string,
+  env: NodeJS.ProcessEnv = process.env,
+): import('node-windows').ServiceOptions {
+  const resourcesDir = resolveBundledResourcesDir(scriptPath, env);
+  return {
+    name: 'SyncVault',
+    description:
+      'SyncVault backup & synchronisation service. Runs sync jobs in the background, even without a logged-in user.',
+    script: scriptPath,
+    nodeOptions: ['--max-old-space-size=4096'],
+    stopparentfirst: true,
+    // Only when there is something to point at. An entry naming a directory
+    // that holds no binary would be worse than none: `findBundledSevenZip`
+    // would stop at it and the startup warning would say the opposite of the
+    // truth.
+    ...(resourcesDir === null
+      ? {}
+      : { env: [{ name: 'SYNCVAULT_RESOURCES_DIR', value: resourcesDir }] }),
+  };
+}
+
 async function installWindowsService(): Promise<void> {
   const nw = await loadNodeWindows();
   if (!nw) {
@@ -433,14 +520,22 @@ async function installWindowsService(): Promise<void> {
   console.log(chalk.yellow(`Installing SyncVault Windows Service...`));
   console.log(chalk.gray(`  Script: ${scriptPath}`));
 
-  const svc = new nw.Service({
-    name: 'SyncVault',
-    description:
-      'SyncVault backup & synchronisation service. Runs sync jobs in the background, even without a logged-in user.',
-    script: scriptPath,
-    nodeOptions: ['--max-old-space-size=4096'],
-    stopparentfirst: true,
-  });
+  const options = windowsServiceOptions(scriptPath);
+  const resourcesEntry = options.env?.find((e) => e.name === 'SYNCVAULT_RESOURCES_DIR');
+  if (resourcesEntry) {
+    console.log(chalk.gray(`  7-Zip resources: ${resourcesEntry.value}`));
+  } else {
+    // Keep M1's fail-closed behaviour, but say so HERE rather than letting an
+    // operator discover it at 03:00 from a red nightly run.
+    console.log(
+      chalk.yellow(
+        '  No bundled 7-Zip found next to this installation. 7z backups will fail in service ' +
+          'mode until SYNCVAULT_RESOURCES_DIR (or SYNCVAULT_SEVENZIP_PATH) is set as a machine ' +
+          'environment variable.',
+      ),
+    );
+  }
+  const svc = new nw.Service(options);
 
   await new Promise<void>((resolve, reject) => {
     svc.on('install', () => {

@@ -58,14 +58,45 @@ export const RATE_LIMIT_BACKUP_MAX = 10;
 // route may be called at all.
 
 /**
- * Concurrent `access()` calls in the backup-history route.
+ * Concurrent `access()` calls in the backup-history route, PROCESS-WIDE.
  *
  * Does NOT make the libuv pool bigger — it cannot — so an unreachable share
  * can still occupy threads. What it removes is the unbounded fan-out: the
  * request finishes in a bounded number of timeout waves instead of pinning
  * every thread for as long as the page is large.
+ *
+ * TWO, not four. Four is exactly the default pool size, so one request
+ * against an offline share still occupied the whole pool and every other
+ * async `fs`, `dns` and `crypto` operation in the process — a Sicherung
+ * mid-copy included — queued behind it. Two leaves headroom, and the cost on
+ * a healthy local disk is unmeasurable: a `BACKUP_HISTORY_MAX_LIMIT` page is
+ * 25 rows.
+ *
+ * Enforced through a module-level `createGate` in `workflow-routes.ts`, not
+ * only through `mapWithConcurrency`. A per-request bound is not a bound on
+ * the pool: `RATE_LIMIT_BACKUP_HISTORY_MAX` allows 30 requests inside one
+ * second, and thirty per-request bounds of four were 120 concurrent stats.
  */
-export const BACKUP_HISTORY_STAT_CONCURRENCY = 4;
+export const BACKUP_HISTORY_STAT_CONCURRENCY = 2;
+
+/**
+ * How long one row's `exists` probe may take before it is reported unknown.
+ *
+ * The finding's second lever, which was never implemented. Against a dead NAS
+ * an `access()` returns only when the OS network stack gives up — minutes —
+ * and a 25-row page inherits that as its response time.
+ *
+ * HONEST ABOUT WHAT THIS DOES AND DOES NOT DO. It bounds the RESPONSE, not
+ * the pool occupancy: `fs.promises.access` takes no `signal` (unlike
+ * `readFile`), so the underlying stat keeps its libuv thread until the OS
+ * times out no matter what this value is. The gate above is what bounds the
+ * pool; this is what stops the user staring at a spinner. Deliberately NOT
+ * reported as `exists: false` — telling someone their backup is gone because
+ * a share was slow is exactly the kind of confident wrong answer a backup
+ * tool must never give, so the row comes back `exists: null` and the UI says
+ * "not checkable".
+ */
+export const BACKUP_HISTORY_STAT_TIMEOUT_MS = 3_000;
 
 /**
  * Rows one backup-history request may ask about, well below `MAX_PAGE_LIMIT`.

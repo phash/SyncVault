@@ -229,4 +229,41 @@ describe('BackupHistoryList', () => {
       /fehlgeschlagener Lauf/i,
     );
   });
+
+  // ── M4: `exists: null` — the destination did not answer in time ─────────
+  //
+  // `GET /workflows/:id/backups` now gives each row a deadline, because an
+  // offline NAS otherwise held the whole request open for as long as the OS
+  // took to give up. A timed-out probe MUST NOT be reported as `false`:
+  // telling somebody their backup is gone because a share was slow is a
+  // confident wrong answer, and this list is where they would read it.
+  const unknownRows = [
+    {
+      id: 'u1',
+      path: 'd:\\s\\sich_20260905.7z',
+      kind: 'archive',
+      size: 3000,
+      createdAt: 300,
+      exists: null,
+    },
+  ];
+
+  it('renders "not checkable" — not "gone" — for a row whose probe timed out', async () => {
+    render(<BackupHistoryList workflowId="wf1" keepCount={0} api={mockApi(unknownRows)} />);
+    await screen.findByTestId('row-u1');
+
+    expect(screen.getByTestId('state-unknown-u1')).toHaveTextContent(/nicht prüfbar/i);
+    // Neither of the two claims we are not entitled to make.
+    expect(screen.queryByTestId('state-missing-u1')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('state-present-u1')).not.toBeInTheDocument();
+  });
+
+  it('does not promise a mere ledger cleanup for an unknown row past keepCount', async () => {
+    // `willPruneEntry` says "the entry will be removed" and is only true for a
+    // file retention has already proved gone. For an unknown row the file is
+    // presumed to be there, so the honest preview is the file-deletion one.
+    render(<BackupHistoryList workflowId="wf1" keepCount={0} api={mockApi(unknownRows)} />);
+    await screen.findByTestId('row-u1');
+    expect(screen.queryByTestId('state-prune-entry-u1')).not.toBeInTheDocument();
+  });
 });

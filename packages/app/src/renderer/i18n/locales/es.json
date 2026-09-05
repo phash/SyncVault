@@ -1019,6 +1019,8 @@
     "colState": "Estado",
     "present": "presente",
     "missing": "ya no está",
+    "unknown": "no verificable",
+    "unknownHint": "La ubicación de almacenamiento no respondió a tiempo. La copia de seguridad probablemente existe, pero no se comprobó.",
     "willPruneEntry": "La entrada se depurará en la próxima ejecución",
     "willPruneFile": "El archivo se eliminará en la próxima ejecución",
     "limitationNote": "Esta lista solo muestra las copias de seguridad que se crearon realmente. Una ejecución fallida no genera ninguna entrada y no aparecerá aquí.",

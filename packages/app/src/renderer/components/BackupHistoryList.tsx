@@ -35,7 +35,16 @@ export interface BackupHistoryEntry {
   kind: 'archive' | 'directory';
   size: number;
   createdAt: number;
-  exists: boolean;
+  /**
+   * Does the artifact still exist on disk?
+   *
+   * `null` means the destination did not answer inside
+   * `BACKUP_HISTORY_STAT_TIMEOUT_MS` — a NAS that is asleep or gone. It is
+   * deliberately NOT folded into `false`: "your backup is no longer there" is
+   * a claim, and making it because a share was slow is the kind of confident
+   * wrong answer a backup tool must never give.
+   */
+  exists: boolean | null;
 }
 
 export interface BackupHistoryApi {
@@ -168,22 +177,33 @@ export function BackupHistoryList({
                       "the ledger entry will be cleaned up" wording; a
                       present+pruned row gets "the file will be deleted"
                       wording — never the same sentence for both. */}
-                  {!entry.exists && (
+                  {entry.exists === false && (
                     <span data-testid={`state-missing-${entry.id}`}>
                       <span aria-hidden="true">⚠</span> {t('backupHistory.missing')}
                     </span>
                   )}
-                  {willPrune && !entry.exists && (
+                  {/* M4: the destination did not answer in time. Its own
+                      state — never "missing", which would accuse a sleeping
+                      NAS of having eaten the user's backup. */}
+                  {entry.exists === null && (
+                    <span
+                      data-testid={`state-unknown-${entry.id}`}
+                      title={t('backupHistory.unknownHint')}
+                    >
+                      <span aria-hidden="true">？</span> {t('backupHistory.unknown')}
+                    </span>
+                  )}
+                  {willPrune && entry.exists === false && (
                     <span data-testid={`state-prune-entry-${entry.id}`}>
                       <span aria-hidden="true">🕓</span> {t('backupHistory.willPruneEntry')}
                     </span>
                   )}
-                  {willPrune && entry.exists && (
+                  {willPrune && entry.exists !== false && (
                     <span data-testid={`state-prune-file-${entry.id}`}>
                       <span aria-hidden="true">🕓</span> {t('backupHistory.willPruneFile')}
                     </span>
                   )}
-                  {entry.exists && !willPrune && (
+                  {entry.exists === true && !willPrune && (
                     <span data-testid={`state-present-${entry.id}`}>
                       <span aria-hidden="true">✔</span> {t('backupHistory.present')}
                     </span>

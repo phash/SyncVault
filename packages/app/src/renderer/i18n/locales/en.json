@@ -1019,6 +1019,8 @@
     "colState": "Status",
     "present": "present",
     "missing": "no longer present",
+    "unknown": "not checkable",
+    "unknownHint": "The storage location did not answer in time. The backup is probably there — it was not checked.",
     "willPruneEntry": "Entry will be removed on the next run",
     "willPruneFile": "File will be deleted on the next run",
     "limitationNote": "This list only shows backups that were actually created. A failed run creates no entry and won't appear here.",
