@@ -164,6 +164,37 @@ function findExtractor(execFileSync) {
 
 async function main() {
   if (process.env.SKIP_7ZIP_FETCH === '1') {
+    // L11: the skip used to return HERE, before the digest gate below — so a
+    // `7za.exe` already sitting at OUT_FILE (left by a previous build with a
+    // different version pin, restored from a CI cache, or planted by anything
+    // with local write access) was packaged into the installer and SIGNED
+    // without ever being verified. The skip is about not DOWNLOADING; it was
+    // never meant to be about not checking.
+    //
+    // Every other path in this script is fail-closed, and so is this one now:
+    // a file that does not match the pin is deleted rather than shipped. Not
+    // a hard failure, because the whole point of the flag is to build without
+    // the binary — but the operator is told plainly what was removed and what
+    // it costs.
+    if (fs.existsSync(OUT_FILE)) {
+      const digest = await sha256Of(OUT_FILE);
+      if (digest === SHA256_EXE) {
+        console.log(
+          `[fetch-7zip] skipped via SKIP_7ZIP_FETCH=1 — existing binary matches the pin ` +
+            `(sha256 ${digest.slice(0, 12)}…)`,
+        );
+        return;
+      }
+      console.warn(
+        `[fetch-7zip] SKIP_7ZIP_FETCH=1, but ${OUT_FILE} does NOT match the pinned digest ` +
+          `(got ${digest.slice(0, 12)}…, expected ${SHA256_EXE.slice(0, 12)}…). ` +
+          'Deleting it rather than packaging an unverified executable. The installer will ' +
+          'ship without a bundled 7-Zip, so 7z Sicherungen will fail on user machines that ' +
+          'do not have 7-Zip installed.',
+      );
+      await fsp.rm(OUT_FILE, { force: true });
+      return;
+    }
     console.log('[fetch-7zip] skipped via SKIP_7ZIP_FETCH=1');
     return;
   }

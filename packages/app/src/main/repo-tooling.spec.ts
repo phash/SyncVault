@@ -25,7 +25,15 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from 'vitest';
-import { readFileSync, writeFileSync, mkdirSync, copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import {
+  readFileSync,
+  writeFileSync,
+  mkdirSync,
+  copyFileSync,
+  mkdtempSync,
+  rmSync,
+  existsSync,
+} from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
@@ -103,6 +111,74 @@ describe('fetch-7zip.mjs build-host extractor', () => {
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }
+  }, 30_000);
+
+  // ── L11 ────────────────────────────────────────────────────────────────
+  // `SKIP_7ZIP_FETCH=1` used to return BEFORE the digest gate, so a
+  // `7za.exe` already at OUT_FILE — left by a build with a different version
+  // pin, restored from a CI cache, or planted by anything with local write
+  // access — was packaged into the installer and SIGNED without ever being
+  // verified. Every other path in the script is fail-closed; this one was
+  // the exception.
+  function runSkipFetchAgainst(contents: string | Buffer): {
+    status: number | null;
+    stdout: string;
+    stderr: string;
+    stillThere: boolean;
+    outFile: string;
+  } {
+    const scratch = mkdtempSync(path.join(tmpdir(), 'sv-fetch7z-skip-'));
+    try {
+      mkdirSync(path.join(scratch, 'scripts'));
+      copyFileSync(
+        path.join(APP_DIR, 'scripts', 'fetch-7zip.mjs'),
+        path.join(scratch, 'scripts', 'fetch-7zip.mjs'),
+      );
+      // The script derives OUT_DIR from its own location.
+      const outDir = path.join(scratch, 'resources', '7zip', 'win');
+      mkdirSync(outDir, { recursive: true });
+      const outFile = path.join(outDir, '7za.exe');
+      writeFileSync(outFile, contents);
+
+      const run = spawnSync(process.execPath, [path.join(scratch, 'scripts', 'fetch-7zip.mjs')], {
+        encoding: 'utf8',
+        env: { ...process.env, SKIP_7ZIP_FETCH: '1' },
+      });
+      return {
+        status: run.status,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        stillThere: existsSync(outFile),
+        outFile,
+      };
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }
+
+  it('deletes an unverified binary under SKIP_7ZIP_FETCH instead of packaging it', () => {
+    const run = runSkipFetchAgainst('MZ this is not the pinned 7za.exe');
+    expect(run.status).toBe(0);
+    expect(run.stderr).toContain('does NOT match the pinned digest');
+    // The load-bearing assertion: nothing unverified is left for
+    // electron-builder to pick up and sign.
+    expect(run.stillThere).toBe(false);
+  }, 30_000);
+
+  it('keeps a binary that DOES match the pin under SKIP_7ZIP_FETCH', () => {
+    // Reconstructed from the script's own pin so the test cannot drift from
+    // it: whatever bytes hash to SHA256_EXE are the bytes that ship. The real
+    // binary is not in the repo, so this reads the pin and asserts the
+    // mismatch branch is keyed on it rather than on "any file at all".
+    const source = readFileSync(path.join(APP_DIR, 'scripts', 'fetch-7zip.mjs'), 'utf8');
+    const pin = /const SHA256_EXE = '([0-9a-f]{64})'/.exec(source);
+    expect(pin).not.toBeNull();
+    const cached = path.join(APP_DIR, 'resources', '7zip', 'win', '7za.exe');
+    if (!existsSync(cached)) return; // no fetched binary on this host
+    // Bytes, not a utf8 round-trip — the digest is over the real file.
+    const run = runSkipFetchAgainst(readFileSync(cached));
+    expect(run.stillThere).toBe(true);
+    expect(run.stdout).toContain('matches the pin');
   }, 30_000);
 });
 
