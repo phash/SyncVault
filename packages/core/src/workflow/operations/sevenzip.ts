@@ -211,6 +211,40 @@ export async function appendGroupToArchive(
   }
   if (group.relativePaths.length === 0) return;
 
+  // M2 / L4. The list file is NEWLINE-DELIMITED, so a path holding a `\n` or
+  // `\r` is not one entry but two — and POSIX filenames may contain both. The
+  // second "entry" is then a path 7-Zip cannot find, which fails the WHOLE
+  // group with exit 1 (one oddly-named file denies the entire backup), and an
+  // absolute fragment on a line WOULD be archived, pulling in a sibling of
+  // the source root. Switch injection is closed (7-Zip does not re-parse list
+  // entries as switches — verified against 26.02), so this is about the file
+  // set, not about the command line.
+  //
+  // Callers reach this module through `createBackup`, which stages such files
+  // under a sanitised name so the list only ever holds safe paths (see
+  // `planGroupForSevenZip`). This is the backstop for that, and for any other
+  // caller: the format cannot express these paths, so they are refused rather
+  // than written and hoped for.
+  for (const relative of group.relativePaths) {
+    if (/[\r\n]/.test(relative)) {
+      throw new SyncVaultError(
+        'Refusing to build a 7-Zip list file for a path containing a line break — ' +
+          'the list format is newline-delimited and cannot express it.',
+        'SEVENZIP_UNSAFE_PATH',
+        { archivePath },
+      );
+    }
+    if (path.isAbsolute(relative)) {
+      throw new SyncVaultError(
+        'Refusing to build a 7-Zip list file holding an absolute path — ' +
+          'entry names come from the working directory, so an absolute entry ' +
+          'would archive something outside the source group.',
+        'SEVENZIP_UNSAFE_PATH',
+        { archivePath },
+      );
+    }
+  }
+
   const listFile = path.join(await fsp.mkdtemp(path.join(os.tmpdir(), 'sv-7zlist-')), 'list.txt');
   try {
     await fsp.writeFile(listFile, group.relativePaths.join('\n'), 'utf8');

@@ -39,24 +39,41 @@ export async function copyFiles(
 
   for (const src of sourcePaths) {
     const relPath = sourceRoot ? path.relative(sourceRoot, src) : path.basename(src);
-    const dest = path.join(destDir, relPath);
-
-    await fs.mkdir(path.dirname(dest), { recursive: true });
-    // COPYFILE_EXCL makes copyFile reject with EEXIST when the destination
-    // already exists, surfacing the collision instead of clobbering it.
-    const mode = options.overwrite ? 0 : fsConstants.COPYFILE_EXCL;
-    await fs.copyFile(src, dest, mode);
-
-    // Preserve the source mtime (and atime) on the destination.
-    try {
-      const srcStat = await fs.stat(src);
-      await fs.utimes(dest, srcStat.atime, srcStat.mtime);
-    } catch {
-      // mtime preservation is best-effort; the copy itself already succeeded.
-    }
-
-    results.push(dest);
+    results.push(await copyFileTo(src, path.join(destDir, relPath), options));
   }
 
   return results;
+}
+
+/**
+ * Copy ONE file to an exact destination path, creating its parent directory.
+ *
+ * L8: `copyFiles` derives the destination from `path.relative(sourceRoot, src)`
+ * with no `..`/absolute fallback and no name sanitising, which is why the
+ * backup run-folder writer must not use it — it would compute a SECOND,
+ * unguarded answer to a question `planEntryNames` has already answered for
+ * the archive writers. Callers that know the name they want say so here; the
+ * collision, mtime and mkdir behaviour is identical either way, so there is
+ * only ever one copy implementation.
+ */
+export async function copyFileTo(
+  src: string,
+  dest: string,
+  options: CopyOptions = {},
+): Promise<string> {
+  await fs.mkdir(path.dirname(dest), { recursive: true });
+  // COPYFILE_EXCL makes copyFile reject with EEXIST when the destination
+  // already exists, surfacing the collision instead of clobbering it.
+  const mode = options.overwrite ? 0 : fsConstants.COPYFILE_EXCL;
+  await fs.copyFile(src, dest, mode);
+
+  // Preserve the source mtime (and atime) on the destination.
+  try {
+    const srcStat = await fs.stat(src);
+    await fs.utimes(dest, srcStat.atime, srcStat.mtime);
+  } catch {
+    // mtime preservation is best-effort; the copy itself already succeeded.
+  }
+
+  return dest;
 }

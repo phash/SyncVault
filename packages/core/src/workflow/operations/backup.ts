@@ -34,7 +34,9 @@ import { SyncVaultError } from '../../models/errors.js';
 import { expandNameTemplate, nameTemplatePrefix, resolveArtifactName } from './backup-name.js';
 import { appendGroupToArchive, findSevenZip, SevenZipNotFoundError } from './sevenzip.js';
 import { packEntries } from './pack.js';
-import { copyFiles } from './copy.js';
+import { copyFileTo } from './copy.js';
+import { planEntryNames, sanitiseComponent } from './entry-name.js';
+import type { EntryRewriteReason, PlannedEntry } from './entry-name.js';
 
 export type BackupKind = 'archive' | 'directory';
 
@@ -55,6 +57,15 @@ export interface BackupIoContext {
   /** Lets the name counter reserve paths that only exist in the ledger. */
   existsInLedger: (absolutePath: string) => boolean;
   onFile?: (absolutePath: string, index: number, total: number) => void;
+  /**
+   * M2/L7: a file whose name inside the artifact is NOT its name on disk.
+   *
+   * Fires for a zip-slip-shaped name that had to be folded into one component
+   * and for a collision that had to be suffixed. Neither is an error — the
+   * file IS in the backup — but the user has to be able to find it again, so
+   * the rename is announced rather than done quietly.
+   */
+  onEntryRenamed?: (absolutePath: string, entryName: string, reason: EntryRewriteReason) => void;
   /** Abort at file boundaries — same contract as SyncExecutor (STABILITY-H1). */
   signal?: AbortSignal;
 }
@@ -228,7 +239,13 @@ export function groupFilesByRoot(
   for (const rawRoot of sourceRoots) {
     const root = path.resolve(rawRoot);
     if (nameOfRoot.has(root)) continue; // the same root listed twice
-    const base = path.basename(root) || 'root';
+    // M2: the group name is a path component inside the artifact too. A
+    // source root whose basename carries a separator or a control character
+    // would put the whole group somewhere else on extraction. Sanitised
+    // BEFORE the duplicate-name loop below, so folding two spellings together
+    // is resolved by the existing `_2` counter instead of silently merging
+    // two source roots into one folder.
+    const base = sanitiseComponent(path.basename(root)) || 'root';
     let name = base;
     let n = 2;
     while (used.has(name)) {
@@ -296,6 +313,30 @@ export function relativeEntry(group: BackupSourceGroup, file: string): string {
     return path.basename(file);
   }
   return relative;
+}
+
+/**
+ * Entry names for every group, announced where they had to be rewritten.
+ *
+ * The rename reasons are reported through `ctx.onEntryRenamed` BEFORE a byte
+ * is written, so a run that later fails still tells the user what the naming
+ * would have been.
+ */
+function planGroupEntries(
+  groups: Map<string, BackupSourceGroup>,
+  ctx: BackupIoContext,
+): Map<string, PlannedEntry[]> {
+  const plans = new Map<string, PlannedEntry[]>();
+  for (const [name, group] of groups) {
+    const planned = planEntryNames(group.files, (file) => relativeEntry(group, file));
+    for (const entry of planned) {
+      if (entry.reason !== null) {
+        ctx.onEntryRenamed?.(entry.file, path.posix.join(name, entry.entryName), entry.reason);
+      }
+    }
+    plans.set(name, planned);
+  }
+  return plans;
 }
 
 async function sizeOf(target: string, kind: BackupKind): Promise<number> {
@@ -390,12 +431,17 @@ export async function createBackup(
   });
 
   const groups = groupFilesByRoot(files, options.sourceRoots);
+  // M2/L7: the entry names are decided ONCE, here, and every writer uses the
+  // same answer. Deciding them per writer is how the ZIP path ended up
+  // shipping a zip-slip name the 7-Zip path could not have produced, and how
+  // two files could share one name in a zip but not in a run folder.
+  const plans = planGroupEntries(groups, ctx);
   const kind: BackupKind = options.packed ? 'archive' : 'directory';
 
   if (options.packed) {
-    await writePackedArtifact(target, groups, options, ctx, files.length);
+    await writePackedArtifact(target, groups, plans, options, ctx, files.length);
   } else {
-    await writeRunFolder(target, groups, ctx, files.length);
+    await writeRunFolder(target, groups, plans, ctx, files.length);
   }
 
   return { path: target, kind, namePrefix, size: await sizeOf(target, kind) };
@@ -423,6 +469,7 @@ export async function createBackup(
 async function writePackedArtifact(
   target: string,
   groups: Map<string, BackupSourceGroup>,
+  plans: Map<string, PlannedEntry[]>,
   options: BackupOptions,
   ctx: BackupIoContext,
   total: number,
@@ -448,7 +495,7 @@ async function writePackedArtifact(
         // Progress for a packed backup is per group: 7-Zip reports nothing
         // back per file, so the whole group is announced before it is spawned.
         for (const file of group.files) ctx.onFile?.(file, index++, total);
-        const plan = await planGroupForSevenZip(name, group);
+        const plan = await planGroupForSevenZip(name, group, plans.get(name) ?? []);
         packed += plan.relativePaths.length;
         try {
           await appendGroupToArchive(
@@ -473,13 +520,16 @@ async function writePackedArtifact(
       // group would have each call overwrite the previous archive.
       const entries: Array<{ absolutePath: string; entryName: string }> = [];
       let index = 0;
-      for (const [name, group] of groups) {
+      for (const [name] of groups) {
         throwIfAborted(ctx.signal);
-        for (const file of group.files) {
-          ctx.onFile?.(file, index++, total);
+        // `plans` is the single source of entry names (M2/L7). Re-deriving
+        // them from `relativeEntry` here is what let a POSIX filename holding
+        // backslashes reach the ZIP/TAR headers verbatim.
+        for (const entry of plans.get(name) ?? []) {
+          ctx.onFile?.(entry.file, index++, total);
           entries.push({
-            absolutePath: file,
-            entryName: path.posix.join(name, relativeEntry(group, file).split(path.sep).join('/')),
+            absolutePath: entry.file,
+            entryName: path.posix.join(name, entry.entryName),
           });
         }
       }
@@ -541,13 +591,24 @@ interface SevenZipGroupPlan {
 async function planGroupForSevenZip(
   name: string,
   group: BackupSourceGroup,
+  planned: PlannedEntry[],
 ): Promise<SevenZipGroupPlan> {
-  const relatives = group.files.map((file) => relativeEntry(group, file));
+  // M2/L4/L7. The fast path hands 7-Zip REAL filesystem paths relative to
+  // `cwd`, so the name in the archive is the name on disk and there is
+  // nothing to rewrite it with. Whenever the safe entry name differs from
+  // what is on disk — a POSIX filename holding backslashes or a newline, two
+  // files colliding on one name — the group therefore goes through the
+  // staging tree, which is the mechanism this module already had for exactly
+  // this problem ("the folder name on disk is NOT the group name").
+  //
+  // That also closes the 7-Zip list file's own newline hazard: the list is
+  // newline-delimited, and only the STAGED relative paths ever go into it.
+  const needsRewrite = planned.some((entry) => entry.reason !== null);
 
-  if (group.root !== '' && path.basename(group.root) === name) {
+  if (!needsRewrite && group.root !== '' && path.basename(group.root) === name) {
     return {
       cwd: path.dirname(group.root),
-      relativePaths: relatives.map((rel) => path.join(name, rel)),
+      relativePaths: planned.map((entry) => path.join(name, entry.relative)),
       stagingDir: null,
     };
   }
@@ -558,10 +619,10 @@ async function planGroupForSevenZip(
   // in `relativePaths` but missing from the staging tree makes 7-Zip fail the
   // whole group, which would make the per-file tolerance below illusory.
   const stagedRelatives: string[] = [];
-  for (let i = 0; i < group.files.length; i++) {
-    const file = group.files[i];
-    const rel = relatives[i];
-    if (file === undefined || rel === undefined) continue;
+  for (const entry of planned) {
+    const file = entry.file;
+    // The SAFE name, not the on-disk one: this is the name 7-Zip will record.
+    const rel = entry.entryName.split('/').join(path.sep);
     const destination = path.join(stagingDir, name, rel);
     await fsp.mkdir(path.dirname(destination), { recursive: true });
     try {
@@ -645,6 +706,7 @@ async function makeStagingDir(anchor: string): Promise<string> {
 async function writeRunFolder(
   target: string,
   groups: Map<string, BackupSourceGroup>,
+  plans: Map<string, PlannedEntry[]>,
   ctx: BackupIoContext,
   total: number,
 ): Promise<void> {
@@ -656,22 +718,25 @@ async function writeRunFolder(
   try {
     let index = 0;
     let copied = 0;
-    for (const [name, group] of groups) {
+    for (const [name] of groups) {
       throwIfAborted(ctx.signal);
-      for (const file of group.files) {
+      for (const entry of plans.get(name) ?? []) {
         throwIfAborted(ctx.signal);
+        const file = entry.file;
         ctx.onFile?.(file, index++, total);
         try {
-          // One copyFiles call per file, not per group: a group-sized call
-          // aborts on its first bad file and would take the rest of the group
-          // with it. Per-file keeps the error tolerance the spec requires.
-          // The run folder is brand new, so COPYFILE_EXCL can only fire on a
-          // genuine bug — which is exactly when it should fire loudly.
-          await copyFiles(
-            [file],
-            path.join(target, name),
-            group.root === '' ? undefined : group.root,
-          );
+          // One copy per file, not per group: a group-sized call aborts on its
+          // first bad file and would take the rest of the group with it.
+          // Per-file keeps the error tolerance the spec requires. The run
+          // folder is brand new, so COPYFILE_EXCL can only fire on a genuine
+          // bug — which is exactly when it should fire loudly.
+          //
+          // L8: the destination comes from the SAME plan the archive writers
+          // use. `copyFiles`' own `path.relative(sourceRoot, src)` carried no
+          // escape guard and no de-duplication, so the unpacked format was
+          // the one place where neither M2's containment nor L7's collision
+          // handling applied.
+          await copyFileTo(file, path.join(target, name, ...entry.entryName.split('/')));
           copied += 1;
         } catch (err) {
           // NOT tolerated — this is the whole point of BackupWriteFailedError.

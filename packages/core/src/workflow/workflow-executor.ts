@@ -908,6 +908,14 @@ export class WorkflowExecutor extends EventEmitter {
         // below can tell "there was nothing here" from "there was plenty here
         // and none of it could be read".
         const fileErrors: string[] = [];
+        /**
+         * M2/L7: files whose name inside the artifact is not their name on
+         * disk. Bounded the same way `fileErrors` is — one summary line, not
+         * one line per file — because a source tree with a systematic naming
+         * problem would otherwise write an unbounded number of lines into a
+         * log that rotates by day and not by size.
+         */
+        const renamedEntries: string[] = [];
         /** Coalescing clock for the `step:progress` stream — see `onFile`. */
         let lastProgressAt = 0;
 
@@ -931,6 +939,16 @@ export class WorkflowExecutor extends EventEmitter {
                 return true;
               },
               existsInLedger: (p) => Boolean(this.backupArtifacts?.findByPath(p)),
+              // M2/L7. A zip-slip-shaped filename (`..\..\evil.exe` is ONE
+              // legal component on Linux) is folded into a single safe name,
+              // and two files that would share one name inside the artifact
+              // get a `_2` suffix instead of one silently overwriting the
+              // other. The file IS in the backup either way — which is why
+              // this is a rename notice and not a per-file error — but a user
+              // restoring it has to be able to find it.
+              onEntryRenamed: (file, entryName, reason) => {
+                renamedEntries.push(`${file} -> ${entryName} (${reason})`);
+              },
               // W2-11: the per-file progress hook. `step:progress` was
               // declared on this emitter, forwarded by the service and
               // handled by the renderer's `useWorkflowProgress` — and emitted
@@ -1014,6 +1032,17 @@ export class WorkflowExecutor extends EventEmitter {
             runId,
             step.id,
             `${fileErrors.length} file(s) were skipped because they could not be read: ${sample}${more}`,
+            'warn',
+          );
+        }
+
+        if (renamedEntries.length > 0) {
+          const sample = renamedEntries.slice(0, 3).join('; ');
+          const more = renamedEntries.length > 3 ? ` (and ${renamedEntries.length - 3} more)` : '';
+          this.emitStepLog(
+            runId,
+            step.id,
+            `${renamedEntries.length} file(s) were stored under a different name inside the backup: ${sample}${more}`,
             'warn',
           );
         }

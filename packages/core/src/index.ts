@@ -155,3 +155,9 @@ export {
   SevenZipNotFoundError,
 } from './workflow/operations/sevenzip.js';
 export type { SevenZipGroup } from './workflow/operations/sevenzip.js';
+export {
+  planEntryNames,
+  sanitiseComponent,
+  sanitiseEntryPath,
+} from './workflow/operations/entry-name.js';
+export type { EntryRewriteReason, PlannedEntry } from './workflow/operations/entry-name.js';

@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import type { SevenZipGroup, SevenZipRunOptions } from './sevenzip.js';
 import {
   createBackup,
@@ -104,6 +105,74 @@ function options(
   };
 }
 
+/**
+ * Entry names out of a ZIP central directory.
+ *
+ * Deliberately naive (same reasoning as `pack.spec.ts`): this writer stores
+ * entries uncompressed, so a file whose CONTENT held the central-directory
+ * signature could produce a phantom name. Every fixture here is a few bytes
+ * of ASCII, so that cannot happen.
+ */
+function zipEntryNames(archivePath: string): string[] {
+  const buf = fs.readFileSync(archivePath);
+  const CENTRAL_SIG = 0x02014b50;
+  const names: string[] = [];
+  for (let i = 0; i + 46 <= buf.length; i++) {
+    if (buf.readUInt32LE(i) !== CENTRAL_SIG) continue;
+    const nameLen = buf.readUInt16LE(i + 28);
+    if (i + 46 + nameLen > buf.length) continue;
+    names.push(buf.toString('utf8', i + 46, i + 46 + nameLen));
+  }
+  return names;
+}
+
+/** Entry names 7-Zip itself reports, so the assertion is on the real archive. */
+async function sevenZipEntryNames(archivePath: string): Promise<string[]> {
+  const { findSevenZip } = await import('./sevenzip.js');
+  const binary = findSevenZip();
+  if (!binary) return [];
+  const { execFileSync } = await import('node:child_process');
+  const listing = execFileSync(binary, ['l', '-slt', archivePath], { encoding: 'utf8' });
+  return listing
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith('Path = '))
+    .map((line) => line.slice('Path = '.length))
+    .filter((name) => name !== archivePath);
+}
+
+/** Entry names out of a gzipped TAR, straight from the 512-byte headers. */
+function tarGzEntryNames(archivePath: string): string[] {
+  const buf = zlib.gunzipSync(fs.readFileSync(archivePath));
+  const names: string[] = [];
+  for (let off = 0; off + 512 <= buf.length; ) {
+    const block = buf.subarray(off, off + 512);
+    if (block.every((b) => b === 0)) break;
+    const raw = block.subarray(0, 100);
+    const end = raw.indexOf(0);
+    const name = raw.toString('utf8', 0, end === -1 ? raw.length : end);
+    const sizeField = block.toString('ascii', 124, 135).replace(/\0/g, '').trim();
+    const size = parseInt(sizeField, 8) || 0;
+    const typeflag = String.fromCharCode(block[156] ?? 48);
+    if (typeflag === 'L') {
+      // GNU long name: the NEXT header's name is carried in this entry's body.
+      const body = buf.subarray(off + 512, off + 512 + size);
+      const zero = body.indexOf(0);
+      names.push(body.toString('utf8', 0, zero === -1 ? body.length : zero));
+      off += 512 + Math.ceil(size / 512) * 512;
+      // Skip the real header that follows — its truncated name is redundant.
+      const realSizeField = buf
+        .toString('ascii', off + 124, off + 135)
+        .replace(/\0/g, '')
+        .trim();
+      off += 512 + Math.ceil((parseInt(realSizeField, 8) || 0) / 512) * 512;
+      continue;
+    }
+    names.push(name);
+    off += 512 + Math.ceil(size / 512) * 512;
+  }
+  return names;
+}
+
 /** Collects every path reported through `onFileError`. */
 function collectingCtx(
   errors: string[],
@@ -119,6 +188,111 @@ function collectingCtx(
     ...over,
   };
 }
+
+// ---------------------------------------------------------------------------
+// M2 — zip-slip in the archives this feature PRODUCES
+// ---------------------------------------------------------------------------
+// The attack string is used literally. On Linux and macOS `path.sep` is `/`
+// and a backslash is a LEGAL filename character, so
+// `..\..\..\Startup\evil.exe` is ONE path component: the old guard split on
+// `path.sep`, saw a single segment that is not `..`, and let it through into
+// the ZIP local/central headers, the TAR name field and 7-Zip's own listing.
+// Any Windows extractor treats `\` as a separator and writes two levels ABOVE
+// the extraction directory.
+//
+// These run against the real writers and assert the name that actually LANDS
+// in the archive, read back out of the archive bytes (or out of 7-Zip's own
+// listing) rather than out of a mock.
+// ---------------------------------------------------------------------------
+
+const itPosix = process.platform !== 'win32' ? it : it.skip;
+
+describe('zip-slip in produced archives (M2)', () => {
+  const EVIL = '..\\..\\..\\Startup\\evil.exe';
+
+  async function plantEvil(): Promise<string[]> {
+    const dir = path.join(src, 'fotos');
+    await fsp.mkdir(dir, { recursive: true });
+    const file = path.join(dir, EVIL);
+    await fsp.writeFile(file, 'payload');
+    return [file];
+  }
+
+  function evilOptions(over: Partial<Parameters<typeof createBackup>[1]> = {}) {
+    return options({ sourceRoots: [path.join(src, 'fotos')], ...over });
+  }
+
+  itPosix('never lets a backslash-bearing filename become a path in a ZIP', async () => {
+    const files = await plantEvil();
+    const renamed: string[] = [];
+    const result = await createBackup(files, evilOptions({ packed: true, format: 'zip' }), {
+      ...ctx,
+      onEntryRenamed: (file, entryName, reason) => renamed.push(`${entryName}:${reason}`),
+    });
+
+    const names = zipEntryNames(result.path);
+    expect(names).toEqual(['fotos/.._.._.._Startup_evil.exe']);
+    // The exact regression: this is the name the pre-fix code produced.
+    expect(names).not.toContain('fotos/..\\..\\..\\Startup\\evil.exe');
+    for (const name of names) {
+      expect(name).not.toContain('\\');
+      expect(name.split('/')).not.toContain('..');
+    }
+    expect(renamed).toEqual(['fotos/.._.._.._Startup_evil.exe:unsafe-characters']);
+  });
+
+  itPosix('never lets a backslash-bearing filename become a path in a tar.gz', async () => {
+    const files = await plantEvil();
+    const result = await createBackup(files, evilOptions({ packed: true, format: 'tar.gz' }), ctx);
+    const names = tarGzEntryNames(result.path);
+    expect(names).toEqual(['fotos/.._.._.._Startup_evil.exe']);
+    expect(names[0]).not.toContain('\\');
+  });
+
+  itPosix('never lets a backslash-bearing filename become a path in a 7z', async () => {
+    const { findSevenZip } = await import('./sevenzip.js');
+    if (!findSevenZip()) return;
+    const files = await plantEvil();
+    const result = await createBackup(files, evilOptions({ packed: true, format: '7z' }), ctx);
+    const names = await sevenZipEntryNames(result.path);
+    expect(names).toEqual(['fotos/.._.._.._Startup_evil.exe']);
+    for (const name of names) expect(name).not.toContain('\\');
+  });
+
+  itPosix('writes the folded name into the run folder too (L8)', async () => {
+    const files = await plantEvil();
+    const result = await createBackup(files, evilOptions({ packed: false }), ctx);
+    expect(fs.readdirSync(path.join(result.path, 'fotos'))).toEqual(['.._.._.._Startup_evil.exe']);
+  });
+
+  itPosix('folds a drive-letter prefix and a newline out of an entry name', async () => {
+    const dir = path.join(src, 'fotos');
+    await fsp.mkdir(dir, { recursive: true });
+    const drive = path.join(dir, 'C:evil.exe');
+    const newline = path.join(dir, 'two\nlines.txt');
+    await fsp.writeFile(drive, 'a');
+    await fsp.writeFile(newline, 'b');
+
+    const result = await createBackup(
+      [drive, newline],
+      evilOptions({ packed: true, format: 'zip' }),
+      ctx,
+    );
+    expect(zipEntryNames(result.path).sort()).toEqual(['fotos/C_evil.exe', 'fotos/two_lines.txt']);
+  });
+
+  itPosix('folds a separator out of the GROUP name as well', async () => {
+    const root = path.join(src, 'we\\ird');
+    await fsp.mkdir(root, { recursive: true });
+    await fsp.writeFile(path.join(root, 'x.txt'), 'x');
+    const result = await createBackup(
+      [path.join(root, 'x.txt')],
+      options({ sourceRoots: [root], packed: true, format: 'zip' }),
+      ctx,
+    );
+    expect(zipEntryNames(result.path)).toEqual(['we_ird/x.txt']);
+  });
+});
 
 describe('groupFilesByRoot', () => {
   it('assigns each file to its root and names the group after the basename', () => {
@@ -742,35 +916,56 @@ describe('createBackup — packed', () => {
     expect(fs.readdirSync(dest)).toEqual(['meinesicherung_20260905.zip']);
   });
 
-  it('fails the backup on a staging collision instead of archiving a short list', async () => {
+  // L7. Rewritten in place, not deleted: this case used to assert that a
+  // staging collision FAILED the backup (`BACKUP_WRITE_FAILED`), which was the
+  // best available answer while the two files genuinely had one name. They no
+  // longer do — `planEntryNames` gives the second one a `_2` suffix — so the
+  // right assertion is that BOTH survive. Failing the run every time on a
+  // pair of files called `dup.txt` was a Sicherung that could never succeed.
+  it('keeps both files when two unmatched inputs share a basename (7z)', async () => {
     const { findSevenZip } = await import('./sevenzip.js');
     const binary = findSevenZip();
     if (!binary) return;
 
-    // Two unmatched files share a basename, so both map to `_unzugeordnet/
-    // dup.txt` in the staging tree. `planGroupForSevenZip` used to drop the
-    // loser and continue, so 7-Zip was handed a shorter list than the user
-    // selected and the archive was silently one file short. Same class as the
-    // run-folder bug, lower blast radius, same remedy: fail loudly.
-    //
-    // Reverting the fix makes this test RESOLVE with a one-entry archive.
     await fsp.mkdir(path.join(tmp, 'x'), { recursive: true });
     await fsp.mkdir(path.join(tmp, 'y'), { recursive: true });
     await fsp.writeFile(path.join(tmp, 'x', 'dup.txt'), 'from-x');
     await fsp.writeFile(path.join(tmp, 'y', 'dup.txt'), 'from-y');
     const errors: string[] = [];
+    const renamed: string[] = [];
 
-    await expect(
-      createBackup(
-        [path.join(tmp, 'x', 'dup.txt'), path.join(tmp, 'y', 'dup.txt')],
-        options({ packed: true, format: '7z' }),
-        collectingCtx(errors),
-      ),
-    ).rejects.toMatchObject({ code: 'BACKUP_WRITE_FAILED' });
+    const result = await createBackup(
+      [path.join(tmp, 'x', 'dup.txt'), path.join(tmp, 'y', 'dup.txt')],
+      options({ packed: true, format: '7z' }),
+      {
+        ...collectingCtx(errors),
+        onEntryRenamed: (file, entryName, reason) => renamed.push(`${entryName}:${reason}`),
+      },
+    );
 
     expect(errors).toEqual([]);
-    // Not even the `.tmp` staging directory survives.
-    expect(fs.readdirSync(dest)).toEqual([]);
+    expect(renamed).toEqual(['_unzugeordnet/dup_2.txt:duplicate']);
+    const names = await sevenZipEntryNames(result.path);
+    expect(names.sort()).toEqual(['_unzugeordnet/dup.txt', '_unzugeordnet/dup_2.txt']);
+  });
+
+  // L7, the format that actually LOST the file. `packEntries` never
+  // de-duplicated, so the ZIP writer wrote two entries with one name and the
+  // extractor kept whichever it saw last.
+  it('keeps both files when two unmatched inputs share a basename (zip)', async () => {
+    await fsp.mkdir(path.join(tmp, 'x'), { recursive: true });
+    await fsp.mkdir(path.join(tmp, 'y'), { recursive: true });
+    await fsp.writeFile(path.join(tmp, 'x', 'dup.txt'), 'from-x');
+    await fsp.writeFile(path.join(tmp, 'y', 'dup.txt'), 'from-y');
+
+    const result = await createBackup(
+      [path.join(tmp, 'x', 'dup.txt'), path.join(tmp, 'y', 'dup.txt')],
+      options({ packed: true, format: 'zip' }),
+      ctx,
+    );
+    const names = zipEntryNames(result.path);
+    expect(names.sort()).toEqual(['_unzugeordnet/dup.txt', '_unzugeordnet/dup_2.txt']);
+    expect(new Set(names).size).toBe(2);
   });
 
   it('never overwrites an existing archive', async () => {

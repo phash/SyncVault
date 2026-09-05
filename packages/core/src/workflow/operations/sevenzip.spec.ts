@@ -140,6 +140,40 @@ describe('appendGroupToArchive', () => {
     ).rejects.toBeInstanceOf(SevenZipNotFoundError);
   });
 
+  // M2 / L4: the list file is newline-delimited, and POSIX filenames may
+  // contain newlines. A `\n` splits one entry into two — the second is a path
+  // 7-Zip cannot find, which fails the WHOLE group (exit 1) and so denies the
+  // entire backup; an absolute fragment on a line WOULD be archived, pulling
+  // a sibling of the source root into the artifact. The format cannot express
+  // these, so they are refused rather than written and hoped for.
+  it('refuses a relative path containing a line break', async () => {
+    await expect(
+      appendGroupToArchive(process.execPath, path.join(tmp, 'a.7z'), {
+        cwd: tmp,
+        relativePaths: ['ok.txt', 'two\nlines.txt'],
+      }),
+    ).rejects.toMatchObject({ code: 'SEVENZIP_UNSAFE_PATH' });
+
+    await expect(
+      appendGroupToArchive(process.execPath, path.join(tmp, 'a.7z'), {
+        cwd: tmp,
+        relativePaths: ['carriage\rreturn.txt'],
+      }),
+    ).rejects.toMatchObject({ code: 'SEVENZIP_UNSAFE_PATH' });
+
+    // Nothing was spawned and nothing was written.
+    expect(fs.existsSync(path.join(tmp, 'a.7z'))).toBe(false);
+  });
+
+  it('refuses an absolute path in the list file', async () => {
+    await expect(
+      appendGroupToArchive(process.execPath, path.join(tmp, 'a.7z'), {
+        cwd: tmp,
+        relativePaths: [path.join(tmp, 'elsewhere.txt')],
+      }),
+    ).rejects.toMatchObject({ code: 'SEVENZIP_UNSAFE_PATH' });
+  });
+
   it('creates an archive whose entry names come from the group cwd', async () => {
     // No argument: the real env, so PATH is searched. `findSevenZip({})`
     // would hand it an empty PATH and silently skip this test everywhere.
