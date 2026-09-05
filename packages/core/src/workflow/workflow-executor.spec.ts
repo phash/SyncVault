@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fsp, { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
-import { chmodSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, symlinkSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { WorkflowExecutor, escapeForLog, validatePathsYielding } from './workflow-executor.js';
@@ -574,6 +574,115 @@ describe('WorkflowExecutor — step-level events', () => {
       const result = await executor.execute(workflow, 'run-sec-c2-ok');
 
       expect(result.success).toBe(true);
+    });
+  });
+
+  // ── S2: audit A-1 second half (M3), AT ITS PRODUCTION CALL SITE ───────────
+  // `mkdirAndReverify` is well covered in `safe-fs.spec.ts`, but nothing
+  // covered `safeDestDir` USING it: replacing that method's whole body with
+  // `return this.safe(destPath)` — no mkdir, no re-verification, M3 bypassed
+  // at every production call site — left the entire core suite green, because
+  // `copyFiles`, `packEntries` and `createBackup` each still do their own
+  // recursive `mkdir`.
+  //
+  // The attack these reproduce: `resolveSafePath` canonicalises by realpathing
+  // the longest EXISTING ancestor, so on a first run into a destination that
+  // does not exist yet the FINAL component is lexical — nothing has looked at
+  // it. A junction planted there between the validation and the `mkdir` makes
+  // the `mkdir` succeed ON the junction and sends every byte the step writes
+  // through it. The stub below is that junction, planted at exactly that
+  // instant, and it points at another ALLOWED directory on purpose: the
+  // allowlist is satisfied, and the step must still refuse because the bytes
+  // would land somewhere the user never chose.
+  describe('destination preparation re-verifies after mkdir (M3 / S2)', () => {
+    /** Replace `fs.mkdir` with the junction plant, for one destination tail. */
+    function plantJunctionInsteadOfMkdir(tail: string, target: string): void {
+      vi.spyOn(fsp, 'mkdir').mockImplementation(async (dir) => {
+        if (String(dir) === tail) {
+          symlinkSync(target, tail, 'dir');
+          return undefined;
+        }
+        return undefined;
+      });
+    }
+
+    let elsewhere: string;
+    let neverCreated: string;
+
+    beforeEach(async () => {
+      elsewhere = join(tempDir, 'anderswo');
+      neverCreated = join(tempDir, 'noch-nicht-da');
+      await mkdir(elsewhere, { recursive: true });
+      await writeFile(join(sourceDir, 'data.txt'), 'payload');
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('fails a copy step whose destination tail moved during the mkdir', async () => {
+      plantJunctionInsteadOfMkdir(neverCreated, elsewhere);
+
+      const executor = new WorkflowExecutor([tempDir]);
+      const completed: StepCompletedEvent[] = [];
+      executor.on('step:completed', (e: StepCompletedEvent) => completed.push(e));
+
+      const workflow = makeWorkflow({
+        steps: [
+          { id: 's1', type: 'source', config: { path: sourceDir }, retryCount: 0, retryDelayMs: 0 },
+          {
+            id: 's2',
+            type: 'copy',
+            config: { destPath: neverCreated },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+        ],
+        edges: [{ id: 'e1', from: 's1', to: 's2', condition: 'always' }],
+      });
+
+      const result = await executor.execute(workflow, 'run-m3-copy');
+
+      expect(result.success).toBe(false);
+      const copyStep = completed.find((c) => c.stepId === 's2');
+      expect(copyStep?.status).toBe('error');
+      expect(copyStep?.error ?? '').toMatch(/PATH_CHANGED_DURING_PREPARE|resolved to/i);
+      // Nothing was written through the junction.
+      expect(readdirSync(elsewhere)).toEqual([]);
+    });
+
+    it('fails a Sicherung whose destination tail moved during the mkdir', async () => {
+      plantJunctionInsteadOfMkdir(neverCreated, elsewhere);
+
+      const executor = new WorkflowExecutor([tempDir]);
+      const completed: StepCompletedEvent[] = [];
+      executor.on('step:completed', (e: StepCompletedEvent) => completed.push(e));
+
+      const workflow = makeWorkflow({
+        steps: [
+          { id: 's1', type: 'source', config: { path: sourceDir }, retryCount: 0, retryDelayMs: 0 },
+          {
+            id: 's2',
+            type: 'backup',
+            config: {
+              destDir: neverCreated,
+              nameTemplate: 'sicherung_%YYYY%MM%DD',
+              packed: false,
+            },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+        ],
+        edges: [{ id: 'e1', from: 's1', to: 's2', condition: 'always' }],
+      });
+
+      const result = await executor.execute(workflow, 'run-m3-backup');
+
+      expect(result.success).toBe(false);
+      const backupStep = completed.find((c) => c.stepId === 's2');
+      expect(backupStep?.status).toBe('error');
+      expect(backupStep?.error ?? '').toMatch(/PATH_CHANGED_DURING_PREPARE|resolved to/i);
+      expect(readdirSync(elsewhere)).toEqual([]);
     });
   });
 });

@@ -134,6 +134,10 @@ export type {
 export {
   createBackup,
   groupFilesByRoot,
+  isInsideOwnStagingTree,
+  isOwnStagingDir,
+  STAGING_MARKER_NAME,
+  sweepOrphanStagingDirs,
   sweepOrphanTempArtifacts,
   BackupAbortedError,
   BackupEmptyError,
@@ -152,6 +156,7 @@ export type {
 export {
   findSevenZip,
   findBundledSevenZip,
+  findSevenZipInDir,
   SevenZipNotFoundError,
 } from './workflow/operations/sevenzip.js';
 export type { SevenZipGroup } from './workflow/operations/sevenzip.js';

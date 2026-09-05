@@ -57,6 +57,32 @@ const UNSAFE_IN_COMPONENT = /[\\/\u0000-\u001f\u007f]/g;
 /** `C:` / `c:` at the very start of a component — a drive-letter prefix. */
 const DRIVE_PREFIX = /^([A-Za-z]):/;
 
+/**
+ * Trailing dots and spaces — the characters Win32 silently trims off the end
+ * of every path component.
+ *
+ * S1, and it is the SAME finding as the zip-slip above wearing a different
+ * spelling. Folding a component that *equals* `..` is not enough, because
+ * `CreateFileW` normalises `.. ` and `...` to `..` before the filesystem ever
+ * sees them. A POSIX source may hold a real directory called `.. ` (verified:
+ * `mkdir '.. '` works, and zip, tar.gz and 7z all carried the name through),
+ * so `Fotos/.. /.. /evil2.exe` reduces on a Windows extractor to
+ * `Fotos\..\..\evil2.exe` — one level ABOVE the extraction directory, exactly
+ * the harm this module exists to prevent.
+ *
+ * The same trim is why `report.pdf.` and `report.pdf` are ONE file on a
+ * Windows restore target while being two distinct strings here: the L7
+ * de-duplicator compares strings, so without this the second one would
+ * silently overwrite the first on extraction. Stripping before the comparison
+ * makes both map to `report.pdf`, which the de-duplicator then suffixes.
+ *
+ * Stripping renames a legitimate POSIX file called `notiz ` — deliberately,
+ * and announced through `onEntryRenamed` like every other rewrite: the name
+ * this module promises is a name that can exist on the restore target, and
+ * `notiz ` cannot.
+ */
+const TRAILING_DOTS_AND_SPACES = /[. ]+$/;
+
 /** Why an entry name is not simply its on-disk relative path. */
 export type EntryRewriteReason = 'unsafe-characters' | 'duplicate';
 
@@ -75,7 +101,8 @@ export interface PlannedEntry {
  * Make one path component safe to use as a single name inside an archive.
  *
  * Never returns an empty string, and never returns something an extractor
- * could read as a directory separator or as a traversal step.
+ * could read as a directory separator or as a traversal step — including
+ * after Win32 has trimmed the trailing dots and spaces off it (S1).
  */
 export function sanitiseComponent(component: string): string {
   let safe = component.replace(UNSAFE_IN_COMPONENT, '_');
@@ -84,12 +111,20 @@ export function sanitiseComponent(component: string): string {
   // leading `<letter>:` form is touched — a `:` anywhere else in a POSIX
   // filename is ordinary and stays put.
   safe = safe.replace(DRIVE_PREFIX, '$1_');
-  // `.` and `..` as WHOLE components are the classic traversal steps. They
-  // contain no unsafe character, so the replacement above cannot reach them.
-  if (safe === '.') return '_';
-  if (safe === '..') return '__';
-  if (safe === '') return '_';
-  return safe;
+  // S1. Trailing dots and spaces go FIRST, before the traversal comparison
+  // below: Win32 trims them, so `.. `, `...` and `. ` are all `..` or `.` by
+  // the time a Windows extractor writes them, and comparing the untrimmed
+  // string would wave every one of those spellings through.
+  const trimmed = safe.replace(TRAILING_DOTS_AND_SPACES, '');
+  // Nothing left means the component was ONLY dots and/or spaces — `.`, `..`,
+  // `...`, `.. `, `   `. All of those are traversal steps or unnameable on
+  // Windows, so each character becomes an underscore. Doing it per character
+  // rather than returning one fixed string keeps `.` → `_` and `..` → `__`
+  // (the shapes the pre-S1 code produced, and the ones the run log and the
+  // existing archives already show) and keeps distinct spellings distinct,
+  // so the de-duplicator is not handed avoidable collisions.
+  if (trimmed === '') return safe === '' ? '_' : '_'.repeat(safe.length);
+  return trimmed;
 }
 
 /**

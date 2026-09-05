@@ -23,8 +23,10 @@ import type { SevenZipGroup, SevenZipRunOptions } from './sevenzip.js';
 import {
   createBackup,
   groupFilesByRoot,
-  isInsideStagingTree,
+  isInsideOwnStagingTree,
+  isOwnStagingDir,
   relativeEntry,
+  STAGING_MARKER_NAME,
   sweepOrphanStagingDirs,
   sweepOrphanTempArtifacts,
   type BackupIoContext,
@@ -283,6 +285,104 @@ describe('zip-slip in produced archives (M2)', () => {
     expect(zipEntryNames(result.path).sort()).toEqual(['fotos/C_evil.exe', 'fotos/two_lines.txt']);
   });
 
+  // ── S1 ────────────────────────────────────────────────────────────────
+  // The SAME finding as the backslash above, in a different spelling. Win32
+  // trims trailing dots and spaces off every path component, so a real POSIX
+  // directory called `.. ` (or `...`) reduces to `..` the moment a Windows
+  // extractor writes it: `Fotos/.. /.. /evil2.exe` lands ONE LEVEL ABOVE the
+  // extraction directory. The pre-S1 guard compared against the literal `..`
+  // and let every one of those spellings straight through into the ZIP
+  // headers, the TAR name field and 7-Zip's own listing.
+  //
+  // These use the real directory names on disk and read the entry names back
+  // out of the produced archives — no mock stands between the fixture and the
+  // assertion.
+
+  /** `fotos/.. /.. /evil2.exe` and `fotos/.../evil3.exe`, really on disk. */
+  async function plantTrailingDotEscape(): Promise<string[]> {
+    const base = path.join(src, 'fotos');
+    const dotSpace = path.join(base, '.. ', '.. ');
+    const threeDots = path.join(base, '...');
+    await fsp.mkdir(dotSpace, { recursive: true });
+    await fsp.mkdir(threeDots, { recursive: true });
+    const a = path.join(dotSpace, 'evil2.exe');
+    const b = path.join(threeDots, 'evil3.exe');
+    await fsp.writeFile(a, 'payload');
+    await fsp.writeFile(b, 'payload');
+    return [a, b];
+  }
+
+  /** Every spelling Win32 folds back to `.` or `..`. */
+  function assertNoTraversalAfterWin32Trim(names: string[]): void {
+    for (const name of names) {
+      for (const component of name.split('/')) {
+        const trimmed = component.replace(/[. ]+$/, '');
+        expect(trimmed).not.toBe('.');
+        expect(trimmed).not.toBe('..');
+      }
+    }
+  }
+
+  itPosix('never lets `.. ` or `...` become a traversal step in a ZIP', async () => {
+    const files = await plantTrailingDotEscape();
+    const result = await createBackup(files, evilOptions({ packed: true, format: 'zip' }), ctx);
+    const names = zipEntryNames(result.path).sort();
+    expect(names).toEqual(['fotos/___/___/evil2.exe', 'fotos/___/evil3.exe']);
+    // The exact regression: these are the names the pre-S1 code produced.
+    expect(names).not.toContain('fotos/.. /.. /evil2.exe');
+    expect(names).not.toContain('fotos/.../evil3.exe');
+    assertNoTraversalAfterWin32Trim(names);
+  });
+
+  itPosix('never lets `.. ` or `...` become a traversal step in a tar.gz', async () => {
+    const files = await plantTrailingDotEscape();
+    const result = await createBackup(files, evilOptions({ packed: true, format: 'tar.gz' }), ctx);
+    const names = tarGzEntryNames(result.path).sort();
+    expect(names).toEqual(['fotos/___/___/evil2.exe', 'fotos/___/evil3.exe']);
+    assertNoTraversalAfterWin32Trim(names);
+  });
+
+  itPosix('never lets `.. ` or `...` become a traversal step in a 7z', async () => {
+    const { findSevenZip } = await import('./sevenzip.js');
+    if (!findSevenZip()) return;
+    const files = await plantTrailingDotEscape();
+    const result = await createBackup(files, evilOptions({ packed: true, format: '7z' }), ctx);
+    const names = (await sevenZipEntryNames(result.path)).sort();
+    // 7-Zip records the intermediate directories as entries of their own.
+    expect(names).toContain('fotos/___/___/evil2.exe');
+    expect(names).toContain('fotos/___/evil3.exe');
+    assertNoTraversalAfterWin32Trim(names);
+  });
+
+  itPosix('writes the folded `.. ` name into the run folder too', async () => {
+    const files = await plantTrailingDotEscape();
+    const result = await createBackup(files, evilOptions({ packed: false }), ctx);
+    const fotos = path.join(result.path, 'fotos');
+    expect(fs.readdirSync(fotos)).toEqual(['___']);
+    expect(fs.readdirSync(path.join(fotos, '___')).sort()).toEqual(['___', 'evil3.exe']);
+    expect(fs.readdirSync(path.join(fotos, '___', '___'))).toEqual(['evil2.exe']);
+  });
+
+  itPosix('keeps both `report.pdf.` and `report.pdf` in the archive', async () => {
+    // On a Windows restore target these are ONE name, so writing both
+    // verbatim loses one of them at extraction time — silently, inside an
+    // artifact the ledger calls complete.
+    const dir = path.join(src, 'fotos');
+    await fsp.mkdir(dir, { recursive: true });
+    const dotted = path.join(dir, 'report.pdf.');
+    const plain = path.join(dir, 'report.pdf');
+    await fsp.writeFile(dotted, 'eins');
+    await fsp.writeFile(plain, 'zwei');
+
+    const result = await createBackup(
+      [dotted, plain],
+      evilOptions({ packed: true, format: 'zip' }),
+      ctx,
+    );
+    const names = zipEntryNames(result.path).sort();
+    expect(names).toEqual(['fotos/report.pdf', 'fotos/report_2.pdf']);
+  });
+
   // ── L4 ────────────────────────────────────────────────────────────────
   // The 7-Zip list file is NEWLINE-DELIMITED, and POSIX filenames may
   // contain newlines. Such a name split one entry into two: the second was a
@@ -386,23 +486,68 @@ describe('artifact lifetime (L6)', () => {
 });
 
 // ---------------------------------------------------------------------------
-// L9 — hardlink staging trees left beside the user's SOURCE
+// L9 / S6 / S7 — hardlink staging trees inside the user's SOURCE
+// ---------------------------------------------------------------------------
+// L9 gave the trees a sweep. S6 is what that sweep, and the input-side skip
+// next to it, decided by FILENAME: a user's own hidden directory called
+// `.sv-stage-etwas` was silently left out of their backup AND, once a day
+// old, recursively deleted. Both halves now demand the owner marker this
+// module writes into its own trees. S7 is where those trees live: the anchor
+// was `dirname(<allowed root>)`, one level ABOVE the path policy, and the L9
+// sweep put an `fs.rm(…, { recursive: true })` on it.
 // ---------------------------------------------------------------------------
 
-describe('orphan staging trees (L9)', () => {
-  it('recognises a path inside a staging tree', () => {
-    expect(isInsideStagingTree(path.join(src, '.sv-stage-abc123', 'a', 'x.txt'))).toBe(true);
-    expect(isInsideStagingTree(path.join(src, 'a', 'x.txt'))).toBe(false);
+/** A staging tree exactly as `makeStagingDir` leaves it: marked. */
+async function makeMarkedStagingDir(full: string): Promise<string> {
+  await fsp.mkdir(full, { recursive: true });
+  await fsp.writeFile(
+    path.join(full, STAGING_MARKER_NAME),
+    JSON.stringify({ tool: 'SyncVault', purpose: 'backup-staging', version: 1 }),
+    'utf8',
+  );
+  return full;
+}
+
+async function ageTo(dir: string, when: number): Promise<void> {
+  const at = new Date(when);
+  await fsp.utimes(dir, at, at);
+}
+
+describe('orphan staging trees (L9/S6/S7)', () => {
+  it('recognises a path inside one of OUR staging trees by its marker', async () => {
+    const mine = await makeMarkedStagingDir(path.join(src, '.sv-stage-abc123'));
+    await fsp.mkdir(path.join(mine, 'a'), { recursive: true });
+    expect(await isInsideOwnStagingTree(path.join(mine, 'a', 'x.txt'))).toBe(true);
+    expect(await isInsideOwnStagingTree(path.join(src, 'a', 'x.txt'))).toBe(false);
     // Not a false positive on a name that merely starts similarly.
-    expect(isInsideStagingTree(path.join(src, '.sv-staged', 'x.txt'))).toBe(false);
+    expect(await isInsideOwnStagingTree(path.join(src, '.sv-staged', 'x.txt'))).toBe(false);
   });
 
-  it('never backs up a leftover staging tree', async () => {
-    // The scenario: a run was killed, its `.sv-stage-*` tree survived beside
+  it('does NOT claim a same-named directory that is not ours', async () => {
+    // S6: the whole point. The name is a name; the marker is the proof.
+    const theirs = path.join(src, '.sv-stage-fotos');
+    await fsp.mkdir(theirs, { recursive: true });
+    await fsp.writeFile(path.join(theirs, 'urlaub.jpg'), 'jpeg');
+    expect(await isOwnStagingDir(theirs)).toBe(false);
+    expect(await isInsideOwnStagingTree(path.join(theirs, 'urlaub.jpg'))).toBe(false);
+  });
+
+  it('rejects a marker file whose content is not ours', async () => {
+    const dir = path.join(src, '.sv-stage-fake');
+    await fsp.mkdir(dir, { recursive: true });
+    await fsp.writeFile(path.join(dir, STAGING_MARKER_NAME), 'nicht unser marker', 'utf8');
+    expect(await isOwnStagingDir(dir)).toBe(false);
+    await fsp.writeFile(path.join(dir, STAGING_MARKER_NAME), '{"tool":"etwas"}', 'utf8');
+    expect(await isOwnStagingDir(dir)).toBe(false);
+  });
+
+  it('never backs up a leftover staging tree of ours', async () => {
+    // The scenario: a run was killed, its `.sv-stage-*` tree survived inside
     // the source, and a PARENT of that source is also configured — so the
     // scan hands its contents to the next backup, which then archives a
     // second copy of part of itself.
-    const orphan = path.join(src, '.sv-stage-deadbeef', 'a');
+    const tree = await makeMarkedStagingDir(path.join(src, '.sv-stage-deadbeef'));
+    const orphan = path.join(tree, 'a');
     await fsp.mkdir(orphan, { recursive: true });
     await fsp.writeFile(path.join(orphan, 'one.txt'), 'one');
 
@@ -416,14 +561,34 @@ describe('orphan staging trees (L9)', () => {
     expect(names.sort()).toEqual(['src/a/sub/one.txt', 'src/b/two.txt']);
   });
 
-  it('sweeps a stale staging tree and leaves a fresh one alone', async () => {
-    const stale = path.join(src, '.sv-stage-alt');
-    const fresh = path.join(src, '.sv-stage-neu');
+  it('DOES back up a user folder that merely looks like a staging tree (S6)', async () => {
+    // Reverting the marker check makes this file vanish from the artifact —
+    // silently, because the skip is deliberately not reported. That is the
+    // exact misbehaviour this module's header forbids.
+    const theirs = path.join(src, '.sv-stage-fotos');
+    await fsp.mkdir(theirs, { recursive: true });
+    const kept = path.join(theirs, 'urlaub.jpg');
+    await fsp.writeFile(kept, 'jpeg');
+
+    const result = await createBackup(
+      [...inputs(), kept],
+      options({ packed: true, format: 'zip', sourceRoots: [src] }),
+      ctx,
+    );
+    expect(zipEntryNames(result.path).sort()).toEqual([
+      'src/.sv-stage-fotos/urlaub.jpg',
+      'src/a/sub/one.txt',
+      'src/b/two.txt',
+    ]);
+  });
+
+  it('sweeps a stale staging tree of ours and leaves a fresh one alone', async () => {
+    const stale = await makeMarkedStagingDir(path.join(src, '.sv-stage-alt'));
+    const fresh = await makeMarkedStagingDir(path.join(src, '.sv-stage-neu'));
     const notOurs = path.join(src, 'echter-ordner');
-    for (const d of [stale, fresh, notOurs]) await fsp.mkdir(d, { recursive: true });
+    await fsp.mkdir(notOurs, { recursive: true });
     const now = Date.now();
-    const twoDaysAgo = new Date(now - 2 * 24 * 60 * 60 * 1000);
-    await fsp.utimes(stale, twoDaysAgo, twoDaysAgo);
+    await ageTo(stale, now - 2 * 24 * 60 * 60 * 1000);
 
     await sweepOrphanStagingDirs([src], now);
 
@@ -434,20 +599,114 @@ describe('orphan staging trees (L9)', () => {
     expect(fs.existsSync(notOurs)).toBe(true);
   });
 
-  it('sweeps beside the sources as part of a real backup run', async () => {
+  it('never deletes an unmarked directory that has content (S6)', async () => {
+    // A user's hidden folder, two days old, named exactly like our trees.
+    // The pre-S6 sweep recursively deleted it.
+    const theirs = path.join(src, '.sv-stage-fotos');
+    await fsp.mkdir(theirs, { recursive: true });
+    const kept = path.join(theirs, 'urlaub.jpg');
+    await fsp.writeFile(kept, 'jpeg');
+    const now = Date.now();
+    await ageTo(theirs, now - 2 * 24 * 60 * 60 * 1000);
+
+    await sweepOrphanStagingDirs([src], now);
+
+    expect(fs.existsSync(theirs)).toBe(true);
+    expect(fs.readFileSync(kept, 'utf8')).toBe('jpeg');
+  });
+
+  it('still collects the empty shell of a run killed before the marker landed', async () => {
+    // The one tree of ours that can exist unmarked: `mkdtemp` succeeded and
+    // the process died before the marker write. It is necessarily EMPTY, and
+    // `rmdir` cannot take content with it — so orphans do not accumulate.
+    const shell = path.join(src, '.sv-stage-halbfertig');
+    await fsp.mkdir(shell, { recursive: true });
+    const now = Date.now();
+    await ageTo(shell, now - 2 * 24 * 60 * 60 * 1000);
+
+    await sweepOrphanStagingDirs([src], now);
+
+    expect(fs.existsSync(shell)).toBe(false);
+  });
+
+  it('does not follow a symlink named like a staging tree', async () => {
+    const victim = path.join(src, 'wichtig');
+    await fsp.mkdir(victim, { recursive: true });
+    await fsp.writeFile(path.join(victim, 'datei.txt'), 'inhalt');
+    const link = path.join(src, '.sv-stage-link');
+    await fsp.symlink(victim, link, 'dir');
+    const now = Date.now();
+    await fsp.lutimes(link, new Date(now - 2 * 86_400_000), new Date(now - 2 * 86_400_000));
+
+    await sweepOrphanStagingDirs([src], now);
+
+    expect(fs.existsSync(path.join(victim, 'datei.txt'))).toBe(true);
+  });
+
+  it('sweeps INSIDE the source roots as part of a real backup run (S7)', async () => {
     // Pins the CALL SITE, not just the helper: `sweepOrphanTempArtifacts`
     // only ever looked at the destination, so nothing collected this side.
-    // `makeStagingDir` anchors on `dirname(sourceRoot)`, so for roots
-    // `src/a` and `src/b` the trees land in `src` — and that is where the
-    // sweep has to look.
-    const stale = path.join(src, '.sv-stage-alt');
-    await fsp.mkdir(stale, { recursive: true });
-    const old = new Date(AT.getTime() - 2 * 24 * 60 * 60 * 1000);
-    await fsp.utimes(stale, old, old);
+    // S7: the anchor is now the validated source ROOT, not `dirname(root)`,
+    // so both the creation and this recursive delete stay inside the path
+    // policy's allowlist.
+    const stale = await makeMarkedStagingDir(path.join(src, 'a', '.sv-stage-alt'));
+    await ageTo(stale, AT.getTime() - 2 * 24 * 60 * 60 * 1000);
+    // One level ABOVE the roots — where the sweep used to reach, and must not.
+    const abovePolicy = await makeMarkedStagingDir(path.join(src, '.sv-stage-daneben'));
+    await ageTo(abovePolicy, AT.getTime() - 2 * 24 * 60 * 60 * 1000);
 
     await createBackup(inputs(), options({ packed: true, format: 'zip' }), ctx);
 
     expect(fs.existsSync(stale)).toBe(false);
+    expect(fs.existsSync(abovePolicy)).toBe(true);
+  });
+
+  it('builds its staging tree inside the source root and marks it (S6/S7)', async () => {
+    // The group name (`_unzugeordnet`) differs from the folder on disk, so
+    // `planGroupForSevenZip` takes the staging branch. The tree is caught
+    // while 7-Zip is running.
+    const { findSevenZip } = await import('./sevenzip.js');
+    if (!findSevenZip()) return;
+
+    const seen: Array<{ cwd: string; marked: boolean }> = [];
+    hooks.beforeAppend = (_archive, group) =>
+      seen.push({
+        cwd: group.cwd,
+        // The marker is on disk BEFORE the first file is linked in, which is
+        // what makes "content but no marker" a state we never produce.
+        marked: fs.existsSync(path.join(group.cwd, STAGING_MARKER_NAME)),
+      });
+
+    const stray = path.join(src, 'b', 'two.txt');
+    await createBackup([stray], options({ packed: true, format: '7z', sourceRoots: [] }), ctx);
+
+    expect(seen).toHaveLength(1);
+    const staging = seen[0];
+    expect(staging?.marked).toBe(true);
+    expect(path.basename(staging?.cwd ?? '').startsWith('.sv-stage-')).toBe(true);
+    // The unassigned bucket anchors on the directory holding its first file —
+    // itself a validated path — never on `dirname` of anything.
+    expect(path.dirname(staging?.cwd ?? '')).toBe(path.join(src, 'b'));
+  });
+
+  it('anchors a named group’s staging tree in the ROOT, not above it (S7)', async () => {
+    const { findSevenZip } = await import('./sevenzip.js');
+    if (!findSevenZip()) return;
+
+    // A file whose safe entry name differs from its on-disk name forces the
+    // staging branch for a NAMED group.
+    const root = path.join(src, 'a');
+    const odd = path.join(root, 'zwei\nzeilen.txt');
+    await fsp.writeFile(odd, 'inhalt');
+
+    const seen: string[] = [];
+    hooks.beforeAppend = (_archive, group) => seen.push(group.cwd);
+    await createBackup([odd], options({ packed: true, format: '7z', sourceRoots: [root] }), ctx);
+
+    expect(seen).toHaveLength(1);
+    // Inside the allowlisted root. `dirname(root)` — the pre-S7 anchor, and
+    // the path the sweep then recursively deleted from — is not used.
+    expect(path.dirname(seen[0] ?? '')).toBe(root);
   });
 });
 

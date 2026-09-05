@@ -152,13 +152,28 @@ function bundledDirCandidates(env: NodeJS.ProcessEnv): string[] {
   return dirs;
 }
 
+/**
+ * The 7-Zip binary inside ONE directory, or null when it holds none.
+ *
+ * Exported because `syncvault service install` has to answer a question this
+ * module otherwise answers only for itself: WHICH directory to hand the
+ * registered service as `SYNCVAULT_RESOURCES_DIR` (M1/S5). The installer
+ * probes its candidates with the same binary names the service will look for,
+ * so the two cannot disagree about what "the resources directory" is.
+ */
+export function findSevenZipInDir(dir: string): string | null {
+  for (const name of BINARY_NAMES) {
+    const candidate = path.join(dir, name);
+    if (isExecutableFile(candidate)) return candidate;
+  }
+  return null;
+}
+
 /** The 7-Zip binary shipped inside the installer, or null when absent. */
 export function findBundledSevenZip(env: NodeJS.ProcessEnv = process.env): string | null {
   for (const dir of bundledDirCandidates(env)) {
-    for (const name of BINARY_NAMES) {
-      const candidate = path.join(dir, name);
-      if (isExecutableFile(candidate)) return candidate;
-    }
+    const found = findSevenZipInDir(dir);
+    if (found) return found;
   }
   return null;
 }

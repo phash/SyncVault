@@ -96,23 +96,110 @@ export interface BackupSourceGroup {
 const UNASSIGNED_GROUP = '_unzugeordnet';
 
 /**
- * Prefix of the hardlink staging trees `planGroupForSevenZip` builds NEXT TO
- * THE USER'S SOURCE (so the links stay on one filesystem).
+ * Prefix of the hardlink staging trees `planGroupForSevenZip` builds INSIDE
+ * THE USER'S SOURCE ROOT (so the links stay on one filesystem).
  *
  * L9: they are removed in a `finally`, which a `taskkill`, a crash or a power
  * cut does not run — and `sweepOrphanTempArtifacts` only ever looks at the
  * DESTINATION. An orphan therefore sits inside a folder the user backs up,
  * and the next run happily archives it: the backup then contains a second,
  * hardlinked copy of part of itself, growing every night.
+ *
+ * S7: the anchor used to be `dirname(sourceRoot)` — one level ABOVE the
+ * allowlisted root. Creating a temp directory there was tolerable; the
+ * recursive DELETE the L9 sweep added was not, because CLAUDE.md's audit A-1
+ * rule puts every filesystem operation on a derived path inside the
+ * `FilePathPolicy` boundary, and a `fs.rm(…, { recursive: true })` on a path
+ * derived from `dirname(<allowed root>)` is outside it by construction. The
+ * anchor is now the validated root itself, so creation and sweeping both
+ * happen at a path the policy already approved, and the sweep looks exactly
+ * where the creation puts things.
  */
 const STAGING_PREFIX = '.sv-stage-';
 
-/** True when `file` sits inside one of our own staging trees. */
-export function isInsideStagingTree(file: string): boolean {
-  return path
-    .resolve(file)
-    .split(path.sep)
-    .some((segment) => segment.startsWith(STAGING_PREFIX));
+/**
+ * Name of the owner marker written at the top of every staging tree we build.
+ *
+ * S6: the prefix alone is a NAME, and this module resolved two destructive
+ * decisions by name — which inputs to silently omit from a backup, and which
+ * directories to recursively delete. A user's own hidden folder called
+ * `.sv-stage-fotos` was therefore both left out of their backup and, once a
+ * day old, deleted. The module header forbids exactly that ("a backup that
+ * quietly omits a selected file is the silent misbehaviour we do not ship"),
+ * and the destination-side sweep already had the right idea.
+ *
+ * The marker is written FIRST, before a single hardlink, so a tree that has
+ * content but no marker was never ours.
+ */
+export const STAGING_MARKER_NAME = '.syncvault-staging.json';
+
+/** What the marker file contains. Read back and checked, not just stat-ed. */
+interface StagingMarker {
+  tool: 'SyncVault';
+  purpose: 'backup-staging';
+  version: 1;
+  pid: number;
+  createdAt: string;
+}
+
+/** Write the owner marker into a freshly created staging tree. */
+async function writeStagingMarker(dir: string): Promise<void> {
+  const marker: StagingMarker = {
+    tool: 'SyncVault',
+    purpose: 'backup-staging',
+    version: 1,
+    pid: process.pid,
+    createdAt: new Date().toISOString(),
+  };
+  await fsp.writeFile(path.join(dir, STAGING_MARKER_NAME), JSON.stringify(marker), 'utf8');
+}
+
+/**
+ * True only when `dir` carries a marker this tool wrote.
+ *
+ * The CONTENT is checked, not just the filename: "prove it is ours" is the
+ * whole point, and a stray file of that name proves nothing.
+ */
+export async function isOwnStagingDir(dir: string): Promise<boolean> {
+  try {
+    const raw = await fsp.readFile(path.join(dir, STAGING_MARKER_NAME), 'utf8');
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null) return false;
+    const record: Record<string, unknown> = { ...parsed };
+    return record['tool'] === 'SyncVault' && record['purpose'] === 'backup-staging';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True when `file` sits inside one of OUR staging trees.
+ *
+ * S6, input half. This used to answer "does any segment start with
+ * `.sv-stage-`", which omitted a user's own hidden directory of that name
+ * from their backup — silently, because the skip is deliberately not
+ * reported. Now every candidate ancestor has to produce the marker.
+ *
+ * @param cache Optional memo, one entry per candidate directory. A backup
+ *              asks this once per input file, and a source tree has far fewer
+ *              directories than files.
+ */
+export async function isInsideOwnStagingTree(
+  file: string,
+  cache?: Map<string, boolean>,
+): Promise<boolean> {
+  let dir = path.dirname(path.resolve(file));
+  for (;;) {
+    if (path.basename(dir).startsWith(STAGING_PREFIX)) {
+      const cached = cache?.get(dir);
+      const own = cached ?? (await isOwnStagingDir(dir));
+      cache?.set(dir, own);
+      if (own) return true;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
 }
 
 /**
@@ -123,6 +210,21 @@ export function isInsideStagingTree(file: string): boolean {
  * run that is not coming back. Without the age bound this could delete a
  * CONCURRENT run's staging tree — two different workflows may share a source
  * root, and `SyncEngineService` only serialises runs of the same workflow.
+ *
+ * S6, delete half. A recursive delete decided by filename is not something a
+ * backup tool gets to do inside a folder the user asked it to protect, so a
+ * directory only goes if it carries our marker.
+ *
+ * THE TENSION, and how it is resolved. "Delete only what is marked" leaves
+ * real orphans behind forever if any of ours can exist unmarked. Exactly one
+ * can: a crash in the microseconds between `mkdtemp` and the marker write.
+ * Such a tree is necessarily EMPTY — the marker goes in before the first
+ * hardlink — so an unmarked, stale, EMPTY `.sv-stage-*` directory is removed
+ * with `rmdir`, which cannot take content with it. An unmarked one that HAS
+ * content is left alone and is not ours: no released version of SyncVault has
+ * ever written an unmarked staging tree, so there is no legacy orphan shape
+ * to collect, and the only thing that fits the description is a user's own
+ * directory.
  *
  * Failures are swallowed: a leftover directory costs disk, and failing a
  * backup over one would be the wrong trade.
@@ -143,9 +245,19 @@ export async function sweepOrphanStagingDirs(
       if (!entry.isDirectory() || !entry.name.startsWith(STAGING_PREFIX)) continue;
       const full = path.join(anchor, entry.name);
       try {
-        const stat = await fsp.stat(full);
+        // `lstat`, not `stat`: a symlink named `.sv-stage-x` pointing at a
+        // real directory must not be followed into a recursive delete.
+        const stat = await fsp.lstat(full);
+        if (!stat.isDirectory()) continue;
         if (now - stat.mtimeMs < maxAgeMs) continue;
-        await fsp.rm(full, { recursive: true, force: true });
+        if (await isOwnStagingDir(full)) {
+          await fsp.rm(full, { recursive: true, force: true });
+        } else {
+          // Unmarked: at most the empty shell of a run killed before the
+          // marker landed. `rmdir` refuses a non-empty directory, so this
+          // cannot reach anything the user put there.
+          await fsp.rmdir(full).catch(() => undefined);
+        }
       } catch {
         // Best effort — see above.
       }
@@ -441,15 +553,22 @@ async function collectReadableInputs(
   ctx: BackupIoContext,
 ): Promise<string[]> {
   const usable: string[] = [];
+  // S6: one marker read per candidate staging directory, not per file.
+  const stagingVerdicts = new Map<string, boolean>();
   for (const file of inputPaths) {
     throwIfAborted(ctx.signal);
     // L9: never back up our own leftovers. A killed run leaves a
-    // `.sv-stage-*` hardlink tree beside the user's SOURCE, and if a parent
+    // `.sv-stage-*` hardlink tree inside the user's SOURCE, and if a parent
     // of that source is also configured, the next run archives it — a second
     // copy of part of the backup, inside the backup, every night. Silently
     // skipped rather than reported: it is not the user's file and there is
     // nothing for them to act on.
-    if (isInsideStagingTree(file)) continue;
+    //
+    // S6: "ours" is proved by the owner marker, never by the name alone. A
+    // user's own hidden folder that happens to start with `.sv-stage-` is
+    // their data and belongs in the backup — silently omitting it is the
+    // failure mode this module's header forbids.
+    if (await isInsideOwnStagingTree(file, stagingVerdicts)) continue;
     try {
       const stat = await fsp.stat(file);
       if (!stat.isFile()) throw new BackupSourceNotAFileError(file);
@@ -485,14 +604,6 @@ export async function createBackup(
   const destDir = path.resolve(options.destDir);
   await fsp.mkdir(destDir, { recursive: true });
 
-  // L9: collect the orphans a killed earlier run left beside the sources,
-  // before this run's inputs are read. `sweepOrphanTempArtifacts` covers the
-  // destination; nothing covered this side.
-  await sweepOrphanStagingDirs(
-    options.sourceRoots.map((root) => path.dirname(path.resolve(root))),
-    options.now.getTime(),
-  );
-
   const files = await collectReadableInputs(inputPaths, ctx);
   if (files.length === 0) throw new BackupEmptyError(destDir);
 
@@ -509,6 +620,21 @@ export async function createBackup(
   });
 
   const groups = groupFilesByRoot(files, options.sourceRoots);
+
+  // L9: collect the orphans a killed earlier run left inside the sources.
+  // `sweepOrphanTempArtifacts` covers the destination; nothing covered this
+  // side.
+  //
+  // S7: the anchors are the ones this run's staging trees would use — the
+  // validated source roots, plus the unassigned bucket's own anchor — so the
+  // sweep can never look (and therefore never `rm -r`) somewhere staging is
+  // not created. It runs after grouping for that reason; the inputs are
+  // already protected from a leftover tree by `collectReadableInputs`.
+  await sweepOrphanStagingDirs(
+    [...options.sourceRoots, ...[...groups.values()].map(stagingAnchorFor)],
+    options.now.getTime(),
+  );
+
   // M2/L7: the entry names are decided ONCE, here, and every writer uses the
   // same answer. Deciding them per writer is how the ZIP path ended up
   // shipping a zip-slip name the 7-Zip path could not have produced, and how
@@ -661,6 +787,25 @@ async function writePackedArtifact(
   }
 }
 
+/**
+ * Where a group's hardlink staging tree is built.
+ *
+ * S7. For a named group this is the source ROOT — a path the caller already
+ * put through `resolveSafePath`, so both the `mkdtemp` and the sweep's
+ * recursive delete happen inside the allowlist. It used to be
+ * `dirname(root)`, one level above the policy boundary.
+ *
+ * The unassigned bucket has no root of its own; its files came from anywhere
+ * the selection reached, and every one of them was validated individually, so
+ * the directory holding the first of them is inside the allowlist too.
+ *
+ * `createBackup` sweeps exactly these anchors, so "where orphans are looked
+ * for" and "where they are created" cannot drift apart.
+ */
+function stagingAnchorFor(group: BackupSourceGroup): string {
+  return group.root !== '' ? group.root : path.dirname(group.files[0] ?? '.');
+}
+
 interface SevenZipGroupPlan {
   cwd: string;
   relativePaths: string[];
@@ -703,8 +848,7 @@ async function planGroupForSevenZip(
     };
   }
 
-  const anchor = group.root !== '' ? path.dirname(group.root) : path.dirname(group.files[0] ?? '.');
-  const stagingDir = await makeStagingDir(anchor);
+  const stagingDir = await makeStagingDir(stagingAnchorFor(group));
   // Built from what ACTUALLY landed, never from the input list. A path that is
   // in `relativePaths` but missing from the staging tree makes 7-Zip fail the
   // whole group, which would make the per-file tolerance below illusory.
@@ -796,16 +940,23 @@ async function moveIntoPlace(staged: string, target: string): Promise<void> {
 }
 
 /**
- * Staging tree next to the source, so hardlinks stay on the same filesystem.
- * A read-only source volume falls back to the OS temp dir, where the links
- * will degrade to copies.
+ * Staging tree inside the source root, so hardlinks stay on the same
+ * filesystem. A read-only source volume falls back to the OS temp dir, where
+ * the links will degrade to copies.
+ *
+ * S6: the owner marker is written before the caller links a single file into
+ * the tree, so "has content but no marker" is a state we never produce and
+ * the sweep can treat an unmarked tree as somebody else's.
  */
 async function makeStagingDir(anchor: string): Promise<string> {
+  let dir: string;
   try {
-    return await fsp.mkdtemp(path.join(anchor, STAGING_PREFIX));
+    dir = await fsp.mkdtemp(path.join(anchor, STAGING_PREFIX));
   } catch {
-    return await fsp.mkdtemp(path.join(os.tmpdir(), 'sv-stage-'));
+    dir = await fsp.mkdtemp(path.join(os.tmpdir(), STAGING_PREFIX));
   }
+  await writeStagingMarker(dir);
+  return dir;
 }
 
 /**

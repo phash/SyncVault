@@ -39,6 +39,40 @@ describe('sanitiseComponent', () => {
     expect(sanitiseComponent('')).toBe('_');
   });
 
+  // ── S1 ──────────────────────────────────────────────────────────────────
+  // Win32 trims trailing dots and spaces off every path component, so a
+  // component that merely *normalises* to `..` is the same traversal step as
+  // one that already equals it. Folding only the literal `..` let
+  // `Fotos/.. /.. /evil2.exe` through — one level above the extraction
+  // directory on any Windows extractor.
+  it('folds a component that only BECOMES `..` after Win32 normalisation', () => {
+    expect(sanitiseComponent('.. ')).toBe('___');
+    expect(sanitiseComponent('...')).toBe('___');
+    expect(sanitiseComponent('.. .')).toBe('____');
+    expect(sanitiseComponent('. ')).toBe('__');
+    expect(sanitiseComponent('   ')).toBe('___');
+    // Whatever the spelling, nothing that Win32 could read as `.` or `..`
+    // survives.
+    for (const spelling of ['..', '.. ', '...', '.', '. ', '..  ', '. . ']) {
+      const out = sanitiseComponent(spelling);
+      expect(out.replace(/[. ]+$/, '')).not.toBe('.');
+      expect(out.replace(/[. ]+$/, '')).not.toBe('..');
+      expect(out).not.toBe('');
+    }
+  });
+
+  it('strips a trailing dot so a Windows restore cannot collide silently', () => {
+    // `report.pdf.` and `report.pdf` are ONE file on NTFS. They are two
+    // distinct strings here, so the L7 de-duplicator could not see the
+    // collision until both map to the same name.
+    expect(sanitiseComponent('report.pdf.')).toBe('report.pdf');
+    expect(sanitiseComponent('notiz ')).toBe('notiz');
+    // A dot or space that is not TRAILING is ordinary and stays put.
+    expect(sanitiseComponent('a.b.c')).toBe('a.b.c');
+    expect(sanitiseComponent('mein bericht.pdf')).toBe('mein bericht.pdf');
+    expect(sanitiseComponent(' .hidden')).toBe(' .hidden');
+  });
+
   it('leaves an ordinary name untouched', () => {
     expect(sanitiseComponent('Rechnung 2026-03.pdf')).toBe('Rechnung 2026-03.pdf');
     expect(sanitiseComponent('what?*.txt')).toBe('what?*.txt');
@@ -96,5 +130,15 @@ describe('planEntryNames', () => {
   it('de-duplicates two names that only collide AFTER sanitising', () => {
     const planned = planEntryNames(['/x/a\\b.txt', '/y/a_b.txt'], rel);
     expect(planned.map((p) => p.entryName)).toEqual(['a_b.txt', 'a_b_2.txt']);
+  });
+
+  // S1: the collision the de-duplicator could not see, because the two names
+  // differ as strings and are the same file on the restore target.
+  it('de-duplicates `report.pdf.` against `report.pdf`', () => {
+    const planned = planEntryNames(['/x/report.pdf.', '/y/report.pdf'], rel);
+    expect(planned.map((p) => p.entryName)).toEqual(['report.pdf', 'report_2.pdf']);
+    // The first one WAS renamed, and the user is told so.
+    expect(planned[0]?.reason).toBe('unsafe-characters');
+    expect(planned[1]?.reason).toBe('duplicate');
   });
 });
