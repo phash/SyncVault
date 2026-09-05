@@ -9,7 +9,14 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { TriggerSchema, WorkflowStepSchema, VALID_WORKFLOW_STEP_TYPES } from '@syncvault/core';
 import type { Workflow } from '@syncvault/core';
-import { RATE_LIMIT_RUN_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
+import {
+  BACKUP_HISTORY_MAX_LIMIT,
+  BACKUP_HISTORY_STAT_CONCURRENCY,
+  RATE_LIMIT_BACKUP_HISTORY_MAX,
+  RATE_LIMIT_RUN_MAX,
+  RATE_LIMIT_WINDOW_MS,
+} from '../constants.js';
+import { mapWithConcurrency } from '../concurrency.js';
 import {
   parsePaginationQuery,
   INVALID_PAGINATION_MESSAGE,
@@ -129,29 +136,46 @@ export default function workflowRoutes(app: FastifyInstance): void {
   // thread for the full network-stat timeout, for every one of up to
   // `MAX_PAGE_LIMIT` rows, in sequence — an offline share would stall the
   // ENTIRE service (every route, every running job), not just this one
-  // request. `fs.promises.access`, resolved concurrently via `Promise.all`,
-  // matches the async pattern every other exists-check in this service
-  // already uses (`photo-routes.ts`, `run-routes.ts`) and never blocks the
-  // event loop.
-  app.get('/workflows/:id/backups', async (request: FastifyRequest, reply: FastifyReply) => {
-    const { id } = request.params as IdParams;
-    const page = parsePaginationQuery(request.query as PaginationQuery, 50);
-    if (!page.ok) {
-      return reply.status(400).send({ error: INVALID_PAGINATION_MESSAGE });
-    }
+  // request. `fs.promises.access` never blocks the event loop.
+  //
+  // M4: async was necessary but not sufficient. `fs.promises.access` runs on
+  // the LIBUV THREADPOOL — four threads by default, and nothing in this repo
+  // raises `UV_THREADPOOL_SIZE` — so `Promise.all(rows.map(…))` fired up to
+  // `MAX_PAGE_LIMIT` (200) concurrent stats, and against an offline share
+  // four of them are enough to stall every other async `fs`, `dns` and
+  // `crypto` operation in the process, a Sicherung mid-copy included. Three
+  // bounds now apply: a small fixed fan-out, a page ceiling well below 200,
+  // and a per-route rate limit (this route does filesystem work per row; the
+  // global 100/min allowed 20 000 queued stats a minute).
+  app.get(
+    '/workflows/:id/backups',
+    {
+      config: {
+        rateLimit: { max: RATE_LIMIT_BACKUP_HISTORY_MAX, timeWindow: RATE_LIMIT_WINDOW_MS },
+      },
+    },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const { id } = request.params as IdParams;
+      const page = parsePaginationQuery(request.query as PaginationQuery, BACKUP_HISTORY_MAX_LIMIT);
+      if (!page.ok) {
+        return reply.status(400).send({ error: INVALID_PAGINATION_MESSAGE });
+      }
+      // The shared clamp caps at `MAX_PAGE_LIMIT`; this route needs a much
+      // lower ceiling, and it has to apply to an explicit `?limit=200` and
+      // not only to the default.
+      const limit = Math.min(page.limit, BACKUP_HISTORY_MAX_LIMIT);
 
-    const rows = app.repos.backupArtifacts.listByWorkflow(id, page.limit, page.offset);
-    const data = await Promise.all(
-      rows.map(async (a) => {
+      const rows = app.repos.backupArtifacts.listByWorkflow(id, limit, page.offset);
+      const data = await mapWithConcurrency(rows, BACKUP_HISTORY_STAT_CONCURRENCY, async (a) => {
         const exists = await fs
           .access(a.path)
           .then(() => true)
           .catch(() => false);
         return { ...a, exists };
-      }),
-    );
-    return reply.send({ data });
-  });
+      });
+      return reply.send({ data });
+    },
+  );
 
   // ── PATCH /workflows/:id ────────────────────────────────────────────────
   app.patch('/workflows/:id', async (request: FastifyRequest, reply: FastifyReply) => {

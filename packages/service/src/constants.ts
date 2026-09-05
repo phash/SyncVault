@@ -43,6 +43,39 @@ export const RATE_LIMIT_PHOTO_EXECUTE_MAX = 10;
 /** config-backup POST /backup: triggers a DB hot-snapshot + fs writes. */
 export const RATE_LIMIT_BACKUP_MAX = 10;
 
+// ── M4: the backup-history route ──────────────────────────────────────────
+// `GET /workflows/:id/backups` resolves `exists` per row, and
+// `fs.promises.access` runs on the LIBUV THREADPOOL, which defaults to FOUR
+// threads. One `?limit=200` request used to fire 200 concurrent `access()`
+// calls; against an offline SMB share — the product's stated destination is a
+// NAS — each holds a pool thread for the full network-stat timeout, and four
+// of them stall every other async `fs`, `dns` and `crypto` operation in the
+// WHOLE process, a Sicherung mid-copy included. The global 100/min then
+// allowed up to 20 000 queued stats a minute.
+//
+// Three bounds, because no single one is sufficient: how many stats may be in
+// flight at once, how many rows one request may ask about, and how often the
+// route may be called at all.
+
+/**
+ * Concurrent `access()` calls in the backup-history route.
+ *
+ * Does NOT make the libuv pool bigger — it cannot — so an unreachable share
+ * can still occupy threads. What it removes is the unbounded fan-out: the
+ * request finishes in a bounded number of timeout waves instead of pinning
+ * every thread for as long as the page is large.
+ */
+export const BACKUP_HISTORY_STAT_CONCURRENCY = 4;
+
+/**
+ * Rows one backup-history request may ask about, well below `MAX_PAGE_LIMIT`.
+ * The route's own default was already 50; this makes it a ceiling too.
+ */
+export const BACKUP_HISTORY_MAX_LIMIT = 25;
+
+/** Per-route rate limit for backup history — it does filesystem work per row. */
+export const RATE_LIMIT_BACKUP_HISTORY_MAX = 30;
+
 // ── Pagination ──────────────────────────────────────────────────────────────
 /** Hard upper bound on any client-supplied page `limit` (clamp, not reject). */
 export const MAX_PAGE_LIMIT = 200;

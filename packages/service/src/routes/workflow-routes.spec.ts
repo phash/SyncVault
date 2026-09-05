@@ -20,7 +20,11 @@ import path from 'node:path';
 import os from 'node:os';
 import type { FastifyInstance } from 'fastify';
 import { createTestServer, createAuthTestServer } from '../test-helpers.js';
-import { MAX_PAGE_LIMIT } from '../constants.js';
+import {
+  BACKUP_HISTORY_MAX_LIMIT,
+  MAX_PAGE_LIMIT,
+  RATE_LIMIT_BACKUP_HISTORY_MAX,
+} from '../constants.js';
 
 function makeWorkflowPayload(overrides?: Record<string, unknown>): Record<string, unknown> {
   return {
@@ -527,15 +531,19 @@ describe('GET /workflows/:id/backups', () => {
     expect(byId).toEqual({ here: true, gone: false });
   });
 
-  it('clamps the limit to MAX_PAGE_LIMIT', async () => {
-    // Fix round 1 (CRITICAL): the previous version of this test inserted
-    // ZERO artifacts before asserting `data.length <= MAX_PAGE_LIMIT` — an
-    // assertion that holds whether or not the clamp exists at all (0 <= N is
-    // always true). It was a no-op regression guard. Insert MORE rows than
-    // the limit and assert the response is EXACTLY MAX_PAGE_LIMIT long, so
-    // deleting `Math.min(rawLimit, MAX_PAGE_LIMIT)` from `pagination.ts`
-    // actually fails this test.
-    const overflow = MAX_PAGE_LIMIT + 10;
+  // M4. Rewritten in place: the ceiling for THIS route is no longer
+  // `MAX_PAGE_LIMIT`. `fs.promises.access` runs on the four-thread libuv
+  // pool, so 200 rows per request was 200 concurrent stats, and against an
+  // offline share that stalls every other async operation in the process.
+  //
+  // Fix round 1 (CRITICAL), still true: an earlier version of this test
+  // inserted ZERO artifacts before asserting `data.length <= LIMIT` — an
+  // assertion that holds whether or not the clamp exists (0 <= N always). It
+  // inserts MORE rows than the limit and asserts an EXACT length, so removing
+  // either clamp fails it.
+  it('clamps the limit to BACKUP_HISTORY_MAX_LIMIT, well below MAX_PAGE_LIMIT', async () => {
+    expect(BACKUP_HISTORY_MAX_LIMIT).toBeLessThan(MAX_PAGE_LIMIT);
+    const overflow = BACKUP_HISTORY_MAX_LIMIT + 10;
     for (let i = 0; i < overflow; i++) {
       app.repos.backupArtifacts.insert({
         id: `overflow-${i}`,
@@ -557,7 +565,48 @@ describe('GET /workflows/:id/backups', () => {
     });
     expect(res.statusCode).toBe(200);
     const body = res.json<{ data: unknown[] }>();
-    expect(body.data.length).toBe(MAX_PAGE_LIMIT);
+    expect(body.data.length).toBe(BACKUP_HISTORY_MAX_LIMIT);
+  });
+
+  it('applies the ceiling to an explicit limit, not only to the default', async () => {
+    // `parsePaginationQuery`'s shared clamp stops at MAX_PAGE_LIMIT, so
+    // `?limit=200` used to be honoured verbatim. The route's own
+    // `Math.min(page.limit, BACKUP_HISTORY_MAX_LIMIT)` is what makes the
+    // ceiling real; deleting it makes this return 200 rows.
+    for (let i = 0; i < MAX_PAGE_LIMIT; i++) {
+      app.repos.backupArtifacts.insert({
+        id: `explicit-${i}`,
+        workflowId: 'wf1',
+        runId: 'r',
+        path: path.join(tmp, `explicit-${i}.7z`),
+        kind: 'archive',
+        namePrefix: 'sich_',
+        destDir: tmp,
+        size: 1,
+        createdAt: i,
+      });
+    }
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/workflows/wf1/backups?limit=${MAX_PAGE_LIMIT}`,
+      headers: authHeaders,
+    });
+    expect(res.json<{ data: unknown[] }>().data.length).toBe(BACKUP_HISTORY_MAX_LIMIT);
+  });
+
+  // M4: the run route was rate-limited and this one was not, so the global
+  // 100/min was the only bound on a route that does a filesystem stat per row.
+  it('rate-limits the history route below the global ceiling', async () => {
+    let lastStatus = 200;
+    for (let i = 0; i < RATE_LIMIT_BACKUP_HISTORY_MAX + 1; i++) {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/workflows/wf1/backups',
+        headers: authHeaders,
+      });
+      lastStatus = res.statusCode;
+    }
+    expect(lastStatus).toBe(429);
   });
 
   it('rejects a negative offset with 400', async () => {
