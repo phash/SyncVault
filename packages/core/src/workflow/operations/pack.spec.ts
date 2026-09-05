@@ -5,6 +5,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtemp, rm, writeFile, readFile, stat } from 'node:fs/promises';
 import fs, { existsSync } from 'node:fs';
+import fspNs from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import zlib from 'node:zlib';
@@ -143,6 +144,83 @@ describe('packFiles', () => {
       await expect(
         packFiles([big], { format: 'zip', outputName: 'hugezip', destDir: dest }),
       ).rejects.toThrow(/4 ?GiB|too large|Zip64|exceed/i);
+    });
+  });
+
+  // ── Total-size ZIP guard (memory, not format) ────────────────────────────
+  describe('total-size ZIP guard', () => {
+    /** Sparse files: `truncate` reserves the size without writing the bytes. */
+    async function sparse(name: string, size: number): Promise<string> {
+      const p = join(dir, name);
+      const handle = await fspNs.open(p, 'w');
+      try {
+        await handle.truncate(size);
+      } finally {
+        await handle.close();
+      }
+      return p;
+    }
+
+    it('refuses a >1 GiB total BEFORE reading a single byte, and names 7z as the way out', async () => {
+      // THE REGRESSION THIS PINS. `createZipFromEntries` read every entry into
+      // a Buffer, kept them all and concatenated the lot; the 4 GiB guard only
+      // ran inside `buildZip`, i.e. after every byte was already resident. A
+      // 3 GB folder therefore took the service process down with an OOM.
+      //
+      // Reverting the fix makes `readFile` run and this assertion fail — and
+      // on a real (non-sparse) 3 GB folder, take the process with it.
+      const MIB = 1024 * 1024;
+      const files = [
+        await sparse('chunk-a.bin', 400 * MIB),
+        await sparse('chunk-b.bin', 400 * MIB),
+        await sparse('chunk-c.bin', 400 * MIB),
+      ];
+      if ((await stat(files[0]!)).size < 400 * MIB) return; // FS refused sparseness.
+
+      const readSpy = vi.spyOn(fspNs, 'readFile');
+
+      await expect(
+        packEntries(
+          files.map((f, i) => ({ absolutePath: f, entryName: `d/chunk-${i}.bin` })),
+          { format: 'zip', outputName: 'toobig', destDir: dest },
+        ),
+      ).rejects.toMatchObject({ code: 'PACK_TOO_LARGE' });
+
+      // The whole point: the guard runs on stat sizes, not on loaded bytes.
+      expect(readSpy).not.toHaveBeenCalled();
+      // Nothing half-written left behind either.
+      expect(existsSync(join(dest, 'toobig.zip'))).toBe(false);
+    });
+
+    it('states the actual total, the limit and the remedy in the message', async () => {
+      const MIB = 1024 * 1024;
+      const files = [await sparse('m-a.bin', 700 * MIB), await sparse('m-b.bin', 500 * MIB)];
+      if ((await stat(files[0]!)).size < 700 * MIB) return;
+
+      await expect(
+        packEntries(
+          files.map((f, i) => ({ absolutePath: f, entryName: `d/m-${i}.bin` })),
+          { format: 'zip', outputName: 'toobig2', destDir: dest },
+        ),
+        // 1200 MiB = 1.2 GB in the message's own units; the limit is 1.0 GB;
+        // and "7z" is the instruction, not just a complaint.
+      ).rejects.toThrow(/1\.2 GB.*1\.0 GB.*7z/s);
+    });
+
+    it('packs a total UNDER the limit normally', async () => {
+      // The guard must not become a reason ordinary backups stop working.
+      const a = join(dir, 'small-a.txt');
+      const b = join(dir, 'small-b.txt');
+      await writeFile(a, 'aaa');
+      await writeFile(b, 'bbb');
+      const out = await packEntries(
+        [
+          { absolutePath: a, entryName: 'x/a.txt' },
+          { absolutePath: b, entryName: 'x/b.txt' },
+        ],
+        { format: 'zip', outputName: 'fine', destDir: dest },
+      );
+      expect(await readZipEntryNames(out)).toEqual(['x/a.txt', 'x/b.txt']);
     });
   });
 

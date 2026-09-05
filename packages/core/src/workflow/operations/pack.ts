@@ -40,6 +40,28 @@ const TAR_MAX_FILE_SIZE = 8 * 1024 * 1024 * 1024 - 1; // 0o77777777777
 const ZIP_UINT32_MAX = 0xffffffff; // 4 GiB − 1
 
 /**
+ * The largest TOTAL payload this ZIP writer will accept, in bytes.
+ *
+ * This writer is not a stream: `createZipFromEntries` reads every entry into a
+ * Buffer, keeps them all, and `buildZip` then concatenates the lot — so peak
+ * memory is roughly twice the total payload. Picking "ZIP (.zip)" for a 3 GB
+ * folder used to take the service process down with an out-of-memory abort,
+ * and the 4 GiB format guard below could not help: it runs INSIDE `buildZip`,
+ * after every byte is already resident.
+ *
+ * 1 GiB is deliberately far below the point where the process dies (~2 GiB
+ * payload ≈ 4 GiB resident, plus Node's own 4 GiB single-Buffer ceiling). It
+ * is a limit the user is TOLD about — the format picker states it — so the
+ * choice is informed rather than a trap, and 7-Zip has no such limit because
+ * it streams through an external binary.
+ *
+ * Rewriting this writer to stream is the real fix and is deliberately NOT done
+ * here: it is a separate piece of work, and a wrong streaming ZIP writer emits
+ * archives that only fail on extraction.
+ */
+const ZIP_TOTAL_SIZE_LIMIT = 1024 * 1024 * 1024; // 1 GiB
+
+/**
  * Thrown when a file or archive exceeds the numeric limits of the chosen
  * archive format. A backup tool must never emit a silently-corrupt archive.
  */
@@ -279,6 +301,21 @@ function padOctal(value: number, length: number): string {
   return value.toString(8).padStart(length, '0');
 }
 
+/**
+ * Bytes as a short human string for an ERROR MESSAGE only.
+ *
+ * Not the renderer's `formatBytes`: this module is core and must not reach
+ * into the app package, and the message needs a stable, locale-independent
+ * form so it reads the same in a log file as on screen.
+ */
+function formatBytesForMessage(bytes: number): string {
+  const gib = 1024 * 1024 * 1024;
+  const mib = 1024 * 1024;
+  if (bytes >= gib) return `${(bytes / gib).toFixed(1)} GB`;
+  if (bytes >= mib) return `${(bytes / mib).toFixed(1)} MB`;
+  return `${bytes} bytes`;
+}
+
 // ── Minimal ZIP writer ─────────────────────────────────────────────────────
 
 async function createZipFromEntries(
@@ -288,8 +325,12 @@ async function createZipFromEntries(
   onSkip?: PackOptions['onSkip'],
 ): Promise<string> {
   const archivePath = path.join(destDir, `${outputName}.zip`);
-  const entries: Array<{ name: string; data: Buffer; crc32: number; size: number }> = [];
 
+  // PASS 1 — stat only. Every size question is answered BEFORE a single byte
+  // is read, because this writer holds the whole archive in memory and a
+  // guard that fires after the read has already lost the argument.
+  const usable: Array<{ filePath: string; entryName: string; size: number }> = [];
+  let totalBytes = 0;
   for (const { absolutePath: filePath, entryName } of packEntryList) {
     let stat;
     try {
@@ -316,8 +357,28 @@ async function createZipFromEntries(
       );
     }
 
+    totalBytes += stat.size;
+    usable.push({ filePath, entryName, size: stat.size });
+  }
+
+  // The memory guard, before the first `readFile`. Named limits and an
+  // actionable instruction: the user picked a format, and the remedy is to
+  // pick a different one.
+  if (totalBytes > ZIP_TOTAL_SIZE_LIMIT) {
+    throw new PackTooLargeError(
+      `Cannot build ZIP archive: the selected files total ${formatBytesForMessage(totalBytes)}, ` +
+        `which is more than the ${formatBytesForMessage(ZIP_TOTAL_SIZE_LIMIT)} limit for the ZIP ` +
+        `format in SyncVault (a ZIP is assembled in memory). Choose the 7z format for this ` +
+        `backup — it has no such limit — or back up less at a time.`,
+      { totalBytes, limit: ZIP_TOTAL_SIZE_LIMIT, entryCount: usable.length },
+    );
+  }
+
+  // PASS 2 — now read.
+  const entries: Array<{ name: string; data: Buffer; crc32: number; size: number }> = [];
+  for (const { filePath, entryName, size } of usable) {
     const data = await fsp.readFile(filePath);
-    entries.push({ name: entryName, data, crc32: crc32(data), size: stat.size });
+    entries.push({ name: entryName, data, crc32: crc32(data), size });
   }
 
   const zip = buildZip(entries);
