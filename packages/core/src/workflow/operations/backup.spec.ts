@@ -283,6 +283,38 @@ describe('zip-slip in produced archives (M2)', () => {
     expect(zipEntryNames(result.path).sort()).toEqual(['fotos/C_evil.exe', 'fotos/two_lines.txt']);
   });
 
+  // ── L4 ────────────────────────────────────────────────────────────────
+  // The 7-Zip list file is NEWLINE-DELIMITED, and POSIX filenames may
+  // contain newlines. Such a name split one entry into two: the second was a
+  // path 7-Zip could not find, which fails the WHOLE group with exit 1 — so
+  // ONE oddly-named file was a reliable denial of the entire backup. The
+  // group now goes through the hardlink staging tree under a sanitised name,
+  // so the list only ever holds paths the format can express.
+  itPosix('backs up a file whose name contains a newline (7z)', async () => {
+    const { findSevenZip } = await import('./sevenzip.js');
+    if (!findSevenZip()) return;
+
+    const dir = path.join(src, 'a');
+    const evil = path.join(dir, ['zwei', String.fromCharCode(10), 'zeilen.txt'].join(''));
+    await fsp.writeFile(evil, 'inhalt');
+
+    const result = await createBackup(
+      [path.join(dir, 'sub', 'one.txt'), evil],
+      options({ packed: true, format: '7z', sourceRoots: [dir] }),
+      ctx,
+    );
+
+    const names = await sevenZipEntryNames(result.path);
+    // Both files are in the archive — the odd name did not take the good one
+    // down with it — and the odd one is stored under a name the list file
+    // (and every extractor) can express.
+    expect(names).toContain('a/sub/one.txt');
+    expect(names).toContain('a/zwei_zeilen.txt');
+    for (const name of names) {
+      expect(name).not.toContain(String.fromCharCode(10));
+    }
+  });
+
   itPosix('folds a separator out of the GROUP name as well', async () => {
     const root = path.join(src, 'we\\ird');
     await fsp.mkdir(root, { recursive: true });
