@@ -92,41 +92,102 @@ function isExecutableFile(p: string): boolean {
 }
 
 /**
- * Locate the 7-Zip binary. Order: bundled resource → env override → PATH →
- * standard Windows install locations. Returns null when nothing is found.
+ * Directories that may hold the binary shipped INSIDE the signed installer.
+ *
+ * Three candidates, because the same code runs in two very different
+ * processes and only one of them is Electron:
+ *
+ *   1. `SYNCVAULT_RESOURCES_DIR` — the explicit answer. Anything that starts
+ *      SyncVault outside Electron (the Windows Service registered by
+ *      `syncvault service install`, a systemd unit, a container) can point
+ *      straight at the shipped copy. This is the mechanism to reach for; the
+ *      other two are what makes the common cases work without configuration.
+ *   2. `process.resourcesPath` — set by Electron, and ONLY by Electron.
+ *      `service-main.js` runs under plain `node`, where it is `undefined`.
+ *      That is the whole reason this function exists: resolution used to stop
+ *      here, so in Windows Service mode the pinned, digest-verified, signed
+ *      binary was unreachable and the search fell through to `PATH`.
+ *   3. `<dirname(process.execPath)>/resources` — the same directory
+ *      `resourcesPath` names in a packaged app, derived from the running
+ *      executable instead of from Electron's globals.
+ *
+ * `process.resourcesPath` is not on the Node typings, so it is read through a
+ * narrowed intersection rather than `any`.
+ */
+function bundledDirCandidates(env: NodeJS.ProcessEnv): string[] {
+  const dirs: string[] = [];
+  const explicit = env['SYNCVAULT_RESOURCES_DIR'];
+  if (explicit) dirs.push(explicit);
+  const resources = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  if (resources) dirs.push(resources);
+  if (process.execPath) dirs.push(path.join(path.dirname(process.execPath), 'resources'));
+  return dirs;
+}
+
+/** The 7-Zip binary shipped inside the installer, or null when absent. */
+export function findBundledSevenZip(env: NodeJS.ProcessEnv = process.env): string | null {
+  for (const dir of bundledDirCandidates(env)) {
+    for (const name of BINARY_NAMES) {
+      const candidate = path.join(dir, name);
+      if (isExecutableFile(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+/**
+ * Locate the 7-Zip binary. Returns null when nothing is found.
+ *
+ * Order: bundled resource -> `SYNCVAULT_SEVENZIP_PATH` -> (POSIX only) `PATH`
+ * -> the standard Windows install locations.
+ *
+ * WINDOWS DOES NOT SEARCH `PATH`, deliberately, and that line is a security
+ * boundary rather than a tidiness preference. SyncVault can run as a Windows
+ * Service, and `svc.install()` registers it as **LocalSystem**. A `PATH` scan
+ * in that process resolves against the MACHINE `PATH`, so any directory on it
+ * that a non-administrator can write to — not the default, but an ordinary
+ * outcome of a third-party SDK install — becomes a place to drop a `7za.exe`
+ * and get code execution as SYSTEM on the next 7z backup. It also quietly
+ * discards the entire supply-chain effort behind the bundled copy (pinned
+ * digest, three-way cross-verification, shipped inside the signed installer)
+ * in favour of whatever happened to be first on `PATH`.
+ *
+ * So on Windows a missing bundled binary is a `SevenZipNotFoundError`, not a
+ * reason to go looking. What remains are two absolute paths under
+ * `Program Files` (writable only by administrators) and an explicit machine
+ * environment variable — neither reachable by the attacker above.
+ *
+ * POSIX keeps the `PATH` scan: no binary is bundled for Linux/macOS at all
+ * (see `electron-builder.yml` — `extraResources` is scoped to `win:`), there
+ * is no LocalSystem-equivalent service deployment, and `p7zip-full` on `PATH`
+ * is the documented way to get 7z support there.
  *
  * Callers that want the real machine's binary must call this with NO argument
  * — `findSevenZip({})` hands it an empty environment, hence an empty PATH,
  * and reports "not installed" on every host.
  */
 export function findSevenZip(env: NodeJS.ProcessEnv = process.env): string | null {
-  // 1. Bundled via electron-builder extraResources (production).
-  // `resourcesPath` exists only under Electron, so it is not on the Node
-  // typings — read it through a narrowed intersection rather than `any`.
-  const resources = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
-  if (resources) {
-    for (const name of BINARY_NAMES) {
-      const candidate = path.join(resources, name);
-      if (isExecutableFile(candidate)) return candidate;
-    }
-  }
+  // 1. Bundled inside the installer (production, both runtimes).
+  const bundled = findBundledSevenZip(env);
+  if (bundled) return bundled;
 
   // 2. Explicit override (also how the specs point at a test binary).
   const override = env['SYNCVAULT_SEVENZIP_PATH'];
   if (override && isExecutableFile(override)) return override;
 
-  // 3. PATH (Linux / dev machines).
+  if (process.platform === 'win32') {
+    // 3. Standard Windows install locations. NO `PATH` scan — see above.
+    for (const candidate of WINDOWS_INSTALL_PATHS) {
+      if (isExecutableFile(candidate)) return candidate;
+    }
+    return null;
+  }
+
+  // 3. PATH (Linux / macOS / dev machines).
   const pathVar = env['PATH'] ?? '';
   for (const dir of pathVar.split(path.delimiter).filter(Boolean)) {
     for (const name of BINARY_NAMES) {
       const candidate = path.join(dir, name);
-      if (isExecutableFile(candidate)) return candidate;
-    }
-  }
-
-  // 4. Standard Windows install locations.
-  if (process.platform === 'win32') {
-    for (const candidate of WINDOWS_INSTALL_PATHS) {
       if (isExecutableFile(candidate)) return candidate;
     }
   }

@@ -12,7 +12,12 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { findSevenZip, appendGroupToArchive, SevenZipNotFoundError } from './sevenzip.js';
+import {
+  findSevenZip,
+  findBundledSevenZip,
+  appendGroupToArchive,
+  SevenZipNotFoundError,
+} from './sevenzip.js';
 
 let tmp: string;
 
@@ -51,6 +56,68 @@ describe('findSevenZip', () => {
     // and `toContain` rejects null outright.
     expect(found).not.toBe(bad);
     expect(found ?? '').not.toContain('absent');
+  });
+
+  // ── M1 ────────────────────────────────────────────────────────────────
+  // The bundled binary has to be reachable from a plain `node` process too.
+  // `process.resourcesPath` exists ONLY under Electron, so before this the
+  // Windows Service deployment could not see the signed, digest-pinned copy
+  // at all and resolution fell through to `PATH`.
+  it('finds the bundled binary through SYNCVAULT_RESOURCES_DIR (no Electron)', () => {
+    const resources = path.join(tmp, 'resources');
+    fs.mkdirSync(resources);
+    const bundled = path.join(resources, process.platform === 'win32' ? '7za.exe' : '7z');
+    fs.writeFileSync(bundled, '');
+    // No `resourcesPath` anywhere — exactly what `node service-main.js` sees.
+    expect(findBundledSevenZip({ SYNCVAULT_RESOURCES_DIR: resources })).toBe(bundled);
+    expect(findSevenZip({ SYNCVAULT_RESOURCES_DIR: resources })).toBe(bundled);
+  });
+
+  it('finds the bundled binary next to process.execPath', () => {
+    const home = path.join(tmp, 'app');
+    const resources = path.join(home, 'resources');
+    fs.mkdirSync(resources, { recursive: true });
+    const bundled = path.join(resources, process.platform === 'win32' ? '7za.exe' : '7z');
+    fs.writeFileSync(bundled, '');
+    vi.stubGlobal('process', {
+      ...process,
+      resourcesPath: undefined,
+      execPath: path.join(home, 'SyncVault'),
+    });
+    expect(findBundledSevenZip({})).toBe(bundled);
+  });
+
+  it('prefers the bundled copy over an explicit SYNCVAULT_SEVENZIP_PATH', () => {
+    const resources = path.join(tmp, 'resources');
+    fs.mkdirSync(resources);
+    const bundled = path.join(resources, process.platform === 'win32' ? '7za.exe' : '7z');
+    fs.writeFileSync(bundled, '');
+    const other = path.join(tmp, 'other7z');
+    fs.writeFileSync(other, '');
+    expect(
+      findSevenZip({ SYNCVAULT_RESOURCES_DIR: resources, SYNCVAULT_SEVENZIP_PATH: other }),
+    ).toBe(bundled);
+  });
+
+  // ── M1, the security half ─────────────────────────────────────────────
+  // The Windows Service runs as LocalSystem. A `PATH` scan there resolves
+  // against the MACHINE PATH, so a non-admin who can write to any directory
+  // on it plants a `7za.exe` and gets SYSTEM. Windows therefore refuses to
+  // look at PATH at all: no bundled binary means SevenZipNotFoundError.
+  it('never resolves a PATH-planted binary on Windows', () => {
+    const planted = path.join(tmp, 'evil');
+    fs.mkdirSync(planted);
+    // BINARY_NAMES is captured at module load, so on a POSIX host the planted
+    // name has to be a POSIX one. The branch under test is the PATH scan
+    // itself, and that is what the stubbed platform selects.
+    for (const name of ['7za.exe', '7z.exe', '7zz', '7z', '7za']) {
+      fs.writeFileSync(path.join(planted, name), '');
+    }
+    // Sanity: without the platform stub this PATH *is* searched and found.
+    expect(findSevenZip({ PATH: planted })).not.toBeNull();
+
+    vi.stubGlobal('process', { ...process, platform: 'win32', resourcesPath: undefined });
+    expect(findSevenZip({ PATH: planted })).toBeNull();
   });
 
   it('falls through to PATH when the override points at nothing', () => {

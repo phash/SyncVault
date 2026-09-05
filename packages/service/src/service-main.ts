@@ -25,6 +25,7 @@
 import path from 'node:path';
 import os from 'node:os';
 import { mkdirSync } from 'node:fs';
+import { findBundledSevenZip, findSevenZip } from '@syncvault/core';
 import { createServer } from './server.js';
 import { getFileLogger, initFileLogger } from './logger.js';
 import { SERVICE_BASE_URL, SERVICE_HOST, SERVICE_PORT } from './constants.js';
@@ -83,6 +84,25 @@ export async function main(): Promise<void> {
     dataDir,
     pid: process.pid,
   });
+
+  // M1. This process is NOT Electron, so `process.resourcesPath` is
+  // undefined and the bundled, digest-pinned 7-Zip is only reachable through
+  // `SYNCVAULT_RESOURCES_DIR` or a `resources` directory next to
+  // `process.execPath`. On Windows a missing bundled binary no longer falls
+  // through to a `PATH` scan (that scan ran as LocalSystem — see
+  // `findSevenZip`), so 7z backups simply fail until it is configured. Say so
+  // at startup rather than letting an operator discover it at 03:00 from a
+  // red nightly run.
+  const bundledSevenZip = findBundledSevenZip();
+  if (bundledSevenZip) {
+    log.info('7-Zip: using the bundled binary', { path: bundledSevenZip });
+  } else {
+    const fallback = findSevenZip();
+    log.warn('7-Zip: no bundled binary found for this process', {
+      hint: 'set SYNCVAULT_RESOURCES_DIR to the directory holding 7za.exe, or SYNCVAULT_SEVENZIP_PATH to the binary itself',
+      resolvedInstead: fallback ?? 'none — 7z backups will fail',
+    });
+  }
 
   const app = await createServer({
     dbPath,
