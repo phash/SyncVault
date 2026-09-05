@@ -90,7 +90,17 @@
       "allFilesUnreadable": "Sono stati trovati dei file, ma nessuno di essi è risultato leggibile: non è stato eseguito alcun backup. Controlla i permessi di accesso alla cartella di origine.",
       "sourceUnavailable": "La cartella di origine non è disponibile o non è leggibile — non è stato eseguito alcun backup. Verificare che l’unità sia collegata, che la cartella esista ancora e che i permessi siano corretti.",
       "incompleteSources": "Un passaggio che alimenta questo backup non è riuscito: non è stato scritto nulla. Un backup a cui manca un'intera origine non è un backup. Correggi il passaggio non riuscito e avvia di nuovo l'esecuzione.",
-      "ledgerWriteFailed": "Il backup è stato scritto ma non è stato possibile registrarlo nell'elenco dei backup. Non comparirà nella cronologia e la conservazione non può né conteggiarlo né rimuoverlo. Controlla lo spazio libero su disco e avvia di nuovo l'esecuzione."
+      "ledgerWriteFailed": "Il backup è stato scritto ma non è stato possibile registrarlo nell'elenco dei backup. Non comparirà nella cronologia e la conservazione non può né conteggiarlo né rimuoverlo. Controlla lo spazio libero su disco e avvia di nuovo l'esecuzione.",
+      "writeFailed": "Non è stato possibile scrivere un file nel backup: non è stato registrato nulla. Controlla lo spazio libero e i permessi di scrittura sulla cartella di destinazione, poi riavvia l’esecuzione.",
+      "targetExists": "Nella destinazione esiste già un elemento con questo nome. SyncVault non sovrascrive mai un backup esistente: controlla la cartella di destinazione e riavvia l’esecuzione.",
+      "nameExhausted": "Tutte le varianti di nome per questo schema sono già occupate nella destinazione. Rimuovi i backup vecchi oppure usa uno schema di nome che includa l’ora.",
+      "cancelled": "L’esecuzione è terminata prima che il backup fosse completo (annullata o limite di tempo raggiunto). Nessun backup è stato registrato.",
+      "sevenZipMissing": "7-Zip non è stato trovato. Installa 7-Zip oppure scegli il formato ZIP per questo backup.",
+      "sevenZipFailed": "7-Zip non è riuscito a completare l’archivio. Di solito manca spazio nella destinazione oppure un file di origine è bloccato.",
+      "tooLarge": "Il backup è troppo grande per questo formato di archivio. Scegli 7z oppure includi meno cartelle in questo backup.",
+      "configIncomplete": "A questo backup mancano la cartella di destinazione o lo schema di nome. Apri il job, compila entrambi e salva di nuovo.",
+      "partialLeftBehind": "Non è stato possibile rimuovere una cartella di backup incompleta, che si trova ancora nella cartella di destinazione. NON è un backup valido: eliminala manualmente.",
+      "pathNotAllowed": "Questa cartella è fuori dalle aree che SyncVault può utilizzare. Scegli un’altra cartella, ad esempio all’interno della cartella utente."
     },
     "formatZipLimitHint": "Lo ZIP viene creato interamente in memoria ed è limitato a 1,0 GB complessivi. Per backup più grandi scegliere 7z — non ha questo limite.",
     "backupFilterHint": "Un backup contiene sempre tutti i file — anche quelli nascosti — tranne quelli esclusi qui. Non c’è alcun comportamento di sovrascrittura da impostare: ogni backup scrive una nuova cartella o un nuovo archivio con la data."

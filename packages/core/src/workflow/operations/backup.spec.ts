@@ -76,6 +76,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   hooks.beforeAppend = null;
+  // BEFORE the cleanup below — two tests replace `fsp.rm` / `fsp.rename`.
+  vi.restoreAllMocks();
   await fsp.rm(tmp, { recursive: true, force: true });
 });
 
@@ -252,6 +254,67 @@ describe('createBackup — unpacked', () => {
     await expect(createBackup(inputs(), options(), vanishing)).rejects.toThrow();
     expect(sawFolder).toBe(true);
     expect(fs.existsSync(target)).toBe(false);
+  });
+
+  // ── W2-13: a cleanup that itself fails must not leave a fake backup ──────
+  //
+  // The run folder carries the artifact's REAL name and has no ledger row, so
+  // a leftover looks exactly like last night's backup while holding an
+  // arbitrary subset of the files — and nothing in the product will ever
+  // list, count or remove it. Invariant 1 in this module's header did not
+  // hold on that path.
+
+  /** A context that makes the copy fail on the first file. */
+  function vanishingCtx(): BackupIoContext {
+    return {
+      onFileError: () => false,
+      existsInLedger: () => false,
+      onFile: (_p, index) => {
+        if (index === 0) fs.rmSync(path.join(src, 'b', 'two.txt'));
+      },
+    };
+  }
+
+  it('parks the folder as .tmp when it cannot be removed, so it cannot pass for a backup', async () => {
+    const target = path.join(dest, 'meinesicherung_20260905');
+    // The folder is locked, so removing it fails under either name — which
+    // is why the rename is what saves this case.
+    const realRm = fsp.rm.bind(fsp);
+    vi.spyOn(fsp, 'rm').mockImplementation(async (p, opts) => {
+      if (String(p).startsWith(target)) {
+        throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
+      }
+      return realRm(p, opts);
+    });
+
+    await expect(createBackup(inputs(), options(), vanishingCtx())).rejects.toThrow();
+
+    // Nothing under the artifact's own name…
+    expect(fs.existsSync(target)).toBe(false);
+    // …and what is left is unmistakably staging, which the next run's
+    // `sweepOrphanTempArtifacts` collects.
+    expect(fs.readdirSync(dest)).toEqual(['meinesicherung_20260905.tmp']);
+  });
+
+  it('fails loudly and names the path when the partial folder cannot even be renamed', async () => {
+    const target = path.join(dest, 'meinesicherung_20260905');
+    vi.spyOn(fsp, 'rm').mockRejectedValue(
+      Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' }),
+    );
+    vi.spyOn(fsp, 'rename').mockRejectedValue(
+      Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' }),
+    );
+
+    // One run only: `vanishingCtx` deletes a source file, so a second call
+    // would fail in the pre-flight and never reach the cleanup.
+    const failure: unknown = await createBackup(inputs(), options(), vanishingCtx()).then(
+      () => null,
+      (err: unknown) => err,
+    );
+    expect(failure).toMatchObject({ code: 'BACKUP_PARTIAL_LEFT_BEHIND' });
+    // The user's only route to this folder is the message naming it.
+    expect(failure instanceof Error ? failure.message : '').toContain(target);
+    expect(failure instanceof Error ? failure.message : '').toContain('NOT a usable backup');
   });
 
   it('fails the run even when onFileError says "continue", and leaves no folder', async () => {

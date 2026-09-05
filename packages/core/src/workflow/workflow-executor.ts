@@ -454,6 +454,26 @@ export class WorkflowExecutor extends EventEmitter {
         await this.followEdges(step.id, true, workflow, results, outputs, runId, join, signal);
         return;
       } catch (err) {
+        // W2-8: ONE place where a failed step's error CODE reaches the live
+        // log, for every step type and every attempt.
+        //
+        // `StepLogEvent.code` is what `step-log-codes.ts` turns into a
+        // sentence in the user's own language — the message itself is
+        // deliberately English and diagnostic, because it is also what lands
+        // in `app-*.log`. Emitting per throw site meant only the four codes
+        // whose throw sites remembered to call `emitStepLog(..., code)` could
+        // ever be explained: a German user whose disk filled up got
+        // `Could not write "…" into the backup: ENOSPC…` and nothing else,
+        // for what is arguably the most important message in the feature.
+        //
+        // Here rather than in `runStep` so it also covers the throws that
+        // happen before a step's own try block (a bad name template, a
+        // destination outside the allowlist), and here rather than at the
+        // throw sites so a code can never be added to the map and quietly
+        // never fire.
+        if (err instanceof SyncVaultError) {
+          this.emitStepLog(runId, step.id, err.message, 'error', err.code);
+        }
         // A failure whose cause is the configuration or the machine is
         // identical on the next attempt — see NON_RETRYABLE_ERROR_CODES.
         const nonRetryable = isNonRetryableError(err);
@@ -717,14 +737,9 @@ export class WorkflowExecutor extends EventEmitter {
         // success. A nightly Sicherung stopped producing backups and said so
         // nowhere. Fixed HERE and not inside `scanDirectory`, which has other
         // callers whose contract genuinely is "best effort".
-        try {
-          await assertDirectoryListable(safeSourcePath);
-        } catch (err) {
-          if (err instanceof SyncVaultError) {
-            this.emitStepLog(runId, step.id, err.message, 'error', err.code);
-          }
-          throw err;
-        }
+        // The failure is announced with its code by `executeStep`'s single
+        // catch, so this only has to throw.
+        await assertDirectoryListable(safeSourcePath);
         const files = await scanDirectory(safeSourcePath);
         this.emitStepLog(runId, step.id, `Found ${files.length} file(s) in source`);
         return files;
@@ -845,7 +860,6 @@ export class WorkflowExecutor extends EventEmitter {
             'BACKUP_INCOMPLETE_SOURCES',
             { failedSteps: failedUpstream },
           );
-          this.emitStepLog(runId, step.id, incomplete.message, 'error', incomplete.code);
           throw incomplete;
         }
 
@@ -974,11 +988,8 @@ export class WorkflowExecutor extends EventEmitter {
                 { destDir: safeDest, failed: fileErrors.length },
               );
               // D18: the code carries the translated explanation to the live
-              // log, through the same channel the source failures above use.
-              // Before this the string existed in all five locales and was
-              // wired to nothing, so the raw English message was all the user
-              // ever saw.
-              this.emitStepLog(runId, step.id, unreadable.message, 'error', unreadable.code);
+              // log. Emitted by `executeStep`'s single catch, along with every
+              // other coded failure.
               throw unreadable;
             }
             this.emitStepLog(
@@ -1038,7 +1049,6 @@ export class WorkflowExecutor extends EventEmitter {
               'BACKUP_LEDGER_WRITE_FAILED',
               { path: result.path },
             );
-            this.emitStepLog(runId, step.id, ledgerFailed.message, 'error', ledgerFailed.code);
             throw ledgerFailed;
           }
         } else {

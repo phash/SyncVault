@@ -5,11 +5,16 @@
 // run folder, both carrying the source-folder level (`a/…`, `b/…`).
 //
 // Two invariants a backup tool cannot compromise on:
-//   1. A partial artifact never survives. Archives are built inside a
-//      `<target>.tmp` staging directory and moved into place only after the
-//      last group succeeded; a failed run folder is removed entirely. Nothing
-//      partial reaches the caller, so nothing partial can later count as one
-//      of the kept backups.
+//   1. A partial artifact never survives UNDER THE ARTIFACT'S OWN NAME.
+//      Archives are built inside a `<target>.tmp` staging directory and moved
+//      into place only after the last group succeeded; a failed run folder is
+//      removed entirely. Where the removal itself fails — a locked file, a
+//      share that dropped — the folder is renamed to `<target>.tmp` so it
+//      still cannot be mistaken for a finished backup and the next run's
+//      sweep collects it; only if THAT also fails does anything partial
+//      remain, and then the run fails with `BACKUP_PARTIAL_LEFT_BEHIND`
+//      naming the path. Nothing partial ever reaches the caller, so nothing
+//      partial can later count as one of the kept backups.
 //   2. Nothing is ever overwritten. The name counter from backup-name.ts
 //      resolves collisions with `_2`, `_3`, …
 //
@@ -139,6 +144,30 @@ export class BackupWriteFailedError extends SyncVaultError {
       { absolutePath, cause: String(cause) },
     );
     this.name = 'BackupWriteFailedError';
+  }
+}
+
+/**
+ * Thrown when a failed backup's half-written folder could neither be removed
+ * NOR renamed out of the way.
+ *
+ * A run folder carries the artifact's REAL name — nothing about it says
+ * "partial" the way a `.tmp` does. Left there it is a folder that looks like
+ * last night's backup, holds an arbitrary subset of the files, and has no
+ * ledger row, so the tool will never list it, count it or clean it up. The
+ * user is the only one who can, which is why this names the path and says
+ * plainly that it is not a backup.
+ */
+export class BackupPartialLeftBehindError extends SyncVaultError {
+  constructor(target: string, cause: unknown, removeError: unknown) {
+    super(
+      `The backup failed and its incomplete folder "${target}" could not be removed ` +
+        `(${String(removeError)}). It is NOT a usable backup and is not recorded anywhere — ` +
+        `delete it by hand. The failure that started this: ${String(cause)}`,
+      'BACKUP_PARTIAL_LEFT_BEHIND',
+      { target, cause: String(cause), removeError: String(removeError) },
+    );
+    this.name = 'BackupPartialLeftBehindError';
   }
 }
 
@@ -664,11 +693,40 @@ async function writeRunFolder(
   } catch (err) {
     // Unlike the packed path, a failing cleanup here is NOT swallowed. A
     // leftover run folder carries the artifact's real name — nothing about it
-    // says "partial" the way a `.tmp` does — so a removal that fails must be
-    // loud even at the cost of masking `err`, which the run reports as a
-    // failure either way.
-    await fsp.rm(target, { recursive: true, force: true });
+    // says "partial" the way a `.tmp` does — and it has no ledger row, so
+    // nothing in the product will ever list it, count it or remove it.
+    await discardFailedRunFolder(target, err);
     throw err;
+  }
+}
+
+/**
+ * Remove the half-written run folder at `target`, or at minimum stop it
+ * carrying the artifact's real name.
+ *
+ * Three outcomes, in descending order of goodness:
+ *   1. removed — the ordinary case;
+ *   2. renamed to `<target>.tmp` — the name no longer reads as a finished
+ *      backup, and `sweepOrphanTempArtifacts` collects it on the next run;
+ *   3. neither worked — throws `BackupPartialLeftBehindError`, which names
+ *      the path and says it is not a backup. Louder than the original error,
+ *      deliberately: the run has failed either way, and the thing the user
+ *      has to act on is the folder still sitting in their backup destination.
+ */
+async function discardFailedRunFolder(target: string, cause: unknown): Promise<void> {
+  try {
+    await fsp.rm(target, { recursive: true, force: true });
+    return;
+  } catch (removeError) {
+    try {
+      // `.tmp` is the suffix the sweep looks for, and the name still carries
+      // the job's prefix, so the sweep's scoping still applies.
+      await fsp.rename(target, `${target}.tmp`);
+    } catch {
+      throw new BackupPartialLeftBehindError(target, cause, removeError);
+    }
+    // Best effort: the rename already made it harmless.
+    await fsp.rm(`${target}.tmp`, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 

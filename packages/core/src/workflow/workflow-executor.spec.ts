@@ -952,6 +952,75 @@ describe('backup + retention steps (Sicherung)', () => {
     db.close();
   });
 
+  // ── W2-8: a failed step carries its error CODE to the live log ───────────
+  //
+  // The code is what the renderer turns into a sentence in the user's own
+  // language (`step-log-codes.ts`). Only four throw sites used to pass one, so
+  // every other failure — including `BACKUP_WRITE_FAILED`, the one a nightly
+  // backup hits when the destination drive fills up — reached a German user as
+  // raw English and nothing else.
+
+  it('emits the error code of a failed backup write', async () => {
+    // ENOSPC on the destination: the file passed the readability pre-flight
+    // and then could not be written.
+    vi.spyOn(fsp, 'copyFile').mockRejectedValue(
+      Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }),
+    );
+
+    const executor = new WorkflowExecutor();
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: srcA }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: { destDir: dest, nameTemplate: 'sich_%YYYY%MM%DD', packed: false, format: '7z' },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+    });
+    const result = await executor.execute(workflow, 'run-enospc');
+
+    expect(result.success).toBe(false);
+    const failure = logs.find((l) => l.code === 'BACKUP_WRITE_FAILED');
+    expect(failure?.level).toBe('error');
+    expect(failure?.message).toContain('ENOSPC');
+  });
+
+  it('emits the error code of a failure raised before the step does any work', async () => {
+    // `assertValidNameTemplate` throws ahead of the backup step's own try
+    // block — the class of failure the per-throw-site emits could not reach.
+    const executor = new WorkflowExecutor();
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: srcA }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: { destDir: dest, nameTemplate: 'sich:%YYYY', packed: false, format: '7z' },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+    });
+
+    const result = await executor.execute(workflow, 'run-badname');
+
+    expect(result.success).toBe(false);
+    expect(logs.some((l) => l.level === 'error' && l.code === 'INVALID_NAME_TEMPLATE')).toBe(true);
+  });
+
   // ── W2-11: the backup step is the only source of `step:progress` ─────────
   //
   // `step:progress` is declared on the executor's emitter, forwarded by the

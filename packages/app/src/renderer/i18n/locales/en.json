@@ -90,7 +90,17 @@
       "allFilesUnreadable": "Files were found, but none of them could be read — nothing was backed up. Please check the source folder's access permissions.",
       "sourceUnavailable": "The source folder is unavailable or cannot be read — nothing was backed up. Check that the drive is connected, the folder still exists and the access permissions are right.",
       "incompleteSources": "A step feeding this backup failed — nothing was written. A backup that is missing a whole source is not a backup. Fix the failing step and start the run again.",
-      "ledgerWriteFailed": "The backup was written but could not be recorded in the backup list. It will not appear in the history, and retention can neither count nor remove it. Check free disk space and start the run again."
+      "ledgerWriteFailed": "The backup was written but could not be recorded in the backup list. It will not appear in the history, and retention can neither count nor remove it. Check free disk space and start the run again.",
+      "writeFailed": "A file could not be written into the backup — nothing was recorded. Please check free space and write permissions on the destination folder, then start the run again.",
+      "targetExists": "Something with this name already exists at the destination. SyncVault never overwrites an existing backup — please check the destination folder and start the run again.",
+      "nameExhausted": "Every name variant for this name pattern is taken at the destination. Please remove old backups or use a name pattern that includes the time.",
+      "cancelled": "The run ended before the backup was finished (cancelled, or a time limit was reached). No backup was recorded.",
+      "sevenZipMissing": "7-Zip was not found. Please install 7-Zip, or choose the ZIP format for this backup.",
+      "sevenZipFailed": "7-Zip could not finish the archive. Usually the destination is out of space or a source file is locked.",
+      "tooLarge": "The backup is too large for this archive format. Please choose 7z, or put fewer folders into this backup.",
+      "configIncomplete": "This backup is missing its destination folder or its name pattern. Please open the job, fill in both and save again.",
+      "partialLeftBehind": "An incomplete backup folder could not be removed and is still in the destination folder. It is NOT a valid backup — please delete it by hand.",
+      "pathNotAllowed": "This folder is outside the areas SyncVault is allowed to use. Please choose a different folder, for example inside your user folder."
     },
     "formatZipLimitHint": "ZIP is assembled entirely in memory and is limited to 1.0 GB in total. Choose 7z for larger backups — it has no such limit.",
     "backupFilterHint": "A backup always contains every file — hidden ones included — except those excluded here. There is no overwrite behaviour to set: every backup writes a new, dated folder or archive."

@@ -13,8 +13,10 @@
 // diagnostic line — without threading an error code through the runs table,
 // the repository and the REST API, which is what the full fix would need.
 //
-// Adding a code here is only half the work: the executor must also pass it to
-// `emitStepLog(..., level, code)`, and the key must exist in all five locales.
+// Adding a code here is only half the work: the key must exist in all five
+// locales (LiveLog.spec.ts sweeps for that). The executor side needs nothing —
+// `executeStep`'s catch emits the code of EVERY `SyncVaultError` that fails a
+// step, so any code a step can throw is already carried here.
 // ---------------------------------------------------------------------------
 
 /**
@@ -39,6 +41,52 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   // different from every other failure here: the backup itself is fine, the
   // bookkeeping is not.
   BACKUP_LEDGER_WRITE_FAILED: 'simpleJob.error.ledgerWriteFailed',
+
+  // ── W2-8 ────────────────────────────────────────────────────────────────
+  // Everything below reached a German user in English until the executor
+  // started emitting every step failure's code from ONE place (see
+  // `executeStep`'s catch). Adding a code here is now half the work only in
+  // the sense that the string still has to exist in all five locales —
+  // LiveLog.spec.ts's locale sweep enforces that.
+
+  // Disk full, permissions on the destination, a share that dropped mid-copy.
+  // Arguably the most important string in the feature: it is the one a
+  // nightly backup hits first when the destination drive fills up.
+  BACKUP_WRITE_FAILED: 'simpleJob.error.writeFailed',
+  // Something took the artifact's name between choosing it and moving the
+  // finished backup into place.
+  BACKUP_TARGET_EXISTS: 'simpleJob.error.targetExists',
+  // All 999 `_2`, `_3`, … suffixes are taken in that folder.
+  BACKUP_NAME_EXHAUSTED: 'simpleJob.error.nameExhausted',
+  // Stopped before it finished. Both codes mean the same thing to the user —
+  // the diagnostic line above says whether it was a cancel or the time limit.
+  BACKUP_ABORTED: 'simpleJob.error.cancelled',
+  SEVENZIP_KILLED: 'simpleJob.error.cancelled',
+  // The 7-Zip binary is not on this machine. Actionable: install it, or pick
+  // ZIP, which needs nothing.
+  SEVENZIP_NOT_FOUND: 'simpleJob.error.sevenZipMissing',
+  SEVENZIP_FAILED: 'simpleJob.error.sevenZipFailed',
+  // The in-memory ZIP ceiling.
+  PACK_TOO_LARGE: 'simpleJob.error.tooLarge',
+  // Saved configuration problems. The last two reuse the strings the job
+  // form already shows for exactly the same mistakes.
+  BACKUP_CONFIG_INCOMPLETE: 'simpleJob.error.configIncomplete',
+  PACK_FORMAT_UNSUPPORTED: 'simpleJob.error.packFormat',
+  INVALID_NAME_TEMPLATE: 'simpleJob.error.nameTemplateInvalid',
+  // A partial run folder that could be neither removed nor renamed. The only
+  // one of these the user has to act on with a file manager.
+  BACKUP_PARTIAL_LEFT_BEHIND: 'simpleJob.error.partialLeftBehind',
+  // A path outside the policy allowlist reached a step.
+  PATH_NOT_ALLOWED: 'simpleJob.error.pathNotAllowed',
+
+  // DELIBERATELY ABSENT, because these can never reach a step log:
+  //   BACKUP_NO_FILES         — caught in the backup step and turned into a
+  //                             warning; it never fails the step.
+  //   BACKUP_SOURCE_NOT_A_FILE and PACK_ENTRY_SKIPPED — per-file findings
+  //                             handed to `onFileError`, which the executor
+  //                             answers "carry on" to unconditionally, so
+  //                             they are never thrown.
+  // A mapping that cannot fire is worse than none: it reads as coverage.
 };
 
 /** The locale key explaining `code`, or `null` when there is nothing to add. */
