@@ -608,6 +608,43 @@ describe('SyncEngineService', () => {
       await finished;
       expect(started).toEqual(['wait-1']);
     });
+
+    // ── W2-1: the registration must not leak on a synchronous throw ─────────
+    //
+    // `runWorkflow` registers the id and THEN does a better-sqlite3 read
+    // (`settings.get('file_path_allowed_roots')`), resolves the allowlist and
+    // constructs the executor — all synchronous, all able to throw. On any of
+    // them the id stayed in `runningJobs` forever, so every later cron tick
+    // hit the dedup guard, logged `job:skipped`, and that Sicherung never ran
+    // again until the service was restarted.
+    it('frees the workflow id when the run cannot even be started', async () => {
+      const workflow = slowWorkflow('Locked DB Workflow');
+      const skipped: unknown[] = [];
+      syncEngine.on('job:skipped', (e) => skipped.push(e));
+
+      // What SQLITE_BUSY / a closed or corrupt DB looks like from here.
+      const settingsGet = vi.spyOn(repos.settings, 'get').mockImplementation(() => {
+        throw new Error('database is locked');
+      });
+
+      await expect(syncEngine.runWorkflow(workflow.id)).rejects.toThrow('database is locked');
+      expect(syncEngine.getRunningJobs()).not.toContain(workflow.id);
+
+      settingsGet.mockRestore();
+
+      // The point of the fix: tonight's failure must not disable tomorrow's
+      // run. A leaked entry would make this a silent `job:skipped` with an
+      // empty run id instead.
+      const finished = new Promise<void>((resolve) => {
+        syncEngine.once('run:summary', () => resolve());
+      });
+      const runId = await syncEngine.runWorkflow(workflow.id);
+      expect(runId).toMatch(/^wf-run-/);
+      expect(skipped).toEqual([]);
+
+      syncEngine.cancelJob(workflow.id);
+      await finished;
+    });
   });
 
   describe('start/stop', () => {

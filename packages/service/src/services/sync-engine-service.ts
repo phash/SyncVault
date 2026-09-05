@@ -26,6 +26,7 @@ import type { SyncPlan } from '@syncvault/core';
 import type {
   Job,
   Run,
+  Workflow,
   SyncProgress,
   SyncResult,
   JobTriggerEvent,
@@ -127,6 +128,14 @@ export interface SyncEngineEvents {
   'run:summary': [RunSummaryEvent];
 }
 
+/** One entry in `runningJobs` — a legacy Job run or a workflow run. */
+interface RunningEntry {
+  kind: 'job' | 'workflow';
+  runId: string;
+  abortController: AbortController;
+  pauseController: PauseController;
+}
+
 // ---------------------------------------------------------------------------
 // SyncEngineService
 // ---------------------------------------------------------------------------
@@ -148,15 +157,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * every Sicherung, `stop()` left a running backup alive on shutdown, and the
    * whole AbortSignal path in `backup.ts` was unreachable in production.
    */
-  private runningJobs: Map<
-    string,
-    {
-      kind: 'job' | 'workflow';
-      runId: string;
-      abortController: AbortController;
-      pauseController: PauseController;
-    }
-  >;
+  private runningJobs: Map<string, RunningEntry>;
   private workflowCronTasks: Map<string, ScheduledTask[]>;
   private workflowWatchers: Map<string, FSWatcher[]>;
   private repos: Repositories;
@@ -507,12 +508,42 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // `writePackedArtifact` unconditionally removes that directory at start —
     // wiping the sibling run's half-written archive.
     const abortController = new AbortController();
-    this.runningJobs.set(workflowId, {
-      kind: 'workflow',
+    const entry = {
+      kind: 'workflow' as const,
       runId,
       abortController,
       pauseController: new PauseController(),
-    });
+    };
+    this.runningJobs.set(workflowId, entry);
+
+    // Everything from here to `executor.execute(...)` is synchronous, and all
+    // of it can throw: `settings.get` is a better-sqlite3 read that raises on
+    // SQLITE_BUSY / a closed or corrupt DB, `resolveAllowedRootsForSync`
+    // rejects a malformed allowlist, and the constructor plus the listener
+    // wiring are ordinary code. Without this guard the id stayed in the map
+    // FOREVER on any of them — every later cron tick hit the dedup check
+    // above, logged `job:skipped`, and that Sicherung never ran again until
+    // the service was restarted. A permanently disabled backup is a worse
+    // outage than the race the registration exists to prevent, so the
+    // registration is undone on the way out. Rejected rather than thrown so
+    // the cron / watcher callers' `.catch(...)` sees it — a synchronous throw
+    // out of this method would escape them entirely.
+    try {
+      return this.startWorkflowRun(workflow, entry);
+    } catch (err) {
+      this.runningJobs.delete(workflowId);
+      return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  /**
+   * The registered half of {@link runWorkflow}: builds the executor and hands
+   * the run off. Split out so every failure between the registration and the
+   * executor taking ownership lands in one `catch` that frees the id again.
+   */
+  private startWorkflowRun(workflow: Workflow, entry: RunningEntry): Promise<string> {
+    const workflowId = workflow.id;
+    const { runId, abortController } = entry;
     this.app.log.info({ workflowId, runId }, 'Starting workflow run');
 
     // SEC-C2: load the user-configured path allowlist from settings.
@@ -582,9 +613,18 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         this.app.log.error({ workflowId, runId, err }, 'Workflow execution error');
       })
       .finally(() => {
-        // Frees the id for the next scheduled run. `delete` on an already
-        // cleared map (shutdown) is a no-op.
-        this.runningJobs.delete(workflowId);
+        // Frees the id for the next scheduled run — but ONLY if the map still
+        // holds THIS run. `stop()` clears the whole map while this promise is
+        // still settling, so a shutdown immediately followed by a restart (the
+        // e2e harness does exactly that, and so does an Electron relaunch)
+        // could otherwise have the stale `.finally` of the old run delete the
+        // fresh entry of the new one — leaving a live Sicherung unregistered
+        // again, with no dedup, no cancel and no shutdown abort. Identity, not
+        // the id: `runId` is `wf-run-<Date.now()>` and two runs a millisecond
+        // apart share it.
+        if (this.runningJobs.get(workflowId) === entry) {
+          this.runningJobs.delete(workflowId);
+        }
       });
 
     return Promise.resolve(runId);
