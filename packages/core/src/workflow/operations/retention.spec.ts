@@ -108,11 +108,13 @@ describe('planRetention', () => {
         return true;
       },
     };
-    // keepCount 3 on `four` — only 'a' (index 3) is past the cutoff, so
-    // exactly one call reaches the guard.
     planRetention(four, 3, guards);
-    const target = four[3]!; // 'a', createdAt 100 — the only row that clears the keep cutoff
-    expect(calls).toEqual([[target.path, target.destDir]]);
+    // Every row is consulted, not only the ones past the cutoff: since the
+    // keep-slot fix, a row inside the keep window has to be validated too, or
+    // a ledger entry whose file is gone keeps occupying a slot. What matters
+    // here is the PAIRING — each row's own path with its OWN recorded destDir,
+    // never another row's.
+    expect(calls).toEqual(four.map((a) => [a.path, a.destDir]));
   });
 
   // ── Guard 3: basename starts with the recorded prefix ────────────────────
@@ -199,7 +201,96 @@ describe('planRetention', () => {
     // hardcoded 'archive' — the guard would answer true and this would be
     // 'delete' instead.
     expect(decision?.action).toBe('skip-missing');
-    expect(calls).toEqual([[directoryArtifact.path, 'directory']]);
+    // Paired with its OWN recorded kind. (Every row is consulted now — see the
+    // isInsideDestDir test above — so this asserts the pairing, not the count.)
+    expect(calls).toContainEqual([directoryArtifact.path, 'directory']);
+    expect(calls.filter(([p]) => p === directoryArtifact.path)).toEqual([
+      [directoryArtifact.path, 'directory'],
+    ]);
+  });
+
+  // ── IMPORTANT 6: a ledger row whose file is gone occupies no keep slot ───
+  //
+  // `existsOnDisk` used to be consulted only PAST the `index < keepCount`
+  // cutoff, so rows inside the keep window were never validated. A user who
+  // deleted their two newest backups in Explorer to free space had their
+  // remaining real backup deleted on the next run and ended up with ONE
+  // backup after asking for three.
+  it('does not let a vanished backup inside the keep window consume a keep slot', () => {
+    // Newest first: d real, c gone, b gone, a real. keepCount 3.
+    const gone = new Set([
+      path.join(DEST_DIR, 'meinesicherung_c.7z'),
+      path.join(DEST_DIR, 'meinesicherung_b.7z'),
+    ]);
+    const guards: RetentionGuards = {
+      isInsideDestDir: () => true,
+      existsOnDisk: (p) => !gone.has(p),
+    };
+    expect(actionsOf(planRetention(four, 3, guards))).toEqual({
+      d: 'keep',
+      // Their ledger rows are dropped; they were never backups to begin with.
+      c: 'skip-missing',
+      b: 'skip-missing',
+      // …and the one real backup that is left survives, because only ONE of
+      // the three slots was actually taken.
+      a: 'keep',
+    });
+  });
+
+  it('still refuses to drop the row of a guard-blocked artifact it cannot stat', () => {
+    // A row that fails the destDir guard must NOT be existence-checked (there
+    // is no path we are willing to resolve for it), so it keeps its slot and
+    // its ledger row rather than being reported as vanished. `existsOnDisk`
+    // answering "gone" for everything proves the guard short-circuits it.
+    const guards: RetentionGuards = {
+      isInsideDestDir: (p) => !p.endsWith('meinesicherung_c.7z'),
+      existsOnDisk: () => false,
+    };
+    expect(actionsOf(planRetention(four, 3, guards))).toEqual({
+      // Real path, reported gone → row dropped.
+      d: 'skip-missing',
+      // Guard-blocked → never stat-ed, keeps its slot AND its row.
+      c: 'keep',
+      b: 'skip-missing',
+      a: 'skip-missing',
+    });
+  });
+
+  // ── IMPORTANT 7: never delete the artifact this run just created ─────────
+  //
+  // Ordering is `createdAt` alone. A machine whose clock ran ahead for
+  // `keepCount` runs and was then corrected leaves three future-dated rows
+  // above the artifact this very run wrote, so with `keepCount: 3` the ONLY
+  // delete decision was the brand-new backup: `Created backup: X` followed by
+  // `Removed old backup: X`, run green. Self-perpetuating, because the
+  // future-dated rows never age out.
+  it('never deletes an artifact recorded by the current run, whatever the clock says', () => {
+    const fresh = artifact('fresh', Date.now(), { runId: 'wf-run-now' });
+    // Three rows dated in the future — a clock that ran ahead.
+    const skewed = [
+      artifact('f1', Date.now() + 86_400_000),
+      artifact('f2', Date.now() + 86_400_001),
+      artifact('f3', Date.now() + 86_400_002),
+    ];
+    const rows = [...skewed, fresh];
+
+    // Without the exemption the just-created artifact is the only delete.
+    expect(actionsOf(planRetention(rows, 3, allowAll))['fresh']).toBe('delete');
+
+    // With it, the run cannot destroy its own output.
+    const withRun = planRetention(rows, 3, allowAll, { currentRunId: 'wf-run-now' });
+    expect(actionsOf(withRun)['fresh']).toBe('keep');
+  });
+
+  it('exempts only the CURRENT run, not every row that carries some run id', () => {
+    const rows = [
+      artifact('f1', Date.now() + 1000, { runId: 'wf-run-old' }),
+      artifact('f2', Date.now() + 1001, { runId: 'wf-run-old' }),
+      artifact('f3', Date.now() + 1002, { runId: 'wf-run-old' }),
+      artifact('old', 100, { runId: 'wf-run-old' }),
+    ];
+    const actions = actionsOf(planRetention(rows, 3, allowAll, { currentRunId: 'wf-run-now' }));
+    expect(actions['old']).toBe('delete');
   });
 
   it('never reports delete for an empty ledger', () => {

@@ -89,7 +89,8 @@
       "packFormat": "The stored format is no longer supported here. Please choose a current format.",
       "allFilesUnreadable": "Files were found, but none of them could be read — nothing was backed up. Please check the source folder's access permissions.",
       "sourceUnavailable": "The source folder is unavailable or cannot be read — nothing was backed up. Check that the drive is connected, the folder still exists and the access permissions are right.",
-      "incompleteSources": "A step feeding this backup failed — nothing was written. A backup that is missing a whole source is not a backup. Fix the failing step and start the run again."
+      "incompleteSources": "A step feeding this backup failed — nothing was written. A backup that is missing a whole source is not a backup. Fix the failing step and start the run again.",
+      "ledgerWriteFailed": "The backup was written but could not be recorded in the backup list. It will not appear in the history, and retention can neither count nor remove it. Check free disk space and start the run again."
     },
     "formatZipLimitHint": "ZIP is assembled entirely in memory and is limited to 1.0 GB in total. Choose 7z for larger backups — it has no such limit.",
     "backupFilterHint": "A backup always contains every file — hidden ones included — except those excluded here. There is no overwrite behaviour to set: every backup writes a new, dated folder or archive."

@@ -147,6 +147,56 @@ describe('appendGroupToArchive', () => {
     ).rejects.toMatchObject({ code: 'SEVENZIP_FAILED' });
   });
 
+  // ── IMPORTANT 11: the child process is killable ──────────────────────────
+  //
+  // `execFileAsync` was called with `cwd` and `maxBuffer` only: no timeout and
+  // no signal. A wedged network share or a hung 7-Zip blocked the step, and
+  // the whole run, forever, with no way to kill it short of restarting the
+  // process — and the Stop button, once it worked at all, could not reach
+  // INTO the invocation.
+
+  it('kills the child and reports it when the signal aborts', async () => {
+    const binary = findSevenZip();
+    if (!binary) return;
+
+    await fsp.mkdir(path.join(tmp, 'sig'), { recursive: true });
+    await fsp.writeFile(path.join(tmp, 'sig', 'f.txt'), 'x');
+
+    // Already aborted: `execFile` refuses to let the child run at all, which
+    // is the same code path a mid-run abort takes and is fully deterministic.
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      appendGroupToArchive(
+        binary,
+        path.join(tmp, 'aborted.7z'),
+        { cwd: path.join(tmp, 'sig'), relativePaths: ['f.txt'] },
+        { signal: controller.signal },
+      ),
+    ).rejects.toMatchObject({ code: 'SEVENZIP_KILLED' });
+  });
+
+  it('kills the child when it outlives the timeout', async () => {
+    const binary = findSevenZip();
+    if (!binary) return;
+
+    await fsp.mkdir(path.join(tmp, 'slow'), { recursive: true });
+    await fsp.writeFile(path.join(tmp, 'slow', 'f.txt'), 'x');
+
+    // 1 ms is shorter than a process spawn, so this fires every time. The
+    // real default is six hours (SEVENZIP_TIMEOUT_MS) — long enough that no
+    // legitimate archive hits it.
+    await expect(
+      appendGroupToArchive(
+        binary,
+        path.join(tmp, 'slow.7z'),
+        { cwd: path.join(tmp, 'slow'), relativePaths: ['f.txt'] },
+        { timeoutMs: 1 },
+      ),
+    ).rejects.toMatchObject({ code: 'SEVENZIP_KILLED' });
+  });
+
   // ── Why this module deletes nothing on failure ───────────────────────────
   // A MIXED group — one readable file plus one unreadable path — makes 7-Zip
   // exit 1, the SAME exit code as a total failure, while still writing a real,

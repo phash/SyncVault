@@ -35,6 +35,10 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   // above it names the failing step; this one says why that is fatal rather
   // than something the tool could have worked around.
   BACKUP_INCOMPLETE_SOURCES: 'simpleJob.error.incompleteSources',
+  // The archive exists but the ledger row does not. The user's action is
+  // different from every other failure here: the backup itself is fine, the
+  // bookkeeping is not.
+  BACKUP_LEDGER_WRITE_FAILED: 'simpleJob.error.ledgerWriteFailed',
 };
 
 /** The locale key explaining `code`, or `null` when there is nothing to add. */

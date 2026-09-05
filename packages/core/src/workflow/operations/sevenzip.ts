@@ -42,6 +42,31 @@ export interface SevenZipGroup {
 }
 
 /**
+ * Hard ceiling on ONE `7za a` invocation, i.e. one source group.
+ *
+ * Six hours, not six minutes. The child process had NO timeout at all, so a
+ * wedged network share or a hung 7-Zip blocked the step — and the whole run —
+ * forever, with no way out short of restarting the service. But a ceiling that
+ * is too low is worse than none for a backup tool: it would kill a legitimate
+ * multi-hour archive of a large source and report a failure the user cannot
+ * act on. Six hours is far beyond any archive this tool is designed for and
+ * still bounded, and the `.tmp` + rename in `createBackup` means a killed run
+ * leaves no partial artifact behind.
+ *
+ * The responsive path is the AbortSignal, not this: a user pressing Stop or a
+ * shutdown kills the child immediately.
+ */
+export const SEVENZIP_TIMEOUT_MS = 6 * 60 * 60 * 1000;
+
+/** Per-invocation controls. Both optional; both default to "as before". */
+export interface SevenZipRunOptions {
+  /** Kills the child as soon as it aborts. Same contract as BackupIoContext. */
+  signal?: AbortSignal;
+  /** Override for {@link SEVENZIP_TIMEOUT_MS}. 0 disables the ceiling. */
+  timeoutMs?: number;
+}
+
+/**
  * Thrown when no 7-Zip binary could be located.
  *
  * There is deliberately NO fallback to ZIP. A backup tool that quietly
@@ -125,6 +150,7 @@ export async function appendGroupToArchive(
   binary: string,
   archivePath: string,
   group: SevenZipGroup,
+  options: SevenZipRunOptions = {},
 ): Promise<void> {
   if (!binary || !isExecutableFile(binary)) {
     throw new SevenZipNotFoundError();
@@ -146,7 +172,17 @@ export async function appendGroupToArchive(
         archivePath,
         `@${listFile}`,
       ],
-      { cwd: group.cwd, maxBuffer: 8 * 1024 * 1024 },
+      {
+        cwd: group.cwd,
+        maxBuffer: 8 * 1024 * 1024,
+        // `timeout: 0` is Node's own "no ceiling", so an explicit 0 disables it.
+        timeout: options.timeoutMs ?? SEVENZIP_TIMEOUT_MS,
+        // SIGTERM is what `timeout` sends by default and what 7-Zip handles
+        // cleanly; a killed invocation leaves at most a partial archive under
+        // `<target>.tmp`, which `createBackup` removes.
+        killSignal: 'SIGTERM',
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      },
     );
   } catch (err) {
     // Deliberately NO cleanup of `archivePath` here, and none may be added.
@@ -162,6 +198,22 @@ export async function appendGroupToArchive(
     // `.tmp` in its catch. One owner, and it is not this module. The loud
     // throw below is this module's entire contribution to the failure path.
     const detail = err instanceof Error ? err.message : String(err);
+    // Three shapes reach here for "we stopped it", and the raw message
+    // ("Command failed") says nothing a user could act on in any of them:
+    //   • `killed: true`   — the timeout, or an abort after the spawn
+    //   • `AbortError`     — an abort BEFORE the spawn (the child never ran)
+    //   • signal.aborted   — belt and braces for either
+    const killed =
+      (typeof err === 'object' && err !== null && 'killed' in err && err.killed === true) ||
+      (err instanceof Error && err.name === 'AbortError') ||
+      options.signal?.aborted === true;
+    if (killed) {
+      throw new SyncVaultError(
+        `7-Zip was stopped before it finished (cancelled, or past the ${Math.round((options.timeoutMs ?? SEVENZIP_TIMEOUT_MS) / 60000)} minute limit): ${detail}`,
+        'SEVENZIP_KILLED',
+        { archivePath },
+      );
+    }
     throw new SyncVaultError(`7-Zip failed: ${detail}`, 'SEVENZIP_FAILED', { archivePath });
   } finally {
     await fsp.rm(path.dirname(listFile), { recursive: true, force: true });

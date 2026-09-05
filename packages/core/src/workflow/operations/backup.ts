@@ -421,10 +421,15 @@ async function writePackedArtifact(
         const plan = await planGroupForSevenZip(name, group);
         packed += plan.relativePaths.length;
         try {
-          await appendGroupToArchive(binary, staged, {
-            cwd: plan.cwd,
-            relativePaths: plan.relativePaths,
-          });
+          await appendGroupToArchive(
+            binary,
+            staged,
+            { cwd: plan.cwd, relativePaths: plan.relativePaths },
+            // Cancellation reaches INTO the child process, not just the loop
+            // around it: without this a Stop pressed during a multi-GB group
+            // waited out the whole invocation.
+            { ...(ctx.signal === undefined ? {} : { signal: ctx.signal }) },
+          );
         } finally {
           // The staging tree holds hardlinks, but leaving it behind would
           // litter the user's source volume after every run.

@@ -842,6 +842,163 @@ describe('backup + retention steps (Sicherung)', () => {
     db.close();
   });
 
+  // ── IMPORTANT 8: nested or duplicated sources must not double a file ─────
+  //
+  // Scanning `/data` AND `/data/sub` yields `/data/sub/x.txt` from both source
+  // steps. `groupFilesByRoot` dedupes ROOTS but not FILES, so the dated-folder
+  // writer hit EEXIST from `COPYFILE_EXCL` — red run, empty destination, every
+  // attempt — while the ZIP writer succeeded with the file stored twice.
+  it('backs a file up once when one source folder is nested inside another', async () => {
+    const nested = join(srcA, 'sub');
+    await mkdir(nested, { recursive: true });
+    await writeFile(join(nested, 'x.txt'), 'x');
+
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      name: 'meinesicherung',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: srcA }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'source-2',
+          type: 'source',
+          config: { path: nested },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: { destDir: dest, nameTemplate: 'sich_%YYYY%MM%DD', packed: false, format: '7z' },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [
+        { id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' },
+        { id: 'e2', from: 'source-2', to: 'backup-1', condition: 'always' },
+      ],
+    });
+
+    const result = await executor.execute(workflow, 'run-nested');
+
+    expect(result.success).toBe(true);
+    const artifact = ledger.listByWorkflow('wf1')[0]!.path;
+    // The longest matching root wins, so the shared file lands under the
+    // nested group — once.
+    expect(existsSync(join(artifact, 'sub', 'x.txt'))).toBe(true);
+    // …and the outer root's own files are still there.
+    expect(existsSync(join(artifact, 'srcA', 'one.txt'))).toBe(true);
+    db.close();
+  });
+
+  // ── IMPORTANT 5: a ledger insert failure must not multiply the archives ──
+  //
+  // `backupArtifacts.insert` is a bare better-sqlite3 `.run()`: a locked DB, a
+  // full disk or corruption throws a plain Error. Unhandled, it escaped
+  // `runStep`, was not a `SyncVaultError` so `isNonRetryableError` said false,
+  // and the step retried — each attempt seeing the previous artifact on disk
+  // and taking the next free `_2`, `_3`, … name. Up to FOUR complete archives,
+  // none of them recorded, invisible to retention and to the history list
+  // forever, while the user was told the backup had failed.
+  it('writes exactly one artifact when the ledger insert fails, and says why', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    vi.spyOn(ledger, 'insert').mockImplementation(() => {
+      throw new Error('SQLITE_BUSY: database is locked');
+    });
+    const executor = new WorkflowExecutor(undefined, ledger);
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      name: 'meinesicherung',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: srcA }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: { destDir: dest, nameTemplate: 'sich_%YYYY%MM%DD', packed: false, format: '7z' },
+          // The production default. Three retries is what turned one failure
+          // into four archives.
+          retryCount: 3,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+    });
+
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+    const result = await executor.execute(workflow, 'run-ledger');
+
+    expect(result.success).toBe(false);
+    // ONE artifact, not four.
+    expect(readdirSync(dest).filter((e) => e.startsWith('sich_'))).toHaveLength(1);
+    expect(logs.some((l) => l.level === 'error' && l.code === 'BACKUP_LEDGER_WRITE_FAILED')).toBe(
+      true,
+    );
+    db.close();
+  });
+
+  // ── IMPORTANT 7: a run must not prune the artifact it just created ───────
+  //
+  // Retention sorts on `createdAt` alone. Three future-dated rows (a machine
+  // whose clock ran ahead, then corrected) plus the artifact this run just
+  // wrote, with `keepCount: 3`, made the brand-new backup the ONLY delete
+  // decision. The log read `Created backup: X` then `Removed old backup: X`
+  // and the run was green.
+  it('keeps the artifact this run created even when every ledger row is future-dated', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+
+    const future = Date.now() + 86_400_000;
+    for (const [i, id] of ['f1', 'f2', 'f3'].entries()) {
+      const dir = join(dest, `sich_2027010${i + 1}`);
+      mkdirSync(dir, { recursive: true });
+      ledger.insert(ledgerRow({ id, path: dir, createdAt: future + i, runId: 'wf-run-earlier' }));
+    }
+
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      name: 'meinesicherung',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: srcA }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: { destDir: dest, nameTemplate: 'sich_%YYYY%MM%DD', packed: false, format: '7z' },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+        {
+          id: 'retention-1',
+          type: 'retention',
+          config: { destDir: dest, keepCount: 3 },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [
+        { id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' },
+        { id: 'e2', from: 'backup-1', to: 'retention-1', condition: 'on-success' },
+      ],
+    });
+
+    const result = await executor.execute(workflow, 'run-skewed');
+
+    expect(result.success).toBe(true);
+    const fresh = ledger.listByWorkflow('wf1').find((r) => r.runId === 'run-skewed');
+    expect(fresh).toBeDefined();
+    // The backup this run just made is still on disk and still recorded.
+    expect(existsSync(fresh!.path)).toBe(true);
+    expect(existsSync(join(fresh!.path, 'srcA', 'one.txt'))).toBe(true);
+    db.close();
+  });
+
   // ── Retention ────────────────────────────────────────────────────────────
 
   it('retention deletes surplus artifacts and reports success even when a guard blocks', async () => {

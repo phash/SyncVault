@@ -81,6 +81,10 @@ export interface WorkflowExecutorEvents {
 const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   // The 7-Zip binary is not installed. Installing it mid-run does not happen.
   'SEVENZIP_NOT_FOUND',
+  // The 7-Zip child was killed — a cancel, or the six-hour ceiling. Retrying a
+  // cancel contradicts the user; retrying a six-hour hang three times spends
+  // eighteen hours arriving at the same place.
+  'SEVENZIP_KILLED',
   // The step is missing destDir / nameTemplate — a saved-config problem.
   'BACKUP_CONFIG_INCOMPLETE',
   // The archive format is not one this build can write.
@@ -93,6 +97,10 @@ const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   // A step feeding the backup failed, so the file list is short by a whole
   // source tree. Retrying the backup re-reads the same short list.
   'BACKUP_INCOMPLETE_SOURCES',
+  // The artifact was written but could not be recorded. A retry does not
+  // repair the database — it writes ANOTHER complete archive under the next
+  // free `_2`, `_3`, … name and fails to record that one too.
+  'BACKUP_LEDGER_WRITE_FAILED',
   // DELIBERATELY ABSENT: 'BACKUP_TARGET_EXISTS'. It looks configuration-shaped
   // — something already occupies the artifact's name — but it is the one
   // collision this feature has a mechanism for. `resolveArtifactName` consults
@@ -376,13 +384,24 @@ export class WorkflowExecutor extends EventEmitter {
       } satisfies StepStartedEvent);
     }
 
-    // Collect input paths from predecessor steps
+    // Collect input paths from predecessor steps.
+    //
+    // DE-DUPLICATED, order-preserving. Nested or duplicated sources — scanning
+    // `/data` AND `/data/sub` — hand the successor the same absolute path
+    // twice, and nothing downstream removed it: `groupFilesByRoot` dedupes
+    // ROOTS but not FILES. The dated-folder writer then hit `EEXIST` from
+    // `COPYFILE_EXCL` and failed the whole run, every attempt, while the ZIP
+    // writer succeeded with the file stored twice. Deduping here rather than
+    // inside the backup step because handing any step the same file twice is
+    // wrong for the same reasons everywhere (a `copy` step copies it twice, a
+    // `delete` step unlinks a path that is already gone).
     const inEdges = workflow.edges.filter((e) => e.to === step.id);
-    const inputPaths: string[] = [];
+    const collectedPaths: string[] = [];
     for (const edge of inEdges) {
       const predOutputs = outputs.get(edge.from) ?? [];
-      inputPaths.push(...predOutputs);
+      collectedPaths.push(...predOutputs);
     }
+    const inputPaths = [...new Set(collectedPaths)];
 
     let attempt = 0;
     const maxAttempts = step.retryCount + 1;
@@ -953,17 +972,39 @@ export class WorkflowExecutor extends EventEmitter {
         }
 
         if (this.backupArtifacts) {
-          this.backupArtifacts.insert({
-            id: `ba-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-            workflowId: workflow.id,
-            runId,
-            path: result.path,
-            kind: result.kind,
-            namePrefix: result.namePrefix,
-            destDir: safeDest,
-            size: result.size,
-            createdAt: Date.now(),
-          });
+          try {
+            this.backupArtifacts.insert({
+              id: `ba-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              workflowId: workflow.id,
+              runId,
+              path: result.path,
+              kind: result.kind,
+              namePrefix: result.namePrefix,
+              destDir: safeDest,
+              size: result.size,
+              createdAt: Date.now(),
+            });
+          } catch (err) {
+            // `insert` is a bare better-sqlite3 `.run()`: a locked database, a
+            // full disk or a corrupt file throws a plain Error. Unhandled, it
+            // left the step's retry loop to write up to FOUR complete archives
+            // — each attempt saw the previous one on disk and took the next
+            // free `_2`, `_3`, … name — none of them recorded, so invisible to
+            // retention and to the history list forever, while the user was
+            // told the backup had failed.
+            //
+            // Fails LOUDLY and exactly once instead. The artifact on disk is
+            // real and valid, but SyncVault's bookkeeping for it is not: it
+            // will never be counted, pruned or listed. That is a broken tool,
+            // and a broken backup tool has to say so.
+            const ledgerFailed = new SyncVaultError(
+              `The backup was written to ${result.path} but could not be recorded in the backup list (${String(err)}). It will not appear in the history and retention can neither count nor remove it.`,
+              'BACKUP_LEDGER_WRITE_FAILED',
+              { path: result.path },
+            );
+            this.emitStepLog(runId, step.id, ledgerFailed.message, 'error', ledgerFailed.code);
+            throw ledgerFailed;
+          }
         } else {
           // The mirror of the retention branch's warning. Without a ledger the
           // artifact is real but invisible to the tool: retention will never
@@ -1057,33 +1098,40 @@ export class WorkflowExecutor extends EventEmitter {
         // which a symlink planted between the guard and the `rm` redirects the
         // deletion somewhere else.
         const canonicalPaths = new Map<string, string>();
-        const decisions = planRetention(rows, keepCount, {
-          isInsideDestDir: (artifactPath, destDir) => {
-            try {
-              const canonicalDir = this.safe(destDir);
-              const canonicalPath = this.safe(artifactPath);
-              const rel = path.relative(canonicalDir, canonicalPath);
-              const inside = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
-              if (inside) canonicalPaths.set(artifactPath, canonicalPath);
-              return inside;
-            } catch {
-              return false;
-            }
+        const decisions = planRetention(
+          rows,
+          keepCount,
+          {
+            isInsideDestDir: (artifactPath, destDir) => {
+              try {
+                const canonicalDir = this.safe(destDir);
+                const canonicalPath = this.safe(artifactPath);
+                const rel = path.relative(canonicalDir, canonicalPath);
+                const inside = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+                if (inside) canonicalPaths.set(artifactPath, canonicalPath);
+                return inside;
+              } catch {
+                return false;
+              }
+            },
+            existsOnDisk: (artifactPath, kind) => {
+              const canonical = canonicalPaths.get(artifactPath);
+              // Unreachable in practice — `planRetention` only reaches this
+              // guard after `isInsideDestDir` returned true — but a missing
+              // canonical value must never fall back to the raw path.
+              if (canonical === undefined) return false;
+              try {
+                const stat = statSync(canonical);
+                return kind === 'directory' ? stat.isDirectory() : stat.isFile();
+              } catch {
+                return false;
+              }
+            },
           },
-          existsOnDisk: (artifactPath, kind) => {
-            const canonical = canonicalPaths.get(artifactPath);
-            // Unreachable in practice — `planRetention` only reaches this
-            // guard after `isInsideDestDir` returned true — but a missing
-            // canonical value must never fall back to the raw path.
-            if (canonical === undefined) return false;
-            try {
-              const stat = statSync(canonical);
-              return kind === 'directory' ? stat.isDirectory() : stat.isFile();
-            } catch {
-              return false;
-            }
-          },
-        });
+          // IMPORTANT 7: the artifact this run just wrote is exempt from this
+          // run's own prune, whatever the clock says.
+          { currentRunId: runId },
+        );
 
         for (const decision of decisions) {
           if (decision.action === 'keep') continue;
