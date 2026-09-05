@@ -733,8 +733,26 @@ async function discardFailedRunFolder(target: string, cause: unknown): Promise<v
 /**
  * Remove orphaned `.tmp` artifacts left by a crashed earlier run.
  *
- * Scoped to `namePrefix` so a sweep for one job can never touch another job's
- * in-flight staging directory in a shared destination folder.
+ * SCOPE, stated as what it actually is. `namePrefix` NARROWS the sweep to
+ * entries whose name begins with this job's own template prefix; it does not
+ * make collisions impossible. Two DIFFERENT jobs pointed at one destination
+ * folder whose name templates share a prefix (`sicherung_taeglich` and
+ * `sicherung_woechentlich`, or the same template used twice) are in each
+ * other's scope, so one job's sweep can remove the other's in-flight staging
+ * directory while it is being written. The comment here used to claim that
+ * could "never" happen, which a prefix cannot deliver.
+ *
+ * What DOES hold:
+ *   - an empty prefix sweeps nothing at all (see below), so a template that
+ *     starts with a date token can never match everything;
+ *   - two runs of the SAME workflow cannot overlap, because
+ *     `SyncEngineService.runWorkflow` registers the workflow id and refuses a
+ *     second concurrent run;
+ *   - only `<something>.tmp` is ever removed, never a finished artifact.
+ *
+ * Closing the remaining cross-job window needs an owner marker inside the
+ * staging directory (a workflow id this module is not given), which is a
+ * deliberate non-goal here rather than an oversight.
  */
 export async function sweepOrphanTempArtifacts(destDir: string, namePrefix: string): Promise<void> {
   // An empty prefix matches EVERY entry — a name template that starts with a

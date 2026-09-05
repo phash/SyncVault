@@ -97,8 +97,18 @@ export function assertValidNameTemplate(template: string): void {
   if (FORBIDDEN_CHARS.test(literal)) {
     throw new InvalidNameTemplateError(template, 'contains a character forbidden in filenames');
   }
-  // Anchored: `CON` is reserved, `CON%DD` expands to `CON05` and is fine.
-  if (RESERVED_DEVICE.test(template)) {
+  // Windows resolves a reserved device name from the segment BEFORE the first
+  // dot, with trailing spaces ignored: `CON`, `CON.bak` and `CON .bak.7z` are
+  // all the console device, and creating any of them either fails or writes to
+  // the device instead of to a file. The check used to be anchored on the
+  // whole template, so `CON.bak` passed — and `createBackup` then appends its
+  // own extension on top, making `CON.bak.7z`, which is still the device.
+  //
+  // Tokens keep working: `CON%DD` has no dot, so the segment is `CON%DD`,
+  // which is not a device name, and it expands to `CON05`, which is not one
+  // either.
+  const firstSegment = (template.split('.')[0] ?? '').trimEnd();
+  if (RESERVED_DEVICE.test(firstSegment)) {
     throw new InvalidNameTemplateError(template, 'reserved Windows device name');
   }
 }

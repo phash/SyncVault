@@ -150,4 +150,4 @@ export type {
 } from './workflow/operations/backup.js';
 
 export { findSevenZip, SevenZipNotFoundError } from './workflow/operations/sevenzip.js';
-export type { SevenZipGroup, ArchiveEntry } from './workflow/operations/sevenzip.js';
+export type { SevenZipGroup } from './workflow/operations/sevenzip.js';

@@ -28,13 +28,6 @@ import { SyncVaultError } from '../../models/errors.js';
 
 const execFileAsync = promisify(execFile);
 
-/** A file to place in the archive, and the name it should carry there. */
-export interface ArchiveEntry {
-  absolutePath: string;
-  /** POSIX-style path inside the archive, e.g. `a/sub/file.txt`. */
-  entryName: string;
-}
-
 /** One 7-Zip invocation: a working directory plus paths relative to it. */
 export interface SevenZipGroup {
   cwd: string;

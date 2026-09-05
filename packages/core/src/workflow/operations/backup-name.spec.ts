@@ -94,8 +94,25 @@ describe('assertValidNameTemplate', () => {
     },
   );
 
+  // W2-14: the check was anchored on the WHOLE template, so `CON.bak` passed.
+  // Windows resolves the device from the segment before the first dot (and
+  // ignores trailing spaces), so `CON.bak` IS the console device — and
+  // `createBackup` appends its own extension on top, making `CON.bak.7z`,
+  // which is still the device. A backup written there goes nowhere.
+  it.each(['CON.bak', 'con.txt', 'NUL.7z', 'CON .bak', 'LPT9.sicherung'])(
+    'rejects the reserved device name in %s, which Windows resolves before the first dot',
+    (name) => {
+      expect(() => assertValidNameTemplate(name)).toThrow(InvalidNameTemplateError);
+    },
+  );
+
   it('accepts a reserved name that is only a prefix of the template', () => {
     expect(() => assertValidNameTemplate('CON%DD')).not.toThrow();
+    // …including with an extension-looking suffix, since the first segment
+    // is `CON%DD` and expands to `CON05`.
+    expect(() => assertValidNameTemplate('CON%DD.bak')).not.toThrow();
+    // And an ordinary name that merely starts with those letters.
+    expect(() => assertValidNameTemplate('Container.bak')).not.toThrow();
   });
 
   it('does not treat a path traversal attempt as merely invalid characters', () => {
