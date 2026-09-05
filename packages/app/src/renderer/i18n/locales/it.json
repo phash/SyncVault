@@ -100,7 +100,8 @@
       "tooLarge": "Il backup è troppo grande per questo formato di archivio. Scegli 7z oppure includi meno cartelle in questo backup.",
       "configIncomplete": "A questo backup mancano la cartella di destinazione o lo schema di nome. Apri il job, compila entrambi e salva di nuovo.",
       "partialLeftBehind": "Non è stato possibile rimuovere una cartella di backup incompleta, che si trova ancora nella cartella di destinazione. NON è un backup valido: eliminala manualmente.",
-      "pathNotAllowed": "Questa cartella è fuori dalle aree che SyncVault può utilizzare. Scegli un’altra cartella, ad esempio all’interno della cartella utente."
+      "pathNotAllowed": "Questa cartella è fuori dalle aree che SyncVault può utilizzare. Scegli un’altra cartella, ad esempio all’interno della cartella utente.",
+      "pathChanged": "La cartella di destinazione è cambiata mentre veniva preparata: non è stato scritto nulla. Verifica se il percorso punta a un collegamento e riavvia l’esecuzione."
     },
     "formatZipLimitHint": "Lo ZIP viene creato interamente in memoria ed è limitato a 1,0 GB complessivi. Per backup più grandi scegliere 7z — non ha questo limite.",
     "backupFilterHint": "Un backup contiene sempre tutti i file — anche quelli nascosti — tranne quelli esclusi qui. Non c’è alcun comportamento di sovrascrittura da impostare: ogni backup scrive una nuova cartella o un nuovo archivio con la data."

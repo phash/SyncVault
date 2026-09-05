@@ -32,6 +32,7 @@ import type { BackupArtifactResult } from './operations/backup.js';
 import { assertValidNameTemplate, nameTemplatePrefix } from './operations/backup-name.js';
 import { planRetention } from './operations/retention.js';
 import { resolveSafePath } from '../models/file-path-policy.js';
+import { assertPathUnchanged, mkdirAndReverify } from './operations/safe-fs.js';
 import { SyncVaultError } from '../models/errors.js';
 import type { BackupArtifactRepository } from '../db/repositories/backup-artifact-repository.js';
 
@@ -608,6 +609,31 @@ export class WorkflowExecutor extends EventEmitter {
   }
 
   /**
+   * Audit A-1, second half (M3): validate a destination, create it, and
+   * validate it AGAIN.
+   *
+   * `resolveSafePath` canonicalises by realpath-ing the longest EXISTING
+   * ancestor, so on a first run into a destination that does not exist yet
+   * the final component is LEXICAL. An attacker who plants a directory
+   * junction there between `this.safe()` and the recursive `mkdir` gets the
+   * `mkdir` to succeed ON the junction and every byte of the step written
+   * through it, outside the allowlist — as SYSTEM, in Windows Service mode.
+   *
+   * Creating the directory HERE also closes the same window inside
+   * `copyFiles`, `packEntries` and `createBackup`: their own
+   * `mkdir(..., { recursive: true })` is a no-op by the time they run, so
+   * there is no second, unguarded creation.
+   */
+  private async safeDestDir(destPath: string): Promise<string> {
+    return mkdirAndReverify(destPath, {
+      resolve: (p) => this.safe(p),
+      mkdir: async (p) => {
+        await fs.mkdir(p, { recursive: true });
+      },
+    });
+  }
+
+  /**
    * Resolve destination path for an action step by looking at the successor
    * destination node in the DAG.  Falls back to the step's own `destPath` config
    * for backward compatibility with older workflows.
@@ -749,7 +775,7 @@ export class WorkflowExecutor extends EventEmitter {
         const destPath = this.resolveDestPath(step, workflow);
         if (!destPath || inputPaths.length === 0) return inputPaths;
         // SEC-C2: validate destination path and all input paths
-        const safeDest = this.safe(destPath);
+        const safeDest = await this.safeDestDir(destPath);
         const safeInputs = this.safeAll(inputPaths);
         this.emitStepLog(runId, step.id, `Copying ${safeInputs.length} file(s) to ${safeDest}`);
         const result = await copyFiles(safeInputs, safeDest);
@@ -761,7 +787,7 @@ export class WorkflowExecutor extends EventEmitter {
         const destPath = this.resolveDestPath(step, workflow);
         if (!destPath || inputPaths.length === 0) return inputPaths;
         // SEC-C2: validate destination path and all input paths
-        const safeDest = this.safe(destPath);
+        const safeDest = await this.safeDestDir(destPath);
         const safeInputs = this.safeAll(inputPaths);
         this.emitStepLog(runId, step.id, `Moving ${safeInputs.length} file(s) to ${safeDest}`);
         const result = await moveFiles(safeInputs, safeDest);
@@ -814,7 +840,7 @@ export class WorkflowExecutor extends EventEmitter {
         const format = (typeof cfg['format'] === 'string' ? cfg['format'] : 'zip') as PackFormat;
         if (!destPath || inputPaths.length === 0) return inputPaths;
         // SEC-C2: validate destination path and all input paths
-        const safeDest = this.safe(destPath);
+        const safeDest = await this.safeDestDir(destPath);
         const safeInputs = this.safeAll(inputPaths);
         this.emitStepLog(runId, step.id, `Packing ${safeInputs.length} file(s) as ${format}`);
         const archivePath = await packFiles(safeInputs, {
@@ -876,7 +902,7 @@ export class WorkflowExecutor extends EventEmitter {
         // rows that were written to the DB by some other path; a bad template
         // must fail here rather than produce a surprising artifact name.
         assertValidNameTemplate(nameTemplate);
-        const safeDest = this.safe(destDir);
+        const safeDest = await this.safeDestDir(destDir);
         const safeInputs = this.safeAll(inputPaths);
         const sourceRoots = this.resolveSourceRoots(step, workflow).map((r) => this.safe(r));
         const packed = cfg['packed'] !== false;
@@ -1261,6 +1287,14 @@ export class WorkflowExecutor extends EventEmitter {
             continue;
           }
           try {
+            // L1. `probeOnDisk` stat-ed this path while the plan was being
+            // built; the whole plan is then walked before the first removal,
+            // so a PARENT component swapped for a junction in between would
+            // redirect the `rm`. Re-prove the canonical path resolves to
+            // itself immediately before acting on it. This narrows the window
+            // to two adjacent calls — no API can close it, since nothing
+            // removes a path atomically with respect to its own ancestors.
+            assertPathUnchanged(canonicalPath, (p) => this.safe(p));
             await fs.rm(canonicalPath, {
               recursive: decision.artifact.kind === 'directory',
               force: false,

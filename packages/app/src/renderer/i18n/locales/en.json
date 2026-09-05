@@ -100,7 +100,8 @@
       "tooLarge": "The backup is too large for this archive format. Please choose 7z, or put fewer folders into this backup.",
       "configIncomplete": "This backup is missing its destination folder or its name pattern. Please open the job, fill in both and save again.",
       "partialLeftBehind": "An incomplete backup folder could not be removed and is still in the destination folder. It is NOT a valid backup — please delete it by hand.",
-      "pathNotAllowed": "This folder is outside the areas SyncVault is allowed to use. Please choose a different folder, for example inside your user folder."
+      "pathNotAllowed": "This folder is outside the areas SyncVault is allowed to use. Please choose a different folder, for example inside your user folder.",
+      "pathChanged": "The destination folder changed while it was being prepared — nothing was written. Check whether the path points at a link or junction, then start the run again."
     },
     "formatZipLimitHint": "ZIP is assembled entirely in memory and is limited to 1.0 GB in total. Choose 7z for larger backups — it has no such limit.",
     "backupFilterHint": "A backup always contains every file — hidden ones included — except those excluded here. There is no overwrite behaviour to set: every backup writes a new, dated folder or archive."

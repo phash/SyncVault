@@ -161,3 +161,8 @@ export {
   sanitiseEntryPath,
 } from './workflow/operations/entry-name.js';
 export type { EntryRewriteReason, PlannedEntry } from './workflow/operations/entry-name.js';
+export {
+  assertPathUnchanged,
+  mkdirAndReverify,
+  PathChangedError,
+} from './workflow/operations/safe-fs.js';

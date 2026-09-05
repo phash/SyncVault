@@ -100,7 +100,8 @@
       "tooLarge": "La sauvegarde est trop volumineuse pour ce format d’archive. Choisissez 7z ou mettez moins de dossiers dans cette sauvegarde.",
       "configIncomplete": "Il manque à cette sauvegarde son dossier de destination ou son modèle de nom. Ouvrez la tâche, renseignez les deux et enregistrez de nouveau.",
       "partialLeftBehind": "Un dossier de sauvegarde incomplet n’a pas pu être supprimé et se trouve toujours dans le dossier de destination. Ce n’est PAS une sauvegarde valide — supprimez-le à la main.",
-      "pathNotAllowed": "Ce dossier se trouve en dehors des zones que SyncVault est autorisé à utiliser. Choisissez un autre dossier, par exemple dans votre dossier utilisateur."
+      "pathNotAllowed": "Ce dossier se trouve en dehors des zones que SyncVault est autorisé à utiliser. Choisissez un autre dossier, par exemple dans votre dossier utilisateur.",
+      "pathChanged": "Le dossier de destination a changé pendant sa préparation — rien n’a été écrit. Vérifiez si le chemin pointe vers un lien, puis relancez l’exécution."
     },
     "formatZipLimitHint": "Le ZIP est assemblé entièrement en mémoire et est limité à 1,0 Go au total. Pour des sauvegardes plus volumineuses, choisir 7z — il n’a pas cette limite.",
     "backupFilterHint": "Une sauvegarde contient toujours tous les fichiers — y compris les fichiers cachés — sauf ceux exclus ici. Il n’y a aucun comportement d’écrasement à régler : chaque sauvegarde écrit un nouveau dossier ou une nouvelle archive daté(e)."

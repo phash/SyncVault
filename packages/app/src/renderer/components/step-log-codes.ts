@@ -78,6 +78,11 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   BACKUP_PARTIAL_LEFT_BEHIND: 'simpleJob.error.partialLeftBehind',
   // A path outside the policy allowlist reached a step.
   PATH_NOT_ALLOWED: 'simpleJob.error.pathNotAllowed',
+  // M3: a destination that resolved to one place before its directory was
+  // created and to another afterwards — something replaced a directory on
+  // that path mid-step. Reachable from every step that writes: copy, move,
+  // pack and backup all prepare their destination through `safeDestDir`.
+  PATH_CHANGED_DURING_PREPARE: 'simpleJob.error.pathChanged',
 
   // DELIBERATELY ABSENT, because these can never reach a step log:
   //   BACKUP_NO_FILES         — caught in the backup step and turned into a
