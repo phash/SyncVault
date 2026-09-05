@@ -588,7 +588,11 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                   data-testid="simple-backup-format"
                   className="sv-select"
                   value={currentFormatValue}
-                  aria-describedby={isLegacyFormat ? 'backup-format-hint' : undefined}
+                  aria-describedby={
+                    isLegacyFormat
+                      ? 'backup-format-zip-hint backup-format-hint'
+                      : 'backup-format-zip-hint'
+                  }
                   aria-invalid={Boolean(errors.packFormat)}
                   onChange={(e) => {
                     const choice = FORMAT_CHOICES.find((c) => c.value === e.target.value);
@@ -616,6 +620,12 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                     </option>
                   ))}
                 </select>
+                {/* Always visible, not only once it fails: the ZIP writer
+                    assembles the whole archive in memory, so the limit is a
+                    property of the choice the user is making right now. */}
+                <p id="backup-format-zip-hint" className="sv-simple-job__hint">
+                  {t('simpleJob.formatZipLimitHint')}
+                </p>
                 {isLegacyFormat && (
                   <p id="backup-format-hint" className="sv-simple-job__hint">
                     {t('simpleJob.formatLegacyHint')}
@@ -816,31 +826,43 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
               onChange={(e) => patch('exclude', csvToList(e.target.value))}
             />
           </div>
-          <label className="sv-checkbox-label">
-            <input
-              type="checkbox"
-              checked={form.includeHidden}
-              onChange={(e) => patch('includeHidden', e.target.checked)}
-            />
-            <span>{t('simpleJob.includeHidden')}</span>
-          </label>
-          <div className="sv-form-group">
-            <label htmlFor="simple-conflict" className="sv-label">
-              {t('simpleJob.conflict')}
-            </label>
-            <select
-              id="simple-conflict"
-              className="sv-select"
-              value={form.conflict}
-              onChange={(e) => patch('conflict', e.target.value as ConflictStrategy)}
-            >
-              {conflictOptions.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          {/* Both of these are meaningless for a Sicherung, and showing an
+              inert control is the same lie the discarded filters were.
+              — hidden files: a backup always contains them (see the
+                `includeHidden: true` in simple-job-mapping's backup branch),
+              — conflict strategy: a Sicherung writes a NEW dated artifact
+                every run and never overwrites (invariant 2), so there is no
+                conflict to have a strategy about. */}
+          {!isBackup && (
+            <>
+              <label className="sv-checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={form.includeHidden}
+                  onChange={(e) => patch('includeHidden', e.target.checked)}
+                />
+                <span>{t('simpleJob.includeHidden')}</span>
+              </label>
+              <div className="sv-form-group">
+                <label htmlFor="simple-conflict" className="sv-label">
+                  {t('simpleJob.conflict')}
+                </label>
+                <select
+                  id="simple-conflict"
+                  className="sv-select"
+                  value={form.conflict}
+                  onChange={(e) => patch('conflict', e.target.value as ConflictStrategy)}
+                >
+                  {conflictOptions.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </>
+          )}
+          {isBackup && <p className="sv-simple-job__hint">{t('simpleJob.backupFilterHint')}</p>}
         </div>
       </details>
 

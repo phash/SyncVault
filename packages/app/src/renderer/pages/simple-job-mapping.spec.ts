@@ -401,6 +401,124 @@ describe('backup mode validation', () => {
   });
 });
 
+describe('backup mode — include/exclude filters actually reach the workflow', () => {
+  function backupForm(over: Partial<SimpleJobForm> = {}): SimpleJobForm {
+    return {
+      ...defaultSimpleForm(),
+      name: 'meinesicherung',
+      sources: ['c:\\a'],
+      destination: 'd:\\sicherung',
+      mode: 'backup',
+      nameTemplate: 'meinesicherung_%YYYY%MM%DD',
+      keepCount: 3,
+      ...over,
+    };
+  }
+
+  it('emits a filter step between the sources and the backup', () => {
+    // THE REGRESSION THIS PINS. `buildJobPayload` computed `filters` and never
+    // used them in the backup branch, while the UI kept rendering the
+    // "Erweiterte Optionen" fields — so a user who excluded
+    // `node_modules, *.iso` got all of it backed up and was told nothing.
+    const built = buildJobPayload(backupForm({ exclude: ['node_modules', '*.iso'] }));
+    expect(built.kind).toBe('workflow');
+    if (built.kind !== 'workflow') return;
+
+    expect(built.payload.steps.map((s) => s.type)).toEqual([
+      'source',
+      'filter',
+      'backup',
+      'retention',
+    ]);
+
+    const filter = built.payload.steps.find((s) => s.type === 'filter');
+    expect(filter?.config['exclude']).toBe('node_modules,*.iso');
+    // Every source feeds the FILTER, and the filter feeds the backup —
+    // a filter step wired anywhere else would not remove a single file.
+    const toFilter = built.payload.edges.filter((e) => e.to === filter?.id);
+    expect(toFilter.map((e) => e.from)).toEqual(['source-1']);
+    expect(built.payload.edges.some((e) => e.from === filter?.id && e.to === 'backup-1')).toBe(
+      true,
+    );
+    expect(built.payload.edges.some((e) => e.from === 'source-1' && e.to === 'backup-1')).toBe(
+      false,
+    );
+  });
+
+  it('routes EVERY source through the filter, not just the first', () => {
+    const built = buildJobPayload(backupForm({ sources: ['c:\\a', 'c:\\b'], include: ['*.docx'] }));
+    if (built.kind !== 'workflow') return;
+    const filter = built.payload.steps.find((s) => s.type === 'filter');
+    expect(built.payload.edges.filter((e) => e.to === filter?.id).map((e) => e.from)).toEqual([
+      'source-1',
+      'source-2',
+    ]);
+    expect(filter?.config['include']).toBe('*.docx');
+  });
+
+  it('emits NO filter step when the user configured no patterns', () => {
+    const built = buildJobPayload(backupForm());
+    if (built.kind !== 'workflow') return;
+    expect(built.payload.steps.map((s) => s.type)).toEqual(['source', 'backup', 'retention']);
+  });
+
+  it('always includes hidden files, so adding one exclude cannot silently drop dot-files', () => {
+    // The filter step drops dot-files when `includeHidden` is false. Passing
+    // the form default (false) through would mean typing `*.iso` quietly
+    // removed `.env` / `.ssh` / `.gitignore` from the backup.
+    const built = buildJobPayload(backupForm({ exclude: ['*.iso'], includeHidden: false }));
+    if (built.kind !== 'workflow') return;
+    const filter = built.payload.steps.find((s) => s.type === 'filter');
+    expect(filter?.config['includeHidden']).toBe(true);
+  });
+
+  it('passes the real service schema with a filter step in the graph', () => {
+    const built = buildJobPayload(backupForm({ include: ['*.docx'], exclude: ['~$*'] }));
+    if (built.kind !== 'workflow') return;
+    for (const step of built.payload.steps) {
+      const parsed = WorkflowStepSchema.safeParse(step);
+      expect(parsed.success, `step "${step.id}" (${step.type}) rejected`).toBe(true);
+    }
+  });
+
+  it('round-trips the patterns, so reopening and saving does not drop the filter', () => {
+    const built = buildJobPayload(
+      backupForm({ include: ['*.docx', '*.pdf'], exclude: ['node_modules'] }),
+    );
+    if (built.kind !== 'workflow') return;
+
+    const back = workflowToSimpleForm({
+      id: 'wf1',
+      createdAt: 0,
+      updatedAt: 0,
+      ...built.payload,
+    } as unknown as Workflow);
+
+    expect(back?.include).toEqual(['*.docx', '*.pdf']);
+    expect(back?.exclude).toEqual(['node_modules']);
+
+    // And re-saving what was read back reproduces the same filter step.
+    const again = buildJobPayload(back!);
+    if (again.kind !== 'workflow') return;
+    const filter = again.payload.steps.find((s) => s.type === 'filter');
+    expect(filter?.config['include']).toBe('*.docx,*.pdf');
+    expect(filter?.config['exclude']).toBe('node_modules');
+  });
+
+  it('reads a Sicherung without a filter step back as empty pattern lists', () => {
+    const built = buildJobPayload(backupForm());
+    if (built.kind !== 'workflow') return;
+    const back = workflowToSimpleForm({
+      id: 'wf1',
+      createdAt: 0,
+      updatedAt: 0,
+      ...built.payload,
+    } as unknown as Workflow);
+    expect(back?.include).toEqual([]);
+    expect(back?.exclude).toEqual([]);
+  });
+});
+
 describe('workflowToSimpleForm', () => {
   it('reads a stored Sicherung workflow back into the form', () => {
     const built = buildJobPayload({

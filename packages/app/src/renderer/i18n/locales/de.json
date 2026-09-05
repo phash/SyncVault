@@ -87,8 +87,11 @@
       "keepCount": "Die Aufbewahrungsanzahl muss zwischen 0 und 999 liegen.",
       "destInsideSource": "Das Ziel darf nicht innerhalb eines Quellordners liegen — sonst sichert der nächste Lauf die vorherige Sicherung mit.",
       "packFormat": "Das gespeicherte Format wird hier nicht mehr unterstützt. Bitte ein aktuelles Format wählen.",
-      "allFilesUnreadable": "Es wurden Dateien gefunden, aber keine davon konnte gelesen werden — es wurde nichts gesichert. Bitte die Zugriffsrechte auf den Quellordner prüfen."
-    }
+      "allFilesUnreadable": "Es wurden Dateien gefunden, aber keine davon konnte gelesen werden — es wurde nichts gesichert. Bitte die Zugriffsrechte auf den Quellordner prüfen.",
+      "sourceUnavailable": "Der Quellordner ist nicht verfügbar oder nicht lesbar — es wurde nichts gesichert. Bitte prüfen, ob das Laufwerk verbunden ist, der Ordner noch existiert und die Zugriffsrechte stimmen."
+    },
+    "formatZipLimitHint": "ZIP wird komplett im Arbeitsspeicher erstellt und ist auf 1,0 GB Gesamtgröße begrenzt. Für größere Sicherungen 7z wählen — dort gibt es kein Limit.",
+    "backupFilterHint": "Eine Sicherung enthält immer alle Dateien — auch versteckte — außer den hier ausgeschlossenen. Beim Überschreiben-Verhalten gibt es nichts einzustellen: jede Sicherung schreibt einen neuen, datierten Ordner bzw. ein neues Archiv."
   },
   "nav": {
     "dashboard": "Dashboard",

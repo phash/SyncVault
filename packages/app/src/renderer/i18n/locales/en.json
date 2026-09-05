@@ -87,8 +87,11 @@
       "keepCount": "The number of backups to keep must be between 0 and 999.",
       "destInsideSource": "The destination can't be inside a source folder — otherwise the next run would back up the previous backup too.",
       "packFormat": "The stored format is no longer supported here. Please choose a current format.",
-      "allFilesUnreadable": "Files were found, but none of them could be read — nothing was backed up. Please check the source folder's access permissions."
-    }
+      "allFilesUnreadable": "Files were found, but none of them could be read — nothing was backed up. Please check the source folder's access permissions.",
+      "sourceUnavailable": "The source folder is unavailable or cannot be read — nothing was backed up. Check that the drive is connected, the folder still exists and the access permissions are right."
+    },
+    "formatZipLimitHint": "ZIP is assembled entirely in memory and is limited to 1.0 GB in total. Choose 7z for larger backups — it has no such limit.",
+    "backupFilterHint": "A backup always contains every file — hidden ones included — except those excluded here. There is no overwrite behaviour to set: every backup writes a new, dated folder or archive."
   },
   "nav": {
     "dashboard": "Dashboard",

@@ -87,8 +87,11 @@
       "keepCount": "Il numero di backup da conservare deve essere compreso tra 0 e 999.",
       "destInsideSource": "La destinazione non può trovarsi all'interno di una cartella di origine, altrimenti l'esecuzione successiva includerebbe nel backup anche il backup precedente.",
       "packFormat": "Il formato salvato non è più supportato qui. Scegli un formato attuale.",
-      "allFilesUnreadable": "Sono stati trovati dei file, ma nessuno di essi è risultato leggibile: non è stato eseguito alcun backup. Controlla i permessi di accesso alla cartella di origine."
-    }
+      "allFilesUnreadable": "Sono stati trovati dei file, ma nessuno di essi è risultato leggibile: non è stato eseguito alcun backup. Controlla i permessi di accesso alla cartella di origine.",
+      "sourceUnavailable": "La cartella di origine non è disponibile o non è leggibile — non è stato eseguito alcun backup. Verificare che l’unità sia collegata, che la cartella esista ancora e che i permessi siano corretti."
+    },
+    "formatZipLimitHint": "Lo ZIP viene creato interamente in memoria ed è limitato a 1,0 GB complessivi. Per backup più grandi scegliere 7z — non ha questo limite.",
+    "backupFilterHint": "Un backup contiene sempre tutti i file — anche quelli nascosti — tranne quelli esclusi qui. Non c’è alcun comportamento di sovrascrittura da impostare: ogni backup scrive una nuova cartella o un nuovo archivio con la data."
   },
   "nav": {
     "dashboard": "Dashboard",

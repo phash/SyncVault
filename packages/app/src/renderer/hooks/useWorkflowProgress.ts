@@ -122,7 +122,17 @@ export function useWorkflowProgress(): UseWorkflowProgressReturn {
             // A2: clone the step (and its logs array) rather than mutating.
             run.steps.set(e.stepId, {
               ...step,
-              logs: [...step.logs, { timestamp: e.timestamp, message: e.message, level: e.level }],
+              logs: [
+                ...step.logs,
+                {
+                  timestamp: e.timestamp,
+                  message: e.message,
+                  level: e.level,
+                  // Carried through so `LiveLog` can add the translated
+                  // explanation; absent on every ordinary progress line.
+                  ...(e.code === undefined ? {} : { code: e.code }),
+                },
+              ],
             });
           }
           next.set(e.runId, { ...run });

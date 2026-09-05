@@ -117,6 +117,69 @@ describe('useWorkflowProgress', () => {
     expect(result.current.runs.get('run-1')!.steps.get('s1')?.logs).toHaveLength(1);
   });
 
+  it('carries a step:log error code through to the log entry', () => {
+    // Without this the code stops at the hook and `LiveLog` can never show the
+    // translated explanation — the D18 wiring is only as good as its weakest
+    // link, and this is the middle one.
+    const { result } = renderHook(() => useWorkflowProgress());
+
+    act(() => {
+      result.current.handleEvent({
+        type: 'step:started',
+        payload: {
+          runId: 'run-1',
+          workflowId: 'wf-1',
+          stepId: 's1',
+          stepType: 'backup',
+          stepIndex: 0,
+          totalSteps: 1,
+        },
+      });
+      result.current.handleEvent({
+        type: 'step:log',
+        payload: {
+          runId: 'run-1',
+          stepId: 's1',
+          timestamp: 1709300000000,
+          message: 'Found 3 file(s) but none of them could be read',
+          level: 'error',
+          code: 'BACKUP_ALL_FILES_UNREADABLE',
+        },
+      });
+    });
+
+    const logs = result.current.runs.get('run-1')!.steps.get('s1')!.logs;
+    expect(logs[0]?.code).toBe('BACKUP_ALL_FILES_UNREADABLE');
+  });
+
+  it('leaves the code absent on an ordinary log line', () => {
+    const { result } = renderHook(() => useWorkflowProgress());
+    act(() => {
+      result.current.handleEvent({
+        type: 'step:started',
+        payload: {
+          runId: 'run-1',
+          workflowId: 'wf-1',
+          stepId: 's1',
+          stepType: 'copy',
+          stepIndex: 0,
+          totalSteps: 1,
+        },
+      });
+      result.current.handleEvent({
+        type: 'step:log',
+        payload: {
+          runId: 'run-1',
+          stepId: 's1',
+          timestamp: 1709300000000,
+          message: 'copying file.txt',
+          level: 'info',
+        },
+      });
+    });
+    expect(result.current.runs.get('run-1')!.steps.get('s1')!.logs[0]).not.toHaveProperty('code');
+  });
+
   it('applies step:progress events to the step (FUNC-S-51)', () => {
     const { result } = renderHook(() => useWorkflowProgress());
 

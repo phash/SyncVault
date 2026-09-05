@@ -1055,6 +1055,122 @@ describe('backup + retention steps (Sicherung)', () => {
     db.close();
   });
 
+  // ── IMPORTANT 1: a source that is GONE is not a source that is EMPTY ─────
+  //
+  // `scanDirectory` catches everything and returns [], so an unmounted drive,
+  // a renamed folder and an EACCES on the folder itself all used to read as
+  // "Found 0 file(s) in source" at `info` level. The backup step then took the
+  // quiet branch above — one warn, step marked success — and the nightly
+  // Sicherung silently stopped producing backups. The test directly above
+  // ("warns instead of failing…") is the other half of this pair: it pins that
+  // a folder which genuinely IS empty still takes the quiet branch.
+
+  function sourceThenBackup(sourcePath: string): Workflow {
+    return makeWorkflow({
+      id: 'wf1',
+      steps: [
+        {
+          id: 'source-1',
+          type: 'source',
+          config: { path: sourcePath },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: { destDir: dest, nameTemplate: 'sich_%YYYY%MM%DD', packed: false, format: '7z' },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+    });
+  }
+
+  it('FAILS the run when the source folder is gone, instead of "found 0 files"', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+    const result = await executor.execute(
+      sourceThenBackup(join(tempDir, 'unplugged-drive')),
+      'run-gone',
+    );
+
+    expect(result.success).toBe(false);
+    const sourceResult = result.stepResults.find((r) => r.stepId === 'source-1');
+    expect(sourceResult?.success).toBe(false);
+    expect(sourceResult?.error).toMatch(/not available/i);
+    // The failure reaches a human: workflow runs have no `runs` row, so the
+    // error-level step log IS the surface (live in JobCard, persisted to the
+    // daily file log by SyncEngineService).
+    expect(
+      logs.some(
+        (l) => l.stepId === 'source-1' && l.level === 'error' && l.code === 'SOURCE_NOT_FOUND',
+      ),
+    ).toBe(true);
+    // The `always` edge still carries the run into the backup step, which then
+    // has nothing to work with — but the RUN is red and, crucially, no ledger
+    // row and no artifact exist, so retention has nothing new to count and the
+    // "last backup" date does not advance.
+    expect(ledger.listByWorkflow('wf1')).toHaveLength(0);
+    expect(readdirSync(dest).filter((e) => e.startsWith('sich_'))).toEqual([]);
+    db.close();
+  });
+
+  it('FAILS the run when the source folder exists but cannot be listed', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+
+    // A folder whose permissions changed under the job — `stat` still works,
+    // listing does not. Mocked rather than chmod-ed so the test behaves the
+    // same on Windows and when the suite runs as root.
+    vi.spyOn(fsp, 'readdir').mockRejectedValue(
+      Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }),
+    );
+
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+    const result = await executor.execute(sourceThenBackup(srcA), 'run-unlistable');
+
+    expect(result.success).toBe(false);
+    expect(result.stepResults.find((r) => r.stepId === 'source-1')?.error).toMatch(
+      /cannot be read/i,
+    );
+    expect(
+      logs.some(
+        (l) => l.stepId === 'source-1' && l.level === 'error' && l.code === 'SOURCE_UNREADABLE',
+      ),
+    ).toBe(true);
+    expect(ledger.listByWorkflow('wf1')).toHaveLength(0);
+    db.close();
+  });
+
+  it('FAILS the run when the configured source is a file rather than a folder', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+    const result = await executor.execute(sourceThenBackup(join(srcA, 'one.txt')), 'run-not-a-dir');
+
+    expect(result.success).toBe(false);
+    expect(result.stepResults.find((r) => r.stepId === 'source-1')?.error).toMatch(/not a folder/i);
+    expect(
+      logs.some(
+        (l) =>
+          l.stepId === 'source-1' && l.level === 'error' && l.code === 'SOURCE_NOT_A_DIRECTORY',
+      ),
+    ).toBe(true);
+    expect(ledger.listByWorkflow('wf1')).toHaveLength(0);
+    db.close();
+  });
+
   it('FAILS when files were found but none of them could be read', async () => {
     const db = createDatabase(':memory:');
     const ledger = new BackupArtifactRepository(db);
@@ -1081,7 +1197,22 @@ describe('backup + retention steps (Sicherung)', () => {
       edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
     });
 
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
     const result = await executor.execute(workflow, 'run-unreadable');
+
+    // D18: the error code travels on the step log, which is what lets the
+    // renderer show `simpleJob.error.allFilesUnreadable` in the user's own
+    // language. Before this the locale string existed and was wired to
+    // nothing, so the raw English message was all anyone ever saw.
+    expect(
+      logs.some(
+        (l) =>
+          l.stepId === 'backup-1' &&
+          l.level === 'error' &&
+          l.code === 'BACKUP_ALL_FILES_UNREADABLE',
+      ),
+    ).toBe(true);
 
     // This must NOT be reported the way an empty source is: the run found
     // files and failed to back a single one of them up.

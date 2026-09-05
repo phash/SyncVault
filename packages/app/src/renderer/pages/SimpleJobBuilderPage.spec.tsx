@@ -429,6 +429,49 @@ describe('Editing an existing Sicherung workflow', () => {
     expect(mutatingCalls).toHaveLength(0);
   });
 
+  it('offers include/exclude in Sicherung mode but hides the two inapplicable controls', async () => {
+    // The "Erweiterte Optionen" block used to render whole for a Sicherung and
+    // then have every one of its settings thrown away by `buildJobPayload`.
+    // include/exclude now compile to a real `filter` step; the other two
+    // cannot apply to a backup at all, so they are not offered:
+    //   - hidden files: a Sicherung always contains them,
+    //   - conflict strategy: a Sicherung writes a NEW dated artifact and
+    //     never overwrites, so there is no conflict to resolve.
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'backup');
+
+    expect(screen.getByLabelText(i18n.t('simpleJob.filterInclude'))).toBeInTheDocument();
+    expect(screen.getByLabelText(i18n.t('simpleJob.filterExclude'))).toBeInTheDocument();
+    expect(screen.queryByLabelText(i18n.t('simpleJob.conflict'))).not.toBeInTheDocument();
+    expect(screen.queryByText(i18n.t('simpleJob.includeHidden'))).not.toBeInTheDocument();
+    expect(screen.getByText(i18n.t('simpleJob.backupFilterHint'))).toBeInTheDocument();
+  });
+
+  it('keeps both controls for a non-backup mode, where they do apply', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'copy-change');
+
+    expect(screen.getByLabelText(i18n.t('simpleJob.conflict'))).toBeInTheDocument();
+    expect(screen.getByText(i18n.t('simpleJob.includeHidden'))).toBeInTheDocument();
+  });
+
+  it('states the ZIP size limit next to the format picker, before it can be hit', async () => {
+    // The ZIP writer assembles the whole archive in memory and refuses a total
+    // above 1 GiB. Saying so only in the error message would make the choice a
+    // trap; the hint is permanent and wired to the select via aria-describedby.
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'backup');
+
+    const hint = screen.getByText(i18n.t('simpleJob.formatZipLimitHint'));
+    expect(hint).toBeInTheDocument();
+    expect(screen.getByTestId('simple-backup-format').getAttribute('aria-describedby')).toContain(
+      hint.id,
+    );
+  });
+
   it('reopening a stored Sicherung populates every field: sources, destination, format, name template, keep count, schedule', async () => {
     const fetchMock = fetchRouter({
       'GET /api/workflows/wf-1': backupWorkflowFixture('wf-1'),

@@ -4140,6 +4140,16 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   color: var(--sv-color-warning, #f59e0b);
 }
 
+/* Translated explanation under a coded failure. Its own block so it reads as
+   guidance rather than as more log output, and never colour-only: it is
+   separate TEXT, on its own line, in the body font. */
+.sv-live-log__explain {
+  display: block;
+  margin-top: 2px;
+  font-family: var(--sv-font-sans, system-ui, sans-serif);
+  color: var(--sv-text);
+}
+
 /* ==========================================================================
    RUN SUMMARY
    ========================================================================== */

@@ -87,8 +87,11 @@
       "keepCount": "El número de copias de seguridad a conservar debe estar entre 0 y 999.",
       "destInsideSource": "El destino no puede estar dentro de una carpeta de origen; de lo contrario, la siguiente ejecución incluiría también la copia de seguridad anterior.",
       "packFormat": "El formato guardado ya no es compatible aquí. Elige un formato actual.",
-      "allFilesUnreadable": "Se encontraron archivos, pero ninguno pudo leerse: no se realizó ninguna copia de seguridad. Comprueba los permisos de acceso de la carpeta de origen."
-    }
+      "allFilesUnreadable": "Se encontraron archivos, pero ninguno pudo leerse: no se realizó ninguna copia de seguridad. Comprueba los permisos de acceso de la carpeta de origen.",
+      "sourceUnavailable": "La carpeta de origen no está disponible o no se puede leer: no se ha copiado nada. Compruebe que la unidad está conectada, que la carpeta sigue existiendo y que los permisos son correctos."
+    },
+    "formatZipLimitHint": "El ZIP se crea por completo en memoria y está limitado a 1,0 GB en total. Para copias más grandes elija 7z: no tiene ese límite.",
+    "backupFilterHint": "Una copia de seguridad siempre contiene todos los archivos —también los ocultos— salvo los excluidos aquí. No hay ningún comportamiento de sobrescritura que configurar: cada copia escribe una carpeta o un archivo nuevo con la fecha."
   },
   "nav": {
     "dashboard": "Panel",

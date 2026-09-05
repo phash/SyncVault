@@ -542,12 +542,19 @@ export class WorkflowExecutor extends EventEmitter {
     return roots;
   }
 
-  /** Emit a step:log event. */
+  /**
+   * Emit a step:log event.
+   *
+   * `code` is the `SyncVaultError.code` for failures the UI can explain in the
+   * user's language (see `StepLogEvent.code`). Omit it for ordinary progress
+   * lines — an event without a code renders exactly as it always did.
+   */
   private emitStepLog(
     runId: string,
     stepId: string,
     message: string,
     level: 'info' | 'warn' | 'error' = 'info',
+    code?: string,
   ): void {
     if (!runId) return;
     this.emit('step:log', {
@@ -556,6 +563,7 @@ export class WorkflowExecutor extends EventEmitter {
       timestamp: Date.now(),
       message,
       level,
+      ...(code === undefined ? {} : { code }),
     } satisfies StepLogEvent);
   }
 
@@ -574,6 +582,21 @@ export class WorkflowExecutor extends EventEmitter {
         // SEC-C2: validate source path before any I/O
         const safeSourcePath = this.safe(sourcePath);
         this.emitStepLog(runId, step.id, `Scanning source directory: ${safeSourcePath}`);
+        // `scanDirectory` swallows EVERYTHING and returns []. An unmounted
+        // drive, a renamed folder and an EACCES on the folder itself all used
+        // to read as "found 0 file(s)" at `info` level — and the backup step
+        // then took its quiet "nothing to back up" branch, marking the step a
+        // success. A nightly Sicherung stopped producing backups and said so
+        // nowhere. Fixed HERE and not inside `scanDirectory`, which has other
+        // callers whose contract genuinely is "best effort".
+        try {
+          await assertDirectoryListable(safeSourcePath);
+        } catch (err) {
+          if (err instanceof SyncVaultError) {
+            this.emitStepLog(runId, step.id, err.message, 'error', err.code);
+          }
+          throw err;
+        }
         const files = await scanDirectory(safeSourcePath);
         this.emitStepLog(runId, step.id, `Found ${files.length} file(s) in source`);
         return files;
@@ -749,11 +772,18 @@ export class WorkflowExecutor extends EventEmitter {
             if (fileErrors.length > 0) {
               const shown = fileErrors.slice(0, 3).join('; ');
               const more = fileErrors.length > 3 ? ` (and ${fileErrors.length - 3} more)` : '';
-              throw new SyncVaultError(
+              const unreadable = new SyncVaultError(
                 `Found ${fileErrors.length} file(s) but none of them could be read — nothing was backed up. ${shown}${more}`,
                 'BACKUP_ALL_FILES_UNREADABLE',
                 { destDir: safeDest, failed: fileErrors.length },
               );
+              // D18: the code carries the translated explanation to the live
+              // log, through the same channel the source failures above use.
+              // Before this the string existed in all five locales and was
+              // wired to nothing, so the raw English message was all the user
+              // ever saw.
+              this.emitStepLog(runId, step.id, unreadable.message, 'error', unreadable.code);
+              throw unreadable;
             }
             this.emitStepLog(
               runId,
@@ -1093,6 +1123,63 @@ export class WorkflowExecutor extends EventEmitter {
 /** Safely extract a string from an unknown config value. */
 function cfgStr(val: unknown): string {
   return typeof val === 'string' ? val : typeof val === 'number' ? String(val) : '';
+}
+
+/**
+ * Fail loudly when a source folder is not there, is not a folder, or cannot be
+ * listed — as distinct from a folder that is genuinely empty.
+ *
+ * The distinction is the whole point: "empty" is a finding about the user's
+ * data and the backup step treats it as a successful no-op; "gone" and
+ * "unreadable" are findings about the MACHINE and must fail the run. Without
+ * this, an unplugged external drive produced a green nightly backup job that
+ * had not backed anything up since the day it was unplugged.
+ *
+ * Deliberately retryable (absent from NON_RETRYABLE_ERROR_CODES): a share that
+ * dropped or a drive that went to sleep is exactly the transient case the
+ * retry loop exists for.
+ */
+async function assertDirectoryListable(dir: string): Promise<void> {
+  let stats;
+  try {
+    stats = await fs.stat(dir);
+  } catch (err) {
+    const code = errnoCode(err);
+    throw new SyncVaultError(
+      `Source folder is not available: "${dir}" (${code}). Check that the drive ` +
+        'is connected and the folder still exists — nothing was backed up.',
+      code === 'ENOENT' ? 'SOURCE_NOT_FOUND' : 'SOURCE_UNREADABLE',
+      { path: dir, cause: code },
+    );
+  }
+  if (!stats.isDirectory()) {
+    throw new SyncVaultError(
+      `Source is not a folder: "${dir}". Pick a folder as the source — nothing was backed up.`,
+      'SOURCE_NOT_A_DIRECTORY',
+      { path: dir },
+    );
+  }
+  try {
+    // Top level only. The recursive walk below is still best-effort per
+    // subfolder; what must never pass silently is the ROOT being unlistable,
+    // because that is the case that yields zero files for the whole job.
+    await fs.readdir(dir);
+  } catch (err) {
+    const code = errnoCode(err);
+    throw new SyncVaultError(
+      `Source folder cannot be read: "${dir}" (${code}). Check the folder's ` +
+        'access permissions — nothing was backed up.',
+      'SOURCE_UNREADABLE',
+      { path: dir, cause: code },
+    );
+  }
+}
+
+/** The errno string of a Node fs rejection, or `unknown` for anything else. */
+function errnoCode(err: unknown): string {
+  return err instanceof Error && 'code' in err && typeof err.code === 'string'
+    ? err.code
+    : 'unknown';
 }
 
 async function scanDirectory(dir: string): Promise<string[]> {

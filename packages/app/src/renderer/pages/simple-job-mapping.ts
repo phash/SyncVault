@@ -184,11 +184,55 @@ export function buildJobPayload(f: SimpleJobForm): BuildResult {
     const edges: CreateWorkflowPayload['edges'] = [];
     const srcList = sources.length > 0 ? sources : [''];
 
+    // The include / exclude fields in "Erweiterte Optionen" used to be computed
+    // and then thrown away in this branch: no `filter` step was emitted, so a
+    // user who excluded `node_modules, *.iso` got all of it backed up and was
+    // told nothing. The step goes BETWEEN the sources and the backup, which is
+    // the only place it can act — `backup` consumes the file list whole.
+    const filterId = 'filter-1';
+    const hasPatterns = f.include.length > 0 || f.exclude.length > 0;
+    const backupInput = hasPatterns ? filterId : backupId;
+
     srcList.forEach((p, i) => {
       const id = `source-${i + 1}`;
       steps.push(sourceStep(id, p));
-      edges.push({ id: `e-${id}-${backupId}`, from: id, to: backupId, condition: 'always' });
+      edges.push({
+        id: `e-${id}-${backupInput}`,
+        from: id,
+        to: backupInput,
+        condition: 'always',
+      });
     });
+
+    if (hasPatterns) {
+      steps.push({
+        id: filterId,
+        type: 'filter',
+        config: {
+          ...(f.include.length > 0 ? { include: f.include.join(',') } : {}),
+          ...(f.exclude.length > 0 ? { exclude: f.exclude.join(',') } : {}),
+          // ALWAYS true for a Sicherung, and not read from the form.
+          //
+          // The filter step drops dot-files when `includeHidden` is false, so
+          // passing the form's default (false) through would mean that typing
+          // one exclude pattern silently removed every hidden file from the
+          // backup — `.env`, `.ssh`, `.gitignore`. That is the same class of
+          // silent loss this whole fix is about, in the opposite direction. A
+          // backup contains everything the user did not explicitly exclude, so
+          // the builder hides the "include hidden files" checkbox in Sicherung
+          // mode rather than offering a switch that must not be turned off.
+          includeHidden: true,
+        },
+        retryCount: 0,
+        retryDelayMs: 5000,
+      });
+      edges.push({
+        id: `e-${filterId}-${backupId}`,
+        from: filterId,
+        to: backupId,
+        condition: 'always',
+      });
+    }
 
     steps.push({
       id: backupId,
@@ -373,6 +417,7 @@ export function workflowToSimpleForm(w: Workflow): SimpleJobForm | null {
 
   const backup = w.steps.find((s) => s.type === 'backup');
   const retention = w.steps.find((s) => s.type === 'retention');
+  const filter = w.steps.find((s) => s.type === 'filter');
   const pack = w.steps.find((s) => s.type === 'pack');
   const destination = w.steps.find((s) => s.type === 'destination');
 
@@ -381,6 +426,10 @@ export function workflowToSimpleForm(w: Workflow): SimpleJobForm | null {
     ...defaultSimpleForm(),
     name: w.name,
     sources,
+    // Without this the patterns would round-trip to empty and a re-save would
+    // silently drop the filter step the user configured.
+    include: csvConfigToList(filter?.config['include']),
+    exclude: csvConfigToList(filter?.config['exclude']),
     mode: 'backup',
     when: schedule ? 'schedule' : 'manual',
     cron: schedule && schedule.type === TriggerType.Schedule ? schedule.cron : '0 3 * * *',
@@ -425,6 +474,14 @@ export function workflowToSimpleForm(w: Workflow): SimpleJobForm | null {
 
 function cfgString(v: unknown): string {
   return typeof v === 'string' ? v : '';
+}
+
+/** Split a `filter` step's comma-separated pattern config back into a list. */
+function csvConfigToList(v: unknown): string[] {
+  return cfgString(v)
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean);
 }
 
 // ── Templates shown on the "Neuer Job" picker ───────────────────────────────
