@@ -35,6 +35,7 @@ import {
   existsSync,
 } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -105,6 +106,105 @@ describe('fetch-7zip.mjs build-host extractor', () => {
       expect(err).toContain('winget install 7zip.7zip');
       expect(err).toContain('apt install p7zip-full');
       expect(err).toContain('brew install sevenzip');
+      expect(err).toContain('SKIP_7ZIP_FETCH=1');
+      // And it never spent the download to find this out.
+      expect(run.stdout).not.toContain('downloading');
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  // ── build-host 7-Zip fallback (security residuals) ──────────────────────
+  // The dockur Windows build VM has no 7-Zip on PATH and none of the
+  // standard install locations, so the build stopped with the actionable
+  // error above. `app-builder-lib` (already in this repo's dependency tree
+  // via `electron-builder`) ships a checksum-pinned, per-platform `7za`
+  // that it downloads for its own packaging use — `getPath7za()` in
+  // `node_modules/app-builder-lib/out/toolsets/7zip.js`. findExtractor()
+  // now tries that as a LAST resort after every on-host candidate is
+  // exhausted, so the build needs nothing pre-installed on the host.
+  it('falls back to the app-builder-lib bundled 7za when no on-host extractor exists, and actually extracts a verified 7za.exe', () => {
+    // Placed INSIDE the repo tree (not under os.tmpdir(), unlike the other
+    // scratch tests here) so that Node's bare-specifier resolution for the
+    // deep `app-builder-lib` import can walk up to the repo root's
+    // node_modules and actually find it. That is the whole point of this
+    // test: prove the fallback runs for real, not merely that the source
+    // calls it.
+    const scratch = mkdtempSync(path.join(APP_DIR, '.sv-fetch7z-fallback-'));
+    try {
+      mkdirSync(path.join(scratch, 'scripts'));
+      copyFileSync(
+        path.join(APP_DIR, 'scripts', 'fetch-7zip.mjs'),
+        path.join(scratch, 'scripts', 'fetch-7zip.mjs'),
+      );
+
+      // Force every earlier candidate to come up empty: no explicit
+      // override, and a PATH with nothing 7-Zip-shaped on it at all (an
+      // empty directory) so `7z`/`7za`/`7zz` all ENOENT — this dev host has
+      // a real `7z` on PATH, so without this the fallback would never be
+      // exercised.
+      const emptyBin = path.join(scratch, 'empty-bin');
+      mkdirSync(emptyBin);
+      const env: NodeJS.ProcessEnv = { ...process.env, PATH: emptyBin };
+      delete env.SYNCVAULT_7ZIP_EXTRACTOR;
+
+      const run = spawnSync(process.execPath, [path.join(scratch, 'scripts', 'fetch-7zip.mjs')], {
+        encoding: 'utf8',
+        env,
+      });
+
+      expect(run.status, `expected exit 0 — stderr:\n${run.stderr}`).toBe(0);
+      expect(run.stdout).toContain('[fetch-7zip] using extractor:');
+      // The chosen extractor must be the bundled fallback, not something
+      // that happened to survive on PATH.
+      expect(run.stdout).toMatch(/using extractor: .*(7zip|app-builder-lib)/);
+      expect(run.stdout).toContain('[fetch-7zip] wrote');
+
+      const outFile = path.join(scratch, 'resources', '7zip', 'win', '7za.exe');
+      expect(existsSync(outFile)).toBe(true);
+
+      // Reconstructed from the script's own pin, same technique as the
+      // SKIP_7ZIP_FETCH tests below, so this cannot drift from the pin.
+      const source = readFileSync(path.join(APP_DIR, 'scripts', 'fetch-7zip.mjs'), 'utf8');
+      const pin = /const SHA256_EXE = '([0-9a-f]{64})'/.exec(source);
+      expect(pin).not.toBeNull();
+      const digest = createHash('sha256').update(readFileSync(outFile)).digest('hex');
+      expect(digest).toBe(pin?.[1]);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('still fails loudly, mentioning the fallback, when the bundled 7za fallback is also unavailable', () => {
+    // Scratch lives under os.tmpdir() — OUTSIDE the repo tree, same as the
+    // "names what to install" test above — so the deep `app-builder-lib`
+    // import cannot resolve via Node's node_modules walk. This proves the
+    // loud, actionable failure still fires when EVERY source (on-host AND
+    // the bundled fallback) is exhausted, rather than the fallback
+    // swallowing the error into a silent success or a raw stack trace.
+    const scratch = mkdtempSync(path.join(tmpdir(), 'sv-fetch7z-nofallback-'));
+    try {
+      mkdirSync(path.join(scratch, 'scripts'));
+      copyFileSync(
+        path.join(APP_DIR, 'scripts', 'fetch-7zip.mjs'),
+        path.join(scratch, 'scripts', 'fetch-7zip.mjs'),
+      );
+
+      const run = spawnSync(process.execPath, [path.join(scratch, 'scripts', 'fetch-7zip.mjs')], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          SYNCVAULT_7ZIP_EXTRACTOR: path.join(scratch, 'no-such-7z'),
+        },
+      });
+
+      expect(run.status).toBe(1);
+      const err = run.stderr;
+      expect(err).toContain('no 7-Zip extractor found');
+      expect(err).toContain('app-builder-lib bundled-7za fallback did not work');
+      expect(err).toContain('app-builder-lib bundled 7za (unavailable)');
+      // Still actionable, still names what to install.
+      expect(err).toContain('winget install 7zip.7zip');
       expect(err).toContain('SKIP_7ZIP_FETCH=1');
       // And it never spent the download to find this out.
       expect(run.stdout).not.toContain('downloading');

@@ -120,6 +120,69 @@ const EXTRACTOR_CANDIDATES = process.env.SYNCVAULT_7ZIP_EXTRACTOR
     : ['7z', '7za', '7zz'];
 
 /**
+ * Last-resort fallback, tried only after every candidate in
+ * EXTRACTOR_CANDIDATES has come up empty: `app-builder-lib` (already in this
+ * repo's dependency tree, pulled in transitively by `electron-builder`) ships
+ * a checksum-pinned, per-platform `7za` that it downloads for its own
+ * packaging use — see `getPath7za()` in
+ * `node_modules/app-builder-lib/out/toolsets/7zip.js`. Reusing it means the
+ * build needs NOTHING pre-installed on the host: no `7z` on PATH, no
+ * Program Files install, nothing.
+ *
+ * This is a deep import into a dependency's compiled `out/` directory (not
+ * its public entry point), which is fragile across `app-builder-lib` major
+ * versions — the file could move or the export could be renamed on an
+ * upgrade. That risk is acceptable ONLY because this script is build-time
+ * tooling that never ships in the product: if the deep import breaks, this
+ * function just contributes nothing and findExtractor() falls through to
+ * the same loud, actionable failure it always had. Never reuse this deep
+ * import from code that ships to users.
+ *
+ * `getPath7za()` returns a path, possibly via a promise, and may download
+ * app-builder-lib's own archive on a cold cache — both are handled here, and
+ * any failure (missing module, renamed export, network error on the cold
+ * download, a binary that doesn't actually run) is swallowed into a `null`
+ * return rather than throwing, so a network hiccup on this fallback never
+ * turns into a confusing stack trace; findExtractor()'s own throw below is
+ * the one error path the caller sees.
+ */
+async function tryAppBuilderLib7za(execFileSync) {
+  let mod;
+  try {
+    mod = await import('app-builder-lib/out/toolsets/7zip.js');
+  } catch {
+    return null; // not installed, or the deep path moved upstream
+  }
+  const getPath7za = mod?.getPath7za;
+  if (typeof getPath7za !== 'function') {
+    return null; // export renamed/removed upstream
+  }
+  let resolvedPath;
+  try {
+    resolvedPath = await getPath7za();
+  } catch (err) {
+    console.warn(
+      '[fetch-7zip] app-builder-lib bundled-7za fallback failed ' +
+        `(${err && err.message ? err.message : err}) — falling through`,
+    );
+    return null;
+  }
+  if (typeof resolvedPath !== 'string' || resolvedPath.length === 0) {
+    return null;
+  }
+  try {
+    execFileSync(resolvedPath, ['i'], { stdio: 'ignore' });
+    return resolvedPath;
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'EACCES')) {
+      return null;
+    }
+    // Spawned fine, just exited non-zero — that is a working binary.
+    return resolvedPath;
+  }
+}
+
+/**
  * Find a working extractor, or throw an error that names what to install.
  *
  * Detected UP FRONT, before the download: without this the build died with a
@@ -129,7 +192,7 @@ const EXTRACTOR_CANDIDATES = process.env.SYNCVAULT_7ZIP_EXTRACTOR
  * builds, so presence is probed rather than the exit code — anything other
  * than a spawn failure means the executable is there.
  */
-function findExtractor(execFileSync) {
+async function findExtractor(execFileSync) {
   const tried = [];
   for (const candidate of EXTRACTOR_CANDIDATES) {
     if (path.isAbsolute(candidate) && !fs.existsSync(candidate)) {
@@ -148,9 +211,18 @@ function findExtractor(execFileSync) {
       return candidate;
     }
   }
+
+  // Nothing on the host — try the bundled fallback before giving up.
+  const fallback = await tryAppBuilderLib7za(execFileSync);
+  if (fallback) {
+    return fallback;
+  }
+  tried.push('app-builder-lib bundled 7za (unavailable)');
+
   throw new Error(
     'no 7-Zip extractor found on this build host, so the downloaded ' +
-      '.7z archive cannot be unpacked.\n' +
+      '.7z archive cannot be unpacked, and the app-builder-lib bundled-7za ' +
+      'fallback did not work either.\n' +
       `  tried: ${tried.join(', ')}\n` +
       '  install one of:\n' +
       '    Windows : winget install 7zip.7zip   (or choco install 7zip)\n' +
@@ -233,7 +305,7 @@ async function main() {
   // Before the download, not after: a missing extractor is a build-host
   // problem and there is no point spending 3 MB to discover it.
   const { execFileSync } = await import('node:child_process');
-  const extractor = findExtractor(execFileSync);
+  const extractor = await findExtractor(execFileSync);
   console.log(`[fetch-7zip] using extractor: ${extractor}`);
 
   console.log(`[fetch-7zip] downloading ${URL}`);
