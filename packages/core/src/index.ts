@@ -136,6 +136,7 @@ export {
   groupFilesByRoot,
   isInsideOwnStagingTree,
   isOwnStagingDir,
+  isStagingWatchPath,
   STAGING_MARKER_NAME,
   sweepOrphanStagingDirs,
   sweepOrphanTempArtifacts,

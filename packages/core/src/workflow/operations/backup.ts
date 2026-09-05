@@ -203,6 +203,38 @@ export async function isInsideOwnStagingTree(
 }
 
 /**
+ * True when `normalisedPath` has ANY path segment starting with our staging
+ * prefix. Forward-slash segments only — callers pass chokidar's already
+ * `/`-normalised path (see `chokidar`'s `ignored` option).
+ *
+ * WATCHER-B1: since S7 moved staging INSIDE the source root, a workflow's own
+ * `source` step and its `backup` step's staging tree are the SAME directory.
+ * `addWorkflowToScheduler` (service) and `JobScheduler.setupFileWatcher`
+ * (legacy jobs) both `chokidar.watch()` that directory with no `ignored` at
+ * all, so every hardlink `add`, the marker-file `add`, the hardlink-bump
+ * `change`, and the cleanup `unlink`s all fired the SAME trigger the backup
+ * was writing under — and the 30 s debounce is re-armed by the run's own
+ * output, so the loop never terminates. This predicate is what both call
+ * sites pass as `ignored` to stop chokidar from descending into (or emitting
+ * events for) a staging tree in the first place.
+ *
+ * Deliberately NAME-only, not marker-verified like `isOwnStagingDir`:
+ * chokidar's `ignored` matcher is synchronous and gets consulted during the
+ * initial directory scan, often before `writeStagingMarker` has landed for a
+ * tree that is still being created — a marker read here would race and could
+ * under-ignore, reintroducing the very loop this exists to close. The cost of
+ * matching by name alone is bounded and one-sided: it can only make this
+ * workflow's file-watcher trigger MISS a change inside a directory that
+ * happens to be named like our staging trees (already called out in S6 as an
+ * unlikely name for a user's own folder to have); it can never cause data to
+ * be silently dropped from a backup, because the content-side check
+ * (`isInsideOwnStagingTree`) IS marker-verified and is unaffected by this.
+ */
+export function isStagingWatchPath(normalisedPath: string): boolean {
+  return normalisedPath.split('/').some((segment) => segment.startsWith(STAGING_PREFIX));
+}
+
+/**
  * Remove staging trees left behind by a killed earlier run.
  *
  * Best effort, and deliberately AGE-BOUNDED: a staging tree lives for exactly

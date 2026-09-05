@@ -25,6 +25,7 @@ import {
   groupFilesByRoot,
   isInsideOwnStagingTree,
   isOwnStagingDir,
+  isStagingWatchPath,
   relativeEntry,
   STAGING_MARKER_NAME,
   sweepOrphanStagingDirs,
@@ -707,6 +708,30 @@ describe('orphan staging trees (L9/S6/S7)', () => {
     // Inside the allowlisted root. `dirname(root)` — the pre-S7 anchor, and
     // the path the sweep then recursively deleted from — is not used.
     expect(path.dirname(seen[0] ?? '')).toBe(root);
+  });
+});
+
+describe('isStagingWatchPath (WATCHER-B1)', () => {
+  it('flags a top-level staging directory itself', () => {
+    expect(isStagingWatchPath('/home/user/Fotos/.sv-stage-abc123')).toBe(true);
+  });
+
+  it('flags anything nested inside a staging directory', () => {
+    expect(isStagingWatchPath('/home/user/Fotos/.sv-stage-abc123/.syncvault-staging.json')).toBe(
+      true,
+    );
+    expect(isStagingWatchPath('/home/user/Fotos/.sv-stage-abc123/a/sub/one.txt')).toBe(true);
+  });
+
+  it('does not flag an ordinary path in the same watched tree', () => {
+    expect(isStagingWatchPath('/home/user/Fotos/a/sub/one.txt')).toBe(false);
+    expect(isStagingWatchPath('/home/user/Fotos')).toBe(false);
+  });
+
+  it('does not flag a name that only starts similarly', () => {
+    // Same trap as isInsideOwnStagingTree — a prefix match, not a substring
+    // match, or `.sv-staged` (no trailing dash) would also be ignored.
+    expect(isStagingWatchPath('/home/user/Fotos/.sv-staged/one.txt')).toBe(false);
   });
 });
 

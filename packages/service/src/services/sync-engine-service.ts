@@ -21,6 +21,7 @@ import {
   TriggerType,
   resolveAllowedRootsForSync,
   resolveSafePath,
+  isStagingWatchPath,
 } from '@syncvault/core';
 import type { SyncPlan } from '@syncvault/core';
 import type {
@@ -848,10 +849,19 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
         const debounceMs = trigger.debounceMs ?? 30_000;
         // STABILITY-M6 (v0.2.3): explicit atomic for the workflow watcher too.
+        //
+        // WATCHER-B1: since S7, a `backup` step's 7z staging tree lives
+        // INSIDE this same `source` step's directory, so without `ignored`
+        // the Sicherung's own staging churn (marker `add`, hardlink `add`s,
+        // a hardlink-bump `change`, the cleanup `unlink`s) fires this exact
+        // trigger, and the 30 s debounce is re-armed by the run's own
+        // output — the loop never terminates. `isStagingWatchPath` is
+        // name-only by design; see its doc comment in `backup.ts`.
         const watcher = watch(watchPath, {
           ignoreInitial: true,
           persistent: true,
           atomic: true,
+          ignored: isStagingWatchPath,
         });
         let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
