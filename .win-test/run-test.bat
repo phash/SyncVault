@@ -80,6 +80,16 @@ REM rewrites its DACL via icacls; assertTrustedDataDir refuses to start when an
 REM existing directory is owned by neither SYSTEM nor Administrators. Neither
 REM had ever run on real Windows — they were pinned by argument assertions only.
 REM ---------------------------------------------------------------------------
+REM Start from a clean slate: a data dir left behind by a previous run (with the
+REM ownership step 9 deliberately breaks) would make step 8 measure the PREVIOUS
+REM run's state and mask the happy path entirely.
+>> "%RES%" echo   removing any leftover C:\ProgramData\SyncVault from an earlier run ...
+sc stop SyncVault >nul 2>&1
+timeout /t 3 /nobreak >nul
+takeown /F "C:\ProgramData\SyncVault" /R /D Y >nul 2>&1
+icacls "C:\ProgramData\SyncVault" /grant "%USERNAME%":F /T /C /Q >nul 2>&1
+rmdir /S /Q "C:\ProgramData\SyncVault" >nul 2>&1
+if exist "C:\ProgramData\SyncVault" ( >> "%RES%" echo   WARN: could not remove it ) else ( >> "%RES%" echo   clean )
 >> "%RES%" echo [7/9] Service mode: install the Windows Service ...
 REM Defect 3: the installer now ships `syncvault.cmd` in the install ROOT — the
 REM invocation the docs describe. Test THAT, not an internal path no user could
@@ -139,6 +149,12 @@ net start SyncVault >> "%RES%" 2>&1
 >> "%RES%" echo   net start exit=!errorlevel!
 timeout /t 20 /nobreak >nul
 sc query SyncVault | findstr /C:"STATE" >> "%RES%" 2>&1
+>> "%RES%" echo   --- data dir state AFTER the service ran ---
+powershell -NoProfile -Command "$p='C:\ProgramData\SyncVault'; if(Test-Path $p){ '  EXISTS'; $a=Get-Acl $p; '  ownerSid=' + $a.GetOwner([System.Security.Principal.SecurityIdentifier]).Value; '  inheritanceProtected=' + $a.AreAccessRulesProtected; foreach($r in $a.Access){ '  ace: ' + $r.IdentityReference + ' = ' + $r.FileSystemRights }; Get-ChildItem $p | ForEach-Object { '  child: ' + $_.Name } } else { '  STILL_MISSING' }" >> "%RES%" 2>&1
+>> "%RES%" echo   --- daemon out.log (secureDataDir warnings land here) ---
+powershell -NoProfile -Command "$l=Get-ChildItem -Recurse -ErrorAction SilentlyContinue -Filter '*.out.log' 'C:\Program Files\SyncVault'; if($l){ foreach($f in $l){ '  == ' + $f.FullName; Get-Content $f.FullName -Tail 25 } } else { '  (no out.log)' }" >> "%RES%" 2>&1
+>> "%RES%" echo   --- service identity ---
+powershell -NoProfile -Command "$s=Get-CimInstance Win32_Service -Filter \"Name='SyncVault'\" -ErrorAction SilentlyContinue; if($s){ '  StartName=' + $s.StartName; '  State=' + $s.State; '  PathName=' + $s.PathName } else { '  (service not registered)' }" >> "%RES%" 2>&1
 >> "%RES%" echo   --- daemon stderr (the refusal should be here) ---
 powershell -NoProfile -Command "$logs=Get-ChildItem -Recurse -ErrorAction SilentlyContinue -Filter '*.err.log' 'C:\Program Files\SyncVault'; if($logs){ foreach($l in $logs){ '  == ' + $l.FullName; Get-Content $l.FullName -Tail 12 } } else { '  (no *.err.log found)' }" >> "%RES%" 2>&1
 
