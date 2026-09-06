@@ -17,6 +17,8 @@ declare module 'node-windows' {
     nodeOptions?: string[];
     env?: Array<{ name: string; value: string }>;
     stopparentfirst?: boolean;
+    /** winsw `<workingdirectory>`; defaults to the installing process's cwd. */
+    workingdirectory?: string;
     wait?: number;
     grow?: number;
     logOnAs?: { account?: string; password?: string };
@@ -28,6 +30,14 @@ declare module 'node-windows' {
       event: 'install' | 'alreadyinstalled' | 'uninstall' | 'start' | 'stop' | 'error',
       listener: (err?: unknown) => void,
     ): void;
+    /**
+     * Get — or, with an argument, SET — the directory node-windows keeps the
+     * winsw wrapper, the service XML and the service logs in. Returns the
+     * resolved `<dir>/daemon` path. Setting it is what keeps a packaged
+     * install from trying to `mkdir` inside `app.asar`; see
+     * `resolveServiceDaemonRoot` in `cli.ts`.
+     */
+    directory(dir?: string): string;
     install(): void;
     uninstall(): void;
     start(): void;
@@ -40,4 +50,44 @@ declare module 'node-windows' {
     warn(message: string, code?: number): void;
     error(message: string, code?: number): void;
   }
+
+  /** The `child_process.exec` callback shape node-windows passes around. */
+  export type ExecCallback = (err: Error | null, stdout: string, stderr: string) => void;
+
+  /** The subset of `child_process.exec` that `elevate` needs. */
+  export type ExecLike = (
+    command: string,
+    options: Record<string, unknown>,
+    callback: ExecCallback,
+  ) => unknown;
+
+  /**
+   * `binaries.js#elevate`. `options` doubles as the callback when only two
+   * arguments are given — node-windows's own `params()` helper allows it and
+   * `cmd.js#isAdminUser` calls it that way.
+   */
+  export type ElevateFn = (
+    command: string,
+    options?: ExecCallback | Record<string, unknown>,
+    callback?: ExecCallback,
+  ) => void;
+
+  export const elevate: ElevateFn;
+  export function isAdminUser(callback: (isAdmin: boolean) => void): void;
+
+  /**
+   * The package's CommonJS `module.exports` object, reachable as the ESM
+   * default export.
+   *
+   * This is NOT a convenience alias: it is the only writable handle on the
+   * object `daemon.js` holds as `wincmd` (node-windows.js does
+   * `module.exports = require('./binaries')` and then hangs `Service` and the
+   * `cmd.js` helpers off the same object). An ES module namespace is
+   * read-only, so `cli.ts`'s elevation patch has to go through here.
+   *
+   * Typed as possibly `undefined` because the CJS→ESM interop, not this
+   * package, decides whether a default binding exists.
+   */
+  const nodeWindows: { elevate: ElevateFn } | undefined;
+  export default nodeWindows;
 }

@@ -352,3 +352,106 @@ describe('.win-build/build.bat', () => {
     expect(buildBat).toMatch(/ERROR: installer is unsigned or the signer CN is not SyncVault/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Windows Service mode — packaging invariants (defects 2 + 3)
+// ---------------------------------------------------------------------------
+// Both were found by running the real signed 0.9.0 installer in a Windows 11
+// VM, and neither is reachable from any other test in this repo:
+//
+//   2. `syncvault service install` died with `ENOTDIR, not a directory`,
+//      because node-windows creates its `daemon` folder next to the service
+//      script and that script is inside `app.asar`. The fix points
+//      node-windows somewhere real (`resolveServiceDaemonRoot` in
+//      packages/service/src/cli/cli.ts) instead of unpacking the service
+//      package — unpacking would strand `service-main.js` away from every one
+//      of its imports and drag the whole dependency tree out of the archive.
+//      An `asarUnpack: '@syncvault/service'` added later "to fix service mode"
+//      would unpack thousands of files AND still not work; this pins the
+//      decision.
+//   3. The installer shipped no `syncvault` command at all, so the invocation
+//      the docs have described since v0.2.3 could not be typed. `extraFiles`
+//      puts `syncvault.cmd` next to SyncVault.exe.
+// ---------------------------------------------------------------------------
+describe('Windows Service mode packaging (defects 2 + 3)', () => {
+  const builderYml = readFileSync(path.join(APP_DIR, 'electron-builder.yml'), 'utf8');
+  /** Just the `asarUnpack:` list items, without the surrounding commentary. */
+  const asarUnpackEntries = ((): string[] => {
+    const lines = builderYml.split(/\r?\n/);
+    const start = lines.findIndex((l) => l.startsWith('asarUnpack:'));
+    expect(start, 'electron-builder.yml has no asarUnpack block').toBeGreaterThan(-1);
+    const entries: string[] = [];
+    for (const line of lines.slice(start + 1)) {
+      if (!line.startsWith('  -')) break;
+      entries.push(line);
+    }
+    return entries;
+  })();
+
+  it('keeps @syncvault/service and node-windows INSIDE app.asar', () => {
+    // The service runs from the archive under ELECTRON_RUN_AS_NODE; only
+    // node-windows's scratch directory has to be a real one, and that is
+    // redirected in code, not unpacked.
+    expect(asarUnpackEntries.join('\n')).not.toMatch(/@syncvault\/service|node-windows/);
+  });
+
+  it('unpacks only native binaries and the offline manual', () => {
+    // A new entry here is a new pile of megabytes in a 120 MB installer, so it
+    // should have to be argued for rather than appear.
+    for (const entry of asarUnpackEntries) {
+      expect(entry, `unexpected asarUnpack entry: ${entry}`).toMatch(/\*\.node|docs\/manual/);
+    }
+  });
+
+  it('ships syncvault.cmd next to SyncVault.exe, and only on Windows', () => {
+    // `extraFiles` (install root), NOT `extraResources` (resources/) — the
+    // shim resolves SyncVault.exe and the CLI relative to its own directory.
+    expect(builderYml).toMatch(
+      /extraFiles:\s*\n\s*- from: build\/syncvault\.cmd\s*\n\s*to: syncvault\.cmd/,
+    );
+    // Scoped under `win:`. A top-level entry is additive across every platform
+    // target in electron-builder and would land a .cmd in the AppImage/.deb.
+    const winBlockStart = builderYml.indexOf('\nwin:\n');
+    const nsisBlockStart = builderYml.indexOf('\nnsis:\n');
+    const extraFilesAt = builderYml.indexOf('extraFiles:');
+    expect(winBlockStart).toBeGreaterThan(-1);
+    expect(extraFilesAt).toBeGreaterThan(winBlockStart);
+    expect(extraFilesAt).toBeLessThan(nsisBlockStart);
+  });
+
+  it('gives the shim a CLI path that matches where the CLI is actually built', () => {
+    const shim = readFileSync(path.join(APP_DIR, 'build', 'syncvault.cmd'), 'utf8');
+    // `@syncvault/service`'s package.json "main" is dist/index.js; the CLI is
+    // its sibling. If the build layout ever moves, this catches the shim.
+    expect(shim).toContain(
+      'resources\\app.asar\\node_modules\\@syncvault\\service\\dist\\cli\\cli.js',
+    );
+    // Without this the SCM/console would launch the Electron GUI instead of
+    // the CLI, and nothing could read the CLI out of the archive.
+    expect(shim).toContain('ELECTRON_RUN_AS_NODE=1');
+    // A batch file with LF endings is a well-known way to lose the last line
+    // of a command; keep it CRLF.
+    expect(readFileSync(path.join(APP_DIR, 'build', 'syncvault.cmd')).includes('\r\n')).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// .win-test/run-test.bat — the harness must not damage the machine it tests
+// ---------------------------------------------------------------------------
+describe('.win-test/run-test.bat', () => {
+  const runBat = readFileSync(path.join(REPO_ROOT, '.win-test', 'run-test.bat'), 'utf8');
+
+  it('guards the step-9 icacls on the data directory existing', () => {
+    // When step 7 failed, C:\ProgramData\SyncVault did not exist and
+    // `icacls "C:\ProgramData\SyncVault" /setowner … /T /C` walked
+    // C:\ProgramData itself, emitting a wall of "Access is denied". It changed
+    // nothing — but a test harness that reaches for the whole of ProgramData
+    // when its subject is missing is one permission away from doing damage.
+    expect(runBat).toMatch(/if exist "C:\\ProgramData\\SyncVault"/);
+  });
+
+  it('installs the service through the shipped syncvault.cmd', () => {
+    // The point of defect 3: test the invocation a user can actually type.
+    expect(runBat).toContain('syncvault.cmd');
+  });
+});

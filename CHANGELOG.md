@@ -63,6 +63,19 @@ only the last N kept.
 - `tar.gz` no longer truncates entry names at 99 bytes, which silently collided
   two files inside one archive.
 - A `.7z` request no longer falls back to writing a ZIP under a `.7z` name.
+- **Windows Service mode works in an installed SyncVault.** It never had:
+  `syncvault service install` resolved its own location from a URL path
+  (`\C:\Program%20Files\...`), then died with `ENOTDIR, not a directory`
+  because `node-windows` tried to create its wrapper folder inside `app.asar`.
+  The wrapper, the service XML and the service logs now live in
+  `<install>\resources\daemon`, the registered service is started as a Node
+  process rather than the GUI, and the install is verified against the Service
+  Control Manager instead of being reported as successful unconditionally.
+- **There is now a `syncvault` command.** The installer ships `syncvault.cmd`
+  next to `SyncVault.exe`, so
+  `& "C:\Program Files\SyncVault\syncvault.cmd" service install` works from an
+  Administrator PowerShell. Previously the documented command existed nowhere
+  on disk.
 
 ## [0.8.1] — 2026-06-27
 

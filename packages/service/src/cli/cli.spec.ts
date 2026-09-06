@@ -37,6 +37,20 @@ vi.mock('node:child_process', async (importOriginal) => ({
 // check — the package itself installs fine cross-platform), so this can
 // mock the real module rather than a virtual one.
 const nodeWindowsServiceCalls = vi.hoisted(() => [] as import('node-windows').ServiceOptions[]);
+// Every `Service#directory(dir)` argument, in order. This is the ONLY place
+// the asar redirect (defect 2) is observable from the outside: node-windows
+// keeps `_directory` private and derives it from the script path unless
+// something sets it.
+const nodeWindowsDirectoryCalls = vi.hoisted(() => [] as Array<string | undefined>);
+// Stands in for the package's CommonJS `module.exports` — the object
+// `daemon.js` holds as `wincmd`, and the only writable handle on `elevate`.
+const originalElevate = vi.hoisted(
+  () =>
+    function nodeWindowsUacElevate(): void {
+      /* node-windows' fire-and-forget, UAC-shelling elevate; the CLI must replace it */
+    },
+);
+const nodeWindowsCjs = vi.hoisted(() => ({ elevate: originalElevate }));
 vi.mock('node-windows', () => {
   class FakeService {
     private handlers = new Map<string, Array<(err?: unknown) => void>>();
@@ -47,6 +61,10 @@ vi.mock('node-windows', () => {
       const existing = this.handlers.get(event) ?? [];
       existing.push(listener);
       this.handlers.set(event, existing);
+    }
+    directory(dir?: string): string {
+      nodeWindowsDirectoryCalls.push(dir);
+      return `${dir ?? ''}/daemon`;
     }
     install(): void {
       for (const cb of this.handlers.get('install') ?? []) cb();
@@ -61,7 +79,7 @@ vi.mock('node-windows', () => {
       /* no-op stub */
     }
   }
-  return { Service: FakeService, EventLogger: class {} };
+  return { Service: FakeService, EventLogger: class {}, default: nodeWindowsCjs };
 });
 
 // ---------------------------------------------------------------------------
@@ -390,6 +408,8 @@ describe('CLI', () => {
         process.env['SYNCVAULT_SERVICE_MAIN'] = scriptPath;
         process.env['SYNCVAULT_RESOURCES_DIR'] = resourcesDir;
         nodeWindowsServiceCalls.length = 0;
+        nodeWindowsDirectoryCalls.length = 0;
+        nodeWindowsCjs.elevate = originalElevate;
       });
 
       afterEach(() => {
@@ -413,6 +433,54 @@ describe('CLI', () => {
         // what `windowsServiceOptions` computes, not a hand-rolled subset
         // that happens to also carry an `env` field.
         expect(nodeWindowsServiceCalls[0]).toEqual(windowsServiceOptions(scriptPath));
+      });
+
+      // DEFECT 2 — found by running the signed 0.9.0 installer in a Windows 11
+      // VM, not by any test in this repo. `svc.install()` crashed with
+      // `ENOTDIR, not a directory` because node-windows creates its `daemon`
+      // folder next to the service script, and in a packaged install that
+      // script is inside `app.asar` — a file. Reverting the
+      // `service.directory(...)` call in `createWindowsService` puts the mode
+      // back to "cannot work in ANY packaged install".
+      it('redirects the node-windows daemon directory out of app.asar', async () => {
+        const asarScript = join(
+          tmp,
+          'resources',
+          'app.asar',
+          'node_modules',
+          '@syncvault',
+          'service',
+          'dist',
+          'service-main.js',
+        );
+        process.env['SYNCVAULT_SERVICE_MAIN'] = asarScript;
+
+        await runCommand(['service', 'install']);
+
+        expect(nodeWindowsDirectoryCalls).toEqual([resourcesDir]);
+        // …and the winsw working directory travels with it, instead of
+        // pointing at whatever cwd the admin happened to install from.
+        expect(nodeWindowsServiceCalls[0]?.workingdirectory).toBe(resourcesDir);
+      });
+
+      it('leaves node-windows alone for a dev checkout, where the script is a real file', async () => {
+        await runCommand(['service', 'install']);
+
+        expect(nodeWindowsDirectoryCalls).toEqual([]);
+        expect(nodeWindowsServiceCalls[0]?.workingdirectory).toBeUndefined();
+      });
+
+      // The install would otherwise report success over a machine with no
+      // service: node-windows registers the service by shelling out to
+      // `bin/elevate/elevate.cmd`, which (a) cannot be executed from inside
+      // app.asar by cmd.exe and (b) is fire-and-forget, so its own callback
+      // ignores the failure. Patching the CJS exports object is what makes
+      // that command run — and its errors visible — at all.
+      it('replaces node-windows own fire-and-forget elevate before installing', async () => {
+        await runCommand(['service', 'install']);
+
+        expect(nodeWindowsCjs.elevate).not.toBe(originalElevate);
+        expect(typeof nodeWindowsCjs.elevate).toBe('function');
       });
     });
   });

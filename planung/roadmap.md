@@ -214,7 +214,12 @@ Phase 8  │ Pro-Features                   │ offen
 
 **Akzeptanzkriterien:**
 
-- `syncvault service install` installiert und startet Windows Service
+- `& "C:\Program Files\SyncVault\syncvault.cmd" service install`
+  installiert und startet den Windows Service (aus einer Administrator-
+  PowerShell). Der Installer legt `syncvault.cmd` neben `SyncVault.exe` ab;
+  ein blosses `syncvault service install` funktioniert erst, wenn das
+  Installationsverzeichnis selbst im PATH steht — der Installer fasst den
+  System-PATH bewusst nicht an.
 - API-Dokumentation via Swagger UI unter `http://localhost:7432/docs`
 - Alle API-Tests grün
 

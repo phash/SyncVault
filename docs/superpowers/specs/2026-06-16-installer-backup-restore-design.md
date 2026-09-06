@@ -43,7 +43,8 @@ Die Backup-Engine muss exakt das richtige Datenverzeichnis treffen:
   - `syncvault.db` (Jobs, Runs, Logs-Meta, Undo, Settings inkl. `auth_token`)
   - `logs/`, `undo-trash/`, `last-update-check.json`
   - Quelle: `packages/app/src/main/electron-main.ts:50` (`dbPath = userData/syncvault.db`).
-- **Optionaler Windows-Service-Modus** (`syncvault service install`):
+- **Optionaler Windows-Service-Modus**
+  (`& "C:\Program Files\SyncVault\syncvault.cmd" service install`, ab v0.9.0):
   `%ProgramData%\SyncVault\` (per-machine), via `SYNCVAULT_DATA_DIR` überschreibbar.
   - Quelle: `packages/service/src/service-main.ts:46` (`resolveDataDir()`).
 

@@ -20,7 +20,13 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { resolveBundledResourcesDir, windowsServiceOptions, moduleUrlToDir } from './cli.js';
+import {
+  createDirectElevate,
+  moduleUrlToDir,
+  resolveBundledResourcesDir,
+  resolveServiceDaemonRoot,
+  windowsServiceOptions,
+} from './cli.js';
 
 /** The binary names `findSevenZipInDir` looks for on this platform. */
 const BINARY_NAME = process.platform === 'win32' ? '7za.exe' : '7zz';
@@ -136,5 +142,142 @@ describe('windowsServiceOptions (S5)', () => {
     // `findBundledSevenZip` stop at a directory holding nothing.
     const options = windowsServiceOptions(scriptPath, {});
     expect(options.env).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// DEFECT 2 — the packaged install could not register the service at all
+// ---------------------------------------------------------------------------
+// Found by running the signed 0.9.0 installer in a Windows 11 VM:
+//
+//   Error: ENOTDIR, not a directory
+//       at t.mkdirSync (node:electron/js2c/node_init:2:17261)
+//       at …\resources\app.asar\node_modules\node-windows\lib\daemon.js:530:16
+//
+// node-windows puts its winsw wrapper, the generated XML and the service logs
+// in a `daemon` folder beside the SCRIPT. In a packaged install the script is
+// inside `app.asar`, which is a file, so the `mkdir` cannot succeed — in ANY
+// packaged install, on any machine. These are pure-function tests with
+// synthetic Windows paths so they fail on revert from a Linux host too.
+// ---------------------------------------------------------------------------
+
+/** The real path the VM printed, verbatim. */
+const PACKAGED_SCRIPT =
+  'C:\\Program Files\\SyncVault\\resources\\app.asar\\node_modules\\' +
+  '@syncvault\\service\\dist\\service-main.js';
+
+describe('resolveServiceDaemonRoot', () => {
+  it('points node-windows at the directory holding app.asar', () => {
+    expect(resolveServiceDaemonRoot(PACKAGED_SCRIPT)).toBe(
+      'C:\\Program Files\\SyncVault\\resources',
+    );
+  });
+
+  it('leaves a dev checkout alone — its script is already in a real directory', () => {
+    expect(
+      resolveServiceDaemonRoot('C:\\repo\\packages\\service\\dist\\service-main.js'),
+    ).toBeNull();
+    expect(
+      resolveServiceDaemonRoot('/home/dev/SyncVault/packages/service/dist/service-main.js'),
+    ).toBeNull();
+  });
+
+  it('does NOT mistake app.asar.unpacked — a real directory — for the archive', () => {
+    // A prefix match on ".asar" would cut the path at `app.asar` and redirect
+    // writes to `resources`, which is not wrong so much as a lie about why.
+    expect(
+      resolveServiceDaemonRoot(
+        'C:\\Program Files\\SyncVault\\resources\\app.asar.unpacked\\' +
+          'node_modules\\better-sqlite3\\service-main.js',
+      ),
+    ).toBeNull();
+  });
+
+  it('handles forward slashes and a differently-cased archive name', () => {
+    expect(resolveServiceDaemonRoot('/opt/SyncVault/resources/APP.ASAR/dist/service-main.js')).toBe(
+      '/opt/SyncVault/resources',
+    );
+  });
+});
+
+describe('windowsServiceOptions in a packaged install (DEFECT 2)', () => {
+  it('registers the service with ELECTRON_RUN_AS_NODE when the CLI host is Electron', () => {
+    // winsw writes `<executable>process.execPath</executable>`, and in a
+    // packaged install that is SyncVault.exe — there is no node.exe to point
+    // at. Without this variable the SCM would launch the Electron GUI in
+    // session 0 instead of the service, and Electron-as-node is also what can
+    // read `wrapper.js` and `service-main.js` out of app.asar at all.
+    const options = windowsServiceOptions(
+      PACKAGED_SCRIPT,
+      {},
+      { ...process.versions, electron: '42.4.1' },
+    );
+
+    expect(options.env).toContainEqual({ name: 'ELECTRON_RUN_AS_NODE', value: '1' });
+    expect(options.workingdirectory).toBe('C:\\Program Files\\SyncVault\\resources');
+  });
+
+  it('omits ELECTRON_RUN_AS_NODE when the CLI is running under a plain node', () => {
+    const options = windowsServiceOptions(PACKAGED_SCRIPT, {}, process.versions);
+
+    expect(options.env ?? []).not.toContainEqual({ name: 'ELECTRON_RUN_AS_NODE', value: '1' });
+  });
+});
+
+describe('createDirectElevate (DEFECT 2 — silent install)', () => {
+  it('runs the command directly instead of shelling out to elevate.cmd', () => {
+    const calls: string[] = [];
+    const elevate = createDirectElevate(
+      (command, _options, callback) => {
+        calls.push(command);
+        callback(null, 'ok', '');
+      },
+      () => {
+        throw new Error('should not report a failure');
+      },
+    );
+
+    let seen: string | undefined;
+    elevate('"C:\\d\\syncvault.exe" install', {}, (_e, stdout) => {
+      seen = stdout;
+    });
+
+    expect(calls).toEqual(['"C:\\d\\syncvault.exe" install']);
+    expect(seen).toBe('ok');
+  });
+
+  it('reports the failure node-windows own callback throws away', () => {
+    // `daemon.js#execute` calls back with no arguments and emits `install`
+    // regardless, so a failure here is invisible unless it is reported at the
+    // point of execution.
+    const reported: string[] = [];
+    const elevate = createDirectElevate(
+      (_command, _options, callback) => {
+        callback(new Error('spawn failed'), '', 'Access is denied.');
+      },
+      (message) => reported.push(message),
+    );
+
+    elevate('"C:\\d\\syncvault.exe" install', {}, () => {});
+
+    expect(reported).toHaveLength(1);
+    expect(reported[0]).toContain('Access is denied.');
+  });
+
+  it('accepts the two-argument form node-windows own isAdminUser uses', () => {
+    // `cmd.js#isAdminUser` calls `elevate(cmd, callback)` — the options slot
+    // doubles as the callback. Dropping that overload would make every
+    // permission check hang instead of answering.
+    const elevate = createDirectElevate(
+      (_command, _options, callback) => callback(null, '', ''),
+      () => {},
+    );
+
+    let called = false;
+    elevate('NET SESSION', () => {
+      called = true;
+    });
+
+    expect(called).toBe(true);
   });
 });

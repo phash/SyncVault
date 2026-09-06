@@ -500,6 +500,52 @@ export function resolveBundledResourcesDir(
 }
 
 /**
+ * The directory `node-windows` should treat as its working root, or `null`
+ * when its own default is already a real, writable directory.
+ *
+ * DEFECT 2 (found by running the signed 0.9.0 installer in a Windows 11 VM).
+ * `node-windows` keeps its winsw wrapper, the generated service XML and the
+ * service's stdout/stderr logs in a `daemon` folder that it creates NEXT TO
+ * the service script (`daemon.js`'s `_directory` defaults to
+ * `path.dirname(config.script)`). In a packaged install the script is
+ * `…\resources\app.asar\node_modules\@syncvault\service\dist\service-main.js`
+ * — a path INSIDE an asar archive, which is a single file. Electron's asar
+ * shim answers `mkdirSync` on such a path with `ENOTDIR, not a directory`,
+ * thrown out of an `fs.exists` callback where nothing can catch it, so
+ * `syncvault service install` died with an uncaught exception in EVERY
+ * packaged install regardless of the v0.9.0 `fileURLToPath` fix.
+ *
+ * The fix is NOT to unpack `@syncvault/service`. Unpacking the entry point
+ * would move `service-main.js` out of the archive but leave every one of its
+ * imports (`@syncvault/core`, fastify, better-sqlite3, winston, …) resolvable
+ * only from inside it — Electron's `_nodeModulePaths` patch confines module
+ * resolution under `resources/`, so an unpacked `service-main.js` would have
+ * to drag its entire transitive dependency tree out of the asar with it. The
+ * service is meant to run FROM the archive (Electron reads it fine under
+ * `ELECTRON_RUN_AS_NODE=1`); only node-windows's scratch directory has to be
+ * a real one. So we point that at the directory holding `app.asar`, i.e.
+ * `<install>\resources` — already admin-only (the install root), already
+ * removed by the uninstaller, and where `resolveBundledResourcesDir` proved
+ * on the real VM run that it can find its own bearings.
+ *
+ * Returns the PARENT of the `daemon` folder, because that is what
+ * `Service#directory(dir)` takes — node-windows appends `daemon` itself.
+ * `null` means "leave node-windows alone": a dev checkout
+ * (`packages/service/dist/service-main.js`) already sits in a real directory.
+ *
+ * Matching is on a full path segment ending in `.asar`, so
+ * `…/app.asar.unpacked/…` — a real directory — correctly yields `null`.
+ * Pure string work, no `path` module: the packaged path is always a Windows
+ * path and this has to be testable on a Linux host.
+ */
+export function resolveServiceDaemonRoot(scriptPath: string): string | null {
+  const asarSegment = /[\\/][^\\/]+\.asar(?=[\\/]|$)/i.exec(scriptPath);
+  if (asarSegment === null) return null;
+  const parent = scriptPath.slice(0, asarSegment.index);
+  return parent === '' ? null : parent;
+}
+
+/**
  * The `node-windows` service definition, built where a test can read it.
  *
  * `env` entries become `<env name= value=/>` in the winsw XML that wraps the
@@ -511,8 +557,34 @@ export function resolveBundledResourcesDir(
 export function windowsServiceOptions(
   scriptPath: string,
   env: NodeJS.ProcessEnv = process.env,
+  // `NodeJS.ProcessVersions` has no `electron` key — Electron adds it at
+  // runtime. The intersection names that without an assertion, and keeps
+  // the parameter injectable so a Linux test can exercise both branches.
+  versions: NodeJS.ProcessVersions & { electron?: string } = process.versions,
 ): import('node-windows').ServiceOptions {
   const resourcesDir = resolveBundledResourcesDir(scriptPath, env);
+  const daemonRoot = resolveServiceDaemonRoot(scriptPath);
+  const envEntries: Array<{ name: string; value: string }> = [];
+  // Only when there is something to point at. An entry naming a directory
+  // that holds no binary would be worse than none: `findBundledSevenZip`
+  // would stop at it and the startup warning would say the opposite of the
+  // truth.
+  if (resourcesDir !== null) {
+    envEntries.push({ name: 'SYNCVAULT_RESOURCES_DIR', value: resourcesDir });
+  }
+  // DEFECT 2, second half. `winsw.js` writes `<executable>process.execPath</executable>`
+  // into the service XML — and in a packaged install the CLI runs under
+  // Electron, so `process.execPath` is `SyncVault.exe`, not `node.exe` (there
+  // IS no node.exe in an electron-builder output). Started by the SCM without
+  // this variable, `SyncVault.exe wrapper.js …` would boot the GUI app in
+  // session 0 instead of a Node process. `ELECTRON_RUN_AS_NODE=1` is what
+  // makes the same binary behave as Node — including reading `wrapper.js` and
+  // `service-main.js` out of `app.asar`, which plain Node cannot do. Harmless
+  // when the host is a real node.exe (dev), so it is keyed off the CLI's own
+  // runtime rather than off the packaging layout.
+  if (versions.electron !== undefined) {
+    envEntries.push({ name: 'ELECTRON_RUN_AS_NODE', value: '1' });
+  }
   return {
     name: 'SyncVault',
     description:
@@ -520,14 +592,116 @@ export function windowsServiceOptions(
     script: scriptPath,
     nodeOptions: ['--max-old-space-size=4096'],
     stopparentfirst: true,
-    // Only when there is something to point at. An entry naming a directory
-    // that holds no binary would be worse than none: `findBundledSevenZip`
-    // would stop at it and the startup warning would say the opposite of the
-    // truth.
-    ...(resourcesDir === null
-      ? {}
-      : { env: [{ name: 'SYNCVAULT_RESOURCES_DIR', value: resourcesDir }] }),
+    // winsw defaults `<workingdirectory>` to the cwd of whoever ran the
+    // install — a user's PowerShell prompt, which may not exist tomorrow.
+    // Pin it to the daemon root when we know one.
+    ...(daemonRoot === null ? {} : { workingdirectory: daemonRoot }),
+    ...(envEntries.length === 0 ? {} : { env: envEntries }),
   };
+}
+
+/**
+ * Build a `node-windows` Service whose scratch directory is guaranteed to be
+ * a real, writable one — see `resolveServiceDaemonRoot`.
+ *
+ * `Service#directory(dir)` both SETS node-windows's `_directory` and returns
+ * the resulting `<dir>/daemon` path. Setting it here rather than passing the
+ * directory to `install(dir)` is deliberate: `install()` consults
+ * `this.exists` (and therefore `this.directory()`) BEFORE it applies its own
+ * `dir` argument, and `uninstall()` takes no directory argument at all — so
+ * the argument form would look in the wrong place for both the
+ * already-installed check and the removal.
+ */
+function createWindowsService(
+  nw: typeof import('node-windows'),
+  options: import('node-windows').ServiceOptions,
+): { service: import('node-windows').Service; daemonDir: string | null } {
+  const service = new nw.Service(options);
+  const daemonRoot = resolveServiceDaemonRoot(options.script);
+  if (daemonRoot === null) return { service, daemonDir: null };
+  return { service, daemonDir: service.directory(daemonRoot) };
+}
+
+/**
+ * Replace node-windows's `elevate()` with a direct, observable `exec`.
+ *
+ * DEFECT 2, third half — the one that would have turned the two fixes above
+ * into a SILENT no-op. `daemon.js#execute()` runs the decisive
+ * `"<daemon>/syncvault.exe" install` through `binaries.js#elevate`, which is
+ * `exec('"<pkg>/bin/elevate/elevate.cmd" ' + cmd)`. Two things are wrong with
+ * that here:
+ *
+ *   1. `elevate.cmd` lives inside `app.asar`. Electron's asar shim can fake a
+ *      filesystem for `fs`, but `cmd.exe` is a separate process and sees only
+ *      a file called `app.asar` — the command cannot run at all.
+ *   2. `elevate.cmd` is `start wscript … ShellExecute(…, "runas", 0)`:
+ *      fire-and-forget, hidden window, no exit code. That is why
+ *      `execute()`'s callback ignores its arguments — so node-windows emits
+ *      `install` and reports success whether or not anything was registered.
+ *
+ * `syncvault service install` is documented as an Administrator-prompt
+ * command and node-windows gates it on `isAdminUser` anyway, so the UAC
+ * re-launch buys nothing and costs the error. A plain `exec` of the same
+ * command runs in the already-elevated console and reports failures.
+ *
+ * The patch is applied to the module's CommonJS exports object, which is the
+ * very object `daemon.js` holds as `wincmd` (`node-windows.js` does
+ * `module.exports = require('./binaries')`, then hangs `Service` and the
+ * `cmd.js` helpers off it). An ES module namespace is read-only, so patching
+ * `nw.elevate` directly would throw. Should a future node-windows break that
+ * aliasing, `verifyServiceRegistered` below turns it back into a loud error
+ * rather than a false success.
+ */
+export function createDirectElevate(
+  run: import('node-windows').ExecLike,
+  report: (message: string) => void,
+): import('node-windows').ElevateFn {
+  return (cmd, options, callback) => {
+    const done = typeof options === 'function' ? options : callback;
+    const execOptions = typeof options === 'object' && options !== null ? options : {};
+    run(cmd, execOptions, (err, stdout, stderr) => {
+      if (err) {
+        report(`${cmd}\n${stderr.trim() === '' ? err.message : stderr.trim()}`);
+      }
+      if (done) done(err, stdout, stderr);
+    });
+  };
+}
+
+async function useDirectElevation(nw: typeof import('node-windows')): Promise<void> {
+  const { exec } = await import('node:child_process');
+  const cjs = nw.default;
+  if (cjs === undefined || typeof cjs.elevate !== 'function') return;
+  cjs.elevate = createDirectElevate(exec, (message) => {
+    console.error(chalk.red(`  Elevated command failed: ${message}`));
+  });
+}
+
+/**
+ * Ask the Service Control Manager whether the service is really registered.
+ *
+ * node-windows cannot tell us (see `createDirectElevate`), and a backup tool
+ * that prints "Service installed." over a machine with no service is exactly
+ * the silent-misbehaviour failure mode this project refuses to ship. `sc
+ * query` exits non-zero (1060, "service does not exist") when it is absent —
+ * an exit code, so this stays correct on a non-English Windows.
+ */
+async function verifyServiceRegistered(
+  name: string,
+): Promise<'registered' | 'missing' | 'unknown'> {
+  const { execFileSync } = await import('node:child_process');
+  try {
+    execFileSync('sc', ['query', name], { stdio: 'ignore' });
+    return 'registered';
+  } catch (err: unknown) {
+    // Separate "sc said no such service" (a numeric exit status — 1060) from
+    // "sc could not be started at all" (a spawn error, no status). Reporting a
+    // failed install because the CHECK failed would be its own false alarm.
+    if (err !== null && typeof err === 'object' && 'status' in err) {
+      return typeof err.status === 'number' ? 'missing' : 'unknown';
+    }
+    return 'unknown';
+  }
 }
 
 async function installWindowsService(): Promise<void> {
@@ -568,17 +742,18 @@ async function installWindowsService(): Promise<void> {
       ),
     );
   }
-  const svc = new nw.Service(options);
+  await useDirectElevation(nw);
+  const { service: svc, daemonDir } = createWindowsService(nw, options);
+  if (daemonDir !== null) {
+    console.log(chalk.gray(`  Service files: ${daemonDir}`));
+  }
 
   await new Promise<void>((resolve, reject) => {
     svc.on('install', () => {
-      console.log(chalk.green('Service installed.'));
-      svc.start();
       resolve();
     });
     svc.on('alreadyinstalled', () => {
       console.log(chalk.yellow('Service was already installed — starting it.'));
-      svc.start();
       resolve();
     });
     svc.on('error', (err) => {
@@ -590,6 +765,33 @@ async function installWindowsService(): Promise<void> {
     console.error(chalk.gray('  Tip: run this command from an Administrator PowerShell.'));
     process.exit(EXIT_ERROR);
   });
+
+  // node-windows emits `install` whether or not the SCM registration actually
+  // happened — ask the SCM itself before telling the user it worked.
+  const registration = await verifyServiceRegistered(options.name);
+  if (registration === 'missing') {
+    console.error(chalk.red(`Install failed: Windows does not know a "${options.name}" service.`));
+    console.error(
+      chalk.gray(
+        '  The wrapper files were written, but registering them with the Service Control ' +
+          'Manager did not take. Run this command from an Administrator PowerShell and check ' +
+          'the messages above.',
+      ),
+    );
+    process.exit(EXIT_ERROR);
+  }
+  if (registration === 'unknown') {
+    console.log(
+      chalk.yellow(
+        `  Could not run "sc query ${options.name}" to confirm the registration — check ` +
+          'Services (services.msc) yourself.',
+      ),
+    );
+  }
+  console.log(chalk.green('Service installed.'));
+  // Started only once the SCM has confirmed the registration — starting a
+  // service that does not exist is another way to print success over nothing.
+  svc.start();
 }
 
 async function uninstallWindowsService(): Promise<void> {
@@ -604,11 +806,10 @@ async function uninstallWindowsService(): Promise<void> {
   const scriptPath = resolveServiceMainPath();
   console.log(chalk.yellow('Uninstalling SyncVault Windows Service...'));
 
-  const svc = new nw.Service({
-    name: 'SyncVault',
-    description: 'SyncVault',
-    script: scriptPath,
-  });
+  await useDirectElevation(nw);
+  // Same options as install, so `_directory` (and therefore the daemon folder
+  // this has to delete) resolves to the same place it was created in.
+  const { service: svc } = createWindowsService(nw, windowsServiceOptions(scriptPath));
 
   await new Promise<void>((resolve, reject) => {
     svc.on('uninstall', () => {

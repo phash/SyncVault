@@ -20,6 +20,18 @@ executableName: SyncVault
 electronVersion: '42.4.0'
 copyright: 'Copyright (c) 2026 SyncVault Contributors'
 asar: true
+# ONLY native binaries and files a NON-Electron process has to open by path.
+# Everything else — @syncvault/service and node-windows very much included —
+# stays inside app.asar on purpose. Unpacking `@syncvault/service` to give
+# node-windows a real directory to write into (the ENOTDIR crash that broke
+# `syncvault service install` in every packaged 0.9.0 install) looks like the
+# obvious fix and is the wrong one: Electron's `_nodeModulePaths` patch confines
+# module resolution to `resources/`, so an unpacked `service-main.js` would
+# resolve NONE of its imports (@syncvault/core, fastify, better-sqlite3,
+# winston, …) unless the whole transitive tree came out with it — thousands of
+# files unpacked loose on disk, to give node-windows one directory it can
+# simply be pointed at instead. See `resolveServiceDaemonRoot` in
+# packages/service/src/cli/cli.ts.
 asarUnpack:
   - 'node_modules/better-sqlite3/build/Release/*.node'
   - 'node_modules/cpu-features/**/*.node'
@@ -80,6 +92,16 @@ win:
     - from: resources/7zip/win/
       to: .
       filter: ['**/*']
+  # `syncvault.cmd` — the command line entry point for an installed SyncVault
+  # (defect 3). `extraFiles` (not `extraResources`) puts it in the install ROOT
+  # next to SyncVault.exe, which is what its `%~dp0`-relative paths assume, and
+  # what makes `& "C:\Program Files\SyncVault\syncvault.cmd" service install`
+  # the documented, working invocation. Scoped to `win:` for the same reason
+  # `extraResources` above is: a top-level entry is additive across every
+  # platform target and would land a .cmd file in the AppImage and the .deb.
+  extraFiles:
+    - from: build/syncvault.cmd
+      to: syncvault.cmd
   # Require signature verification on every update install — a core
   # defense against a compromised update server.
   verifyUpdateCodeSignature: true
