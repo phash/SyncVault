@@ -77,14 +77,19 @@ function resolveDataDir(): string {
 export class UntrustedDataDirError extends SyncVaultError {
   constructor(dir: string, owner: string) {
     super(
+      // ASCII only, and the remedy carries the REAL path. This message is
+      // written to the winsw log and to the SCM console, which read in the
+      // machine's OEM codepage, not UTF-8: em dashes came back as `?"` on a
+      // real Windows 11 run. A refusal the operator cannot read, with a
+      // command they cannot paste, is a refusal that costs them an hour.
       `Refusing to start: the data directory "${dir}" already exists and is not owned by this ` +
         `machine's administrators (owner: ${owner}). It holds the SyncVault database, which ` +
-        'decides what this service — running with full privileges — copies, overwrites and ' +
+        'decides what this service - running with full privileges - copies, overwrites and ' +
         'deletes, so adopting one that a standard user could have written is not something a ' +
         'backup tool may do quietly. Fix it by taking ownership of the directory (on Windows: ' +
-        'icacls "<dir>" /setowner Administrators /T), by deleting it if it is not yours, or by ' +
-        'pointing SYNCVAULT_DATA_DIR somewhere you control. Set SYNCVAULT_TRUST_DATA_DIR=1 only ' +
-        'if you are certain the directory and the database in it are yours.',
+        `icacls "${dir}" /setowner Administrators /T), by deleting it if it is not yours, or ` +
+        'by pointing SYNCVAULT_DATA_DIR somewhere you control. Set SYNCVAULT_TRUST_DATA_DIR=1 ' +
+        'only if you are certain the directory and the database in it are yours.',
       'DATA_DIR_UNTRUSTED',
       { dir, owner },
     );
@@ -120,21 +125,46 @@ export interface DataDirTrustDeps {
  * `VORDEFINIERT\Administratoren` on a German install, and a name comparison
  * would silently mis-classify most of the world's machines.
  */
+/**
+ * The PowerShell invocation that reads a directory's owner SID.
+ *
+ * Split out because it interpolates an operator-controlled path
+ * (`SYNCVAULT_DATA_DIR`) into a command that runs as LocalSystem. PowerShell
+ * single-quoted strings escape `'` by doubling it; without that, a directory
+ * named `C:\x'; Remove-Item -Recurse C:\ ; '` is arbitrary code as SYSTEM.
+ * `-LiteralPath` keeps `[`, `]` and `*` from being read as wildcards.
+ */
+export function ownerSidCommand(dir: string): string[] {
+  const literal = dir.replace(/'/g, "''");
+  return [
+    '-NoProfile',
+    '-NonInteractive',
+    '-Command',
+    `(Get-Acl -LiteralPath '${literal}').GetOwner([System.Security.Principal.SecurityIdentifier]).Value`,
+  ];
+}
+
+/**
+ * The SID out of PowerShell's stdout, or null when the output is not one.
+ *
+ * Null is not "assume trusted" — `assertTrustedDataDir` turns it into a
+ * refusal. Anything unexpected (an error line, a banner, a truncated SID) has
+ * to land there rather than be coerced into a value.
+ */
+export function parseOwnerSid(out: string): string | null {
+  const sid = out.trim();
+  return /^S-1-\d+(-\d+)+$/.test(sid) ? sid : null;
+}
+
 function readWindowsOwnerSid(dir: string): string | null {
   try {
-    const literal = dir.replace(/'/g, "''");
-    const out = execFileSync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        `(Get-Acl -LiteralPath '${literal}').GetOwner([System.Security.Principal.SecurityIdentifier]).Value`,
-      ],
-      { encoding: 'utf8', windowsHide: true, timeout: 15_000 },
+    return parseOwnerSid(
+      execFileSync('powershell.exe', ownerSidCommand(dir), {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 15_000,
+      }),
     );
-    const sid = out.trim();
-    return /^S-1-[\d-]+$/.test(sid) ? sid : null;
   } catch {
     return null;
   }
@@ -332,6 +362,54 @@ export function secureDataDir(dir: string, deps: SecureDataDirDeps): void {
   }
 }
 
+// ── Port conflict ──────────────────────────────────────────
+
+/** Thrown when SERVICE_PORT is already taken. Code: `SERVICE_PORT_IN_USE`. */
+export class PortInUseError extends SyncVaultError {
+  constructor(port: number, dataDir: string) {
+    super(portConflictMessage(port, dataDir), 'SERVICE_PORT_IN_USE', { port, dataDir });
+    this.name = 'PortInUseError';
+  }
+}
+
+/**
+ * Is this a "port already taken" failure?
+ *
+ * Checked by `code` first and by message second: Fastify wraps listen errors
+ * and the wrapper is not guaranteed to carry the errno through.
+ */
+export function isAddressInUse(err: unknown): boolean {
+  if (err === null || typeof err !== 'object') return false;
+  if ('code' in err && (err as NodeJS.ErrnoException).code === 'EADDRINUSE') return true;
+  return err instanceof Error && err.message.includes('EADDRINUSE');
+}
+
+/**
+ * What the operator is told when the port is taken.
+ *
+ * Deliberately NOT the fallback Electron uses. `electron-main.ts` catches
+ * EADDRINUSE, probes /health and adopts the already-running service, which is
+ * right: the service is the authority on that machine. The reverse is not.
+ * A service that adopted the desktop app's embedded server would run the
+ * background engine against the app's per-user database instead of the one in
+ * `dataDir` - a different set of jobs, with no message anywhere. A backup
+ * engine silently running the wrong job set is exactly the failure this
+ * project ranks below a loud error.
+ *
+ * ASCII only: this is read from the winsw log and the SCM console, in the
+ * machine's OEM codepage.
+ */
+export function portConflictMessage(port: number, dataDir: string): string {
+  return (
+    `Refusing to start: port ${port} is already in use. That is almost always the SyncVault ` +
+    'desktop app, which runs its own copy of this server, or a second copy of this service. ' +
+    'The service did not fall back to the instance that holds the port: that instance serves ' +
+    `a different database, so the jobs it would run are not the ones configured in "${dataDir}", ` +
+    'and running the wrong backups while reporting success is worse than not starting. ' +
+    'Close the SyncVault desktop app (or stop the other service) and start this service again.'
+  );
+}
+
 // ── Main ─────────────────────────────────────────────────────────────────
 
 export async function main(): Promise<void> {
@@ -363,7 +441,10 @@ export async function main(): Promise<void> {
     },
     warn: (message, meta) => log.warn(message, meta),
   });
-  log.info('SyncVault service starting', {
+  // Distinct from `server.ts`'s own start line: in service mode BOTH fire, and
+  // two identical entries 70 ms apart made a real log ambiguous about which
+  // component was starting.
+  log.info('SyncVault Windows Service host starting', {
     platform: process.platform,
     dataDir,
     pid: process.pid,
@@ -397,8 +478,21 @@ export async function main(): Promise<void> {
   });
 
   // Bind to localhost only — the service exposes REST on SERVICE_PORT the same
-  // way the embedded Electron server does.
-  await app.listen({ port: SERVICE_PORT, host: SERVICE_HOST });
+  // way the embedded Electron server does. Which is exactly why the port can
+  // already be taken: the desktop app binds it too. Say so, and stop; see
+  // `portConflictMessage` for why adopting the other instance is not an
+  // option here even though Electron adopting US is correct.
+  try {
+    await app.listen({ port: SERVICE_PORT, host: SERVICE_HOST });
+  } catch (err) {
+    if (!isAddressInUse(err)) throw err;
+    const conflict = new PortInUseError(SERVICE_PORT, dataDir);
+    log.error(conflict.message, { port: SERVICE_PORT, dataDir });
+    // Release the DB handle and the WAL before exiting, so the instance the
+    // operator is about to start does not inherit a stale lock.
+    await app.close().catch(() => undefined);
+    throw conflict;
+  }
   app.syncEngine.start();
 
   log.info(`SyncVault service ready on ${SERVICE_BASE_URL}`);

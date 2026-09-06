@@ -18,7 +18,15 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { assertTrustedDataDir, secureDataDir, windowsHardeningCommands } from './service-main.js';
+import {
+  assertTrustedDataDir,
+  isAddressInUse,
+  ownerSidCommand,
+  parseOwnerSid,
+  portConflictMessage,
+  secureDataDir,
+  windowsHardeningCommands,
+} from './service-main.js';
 
 let tmp: string;
 
@@ -262,5 +270,170 @@ describe('assertTrustedDataDir (S4)', () => {
         ),
       ).not.toThrow();
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The refusal message an operator actually reads
+// ---------------------------------------------------------------------------
+// Verified on real Windows 11 (.win-test step 9): handing the LocalSystem
+// service a data directory owned by a normal account made it refuse with
+// DATA_DIR_UNTRUSTED — exactly as designed. Reading that refusal back out of
+// the winsw log showed two defects in the message itself.
+describe('UntrustedDataDirError message (read back from a real winsw log)', () => {
+  const DIR = 'C:\\ProgramData\\SyncVault';
+  const DB = `${DIR}\\syncvault.db`;
+  const FOREIGN = 'S-1-5-21-3090997657-1400357990-2712662489-1000';
+
+  function messageFor(dir = DIR): string {
+    try {
+      assertTrustedDataDir(dir, DB, {
+        platform: 'win32',
+        env: {},
+        exists: () => true,
+        statDir: () => ({ uid: 0, mode: 0o40700 }),
+        euid: () => 0,
+        ownerSid: () => FOREIGN,
+      });
+    } catch (err) {
+      return (err as Error).message;
+    }
+    throw new Error('expected a refusal');
+  }
+
+  it('names the real directory in the remedy, not a <dir> placeholder', () => {
+    // The message opened with the real path and then told the operator to run
+    // `icacls "<dir>" /setowner Administrators /T` — a command that fails as
+    // printed. At a security refusal the remedy has to be copy-pasteable.
+    const msg = messageFor();
+    expect(msg).not.toContain('<dir>');
+    expect(msg).toContain(`icacls "${DIR}" /setowner Administrators /T`);
+  });
+
+  it('is pure ASCII — winsw logs are read in the console codepage', () => {
+    // The real log rendered `service — running with full privileges —` as
+    // `service ?" running with full privileges ?"`. The file is UTF-8; `type`,
+    // `Get-Content` on Windows PowerShell 5.1 and the SCM console are not.
+    // A corrupted message is worst at exactly the moment this one is printed.
+    const msg = messageFor();
+    const nonAscii = [...msg].filter((c) => c.codePointAt(0)! > 0x7f);
+    expect(nonAscii, `non-ASCII characters in the refusal: ${nonAscii.join(' ')}`).toEqual([]);
+  });
+
+  it('still carries the code and the three ways out', () => {
+    const msg = messageFor();
+    expect(msg).toContain('SYNCVAULT_DATA_DIR');
+    expect(msg).toContain('SYNCVAULT_TRUST_DATA_DIR=1');
+    expect(msg).toContain(FOREIGN);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Port conflict: the desktop app and the service both bind 7432
+// ---------------------------------------------------------------------------
+// Electron handles this and it is right to: `electron-main.ts` catches
+// EADDRINUSE, probes /health, and uses the already-running service. The
+// service had no such branch — `app.listen()` threw a bare EADDRINUSE, winsw
+// retried three times and gave up, and the operator got a stack trace in a
+// log file for the documented workflow "install the service from the machine
+// you are sitting at, with the app open".
+//
+// The service must NOT mirror Electron's fallback. Adopting the desktop app's
+// server would run the background engine against %APPDATA%\...\syncvault.db
+// instead of %ProgramData%\SyncVault\syncvault.db — a different set of jobs,
+// silently. A backup engine running the wrong job set while reporting success
+// is the failure mode this project ranks worst. Fail loudly instead.
+describe('port conflict (service vs. desktop app)', () => {
+  it('recognises EADDRINUSE by code', () => {
+    const err = Object.assign(new Error('listen EADDRINUSE: address already in use'), {
+      code: 'EADDRINUSE',
+    });
+    expect(isAddressInUse(err)).toBe(true);
+  });
+
+  it('recognises it by message when the code is missing', () => {
+    // Fastify wraps listen errors; the shape is not guaranteed to keep `code`.
+    expect(isAddressInUse(new Error('listen EADDRINUSE: address already in use'))).toBe(true);
+  });
+
+  it('does not claim unrelated failures are port conflicts', () => {
+    expect(isAddressInUse(Object.assign(new Error('nope'), { code: 'EACCES' }))).toBe(false);
+    expect(isAddressInUse(new Error('something else'))).toBe(false);
+    expect(isAddressInUse(null)).toBe(false);
+    expect(isAddressInUse('EADDRINUSE')).toBe(false);
+  });
+
+  it('explains who is holding the port and what the operator should do', () => {
+    const msg = portConflictMessage(7432, 'C:\\ProgramData\\SyncVault');
+    expect(msg).toContain('7432');
+    // Both the diagnosis ...
+    expect(msg).toMatch(/desktop app|SyncVault/i);
+    // ... and the fact that we did NOT quietly use the other instance.
+    expect(msg).toMatch(/not start|refus/i);
+    expect(msg).toContain('C:\\ProgramData\\SyncVault');
+  });
+
+  it('keeps the port-conflict message ASCII too', () => {
+    const msg = portConflictMessage(7432, 'C:\\ProgramData\\SyncVault');
+    expect([...msg].filter((c) => c.codePointAt(0)! > 0x7f)).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// readWindowsOwnerSid — the input to the S4 trust decision
+// ---------------------------------------------------------------------------
+// This had no test at all, and it is the function the whole S4 refusal rests
+// on: it builds a PowerShell command out of a path the operator controls
+// (SYNCVAULT_DATA_DIR), runs it as LocalSystem, and its answer decides whether
+// the service adopts a database. Two things must hold, and neither was pinned.
+describe('ownerSidCommand (runs as LocalSystem with an operator-supplied path)', () => {
+  it('escapes single quotes so a crafted path cannot close the string', () => {
+    // PowerShell single-quoted strings escape `'` by doubling it. Without
+    // this, a directory named  C:\x'; Remove-Item -Recurse C:\ ; '
+    // would run as SYSTEM.
+    const args = ownerSidCommand("C:\\x'; Remove-Item -Recurse C:\\ ; '");
+    const command = args[args.length - 1] as string;
+    expect(command).toContain("'C:\\x''; Remove-Item -Recurse C:\\ ; '''");
+    // The injected statement must not sit outside the quoted literal: every
+    // quote in the command is either the opening one, the closing one, or a
+    // doubled pair.
+    expect(command.match(/'/g)?.length).toBe(2 + 4);
+  });
+
+  it('passes -NoProfile and -NonInteractive so a profile cannot change the output', () => {
+    const args = ownerSidCommand('C:\\ProgramData\\SyncVault');
+    expect(args).toContain('-NoProfile');
+    expect(args).toContain('-NonInteractive');
+  });
+
+  it('asks for the SID form, not the account name', () => {
+    // Account names are localised (BUILTIN\Administrators vs Administratoren)
+    // and ambiguous across machines; TRUSTED_OWNER_SIDS holds SIDs.
+    const command = ownerSidCommand('C:\\ProgramData\\SyncVault').at(-1) as string;
+    expect(command).toContain('System.Security.Principal.SecurityIdentifier');
+    expect(command).toContain('-LiteralPath');
+  });
+});
+
+describe('parseOwnerSid (an unreadable owner must never read as trusted)', () => {
+  it('accepts a real SID', () => {
+    expect(parseOwnerSid('S-1-5-32-544\r\n')).toBe('S-1-5-32-544');
+    expect(parseOwnerSid('  S-1-5-21-3090997657-1400357990-2712662489-1000  ')).toBe(
+      'S-1-5-21-3090997657-1400357990-2712662489-1000',
+    );
+  });
+
+  it('rejects anything that is not one', () => {
+    // Each of these would otherwise flow into TRUSTED_OWNER_SIDS.has(...) and
+    // come back false anyway — but null is the honest answer, and null is what
+    // assertTrustedDataDir turns into a refusal rather than a silent pass.
+    for (const bad of ['', '   ', 'BUILTIN\\Administrators', 'Get-Acl : Access denied', 'S-1-']) {
+      expect(parseOwnerSid(bad), `should reject ${JSON.stringify(bad)}`).toBeNull();
+    }
+  });
+
+  it('rejects a SID with a PowerShell warning banner glued to it', () => {
+    // -NoProfile makes this unlikely, not impossible. Two lines is not a SID.
+    expect(parseOwnerSid('WARNING: something\nS-1-5-32-544')).toBeNull();
   });
 });

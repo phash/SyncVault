@@ -79,17 +79,26 @@ test.describe('Performance benchmarks', () => {
     });
     const launchMs = Date.now() - launchStart;
 
-    const firstPaintStart = Date.now();
-    const page = await app.firstWindow();
-    await page.addInitScript(FETCH_MOCK_SCRIPT);
-    await page.reload();
-    const firstPaintMs = Date.now() - firstPaintStart;
+    // Every step below can throw (a 20 s selector timeout on a loaded box is
+    // the common one). Without the `finally`, the Electron survives holding
+    // 7432, and the NEXT spec's embedded server hits EADDRINUSE, adopts the
+    // dying instance, and fails with `TypeError: Failed to fetch` — one real
+    // failure turning into a run of them.
+    let firstPaintMs: number;
+    let appShellMs: number;
+    try {
+      const firstPaintStart = Date.now();
+      const page = await app.firstWindow();
+      await page.addInitScript(FETCH_MOCK_SCRIPT);
+      await page.reload();
+      firstPaintMs = Date.now() - firstPaintStart;
 
-    const appShellStart = Date.now();
-    await page.waitForSelector('[data-testid="app-shell"]', { timeout: 20_000 });
-    const appShellMs = Date.now() - appShellStart;
-
-    await app.close();
+      const appShellStart = Date.now();
+      await page.waitForSelector('[data-testid="app-shell"]', { timeout: 20_000 });
+      appShellMs = Date.now() - appShellStart;
+    } finally {
+      await app.close();
+    }
     try {
       await import('node:fs/promises').then((fs) =>
         fs.rm(uniqueUserData, { recursive: true, force: true }),
@@ -215,56 +224,63 @@ test.describe('Performance benchmarks', () => {
         SYNCVAULT_E2E: '1',
       },
     });
-    const page = await app.firstWindow();
-    await page.addInitScript(FETCH_MOCK_SCRIPT);
-    await page.reload();
-    await page.waitForSelector('[data-testid="app-shell"]');
+    // Wrapped so a failure closes the app. A leaked Electron keeps 7432,
+    // and the next spec then adopts a dying server and fails with
+    // `TypeError: Failed to fetch` — see the same guard in launchMeasured.
+    let memSnapshot: Record<string, number> | null = null;
+    let timings: Array<{ page: string; ms: number; found: boolean }> = [];
+    try {
+      const page = await app.firstWindow();
+      await page.addInitScript(FETCH_MOCK_SCRIPT);
+      await page.reload();
+      await page.waitForSelector('[data-testid="app-shell"]');
 
-    // Sidebar navigation items reached via keyboard shortcuts. Using
-    // Ctrl+N is locale-independent and unambiguous — no regex matching
-    // or accessible-name guessing. Shortcut bindings live in Sidebar.tsx
-    // NAV_ITEMS (`shortcutKey` field). The compareView and help pages
-    // live outside the sidebar and are not measured here.
-    const navPages: Array<{ id: string; shortcut: string; testId: string }> = [
-      { id: 'dashboard', shortcut: 'Control+1', testId: 'page-dashboard' },
-      { id: 'jobs', shortcut: 'Control+2', testId: 'page-jobs' },
-      { id: 'logs', shortcut: 'Control+3', testId: 'page-logs' },
-      { id: 'settings', shortcut: 'Control+4', testId: 'page-settings' },
-      { id: 'undo', shortcut: 'Control+5', testId: 'page-undo' },
-      { id: 'photos', shortcut: 'Control+6', testId: 'page-photo-sync' },
-      { id: 'update', shortcut: 'Control+7', testId: 'page-update' },
-    ];
+      // Sidebar navigation items reached via keyboard shortcuts. Using
+      // Ctrl+N is locale-independent and unambiguous — no regex matching
+      // or accessible-name guessing. Shortcut bindings live in Sidebar.tsx
+      // NAV_ITEMS (`shortcutKey` field). The compareView and help pages
+      // live outside the sidebar and are not measured here.
+      const navPages: Array<{ id: string; shortcut: string; testId: string }> = [
+        { id: 'dashboard', shortcut: 'Control+1', testId: 'page-dashboard' },
+        { id: 'jobs', shortcut: 'Control+2', testId: 'page-jobs' },
+        { id: 'logs', shortcut: 'Control+3', testId: 'page-logs' },
+        { id: 'settings', shortcut: 'Control+4', testId: 'page-settings' },
+        { id: 'undo', shortcut: 'Control+5', testId: 'page-undo' },
+        { id: 'photos', shortcut: 'Control+6', testId: 'page-photo-sync' },
+        { id: 'update', shortcut: 'Control+7', testId: 'page-update' },
+      ];
 
-    const timings: Array<{ page: string; ms: number; found: boolean }> = [];
+      timings = [];
 
-    for (const nav of navPages) {
-      const start = Date.now();
-      try {
-        await page.keyboard.press(nav.shortcut);
-        await page.waitForSelector(`[data-testid="${nav.testId}"]`, { timeout: 5_000 });
-        timings.push({ page: nav.id, ms: Date.now() - start, found: true });
-      } catch {
-        timings.push({ page: nav.id, ms: Date.now() - start, found: false });
+      for (const nav of navPages) {
+        const start = Date.now();
+        try {
+          await page.keyboard.press(nav.shortcut);
+          await page.waitForSelector(`[data-testid="${nav.testId}"]`, { timeout: 5_000 });
+          timings.push({ page: nav.id, ms: Date.now() - start, found: true });
+        } catch {
+          timings.push({ page: nav.id, ms: Date.now() - start, found: false });
+        }
       }
+
+      // Read the JS heap snapshot after navigating through every page.
+      // performance.memory is a non-standard Chromium API but Electron uses
+      // Chromium so it's available.
+      memSnapshot = await page.evaluate(() => {
+        const perf = performance as unknown as {
+          memory?: { jsHeapSizeLimit: number; totalJSHeapSize: number; usedJSHeapSize: number };
+        };
+        return perf.memory
+          ? {
+              usedJSHeapSize: perf.memory.usedJSHeapSize,
+              totalJSHeapSize: perf.memory.totalJSHeapSize,
+              jsHeapSizeLimit: perf.memory.jsHeapSizeLimit,
+            }
+          : null;
+      });
+    } finally {
+      await app.close();
     }
-
-    // Read the JS heap snapshot after navigating through every page.
-    // performance.memory is a non-standard Chromium API but Electron uses
-    // Chromium so it's available.
-    const memSnapshot = await page.evaluate(() => {
-      const perf = performance as unknown as {
-        memory?: { jsHeapSizeLimit: number; totalJSHeapSize: number; usedJSHeapSize: number };
-      };
-      return perf.memory
-        ? {
-            usedJSHeapSize: perf.memory.usedJSHeapSize,
-            totalJSHeapSize: perf.memory.totalJSHeapSize,
-            jsHeapSizeLimit: perf.memory.jsHeapSizeLimit,
-          }
-        : null;
-    });
-
-    await app.close();
     try {
       await import('node:fs/promises').then((fs) =>
         fs.rm(uniqueUserData, { recursive: true, force: true }),

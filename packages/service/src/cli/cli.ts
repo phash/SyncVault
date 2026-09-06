@@ -686,6 +686,130 @@ async function useDirectElevation(nw: typeof import('node-windows')): Promise<vo
  * query` exits non-zero (1060, "service does not exist") when it is absent —
  * an exit code, so this stays correct on a non-English Windows.
  */
+/**
+ * The name the Service Control Manager actually knows the service by.
+ *
+ * NOT the display name. winsw uses its `<id>` element as the service name and
+ * `<name>` only as the display name; node-windows fills `<id>` from `_exe`,
+ * which is `id + '.exe'`, where `id` is the display name stripped of non-word
+ * characters and lower-cased. `SyncVault` therefore registers as
+ * `syncvault.exe`.
+ *
+ * This matters because `sc query` takes the SERVICE name while `net start`
+ * accepts either — so querying the display name returns 1060 ("does not
+ * exist") for a service that is registered and startable. Asking the wrong
+ * name made `service install` report a failed install, and exit non-zero
+ * before ever starting the service it had just correctly registered.
+ *
+ * Read the value node-windows will really use rather than reconstructing it;
+ * the derivation is only the last resort.
+ */
+export function scmServiceName(
+  service: { id?: unknown; _exe?: unknown },
+  displayName: string,
+): string {
+  if (typeof service._exe === 'string' && service._exe.length > 0) return service._exe;
+  if (typeof service.id === 'string' && service.id.length > 0) return `${service.id}.exe`;
+  return `${displayName.replace(/[^\w]/gi, '').toLowerCase()}.exe`;
+}
+
+/**
+ * The display name the service is registered under, and the SCM key that
+ * follows from it. `net` accepts either; `sc` and Win32_Service take the key.
+ */
+const WINDOWS_SERVICE_DISPLAY_NAME = 'SyncVault';
+const WINDOWS_SERVICE_KEY = scmServiceName({}, WINDOWS_SERVICE_DISPLAY_NAME);
+
+/** What the SCM says about the service, as far as we could tell. */
+export type ScmState = 'running' | 'stopped' | 'not-installed' | 'unknown';
+
+/**
+ * Turn (what the SCM says, what the port says) into what the operator is told.
+ *
+ * `service status` used to ask `/health` and nothing else. The DESKTOP APP
+ * binds the same port and serves the same `/health`, so with the app open and
+ * the service stopped the command answered "Service is running." — a
+ * confident yes to the only question it exists to answer, on a machine where
+ * no scheduled backup would run. On Windows the SCM is the authority on
+ * whether the SERVICE is up; the health probe only says something is on the
+ * port.
+ */
+export function describeServiceStatus(input: {
+  platform: NodeJS.Platform;
+  scmState: ScmState | null;
+  healthOk: boolean;
+}): { ok: boolean; lines: string[] } {
+  const { platform, scmState, healthOk } = input;
+
+  // No SCM to ask (Linux/macOS, or `sc` unavailable): the probe is all we have,
+  // and an unreadable SCM is not by itself evidence that the service is down.
+  if (platform !== 'win32' || scmState === null || scmState === 'unknown') {
+    return healthOk
+      ? { ok: true, lines: ['Service is running.'] }
+      : { ok: false, lines: ['Service is not responding.'] };
+  }
+
+  if (scmState === 'not-installed') {
+    return {
+      ok: false,
+      lines: [
+        'The SyncVault Windows Service is not installed.',
+        ...(healthOk
+          ? [
+              'Something IS answering on the service port - almost certainly the SyncVault ' +
+                'desktop app, which runs its own copy of the server. Backups only run without ' +
+                'a logged-in user once the service itself is installed:',
+              '  syncvault service install',
+            ]
+          : []),
+      ],
+    };
+  }
+
+  if (scmState === 'stopped') {
+    return {
+      ok: false,
+      lines: [
+        'The SyncVault Windows Service is NOT running.',
+        ...(healthOk
+          ? [
+              'Something else is answering on the service port - almost certainly the SyncVault ' +
+                'desktop app, which serves the same endpoint from a different database. Do not ' +
+                'read that as a running service:',
+              '  syncvault service start',
+            ]
+          : ['  syncvault service start']),
+      ],
+    };
+  }
+
+  return healthOk
+    ? { ok: true, lines: ['Service is running.'] }
+    : {
+        ok: false,
+        lines: [
+          'The SyncVault Windows Service is running but is not answering on its port.',
+          'Check the service log in %ProgramData%\\SyncVault\\logs.',
+        ],
+      };
+}
+
+/** Ask the SCM for the state of `name`. Never throws. */
+async function readScmState(name: string): Promise<ScmState> {
+  const { execFileSync } = await import('node:child_process');
+  try {
+    const out = execFileSync('sc', ['query', name], { encoding: 'utf8', windowsHide: true });
+    return /STATE\s*:\s*4\s+RUNNING/i.test(out) ? 'running' : 'stopped';
+  } catch (err: unknown) {
+    // 1060 is "the specified service does not exist"; anything else means the
+    // check itself failed and must not be reported as a verdict.
+    if (err !== null && typeof err === 'object' && 'status' in err) {
+      return (err as { status?: number }).status === 1060 ? 'not-installed' : 'unknown';
+    }
+    return 'unknown';
+  }
+}
+
 async function verifyServiceRegistered(
   name: string,
 ): Promise<'registered' | 'missing' | 'unknown'> {
@@ -767,10 +891,13 @@ async function installWindowsService(): Promise<void> {
   });
 
   // node-windows emits `install` whether or not the SCM registration actually
-  // happened — ask the SCM itself before telling the user it worked.
-  const registration = await verifyServiceRegistered(options.name);
+  // happened — ask the SCM itself before telling the user it worked. Ask about
+  // the name the SCM was given (`syncvault.exe`), not the display name: the
+  // display name returns 1060 for a perfectly registered service.
+  const scmName = scmServiceName(svc as unknown as { id?: unknown; _exe?: unknown }, options.name);
+  const registration = await verifyServiceRegistered(scmName);
   if (registration === 'missing') {
-    console.error(chalk.red(`Install failed: Windows does not know a "${options.name}" service.`));
+    console.error(chalk.red(`Install failed: Windows does not know a "${scmName}" service.`));
     console.error(
       chalk.gray(
         '  The wrapper files were written, but registering them with the Service Control ' +
@@ -783,7 +910,7 @@ async function installWindowsService(): Promise<void> {
   if (registration === 'unknown') {
     console.log(
       chalk.yellow(
-        `  Could not run "sc query ${options.name}" to confirm the registration — check ` +
+        `  Could not run "sc query ${scmName}" to confirm the registration — check ` +
           'Services (services.msc) yourself.',
       ),
     );
@@ -838,18 +965,22 @@ async function manageService(action: string): Promise<void> {
       break;
     }
     case 'status': {
+      let healthOk = false;
       try {
         const res = await apiFetch<HealthData>('/health');
-        if (res.data) {
-          console.log(chalk.green('Service is running.'));
-        } else {
-          console.log(chalk.red('Service is not responding.'));
-          process.exit(EXIT_ERROR);
-        }
+        healthOk = res.data !== undefined && res.data !== null;
       } catch {
-        console.log(chalk.red('Service is not reachable.'));
-        process.exit(EXIT_UNREACHABLE);
+        healthOk = false;
       }
+      // The port alone cannot answer "is the SERVICE running" — the desktop
+      // app answers the same /health from a different database.
+      const scmState =
+        process.platform === 'win32' ? await readScmState(WINDOWS_SERVICE_KEY) : null;
+      const verdict = describeServiceStatus({ platform: process.platform, scmState, healthOk });
+      for (const line of verdict.lines) {
+        console.log(verdict.ok ? chalk.green(line) : chalk.red(line));
+      }
+      if (!verdict.ok) process.exit(healthOk ? EXIT_ERROR : EXIT_UNREACHABLE);
       break;
     }
     case 'start': {
