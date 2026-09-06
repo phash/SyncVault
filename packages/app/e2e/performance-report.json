@@ -1,75 +1,75 @@
 {
-  "generatedAt": "2026-06-15T22:46:13.876Z",
-  "platform": "win32",
-  "nodeVersion": "v24.14.1",
+  "generatedAt": "2026-09-06T22:21:44.011Z",
+  "platform": "linux",
+  "nodeVersion": "v26.8.1",
   "coldStart": {
     "runs": 5,
     "warmups": 3,
     "launch": {
-      "median": 299,
-      "p95": 303,
-      "min": 289,
-      "max": 303,
-      "samples": [299, 303, 300, 289, 292]
+      "median": 364,
+      "p95": 613,
+      "min": 362,
+      "max": 613,
+      "samples": [363, 613, 362, 364, 365]
     },
     "firstPaint": {
-      "median": 234,
-      "p95": 240,
-      "samples": [233, 235, 220, 240, 234]
+      "median": 211,
+      "p95": 218,
+      "samples": [218, 198, 212, 211, 204]
     },
     "appShellMount": {
-      "median": 91,
-      "p95": 96,
-      "samples": [96, 91, 86, 92, 85]
+      "median": 96,
+      "p95": 112,
+      "samples": [96, 95, 112, 101, 93]
     },
     "total": {
-      "median": 621,
-      "p95": 629,
-      "samples": [628, 629, 606, 621, 611]
+      "median": 677,
+      "p95": 906,
+      "samples": [677, 906, 686, 676, 662]
     }
   },
   "navigation": {
     "pages": [
       {
         "page": "dashboard",
-        "ms": 22,
+        "ms": 29,
         "found": true
       },
       {
         "page": "jobs",
-        "ms": 10,
+        "ms": 13,
         "found": true
       },
       {
         "page": "logs",
-        "ms": 10,
+        "ms": 13,
         "found": true
       },
       {
         "page": "settings",
-        "ms": 5020,
-        "found": false
-      },
-      {
-        "page": "undo",
-        "ms": 5042,
-        "found": false
-      },
-      {
-        "page": "photos",
         "ms": 5011,
         "found": false
       },
       {
-        "page": "update",
-        "ms": 5009,
+        "page": "undo",
+        "ms": 14,
+        "found": true
+      },
+      {
+        "page": "photos",
+        "ms": 5038,
         "found": false
+      },
+      {
+        "page": "update",
+        "ms": 19,
+        "found": true
       }
     ],
     "memory": {
       "usedJSHeapSize": 20500000,
       "totalJSHeapSize": 26000000,
-      "jsHeapSizeLimit": 3760000000
+      "jsHeapSizeLimit": 2330000000
     }
   }
 }

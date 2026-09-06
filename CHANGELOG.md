@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.9.0] — 2026-09-05
+## [0.9.0] — 2026-09-07
 
 Adds **Sicherung**, a backup job mode built for the case the sync modes never
 covered well: several folders, one destination, a dated archive per run, and

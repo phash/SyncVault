@@ -60,7 +60,7 @@ packages/
 npm install --legacy-peer-deps   # Install all deps (flag required — see below)
 npm run dev              # Start dev mode for all packages
 npm run build            # Build all packages
-npm test                 # Run all tests (vitest) — 2282 tests
+npm test                 # Run all tests (vitest) — 2760 tests
 npm run test:core        # Run core package tests only
 npm run test:service     # Run service package tests only
 npm run test:app         # Run app package tests only
@@ -77,7 +77,7 @@ npm run ci:local           # Full suite: ci + security + e2e (~5 min)
 npm run ci:local:fast      # Skip build + e2e, inner loop (~1 min)
 npm run ci:local:ci        # typecheck + lint + vitest + build + bundle-size
 npm run ci:local:security  # npm audit + (optional) semgrep + eslint-security
-npm run ci:local:e2e       # Playwright e2e (58 Electron tests)
+npm run ci:local:e2e       # Playwright e2e (65 Electron tests)
 
 # Playwright e2e (from packages/app)
 cd packages/app
@@ -530,8 +530,8 @@ ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 
 ## Current state & backlog
 
-Current release: **v0.8.0** on `master`. **2282 vitest tests** +
-**58 Playwright e2e tests**, all green locally. Path-policy tests
+Current release: **v0.9.0** on `master`. **2760 vitest tests** +
+**65 Playwright e2e tests**, all green locally. Path-policy tests
 platform-aware (`itWin` + `ABS()`).
 
 Full version history, audit headlines, completed highlights, and the
