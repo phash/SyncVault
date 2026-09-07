@@ -536,22 +536,6 @@ export function getValidTriggerEvents(actionTypes: string[]): string[] {
   return union.size > 0 ? Array.from(union) : ['on-create', 'on-change', 'on-delete'];
 }
 
-/**
- * Like getValidSuccessors, but accepts the specific node type (not just category)
- * and optionally filters out advanced nodes.
- */
-export function getSuggestedSuccessors(
-  _fromType: string,
-  fromCategory: 'source' | 'action' | 'destination',
-  options?: { hideAdvanced?: boolean },
-): NodeDefinition[] {
-  let successors = NODE_REGISTRY.filter((n) => n.validPredecessors.includes(fromCategory));
-  if (options?.hideAdvanced) {
-    successors = successors.filter((n) => !n.advanced);
-  }
-  return successors;
-}
-
 /** Look up a node definition by type string. */
 export function getNodeDefinition(type: string): NodeDefinition | undefined {
   return NODE_REGISTRY.find((n) => n.type === type);

@@ -26,6 +26,7 @@ import {
   resolveBundledResourcesDir,
   resolveServiceDaemonRoot,
   describeServiceStatus,
+  parseScmState,
   scmServiceName,
   windowsServiceOptions,
 } from './cli.js';
@@ -394,5 +395,48 @@ describe('describeServiceStatus (the desktop app answers the same /health)', () 
     // is still the best information we have.
     const v = describeServiceStatus({ platform: 'win32', scmState: 'unknown', healthOk: true });
     expect(v.ok).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// parseScmState — sc.exe output is LOCALISED, Win32_Service.State is not
+// ---------------------------------------------------------------------------
+// The first version of the SCM probe parsed `sc query` for
+// /STATE\s*:\s*4\s+RUNNING/. `sc.exe` writes through the machine's language
+// pack: on a German Windows the same service prints
+//
+//   STATUS             : 4  WIRD AUSGEFÜHRT
+//
+// so the pattern never matched and a running service was reported as stopped —
+// on the machine of the person who wrote it, no less. The codebase already
+// knows this trap: `windowsHardeningCommands` passes SIDs rather than
+// `Users`/`Benutzer` for exactly the same reason.
+//
+// `Win32_Service.State` is a fixed English enumeration in WMI, independent of
+// the display language, so the probe asks WMI and matches on that.
+describe('parseScmState (sc.exe is localised, WMI is not)', () => {
+  it('reads a running service', () => {
+    expect(parseScmState('Running\r\n')).toBe('running');
+  });
+
+  it('reads every non-running state as not running', () => {
+    for (const s of ['Stopped', 'Paused', 'Start Pending', 'Stop Pending', 'Unknown']) {
+      expect(parseScmState(s), s).toBe('stopped');
+    }
+  });
+
+  it('reads empty output as "no such service"', () => {
+    // `Get-CimInstance -Filter` prints nothing for a name the SCM does not
+    // have. That is a fact, not a failed check, so it must not be 'unknown':
+    // 'unknown' means "we could not tell" and suppresses the advice.
+    expect(parseScmState('')).toBe('not-installed');
+    expect(parseScmState('   \r\n  ')).toBe('not-installed');
+  });
+
+  it('never mistakes a German sc.exe line for a state', () => {
+    // The regression itself: if this ever gets pointed back at `sc query`
+    // output, it must not silently answer 'stopped' for a running service.
+    expect(parseScmState('STATUS             : 4  WIRD AUSGEFÜHRT')).toBe('unknown');
+    expect(parseScmState('STATE              : 4  RUNNING')).toBe('unknown');
   });
 });

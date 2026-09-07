@@ -4,6 +4,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
@@ -420,5 +421,72 @@ describe('DashboardPage', () => {
     await screen.findByText('Nächste geplante Jobs');
     const cards = document.querySelectorAll('.sv-next-job-card');
     expect(cards.length).toBe(3);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A failed "run now" must be visible
+// ---------------------------------------------------------------------------
+// `handleQuickRun` used to catch and do nothing behind a `// TODO: toast
+// notification`. The user pressed Run on a backup job, the call failed, the
+// card looked exactly as before, and they walked away believing a backup was
+// running. For a backup tool that is the failure mode the product ranks worst.
+describe('DashboardPage — a failed quick run is announced', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('shows an error when starting a run fails, and lets the user dismiss it', async () => {
+    const user = userEvent.setup();
+    const jobs = [
+      {
+        id: 'job-1',
+        name: 'Nightly',
+        type: 'backup',
+        source: { type: 'local', path: '/src' },
+        destination: { type: 'local', path: '/dst' },
+        triggers: [{ type: 'manual' }],
+        filters: {},
+        options: {
+          conflictStrategy: 'newer-wins',
+          retryCount: 3,
+          retryDelayMs: 5000,
+          versionBackup: false,
+          deleteOrphans: false,
+        },
+        enabled: true,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+    ];
+    // Loads fine; only the run POST fails — otherwise the page renders its
+    // service-unavailable state and there is no Run button to press.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        if (init?.method === 'POST' && /\/run$/.test(String(url))) {
+          return Promise.reject(new Error('ECONNREFUSED'));
+        }
+        const payload =
+          String(url).includes('/api/jobs') && !String(url).includes('/api/runs') ? jobs : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+
+    render(<DashboardPage />, { wrapper: Wrapper });
+
+    const runButton = await screen.findByRole('button', { name: /Starten: Nightly/i });
+    await user.click(runButton);
+
+    const alert = await screen.findByTestId('dashboard-run-error');
+    expect(alert).toBeInTheDocument();
+    expect(alert.textContent).toMatch(/nicht gestartet/i);
+
+    // Dismissible — an alert that cannot be cleared becomes furniture.
+    await user.click(screen.getByRole('button', { name: /Schließen/i }));
+    expect(screen.queryByTestId('dashboard-run-error')).not.toBeInTheDocument();
   });
 });

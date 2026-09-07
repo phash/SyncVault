@@ -286,6 +286,25 @@ export async function appendGroupToArchive(
         { archivePath },
       );
     }
+    // The same hole from the other side. `../sibling` is relative, so the
+    // check above lets it through, and it reaches outside the group's cwd
+    // exactly as an absolute path would — pulling a file the user never
+    // selected into the backup and restoring it somewhere they never chose.
+    //
+    // Split on BOTH separators, not `path.sep`: a list built on Linux from a
+    // Windows-shaped string (or the reverse, in a test) must not be judged by
+    // the host's separator. A `..` inside a name (`weird..name.txt`) is an
+    // ordinary filename and stays allowed — refusing it would silently drop
+    // real files out of a backup.
+    if (relative.split(/[\\/]/).some((segment) => segment === '..')) {
+      throw new SyncVaultError(
+        'Refusing to build a 7-Zip list file holding a path that climbs above ' +
+          'the group directory — entry names come from the working directory, ' +
+          'so such an entry would archive something outside the source group.',
+        'SEVENZIP_UNSAFE_PATH',
+        { archivePath },
+      );
+    }
   }
 
   const listFile = path.join(await fsp.mkdtemp(path.join(os.tmpdir(), 'sv-7zlist-')), 'list.txt');

@@ -15,6 +15,7 @@ import { ConflictStrategy, JobType, TriggerType } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { SchedulePicker } from '../components/SchedulePicker.js';
 import { useNavigation } from '../context/NavigationContext.js';
+import { Toast } from '../components/ui/Toast.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -127,6 +128,8 @@ export function JobEditorPage({ jobId: propJobId }: JobEditorPageProps): React.J
   const [errors, setErrors] = useState<StepErrors>({});
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  /** A failed save, shown until dismissed. See the catch in `handleSave`. */
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   // -- Load existing job for editing ----------------------------------------
 
@@ -215,11 +218,16 @@ export function JobEditorPage({ jobId: propJobId }: JobEditorPageProps): React.J
       }
       navigate('jobs');
     } catch {
-      // TODO: show error toast via design system
+      // NOT silent. On success this navigates away; on failure it used to do
+      // nothing at all, so the page simply sat there and the user left
+      // believing the job existed. For a backup tool that means no backups,
+      // discovered whenever they next look — which is exactly the class of
+      // failure this product ranks below a loud error.
+      setSaveError(t('jobEditor.saveFailed'));
     } finally {
       setSaving(false);
     }
-  }, [form, isEditMode, jobId, api, navigate]);
+  }, [form, isEditMode, jobId, api, navigate, t]);
 
   // -- Location updater helper ----------------------------------------------
 
@@ -347,6 +355,19 @@ export function JobEditorPage({ jobId: propJobId }: JobEditorPageProps): React.J
         {step === 4 && <Step4Filters form={form} patch={patch} setForm={setForm} />}
         {step === 5 && <Step5Summary form={form} />}
       </div>
+
+      {/* A failed save is announced right above the buttons that triggered
+          it. `Toast` carries role="alert" + aria-live="assertive". */}
+      {saveError !== null && (
+        <div style={{ marginBottom: 'var(--sv-space-4)' }} data-testid="job-editor-save-error">
+          <Toast
+            message={saveError}
+            type="error"
+            onClose={() => setSaveError(null)}
+            closeLabel={t('common.close')}
+          />
+        </div>
+      )}
 
       {/* ── Navigation Buttons ──────────────────────────────────────── */}
       <div className="sv-wizard-nav" role="navigation" aria-label="Wizard navigation">

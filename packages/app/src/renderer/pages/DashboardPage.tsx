@@ -11,6 +11,7 @@ import { useWebSocket } from '../hooks/useWebSocket.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
+import { Toast } from '../components/ui/Toast.js';
 import { LogConsole } from '../components/LogConsole.js';
 import { MiniPipelineView } from '../components/MiniPipelineView.js';
 import { RunLogModal } from '../components/RunLogModal.js';
@@ -210,6 +211,9 @@ export function DashboardPage(): React.JSX.Element {
     return entries.slice(0, 3);
   }, [jobs, workflows, runs]);
 
+  /** A failed "run now", shown until the user dismisses it. */
+  const [runError, setRunError] = useState<string | null>(null);
+
   const handleQuickRun = useCallback(
     async (id: string, isWorkflow: boolean) => {
       try {
@@ -219,10 +223,15 @@ export function DashboardPage(): React.JSX.Element {
           await api.runJob(id);
         }
       } catch {
-        // TODO: toast notification
+        // NOT silent. The user pressed "run now" on a backup job; if the call
+        // failed there is no run, and without a word here they walk away
+        // believing one is in progress. The design-system Toast existed for
+        // this from the start and was never wired up — the TODO that used to
+        // sit here outlived several releases.
+        setRunError(t('dashboard.runFailed'));
       }
     },
-    [api],
+    [api, t],
   );
 
   const openLogForJob = useCallback(
@@ -274,6 +283,19 @@ export function DashboardPage(): React.JSX.Element {
 
   return (
     <section className="sv-page sv-page--dashboard" data-testid="page-dashboard">
+      {/* A failed "run now" is announced, never swallowed. `Toast` renders
+          role="alert" + aria-live="assertive", so a screen reader hears it
+          without the focus moving. */}
+      {runError !== null && (
+        <div style={{ marginBottom: 'var(--sv-space-4)' }} data-testid="dashboard-run-error">
+          <Toast
+            message={runError}
+            type="error"
+            onClose={() => setRunError(null)}
+            closeLabel={t('common.close')}
+          />
+        </div>
+      )}
       {/* ── Page Header ───────────────────────────────────────── */}
       <div className="sv-page-header">
         <div>

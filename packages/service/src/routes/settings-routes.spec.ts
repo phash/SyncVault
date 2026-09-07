@@ -149,6 +149,13 @@ describe('Settings Routes', () => {
         'ai_mistral_key',
         'ai_gemini_key',
         'ai_custom_key',
+        // The AI Bot licence. It was the one credential-shaped settings value
+        // outside the set: `GET /api/settings` returned it verbatim, and the
+        // generic PUT could write it around `POST /api/ai/license`, which is
+        // the endpoint that actually validates the checksum. Exactly the shape
+        // of the H2 finding that `smtp_pass` and `ai_mistral_key` slipped
+        // through.
+        'ai_license_key',
       ];
       for (const key of sensitiveKeys) {
         const res = await app.inject({
@@ -158,6 +165,14 @@ describe('Settings Routes', () => {
         });
         expect(res.statusCode, `expected 400 for ${key}`).toBe(400);
       }
+    });
+
+    it('should not hand the AI licence key back in clear from GET /settings', async () => {
+      app.repos.settings.set('ai_license_key', 'ABCDE-FGHIJ-KLMNO-PQRST');
+      const res = await app.inject({ method: 'GET', url: '/api/settings' });
+      expect(res.statusCode).toBe(200);
+      const body: { data: Record<string, string> } = res.json();
+      expect(body.data['ai_license_key']).toBe('***');
     });
 
     it('should allow regular keys via the generic endpoint', async () => {

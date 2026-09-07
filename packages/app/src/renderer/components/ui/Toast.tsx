@@ -4,12 +4,19 @@ export interface ToastProps {
   message: string;
   type: 'success' | 'error' | 'warning' | 'info';
   onClose: () => void;
+  /**
+   * Accessible name for the dismiss button.
+   *
+   * The label used to be the hard-coded English string below, in an app that
+   * ships five locales — so a German screen-reader user heard "Close
+   * notification" read out in the middle of a German page. Optional so the
+   * existing signature keeps working; every caller in the app passes
+   * `t('common.close')`.
+   */
+  closeLabel?: string;
 }
 
-const TYPE_CONFIG: Record<
-  ToastProps['type'],
-  { icon: string; color: string; bg: string }
-> = {
+const TYPE_CONFIG: Record<ToastProps['type'], { icon: string; color: string; bg: string }> = {
   success: {
     icon: '\u2713',
     color: 'var(--sv-status-success)',
@@ -62,7 +69,12 @@ const closeButtonStyle: React.CSSProperties = {
   minHeight: '24px',
 };
 
-export function Toast({ message, type, onClose }: ToastProps): React.JSX.Element {
+export function Toast({
+  message,
+  type,
+  onClose,
+  closeLabel = 'Close notification',
+}: ToastProps): React.JSX.Element {
   const config = TYPE_CONFIG[type];
 
   return (
@@ -79,12 +91,7 @@ export function Toast({ message, type, onClose }: ToastProps): React.JSX.Element
         {config.icon}
       </span>
       <span>{message}</span>
-      <button
-        onClick={onClose}
-        style={closeButtonStyle}
-        aria-label="Close notification"
-        type="button"
-      >
+      <button onClick={onClose} style={closeButtonStyle} aria-label={closeLabel} type="button">
         {'\u2715'}
       </button>
     </div>

@@ -142,7 +142,8 @@
     "runningJobs": "Job in esecuzione",
     "runningFiles": "file",
     "runningSpeed": "Velocità (media 3 s)",
-    "jobSkipped": "Saltato: ancora in esecuzione"
+    "jobSkipped": "Saltato: ancora in esecuzione",
+    "runFailed": "Impossibile avviare l'esecuzione. Verifica che il servizio sia raggiungibile e riprova."
   },
   "jobs": {
     "title": "Job",
@@ -293,7 +294,8 @@
       "destinationRequired": "Selezionare una destinazione.",
       "triggerRequired": "È richiesto almeno un trigger.",
       "invalidCron": "Espressione cron non valida."
-    }
+    },
+    "saveFailed": "Salvataggio non riuscito — il processo NON è stato creato. Controlla i dati e riprova."
   },
   "logs": {
     "title": "Cronologia",

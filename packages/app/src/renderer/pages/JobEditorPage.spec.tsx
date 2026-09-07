@@ -172,11 +172,14 @@ describe('JobEditorPage', () => {
 
     it('should reach step 5 (summary) and show Save button', async () => {
       const user = userEvent.setup();
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: () => Promise.resolve({}),
-      }));
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({}),
+        }),
+      );
       render(<JobEditorPage />, { wrapper: Wrapper });
 
       // Step 1 → 2
@@ -307,5 +310,71 @@ describe('JobEditorPage', () => {
         expect(steps[i]).not.toHaveAttribute('aria-current');
       }
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A failed save must be visible
+// ---------------------------------------------------------------------------
+// `handleSave` caught the failure and did nothing behind a `// TODO: show
+// error toast via design system`. On success the page navigates away; on
+// failure it just sat there, so the only signal that the job had NOT been
+// created was the absence of a navigation the user had no reason to expect.
+// A job the user believes exists but does not is a backup that never runs.
+describe('JobEditorPage — a failed save is announced', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  async function reachSummary(user: ReturnType<typeof userEvent.setup>) {
+    await fillStep1(user);
+    await user.click(screen.getByRole('button', { name: 'Weiter' }));
+    const sourcePath = document.getElementById('source-path') as HTMLInputElement;
+    await user.clear(sourcePath);
+    await user.type(sourcePath, 'C:\\source');
+    const destPath = document.getElementById('destination-path') as HTMLInputElement;
+    await user.clear(destPath);
+    await user.type(destPath, 'D:\\dest');
+    await user.click(screen.getByRole('button', { name: 'Weiter' }));
+    await user.click(screen.getByRole('button', { name: 'Weiter' }));
+    await user.click(screen.getByRole('button', { name: 'Weiter' }));
+  }
+
+  it('tells the user the job was not created when the API rejects', async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('ECONNREFUSED')));
+    render(<JobEditorPage />, { wrapper: Wrapper });
+
+    await reachSummary(user);
+    await user.click(screen.getByRole('button', { name: 'Speichern' }));
+
+    const alert = await screen.findByTestId('job-editor-save-error');
+    expect(alert).toBeInTheDocument();
+    // The wording has to say the job was NOT created — "something went wrong"
+    // leaves the user guessing whether to try again or look for the job.
+    expect(alert.textContent).toMatch(/NICHT angelegt/i);
+    // And it must not have navigated away as if it had worked.
+    expect(screen.getByRole('button', { name: 'Speichern' })).toBeInTheDocument();
+  });
+
+  it('tells the user when the API answers with an error status', async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 400,
+        json: () => Promise.resolve({ error: 'Invalid job data' }),
+      }),
+    );
+    render(<JobEditorPage />, { wrapper: Wrapper });
+
+    await reachSummary(user);
+    await user.click(screen.getByRole('button', { name: 'Speichern' }));
+
+    expect(await screen.findByTestId('job-editor-save-error')).toBeInTheDocument();
   });
 });

@@ -142,7 +142,8 @@
     "runningJobs": "Laufende Jobs",
     "runningFiles": "Dateien",
     "runningSpeed": "Geschwindigkeit (Ø 3 s)",
-    "jobSkipped": "Übersprungen: läuft noch"
+    "jobSkipped": "Übersprungen: läuft noch",
+    "runFailed": "Der Lauf konnte nicht gestartet werden. Bitte prüfen, ob der Dienst erreichbar ist, und erneut versuchen."
   },
   "jobs": {
     "title": "Jobs",
@@ -293,7 +294,8 @@
       "destinationRequired": "Bitte wählen Sie ein Ziel.",
       "triggerRequired": "Mindestens ein Auslöser ist erforderlich.",
       "invalidCron": "Ungültiger Cron-Ausdruck."
-    }
+    },
+    "saveFailed": "Speichern fehlgeschlagen — der Job wurde NICHT angelegt. Bitte die Eingaben prüfen und erneut versuchen."
   },
   "logs": {
     "title": "Verlauf",

@@ -142,7 +142,8 @@
     "runningJobs": "Running Jobs",
     "runningFiles": "files",
     "runningSpeed": "Speed (avg 3 s)",
-    "jobSkipped": "Skipped: still running"
+    "jobSkipped": "Skipped: still running",
+    "runFailed": "The run could not be started. Check that the service is reachable and try again."
   },
   "jobs": {
     "title": "Jobs",
@@ -293,7 +294,8 @@
       "destinationRequired": "Please select a destination.",
       "triggerRequired": "At least one trigger is required.",
       "invalidCron": "Invalid cron expression."
-    }
+    },
+    "saveFailed": "Saving failed — the job was NOT created. Check the entries and try again."
   },
   "logs": {
     "title": "History",

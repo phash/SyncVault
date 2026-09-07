@@ -142,7 +142,8 @@
     "runningJobs": "Trabajos en ejecución",
     "runningFiles": "archivos",
     "runningSpeed": "Velocidad (prom. 3 s)",
-    "jobSkipped": "Omitido: aún en ejecución"
+    "jobSkipped": "Omitido: aún en ejecución",
+    "runFailed": "No se ha podido iniciar la ejecución. Comprueba que el servicio esté disponible e inténtalo de nuevo."
   },
   "jobs": {
     "title": "Trabajos",
@@ -293,7 +294,8 @@
       "destinationRequired": "Seleccione un destino.",
       "triggerRequired": "Se requiere al menos un disparador.",
       "invalidCron": "Expresión cron no válida."
-    }
+    },
+    "saveFailed": "Error al guardar: la tarea NO se ha creado. Revisa los datos e inténtalo de nuevo."
   },
   "logs": {
     "title": "Historial",

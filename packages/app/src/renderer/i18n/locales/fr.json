@@ -142,7 +142,8 @@
     "runningJobs": "Tâches en cours",
     "runningFiles": "fichiers",
     "runningSpeed": "Vitesse (moy. 3 s)",
-    "jobSkipped": "Ignorée : toujours en cours"
+    "jobSkipped": "Ignorée : toujours en cours",
+    "runFailed": "Impossible de démarrer l'exécution. Vérifiez que le service est joignable et réessayez."
   },
   "jobs": {
     "title": "Tâches",
@@ -293,7 +294,8 @@
       "destinationRequired": "Veuillez sélectionner une destination.",
       "triggerRequired": "Au moins un déclencheur est requis.",
       "invalidCron": "Expression cron invalide."
-    }
+    },
+    "saveFailed": "L'enregistrement a échoué — la tâche n'a PAS été créée. Vérifiez les saisies et réessayez."
   },
   "logs": {
     "title": "Historique",

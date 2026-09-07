@@ -794,18 +794,74 @@ export function describeServiceStatus(input: {
       };
 }
 
+/**
+ * The PowerShell that reads a service's state, and the parser for its output.
+ *
+ * NOT `sc query`. `sc.exe` writes through the machine's language pack — a
+ * running service prints `STATUS : 4  WIRD AUSGEFÜHRT` on a German Windows —
+ * so matching its text reports a running service as stopped everywhere the
+ * display language is not English. `windowsHardeningCommands` avoids the same
+ * trap by passing SIDs instead of `Users`/`Benutzer`.
+ *
+ * `Win32_Service.State` is a fixed English WMI enumeration and does not move
+ * with the display language.
+ */
+export function scmStateCommand(serviceName: string): string[] {
+  // Single quotes doubled: the same escaping `ownerSidCommand` needs, for the
+  // same reason. A service name is ours, not the operator's, but the two
+  // functions must not differ in how carefully they build a command.
+  const literal = serviceName.replace(/'/g, "''");
+  return [
+    '-NoProfile',
+    '-NonInteractive',
+    '-Command',
+    `(Get-CimInstance Win32_Service -Filter "Name='${literal}'" -ErrorAction SilentlyContinue).State`,
+  ];
+}
+
+/**
+ * Map WMI's `State` to a verdict.
+ *
+ * Empty output is a FACT — `-Filter` matched no service — and must read as
+ * `not-installed` rather than `unknown`, because `unknown` deliberately
+ * suppresses the advice `describeServiceStatus` would otherwise give.
+ * Anything that is neither a known state nor empty is `unknown`: a probe that
+ * returned something unexpected has not answered the question.
+ */
+export function parseScmState(out: string): ScmState {
+  const state = out.trim();
+  if (state === '') return 'not-installed';
+  if (state === 'Running') return 'running';
+  // The rest of the WMI enumeration. All of them mean "not serving requests".
+  if (
+    state === 'Stopped' ||
+    state === 'Paused' ||
+    state === 'Start Pending' ||
+    state === 'Stop Pending' ||
+    state === 'Continue Pending' ||
+    state === 'Pause Pending' ||
+    state === 'Unknown'
+  ) {
+    return 'stopped';
+  }
+  return 'unknown';
+}
+
 /** Ask the SCM for the state of `name`. Never throws. */
 async function readScmState(name: string): Promise<ScmState> {
   const { execFileSync } = await import('node:child_process');
   try {
-    const out = execFileSync('sc', ['query', name], { encoding: 'utf8', windowsHide: true });
-    return /STATE\s*:\s*4\s+RUNNING/i.test(out) ? 'running' : 'stopped';
-  } catch (err: unknown) {
-    // 1060 is "the specified service does not exist"; anything else means the
-    // check itself failed and must not be reported as a verdict.
-    if (err !== null && typeof err === 'object' && 'status' in err) {
-      return (err as { status?: number }).status === 1060 ? 'not-installed' : 'unknown';
-    }
+    return parseScmState(
+      execFileSync('powershell.exe', scmStateCommand(name), {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 15_000,
+      }),
+    );
+  } catch {
+    // The probe itself failed (no PowerShell, a timeout, an access error).
+    // That is not evidence about the service — `describeServiceStatus` falls
+    // back to the health probe for `unknown`.
     return 'unknown';
   }
 }

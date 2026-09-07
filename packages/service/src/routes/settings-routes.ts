@@ -18,6 +18,12 @@ const SENSITIVE_KEYS = new Set([
   'ai_mistral_key',
   'ai_gemini_key',
   'ai_custom_key',
+  // The AI Bot licence. It is credential-shaped — it is what `/api/ai/status`
+  // reports `licensed` from — and it was the one such value outside this set:
+  // `GET /api/settings` returned it verbatim, and the generic PUT could write
+  // it around `POST /api/ai/license`, the endpoint that validates the
+  // checksum. The same shape as the H2 finding below.
+  'ai_license_key',
 ]);
 
 // Keys that must be set via their dedicated endpoint. The generic PUT /settings

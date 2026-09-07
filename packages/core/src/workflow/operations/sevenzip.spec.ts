@@ -205,6 +205,37 @@ describe('appendGroupToArchive', () => {
     ).rejects.toMatchObject({ code: 'SEVENZIP_UNSAFE_PATH' });
   });
 
+  it('refuses a relative path that climbs out of the group cwd', async () => {
+    // The absolute guard above and this one close the same hole from two
+    // sides: entry names come from the WORKING DIRECTORY, so `../sibling`
+    // archives a file outside the source group just as surely as an absolute
+    // path does — and then restores to a place the user never backed up from.
+    // `createBackup` only ever passes `path.relative(root, file)` for files
+    // under `root`, so this is the backstop the module's header promises for
+    // any other caller.
+    for (const climb of ['../sibling.txt', 'sub/../../up.txt', '..']) {
+      await expect(
+        appendGroupToArchive(process.execPath, path.join(tmp, 'a.7z'), {
+          cwd: tmp,
+          relativePaths: ['ok.txt', climb],
+        }),
+        climb,
+      ).rejects.toMatchObject({ code: 'SEVENZIP_UNSAFE_PATH' });
+    }
+
+    // A `..` INSIDE a name is a perfectly ordinary filename and must pass.
+    // Refusing it would drop real files out of a backup, which is the failure
+    // this whole module is built to avoid.
+    await expect(
+      appendGroupToArchive('/definitely/not/a/binary', path.join(tmp, 'a.7z'), {
+        cwd: tmp,
+        relativePaths: ['weird..name.txt', 'dir..with..dots/file.txt'],
+      }),
+    ).rejects.toMatchObject({ code: 'SEVENZIP_NOT_FOUND' });
+
+    expect(fs.existsSync(path.join(tmp, 'a.7z'))).toBe(false);
+  });
+
   it('creates an archive whose entry names come from the group cwd', async () => {
     // No argument: the real env, so PATH is searched. `findSevenZip({})`
     // would hand it an empty PATH and silently skip this test everywhere.
