@@ -25,6 +25,8 @@ import {
   moduleUrlToDir,
   resolveBundledResourcesDir,
   resolveServiceDaemonRoot,
+  describeServiceStatus,
+  scmServiceName,
   windowsServiceOptions,
 } from './cli.js';
 
@@ -279,5 +281,118 @@ describe('createDirectElevate (DEFECT 2 — silent install)', () => {
     });
 
     expect(called).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// scmServiceName — the name Windows actually registers (DEFECT: install
+// reported failure on a successful install)
+// ---------------------------------------------------------------------------
+// `service install` ended with:
+//
+//   Install failed: Windows does not know a "SyncVault" service.
+//
+// on a machine where the service WAS registered and `net start SyncVault`
+// started it seconds later. The install had worked; the verification was
+// asking about a service name that never existed.
+//
+// winsw takes its `<id>` element as the SCM service name, and node-windows
+// fills that element from `_exe` = `id + '.exe'`, where `id` is the display
+// name stripped of non-word characters and lower-cased. So `SyncVault`
+// registers as `syncvault.exe`. `sc query` takes the SERVICE name, so
+// `sc query SyncVault` returns 1060 (does not exist) — while `net start
+// SyncVault` works, because `net` also accepts the DISPLAY name. That
+// difference is exactly what made the failure look like a timing problem.
+//
+// The cost of getting this wrong is not cosmetic: the CLI exits non-zero
+// BEFORE `svc.start()`, so a correctly installed service is never started
+// and the operator is told the install failed.
+describe('scmServiceName (install reported failure on a successful install)', () => {
+  it('asks about the id winsw registers, not the display name', () => {
+    expect(scmServiceName({ id: 'syncvault', _exe: 'syncvault.exe' }, 'SyncVault')).toBe(
+      'syncvault.exe',
+    );
+  });
+
+  it('prefers the exact value node-windows will write into the winsw <id>', () => {
+    // If node-windows ever stops appending `.exe`, `_exe` still carries the
+    // truth and we follow it rather than reconstructing it.
+    expect(scmServiceName({ id: 'syncvault', _exe: 'syncvault-svc' }, 'SyncVault')).toBe(
+      'syncvault-svc',
+    );
+  });
+
+  it('falls back to id + .exe when _exe is not exposed', () => {
+    expect(scmServiceName({ id: 'syncvault' }, 'SyncVault')).toBe('syncvault.exe');
+  });
+
+  it('falls back to node-windows own derivation when the service object is opaque', () => {
+    // `name.replace(/[^\w]/gi, '').toLowerCase()` — spaces, dots and dashes go.
+    expect(scmServiceName({}, 'Sync Vault 2.0')).toBe('syncvault20.exe');
+    expect(scmServiceName({}, 'SyncVault')).toBe('syncvault.exe');
+  });
+
+  it('never returns the display name — that is the bug it exists to prevent', () => {
+    for (const display of ['SyncVault', 'Sync Vault', 'sync-vault']) {
+      expect(scmServiceName({}, display)).not.toBe(display);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// describeServiceStatus — "is my background service running?"
+// ---------------------------------------------------------------------------
+// `service status` asked /health and nothing else. The desktop app binds the
+// SAME port (7432) and answers the same /health, so with the app open and the
+// service stopped the command printed "Service is running." — a confident yes
+// to the one question it exists to answer, while no backup would run at 03:00.
+//
+// The port conflict is real and now has its own refusal in service-main.ts;
+// this is the reporting half of it.
+describe('describeServiceStatus (the desktop app answers the same /health)', () => {
+  it('does not call the service running when the SCM says it is stopped', () => {
+    const v = describeServiceStatus({ platform: 'win32', scmState: 'stopped', healthOk: true });
+    expect(v.ok).toBe(false);
+    expect(v.lines.join(' ')).toMatch(/not running/i);
+    // And it must say WHO answered, or the operator sees a contradiction.
+    expect(v.lines.join(' ')).toMatch(/desktop app|another/i);
+  });
+
+  it('confirms only when the SCM and the port agree', () => {
+    const v = describeServiceStatus({ platform: 'win32', scmState: 'running', healthOk: true });
+    expect(v.ok).toBe(true);
+    expect(v.lines.join(' ')).toMatch(/running/i);
+  });
+
+  it('flags a service that is up but not answering', () => {
+    const v = describeServiceStatus({ platform: 'win32', scmState: 'running', healthOk: false });
+    expect(v.ok).toBe(false);
+    expect(v.lines.join(' ')).toMatch(/not answering|not responding/i);
+  });
+
+  it('says so plainly when the service was never installed', () => {
+    const v = describeServiceStatus({
+      platform: 'win32',
+      scmState: 'not-installed',
+      healthOk: true,
+    });
+    expect(v.ok).toBe(false);
+    expect(v.lines.join(' ')).toMatch(/not installed/i);
+  });
+
+  it('falls back to the health probe where there is no SCM', () => {
+    expect(describeServiceStatus({ platform: 'linux', scmState: null, healthOk: true }).ok).toBe(
+      true,
+    );
+    expect(describeServiceStatus({ platform: 'linux', scmState: null, healthOk: false }).ok).toBe(
+      false,
+    );
+  });
+
+  it('does not turn an unreadable SCM into a failure on its own', () => {
+    // `sc` unavailable is not evidence the service is down; the health probe
+    // is still the best information we have.
+    const v = describeServiceStatus({ platform: 'win32', scmState: 'unknown', healthOk: true });
+    expect(v.ok).toBe(true);
   });
 });

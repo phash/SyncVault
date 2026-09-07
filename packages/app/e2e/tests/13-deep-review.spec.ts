@@ -14,6 +14,7 @@
 
 import { test, expect } from '@playwright/test';
 import { _electron as electron } from 'playwright';
+import type { ElectronApplication } from 'playwright';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -50,6 +51,19 @@ interface CellObservation {
 const allObservations: CellObservation[] = [];
 
 test.describe('Deep review exploration', () => {
+  // Closed from a hook, not from the end of the test body. A bare
+  // `await app.close()` as the last statement never runs when anything above
+  // it throws, and the Electron it leaks keeps listening on 7432 — so the NEXT
+  // spec's embedded server hits EADDRINUSE, falls back to the dying instance,
+  // and fails with `TypeError: Failed to fetch`. One failure here became three
+  // in a real run. `afterEach` runs on failure too.
+  let launched: ElectronApplication | undefined;
+
+  test.afterEach(async () => {
+    await launched?.close();
+    launched = undefined;
+  });
+
   test.setTimeout(600_000);
 
   test('walks every page × every locale + runs a real job', async () => {
@@ -70,6 +84,8 @@ test.describe('Deep review exploration', () => {
         // Real embedded service for the final real-sync round
       },
     });
+
+    launched = app;
 
     const page = await app.firstWindow();
 
@@ -363,7 +379,5 @@ test.describe('Deep review exploration', () => {
     // screenshot content; that's for the human reviewer (or the
     // parent orchestrator's Read tool).
     expect(allObservations.length).toBeGreaterThanOrEqual(10);
-
-    await app.close();
   });
 });

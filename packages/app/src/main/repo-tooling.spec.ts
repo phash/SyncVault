@@ -447,11 +447,76 @@ describe('.win-test/run-test.bat', () => {
     // C:\ProgramData itself, emitting a wall of "Access is denied". It changed
     // nothing — but a test harness that reaches for the whole of ProgramData
     // when its subject is missing is one permission away from doing damage.
-    expect(runBat).toMatch(/if exist "C:\\ProgramData\\SyncVault"/);
+    // Asserted on the INTENT, not on one spelling of the path: the icacls
+    // that carries /T must never be reachable without an existence check on
+    // the data directory above it.
+    const icacls = runBat.indexOf('icacls "%DATADIR%" /setowner');
+    expect(icacls, 'the step-9 icacls line').toBeGreaterThan(-1);
+    const before = runBat.slice(0, icacls);
+    expect(before).toMatch(/if not exist "%DATADIR%"[\s\S]*goto :done/);
   });
 
   it('installs the service through the shipped syncvault.cmd', () => {
     // The point of defect 3: test the invocation a user can actually type.
     expect(runBat).toContain('syncvault.cmd');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// .win-test/run-test.bat — ask the SCM about the name it actually has
+// ---------------------------------------------------------------------------
+// winsw's <id> is the SCM SERVICE name and <name> is only the DISPLAY name.
+// node-windows derives <id> as `id + '.exe'`, so `SyncVault` is registered as
+// `syncvault.exe`. `sc` and `Win32_Service` take the SERVICE name; `net start`
+// accepts either.
+//
+// The harness asked `sc query SyncVault` and `Win32_Service Name='SyncVault'`.
+// Both return nothing for a service that is registered AND running, so every
+// STATE and identity line in the result file came back blank — and a run in
+// which the service installed and started fine read as a failed install. An
+// hour went into the wrong hypothesis before the name was the answer.
+//
+// The same mistake is in the shipped CLI (see `scmServiceName` in
+// packages/service/src/cli/cli.ts) where it is worse: it exits non-zero before
+// `svc.start()`, so a correctly registered service is never started.
+describe('.win-test/run-test.bat service naming', () => {
+  const runTest = readFileSync(path.join(REPO_ROOT, '.win-test', 'run-test.bat'), 'utf8');
+  /** Comment lines document the trap deliberately — only real commands count. */
+  const commands = runTest
+    .split('\n')
+    .filter((line) => !/^\s*REM\b/i.test(line))
+    .join('\n');
+
+  it('never asks sc about the display name', () => {
+    expect(commands).not.toMatch(/\bsc\s+(query|qc|start|stop|delete)\s+"?SyncVault"?\s*$/im);
+  });
+
+  it('never filters Win32_Service on the display name', () => {
+    expect(commands).not.toMatch(/Name='SyncVault'/);
+  });
+
+  it('uses the real service key for the SCM queries', () => {
+    expect(commands).toMatch(/set\s+"SVCKEY=syncvault\.exe"/);
+    expect(commands).toMatch(/Name='%SVCKEY%'/);
+  });
+
+  it('clears the winsw logs before each start it then reads back', () => {
+    // They rotate and are never truncated, so an error from an earlier boot is
+    // indistinguishable from an error from this start. A stale SQLITE_CANTOPEN
+    // was nearly attributed to a run that had in fact succeeded.
+    const clears = commands.match(/del \/Q "!DAEMONDIR!\\\*\.err\.log"/g) ?? [];
+    const starts = commands.match(/^sc start "%SVCKEY%"/gm) ?? [];
+    expect(starts.length).toBeGreaterThan(0);
+    expect(clears.length).toBe(starts.length);
+  });
+
+  it('closes the GUI before starting the service — both bind 7432', () => {
+    expect(commands).toMatch(/taskkill \/F \/IM SyncVault\.exe/);
+  });
+
+  it('deletes a pre-existing registration so the install path is really tested', () => {
+    // "Service with id 'syncvault.exe' already exists" made `service install`
+    // exit 1 on every boot after the first, so the install never ran again.
+    expect(commands).toMatch(/sc delete "%SVCKEY%"/);
   });
 });
