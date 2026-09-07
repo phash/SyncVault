@@ -60,7 +60,7 @@ packages/
 npm install --legacy-peer-deps   # Install all deps (flag required — see below)
 npm run dev              # Start dev mode for all packages
 npm run build            # Build all packages
-npm test                 # Run all tests (vitest) — 2760 tests
+npm test                 # Run all tests (vitest) — 2800 tests
 npm run test:core        # Run core package tests only
 npm run test:service     # Run service package tests only
 npm run test:app         # Run app package tests only
@@ -530,7 +530,7 @@ ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 
 ## Current state & backlog
 
-Current release: **v0.9.0** on `master`. **2760 vitest tests** +
+Current release: **v0.9.1** on `master`. **2800 vitest tests** +
 **65 Playwright e2e tests**, all green locally. Path-policy tests
 platform-aware (`itWin` + `ABS()`).
 

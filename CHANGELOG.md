@@ -7,6 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1] — 2026-09-07
+
+A review pass over everything 0.9.0 shipped, plus the Windows Service work that
+followed it. No new features; seven defects closed, each with a regression test.
+
+### Fixed
+
+- **Saving a job could fail without saying so.** In the advanced job editor, a
+  failed save was caught and discarded: the page navigated away on success and
+  simply sat there on failure, so the only hint that the job had NOT been
+  created was the absence of a navigation you had no reason to expect. A job you
+  believe exists but does not is a backup that never runs. The editor now says
+  plainly that nothing was created.
+- **"Starten" on the dashboard could fail without saying so.** Same shape: the
+  card looked unchanged and you walked away believing a run was in progress. It
+  now says the run could not be started.
+- **`syncvault service status` reported a running service as stopped** on any
+  Windows whose display language is not English. It parsed `sc query` output,
+  which is localised (`STATUS : 4  WIRD AUSGEFÜHRT` on a German install); it now
+  asks WMI, whose service state is language-independent.
+- **`syncvault service install` reported a failed install on a successful one**
+  and exited before starting the service. It asked the Service Control Manager
+  about the display name `SyncVault`, but the service is registered as
+  `syncvault.exe`, so the check always came back "no such service".
+- **The service now refuses to start with a clear message when its port is
+  taken** — usually because the desktop app is open — instead of dying with a
+  bare error in a log file. It deliberately does not fall back to the instance
+  holding the port: that instance serves a different database, and running the
+  wrong backups while reporting success is worse than not starting.
+- **The service's refusal message is readable in a Windows console again.** It
+  used typographic dashes that arrived as `?"` in the service log, and its
+  remedy command contained a `<dir>` placeholder instead of the real path.
+- **A 7-Zip backup can no longer be pointed above its own source folder.** The
+  archive list refused absolute paths but not `../`.
+
+### Security
+
+- **The AI licence key is no longer returned in clear** by `GET /api/settings`,
+  and can no longer be written through the generic settings endpoint, bypassing
+  the one that validates it.
+
+### Changed
+
+- Notification dismiss buttons are labelled in the app's language rather than
+  always in English.
+
 ## [0.9.0] — 2026-09-07
 
 Adds **Sicherung**, a backup job mode built for the case the sync modes never
