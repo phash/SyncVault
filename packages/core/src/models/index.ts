@@ -92,6 +92,7 @@ export {
   getDefaultAllowedRoots,
   parseAllowedRootsFromSettings,
   resolveAllowedRootsForSync,
+  isPathWithinRoot,
   PathTraversalError,
   PathNotAllowedError,
 } from './file-path-policy.js';
@@ -99,3 +100,10 @@ export type { PathPolicyOptions } from './file-path-policy.js';
 
 // Workflow step schemas (SEC-C6)
 export { WorkflowStepSchema, VALID_WORKFLOW_STEP_TYPES } from './workflow-schemas.js';
+
+// Local path collection (allowed-roots UI)
+export {
+  collectWorkflowLocalPaths,
+  collectJobLocalPaths,
+  STEP_PATH_FIELDS,
+} from './local-paths.js';
