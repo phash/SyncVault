@@ -100,11 +100,18 @@
       "tooLarge": "Il backup è troppo grande per questo formato di archivio. Scegli 7z oppure includi meno cartelle in questo backup.",
       "configIncomplete": "A questo backup mancano la cartella di destinazione o lo schema di nome. Apri il job, compila entrambi e salva di nuovo.",
       "partialLeftBehind": "Non è stato possibile rimuovere una cartella di backup incompleta, che si trova ancora nella cartella di destinazione. NON è un backup valido: eliminala manualmente.",
-      "pathNotAllowed": "Questa cartella è fuori dalle aree che SyncVault può utilizzare. Scegli un’altra cartella, ad esempio all’interno della cartella utente.",
+      "pathNotAllowed": "SyncVault non ha accesso a questa cartella. Puoi autorizzarla in Impostazioni › Cartelle e accessi.",
       "pathChanged": "La cartella di destinazione è cambiata mentre veniva preparata: non è stato scritto nulla. Verifica se il percorso punta a un collegamento e riavvia l’esecuzione."
     },
     "formatZipLimitHint": "Lo ZIP viene creato interamente in memoria ed è limitato a 1,0 GB complessivi. Per backup più grandi scegliere 7z — non ha questo limite.",
-    "backupFilterHint": "Un backup contiene sempre tutti i file — anche quelli nascosti — tranne quelli esclusi qui. Non c’è alcun comportamento di sovrascrittura da impostare: ogni backup scrive una nuova cartella o un nuovo archivio con la data."
+    "backupFilterHint": "Un backup contiene sempre tutti i file — anche quelli nascosti — tranne quelli esclusi qui. Non c’è alcun comportamento di sovrascrittura da impostare: ogni backup scrive una nuova cartella o un nuovo archivio con la data.",
+    "access": {
+      "notAllowed": "SyncVault non ha ancora accesso a questa cartella.",
+      "grant": "Autorizza cartella",
+      "granting": "Autorizzazione…",
+      "denied": "Questa cartella è protetta dal sistema e non può essere usata.",
+      "grantError": "Non è stato possibile autorizzare la cartella."
+    }
   },
   "nav": {
     "dashboard": "Dashboard",
@@ -415,6 +422,23 @@
       "restoreError": "Ripristino non riuscito",
       "restoreConfirm": "Sostituire la configurazione attuale con questo backup? L'attuale DB viene rinominato per sicurezza.",
       "keyringNote": "Nota: i segreti nel portachiavi del sistema operativo (es. chiavi API AI) NON fanno parte di questo backup."
+    },
+    "paths": {
+      "tab": "Cartelle e accessi",
+      "title": "Cartelle consentite",
+      "intro": "SyncVault può leggere e scrivere solo in queste cartelle. Una cartella su un’altra unità — per esempio un disco esterno — va autorizzata qui una volta.",
+      "add": "Aggiungi cartella",
+      "empty": "Nessuna cartella autorizzata. I processi falliranno finché non ne aggiungi una.",
+      "removeAria": "Rimuovi {{path}}",
+      "removeTitle": "Rimuovere la cartella?",
+      "removeMessage": "«{{path}}» non sarà più accessibile a SyncVault.",
+      "removeAffected": "Questi processi usano la cartella e falliranno: {{jobs}}",
+      "removeNone": "Nessun processo usa questa cartella.",
+      "removeConfirm": "Rimuovi comunque",
+      "removeCancel": "Annulla",
+      "errorDenied": "«{{path}}» è una cartella di sistema e non può essere autorizzata.",
+      "errorSave": "Non è stato possibile autorizzare la cartella. Nulla è cambiato.",
+      "errorLoad": "Impossibile caricare le cartelle consentite."
     }
   },
   "compareView": {

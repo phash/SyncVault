@@ -221,6 +221,78 @@ describe('SimpleJobBuilderPage', () => {
     vi.unstubAllGlobals();
   });
 
+  // Before this existed the builder accepted any folder without a word and the
+  // rejection surfaced only in the live log of a run the user thought had
+  // worked. The hint has to appear while the job is still being written.
+  describe('folder access', () => {
+    const ALLOWLIST_ROUTES = {
+      'POST /api/settings/allowed-roots/check': { data: { status: 'not-allowed' } },
+      'PUT /api/settings/allowed-roots': {},
+      'GET /api/settings/allowed-roots': { data: ['C:\\Docs'] },
+    };
+
+    it('warns about a destination outside the allowlist', async () => {
+      vi.stubGlobal('fetch', fetchRouter(ALLOWLIST_ROUTES));
+      const user = userEvent.setup();
+      renderBuilder();
+      await gotoForm(user, 'custom');
+
+      fireEvent.change(screen.getByTestId('simple-destination'), {
+        target: { value: 'E:\\T2medBackup' },
+      });
+
+      expect(await screen.findByTestId('folder-access-notice')).toBeInTheDocument();
+    });
+
+    it('warns about a source outside the allowlist', async () => {
+      vi.stubGlobal('fetch', fetchRouter(ALLOWLIST_ROUTES));
+      const user = userEvent.setup();
+      renderBuilder();
+      await gotoForm(user, 'custom');
+
+      fireEvent.change(screen.getByTestId('simple-source-0'), {
+        target: { value: 'E:\\Praxisdaten' },
+      });
+
+      expect(await screen.findByTestId('folder-access-notice')).toBeInTheDocument();
+    });
+
+    it('grants access to the destination from the form, keeping the existing roots', async () => {
+      const fetchMock = fetchRouter(ALLOWLIST_ROUTES);
+      vi.stubGlobal('fetch', fetchMock);
+      const user = userEvent.setup();
+      renderBuilder();
+      await gotoForm(user, 'custom');
+
+      fireEvent.change(screen.getByTestId('simple-destination'), {
+        target: { value: 'E:\\T2medBackup' },
+      });
+      fireEvent.click(await screen.findByTestId('folder-access-grant'));
+
+      await waitFor(() => {
+        const put = fetchMock.mock.calls.find(
+          (call) => (call[1] as RequestInit | undefined)?.method === 'PUT',
+        );
+        expect(put).toBeDefined();
+        const body = (put![1] as RequestInit).body as string;
+        expect(JSON.parse(body)).toEqual({
+          roots: ['C:\\Docs', 'E:\\T2medBackup'],
+        });
+      });
+    });
+
+    it('says nothing while no folder has been chosen', async () => {
+      vi.stubGlobal('fetch', fetchRouter(ALLOWLIST_ROUTES));
+      const user = userEvent.setup();
+      renderBuilder();
+      await gotoForm(user, 'custom');
+
+      await waitFor(() =>
+        expect(screen.queryByTestId('folder-access-notice')).not.toBeInTheDocument(),
+      );
+    });
+  });
+
   it('renders the template picker first for a new job', () => {
     renderBuilder();
     expect(screen.getByTestId('simple-job-builder')).toBeInTheDocument();
@@ -425,7 +497,15 @@ describe('Editing an existing Sicherung workflow', () => {
     expect(screen.queryByTestId('simple-source-0')).not.toBeInTheDocument();
     expect(screen.queryByTestId('simple-save')).not.toBeInTheDocument();
 
-    const mutatingCalls = fetchMock.mock.calls.filter((c) => (c[1]?.method ?? 'GET') !== 'GET');
+    // Scoped to the entity endpoints on purpose. The folder-access hint POSTs
+    // to `/allowed-roots/check`, which reads a verdict and writes nothing —
+    // counting it here would make this guard fail for an unrelated reason
+    // while still not proving what it is meant to prove.
+    const mutatingCalls = fetchMock.mock.calls.filter(
+      (c) =>
+        (c[1]?.method ?? 'GET') !== 'GET' &&
+        (String(c[0]).includes('/api/jobs') || String(c[0]).includes('/api/workflows')),
+    );
     expect(mutatingCalls).toHaveLength(0);
   });
 
@@ -632,7 +712,13 @@ describe('Editing an existing Sicherung workflow', () => {
     expect(
       await screen.findByText('Speichern fehlgeschlagen. Bitte erneut versuchen.'),
     ).toBeInTheDocument();
-    const mutatingCalls = fetchMock.mock.calls.filter((c) => (c[1]?.method ?? 'GET') !== 'GET');
+    // Scoped to the entity endpoints, like the guard above: the folder-access
+    // hint POSTs a read-only verdict request that is not a save.
+    const mutatingCalls = fetchMock.mock.calls.filter(
+      (c) =>
+        (c[1]?.method ?? 'GET') !== 'GET' &&
+        (String(c[0]).includes('/api/jobs') || String(c[0]).includes('/api/workflows')),
+    );
     expect(mutatingCalls).toHaveLength(0);
 
     // Not exercised further by this test, but resolve the frozen promise

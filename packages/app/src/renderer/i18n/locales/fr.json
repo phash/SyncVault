@@ -100,11 +100,18 @@
       "tooLarge": "La sauvegarde est trop volumineuse pour ce format d’archive. Choisissez 7z ou mettez moins de dossiers dans cette sauvegarde.",
       "configIncomplete": "Il manque à cette sauvegarde son dossier de destination ou son modèle de nom. Ouvrez la tâche, renseignez les deux et enregistrez de nouveau.",
       "partialLeftBehind": "Un dossier de sauvegarde incomplet n’a pas pu être supprimé et se trouve toujours dans le dossier de destination. Ce n’est PAS une sauvegarde valide — supprimez-le à la main.",
-      "pathNotAllowed": "Ce dossier se trouve en dehors des zones que SyncVault est autorisé à utiliser. Choisissez un autre dossier, par exemple dans votre dossier utilisateur.",
+      "pathNotAllowed": "SyncVault n’a pas accès à ce dossier. Vous pouvez l’autoriser dans Paramètres › Dossiers et accès.",
       "pathChanged": "Le dossier de destination a changé pendant sa préparation — rien n’a été écrit. Vérifiez si le chemin pointe vers un lien, puis relancez l’exécution."
     },
     "formatZipLimitHint": "Le ZIP est assemblé entièrement en mémoire et est limité à 1,0 Go au total. Pour des sauvegardes plus volumineuses, choisir 7z — il n’a pas cette limite.",
-    "backupFilterHint": "Une sauvegarde contient toujours tous les fichiers — y compris les fichiers cachés — sauf ceux exclus ici. Il n’y a aucun comportement d’écrasement à régler : chaque sauvegarde écrit un nouveau dossier ou une nouvelle archive daté(e)."
+    "backupFilterHint": "Une sauvegarde contient toujours tous les fichiers — y compris les fichiers cachés — sauf ceux exclus ici. Il n’y a aucun comportement d’écrasement à régler : chaque sauvegarde écrit un nouveau dossier ou une nouvelle archive daté(e).",
+    "access": {
+      "notAllowed": "SyncVault n’a pas encore accès à ce dossier.",
+      "grant": "Autoriser le dossier",
+      "granting": "Autorisation…",
+      "denied": "Ce dossier est protégé par le système et ne peut pas être utilisé.",
+      "grantError": "Le dossier n’a pas pu être autorisé."
+    }
   },
   "nav": {
     "dashboard": "Tableau de bord",
@@ -415,6 +422,23 @@
       "restoreError": "Échec de la restauration",
       "restoreConfirm": "Remplacer la configuration actuelle par cette sauvegarde ? La base actuelle est renommée par sécurité.",
       "keyringNote": "Remarque : les secrets stockés dans le trousseau du système (p. ex. clés API IA) ne font PAS partie de cette sauvegarde."
+    },
+    "paths": {
+      "tab": "Dossiers et accès",
+      "title": "Dossiers autorisés",
+      "intro": "SyncVault ne peut lire et écrire que dans ces dossiers. Un dossier sur un autre disque — un disque externe par exemple — s’autorise ici une fois.",
+      "add": "Ajouter un dossier",
+      "empty": "Aucun dossier autorisé. Les tâches échoueront tant que vous n’en ajoutez pas.",
+      "removeAria": "Retirer {{path}}",
+      "removeTitle": "Retirer le dossier ?",
+      "removeMessage": "« {{path}} » ne sera plus accessible à SyncVault.",
+      "removeAffected": "Ces tâches utilisent le dossier et échoueront ensuite : {{jobs}}",
+      "removeNone": "Aucune tâche n’utilise ce dossier.",
+      "removeConfirm": "Retirer quand même",
+      "removeCancel": "Annuler",
+      "errorDenied": "« {{path}} » est un dossier système et ne peut pas être autorisé.",
+      "errorSave": "Le dossier n’a pas pu être autorisé. Rien n’a été modifié.",
+      "errorLoad": "Impossible de charger les dossiers autorisés."
     }
   },
   "compareView": {

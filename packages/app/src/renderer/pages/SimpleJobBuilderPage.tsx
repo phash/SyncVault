@@ -18,6 +18,7 @@ import type { Job, Workflow } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { SchedulePicker } from '../components/SchedulePicker.js';
+import { FolderAccessNotice } from '../components/FolderAccessNotice.js';
 import { BackupHistoryList, type BackupHistoryApi } from '../components/BackupHistoryList.js';
 import {
   applyTemplate,
@@ -499,6 +500,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                     ×
                   </button>
                 )}
+                <FolderAccessNotice path={src} />
               </li>
             ))}
           </ul>
@@ -567,6 +569,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
               {t('simpleJob.browse')}
             </button>
           </div>
+          <FolderAccessNotice path={form.destination} />
           {errors.destination && (
             <p className="sv-error-text" role="alert">
               {t(errors.destination)}

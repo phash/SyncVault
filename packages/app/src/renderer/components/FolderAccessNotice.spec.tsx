@@ -1,0 +1,215 @@
+// ---------------------------------------------------------------------------
+// SyncVault — FolderAccessNotice tests
+// ---------------------------------------------------------------------------
+
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { I18nextProvider } from 'react-i18next';
+import i18n from '../i18n/index.js';
+import { FolderAccessNotice } from './FolderAccessNotice.js';
+
+const DOCS = 'C:\\Users\\m\\Documents';
+const BACKUP = 'E:\\T2medBackup';
+
+function Wrapper({ children }: { children: ReactNode }) {
+  return <I18nextProvider i18n={i18n}>{children}</I18nextProvider>;
+}
+
+/**
+ * Renders the notice WITHOUT testing-library's `wrapper` option, so `rerender`
+ * with a new `path` is a prop change on the same instance. Going through
+ * `wrapper` re-wraps the element on every rerender, React remounts the
+ * subtree, and the component starts from fresh state — which silently turns a
+ * "does it clear stale state?" test into one that can only pass.
+ */
+function renderNotice(path: string) {
+  const tree = (p: string): React.JSX.Element => (
+    <I18nextProvider i18n={i18n}>
+      <FolderAccessNotice path={p} />
+    </I18nextProvider>
+  );
+  const utils = render(tree(path));
+  return { ...utils, setPath: (next: string) => utils.rerender(tree(next)) };
+}
+
+interface MockOptions {
+  status?: string;
+  /** What the check reports once a PUT has succeeded. Defaults to `status`. */
+  statusAfterGrant?: string;
+  roots?: string[];
+  putStatus?: number;
+}
+
+function createMockFetch({
+  status = 'not-allowed',
+  statusAfterGrant,
+  roots = [DOCS],
+  putStatus = 204,
+}: MockOptions = {}) {
+  // Stateful on purpose: granting access is supposed to change the answer, and
+  // a mock that keeps saying 'not-allowed' after a successful PUT would let a
+  // component that never re-checks pass.
+  let granted = false;
+
+  return vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+    if (url.includes('/allowed-roots/check')) {
+      const current = granted ? (statusAfterGrant ?? status) : status;
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ data: { status: current } }),
+      });
+    }
+    if (url.includes('/allowed-roots') && init?.method === 'PUT') {
+      if (putStatus < 400) granted = true;
+      return Promise.resolve({
+        ok: putStatus < 400,
+        status: putStatus,
+        json: () => Promise.resolve({}),
+        text: () => Promise.resolve('rejected'),
+      });
+    }
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ data: roots }),
+    });
+  });
+}
+
+function lastPutRoots(fetchMock: ReturnType<typeof vi.fn>): string[] | null {
+  const puts = fetchMock.mock.calls.filter(
+    (call) => (call[1] as RequestInit | undefined)?.method === 'PUT',
+  );
+  const last = puts.at(-1);
+  if (!last) return null;
+  return (JSON.parse((last[1] as RequestInit).body as string) as { roots: string[] }).roots;
+}
+
+describe('FolderAccessNotice', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('stays out of the way for a folder that is already allowed', async () => {
+    vi.stubGlobal('fetch', createMockFetch({ status: 'allowed' }));
+
+    render(<FolderAccessNotice path={DOCS} />, { wrapper: Wrapper });
+
+    await waitFor(() =>
+      expect(screen.queryByTestId('folder-access-grant')).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByTestId('folder-access-notice')).not.toBeInTheDocument();
+  });
+
+  it('renders nothing and asks nothing when no folder is chosen yet', async () => {
+    const fetchMock = createMockFetch();
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<FolderAccessNotice path="" />, { wrapper: Wrapper });
+
+    await waitFor(() => expect(fetchMock).not.toHaveBeenCalled());
+    expect(screen.queryByTestId('folder-access-notice')).not.toBeInTheDocument();
+  });
+
+  it('offers to grant access for a folder outside the allowlist', async () => {
+    vi.stubGlobal('fetch', createMockFetch({ status: 'not-allowed' }));
+
+    render(<FolderAccessNotice path={BACKUP} />, { wrapper: Wrapper });
+
+    expect(await screen.findByTestId('folder-access-notice')).toBeInTheDocument();
+    expect(screen.getByTestId('folder-access-grant')).toBeInTheDocument();
+  });
+
+  // A protected folder cannot be granted at all — the denylist runs before the
+  // allowlist. Offering the button would produce a click that does nothing.
+  it('explains a system-protected folder without offering the button', async () => {
+    vi.stubGlobal('fetch', createMockFetch({ status: 'denied' }));
+
+    render(<FolderAccessNotice path="C:\\Windows" />, { wrapper: Wrapper });
+
+    expect(await screen.findByTestId('folder-access-notice')).toBeInTheDocument();
+    expect(screen.queryByTestId('folder-access-grant')).not.toBeInTheDocument();
+  });
+
+  // The check is a courtesy; the engine enforces the policy either way. A
+  // service hiccup must not produce a scary warning on a perfectly good folder.
+  it('says nothing when the check could not be made', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({ ok: false, status: 500, text: () => Promise.resolve('boom') }),
+    );
+
+    render(<FolderAccessNotice path={BACKUP} />, { wrapper: Wrapper });
+
+    await waitFor(() =>
+      expect(screen.queryByTestId('folder-access-notice')).not.toBeInTheDocument(),
+    );
+  });
+
+  it('grants access by appending to the existing roots, not replacing them', async () => {
+    const fetchMock = createMockFetch({ status: 'not-allowed', roots: [DOCS] });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<FolderAccessNotice path={BACKUP} />, { wrapper: Wrapper });
+    fireEvent.click(await screen.findByTestId('folder-access-grant'));
+
+    await waitFor(() => expect(lastPutRoots(fetchMock)).toEqual([DOCS, BACKUP]));
+  });
+
+  it('clears the warning once access has been granted', async () => {
+    vi.stubGlobal('fetch', createMockFetch({ status: 'not-allowed', statusAfterGrant: 'allowed' }));
+
+    render(<FolderAccessNotice path={BACKUP} />, { wrapper: Wrapper });
+    fireEvent.click(await screen.findByTestId('folder-access-grant'));
+
+    await waitFor(() =>
+      expect(screen.queryByTestId('folder-access-notice')).not.toBeInTheDocument(),
+    );
+  });
+
+  it('keeps the warning and reports the failure when granting is rejected', async () => {
+    vi.stubGlobal('fetch', createMockFetch({ status: 'not-allowed', putStatus: 400 }));
+
+    render(<FolderAccessNotice path={BACKUP} />, { wrapper: Wrapper });
+    fireEvent.click(await screen.findByTestId('folder-access-grant'));
+
+    expect(await screen.findByTestId('folder-access-error')).toBeInTheDocument();
+    expect(screen.getByTestId('folder-access-notice')).toBeInTheDocument();
+  });
+
+  // The warning names no folder, so a verdict left over from the previous one
+  // reads as a verdict about the new one. While the new check is in flight the
+  // component must say nothing at all.
+  it('drops the previous verdict immediately when the folder changes', async () => {
+    vi.stubGlobal('fetch', createMockFetch({ status: 'not-allowed' }));
+
+    const { setPath } = renderNotice(BACKUP);
+    await screen.findByTestId('folder-access-notice');
+
+    // A check that never settles: the component is now between two answers.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(() => new Promise(() => {})),
+    );
+    setPath(DOCS);
+
+    expect(screen.queryByTestId('folder-access-notice')).not.toBeInTheDocument();
+  });
+
+  it('re-checks when the chosen folder changes', async () => {
+    vi.stubGlobal('fetch', createMockFetch({ status: 'not-allowed' }));
+
+    const { setPath } = renderNotice(BACKUP);
+    await screen.findByTestId('folder-access-notice');
+
+    vi.stubGlobal('fetch', createMockFetch({ status: 'allowed' }));
+    setPath(DOCS);
+
+    await waitFor(() =>
+      expect(screen.queryByTestId('folder-access-notice')).not.toBeInTheDocument(),
+    );
+  });
+});

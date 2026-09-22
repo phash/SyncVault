@@ -100,11 +100,18 @@
       "tooLarge": "The backup is too large for this archive format. Please choose 7z, or put fewer folders into this backup.",
       "configIncomplete": "This backup is missing its destination folder or its name pattern. Please open the job, fill in both and save again.",
       "partialLeftBehind": "An incomplete backup folder could not be removed and is still in the destination folder. It is NOT a valid backup — please delete it by hand.",
-      "pathNotAllowed": "This folder is outside the areas SyncVault is allowed to use. Please choose a different folder, for example inside your user folder.",
+      "pathNotAllowed": "SyncVault does not have access to this folder. You can grant it under Settings › Folders & access.",
       "pathChanged": "The destination folder changed while it was being prepared — nothing was written. Check whether the path points at a link or junction, then start the run again."
     },
     "formatZipLimitHint": "ZIP is assembled entirely in memory and is limited to 1.0 GB in total. Choose 7z for larger backups — it has no such limit.",
-    "backupFilterHint": "A backup always contains every file — hidden ones included — except those excluded here. There is no overwrite behaviour to set: every backup writes a new, dated folder or archive."
+    "backupFilterHint": "A backup always contains every file — hidden ones included — except those excluded here. There is no overwrite behaviour to set: every backup writes a new, dated folder or archive.",
+    "access": {
+      "notAllowed": "SyncVault does not have access to this folder yet.",
+      "grant": "Grant access",
+      "granting": "Granting…",
+      "denied": "This folder is protected by the system and cannot be used.",
+      "grantError": "Access could not be granted."
+    }
   },
   "nav": {
     "dashboard": "Dashboard",
@@ -415,6 +422,23 @@
       "restoreError": "Restore failed",
       "restoreConfirm": "Replace the current configuration with this backup? The current DB is renamed aside for safety.",
       "keyringNote": "Note: Secrets stored in the OS keyring (e.g. AI API keys) are NOT part of this backup."
+    },
+    "paths": {
+      "tab": "Folders & access",
+      "title": "Allowed folders",
+      "intro": "SyncVault may only read and write inside these folders. A folder on another drive — an external disk, for example — is granted access here once.",
+      "add": "Add folder",
+      "empty": "No folder granted yet. Jobs will fail until you add one.",
+      "removeAria": "Remove {{path}}",
+      "removeTitle": "Remove folder?",
+      "removeMessage": "“{{path}}” will no longer be accessible to SyncVault.",
+      "removeAffected": "These jobs use the folder and will fail afterwards: {{jobs}}",
+      "removeNone": "No job uses this folder.",
+      "removeConfirm": "Remove anyway",
+      "removeCancel": "Cancel",
+      "errorDenied": "“{{path}}” is a system folder and cannot be granted.",
+      "errorSave": "The folder could not be granted. Nothing was changed.",
+      "errorLoad": "The allowed folders could not be loaded."
     }
   },
   "compareView": {

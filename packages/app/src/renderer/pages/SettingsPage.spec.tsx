@@ -152,6 +152,27 @@ describe('SettingsPage', () => {
     expect(generalPanel?.hidden).toBe(true);
   });
 
+  it('should switch to the folder-access section on tab click', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ data: ['C:\\Users\\m\\Documents'] }),
+      }),
+    );
+
+    render(<SettingsPage />, { wrapper: Wrapper });
+
+    await screen.findByText('Einstellungen');
+
+    fireEvent.click(screen.getByRole('tab', { name: /Ordner & Zugriff/i }));
+
+    const panel = document.getElementById('settings-panel-paths');
+    expect(panel?.hidden).toBe(false);
+    expect(await screen.findByTestId('allowed-roots')).toBeInTheDocument();
+  });
+
   it('should switch to About section on tab click', async () => {
     vi.stubGlobal(
       'fetch',
@@ -241,7 +262,7 @@ describe('SettingsPage', () => {
     expect(tablist).toBeInTheDocument();
 
     const tabs = screen.getAllByRole('tab');
-    expect(tabs.length).toBe(7);
+    expect(tabs.length).toBe(8);
 
     // First tab should be selected by default
     expect(tabs[0]!.getAttribute('aria-selected')).toBe('true');

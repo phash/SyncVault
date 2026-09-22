@@ -100,11 +100,18 @@
       "tooLarge": "Die Sicherung ist für dieses Archivformat zu groß. Bitte 7z als Format wählen oder weniger Ordner in diese Sicherung aufnehmen.",
       "configIncomplete": "Dieser Sicherung fehlen Zielordner oder Namensmuster. Bitte den Job öffnen, beides ausfüllen und erneut speichern.",
       "partialLeftBehind": "Ein unvollständiger Sicherungsordner konnte nicht entfernt werden und liegt noch im Zielordner. Er ist KEINE gültige Sicherung — bitte von Hand löschen.",
-      "pathNotAllowed": "Dieser Ordner liegt außerhalb der Bereiche, die SyncVault verwenden darf. Bitte einen anderen Ordner wählen, zum Beispiel innerhalb des Benutzerordners.",
+      "pathNotAllowed": "Dieser Ordner ist für SyncVault nicht freigegeben. Freigeben können Sie ihn unter Einstellungen › Ordner & Zugriff.",
       "pathChanged": "Der Zielordner hat sich geändert, während er vorbereitet wurde — es wurde nichts geschrieben. Bitte prüfen, ob der Pfad auf eine Verknüpfung zeigt, und den Lauf erneut starten."
     },
     "formatZipLimitHint": "ZIP wird komplett im Arbeitsspeicher erstellt und ist auf 1,0 GB Gesamtgröße begrenzt. Für größere Sicherungen 7z wählen — dort gibt es kein Limit.",
-    "backupFilterHint": "Eine Sicherung enthält immer alle Dateien — auch versteckte — außer den hier ausgeschlossenen. Beim Überschreiben-Verhalten gibt es nichts einzustellen: jede Sicherung schreibt einen neuen, datierten Ordner bzw. ein neues Archiv."
+    "backupFilterHint": "Eine Sicherung enthält immer alle Dateien — auch versteckte — außer den hier ausgeschlossenen. Beim Überschreiben-Verhalten gibt es nichts einzustellen: jede Sicherung schreibt einen neuen, datierten Ordner bzw. ein neues Archiv.",
+    "access": {
+      "notAllowed": "Dieser Ordner ist für SyncVault noch nicht freigegeben.",
+      "grant": "Ordner freigeben",
+      "granting": "Wird freigegeben …",
+      "denied": "Dieser Ordner ist vom System geschützt und kann nicht verwendet werden.",
+      "grantError": "Der Ordner konnte nicht freigegeben werden."
+    }
   },
   "nav": {
     "dashboard": "Dashboard",
@@ -415,6 +422,23 @@
       "restoreError": "Wiederherstellung fehlgeschlagen",
       "restoreConfirm": "Aktuelle Konfiguration durch dieses Backup ersetzen? Die bisherige DB wird zur Sicherheit umbenannt.",
       "keyringNote": "Hinweis: Im OS-Schlüsselbund gespeicherte Geheimnisse (z. B. KI-API-Schlüssel) sind NICHT Teil dieses Backups."
+    },
+    "paths": {
+      "tab": "Ordner & Zugriff",
+      "title": "Freigegebene Ordner",
+      "intro": "SyncVault darf nur in diesen Ordnern lesen und schreiben. Ordner auf anderen Laufwerken — etwa eine externe Festplatte — geben Sie hier einmal frei.",
+      "add": "Ordner hinzufügen",
+      "empty": "Noch kein Ordner freigegeben. Jobs schlagen fehl, bis Sie einen hinzufügen.",
+      "removeAria": "{{path}} entfernen",
+      "removeTitle": "Ordner entfernen?",
+      "removeMessage": "„{{path}}“ ist danach für SyncVault nicht mehr zugänglich.",
+      "removeAffected": "Diese Jobs benutzen den Ordner und schlagen danach fehl: {{jobs}}",
+      "removeNone": "Kein Job benutzt diesen Ordner.",
+      "removeConfirm": "Trotzdem entfernen",
+      "removeCancel": "Abbrechen",
+      "errorDenied": "„{{path}}“ ist ein Systemordner und kann nicht freigegeben werden.",
+      "errorSave": "Der Ordner konnte nicht freigegeben werden. Es hat sich nichts geändert.",
+      "errorLoad": "Die freigegebenen Ordner konnten nicht geladen werden."
     }
   },
   "compareView": {

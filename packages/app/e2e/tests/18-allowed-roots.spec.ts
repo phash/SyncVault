@@ -1,0 +1,185 @@
+// ---------------------------------------------------------------------------
+// SyncVault E2E — Folder access (FilePathPolicy allowlist) from the UI
+// ---------------------------------------------------------------------------
+// The allowlist has been enforced since v0.2.2, but until now nothing in the
+// app could change it: `PUT /api/settings/allowed-roots` existed and was
+// called only by these e2e helpers. A user backing up onto an external drive
+// got `PATH_NOT_ALLOWED` in the live log of a job they believed was working,
+// and the message told them to pick a different folder.
+//
+// These tests deliberately do NOT call `setAllowedRootsViaApi`. The tmp dirs
+// start outside the allowlist, exactly as `E:\T2medBackup` does on a real
+// machine, and access is granted the way a user would grant it — by clicking
+// the button. The assertion that matters is the last one: the file has to
+// actually be on disk in the destination afterwards. A grant that updates the
+// UI without convincing the sync engine would be the worst outcome of all.
+// ---------------------------------------------------------------------------
+
+import { test, expect } from '@playwright/test';
+import {
+  makeRealSyncDirs,
+  writeFileRel,
+  launchRealApp,
+  setAllowedRootsViaApi,
+  clickStartInUi,
+  waitForDest,
+  readRel,
+  cleanupRealSync,
+  type RealSyncDirs,
+} from '../helpers/real-sync-helper.js';
+
+/** The allowlist the service actually has right now. */
+async function allowedRootsViaApi(page: import('@playwright/test').Page): Promise<string[]> {
+  return page.evaluate(async () => {
+    const token = await window.syncvault.service.getAuthToken();
+    const res = await fetch('http://localhost:7432/api/settings/allowed-roots', {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    return ((await res.json()) as { data: string[] }).data;
+  });
+}
+
+test.describe('Folder access — granting a folder from the UI', () => {
+  let dirs: RealSyncDirs;
+
+  test.beforeEach(() => {
+    dirs = makeRealSyncDirs('sv-allowed-roots');
+  });
+
+  test.afterEach(async () => {
+    await cleanupRealSync(dirs);
+  });
+
+  test('grants both folders from the job builder and the job then really copies', async () => {
+    const JOB_NAME = 'Externe Platte';
+    const REL = 'praxis/daten.txt';
+    const CONTENT = 'this file has to reach the destination\n';
+    writeFileRel(dirs.sourceDir, REL, CONTENT);
+
+    const { app, page } = await launchRealApp(dirs.userDataDir, {
+      SYNCVAULT_SKIP_DIALOGS: '1',
+    });
+
+    try {
+      // No setAllowedRootsViaApi on purpose — both tmp dirs are outside the
+      // default allowlist, which is the situation under test.
+      await page.getByTestId('nav-jobs').click();
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+      await page.getByTestId('jobs-new-btn').click();
+      await page.waitForSelector('[data-testid="simple-template-picker"]', { timeout: 10_000 });
+      await page.getByTestId('simple-template-custom').click();
+      await page.waitForSelector('[data-testid="simple-name"]', { timeout: 10_000 });
+
+      await page.getByTestId('simple-name').fill(JOB_NAME);
+
+      // Source: the warning has to appear on its own, before anything is saved.
+      await page.getByTestId('simple-source-0').fill(dirs.sourceDir);
+      await expect(page.getByTestId('folder-access-notice')).toBeVisible({ timeout: 10_000 });
+      await page.getByTestId('folder-access-grant').click();
+      await expect(page.getByTestId('folder-access-notice')).toHaveCount(0, { timeout: 10_000 });
+
+      // Destination: same again.
+      await page.getByTestId('simple-destination').fill(dirs.destDir);
+      await expect(page.getByTestId('folder-access-notice')).toBeVisible({ timeout: 10_000 });
+      await page.getByTestId('folder-access-grant').click();
+      await expect(page.getByTestId('folder-access-notice')).toHaveCount(0, { timeout: 10_000 });
+
+      // Granting must not have dropped the roots the user already had.
+      const roots = await allowedRootsViaApi(page);
+      expect(roots).toContain(dirs.sourceDir);
+      expect(roots).toContain(dirs.destDir);
+
+      await page.getByTestId('simple-when-manual').check();
+      await page.getByTestId('simple-save').click();
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+
+      const jobId = await page.evaluate(async (name) => {
+        const token = await window.syncvault.service.getAuthToken();
+        const res = await fetch('http://localhost:7432/api/jobs', {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        const json = (await res.json()) as { data: Array<{ id: string; name: string }> };
+        return json.data.find((j) => j.name === name)?.id ?? '';
+      }, JOB_NAME);
+      expect(jobId, 'created job id resolved from /api/jobs').toBeTruthy();
+
+      // The point of the whole feature: the engine accepts what the UI granted.
+      await clickStartInUi(page, jobId);
+      const finalPaths = await waitForDest(dirs.destDir, (paths) => paths.includes(REL));
+      expect(finalPaths).toContain(REL);
+      expect(readRel(dirs.destDir, REL)).toBe(CONTENT);
+    } finally {
+      await app.close();
+    }
+  });
+
+  test('says nothing about a folder that is already allowed', async () => {
+    const { app, page } = await launchRealApp(dirs.userDataDir, {
+      SYNCVAULT_SKIP_DIALOGS: '1',
+    });
+
+    try {
+      await setAllowedRootsViaApi(page, [dirs.sourceDir]);
+
+      await page.getByTestId('nav-jobs').click();
+      await page.getByTestId('jobs-new-btn').click();
+      await page.waitForSelector('[data-testid="simple-template-picker"]', { timeout: 10_000 });
+      await page.getByTestId('simple-template-custom').click();
+      await page.getByTestId('simple-source-0').fill(dirs.sourceDir);
+
+      // Give the check a chance to come back before concluding it stayed quiet.
+      await page.waitForTimeout(1_000);
+      await expect(page.getByTestId('folder-access-notice')).toHaveCount(0);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+test.describe('Folder access — the settings tab', () => {
+  let dirs: RealSyncDirs;
+
+  test.beforeEach(() => {
+    dirs = makeRealSyncDirs('sv-allowed-roots-settings');
+  });
+
+  test.afterEach(async () => {
+    await cleanupRealSync(dirs);
+  });
+
+  test('lists the real allowlist and removing a folder reaches the service', async () => {
+    const { app, page } = await launchRealApp(dirs.userDataDir, {
+      SYNCVAULT_SKIP_DIALOGS: '1',
+    });
+
+    try {
+      await setAllowedRootsViaApi(page, [dirs.sourceDir, dirs.destDir]);
+
+      await page.getByTestId('nav-settings').click();
+      await page.waitForSelector('[data-testid="page-settings"]', { timeout: 10_000 });
+      await page.getByTestId('tab-paths').click();
+      await page.waitForSelector('[data-testid="allowed-roots"]', { timeout: 10_000 });
+
+      await expect(page.getByText(dirs.sourceDir, { exact: true })).toBeVisible();
+      await expect(page.getByText(dirs.destDir, { exact: true })).toBeVisible();
+
+      // Remove the destination root through the confirmation dialog.
+      const rows = page.getByTestId('allowed-root-row');
+      const target = rows.filter({ hasText: dirs.destDir });
+      await target.getByTestId('allowed-root-remove').click();
+      await page.waitForSelector('[role="alertdialog"]', { timeout: 10_000 });
+      await page.getByRole('alertdialog').getByRole('button').last().click();
+
+      await expect(page.getByText(dirs.destDir, { exact: true })).toHaveCount(0, {
+        timeout: 10_000,
+      });
+
+      // The list on screen and the service's answer have to agree.
+      const roots = await allowedRootsViaApi(page);
+      expect(roots).toContain(dirs.sourceDir);
+      expect(roots).not.toContain(dirs.destDir);
+    } finally {
+      await app.close();
+    }
+  });
+});

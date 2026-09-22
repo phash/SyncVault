@@ -317,6 +317,115 @@ describe('useServiceApi', () => {
       );
     });
   });
+
+  describe('allowed roots', () => {
+    it('should fetch the allowlist from /api/settings/allowed-roots', async () => {
+      const roots = ['C:\\Users\\m\\Documents', 'E:\\T2medBackup'];
+      mockFetch({ json: () => Promise.resolve({ data: roots }) });
+
+      const { result } = renderHook(() => useServiceApi());
+
+      let data: unknown;
+      await act(async () => {
+        data = await result.current.fetchAllowedRoots();
+      });
+
+      expect(data).toEqual(roots);
+    });
+
+    it('should PUT the full list to /api/settings/allowed-roots', async () => {
+      const fetchMock = mockFetch({ status: 204, json: undefined });
+      const roots = ['C:\\Users\\m\\Documents', 'E:\\T2medBackup'];
+
+      const { result } = renderHook(() => useServiceApi());
+
+      await act(async () => {
+        await result.current.saveAllowedRoots(roots);
+      });
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://localhost:7432/api/settings/allowed-roots',
+        expect.objectContaining({ method: 'PUT', body: JSON.stringify({ roots }) }),
+      );
+    });
+
+    it('should POST the path to the check endpoint and return its status', async () => {
+      const fetchMock = mockFetch({
+        json: () => Promise.resolve({ data: { status: 'not-allowed' } }),
+      });
+
+      const { result } = renderHook(() => useServiceApi());
+
+      let status: unknown;
+      await act(async () => {
+        status = await result.current.checkPathAllowed('E:\\T2medBackup');
+      });
+
+      expect(status).toBe('not-allowed');
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://localhost:7432/api/settings/allowed-roots/check',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ path: 'E:\\T2medBackup' }),
+        }),
+      );
+    });
+
+    // The check is a convenience, not a gate — the engine enforces the policy
+    // regardless. A service hiccup must not block the user from picking a
+    // folder, so a failed check reports 'unknown' rather than throwing.
+    it('should report unknown instead of throwing when the check request fails', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue({
+          ok: false,
+          status: 500,
+          text: () => Promise.resolve('boom'),
+        }),
+      );
+
+      const { result } = renderHook(() => useServiceApi());
+
+      let status: unknown;
+      await act(async () => {
+        status = await result.current.checkPathAllowed('E:\\T2medBackup');
+      });
+
+      expect(status).toBe('unknown');
+    });
+
+    // Guards against a response shape the client does not recognise turning
+    // into a warning on a perfectly usable folder. Anything but the three
+    // known verdicts means "we do not know".
+    it('should report unknown for a status the client does not recognise', async () => {
+      mockFetch({ json: () => Promise.resolve({ id: 'job-1' }) });
+
+      const { result } = renderHook(() => useServiceApi());
+
+      let status: unknown;
+      await act(async () => {
+        status = await result.current.checkPathAllowed('E:\\T2medBackup');
+      });
+
+      expect(status).toBe('unknown');
+    });
+
+    it('should fetch per-root usage from /api/settings/allowed-roots/usage', async () => {
+      const usage = [
+        { root: 'E:\\T2medBackup', entities: [{ id: 'j1', name: 'Praxis', kind: 'job' }] },
+      ];
+      mockFetch({ json: () => Promise.resolve({ data: usage }) });
+
+      const { result } = renderHook(() => useServiceApi());
+
+      let data: unknown;
+      await act(async () => {
+        data = await result.current.fetchAllowedRootsUsage();
+      });
+
+      expect(data).toEqual(usage);
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------
