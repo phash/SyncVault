@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-09-22
+
+Makes the folder allowlist reachable. SyncVault has only ever been allowed to
+read and write inside a fixed set of folders under your user directory, and
+until now nothing in the app could change that set — so a backup onto an
+external drive could not be set up at all.
+
+### Added
+
+- **Einstellungen › Ordner & Zugriff.** Lists the folders SyncVault may use,
+  adds one through the normal folder dialog, and removes one behind a
+  confirmation that names the jobs which will stop working. A folder the
+  operating system protects is refused with an explanation rather than
+  accepted and quietly ignored.
+- **A folder that needs access says so in the job form.** Choosing a folder
+  SyncVault may not use — an external drive, a second partition, a network
+  share mapped to a drive letter — now shows a note with a _Ordner freigeben_
+  button right under the field, while the job is still being written.
+
+### Fixed
+
+- **A job could be created that was never able to run.** The folder picker
+  accepted any folder without comment and the job saved cleanly; the refusal
+  appeared only afterwards, in the live log of a run that failed. The message
+  then suggested picking a folder inside the user directory, which is the
+  wrong advice for the most ordinary backup there is.
+- **A protected folder can no longer be added as an allowed folder.** It used
+  to be stored and listed as though it had been granted, while every path
+  inside it was still refused.
+
 ## [0.9.1] — 2026-09-07
 
 A review pass over everything 0.9.0 shipped, plus the Windows Service work that

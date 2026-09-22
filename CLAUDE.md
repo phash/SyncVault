@@ -549,7 +549,7 @@ ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 
 ## Current state & backlog
 
-Current release: **v0.9.1** on `master`. **2860 vitest tests** +
+Current release: **v0.10.0** on `master`. **2860 vitest tests** +
 **68 Playwright e2e tests**, all green locally. Path-policy tests
 platform-aware (`itWin` + `ABS()`).
 
