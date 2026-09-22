@@ -35,6 +35,28 @@ export interface CreateJobPayload {
 
 export type UpdateJobPayload = Partial<CreateJobPayload>;
 
+/**
+ * How a folder stands relative to the FilePathPolicy allowlist.
+ *
+ * `unknown` is client-side only: the check could not be made (service down,
+ * request failed). The caller must treat it as "say nothing" — the check is a
+ * courtesy, and the engine enforces the policy either way.
+ */
+export type PathCheckStatus = 'allowed' | 'not-allowed' | 'denied' | 'unknown';
+
+/** A job or workflow referencing a local path inside a given allowed root. */
+export interface AllowedRootEntity {
+  id: string;
+  name: string;
+  kind: 'job' | 'workflow';
+}
+
+/** Per allowed root, the jobs and workflows that would break if it is removed. */
+export interface AllowedRootUsage {
+  root: string;
+  entities: AllowedRootEntity[];
+}
+
 export interface CreateWorkflowPayload {
   name: string;
   description?: string;
@@ -176,6 +198,17 @@ export interface ServiceApi {
   fetchSettings: () => Promise<Record<string, string>>;
   /** Update application settings (partial merge). */
   updateSettings: (data: Record<string, string>) => Promise<void>;
+  /** The folders SyncVault is allowed to read and write (effective list). */
+  fetchAllowedRoots: () => Promise<string[]>;
+  /**
+   * Replace the allowlist. This is a REPLACE, not an append — callers must
+   * send the full list or the user silently loses the roots they had.
+   */
+  saveAllowedRoots: (roots: string[]) => Promise<void>;
+  /** Classify one folder against the policy. Never throws; see PathCheckStatus. */
+  checkPathAllowed: (path: string) => Promise<PathCheckStatus>;
+  /** Per allowed root, the jobs and workflows that reference a path inside it. */
+  fetchAllowedRootsUsage: () => Promise<AllowedRootUsage[]>;
   /** Fetch the compare/diff plan for a job. */
   fetchComparePlan: (jobId: string) => Promise<SyncPlan>;
   /** Fetch undo/restore items, optionally paginated (UI-01). */
@@ -415,6 +448,44 @@ export function useServiceApi(): ServiceApi {
       method: 'PUT',
       body: JSON.stringify(data),
     });
+  }, []);
+
+  // -- Allowed roots (FilePathPolicy) ---------------------------------------
+
+  const fetchAllowedRoots = useCallback((): Promise<string[]> => {
+    return request<string[]>('/api/settings/allowed-roots');
+  }, []);
+
+  const saveAllowedRoots = useCallback((roots: string[]): Promise<void> => {
+    return request<void>('/api/settings/allowed-roots', {
+      method: 'PUT',
+      body: JSON.stringify({ roots }),
+    });
+  }, []);
+
+  const checkPathAllowed = useCallback(async (p: string): Promise<PathCheckStatus> => {
+    try {
+      const data = await request<{ status: PathCheckStatus }>('/api/settings/allowed-roots/check', {
+        method: 'POST',
+        body: JSON.stringify({ path: p }),
+      });
+      // Anything the client does not recognise is "we do not know", never a
+      // warning: an unexpected response shape must not flag a good folder.
+      return data?.status === 'allowed' ||
+        data?.status === 'not-allowed' ||
+        data?.status === 'denied'
+        ? data.status
+        : 'unknown';
+    } catch {
+      // Deliberately swallowed. This drives an advisory hint next to a folder
+      // field; a failed check must not stop the user from picking a folder or
+      // pop an error at them. The sync engine still enforces the policy.
+      return 'unknown';
+    }
+  }, []);
+
+  const fetchAllowedRootsUsage = useCallback((): Promise<AllowedRootUsage[]> => {
+    return request<AllowedRootUsage[]>('/api/settings/allowed-roots/usage');
   }, []);
 
   // -- Compare / Diff -------------------------------------------------------
@@ -719,6 +790,10 @@ export function useServiceApi(): ServiceApi {
       fetchRunDetails,
       fetchSettings,
       updateSettings,
+      fetchAllowedRoots,
+      saveAllowedRoots,
+      checkPathAllowed,
+      fetchAllowedRootsUsage,
       fetchComparePlan,
       fetchUndoItems,
       restoreUndoItem,
@@ -761,6 +836,10 @@ export function useServiceApi(): ServiceApi {
       fetchRunDetails,
       fetchSettings,
       updateSettings,
+      fetchAllowedRoots,
+      saveAllowedRoots,
+      checkPathAllowed,
+      fetchAllowedRootsUsage,
       fetchComparePlan,
       fetchUndoItems,
       restoreUndoItem,

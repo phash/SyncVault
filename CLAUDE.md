@@ -77,11 +77,11 @@ npm run ci:local           # Full suite: ci + security + e2e (~5 min)
 npm run ci:local:fast      # Skip build + e2e, inner loop (~1 min)
 npm run ci:local:ci        # typecheck + lint + vitest + build + bundle-size
 npm run ci:local:security  # npm audit + (optional) semgrep + eslint-security
-npm run ci:local:e2e       # Playwright e2e (65 Electron tests)
+npm run ci:local:e2e       # Playwright e2e (68 Electron tests)
 
 # Playwright e2e (from packages/app)
 cd packages/app
-npm run e2e              # Run all 58 Electron e2e tests
+npm run e2e              # Run all 68 Electron e2e tests
 npm run e2e:ui           # Playwright UI mode (interactive)
 npm run e2e:debug        # Step-through debug mode
 
@@ -380,6 +380,25 @@ the user first. The re-enable commands are documented in
   existing unit test was happy with it. Regression guard:
   `simple-job-mapping.spec.ts` "passes the real service schema".
 
+- **The allowlist is reachable from the UI, and `PUT` replaces the whole
+  list.** `Settings › Ordner & Zugriff` (`AllowedRootsSettings.tsx`) and the
+  `FolderAccessNotice` under every folder field in the job builder are the
+  only way a user can grant a folder outside `~/Documents` & co. Two rules
+  hold them together: (a) any caller of `saveAllowedRoots` MUST send the
+  full effective list — `GET` answers with the computed defaults while
+  nothing is stored and the first `PUT` freezes whatever it receives, so a
+  delta silently revokes Documents and Desktop; (b) the renderer must never
+  decide allowlist membership itself — it asks
+  `POST /api/settings/allowed-roots/check`, which calls `resolveSafePath`
+  twice and returns `allowed` / `not-allowed` / `denied`. A second copy of
+  the containment logic (case folding, symlink deref, drive letters) in the
+  UI would drift from the engine's answer. `denied` exists so the UI does
+  not offer a "grant" button for a path the OS denylist refuses regardless —
+  the `PUT` rejects such a root with 400 for the same reason. Regression
+  guards: `path-policy-routes.spec.ts`, `AllowedRootsSettings.spec.tsx`,
+  `FolderAccessNotice.spec.tsx` and `18-allowed-roots.spec.ts` (grants from
+  the UI, then asserts the file really lands in the destination).
+
 ### Security — hard rules from the v0.1.9 audit
 
 - **Auth is mandatory** on the embedded service. `createServer()` without
@@ -530,8 +549,8 @@ ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 
 ## Current state & backlog
 
-Current release: **v0.9.1** on `master`. **2800 vitest tests** +
-**65 Playwright e2e tests**, all green locally. Path-policy tests
+Current release: **v0.9.1** on `master`. **2860 vitest tests** +
+**68 Playwright e2e tests**, all green locally. Path-policy tests
 platform-aware (`itWin` + `ABS()`).
 
 Full version history, audit headlines, completed highlights, and the

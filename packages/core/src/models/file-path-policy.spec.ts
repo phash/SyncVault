@@ -13,6 +13,7 @@ import {
   getDefaultAllowedRoots,
   PathTraversalError,
   PathNotAllowedError,
+  isPathWithinRoot,
 } from './file-path-policy.js';
 
 // Use a directory inside the actual USERPROFILE so tests work on any Windows machine.
@@ -356,5 +357,42 @@ describe('getDefaultAllowedRoots (FILE-POLICY-H1)', () => {
     for (const dir of result) {
       expect(fs.statSync(dir).isDirectory()).toBe(true);
     }
+  });
+});
+
+describe('isPathWithinRoot', () => {
+  const ROOT = process.platform === 'win32' ? 'C:\\Data\\Backup' : '/data/Backup';
+  const inside = (...parts: string[]): string => path.join(ROOT, ...parts);
+
+  it('reports a nested path as inside', () => {
+    expect(isPathWithinRoot(inside('2026', 'januar.7z'), ROOT)).toBe(true);
+  });
+
+  it('reports the root itself as inside', () => {
+    expect(isPathWithinRoot(ROOT, ROOT)).toBe(true);
+  });
+
+  it('reports a path outside the root as outside', () => {
+    const other = process.platform === 'win32' ? 'C:\\Data\\Other' : '/data/Other';
+    expect(isPathWithinRoot(other, ROOT)).toBe(false);
+  });
+
+  // The classic prefix bug: `/data/Backup2` starts with `/data/Backup` as a
+  // string but is a different folder. Removing the root must not warn about a
+  // job that writes into the sibling.
+  it('reports a sibling sharing a name prefix as outside', () => {
+    expect(isPathWithinRoot(`${ROOT}2`, ROOT)).toBe(false);
+  });
+
+  // Matches `resolveSafePath`, which lowercases both sides before comparing.
+  // Keeping the two consistent matters more than POSIX case-sensitivity here:
+  // a mismatch would mean the allowlist accepts a path the usage scan claims
+  // nothing uses.
+  it('compares case-insensitively, like the allowlist check does', () => {
+    expect(isPathWithinRoot(inside('FILE.TXT').toUpperCase(), ROOT)).toBe(true);
+  });
+
+  it('resolves a relative child against the working directory before comparing', () => {
+    expect(isPathWithinRoot('some-relative-dir', process.cwd())).toBe(true);
   });
 });

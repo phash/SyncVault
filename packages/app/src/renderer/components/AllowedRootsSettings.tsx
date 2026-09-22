@@ -1,0 +1,185 @@
+// ---------------------------------------------------------------------------
+// SyncVault — Allowed roots settings
+// ---------------------------------------------------------------------------
+// The user-facing half of `FilePathPolicy`. Until this existed the allowlist
+// could only be changed through `PUT /api/settings/allowed-roots`, which no
+// screen and no CLI command called — so a backup onto an external drive was
+// unreachable without hand-editing the settings DB, and the failure only
+// surfaced once the job had already run.
+// ---------------------------------------------------------------------------
+
+import React, { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useServiceApi } from '../hooks/useServiceApi.js';
+import type { AllowedRootUsage } from '../hooks/useServiceApi.js';
+import { ConfirmDialog } from './ConfirmDialog.js';
+
+async function pickFolder(): Promise<string | null> {
+  try {
+    return (await window.syncvault?.dialog?.openDirectory?.()) ?? null;
+  } catch (err) {
+    console.error('[AllowedRootsSettings] openDirectory failed:', err);
+    return null;
+  }
+}
+
+export function AllowedRootsSettings(): React.JSX.Element {
+  const { t } = useTranslation();
+  const api = useServiceApi();
+
+  const [roots, setRoots] = useState<string[]>([]);
+  const [usage, setUsage] = useState<AllowedRootUsage[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [pendingRemoval, setPendingRemoval] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setRoots(await api.fetchAllowedRoots());
+      setError(null);
+    } catch {
+      setError(t('settings.paths.errorLoad'));
+      return;
+    }
+    try {
+      setUsage(await api.fetchAllowedRootsUsage());
+    } catch {
+      // Usage is advisory — it only enriches the removal confirmation. Failing
+      // to load it must not block the list or the add button.
+      setUsage([]);
+    }
+  }, [api, t]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  /**
+   * Writes the full list, never a delta. `GET` answers with the computed
+   * defaults while nothing is stored and the first `PUT` freezes whatever it
+   * receives, so sending only the added entry would silently drop the user's
+   * Documents and Desktop roots.
+   */
+  const save = useCallback(
+    async (next: string[]): Promise<boolean> => {
+      setBusy(true);
+      try {
+        await api.saveAllowedRoots(next);
+        setRoots(next);
+        setError(null);
+        // Names shown in the removal dialog come from here; keep them current.
+        try {
+          setUsage(await api.fetchAllowedRootsUsage());
+        } catch {
+          setUsage([]);
+        }
+        return true;
+      } catch {
+        setError(t('settings.paths.errorSave'));
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [api, t],
+  );
+
+  const handleAdd = useCallback(async () => {
+    const dir = await pickFolder();
+    if (!dir) return;
+    if (roots.includes(dir)) return;
+
+    // Ask the service rather than deciding here: a folder the OS denylist
+    // protects would be stored as a root and grant nothing, because the
+    // denylist runs before the allowlist inside `resolveSafePath`.
+    const status = await api.checkPathAllowed(dir);
+    if (status === 'denied') {
+      setError(t('settings.paths.errorDenied', { path: dir }));
+      return;
+    }
+
+    await save([...roots, dir]);
+  }, [api, roots, save, t]);
+
+  const confirmRemoval = useCallback(async () => {
+    const target = pendingRemoval;
+    setPendingRemoval(null);
+    if (!target) return;
+    await save(roots.filter((root) => root !== target));
+  }, [pendingRemoval, roots, save]);
+
+  const affectedNames = (root: string): string[] =>
+    (usage.find((entry) => entry.root === root)?.entities ?? []).map((entity) => entity.name);
+
+  const removalMessage = (root: string): string => {
+    const names = affectedNames(root);
+    const consequence =
+      names.length > 0
+        ? t('settings.paths.removeAffected', { jobs: names.join(', ') })
+        : t('settings.paths.removeNone');
+    return `${t('settings.paths.removeMessage', { path: root })} ${consequence}`;
+  };
+
+  return (
+    <div className="sv-section-card" data-testid="allowed-roots">
+      <h3 className="sv-section-card__title">{t('settings.paths.title')}</h3>
+      <p className="sv-help-text">{t('settings.paths.intro')}</p>
+
+      {error && (
+        <p
+          className="sv-status-message sv-status-message--error"
+          role="alert"
+          data-testid="allowed-roots-error"
+        >
+          {error}
+        </p>
+      )}
+
+      {roots.length === 0 ? (
+        <p className="sv-help-text" data-testid="allowed-roots-empty">
+          {t('settings.paths.empty')}
+        </p>
+      ) : (
+        <ul className="sv-allowed-roots">
+          {roots.map((root) => (
+            <li key={root} className="sv-allowed-roots__item" data-testid="allowed-root-row">
+              <span className="sv-allowed-roots__path">{root}</span>
+              <button
+                type="button"
+                className="sv-btn sv-btn--ghost"
+                onClick={() => setPendingRemoval(root)}
+                disabled={busy}
+                aria-label={t('settings.paths.removeAria', { path: root })}
+                data-testid="allowed-root-remove"
+              >
+                <span aria-hidden="true">✕</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <button
+        type="button"
+        className="sv-btn sv-btn--primary"
+        onClick={() => void handleAdd()}
+        disabled={busy}
+        data-testid="allowed-roots-add"
+      >
+        {t('settings.paths.add')}
+      </button>
+
+      {pendingRemoval && (
+        <ConfirmDialog
+          title={t('settings.paths.removeTitle')}
+          message={removalMessage(pendingRemoval)}
+          confirmLabel={t('settings.paths.removeConfirm')}
+          cancelLabel={t('settings.paths.removeCancel')}
+          variant="danger"
+          onConfirm={() => void confirmRemoval()}
+          onCancel={() => setPendingRemoval(null)}
+        />
+      )}
+    </div>
+  );
+}

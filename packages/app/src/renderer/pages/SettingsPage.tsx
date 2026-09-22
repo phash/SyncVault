@@ -10,6 +10,7 @@ import { usePipelineSettings } from '../hooks/usePipelineSettings.js';
 import { Tabs } from '../components/ui/Tabs.js';
 import type { TabItem } from '../components/ui/Tabs.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
+import { AllowedRootsSettings } from '../components/AllowedRootsSettings.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -20,6 +21,7 @@ type SettingsSection =
   | 'service'
   | 'notifications'
   | 'ai'
+  | 'paths'
   | 'pipeline'
   | 'backup'
   | 'about';
@@ -417,6 +419,7 @@ export function SettingsPage(): React.JSX.Element {
     { key: 'general', label: t('settings.general') },
     { key: 'service', label: t('settings.service') },
     { key: 'notifications', label: t('settings.notifications') },
+    { key: 'paths', label: t('settings.paths.tab') },
     { key: 'ai', label: t('ai.backend') },
     { key: 'pipeline', label: t('settings.pipelineSection') },
     { key: 'backup', label: t('settings.backup.tab') },
@@ -1185,6 +1188,9 @@ export function SettingsPage(): React.JSX.Element {
         )}
 
         {/* ── Pipeline ──────────────────────────────────────────── */}
+        {/* ── Folders & access ─────────────────────────────────── */}
+        {activeSection === 'paths' && <AllowedRootsSettings />}
+
         {activeSection === 'pipeline' && (
           <div className="sv-settings__section" data-testid="settings-pipeline">
             <h3 className="sv-settings__section-title">{t('settings.pipelineSection')}</h3>

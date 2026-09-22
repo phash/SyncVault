@@ -126,6 +126,27 @@ function isWithin(child: string, parent: string): boolean {
   return !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
+/**
+ * Returns true when `child` resolves to `root` itself or to something nested
+ * inside it.
+ *
+ * Shares `isWithin` and `dereferenceSymlinks` with the allowlist check in
+ * `resolveSafePath`, deliberately: this is what the allowed-roots settings UI
+ * uses to tell the user which jobs a root removal would break. A second
+ * containment implementation that disagreed with the allowlist by one edge
+ * case (a trailing separator, a name prefix, letter case) would produce a
+ * warning dialog that lies.
+ *
+ * Unlike `resolveSafePath` this applies NO denylist and NO structural checks —
+ * it answers containment only. A caller that needs "may this path be used"
+ * wants `resolveSafePath`.
+ */
+export function isPathWithinRoot(child: string, root: string): boolean {
+  const childResolved = dereferenceSymlinks(path.resolve(child)).toLowerCase();
+  const rootResolved = dereferenceSymlinks(path.resolve(root)).toLowerCase();
+  return childResolved === rootResolved || isWithin(childResolved, rootResolved);
+}
+
 // ── Public API ─────────────────────────────────────────────────────────────
 
 /**

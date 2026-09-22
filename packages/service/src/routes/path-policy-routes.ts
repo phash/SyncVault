@@ -1,13 +1,21 @@
 // ---------------------------------------------------------------------------
 // SyncVault — Path Policy Routes (SEC-C2)
-// GET /api/settings/allowed-roots  — retrieve the current allowlist
-// PUT /api/settings/allowed-roots  — update the allowlist
+// GET  /api/settings/allowed-roots        — retrieve the current allowlist
+// PUT  /api/settings/allowed-roots        — update the allowlist
+// POST /api/settings/allowed-roots/check  — classify one path
+// GET  /api/settings/allowed-roots/usage  — which jobs reference each root
 // ---------------------------------------------------------------------------
 
 import path from 'node:path';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
-import { resolveAllowedRootsForSync } from '@syncvault/core';
+import {
+  resolveAllowedRootsForSync,
+  resolveSafePath,
+  isPathWithinRoot,
+  collectJobLocalPaths,
+  collectWorkflowLocalPaths,
+} from '@syncvault/core';
 import { MAX_PATH_LEN } from '../constants.js';
 
 // ---------------------------------------------------------------------------
@@ -33,12 +41,61 @@ const UpdateAllowedRootsBodySchema = z.object({
 
 type UpdateAllowedRootsBody = z.infer<typeof UpdateAllowedRootsBodySchema>;
 
+const CheckPathBodySchema = z.object({
+  path: z.string().min(1).max(MAX_PATH_LEN),
+});
+
+type CheckPathBody = z.infer<typeof CheckPathBodySchema>;
+
+// ---------------------------------------------------------------------------
+// Classification
+// ---------------------------------------------------------------------------
+
+/**
+ * How a path stands relative to the policy.
+ *
+ * - `allowed`     — usable right now.
+ * - `not-allowed` — structurally fine, merely outside the allowlist. Adding it
+ *                   as a root makes it usable; the UI offers that.
+ * - `denied`      — rejected by the structural checks or the OS denylist.
+ *                   Adding it as a root changes NOTHING, because the denylist
+ *                   runs before the allowlist in `resolveSafePath`. The UI
+ *                   must not offer a button that would silently do nothing.
+ */
+export type PathCheckStatus = 'allowed' | 'not-allowed' | 'denied';
+
+/**
+ * Classifies `input` by asking `resolveSafePath` twice: once without an
+ * allowlist (structural checks + OS denylist only), once with it.
+ *
+ * Deliberately not implemented by inspecting the thrown error's type or
+ * message — `PathNotAllowedError` covers both "OS-protected" and "outside the
+ * allowlist", and message sniffing would break the first time a message is
+ * reworded.
+ */
+export function classifyPath(input: string, allowedRoots: string[]): PathCheckStatus {
+  try {
+    resolveSafePath(input);
+  } catch {
+    return 'denied';
+  }
+  try {
+    resolveSafePath(input, { allowedRoots });
+    return 'allowed';
+  } catch {
+    return 'not-allowed';
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Plugin
 // ---------------------------------------------------------------------------
 
 export default function pathPolicyRoutes(app: FastifyInstance): void {
   const repos = app.repos;
+
+  const storedRoots = (): string[] =>
+    resolveAllowedRootsForSync(repos.settings.get('file_path_allowed_roots'));
 
   // ── GET /settings/allowed-roots ──────────────────────────────────────────
   app.get('/settings/allowed-roots', async (_request: FastifyRequest, reply: FastifyReply) => {
@@ -47,8 +104,7 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
     // Same helper is used by the sync engine — GET and the engine now return
     // the same answer, which was NOT the case before v0.2.2 (the UI hinted
     // defaults but the engine silently skipped the allowlist).
-    const roots = resolveAllowedRootsForSync(repos.settings.get('file_path_allowed_roots'));
-    return reply.send({ data: roots });
+    return reply.send({ data: storedRoots() });
   });
 
   // ── PUT /settings/allowed-roots ──────────────────────────────────────────
@@ -63,9 +119,85 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
         });
       }
 
+      // Reject roots the denylist would override anyway. Storing one is
+      // accepted-but-inert: it shows up in the settings list as though it
+      // granted access while `resolveSafePath` keeps refusing every path
+      // under it. Nothing is written when any entry fails, so a rejected
+      // PUT leaves the previous allowlist intact.
+      const inert = parsed.data.roots.filter((root) => {
+        try {
+          resolveSafePath(root);
+          return false;
+        } catch {
+          return true;
+        }
+      });
+      if (inert.length > 0) {
+        return reply.status(400).send({
+          error: 'Validation failed',
+          code: 'root-not-usable',
+          details: inert.map((root) => ({
+            path: root,
+            message: 'This folder is protected by the system and cannot be granted',
+          })),
+        });
+      }
+
       repos.settings.set('file_path_allowed_roots', JSON.stringify(parsed.data.roots));
 
       return reply.status(204).send();
+    },
+  );
+
+  // ── POST /settings/allowed-roots/check ───────────────────────────────────
+  // The renderer asks rather than deciding for itself: case folding, symlink
+  // dereferencing and Windows drive letters live in `resolveSafePath`, and a
+  // second copy of that logic in the UI would drift from the engine's answer.
+  app.post(
+    '/settings/allowed-roots/check',
+    async (request: FastifyRequest<{ Body: CheckPathBody }>, reply: FastifyReply) => {
+      const parsed = CheckPathBodySchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({
+          error: 'Validation failed',
+          details: parsed.error.issues,
+        });
+      }
+
+      return reply.send({ data: { status: classifyPath(parsed.data.path, storedRoots()) } });
+    },
+  );
+
+  // ── GET /settings/allowed-roots/usage ────────────────────────────────────
+  // Per root, the jobs and workflows referencing a local path inside it. The
+  // settings UI shows these names before removing a root, so that removing
+  // one is an informed decision rather than a silent break at the next run.
+  app.get(
+    '/settings/allowed-roots/usage',
+    async (_request: FastifyRequest, reply: FastifyReply) => {
+      const entities = [
+        ...repos.jobs.findAll().map((job) => ({
+          id: job.id,
+          name: job.name,
+          kind: 'job' as const,
+          paths: collectJobLocalPaths(job),
+        })),
+        ...repos.workflows.findAll().map((workflow) => ({
+          id: workflow.id,
+          name: workflow.name,
+          kind: 'workflow' as const,
+          paths: collectWorkflowLocalPaths(workflow),
+        })),
+      ];
+
+      const data = storedRoots().map((root) => ({
+        root,
+        entities: entities
+          .filter((entity) => entity.paths.some((p) => isPathWithinRoot(p, root)))
+          .map(({ id, name, kind }) => ({ id, name, kind })),
+      }));
+
+      return reply.send({ data });
     },
   );
 }

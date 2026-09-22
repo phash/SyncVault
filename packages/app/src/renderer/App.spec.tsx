@@ -61,6 +61,15 @@ vi.mock('./hooks/useServiceApi.js', () => ({
     // mock should still describe the real hook surface.
     fetchWorkflowBackups: vi.fn().mockResolvedValue([]),
     fetchSettings: vi.fn().mockResolvedValue({}),
+    // SimpleJobBuilderPage renders <FolderAccessNotice> under every folder
+    // field, which checks the chosen path on mount. Same rationale as the
+    // entries above: the mock should describe the real hook surface, so a
+    // missing method fails as an assertion rather than as a TypeError that
+    // unmounts the whole tree.
+    checkPathAllowed: vi.fn().mockResolvedValue('unknown'),
+    fetchAllowedRoots: vi.fn().mockResolvedValue([]),
+    saveAllowedRoots: vi.fn().mockResolvedValue(undefined),
+    fetchAllowedRootsUsage: vi.fn().mockResolvedValue([]),
     saveSettings: vi.fn(),
     fetchAiStatus: vi.fn().mockResolvedValue({ configured: false }),
     fetchUpdateStatus: vi.fn().mockResolvedValue(null),

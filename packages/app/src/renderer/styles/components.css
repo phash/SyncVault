@@ -4546,6 +4546,9 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   display: flex;
   align-items: center;
   gap: var(--sv-space-2);
+  /* The folder-access notice is a block child of this row and takes a full
+     line of its own below the input (see .sv-folder-access). */
+  flex-wrap: wrap;
 }
 
 .sv-simple-job__folder-row .sv-input {
@@ -5209,4 +5212,49 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   .sv-schedule-group__header {
     border-bottom-color: ButtonText;
   }
+}
+
+/* ── Allowed roots (Settings › Folders & access) ────────────────────────── */
+
+.sv-allowed-roots {
+  list-style: none;
+  margin: var(--sv-space-3) 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sv-space-1);
+}
+
+.sv-allowed-roots__item {
+  display: flex;
+  align-items: center;
+  gap: var(--sv-space-2);
+  padding: var(--sv-space-2);
+  border: 1px solid var(--sv-border-subtle);
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-surface-sunken);
+}
+
+.sv-allowed-roots__path {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--sv-font-mono);
+  overflow-wrap: anywhere;
+}
+
+/* ── Folder access notice (job builder) ─────────────────────────────────── */
+
+.sv-folder-access {
+  /* Full width inside the wrapping flex row, so the hint sits under the
+     field it belongs to instead of squeezing the input. */
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sv-space-2);
+  margin-top: var(--sv-space-1);
+}
+
+.sv-folder-access .sv-error-text {
+  margin: 0;
 }

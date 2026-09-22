@@ -3,7 +3,9 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import { JobType, TriggerType, ConflictStrategy } from '@syncvault/core';
 import { createTestServer } from '../test-helpers.js';
 
 // Use platform-appropriate absolute paths. On Windows `path.isAbsolute`
@@ -12,6 +14,10 @@ import { createTestServer } from '../test-helpers.js';
 // so hardcoding Windows paths would fail validation on CI ubuntu runners.
 const ABS = (name: string): string =>
   process.platform === 'win32' ? `C:\\Users\\test\\${name}` : `/tmp/test-pathpolicy/${name}`;
+
+// A path `getAlwaysDeniedPaths()` rejects on this platform regardless of the
+// configured allowlist.
+const DENIED = process.platform === 'win32' ? 'C:\\Windows' : '/etc';
 
 describe('Path Policy Routes', () => {
   let app: FastifyInstance;
@@ -160,6 +166,38 @@ describe('Path Policy Routes', () => {
 
       expect(res.statusCode).toBe(204);
     });
+
+    // Storing an OS-protected path as a root is accepted-but-inert: the
+    // denylist in `resolveSafePath` runs first, so the root can never grant
+    // anything. A setting that looks applied and does nothing is the silent
+    // misbehaviour this project refuses; reject it at the boundary instead.
+    it('rejects an OS-protected path as a root with 400', async () => {
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots: [DENIED] },
+      });
+
+      expect(res.statusCode).toBe(400);
+    });
+
+    it('keeps the previously stored roots when a PUT is rejected', async () => {
+      const good = [ABS('Keepme')];
+      await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots: good },
+      });
+
+      await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots: [ABS('Fine'), DENIED] },
+      });
+
+      const res = await app.inject({ method: 'GET', url: '/api/settings/allowed-roots' });
+      expect(res.json<{ data: string[] }>().data).toEqual(good);
+    });
   });
 
   // ── GET resilience to bad settings ───────────────────────────────────────
@@ -190,6 +228,179 @@ describe('Path Policy Routes', () => {
       expect(res.statusCode).toBe(200);
       const body = res.json<{ data: string[] }>();
       expect(Array.isArray(body.data)).toBe(true);
+    });
+  });
+
+  // ── POST /api/settings/allowed-roots/check ───────────────────────────────
+  //
+  // The renderer must not decide allowlist membership itself — case folding,
+  // symlink dereferencing and drive letters would be a second implementation
+  // that drifts from `resolveSafePath`. It asks here instead.
+
+  describe('POST /api/settings/allowed-roots/check', () => {
+    beforeEach(async () => {
+      // Narrow the allowlist: the test helper allows the whole drive / `/`,
+      // which would make every path `allowed` and the tests vacuous.
+      await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots: [ABS('Allowed')] },
+      });
+    });
+
+    it('reports a path inside an allowed root as allowed', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/settings/allowed-roots/check',
+        payload: { path: path.join(ABS('Allowed'), 'sub') },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json<{ data: { status: string } }>().data.status).toBe('allowed');
+    });
+
+    it('reports a path outside every allowed root as not-allowed', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/settings/allowed-roots/check',
+        payload: { path: ABS('Elsewhere') },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json<{ data: { status: string } }>().data.status).toBe('not-allowed');
+    });
+
+    // The distinction that earns this endpoint its keep. Adding `C:\\Windows`
+    // as a root would be accepted and change nothing, because the denylist
+    // runs before the allowlist. The UI needs to know not to offer the
+    // "grant access" button for such a path.
+    it('reports an OS-protected path as denied, not as not-allowed', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/settings/allowed-roots/check',
+        payload: { path: DENIED },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json<{ data: { status: string } }>().data.status).toBe('denied');
+    });
+
+    it('reports a UNC path as denied', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/settings/allowed-roots/check',
+        payload: { path: '\\\\server\\share' },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json<{ data: { status: string } }>().data.status).toBe('denied');
+    });
+
+    it('rejects a missing path with 400', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/settings/allowed-roots/check',
+        payload: {},
+      });
+
+      expect(res.statusCode).toBe(400);
+    });
+  });
+
+  // ── GET /api/settings/allowed-roots/usage ────────────────────────────────
+
+  describe('GET /api/settings/allowed-roots/usage', () => {
+    const ROOT = ABS('Backup');
+
+    beforeEach(async () => {
+      await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots: [ROOT] },
+      });
+    });
+
+    function usageFor(body: { data: { root: string; entities: { name: string }[] }[] }): string[] {
+      const entry = body.data.find((e) => e.root === ROOT);
+      return (entry?.entities ?? []).map((x) => x.name);
+    }
+
+    it('names a job whose local destination is inside the root', async () => {
+      app.repos.jobs.create({
+        name: 'Praxis-Backup',
+        description: '',
+        type: JobType.Backup,
+        source: { type: 'local', path: ABS('Docs') },
+        destination: { type: 'local', path: path.join(ROOT, 'daily') },
+        triggers: [{ type: TriggerType.Manual }],
+        filters: {},
+        options: { conflictStrategy: ConflictStrategy.SourceWins },
+        enabled: true,
+      });
+
+      const res = await app.inject({ method: 'GET', url: '/api/settings/allowed-roots/usage' });
+
+      expect(res.statusCode).toBe(200);
+      expect(usageFor(res.json())).toEqual(['Praxis-Backup']);
+    });
+
+    it('names a workflow whose backup step writes inside the root', async () => {
+      app.repos.workflows.create({
+        name: 'Sicherung wöchentlich',
+        description: '',
+        steps: [
+          {
+            id: 's1',
+            type: 'backup',
+            config: { destDir: ROOT, nameTemplate: 'sich_%YYYY%MM%DD' },
+            retryCount: 0,
+            retryDelayMs: 5000,
+          },
+        ],
+        edges: [],
+        triggers: [{ type: TriggerType.Manual }],
+        enabled: true,
+      });
+
+      const res = await app.inject({ method: 'GET', url: '/api/settings/allowed-roots/usage' });
+
+      expect(usageFor(res.json())).toEqual(['Sicherung wöchentlich']);
+    });
+
+    it('reports an empty entity list for a root nothing uses', async () => {
+      const res = await app.inject({ method: 'GET', url: '/api/settings/allowed-roots/usage' });
+
+      expect(res.statusCode).toBe(200);
+      expect(usageFor(res.json())).toEqual([]);
+    });
+
+    // An FTP path is a path on the remote host. Removing a local root cannot
+    // break it, so warning about it would send the user hunting for a problem
+    // that does not exist.
+    it('ignores a remote destination whose path string sits under the root', async () => {
+      app.repos.jobs.create({
+        name: 'FTP-Upload',
+        description: '',
+        type: JobType.Backup,
+        source: { type: 'local', path: ABS('Docs') },
+        destination: {
+          type: 'ftp',
+          host: 'example.com',
+          port: 21,
+          username: 'u',
+          password: 'p',
+          path: path.join(ROOT, 'remote'),
+          secure: true,
+        },
+        triggers: [{ type: TriggerType.Manual }],
+        filters: {},
+        options: { conflictStrategy: ConflictStrategy.SourceWins },
+        enabled: true,
+      });
+
+      const res = await app.inject({ method: 'GET', url: '/api/settings/allowed-roots/usage' });
+
+      expect(usageFor(res.json())).toEqual([]);
     });
   });
 });
