@@ -60,7 +60,7 @@ packages/
 npm install --legacy-peer-deps   # Install all deps (flag required — see below)
 npm run dev              # Start dev mode for all packages
 npm run build            # Build all packages
-npm test                 # Run all tests (vitest) — 2800 tests
+npm test                 # Run all tests (vitest) — 2860 tests
 npm run test:core        # Run core package tests only
 npm run test:service     # Run service package tests only
 npm run test:app         # Run app package tests only
@@ -97,6 +97,19 @@ rebuilding core first, the dependent specs will keep seeing the old
 types — e.g. a step type you just removed from a discriminated union
 will still pass Zod validation. Rebuild first, then run the specs.
 
+**The packaged app has a SECOND dist boundary.** Electron loads
+`packages/app/node_modules/@syncvault/{core,service}` — physical copies, not
+the workspace symlink — and the renderer bundle is built by Vite, which
+`npm run build` does NOT run (`packages/app`'s `build` script is only `tsc`;
+Vite runs in `predist`). Before iterating on a single e2e spec after a
+renderer or service change, run both:
+`cd packages/app && npx vite build` and
+`node packages/app/scripts/copy-workspace-deps.mjs`.
+Skip them and the app runs the PREVIOUS build: a new UI element "doesn't
+render" and a new route 404s, which reads as a bug in the feature rather than
+a stale artifact. `npm run ci:local:e2e` does both (`scripts/ci/e2e.sh`), so
+the full gate never exposes this.
+
 ## Native modules & Node ABI
 
 Node 24.14.0+ required (engines floor; dev host currently runs Node 26 /
@@ -130,6 +143,14 @@ build (and **sign**) a Windows installer from a Linux host without a
 Windows machine, use the `.win-build/` dockur harness (real Windows 11
 VM, KVM) — see [`.win-build/README.md`](./.win-build/README.md). It is
 distinct from `.win-test/`, which only _verifies_ a prebuilt installer.
+
+**`website/site/` in this repo is NOT what is deployed.** The public site is
+maintained directly on the VPS (`/opt/syncvault/site`, `rsync` target); the
+repo copy lags several releases (0.6.2 in-repo while 0.10.0 was live). Never
+rsync `website/site/` to prod — edit the server copy in place, backing it up
+first. `download.html` hard-codes, per artifact: the link, the filename in
+prose, the SHA-256 and the size in MB. A version-string `sed` leaves the
+hashes pointing at the previous release.
 
 Full runbook, verification commands, `gh release upload` gotchas:
 **see [`docs/release-build.md`](./docs/release-build.md)** and
@@ -226,6 +247,18 @@ the user first. The re-enable commands are documented in
 5. Run tests — they must pass (green)
 6. Refactor without breaking tests
 7. Check coverage
+
+**Two harness traps that make a test pass regardless of the code:**
+
+- **`vi.stubGlobal('window', {...})` breaks every testing-library query.**
+  It replaces jsdom's window with a plain object, dropping `document`
+  (`Expected container to be an Element … got undefined`). Stub the bridge
+  instead: `vi.stubGlobal('syncvault', { dialog: {...} })`.
+- **`render(<X/>, { wrapper })` + `rerender` REMOUNTS the subtree.** The
+  wrapper is re-applied, React unmounts, and state starts fresh — so a test
+  asserting that a prop change clears stale state passes even when the
+  component never clears anything. When the test is about a prop change,
+  render the provider tree inline and rerender that same tree.
 
 ### TypeScript
 
