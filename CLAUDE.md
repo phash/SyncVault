@@ -44,12 +44,11 @@ i18n: German (default), English, Italian, French, Spanish (863 keys per locale).
 
 ```
 packages/
-  core/      — Sync engine, database, models, adapters (FTP/SFTP/S3/OneDrive),
-               encryption, VSS, photo-sync, backup verification,
-               structured-logger (shared interface)
+  core/      — Sync engine, database, models, FTP adapter (test-ftp only),
+               photo-sync, backup verification, structured-logger
   service/   — Fastify REST/WS API, CLI, email service, mobile routes,
-               shell extension, Windows Service wrapper, shared Pino
-               redact config (`logger-config.ts`)
+               Windows Service host + pairing, shared Pino redact config
+               (`logger-config.ts`)
   app/       — Electron main process + React UI
                (i18n: de, en, it, fr, es)
 ```
@@ -432,10 +431,57 @@ the user first. The re-enable commands are documented in
   `FolderAccessNotice.spec.tsx` and `18-allowed-roots.spec.ts` (grants from
   the UI, then asserts the file really lands in the destination).
 
+### Windows Service mode — hard rules (review 2026-10-03)
+
+The 0.10.0 installer could not update over a running service, and the
+service died on every start after the first. Fixing that turned into a full
+review (`planung/review-2026-10-03/findings.md`). These hold it together:
+
+- **The installer stops the service itself** (`customCheckAppRunning` in
+  `packages/app/build/installer.nsh`). electron-builder's stock check kills
+  every process under `$INSTDIR`; winsw and the SCM restart them, so it never
+  finishes. The old uninstaller deletes `resources\daemon`; the folder is
+  carried in an admin-only sibling of `$INSTDIR` (never `$PLUGINSDIR`, the
+  user's `%TEMP%`), then `service reconfigure` runs and the service restarts
+  if it was running. `repo-tooling.spec.ts` compiles the real `installer.nsh`
+  with the cached Linux `makensis -WX` — an NSIS error otherwise shows up only
+  in a Windows build.
+- **The service runs as `NT SERVICE\syncvault.exe`, not LocalSystem.** That
+  account can change nothing about its own permissions: `service install` /
+  `service reconfigure` (elevated) prepare the data dir (one atomic `Set-Acl`:
+  protected, owner Administrators, SYSTEM + Administrators + the service SID,
+  never `Users`), winsw's daemon folder and the folder grants. At runtime the
+  virtual account only VERIFIES (`verifyPreparedDataDir`) and refuses
+  otherwise. As LocalSystem (unmigrated installs) it still hardens itself.
+- **icacls:** never `/T` on a command that grants `(OI)(CI)` — on a file the
+  grant fails after `/inheritance:r` already stripped it (the empty DACL that
+  killed 0.10.0). Every walk and grant carries `/L`. A data dir that is, sits
+  below, or contains a link is refused; its owner is checked after EVERY
+  `mkdir`.
+- **Elevated grants never cross a privilege boundary.** `vetFolderForGrant`
+  refuses a folder unless it and every ancestor are owned by SYSTEM /
+  Administrators / TrustedInstaller and no one else may delete, re-own or
+  re-permission them. User-owned folders are granted by their owner, from the
+  app, without UAC. Nothing is granted silently: folders come from
+  API-written jobs, so the app lists what the service cannot reach and grants
+  what the user confirms.
+- **PowerShell run with privileges:** values go in as environment variables
+  or through `psSingleQuoted` (five quote characters, not one). Never
+  `replace(/'/g, "''")`.
+- **Pairing.** A standard user's app controls the service only with its own
+  client token (`/api/auth/clients`, stored as a hash, revocable), minted by
+  the elevated `syncvault service pair` and handed over in admin-only
+  `%ProgramData%\SyncVault-pairing\<SID>.json` — never a user-chosen path.
+  Before sending ANY token, app and CLI verify the listener with the HMAC
+  challenge (`/auth/challenge`); `/health` is never sent a credential.
+
 ### Security — hard rules from the v0.1.9 audit
 
 - **Auth is mandatory** on the embedded service. `createServer()` without
   `enableAuth: false` is the default. Don't pass `false` in production.
+  The decision follows the MATCHED route (`request.routeOptions.url`), never
+  the raw URL — a raw-prefix test let `/%61pi/jobs` through (SEC-1). Requests
+  whose `Host` is not a loopback name are refused (DNS rebinding, SEC-3).
 - **Paths must go through `FilePathPolicy`**. `packages/core/src/models/file-path-policy.ts`
   exports `resolveSafePath(p, { allowedRoots })`. Enforced at:
   - Zod schema refine on `LocalLocationSchema.path` (structural only)
@@ -443,10 +489,10 @@ the user first. The re-enable commands are documented in
   - `SyncEngineService.executeSync()` and `executeSyncResume()` at runtime
   - Workflow executor `source`/`copy`/`move`/`delete`/`pack`/`destination` steps
   - `WorkflowStepSchema` path fields (via `workflow-schemas.ts`)
-- **SftpAdapter requires** a `KnownHostsRepository` — constructor throws
-  without one. Host key fingerprints are OpenSSH format `SHA256:<base64-nopad>`,
-  not lowercase hex. Host key transitions are audit-logged via
-  `StructuredLogger` interface (info/warn/error).
+- **The SFTP, S3 and OneDrive adapters, VSS and CryptoProvider were removed
+  (2026-10-03)** — no sync path used them. `KnownHostsRepository` and its
+  routes remain (fingerprints are OpenSSH `SHA256:<base64-nopad>`). Re-adding a
+  remote adapter means a real-sync e2e test first, per the stability rules.
 - **AI API keys live in the OS keyring** via `keytar`, NOT in the settings DB.
   Storage: `service='SyncVault'`, account=`'ai-key-' + provider`. One-shot
   migration runs on server start (skipped for `:memory:` DBs in tests).
