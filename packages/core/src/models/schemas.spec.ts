@@ -352,9 +352,10 @@ describe('TriggerSchema', () => {
     expect(result.type).toBe('system-shutdown');
   });
 
-  it('accepts a drive-connect trigger', () => {
-    const result = TriggerSchema.parse({ type: TriggerType.DriveConnect });
-    expect(result.type).toBe('drive-connect');
+  // CORE-18: drive-connect was never wired to anything — a job that the
+  // user believed ran on USB plug-in silently never ran. Removed.
+  it('rejects the removed drive-connect trigger', () => {
+    expect(TriggerSchema.safeParse({ type: 'drive-connect' }).success).toBe(false);
   });
 });
 

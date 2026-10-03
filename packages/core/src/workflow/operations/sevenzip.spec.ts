@@ -16,6 +16,7 @@ import {
   findSevenZip,
   findBundledSevenZip,
   appendGroupToArchive,
+  parseSevenZipSkipped,
   SevenZipNotFoundError,
   SEVENZIP_MAX_BUFFER_BYTES,
 } from './sevenzip.js';
@@ -164,15 +165,15 @@ describe('appendGroupToArchive', () => {
     // ~60 000 missing paths of ~110 bytes each: over 9 MB on stdout alone.
     const missing = Array.from({ length: 60_000 }, (_, i) => `${'m'.repeat(100)}${i}.txt`);
 
-    const err = await appendGroupToArchive(binary, path.join(tmp, 'noisy.7z'), {
+    const result = await appendGroupToArchive(binary, path.join(tmp, 'noisy.7z'), {
       cwd: tmp,
       relativePaths: ['real.txt', ...missing],
-    }).catch((e: unknown) => e);
+    });
 
-    // 7-Zip exits 1 on the missing paths — that is expected and is reported
-    // as a real 7-Zip failure. What must NOT happen is a buffer kill.
-    expect(err).toMatchObject({ code: 'SEVENZIP_FAILED' });
-    expect(String((err as Error).message)).not.toContain('maxBuffer');
+    // 7-Zip exits 1 on the missing paths — a WARNING (CORE-6), reported per
+    // file. What must NOT happen is a buffer kill.
+    expect(result.skipped).toHaveLength(missing.length);
+    expect(result.skipped).not.toContain('real.txt');
     // And the archive holding the one readable file really was written.
     expect(fs.existsSync(path.join(tmp, 'noisy.7z'))).toBe(true);
   }, 60_000);
@@ -296,18 +297,82 @@ describe('appendGroupToArchive', () => {
     expect(fs.existsSync(archive)).toBe(false);
   });
 
-  it('reports a 7-Zip failure loudly', async () => {
+  it('reports a fatal 7-Zip failure (exit 2) loudly', async () => {
     const binary = findSevenZip();
     if (!binary) return;
 
-    const archive = path.join(tmp, 'bad.7z');
-    // The listed path does not exist — 7-Zip exits non-zero.
+    await fsp.writeFile(path.join(tmp, 'in.txt'), 'x');
+    await fsp.writeFile(path.join(tmp, 'not-a-dir'), 'a FILE where the archive folder should be');
+    // The archive cannot be created at all — a destination fault, not a
+    // skipped input. That stays a hard failure.
     await expect(
-      appendGroupToArchive(binary, archive, {
+      appendGroupToArchive(binary, path.join(tmp, 'not-a-dir', 'bad.7z'), {
         cwd: tmp,
-        relativePaths: ['does-not-exist.txt'],
+        relativePaths: ['in.txt'],
       }),
     ).rejects.toMatchObject({ code: 'SEVENZIP_FAILED' });
+  });
+
+  // ── CORE-6: exit code 1 is 7-Zip's WARNING, not a failure ────────────────
+  // One file another process holds locked (Outlook's .pst, an open database)
+  // made 7-Zip exit 1 and the whole Sicherung fail. 7-Zip had written every
+  // other file; it was telling us about the skipped ones. Those come back as
+  // per-file skips the caller routes to `onFileError`.
+  it('returns the skipped list entries instead of failing on exit 1', async () => {
+    const binary = findSevenZip();
+    if (!binary) return;
+
+    await fsp.mkdir(path.join(tmp, 'g', 'sub dir'), { recursive: true });
+    await fsp.writeFile(path.join(tmp, 'g', 'ok.txt'), 'ok');
+    await fsp.writeFile(path.join(tmp, 'g', 'sub dir', 'ä x.txt'), 'umlaut');
+
+    const archive = path.join(tmp, 'warn.7z');
+    const result = await appendGroupToArchive(binary, archive, {
+      cwd: tmp,
+      relativePaths: ['g/ok.txt', 'g/missing.txt', path.join('g', 'sub dir', 'ä x.txt')],
+    });
+
+    expect(result.skipped).toEqual(['g/missing.txt']);
+    expect(result.warning).toMatch(/missing\.txt/);
+    const { execFileSync } = await import('node:child_process');
+    const listing = execFileSync(binary, ['l', '-ba', archive], { encoding: 'utf8' });
+    expect(listing).toContain('ok.txt');
+    expect(listing).toContain('ä x.txt');
+  });
+
+  it('reports a clean run as no skips and no warning', async () => {
+    const binary = findSevenZip();
+    if (!binary) return;
+
+    await fsp.writeFile(path.join(tmp, 'clean.txt'), 'c');
+    const result = await appendGroupToArchive(binary, path.join(tmp, 'clean.7z'), {
+      cwd: tmp,
+      relativePaths: ['clean.txt'],
+    });
+    expect(result).toEqual({ skipped: [], warning: null });
+  });
+
+  it('matches unreadable paths 7-Zip names in its own output, not substrings', () => {
+    // 7-Zip prints a skipped path on a line of its own (stderr) and as
+    // "<path> : <reason>" (stdout summary). A listed name that merely
+    // appears INSIDE another line must not be reported as skipped.
+    const output = [
+      'WARNING: errno=13 : Permission denied',
+      'a/locked.txt',
+      '',
+      'a/b.txt : errno=2 : No such file or directory',
+      'Creating archive: a/ok.txt.7z',
+    ].join('\n');
+    expect(
+      parseSevenZipSkipped(output, ['a/locked.txt', 'a/b.txt', 'a/ok.txt', 'a/fine.txt']),
+    ).toEqual(['a/locked.txt', 'a/b.txt']);
+  });
+
+  it('matches Windows-style backslash output against the list entries', () => {
+    const output = 'WARNING: The process cannot access the file\r\nfotos\\2026\\a.jpg\r\n';
+    expect(parseSevenZipSkipped(output, [path.join('fotos', '2026', 'a.jpg')])).toEqual([
+      path.join('fotos', '2026', 'a.jpg'),
+    ]);
   });
 
   // ── IMPORTANT 11: the child process is killable ──────────────────────────
@@ -380,12 +445,11 @@ describe('appendGroupToArchive', () => {
     await fsp.writeFile(path.join(tmp, 'src', 'good.txt'), 'real content');
 
     const archive = path.join(tmp, 'mixed.7z');
-    await expect(
-      appendGroupToArchive(binary, archive, {
-        cwd: path.join(tmp, 'src'),
-        relativePaths: ['good.txt', 'missing.txt'],
-      }),
-    ).rejects.toMatchObject({ code: 'SEVENZIP_FAILED' });
+    const result = await appendGroupToArchive(binary, archive, {
+      cwd: path.join(tmp, 'src'),
+      relativePaths: ['good.txt', 'missing.txt'],
+    });
+    expect(result.skipped).toEqual(['missing.txt']);
 
     // The archive 7-Zip produced must survive this module untouched, with the
     // readable file still in it.
@@ -404,9 +468,11 @@ describe('appendGroupToArchive', () => {
     const cwd = path.join(tmp, 'src');
     await appendGroupToArchive(binary, archive, { cwd, relativePaths: ['one.txt'] });
 
-    await expect(
-      appendGroupToArchive(binary, archive, { cwd, relativePaths: ['does-not-exist.txt'] }),
-    ).rejects.toMatchObject({ code: 'SEVENZIP_FAILED' });
+    const result = await appendGroupToArchive(binary, archive, {
+      cwd,
+      relativePaths: ['does-not-exist.txt'],
+    });
+    expect(result.skipped).toEqual(['does-not-exist.txt']);
 
     // The cleanup must never destroy groups that were already archived.
     expect(fs.existsSync(archive)).toBe(true);

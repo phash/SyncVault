@@ -2050,6 +2050,15 @@ describe('backup + retention steps (Sicherung)', () => {
     vi.spyOn(fsp, 'access').mockRejectedValue(
       Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }),
     );
+    // CORE-6: the pre-flight now OPENS each input (a locked file passes
+    // `access`), so the denial has to reach `open` too.
+    const realOpen = fsp.open.bind(fsp);
+    vi.spyOn(fsp, 'open').mockImplementation(async (p, ...rest) => {
+      if (String(p).startsWith(srcA)) {
+        throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      }
+      return realOpen(p, ...rest);
+    });
 
     const workflow = makeWorkflow({
       id: 'wf1',
@@ -2112,6 +2121,14 @@ describe('backup + retention steps (Sicherung)', () => {
         throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
       }
       return realAccess(p, mode);
+    });
+    // CORE-6: the pre-flight OPENS each input; deny it there as well.
+    const realOpen = fsp.open.bind(fsp);
+    vi.spyOn(fsp, 'open').mockImplementation(async (p, ...rest) => {
+      if (/skip-\d+\.txt$/.test(String(p))) {
+        throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      }
+      return realOpen(p, ...rest);
     });
 
     const workflow = makeWorkflow({
@@ -2478,7 +2495,14 @@ describe('WorkflowExecutor — multi-predecessor join', () => {
     });
 
     const result = await executor.execute(workflow, 'run-join-5');
-    expect(result.stepResults.map((r) => r.stepId)).toEqual(['source-1']);
+    // CORE-10: the cycle members never START — but they are no longer
+    // silently absent from the results. They are reported as failed, so the
+    // run cannot go green having skipped them.
+    expect(result.stepResults.find((r) => r.stepId === 'source-1')?.success).toBe(true);
+    expect(result.stepResults.find((r) => r.stepId === 'dest-1')?.success).toBe(false);
+    expect(result.stepResults.find((r) => r.stepId === 'dest-2')?.success).toBe(false);
+    expect(result.success).toBe(false);
+    expect(readdirSync(destDir)).toEqual([]);
   });
 });
 

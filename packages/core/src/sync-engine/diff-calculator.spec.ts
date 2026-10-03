@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { DiffCalculator } from './diff-calculator.js';
+import { ScannedFileTree, type ScanError } from './file-scanner.js';
 import type { FileTree, FileInfo } from '../models/types.js';
 import { JobType, ConflictStrategy } from '../models/types.js';
 
@@ -668,6 +669,167 @@ describe('DiffCalculator', () => {
 
       expect(plan.toSkip).toHaveLength(1);
       expect(plan.toCopy).toHaveLength(0);
+    });
+  });
+
+  // =========================================================================
+  // CORE-1 — never delete what the scan could not see
+  // =========================================================================
+  describe('CORE-1 — unscanned source folders block deletes', () => {
+    function scannedTree(files: FileInfo[], unscanned: string[]): ScannedFileTree {
+      const tree = new ScannedFileTree();
+      for (const f of files) tree.set(f.relativePath, f);
+      for (const rel of unscanned) {
+        const err: ScanError = {
+          path: `/abs/${rel}`,
+          relativePath: rel,
+          kind: 'readdir',
+          message: 'EACCES',
+        };
+        tree.scanErrors.push(err);
+        tree.unscannedPaths.push(rel);
+      }
+      return tree;
+    }
+
+    it('plans no delete under an unreadable source folder (and its subtree)', () => {
+      const source = scannedTree([makeFileInfo('keep.txt', 1, 1000)], ['photos']);
+      const dest = buildTree([
+        makeFileInfo('keep.txt', 1, 1000),
+        makeFileInfo('photos/a.jpg', 1, 1000),
+        makeFileInfo('photos/2024/b.jpg', 1, 1000),
+        makeFileInfo('photos-old/c.jpg', 1, 1000), // sibling with shared prefix
+        makeFileInfo('orphan.txt', 1, 1000),
+      ]);
+
+      const plan = calc.calculate(source, dest, JobType.SyncOne, ConflictStrategy.SourceWins, true);
+
+      expect(plan.toDelete.map((a) => a.destPath).sort()).toEqual([
+        'orphan.txt',
+        'photos-old/c.jpg',
+      ]);
+      expect(plan.scanErrors).toHaveLength(1);
+      expect(plan.scanErrors[0]?.relativePath).toBe('photos');
+    });
+
+    it('plans no delete at all when the source root itself could not be listed', () => {
+      const source = scannedTree([], ['']);
+      const dest = buildTree([makeFileInfo('a.txt', 1, 1000), makeFileInfo('d/b.txt', 1, 1000)]);
+      const plan = calc.calculate(source, dest, JobType.SyncOne, ConflictStrategy.SourceWins, true);
+      expect(plan.toDelete).toEqual([]);
+    });
+
+    it('does not delete a destination file whose source twin could not be stat-ed', () => {
+      const source = scannedTree([], ['locked.docx']);
+      const dest = buildTree([makeFileInfo('locked.docx', 1, 1000)]);
+      const plan = calc.calculate(source, dest, JobType.SyncOne, ConflictStrategy.SourceWins, true);
+      expect(plan.toDelete).toEqual([]);
+    });
+
+    it('SyncTwo: no reverse copy into an unreadable source folder', () => {
+      const source = scannedTree([], ['docs']);
+      const dest = buildTree([
+        makeFileInfo('docs/a.txt', 1, 1000),
+        makeFileInfo('new.txt', 1, 1000),
+      ]);
+      const plan = calc.calculate(source, dest, JobType.SyncTwo, ConflictStrategy.NewerWins);
+      expect(plan.toCopy.map((a) => a.destPath)).toEqual(['new.txt']);
+    });
+
+    it('SyncTwo: no forward copy into an unreadable destination folder', () => {
+      const source = buildTree([
+        makeFileInfo('docs/a.txt', 1, 1000),
+        makeFileInfo('new.txt', 1, 1000),
+      ]);
+      const dest = scannedTree([], ['docs']);
+      const plan = calc.calculate(source, dest, JobType.SyncTwo, ConflictStrategy.NewerWins);
+      expect(plan.toCopy.map((a) => a.destPath)).toEqual(['new.txt']);
+      expect(plan.scanErrors).toHaveLength(1);
+    });
+
+    it('exposes an empty scanErrors list for clean trees', () => {
+      const plan = calc.calculate(
+        buildTree([]),
+        buildTree([]),
+        JobType.SyncOne,
+        ConflictStrategy.SourceWins,
+      );
+      expect(plan.scanErrors).toEqual([]);
+    });
+  });
+
+  // =========================================================================
+  // CORE-3 — case-only renames on a case-insensitive (Windows) filesystem
+  // =========================================================================
+  describe('CORE-3 — case-only rename on win32', () => {
+    const winCalc = new DiffCalculator({ platform: 'win32' });
+
+    it('does not delete the "orphan" old-case name (it is the same NTFS file)', () => {
+      const source = buildTree([makeFileInfo('Docs/Foo.txt', 5, 1000)]);
+      const dest = buildTree([makeFileInfo('docs/foo.txt', 5, 1000)]);
+
+      const plan = winCalc.calculate(
+        source,
+        dest,
+        JobType.SyncOne,
+        ConflictStrategy.SourceWins,
+        true,
+      );
+
+      expect(plan.toDelete).toEqual([]);
+      // The new case is written so the destination ends up named like the source.
+      expect(plan.toCopy.map((a) => a.destPath)).toEqual(['Docs/Foo.txt']);
+    });
+
+    it('skips an identically-cased identical file as before', () => {
+      const source = buildTree([makeFileInfo('Foo.txt', 5, 1000)]);
+      const dest = buildTree([makeFileInfo('Foo.txt', 5, 1000)]);
+      const plan = winCalc.calculate(
+        source,
+        dest,
+        JobType.SyncOne,
+        ConflictStrategy.SourceWins,
+        true,
+      );
+      expect(plan.toSkip).toHaveLength(1);
+      expect(plan.toCopy).toHaveLength(0);
+    });
+
+    it('folds case when matching unscanned folders', () => {
+      const tree = new ScannedFileTree();
+      tree.unscannedPaths.push('Photos');
+      const dest = buildTree([makeFileInfo('photos/a.jpg', 1, 1000)]);
+      const plan = winCalc.calculate(
+        tree,
+        dest,
+        JobType.SyncOne,
+        ConflictStrategy.SourceWins,
+        true,
+      );
+      expect(plan.toDelete).toEqual([]);
+    });
+
+    it('SyncTwo case-only difference never copies the dest name back as a second file', () => {
+      const source = buildTree([makeFileInfo('Foo.txt', 5, 1000)]);
+      const dest = buildTree([makeFileInfo('foo.txt', 5, 1000)]);
+      const plan = winCalc.calculate(source, dest, JobType.SyncTwo, ConflictStrategy.NewerWins);
+      expect(plan.toCopy.filter((a) => a.direction === 'reverse')).toEqual([]);
+      expect(plan.toDelete).toEqual([]);
+    });
+
+    it('keeps case-sensitive behaviour on linux', () => {
+      const linuxCalc = new DiffCalculator({ platform: 'linux' });
+      const source = buildTree([makeFileInfo('Foo.txt', 5, 1000)]);
+      const dest = buildTree([makeFileInfo('foo.txt', 5, 1000)]);
+      const plan = linuxCalc.calculate(
+        source,
+        dest,
+        JobType.SyncOne,
+        ConflictStrategy.SourceWins,
+        true,
+      );
+      expect(plan.toCopy.map((a) => a.destPath)).toEqual(['Foo.txt']);
+      expect(plan.toDelete.map((a) => a.destPath)).toEqual(['foo.txt']);
     });
   });
 });

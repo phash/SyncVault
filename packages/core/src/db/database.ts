@@ -181,8 +181,59 @@ const V9_MIGRATIONS: string[] = [
      ON backup_artifacts(path)`,
 ];
 
+/**
+ * V10 (CORE-18): the `drive-connect` trigger was accepted by the schema but
+ * never wired to anything — a job the user believed ran on USB plug-in never
+ * ran. The trigger type is removed; strip it from stored jobs and workflows
+ * so the next save of such a job does not 400 on a trigger the user cannot
+ * see. Done in JS rather than json_each SQL so a malformed row is skipped
+ * instead of aborting the whole migration.
+ */
+function stripRemovedTriggers(db: Database.Database, table: string, column: string): void {
+  const rows = db.prepare(`SELECT id, ${column} AS triggers FROM ${table}`).all() as Array<{
+    id: string;
+    triggers: string;
+  }>;
+  const update = db.prepare(`UPDATE ${table} SET ${column} = ? WHERE id = ?`);
+  for (const row of rows) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.triggers);
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(parsed)) continue;
+    const kept = parsed.filter(
+      (t: unknown) =>
+        !(typeof t === 'object' && t !== null && 'type' in t && t.type === 'drive-connect'),
+    );
+    if (kept.length !== parsed.length) update.run(JSON.stringify(kept), row.id);
+  }
+}
+
 function runMigrations(db: Database.Database): void {
+  // CORE-8: V3–V5 rebuild tables via DROP TABLE + RENAME. With foreign keys
+  // enforced, `DROP TABLE runs` is an implicit `DELETE FROM runs` that fires
+  // ON DELETE CASCADE into logs and undo_items — upgrading a v3 install wiped
+  // every run log and undo record. This is the procedure from SQLite's own
+  // "making other kinds of table schema changes" docs: FKs off OUTSIDE the
+  // transaction (the pragma is a no-op inside one), rebuild, verify with
+  // foreign_key_check before commit, then FKs back on.
+  const fkWasOn = (db.pragma('foreign_keys', { simple: true }) as number) === 1;
+  db.pragma('foreign_keys = OFF');
+  try {
+    migrateInTransaction(db);
+  } finally {
+    if (fkWasOn) db.pragma('foreign_keys = ON');
+  }
+}
+
+function migrateInTransaction(db: Database.Database): void {
   db.transaction(() => {
+    // Violations that predate this upgrade (hand-edited DB, an old bug) must
+    // not brick startup — only a rebuild that ADDS violations rolls back.
+    const violationsBefore = (db.pragma('foreign_key_check') as unknown[]).length;
+
     // Create schema_version tracking table
     db.exec(`CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)`);
 
@@ -270,6 +321,22 @@ function runMigrations(db: Database.Database): void {
         db.exec(sql);
       }
       db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(9);
+    }
+
+    // Version 10: drop the never-implemented drive-connect trigger (CORE-18)
+    if (currentVersion < 10) {
+      stripRemovedTriggers(db, 'jobs', 'triggers');
+      stripRemovedTriggers(db, 'workflows', 'triggers_json');
+      db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(10);
+    }
+
+    // A rebuild that left a dangling reference must roll back, not commit a
+    // database whose cascades no longer line up.
+    const violationsAfter = (db.pragma('foreign_key_check') as unknown[]).length;
+    if (violationsAfter > violationsBefore) {
+      throw new Error(
+        `Schema migration added ${violationsAfter - violationsBefore} foreign key violation(s); rolled back`,
+      );
     }
   })();
 }

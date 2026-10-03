@@ -438,7 +438,9 @@ describe('JobScheduler', () => {
     });
   });
 
-  it('should emit job:trigger immediately for system-start when added via addJob', () => {
+  // CORE-17: addJob runs on every job save (create AND edit). Firing the
+  // system-start trigger there ran the job each time the user pressed Save.
+  it('does NOT fire a system-start trigger when a job is added or re-saved', () => {
     const triggerHandler = vi.fn();
     scheduler.on('job:trigger', triggerHandler);
 
@@ -449,11 +451,36 @@ describe('JobScheduler', () => {
       triggers: [systemStartTrigger()],
     });
     scheduler.addJob(job);
+    scheduler.removeJob(job.id);
+    scheduler.addJob(job);
 
-    expect(triggerHandler).toHaveBeenCalledWith({
-      jobId: 'added-startup',
-      triggerType: 'system-start',
-    });
+    expect(triggerHandler).not.toHaveBeenCalled();
+  });
+
+  it('fires system-start once per start(), not once per scheduleJob', () => {
+    const triggerHandler = vi.fn();
+    scheduler.on('job:trigger', triggerHandler);
+
+    scheduler.start([makeJob({ id: 'boot', triggers: [systemStartTrigger()] })]);
+
+    expect(triggerHandler).toHaveBeenCalledTimes(1);
+  });
+
+  // CORE-18: drive-connect was accepted by the schema but never wired to
+  // anything. A stored trigger from an older version must not throw.
+  it('ignores a legacy drive-connect trigger loaded from an old database', () => {
+    const triggerHandler = vi.fn();
+    const errorHandler = vi.fn();
+    scheduler.on('job:trigger', triggerHandler);
+    scheduler.on('job:error', errorHandler);
+    const legacy: unknown = { type: 'drive-connect' };
+    const job = makeJob({ id: 'legacy' });
+    Object.assign(job, { triggers: [legacy] });
+
+    scheduler.start([job]);
+
+    expect(triggerHandler).not.toHaveBeenCalled();
+    expect(errorHandler).not.toHaveBeenCalled();
   });
 
   // ── Disabled jobs ────────────────────────────────────────────────────────

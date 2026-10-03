@@ -17,6 +17,7 @@ const mockFtpClient = {
   remove: vi.fn(),
   ensureDir: vi.fn(),
   cd: vi.fn(),
+  rename: vi.fn(),
 };
 
 vi.mock('basic-ftp', () => {
@@ -29,6 +30,7 @@ vi.mock('basic-ftp', () => {
     remove = mockFtpClient.remove;
     ensureDir = mockFtpClient.ensureDir;
     cd = mockFtpClient.cd;
+    rename = mockFtpClient.rename;
   }
   return { Client: MockFtpClient };
 });
@@ -190,6 +192,32 @@ describe('FtpAdapter', () => {
       expect(mockFtpClient.cd).not.toHaveBeenCalled();
     });
 
+    // CORE-29: a dropped upload used to leave a truncated file under the
+    // real name. Upload to a temp name, then rename over the target.
+    it('uploads to a temp name and renames it over the target', async () => {
+      mockFtpClient.uploadFrom.mockResolvedValueOnce(undefined);
+      mockFtpClient.rename.mockResolvedValueOnce(undefined);
+
+      await adapter.write('/file.txt', Buffer.from('data'));
+
+      const uploadedTo = mockFtpClient.uploadFrom.mock.calls[0]?.[1] as string;
+      expect(uploadedTo).not.toBe('/file.txt');
+      expect(uploadedTo.startsWith('/file.txt.svtmp-')).toBe(true);
+      expect(mockFtpClient.rename).toHaveBeenCalledWith(uploadedTo, '/file.txt');
+    });
+
+    it('removes the temp file and rethrows when the upload fails', async () => {
+      mockFtpClient.uploadFrom.mockRejectedValueOnce(new Error('connection lost'));
+      mockFtpClient.remove.mockResolvedValueOnce(undefined);
+
+      await expect(adapter.write('/file.txt', Buffer.from('data'))).rejects.toThrow(
+        'connection lost',
+      );
+      expect(mockFtpClient.rename).not.toHaveBeenCalled();
+      const removed = mockFtpClient.remove.mock.calls[0]?.[0] as string;
+      expect(removed.startsWith('/file.txt.svtmp-')).toBe(true);
+    });
+
     it('should skip ensureDir when dir is "."', async () => {
       mockFtpClient.uploadFrom.mockResolvedValueOnce(undefined);
 
@@ -242,11 +270,24 @@ describe('FtpAdapter', () => {
       expect(result).toBeNull();
     });
 
-    it('should return null when list() throws', async () => {
-      mockFtpClient.list.mockRejectedValueOnce(new Error('Directory not found'));
+    it('should return null when the parent directory does not exist (FTP 550)', async () => {
+      mockFtpClient.list.mockRejectedValueOnce(
+        Object.assign(new Error('550 Directory not found'), { code: 550 }),
+      );
 
       const result = await adapter.stat('/nonexistent/file.txt');
       expect(result).toBeNull();
+    });
+
+    // CORE-29: a dropped connection is not "the file does not exist". Mapping
+    // every error to null let a caller conclude a remote file was gone.
+    it('rethrows a connection error instead of reporting "not found"', async () => {
+      mockFtpClient.list.mockRejectedValueOnce(
+        Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
+      );
+
+      await expect(adapter.stat('/dir/file.txt')).rejects.toThrow('ECONNRESET');
+      await expect(adapter.exists('/dir/file.txt')).rejects.toBeDefined();
     });
 
     it('should return mtime=0 when modifiedAt is null', async () => {

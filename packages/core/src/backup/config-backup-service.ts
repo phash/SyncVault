@@ -20,6 +20,7 @@ import type { StructuredLogger } from '../logging/structured-logger.js';
 import { ConfigBackupError } from '../models/errors.js';
 
 const DB_FILE_NAME = 'syncvault.db';
+const SIDECARS = ['-wal', '-shm'] as const;
 export const KEYRING_NOTE =
   'OS-keyring secrets (e.g. AI API keys via keytar) are NOT part of this backup.';
 
@@ -49,6 +50,32 @@ export interface BackupEntry {
 export interface RestoreResult {
   restoredFrom: string;
   preRestoreBackup: string | null;
+}
+
+/**
+ * Shape of a folder name `createBackup` generates:
+ * `<reason>-<appVersion>-YYYYMMDD-HHMMSS`, both prefixes already reduced to
+ * `[\w.-]`.
+ */
+const GENERATED_NAME = /^[\w.-]+-\d{8}-\d{6}$/;
+
+/**
+ * SEC-13: true only for a folder this service created — generated name AND a
+ * manifest carrying our own fields. The backup folder is user-chosen, so a
+ * file called `syncvault.db` proves nothing: before v0.10 pruneBackups
+ * recursively deleted any subfolder that contained one.
+ */
+function isOwnBackup(entry: BackupEntry): boolean {
+  const m = entry.manifest;
+  return (
+    GENERATED_NAME.test(path.basename(entry.backupDir)) &&
+    m !== null &&
+    m.dbFileName === DB_FILE_NAME &&
+    m.keyringNote === KEYRING_NOTE &&
+    typeof m.sha256 === 'string' &&
+    /^[0-9a-f]{64}$/.test(m.sha256) &&
+    typeof m.createdAt === 'string'
+  );
 }
 
 /** Filesystem-safe timestamp `YYYYMMDD-HHMMSS`. */
@@ -195,23 +222,18 @@ export class ConfigBackupService {
         probe.close();
       }
 
-      // Move the current DB (+ WAL/SHM) aside.
+      // Move the current DB (+ WAL/SHM) aside. CORE-25: the WAL holds
+      // committed transactions not yet checkpointed into the main file, so it
+      // is NEVER deleted. A sidecar that cannot be moved aborts the restore
+      // (the catch below puts everything back) — leaving it beside the new
+      // DB would make SQLite replay it onto the restored file.
       if (fssync.existsSync(dbPath)) {
         preRestore = `${dbPath}.pre-restore-${stamp()}`;
         await fsp.rename(dbPath, preRestore);
-        for (const ext of ['-wal', '-shm']) {
+        for (const ext of SIDECARS) {
           const side = `${dbPath}${ext}`;
           if (fssync.existsSync(side)) {
-            try {
-              await fsp.rename(side, `${preRestore}${ext}`);
-            } catch {
-              // Must NOT leave a stale WAL/SHM beside the new DB — SQLite would
-              // replay it onto the restored file and corrupt it. Delete instead.
-              await fsp.unlink(side).catch(() => undefined);
-              logger.warn('restoreBackup: WAL/SHM rename failed; deleted to prevent stale replay', {
-                side,
-              });
-            }
+            await fsp.rename(side, `${preRestore}${ext}`);
           }
         }
       }
@@ -224,17 +246,58 @@ export class ConfigBackupService {
     } catch (err) {
       // Roll back so dbPath is never left absent/partial after a failed restore.
       if (preRestore && fssync.existsSync(preRestore)) {
-        await fsp.rm(dbPath, { force: true }).catch(() => undefined);
-        await fsp.rename(preRestore, dbPath).catch(() => undefined);
+        await ConfigBackupService.rollBackRestore(dbPath, preRestore, logger);
       }
       if (err instanceof ConfigBackupError) throw err;
       throw new ConfigBackupError('restore', err instanceof Error ? err.message : String(err));
     }
   }
 
-  /** Keep the newest `keep` backups under `dir`; delete the rest. Returns removed dirs. */
+  /**
+   * Put the moved-aside DB and its sidecars back. Each step is attempted even
+   * if an earlier one failed, and a failure is logged with where the file
+   * now is — a rollback that fails silently leaves the user's configuration
+   * in a file nobody knows about.
+   */
+  private static async rollBackRestore(
+    dbPath: string,
+    preRestore: string,
+    logger: StructuredLogger,
+  ): Promise<void> {
+    // Remove only what the restore may have written (the copied snapshot and
+    // any sidecar SQLite created beside it) — never a moved-aside original.
+    await fsp.rm(dbPath, { force: true }).catch(() => undefined);
+    for (const [from, to] of [
+      [preRestore, dbPath],
+      ...SIDECARS.map((ext) => [`${preRestore}${ext}`, `${dbPath}${ext}`] as const),
+    ] as const) {
+      if (!fssync.existsSync(from)) continue;
+      try {
+        await fsp.rename(from, to);
+      } catch (rollbackErr) {
+        logger.error('restoreBackup: rollback failed — original kept at the moved-aside path', {
+          movedAsidePath: from,
+          intendedPath: to,
+          error: rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr),
+        });
+      }
+    }
+  }
+
+  /**
+   * Keep the newest `keep` backups under `dir`; delete the rest. Returns
+   * removed dirs. Only folders `isOwnBackup` recognises are counted or
+   * deleted (SEC-13) — anything else in the folder is a stranger's.
+   */
   pruneBackups(dir: string, keep: number): string[] {
-    const all = this.listBackups(dir);
+    const all = this.listBackups(dir).filter((e) => {
+      // A symlinked "backup" folder points somewhere we never wrote.
+      try {
+        return !fssync.lstatSync(e.backupDir).isSymbolicLink() && isOwnBackup(e);
+      } catch {
+        return false;
+      }
+    });
     const toRemove = all.slice(Math.max(0, keep));
     for (const e of toRemove) {
       try {

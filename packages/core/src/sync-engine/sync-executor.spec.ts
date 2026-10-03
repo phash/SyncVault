@@ -1,5 +1,17 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, rm, mkdir, writeFile, readFile, access } from 'node:fs/promises';
+import {
+  mkdtemp,
+  rm,
+  mkdir,
+  writeFile,
+  readFile,
+  access,
+  readdir,
+  stat,
+  utimes,
+  symlink,
+  lstat,
+} from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { SyncPlan, SyncAction, FileInfo, SyncProgress } from '../models/types.js';
@@ -760,6 +772,16 @@ describe('SyncExecutor', () => {
       expect(result.remainingPlan).toBeDefined();
       const remaining = result.remainingPlan!.toCopy.length;
       expect(remaining + result.filesCopied).toBe(10);
+
+      // TST-25: the counters must match the disk. Every reported copy is a
+      // real file, every file still in the remaining plan is absent, and no
+      // staging file survives the cancel.
+      const onDisk = await readdir(destDir);
+      expect(onDisk.filter((n) => n.includes('.svtmp-'))).toEqual([]);
+      expect(onDisk).toHaveLength(result.filesCopied);
+      for (const action of result.remainingPlan!.toCopy) {
+        expect(await fileExists(join(destDir, action.fileInfo.relativePath))).toBe(false);
+      }
     });
 
     it('stops the delete loop when the signal is aborted', async () => {
@@ -800,6 +822,13 @@ describe('SyncExecutor', () => {
       expect(result.filesDeleted).toBeGreaterThanOrEqual(2);
       expect(result.filesDeleted).toBeLessThan(5);
       expect(result.cancelled).toBe(true);
+
+      // TST-25: what was not deleted is still on disk.
+      const left = await readdir(destDir);
+      expect(left).toHaveLength(5 - result.filesDeleted);
+      for (const action of result.remainingPlan!.toDelete) {
+        expect(await fileExists(join(destDir, action.fileInfo.relativePath))).toBe(true);
+      }
     });
 
     it('does not set cancelled when the signal is never aborted (control)', async () => {
@@ -1165,6 +1194,425 @@ describe('SyncExecutor', () => {
       expect(result.filesCopied).toBeLessThan(n);
       const remaining = result.remainingPlan?.toCopy.length ?? 0;
       expect(remaining + result.filesCopied).toBe(n);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // CORE-4 — undo trash on another volume (EXDEV)
+  // ---------------------------------------------------------------------------
+  describe('CORE-4 — EXDEV fallback when the undo trash is on another volume', () => {
+    /** rename that refuses any move INTO the undo dir like a cross-volume move. */
+    function exdevIntoUndo(): (from: string, to: string) => Promise<void> {
+      return async (from, to) => {
+        if (to.startsWith(undoDir)) {
+          throw Object.assign(new Error('EXDEV: cross-device link not permitted'), {
+            code: 'EXDEV',
+          });
+        }
+        const { rename } = await import('node:fs/promises');
+        return rename(from, to);
+      };
+    }
+
+    it('overwrite still succeeds and the original lands in the trash', async () => {
+      await createSourceFile('doc.txt', 'NEW');
+      await createDestFile('doc.txt', 'OLD-ORIGINAL');
+      const events: Array<{ backupPath: string; action: string }> = [];
+      const exec = new SyncExecutor({ undoDir, fsOps: { rename: exdevIntoUndo() } });
+      exec.on('undo-backup-created', (e: { backupPath: string; action: string }) => events.push(e));
+
+      const result = await exec.execute(
+        { ...emptyPlan(), toCopy: [makeCopyAction('doc.txt', 3)] as SyncPlan['toCopy'] },
+        sourceDir,
+        destDir,
+        'run-exdev',
+      );
+
+      expect(result.errors).toEqual([]);
+      expect(await readFile(join(destDir, 'doc.txt'), 'utf-8')).toBe('NEW');
+      expect(events).toHaveLength(1);
+      expect(await readFile(events[0]!.backupPath, 'utf-8')).toBe('OLD-ORIGINAL');
+    });
+
+    it('delete still succeeds via copy+unlink and is restorable', async () => {
+      await createDestFile('gone.txt', 'KEEP-ME-IN-TRASH');
+      const events: Array<{ backupPath: string; action: string }> = [];
+      const exec = new SyncExecutor({ undoDir, fsOps: { rename: exdevIntoUndo() } });
+      exec.on('undo-backup-created', (e: { backupPath: string; action: string }) => events.push(e));
+
+      const result = await exec.execute(
+        { ...emptyPlan(), toDelete: [makeDeleteAction('gone.txt', 16)] as SyncPlan['toDelete'] },
+        sourceDir,
+        destDir,
+        'run-exdev-del',
+      );
+
+      expect(result.errors).toEqual([]);
+      expect(await fileExists(join(destDir, 'gone.txt'))).toBe(false);
+      expect(events[0]?.action).toBe('delete');
+      expect(await readFile(events[0]!.backupPath, 'utf-8')).toBe('KEEP-ME-IN-TRASH');
+    });
+
+    it('never loses the original when the cross-volume copy comes up short', async () => {
+      await createDestFile('gone.txt', 'PRECIOUS');
+      const { copyFile: realCopy } = await import('node:fs/promises');
+      const exec = new SyncExecutor({
+        undoDir,
+        fsOps: {
+          rename: exdevIntoUndo(),
+          copyNoFollow: async (from: string, to: string) => {
+            await realCopy(from, to);
+            await writeFile(to, 'PRE'); // truncated cross-volume copy
+          },
+        },
+      });
+
+      const result = await exec.execute(
+        { ...emptyPlan(), toDelete: [makeDeleteAction('gone.txt', 8)] as SyncPlan['toDelete'] },
+        sourceDir,
+        destDir,
+        'run-exdev-short',
+      );
+
+      expect(result.errors).toHaveLength(1);
+      expect(await readFile(join(destDir, 'gone.txt'), 'utf-8')).toBe('PRECIOUS');
+    });
+  });
+
+  describe('CORE-4 — real cross-device undo trash (skips without a second device)', () => {
+    it('overwrites with the undo trash on another filesystem', async () => {
+      const candidates = ['/dev/shm', join(process.cwd(), '..')];
+      const here = (await stat(tempDir)).dev;
+      let otherRoot: string | undefined;
+      for (const c of candidates) {
+        try {
+          if ((await stat(c)).dev !== here) {
+            otherRoot = c;
+            break;
+          }
+        } catch {
+          // candidate not present on this host
+        }
+      }
+      if (!otherRoot) return;
+      const crossUndo = await mkdtemp(join(otherRoot, 'syncvault-xdev-undo-'));
+      try {
+        await createSourceFile('x.txt', 'NEW');
+        await createDestFile('x.txt', 'OLD');
+        const exec = new SyncExecutor({ undoDir: crossUndo });
+        const backups: string[] = [];
+        exec.on('undo-backup-created', (e: { backupPath: string }) => backups.push(e.backupPath));
+        const result = await exec.execute(
+          { ...emptyPlan(), toCopy: [makeCopyAction('x.txt', 3)] as SyncPlan['toCopy'] },
+          sourceDir,
+          destDir,
+          'run-xdev',
+        );
+        expect(result.errors).toEqual([]);
+        expect(await readFile(join(destDir, 'x.txt'), 'utf-8')).toBe('NEW');
+        expect(await readFile(backups[0]!, 'utf-8')).toBe('OLD');
+      } finally {
+        await rm(crossUndo, { recursive: true, force: true });
+      }
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // TST-12 — a failed commit whose rollback also fails must be loud + restorable
+  // ---------------------------------------------------------------------------
+  describe('TST-12 — rollback failure after the original went to the trash', () => {
+    it('reports where the original is and still emits an undo row', async () => {
+      await createSourceFile('a.txt', 'NEW');
+      await createDestFile('a.txt', 'ORIGINAL');
+      const { rename: realRename } = await import('node:fs/promises');
+      const exec = new SyncExecutor({
+        undoDir,
+        fsOps: {
+          rename: async (from: string, to: string) => {
+            // backup move works; committing the temp fails; restoring fails.
+            if (from.includes('.svtmp-'))
+              throw Object.assign(new Error('EPERM: commit'), { code: 'EPERM' });
+            if (from.startsWith(undoDir))
+              throw Object.assign(new Error('EPERM: restore'), { code: 'EPERM' });
+            return realRename(from, to);
+          },
+        },
+      });
+      const events: Array<{ backupPath: string; action: string; originalPath: string }> = [];
+      exec.on(
+        'undo-backup-created',
+        (e: { backupPath: string; action: string; originalPath: string }) => events.push(e),
+      );
+
+      const result = await exec.execute(
+        { ...emptyPlan(), toCopy: [makeCopyAction('a.txt', 3)] as SyncPlan['toCopy'] },
+        sourceDir,
+        destDir,
+        'run-tst12',
+      );
+
+      expect(result.errors).toHaveLength(1);
+      const backupPath = join(undoDir, 'run-tst12', 'a.txt');
+      expect(result.errors[0]!.error).toContain(backupPath);
+      expect(await readFile(backupPath, 'utf-8')).toBe('ORIGINAL');
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ backupPath, originalPath: join(destDir, 'a.txt') });
+      expect((await readdir(destDir)).filter((n) => n.includes('.svtmp-'))).toEqual([]);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // TST-26 — verify the staged bytes BEFORE they replace the destination
+  // ---------------------------------------------------------------------------
+  describe('TST-26 — verification happens before the destination is replaced', () => {
+    it('a short staged copy leaves the existing destination untouched and no undo row', async () => {
+      await createSourceFile('a.txt', 'hello'); // 5 bytes
+      await createDestFile('a.txt', 'previous good version');
+      const events: unknown[] = [];
+      const exec = new SyncExecutor({ undoDir, verifyAfterWrite: true });
+      exec.on('undo-backup-created', (e) => events.push(e));
+
+      const result = await exec.execute(
+        { ...emptyPlan(), toCopy: [makeCopyAction('a.txt', 999)] as SyncPlan['toCopy'] },
+        sourceDir,
+        destDir,
+        'run-tst26',
+      );
+
+      expect(result.errors).toHaveLength(1);
+      expect(await readFile(join(destDir, 'a.txt'), 'utf-8')).toBe('previous good version');
+      expect(events).toEqual([]);
+      expect((await readdir(destDir)).filter((n) => n.includes('.svtmp-'))).toEqual([]);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // CORE-15 — preserve the source mtime so the next run does not recopy
+  // ---------------------------------------------------------------------------
+  describe('CORE-15 — mtime is preserved on copy', () => {
+    it('destination mtime equals the source mtime', async () => {
+      await createSourceFile('old.txt', 'abc');
+      const past = new Date('2020-01-02T03:04:05Z');
+      await utimes(join(sourceDir, 'old.txt'), past, past);
+
+      await new SyncExecutor().execute(
+        { ...emptyPlan(), toCopy: [makeCopyAction('old.txt', 3)] as SyncPlan['toCopy'] },
+        sourceDir,
+        destDir,
+        'run-mtime',
+      );
+
+      const d = await stat(join(destDir, 'old.txt'));
+      expect(Math.abs(d.mtimeMs - past.getTime())).toBeLessThan(1000);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // TST-9 — manual-strategy conflicts are listed, not folded into "skipped"
+  // ---------------------------------------------------------------------------
+  describe('TST-9 — conflicts are exposed explicitly', () => {
+    it('returns the relative paths of every unresolved conflict', async () => {
+      const info = makeFileInfo('both.txt', 1);
+      const plan: SyncPlan = {
+        ...emptyPlan(),
+        conflicts: [
+          {
+            type: 'conflict',
+            sourcePath: 'both.txt',
+            destPath: 'both.txt',
+            fileInfo: info,
+            conflictInfo: { sourceInfo: info, destInfo: makeFileInfo('both.txt', 2) },
+          },
+        ],
+      };
+      const result = await new SyncExecutor().execute(plan, sourceDir, destDir, 'run-conf');
+      expect(result.conflicts).toEqual(['both.txt']);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // CORE-3 — undo backups must not collide case-insensitively
+  // ---------------------------------------------------------------------------
+  describe('CORE-3 — undo backup paths never overwrite each other', () => {
+    it('two names that fold to one on win32 get distinct backup paths', async () => {
+      await createDestFile('dir/Foo.txt', 'upper');
+      await createDestFile('dir/foo.txt', 'lower');
+      const exec = new SyncExecutor({ undoDir, platform: 'win32' });
+      const backups: string[] = [];
+      exec.on('undo-backup-created', (e: { backupPath: string }) => backups.push(e.backupPath));
+
+      await exec.execute(
+        {
+          ...emptyPlan(),
+          toDelete: [
+            makeDeleteAction('dir/Foo.txt', 5),
+            makeDeleteAction('dir/foo.txt', 5),
+          ] as SyncPlan['toDelete'],
+        },
+        sourceDir,
+        destDir,
+        'run-fold',
+      );
+
+      expect(backups).toHaveLength(2);
+      expect(backups[0]!.toLowerCase()).not.toBe(backups[1]!.toLowerCase());
+      const contents = await Promise.all(backups.map((b) => readFile(b, 'utf-8')));
+      expect(contents.sort()).toEqual(['lower', 'upper']);
+    });
+
+    it('a second backup of the same path in the same run does not replace the first', async () => {
+      await createDestFile('x.txt', 'first');
+      const exec = new SyncExecutor({ undoDir });
+      const backups: string[] = [];
+      exec.on('undo-backup-created', (e: { backupPath: string }) => backups.push(e.backupPath));
+      await exec.execute(
+        { ...emptyPlan(), toDelete: [makeDeleteAction('x.txt', 5)] as SyncPlan['toDelete'] },
+        sourceDir,
+        destDir,
+        'run-same',
+      );
+      await createDestFile('x.txt', 'second');
+      await exec.execute(
+        { ...emptyPlan(), toDelete: [makeDeleteAction('x.txt', 6)] as SyncPlan['toDelete'] },
+        sourceDir,
+        destDir,
+        'run-same',
+      );
+      expect(backups).toHaveLength(2);
+      expect(backups[0]).not.toBe(backups[1]);
+      expect(await readFile(backups[0]!, 'utf-8')).toBe('first');
+      expect(await readFile(backups[1]!, 'utf-8')).toBe('second');
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // CORE-16 — never write through a link that leads out of the write root
+  // ---------------------------------------------------------------------------
+  describe('CORE-16 — links in the write root are refused', () => {
+    const posixOnly = process.platform === 'win32';
+    let outside: string;
+
+    beforeEach(async () => {
+      outside = join(tempDir, 'outside');
+      await mkdir(outside, { recursive: true });
+      await writeFile(join(outside, 'target.txt'), 'OUTSIDE-UNTOUCHED');
+    });
+
+    for (const withRoots of [false, true]) {
+      const label = withRoots ? 'with allowedRoots' : 'without allowedRoots';
+
+      it(`refuses a symlink planted at the destination leaf (${label})`, async () => {
+        if (posixOnly) return;
+        await createSourceFile('a.txt', 'NEW');
+        await symlink(join(outside, 'target.txt'), join(destDir, 'a.txt'));
+        const exec = new SyncExecutor({
+          undoDir,
+          allowedRoots: withRoots ? [tempDir] : undefined,
+        });
+
+        const result = await exec.execute(
+          { ...emptyPlan(), toCopy: [makeCopyAction('a.txt', 3)] as SyncPlan['toCopy'] },
+          sourceDir,
+          destDir,
+          'run-leaf-link',
+        );
+
+        expect(result.errors).toHaveLength(1);
+        expect(result.filesCopied).toBe(0);
+        expect(await readFile(join(outside, 'target.txt'), 'utf-8')).toBe('OUTSIDE-UNTOUCHED');
+        expect((await lstat(join(destDir, 'a.txt'))).isSymbolicLink()).toBe(true);
+      });
+
+      it(`refuses a symlinked subfolder that points outside the destination (${label})`, async () => {
+        if (posixOnly) return;
+        await createSourceFile('sub/x.txt', 'NEW');
+        await symlink(outside, join(destDir, 'sub'));
+        const exec = new SyncExecutor({ allowedRoots: withRoots ? [tempDir] : undefined });
+
+        const result = await exec.execute(
+          { ...emptyPlan(), toCopy: [makeCopyAction('sub/x.txt', 3)] as SyncPlan['toCopy'] },
+          sourceDir,
+          destDir,
+          'run-dir-link',
+        );
+
+        expect(result.errors).toHaveLength(1);
+        expect(await fileExists(join(outside, 'x.txt'))).toBe(false);
+        expect(await readdir(outside)).toEqual(['target.txt']);
+      });
+    }
+
+    it('refuses a reverse copy through a symlink at the SOURCE leaf', async () => {
+      if (posixOnly) return;
+      await createDestFile('r.txt', 'FROM-DEST');
+      await symlink(join(outside, 'target.txt'), join(sourceDir, 'r.txt'));
+      const plan: SyncPlan = {
+        ...emptyPlan(),
+        toCopy: [
+          {
+            type: 'copy',
+            sourcePath: 'r.txt',
+            destPath: 'r.txt',
+            fileInfo: makeFileInfo('r.txt', 9),
+            direction: 'reverse',
+          },
+        ],
+      };
+
+      const result = await new SyncExecutor({ undoDir }).execute(
+        plan,
+        sourceDir,
+        destDir,
+        'run-rev-link',
+      );
+
+      expect(result.errors).toHaveLength(1);
+      expect(await readFile(join(outside, 'target.txt'), 'utf-8')).toBe('OUTSIDE-UNTOUCHED');
+    });
+
+    it('refuses to delete through a symlinked subfolder', async () => {
+      if (posixOnly) return;
+      await symlink(outside, join(destDir, 'sub'));
+      const result = await new SyncExecutor({ undoDir }).execute(
+        {
+          ...emptyPlan(),
+          toDelete: [makeDeleteAction('sub/target.txt', 17)] as SyncPlan['toDelete'],
+        },
+        sourceDir,
+        destDir,
+        'run-del-link',
+      );
+      expect(result.errors).toHaveLength(1);
+      expect(await readFile(join(outside, 'target.txt'), 'utf-8')).toBe('OUTSIDE-UNTOUCHED');
+    });
+
+    it('cross-volume trash move never copies through a symlinked file (security review)', async () => {
+      if (posixOnly) return;
+      await symlink(join(outside, 'target.txt'), join(destDir, 'link.txt'));
+      const { rename: realRename } = await import('node:fs/promises');
+      const exec = new SyncExecutor({
+        undoDir,
+        fsOps: {
+          rename: async (from: string, to: string) => {
+            if (to.startsWith(undoDir)) {
+              throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' });
+            }
+            return realRename(from, to);
+          },
+        },
+      });
+
+      const result = await exec.execute(
+        { ...emptyPlan(), toDelete: [makeDeleteAction('link.txt', 17)] as SyncPlan['toDelete'] },
+        sourceDir,
+        destDir,
+        'run-xdev-link',
+      );
+
+      expect(result.errors).toHaveLength(1);
+      expect(await readFile(join(outside, 'target.txt'), 'utf-8')).toBe('OUTSIDE-UNTOUCHED');
+      // Nothing of the link target was copied into the trash.
+      expect(await fileExists(join(undoDir, 'run-xdev-link'))).toBe(false);
     });
   });
 });

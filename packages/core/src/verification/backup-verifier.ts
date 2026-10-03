@@ -6,9 +6,16 @@
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
-import { join, relative } from 'node:path';
+import { stat } from 'node:fs/promises';
+import { join } from 'node:path';
 import { VerificationError } from './verification-error.js';
+import {
+  FileScanner,
+  getScanIssues,
+  type ScanOptions,
+  type ScannedFileTree,
+} from '../sync-engine/file-scanner.js';
+import { JobType } from '../models/types.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -32,6 +39,26 @@ export interface VerificationReport {
   errors: number;
   duration: number;
   files: FileVerificationResult[];
+  /** CORE-24: true when the run was aborted before every file was checked. */
+  cancelled?: boolean;
+}
+
+/**
+ * CORE-24: what the verification must look at — the same file set the job
+ * syncs. Without the job's filters every excluded file was reported "missing"
+ * (noise that trains users to ignore the report), and SyncTwo destination-only
+ * files were never checked at all.
+ */
+export interface VerifyRunOptions {
+  /** The job's filters, applied exactly as the sync scanner applies them. */
+  filters?: Pick<
+    ScanOptions,
+    'includePatterns' | 'excludePatterns' | 'minSize' | 'maxSize' | 'includeHidden'
+  >;
+  /** For `SyncTwo`, destination-only files are checked too. */
+  jobType?: JobType;
+  /** Stops at the next file boundary; the report comes back `cancelled`. */
+  signal?: AbortSignal;
 }
 
 export interface VerificationProgress {
@@ -64,15 +91,29 @@ export class BackupVerifier extends EventEmitter<BackupVerifierEvents> {
     runId: string,
     sourceRoot: string,
     destRoot: string,
+    options: VerifyRunOptions = {},
   ): Promise<VerificationReport> {
     const startedAt = Date.now();
+    // Without job filters keep the historical "every file, hidden included".
+    const scanOptions: ScanOptions = options.filters ?? { includeHidden: true };
+    const scanner = new FileScanner();
 
-    // Collect all relative file paths from the source tree
-    const relativePaths = await this.collectFiles(sourceRoot, sourceRoot);
+    const sourceTree = await this.scanTree(scanner, sourceRoot, scanOptions);
+    const unreadable = getScanIssues(sourceTree).scanErrors;
+    const relativePaths = [...sourceTree.keys()].sort();
+
+    // SyncTwo: the destination is a source too — a file that exists only
+    // there has not been synced back.
+    let destOnly: string[] = [];
+    if (options.jobType === JobType.SyncTwo) {
+      const destTree = await this.scanTree(scanner, destRoot, scanOptions);
+      destOnly = [...destTree.keys()].filter((p) => !sourceTree.has(p)).sort();
+      unreadable.push(...getScanIssues(destTree).scanErrors);
+    }
 
     const report: VerificationReport = {
       runId,
-      totalFiles: relativePaths.length,
+      totalFiles: relativePaths.length + destOnly.length,
       verified: 0,
       mismatched: 0,
       missing: 0,
@@ -81,7 +122,20 @@ export class BackupVerifier extends EventEmitter<BackupVerifierEvents> {
       files: [],
     };
 
+    // A folder we could not read is not a pass: list it as an error entry.
+    for (const err of unreadable) {
+      const fileResult: FileVerificationResult = { path: err.relativePath, status: 'error' };
+      report.files.push(fileResult);
+      report.errors++;
+      this.emitError(err.path, err.message);
+    }
+
+    const total = report.totalFiles;
     for (let i = 0; i < relativePaths.length; i++) {
+      if (options.signal?.aborted) {
+        report.cancelled = true;
+        break;
+      }
       const relPath = relativePaths[i]!;
       const sourcePath = join(sourceRoot, relPath);
       const destPath = join(destRoot, relPath);
@@ -110,8 +164,26 @@ export class BackupVerifier extends EventEmitter<BackupVerifierEvents> {
       this.emit('progress', {
         runId,
         currentFile: relPath,
-        filesTotal: relativePaths.length,
+        filesTotal: total,
         filesProcessed: i + 1,
+      });
+    }
+
+    for (let i = 0; i < destOnly.length && !report.cancelled; i++) {
+      if (options.signal?.aborted) {
+        report.cancelled = true;
+        break;
+      }
+      const relPath = destOnly[i]!;
+      const fileResult: FileVerificationResult = { path: relPath, status: 'missing' };
+      report.files.push(fileResult);
+      report.missing++;
+      this.emit('file-verified', fileResult);
+      this.emit('progress', {
+        runId,
+        currentFile: relPath,
+        filesTotal: total,
+        filesProcessed: relativePaths.length + i + 1,
       });
     }
 
@@ -122,10 +194,7 @@ export class BackupVerifier extends EventEmitter<BackupVerifierEvents> {
   /**
    * Verify a single file by comparing SHA-256 hashes of source and dest.
    */
-  async verifyFile(
-    sourcePath: string,
-    destPath: string,
-  ): Promise<FileVerificationResult> {
+  async verifyFile(sourcePath: string, destPath: string): Promise<FileVerificationResult> {
     try {
       // Check if source exists
       const sourceExists = await this.fileExists(sourcePath);
@@ -168,7 +237,7 @@ export class BackupVerifier extends EventEmitter<BackupVerifierEvents> {
       };
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      this.emit('error', { path: sourcePath, error: message });
+      this.emitError(sourcePath, message);
       return {
         path: sourcePath,
         status: 'error',
@@ -181,30 +250,27 @@ export class BackupVerifier extends EventEmitter<BackupVerifierEvents> {
   // -------------------------------------------------------------------------
 
   /**
-   * Recursively collect all file paths relative to `root` starting from `dir`.
+   * Node's EventEmitter THROWS on an `'error'` event nobody listens to. The
+   * service route attaches no listener, so one unreadable file used to turn a
+   * verification into a 500 instead of an `error` entry in the report. The
+   * report already carries the failure; the event is a convenience.
    */
-  private async collectFiles(dir: string, root: string): Promise<string[]> {
-    const results: string[] = [];
+  private emitError(path: string, error: string): void {
+    if (this.listenerCount('error') > 0) this.emit('error', { path, error });
+  }
 
+  /** Scan one root with the job's filters; a missing root is a hard error. */
+  private async scanTree(
+    scanner: FileScanner,
+    root: string,
+    scanOptions: ScanOptions,
+  ): Promise<ScannedFileTree> {
     try {
-      const entries = await readdir(dir, { withFileTypes: true });
-
-      for (const entry of entries) {
-        const fullPath = join(dir, entry.name);
-
-        if (entry.isDirectory()) {
-          const subFiles = await this.collectFiles(fullPath, root);
-          results.push(...subFiles);
-        } else if (entry.isFile()) {
-          results.push(relative(root, fullPath));
-        }
-      }
+      return await scanner.scan(root, scanOptions);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       throw new VerificationError('collectFiles', message);
     }
-
-    return results;
   }
 
   /**

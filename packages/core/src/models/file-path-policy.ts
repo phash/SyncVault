@@ -15,6 +15,9 @@
 // ---------------------------------------------------------------------------
 
 import path from 'node:path';
+
+/** `path.win32` or `path.posix` — whichever the policy's host uses. */
+type PlatformPath = typeof path.posix;
 import fs from 'node:fs';
 import os from 'node:os';
 import { z } from 'zod';
@@ -57,80 +60,429 @@ export interface PathPolicyOptions {
   allowedRoots?: string[];
 }
 
+export interface WritePathPolicyOptions extends PathPolicyOptions {
+  /**
+   * When set, the canonical write target must lie inside the canonical form
+   * of this directory — the job's destination root. A symlinked subfolder
+   * inside the destination that points elsewhere (even somewhere allowed)
+   * is refused, because the sync plan was computed for `root`, not for the
+   * link target.
+   */
+  root?: string;
+}
+
+/**
+ * Everything the policy needs from the machine it runs on. Production code
+ * uses `nodePathPolicyHost()`; specs inject a fake so the Windows rules run
+ * with `path.win32` semantics on a Linux host (TST-3).
+ */
+export interface PathPolicyHost {
+  platform: NodeJS.Platform;
+  env: Readonly<Record<string, string | undefined>>;
+  homedir: () => string;
+  /** `fs.realpathSync.native` semantics: throws when the path is missing. */
+  realpath: (p: string) => string;
+  /** True only when `p` itself (not its target) is a symlink / junction. */
+  isSymbolicLink: (p: string) => boolean;
+}
+
+export interface PathPolicy {
+  resolveSafePath(input: string, options?: PathPolicyOptions): string;
+  resolveSafeWritePath(input: string, options?: WritePathPolicyOptions): string;
+  isPathWithinRoot(child: string, root: string): boolean;
+}
+
+/** The real process host. Read live on every call — env can change in tests. */
+export function nodePathPolicyHost(): PathPolicyHost {
+  return {
+    platform: process.platform,
+    env: process.env,
+    homedir: () => os.homedir(),
+    realpath: (p) => fs.realpathSync.native(p),
+    isSymbolicLink: (p): boolean => {
+      try {
+        return fs.lstatSync(p).isSymbolicLink();
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
 // ── Helpers ────────────────────────────────────────────────────────────────
 
 /**
- * Returns the list of OS-critical paths that are always denied regardless of
- * the configured allowlist. Paths are lowercased for case-insensitive matching
- * on Windows; POSIX entries are case-sensitive by filesystem convention but
- * we still lowercase them so the `isWithin` comparison is string-consistent
- * across the list.
+ * Relative paths under every user profile that are denied, not just under
+ * the profile of the process. The service runs as LocalSystem / a virtual
+ * account whose own USERPROFILE is `…\system32\config\systemprofile`, so a
+ * denylist built from the process's profile used to protect nobody (SEC-8).
+ */
+const WIN_PER_PROFILE_DENIED = [
+  '.ssh',
+  '.gnupg',
+  'AppData\\Roaming\\Microsoft\\Crypto',
+  'AppData\\Roaming\\Microsoft\\Protect',
+  // A file written here runs at the user's next logon.
+  'AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup',
+  // Packaged app data (productName) AND the dev-mode package-name dir —
+  // before v0.10 only the dev `@syncvault` one was denied.
+  'AppData\\Roaming\\SyncVault',
+  'AppData\\Roaming\\@syncvault',
+  // electron-updater's download cache: overwrite the staged installer and
+  // the next "install update" click runs attacker code.
+  'AppData\\Local\\syncvault-updater',
+];
+
+interface DeniedSet {
+  /** Absolute locations denied with everything below them. */
+  roots: string[];
+  /** Profiles root + per-profile relative suffixes (Windows only). */
+  profilesRoot?: string;
+  perProfile: string[];
+}
+
+/**
+ * Returns the OS-critical locations that are always denied regardless of the
+ * configured allowlist.
  *
  * Extended in v0.2.2 for FILE-POLICY-H1: the pre-v0.2.2 version only populated
  * Windows paths which left Linux / macOS users with zero OS-level protection.
  * A fresh Linux install could use `source=/etc` without rejection.
+ *
+ * Windows system locations come from %SystemRoot% / %ProgramFiles% /
+ * %ProgramData% (SEC-8): a Windows installed on D: used to get a denylist of
+ * `C:\…` folders and no protection at all. The C: defaults stay as a floor.
  */
-function getAlwaysDeniedPaths(): string[] {
-  const denied: string[] = [];
+function getAlwaysDenied(host: PathPolicyHost): DeniedSet {
+  const p = pathFor(host);
+  const env = host.env;
+  const roots: string[] = [];
+  const dataDirOverride = env['SYNCVAULT_DATA_DIR'];
+  if (dataDirOverride && p.isAbsolute(dataDirOverride)) roots.push(dataDirOverride);
 
-  if (process.platform === 'win32') {
-    // Windows system and program directories
-    denied.push('C:\\Windows', 'C:\\Program Files', 'C:\\Program Files (x86)', 'C:\\ProgramData');
-    const appData = process.env['APPDATA'];
-    if (appData) {
-      denied.push(path.join(appData, '@syncvault'));
-    }
-    const userProfile = process.env['USERPROFILE'];
-    if (userProfile) {
-      denied.push(path.join(userProfile, '.ssh'));
-      denied.push(path.join(userProfile, '.gnupg'));
-      denied.push(path.join(userProfile, 'AppData', 'Roaming', 'Microsoft', 'Crypto'));
-    }
-  } else {
-    // POSIX (Linux, macOS) system directories
-    denied.push(
-      '/etc',
-      '/boot',
-      '/proc',
-      '/sys',
-      '/dev',
-      '/root',
-      '/var/lib/sudo',
-      '/private/etc', // macOS /etc is a symlink to /private/etc — deny the real one too
-      '/private/var/db',
+  if (host.platform === 'win32') {
+    const systemDrive = env['SystemDrive'] || 'C:';
+    roots.push(
+      'C:\\Windows',
+      'C:\\Program Files',
+      'C:\\Program Files (x86)',
+      'C:\\ProgramData',
+      `${systemDrive}\\Windows`,
+      `${systemDrive}\\Program Files`,
+      `${systemDrive}\\Program Files (x86)`,
+      `${systemDrive}\\ProgramData`,
     );
-    // User-scoped sensitive directories (via os.homedir() rather than $HOME
-    // because Electron can clear HOME in some launch modes)
-    const home = os.homedir();
-    if (home) {
-      denied.push(path.join(home, '.ssh'));
-      denied.push(path.join(home, '.gnupg'));
-      // SyncVault own app-data dir (Linux + macOS userData location)
-      denied.push(path.join(home, '.config', 'SyncVault'));
-      denied.push(path.join(home, '.local', 'share', 'SyncVault'));
-      denied.push(path.join(home, 'Library', 'Application Support', 'SyncVault')); // macOS
-      denied.push(path.join(home, 'Library', 'Keychains'));
+    for (const key of [
+      'SystemRoot',
+      'windir',
+      'ProgramFiles',
+      'ProgramFiles(x86)',
+      'ProgramW6432',
+      'ProgramData',
+    ]) {
+      const value = env[key];
+      if (value && p.isAbsolute(value)) roots.push(value);
     }
+    // The process's own profile, for the case where it does not sit under
+    // the shared profiles root (roaming / redirected profiles).
+    const userProfile = env['USERPROFILE'];
+    if (userProfile) {
+      for (const rel of WIN_PER_PROFILE_DENIED) roots.push(p.join(userProfile, rel));
+    }
+    const appData = env['APPDATA'];
+    if (appData) {
+      roots.push(p.join(appData, 'SyncVault'), p.join(appData, '@syncvault'));
+      roots.push(p.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup'));
+    }
+    const localAppData = env['LOCALAPPDATA'];
+    if (localAppData) roots.push(p.join(localAppData, 'syncvault-updater'));
+
+    // Profiles root without touching the registry: %PUBLIC% lives directly
+    // in it (`C:\Users\Public`); otherwise `%SystemDrive%\Users`.
+    const pub = env['PUBLIC'];
+    const profilesRoot = pub && p.isAbsolute(pub) ? p.dirname(pub) : `${systemDrive}\\Users`;
+    return {
+      roots: roots.map((r) => p.normalize(r)),
+      profilesRoot: p.normalize(profilesRoot),
+      perProfile: WIN_PER_PROFILE_DENIED,
+    };
   }
 
-  return denied.map((p) => path.normalize(p).toLowerCase());
+  // POSIX (Linux, macOS) system directories
+  roots.push(
+    '/etc',
+    '/boot',
+    '/proc',
+    '/sys',
+    '/dev',
+    '/root',
+    '/var/lib/sudo',
+    '/private/etc', // macOS /etc is a symlink to /private/etc — deny the real one too
+    '/private/var/db',
+  );
+  // User-scoped sensitive directories (via os.homedir() rather than $HOME
+  // because Electron can clear HOME in some launch modes)
+  const home = host.homedir();
+  if (home) {
+    roots.push(p.join(home, '.ssh'));
+    roots.push(p.join(home, '.gnupg'));
+    // SyncVault own app-data dir (Linux + macOS userData location)
+    roots.push(p.join(home, '.config', 'SyncVault'));
+    roots.push(p.join(home, '.local', 'share', 'SyncVault'));
+    // Service data dir (`service/src/paths.ts` resolveDataDir)
+    roots.push(p.join(home, '.local', 'state', 'syncvault'));
+    roots.push(p.join(home, 'Library', 'Application Support', 'SyncVault')); // macOS
+    roots.push(p.join(home, 'Library', 'Keychains'));
+  }
+  const xdgState = env['XDG_STATE_HOME'];
+  if (xdgState && p.isAbsolute(xdgState)) roots.push(p.join(xdgState, 'syncvault'));
+  const xdgConfig = env['XDG_CONFIG_HOME'];
+  if (xdgConfig && p.isAbsolute(xdgConfig)) roots.push(p.join(xdgConfig, 'SyncVault'));
+
+  return { roots: roots.map((r) => p.normalize(r)), perProfile: [] };
+}
+
+function pathFor(host: PathPolicyHost): PlatformPath {
+  return host.platform === 'win32' ? path.win32 : path.posix;
 }
 
 /**
- * Returns true if `child` is equal to `parent` or nested within it.
- * Uses case-insensitive comparison (paths already lowercased on entry).
+ * Case folding is a property of the filesystem, not of string comparison.
+ * NTFS and (default) APFS are case-insensitive, so `C:\WINDOWS` IS
+ * `C:\Windows` and must be denied. ext4 is not: folding there made an
+ * allowlist root `/home/a/Docs` admit the unrelated `/home/a/docs` (CORE-27).
+ * macOS stays folded — a case-sensitive APFS volume only costs a false
+ * denial, while an unfolded default volume would be a denylist bypass.
  */
-function isWithin(child: string, parent: string): boolean {
-  // path.relative returns '..' if child is above parent
-  const rel = path.relative(parent, child);
-  return !rel.startsWith('..') && !path.isAbsolute(rel);
+function foldFor(host: PathPolicyHost): (s: string) => string {
+  return host.platform === 'win32' || host.platform === 'darwin'
+    ? (s): string => s.toLowerCase()
+    : (s): string => s;
 }
+
+/**
+ * Returns true if `child` is equal to `parent` or nested within it. Both
+ * arguments must already be folded with the host's case rule.
+ */
+function isWithinOrEqual(p: PlatformPath, child: string, parent: string): boolean {
+  if (child === parent) return true;
+  // path.relative returns '..' if child is above parent
+  const rel = p.relative(parent, child);
+  return rel !== '' && !rel.startsWith('..') && !p.isAbsolute(rel);
+}
+
+/**
+ * Windows-only structural checks on the input AND on its `path.win32`
+ * resolution (SEC-7). The pre-v0.10 check only looked for a literal `\\` or
+ * `//` prefix, but `\/srv/share` and `/\.\pipe\x` resolve to the same UNC /
+ * device paths — which `realpathSync` then opened, making the machine
+ * account authenticate against an attacker-chosen SMB server. Everything
+ * here runs before any filesystem call.
+ */
+function assertWindowsStructure(input: string, lexical: string): void {
+  const raw = input.replace(/\//g, '\\');
+  if (raw.startsWith('\\\\') || raw.startsWith('\\??\\') || /\\globalroot(\\|$)/i.test(raw)) {
+    throw new PathTraversalError(`UNC/device paths are not allowed: ${input}`);
+  }
+  if (lexical.startsWith('\\\\') || !/^[A-Za-z]:\\/.test(lexical)) {
+    throw new PathTraversalError(`UNC/device paths are not allowed: ${input}`);
+  }
+  // A `:` after the drive letter names an alternate data stream
+  // (`file.txt::$DATA`, `file.txt:hidden`) — a second file the allowlist
+  // never sees.
+  if (lexical.slice(2).includes(':')) {
+    throw new PathTraversalError(`Alternate data streams are not allowed: ${input}`);
+  }
+  // Win32 strips trailing dots and spaces from every segment, so
+  // `C:\Windows.\System32` opens `C:\Windows\System32` while the string
+  // comparison against the denylist sees a different folder.
+  for (const segment of lexical.slice(3).split('\\')) {
+    if (segment.endsWith('.') || segment.endsWith(' ')) {
+      throw new PathTraversalError(`Path segment with a trailing dot or space: ${input}`);
+    }
+  }
+}
+
+/**
+ * Dereference symlinks along a path by walking upward to the longest existing
+ * ancestor, calling realpath on it, then re-appending the trailing
+ * non-existing segments.
+ *
+ * Returns the resolved path even if the path does not exist at all (in which
+ * case the deepest resolvable ancestor is dereferenced). Never throws.
+ *
+ * This is the core of the SEC-M4 fix. Without it, `resolveSafePath` was
+ * purely lexical and could be bypassed with a symlink / junction inside an
+ * allowed root.
+ */
+function dereferenceSymlinks(host: PathPolicyHost, absolutePath: string): string {
+  const p = pathFor(host);
+  // Walk up to the longest ancestor we can successfully realpath.
+  //
+  // We catch ALL errors from realpath (not just ENOENT) and walk up. Two
+  // reasons:
+  //   1. ENOENT — the segment doesn't exist (e.g. the user passed a
+  //      brand-new destination path). Walk up until we find the parent.
+  //   2. EACCES / EPERM / EIO — we can't stat this segment. Falling back
+  //      to the LEXICAL path (via walk-up) is safe because the outer
+  //      allowlist + denylist check runs on the returned string; the
+  //      worst case is a symlink under an unreadable segment is missed,
+  //      which is the pre-v0.2.2 behaviour — no regression.
+  //
+  // CLEAN-08: bounded walk-up depth (defense against a pathological path with
+  // an absurd number of segments). 1024 is far beyond any real filesystem depth.
+  const MAX_PATH_TRAVERSAL_DEPTH = 1024;
+  let existingAncestor = absolutePath;
+  const trailingSegments: string[] = [];
+  for (let i = 0; i < MAX_PATH_TRAVERSAL_DEPTH; i++) {
+    try {
+      const real = host.realpath(existingAncestor);
+      return trailingSegments.length === 0 ? real : p.join(real, ...trailingSegments.reverse());
+    } catch {
+      // Any error — pop the last segment and try the parent. See the
+      // comment block above for why we treat EACCES like ENOENT here.
+      const parent = p.dirname(existingAncestor);
+      if (parent === existingAncestor) {
+        // Reached the filesystem root and we still couldn't realpath.
+        // Return the lexical path as-is — nothing left to dereference.
+        return absolutePath;
+      }
+      trailingSegments.push(p.basename(existingAncestor));
+      existingAncestor = parent;
+    }
+  }
+  return absolutePath;
+}
+
+/**
+ * Builds a policy bound to `host`. The module-level `resolveSafePath` /
+ * `resolveSafeWritePath` / `isPathWithinRoot` exports are this, bound to the
+ * real process — kept as plain functions so the many existing call sites
+ * stay unchanged.
+ */
+export function createPathPolicy(host: PathPolicyHost): PathPolicy {
+  const p = pathFor(host);
+  const fold = foldFor(host);
+
+  /** Steps 1–3: structural checks, then lexical resolve + symlink deref. */
+  function canonicalise(input: string): string {
+    // ── 1. Structural: empty & null bytes ───────────────────────────────────
+    if (!input || typeof input !== 'string') {
+      throw new PathTraversalError('Path must be a non-empty string');
+    }
+    if (input.includes('\0')) {
+      throw new PathTraversalError('Path contains a null byte');
+    }
+
+    // ── 2. Structural: UNC and device paths ─────────────────────────────────
+    // Windows UNC: \\server\share  (also forward-slash variant //server/share)
+    // Windows device paths: \\?\ or \\.\
+    if (input.startsWith('\\\\') || input.startsWith('//')) {
+      throw new PathTraversalError(`UNC/device paths are not allowed: ${input}`);
+    }
+    const lexical = p.resolve(input);
+    if (host.platform === 'win32') assertWindowsStructure(input, lexical);
+
+    // ── 3. Canonicalise — symlink dereference (SEC-M4) ──────────────────────
+    // SEC-M4: before v0.2.2 we only did `path.resolve()` (purely lexical). A
+    // symlink at `~/Documents/evil → /etc` (Linux) or an NTFS junction
+    // pointing at `C:\Windows` passed the lexical resolve AND the allowlist
+    // check, then the scanner read the contents of the target. Realpath on
+    // the longest existing ancestor also expands 8.3 short names.
+    return dereferenceSymlinks(host, lexical);
+  }
+
+  /** Steps 4–5: denylist and allowlist on an already canonical path. */
+  function assertAllowed(resolved: string, options: PathPolicyOptions): void {
+    const key = fold(resolved);
+
+    // ── 4. Always-denied check ──────────────────────────────────────────────
+    const denied = getAlwaysDenied(host);
+    for (const root of denied.roots) {
+      if (isWithinOrEqual(p, key, fold(root))) {
+        throw new PathNotAllowedError(`Path is in a protected system location: ${resolved}`);
+      }
+    }
+    if (denied.profilesRoot !== undefined) {
+      const profilesKey = fold(denied.profilesRoot);
+      if (key !== profilesKey && isWithinOrEqual(p, key, profilesKey)) {
+        const profileName = p.relative(profilesKey, key).split(p.sep)[0] ?? '';
+        const profileKey = p.join(profilesKey, profileName);
+        for (const rel of denied.perProfile) {
+          if (isWithinOrEqual(p, key, fold(p.join(profileKey, rel)))) {
+            throw new PathNotAllowedError(`Path is in a protected system location: ${resolved}`);
+          }
+        }
+      }
+    }
+
+    // ── 5. Allowlist check ──────────────────────────────────────────────────
+    // undefined  → skip (backward compat)
+    // []         → reject all
+    // [...roots] → must be inside one of the roots
+    //
+    // The allowlist roots are also dereferenced — otherwise a user who put
+    // `/home/alice/Documents` in their allowlist but whose Documents is a
+    // symlink to a mounted external drive would see false rejections.
+    const { allowedRoots } = options;
+    if (allowedRoots !== undefined) {
+      const allowed =
+        allowedRoots.length > 0 &&
+        allowedRoots.some((root) =>
+          isWithinOrEqual(p, key, fold(dereferenceSymlinks(host, p.resolve(root)))),
+        );
+      if (!allowed) {
+        throw new PathNotAllowedError(`Path is not within any allowed root: ${resolved}`);
+      }
+    }
+  }
+
+  return {
+    resolveSafePath(input, options = {}): string {
+      const resolved = canonicalise(input);
+      assertAllowed(resolved, options);
+      return resolved;
+    },
+
+    resolveSafeWritePath(input, options = {}): string {
+      // Structural checks run on the whole input first, so the parent / leaf
+      // split below only ever sees a sane absolute path.
+      canonicalise(input);
+      const lexical = p.resolve(input);
+      const leaf = p.basename(lexical);
+      // CORE-16: resolve the PARENT, never the leaf. `resolveSafePath`
+      // follows a symlink planted at the leaf and validates its target — the
+      // write then lands wherever the link points. Here the leaf is taken
+      // literally and refused outright if it is a link.
+      const target = p.join(dereferenceSymlinks(host, p.dirname(lexical)), leaf);
+      assertAllowed(target, options);
+      if (host.isSymbolicLink(target)) {
+        throw new PathNotAllowedError(`Refusing to write through a symbolic link: ${target}`);
+      }
+      if (options.root !== undefined) {
+        const rootKey = fold(dereferenceSymlinks(host, p.resolve(options.root)));
+        if (!isWithinOrEqual(p, fold(target), rootKey)) {
+          throw new PathNotAllowedError(`Path escapes the destination root: ${target}`);
+        }
+      }
+      return target;
+    },
+
+    isPathWithinRoot(child, root): boolean {
+      const childKey = fold(dereferenceSymlinks(host, p.resolve(child)));
+      const rootKey = fold(dereferenceSymlinks(host, p.resolve(root)));
+      return isWithinOrEqual(p, childKey, rootKey);
+    },
+  };
+}
+
+// ── Public API ─────────────────────────────────────────────────────────────
 
 /**
  * Returns true when `child` resolves to `root` itself or to something nested
  * inside it.
  *
- * Shares `isWithin` and `dereferenceSymlinks` with the allowlist check in
+ * Shares containment and symlink dereferencing with the allowlist check in
  * `resolveSafePath`, deliberately: this is what the allowed-roots settings UI
  * uses to tell the user which jobs a root removal would break. A second
  * containment implementation that disagreed with the allowlist by one edge
@@ -142,151 +494,44 @@ function isWithin(child: string, parent: string): boolean {
  * wants `resolveSafePath`.
  */
 export function isPathWithinRoot(child: string, root: string): boolean {
-  const childResolved = dereferenceSymlinks(path.resolve(child)).toLowerCase();
-  const rootResolved = dereferenceSymlinks(path.resolve(root)).toLowerCase();
-  return childResolved === rootResolved || isWithin(childResolved, rootResolved);
+  return createPathPolicy(nodePathPolicyHost()).isPathWithinRoot(child, root);
 }
-
-// ── Public API ─────────────────────────────────────────────────────────────
 
 /**
  * Canonicalises `input` and validates it against the path safety policy.
  *
  * Structural checks (always applied):
  * - Rejects empty strings, null bytes
- * - Rejects UNC paths (`\\server\share`) and device paths (`\\?\`, `\\.\`)
+ * - Rejects UNC paths (`\\server\share`) and device paths (`\\?\`, `\\.\`),
+ *   in every slash spelling that resolves to one (Windows)
+ * - Rejects alternate data streams and trailing-dot/space aliases (Windows)
  * - Rejects OS-critical directories unconditionally
  *
  * Allowlist check (applied only when `options.allowedRoots` is not `undefined`):
  * - If `allowedRoots` is `[]`, every path is rejected.
  * - If `allowedRoots` is a non-empty array, only paths inside one of the roots pass.
  *
- * Returns the resolved (canonicalised) absolute path on success.
+ * Returns the resolved (canonicalised) absolute path on success. Note that
+ * the leaf is dereferenced: for a path you are about to WRITE, use
+ * `resolveSafeWritePath`.
  *
  * @throws {PathTraversalError} for structural violations (UNC, device, null byte, empty)
  * @throws {PathNotAllowedError} for OS-critical or allowlist violations
  */
 export function resolveSafePath(input: string, options: PathPolicyOptions = {}): string {
-  // ── 1. Structural: empty & null bytes ─────────────────────────────────────
-  if (!input || typeof input !== 'string') {
-    throw new PathTraversalError('Path must be a non-empty string');
-  }
-  if (input.includes('\0')) {
-    throw new PathTraversalError('Path contains a null byte');
-  }
-
-  // ── 2. Structural: UNC and device paths ───────────────────────────────────
-  // Windows UNC: \\server\share  (also forward-slash variant //server/share)
-  // Windows device paths: \\?\ or \\.\
-  if (input.startsWith('\\\\') || input.startsWith('//')) {
-    throw new PathTraversalError(`UNC/device paths are not allowed: ${input}`);
-  }
-
-  // ── 3. Canonicalise — lexical resolve + symlink dereference (SEC-M4) ──────
-  // SEC-M4: before v0.2.2 we only did `path.resolve()` (purely lexical). A
-  // symlink at `~/Documents/evil → /etc` (Linux) or an NTFS junction pointing
-  // at `C:\Windows` passed the lexical resolve AND the allowlist check, then
-  // the scanner read the contents of the target. Combined with ENGINE-B1
-  // reverse-copy this was also a *write* escape vector.
-  //
-  // Fix: after lexical resolve, call `fs.realpathSync()` on the longest
-  // existing ancestor and re-compose. This catches symlinks at any segment
-  // and rejects paths that escape the allowlist after dereferencing. New
-  // destinations (paths that do not exist yet) are handled by walking
-  // upwards to the first existing ancestor.
-  const lexical = path.resolve(input);
-  const resolved = dereferenceSymlinks(lexical);
-  const resolvedLower = resolved.toLowerCase();
-
-  // ── 4. Always-denied check ────────────────────────────────────────────────
-  for (const denied of getAlwaysDeniedPaths()) {
-    if (resolvedLower === denied || isWithin(resolvedLower, denied)) {
-      throw new PathNotAllowedError(`Path is in a protected system location: ${resolved}`);
-    }
-  }
-
-  // ── 5. Allowlist check ────────────────────────────────────────────────────
-  // undefined  → skip (backward compat)
-  // []         → reject all
-  // [...roots] → must be inside one of the roots
-  //
-  // The allowlist roots are also dereferenced — otherwise a user who put
-  // `/home/alice/Documents` in their allowlist but whose Documents is a
-  // symlink to a mounted external drive would see false rejections.
-  const { allowedRoots } = options;
-  if (allowedRoots !== undefined) {
-    const allowed =
-      allowedRoots.length > 0 &&
-      allowedRoots.some((root) => {
-        const rootDereffed = dereferenceSymlinks(path.resolve(root));
-        const rootLower = rootDereffed.toLowerCase();
-        return resolvedLower === rootLower || isWithin(resolvedLower, rootLower);
-      });
-
-    if (!allowed) {
-      throw new PathNotAllowedError(`Path is not within any allowed root: ${resolved}`);
-    }
-  }
-
-  return resolved;
+  return createPathPolicy(nodePathPolicyHost()).resolveSafePath(input, options);
 }
 
 /**
- * Dereference symlinks along a path by walking upward to the longest existing
- * ancestor, calling `fs.realpathSync()` on it, then re-appending the trailing
- * non-existing segments.
- *
- * Returns the resolved path even if the path does not exist at all (in which
- * case the deepest resolvable ancestor is dereferenced). Never throws for a
- * non-existent input; only re-throws errors from realpathSync on ancestors
- * that exist but are unreadable.
- *
- * This is the core of the SEC-M4 fix. Without it, `resolveSafePath` was
- * purely lexical and could be bypassed with a symlink / junction inside an
- * allowed root.
+ * Like `resolveSafePath`, for a path that is about to be written, renamed
+ * onto or deleted (CORE-16). Resolves the parent only, refuses a leaf that is
+ * a symlink / junction, and — when `options.root` is given — refuses a target
+ * whose canonical form leaves the canonical root. Call it immediately before
+ * the filesystem operation; validating once at plan time leaves the window
+ * open for a link planted in between.
  */
-function dereferenceSymlinks(absolutePath: string): string {
-  // Walk up to the longest ancestor we can successfully realpath.
-  //
-  // We catch ALL errors from `realpathSync.native` (not just ENOENT) and
-  // walk up. Two reasons:
-  //   1. ENOENT — the segment doesn't exist (e.g. the user passed a
-  //      brand-new destination path). Walk up until we find the parent.
-  //   2. EACCES / EPERM / EIO — we can't stat this segment. Falling back
-  //      to the LEXICAL path (via walk-up) is safe because the outer
-  //      allowlist + denylist check runs on the returned string; the
-  //      worst case is a symlink under an unreadable segment is missed,
-  //      which is the pre-v0.2.2 behaviour — no regression.
-  //
-  // Never throws. The caller always receives either a realpath-dereffed
-  // path or (in the worst case) the lexical input itself.
-  // CLEAN-08: bounded walk-up depth (defense against a pathological path with
-  // an absurd number of segments). 1024 is far beyond any real filesystem depth.
-  const MAX_PATH_TRAVERSAL_DEPTH = 1024;
-  let existingAncestor = absolutePath;
-  const trailingSegments: string[] = [];
-  for (let i = 0; i < MAX_PATH_TRAVERSAL_DEPTH; i++) {
-    try {
-      const real = fs.realpathSync.native(existingAncestor);
-      return trailingSegments.length === 0 ? real : path.join(real, ...trailingSegments.reverse());
-    } catch {
-      // Any error — pop the last segment and try the parent. See the
-      // comment block above for why we treat EACCES like ENOENT here.
-      const parent = path.dirname(existingAncestor);
-      if (parent === existingAncestor) {
-        // Reached the filesystem root and we still couldn't realpath
-        // (on Linux `dirname('/')` is `'/'`, on Windows `dirname('C:\\')`
-        // is `'C:\\'`). Return the lexical path as-is — there's nothing
-        // left to dereference.
-        return absolutePath;
-      }
-      trailingSegments.push(path.basename(existingAncestor));
-      existingAncestor = parent;
-    }
-  }
-  // Safety fallback if we somehow walked 1024 segments without finding an
-  // accessible ancestor (should not happen in reality).
-  return absolutePath;
+export function resolveSafeWritePath(input: string, options: WritePathPolicyOptions = {}): string {
+  return createPathPolicy(nodePathPolicyHost()).resolveSafeWritePath(input, options);
 }
 
 /**

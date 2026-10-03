@@ -65,3 +65,37 @@ describe('moveFiles', () => {
     vi.resetModules();
   });
 });
+
+// CORE-7: the executor passes root ARRAYS; neither the source root nor a file
+// that maps back onto itself may ever be deleted.
+describe('moveFiles — multi-root safety (CORE-7)', () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'syncvault-move-core7-'));
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('does not unlink a file that was moved onto itself', async () => {
+    const { moveFiles } = await import('./move.js');
+    const d = join(dir, 'd');
+    await mkdir(d, { recursive: true });
+    await writeFile(join(d, 'f.txt'), 'only copy');
+    await moveFiles([join(d, 'f.txt')], d, [d]);
+    expect(await readFile(join(d, 'f.txt'), 'utf8')).toBe('only copy');
+  });
+
+  it('keeps the tree and never removes the (now empty) source root given as an array', async () => {
+    const { moveFiles } = await import('./move.js');
+    const src = join(dir, 'src');
+    await mkdir(join(src, 'a'), { recursive: true });
+    await writeFile(join(src, 'a', 'f.txt'), 'x');
+    const dest = join(dir, 'dest');
+    await moveFiles([join(src, 'a', 'f.txt')], dest, [src]);
+    expect(await readFile(join(dest, 'a', 'f.txt'), 'utf8')).toBe('x');
+    await expect(access(src)).resolves.toBeUndefined();
+  });
+});

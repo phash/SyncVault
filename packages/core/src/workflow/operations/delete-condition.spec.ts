@@ -102,3 +102,16 @@ describe('deleteFilesConditionally — ReDoS guard', () => {
     });
   });
 });
+
+describe('deleteFilesConditionally — cancellation (CORE-9)', () => {
+  it('throws WORKFLOW_ABORTED before touching a file once the signal aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      deleteFilesConditionally(['/nonexistent/a.txt'], {
+        olderThanDays: 0,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ code: 'WORKFLOW_ABORTED' });
+  });
+});

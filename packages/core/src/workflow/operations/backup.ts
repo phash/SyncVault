@@ -27,6 +27,7 @@
 // ---------------------------------------------------------------------------
 
 import { constants as fsConstants } from 'node:fs';
+import type { Dirent } from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -38,10 +39,16 @@ import {
   stagingPathFor,
 } from './backup-name.js';
 import { appendGroupToArchive, findSevenZip, SevenZipNotFoundError } from './sevenzip.js';
+import type { SevenZipAppendResult } from './sevenzip.js';
 import { packEntries } from './pack.js';
 import { copyFileTo } from './copy.js';
 import { planEntryNames, sanitiseComponent } from './entry-name.js';
 import type { EntryRewriteReason, PlannedEntry } from './entry-name.js';
+
+// CORE-20: the save-time half of the destination-inside-source guard. Lives
+// in a node-free module so the renderer can run the same check.
+export { findNestedBackupPaths } from './backup-paths-pure.js';
+export type { NestedBackupPathConflict } from './backup-paths-pure.js';
 
 export type BackupKind = 'archive' | 'directory';
 
@@ -73,6 +80,12 @@ export interface BackupIoContext {
   onEntryRenamed?: (absolutePath: string, entryName: string, reason: EntryRewriteReason) => void;
   /** Abort at file boundaries — same contract as SyncExecutor (STABILITY-H1). */
   signal?: AbortSignal;
+  /**
+   * CORE-20: an input deliberately left out because it lies inside the
+   * backup's own destination (an earlier artifact). Informational — not an
+   * error, the file is our own output — so a caller can log it once.
+   */
+  onInputExcluded?: (absolutePath: string, reason: 'inside-destination') => void;
 }
 
 /**
@@ -133,20 +146,31 @@ const STAGING_PREFIX = '.sv-stage-';
  */
 export const STAGING_MARKER_NAME = '.syncvault-staging.json';
 
+/**
+ * What a marker says the directory is for.
+ *
+ *   - `backup-staging`   — a hardlink tree inside a SOURCE root (S6/S7);
+ *   - `artifact-staging` — a `<target>.tmp` directory in the DESTINATION that
+ *     an archive is built in, or a failed run folder parked there (CORE-12).
+ *
+ * Two purposes, not one, so neither sweep can ever claim the other's trees.
+ */
+type MarkerPurpose = 'backup-staging' | 'artifact-staging';
+
 /** What the marker file contains. Read back and checked, not just stat-ed. */
 interface StagingMarker {
   tool: 'SyncVault';
-  purpose: 'backup-staging';
+  purpose: MarkerPurpose;
   version: 1;
   pid: number;
   createdAt: string;
 }
 
 /** Write the owner marker into a freshly created staging tree. */
-async function writeStagingMarker(dir: string): Promise<void> {
+async function writeOwnerMarker(dir: string, purpose: MarkerPurpose): Promise<void> {
   const marker: StagingMarker = {
     tool: 'SyncVault',
-    purpose: 'backup-staging',
+    purpose,
     version: 1,
     pid: process.pid,
     createdAt: new Date().toISOString(),
@@ -155,21 +179,36 @@ async function writeStagingMarker(dir: string): Promise<void> {
 }
 
 /**
- * True only when `dir` carries a marker this tool wrote.
+ * The marker in `dir` when this tool wrote it for `purpose`, else null.
  *
  * The CONTENT is checked, not just the filename: "prove it is ours" is the
  * whole point, and a stray file of that name proves nothing.
  */
-export async function isOwnStagingDir(dir: string): Promise<boolean> {
+async function readOwnerMarker(
+  dir: string,
+  purpose: MarkerPurpose,
+): Promise<{ pid: number | null; createdAtMs: number | null } | null> {
   try {
     const raw = await fsp.readFile(path.join(dir, STAGING_MARKER_NAME), 'utf8');
     const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== 'object' || parsed === null) return false;
+    if (typeof parsed !== 'object' || parsed === null) return null;
     const record: Record<string, unknown> = { ...parsed };
-    return record['tool'] === 'SyncVault' && record['purpose'] === 'backup-staging';
+    if (record['tool'] !== 'SyncVault' || record['purpose'] !== purpose) return null;
+    const pid = record['pid'];
+    const createdAt = record['createdAt'];
+    const createdAtMs = typeof createdAt === 'string' ? Date.parse(createdAt) : NaN;
+    return {
+      pid: typeof pid === 'number' && Number.isInteger(pid) ? pid : null,
+      createdAtMs: Number.isNaN(createdAtMs) ? null : createdAtMs,
+    };
   } catch {
-    return false;
+    return null;
   }
+}
+
+/** True only when `dir` carries a source-side staging marker this tool wrote. */
+export async function isOwnStagingDir(dir: string): Promise<boolean> {
+  return (await readOwnerMarker(dir, 'backup-staging')) !== null;
 }
 
 /**
@@ -220,7 +259,7 @@ export async function isInsideOwnStagingTree(
  *
  * Deliberately NAME-only, not marker-verified like `isOwnStagingDir`:
  * chokidar's `ignored` matcher is synchronous and gets consulted during the
- * initial directory scan, often before `writeStagingMarker` has landed for a
+ * initial directory scan, often before `writeOwnerMarker` has landed for a
  * tree that is still being created — a marker read here would race and could
  * under-ignore, reintroducing the very loop this exists to close. The cost of
  * matching by name alone is bounded and one-sided: it can only make this
@@ -386,6 +425,40 @@ export class BackupPartialLeftBehindError extends SyncVaultError {
       { target, cause: String(cause), removeError: String(removeError) },
     );
     this.name = 'BackupPartialLeftBehindError';
+  }
+}
+
+/**
+ * CORE-6: a file the archiver left out — reported through `onFileError`.
+ *
+ * 7-Zip exits 1 ("warning") when it could not open some inputs — locked by
+ * another process, permission lost, deleted after the pre-flight — and still
+ * archives everything else. That is the per-file tolerance Sicherung §9 asks
+ * for, so it is reported per file instead of failing the run. When 7-Zip's
+ * output names no file we can match, the GROUP is reported with 7-Zip's own
+ * text: less precise, never silent.
+ */
+export class BackupSourceSkippedError extends SyncVaultError {
+  constructor(absolutePath: string, detail: string) {
+    super(
+      `"${absolutePath}" could not be read by the archiver and is NOT in this backup: ${detail}`,
+      'BACKUP_SOURCE_SKIPPED',
+      { absolutePath, detail },
+    );
+    this.name = 'BackupSourceSkippedError';
+  }
+}
+
+/**
+ * `realpath` when it resolves, else the plain resolved path. An input that
+ * cannot be canonicalised is about to fail the readability check below and be
+ * reported there; it must not be lost here first.
+ */
+async function canonicalOrResolved(p: string): Promise<string> {
+  try {
+    return await fsp.realpath(p);
+  } catch {
+    return path.resolve(p);
   }
 }
 
@@ -569,12 +642,15 @@ async function sizeOf(target: string, kind: BackupKind): Promise<number> {
  * has to happen before the group list is built.
  *
  * CAVEAT, stated honestly: this NARROWS the window, it does not close it. A
- * file can still vanish or lose its permissions between this check and the
- * archiver or copier reading it. That residual case is NOT tolerated a second
- * time — it fails the run (`BackupWriteFailedError` on the unpacked and
- * staging paths, 7-Zip's own non-zero exit on the packed one), and the `.tmp`
- * / run-folder cleanup is what keeps it from leaving a partial artifact
- * behind. Tolerance lives here and only here.
+ * file can still vanish, get locked or lose its permissions between this
+ * check and the archiver or copier reading it. On the unpacked and staging
+ * paths that residual case is NOT tolerated a second time — it fails the run
+ * (`BackupWriteFailedError`: `copyFile` cannot say which side failed), and the
+ * run-folder cleanup keeps it from leaving a partial artifact behind. The
+ * archivers CAN say it is the input: 7-Zip's exit 1 names the skipped files
+ * and the zip/tar writers open each input themselves, so on the packed paths
+ * the late failure is reported per file through the same `onFileError`
+ * (CORE-6).
  *
  * Directories are reported as errors rather than passed through: 7-Zip would
  * add a directory RECURSIVELY, silently re-including files the source step's
@@ -583,6 +659,7 @@ async function sizeOf(target: string, kind: BackupKind): Promise<number> {
 async function collectReadableInputs(
   inputPaths: string[],
   ctx: BackupIoContext,
+  canonicalDestDir: string,
 ): Promise<string[]> {
   const usable: string[] = [];
   // S6: one marker read per candidate staging directory, not per file.
@@ -601,10 +678,27 @@ async function collectReadableInputs(
     // their data and belongs in the backup — silently omitting it is the
     // failure mode this module's header forbids.
     if (await isInsideOwnStagingTree(file, stagingVerdicts)) continue;
+    // CORE-20: never back up the destination into itself. With the backup
+    // folder inside a source folder, every run packed all previous archives
+    // into the new one — each backup about the size of all earlier ones put
+    // together, until the disk was full. Compared CANONICALLY, so a symlink
+    // or junction spelling of the destination is caught too. Not reported as
+    // a file error: these are our own artifacts, there is nothing to fix per
+    // file — `findNestedBackupPaths` is what tells the user at save time.
+    if (isUnder(await canonicalOrResolved(file), canonicalDestDir)) {
+      ctx.onInputExcluded?.(file, 'inside-destination');
+      continue;
+    }
     try {
       const stat = await fsp.stat(file);
       if (!stat.isFile()) throw new BackupSourceNotAFileError(file);
-      await fsp.access(file, fsConstants.R_OK);
+      // CORE-6: OPEN it, do not just ask. `access(R_OK)` checks permission
+      // bits and says yes to a file another process holds open without read
+      // sharing (Outlook's .pst, an open database on Windows); the archiver
+      // then failed on it — for 7-Zip, the whole group. Opening is the only
+      // honest answer to "can this be read right now".
+      const handle = await fsp.open(file, 'r');
+      await handle.close();
     } catch (err) {
       // Report the path the caller gave us, not the resolved one — that is
       // what the user recognises in the log.
@@ -636,7 +730,7 @@ export async function createBackup(
   const destDir = path.resolve(options.destDir);
   await fsp.mkdir(destDir, { recursive: true });
 
-  const files = await collectReadableInputs(inputPaths, ctx);
+  const files = await collectReadableInputs(inputPaths, ctx, await fsp.realpath(destDir));
   if (files.length === 0) throw new BackupEmptyError(destDir);
 
   const expanded = expandNameTemplate(options.nameTemplate, options.now);
@@ -725,6 +819,9 @@ async function writePackedArtifact(
     }
     throw err;
   }
+  // CORE-12: registered as live BEFORE anything can see it, so a concurrent
+  // job's `sweepOrphanTempArtifacts` in the same destination leaves it alone.
+  liveArtifactStaging.add(tmpDir);
   const staged = path.join(tmpDir, path.basename(target));
   // How many files actually reached the archive. Tolerated per-file errors can
   // empty a backup out completely, and an empty artifact must never be handed
@@ -734,6 +831,10 @@ async function writePackedArtifact(
   let packed = 0;
 
   try {
+    // CORE-12: the owner marker is what lets a later sweep prove this
+    // directory is ours. Inside the `try`, so a failed write still removes
+    // the directory in the `finally`.
+    await writeOwnerMarker(tmpDir, 'artifact-staging');
     if (options.format === '7z') {
       const binary = findSevenZip();
       if (!binary) throw new SevenZipNotFoundError();
@@ -746,7 +847,7 @@ async function writePackedArtifact(
         const plan = await planGroupForSevenZip(name, group, plans.get(name) ?? []);
         packed += plan.relativePaths.length;
         try {
-          await appendGroupToArchive(
+          const outcome = await appendGroupToArchive(
             binary,
             staged,
             { cwd: plan.cwd, relativePaths: plan.relativePaths },
@@ -755,6 +856,7 @@ async function writePackedArtifact(
             // waited out the whole invocation.
             { ...(ctx.signal === undefined ? {} : { signal: ctx.signal }) },
           );
+          packed -= reportSevenZipSkips(outcome, plan, group, ctx);
         } finally {
           // The staging tree holds hardlinks, but leaving it behind would
           // litter the user's source volume after every run.
@@ -784,11 +886,11 @@ async function writePackedArtifact(
       packed = entries.length;
       throwIfAborted(ctx.signal);
       const extension = extensionFor(options);
-      // The zip / tar writers DROP an entry they cannot stat instead of
-      // failing. Without this hook that drop is silent, and a zip Sicherung
-      // could be recorded as a success while being a file short — the exact
-      // outcome the 7-Zip path fails loudly to avoid. Same input, same
-      // channel, whichever format the user picked.
+      // The zip / tar writers DROP an entry they cannot stat or open instead
+      // of failing. Without this hook that drop is silent, and a zip
+      // Sicherung could be recorded as a success while being a file short.
+      // The 7-Zip path reports its skips through `reportSevenZipSkips` — same
+      // input, same channel, whichever format the user picked.
       const refusals: unknown[] = [];
       const written = await packEntries(entries, {
         format: options.format,
@@ -816,6 +918,7 @@ async function writePackedArtifact(
     // the real error — nor turn a finished backup into a reported failure —
     // so it is left to `sweepOrphanTempArtifacts` on the next run.
     await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+    liveArtifactStaging.delete(tmpDir);
   }
 }
 
@@ -841,6 +944,8 @@ function stagingAnchorFor(group: BackupSourceGroup): string {
 interface SevenZipGroupPlan {
   cwd: string;
   relativePaths: string[];
+  /** The source file behind each `relativePaths` entry, index for index. */
+  files: string[];
   /** Temporary hardlink tree to delete afterwards, or null when unused. */
   stagingDir: string | null;
 }
@@ -876,6 +981,7 @@ async function planGroupForSevenZip(
     return {
       cwd: path.dirname(group.root),
       relativePaths: planned.map((entry) => path.join(name, entry.relative)),
+      files: planned.map((entry) => entry.file),
       stagingDir: null,
     };
   }
@@ -885,6 +991,7 @@ async function planGroupForSevenZip(
   // in `relativePaths` but missing from the staging tree makes 7-Zip fail the
   // whole group, which would make the per-file tolerance below illusory.
   const stagedRelatives: string[] = [];
+  const stagedFiles: string[] = [];
   for (const entry of planned) {
     const file = entry.file;
     // The SAFE name, not the on-disk one: this is the name 7-Zip will record.
@@ -915,8 +1022,46 @@ async function planGroupForSevenZip(
       }
     }
     stagedRelatives.push(path.join(name, rel));
+    stagedFiles.push(file);
   }
-  return { cwd: stagingDir, relativePaths: stagedRelatives, stagingDir };
+  return { cwd: stagingDir, relativePaths: stagedRelatives, files: stagedFiles, stagingDir };
+}
+
+/**
+ * Route what one 7-Zip invocation skipped (exit 1, CORE-6) to `onFileError`
+ * and return how many files are NOT in the archive.
+ *
+ * A refusal from `onFileError` throws, which `writePackedArtifact`'s
+ * `finally` turns into "no artifact" — the same contract as the pre-flight.
+ */
+function reportSevenZipSkips(
+  outcome: SevenZipAppendResult,
+  plan: SevenZipGroupPlan,
+  group: BackupSourceGroup,
+  ctx: BackupIoContext,
+): number {
+  if (outcome.warning === null) return 0;
+  const fileOf = new Map<string, string>();
+  plan.relativePaths.forEach((rel, i) => {
+    const file = plan.files[i];
+    if (file !== undefined) fileOf.set(rel, file);
+  });
+  const detail = outcome.warning;
+  if (outcome.skipped.length === 0) {
+    // Exit 1 and no listed path we can recognise in 7-Zip's text. Which files
+    // are missing is unknown, so the group is reported as a whole — the run
+    // is flagged, never recorded as clean.
+    const where = group.root !== '' ? group.root : plan.cwd;
+    const err = new BackupSourceSkippedError(where, detail);
+    if (!ctx.onFileError(where, err)) throw err;
+    return 0;
+  }
+  for (const rel of outcome.skipped) {
+    const file = fileOf.get(rel) ?? path.join(plan.cwd, rel);
+    const err = new BackupSourceSkippedError(file, detail);
+    if (!ctx.onFileError(file, err)) throw err;
+  }
+  return outcome.skipped.length;
 }
 
 /**
@@ -987,7 +1132,7 @@ async function makeStagingDir(anchor: string): Promise<string> {
   } catch {
     dir = await fsp.mkdtemp(path.join(os.tmpdir(), STAGING_PREFIX));
   }
-  await writeStagingMarker(dir);
+  await writeOwnerMarker(dir, 'backup-staging');
   return dir;
 }
 
@@ -1085,53 +1230,127 @@ async function discardFailedRunFolder(target: string, cause: unknown): Promise<v
     } catch {
       throw new BackupPartialLeftBehindError(target, cause, removeError);
     }
+    // CORE-12: the sweep only removes directories that carry our marker, so
+    // the parked folder gets one — otherwise it would be indistinguishable
+    // from a stranger's folder and stay forever. Best effort: if even this
+    // write fails, the folder costs disk, never a wrong delete.
+    await writeOwnerMarker(`${target}.tmp`, 'artifact-staging').catch(() => undefined);
     // Best effort: the rename already made it harmless.
     await fsp.rm(`${target}.tmp`, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
 /**
- * Remove orphaned `.tmp` artifacts left by a crashed earlier run.
+ * `<target>.tmp` staging directories of the backups running in THIS process.
  *
- * SCOPE, stated as what it actually is. `namePrefix` NARROWS the sweep to
- * entries whose name begins with this job's own template prefix; it does not
- * make collisions impossible. Two DIFFERENT jobs pointed at one destination
- * folder whose name templates share a prefix (`sicherung_taeglich` and
- * `sicherung_woechentlich`, or the same template used twice) are in each
- * other's scope, so one job's sweep can remove the other's in-flight staging
- * directory while it is being written. The comment here used to claim that
- * could "never" happen, which a prefix cannot deliver.
- *
- * What DOES hold:
- *   - an empty prefix sweeps nothing at all (see below), so a template that
- *     starts with a date token can never match everything;
- *   - two runs of the SAME workflow cannot overlap, because
- *     `SyncEngineService.runWorkflow` registers the workflow id and refuses a
- *     second concurrent run;
- *   - only `<something>.tmp` is ever removed, never a finished artifact.
- *
- * Closing the remaining cross-job window needs an owner marker inside the
- * staging directory (a workflow id this module is not given), which is a
- * deliberate non-goal here rather than an oversight.
+ * Every run of the service shares one pid, so a marker's pid cannot tell a
+ * concurrent run from a crashed one; this set can. A directory in it is never
+ * swept, whatever its marker or age says.
  */
-export async function sweepOrphanTempArtifacts(destDir: string, namePrefix: string): Promise<void> {
-  // An empty prefix matches EVERY entry — a name template that starts with a
-  // date token produces one. Sweeping on that could delete another job's
-  // in-flight staging directory in a shared destination folder, so it does
-  // nothing instead: an orphan left behind costs disk, a wrong delete costs
-  // a running backup.
-  if (namePrefix === '') return;
+const liveArtifactStaging = new Set<string>();
 
-  const resolved = path.resolve(destDir);
-  let entries: string[];
+/** Whether a process with this pid exists (EPERM: it exists, not ours). */
+function isProcessAlive(pid: number): boolean {
   try {
-    entries = await fsp.readdir(resolved);
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err instanceof Error && 'code' in err && err.code === 'EPERM';
+  }
+}
+
+/** What one `sweepOrphanTempArtifacts` call did. */
+export interface TempSweepReport {
+  removed: string[];
+  failed: Array<{ path: string; error: unknown }>;
+}
+
+export interface TempSweepOptions {
+  /**
+   * Called once for every orphan that could not be removed (a locked file
+   * inside it, a dropped share). The sweep never throws over one: an orphan
+   * left behind costs disk, a failed backup costs a backup.
+   */
+  onWarning?: (absolutePath: string, error: unknown) => void;
+  /** Injected so specs are deterministic. */
+  now?: number;
+  /**
+   * How long another LIVE process's staging directory is protected. Past
+   * this age it is assumed to belong to a reused pid, not to a running
+   * backup — no archive this tool builds takes a day to start.
+   */
+  maxAgeMs?: number;
+}
+
+/**
+ * Remove orphaned `.tmp` staging directories left by a crashed earlier run.
+ *
+ * CORE-12. This used to `rm -rf` every `<prefix>*.tmp` entry in the
+ * destination: a stranger's folder or file that happened to share the
+ * prefix, and the in-flight staging directory of a concurrent backup with
+ * the same prefix (two jobs pointed at one folder). And one locked `.tmp`
+ * made the uncaught `rm` error fail every later backup of that job.
+ *
+ * A directory is now removed only when ALL of these hold:
+ *   - its name starts with this job's prefix and ends in `.tmp` (an empty
+ *     prefix sweeps nothing — a template starting with a date token would
+ *     otherwise match everything);
+ *   - it is a real directory (`lstat`, never a symlink, never a file);
+ *   - it carries our `artifact-staging` owner marker (S6's rule, applied to
+ *     the destination side);
+ *   - it does not belong to a backup running right now: not in this
+ *     process's live set, and not marked by another live process within
+ *     `maxAgeMs`.
+ * An UNMARKED directory is only `rmdir`-ed, which cannot take content with
+ * it: the empty shell of a run killed between `mkdir` and the marker write.
+ *
+ * Failures are reported per entry through `onWarning` and in the returned
+ * report; the sweep itself never throws.
+ */
+export async function sweepOrphanTempArtifacts(
+  destDir: string,
+  namePrefix: string,
+  options: TempSweepOptions = {},
+): Promise<TempSweepReport> {
+  const report: TempSweepReport = { removed: [], failed: [] };
+  if (namePrefix === '') return report;
+
+  const now = options.now ?? Date.now();
+  const maxAgeMs = options.maxAgeMs ?? 24 * 60 * 60 * 1000;
+  const resolved = path.resolve(destDir);
+  let entries: Dirent[];
+  try {
+    entries = await fsp.readdir(resolved, { withFileTypes: true });
   } catch {
-    return; // destination does not exist yet — nothing to sweep
+    return report; // destination does not exist yet — nothing to sweep
   }
   for (const entry of entries) {
-    if (entry.startsWith(namePrefix) && entry.endsWith('.tmp')) {
-      await fsp.rm(path.join(resolved, entry), { recursive: true, force: true });
+    if (!entry.name.startsWith(namePrefix) || !entry.name.endsWith('.tmp')) continue;
+    const full = path.join(resolved, entry.name);
+    if (liveArtifactStaging.has(full)) continue;
+    try {
+      const stat = await fsp.lstat(full);
+      if (!stat.isDirectory()) continue;
+      const marker = await readOwnerMarker(full, 'artifact-staging');
+      if (marker === null) {
+        // Unmarked: at most the empty shell of a run killed before the
+        // marker landed. `rmdir` refuses a non-empty directory.
+        await fsp.rmdir(full).then(
+          () => report.removed.push(full),
+          () => undefined,
+        );
+        continue;
+      }
+      const fresh = marker.createdAtMs !== null && now - marker.createdAtMs < maxAgeMs;
+      const otherLiveProcess =
+        marker.pid !== null && marker.pid !== process.pid && isProcessAlive(marker.pid);
+      if (fresh && otherLiveProcess) continue;
+      await fsp.rm(full, { recursive: true, force: true });
+      report.removed.push(full);
+    } catch (error) {
+      report.failed.push({ path: full, error });
+      options.onWarning?.(full, error);
     }
   }
+  return report;
 }

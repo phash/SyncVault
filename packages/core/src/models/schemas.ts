@@ -90,10 +90,6 @@ export const FileDeletedTriggerSchema = z.object({
   debounceMs: fileWatcherDebounce,
 });
 
-export const DriveConnectTriggerSchema = z.object({
-  type: z.literal(TriggerType.DriveConnect),
-});
-
 export const SystemStartTriggerSchema = z.object({
   type: z.literal(TriggerType.SystemStart),
 });
@@ -110,7 +106,6 @@ export const TriggerSchema = z.discriminatedUnion('type', [
   FileWatcherTriggerSchema,
   FileAddedTriggerSchema,
   FileDeletedTriggerSchema,
-  DriveConnectTriggerSchema,
   SystemStartTriggerSchema,
   SystemShutdownTriggerSchema,
 ]);

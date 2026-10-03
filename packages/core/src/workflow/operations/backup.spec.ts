@@ -19,7 +19,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import type { SevenZipGroup, SevenZipRunOptions } from './sevenzip.js';
+import type { SevenZipAppendResult, SevenZipGroup, SevenZipRunOptions } from './sevenzip.js';
 import {
   createBackup,
   groupFilesByRoot,
@@ -32,9 +32,12 @@ import {
   sweepOrphanTempArtifacts,
   type BackupIoContext,
 } from './backup.js';
+import { findNestedBackupPaths } from './backup-paths-pure.js';
 
 const hooks = vi.hoisted(() => ({
-  beforeAppend: null as null | ((archivePath: string, group: SevenZipGroup) => void),
+  // `unknown`, not `void`: several hooks are one-liners like `seen.push(…)`, and
+  // an async hook is awaited before the real 7-Zip call runs.
+  beforeAppend: null as null | ((archivePath: string, group: SevenZipGroup) => unknown),
 }));
 
 vi.mock('./sevenzip.js', async (importOriginal) => {
@@ -51,8 +54,8 @@ vi.mock('./sevenzip.js', async (importOriginal) => {
       archivePath: string,
       group: SevenZipGroup,
       options?: SevenZipRunOptions,
-    ): Promise<void> => {
-      hooks.beforeAppend?.(archivePath, group);
+    ): Promise<SevenZipAppendResult> => {
+      await hooks.beforeAppend?.(archivePath, group);
       return actual.appendGroupToArchive(binary, archivePath, group, options);
     },
   };
@@ -1157,12 +1160,12 @@ describe('createBackup — packed', () => {
     if (!findSevenZip()) return;
 
     // The exact scenario sevenzip.ts refuses to clean up itself: group `a` is
-    // archived fine, then `b`'s only file vanishes, 7-Zip exits non-zero — with
-    // a real, listable archive already on disk holding `a`. Artifact lifetime
-    // is owned here, so the whole `.tmp` goes and nothing partial survives.
+    // archived fine, then the invocation for `b` fails hard — with a real,
+    // listable archive already on disk holding `a`. Artifact lifetime is
+    // owned here, so the whole `.tmp` goes and nothing partial survives.
     hooks.beforeAppend = (_archivePath, group) => {
       if (group.relativePaths.some((p) => p.includes('two.txt'))) {
-        fs.rmSync(path.join(src, 'b', 'two.txt'));
+        throw Object.assign(new Error('7-Zip failed: fatal'), { code: 'SEVENZIP_FAILED' });
       }
     };
 
@@ -1171,6 +1174,78 @@ describe('createBackup — packed', () => {
     ).rejects.toThrow();
     expect(fs.readdirSync(dest)).toEqual([]);
   });
+
+  // ── CORE-6: a file 7-Zip skips is a per-file error, not a failed backup ──
+  // A file that vanishes (or gets locked) between the pre-flight and the
+  // archiver makes 7-Zip exit 1 — its WARNING code — after archiving every
+  // other file. That used to fail the whole Sicherung.
+  it('reports a file 7-Zip skipped through onFileError and keeps the rest (7z)', async () => {
+    const { findSevenZip } = await import('./sevenzip.js');
+    const binary = findSevenZip();
+    if (!binary) return;
+    const two = path.join(src, 'b', 'two.txt');
+    hooks.beforeAppend = (_archivePath, group) => {
+      if (group.relativePaths.some((p) => p.includes('two.txt'))) fs.rmSync(two);
+    };
+    const errors: string[] = [];
+
+    const result = await createBackup(
+      inputs(),
+      options({ packed: true, format: '7z' }),
+      collectingCtx(errors),
+    );
+
+    expect(errors).toEqual([two]);
+    const { execFileSync } = await import('node:child_process');
+    const listing = execFileSync(binary, ['l', result.path], { encoding: 'utf8' });
+    expect(listing).toContain(path.join('a', 'sub', 'one.txt'));
+    expect(listing).not.toContain('two.txt');
+  });
+
+  it('discards the archive when onFileError refuses a file 7-Zip skipped', async () => {
+    const { findSevenZip } = await import('./sevenzip.js');
+    if (!findSevenZip()) return;
+    hooks.beforeAppend = (_archivePath, group) => {
+      if (group.relativePaths.some((p) => p.includes('two.txt'))) {
+        fs.rmSync(path.join(src, 'b', 'two.txt'));
+      }
+    };
+
+    await expect(
+      createBackup(inputs(), options({ packed: true, format: '7z' }), collectingCtx([], false)),
+    ).rejects.toMatchObject({ code: 'BACKUP_SOURCE_SKIPPED' });
+    expect(fs.readdirSync(dest)).toEqual([]);
+  });
+
+  for (const format of ['7z', 'zip', 'tar.gz'] as const) {
+    it(`pre-flight OPENS each input, so a locked file is skipped per file (${format})`, async () => {
+      if (format === '7z') {
+        const { findSevenZip } = await import('./sevenzip.js');
+        if (!findSevenZip()) return;
+      }
+      // `stat` and `access(R_OK)` both succeed on a file another process
+      // holds open without read sharing (Windows); only opening it tells.
+      const locked = path.join(src, 'a', 'outlook.pst');
+      await fsp.writeFile(locked, 'locked by another process');
+      const realOpen = fsp.open.bind(fsp);
+      vi.spyOn(fsp, 'open').mockImplementation(async (p, flags, mode) => {
+        if (String(p) === locked) {
+          throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+        }
+        return realOpen(p, flags, mode);
+      });
+      const errors: string[] = [];
+
+      const result = await createBackup(
+        [...inputs(), locked],
+        options({ packed: true, format }),
+        collectingCtx(errors),
+      );
+
+      expect(errors).toEqual([locked]);
+      expect(fs.existsSync(result.path)).toBe(true);
+    });
+  }
 
   // ── W2-5: the signal reaches INTO the 7-Zip child ────────────────────────
   //
@@ -1285,9 +1360,9 @@ describe('createBackup — packed', () => {
   });
 
   it('reports a file the zip writer had to skip through onFileError', async () => {
-    // Same input, same channel, whatever the format: the 7z path fails loudly
-    // on an unreadable file, so the zip path must not finish one file short in
-    // silence. The pre-flight cannot catch this one — the file disappears
+    // Same input, same channel, whatever the format: the 7z path reports an
+    // unreadable file per file, so the zip path must not finish one file
+    // short in silence. The pre-flight cannot catch this one — the file disappears
     // after it, in the window before the writer stats it.
     const errors: string[] = [];
     const vanishing: BackupIoContext = {
@@ -1418,17 +1493,133 @@ describe('createBackup — packed', () => {
 });
 
 describe('sweepOrphanTempArtifacts', () => {
-  it('removes leftover .tmp artifacts of this job and nothing else', async () => {
-    await fsp.mkdir(path.join(dest, 'meinesicherung_20260904.7z.tmp'), { recursive: true });
+  /** A staging directory exactly as `createBackup` marks it. */
+  async function markedArtifactStaging(
+    name: string,
+    marker: Partial<{ pid: number; createdAt: string }> = {},
+  ): Promise<string> {
+    const dir = path.join(dest, name);
+    await fsp.mkdir(dir, { recursive: true });
+    await fsp.writeFile(path.join(dir, 'half.7z'), 'partial archive bytes');
+    await fsp.writeFile(
+      path.join(dir, STAGING_MARKER_NAME),
+      JSON.stringify({
+        tool: 'SyncVault',
+        purpose: 'artifact-staging',
+        version: 1,
+        pid: marker.pid ?? 2 ** 22 + 12345, // far above any default pid_max
+        createdAt: marker.createdAt ?? new Date(0).toISOString(),
+      }),
+    );
+    return dir;
+  }
+
+  it('removes a leftover marked staging dir of this job and nothing else', async () => {
+    const orphan = await markedArtifactStaging('meinesicherung_20260904.7z.tmp');
     await fsp.writeFile(path.join(dest, 'meinesicherung_20260903.7z'), 'keep');
     await fsp.writeFile(path.join(dest, 'other_20260904.7z.tmp'), 'not ours');
 
     await sweepOrphanTempArtifacts(dest, 'meinesicherung_');
 
+    expect(fs.existsSync(orphan)).toBe(false);
     expect(fs.readdirSync(dest).sort()).toEqual([
       'meinesicherung_20260903.7z',
       'other_20260904.7z.tmp',
     ]);
+  });
+
+  // CORE-12: the prefix is a NAME, and a recursive delete decided by name
+  // took a stranger's folder (or a file) that happened to match it.
+  it('never deletes an UNMARKED directory with content, nor a plain file, that matches the prefix', async () => {
+    const stranger = path.join(dest, 'meinesicherung_fotos.tmp');
+    await fsp.mkdir(stranger);
+    await fsp.writeFile(path.join(stranger, 'urlaub.jpg'), 'user data');
+    const strangerFile = path.join(dest, 'meinesicherung_notizen.tmp');
+    await fsp.writeFile(strangerFile, 'user data');
+
+    await sweepOrphanTempArtifacts(dest, 'meinesicherung_');
+
+    expect(fs.readFileSync(path.join(stranger, 'urlaub.jpg'), 'utf8')).toBe('user data');
+    expect(fs.readFileSync(strangerFile, 'utf8')).toBe('user data');
+  });
+
+  it('still collects an unmarked EMPTY directory (a run killed before its marker landed)', async () => {
+    await fsp.mkdir(path.join(dest, 'meinesicherung_20260904.7z.tmp'), { recursive: true });
+    await sweepOrphanTempArtifacts(dest, 'meinesicherung_');
+    expect(fs.readdirSync(dest)).toEqual([]);
+  });
+
+  it('leaves a fresh staging dir of another LIVE process alone', async () => {
+    // `process.ppid` is alive by definition while this test runs.
+    const live = await markedArtifactStaging('meinesicherung_20260905.7z.tmp', {
+      pid: process.ppid,
+      createdAt: new Date().toISOString(),
+    });
+    await sweepOrphanTempArtifacts(dest, 'meinesicherung_');
+    expect(fs.existsSync(live)).toBe(true);
+  });
+
+  it('does not delete the staging dir of a backup that is running right now', async () => {
+    const { findSevenZip } = await import('./sevenzip.js');
+    if (!findSevenZip()) return;
+    // A second job with the same prefix starts while this one is archiving:
+    // its sweep must not take this run's staging directory away.
+    let swept = false;
+    hooks.beforeAppend = async (archivePath) => {
+      if (swept) return;
+      swept = true;
+      await sweepOrphanTempArtifacts(dest, 'meinesicherung_');
+      // The staging directory 7-Zip is about to write into must still exist.
+      expect(fs.existsSync(path.dirname(archivePath))).toBe(true);
+    };
+    const result = await createBackup(inputs(), options({ packed: true, format: '7z' }), ctx);
+    expect(swept).toBe(true);
+    expect(fs.existsSync(result.path)).toBe(true);
+  });
+
+  it('marks a parked failed run folder, so the next sweep can collect it', async () => {
+    const target = path.join(dest, 'meinesicherung_20260905');
+    const realRm = fsp.rm.bind(fsp);
+    let blockRm = true;
+    vi.spyOn(fsp, 'rm').mockImplementation(async (p, o) => {
+      if (blockRm && String(p).startsWith(target)) {
+        throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
+      }
+      return realRm(p, o);
+    });
+    await expect(
+      createBackup(inputs(), options(), {
+        onFileError: () => false,
+        existsInLedger: () => false,
+        onFile: (_p, index) => {
+          if (index === 0) fs.rmSync(path.join(src, 'b', 'two.txt'));
+        },
+      }),
+    ).rejects.toThrow();
+    expect(fs.readdirSync(dest)).toEqual(['meinesicherung_20260905.tmp']);
+
+    blockRm = false;
+    await sweepOrphanTempArtifacts(dest, 'meinesicherung_');
+    expect(fs.readdirSync(dest)).toEqual([]);
+  });
+
+  it('reports a staging dir it could not remove instead of failing', async () => {
+    const orphan = await markedArtifactStaging('meinesicherung_20260904.7z.tmp');
+    const realRm = fsp.rm.bind(fsp);
+    vi.spyOn(fsp, 'rm').mockImplementation(async (p, o) => {
+      if (String(p) === orphan) {
+        throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
+      }
+      return realRm(p, o);
+    });
+    const warnings: string[] = [];
+
+    const report = await sweepOrphanTempArtifacts(dest, 'meinesicherung_', {
+      onWarning: (p) => warnings.push(p),
+    });
+
+    expect(warnings).toEqual([orphan]);
+    expect(report.failed.map((f) => f.path)).toEqual([orphan]);
   });
 
   it('refuses to sweep on an empty prefix instead of matching everything', async () => {
@@ -1442,6 +1633,78 @@ describe('sweepOrphanTempArtifacts', () => {
   it('is a no-op for a destination that does not exist yet', async () => {
     await expect(
       sweepOrphanTempArtifacts(path.join(tmp, 'nope'), 'meinesicherung_'),
-    ).resolves.toBeUndefined();
+    ).resolves.toMatchObject({ removed: [], failed: [] });
+  });
+});
+
+// ── CORE-20: a destination inside a source ─────────────────────────────────
+// With the backup folder inside the folder being backed up, every run packed
+// all previous archives into the new one — each backup roughly the size of all
+// earlier ones combined.
+describe('destination inside a source (CORE-20)', () => {
+  it('never packs earlier artifacts from a destination nested in the source', async () => {
+    const nestedDest = path.join(src, 'a', 'backups');
+    await fsp.mkdir(nestedDest, { recursive: true });
+    const previous = path.join(nestedDest, 'meinesicherung_20260904.zip');
+    await fsp.writeFile(previous, 'PK previous backup');
+    const errors: string[] = [];
+
+    const result = await createBackup(
+      [...inputs(), previous],
+      options({ destDir: nestedDest, packed: true, format: 'zip' }),
+      collectingCtx(errors),
+    );
+
+    expect(zipEntryNames(result.path).sort()).toEqual(['a/sub/one.txt', 'b/two.txt']);
+    // Our own output is not a user file the run failed to read.
+    expect(errors).toEqual([]);
+  });
+
+  it('excludes it through a symlinked spelling of the destination too', async () => {
+    const nestedDest = path.join(src, 'a', 'backups');
+    await fsp.mkdir(nestedDest, { recursive: true });
+    const alias = path.join(tmp, 'dest-alias');
+    try {
+      await fsp.symlink(nestedDest, alias, 'dir');
+    } catch {
+      return; // no symlink privilege (Windows without developer mode)
+    }
+    const previous = path.join(nestedDest, 'old.zip');
+    await fsp.writeFile(previous, 'PK previous backup');
+
+    const result = await createBackup(
+      [...inputs(), previous],
+      options({ destDir: alias, packed: false }),
+      ctx,
+    );
+
+    expect(fs.existsSync(path.join(result.path, 'a', 'backups'))).toBe(false);
+  });
+});
+
+describe('findNestedBackupPaths (CORE-20 validator)', () => {
+  it('flags a destination inside a source, and the same folder', () => {
+    expect(findNestedBackupPaths(['/home/u/Dokumente'], '/home/u/Dokumente/Backups')).toEqual([
+      { sourceRoot: '/home/u/Dokumente', destDir: '/home/u/Dokumente/Backups' },
+    ]);
+    expect(findNestedBackupPaths(['/home/u/Dokumente/'], '/home/u/Dokumente')).toHaveLength(1);
+  });
+
+  it('accepts siblings and look-alike prefixes', () => {
+    expect(findNestedBackupPaths(['/home/u/Dokumente'], '/home/u/Dokumente-Backup')).toEqual([]);
+    expect(findNestedBackupPaths(['/home/u/Dokumente'], '/mnt/usb/Backup')).toEqual([]);
+    // A source INSIDE the destination does not make archives grow.
+    expect(findNestedBackupPaths(['/mnt/usb/Backup/x'], '/mnt/usb/Backup')).toEqual([]);
+  });
+
+  it('compares Windows paths case-insensitively and across separators', () => {
+    expect(
+      findNestedBackupPaths(['C:\\Users\\Anna\\Documents'], 'c:/users/anna/documents/Sicherung'),
+    ).toHaveLength(1);
+    expect(findNestedBackupPaths(['C:\\Daten'], 'D:\\Daten\\Backup')).toEqual([]);
+  });
+
+  it('resolves dot segments before comparing', () => {
+    expect(findNestedBackupPaths(['/data/src'], '/data/other/../src/bak')).toHaveLength(1);
   });
 });

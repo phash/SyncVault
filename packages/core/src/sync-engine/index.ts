@@ -1,7 +1,21 @@
-export { FileScanner } from './file-scanner.js';
-export type { FileInfo, FileTree, ScanOptions } from './file-scanner.js';
+export { FileScanner, ScannedFileTree, getScanIssues } from './file-scanner.js';
+export type {
+  FileInfo,
+  FileTree,
+  ScanOptions,
+  ScanError,
+  ScanIssues,
+  ScannerFsOps,
+} from './file-scanner.js';
 export { DiffCalculator } from './diff-calculator.js';
+export type { DiffPlan, DiffCalculatorOptions } from './diff-calculator.js';
 
 export { SyncExecutor } from './sync-executor.js';
-export type { SyncExecutorOptions } from './sync-executor.js';
+export type {
+  SyncExecutorOptions,
+  SyncExecutorResult,
+  SyncExecutorFsOps,
+} from './sync-executor.js';
 export { PauseController } from './pause-controller.js';
+export { sweepExecutorTempFiles, isExecutorTempName, EXECUTOR_TEMP_INFIX } from './temp-files.js';
+export type { SweepTempFilesOptions, SweepTempFilesResult } from './temp-files.js';

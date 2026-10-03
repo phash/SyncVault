@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 import { stat, readdir } from 'node:fs/promises';
-import { createReadStream } from 'node:fs';
+import { createReadStream, type Dirent, type Stats } from 'node:fs';
 import { join, relative } from 'node:path';
 import { minimatch } from 'minimatch';
 import type { FileInfo, FileTree } from '../models/types.js';
 import { createConsoleLogger, type StructuredLogger } from '../logging/structured-logger.js';
+import { isExecutorTempName } from './temp-files.js';
 
 export type { FileInfo, FileTree };
 
@@ -53,11 +54,65 @@ export interface ScanOptions {
 export interface ScanError {
   /** Filesystem path of the entry that could not be processed. */
   path: string;
+  /**
+   * CORE-1: the same entry relative to the scan root, forward slashes (`''`
+   * for the root itself). This is the key the diff matches against.
+   */
+  relativePath: string;
   /** Which scanner phase hit the error. */
   kind: 'readdir' | 'stat' | 'hash';
   /** Error message from the underlying `fs` call. */
   message: string;
 }
+
+/**
+ * CORE-1: a {@link FileTree} that remembers what the scan could NOT see.
+ *
+ * Before CORE-1 a readdir failure on a source subfolder was logged and the
+ * folder then looked empty; the service never passed `onError`, so a mirror
+ * sync planned a delete for every destination file under that folder and the
+ * run finished green. The errors now live on the tree itself, so they reach
+ * {@link DiffCalculator} without the caller wiring anything — the safety does
+ * not depend on someone remembering a callback.
+ *
+ * - `unscannedPaths` — relative paths (forward slashes, `''` = the root) of
+ *   every directory that could not be listed and every file that could not
+ *   be stat-ed. Nothing at or below them may be treated as absent.
+ * - `scanErrors` — the full error records, for the run log / Warning status.
+ */
+export class ScannedFileTree extends Map<string, FileInfo> {
+  readonly scanErrors: ScanError[] = [];
+  readonly unscannedPaths: string[] = [];
+}
+
+/** What a scan could not see. Empty for a plain `Map` (e.g. a test fixture). */
+export interface ScanIssues {
+  scanErrors: ScanError[];
+  unscannedPaths: string[];
+}
+
+/** Read the scan issues a tree carries; a plain `FileTree` carries none. */
+export function getScanIssues(tree: FileTree): ScanIssues {
+  if (tree instanceof ScannedFileTree) {
+    return { scanErrors: [...tree.scanErrors], unscannedPaths: [...tree.unscannedPaths] };
+  }
+  return { scanErrors: [], unscannedPaths: [] };
+}
+
+/**
+ * Filesystem seam for the scanner. Production uses `node:fs/promises`; tests
+ * inject a failing `readdir` / `stat` so the unreadable-folder path is covered
+ * on hosts where `chmod 000` denies nothing (Windows, root).
+ */
+export interface ScannerFsOps {
+  readdir(dir: string): Promise<Dirent[]>;
+  stat(path: string): Promise<Stats>;
+}
+
+const defaultScannerFs: ScannerFsOps = {
+  readdir: (dir) => readdir(dir, { withFileTypes: true }),
+  stat: (p) => stat(p),
+};
 
 /**
  * Recursively scans a directory tree and produces a map of relative file paths
@@ -66,17 +121,21 @@ export interface ScanError {
  */
 export class FileScanner {
   private readonly logger: StructuredLogger;
+  private readonly fs: ScannerFsOps;
 
-  constructor(logger?: StructuredLogger) {
+  constructor(logger?: StructuredLogger, fsOps: Partial<ScannerFsOps> = {}) {
     this.logger = logger ?? createConsoleLogger('file-scanner');
+    this.fs = { ...defaultScannerFs, ...fsOps };
   }
 
   /**
    * Scan `rootPath` and return a `FileTree` (Map of relativePath -> FileInfo).
    *
    * Paths stored in the map always use forward slashes regardless of OS.
+   * The returned tree also carries the CORE-1 scan issues — read them with
+   * {@link getScanIssues}.
    */
-  async scan(rootPath: string, options: ScanOptions = {}): Promise<FileTree> {
+  async scan(rootPath: string, options: ScanOptions = {}): Promise<ScannedFileTree> {
     // Verify the root exists and is a directory.
     let rootStat;
     try {
@@ -89,7 +148,7 @@ export class FileScanner {
       throw new Error(`Root path is not a directory: ${rootPath}`);
     }
 
-    const result: FileTree = new Map();
+    const result = new ScannedFileTree();
     const limiter = new Semaphore(Math.max(1, options.concurrency ?? DEFAULT_SCAN_CONCURRENCY));
     await this.walkDirectory(rootPath, rootPath, options, result, limiter);
     return result;
@@ -103,7 +162,7 @@ export class FileScanner {
     dir: string,
     rootPath: string,
     options: ScanOptions,
-    result: FileTree,
+    result: ScannedFileTree,
     limiter: Semaphore,
   ): Promise<void> {
     let entries;
@@ -112,7 +171,7 @@ export class FileScanner {
       // permit is released as soon as the readdir resolves (before we
       // recurse into children), so a permit is never held across the
       // recursive await — that would dead-lock the semaphore.
-      entries = await limiter.run(() => readdir(dir, { withFileTypes: true }));
+      entries = await limiter.run(() => this.fs.readdir(dir));
     } catch (err) {
       // STABILITY-C1: permission denied or other read error. Must NOT be
       // silently swallowed. Route through the structured logger and surface
@@ -124,7 +183,7 @@ export class FileScanner {
         kind: 'readdir',
         error: message,
       });
-      options.onError?.({ path: dir, kind: 'readdir', message });
+      this.recordError(result, rootPath, { path: dir, kind: 'readdir', message }, options);
       return;
     }
 
@@ -135,6 +194,11 @@ export class FileScanner {
 
       // Skip hidden files/directories unless explicitly included.
       if (!options.includeHidden && name.startsWith('.')) {
+        continue;
+      }
+
+      // CORE-22: the executor's own staging files are not user data.
+      if (isExecutorTempName(name)) {
         continue;
       }
 
@@ -159,12 +223,12 @@ export class FileScanner {
     filePath: string,
     rootPath: string,
     options: ScanOptions,
-    result: FileTree,
+    result: ScannedFileTree,
     limiter: Semaphore,
   ): Promise<void> {
     let fileStat;
     try {
-      fileStat = await limiter.run(() => stat(filePath));
+      fileStat = await limiter.run(() => this.fs.stat(filePath));
     } catch (err) {
       // STABILITY-C1: file exists in readdir() but we can't stat it —
       // likely permission-denied or the file was removed between the
@@ -175,7 +239,7 @@ export class FileScanner {
         kind: 'stat',
         error: message,
       });
-      options.onError?.({ path: filePath, kind: 'stat', message });
+      this.recordError(result, rootPath, { path: filePath, kind: 'stat', message }, options);
       return;
     }
 
@@ -205,11 +269,32 @@ export class FileScanner {
           kind: 'hash',
           error: message,
         });
-        options.onError?.({ path: filePath, kind: 'hash', message });
+        // A hash failure does not hide the file (it is in the tree), so it
+        // is an error to report but NOT an unscanned path.
+        const error: ScanError = { path: filePath, relativePath: relPath, kind: 'hash', message };
+        result.scanErrors.push(error);
+        options.onError?.(error);
       }
     }
 
     result.set(relPath, info);
+  }
+
+  /**
+   * CORE-1: record a readdir / stat failure on the tree (so the diff can see
+   * it) and forward it to the optional callback.
+   */
+  private recordError(
+    result: ScannedFileTree,
+    rootPath: string,
+    raw: { path: string; kind: 'readdir' | 'stat'; message: string },
+    options: ScanOptions,
+  ): void {
+    const relativePath = relative(rootPath, raw.path).split('\\').join('/');
+    const error: ScanError = { ...raw, relativePath };
+    result.scanErrors.push(error);
+    result.unscannedPaths.push(relativePath);
+    options.onError?.(error);
   }
 
   /**

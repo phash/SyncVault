@@ -310,3 +310,66 @@ export type WorkflowStep = z.infer<typeof WorkflowStepSchema>;
 export const VALID_WORKFLOW_STEP_TYPES: ReadonlySet<string> = new Set(
   WorkflowStepSchema.options.map((member) => member.shape.type.value),
 );
+
+/**
+ * CORE-10: the step ids of one cycle in a workflow graph, or `null` when the
+ * graph is acyclic.
+ *
+ * A workflow is a DAG by contract — the executor's counting join starts a step
+ * only once ALL of its incoming edges have resolved, and an edge from a step
+ * that can only run after the step itself never resolves. Before this check a
+ * cycle was accepted at save time and then silently never ran: the steps on it
+ * were left out of the results, `results.every(r => r.success)` held over the
+ * remainder, and a fully cyclic workflow was a green no-op.
+ *
+ * Exported for the workflow routes, which must refuse such a graph with a 400
+ * (the executor also fails it at run time, as the backstop for rows written
+ * before this check existed). Edges naming unknown steps are ignored, matching
+ * `buildJoinState` in the executor.
+ *
+ * Iterative DFS with an explicit stack: a 500-step pipeline must not be one
+ * crafted body away from a stack overflow in a request handler.
+ */
+export function findWorkflowCycle(
+  steps: ReadonlyArray<{ id: string }>,
+  edges: ReadonlyArray<{ from: string; to: string }>,
+): string[] | null {
+  const ids = new Set(steps.map((s) => s.id));
+  const successors = new Map<string, string[]>();
+  for (const id of ids) successors.set(id, []);
+  for (const edge of edges) {
+    if (!ids.has(edge.from) || !ids.has(edge.to)) continue;
+    successors.get(edge.from)?.push(edge.to);
+  }
+
+  // 0 = unvisited, 1 = on the current DFS path, 2 = fully explored.
+  const state = new Map<string, 0 | 1 | 2>();
+  for (const start of ids) {
+    if ((state.get(start) ?? 0) !== 0) continue;
+    const path: string[] = [];
+    const stack: Array<{ id: string; next: number }> = [{ id: start, next: 0 }];
+    state.set(start, 1);
+    path.push(start);
+    while (stack.length > 0) {
+      // `noUncheckedIndexedAccess` — the loop condition guarantees both reads.
+      const frame = stack[stack.length - 1] as { id: string; next: number };
+      const succ = successors.get(frame.id) ?? [];
+      if (frame.next >= succ.length) {
+        state.set(frame.id, 2);
+        stack.pop();
+        path.pop();
+        continue;
+      }
+      const to = succ[frame.next] as string;
+      frame.next++;
+      const s = state.get(to) ?? 0;
+      if (s === 1) return path.slice(path.indexOf(to));
+      if (s === 0) {
+        state.set(to, 1);
+        path.push(to);
+        stack.push({ id: to, next: 0 });
+      }
+    }
+  }
+  return null;
+}

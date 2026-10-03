@@ -22,18 +22,20 @@ import type {
   StepLogEvent,
   RunSummaryEvent,
 } from './workflow-types.js';
-import { copyFiles } from './operations/copy.js';
+import { copyFiles, CopyFailedError } from './operations/copy.js';
+import type { CopyOptions } from './operations/copy.js';
 import { moveFiles } from './operations/move.js';
-import { deleteFilesConditionally } from './operations/delete-condition.js';
+import { deleteFilesConditionally, DeleteFailedError } from './operations/delete-condition.js';
+import type { DeleteConditionError } from './operations/delete-condition.js';
 import { packFiles } from './operations/pack.js';
 import type { PackFormat } from './operations/pack.js';
 import { createBackup, sweepOrphanTempArtifacts, BackupEmptyError } from './operations/backup.js';
 import type { BackupArtifactResult } from './operations/backup.js';
 import { assertValidNameTemplate, nameTemplatePrefix } from './operations/backup-name.js';
 import { planRetention } from './operations/retention.js';
-import { resolveSafePath } from '../models/file-path-policy.js';
+import { resolveSafePath, resolveSafeWritePath } from '../models/file-path-policy.js';
 import { assertPathUnchanged, mkdirAndReverify } from './operations/safe-fs.js';
-import { SyncVaultError } from '../models/errors.js';
+import { SyncVaultError, WorkflowAbortedError } from '../models/errors.js';
 import type { BackupArtifactRepository } from '../db/repositories/backup-artifact-repository.js';
 
 // ── Event types ────────────────────────────────────────────────────────────
@@ -86,6 +88,8 @@ const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   // cancel contradicts the user; retrying a six-hour hang three times spends
   // eighteen hours arriving at the same place.
   'SEVENZIP_KILLED',
+  // CORE-9: a step's file loop saw the cancel. Retrying contradicts the user.
+  'WORKFLOW_ABORTED',
   // The step is missing destDir / nameTemplate — a saved-config problem.
   'BACKUP_CONFIG_INCOMPLETE',
   // The archive format is not one this build can write.
@@ -202,6 +206,26 @@ function buildJoinState(workflow: Workflow): JoinState {
     remaining.set(edge.to, (remaining.get(edge.to) ?? 0) + 1);
   }
   return { remaining, activated: new Set(), settled: new Set() };
+}
+
+// ── Per-run findings ──────────────────────────────────────────────────────
+
+/**
+ * What one `execute` learned that a step's `string[]` output cannot carry.
+ *
+ * `scanErrors` (CORE-2): folders a `source` step could not list. The source
+ * still hands over everything it COULD read, but the folders it missed are
+ * per-file errors for every consumer downstream — a backup of that source is
+ * partial, not complete.
+ *
+ * `partial` (CORE-19): steps that succeeded while skipping something. A
+ * retention step downstream of one refuses to prune: counting a partial
+ * artifact against `keepCount` deletes a COMPLETE backup to keep it, and
+ * after `keepCount` such nights no complete backup is left at all.
+ */
+interface RunContext {
+  scanErrors: Map<string, string[]>;
+  partial: Set<string>;
 }
 
 // ── Executor ──────────────────────────────────────────────────────────────
@@ -336,11 +360,38 @@ export class WorkflowExecutor extends EventEmitter {
     const rootSteps = workflow.steps.filter((s) => (join.remaining.get(s.id) ?? 0) === 0);
     for (const root of rootSteps) join.settled.add(root.id);
 
+    const ctx: RunContext = { scanErrors: new Map(), partial: new Set() };
+
     // Execute all roots and propagate through the DAG
-    await this.executeSteps(rootSteps, workflow, stepResults, stepOutputs, runId, join, signal);
+    await this.executeSteps(
+      rootSteps,
+      workflow,
+      stepResults,
+      stepOutputs,
+      runId,
+      join,
+      ctx,
+      signal,
+    );
+
+    // CORE-10: a step the join never reached sits on (or behind) a cycle —
+    // its incoming-edge counter can only reach zero after the step itself
+    // has run. Before, such steps were simply absent from the results, so
+    // `every(success)` held over the remainder and a fully cyclic workflow
+    // (no root at all) was a green run that had done nothing. The workflow
+    // routes refuse cycles at save time (`findWorkflowCycle`); this is the
+    // backstop for rows stored before that check existed.
+    for (const step of workflow.steps) {
+      if (join.settled.has(step.id)) continue;
+      const message =
+        'Step never ran: it is part of a cycle in the workflow (a step that waits for itself). Remove the looping connection and save the workflow again.';
+      stepResults.set(step.id, { stepId: step.id, success: false, error: message });
+      this.emitStepLog(runId, step.id, message, 'error', 'WORKFLOW_CYCLE');
+    }
 
     const results = Array.from(stepResults.values());
     const success = results.every((r) => r.success);
+    const partial = results.some((r) => r.partial === true);
     const finishedAt = Date.now();
 
     this.emitFinished({ workflowId: workflow.id, success, stepResults: results });
@@ -392,6 +443,7 @@ export class WorkflowExecutor extends EventEmitter {
         runId,
         workflowId: workflow.id,
         success,
+        partial,
         durationMs: finishedAt - startedAt,
         filesScanned,
         filesCopied,
@@ -402,7 +454,14 @@ export class WorkflowExecutor extends EventEmitter {
       } satisfies RunSummaryEvent);
     }
 
-    return { workflowId: workflow.id, success, stepResults: results, startedAt, finishedAt };
+    return {
+      workflowId: workflow.id,
+      success,
+      partial,
+      stepResults: results,
+      startedAt,
+      finishedAt,
+    };
   }
 
   private async executeSteps(
@@ -412,11 +471,14 @@ export class WorkflowExecutor extends EventEmitter {
     outputs: Map<string, string[]>,
     runId: string,
     join: JoinState,
+    ctx: RunContext,
     signal?: AbortSignal,
   ): Promise<void> {
     // Execute steps in parallel within the same "level"
     await Promise.all(
-      steps.map((step) => this.executeStep(step, workflow, results, outputs, runId, join, signal)),
+      steps.map((step) =>
+        this.executeStep(step, workflow, results, outputs, runId, join, ctx, signal),
+      ),
     );
   }
 
@@ -427,6 +489,7 @@ export class WorkflowExecutor extends EventEmitter {
     outputs: Map<string, string[]>,
     runId: string,
     join: JoinState,
+    ctx: RunContext,
     signal?: AbortSignal,
   ): Promise<void> {
     const stepStartTime = Date.now();
@@ -449,7 +512,7 @@ export class WorkflowExecutor extends EventEmitter {
         attempt: 0,
       });
       this.emitStepLog(runId, step.id, message, 'warn');
-      await this.followEdges(step.id, false, workflow, results, outputs, runId, join, signal);
+      await this.followEdges(step.id, false, workflow, results, outputs, runId, join, ctx, signal);
       return;
     }
 
@@ -490,6 +553,9 @@ export class WorkflowExecutor extends EventEmitter {
 
     while (attempt < maxAttempts) {
       attempt++;
+      // Findings of a failed earlier attempt must not leak into this one.
+      ctx.partial.delete(step.id);
+      ctx.scanErrors.delete(step.id);
       this.emitProgress({
         workflowId: workflow.id,
         stepId: step.id,
@@ -499,9 +565,28 @@ export class WorkflowExecutor extends EventEmitter {
       });
 
       try {
-        const outputPaths = await this.runStep(step, inputPaths, workflow, runId, results, signal);
+        // CORE-9: a cancel that landed during the retry delay must not start
+        // another attempt. Thrown INTO the catch below so it settles exactly
+        // like any other failed final attempt.
+        if (isAborted(signal)) {
+          throw new SyncVaultError('Step not retried: the run was cancelled', 'WORKFLOW_ABORTED');
+        }
+        const outputPaths = await this.runStep(
+          step,
+          inputPaths,
+          workflow,
+          runId,
+          results,
+          ctx,
+          signal,
+        );
         outputs.set(step.id, outputPaths);
-        results.set(step.id, { stepId: step.id, success: true, outputPaths });
+        results.set(step.id, {
+          stepId: step.id,
+          success: true,
+          outputPaths,
+          ...(ctx.partial.has(step.id) ? { partial: true } : {}),
+        });
         this.stepTimings.set(step.id, { start: stepStartTime, end: Date.now() });
 
         this.emitProgress({
@@ -523,7 +608,7 @@ export class WorkflowExecutor extends EventEmitter {
         }
 
         // Follow outgoing edges on success
-        await this.followEdges(step.id, true, workflow, results, outputs, runId, join, signal);
+        await this.followEdges(step.id, true, workflow, results, outputs, runId, join, ctx, signal);
         return;
       } catch (err) {
         // W2-8: ONE place where a failed step's error CODE reaches the live
@@ -587,12 +672,24 @@ export class WorkflowExecutor extends EventEmitter {
           }
 
           // Follow outgoing edges on failure
-          await this.followEdges(step.id, false, workflow, results, outputs, runId, join, signal);
+          await this.followEdges(
+            step.id,
+            false,
+            workflow,
+            results,
+            outputs,
+            runId,
+            join,
+            ctx,
+            signal,
+          );
           return;
         }
 
-        // Wait before retrying
-        await sleep(step.retryDelayMs);
+        // Wait before retrying. CORE-9: abortable — a Stop pressed during a
+        // ten-minute retry delay used to be noticed only after it, and the
+        // attempt check at the top of the loop now settles the step.
+        await sleep(step.retryDelayMs, signal);
       }
     }
   }
@@ -605,11 +702,12 @@ export class WorkflowExecutor extends EventEmitter {
     outputs: Map<string, string[]>,
     runId: string,
     join: JoinState,
+    ctx: RunContext,
     signal?: AbortSignal,
   ): Promise<void> {
     const nextSteps = this.resolveOutgoingEdges(workflow, join, fromStepId, success);
     if (nextSteps.length > 0) {
-      await this.executeSteps(nextSteps, workflow, results, outputs, runId, join, signal);
+      await this.executeSteps(nextSteps, workflow, results, outputs, runId, join, ctx, signal);
     }
   }
 
@@ -814,6 +912,88 @@ export class WorkflowExecutor extends EventEmitter {
   }
 
   /**
+   * Options every tree-preserving copy runs with (CORE-7): idempotent reruns,
+   * cancel at file boundaries, and every computed target re-validated by the
+   * WRITE-path policy pinned to the step's destination — before and after its
+   * parent folders are created. Preserving the source tree makes the target a
+   * function of folder names an attacker with write access to the source can
+   * choose, and of whatever already sits inside the destination.
+   */
+  private copyOptions(signal: AbortSignal | undefined): CopyOptions {
+    return {
+      skipIdentical: true,
+      resolveTarget: (target, root) =>
+        resolveSafeWritePath(target, { allowedRoots: this.allowedRoots, root }),
+      ...(signal === undefined ? {} : { signal }),
+    };
+  }
+
+  /**
+   * The copy / destination steps' file loop: per-file failures do not hold
+   * the other files hostage, but they fail the step once every file has been
+   * tried — never a green step over files that are not there.
+   */
+  private async copyStepFiles(
+    safeInputs: string[],
+    safeDest: string,
+    step: WorkflowStep,
+    workflow: Workflow,
+    signal: AbortSignal | undefined,
+  ): Promise<string[]> {
+    const failures: Array<{ path: string; message: string }> = [];
+    const result = await copyFiles(
+      safeInputs,
+      safeDest,
+      this.resolveRelativeRoots(step, workflow),
+      {
+        ...this.copyOptions(signal),
+        onFileError: (file, err) => {
+          failures.push({ path: file, message: err instanceof Error ? err.message : String(err) });
+        },
+      },
+    );
+    if (failures.length > 0) throw new CopyFailedError(failures);
+    return result;
+  }
+
+  /**
+   * Folders the inputs of a copy / move / destination step are RELATIVE TO
+   * (CORE-7): the upstream `source` folders plus the folders upstream
+   * copy / move / destination steps wrote into.
+   *
+   * Without them `copyFiles` flattened every tree to basenames — `a/x.txt`
+   * and `b/x.txt` collided with `EEXIST`, and a `destination` step fed by a
+   * `copy` step lost the folder structure the copy had just reproduced. The
+   * write-side folders are what let a file that a `copy` step put into
+   * `D/a/x.txt` map back onto itself when a `destination: D` step follows,
+   * instead of onto `D/x.txt`.
+   *
+   * Canonical, like the inputs they are compared with. A root that no longer
+   * passes the path policy is left out — its files then fall back to their
+   * basename, which can only make a collision LOUDER, never write elsewhere.
+   */
+  private resolveRelativeRoots(step: WorkflowStep, workflow: Workflow): string[] {
+    const roots: string[] = [];
+    for (const predecessor of this.collectUpstreamSteps(step.id, workflow)) {
+      let p = '';
+      if (predecessor.type === 'source') {
+        p = cfgStr(predecessor.config['path'] ?? predecessor.config['localPath']);
+      } else if (predecessor.type === 'destination') {
+        p = cfgStr(predecessor.config['path']);
+      } else if (predecessor.type === 'copy' || predecessor.type === 'move') {
+        p = this.resolveDestPath(predecessor, workflow);
+      }
+      if (!p) continue;
+      try {
+        roots.push(this.safe(p));
+      } catch {
+        // See above: dropping a root can only flatten, never redirect.
+      }
+    }
+    return roots;
+  }
+
+  /**
    * Emit a step:log event.
    *
    * `code` is the `SyncVaultError.code` for failures the UI can explain in the
@@ -851,6 +1031,7 @@ export class WorkflowExecutor extends EventEmitter {
     workflow: Workflow,
     runId: string,
     results: Map<string, StepResult>,
+    ctx: RunContext,
     signal?: AbortSignal,
   ): Promise<string[]> {
     const cfg = step.config;
@@ -872,7 +1053,35 @@ export class WorkflowExecutor extends EventEmitter {
         // The failure is announced with its code by `executeStep`'s single
         // catch, so this only has to throw.
         await assertDirectoryListable(safeSourcePath);
-        const files = await scanDirectory(safeSourcePath);
+        // CORE-2: a per-folder walk. The previous `readdir(recursive)` rejected
+        // OUTRIGHT when any one subfolder was unreadable, the catch returned
+        // [], and a Sicherung of a tree with a single locked folder backed up
+        // nothing — then took the "empty source" branch and went green, and
+        // the retention step behind it pruned the last good backups.
+        const { files, errors } = await walkDirectory(safeSourcePath, signal);
+        if (errors.length > 0) {
+          const described = errors.map((e) => `${e.path} (folder could not be listed: ${e.code})`);
+          const shown = described.slice(0, 3).join('; ');
+          const more = described.length > 3 ? ` (and ${described.length - 3} more)` : '';
+          if (files.length === 0) {
+            // Nothing readable at all is not an empty source — it is a source
+            // the tool cannot see. Fail, so nothing downstream reads it as a
+            // successful no-op.
+            throw new SyncVaultError(
+              `Source folder cannot be read: no file in "${safeSourcePath}" was readable — ${errors.length} folder(s) could not be listed: ${shown}${more}. Nothing was backed up.`,
+              'SOURCE_UNREADABLE',
+              { path: safeSourcePath, failedFolders: errors.length },
+            );
+          }
+          ctx.scanErrors.set(step.id, described);
+          ctx.partial.add(step.id);
+          this.emitStepLog(
+            runId,
+            step.id,
+            `${errors.length} folder(s) in the source could not be read and were skipped: ${shown}${more}`,
+            'warn',
+          );
+        }
         this.emitStepLog(runId, step.id, `Found ${files.length} file(s) in source`);
         return files;
       }
@@ -884,7 +1093,7 @@ export class WorkflowExecutor extends EventEmitter {
         const safeDest = await this.safeDestDir(destPath);
         const safeInputs = await this.safeAllYielding(inputPaths);
         this.emitStepLog(runId, step.id, `Copying ${safeInputs.length} file(s) to ${safeDest}`);
-        const result = await copyFiles(safeInputs, safeDest);
+        const result = await this.copyStepFiles(safeInputs, safeDest, step, workflow, signal);
         this.emitStepLog(runId, step.id, `Copied ${result.length} file(s)`);
         return result;
       }
@@ -896,19 +1105,44 @@ export class WorkflowExecutor extends EventEmitter {
         const safeDest = await this.safeDestDir(destPath);
         const safeInputs = await this.safeAllYielding(inputPaths);
         this.emitStepLog(runId, step.id, `Moving ${safeInputs.length} file(s) to ${safeDest}`);
-        const result = await moveFiles(safeInputs, safeDest);
+        // No `onFileError` here: a move must fail BEFORE its unlink phase if
+        // any copy did not happen, so it keeps `copyFiles`' throw-on-first.
+        const result = await moveFiles(
+          safeInputs,
+          safeDest,
+          this.resolveRelativeRoots(step, workflow),
+          this.copyOptions(signal),
+        );
         this.emitStepLog(runId, step.id, `Moved ${result.length} file(s)`);
         return result;
       }
 
       case 'delete': {
         this.emitStepLog(runId, step.id, `Deleting ${inputPaths.length} file(s)`);
-        for (const p of inputPaths) {
-          // SEC-C2: validate each path before deletion — never delete an unsafe path
-          const safe = this.safe(p);
-          await fs.unlink(safe).catch(() => undefined);
+        // SEC-C2: validate EVERY path before the first deletion — a policy
+        // violation half-way through must not leave half the list deleted.
+        const safePaths = await this.safeAllYielding(inputPaths);
+        // CORE-11: failures are collected and fail the step once every file
+        // has been tried. The old `.catch(() => undefined)` logged "Deleted N"
+        // over files that were all still there.
+        const failures: DeleteConditionError[] = [];
+        let deleted = 0;
+        for (const [index, safe] of safePaths.entries()) {
+          if (isAborted(signal)) throw new WorkflowAbortedError(index, safePaths.length);
+          try {
+            await fs.unlink(safe);
+            deleted++;
+          } catch (err) {
+            // Already gone is what a delete wants.
+            if (errnoCode(err) === 'ENOENT') continue;
+            failures.push({
+              path: safe,
+              message: err instanceof Error ? err.message : String(err),
+            });
+          }
         }
-        this.emitStepLog(runId, step.id, `Deleted ${inputPaths.length} file(s)`);
+        this.emitStepLog(runId, step.id, `Deleted ${deleted} file(s)`);
+        if (failures.length > 0) throw new DeleteFailedError(failures);
         return [];
       }
 
@@ -918,14 +1152,23 @@ export class WorkflowExecutor extends EventEmitter {
           step.id,
           `Applying conditional delete on ${inputPaths.length} file(s)`,
         );
-        await deleteFilesConditionally(inputPaths, {
+        // CORE-11: the same SEC-C2 gate the plain `delete` step has. This
+        // branch passed the raw upstream paths straight to `unlink`.
+        const safePaths = await this.safeAllYielding(inputPaths);
+        const failures: DeleteConditionError[] = [];
+        await deleteFilesConditionally(safePaths, {
           olderThanDays:
             typeof cfg['olderThanDays'] === 'number' ? cfg['olderThanDays'] : undefined,
           largerThanKb: typeof cfg['largerThanKb'] === 'number' ? cfg['largerThanKb'] : undefined,
           nameRegex: typeof cfg['nameRegex'] === 'string' ? cfg['nameRegex'] : undefined,
+          // Wired at last: without it a matched file whose `unlink` failed
+          // was dropped silently and the step reported success.
+          onError: (failure) => failures.push(failure),
+          ...(signal === undefined ? {} : { signal }),
         });
+        if (failures.length > 0) throw new DeleteFailedError(failures);
         const remaining: string[] = [];
-        for (const p of inputPaths) {
+        for (const p of safePaths) {
           const exists = await fs
             .access(p)
             .then(() => true)
@@ -935,7 +1178,7 @@ export class WorkflowExecutor extends EventEmitter {
         this.emitStepLog(
           runId,
           step.id,
-          `${inputPaths.length - remaining.length} file(s) deleted, ${remaining.length} remaining`,
+          `${safePaths.length - remaining.length} file(s) deleted, ${remaining.length} remaining`,
         );
         return remaining;
       }
@@ -949,11 +1192,29 @@ export class WorkflowExecutor extends EventEmitter {
         const safeDest = await this.safeDestDir(destPath);
         const safeInputs = await this.safeAllYielding(inputPaths);
         this.emitStepLog(runId, step.id, `Packing ${safeInputs.length} file(s) as ${format}`);
+        // CORE-6: the writer drops an input it cannot open (locked by
+        // another process, permission denied) instead of failing the whole
+        // archive. Without `onSkip` that drop was silent and the run green
+        // with a file missing; now every drop is a warning and the step is
+        // partial (CORE-19), so a downstream retention will not prune a
+        // complete archive in its favour.
+        const skipped: string[] = [];
         const archivePath = await packFiles(safeInputs, {
           format,
           outputName,
           destDir: safeDest,
+          onSkip: (file, err) => {
+            skipped.push(file);
+            this.emitStepLog(
+              runId,
+              step.id,
+              `Not in the archive: ${file} (${err instanceof Error ? err.message : String(err)})`,
+              'warn',
+            );
+          },
+          ...(signal === undefined ? {} : { signal }),
         });
+        if (skipped.length > 0) ctx.partial.add(step.id);
         this.emitStepLog(runId, step.id, `Created archive: ${archivePath}`);
         return [archivePath];
       }
@@ -1028,7 +1289,17 @@ export class WorkflowExecutor extends EventEmitter {
         }
         const format = rawFormat;
 
-        await sweepOrphanTempArtifacts(safeDest, nameTemplatePrefix(nameTemplate));
+        // CORE-12: the sweep never throws — a staging folder it may not or
+        // cannot remove is reported here instead of failing every backup.
+        await sweepOrphanTempArtifacts(safeDest, nameTemplatePrefix(nameTemplate), {
+          onWarning: (p, err) =>
+            this.emitStepLog(
+              runId,
+              step.id,
+              `Left an old staging folder in place: ${p} (${err instanceof Error ? err.message : String(err)})`,
+              'warn',
+            ),
+        });
 
         this.emitStepLog(
           runId,
@@ -1039,7 +1310,14 @@ export class WorkflowExecutor extends EventEmitter {
         // Every tolerated per-file failure, kept so the empty-artifact case
         // below can tell "there was nothing here" from "there was plenty here
         // and none of it could be read".
-        const fileErrors: string[] = [];
+        //
+        // CORE-2: seeded with the folders an upstream `source` step could not
+        // list. Those files are missing from this artifact exactly as a file
+        // that failed to read is, so they count the same: the backup is
+        // partial (CORE-19), and the warning below names them.
+        const fileErrors: string[] = this.collectUpstreamSteps(step.id, workflow).flatMap(
+          (s) => ctx.scanErrors.get(s.id) ?? [],
+        );
         /**
          * M2/L7: files whose name inside the artifact is not their name on
          * disk. Bounded the same way `fileErrors` is — one summary line, not
@@ -1163,9 +1441,13 @@ export class WorkflowExecutor extends EventEmitter {
           this.emitStepLog(
             runId,
             step.id,
-            `${fileErrors.length} file(s) were skipped because they could not be read: ${sample}${more}`,
+            `${fileErrors.length} file(s) or folder(s) were skipped because they could not be read: ${sample}${more}`,
             'warn',
           );
+          // CORE-19: the artifact is real but not complete. Marked so that a
+          // retention step downstream does not prune a complete backup to make
+          // room for it.
+          ctx.partial.add(step.id);
         }
 
         if (renamedEntries.length > 0) {
@@ -1244,6 +1526,26 @@ export class WorkflowExecutor extends EventEmitter {
             runId,
             step.id,
             'Retention skipped: no backup ledger available — refusing to delete without bookkeeping',
+            'warn',
+          );
+          return inputPaths;
+        }
+        // CORE-19: a backup that skipped files succeeded — so the `on-success`
+        // edge brought us here — but it is not a complete backup. Pruning now
+        // would delete the oldest COMPLETE artifact to keep a partial one; a
+        // source with one persistently locked folder would, after `keepCount`
+        // nights, leave nothing but partial backups. Skipping is the simplest
+        // rule that can never lose a complete backup; the next complete run
+        // prunes as usual. A warning, never a failure (retention must never
+        // fail its step).
+        const partialUpstream = this.collectUpstreamSteps(step.id, workflow)
+          .filter((s) => ctx.partial.has(s.id))
+          .map((s) => s.id);
+        if (partialUpstream.length > 0) {
+          this.emitStepLog(
+            runId,
+            step.id,
+            `Retention skipped: this run's backup is partial (${partialUpstream.join(', ')} skipped files), so no older backup is removed in its favour.`,
             'warn',
           );
           return inputPaths;
@@ -1508,7 +1810,12 @@ export class WorkflowExecutor extends EventEmitter {
       case 'wait': {
         const waitMinutes = typeof cfg['waitMinutes'] === 'number' ? cfg['waitMinutes'] : 5;
         this.emitStepLog(runId, step.id, `Waiting ${waitMinutes} minute(s)`);
-        await sleep(waitMinutes * 60_000);
+        // CORE-9: a 24-hour wait used to hold a cancelled run open for the
+        // full 24 hours.
+        await sleep(waitMinutes * 60_000, signal);
+        if (isAborted(signal)) {
+          throw new SyncVaultError('Wait cancelled: the run was cancelled', 'WORKFLOW_ABORTED');
+        }
         return inputPaths;
       }
 
@@ -1534,7 +1841,7 @@ export class WorkflowExecutor extends EventEmitter {
           step.id,
           `Copying ${safeInputs.length} file(s) to destination: ${safeDest}`,
         );
-        const result = await copyFiles(safeInputs, safeDest);
+        const result = await this.copyStepFiles(safeInputs, safeDest, step, workflow, signal);
         this.emitStepLog(runId, step.id, `Copied ${result.length} file(s) to destination`);
         return result;
       }
@@ -1665,25 +1972,68 @@ function errnoCode(err: unknown): string {
     : 'unknown';
 }
 
-async function scanDirectory(dir: string): Promise<string[]> {
-  const results: string[] = [];
-  try {
-    const entries = await fs.readdir(dir, { withFileTypes: true, recursive: true });
-    for (const entry of entries) {
-      if (entry.isFile()) {
-        const fullPath = path.join(
-          typeof entry.parentPath === 'string' ? entry.parentPath : dir,
-          entry.name,
-        );
-        results.push(fullPath);
-      }
-    }
-  } catch {
-    // Return empty list for inaccessible directories
-  }
-  return results;
+/** A folder the source walk could not list. */
+interface WalkError {
+  path: string;
+  code: string;
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * Every regular file under `dir`, plus every folder that could not be listed
+ * (CORE-2).
+ *
+ * One `readdir` per folder instead of `readdir(recursive)`: the recursive form
+ * rejects as a WHOLE when any subfolder is unreadable, which turned one locked
+ * `System Volume Information`-style folder into "this source has no files".
+ * Here an unreadable folder costs exactly its own subtree, and is reported.
+ *
+ * Symlinks and junctions are not followed (a `Dirent` does not dereference),
+ * so a link loop cannot make the walk run forever — the same set of files the
+ * recursive form returned. Checks the abort signal per folder so a cancel is
+ * not held up by a deep tree.
+ */
+async function walkDirectory(
+  dir: string,
+  signal?: AbortSignal,
+): Promise<{ files: string[]; errors: WalkError[] }> {
+  const files: string[] = [];
+  const errors: WalkError[] = [];
+  const pending: string[] = [dir];
+  for (;;) {
+    const current = pending.pop();
+    if (current === undefined) break;
+    if (isAborted(signal)) throw new WorkflowAbortedError(files.length, files.length);
+    let entries;
+    try {
+      entries = await fs.readdir(current, { withFileTypes: true });
+    } catch (err) {
+      errors.push({ path: current, code: errnoCode(err) });
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) pending.push(full);
+      else if (entry.isFile()) files.push(full);
+    }
+  }
+  return { files, errors };
+}
+
+/** Sleep `ms`, returning early when `signal` aborts (CORE-9). */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (isAborted(signal)) {
+      resolve();
+      return;
+    }
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }

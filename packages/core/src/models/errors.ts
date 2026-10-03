@@ -33,7 +33,7 @@ export class InvalidPathError extends SyncVaultError {
 
 /**
  * Thrown when an adapter is constructed with missing or invalid configuration
- * — e.g. an SFTP adapter created without a `KnownHostsRepository` (SEC-H1).
+ * (e.g. a missing required option).
  * A discriminable domain error so callers can `instanceof`-branch at the
  * boundary instead of matching on a bare `Error` message.
  */
@@ -221,5 +221,23 @@ export class ConfigBackupError extends SyncVaultError {
       { operation },
     );
     this.name = 'ConfigBackupError';
+  }
+}
+
+/**
+ * Thrown by a workflow step's file loop when the run was cancelled (CORE-9).
+ *
+ * Checked at FILE boundaries, the same contract `SyncExecutor` honours for
+ * legacy jobs (STABILITY-H1): a cancelled copy over 10 000 files stops after
+ * the file in hand instead of finishing the plan. Never retried — retrying a
+ * cancel contradicts the user.
+ */
+export class WorkflowAbortedError extends SyncVaultError {
+  constructor(processed: number, total: number) {
+    super(`Cancelled after ${processed} of ${total} file(s)`, 'WORKFLOW_ABORTED', {
+      processed,
+      total,
+    });
+    this.name = 'WorkflowAbortedError';
   }
 }

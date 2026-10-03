@@ -15,7 +15,6 @@ export enum TriggerType {
   FileWatcher = 'file-watcher',
   FileAdded = 'file-added',
   FileDeleted = 'file-deleted',
-  DriveConnect = 'drive-connect',
   SystemStart = 'system-start',
   /**
    * v0.2.3: fire the job once before the app/service shuts down. Handled
@@ -106,10 +105,6 @@ export interface FileDeletedTrigger {
   debounceMs?: number;
 }
 
-export interface DriveConnectTrigger {
-  type: TriggerType.DriveConnect;
-}
-
 export interface SystemStartTrigger {
   type: TriggerType.SystemStart;
 }
@@ -131,7 +126,6 @@ export type Trigger =
   | FileWatcherTrigger
   | FileAddedTrigger
   | FileDeletedTrigger
-  | DriveConnectTrigger
   | SystemStartTrigger
   | SystemShutdownTrigger;
 
