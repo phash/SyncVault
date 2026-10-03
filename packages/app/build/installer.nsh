@@ -58,6 +58,8 @@
 !define SYNCVAULT_DAEMON_STASH "$INSTDIR.daemon-update"
 ; "1" when this run stopped a running service and has to start it again.
 Var SvServiceWasRunning
+; "1" when the service is registered at all (running or not).
+Var SvServiceRegistered
 
 ; Defining customCheckAppRunning makes allowOnlyOneInstallerInstance.nsh skip
 ; the two declarations its own _CHECK_APP_RUNNING needs. We still insert that
@@ -67,10 +69,12 @@ Var pid
 
 !macro customCheckAppRunning
   StrCpy $SvServiceWasRunning "0"
+  StrCpy $SvServiceRegistered "0"
   ; Exit code 0 = registered (any state), 1060 = no such service.
   nsExec::Exec `"$SYSDIR\sc.exe" query ${SYNCVAULT_SERVICE_KEY}`
   Pop $0
   ${If} $0 == 0
+    StrCpy $SvServiceRegistered "1"
     ; Was it running? Asked BEFORE stopping, because `net stop` exits 2 both
     ; for "was not started" and for "could not be stopped" — reading that
     ; code alone left a service that failed to stop cleanly (and was then
@@ -112,6 +116,19 @@ Var pid
       CopyFiles /SILENT "${SYNCVAULT_DAEMON_STASH}\*.*" "$INSTDIR\resources\daemon"
     ${EndIf}
     RMDir /r "${SYNCVAULT_DAEMON_STASH}"
+  ${EndIf}
+
+  ; SEC-6: move an existing service to its virtual account (and repair its
+  ; data dir and folder grants) on every update, so no install keeps running
+  ; as LocalSystem because nobody typed `service reconfigure`. Idempotent.
+  ; The installer is elevated, which this needs; the service is stopped.
+  ${If} $SvServiceRegistered == "1"
+    DetailPrint "Configuring the SyncVault service account"
+    nsExec::Exec `"$INSTDIR\syncvault.cmd" service reconfigure`
+    Pop $0
+    ${If} $0 != 0
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Der SyncVault-Dienst konnte nicht auf sein eingeschränktes Dienstkonto umgestellt werden (Code $0). Bitte als Administrator 'syncvault service reconfigure' ausführen.$\r$\n$\r$\nThe SyncVault service could not be switched to its restricted service account (code $0). Please run 'syncvault service reconfigure' as administrator." /SD IDOK
+    ${EndIf}
   ${EndIf}
 
   ${If} $SvServiceWasRunning == "1"

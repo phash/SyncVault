@@ -10,7 +10,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { findSevenZipInDir } from '@syncvault/core';
+import { findSevenZipInDir, resolveSafePath } from '@syncvault/core';
 import { getAppDbPath, getDbPath, resolveDataDir } from '../paths.js';
 import { system32Binary, windowsPowerShell } from '../windows-binaries.js';
 import {
@@ -21,14 +21,18 @@ import {
   verifyServiceIdentity,
 } from '../pairing.js';
 import {
+  aclReportScript,
   grantServiceAccessArgs,
+  parseAclReport,
   protectedDirectoryAclScript,
   SERVICE_ACCOUNT,
 } from '../windows-acl.js';
 import {
   collectConfiguredFolders,
-  isAbsoluteWindowsPath,
   planReconfigure,
+  vetFolderForGrant,
+  type GrantRefusal,
+  type GrantVetDeps,
   type PlannedCommand,
 } from '../service-account.js';
 
@@ -1184,6 +1188,59 @@ async function runPlanned(cmd: PlannedCommand): Promise<void> {
   }
 }
 
+const GRANT_REFUSAL_TEXT: Record<GrantRefusal, string> = {
+  'not-absolute': 'not an absolute local path',
+  protected: 'is a protected system location',
+  missing: 'does not exist',
+  'not-a-folder': 'is not a folder',
+  link: 'is a symbolic link or junction',
+  'link-in-path': 'passes through a symbolic link or junction',
+};
+
+/** Owner SID of `p`, via the same Get-Acl report the service uses. */
+async function readOwnerSid(p: string): Promise<string | null> {
+  const { execFileSync } = await import('node:child_process');
+  try {
+    const out = execFileSync(
+      windowsPowerShell(),
+      ['-NoProfile', '-NonInteractive', '-Command', aclReportScript(p)],
+      { encoding: 'utf8', windowsHide: true, timeout: 30_000 },
+    );
+    return parseAclReport(out)?.owner ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Real filesystem + path policy for `vetFolderForGrant`. */
+async function grantVetDeps(): Promise<GrantVetDeps> {
+  const fs = await import('node:fs');
+  return {
+    policyAllows: (p) => {
+      try {
+        resolveSafePath(p);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    lstat: (p) => {
+      try {
+        return fs.lstatSync(p);
+      } catch {
+        return null;
+      }
+    },
+    realpath: (p) => {
+      try {
+        return fs.realpathSync.native(p);
+      } catch {
+        return null;
+      }
+    },
+  };
+}
+
 /** Folders existing jobs, workflows and the allowlist use — read from the service DB. */
 async function readConfiguredFolders(): Promise<string[]> {
   const { existsSync } = await import('node:fs');
@@ -1220,16 +1277,47 @@ async function reconfigureService(): Promise<void> {
     console.error(chalk.red('Only the Windows Service has a service account.'));
     process.exit(EXIT_ERROR);
   }
-  const { mkdirSync, lstatSync, readdirSync, existsSync } = await import('node:fs');
+  const { mkdirSync, lstatSync, readdirSync, existsSync, realpathSync } = await import('node:fs');
   const dataDir = resolveDataDir();
+  const existed = existsSync(dataDir);
   mkdirSync(dataDir, { recursive: true });
-  if (lstatSync(dataDir).isSymbolicLink()) {
-    console.error(chalk.red(`Refusing: ${dataDir} is a symbolic link or junction.`));
+  // The Set-Acl below runs as an administrator. A directory that is a link,
+  // passes through one, or was created (and can therefore be swapped) by a
+  // standard user would let that user aim it at any directory on the volume.
+  const real = realpathSync.native(dataDir);
+  if (
+    lstatSync(dataDir).isSymbolicLink() ||
+    real.toLowerCase() !== path.resolve(dataDir).toLowerCase()
+  ) {
+    console.error(
+      chalk.red(`Refusing: ${dataDir} is, or passes through, a symbolic link or junction.`),
+    );
     process.exit(EXIT_ERROR);
+  }
+  if (existed) {
+    const owner = await readOwnerSid(dataDir);
+    if (owner !== 'S-1-5-18' && owner !== 'S-1-5-32-544') {
+      console.error(
+        chalk.red(
+          `Refusing: ${dataDir} is owned by ${owner ?? 'an unreadable owner'}, not by SYSTEM or ` +
+            'Administrators. Delete it if it is not yours, or take ownership first ' +
+            `(icacls "${dataDir}" /setowner *S-1-5-32-544 /T).`,
+        ),
+      );
+      process.exit(EXIT_ERROR);
+    }
   }
   const daemonRoot = resolveServiceDaemonRoot(resolveServiceMainPath());
   const daemonDir = daemonRoot === null ? null : path.join(daemonRoot, 'daemon');
-  const folders = (await readConfiguredFolders()).filter((f) => existsSync(f));
+  const vet = await grantVetDeps();
+  const folders: string[] = [];
+  for (const folder of await readConfiguredFolders()) {
+    const refusal = vetFolderForGrant(folder, vet);
+    if (refusal === null) folders.push(folder);
+    else if (refusal !== 'missing') {
+      console.error(chalk.yellow(`  ! not granting ${folder}: ${refusal}`));
+    }
+  }
   const plan = planReconfigure({
     dataDir,
     daemonDir: daemonDir !== null && existsSync(daemonDir) ? daemonDir : null,
@@ -1282,14 +1370,12 @@ async function grantServiceFolders(folders: readonly string[]): Promise<void> {
     console.error(chalk.red('Usage: syncvault service grant <folder> [<folder> ...]'));
     process.exit(EXIT_ERROR);
   }
-  const { lstatSync } = await import('node:fs');
+  const vet = await grantVetDeps();
   let failures = 0;
   for (const folder of folders) {
     try {
-      if (!isAbsoluteWindowsPath(folder)) throw new Error('not an absolute local path');
-      const stat = lstatSync(folder);
-      if (stat.isSymbolicLink()) throw new Error('is a symbolic link or junction');
-      if (!stat.isDirectory()) throw new Error('is not a folder');
+      const refusal = vetFolderForGrant(folder, vet);
+      if (refusal !== null) throw new Error(GRANT_REFUSAL_TEXT[refusal]);
       await runPlanned({
         label: `access to ${folder}`,
         file: system32Binary('icacls.exe'),

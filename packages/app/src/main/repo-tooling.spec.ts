@@ -652,6 +652,17 @@ describe('build/installer.nsh service-mode update', () => {
     expect(copy).toBeGreaterThan(lock);
   });
 
+  it('moves a registered service to its virtual account on every update (SEC-6)', () => {
+    const install = macroBody('customInstall');
+    const reconfigure = install.indexOf('syncvault.cmd" service reconfigure');
+    const start = install.indexOf('net.exe" start');
+    expect(install).toMatch(/\$\{If\} \$SvServiceRegistered == "1"/);
+    expect(reconfigure, 'no reconfigure in customInstall').toBeGreaterThan(-1);
+    // Before the service starts again — never one more start as LocalSystem.
+    expect(start).toBeGreaterThan(reconfigure);
+    expect(macroBody('customCheckAppRunning')).toMatch(/StrCpy \$SvServiceRegistered "1"/);
+  });
+
   it('says so out loud when the service does not come back', () => {
     // A backup service that silently stays down after an update is exactly
     // the silent misbehaviour CLAUDE.md forbids.

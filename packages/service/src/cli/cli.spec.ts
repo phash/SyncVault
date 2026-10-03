@@ -452,6 +452,11 @@ describe('CLI', () => {
         writeFileSync(join(resourcesDir, '7zz'), 'binary');
         process.env['SYNCVAULT_SERVICE_MAIN'] = scriptPath;
         process.env['SYNCVAULT_RESOURCES_DIR'] = resourcesDir;
+        // `service install` now also runs `reconfigure`, which prepares the
+        // data dir. Keep it in the tmp dir: with `process.platform` stubbed to
+        // win32 the default `C:\ProgramData\SyncVault` is a RELATIVE name on
+        // this Linux host and would be created inside the repository.
+        process.env['SYNCVAULT_DATA_DIR'] = join(tmp, 'data');
         nodeWindowsServiceCalls.length = 0;
         nodeWindowsDirectoryCalls.length = 0;
         nodeWindowsCjs.elevate = originalElevate;
@@ -461,7 +466,21 @@ describe('CLI', () => {
         Object.defineProperty(process, 'platform', { value: originalPlatform });
         delete process.env['SYNCVAULT_SERVICE_MAIN'];
         delete process.env['SYNCVAULT_RESOURCES_DIR'];
+        delete process.env['SYNCVAULT_DATA_DIR'];
         rmSync(tmp, { recursive: true, force: true });
+      });
+
+      // SEC-6: never one start as LocalSystem.
+      it('switches the service to NT SERVICE\\syncvault.exe before starting it', async () => {
+        mockExecFileSync.mockClear();
+        await runCommand(['service', 'install']).catch(() => undefined);
+        const scConfig = mockExecFileSync.mock.calls.findIndex(
+          ([, args]) => Array.isArray(args) && args[0] === 'config' && args.includes('obj='),
+        );
+        expect(scConfig, 'no sc config obj= call').toBeGreaterThan(-1);
+        expect(mockExecFileSync.mock.calls[scConfig]?.[1]).toContain('NT SERVICE\\syncvault.exe');
+        const start = nodeWindowsLifecycle.indexOf('start');
+        expect(start).toBeGreaterThan(-1);
       });
 
       it('passes windowsServiceOptions(scriptPath) — including the resources env entry — to new nw.Service', async () => {

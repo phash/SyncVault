@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from 'vitest';
-import { collectConfiguredFolders, planReconfigure } from './service-account.js';
+import { collectConfiguredFolders, planReconfigure, vetFolderForGrant } from './service-account.js';
 import { serviceSid } from './windows-acl.js';
 
 const TOOLS = {
@@ -91,5 +91,53 @@ describe('collectConfiguredFolders', () => {
       'E:\\Sicherung',
       'C:\\Users\\m\\Pictures',
     ]);
+  });
+});
+
+// Security review of the virtual-account commit: every grant runs as an
+// administrator; a junction anywhere in the path would grant the account the
+// junction's TARGET.
+describe('vetFolderForGrant', () => {
+  const dir = { isSymbolicLink: () => false, isDirectory: () => true };
+  const deps = {
+    policyAllows: () => true,
+    lstat: () => dir,
+    realpath: (p: string) => p,
+  };
+
+  it('accepts a real folder', () => {
+    expect(vetFolderForGrant('D:\\Backups', deps)).toBeNull();
+  });
+
+  it('refuses a folder that is a junction', () => {
+    expect(
+      vetFolderForGrant('D:\\Backups', {
+        ...deps,
+        lstat: () => ({ isSymbolicLink: () => true, isDirectory: () => false }),
+      }),
+    ).toBe('link');
+  });
+
+  it('refuses a folder reached through a junction higher up', () => {
+    expect(
+      vetFolderForGrant('C:\\Users\\m\\Jobs\\x', {
+        ...deps,
+        realpath: () => 'C:\\Windows\\System32\\x',
+      }),
+    ).toBe('link-in-path');
+  });
+
+  it('refuses OS-protected folders, relative paths and files', () => {
+    expect(vetFolderForGrant('C:\\Windows', { ...deps, policyAllows: () => false })).toBe(
+      'protected',
+    );
+    expect(vetFolderForGrant('relative', deps)).toBe('not-absolute');
+    expect(
+      vetFolderForGrant('D:\\file.txt', {
+        ...deps,
+        lstat: () => ({ isSymbolicLink: () => false, isDirectory: () => false }),
+      }),
+    ).toBe('not-a-folder');
+    expect(vetFolderForGrant('D:\\gone', { ...deps, lstat: () => null })).toBe('missing');
   });
 });

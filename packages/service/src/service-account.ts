@@ -167,3 +167,44 @@ export function collectConfiguredFolders(sources: {
 export function isAbsoluteWindowsPath(p: string): boolean {
   return /^[A-Za-z]:[\\/]/.test(p);
 }
+
+/** Why a folder was not granted — printed, never silently skipped. */
+export type GrantRefusal =
+  | 'not-absolute'
+  | 'protected'
+  | 'missing'
+  | 'not-a-folder'
+  | 'link'
+  | 'link-in-path';
+
+export interface GrantVetDeps {
+  /** Structural checks + OS denylist (`resolveSafePath` without allowlist). */
+  policyAllows: (p: string) => boolean;
+  lstat: (p: string) => { isSymbolicLink(): boolean; isDirectory(): boolean } | null;
+  realpath: (p: string) => string | null;
+}
+
+/**
+ * Whether an ELEVATED caller may grant the service account access to
+ * `folder`. Every grant runs as an administrator, so a folder that is — or
+ * passes through — a junction a standard user planted would hand the
+ * service account (which that user controls through the API) write access to
+ * the junction's target: `C:\Windows\System32`, another user's profile. The
+ * folder must be a real directory whose canonical path IS its path, and
+ * outside the OS denylist. Folders read from the service database are vetted
+ * the same way: the database is written through the API.
+ */
+export function vetFolderForGrant(folder: string, deps: GrantVetDeps): GrantRefusal | null {
+  if (!isAbsoluteWindowsPath(folder)) return 'not-absolute';
+  if (!deps.policyAllows(folder)) return 'protected';
+  const stat = deps.lstat(folder);
+  if (stat === null) return 'missing';
+  if (stat.isSymbolicLink()) return 'link';
+  if (!stat.isDirectory()) return 'not-a-folder';
+  const real = deps.realpath(folder);
+  if (real === null) return 'missing';
+  if (path.win32.resolve(real).toLowerCase() !== path.win32.resolve(folder).toLowerCase()) {
+    return 'link-in-path';
+  }
+  return null;
+}

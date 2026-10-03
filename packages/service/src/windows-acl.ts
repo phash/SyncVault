@@ -50,7 +50,9 @@ export function serviceSid(serviceName: string = SERVICE_KEY): string {
  */
 export function grantServiceAccessArgs(dir: string, sid: string = serviceSid()): string[] {
   if (!SID_PATTERN.test(sid)) throw new Error(`Not a SID: ${sid}`);
-  return [dir, '/grant', `*${sid}:(OI)(CI)M`, '/C', '/Q'];
+  // `/L`: if `dir` is swapped for a junction after the caller vetted it,
+  // the ACE lands on the junction object, never on whatever it points to.
+  return [dir, '/grant', `*${sid}:(OI)(CI)M`, '/C', '/L', '/Q'];
 }
 
 /** PowerShell that reports `dir`'s owner, protection flag and every ACE. */

@@ -51,6 +51,7 @@ describe('grantServiceAccessArgs', () => {
       '/grant',
       '*S-1-5-80-1-2-3-4-5:(OI)(CI)M',
       '/C',
+      '/L',
       '/Q',
     ]);
   });
