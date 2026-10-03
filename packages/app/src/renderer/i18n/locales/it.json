@@ -1100,6 +1100,11 @@
     "action": "Connetti al servizio",
     "cancelled": "L'autorizzazione è stata annullata. Senza la conferma di un amministratore l'app non può controllare il servizio.",
     "failed": "Connessione al servizio non riuscita. Verifica che il servizio sia in esecuzione e riprova.",
-    "foreign": "La porta 7432 è occupata da un altro programma o da un'altra istanza di SyncVault. L'app non può avviare il suo servizio. Chiudi l'altro programma e riavvia SyncVault."
+    "foreign": "La porta 7432 è occupata da un altro programma o da un'altra istanza di SyncVault. L'app non può avviare il suo servizio. Chiudi l'altro programma e riavvia SyncVault.",
+    "unreachableTitle": "Il servizio non raggiunge {{count}} cartelle dei tuoi backup",
+    "unreachableExplain": "Il servizio SyncVault usa un account con privilegi limitati e ha bisogno di un'autorizzazione per ogni cartella. Controlla l'elenco: autorizza solo le cartelle che vuoi salvare tu.",
+    "grantAction": "Autorizza queste cartelle",
+    "grantCancelled": "L'autorizzazione è stata annullata. I backup di queste cartelle continueranno a non riuscire.",
+    "grantUnsupportedName": "Almeno un nome di cartella contiene caratteri (%, virgolette, $ o `) che non possono essere autorizzati automaticamente. Chiedi a un amministratore di eseguire 'syncvault service grant'."
   }
 }

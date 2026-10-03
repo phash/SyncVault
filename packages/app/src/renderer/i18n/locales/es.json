@@ -1100,6 +1100,11 @@
     "action": "Conectar con el servicio",
     "cancelled": "Se canceló la autorización. Sin la confirmación de un administrador, la aplicación no puede controlar el servicio.",
     "failed": "No se pudo conectar con el servicio. Comprueba que el servicio esté en ejecución e inténtalo de nuevo.",
-    "foreign": "El puerto 7432 lo usa otro programa u otra instancia de SyncVault. La aplicación no puede iniciar su servicio. Cierra el otro programa y reinicia SyncVault."
+    "foreign": "El puerto 7432 lo usa otro programa u otra instancia de SyncVault. La aplicación no puede iniciar su servicio. Cierra el otro programa y reinicia SyncVault.",
+    "unreachableTitle": "El servicio no puede acceder a {{count}} carpetas de tus copias de seguridad",
+    "unreachableExplain": "El servicio SyncVault se ejecuta con una cuenta restringida y necesita una autorización para cada carpeta. Revisa la lista: autoriza solo las carpetas que tú quieras respaldar.",
+    "grantAction": "Autorizar estas carpetas",
+    "grantCancelled": "Se canceló la autorización. Las copias de estas carpetas seguirán fallando.",
+    "grantUnsupportedName": "Al menos un nombre de carpeta contiene caracteres (%, comillas, $ o `) que no se pueden autorizar automáticamente. Pide a un administrador que ejecute 'syncvault service grant'."
   }
 }

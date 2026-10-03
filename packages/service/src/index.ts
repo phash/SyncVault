@@ -12,5 +12,5 @@ export {
   verifyServiceIdentity,
 } from './pairing.js';
 export type { IdentityVerdict, PairingRecord } from './pairing.js';
-export { grantServiceAccessArgs, serviceSid } from './windows-acl.js';
+export { grantServiceAccessArgs, psSingleQuoted, serviceSid } from './windows-acl.js';
 export { collectConfiguredFolders } from './service-account.js';

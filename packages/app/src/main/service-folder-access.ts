@@ -37,7 +37,7 @@ export async function grantAsOwner(
   return remaining;
 }
 
-export interface RegrantDeps extends FolderAccessDeps {
+export interface RegrantDeps {
   /** GET a JSON API path with the client token; null on failure. */
   getJson: (path: string) => Promise<unknown>;
   /** POST the allowed-roots check for one folder; returns its `access`. */
@@ -62,14 +62,15 @@ function dataArray(body: unknown): unknown[] {
 }
 
 /**
- * After the app connects to the service: every folder an existing job or
- * workflow uses that the service cannot reach, but this user owns, is
- * granted silently. This is what keeps an update from LocalSystem to the
- * virtual account from turning the user's scheduled backups into
- * "access denied" — the installer may not grant user-owned folders itself.
- * Returns the folders that are still unreachable (for a notice).
+ * After the app connects to the service: the folders existing jobs and
+ * workflows use that the service cannot reach. Only LISTED — never granted
+ * here. Jobs are written through the API by any paired client, so granting
+ * them silently would let another user make this user's app open THIS
+ * user's folders to the service (a confused deputy, security review
+ * 2026-10-03). The app shows the list and grants only what the user
+ * confirms.
  */
-export async function regrantOwnedJobFolders(deps: RegrantDeps): Promise<string[]> {
+export async function findUnreachableJobFolders(deps: RegrantDeps): Promise<string[]> {
   const jobs = dataArray(await deps.getJson('/api/jobs')).map((j) => JSON.stringify(j));
   const workflows = dataArray(await deps.getJson('/api/workflows')).map((w) => JSON.stringify(w));
   const folders = deps.collectFolders({ jobs, workflows, allowedRoots: null });
@@ -77,5 +78,5 @@ export async function regrantOwnedJobFolders(deps: RegrantDeps): Promise<string[
   for (const folder of folders) {
     if ((await deps.checkAccess(folder)) === 'no-access') unreachable.push(folder);
   }
-  return unreachable.length === 0 ? [] : grantAsOwner(unreachable, deps);
+  return unreachable;
 }

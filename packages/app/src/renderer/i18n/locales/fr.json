@@ -1100,6 +1100,11 @@
     "action": "Se connecter au service",
     "cancelled": "L'autorisation a été annulée. Sans la confirmation d'un administrateur, l'application ne peut pas contrôler le service.",
     "failed": "La connexion au service a échoué. Vérifiez que le service est en cours d'exécution et réessayez.",
-    "foreign": "Le port 7432 est utilisé par un autre programme ou une autre instance de SyncVault. L'application ne peut pas démarrer son service. Fermez l'autre programme et redémarrez SyncVault."
+    "foreign": "Le port 7432 est utilisé par un autre programme ou une autre instance de SyncVault. L'application ne peut pas démarrer son service. Fermez l'autre programme et redémarrez SyncVault.",
+    "unreachableTitle": "Le service n'atteint pas {{count}} dossiers de vos sauvegardes",
+    "unreachableExplain": "Le service SyncVault s'exécute avec un compte restreint et a besoin d'une autorisation pour chaque dossier. Vérifiez la liste – n'autorisez que les dossiers que vous voulez sauvegarder vous-même.",
+    "grantAction": "Autoriser ces dossiers",
+    "grantCancelled": "L'autorisation a été annulée. Les sauvegardes de ces dossiers continueront d'échouer.",
+    "grantUnsupportedName": "Au moins un nom de dossier contient des caractères (%, guillemets, $ ou `) qui ne peuvent pas être autorisés automatiquement. Demandez à un administrateur d'exécuter 'syncvault service grant'."
   }
 }

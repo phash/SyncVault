@@ -17,6 +17,18 @@ export const SID_ADMINISTRATORS = '*S-1-5-32-544';
 
 const SID_PATTERN = /^S-1-\d+(-\d+)+$/;
 
+/**
+ * `s` as a PowerShell single-quoted literal, for scripts that run with full
+ * privileges. PowerShell treats FIVE characters as a single quote — the
+ * ASCII apostrophe and U+2018, U+2019, U+201A, U+201B — and ends the literal
+ * at any of them; doubling only `'` let a folder named with a typographic
+ * quote break out (security review 2026-10-03). Each is doubled, which is
+ * how PowerShell escapes all five.
+ */
+export function psSingleQuoted(s: string): string {
+  return `'${s.replace(/['\u2018\u2019\u201A\u201B]/g, (q) => q + q)}'`;
+}
+
 /** The service's SCM key — node-windows derives it from the display name. */
 export const SERVICE_KEY = 'syncvault.exe';
 
@@ -57,21 +69,36 @@ export function grantServiceAccessArgs(dir: string, sid: string = serviceSid()):
 
 /** PowerShell that reports `dir`'s owner, protection flag and every ACE. */
 export function aclReportScript(dir: string): string {
-  const literal = dir.replace(/'/g, "''");
   return [
     "$ErrorActionPreference = 'Stop'",
-    `$a = Get-Acl -LiteralPath '${literal}'`,
+    `$a = Get-Acl -LiteralPath ${psSingleQuoted(dir)}`,
     "'OWNER ' + $a.GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
     "'PROTECTED ' + $a.AreAccessRulesProtected",
+    // rights as the raw mask; `1` when the ACE is inherit-only (applies to
+    // children, not to this object).
     'foreach ($r in $a.Access) { ' +
-      "'ACE ' + $r.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value + ' ' + $r.AccessControlType }",
+      "'ACE ' + $r.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value + ' ' + $r.AccessControlType + ' ' + [int]$r.FileSystemRights + ' ' + [int](($r.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) }",
   ].join('; ');
 }
 
 export interface AclReport {
   owner: string;
   protected: boolean;
-  aces: Array<{ sid: string; type: string }>;
+  /** `rights` is the FileSystemRights mask; `inheritOnly` ACEs skip this object. */
+  aces: Array<{ sid: string; type: string; rights?: number; inheritOnly?: boolean }>;
+}
+
+/**
+ * Rights that let a holder replace an entry: delete it (or a child), or take
+ * over its permissions. GenericAll/GenericWrite cover the mapped forms.
+ */
+const REPLACE_RIGHTS = 0x10000 | 0x40 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000;
+
+/** Whether `ace` lets its holder delete, re-own or re-permission the object. */
+export function grantsReplace(ace: AclReport['aces'][number]): boolean {
+  return (
+    ace.type === 'Allow' && ace.inheritOnly !== true && ((ace.rights ?? 0) & REPLACE_RIGHTS) !== 0
+  );
 }
 
 export function parseAclReport(out: string): AclReport | null {
@@ -83,8 +110,13 @@ export function parseAclReport(out: string): AclReport | null {
     if (line.startsWith('OWNER ')) owner = line.slice(6);
     else if (line.startsWith('PROTECTED ')) isProtected = line.slice(10).toLowerCase() === 'true';
     else if (line.startsWith('ACE ')) {
-      const [sid = '', type = ''] = line.slice(4).split(' ');
-      aces.push({ sid, type });
+      const [sid = '', type = '', rights, inheritOnly] = line.slice(4).split(' ');
+      aces.push({
+        sid,
+        type,
+        ...(rights === undefined ? {} : { rights: Number(rights) }),
+        ...(inheritOnly === undefined ? {} : { inheritOnly: inheritOnly === '1' }),
+      });
     }
   }
   if (owner === undefined || isProtected === undefined) return null;
@@ -129,7 +161,6 @@ export function protectedDirectoryAclScript(
   dir: string,
   extraSids: readonly string[] = [],
 ): string {
-  const literal = dir.replace(/'/g, "''");
   // Interpolated into a command run with full privileges: SIDs only.
   for (const sid of extraSids) {
     if (!SID_PATTERN.test(sid)) throw new Error(`Not a SID: ${sid}`);
@@ -148,6 +179,6 @@ export function protectedDirectoryAclScript(
       '$acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(' +
       "[System.Security.Principal.SecurityIdentifier]$sid, 'FullControl', " +
       "'ContainerInherit,ObjectInherit', 'None', 'Allow'))) }",
-    `Set-Acl -LiteralPath '${literal}' -AclObject $acl`,
+    `Set-Acl -LiteralPath ${psSingleQuoted(dir)} -AclObject $acl`,
   ].join('; ');
 }

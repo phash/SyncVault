@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi } from 'vitest';
-import { grantAsOwner, regrantOwnedJobFolders } from './service-folder-access.js';
+import { findUnreachableJobFolders, grantAsOwner } from './service-folder-access.js';
 
 const ICACLS = 'C:\\Windows\\System32\\icacls.exe';
 const grantArgs = (f: string): string[] => [
@@ -28,13 +28,9 @@ describe('grantAsOwner', () => {
   });
 });
 
-describe('regrantOwnedJobFolders', () => {
-  it('grants only the job folders the service cannot reach', async () => {
-    const run = vi.fn(async () => 0);
-    const left = await regrantOwnedJobFolders({
-      icacls: ICACLS,
-      run,
-      grantArgs,
+describe('findUnreachableJobFolders', () => {
+  it('lists the job folders the service cannot reach — and grants nothing', async () => {
+    const left = await findUnreachableJobFolders({
       getJson: async (p) =>
         p === '/api/jobs'
           ? { data: [{ source: { path: 'C:\\Users\\m\\Docs' }, destination: { path: 'E:\\B' } }] }
@@ -46,20 +42,6 @@ describe('regrantOwnedJobFolders', () => {
           return [job.source.path, job.destination.path];
         }),
     });
-    expect(left).toEqual([]);
-    expect(run).toHaveBeenCalledTimes(1);
-    expect(run).toHaveBeenCalledWith(ICACLS, grantArgs('C:\\Users\\m\\Docs'));
-  });
-
-  it('reports what it could not grant instead of pretending', async () => {
-    const left = await regrantOwnedJobFolders({
-      icacls: ICACLS,
-      run: async () => 5,
-      grantArgs,
-      getJson: async () => ({ data: [{ path: 'D:\\X' }] }),
-      checkAccess: async () => 'no-access',
-      collectFolders: () => ['D:\\X'],
-    });
-    expect(left).toEqual(['D:\\X']);
+    expect(left).toEqual(['C:\\Users\\m\\Docs']);
   });
 });

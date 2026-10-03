@@ -1100,6 +1100,11 @@
     "action": "Mit Dienst verbinden",
     "cancelled": "Die Freigabe wurde abgebrochen. Ohne Administrator-Bestätigung kann die App den Dienst nicht steuern.",
     "failed": "Die Verbindung mit dem Dienst ist fehlgeschlagen. Prüfe, ob der Dienst läuft, und versuche es erneut.",
-    "foreign": "Port 7432 wird von einem anderen Programm oder einer anderen SyncVault-Instanz belegt. Die App kann ihren Dienst nicht starten. Beende das andere Programm und starte SyncVault neu."
+    "foreign": "Port 7432 wird von einem anderen Programm oder einer anderen SyncVault-Instanz belegt. Die App kann ihren Dienst nicht starten. Beende das andere Programm und starte SyncVault neu.",
+    "unreachableTitle": "Der Dienst erreicht {{count}} Ordner deiner Sicherungen nicht",
+    "unreachableExplain": "Der SyncVault-Dienst läuft mit einem eingeschränkten Konto und braucht für jeden Ordner eine Freigabe. Prüfe die Liste – gib nur Ordner frei, die du selbst sichern willst.",
+    "grantAction": "Diese Ordner freigeben",
+    "grantCancelled": "Die Freigabe wurde abgebrochen. Sicherungen dieser Ordner schlagen weiter fehl.",
+    "grantUnsupportedName": "Mindestens ein Ordnername enthält Zeichen (%, Anführungszeichen, $ oder `), die nicht automatisch freigegeben werden können. Bitte einen Administrator, 'syncvault service grant' auszuführen."
   }
 }

@@ -11,7 +11,7 @@ import { execFile } from 'node:child_process';
 import { app, safeStorage } from 'electron';
 import type { PairingDeps, StoredClient } from './service-pairing.js';
 import { parseWhoamiSid } from './service-pairing.js';
-import { grantAsOwner, regrantOwnedJobFolders } from './service-folder-access.js';
+import { findUnreachableJobFolders, grantAsOwner } from './service-folder-access.js';
 
 /** `%SystemRoot%\System32\<name>` — never resolved through the current dir. */
 function system32(name: string): string {
@@ -19,9 +19,14 @@ function system32(name: string): string {
   return path.win32.join(root, 'System32', name);
 }
 
-function run(file: string, args: string[]): Promise<{ code: number; stdout: string }> {
+function run(
+  file: string,
+  args: string[],
+  extraEnv: Record<string, string> = {},
+): Promise<{ code: number; stdout: string }> {
   return new Promise((resolve) => {
-    execFile(file, args, { windowsHide: true, timeout: 10 * 60_000 }, (err, stdout) => {
+    const env = { ...process.env, ...extraEnv };
+    execFile(file, args, { windowsHide: true, timeout: 10 * 60_000, env }, (err, stdout) => {
       const code =
         err === null
           ? 0
@@ -102,22 +107,46 @@ export async function createPairingDeps(): Promise<PairingDeps> {
  * folder like `C:\Meine Fotos` must arrive as ONE argument.
  */
 export async function runElevatedCli(args: readonly string[]): Promise<number> {
-  for (const arg of args) {
-    if (arg.includes('"')) throw new Error('argument contains a double quote');
-  }
+  assertSafeElevatedArgs(args);
   const shim = path.join(path.dirname(process.execPath), 'syncvault.cmd');
-  const quote = (s: string): string => `'${s.replace(/'/g, "''")}'`;
   const argumentLine = args.map((a) => `"${a}"`).join(' ');
+  // No value is ever spliced into the PowerShell source: the shim path and
+  // the argument line travel as environment variables, so no quote character
+  // in a folder name can end a literal (security review 2026-10-03).
   const script =
-    `$p = Start-Process -FilePath ${quote(shim)} -ArgumentList ${quote(argumentLine)} ` +
-    `-Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode`;
-  const { code } = await run(system32('WindowsPowerShell\\v1.0\\powershell.exe'), [
-    '-NoProfile',
-    '-NonInteractive',
-    '-Command',
-    script,
-  ]);
+    '$p = Start-Process -FilePath $env:SV_SHIM -ArgumentList $env:SV_ARGS ' +
+    '-Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode';
+  const { code } = await run(
+    system32('WindowsPowerShell\\v1.0\\powershell.exe'),
+    ['-NoProfile', '-NonInteractive', '-Command', script],
+    { SV_SHIM: shim, SV_ARGS: argumentLine },
+  );
   return code;
+}
+
+/** Thrown for an argument the elevated cmd.exe hop cannot carry safely. */
+export class UnsafeElevatedArgumentError extends Error {
+  constructor(readonly argument: string) {
+    super('argument cannot be passed to an elevated command safely');
+    this.name = 'UnsafeElevatedArgumentError';
+  }
+}
+
+/**
+ * The elevated hop goes through `syncvault.cmd`, i.e. cmd.exe. Inside the
+ * double quotes added above, `& | < > ^` are literal and the shim enables no
+ * delayed expansion (`!` is literal), but cmd still expands `%VAR%` while
+ * parsing — a folder named `%ProgramData%` would arrive as a different path
+ * — and a `"` would end the quoting. Neither can occur in a path we want to
+ * hand an administrator's prompt, so both are refused (a Windows path cannot
+ * contain `"` anyway).
+ */
+export function assertSafeElevatedArgs(args: readonly string[]): void {
+  for (const arg of args) {
+    if (/["%`$'\u2018\u2019\u201A\u201B]/.test(arg) || /[\r\n\0]/.test(arg)) {
+      throw new UnsafeElevatedArgumentError(arg);
+    }
+  }
 }
 
 async function runCode(file: string, args: string[]): Promise<number> {
@@ -140,19 +169,18 @@ export async function grantServiceAccess(folders: readonly string[]): Promise<nu
 }
 
 /**
- * After connecting to the service: silently grant the user's own job
- * folders the service cannot reach (see regrantOwnedJobFolders). Best
- * effort — a folder left unreachable makes its job fail loudly, and the
- * folder notice in the builder offers the elevated grant.
+ * After connecting to the service: the job folders it cannot reach, for the
+ * renderer to show and the user to grant explicitly (see
+ * findUnreachableJobFolders for why nothing is granted silently).
  */
-export async function regrantAfterConnect(baseUrl: string, token: string): Promise<string[]> {
+export async function findUnreachableAfterConnect(
+  baseUrl: string,
+  token: string,
+): Promise<string[]> {
   if (process.platform !== 'win32') return [];
   const service = await import('@syncvault/service');
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
-  return regrantOwnedJobFolders({
-    icacls: system32('icacls.exe'),
-    run: runCode,
-    grantArgs: (f) => service.grantServiceAccessArgs(f, service.serviceSid()),
+  return findUnreachableJobFolders({
     collectFolders: (sources) => service.collectConfiguredFolders(sources),
     getJson: async (p) => {
       try {

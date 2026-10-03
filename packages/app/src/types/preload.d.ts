@@ -26,7 +26,9 @@ export interface SyncVaultAPI {
     /** SEC-6: let the service account reach these folders (UAC). */
     grant: (
       folders: string[],
-    ) => Promise<{ ok: boolean; error?: 'invalid' | 'cancelled' | 'failed' }>;
+    ) => Promise<{ ok: boolean; error?: 'invalid' | 'cancelled' | 'failed' | 'unsupported-name' }>;
+    /** SEC-6: job folders the service cannot reach (found after connecting). */
+    getUnreachableFolders: () => Promise<string[]>;
     waitReady: () => Promise<{ success: boolean; error?: string }>;
     restart: () => Promise<void>;
   };

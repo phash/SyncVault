@@ -27,6 +27,7 @@ import {
   parseAclReport,
   protectedDirectoryAclScript,
   SERVICE_ACCOUNT,
+  type AclReport,
 } from '../windows-acl.js';
 import {
   collectConfiguredFolders,
@@ -1202,13 +1203,18 @@ const GRANT_REFUSAL_TEXT: Record<GrantRefusal, string> = {
 
 /** Owner SID of `p`, via the same Get-Acl report the service uses. */
 function readOwnerSid(p: string): string | null {
+  return readSecurity(p)?.owner ?? null;
+}
+
+/** Owner + ACEs of `p` via the Get-Acl report the service also uses. */
+function readSecurity(p: string): AclReport | null {
   try {
     const out = execFileSync(
       windowsPowerShell(),
       ['-NoProfile', '-NonInteractive', '-Command', aclReportScript(p)],
       { encoding: 'utf8', windowsHide: true, timeout: 30_000 },
     );
-    return parseAclReport(out)?.owner ?? null;
+    return parseAclReport(out);
   } catch {
     return null;
   }
@@ -1218,7 +1224,7 @@ function readOwnerSid(p: string): string | null {
 async function grantVetDeps(): Promise<GrantVetDeps> {
   const fs = await import('node:fs');
   return {
-    ownerOf: readOwnerSid,
+    securityOf: readSecurity,
     policyAllows: (p) => {
       try {
         resolveSafePath(p);

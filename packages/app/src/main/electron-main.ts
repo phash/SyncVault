@@ -13,9 +13,14 @@ import {
 } from './ipc-handlers.js';
 import { setupAutoUpdater } from './auto-updater.js';
 import { setupDeepLinks, handleDeepLink } from './deep-links.js';
-import { setEmbeddedAuthToken, getEmbeddedAuthToken, setServiceLinkState } from './auth-state.js';
+import {
+  setEmbeddedAuthToken,
+  getEmbeddedAuthToken,
+  setServiceLinkState,
+  setUnreachableJobFolders,
+} from './auth-state.js';
 import { connectToRunningService } from './service-pairing.js';
-import { createPairingDeps, regrantAfterConnect } from './service-pairing-deps.js';
+import { createPairingDeps, findUnreachableAfterConnect } from './service-pairing-deps.js';
 import { setServiceReadyPromise } from './service-state.js';
 import { mt, resolveMainLocale, setMainLocaleProvider } from './main-i18n.js';
 import { isTrustedRendererUrl, rendererTrustFor } from './renderer-trust.js';
@@ -168,8 +173,10 @@ async function startEmbeddedService(): Promise<{ success: boolean; error?: strin
       setServiceLinkState(link.state);
       if (link.state === 'paired') {
         setEmbeddedAuthToken(link.token);
-        // SEC-6: background, best effort — see regrantAfterConnect.
-        void regrantAfterConnect(SERVICE_BASE, link.token).catch(() => undefined);
+        // SEC-6: background, best effort — see findUnreachableAfterConnect.
+        void findUnreachableAfterConnect(SERVICE_BASE, link.token)
+          .then(setUnreachableJobFolders)
+          .catch(() => undefined);
         return { success: true };
       }
       if (link.state === 'needs-pairing') {

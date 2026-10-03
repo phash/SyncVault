@@ -61,8 +61,11 @@ contextBridge.exposeInMainWorld('syncvault', {
     /** SEC-6: let the service account reach these folders (UAC). */
     grant: (
       folders: string[],
-    ): Promise<{ ok: boolean; error?: 'invalid' | 'cancelled' | 'failed' }> =>
+    ): Promise<{ ok: boolean; error?: 'invalid' | 'cancelled' | 'failed' | 'unsupported-name' }> =>
       ipcRenderer.invoke('service:grant', folders),
+    /** SEC-6: job folders the service cannot reach (found after connecting). */
+    getUnreachableFolders: (): Promise<string[]> =>
+      ipcRenderer.invoke('service:unreachableFolders'),
     waitReady: (): Promise<{ success: boolean; error?: string }> =>
       ipcRenderer.invoke('service:waitReady'),
     /**

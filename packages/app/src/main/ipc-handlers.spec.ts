@@ -42,6 +42,8 @@ vi.mock('./auth-state.js', () => ({
   setEmbeddedAuthToken: vi.fn(),
   getServiceLinkState: vi.fn().mockReturnValue('needs-pairing'),
   setServiceLinkState: vi.fn(),
+  getUnreachableJobFolders: vi.fn().mockReturnValue([]),
+  setUnreachableJobFolders: vi.fn(),
 }));
 
 const pairing = vi.hoisted(() => ({ pairWithService: vi.fn() }));
@@ -52,7 +54,8 @@ vi.mock('./service-pairing.js', async (importOriginal) => ({
 vi.mock('./service-pairing-deps.js', () => ({
   createPairingDeps: vi.fn().mockResolvedValue({}),
   grantServiceAccess: vi.fn().mockResolvedValue(0),
-  regrantAfterConnect: vi.fn().mockResolvedValue([]),
+  findUnreachableAfterConnect: vi.fn().mockResolvedValue([]),
+  UnsafeElevatedArgumentError: class extends Error {},
 }));
 
 vi.mock('./service-state.js', () => ({
@@ -183,7 +186,7 @@ describe('registerIpcHandlers', () => {
     registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore';
     // SVC-6 added service:link + service:pair, SEC-6 service:grant — update count when channels change.
-    expect(ipcMain.handle).toHaveBeenCalledTimes(23);
+    expect(ipcMain.handle).toHaveBeenCalledTimes(24);
   });
 
   // SVC-6: the renderer asks how it is connected and can request pairing.
@@ -621,7 +624,7 @@ describe('removeIpcHandlers', () => {
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore' — update count when channels change.
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(23);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(24);
   });
 
   it('removes each expected channel', async () => {

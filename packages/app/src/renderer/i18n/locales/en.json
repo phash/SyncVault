@@ -1100,6 +1100,11 @@
     "action": "Connect to service",
     "cancelled": "The approval was cancelled. Without an administrator's confirmation the app cannot control the service.",
     "failed": "Connecting to the service failed. Check that the service is running and try again.",
-    "foreign": "Port 7432 is used by another program or another SyncVault instance. The app cannot start its service. Close the other program and restart SyncVault."
+    "foreign": "Port 7432 is used by another program or another SyncVault instance. The app cannot start its service. Close the other program and restart SyncVault.",
+    "unreachableTitle": "The service cannot reach {{count}} folders of your backups",
+    "unreachableExplain": "The SyncVault service runs with a restricted account and needs access granted for each folder. Check the list – only grant folders you want backed up yourself.",
+    "grantAction": "Grant these folders",
+    "grantCancelled": "The approval was cancelled. Backups of these folders will keep failing.",
+    "grantUnsupportedName": "At least one folder name contains characters (%, quotes, $ or `) that cannot be granted automatically. Ask an administrator to run 'syncvault service grant'."
   }
 }

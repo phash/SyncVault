@@ -15,12 +15,14 @@
 
 import path from 'node:path';
 import {
+  grantsReplace,
   grantServiceAccessArgs,
   protectedDirectoryAclScript,
   SERVICE_ACCOUNT,
   SERVICE_KEY,
   serviceSid,
   SID_ADMINISTRATORS,
+  type AclReport,
 } from './windows-acl.js';
 
 /** One process to spawn: absolute executable + arguments. */
@@ -187,8 +189,8 @@ export interface GrantVetDeps {
   policyAllows: (p: string) => boolean;
   lstat: (p: string) => { isSymbolicLink(): boolean; isDirectory(): boolean } | null;
   realpath: (p: string) => string | null;
-  /** Owner SID of `p`, or null when it cannot be read. */
-  ownerOf: (p: string) => string | null;
+  /** Owner and ACEs of `p`, or null when they cannot be read. */
+  securityOf: (p: string) => AclReport | null;
 }
 
 /**
@@ -228,9 +230,23 @@ export function vetFolderForGrant(folder: string, deps: GrantVetDeps): GrantRefu
   // Whoever owns an ancestor can swap it for a junction in between and steer
   // an administrator's grant into any directory. So an elevated grant needs
   // the whole chain owned by principals no standard user can act as.
-  for (let current = path.win32.resolve(folder); ; ) {
-    const owner = deps.ownerOf(current);
-    if (owner === null || !PRIVILEGED_OWNERS.has(owner)) return 'user-owned';
+  //
+  // Owner alone is not enough: an Administrators-owned `D:\Data` with an
+  // inherited `Authenticated Users: Modify` can be renamed and replaced by
+  // any user. So no ancestor may give anyone but the privileged principals
+  // the right to delete, re-own or re-permission it. The folder itself may
+  // already carry the service account's own grant (a repeated grant).
+  const target = path.win32.resolve(folder);
+  for (let current = target; ; ) {
+    const security = deps.securityOf(current);
+    if (security === null || !PRIVILEGED_OWNERS.has(security.owner)) return 'user-owned';
+    const exposed = security.aces.some(
+      (ace) =>
+        grantsReplace(ace) &&
+        !PRIVILEGED_OWNERS.has(ace.sid) &&
+        !(current === target && ace.sid === serviceSid()),
+    );
+    if (exposed) return 'user-owned';
     const parent = path.win32.dirname(current);
     if (parent === current) break;
     current = parent;

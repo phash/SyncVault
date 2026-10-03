@@ -11,14 +11,17 @@ import type { ServiceManager } from './service-manager.js';
 import {
   getEmbeddedAuthToken,
   getServiceLinkState,
+  getUnreachableJobFolders,
   setEmbeddedAuthToken,
   setServiceLinkState,
+  setUnreachableJobFolders,
 } from './auth-state.js';
 import { pairWithService, PairingFailedError } from './service-pairing.js';
 import {
   createPairingDeps,
+  findUnreachableAfterConnect,
   grantServiceAccess,
-  regrantAfterConnect,
+  UnsafeElevatedArgumentError,
 } from './service-pairing-deps.js';
 import { waitForService } from './service-state.js';
 import {
@@ -58,6 +61,7 @@ const CHANNELS = [
   'service:link',
   'service:pair',
   'service:grant',
+  'service:unreachableFolders',
   'service:waitReady',
   'service:restart',
   'app:version',
@@ -168,7 +172,9 @@ export function registerIpcHandlers(
       setServiceLinkState(link.state);
       if (link.state === 'paired') {
         setEmbeddedAuthToken(link.token);
-        void regrantAfterConnect('http://localhost:7432', link.token).catch(() => undefined);
+        void findUnreachableAfterConnect('http://localhost:7432', link.token)
+          .then(setUnreachableJobFolders)
+          .catch(() => undefined);
       }
       return { state: link.state };
     } catch (err) {
@@ -191,11 +197,23 @@ export function registerIpcHandlers(
     }
     try {
       const code = await grantServiceAccess(folders as string[]);
-      return code === 0 ? { ok: true } : { ok: false, error: 'cancelled' };
-    } catch {
-      return { ok: false, error: 'failed' };
+      if (code === 0) {
+        const granted = new Set((folders as string[]).map((f) => f.toLowerCase()));
+        setUnreachableJobFolders(
+          getUnreachableJobFolders().filter((f) => !granted.has(f.toLowerCase())),
+        );
+        return { ok: true };
+      }
+      return { ok: false, error: 'cancelled' };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof UnsafeElevatedArgumentError ? 'unsupported-name' : 'failed',
+      };
     }
   });
+
+  ipcMainHandle('service:unreachableFolders', () => getUnreachableJobFolders());
 
   ipcMainHandle('service:waitReady', async () => {
     return waitForService();

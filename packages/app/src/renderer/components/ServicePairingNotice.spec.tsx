@@ -72,3 +72,41 @@ describe('ServicePairingNotice', () => {
     expect(screen.queryByRole('button', { name: /Mit Dienst verbinden/ })).toBeNull();
   });
 });
+
+// SEC-6 / confused-deputy fix: folders are LISTED for the user to confirm,
+// never granted silently.
+describe('ServicePairingNotice — job folders the service cannot reach', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('lists them and grants only on the user’s click', async () => {
+    const grant = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal('syncvault', {
+      service: {
+        getLink: vi.fn().mockResolvedValue('paired'),
+        getUnreachableFolders: vi.fn().mockResolvedValue(['C:\\Users\\m\\Fotos']),
+        grant,
+      },
+    });
+    render(<ServicePairingNotice onPaired={vi.fn()} />);
+    expect(await screen.findByText('C:\\Users\\m\\Fotos')).toBeVisible();
+    expect(grant).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: /freigeben/ }));
+    expect(grant).toHaveBeenCalledWith(['C:\\Users\\m\\Fotos']);
+    await waitFor(() =>
+      expect(screen.queryByTestId('service-unreachable-folders')).not.toBeInTheDocument(),
+    );
+  });
+
+  it('shows nothing when the service reaches every folder', async () => {
+    vi.stubGlobal('syncvault', {
+      service: {
+        getLink: vi.fn().mockResolvedValue('paired'),
+        getUnreachableFolders: vi.fn().mockResolvedValue([]),
+      },
+    });
+    const { container } = render(<ServicePairingNotice onPaired={vi.fn()} />);
+    await waitFor(() => expect(container).toBeEmptyDOMElement());
+  });
+});

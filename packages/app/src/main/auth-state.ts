@@ -33,3 +33,14 @@ export function setServiceLinkState(state: ServiceLinkState): void {
 export function getServiceLinkState(): ServiceLinkState {
   return serviceLinkState;
 }
+
+/** Job folders the service cannot reach, found after connecting (SEC-6). */
+let unreachableJobFolders: string[] = [];
+
+export function setUnreachableJobFolders(folders: string[]): void {
+  unreachableJobFolders = folders;
+}
+
+export function getUnreachableJobFolders(): string[] {
+  return unreachableJobFolders;
+}

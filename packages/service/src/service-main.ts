@@ -43,6 +43,7 @@ import {
   isLockedDown,
   parseAclReport,
   protectedDirectoryAclScript,
+  psSingleQuoted,
   SERVICE_ACCOUNT,
   serviceSid,
   SID_ADMINISTRATORS,
@@ -211,12 +212,11 @@ export interface DataDirTrustDeps {
  * `-LiteralPath` keeps `[`, `]` and `*` from being read as wildcards.
  */
 export function ownerSidCommand(dir: string): string[] {
-  const literal = dir.replace(/'/g, "''");
   return [
     '-NoProfile',
     '-NonInteractive',
     '-Command',
-    `(Get-Acl -LiteralPath '${literal}').GetOwner([System.Security.Principal.SecurityIdentifier]).Value`,
+    `(Get-Acl -LiteralPath ${psSingleQuoted(dir)}).GetOwner([System.Security.Principal.SecurityIdentifier]).Value`,
   ];
 }
 

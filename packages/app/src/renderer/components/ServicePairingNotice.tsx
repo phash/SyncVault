@@ -13,6 +13,9 @@ import { Button } from './ui/Button.js';
 
 type Link = 'embedded' | 'paired' | 'needs-pairing' | 'foreign' | 'unreachable';
 
+/** When to ask the main process again for unreachable job folders. */
+const UNREACHABLE_RECHECK_MS = 5000;
+
 export interface ServicePairingNoticeProps {
   /**
    * Called after a successful pairing. The default reloads the window so
@@ -27,7 +30,29 @@ export function ServicePairingNotice({
   const { t } = useTranslation();
   const [link, setLink] = useState<Link | null>(null);
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<'cancelled' | 'failed' | null>(null);
+  const [problem, setProblem] = useState<'cancelled' | 'failed' | 'unsupported-name' | null>(null);
+  const [unreachable, setUnreachable] = useState<string[]>([]);
+
+  // SEC-6: once paired, the job folders the service cannot reach. The main
+  // process finds them in the background after connecting, so ask again
+  // shortly after mount. Listed, never granted silently.
+  useEffect(() => {
+    if (link !== 'paired') return;
+    let alive = true;
+    const ask = (): void => {
+      void (window.syncvault?.service?.getUnreachableFolders?.() ?? Promise.resolve<string[]>([]))
+        .then((folders) => {
+          if (alive) setUnreachable(folders);
+        })
+        .catch(() => undefined);
+    };
+    ask();
+    const timer = setTimeout(ask, UNREACHABLE_RECHECK_MS);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [link]);
 
   useEffect(() => {
     let alive = true;
@@ -55,6 +80,63 @@ export function ServicePairingNotice({
       </div>
     );
   }
+  if (link === 'paired' && unreachable.length > 0) {
+    const grant = async (): Promise<void> => {
+      setBusy(true);
+      setProblem(null);
+      try {
+        const result = await window.syncvault?.service?.grant?.(unreachable);
+        if (result?.ok === true) setUnreachable([]);
+        else
+          setProblem(
+            result?.error === 'cancelled'
+              ? 'cancelled'
+              : result?.error === 'unsupported-name'
+                ? 'unsupported-name'
+                : 'failed',
+          );
+      } catch {
+        setProblem('failed');
+      } finally {
+        setBusy(false);
+      }
+    };
+    return (
+      <section
+        className="sv-app-content__notice sv-pairing-notice"
+        aria-labelledby="sv-unreachable-title"
+        data-testid="service-unreachable-folders"
+      >
+        <h2 id="sv-unreachable-title" className="sv-pairing-notice__title">
+          <span aria-hidden="true">⚠ </span>
+          {t('servicePairing.unreachableTitle', { count: unreachable.length })}
+        </h2>
+        <p>{t('servicePairing.unreachableExplain')}</p>
+        <ul>
+          {unreachable.map((folder) => (
+            <li key={folder}>
+              <code>{folder}</code>
+            </li>
+          ))}
+        </ul>
+        {problem !== null && (
+          <p role="alert" className="sv-pairing-notice__problem">
+            {t(
+              problem === 'cancelled'
+                ? 'servicePairing.grantCancelled'
+                : problem === 'unsupported-name'
+                  ? 'servicePairing.grantUnsupportedName'
+                  : 'servicePairing.failed',
+            )}
+          </p>
+        )}
+        <Button variant="primary" loading={busy} disabled={busy} onClick={() => void grant()}>
+          {t('servicePairing.grantAction')}
+        </Button>
+      </section>
+    );
+  }
+
   if (link !== 'needs-pairing') return null;
 
   const pair = async (): Promise<void> => {
@@ -66,7 +148,7 @@ export function ServicePairingNotice({
         onPaired();
         return;
       }
-      setProblem(result?.error ?? 'failed');
+      setProblem(result?.error === 'cancelled' ? 'cancelled' : 'failed');
     } catch {
       setProblem('failed');
     } finally {

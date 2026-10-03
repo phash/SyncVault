@@ -100,12 +100,23 @@ describe('collectConfiguredFolders', () => {
 describe('vetFolderForGrant', () => {
   const dir = { isSymbolicLink: () => false, isDirectory: () => true };
   const ADMINS = 'S-1-5-32-544';
-  const deps = {
-    policyAllows: () => true,
-    lstat: () => dir,
-    realpath: (p: string) => p,
-    ownerOf: (): string | null => ADMINS,
-  };
+  type Aces = Array<{ sid: string; type: string; rights?: number; inheritOnly?: boolean }>;
+  /** Every path owned by `ownerOf(p)`, carrying `acesOf(p)`. */
+  function withOwner(
+    ownerOf: (p: string) => string | null,
+    acesOf: (p: string) => Aces = () => [],
+  ) {
+    return {
+      policyAllows: () => true,
+      lstat: () => dir,
+      realpath: (p: string) => p,
+      securityOf: (p: string) => {
+        const owner = ownerOf(p);
+        return owner === null ? null : { owner, protected: false, aces: acesOf(p) };
+      },
+    };
+  }
+  const deps = withOwner(() => ADMINS);
 
   it('accepts a real folder', () => {
     expect(vetFolderForGrant('D:\\Backups', deps)).toBeNull();
@@ -136,18 +147,54 @@ describe('vetFolderForGrant', () => {
   it('refuses an elevated grant when a standard user owns the folder or an ancestor', () => {
     const userOwned = (p: string): string =>
       p.toLowerCase().startsWith('c:\\users\\m') ? 'S-1-5-21-1-2-3-1001' : ADMINS;
-    expect(vetFolderForGrant('C:\\Users\\m\\Docs\\Fotos', { ...deps, ownerOf: userOwned })).toBe(
-      'user-owned',
-    );
-    expect(vetFolderForGrant('D:\\Data\\Shared', { ...deps, ownerOf: userOwned })).toBeNull();
+    expect(vetFolderForGrant('C:\\Users\\m\\Docs\\Fotos', withOwner(userOwned))).toBe('user-owned');
+    expect(vetFolderForGrant('D:\\Data\\Shared', withOwner(userOwned))).toBeNull();
   });
 
   it('accepts TrustedInstaller- and SYSTEM-owned ancestors, refuses an unreadable owner', () => {
     const ti = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464';
     expect(
-      vetFolderForGrant('D:\\Data', { ...deps, ownerOf: (p) => (p === 'D:\\' ? ti : 'S-1-5-18') }),
+      vetFolderForGrant(
+        'D:\\Data',
+        withOwner((p) => (p === 'D:\\' ? ti : 'S-1-5-18')),
+      ),
     ).toBeNull();
-    expect(vetFolderForGrant('D:\\Data', { ...deps, ownerOf: () => null })).toBe('user-owned');
+    expect(
+      vetFolderForGrant(
+        'D:\\Data',
+        withOwner(() => null),
+      ),
+    ).toBe('user-owned');
+  });
+
+  // Security review: an Administrators-owned folder with an inherited
+  // `Authenticated Users: Modify` (common on a data drive) can still be
+  // renamed and replaced by any user.
+  it('refuses when a non-admin may delete, re-own or re-permission an ancestor', () => {
+    const MODIFY = 0x301bf;
+    const authUsersModify = (p: string): Aces =>
+      p === 'D:\\' ? [{ sid: 'S-1-5-11', type: 'Allow', rights: MODIFY }] : [];
+    expect(
+      vetFolderForGrant(
+        'D:\\Data',
+        withOwner(() => ADMINS, authUsersModify),
+      ),
+    ).toBe('user-owned');
+  });
+
+  it('ignores inherit-only and read-only ACEs, and the service account on the target itself', () => {
+    const READ = 0x1200a9;
+    const aces = (p: string): Aces => [
+      { sid: 'S-1-5-32-545', type: 'Allow', rights: READ },
+      { sid: 'S-1-5-11', type: 'Allow', rights: 0x301bf, inheritOnly: true },
+      ...(p === 'D:\\Data' ? [{ sid: serviceSid(), type: 'Allow', rights: 0x301bf }] : []),
+    ];
+    expect(
+      vetFolderForGrant(
+        'D:\\Data',
+        withOwner(() => ADMINS, aces),
+      ),
+    ).toBeNull();
   });
 
   it('refuses OS-protected folders, relative paths and files', () => {
