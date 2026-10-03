@@ -9,6 +9,16 @@ import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
 import { NavigationProvider } from '../context/NavigationContext.js';
 import { SettingsPage } from './SettingsPage.js';
+import {
+  createFakeWebSocket,
+  FakeWebSocketProvider,
+  type FakeWebSocket,
+} from '../test-utils/fake-web-socket.js';
+
+/** A fetch body as the JSON string these tests send — never `[object Object]`. */
+function bodyText(body: unknown): string {
+  return typeof body === 'string' ? body : '';
+}
 
 // ---------------------------------------------------------------------------
 // Mock window.syncvault for service status
@@ -48,10 +58,14 @@ beforeEach(() => {
 // Test wrapper
 // ---------------------------------------------------------------------------
 
+let socket: FakeWebSocket = createFakeWebSocket();
+
 function Wrapper({ children }: { children: ReactNode }) {
   return (
     <I18nextProvider i18n={i18n}>
-      <NavigationProvider>{children}</NavigationProvider>
+      <FakeWebSocketProvider socket={socket}>
+        <NavigationProvider>{children}</NavigationProvider>
+      </FakeWebSocketProvider>
     </I18nextProvider>
   );
 }
@@ -63,6 +77,7 @@ function Wrapper({ children }: { children: ReactNode }) {
 describe('SettingsPage', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    socket = createFakeWebSocket();
   });
 
   afterEach(() => {
@@ -274,7 +289,7 @@ describe('SettingsPage', () => {
       vi.fn().mockResolvedValue({
         ok: true,
         status: 200,
-        json: () => Promise.resolve({ enableEmail: 'true' }),
+        json: () => Promise.resolve({ data: { enabled: true, smtp_host: 'mail.x' } }),
       }),
     );
 
@@ -285,16 +300,15 @@ describe('SettingsPage', () => {
     const notifTab = screen.getByRole('tab', { name: /Benachrichtigungen/i });
     fireEvent.click(notifTab);
 
-    // Desktop notifications checkbox should be visible
-    const desktopNotifMatches = screen.getAllByText(/Desktop-Benachrichtigungen/i);
-    expect(desktopNotifMatches.length).toBeGreaterThanOrEqual(1);
+    // APP-17: the desktop-notification toggle did nothing and was removed.
+    expect(screen.queryByText(/Desktop-Benachrichtigungen/i)).not.toBeInTheDocument();
 
     // Email config fields should be visible since enableEmail is true
     expect(screen.getByLabelText(/SMTP-Host/i)).toBeInTheDocument();
   });
 
   it('should call updateSettings when Save button is clicked', async () => {
-    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+    const fetchMock = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
       if (init?.method === 'PATCH' || init?.method === 'PUT') {
         return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
       }
@@ -337,7 +351,7 @@ describe('SettingsPage', () => {
   it('should show error message when save fails', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
         if (init?.method === 'PATCH' || init?.method === 'PUT') {
           return Promise.resolve({
             ok: false,
@@ -441,39 +455,13 @@ describe('SettingsPage', () => {
     expect((emailCheckbox as HTMLInputElement).checked).toBe(true);
   });
 
-  it('should toggle desktop-notification (toast) checkbox in Notifications section', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: () => Promise.resolve({}),
-      }),
-    );
-
-    render(<SettingsPage />, { wrapper: Wrapper });
-    await screen.findByText('Einstellungen');
-
-    fireEvent.click(screen.getByRole('tab', { name: /Benachrichtigungen/i }));
-
-    // The toast checkbox is the first checkbox visible in the notifications section
-    const desktopCheckbox = screen.getAllByRole('checkbox').find((cb) => {
-      const label = cb.closest('label');
-      return label?.textContent?.includes('Desktop');
-    });
-    expect(desktopCheckbox).toBeDefined();
-    // enableToast defaults to true, clicking it sets it to false
-    fireEvent.click(desktopCheckbox!);
-    expect((desktopCheckbox as HTMLInputElement).checked).toBe(false);
-  });
-
   it('should update SMTP fields when email config is visible', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue({
         ok: true,
         status: 200,
-        json: () => Promise.resolve({ enableEmail: 'true' }),
+        json: () => Promise.resolve({ data: { enabled: true } }),
       }),
     );
 
@@ -482,7 +470,7 @@ describe('SettingsPage', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: /Benachrichtigungen/i }));
 
-    // SMTP fields should be visible since enableEmail is true from loaded settings
+    // SMTP fields are visible since the email config says enabled
     const smtpHost = await screen.findByLabelText(/SMTP-Host/i);
     fireEvent.change(smtpHost, { target: { value: 'mail.example.com' } });
     expect((smtpHost as HTMLInputElement).value).toBe('mail.example.com');
@@ -745,6 +733,420 @@ describe('SettingsPage', () => {
         expect(restoreMock).toHaveBeenCalledTimes(1);
       });
       expect(restoreMock).toHaveBeenCalledWith(sampleBackup.backupDir);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Review findings (APP-3 / APP-9 / APP-13 / APP-16 / APP-17 / APP-22)
+  // -------------------------------------------------------------------------
+
+  type Handler = (url: string, init?: RequestInit) => unknown;
+
+  /** fetch stub: route by URL substring; `undefined` → `{}` with 200. */
+  function stubRoutes(handler: Handler): ReturnType<typeof vi.fn> {
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      const r = handler(String(url), init);
+      if (r instanceof Error) {
+        return Promise.resolve({ ok: false, status: 500, text: () => Promise.resolve(r.message) });
+      }
+      if (r && typeof r === 'object' && 'status' in r && 'text' in r) return Promise.resolve(r);
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(r ?? {}) });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  function callsTo(fetchMock: ReturnType<typeof vi.fn>, path: string, method?: string) {
+    return fetchMock.mock.calls.filter(
+      ([u, init]) =>
+        String(u).endsWith(path) &&
+        (method === undefined || (init as RequestInit | undefined)?.method === method),
+    );
+  }
+
+  describe('a failed settings load (APP-16)', () => {
+    it('shows a load error with retry and refuses to save defaults over the real settings', async () => {
+      const setAutostart = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(window, 'syncvault', {
+        value: {
+          service: { getStatus: vi.fn().mockResolvedValue('running') },
+          app: {
+            getVersion: vi.fn().mockResolvedValue('9.9.9'),
+            getAutostart: vi.fn().mockResolvedValue(true),
+            setAutostart,
+          },
+          on: vi.fn(),
+          removeAllListeners: vi.fn(),
+        },
+        writable: true,
+        configurable: true,
+      });
+      let fail = true;
+      const fetchMock = stubRoutes((url) =>
+        url.endsWith('/api/settings') && fail ? new Error('down') : {},
+      );
+
+      render(<SettingsPage />, { wrapper: Wrapper });
+      expect(await screen.findByTestId('settings-load-error')).toBeInTheDocument();
+      const save = screen.getByRole('button', { name: 'Speichern' });
+      expect(save).toBeDisabled();
+      fireEvent.click(save);
+      expect(callsTo(fetchMock, '/api/settings', 'PUT')).toHaveLength(0);
+      expect(setAutostart).not.toHaveBeenCalled();
+
+      // Retry recovers.
+      fail = false;
+      fireEvent.click(within(screen.getByTestId('settings-load-error')).getByRole('button'));
+      expect(await screen.findByRole('button', { name: 'Speichern' })).not.toBeDisabled();
+      expect(screen.queryByTestId('settings-load-error')).toBeNull();
+    });
+  });
+
+  describe('e-mail notifications use the dedicated routes (APP-9)', () => {
+    const stored = {
+      data: {
+        smtp_host: 'mail.example.com',
+        smtp_port: 587,
+        smtp_user: 'me@example.com',
+        smtp_pass: '***',
+        notification_email: 'me@example.com',
+        smtp_secure: false,
+        enabled: true,
+      },
+    };
+
+    it('never echoes the stored password and saves without sending it again', async () => {
+      const fetchMock = stubRoutes((url) => (url.endsWith('/api/settings/email') ? stored : {}));
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Benachrichtigungen/i }));
+
+      const pass = await screen.findByLabelText(/SMTP-Passwort/i);
+      expect(pass.value).toBe('');
+      expect(screen.getByTestId('smtp-password-stored')).toBeInTheDocument();
+      expect(screen.getByLabelText(/SMTP-Host/i).value).toBe('mail.example.com');
+
+      fireEvent.change(screen.getByLabelText(/Empfänger/i), {
+        target: { value: 'other@example.com' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+
+      await vi.waitFor(() =>
+        expect(callsTo(fetchMock, '/api/settings/email', 'PUT')).toHaveLength(1),
+      );
+      const body = JSON.parse(
+        bodyText((callsTo(fetchMock, '/api/settings/email', 'PUT')[0]![1] as RequestInit).body),
+      ) as Record<string, unknown>;
+      expect(body).toMatchObject({
+        smtp_host: 'mail.example.com',
+        smtp_port: 587,
+        notification_email: 'other@example.com',
+        enabled: true,
+      });
+      expect(body).not.toHaveProperty('smtp_pass');
+
+      // The generic settings PUT carries no mail keys at all.
+      const generic = callsTo(fetchMock, '/api/settings', 'PUT');
+      for (const [, init] of generic) {
+        expect(bodyText((init as RequestInit).body)).not.toMatch(/smtp|email/i);
+      }
+    });
+
+    it('sends a newly typed password to the dedicated route only', async () => {
+      const fetchMock = stubRoutes((url) => (url.endsWith('/api/settings/email') ? stored : {}));
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Benachrichtigungen/i }));
+      fireEvent.change(await screen.findByLabelText(/SMTP-Passwort/i), {
+        target: { value: 'n3w-secret' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+
+      await vi.waitFor(() =>
+        expect(callsTo(fetchMock, '/api/settings/email', 'PUT')).toHaveLength(1),
+      );
+      const put = callsTo(fetchMock, '/api/settings/email', 'PUT')[0]![1] as RequestInit;
+      expect(JSON.parse(bodyText(put.body))).toMatchObject({ smtp_pass: 'n3w-secret' });
+      for (const [u, init] of fetchMock.mock.calls) {
+        if (String(u).endsWith('/api/settings/email')) continue;
+        expect(bodyText((init as RequestInit | undefined)?.body)).not.toContain('n3w-secret');
+      }
+    });
+
+    it('asks for the password again when the server rejects with SECRET_REQUIRED', async () => {
+      stubRoutes((url, init) => {
+        if (url.endsWith('/api/settings/email') && init?.method === 'PUT') {
+          return {
+            ok: false,
+            status: 400,
+            text: () => Promise.resolve(JSON.stringify({ code: 'SECRET_REQUIRED' })),
+          };
+        }
+        return url.endsWith('/api/settings/email') ? stored : {};
+      });
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Benachrichtigungen/i }));
+      fireEvent.change(await screen.findByLabelText(/SMTP-Host/i), {
+        target: { value: 'other.example.com' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      expect(await screen.findByText(/Passwort erneut/i)).toBeInTheDocument();
+      // …and puts the cursor where the user has to type.
+      await vi.waitFor(() => expect(screen.getByLabelText(/SMTP-Passwort/i)).toHaveFocus());
+    });
+
+    it('explains the test-mail rate limit (429) instead of a raw error', async () => {
+      stubRoutes((url, init) => {
+        if (url.endsWith('/api/settings/test-email') && init?.method === 'POST') {
+          return { ok: false, status: 429, text: () => Promise.resolve('Too Many Requests') };
+        }
+        return url.endsWith('/api/settings/email') ? stored : {};
+      });
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Benachrichtigungen/i }));
+      fireEvent.click(await screen.findByRole('button', { name: /Test-E-Mail/i }));
+      const result = await screen.findByTestId('email-test-result');
+      expect(result).toHaveTextContent(/Minute/);
+      expect(result).not.toHaveTextContent('Too Many Requests');
+    });
+
+    it('wires the test button and reports the result', async () => {
+      const fetchMock = stubRoutes((url, init) => {
+        if (url.endsWith('/api/settings/test-email') && init?.method === 'POST') {
+          return { data: { success: false, error: 'Auth failed' } };
+        }
+        return url.endsWith('/api/settings/email') ? stored : {};
+      });
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Benachrichtigungen/i }));
+      fireEvent.click(await screen.findByRole('button', { name: /Test-E-Mail/i }));
+
+      await vi.waitFor(() =>
+        expect(callsTo(fetchMock, '/api/settings/test-email', 'POST')).toHaveLength(1),
+      );
+      const result = await screen.findByTestId('email-test-result');
+      expect(result).toHaveTextContent('Auth failed');
+    });
+  });
+
+  describe('AI provider key (SECRET_REQUIRED)', () => {
+    it('asks to re-enter the key when the endpoint changed without one, and focuses the field', async () => {
+      stubRoutes((url, init) => {
+        if (url.includes('/api/ai/settings') && init?.method === 'PATCH') {
+          return {
+            ok: false,
+            status: 400,
+            text: () => Promise.resolve(JSON.stringify({ code: 'SECRET_REQUIRED' })),
+          };
+        }
+        if (url.includes('/api/ai/ollama/status')) {
+          return {
+            backend: 'custom',
+            running: false,
+            models: [],
+            customUrl: 'https://a.example',
+            customKeySet: true,
+          };
+        }
+        return {};
+      });
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /KI/i }));
+      const aiSave = (await screen.findAllByRole('button', { name: 'Speichern' })).find(
+        (b) => b.closest('.sv-form-actions') !== null,
+      )!;
+      fireEvent.click(aiSave);
+      expect(await screen.findByTestId('ai-save-error')).toHaveTextContent(/erneut/i);
+      await vi.waitFor(() => expect(document.getElementById('custom-key')).toHaveFocus());
+    });
+  });
+
+  describe('theme (APP-17)', () => {
+    afterEach(() => {
+      document.documentElement.removeAttribute('data-theme');
+    });
+
+    it('applies the saved theme to the document', async () => {
+      stubRoutes(() => ({}));
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByLabelText('Hell'));
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      await vi.waitFor(() =>
+        expect(document.documentElement.getAttribute('data-theme')).toBe('light'),
+      );
+    });
+  });
+
+  describe('restart with running jobs (APP-3)', () => {
+    function withRestart(): ReturnType<typeof vi.fn> {
+      const restart = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(window, 'syncvault', {
+        value: {
+          service: { getStatus: vi.fn().mockResolvedValue('running'), restart },
+          app: { getVersion: vi.fn().mockResolvedValue('9.9.9') },
+          on: vi.fn(),
+          removeAllListeners: vi.fn(),
+        },
+        writable: true,
+        configurable: true,
+      });
+      return restart;
+    }
+
+    it('restarts immediately when nothing runs', async () => {
+      const restart = withRestart();
+      stubRoutes(() => ({}));
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Dienst/i }));
+      fireEvent.click(screen.getByRole('button', { name: /neustarten/i }));
+      expect(restart).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks first while a sync is running', async () => {
+      socket = createFakeWebSocket({
+        jobProgress: new Map([
+          [
+            'r1',
+            {
+              runId: 'r1',
+              currentFile: '',
+              filesTotal: 1,
+              filesCopied: 0,
+              bytesTotal: 1,
+              bytesCopied: 0,
+              bytesPerSecond: 0,
+            },
+          ],
+        ]),
+      });
+      const restart = withRestart();
+      stubRoutes(() => ({}));
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Dienst/i }));
+      fireEvent.click(screen.getByRole('button', { name: /neustarten/i }));
+      expect(restart).not.toHaveBeenCalled();
+      const dialog = await screen.findByRole('alertdialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: /neustarten/i }));
+      expect(restart).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('config restore while jobs run (APP-22)', () => {
+    it('shows the main process "jobs running" refusal instead of a generic error', async () => {
+      const restore = vi
+        .fn()
+        .mockResolvedValue({ success: false, code: 'jobs-running', error: 'Läuft noch: 1 Job' });
+      Object.defineProperty(window, 'syncvault', {
+        value: {
+          service: { getStatus: vi.fn().mockResolvedValue('running') },
+          app: { getVersion: vi.fn().mockResolvedValue('9.9.9') },
+          backup: { restore },
+          on: vi.fn(),
+          removeAllListeners: vi.fn(),
+        },
+        writable: true,
+        configurable: true,
+      });
+      stubRoutes((url) =>
+        url.endsWith('/api/backup')
+          ? [
+              {
+                backupDir: '/x/b1',
+                createdAt: '2026-06-16T10:00:00.000Z',
+                sizeBytes: 1,
+                manifest: null,
+              },
+            ]
+          : {},
+      );
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Sicherung/i }));
+      fireEvent.click((await screen.findAllByTestId('backup-restore-btn'))[0]!);
+      const dialog = await screen.findByRole('alertdialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: /Wiederherstellen/i }));
+      expect(await screen.findByTestId('backup-msg')).toHaveTextContent('Läuft noch: 1 Job');
+    });
+
+    it('disables restore while a sync is running', async () => {
+      socket = createFakeWebSocket({
+        jobProgress: new Map([
+          [
+            'r1',
+            {
+              runId: 'r1',
+              currentFile: '',
+              filesTotal: 1,
+              filesCopied: 0,
+              bytesTotal: 1,
+              bytesCopied: 0,
+              bytesPerSecond: 0,
+            },
+          ],
+        ]),
+      });
+      stubRoutes((url) =>
+        url.endsWith('/api/backup')
+          ? [
+              {
+                backupDir: '/x/b1',
+                createdAt: '2026-06-16T10:00:00.000Z',
+                sizeBytes: 1,
+                manifest: null,
+              },
+            ]
+          : {},
+      );
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Sicherung/i }));
+      const btn = (await screen.findAllByTestId('backup-restore-btn'))[0]!;
+      expect(btn).toBeDisabled();
+    });
+  });
+
+  describe('Ollama model pull polling (APP-13)', () => {
+    it('polls no faster than every 2 s and surfaces a failed status poll', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        let statusCalls = 0;
+        stubRoutes((url, init) => {
+          if (url.includes('/api/ai/ollama/pull') && init?.method === 'POST')
+            return { pullId: 'p1' };
+          if (url.includes('/pull/p1')) {
+            statusCalls++;
+            return statusCalls >= 3
+              ? new Error('rate limited')
+              : { percent: 10, status: 'downloading', done: false };
+          }
+          if (url.includes('/api/ai/ollama/status')) {
+            return { backend: 'ollama', running: true, models: [], ollamaModel: 'phi3:mini' };
+          }
+          return {};
+        });
+        render(<SettingsPage />, { wrapper: Wrapper });
+        await screen.findByText('Einstellungen');
+        fireEvent.click(screen.getByRole('tab', { name: /KI/i }));
+        fireEvent.click(await screen.findByTestId('ollama-pull-btn'));
+        await vi.waitFor(() => expect(statusCalls).toBe(1));
+
+        await vi.advanceTimersByTimeAsync(1_500);
+        expect(statusCalls).toBe(1);
+        await vi.advanceTimersByTimeAsync(600);
+        expect(statusCalls).toBe(2);
+        await vi.advanceTimersByTimeAsync(2_100);
+        expect(statusCalls).toBe(3);
+        expect(await screen.findByTestId('ollama-pull-error')).toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

@@ -36,6 +36,9 @@ interface AiJobChatPanelProps {
   onClose: () => void;
 }
 
+/** APP-13: pull progress poll interval (global API limit is 100/min). */
+const PULL_POLL_INTERVAL_MS = 2_000;
+
 export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Element {
   const { t } = useTranslation();
   const api = useServiceApi();
@@ -52,6 +55,9 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
   const [ollamaModel, setOllamaModel] = useState('phi3:mini');
   const [setupPulling, setSetupPulling] = useState(false);
   const [setupPullDone, setSetupPullDone] = useState(false);
+  const [setupPullError, setSetupPullError] = useState('');
+  const pullTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -114,6 +120,54 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
   useEffect(() => {
     void checkStatus();
   }, [checkStatus]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (pullTimerRef.current !== null) clearTimeout(pullTimerRef.current);
+    };
+  }, []);
+
+  // APP-13: model download from the setup screen. Polled every 2 s (500 ms
+  // exceeded the service's global 100 requests/min limit), cancelled on
+  // unmount, and a failed poll is shown instead of silently ending.
+  const startSetupPull = useCallback(() => {
+    setSetupPulling(true);
+    setSetupPullDone(false);
+    setSetupPullError('');
+    const fail = (): void => {
+      if (!mountedRef.current) return;
+      setSetupPulling(false);
+      setSetupPullError(t('ai.pullStatusFailed'));
+    };
+    void api
+      .startOllamaPull(ollamaModel)
+      .then(({ pullId }) => {
+        const poll = (): void => {
+          pullTimerRef.current = null;
+          if (!mountedRef.current) return;
+          void api
+            .getPullStatus(pullId)
+            .then((prog) => {
+              if (!mountedRef.current) return;
+              if (prog.error) {
+                setSetupPulling(false);
+                setSetupPullError(prog.error);
+              } else if (prog.done) {
+                setSetupPullDone(true);
+                setSetupPulling(false);
+                void checkStatus();
+              } else {
+                pullTimerRef.current = setTimeout(poll, PULL_POLL_INTERVAL_MS);
+              }
+            })
+            .catch(fail);
+        };
+        poll();
+      })
+      .catch(fail);
+  }, [api, ollamaModel, checkStatus, t]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -255,35 +309,18 @@ export function AiJobChatPanel({ onClose }: AiJobChatPanelProps): React.JSX.Elem
               <button
                 type="button"
                 className="sv-btn sv-btn--primary"
-                onClick={() => {
-                  setSetupPulling(true);
-                  setSetupPullDone(false);
-                  void api
-                    .startOllamaPull(ollamaModel)
-                    .then(({ pullId }) => {
-                      const poll = (): void => {
-                        void api
-                          .getPullStatus(pullId)
-                          .then((prog) => {
-                            if (prog.done) {
-                              setSetupPullDone(true);
-                              setSetupPulling(false);
-                              void checkStatus();
-                            } else {
-                              setTimeout(poll, 500);
-                            }
-                          })
-                          .catch(() => setSetupPulling(false));
-                      };
-                      poll();
-                    })
-                    .catch(() => setSetupPulling(false));
-                }}
+                data-testid="ai-setup-pull-btn"
+                onClick={startSetupPull}
                 disabled={setupPulling}
               >
                 {setupPulling ? t('ai.ollamaDownloading') : t('ai.ollamaDownload')}
               </button>
               {setupPulling && <span className="sv-spinner sv-spinner--sm" aria-hidden="true" />}
+              {setupPullError && (
+                <p className="sv-help-text" role="alert" data-testid="ai-setup-pull-error">
+                  {setupPullError}
+                </p>
+              )}
               {setupPullDone && (
                 <span style={{ color: 'var(--sv-status-success)', marginLeft: '0.5rem' }}>
                   ✓ {t('ai.ollamaDone')}

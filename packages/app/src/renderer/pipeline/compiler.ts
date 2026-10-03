@@ -35,6 +35,12 @@ function toStr(val: unknown, fallback = ''): string {
  * used by the visual pipeline editor.
  */
 function triggerToMetaTrigger(t: Trigger): { type: string; cron?: string; debounceMs?: number } {
+  // A job stored before the dead drive-connect trigger was removed (owner
+  // decision — it never fired anything) still carries it. Shown, and saved,
+  // as the manual trigger it effectively always was, so the editor never
+  // displays an option it no longer offers. Compared as a plain string:
+  // the value is no longer part of the `TriggerType` union.
+  if (String(t.type) === 'drive-connect') return { type: TriggerType.Manual };
   switch (t.type) {
     case TriggerType.Schedule:
       return { type: t.type, cron: t.cron };
@@ -62,8 +68,8 @@ function metaTriggerToTrigger(t: { type: string; cron?: string; debounceMs?: num
       return { type: TriggerType.FileAdded, debounceMs: t.debounceMs };
     case TriggerType.FileDeleted:
       return { type: TriggerType.FileDeleted, debounceMs: t.debounceMs };
-    case TriggerType.DriveConnect:
-      return { type: TriggerType.DriveConnect };
+    // DriveConnect is no longer offered — it never fired anything. A stored
+    // one falls through to the manual trigger it effectively always was.
     case TriggerType.SystemStart:
       return { type: TriggerType.SystemStart };
     default:

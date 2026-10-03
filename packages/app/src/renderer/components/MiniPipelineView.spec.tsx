@@ -2,7 +2,6 @@
 // SyncVault — MiniPipelineView unit tests
 // ---------------------------------------------------------------------------
 
-import React from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
@@ -33,6 +32,7 @@ const PROGRESS: SyncProgress = {
   filesCopied: 50,
   bytesTotal: 10000,
   bytesCopied: 5000,
+  bytesPerSecond: 0,
 };
 
 function renderView(progress: SyncProgress = PROGRESS) {

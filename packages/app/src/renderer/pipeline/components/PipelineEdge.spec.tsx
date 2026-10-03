@@ -25,6 +25,7 @@ vi.mock('@xyflow/react', () => ({
 }));
 
 import React from 'react';
+import i18n from '../../i18n/index.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -151,5 +152,31 @@ describe('PipelineEdge', () => {
     const deleteBtn = document.querySelector('[data-testid="edge-delete-edge-1"]') as Element;
     fireEvent.click(deleteBtn);
     expect(mockDeleteElements).toHaveBeenCalledWith({ edges: [{ id: 'edge-1' }] });
+  });
+
+  // APP-29: the accessible names were hard-coded English in a German-first UI.
+  it('gives the delete button a translated accessible name', async () => {
+    await i18n.changeLanguage('de');
+    render(
+      <svg>
+        <PipelineEdge {...makeEdgeProps()} />
+      </svg>,
+    );
+    const deleteBtn = document.querySelector('[data-testid="edge-delete-edge-1"]');
+    expect(deleteBtn).toHaveAttribute('aria-label', 'Verbindung löschen');
+  });
+
+  it('translates the condition label', async () => {
+    await i18n.changeLanguage('de');
+    const props = { ...makeEdgeProps(), data: { condition: 'on-failure' } };
+    render(
+      <svg>
+        <PipelineEdge {...props} />
+      </svg>,
+    );
+    expect(document.querySelector('.sv-pipeline-edge__label')).toHaveAttribute(
+      'aria-label',
+      'Bei Fehler',
+    );
   });
 });

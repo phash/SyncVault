@@ -9,6 +9,11 @@ import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
 import { FolderAccessNotice } from './FolderAccessNotice.js';
 
+/** A fetch body as the JSON string these tests send — never `[object Object]`. */
+function bodyText(body: unknown): string {
+  return typeof body === 'string' ? body : '';
+}
+
 const DOCS = 'C:\\Users\\m\\Documents';
 const BACKUP = 'E:\\T2medBackup';
 
@@ -211,5 +216,35 @@ describe('FolderAccessNotice', () => {
     await waitFor(() =>
       expect(screen.queryByTestId('folder-access-notice')).not.toBeInTheDocument(),
     );
+  });
+
+  // APP-25: the field can be typed into — one check per keystroke hammered
+  // the service (and its 100/min rate limit) with checks for half-typed paths.
+  it('debounces the check while the path is being typed and checks only the final value', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const fetchMock = createMockFetch({ status: 'not-allowed' });
+      vi.stubGlobal('fetch', fetchMock);
+      const checks = (): string[] =>
+        fetchMock.mock.calls
+          .filter(([u]) => String(u).includes('/allowed-roots/check'))
+          .map(
+            ([, init]) =>
+              (JSON.parse(bodyText((init as RequestInit).body)) as { path: string }).path,
+          );
+
+      const { setPath } = renderNotice('E:');
+      setPath('E:\\T');
+      setPath('E:\\T2');
+      setPath(BACKUP);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(checks()).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(200);
+      await waitFor(() => expect(checks()).toEqual([BACKUP]));
+      expect(await screen.findByTestId('folder-access-notice')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

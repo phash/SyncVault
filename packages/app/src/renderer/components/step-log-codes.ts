@@ -66,7 +66,7 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   // ZIP, which needs nothing.
   SEVENZIP_NOT_FOUND: 'simpleJob.error.sevenZipMissing',
   SEVENZIP_FAILED: 'simpleJob.error.sevenZipFailed',
-  // The in-memory ZIP ceiling.
+  // A file or the archive exceeds the classic ZIP 4 GB limit.
   PACK_TOO_LARGE: 'simpleJob.error.tooLarge',
   // Saved configuration problems. The last two reuse the strings the job
   // form already shows for exactly the same mistakes.
@@ -84,13 +84,29 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   // pack and backup all prepare their destination through `safeDestDir`.
   PATH_CHANGED_DURING_PREPARE: 'simpleJob.error.pathChanged',
 
+  // ── Step failures added with the streaming / partial-run work ───────────
+  // A copy or delete step could not process some files; the line above lists
+  // them. The step fails so the run is not reported green.
+  COPY_FAILED: 'simpleJob.error.copyFailed',
+  DELETE_FAILED: 'simpleJob.error.deleteFailed',
+  // A computed target would have left the destination folder (`../` in a
+  // source name, or a link inside the destination) — refused, nothing written.
+  COPY_TARGET_OUTSIDE_DEST: 'simpleJob.error.copyTargetOutside',
+  // Cancelled (or the time limit hit) in a non-Sicherung step.
+  WORKFLOW_ABORTED: 'simpleJob.error.workflowAborted',
+  // A stored workflow whose connections loop back on themselves.
+  WORKFLOW_CYCLE: 'simpleJob.error.workflowCycle',
+  // More than 65,535 files for the classic ZIP format.
+  PACK_TOO_MANY_ENTRIES: 'simpleJob.error.tooManyEntries',
+
   // DELIBERATELY ABSENT, because these can never reach a step log:
   //   BACKUP_NO_FILES         — caught in the backup step and turned into a
   //                             warning; it never fails the step.
-  //   BACKUP_SOURCE_NOT_A_FILE and PACK_ENTRY_SKIPPED — per-file findings
-  //                             handed to `onFileError`, which the executor
-  //                             answers "carry on" to unconditionally, so
-  //                             they are never thrown.
+  //   BACKUP_SOURCE_NOT_A_FILE, BACKUP_SOURCE_SKIPPED, PACK_ENTRY_SKIPPED
+  //   and PACK_ENTRY_INCOMPLETE — per-file findings handed to `onFileError` /
+  //                             `onSkip`; the executor logs each file as its
+  //                             own line (without a code) and carries on, so
+  //                             they never fail a step.
   // A mapping that cannot fire is worse than none: it reads as coverage.
 };
 

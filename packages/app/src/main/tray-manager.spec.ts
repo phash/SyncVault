@@ -2,7 +2,8 @@
 // SyncVault — TrayManager tests
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { setMainLocaleProvider } from './main-i18n.js';
 
 // Hoist mock instance methods so they're accessible in both factory and tests
 const mockTrayMethods = vi.hoisted(() => ({
@@ -45,6 +46,37 @@ describe('TrayManager', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockWindow.isVisible.mockReturnValue(true);
+    // APP-29: labels are localized; most tests assert the English table.
+    setMainLocaleProvider(() => 'en');
+  });
+
+  afterEach(() => {
+    setMainLocaleProvider(() => 'de');
+  });
+
+  it('labels the menu in the app language (APP-29)', async () => {
+    setMainLocaleProvider(() => 'de');
+    const { Menu } = await import('electron');
+    const { TrayManager } = await import('./tray-manager.js');
+    new TrayManager().create(mockWindow as never);
+    type MenuItem = { label?: string };
+    const template = vi.mocked(Menu.buildFromTemplate).mock.calls[0]![0] as MenuItem[];
+    const labels = template.map((i) => i.label);
+    expect(labels).toContain('Beenden');
+    expect(labels).toContain('Status: Bereit');
+    expect(mockTrayMethods.setToolTip).toHaveBeenCalledWith('SyncVault – Bereit');
+  });
+
+  it('context menu Quit runs the injected quit handler (APP-30)', async () => {
+    const { Menu } = await import('electron');
+    const { TrayManager } = await import('./tray-manager.js');
+    const onQuit = vi.fn();
+    new TrayManager({ onQuit }).create(mockWindow as never);
+    type MenuItem = { label?: string; click?: () => void };
+    const template = vi.mocked(Menu.buildFromTemplate).mock.calls[0]![0] as MenuItem[];
+    template.find((item) => item.label === 'Quit')!.click!();
+    expect(onQuit).toHaveBeenCalled();
+    expect(mockWindow.destroy).not.toHaveBeenCalled();
   });
 
   it('should be importable and constructable', async () => {
@@ -65,7 +97,7 @@ describe('TrayManager', () => {
     const { TrayManager } = await import('./tray-manager.js');
     const manager = new TrayManager();
     manager.create(mockWindow as never);
-    expect(mockTrayMethods.setToolTip).toHaveBeenCalledWith('SyncVault - Idle');
+    expect(mockTrayMethods.setToolTip).toHaveBeenCalledWith('SyncVault – Idle');
   });
 
   it('should register a double-click handler', async () => {
@@ -141,7 +173,7 @@ describe('TrayManager', () => {
     expect(mockWindow.focus).toHaveBeenCalled();
   });
 
-  it('context menu Quit click destroys the window', async () => {
+  it('context menu Quit click destroys the window when no quit handler is injected', async () => {
     const { Menu } = await import('electron');
     const { TrayManager } = await import('./tray-manager.js');
     const manager = new TrayManager();
@@ -163,7 +195,7 @@ describe('TrayManager', () => {
     manager.updateStatus('running', mockWindow as never);
 
     expect(mockTrayMethods.setImage).toHaveBeenCalled();
-    expect(mockTrayMethods.setToolTip).toHaveBeenCalledWith('SyncVault - Syncing...');
+    expect(mockTrayMethods.setToolTip).toHaveBeenCalledWith('SyncVault – Syncing…');
     expect(mockTrayMethods.setContextMenu).toHaveBeenCalled();
   });
 
@@ -175,7 +207,7 @@ describe('TrayManager', () => {
 
     manager.updateStatus('error', mockWindow as never);
 
-    expect(mockTrayMethods.setToolTip).toHaveBeenCalledWith('SyncVault - Error');
+    expect(mockTrayMethods.setToolTip).toHaveBeenCalledWith('SyncVault – Error');
   });
 
   it('updateStatus with idle status sets idle tooltip', async () => {
@@ -186,7 +218,7 @@ describe('TrayManager', () => {
 
     manager.updateStatus('idle', mockWindow as never);
 
-    expect(mockTrayMethods.setToolTip).toHaveBeenCalledWith('SyncVault - Idle');
+    expect(mockTrayMethods.setToolTip).toHaveBeenCalledWith('SyncVault – Idle');
   });
 
   it('updateStatus is a no-op when no tray has been created', async () => {

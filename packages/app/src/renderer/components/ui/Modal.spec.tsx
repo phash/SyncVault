@@ -71,7 +71,8 @@ describe('Modal', () => {
           <p>Content</p>
         </Modal>,
       );
-      expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
+      // APP-29: translated, not a hard-coded English "Close".
+      expect(screen.getByRole('button', { name: 'Schließen' })).toBeInTheDocument();
     });
   });
 
@@ -84,7 +85,7 @@ describe('Modal', () => {
           <p>Content</p>
         </Modal>,
       );
-      await user.click(screen.getByRole('button', { name: 'Close' }));
+      await user.click(screen.getByRole('button', { name: 'Schließen' }));
       expect(onClose).toHaveBeenCalledTimes(1);
     });
 
@@ -134,7 +135,7 @@ describe('Modal', () => {
       );
       // Wait for requestAnimationFrame focus
       await vi.waitFor(() => {
-        const closeBtn = screen.getByRole('button', { name: 'Close' });
+        const closeBtn = screen.getByRole('button', { name: 'Schließen' });
         expect(closeBtn).toHaveFocus();
       });
     });
@@ -155,7 +156,7 @@ describe('Modal', () => {
       await user.tab(); // First
       await user.tab(); // Second
       await user.tab(); // Should wrap to Close
-      const closeBtn = screen.getByRole('button', { name: 'Close' });
+      const closeBtn = screen.getByRole('button', { name: 'Schließen' });
       expect(closeBtn).toHaveFocus();
     });
   });

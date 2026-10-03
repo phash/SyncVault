@@ -30,6 +30,7 @@ const lastRun: Run = {
   filesSkipped: 50,
   bytesTotal: 1024,
   errorMessage: null,
+  remainingPlan: null,
 };
 
 const noop = () => {};
@@ -256,5 +257,83 @@ describe('stop button (FUNC-S-54)', () => {
     await user.click(screen.getByTestId('job-stop-j1'));
     // No onStop provided — must be a safe no-op, not a crash.
     expect(screen.getByTestId('job-stop-j1')).toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// APP-24 — status is not colour-only; actions are not nested in the toggle
+// ---------------------------------------------------------------------------
+
+describe('JobCard — accessibility (APP-24)', () => {
+  it('states the status as text next to an icon, not only as a coloured dot', () => {
+    const { container } = render(
+      <JobCard job={baseJob} lastRun={lastRun} onStart={noop} onEdit={noop} onDelete={noop} />,
+    );
+    const status = container.querySelector('.sv-job-card__status-text');
+    expect(status?.textContent).toContain('jobs.cardSuccess');
+    // Icon carries meaning for sighted colour-blind users; hidden from AT
+    // because the text already says it.
+    const icon = container.querySelector('.sv-job-card__status-icon');
+    expect(icon?.textContent?.trim()).not.toBe('');
+    expect(icon).toHaveAttribute('aria-hidden', 'true');
+  });
+
+  it('an error status gets a different icon than success', () => {
+    const { container: ok } = render(
+      <JobCard job={baseJob} lastRun={lastRun} onStart={noop} onEdit={noop} onDelete={noop} />,
+    );
+    const { container: bad } = render(
+      <JobCard
+        job={baseJob}
+        lastRun={{ ...lastRun, status: RunStatus.Error }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(bad.querySelector('.sv-job-card__status-icon')?.textContent).not.toBe(
+      ok.querySelector('.sv-job-card__status-icon')?.textContent,
+    );
+  });
+
+  it('keeps action buttons OUT of the expand/collapse button', () => {
+    render(<JobCard job={baseJob} onStart={noop} onEdit={noop} onDelete={noop} />);
+    const toggle = screen.getByRole('button', { name: /Test Backup/i });
+    expect(toggle).toHaveAttribute('aria-expanded');
+    expect(toggle.querySelector('button')).toBeNull();
+    expect(toggle.contains(screen.getByLabelText('jobs.cardStart'))).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// APP-7 / APP-27 — start in flight, preview entry point
+// ---------------------------------------------------------------------------
+
+describe('JobCard — start and preview', () => {
+  it('disables the start button while the start request is in flight (APP-7)', () => {
+    render(<JobCard job={baseJob} starting onStart={noop} onEdit={noop} onDelete={noop} />);
+    expect(screen.getByLabelText('jobs.cardStart')).toBeDisabled();
+  });
+
+  it('offers a preview for a sync job and reports the job id (APP-27)', async () => {
+    const onPreview = vi.fn();
+    render(
+      <JobCard job={baseJob} onStart={noop} onEdit={noop} onDelete={noop} onPreview={onPreview} />,
+    );
+    await userEvent.click(screen.getByLabelText('jobs.cardPreview'));
+    expect(onPreview).toHaveBeenCalledWith('j1');
+  });
+
+  it('offers no preview for a workflow (the compare plan is per job)', () => {
+    render(
+      <JobCard
+        job={{ ...baseJob, type: 'workflow' }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+        onPreview={vi.fn()}
+      />,
+    );
+    expect(screen.queryByLabelText('jobs.cardPreview')).toBeNull();
   });
 });

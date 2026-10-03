@@ -26,7 +26,17 @@ export interface SyncVaultAPI {
     getStatus: () => Promise<UpdateStatusResult>;
     checkForUpdates: () => Promise<void>;
     downloadUpdate: () => Promise<void>;
-    installAndRestart: () => Promise<void>;
+    /** Resolves `{ installed: false }` when the user declined the confirmation (APP-30). */
+    installAndRestart: () => Promise<{ installed: boolean }>;
+    /** APP-21: returns an unsubscribe that removes only this listener. */
+    onAvailable: (
+      callback: (info: { version: string; releaseDate?: string }) => void,
+    ) => () => void;
+    /** APP-21: the pre-update config backup failed; the update still proceeds. */
+    onBackupFailed: (
+      callback: (info: { version?: string; message?: string }) => void,
+    ) => () => void;
+    onDownloaded: (callback: (info: { version: string }) => void) => () => void;
   };
   app: {
     getVersion: () => Promise<string>;
@@ -42,7 +52,10 @@ export interface SyncVaultAPI {
     openDirectory: () => Promise<string | null>;
   };
   backup: {
-    restore: (source: string) => Promise<{ success: boolean; error?: string }>;
+    /** APP-22: `code: 'jobs-running'` when syncs were still running at the deadline. */
+    restore: (
+      source: string,
+    ) => Promise<{ success: boolean; error?: string; code?: 'jobs-running'; count?: number }>;
   };
   on: (channel: string, callback: (...args: unknown[]) => void) => void;
   removeAllListeners: (channel: string) => void;

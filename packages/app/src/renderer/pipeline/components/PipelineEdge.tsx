@@ -7,6 +7,7 @@
 
 import React, { useState } from 'react';
 import { BaseEdge, EdgeLabelRenderer, getSmoothStepPath, useReactFlow } from '@xyflow/react';
+import { useTranslation } from 'react-i18next';
 import type { EdgeProps } from '@xyflow/react';
 import type { EdgeTrigger } from '../types.js';
 
@@ -26,6 +27,7 @@ export function PipelineEdge({
   selected,
   data,
 }: EdgeProps): React.JSX.Element {
+  const { t } = useTranslation();
   const { deleteElements } = useReactFlow();
   const [hovered, setHovered] = useState(false);
 
@@ -101,7 +103,11 @@ export function PipelineEdge({
         >
           <span
             className={`sv-pipeline-edge__label sv-pipeline-edge__label--${condition}`}
-            aria-label={condition === 'on-success' ? 'On success' : 'On failure'}
+            aria-label={
+              condition === 'on-success'
+                ? t('pipeline.edge.onSuccess')
+                : t('pipeline.edge.onFailure')
+            }
           >
             {condition === 'on-success' ? '✓' : '✗'}
           </span>
@@ -118,8 +124,8 @@ export function PipelineEdge({
         >
           <span
             className="sv-pipeline-edge__trigger-icon"
-            title={trigger?.type ?? 'Trigger'}
-            aria-label={`Trigger: ${trigger?.type ?? ''}`}
+            title={t('pipeline.edge.trigger', { type: trigger?.type ?? '' })}
+            aria-label={t('pipeline.edge.trigger', { type: trigger?.type ?? '' })}
           >
             {triggerLabel}
           </span>
@@ -135,7 +141,7 @@ export function PipelineEdge({
             transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px)`,
             pointerEvents: 'all',
           }}
-          aria-label="Delete edge"
+          aria-label={t('pipeline.edge.delete')}
           data-testid={`edge-delete-${id}`}
           onClick={handleDelete}
           onMouseEnter={() => setHovered(true)}

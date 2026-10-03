@@ -1,4 +1,6 @@
-import React, { useEffect, useRef, useCallback } from 'react';
+import React, { useEffect, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
+import { FOCUSABLE_SELECTOR, useDialogFocus } from './useDialogFocus.js';
 
 export interface ModalProps {
   open: boolean;
@@ -59,59 +61,18 @@ const closeButtonStyle: React.CSSProperties = {
   minHeight: '28px',
 };
 
-const FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
 export function Modal({ open, onClose, title, children }: ModalProps): React.JSX.Element | null {
+  const { t } = useTranslation();
   const dialogRef = useRef<HTMLDivElement>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
   const titleId = `modal-title-${title.replace(/\s+/g, '-').toLowerCase()}`;
 
-  const trapFocus = useCallback((e: KeyboardEvent) => {
-    if (e.key !== 'Tab') return;
-
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-
-    const focusable = dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
-    if (focusable.length === 0) return;
-
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-
-    if (!first || !last) return;
-
-    if (e.shiftKey) {
-      if (document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      }
-    } else {
-      if (document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    }
-  }, []);
-
-  const handleKeyDown = useCallback(
-    (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-      trapFocus(e);
-    },
-    [onClose, trapFocus],
-  );
+  // Focus trap, Escape and focus return — shared with `ConfirmDialog` (APP-23).
+  useDialogFocus(dialogRef, { active: open, onEscape: onClose });
 
   useEffect(() => {
     if (!open) return undefined;
-
-    previousFocusRef.current = document.activeElement as HTMLElement;
-    document.addEventListener('keydown', handleKeyDown);
-
     // Focus the dialog after render
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
       const dialog = dialogRef.current;
       if (dialog) {
         const firstFocusable = dialog.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
@@ -122,12 +83,8 @@ export function Modal({ open, onClose, title, children }: ModalProps): React.JSX
         }
       }
     });
-
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-      previousFocusRef.current?.focus();
-    };
-  }, [open, handleKeyDown]);
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
 
   if (!open) return null;
 
@@ -148,7 +105,12 @@ export function Modal({ open, onClose, title, children }: ModalProps): React.JSX
           <h2 id={titleId} style={titleStyle}>
             {title}
           </h2>
-          <button onClick={onClose} style={closeButtonStyle} aria-label="Close" type="button">
+          <button
+            onClick={onClose}
+            style={closeButtonStyle}
+            aria-label={t('common.close')}
+            type="button"
+          >
             {'\u2715'}
           </button>
         </div>

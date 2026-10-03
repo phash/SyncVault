@@ -101,9 +101,16 @@
       "configIncomplete": "A esta copia de seguridad le falta la carpeta de destino o el patrón de nombre. Abre la tarea, rellena ambos y guarda de nuevo.",
       "partialLeftBehind": "No se pudo eliminar una carpeta de copia de seguridad incompleta y sigue en la carpeta de destino. NO es una copia de seguridad válida: elimínala a mano.",
       "pathNotAllowed": "SyncVault no tiene acceso a esta carpeta. Puede autorizarla en Configuración › Carpetas y acceso.",
-      "pathChanged": "La carpeta de destino cambió mientras se preparaba: no se escribió nada. Comprueba si la ruta apunta a un enlace y vuelve a iniciar la ejecución."
+      "pathChanged": "La carpeta de destino cambió mientras se preparaba: no se escribió nada. Comprueba si la ruta apunta a un enlace y vuelve a iniciar la ejecución.",
+      "multiSourceBackupOnly": "Varias carpetas solo son posibles en una copia de seguridad. Quita las carpetas adicionales o elige «hacer copia de seguridad».",
+      "copyFailed": "Algunos archivos no se pudieron copiar (ver la línea anterior). Compruebe el espacio libre y los permisos de escritura en el destino y vuelva a ejecutar.",
+      "deleteFailed": "Algunos archivos no se pudieron eliminar (ver la línea anterior): puede que estén abiertos o sean de solo lectura.",
+      "copyTargetOutside": "Un archivo habría acabado fuera de la carpeta de destino (p. ej. a través de un enlace): por seguridad no se escribió nada. Revise los enlaces en la carpeta de destino.",
+      "workflowAborted": "La ejecución se canceló antes de que terminaran todos los pasos.",
+      "workflowCycle": "Este paso se espera a sí mismo (las conexiones forman un bucle) y nunca se ejecutó. Elimine el bucle en el editor y vuelva a guardar.",
+      "tooManyEntries": "Demasiados archivos para el formato ZIP (máximo 65.535). Elija 7z o haga la copia de menos archivos a la vez."
     },
-    "formatZipLimitHint": "El ZIP se crea por completo en memoria y está limitado a 1,0 GB en total. Para copias más grandes elija 7z: no tiene ese límite.",
+    "formatZipLimitHint": "ZIP (formato clásico) permite como máximo 4 GB por archivo y por archivo comprimido, y 65.535 archivos. Para copias más grandes elige 7z, que no tiene estos límites.",
     "backupFilterHint": "Una copia de seguridad siempre contiene todos los archivos —también los ocultos— salvo los excluidos aquí. No hay ningún comportamiento de sobrescritura que configurar: cada copia escribe una carpeta o un archivo nuevo con la fecha.",
     "access": {
       "notAllowed": "SyncVault aún no tiene acceso a esta carpeta.",
@@ -111,7 +118,10 @@
       "granting": "Autorizando…",
       "denied": "Esta carpeta está protegida por el sistema y no se puede usar.",
       "grantError": "No se pudo autorizar la carpeta."
-    }
+    },
+    "partialSaveOldJob": "La nueva copia de seguridad se guardó, pero no se pudo eliminar la tarea antigua. «Eliminar entrada antigua» lo vuelve a intentar sin crear nada por duplicado.",
+    "partialSaveOldWorkflow": "La nueva tarea se guardó, pero no se pudo eliminar la copia de seguridad antigua. «Eliminar entrada antigua» lo vuelve a intentar sin crear nada por duplicado.",
+    "retryDeleteOld": "Eliminar entrada antigua"
   },
   "nav": {
     "dashboard": "Panel",
@@ -150,7 +160,9 @@
     "runningFiles": "archivos",
     "runningSpeed": "Velocidad (prom. 3 s)",
     "jobSkipped": "Omitido: aún en ejecución",
-    "runFailed": "No se ha podido iniciar la ejecución. Comprueba que el servicio esté disponible e inténtalo de nuevo."
+    "runFailed": "No se ha podido iniciar la ejecución. Comprueba que el servicio esté disponible e inténtalo de nuevo.",
+    "jobFinishedShort": "\"{{name}}\" completado",
+    "jobEnded": "\"{{name}}\": {{status}}"
   },
   "jobs": {
     "title": "Trabajos",
@@ -208,101 +220,15 @@
     "cardDuration": "Duración",
     "cardFiles": "Archivos",
     "noJobs": "No se encontraron trabajos",
-    "noJobsHint": "Cree su primer trabajo usando el botón de arriba."
+    "noJobsHint": "Cree su primer trabajo usando el botón de arriba.",
+    "sort": "Ordenar",
+    "cardPreview": "Vista previa (¿qué se sincronizaría?)"
   },
   "jobEditor": {
-    "legacyAdapterWarning": "Este trabajo utiliza un adaptador (FTP/SFTP) que actualmente no está conectado al motor de sincronización. El guardado fallará. Cambie el origen y el destino a «Local» o elimine el trabajo.",
-    "title": "Crear trabajo",
-    "titleEdit": "Editar trabajo",
-    "step": "Paso {{current}} de {{total}}",
-    "next": "Siguiente",
-    "back": "Atrás",
-    "save": "Guardar",
-    "cancel": "Cancelar",
-    "step1": {
-      "title": "Tipo de trabajo",
-      "description": "Elija el tipo de trabajo.",
-      "jobName": "Nombre del trabajo",
-      "jobNamePlaceholder": "p. ej. Copia de seguridad diaria",
-      "jobDescription": "Descripción (opcional)",
-      "jobDescriptionPlaceholder": "Breve descripción del trabajo",
-      "backup": "Copia de seguridad",
-      "backupDesc": "Copia los archivos nuevos y modificados del origen al destino.",
-      "syncOne": "Sincronización unidireccional",
-      "syncOneDesc": "Replica el origen en el destino. Las eliminaciones se propagan.",
-      "syncTwo": "Bidireccional",
-      "syncTwoDesc": "Sincroniza ambos lados. Los conflictos se resuelven por regla."
-    },
     "step2": {
-      "title": "Origen y destino",
-      "description": "Elija las rutas de origen y destino.",
       "source": "Origen",
-      "destination": "Destino",
-      "local": "Carpeta local",
-      "ftp": "Servidor FTP",
-      "sftp": "Servidor SFTP",
-      "browse": "Examinar…",
-      "path": "Ruta",
-      "host": "Servidor",
-      "port": "Puerto",
-      "username": "Usuario",
-      "password": "Contraseña",
-      "secure": "Usar TLS",
-      "privateKey": "Clave privada"
-    },
-    "step3": {
-      "title": "Disparador",
-      "description": "Defina cuándo se debe ejecutar el trabajo.",
-      "schedule": "Programación",
-      "fileWatcher": "Vigilar cambios en archivos",
-      "driveConnect": "Unidad conectada",
-      "systemStart": "Inicio del sistema",
-      "manual": "Solo manual",
-      "cronExpression": "Expresión cron",
-      "cronHelp": "p. ej. 0 2 * * * (diario a las 02:00)",
-      "debounce": "Tiempo de espera (ms)",
-      "debounceHelp": "Esperar hasta que no se produzcan más cambios"
-    },
-    "step4": {
-      "title": "Filtros y opciones",
-      "description": "Ajuste la configuración del trabajo.",
-      "includePatterns": "Patrones a incluir",
-      "includePatternsPlaceholder": "p. ej. *.docx, *.pdf",
-      "excludePatterns": "Patrones a excluir",
-      "excludePatternsPlaceholder": "p. ej. node_modules, .git",
-      "includeHidden": "Incluir archivos ocultos",
-      "minSize": "Tamaño mínimo (bytes)",
-      "maxSize": "Tamaño máximo (bytes)",
-      "conflictStrategy": "Estrategia de conflictos",
-      "newerWins": "Gana el archivo más reciente",
-      "sourceWins": "Gana el origen",
-      "manualResolve": "Resolver manualmente",
-      "retryCount": "Número de reintentos",
-      "retryDelay": "Retraso entre reintentos (ms)",
-      "versionBackup": "Activar versionado",
-      "deleteOrphans": "Eliminar archivos huérfanos"
-    },
-    "step5": {
-      "title": "Resumen",
-      "description": "Revise la configuración antes de guardar.",
-      "jobName": "Nombre",
-      "jobType": "Tipo",
-      "source": "Origen",
-      "destination": "Destino",
-      "triggers": "Disparadores",
-      "filters": "Filtros",
-      "options": "Opciones",
-      "confirmSave": "Guardar trabajo"
-    },
-    "validation": {
-      "nameRequired": "Se requiere un nombre para el trabajo.",
-      "typeRequired": "Seleccione un tipo de trabajo.",
-      "sourceRequired": "Seleccione un origen.",
-      "destinationRequired": "Seleccione un destino.",
-      "triggerRequired": "Se requiere al menos un disparador.",
-      "invalidCron": "Expresión cron no válida."
-    },
-    "saveFailed": "Error al guardar: la tarea NO se ha creado. Revisa los datos e inténtalo de nuevo."
+      "destination": "Destino"
+    }
   },
   "logs": {
     "title": "Historial",
@@ -377,8 +303,6 @@
     "restartServiceHint": "Reinicia toda la aplicación. Es la forma más sencilla de recuperar un servicio de copia de seguridad bloqueado.",
     "autostart": "Ejecutar al iniciar el sistema",
     "autostartHint": "Iniciar SyncVault automáticamente cuando arranque Windows",
-    "enableToast": "Notificaciones de escritorio",
-    "enableToastHint": "Mostrar notificaciones de escritorio cuando se completen los trabajos",
     "enableEmail": "Notificaciones por correo electrónico",
     "enableEmailHint": "Enviar informes por correo electrónico tras cada ejecución",
     "smtpConfig": "Configuración SMTP",
@@ -421,7 +345,8 @@
       "restored": "Restaurado. La aplicación se recargará.",
       "restoreError": "Error al restaurar",
       "restoreConfirm": "¿Reemplazar la configuración actual por esta copia? La base actual se renombra por seguridad.",
-      "keyringNote": "Nota: los secretos del llavero del sistema (p. ej. claves API de IA) NO forman parte de esta copia."
+      "keyringNote": "Nota: los secretos del llavero del sistema (p. ej. claves API de IA) NO forman parte de esta copia.",
+      "restoreBlockedRunning": "La restauración está bloqueada mientras haya trabajos en ejecución."
     },
     "paths": {
       "tab": "Carpetas y acceso",
@@ -439,7 +364,19 @@
       "errorDenied": "«{{path}}» es una carpeta del sistema y no se puede autorizar.",
       "errorSave": "No se pudo autorizar la carpeta. No se ha cambiado nada.",
       "errorLoad": "No se pudieron cargar las carpetas permitidas."
-    }
+    },
+    "loadError": "No se pudo cargar la configuración. Guardar está bloqueado para no sobrescribir nada.",
+    "emailLoadError": "No se pudo cargar la configuración de correo.",
+    "emailIncomplete": "Para las notificaciones por correo, rellene servidor, puerto, usuario, contraseña y destinatario.",
+    "emailSaveError": "No se pudo guardar la configuración de correo.",
+    "smtpPasswordRequired": "Vuelva a introducir la contraseña SMTP para cambiar el servidor, el puerto o la cuenta.",
+    "smtpPasswordStored": "Hay una contraseña guardada. Déjelo vacío para mantenerla.",
+    "smtpPasswordStoredPlaceholder": "•••••• (guardada)",
+    "testEmailSending": "Enviando…",
+    "testEmailSent": "Correo de prueba enviado. Revise la bandeja de entrada.",
+    "testEmailFailed": "Falló el correo de prueba: {{error}}",
+    "restartWhileRunning": "Hay sincronizaciones en curso. Reiniciar las detiene (las tareas de apagado se ejecutan igualmente). ¿Reiniciar de todos modos?",
+    "testEmailRateLimited": "Demasiados correos de prueba en poco tiempo. Espere un minuto y vuelva a intentarlo."
   },
   "compareView": {
     "title": "Vista de comparación",
@@ -576,7 +513,8 @@
     "tab": {
       "moves": "Movimientos",
       "duplicates": "Duplicados",
-      "noExif": "Sin fecha EXIF"
+      "noExif": "Sin fecha EXIF",
+      "failed": "No legibles"
     },
     "from": "Origen",
     "to": "Destino",
@@ -589,7 +527,9 @@
     "execute": "Organizar {{count}} archivo(s)",
     "executing": "Organizando…",
     "overwriteExisting": "Sobrescribir archivos de destino existentes",
-    "executeResult": "{{copied}} copiado(s), {{skipped}} omitido(s), {{failed}} fallido(s) de {{total}}"
+    "executeResult": "{{copied}} copiado(s), {{skipped}} omitido(s), {{failed}} fallido(s) de {{total}}",
+    "failedReason": "Motivo",
+    "failedNotice": "{{count}} foto(s) no se pudieron leer (p. ej. bloqueadas o sin permiso) y no se organizarán."
   },
   "update": {
     "title": "Actualizaciones",
@@ -627,7 +567,9 @@
     "errorNetwork": "No se pudo conectar con el servidor de actualizaciones. Comprueba tu conexión a Internet e inténtalo de nuevo.",
     "errorNotFound": "No se encontraron archivos correspondientes en el servidor de actualizaciones. Descarga la nueva versión manualmente.",
     "manualDownload": "Descargar manualmente desde el sitio web",
-    "manualDownloadHint": "¿Problemas con la actualización automática?"
+    "manualDownloadHint": "¿Problemas con la actualización automática?",
+    "availableBadge": "Actualización {{version}} disponible",
+    "backupFailedNotice": "Falló la copia de seguridad de la configuración antes de la actualización: {{message}}. La actualización continúa igualmente: cree una copia manualmente en Configuración › Copia de seguridad."
   },
   "pipeline": {
     "toolbar": "Barra de herramientas de la canalización",
@@ -779,7 +721,9 @@
       "noDestination": "La canalización requiere al menos un nodo de destino o acción terminal.",
       "unconfigured": "Algunos nodos no están configurados.",
       "disconnected": "Algunos nodos no están conectados.",
-      "isolatedGraph": "Algunos nodos forman subgrafos aislados que no son accesibles desde ningún origen."
+      "isolatedGraph": "Algunos nodos forman subgrafos aislados que no son accesibles desde ningún origen.",
+      "panelLabel": "Errores en la canalización",
+      "focusNode": "Mostrar nodo"
     },
     "errorNoName": "Introduzca un nombre para el trabajo.",
     "errorInvalid": "La canalización tiene errores. Corríjalos primero.",
@@ -791,7 +735,15 @@
     "redo": "Rehacer",
     "node": {
       "endBadge": "Fin"
-    }
+    },
+    "edge": {
+      "delete": "Eliminar conexión",
+      "onSuccess": "Si tiene éxito",
+      "onFailure": "Si falla",
+      "trigger": "Disparador: {{type}}"
+    },
+    "loadError": "No se pudo cargar la tarea. No se ha modificado nada.",
+    "errorConvertPartial": "La nueva copia de seguridad se guardó, pero no se pudo eliminar la tarea antigua. Al guardar de nuevo solo se elimina la tarea antigua."
   },
   "common": {
     "loading": "Cargando…",
@@ -820,7 +772,9 @@
     "minimize": "Minimizar",
     "maximize": "Maximizar",
     "pageContent": "Contenido de la página",
-    "apply": "Aplicar"
+    "apply": "Aplicar",
+    "serviceUnreachable": "Servicio no disponible",
+    "sections": "Secciones"
   },
   "trigger": {
     "title": "Disparadores",
@@ -834,7 +788,6 @@
     "file-watcher": "Vigilante de archivos",
     "file-added": "Archivo añadido",
     "file-deleted": "Archivo eliminado",
-    "drive-connect": "Unidad conectada",
     "system-start": "Inicio del sistema"
   },
   "schedule": {
@@ -905,6 +858,90 @@
       "photoSync": "Sincronización de fotos",
       "aiAssistant": "Asistente de trabajos con IA",
       "keyboard": "Atajos de teclado"
+    },
+    "body": {
+      "intro": {
+        "p1": "SyncVault hace copias de seguridad y sincroniza sus archivos en Windows. Un servicio en segundo plano hace el trabajo; esta ventana sirve para configurarlo y supervisarlo.",
+        "p2": "Un trabajo define qué carpetas se copian, adónde y cuándo. Una «Copia de seguridad» empaqueta una o varias carpetas en un archivo y puede conservar solo las versiones más recientes."
+      },
+      "dashboard": {
+        "p1": "El panel muestra de un vistazo: trabajos activos, la última ejecución, los errores de hoy, los trabajos en curso con su progreso y la actividad reciente.",
+        "p2": "Con «Iniciar» junto a un trabajo, este se ejecuta al instante sin ir a la página Trabajos.",
+        "alt": "Panel con estadísticas y actividad reciente",
+        "caption": "Panel — resumen de trabajos y actividad"
+      },
+      "jobs": {
+        "p1": "La página Trabajos muestra cada trabajo como una tarjeta. Puede buscar, filtrar por activo/desactivado y ordenar. Un clic en el nombre despliega los detalles y el registro en vivo.",
+        "p2": "Acciones por trabajo: Iniciar, Detener/Pausar durante la ejecución, Vista previa (muestra de antemano qué copiaría o eliminaría una ejecución), Editar y Eliminar.",
+        "alt": "Página Trabajos con tarjetas e indicadores de estado",
+        "caption": "Trabajos — gestionar e iniciar"
+      },
+      "createJob": {
+        "intro": "Para crear un trabajo nuevo:",
+        "s1": "Haga clic en «Nuevo trabajo» en la página Trabajos.",
+        "s2": "Introduzca un nombre y elija las carpetas que desea proteger.",
+        "s3": "Elija qué debe ocurrir (p. ej. Copia de seguridad o Sincronizar) y el destino.",
+        "s4": "Decida cuándo se ejecuta: al haber cambios, según un horario o solo manualmente.",
+        "s5": "Guarde. Una nota bajo cada campo de carpeta indica al instante si SyncVault puede usar la carpeta.",
+        "figEmpty": {
+          "alt": "Editor avanzado con el lienzo vacío",
+          "caption": "Editor avanzado — lienzo vacío"
+        },
+        "figNode": {
+          "alt": "Editor avanzado con el panel de ajustes de un nodo abierto",
+          "caption": "Editor avanzado — ajustes del nodo"
+        },
+        "figSave": {
+          "alt": "Editor avanzado con un error de validación resaltado",
+          "caption": "Editor avanzado — los errores se marcan antes de guardar"
+        }
+      },
+      "pipeline": {
+        "p1": "Para casos especiales existe el editor avanzado: un lienzo en el que conecta orígenes, acciones (p. ej. filtrar, empaquetar, copiar) y destinos como nodos.",
+        "p2": "Antes de guardar se comprueba: al menos un origen, al menos un destino y todos los nodos conectados y configurados."
+      },
+      "logs": {
+        "p1": "El historial muestra cada ejecución con su estado, hora de inicio y fin y número de archivos. Un clic en una fila muestra los detalles; el icono de la derecha, el registro completo.",
+        "p2": "Puede filtrar por trabajo, estado y fecha y exportar la vista como CSV.",
+        "alt": "Historial con ejecuciones e indicadores de estado",
+        "caption": "Historial — cada ejecución registrada"
+      },
+      "settings": {
+        "intro": "La configuración se agrupa en secciones:",
+        "general": "General — idioma y apariencia (claro, oscuro o según el sistema).",
+        "service": "Servicio — estado, reinicio e inicio con Windows.",
+        "notifications": "Notificaciones — correo al terminar o al fallar (SMTP), con correo de prueba.",
+        "paths": "Carpetas y acceso — qué carpetas puede usar SyncVault.",
+        "ai": "Asistente de IA — proveedor y modelo.",
+        "backup": "Copia de seguridad — guardar y restaurar la configuración.",
+        "about": "Acerca de — versión y licencia.",
+        "alt": "Configuración con la sección General",
+        "caption": "Configuración"
+      },
+      "photoSync": {
+        "p1": "La sincronización de fotos lee la fecha de captura (EXIF) y ordena las fotos en carpetas por fecha, p. ej. con el patrón {{pattern}}.",
+        "p2": "«Analizar» muestra primero todos los movimientos previstos, los duplicados y las fotos sin fecha EXIF: nada se mueve antes de confirmar.",
+        "alt": "Sincronización de fotos con ajustes de análisis y vista previa",
+        "caption": "Sincronización de fotos — ordenar las fotos por fecha"
+      },
+      "ai": {
+        "p1": "El asistente de IA crea trabajos a partir de una descripción en lenguaje natural. Funciona en local con Ollama o con el proveedor en la nube que elija.",
+        "p2": "Configúrelo en Configuración › Asistente de IA y ábralo desde la página Trabajos. Ejemplo: «Haz cada noche a las 2 una copia de mi carpeta Documentos en D:\\Backup». La propuesta se muestra antes de guardar.",
+        "alt": "Asistente de IA con una conversación y un trabajo propuesto",
+        "caption": "Asistente de IA — crear trabajos en lenguaje natural"
+      },
+      "keyboard": {
+        "tableLabel": "Atajos de teclado",
+        "colShortcut": "Atajo",
+        "colAction": "Acción",
+        "navigate": "Ir a la n-ésima entrada de la barra lateral: 1 Panel, 2 Trabajos, 3 Historial, 4 Sincronización de fotos, 5 Restaurar, 6 Configuración, 7 Actualizaciones, 8 Ayuda",
+        "escape": "Cerrar un diálogo o panel",
+        "undo": "Deshacer el último cambio (editor avanzado)",
+        "redo": "Rehacer (editor avanzado)",
+        "delete": "Eliminar el nodo seleccionado (editor avanzado)",
+        "or": "o",
+        "deleteKey": "Supr"
+      }
     }
   },
   "ai": {
@@ -983,7 +1020,9 @@
     "customTesting": "Probando…",
     "customKeyValid": "Conexión correcta",
     "customKeyInvalid": "Error de conexión",
-    "customKeyStored": "Clave API almacenada"
+    "customKeyStored": "Clave API almacenada",
+    "pullStatusFailed": "No se pudo consultar el progreso de la descarga. Inténtelo más tarde.",
+    "keyRequiredAgain": "El endpoint ha cambiado: vuelva a introducir la clave de API. La clave guardada nunca se envía a una dirección nueva."
   },
   "wizard": {
     "title": "Nuevo flujo de trabajo",
@@ -1026,7 +1065,8 @@
     "errors": "Errores",
     "skipped": "Omitidos",
     "success": "Correcto",
-    "failed": "Fallido"
+    "failed": "Fallido",
+    "partial": "Con advertencias — no se guardaron todos los archivos"
   },
   "pipelineSidebar": {
     "title": "Bloques de construcción",

@@ -14,6 +14,8 @@ export interface PipelineToolbarProps {
   onCancel: () => void;
   onRun?: () => void;
   isSaving?: boolean;
+  /** True while a "run now" request is in flight — the button is disabled so a double click can't start two runs. */
+  isStartingRun?: boolean;
   isEditing?: boolean;
   hasErrors?: boolean;
   /** Whether there are unsaved changes: shows "Cancel" instead of "Close" and reveals the Save button. */
@@ -41,6 +43,7 @@ export function PipelineToolbar({
   onCancel,
   onRun,
   isSaving = false,
+  isStartingRun = false,
   isEditing = false,
   hasErrors = false,
   isDirty = false,
@@ -131,7 +134,8 @@ export function PipelineToolbar({
             type="button"
             className="sv-btn sv-btn--secondary"
             onClick={onRun}
-            disabled={hasErrors}
+            disabled={hasErrors || isStartingRun}
+            aria-busy={isStartingRun}
           >
             <svg
               width="14"

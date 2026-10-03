@@ -1,5 +1,9 @@
 import { ipcMain, app, dialog, shell, BrowserWindow } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
+import { isTrustedSender } from './renderer-trust.js';
+import type { RendererTrust } from './renderer-trust.js';
+import { JobsRunningError } from './shutdown-drain.js';
+import { mt } from './main-i18n.js';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readFileSync, existsSync } from 'node:fs';
@@ -56,19 +60,54 @@ const CHANNELS = [
   'backup:restore',
 ] as const;
 
+type Channel = (typeof CHANNELS)[number];
+
+export interface IpcHooks {
+  restoreConfig: (source: string) => Promise<void>;
+  /** SEC-16: which document may invoke the bridge (see renderer-trust.ts). */
+  trust: RendererTrust;
+  /**
+   * APP-30: asked before `update:install` quits the app. Resolves false when
+   * the user declined (e.g. syncs are running and they chose Cancel).
+   */
+  confirmInstall?: () => Promise<boolean>;
+}
+
 export function registerIpcHandlers(
   mainWindow: BrowserWindow,
   serviceManager: ServiceManager,
-  hooks: { restoreConfig: (source: string) => Promise<void> },
+  hooks: IpcHooks,
 ): void {
   // Remove any stale handlers first so re-registration never throws.
   for (const ch of CHANNELS) ipcMain.removeHandler(ch);
 
-  ipcMain.handle('window:minimize', () => {
+  // SEC-16: every channel is registered through this wrapper, which refuses
+  // an invocation whose frame is not the app's own renderer document (a
+  // navigated-away top frame, an injected iframe). Throwing makes the
+  // renderer's `invoke()` reject.
+  const ipcMainHandle = <A extends unknown[], R>(
+    channel: Channel,
+    listener: (event: IpcMainInvokeEvent, ...args: A) => R,
+  ): void => {
+    ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
+      if (!isTrustedSender(event, hooks.trust)) {
+        console.warn(
+          `Blocked IPC "${channel}" from untrusted frame: ${event.senderFrame?.url ?? '<none>'}`,
+        );
+        throw new Error(`Untrusted IPC sender for "${channel}"`);
+      }
+      // Electron never runtime-types invoke() arguments; each listener
+      // declares (and where it matters validates) the shape it expects —
+      // unchanged from the direct `ipcMain.handle` registrations before.
+      return listener(event, ...(args as A));
+    });
+  };
+
+  ipcMainHandle('window:minimize', () => {
     mainWindow.minimize();
   });
 
-  ipcMain.handle('window:maximize', () => {
+  ipcMainHandle('window:maximize', () => {
     if (mainWindow.isMaximized()) {
       mainWindow.unmaximize();
     } else {
@@ -76,19 +115,19 @@ export function registerIpcHandlers(
     }
   });
 
-  ipcMain.handle('window:close', () => {
+  ipcMainHandle('window:close', () => {
     mainWindow.close();
   });
 
-  ipcMain.handle('window:isMaximized', () => {
+  ipcMainHandle('window:isMaximized', () => {
     return mainWindow.isMaximized();
   });
 
-  ipcMain.handle('service:status', () => {
+  ipcMainHandle('service:status', () => {
     return serviceManager.checkStatus();
   });
 
-  ipcMain.handle('service:authToken', () => {
+  ipcMainHandle('service:authToken', () => {
     // Production: embedded server
     const embedded = getEmbeddedAuthToken();
     if (embedded) return embedded;
@@ -105,7 +144,7 @@ export function registerIpcHandlers(
     return null;
   });
 
-  ipcMain.handle('service:waitReady', async () => {
+  ipcMainHandle('service:waitReady', async () => {
     return waitForService();
   });
 
@@ -114,40 +153,50 @@ export function registerIpcHandlers(
   // closing the window is a no-op. Relaunching the app is the honest
   // implementation: it re-triggers startEmbeddedService on the fresh
   // process, which also recovers from a failed initial start.
-  ipcMain.handle('service:restart', () => {
+  //
+  // APP-3: `app.quit()`, never `app.exit(0)`. exit() skips `before-quit`, so
+  // the drain (shutdown jobs, engine stop at a file boundary, Fastify close)
+  // never ran and a running sync was killed mid-file. relaunch() only
+  // schedules the new instance; it starts once this one has really quit.
+  ipcMainHandle('service:restart', () => {
     app.relaunch();
-    app.exit(0);
+    app.quit();
   });
 
-  ipcMain.handle('app:version', () => {
+  ipcMainHandle('app:version', () => {
     return app.getVersion();
   });
 
-  ipcMain.handle('update:getStatus', () => {
+  ipcMainHandle('update:getStatus', () => {
     return getUpdateStatus();
   });
 
-  ipcMain.handle('update:check', async () => {
+  ipcMainHandle('update:check', async () => {
     await triggerUpdateCheck();
   });
 
-  ipcMain.handle('update:download', async () => {
+  ipcMainHandle('update:download', async () => {
     await triggerUpdateDownload();
   });
 
-  ipcMain.handle('update:install', () => {
+  ipcMainHandle('update:install', async () => {
+    // APP-30: installing quits the app — ask first while syncs run.
+    if (hooks.confirmInstall && !(await hooks.confirmInstall())) {
+      return { installed: false };
+    }
     triggerInstall();
+    return { installed: true };
   });
 
-  ipcMain.handle('app:setAutostart', (_event, enabled: boolean) => {
+  ipcMainHandle('app:setAutostart', (_event, enabled: boolean) => {
     app.setLoginItemSettings({ openAtLogin: enabled });
   });
 
-  ipcMain.handle('app:getAutostart', () => {
+  ipcMainHandle('app:getAutostart', () => {
     return app.getLoginItemSettings().openAtLogin;
   });
 
-  ipcMain.handle('shell:openExternal', async (_event, url: string) => {
+  ipcMainHandle('shell:openExternal', async (_event, url: string) => {
     let parsed: URL;
     try {
       parsed = new URL(url);
@@ -172,7 +221,7 @@ export function registerIpcHandlers(
     return path.join(base, 'docs', 'manual', 'index.html');
   }
 
-  ipcMain.handle('app:getDocsPath', () => {
+  ipcMainHandle('app:getDocsPath', () => {
     // Return a file:// URL for display / export purposes.
     return pathToFileURL(resolveManualPath()).toString();
   });
@@ -182,7 +231,7 @@ export function registerIpcHandlers(
   // shell.openExternal (which allowlists only https/http/mailto schemes for
   // security — SEC-H2). This lets Task 2.5's strict allowlist stay strict
   // while keeping the Help → "Benutzerhandbuch öffnen" button functional.
-  ipcMain.handle('app:openDocs', async () => {
+  ipcMainHandle('app:openDocs', async () => {
     const manualPath = resolveManualPath();
     // FUNC-S-60: verify the manual exists before claiming success. If
     // asarUnpack drift moved the file, shell.openPath returns '' on some
@@ -200,7 +249,7 @@ export function registerIpcHandlers(
     return { success: true };
   });
 
-  ipcMain.handle('dialog:openDirectory', async (event: IpcMainInvokeEvent) => {
+  ipcMainHandle('dialog:openDirectory', async (event: IpcMainInvokeEvent) => {
     if (process.env['SYNCVAULT_SKIP_DIALOGS'] === '1') return null;
     const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
     const result = await dialog.showOpenDialog(win, {
@@ -209,7 +258,7 @@ export function registerIpcHandlers(
     return result.canceled ? null : (result.filePaths[0] ?? null);
   });
 
-  ipcMain.handle('backup:restore', async (_event, source: unknown) => {
+  ipcMainHandle('backup:restore', async (_event, source: unknown) => {
     if (typeof source !== 'string' || source.length === 0) {
       return { success: false, error: 'Invalid backup source' };
     }
@@ -217,6 +266,16 @@ export function registerIpcHandlers(
       await hooks.restoreConfig(source);
       return { success: true };
     } catch (err) {
+      // APP-22: syncs still running at the deadline → stable code so the
+      // renderer can explain it instead of showing a raw message.
+      if (err instanceof JobsRunningError) {
+        return {
+          success: false,
+          code: err.code,
+          count: err.count,
+          error: mt('restore.jobsRunning', { count: err.count }),
+        };
+      }
       return { success: false, error: err instanceof Error ? err.message : String(err) };
     }
   });

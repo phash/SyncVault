@@ -231,18 +231,28 @@ export function UndoPage(): React.JSX.Element {
     setRestoring(true);
     setStatusMessage(null);
 
-    const ids = Array.from(selected);
-    const results = await Promise.allSettled(ids.map((id) => api.restoreUndoItem(id)));
+    // APP-28: sequential, in a defined order. In parallel, two backups of the
+    // same path raced and whichever rename landed last won. Newest first (the
+    // undo item carries no creation time; `expiresAt` = creation + retention
+    // orders them the same way), so the OLDEST backup of a path — the state
+    // before the first of the syncs being undone — is what ends up on disk.
+    const byId = new Map(items.map((item) => [item.id, item]));
+    const ids = Array.from(selected).sort(
+      (a, b) => (byId.get(b)?.expiresAt ?? 0) - (byId.get(a)?.expiresAt ?? 0),
+    );
 
     const succeededIds: string[] = [];
     let failed = 0;
-    results.forEach((result, i) => {
-      if (result.status === 'fulfilled') {
-        succeededIds.push(ids[i]!);
-      } else {
+    for (const id of ids) {
+      try {
+        await api.restoreUndoItem(id);
+        succeededIds.push(id);
+      } catch {
+        // Aggregate, don't abort: one 409 target-exists must not leave the
+        // rest of the selection un-restored (FUNC-S-55).
         failed += 1;
       }
-    });
+    }
 
     try {
       if (failed === 0) {
@@ -269,7 +279,7 @@ export function UndoPage(): React.JSX.Element {
     } finally {
       setRestoring(false);
     }
-  }, [api, selected, loadItems, t]);
+  }, [api, items, selected, loadItems, t]);
 
   const handleSaveCleanup = useCallback(async () => {
     setSavingCleanup(true);

@@ -101,9 +101,16 @@
       "configIncomplete": "This backup is missing its destination folder or its name pattern. Please open the job, fill in both and save again.",
       "partialLeftBehind": "An incomplete backup folder could not be removed and is still in the destination folder. It is NOT a valid backup — please delete it by hand.",
       "pathNotAllowed": "SyncVault does not have access to this folder. You can grant it under Settings › Folders & access.",
-      "pathChanged": "The destination folder changed while it was being prepared — nothing was written. Check whether the path points at a link or junction, then start the run again."
+      "pathChanged": "The destination folder changed while it was being prepared — nothing was written. Check whether the path points at a link or junction, then start the run again.",
+      "multiSourceBackupOnly": "Several folders are only possible for a backup. Remove the extra folders or choose “back up”.",
+      "copyFailed": "Some files could not be copied (see the line above). Please check free space and write permissions at the destination and run again.",
+      "deleteFailed": "Some files could not be deleted (see the line above) — they may be open or read-only.",
+      "copyTargetOutside": "A file would have ended up outside the destination folder (e.g. through a link inside it) — nothing was written, for safety. Please check for links in the destination folder.",
+      "workflowAborted": "The run was cancelled before all steps had finished.",
+      "workflowCycle": "This step waits for itself (the connections form a loop) and never ran. Please remove the loop in the editor and save again.",
+      "tooManyEntries": "Too many files for the ZIP format (at most 65,535). Please choose 7z or back up less at a time."
     },
-    "formatZipLimitHint": "ZIP is assembled entirely in memory and is limited to 1.0 GB in total. Choose 7z for larger backups — it has no such limit.",
+    "formatZipLimitHint": "ZIP (classic format) allows at most 4 GB per file and per archive, and 65,535 files. Choose 7z for larger backups — it has no such limits.",
     "backupFilterHint": "A backup always contains every file — hidden ones included — except those excluded here. There is no overwrite behaviour to set: every backup writes a new, dated folder or archive.",
     "access": {
       "notAllowed": "SyncVault does not have access to this folder yet.",
@@ -111,7 +118,10 @@
       "granting": "Granting…",
       "denied": "This folder is protected by the system and cannot be used.",
       "grantError": "Access could not be granted."
-    }
+    },
+    "partialSaveOldJob": "The new backup was saved, but the old job could not be removed. “Remove old entry” tries again without creating anything twice.",
+    "partialSaveOldWorkflow": "The new job was saved, but the old backup could not be removed. “Remove old entry” tries again without creating anything twice.",
+    "retryDeleteOld": "Remove old entry"
   },
   "nav": {
     "dashboard": "Dashboard",
@@ -150,7 +160,9 @@
     "runningFiles": "files",
     "runningSpeed": "Speed (avg 3 s)",
     "jobSkipped": "Skipped: still running",
-    "runFailed": "The run could not be started. Check that the service is reachable and try again."
+    "runFailed": "The run could not be started. Check that the service is reachable and try again.",
+    "jobFinishedShort": "\"{{name}}\" completed",
+    "jobEnded": "\"{{name}}\": {{status}}"
   },
   "jobs": {
     "title": "Jobs",
@@ -208,101 +220,15 @@
     "cardDuration": "Duration",
     "cardFiles": "Files",
     "noJobs": "No jobs found",
-    "noJobsHint": "Create your first job using the button above."
+    "noJobsHint": "Create your first job using the button above.",
+    "sort": "Sort",
+    "cardPreview": "Preview (what would be synced?)"
   },
   "jobEditor": {
-    "title": "Create Job",
-    "titleEdit": "Edit Job",
-    "legacyAdapterWarning": "This job uses an adapter (FTP/SFTP) that isn't currently wired into the sync engine. Saving will fail. Change source and destination to \"Local\" or delete the job.",
-    "step": "Step {{current}} of {{total}}",
-    "next": "Next",
-    "back": "Back",
-    "save": "Save",
-    "cancel": "Cancel",
-    "step1": {
-      "title": "Job Type",
-      "description": "Choose the type of job.",
-      "jobName": "Job Name",
-      "jobNamePlaceholder": "e.g. Daily Backup",
-      "jobDescription": "Description (optional)",
-      "jobDescriptionPlaceholder": "Brief description of the job",
-      "backup": "Backup",
-      "backupDesc": "Copies new and changed files from source to destination.",
-      "syncOne": "One-way Sync",
-      "syncOneDesc": "Mirrors source to destination. Deletions are propagated.",
-      "syncTwo": "Bidirectional",
-      "syncTwoDesc": "Synchronizes both sides. Conflicts are resolved by rule."
-    },
     "step2": {
-      "title": "Source & Destination",
-      "description": "Choose source and destination paths.",
       "source": "Source",
-      "destination": "Destination",
-      "local": "Local Folder",
-      "ftp": "FTP Server",
-      "sftp": "SFTP Server",
-      "browse": "Browse…",
-      "path": "Path",
-      "host": "Host",
-      "port": "Port",
-      "username": "Username",
-      "password": "Password",
-      "secure": "Use TLS",
-      "privateKey": "Private Key"
-    },
-    "step3": {
-      "title": "Trigger",
-      "description": "Define when the job should run.",
-      "schedule": "Schedule",
-      "fileWatcher": "Watch for file changes",
-      "driveConnect": "Drive connected",
-      "systemStart": "System startup",
-      "manual": "Manual only",
-      "cronExpression": "Cron Expression",
-      "cronHelp": "e.g. 0 2 * * * (daily at 02:00)",
-      "debounce": "Debounce time (ms)",
-      "debounceHelp": "Wait until no more changes occur"
-    },
-    "step4": {
-      "title": "Filters & Options",
-      "description": "Fine-tune the job settings.",
-      "includePatterns": "Include patterns",
-      "includePatternsPlaceholder": "e.g. *.docx, *.pdf",
-      "excludePatterns": "Exclude patterns",
-      "excludePatternsPlaceholder": "e.g. node_modules, .git",
-      "includeHidden": "Include hidden files",
-      "minSize": "Minimum size (bytes)",
-      "maxSize": "Maximum size (bytes)",
-      "conflictStrategy": "Conflict strategy",
-      "newerWins": "Newer file wins",
-      "sourceWins": "Source wins",
-      "manualResolve": "Resolve manually",
-      "retryCount": "Retry count",
-      "retryDelay": "Retry delay (ms)",
-      "versionBackup": "Enable versioning",
-      "deleteOrphans": "Delete orphaned files"
-    },
-    "step5": {
-      "title": "Summary",
-      "description": "Review the settings before saving.",
-      "jobName": "Name",
-      "jobType": "Type",
-      "source": "Source",
-      "destination": "Destination",
-      "triggers": "Triggers",
-      "filters": "Filters",
-      "options": "Options",
-      "confirmSave": "Save Job"
-    },
-    "validation": {
-      "nameRequired": "A job name is required.",
-      "typeRequired": "Please select a job type.",
-      "sourceRequired": "Please select a source.",
-      "destinationRequired": "Please select a destination.",
-      "triggerRequired": "At least one trigger is required.",
-      "invalidCron": "Invalid cron expression."
-    },
-    "saveFailed": "Saving failed — the job was NOT created. Check the entries and try again."
+      "destination": "Destination"
+    }
   },
   "logs": {
     "title": "History",
@@ -377,8 +303,6 @@
     "restartServiceHint": "Relaunches the entire app. This is the simplest way to recover a hung backup service.",
     "autostart": "Run on system startup",
     "autostartHint": "Automatically start SyncVault when Windows starts",
-    "enableToast": "Desktop notifications",
-    "enableToastHint": "Show desktop notifications when jobs complete",
     "enableEmail": "Email notifications",
     "enableEmailHint": "Send email reports after each run",
     "smtpConfig": "SMTP Configuration",
@@ -421,7 +345,8 @@
       "restored": "Restored. The app will reload.",
       "restoreError": "Restore failed",
       "restoreConfirm": "Replace the current configuration with this backup? The current DB is renamed aside for safety.",
-      "keyringNote": "Note: Secrets stored in the OS keyring (e.g. AI API keys) are NOT part of this backup."
+      "keyringNote": "Note: Secrets stored in the OS keyring (e.g. AI API keys) are NOT part of this backup.",
+      "restoreBlockedRunning": "Restore is locked while jobs are running."
     },
     "paths": {
       "tab": "Folders & access",
@@ -439,7 +364,19 @@
       "errorDenied": "“{{path}}” is a system folder and cannot be granted.",
       "errorSave": "The folder could not be granted. Nothing was changed.",
       "errorLoad": "The allowed folders could not be loaded."
-    }
+    },
+    "loadError": "The settings could not be loaded. Saving is locked so nothing gets overwritten.",
+    "emailLoadError": "The e-mail settings could not be loaded.",
+    "emailIncomplete": "For e-mail notifications, please fill in server, port, user, password and recipient.",
+    "emailSaveError": "The e-mail settings could not be saved.",
+    "smtpPasswordRequired": "Please enter the SMTP password again to change the server, port or account.",
+    "smtpPasswordStored": "A password is stored. Leave empty to keep it.",
+    "smtpPasswordStoredPlaceholder": "•••••• (stored)",
+    "testEmailSending": "Sending…",
+    "testEmailSent": "Test e-mail sent. Please check the inbox.",
+    "testEmailFailed": "Test e-mail failed: {{error}}",
+    "restartWhileRunning": "Syncs are running right now. A restart ends them (shutdown jobs still run). Restart anyway?",
+    "testEmailRateLimited": "Too many test e-mails in a short time. Please wait a minute and try again."
   },
   "compareView": {
     "title": "Compare View",
@@ -576,7 +513,8 @@
     "tab": {
       "moves": "Moves",
       "duplicates": "Duplicates",
-      "noExif": "No EXIF Date"
+      "noExif": "No EXIF Date",
+      "failed": "Unreadable"
     },
     "from": "Source",
     "to": "Destination",
@@ -589,7 +527,9 @@
     "execute": "Organize {{count}} file(s)",
     "executing": "Organizing…",
     "overwriteExisting": "Overwrite existing destination files",
-    "executeResult": "{{copied}} copied, {{skipped}} skipped, {{failed}} failed of {{total}}"
+    "executeResult": "{{copied}} copied, {{skipped}} skipped, {{failed}} failed of {{total}}",
+    "failedReason": "Reason",
+    "failedNotice": "{{count}} photo(s) could not be read (e.g. locked or no permission) and will not be organized."
   },
   "update": {
     "title": "Updates",
@@ -627,7 +567,9 @@
     "errorNetwork": "The update server could not be reached. Check your internet connection and try again.",
     "errorNotFound": "No matching files were found on the update server. Please download the new version manually.",
     "manualDownload": "Download manually from the website",
-    "manualDownloadHint": "Trouble with the automatic update?"
+    "manualDownloadHint": "Trouble with the automatic update?",
+    "availableBadge": "Update {{version}} available",
+    "backupFailedNotice": "Backing up the configuration before the update failed: {{message}}. The update still proceeds — please create a backup manually under Settings › Backup."
   },
   "pipeline": {
     "toolbar": "Pipeline toolbar",
@@ -779,7 +721,9 @@
       "noDestination": "Pipeline requires at least one destination or terminal action node.",
       "unconfigured": "Some nodes are not configured.",
       "disconnected": "Some nodes are not connected.",
-      "isolatedGraph": "Some nodes form isolated subgraphs that are not reachable from any source."
+      "isolatedGraph": "Some nodes form isolated subgraphs that are not reachable from any source.",
+      "panelLabel": "Pipeline errors",
+      "focusNode": "Show node"
     },
     "errorNoName": "Please enter a job name.",
     "errorInvalid": "The pipeline has errors. Please fix them first.",
@@ -791,7 +735,15 @@
     "redo": "Redo",
     "node": {
       "endBadge": "End"
-    }
+    },
+    "edge": {
+      "delete": "Delete connection",
+      "onSuccess": "On success",
+      "onFailure": "On failure",
+      "trigger": "Trigger: {{type}}"
+    },
+    "loadError": "The job could not be loaded. Nothing was changed.",
+    "errorConvertPartial": "The new backup was saved, but the old job could not be removed. Saving again only removes the old job."
   },
   "common": {
     "loading": "Loading…",
@@ -820,7 +772,9 @@
     "minimize": "Minimize",
     "maximize": "Maximize",
     "pageContent": "Page content",
-    "apply": "Apply"
+    "apply": "Apply",
+    "serviceUnreachable": "Service unreachable",
+    "sections": "Sections"
   },
   "trigger": {
     "title": "Triggers",
@@ -834,7 +788,6 @@
     "file-watcher": "File watcher",
     "file-added": "File added",
     "file-deleted": "File deleted",
-    "drive-connect": "Drive connected",
     "system-start": "System startup"
   },
   "schedule": {
@@ -905,6 +858,90 @@
       "photoSync": "Photo Sync",
       "aiAssistant": "AI Job Assistant",
       "keyboard": "Keyboard Shortcuts"
+    },
+    "body": {
+      "intro": {
+        "p1": "SyncVault backs up and synchronizes your files on Windows. A background service does the actual work; this window is where you set it up and keep an eye on it.",
+        "p2": "A job defines which folders are copied where, and when. A “Backup” packs one or more folders into an archive and can keep only the most recent versions."
+      },
+      "dashboard": {
+        "p1": "The Dashboard shows at a glance: active jobs, the last run, today’s errors, running jobs with their progress, and recent activity.",
+        "p2": "Use “Start” next to a job to run it right away without going to the Jobs page.",
+        "alt": "Dashboard with statistics and recent activity",
+        "caption": "Dashboard — overview of jobs and activity"
+      },
+      "jobs": {
+        "p1": "The Jobs page shows every job as a card. You can search, filter by active/disabled and sort. Click a name to expand details and the live log.",
+        "p2": "Actions per job: Start, Stop/Pause while running, Preview (shows in advance what a run would copy or delete), Edit and Delete.",
+        "alt": "Jobs page with job cards and status indicators",
+        "caption": "Jobs — manage and start"
+      },
+      "createJob": {
+        "intro": "To create a new job:",
+        "s1": "Click “New job” on the Jobs page.",
+        "s2": "Enter a name and choose the folders to protect.",
+        "s3": "Choose what should happen (e.g. Backup or Sync) and the destination.",
+        "s4": "Decide when the job runs — on changes, on a schedule, or only manually.",
+        "s5": "Save. A note under each folder field tells you right away whether SyncVault may use the folder.",
+        "figEmpty": {
+          "alt": "Advanced editor with an empty canvas",
+          "caption": "Advanced editor — empty canvas"
+        },
+        "figNode": {
+          "alt": "Advanced editor with a node’s settings panel open",
+          "caption": "Advanced editor — node settings"
+        },
+        "figSave": {
+          "alt": "Advanced editor with a validation error highlighted",
+          "caption": "Advanced editor — errors are marked before saving"
+        }
+      },
+      "pipeline": {
+        "p1": "For special cases there is the advanced editor: a canvas on which you connect sources, actions (e.g. filter, pack, copy) and destinations as nodes.",
+        "p2": "Before saving it checks: at least one source, at least one destination, all nodes connected and fully configured."
+      },
+      "logs": {
+        "p1": "History lists every run with its status, start and end time and file counts. Click a row for details, the icon on the right for the full log.",
+        "p2": "You can filter by job, status and date and export the view as CSV.",
+        "alt": "History with runs and status indicators",
+        "caption": "History — every run on record"
+      },
+      "settings": {
+        "intro": "The settings are grouped into sections:",
+        "general": "General — language and appearance (light, dark or follow the system).",
+        "service": "Service — status, restart and start with Windows.",
+        "notifications": "Notifications — e-mail on completion or failure (SMTP), with a test e-mail.",
+        "paths": "Folders & access — which folders SyncVault may use.",
+        "ai": "AI assistant — provider and model.",
+        "backup": "Backup — back up and restore the configuration.",
+        "about": "About — version and license.",
+        "alt": "Settings showing the General section",
+        "caption": "Settings"
+      },
+      "photoSync": {
+        "p1": "Photo sync reads the capture date (EXIF) of your photos and sorts them into date folders, e.g. using the pattern {{pattern}}.",
+        "p2": "“Scan” first previews every planned move, duplicates and photos without an EXIF date — nothing moves before you confirm.",
+        "alt": "Photo sync with scan settings and preview",
+        "caption": "Photo sync — organize photos by date"
+      },
+      "ai": {
+        "p1": "The AI assistant creates jobs from a plain-language description. It works locally with Ollama or with a cloud provider of your choice.",
+        "p2": "Set it up under Settings › AI assistant and open it on the Jobs page. Example: “Back up my Documents folder to D:\\Backup every night at 2 am”. The proposal is shown before anything is saved.",
+        "alt": "AI assistant with a conversation and a proposed job",
+        "caption": "AI assistant — create jobs in plain language"
+      },
+      "keyboard": {
+        "tableLabel": "Keyboard shortcuts",
+        "colShortcut": "Shortcut",
+        "colAction": "Action",
+        "navigate": "Go to the n-th sidebar entry: 1 Dashboard, 2 Jobs, 3 History, 4 Photo sync, 5 Restore, 6 Settings, 7 Updates, 8 Help",
+        "escape": "Close a dialog or panel",
+        "undo": "Undo the last change (advanced editor)",
+        "redo": "Redo (advanced editor)",
+        "delete": "Delete the selected node (advanced editor)",
+        "or": "or",
+        "deleteKey": "Del"
+      }
     }
   },
   "ai": {
@@ -983,7 +1020,9 @@
     "customTesting": "Testing…",
     "customKeyValid": "Connection successful",
     "customKeyInvalid": "Connection failed",
-    "customKeyStored": "API key stored"
+    "customKeyStored": "API key stored",
+    "pullStatusFailed": "The download progress could not be queried. Please try again later.",
+    "keyRequiredAgain": "The endpoint changed — please enter the API key again. The stored key is never sent to a new address."
   },
   "wizard": {
     "title": "New Workflow",
@@ -1026,7 +1065,8 @@
     "errors": "Errors",
     "skipped": "Skipped",
     "success": "Successful",
-    "failed": "Failed"
+    "failed": "Failed",
+    "partial": "With warnings — not every file was backed up"
   },
   "pipelineSidebar": {
     "title": "Building Blocks",

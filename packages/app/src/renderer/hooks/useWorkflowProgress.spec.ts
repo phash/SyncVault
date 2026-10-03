@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { currentRunForWorkflow, useWorkflowProgress } from './useWorkflowProgress.js';
 import type { WorkflowRunProgress } from './useWorkflowProgress.js';
-import type { ServiceEvent } from './useWebSocket.js';
 
 describe('useWorkflowProgress', () => {
   it('tracks step:started events', () => {
@@ -223,23 +222,102 @@ describe('useWorkflowProgress', () => {
     expect(step.currentFile).toBe('docs/report.pdf');
   });
 
-  it('ignores a step:progress event for an unknown run', () => {
+  it('creates the run entry on a step:progress event for an unknown run (APP-18)', () => {
+    // The tracker may first hear of a run mid-flight (renderer reload, the
+    // step:started event arrived before the socket reconnected). Dropping
+    // every later event left the card with no running state for the rest of
+    // the run.
     const { result } = renderHook(() => useWorkflowProgress());
 
     act(() => {
       result.current.handleEvent({
         type: 'step:progress',
         payload: {
-          runId: 'nope',
+          runId: 'late',
           stepId: 's1',
           filesCopied: 1,
-          filesTotal: 1,
+          filesTotal: 4,
           currentFile: 'x',
         },
       });
     });
 
-    expect(result.current.runs.size).toBe(0);
+    const run = result.current.runs.get('late');
+    expect(run?.isRunning).toBe(true);
+    expect(run?.steps.get('s1')?.filesTotal).toBe(4);
+  });
+
+  it('creates the run on a step:log for an unknown run and learns the workflowId from run:summary', () => {
+    const { result } = renderHook(() => useWorkflowProgress());
+    act(() => {
+      result.current.handleEvent({
+        type: 'step:log',
+        payload: { runId: 'late', stepId: 's1', timestamp: 1, message: 'm', level: 'warn' },
+      });
+    });
+    expect(result.current.runs.get('late')?.steps.get('s1')?.logs).toHaveLength(1);
+
+    act(() => {
+      result.current.handleEvent({
+        type: 'run:summary',
+        payload: {
+          runId: 'late',
+          workflowId: 'wf-9',
+          success: true,
+          durationMs: 1,
+          filesScanned: 0,
+          filesCopied: 0,
+          bytesTransferred: 0,
+          errors: 0,
+          skipped: 0,
+          stepResults: [],
+        },
+      });
+    });
+    const run = result.current.runs.get('late')!;
+    expect(run.workflowId).toBe('wf-9');
+    expect(run.isRunning).toBe(false);
+  });
+
+  it('keeps the LAST 200 log lines, not the first 200 (APP-18)', () => {
+    const { result } = renderHook(() => useWorkflowProgress());
+    act(() => {
+      for (let i = 0; i < 250; i++) {
+        result.current.handleEvent({
+          type: 'step:log',
+          payload: { runId: 'r', stepId: 's1', timestamp: i, message: `line ${i}`, level: 'info' },
+        });
+      }
+    });
+    const logs = result.current.runs.get('r')!.steps.get('s1')!.logs;
+    expect(logs).toHaveLength(200);
+    expect(logs[0]?.message).toBe('line 50');
+    expect(logs[199]?.message).toBe('line 249');
+  });
+
+  it('never evicts warn/error lines to make room for info lines (APP-18)', () => {
+    const { result } = renderHook(() => useWorkflowProgress());
+    act(() => {
+      result.current.handleEvent({
+        type: 'step:log',
+        payload: { runId: 'r', stepId: 's1', timestamp: 0, message: 'disk full', level: 'error' },
+      });
+      result.current.handleEvent({
+        type: 'step:log',
+        payload: { runId: 'r', stepId: 's1', timestamp: 1, message: 'slow', level: 'warn' },
+      });
+      for (let i = 0; i < 400; i++) {
+        result.current.handleEvent({
+          type: 'step:log',
+          payload: { runId: 'r', stepId: 's1', timestamp: i + 2, message: `i${i}`, level: 'info' },
+        });
+      }
+    });
+    const logs = result.current.runs.get('r')!.steps.get('s1')!.logs;
+    expect(logs).toHaveLength(200);
+    expect(logs.map((l) => l.message)).toContain('disk full');
+    expect(logs.map((l) => l.message)).toContain('slow');
+    expect(logs[199]?.message).toBe('i399');
   });
 
   it('ignores non-step events', () => {

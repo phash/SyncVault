@@ -24,6 +24,9 @@ export interface FolderAccessNoticeProps {
   path: string | null | undefined;
 }
 
+/** Delay between the last change of `path` and the allowlist check. */
+const CHECK_DEBOUNCE_MS = 400;
+
 /** A verdict, tagged with the folder it is about. */
 interface Verdict {
   path: string;
@@ -42,14 +45,20 @@ export function FolderAccessNotice({ path }: FolderAccessNoticeProps): React.JSX
     if (!path) return;
     let cancelled = false;
 
-    void api.checkPathAllowed(path).then((status) => {
-      // The user can pick another folder while this is in flight; a late
-      // answer about the previous one would contradict the field.
-      if (!cancelled) setVerdict({ path, status });
-    });
+    // APP-25: debounced — a typed path changes on every keystroke, and one
+    // check per keystroke flooded the service with checks for half-typed
+    // folders. A pick from the dialog waits the same short moment.
+    const timer = setTimeout(() => {
+      void api.checkPathAllowed(path).then((status) => {
+        // The user can pick another folder while this is in flight; a late
+        // answer about the previous one would contradict the field.
+        if (!cancelled) setVerdict({ path, status });
+      });
+    }, CHECK_DEBOUNCE_MS);
 
     return (): void => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [api, path]);
 

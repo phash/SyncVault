@@ -5,10 +5,10 @@
 // Subscribes to WebSocket events and accumulates log lines.
 // ---------------------------------------------------------------------------
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { Job } from '@syncvault/core';
-import type { ServiceEvent } from '../hooks/useWebSocket.js';
+import { jobErrorText, useServiceEvents } from '../hooks/useWebSocket.js';
+import { formatEstimatedDuration } from '../utils/cron-utils.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -24,8 +24,11 @@ export interface LogEntry {
 }
 
 export interface LogConsoleProps {
-  lastEvent: ServiceEvent | null;
-  jobs: Job[];
+  /**
+   * id → display name for jobs AND workflows (APP-15). A Sicherung is a
+   * workflow; looking names up in the job list alone printed "Unbekannt".
+   */
+  names: ReadonlyMap<string, string>;
   maxLines?: number;
 }
 
@@ -40,6 +43,17 @@ function formatTime(ts: number): string {
     .join(':');
 }
 
+/** i18n key of a run status — the same labels the activity feed uses. */
+const STATUS_KEYS: Record<string, string> = {
+  success: 'jobs.success',
+  warning: 'jobs.warning',
+  error: 'jobs.error',
+  cancelled: 'jobs.cancelled',
+  skipped: 'jobs.skipped',
+  paused: 'jobs.paused',
+  running: 'jobs.running',
+};
+
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
@@ -47,8 +61,7 @@ function formatTime(ts: number): string {
 const DEFAULT_MAX_LINES = 100;
 
 export function LogConsole({
-  lastEvent,
-  jobs,
+  names,
   maxLines = DEFAULT_MAX_LINES,
 }: LogConsoleProps): React.JSX.Element {
   const { t } = useTranslation();
@@ -58,65 +71,89 @@ export function LogConsole({
   // UI-09: monotonic id source for stable React keys (survives head-slicing).
   const nextIdRef = useRef(0);
 
-  // UI-09: O(1) jobId → name lookup instead of a `.find` per event.
-  const jobMap = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const job of jobs) map.set(job.id, job.name);
-    return map;
-  }, [jobs]);
+  const nameOf = (id: string): string => names.get(id) ?? t('common.unknown');
 
-  const jobName = (jobId: string): string => jobMap.get(jobId) ?? t('common.unknown');
+  const finishedLine = (
+    name: string,
+    success: boolean,
+    status: string,
+    stats: { durationMs: number; files: number } | null,
+  ): Pick<LogEntry, 'message' | 'level'> => {
+    if (success) {
+      const text = stats
+        ? t('dashboard.jobFinished', {
+            name,
+            duration: formatEstimatedDuration(stats.durationMs, t),
+            files: stats.files,
+          })
+        : t('dashboard.jobFinishedShort', { name });
+      return { message: `\u2713 ${text}`, level: 'success' };
+    }
+    // APP-20: a failed run used to get a ✓ and the raw English status.
+    const isError = status === 'error';
+    const label = t(STATUS_KEYS[status] ?? 'common.unknown');
+    return {
+      message: `${isError ? '\u2717' : '\u26A0'} ${t('dashboard.jobEnded', { name, status: label })}`,
+      level: isError ? 'error' : 'warning',
+    };
+  };
 
-  useEffect(() => {
-    if (!lastEvent) return;
+  // APP-12: every event is delivered synchronously — no single-slot
+  // `lastEvent` that drops the first of two events arriving in one batch.
+  useServiceEvents((event) => {
+    let entry: Omit<LogEntry, 'id' | 'timestamp' | 'type'> | null = null;
 
-    let entry: Omit<LogEntry, 'id'> | null = null;
-    const now = Date.now();
-
-    switch (lastEvent.type) {
+    switch (event.type) {
       case 'job:started':
         entry = {
-          timestamp: now,
-          type: lastEvent.type,
-          message: `\u25B6 ${t('dashboard.jobStarted', { name: jobName(lastEvent.payload.jobId) })}`,
+          message: `\u25B6 ${t('dashboard.jobStarted', { name: nameOf(event.payload.jobId) })}`,
           level: 'info',
         };
         break;
 
       case 'job:finished': {
-        const name = jobName(lastEvent.payload.jobId);
-        entry = {
-          timestamp: now,
-          type: lastEvent.type,
-          message:
-            lastEvent.payload.status === 'success'
-              ? `\u2713 ${t('dashboard.jobFinished', { name, duration: '', files: '' })}`
-              : `\u2713 ${name} ${lastEvent.payload.status}`,
-          level: lastEvent.payload.status === 'success' ? 'success' : 'warning',
-        };
+        const { status, result } = event.payload;
+        entry = finishedLine(
+          nameOf(event.payload.jobId),
+          status === 'success',
+          status,
+          result
+            ? {
+                durationMs: Math.max(0, result.finishedAt - result.startedAt),
+                files: result.filesCopied,
+              }
+            : null,
+        );
+        break;
+      }
+
+      case 'run:summary': {
+        const e = event.payload;
+        // CORE-19: success + partial → warning (files were skipped).
+        const status = !e.success ? 'error' : e.partial ? 'warning' : 'success';
+        entry = finishedLine(nameOf(e.workflowId), status === 'success', status, {
+          durationMs: e.durationMs,
+          files: e.filesCopied,
+        });
         break;
       }
 
       case 'job:error':
         entry = {
-          timestamp: now,
-          type: lastEvent.type,
-          message: `\u2717 ${t('dashboard.jobError', { name: jobName(lastEvent.payload.jobId), message: lastEvent.payload.message })}`,
+          message: `\u2717 ${t('dashboard.jobError', { name: nameOf(event.payload.jobId), message: jobErrorText(event.payload) })}`,
           level: 'error',
         };
         break;
 
       case 'job:progress': {
         // Throttle progress: only log when currentFile changes
-        const progressKey = `${lastEvent.payload.runId}:${lastEvent.payload.currentFile}`;
+        const progressKey = `${event.payload.runId}:${event.payload.currentFile}`;
         if (progressKey === lastProgressRef.current) return;
         lastProgressRef.current = progressKey;
 
-        if (lastEvent.payload.currentFile) {
+        if (event.payload.currentFile) {
           entry = {
-            timestamp: now,
-            type: lastEvent.type,
-            message: `  ${lastEvent.payload.filesCopied}/${lastEvent.payload.filesTotal} ${lastEvent.payload.currentFile}`,
+            message: `  ${event.payload.filesCopied}/${event.payload.filesTotal} ${event.payload.currentFile}`,
             level: 'info',
           };
         }
@@ -125,14 +162,18 @@ export function LogConsole({
     }
 
     if (entry) {
-      const withId: LogEntry = { ...entry, id: nextIdRef.current++ };
+      const withId: LogEntry = {
+        ...entry,
+        timestamp: Date.now(),
+        type: event.type,
+        id: nextIdRef.current++,
+      };
       setEntries((prev) => {
         const next = [...prev, withId];
         return next.length > maxLines ? next.slice(-maxLines) : next;
       });
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lastEvent]);
+  });
 
   // Auto-scroll
   useEffect(() => {

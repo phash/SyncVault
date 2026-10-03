@@ -17,6 +17,10 @@ export class ServiceManager {
   // a sync (previously the WS forwarded to dead-ended renderer channels and
   // TrayManager.updateStatus was never called in production).
   private onActivityChange: ((status: ActivityStatus) => void) | null = null;
+  // APP-30: run ids currently active, so one finishing/paused run doesn't
+  // flip the tray to idle while another is still copying.
+  private readonly activeRuns = new Set<string>();
+  private lastRunFailed = false;
 
   constructor(baseUrl = 'http://localhost:7432', tokenProvider: () => string | null = () => null) {
     this.baseUrl = baseUrl;
@@ -78,6 +82,8 @@ export class ServiceManager {
 
       this.ws.addEventListener('close', () => {
         this.ws = null;
+        // Whatever ended while disconnected never reports back to us.
+        this.activeRuns.clear();
         this.notifyRenderer('service:status-changed', 'stopped');
         this.scheduleReconnect();
       });
@@ -97,29 +103,61 @@ export class ServiceManager {
       if (!message || typeof message['type'] !== 'string') return;
 
       const type = message['type'];
+      const payload = message['payload'];
+      const fields =
+        payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
+      const runId = typeof fields['runId'] === 'string' ? fields['runId'] : null;
 
-      if (type === 'job:progress') {
-        this.notifyRenderer('job:progress', message['payload']);
-        this.onActivityChange?.('running');
-      } else if (type === 'job:finished') {
-        this.notifyRenderer('job:finished', message['payload']);
-        // FUNC-S-59: a finished job with a non-success status drives the tray
-        // to the error icon; otherwise back to idle.
-        const payload = message['payload'];
-        const status =
-          payload &&
-          typeof payload === 'object' &&
-          (payload as Record<string, unknown>)['status'] !== 'success' &&
-          (payload as Record<string, unknown>)['status'] !== undefined
-            ? 'error'
-            : 'idle';
-        this.onActivityChange?.(status);
-      } else if (type === 'job:error') {
-        this.onActivityChange?.('error');
+      switch (type) {
+        case 'job:started':
+          if (runId) this.activeRuns.add(runId);
+          this.lastRunFailed = false;
+          break;
+        case 'job:progress':
+          this.notifyRenderer('job:progress', payload);
+          if (runId) this.activeRuns.add(runId);
+          break;
+        case 'job:finished': {
+          this.notifyRenderer('job:finished', payload);
+          if (runId) this.activeRuns.delete(runId);
+          // FUNC-S-59: a non-success finish drives the tray to the error
+          // icon. A user cancel is not a failure.
+          const status = fields['status'];
+          this.lastRunFailed =
+            status !== undefined && status !== 'success' && status !== 'cancelled';
+          break;
+        }
+        case 'job:error':
+          if (runId) this.activeRuns.delete(runId);
+          this.lastRunFailed = true;
+          break;
+        case 'job:paused':
+          // APP-30: a paused run is no longer copying.
+          if (runId) this.activeRuns.delete(runId);
+          break;
+        case 'job:skipped':
+          // Nothing started; re-report so the tray reflects the real state.
+          break;
+        default:
+          return;
       }
+      this.onActivityChange?.(this.currentActivity());
     } catch {
       // Ignore malformed messages
     }
+  }
+
+  private currentActivity(): ActivityStatus {
+    if (this.activeRuns.size > 0) return 'running';
+    return this.lastRunFailed ? 'error' : 'idle';
+  }
+
+  /**
+   * Runs currently active as seen over the WebSocket. Used for the quit /
+   * install confirmations when there is no embedded engine to ask (dev).
+   */
+  getActiveRunCount(): number {
+    return this.activeRuns.size;
   }
 
   private notifyRenderer(channel: string, ...args: unknown[]): void {

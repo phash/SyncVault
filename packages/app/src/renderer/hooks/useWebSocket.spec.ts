@@ -5,6 +5,19 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useWebSocket } from './useWebSocket.js';
+import type { ServiceEvent } from './useWebSocket.js';
+
+/** Render the hook and record every event delivered to a subscriber. */
+function renderRecording(): {
+  result: { current: ReturnType<typeof useWebSocket> };
+  events: ServiceEvent[];
+  unmount: () => void;
+} {
+  const events: ServiceEvent[] = [];
+  const rendered = renderHook(() => useWebSocket());
+  rendered.result.current.subscribe((e) => events.push(e));
+  return { result: rendered.result, events, unmount: rendered.unmount };
+}
 
 // ---------------------------------------------------------------------------
 // WebSocket mock helpers
@@ -102,7 +115,7 @@ describe('useWebSocket', () => {
   });
 
   it('handles job:progress message and populates jobProgress', async () => {
-    const { result } = renderHook(() => useWebSocket());
+    const { result, events } = renderRecording();
     await act(() => vi.runAllTimersAsync());
 
     act(() => {
@@ -125,12 +138,12 @@ describe('useWebSocket', () => {
       });
     });
 
-    expect(result.current.lastEvent?.type).toBe('job:progress');
+    expect(events.at(-1)?.type).toBe('job:progress');
     expect(result.current.jobProgress.has('run-1')).toBe(true);
   });
 
   it('handles job:finished message and removes progress entry', async () => {
-    const { result } = renderHook(() => useWebSocket());
+    const { result, events } = renderRecording();
     await act(() => vi.runAllTimersAsync());
 
     // Seed a progress entry
@@ -165,11 +178,11 @@ describe('useWebSocket', () => {
     });
 
     expect(result.current.jobProgress.has('run-1')).toBe(false);
-    expect(result.current.lastEvent?.type).toBe('job:finished');
+    expect(events.at(-1)?.type).toBe('job:finished');
   });
 
   it('handles job:started message', async () => {
-    const { result } = renderHook(() => useWebSocket());
+    const { events } = renderRecording();
     await act(() => vi.runAllTimersAsync());
 
     act(() => {
@@ -178,11 +191,11 @@ describe('useWebSocket', () => {
       });
     });
 
-    expect(result.current.lastEvent?.type).toBe('job:started');
+    expect(events.at(-1)?.type).toBe('job:started');
   });
 
   it('handles job:error message', async () => {
-    const { result } = renderHook(() => useWebSocket());
+    const { events } = renderRecording();
     await act(() => vi.runAllTimersAsync());
 
     act(() => {
@@ -194,11 +207,11 @@ describe('useWebSocket', () => {
       });
     });
 
-    expect(result.current.lastEvent?.type).toBe('job:error');
+    expect(events.at(-1)?.type).toBe('job:error');
   });
 
   it('handles service:status message', async () => {
-    const { result } = renderHook(() => useWebSocket());
+    const { events } = renderRecording();
     await act(() => vi.runAllTimersAsync());
 
     act(() => {
@@ -207,40 +220,40 @@ describe('useWebSocket', () => {
       });
     });
 
-    expect(result.current.lastEvent?.type).toBe('service:status');
+    expect(events.at(-1)?.type).toBe('service:status');
   });
 
   it('ignores malformed (non-JSON) messages without throwing', async () => {
-    const { result } = renderHook(() => useWebSocket());
+    const { events } = renderRecording();
     await act(() => vi.runAllTimersAsync());
 
     act(() => {
       mockWs.emit('message', { data: 'not valid json {{{' });
     });
 
-    expect(result.current.lastEvent).toBeNull();
+    expect(events).toHaveLength(0);
   });
 
   it('ignores messages with no type field', async () => {
-    const { result } = renderHook(() => useWebSocket());
+    const { events } = renderRecording();
     await act(() => vi.runAllTimersAsync());
 
     act(() => {
       mockWs.emit('message', { data: JSON.stringify({ noType: true }) });
     });
 
-    expect(result.current.lastEvent).toBeNull();
+    expect(events).toHaveLength(0);
   });
 
   it('ignores non-string message data', async () => {
-    const { result } = renderHook(() => useWebSocket());
+    const { events } = renderRecording();
     await act(() => vi.runAllTimersAsync());
 
     act(() => {
       mockWs.emit('message', { data: 42 });
     });
 
-    expect(result.current.lastEvent).toBeNull();
+    expect(events).toHaveLength(0);
   });
 
   it('reconnects after close with a delay', async () => {
@@ -272,23 +285,148 @@ describe('useWebSocket', () => {
   });
 
   // -------------------------------------------------------------------------
+  // APP-12 — synchronous subscriber API (no single-slot lastEvent)
+  // -------------------------------------------------------------------------
+
+  it('delivers EVERY event of a batch to subscribers, in order (APP-12)', async () => {
+    const { events } = renderRecording();
+    await act(() => vi.runAllTimersAsync());
+
+    // Two messages in the same act() → React batches the state updates. A
+    // single `lastEvent` slot only ever showed the second one.
+    act(() => {
+      mockWs.emit('message', {
+        data: JSON.stringify({ type: 'job:started', payload: { runId: 'r1', jobId: 'j1' } }),
+      });
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'job:finished',
+          payload: { runId: 'r1', jobId: 'j1', status: 'success' },
+        }),
+      });
+    });
+
+    expect(events.map((e) => e.type)).toEqual(['job:started', 'job:finished']);
+  });
+
+  it('stops delivering after unsubscribe', async () => {
+    const { result } = renderHook(() => useWebSocket());
+    await act(() => vi.runAllTimersAsync());
+    const listener = vi.fn();
+    const unsubscribe = result.current.subscribe(listener);
+    unsubscribe();
+    act(() => {
+      mockWs.emit('message', {
+        data: JSON.stringify({ type: 'job:started', payload: { runId: 'r1', jobId: 'j1' } }),
+      });
+    });
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('a throwing subscriber does not starve the others', async () => {
+    const { result } = renderHook(() => useWebSocket());
+    await act(() => vi.runAllTimersAsync());
+    const good = vi.fn();
+    result.current.subscribe(() => {
+      throw new Error('boom');
+    });
+    result.current.subscribe(good);
+    act(() => {
+      mockWs.emit('message', {
+        data: JSON.stringify({ type: 'job:started', payload: { runId: 'r1', jobId: 'j1' } }),
+      });
+    });
+    expect(good).toHaveBeenCalledTimes(1);
+  });
+
+  // -------------------------------------------------------------------------
+  // APP-5 — progress entries must not outlive their run
+  // -------------------------------------------------------------------------
+
+  function progressMessage(runId: string): { data: string } {
+    return {
+      data: JSON.stringify({
+        type: 'job:progress',
+        payload: {
+          runId,
+          currentFile: 'a.txt',
+          filesTotal: 2,
+          filesCopied: 1,
+          bytesTotal: 10,
+          bytesCopied: 5,
+          bytesPerSecond: 0,
+        },
+      }),
+    };
+  }
+
+  it.each([
+    ['job:error', { runId: 'run-1', jobId: 'job-1', error: 'disk full' }],
+    ['job:paused', { runId: 'run-1', jobId: 'job-1' }],
+  ])('removes the progress entry on %s (APP-5)', async (type, payload) => {
+    const { result } = renderHook(() => useWebSocket());
+    await act(() => vi.runAllTimersAsync());
+    act(() => mockWs.emit('message', progressMessage('run-1')));
+    expect(result.current.jobProgress.has('run-1')).toBe(true);
+
+    act(() => mockWs.emit('message', { data: JSON.stringify({ type, payload }) }));
+    expect(result.current.jobProgress.has('run-1')).toBe(false);
+  });
+
+  it('clears stale progress when the connection drops (APP-5)', async () => {
+    const { result } = renderHook(() => useWebSocket());
+    await act(() => vi.runAllTimersAsync());
+    act(() => {
+      mockWs.readyState = 1;
+      mockWs.emit('open');
+    });
+    act(() => mockWs.emit('message', progressMessage('run-1')));
+    expect(result.current.jobProgress.size).toBe(1);
+
+    // A run that finished while we were disconnected never sends its
+    // job:finished to us — the bar would spin forever.
+    act(() => mockWs.emit('close'));
+    expect(result.current.jobProgress.size).toBe(0);
+  });
+
+  // -------------------------------------------------------------------------
+  // APP-18 — workflow tracker lives in the connection (survives navigation)
+  // -------------------------------------------------------------------------
+
+  it('tracks workflow step events in workflowRuns', async () => {
+    const { result } = renderHook(() => useWebSocket());
+    await act(() => vi.runAllTimersAsync());
+    act(() => {
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'step:started',
+          payload: {
+            runId: 'wf-run-1',
+            workflowId: 'wf-1',
+            stepId: 's1',
+            stepType: 'source',
+            stepIndex: 0,
+            totalSteps: 1,
+          },
+        }),
+      });
+    });
+    expect(result.current.workflowRuns.get('wf-run-1')?.workflowId).toBe('wf-1');
+  });
+
+  // -------------------------------------------------------------------------
   // Auth token — appended as ?token=... query param to the WebSocket URL
   // -------------------------------------------------------------------------
 
   describe('auth token', () => {
-    afterEach(() => {
-      // Remove the window.syncvault stub between tests
-      // (vi.unstubAllGlobals() in the outer afterEach already handles this,
-      //  but be explicit to guard against leakage.)
-      delete (globalThis as unknown as { window?: unknown }).window;
-    });
+    // TST-29: stub the preload bridge, never `window` itself — replacing
+    // jsdom's window with a plain object drops `document` and breaks every
+    // testing-library query. The outer `vi.unstubAllGlobals()` removes it.
 
     it('appends token query param to WS URL when getAuthToken resolves', async () => {
-      vi.stubGlobal('window', {
-        syncvault: {
-          service: {
-            getAuthToken: vi.fn().mockResolvedValue('test-ws-token'),
-          },
+      vi.stubGlobal('syncvault', {
+        service: {
+          getAuthToken: vi.fn().mockResolvedValue('test-ws-token'),
         },
       });
 
@@ -299,11 +437,9 @@ describe('useWebSocket', () => {
     });
 
     it('opens WS without token when getAuthToken returns null', async () => {
-      vi.stubGlobal('window', {
-        syncvault: {
-          service: {
-            getAuthToken: vi.fn().mockResolvedValue(null),
-          },
+      vi.stubGlobal('syncvault', {
+        service: {
+          getAuthToken: vi.fn().mockResolvedValue(null),
         },
       });
 
@@ -314,11 +450,9 @@ describe('useWebSocket', () => {
     });
 
     it('URL-encodes the token before appending', async () => {
-      vi.stubGlobal('window', {
-        syncvault: {
-          service: {
-            getAuthToken: vi.fn().mockResolvedValue('token with spaces&symbols'),
-          },
+      vi.stubGlobal('syncvault', {
+        service: {
+          getAuthToken: vi.fn().mockResolvedValue('token with spaces&symbols'),
         },
       });
 

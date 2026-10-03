@@ -15,6 +15,16 @@ import { setupAutoUpdater } from './auto-updater.js';
 import { setupDeepLinks, handleDeepLink } from './deep-links.js';
 import { setEmbeddedAuthToken, getEmbeddedAuthToken } from './auth-state.js';
 import { setServiceReadyPromise } from './service-state.js';
+import { mt, resolveMainLocale, setMainLocaleProvider } from './main-i18n.js';
+import { isTrustedRendererUrl, rendererTrustFor } from './renderer-trust.js';
+import {
+  JobsRunningError,
+  attachSessionEndHandlers,
+  createShutdownDrain,
+  waitForIdle,
+} from './shutdown-drain.js';
+import { confirmWhileJobsRunning } from './confirm-running.js';
+import type { RunningConfirmKind } from './confirm-running.js';
 
 type EmbeddedFastify = FastifyInstance & {
   repos: Repositories;
@@ -26,7 +36,75 @@ let isQuitting = false;
 let embeddedServer: EmbeddedFastify | null = null;
 
 const serviceManager = new ServiceManager('http://localhost:7432', getEmbeddedAuthToken);
-const trayManager = new TrayManager();
+// APP-30: tray "Quit" asks first while syncs run, then goes through
+// app.quit() (→ before-quit drain) instead of destroying the window.
+const trayManager = new TrayManager({ onQuit: (): void => void requestQuit() });
+
+const isDevMode = process.env['NODE_ENV'] === 'development';
+// SEC-16: the one document allowed to be shown in the window and to invoke
+// the IPC bridge (prod: this exact index.html; dev: the Vite origin).
+const RENDERER_INDEX_PATH = path.join(__dirname, '../renderer/index.html');
+const rendererTrust = rendererTrustFor(isDevMode, RENDERER_INDEX_PATH);
+
+// APP-29: main-process strings follow the persisted UI language, falling back
+// to the OS locale (e.g. while the service — and its settings DB — is down).
+setMainLocaleProvider(() => {
+  let setting: string | null | undefined = null;
+  try {
+    setting = embeddedServer?.repos.settings.get('language');
+  } catch {
+    /* DB closed (restore / shutdown) → OS locale */
+  }
+  return resolveMainLocale(setting, app.getLocale());
+});
+
+/** Syncs + Sicherungen currently running (engine first, WS view in dev). */
+function runningJobCount(): number {
+  if (embeddedServer) {
+    try {
+      return embeddedServer.syncEngine.getRunningIds().length;
+    } catch {
+      /* engine stopped */
+    }
+  }
+  return serviceManager.getActiveRunCount();
+}
+
+function confirmRunning(kind: RunningConfirmKind): Promise<boolean> {
+  return confirmWhileJobsRunning(kind, runningJobCount(), (options) =>
+    mainWindow && !mainWindow.isDestroyed()
+      ? dialog.showMessageBox(mainWindow, options)
+      : dialog.showMessageBox(options),
+  );
+}
+
+/** APP-30: user-initiated quit (tray). */
+async function requestQuit(): Promise<void> {
+  if (await confirmRunning('quit')) app.quit();
+}
+
+// Set on the first before-quit pass (or by a Windows session end) so the
+// re-triggered app.quit() after the drain falls straight through.
+let isAsyncQuitInProgress = false;
+
+// APP-4: one idempotent drain shared by before-quit and the Windows
+// session-end handlers (see shutdown-drain.ts for the exact sequence).
+const runShutdownDrain = createShutdownDrain({
+  teardown: () => {
+    // Tray + preload connection are sync — kill them immediately so the
+    // user sees the window disappear even while we drain below.
+    try {
+      serviceManager.disconnect();
+    } catch {
+      /* best-effort */
+    }
+    trayManager.destroy();
+  },
+  getServer: () => embeddedServer,
+});
+
+/** APP-22: how long a config restore waits for running syncs to finish. */
+const RESTORE_IDLE_DEADLINE_MS = 30_000;
 
 function logServiceError(message: string, err: unknown): void {
   const logPath = path.join(app.getPath('userData'), 'service-error.log');
@@ -120,7 +198,9 @@ function createWindow(): void {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      // SEC-16: the preload only requires 'electron' (contextBridge +
+      // ipcRenderer), which is exactly what a sandboxed preload may load.
+      sandbox: true,
     },
     icon: nativeImage.createFromPath(path.join(__dirname, '../assets/icon.png')),
   });
@@ -144,7 +224,7 @@ function createWindow(): void {
   // via the narrower style-src-attr directive — CSP3 splits inline-
   // element styles from inline-attribute styles. The splash screen
   // lives in public/splash.css as a real stylesheet file.
-  const isDev = process.env['NODE_ENV'] === 'development';
+  const isDev = isDevMode;
   mainWindow.webContents.session.webRequest.onHeadersReceived((details, callback) => {
     callback({
       responseHeaders: {
@@ -182,26 +262,37 @@ function createWindow(): void {
     return { action: 'deny' };
   });
 
+  // SEC-16: pinned to the exact renderer document. `startsWith('file://')`
+  // also admitted every other local file and UNC shares (file://host/…).
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    const allowed =
-      process.env['NODE_ENV'] === 'development'
-        ? url.startsWith('http://localhost:5173')
-        : url.startsWith('file://');
-    if (!allowed) event.preventDefault();
+    if (!isTrustedRendererUrl(url, rendererTrust)) event.preventDefault();
   });
 
   // Load renderer (in dev: localhost, in prod: file://)
-  if (process.env['NODE_ENV'] === 'development') {
+  if (isDevMode) {
     void mainWindow.loadURL('http://localhost:5173');
   } else {
-    void mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'));
+    void mainWindow.loadFile(RENDERER_INDEX_PATH);
   }
 
   // Wire up IPC handlers
   registerIpcHandlers(mainWindow, serviceManager, {
+    trust: rendererTrust,
+    confirmInstall: () => confirmRunning('install'),
     restoreConfig: async (source: string) => {
       const { ConfigBackupService, createConsoleLogger } = await import('@syncvault/core');
       const dbPath = path.join(app.getPath('userData'), 'syncvault.db');
+      // APP-22: never swap the DB under a running sync. Wait (bounded) for
+      // the engine to go idle; still busy → refuse with a stable code and
+      // leave the service untouched.
+      if (embeddedServer) {
+        const server = embeddedServer;
+        const idle = await waitForIdle(
+          () => server.syncEngine.getRunningIds(),
+          RESTORE_IDLE_DEADLINE_MS,
+        );
+        if (!idle) throw new JobsRunningError(server.syncEngine.getRunningIds().length);
+      }
       // Release the live DB handle before swapping the file.
       if (embeddedServer) {
         try {
@@ -274,6 +365,17 @@ function createWindow(): void {
       }
     });
   }
+
+  // APP-4: Windows shutdown / restart / log-off never emits before-quit.
+  // Run the same drain from the session-end events.
+  attachSessionEndHandlers(mainWindow, {
+    drain: runShutdownDrain,
+    onStart: () => {
+      isQuitting = true;
+      isAsyncQuitInProgress = true; // before-quit must fall straight through
+    },
+    onDrained: () => app.quit(),
+  });
 
   // Minimize → hide to tray instead of minimizing to taskbar
   mainWindow.on('minimize', () => {
@@ -353,9 +455,13 @@ if (!gotLock) {
     void startEmbeddedServiceAsync()
       .then((result) => {
         if (!result.success) {
+          // APP-29: localized (was German-only).
           dialog.showErrorBox(
-            'SyncVault — Service-Fehler',
-            `Der eingebettete Service konnte nicht gestartet werden.\n\n${result.error ?? 'Unbekannter Fehler'}\n\nDetails: ${app.getPath('userData')}\\service-error.log`,
+            mt('serviceError.title'),
+            mt('serviceError.body', {
+              error: result.error ?? mt('common.unknownError'),
+              logPath: path.join(app.getPath('userData'), 'service-error.log'),
+            }),
           );
         }
       })
@@ -410,20 +516,18 @@ app.on('window-all-closed', () => {
 // response was truncated mid-write.
 //
 // Combined with the STABILITY-H1 fix (AbortSignal in executor) the quit
-// now has a predictable shape:
-//   1. syncEngine.stop() — cancels running jobs via AbortSignal, stops
+// now has a predictable shape (implemented once in `runShutdownDrain`,
+// shutdown-drain.ts, and shared with the Windows session-end path — APP-4):
+//   1. runShutdownJobsWithDeadline() — SystemShutdown jobs, 13 s budget
+//   2. syncEngine.stop() — cancels running jobs via AbortSignal, stops
 //      cron + chokidar watchers
-//   2. await syncEngine.waitForIdle()  — best-effort drain, deadline 15s
-//   3. await embeddedServer.close()    — Fastify drain
+//   3. await embeddedServer.close()    — Fastify drain, 2 s cap
 //   4. app.quit()                      — actual quit after the drain
 //
 // We use event.preventDefault() + a guarded re-call of app.quit() to
 // turn the sync before-quit event into a proper async flow. The
 // `isAsyncQuitInProgress` flag prevents infinite recursion when
 // app.quit() fires before-quit a second time after the async work.
-
-let isAsyncQuitInProgress = false;
-const ASYNC_QUIT_DEADLINE_MS = 15_000;
 
 app.on('before-quit', (event) => {
   if (isAsyncQuitInProgress) {
@@ -436,60 +540,7 @@ app.on('before-quit', (event) => {
   isAsyncQuitInProgress = true;
   isQuitting = true;
 
-  void (async () => {
-    // Tray + preload connection are sync — kill them immediately so the
-    // user sees the window disappear even while we drain below.
-    try {
-      serviceManager.disconnect();
-    } catch {
-      /* best-effort */
-    }
-    try {
-      trayManager.destroy();
-    } catch {
-      /* best-effort */
-    }
-
-    if (embeddedServer) {
-      // v0.2.3 FEATURE: run any jobs with a SystemShutdown trigger BEFORE
-      // the engine stop. Bounded by a hard deadline so a slow or hung
-      // shutdown sync cannot block the process exit past the OS grace
-      // period (Windows typically gives ~20 s before it force-kills).
-      //
-      // This runs while the scheduler + watchers are still alive, which
-      // is the whole point — the SystemShutdown jobs use the same
-      // executeSync pipeline as any other run.
-      try {
-        await embeddedServer.syncEngine.runShutdownJobsWithDeadline(
-          ASYNC_QUIT_DEADLINE_MS - 2_000, // leave 2 s margin for the close drain
-        );
-      } catch {
-        /* best-effort — continue closing even if shutdown jobs throw */
-      }
-
-      // Stop the sync engine — cancels any remaining running jobs via the
-      // H1 AbortSignal, stops the cron scheduler, closes chokidar watchers.
-      try {
-        embeddedServer.syncEngine.stop();
-      } catch {
-        /* best-effort */
-      }
-
-      // Await Fastify close with a hard deadline. If a pending WS message
-      // or route handler hangs, we don't want to block the process exit
-      // forever.
-      try {
-        await Promise.race([
-          embeddedServer.close(),
-          new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
-        ]);
-      } catch {
-        /* best-effort */
-      }
-    }
-
-    // Re-trigger quit. Now isAsyncQuitInProgress is true so the second
-    // before-quit pass falls through and Electron actually exits.
-    app.quit();
-  })();
+  // Re-trigger quit afterwards. Now isAsyncQuitInProgress is true so the
+  // second before-quit pass falls through and Electron actually exits.
+  void runShutdownDrain().then(() => app.quit());
 });

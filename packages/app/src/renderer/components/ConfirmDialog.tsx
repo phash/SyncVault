@@ -3,6 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import React, { useCallback, useEffect, useRef } from 'react';
+import { useDialogFocus } from './ui/useDialogFocus.js';
 
 export interface ConfirmDialogProps {
   /** Dialog title */
@@ -32,6 +33,12 @@ export function ConfirmDialog({
 }: ConfirmDialogProps): React.JSX.Element {
   const confirmRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  // APP-23: focus trap, Escape, and focus return — shared with `Modal`.
+  // Must register BEFORE the initial-focus effect below so the element that
+  // had focus before the dialog opened is the one remembered.
+  useDialogFocus(dialogRef, { active: true, onEscape: onCancel });
 
   // K4 (audit v0.4.2): for destructive prompts (variant='danger') focus the
   // Cancel button on mount instead of Confirm. This follows WCAG 3.3.4
@@ -47,15 +54,6 @@ export function ConfirmDialog({
     }
   }, [variant]);
 
-  // Close on Escape
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onCancel();
-    };
-    document.addEventListener('keydown', handleKeyDown);
-    return (): void => document.removeEventListener('keydown', handleKeyDown);
-  }, [onCancel]);
-
   const handleBackdropClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
       if (e.target === e.currentTarget) onCancel();
@@ -68,6 +66,7 @@ export function ConfirmDialog({
   return (
     <div className="sv-modal-backdrop" role="presentation" onClick={handleBackdropClick}>
       <div
+        ref={dialogRef}
         className="sv-confirm-dialog"
         role="alertdialog"
         aria-modal="true"

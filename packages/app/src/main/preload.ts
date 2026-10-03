@@ -21,6 +21,24 @@ function isValidChannel(channel: string): channel is ValidChannel {
   return (VALID_CHANNELS as readonly string[]).includes(channel);
 }
 
+/**
+ * APP-21: subscribe to ONE main → renderer channel and get back an
+ * unsubscribe that removes only this listener. The generic
+ * `removeAllListeners(channel)` would also tear down the Update page's own
+ * listener when an app-level (sidebar badge / toast) subscriber unmounts.
+ */
+function subscribe<T>(channel: ValidChannel, callback: (payload: T) => void): () => void {
+  const listener = (_event: unknown, payload?: unknown): void => {
+    // Payload shapes are produced by our own main process (auto-updater.ts);
+    // an older sender may emit no payload at all → empty object.
+    callback((payload ?? {}) as T);
+  };
+  ipcRenderer.on(channel, listener);
+  return () => {
+    ipcRenderer.removeListener(channel, listener);
+  };
+}
+
 contextBridge.exposeInMainWorld('syncvault', {
   // Window controls
   window: {
@@ -48,7 +66,20 @@ contextBridge.exposeInMainWorld('syncvault', {
     getStatus: () => ipcRenderer.invoke('update:getStatus'),
     checkForUpdates: (): Promise<void> => ipcRenderer.invoke('update:check'),
     downloadUpdate: (): Promise<void> => ipcRenderer.invoke('update:download'),
-    installAndRestart: (): Promise<void> => ipcRenderer.invoke('update:install'),
+    /**
+     * APP-30: resolves `{ installed: false }` when the user declined the
+     * "syncs are running" confirmation shown by the main process.
+     */
+    installAndRestart: (): Promise<{ installed: boolean }> => ipcRenderer.invoke('update:install'),
+    /** APP-21: app-level "update available" subscription. */
+    onAvailable: (callback: (info: { version: string; releaseDate?: string }) => void) =>
+      subscribe('update:available', callback),
+    /** APP-21: the pre-update config backup failed (the update still proceeds). */
+    onBackupFailed: (callback: (info: { version?: string; message?: string }) => void) =>
+      subscribe('update:backup-failed', callback),
+    /** Subscribe to "update downloaded and ready to install". */
+    onDownloaded: (callback: (info: { version: string }) => void) =>
+      subscribe('update:downloaded', callback),
   },
 
   // App info
@@ -77,7 +108,13 @@ contextBridge.exposeInMainWorld('syncvault', {
 
   // Backup & restore
   backup: {
-    restore: (source: string): Promise<{ success: boolean; error?: string }> =>
+    /**
+     * APP-22: `{ success:false, code:'jobs-running', count, error }` when syncs
+     * were still running after the wait deadline — nothing was changed.
+     */
+    restore: (
+      source: string,
+    ): Promise<{ success: boolean; error?: string; code?: 'jobs-running'; count?: number }> =>
       ipcRenderer.invoke('backup:restore', source),
   },
 

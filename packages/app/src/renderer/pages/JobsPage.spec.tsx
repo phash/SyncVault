@@ -9,15 +9,24 @@ import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
 import { NavigationProvider } from '../context/NavigationContext.js';
 import { JobsPage } from './JobsPage.js';
+import {
+  createFakeWebSocket,
+  FakeWebSocketProvider,
+  type FakeWebSocket,
+} from '../test-utils/fake-web-socket.js';
 
 // ---------------------------------------------------------------------------
 // Test wrapper
 // ---------------------------------------------------------------------------
 
+let socket: FakeWebSocket = createFakeWebSocket();
+
 function Wrapper({ children }: { children: ReactNode }) {
   return (
     <I18nextProvider i18n={i18n}>
-      <NavigationProvider>{children}</NavigationProvider>
+      <FakeWebSocketProvider socket={socket}>
+        <NavigationProvider>{children}</NavigationProvider>
+      </FakeWebSocketProvider>
     </I18nextProvider>
   );
 }
@@ -125,6 +134,7 @@ function stubFetchJobsAndRuns(): ReturnType<typeof vi.fn> {
 describe('JobsPage', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    socket = createFakeWebSocket();
   });
 
   afterEach(() => {
@@ -494,5 +504,106 @@ describe('JobsPage', () => {
     await screen.findByText(/Täglich/);
     expect(screen.queryByText(/Minütlich/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Wöchentlich/)).not.toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// APP-6 / APP-7 — live run state and loud start failures
+// ---------------------------------------------------------------------------
+
+describe('JobsPage — live run state (APP-6)', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function runsFetches(fetchMock: ReturnType<typeof vi.fn>): number {
+    return fetchMock.mock.calls.filter(([u]) => String(u).includes('/api/runs')).length;
+  }
+
+  it('refetches runs on job:started / job:error and never shows the full-page spinner again', async () => {
+    socket = createFakeWebSocket();
+    const fetchMock = stubFetchJobsAndRuns();
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    const before = runsFetches(fetchMock);
+
+    socket.emit({ type: 'job:started', payload: { runId: 'run-9', jobId: 'job-1' } });
+    expect(screen.queryByText(/Lade Jobs|Jobs werden geladen/i)).not.toBeInTheDocument();
+    await waitFor(() => expect(runsFetches(fetchMock)).toBe(before + 1));
+
+    socket.emit({ type: 'job:error', payload: { runId: 'run-9', jobId: 'job-1', error: 'x' } });
+    await waitFor(() => expect(runsFetches(fetchMock)).toBe(before + 2));
+    expect(screen.getByText('Daily Backup')).toBeInTheDocument();
+  });
+
+  it('shows live progress for a run announced by job:started even before the run list has it', async () => {
+    socket = createFakeWebSocket({
+      jobProgress: new Map([
+        [
+          'run-9',
+          {
+            runId: 'run-9',
+            currentFile: 'a.txt',
+            filesTotal: 4,
+            filesCopied: 1,
+            bytesTotal: 100,
+            bytesCopied: 25,
+            bytesPerSecond: 0,
+          },
+        ],
+      ]),
+    });
+    stubFetchJobsAndRuns();
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    const card = screen.getByRole('listitem', { name: 'Daily Backup' });
+    expect(within(card).queryByRole('progressbar')).toBeNull();
+
+    socket.emit({ type: 'job:started', payload: { runId: 'run-9', jobId: 'job-1' } });
+
+    expect(await within(card).findByRole('progressbar')).toBeInTheDocument();
+  });
+});
+
+describe('JobsPage — a failed start is announced (APP-7)', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    socket = createFakeWebSocket();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('shows an error toast when starting fails, and disables the button while in flight', async () => {
+    let rejectRun: (e: Error) => void = () => {};
+    const base = stubFetchJobsAndRuns();
+    const impl = base.getMockImplementation() as (url: string, init?: RequestInit) => unknown;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        if (init?.method === 'POST' && /\/run$/.test(String(url))) {
+          return new Promise((_resolve, reject) => {
+            rejectRun = reject;
+          });
+        }
+        return impl(url, init);
+      }),
+    );
+
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    const card = screen.getByRole('listitem', { name: 'Daily Backup' });
+    const runBtn = within(card).getByRole('button', { name: /Starten/i });
+    fireEvent.click(runBtn);
+
+    await waitFor(() => expect(runBtn).toBeDisabled());
+    rejectRun(new Error('ECONNREFUSED'));
+
+    const alert = await screen.findByTestId('jobs-run-error');
+    expect(alert.textContent).toMatch(/nicht gestartet/i);
+    await waitFor(() => expect(runBtn).not.toBeDisabled());
   });
 });

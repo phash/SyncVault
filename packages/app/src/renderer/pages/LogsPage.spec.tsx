@@ -3,13 +3,14 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
 import { NavigationProvider } from '../context/NavigationContext.js';
 import { LogsPage } from './LogsPage.js';
+import { createFakeWebSocket, FakeWebSocketProvider } from '../test-utils/fake-web-socket.js';
 
 // ---------------------------------------------------------------------------
 // Wrapper
@@ -296,6 +297,9 @@ describe('LogsPage', () => {
             json: () => Promise.resolve(sampleJobs),
           });
         }
+        if (url.includes('/api/workflows')) {
+          return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
+        }
         const idx = runsCall++;
         return new Promise((resolve) => {
           runsResolvers[idx] = (runs: unknown[]) =>
@@ -330,5 +334,104 @@ describe('LogsPage', () => {
     const row = screen.getByRole('row', { name: /Daily Backup/ });
     fireEvent.click(row);
     expect(screen.getByText('run-new')).toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// APP-14 / APP-15 — background refresh keeps the page; workflow runs named
+// ---------------------------------------------------------------------------
+
+describe('LogsPage — live refresh and Sicherung runs', () => {
+  const workflow = {
+    id: 'wf-1',
+    name: 'Fotos sichern',
+    description: '',
+    steps: [],
+    edges: [],
+    triggers: [],
+    enabled: true,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  function makeRuns(n: number, jobId = 'job-1'): unknown[] {
+    return Array.from({ length: n }, (_, i) => ({
+      ...sampleRuns[0],
+      id: `run-${i}`,
+      jobId,
+      startedAt: Date.now() - i * 1000,
+    }));
+  }
+
+  function stub(runs: unknown[]): ReturnType<typeof vi.fn> {
+    const fetchMock = vi.fn((url: string) => {
+      const u = String(url);
+      const payload = u.includes('/api/workflows')
+        ? [workflow]
+        : u.includes('/api/jobs')
+          ? sampleJobs
+          : runs;
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('a WebSocket-triggered refresh keeps the current page and shows no spinner (APP-14)', async () => {
+    const socket = createFakeWebSocket();
+    const fetchMock = stub(makeRuns(45));
+    render(
+      <FakeWebSocketProvider socket={socket}>
+        <LogsPage />
+      </FakeWebSocketProvider>,
+      { wrapper: Wrapper },
+    );
+    await screen.findByRole('table');
+    fireEvent.click(screen.getByRole('button', { name: /Weiter|Nächste/i }));
+    const pageInfo = (): string =>
+      document.querySelector('.sv-pagination__info')?.textContent ?? '';
+    const onPage2 = pageInfo();
+    expect(onPage2).toMatch(/2/);
+
+    const runsCalls = (): number =>
+      fetchMock.mock.calls.filter(([u]) => String(u).includes('/api/runs')).length;
+    const before = runsCalls();
+    socket.emit({
+      type: 'job:finished',
+      payload: { runId: 'r', jobId: 'job-1', status: 'success' },
+    });
+
+    expect(screen.queryByText(/Lade Verlauf/i)).not.toBeInTheDocument();
+    await waitFor(() => expect(runsCalls()).toBe(before + 1));
+    expect(screen.getByRole('table')).toBeInTheDocument();
+    expect(pageInfo()).toBe(onPage2);
+  });
+
+  it('names Sicherung (workflow) runs and lets the filter select them (APP-15)', async () => {
+    const socket = createFakeWebSocket();
+    stub([
+      ...makeRuns(1, 'wf-1'),
+      ...makeRuns(1, 'job-1').map((r) => ({ ...(r as object), id: 'run-job' })),
+    ]);
+    render(
+      <FakeWebSocketProvider socket={socket}>
+        <LogsPage />
+      </FakeWebSocketProvider>,
+      { wrapper: Wrapper },
+    );
+    await screen.findByRole('table');
+    expect(screen.getByRole('row', { name: /Fotos sichern/ })).toBeInTheDocument();
+
+    const select = screen.getByLabelText(/Job/i, { selector: 'select' });
+    expect(within(select).getByRole('option', { name: 'Fotos sichern' })).toBeInTheDocument();
+    fireEvent.change(select, { target: { value: 'wf-1' } });
+    await waitFor(() =>
+      expect(screen.queryByRole('row', { name: /Daily Backup/ })).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole('row', { name: /Fotos sichern/ })).toBeInTheDocument();
   });
 });

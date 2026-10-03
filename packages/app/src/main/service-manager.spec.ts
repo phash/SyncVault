@@ -377,5 +377,66 @@ describe('ServiceManager', () => {
       });
       expect(activity).toHaveBeenCalledWith('error');
     });
+    // APP-30: paused / skipped were ignored — a paused run left the tray on
+    // "running" until the next unrelated event.
+    it('returns to "idle" when the only running job is paused', () => {
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      mockWs.emit('message', {
+        data: JSON.stringify({ type: 'job:started', payload: { runId: 'r1', jobId: 'j1' } }),
+      });
+      expect(activity).toHaveBeenLastCalledWith('running');
+      mockWs.emit('message', {
+        data: JSON.stringify({ type: 'job:paused', payload: { runId: 'r1', jobId: 'j1' } }),
+      });
+      expect(activity).toHaveBeenLastCalledWith('idle');
+      expect(tokenManager.getActiveRunCount()).toBe(0);
+    });
+
+    it('stays "running" while another run is still active', () => {
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      for (const runId of ['r1', 'r2']) {
+        mockWs.emit('message', {
+          data: JSON.stringify({ type: 'job:started', payload: { runId, jobId: runId } }),
+        });
+      }
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'job:finished',
+          payload: { runId: 'r1', jobId: 'r1', status: 'success' },
+        }),
+      });
+      expect(activity).toHaveBeenLastCalledWith('running');
+      expect(tokenManager.getActiveRunCount()).toBe(1);
+    });
+
+    it('re-reports the current state on job:skipped (no stale icon)', () => {
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'job:skipped',
+          payload: { jobId: 'j1', reason: 'already-running' },
+        }),
+      });
+      expect(activity).toHaveBeenLastCalledWith('idle');
+    });
+
+    it('treats a cancelled run as idle, not as an error', () => {
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'job:finished',
+          payload: { runId: 'r1', jobId: 'j1', status: 'cancelled' },
+        }),
+      });
+      expect(activity).toHaveBeenLastCalledWith('idle');
+    });
   });
 });

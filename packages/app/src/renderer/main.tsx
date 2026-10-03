@@ -4,9 +4,14 @@ import { App } from './App.js';
 import { NavigationProvider } from './context/NavigationContext.js';
 import { WebSocketProvider } from './context/WebSocketContext.js';
 import i18n, { SUPPORTED_LANGUAGES } from './i18n/index.js';
+import { serviceFailureText } from './service-failure-text.js';
+import { applyTheme, isThemeSetting } from './utils/theme.js';
 import './styles/global.css';
 
-/** Load the persisted language from the service DB and apply it to i18n. */
+/**
+ * Load the persisted language AND theme (APP-17) from the service DB and
+ * apply them before the first paint of the app.
+ */
 async function applySavedLanguage(): Promise<void> {
   try {
     const token = (await window.syncvault?.service?.getAuthToken?.()) ?? '';
@@ -18,6 +23,8 @@ async function applySavedLanguage(): Promise<void> {
     const settings = (json && typeof json === 'object' && 'data' in json ? json.data : json) as
       | Record<string, string>
       | undefined;
+    const theme = settings?.['theme'];
+    applyTheme(isThemeSetting(theme) ? theme : 'system');
     const lang = settings?.['language'];
     if (
       lang &&
@@ -31,8 +38,15 @@ async function applySavedLanguage(): Promise<void> {
   }
 }
 
+/** APP-29: localized text for the fatal screen (i18n may not be loaded). */
+function failureText(): ReturnType<typeof serviceFailureText> {
+  return serviceFailureText([i18n.language, navigator.language]);
+}
+
 /** Render the fatal "service failed to start" screen (replaces the splash). */
 function renderServiceFailure(message: string): void {
+  const text = failureText();
+  document.documentElement.lang = i18n.language || navigator.language || 'de';
   const failureSplash = document.getElementById('splash');
   if (failureSplash) failureSplash.remove();
 
@@ -43,13 +57,18 @@ function renderServiceFailure(message: string): void {
 
   const heading = document.createElement('h1');
   heading.style.marginBottom = '1rem';
-  heading.textContent = 'SyncVault konnte den Service nicht starten';
+  heading.textContent = text.title;
 
   const msg = document.createElement('p');
   msg.textContent = message;
 
+  const hint = document.createElement('p');
+  hint.style.marginTop = '1rem';
+  hint.textContent = text.hint;
+
   wrapper.appendChild(heading);
   wrapper.appendChild(msg);
+  wrapper.appendChild(hint);
   document.body.appendChild(wrapper);
 }
 
@@ -106,7 +125,8 @@ async function bootstrap(): Promise<void> {
   // blocking first paint).
   const result = await readyPromise;
   if (result && !result.success) {
-    const message = 'error' in result && result.error ? String(result.error) : 'Unbekannter Fehler';
+    const message =
+      'error' in result && result.error ? String(result.error) : failureText().unknownError;
     renderServiceFailure(message);
   }
 }

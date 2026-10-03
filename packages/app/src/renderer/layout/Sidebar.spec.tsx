@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { Sidebar } from './Sidebar.js';
+import { createFakeWebSocket, FakeWebSocketProvider } from '../test-utils/fake-web-socket.js';
 
 function mockMatchMedia(matches = false) {
   Object.defineProperty(window, 'matchMedia', {
@@ -48,8 +49,12 @@ describe('Sidebar', () => {
       expect(screen.getByRole('status', { name: 'Dienststatus' })).toBeInTheDocument();
     });
 
-    it('should show "Dienst läuft" label when expanded', () => {
-      render(<Sidebar collapsed={false} onToggle={vi.fn()} />);
+    it('should show "Dienst läuft" label when expanded and connected', () => {
+      render(
+        <FakeWebSocketProvider socket={createFakeWebSocket({ isConnected: true })}>
+          <Sidebar collapsed={false} onToggle={vi.fn()} />
+        </FakeWebSocketProvider>,
+      );
       expect(screen.getByText('Dienst läuft')).toBeInTheDocument();
     });
 
@@ -169,6 +174,41 @@ describe('Sidebar', () => {
       render(<Sidebar collapsed={false} onToggle={vi.fn()} onNavigate={onNavigate} />);
       await user.keyboard('1');
       expect(onNavigate).not.toHaveBeenCalled();
+    });
+  });
+
+  // APP-8: the status used to be the hard-coded string "Service läuft",
+  // even with the service gone.
+  describe('service status (APP-8)', () => {
+    function renderWith(isConnected: boolean, collapsed = false): void {
+      render(
+        <FakeWebSocketProvider socket={createFakeWebSocket({ isConnected })}>
+          <Sidebar collapsed={collapsed} onToggle={vi.fn()} />
+        </FakeWebSocketProvider>,
+      );
+    }
+
+    it('says the service runs while the WebSocket is connected', () => {
+      renderWith(true);
+      const status = screen.getByRole('status', { name: 'Dienststatus' });
+      expect(status).toHaveTextContent('Dienst läuft');
+      expect(status.querySelector('.sv-sidebar__status-dot--running')).not.toBeNull();
+    });
+
+    it('says it is NOT reachable when disconnected — icon + text, not colour only', () => {
+      renderWith(false);
+      const status = screen.getByRole('status', { name: 'Dienststatus' });
+      expect(status).toHaveTextContent('Dienst nicht erreichbar');
+      expect(status).not.toHaveTextContent('Dienst läuft');
+      const icon = status.querySelector('.sv-sidebar__status-dot--stopped');
+      expect(icon?.textContent?.trim()).not.toBe('');
+    });
+
+    it('keeps the state for screen readers when collapsed', () => {
+      renderWith(false, true);
+      expect(screen.getByRole('status', { name: 'Dienststatus' })).toHaveTextContent(
+        'Dienst nicht erreichbar',
+      );
     });
   });
 });

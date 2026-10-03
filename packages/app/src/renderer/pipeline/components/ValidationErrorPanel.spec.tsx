@@ -4,7 +4,6 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
-import React from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../../i18n/index.js';
 import { ValidationErrorPanel } from './ValidationErrorPanel.js';
@@ -76,5 +75,14 @@ describe('ValidationErrorPanel', () => {
     renderPanel(errors);
     const items = screen.getAllByRole('listitem');
     expect(items).toHaveLength(2);
+  });
+
+  // APP-29: both keys were missing from every locale, so the English
+  // fallback string was read out on a German page.
+  it('labels the panel and the focus buttons in the UI language', async () => {
+    await i18n.changeLanguage('de');
+    renderPanel([{ type: 'no-source', messageKey: 'pipeline.validation.noSource', nodeId: 'n1' }]);
+    expect(screen.getByLabelText('Fehler in der Pipeline')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Knoten anzeigen/ })).toBeInTheDocument();
   });
 });

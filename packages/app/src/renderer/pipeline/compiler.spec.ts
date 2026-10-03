@@ -168,8 +168,25 @@ describe('compilePipeline', () => {
 
     const result = compilePipeline(nodes, edges, meta);
 
-    expect(result.triggers[0]?.type).toBe(TriggerType.Schedule);
-    expect(result.triggers[0]?.cron).toBe('0 2 * * *');
+    const trigger = result.triggers[0];
+    expect(trigger?.type).toBe(TriggerType.Schedule);
+    expect(trigger?.type === TriggerType.Schedule ? trigger.cron : undefined).toBe('0 2 * * *');
+  });
+
+  // Owner decision: the drive-connect trigger never fired anything. It is no
+  // longer offered, and a stored one is saved back as the manual trigger it
+  // effectively always was — instead of round-tripping a dead option.
+  it('saves a legacy drive-connect trigger as manual', () => {
+    const nodes = [
+      makeNode('s1', 'source', 'local-source', { path: 'C:\\Source' }),
+      makeNode('d1', 'destination', 'local-dest', { path: 'D:\\Backup' }),
+    ];
+    const edges = [makeEdge('s1', 'd1')];
+    const meta: PipelineMetadata = { name: 'Test', triggers: [{ type: 'drive-connect' }] };
+
+    const result = compilePipeline(nodes, edges, meta);
+
+    expect(result.triggers).toEqual([{ type: TriggerType.Manual }]);
   });
 });
 
@@ -252,6 +269,17 @@ describe('decompilePipeline', () => {
     const { nodes } = decompilePipeline(jobWithVersions);
 
     expect(nodes.find((n) => n.data.nodeType === 'version-backup')).toBeUndefined();
+  });
+
+  it('shows a legacy drive-connect trigger as manual (no longer offered)', () => {
+    // Test-only cast: a row persisted before the trigger type was removed
+    // from the core union — exactly the legacy input this guards.
+    const legacyJob = {
+      ...baseJob,
+      triggers: [{ type: 'drive-connect' }],
+    } as unknown as Job;
+    const { metadata } = decompilePipeline(legacyJob);
+    expect(metadata.triggers).toEqual([{ type: TriggerType.Manual }]);
   });
 
   it('extracts metadata correctly', () => {

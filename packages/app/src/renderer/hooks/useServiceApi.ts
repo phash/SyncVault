@@ -105,6 +105,34 @@ export interface BackupListItem {
  */
 export type WorkflowBackupEntry = BackupArtifact & { exists: boolean | null };
 
+/**
+ * E-mail notification config as returned by `GET /api/settings/email`
+ * (redacted: `smtp_pass` is `'***'` when one is stored, never the secret).
+ * `null` while nothing is configured.
+ */
+export interface EmailConfigView {
+  smtp_host?: string;
+  smtp_port?: number;
+  smtp_user?: string;
+  smtp_pass?: string;
+  smtp_from?: string;
+  notification_email?: string;
+  smtp_secure?: boolean;
+  enabled?: boolean;
+}
+
+/** Body of `PUT /api/settings/email`. Omit `smtp_pass` to keep the stored one. */
+export interface EmailConfigInput {
+  smtp_host: string;
+  smtp_port: number;
+  smtp_user: string;
+  smtp_pass?: string;
+  smtp_from?: string;
+  notification_email: string;
+  smtp_secure?: boolean;
+  enabled?: boolean;
+}
+
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
@@ -198,6 +226,12 @@ export interface ServiceApi {
   fetchSettings: () => Promise<Record<string, string>>;
   /** Update application settings (partial merge). */
   updateSettings: (data: Record<string, string>) => Promise<void>;
+  /** APP-9: e-mail notification config (redacted). */
+  fetchEmailConfig: () => Promise<EmailConfigView | null>;
+  /** APP-9: save the e-mail config via its dedicated route (secret-safe). */
+  saveEmailConfig: (config: EmailConfigInput) => Promise<void>;
+  /** APP-9: send a test e-mail with the stored config. */
+  testEmail: () => Promise<{ success: boolean; error?: string }>;
   /** The folders SyncVault is allowed to read and write (effective list). */
   fetchAllowedRoots: () => Promise<string[]>;
   /**
@@ -449,6 +483,32 @@ export function useServiceApi(): ServiceApi {
       body: JSON.stringify(data),
     });
   }, []);
+
+  // -- E-mail notifications (APP-9) -----------------------------------------
+  // Dedicated routes: the SMTP password must never travel through the
+  // generic `PUT /api/settings`, which stores whatever it receives in plain
+  // text under arbitrary keys.
+
+  const fetchEmailConfig = useCallback(
+    (): Promise<EmailConfigView | null> => request<EmailConfigView | null>('/api/settings/email'),
+    [],
+  );
+
+  const saveEmailConfig = useCallback(async (config: EmailConfigInput): Promise<void> => {
+    await request<unknown>('/api/settings/email', {
+      method: 'PUT',
+      body: JSON.stringify(config),
+    });
+  }, []);
+
+  const testEmail = useCallback(
+    (): Promise<{ success: boolean; error?: string }> =>
+      request<{ success: boolean; error?: string }>('/api/settings/test-email', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }),
+    [],
+  );
 
   // -- Allowed roots (FilePathPolicy) ---------------------------------------
 
@@ -790,6 +850,9 @@ export function useServiceApi(): ServiceApi {
       fetchRunDetails,
       fetchSettings,
       updateSettings,
+      fetchEmailConfig,
+      saveEmailConfig,
+      testEmail,
       fetchAllowedRoots,
       saveAllowedRoots,
       checkPathAllowed,
@@ -836,6 +899,9 @@ export function useServiceApi(): ServiceApi {
       fetchRunDetails,
       fetchSettings,
       updateSettings,
+      fetchEmailConfig,
+      saveEmailConfig,
+      testEmail,
       fetchAllowedRoots,
       saveAllowedRoots,
       checkPathAllowed,

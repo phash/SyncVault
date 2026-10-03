@@ -2,7 +2,10 @@
 // SyncVault — ipc-handlers tests
 // ---------------------------------------------------------------------------
 
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { rendererTrustFor } from './renderer-trust.js';
 
 vi.mock('electron', () => ({
   ipcMain: {
@@ -10,6 +13,9 @@ vi.mock('electron', () => ({
     removeHandler: vi.fn(),
   },
   app: {
+    relaunch: vi.fn(),
+    quit: vi.fn(),
+    exit: vi.fn(),
     getVersion: vi.fn().mockReturnValue('1.0.0'),
     getAppPath: vi.fn().mockReturnValue('/mock/app/path'),
     setLoginItemSettings: vi.fn(),
@@ -69,16 +75,27 @@ const mockServiceManager = {
   checkStatus: vi.fn(),
 };
 
+// SEC-16: every handler checks `event.senderFrame.url` against the app's own
+// renderer document. Tests run as that document unless they say otherwise.
+const RENDERER_INDEX = path.resolve('/opt/SyncVault/dist/renderer/index.html');
+const TRUSTED_EVENT = { senderFrame: { url: pathToFileURL(RENDERER_INDEX).href } };
+
 const stubHooks = {
   restoreConfig: vi.fn<(source: string) => Promise<void>>().mockResolvedValue(undefined),
+  trust: rendererTrustFor(false, RENDERER_INDEX),
+  confirmInstall: vi.fn<() => Promise<boolean>>().mockResolvedValue(true),
 };
 
-/** Return the callback registered for the given IPC channel. */
+/**
+ * Return the callback registered for the given IPC channel. A call without
+ * an event (or with `undefined`) is made as the trusted renderer.
+ */
 async function getHandler(channel: string): Promise<(...args: unknown[]) => unknown> {
   const { ipcMain } = await import('electron');
   const call = vi.mocked(ipcMain.handle).mock.calls.find((c) => c[0] === channel);
   if (!call) throw new Error(`No handler registered for channel: ${channel}`);
-  return call[1] as (...args: unknown[]) => unknown;
+  const handler = call[1] as (...args: unknown[]) => unknown;
+  return (...args: unknown[]) => handler(args[0] ?? TRUSTED_EVENT, ...args.slice(1));
 }
 
 // ---------------------------------------------------------------------------
@@ -91,6 +108,59 @@ describe('registerIpcHandlers', () => {
     mockWindow.isMaximized.mockReturnValue(false);
     mockServiceManager.checkStatus.mockResolvedValue('running');
     stubHooks.restoreConfig.mockResolvedValue(undefined);
+    stubHooks.confirmInstall.mockResolvedValue(true);
+  });
+
+  // APP-3: app.exit(0) skipped the before-quit drain (running syncs killed
+  // mid-file, shutdown jobs never ran, Fastify never closed).
+  it('service:restart relaunches through app.quit(), never app.exit()', async () => {
+    const { app } = await import('electron');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    await (
+      await getHandler('service:restart')
+    )();
+    expect(app.relaunch).toHaveBeenCalled();
+    expect(app.quit).toHaveBeenCalled();
+    expect(app.exit).not.toHaveBeenCalled();
+  });
+
+  // SEC-16: a frame that is not the app's own renderer document gets nothing.
+  describe('sender validation (SEC-16)', () => {
+    it.each(['service:authToken', 'backup:restore', 'shell:openExternal', 'service:restart'])(
+      '%s rejects an untrusted senderFrame',
+      async (channel) => {
+        const { registerIpcHandlers } = await import('./ipc-handlers.js');
+        registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+        const handler = await getHandler(channel);
+        await expect(
+          Promise.resolve().then(() =>
+            handler({ senderFrame: { url: 'https://evil.example/' } }, '/x'),
+          ),
+        ).rejects.toThrow(/untrusted/i);
+        expect(stubHooks.restoreConfig).not.toHaveBeenCalled();
+      },
+    );
+
+    it('rejects an event without a senderFrame', async () => {
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const handler = await getHandler('app:version');
+      await expect(Promise.resolve().then(() => handler({ senderFrame: null }))).rejects.toThrow(
+        /untrusted/i,
+      );
+    });
+  });
+
+  // APP-30: installing an update quits the app — ask first while jobs run.
+  it('update:install does not install when the confirmation is declined', async () => {
+    const { triggerInstall } = await import('./auto-updater.js');
+    stubHooks.confirmInstall.mockResolvedValue(false);
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const result = await (await getHandler('update:install'))();
+    expect(triggerInstall).not.toHaveBeenCalled();
+    expect(result).toEqual({ installed: false });
   });
 
   it('registers all IPC channels', async () => {
@@ -300,6 +370,9 @@ describe('registerIpcHandlers', () => {
       wasOpenedAtLogin: false,
       wasOpenedAsHidden: false,
       restoreState: false,
+      status: 'enabled',
+      executableWillLaunchAtLogin: true,
+      launchItems: [],
     });
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
     registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
@@ -357,6 +430,21 @@ describe('registerIpcHandlers', () => {
       const result = await (await getHandler('backup:restore'))(undefined, '/path/to/backup');
       expect(stubHooks.restoreConfig).toHaveBeenCalledWith('/path/to/backup');
       expect(result).toEqual({ success: true });
+    });
+
+    // APP-22: a restore while jobs run is refused with a stable code.
+    it('returns { success: false, code: "jobs-running", count } when jobs are still running', async () => {
+      const { JobsRunningError } = await import('./shutdown-drain.js');
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      stubHooks.restoreConfig.mockRejectedValue(new JobsRunningError(3));
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const result = await (await getHandler('backup:restore'))(undefined, '/path/to/backup');
+      expect(result).toEqual({
+        success: false,
+        code: 'jobs-running',
+        count: 3,
+        error: expect.any(String),
+      });
     });
 
     it('returns { success: false, error } when restoreConfig throws', async () => {

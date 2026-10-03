@@ -101,9 +101,16 @@
       "configIncomplete": "Il manque à cette sauvegarde son dossier de destination ou son modèle de nom. Ouvrez la tâche, renseignez les deux et enregistrez de nouveau.",
       "partialLeftBehind": "Un dossier de sauvegarde incomplet n’a pas pu être supprimé et se trouve toujours dans le dossier de destination. Ce n’est PAS une sauvegarde valide — supprimez-le à la main.",
       "pathNotAllowed": "SyncVault n’a pas accès à ce dossier. Vous pouvez l’autoriser dans Paramètres › Dossiers et accès.",
-      "pathChanged": "Le dossier de destination a changé pendant sa préparation — rien n’a été écrit. Vérifiez si le chemin pointe vers un lien, puis relancez l’exécution."
+      "pathChanged": "Le dossier de destination a changé pendant sa préparation — rien n’a été écrit. Vérifiez si le chemin pointe vers un lien, puis relancez l’exécution.",
+      "multiSourceBackupOnly": "Plusieurs dossiers ne sont possibles que pour une sauvegarde. Supprimez les dossiers supplémentaires ou choisissez « sauvegarder ».",
+      "copyFailed": "Certains fichiers n’ont pas pu être copiés (voir la ligne ci-dessus). Vérifiez l’espace libre et les droits d’écriture à la destination, puis relancez.",
+      "deleteFailed": "Certains fichiers n’ont pas pu être supprimés (voir la ligne ci-dessus) — ils sont peut-être ouverts ou en lecture seule.",
+      "copyTargetOutside": "Un fichier aurait abouti hors du dossier de destination (p. ex. via un lien) — par sécurité, rien n’a été écrit. Vérifiez les liens dans le dossier de destination.",
+      "workflowAborted": "L’exécution a été annulée avant la fin de toutes les étapes.",
+      "workflowCycle": "Cette étape s’attend elle-même (les liaisons forment une boucle) et ne s’est jamais exécutée. Supprimez la boucle dans l’éditeur et enregistrez à nouveau.",
+      "tooManyEntries": "Trop de fichiers pour le format ZIP (65 535 au maximum). Choisissez 7z ou sauvegardez moins de fichiers à la fois."
     },
-    "formatZipLimitHint": "Le ZIP est assemblé entièrement en mémoire et est limité à 1,0 Go au total. Pour des sauvegardes plus volumineuses, choisir 7z — il n’a pas cette limite.",
+    "formatZipLimitHint": "Le ZIP (format classique) autorise au maximum 4 Go par fichier et par archive, et 65 535 fichiers. Pour des sauvegardes plus volumineuses, choisissez 7z — il n’a pas ces limites.",
     "backupFilterHint": "Une sauvegarde contient toujours tous les fichiers — y compris les fichiers cachés — sauf ceux exclus ici. Il n’y a aucun comportement d’écrasement à régler : chaque sauvegarde écrit un nouveau dossier ou une nouvelle archive daté(e).",
     "access": {
       "notAllowed": "SyncVault n’a pas encore accès à ce dossier.",
@@ -111,7 +118,10 @@
       "granting": "Autorisation…",
       "denied": "Ce dossier est protégé par le système et ne peut pas être utilisé.",
       "grantError": "Le dossier n’a pas pu être autorisé."
-    }
+    },
+    "partialSaveOldJob": "La nouvelle sauvegarde a été enregistrée, mais l'ancienne tâche n'a pas pu être supprimée. « Supprimer l'ancienne entrée » réessaie sans rien créer en double.",
+    "partialSaveOldWorkflow": "La nouvelle tâche a été enregistrée, mais l'ancienne sauvegarde n'a pas pu être supprimée. « Supprimer l'ancienne entrée » réessaie sans rien créer en double.",
+    "retryDeleteOld": "Supprimer l'ancienne entrée"
   },
   "nav": {
     "dashboard": "Tableau de bord",
@@ -150,7 +160,9 @@
     "runningFiles": "fichiers",
     "runningSpeed": "Vitesse (moy. 3 s)",
     "jobSkipped": "Ignorée : toujours en cours",
-    "runFailed": "Impossible de démarrer l'exécution. Vérifiez que le service est joignable et réessayez."
+    "runFailed": "Impossible de démarrer l'exécution. Vérifiez que le service est joignable et réessayez.",
+    "jobFinishedShort": "« {{name}} » terminée",
+    "jobEnded": "« {{name}} » : {{status}}"
   },
   "jobs": {
     "title": "Tâches",
@@ -208,101 +220,15 @@
     "cardDuration": "Durée",
     "cardFiles": "Fichiers",
     "noJobs": "Aucune tâche trouvée",
-    "noJobsHint": "Créez votre première tâche en utilisant le bouton ci-dessus."
+    "noJobsHint": "Créez votre première tâche en utilisant le bouton ci-dessus.",
+    "sort": "Trier",
+    "cardPreview": "Aperçu (qu’est-ce qui serait synchronisé ?)"
   },
   "jobEditor": {
-    "legacyAdapterWarning": "Cette tâche utilise un adaptateur (FTP/SFTP) qui n'est pas actuellement connecté au moteur de synchronisation. L'enregistrement échouera. Changez la source et la destination en « Local » ou supprimez la tâche.",
-    "title": "Créer une tâche",
-    "titleEdit": "Modifier la tâche",
-    "step": "Étape {{current}} sur {{total}}",
-    "next": "Suivant",
-    "back": "Retour",
-    "save": "Enregistrer",
-    "cancel": "Annuler",
-    "step1": {
-      "title": "Type de tâche",
-      "description": "Choisissez le type de tâche.",
-      "jobName": "Nom de la tâche",
-      "jobNamePlaceholder": "ex. Sauvegarde quotidienne",
-      "jobDescription": "Description (facultatif)",
-      "jobDescriptionPlaceholder": "Brève description de la tâche",
-      "backup": "Sauvegarde",
-      "backupDesc": "Copie les fichiers nouveaux et modifiés de la source vers la destination.",
-      "syncOne": "Synchronisation unidirectionnelle",
-      "syncOneDesc": "Reflète la source vers la destination. Les suppressions sont propagées.",
-      "syncTwo": "Bidirectionnelle",
-      "syncTwoDesc": "Synchronise les deux côtés. Les conflits sont résolus par règle."
-    },
     "step2": {
-      "title": "Source et destination",
-      "description": "Choisissez les chemins source et destination.",
       "source": "Source",
-      "destination": "Destination",
-      "local": "Dossier local",
-      "ftp": "Serveur FTP",
-      "sftp": "Serveur SFTP",
-      "browse": "Parcourir…",
-      "path": "Chemin",
-      "host": "Hôte",
-      "port": "Port",
-      "username": "Nom d’utilisateur",
-      "password": "Mot de passe",
-      "secure": "Utiliser TLS",
-      "privateKey": "Clé privée"
-    },
-    "step3": {
-      "title": "Déclencheur",
-      "description": "Définissez quand la tâche doit s’exécuter.",
-      "schedule": "Planification",
-      "fileWatcher": "Surveiller les modifications de fichiers",
-      "driveConnect": "Lecteur connecté",
-      "systemStart": "Démarrage du système",
-      "manual": "Manuel uniquement",
-      "cronExpression": "Expression cron",
-      "cronHelp": "ex. 0 2 * * * (chaque jour à 02h00)",
-      "debounce": "Temps de temporisation (ms)",
-      "debounceHelp": "Attendre qu’aucune autre modification ne se produise"
-    },
-    "step4": {
-      "title": "Filtres et options",
-      "description": "Affinez les paramètres de la tâche.",
-      "includePatterns": "Motifs d’inclusion",
-      "includePatternsPlaceholder": "ex. *.docx, *.pdf",
-      "excludePatterns": "Motifs d’exclusion",
-      "excludePatternsPlaceholder": "ex. node_modules, .git",
-      "includeHidden": "Inclure les fichiers cachés",
-      "minSize": "Taille minimale (octets)",
-      "maxSize": "Taille maximale (octets)",
-      "conflictStrategy": "Stratégie de conflit",
-      "newerWins": "Le fichier le plus récent gagne",
-      "sourceWins": "La source gagne",
-      "manualResolve": "Résoudre manuellement",
-      "retryCount": "Nombre de tentatives",
-      "retryDelay": "Délai entre tentatives (ms)",
-      "versionBackup": "Activer le versionnage",
-      "deleteOrphans": "Supprimer les fichiers orphelins"
-    },
-    "step5": {
-      "title": "Récapitulatif",
-      "description": "Vérifiez les paramètres avant l’enregistrement.",
-      "jobName": "Nom",
-      "jobType": "Type",
-      "source": "Source",
-      "destination": "Destination",
-      "triggers": "Déclencheurs",
-      "filters": "Filtres",
-      "options": "Options",
-      "confirmSave": "Enregistrer la tâche"
-    },
-    "validation": {
-      "nameRequired": "Un nom de tâche est requis.",
-      "typeRequired": "Veuillez sélectionner un type de tâche.",
-      "sourceRequired": "Veuillez sélectionner une source.",
-      "destinationRequired": "Veuillez sélectionner une destination.",
-      "triggerRequired": "Au moins un déclencheur est requis.",
-      "invalidCron": "Expression cron invalide."
-    },
-    "saveFailed": "L'enregistrement a échoué — la tâche n'a PAS été créée. Vérifiez les saisies et réessayez."
+      "destination": "Destination"
+    }
   },
   "logs": {
     "title": "Historique",
@@ -377,8 +303,6 @@
     "restartServiceHint": "Relance toute l'application. C'est le moyen le plus simple de rétablir un service de sauvegarde bloqué.",
     "autostart": "Exécuter au démarrage du système",
     "autostartHint": "Démarrer automatiquement SyncVault au démarrage de Windows",
-    "enableToast": "Notifications de bureau",
-    "enableToastHint": "Afficher des notifications de bureau lorsque les tâches sont terminées",
     "enableEmail": "Notifications par e-mail",
     "enableEmailHint": "Envoyer des rapports par e-mail après chaque exécution",
     "smtpConfig": "Configuration SMTP",
@@ -421,7 +345,8 @@
       "restored": "Restauré. L'application va se recharger.",
       "restoreError": "Échec de la restauration",
       "restoreConfirm": "Remplacer la configuration actuelle par cette sauvegarde ? La base actuelle est renommée par sécurité.",
-      "keyringNote": "Remarque : les secrets stockés dans le trousseau du système (p. ex. clés API IA) ne font PAS partie de cette sauvegarde."
+      "keyringNote": "Remarque : les secrets stockés dans le trousseau du système (p. ex. clés API IA) ne font PAS partie de cette sauvegarde.",
+      "restoreBlockedRunning": "La restauration est bloquée tant que des tâches sont en cours."
     },
     "paths": {
       "tab": "Dossiers et accès",
@@ -439,7 +364,19 @@
       "errorDenied": "« {{path}} » est un dossier système et ne peut pas être autorisé.",
       "errorSave": "Le dossier n’a pas pu être autorisé. Rien n’a été modifié.",
       "errorLoad": "Impossible de charger les dossiers autorisés."
-    }
+    },
+    "loadError": "Impossible de charger les paramètres. L’enregistrement est bloqué pour ne rien écraser.",
+    "emailLoadError": "Impossible de charger les paramètres e-mail.",
+    "emailIncomplete": "Pour les notifications e-mail, renseignez serveur, port, utilisateur, mot de passe et destinataire.",
+    "emailSaveError": "Impossible d’enregistrer les paramètres e-mail.",
+    "smtpPasswordRequired": "Saisissez à nouveau le mot de passe SMTP pour changer de serveur, de port ou de compte.",
+    "smtpPasswordStored": "Un mot de passe est enregistré. Laissez vide pour le conserver.",
+    "smtpPasswordStoredPlaceholder": "•••••• (enregistré)",
+    "testEmailSending": "Envoi…",
+    "testEmailSent": "E-mail de test envoyé. Vérifiez la boîte de réception.",
+    "testEmailFailed": "Échec de l’e-mail de test : {{error}}",
+    "restartWhileRunning": "Des synchronisations sont en cours. Un redémarrage les arrête (les tâches d’arrêt s’exécutent quand même). Redémarrer quand même ?",
+    "testEmailRateLimited": "Trop d’e-mails de test en peu de temps. Patientez une minute et réessayez."
   },
   "compareView": {
     "title": "Vue de comparaison",
@@ -576,7 +513,8 @@
     "tab": {
       "moves": "Déplacements",
       "duplicates": "Doublons",
-      "noExif": "Sans date EXIF"
+      "noExif": "Sans date EXIF",
+      "failed": "Illisibles"
     },
     "from": "Source",
     "to": "Destination",
@@ -589,7 +527,9 @@
     "execute": "Organiser {{count}} fichier(s)",
     "executing": "Organisation…",
     "overwriteExisting": "Écraser les fichiers de destination existants",
-    "executeResult": "{{copied}} copié(s), {{skipped}} ignoré(s), {{failed}} échoué(s) sur {{total}}"
+    "executeResult": "{{copied}} copié(s), {{skipped}} ignoré(s), {{failed}} échoué(s) sur {{total}}",
+    "failedReason": "Raison",
+    "failedNotice": "{{count}} photo(s) n’ont pas pu être lues (p. ex. verrouillées ou sans autorisation) et ne seront pas classées."
   },
   "update": {
     "title": "Mises à jour",
@@ -627,7 +567,9 @@
     "errorNetwork": "Le serveur de mise à jour est injoignable. Vérifiez votre connexion Internet et réessayez.",
     "errorNotFound": "Aucun fichier correspondant trouvé sur le serveur de mise à jour. Veuillez télécharger la nouvelle version manuellement.",
     "manualDownload": "Télécharger manuellement depuis le site web",
-    "manualDownloadHint": "Un problème avec la mise à jour automatique ?"
+    "manualDownloadHint": "Un problème avec la mise à jour automatique ?",
+    "availableBadge": "Mise à jour {{version}} disponible",
+    "backupFailedNotice": "La sauvegarde de la configuration avant la mise à jour a échoué : {{message}}. La mise à jour continue quand même — créez une sauvegarde manuellement dans Paramètres › Sauvegarde."
   },
   "pipeline": {
     "toolbar": "Barre d’outils du pipeline",
@@ -779,7 +721,9 @@
       "noDestination": "Le pipeline nécessite au moins une destination ou un nœud d’action terminal.",
       "unconfigured": "Certains nœuds ne sont pas configurés.",
       "disconnected": "Certains nœuds ne sont pas connectés.",
-      "isolatedGraph": "Certains nœuds forment des sous-graphes isolés qui ne sont accessibles depuis aucune source."
+      "isolatedGraph": "Certains nœuds forment des sous-graphes isolés qui ne sont accessibles depuis aucune source.",
+      "panelLabel": "Erreurs dans le pipeline",
+      "focusNode": "Afficher le nœud"
     },
     "errorNoName": "Veuillez saisir un nom de tâche.",
     "errorInvalid": "Le pipeline contient des erreurs. Veuillez les corriger d’abord.",
@@ -791,7 +735,15 @@
     "redo": "Rétablir",
     "node": {
       "endBadge": "Fin"
-    }
+    },
+    "edge": {
+      "delete": "Supprimer la connexion",
+      "onSuccess": "En cas de succès",
+      "onFailure": "En cas d'échec",
+      "trigger": "Déclencheur : {{type}}"
+    },
+    "loadError": "Impossible de charger la tâche. Rien n'a été modifié.",
+    "errorConvertPartial": "La nouvelle sauvegarde a été enregistrée, mais l'ancienne tâche n'a pas pu être supprimée. Enregistrer à nouveau supprime uniquement l'ancienne tâche."
   },
   "common": {
     "loading": "Chargement…",
@@ -820,7 +772,9 @@
     "minimize": "Réduire",
     "maximize": "Agrandir",
     "pageContent": "Contenu de la page",
-    "apply": "Appliquer"
+    "apply": "Appliquer",
+    "serviceUnreachable": "Service injoignable",
+    "sections": "Sections"
   },
   "trigger": {
     "title": "Déclencheurs",
@@ -834,7 +788,6 @@
     "file-watcher": "Surveillance de fichiers",
     "file-added": "Fichier ajouté",
     "file-deleted": "Fichier supprimé",
-    "drive-connect": "Lecteur connecté",
     "system-start": "Démarrage du système"
   },
   "schedule": {
@@ -905,6 +858,90 @@
       "photoSync": "Synchronisation photo",
       "aiAssistant": "Assistant IA de tâches",
       "keyboard": "Raccourcis clavier"
+    },
+    "body": {
+      "intro": {
+        "p1": "SyncVault sauvegarde et synchronise vos fichiers sous Windows. Un service en arrière-plan fait le travail ; cette fenêtre sert à le configurer et à le surveiller.",
+        "p2": "Une tâche définit quels dossiers sont copiés, où et quand. Une « Sauvegarde » regroupe un ou plusieurs dossiers dans une archive et peut ne conserver que les versions les plus récentes."
+      },
+      "dashboard": {
+        "p1": "Le tableau de bord montre d’un coup d’œil : les tâches actives, la dernière exécution, les erreurs du jour, les tâches en cours avec leur progression et l’activité récente.",
+        "p2": "Le bouton « Démarrer » à côté d’une tâche la lance immédiatement, sans passer par la page Tâches.",
+        "alt": "Tableau de bord avec statistiques et activité récente",
+        "caption": "Tableau de bord — vue d’ensemble des tâches et de l’activité"
+      },
+      "jobs": {
+        "p1": "La page Tâches affiche chaque tâche sous forme de carte. Vous pouvez rechercher, filtrer (actives/désactivées) et trier. Un clic sur le nom affiche les détails et le journal en direct.",
+        "p2": "Actions par tâche : Démarrer, Arrêter/Mettre en pause pendant l’exécution, Aperçu (montre à l’avance ce qu’une exécution copierait ou supprimerait), Modifier et Supprimer.",
+        "alt": "Page Tâches avec cartes et indicateurs d’état",
+        "caption": "Tâches — gérer et démarrer"
+      },
+      "createJob": {
+        "intro": "Pour créer une nouvelle tâche :",
+        "s1": "Cliquez sur « Nouvelle tâche » dans la page Tâches.",
+        "s2": "Saisissez un nom et choisissez les dossiers à protéger.",
+        "s3": "Choisissez ce qui doit se passer (p. ex. Sauvegarde ou Synchronisation) et la destination.",
+        "s4": "Définissez quand la tâche s’exécute : lors de modifications, selon un planning ou seulement manuellement.",
+        "s5": "Enregistrez. Une note sous chaque champ de dossier indique tout de suite si SyncVault peut utiliser ce dossier.",
+        "figEmpty": {
+          "alt": "Éditeur avancé avec un canevas vide",
+          "caption": "Éditeur avancé — canevas vide"
+        },
+        "figNode": {
+          "alt": "Éditeur avancé avec le panneau de réglages d’un nœud ouvert",
+          "caption": "Éditeur avancé — réglages d’un nœud"
+        },
+        "figSave": {
+          "alt": "Éditeur avancé avec une erreur de validation mise en évidence",
+          "caption": "Éditeur avancé — les erreurs sont signalées avant l’enregistrement"
+        }
+      },
+      "pipeline": {
+        "p1": "Pour les cas particuliers, il existe l’éditeur avancé : un canevas où vous reliez sources, actions (p. ex. filtrer, archiver, copier) et destinations sous forme de nœuds.",
+        "p2": "Avant l’enregistrement, il vérifie : au moins une source, au moins une destination, tous les nœuds reliés et entièrement configurés."
+      },
+      "logs": {
+        "p1": "L’historique liste chaque exécution avec son état, ses heures de début et de fin et le nombre de fichiers. Un clic sur une ligne affiche les détails, l’icône à droite le journal complet.",
+        "p2": "Vous pouvez filtrer par tâche, état et date et exporter la vue en CSV.",
+        "alt": "Historique avec exécutions et indicateurs d’état",
+        "caption": "Historique — chaque exécution consignée"
+      },
+      "settings": {
+        "intro": "Les paramètres sont regroupés en sections :",
+        "general": "Général — langue et apparence (clair, sombre ou selon le système).",
+        "service": "Service — état, redémarrage et démarrage avec Windows.",
+        "notifications": "Notifications — e-mail à la fin ou en cas d’échec (SMTP), avec e-mail de test.",
+        "paths": "Dossiers et accès — les dossiers que SyncVault peut utiliser.",
+        "ai": "Assistant IA — fournisseur et modèle.",
+        "backup": "Sauvegarde — sauvegarder et restaurer la configuration.",
+        "about": "À propos — version et licence.",
+        "alt": "Paramètres avec la section Général",
+        "caption": "Paramètres"
+      },
+      "photoSync": {
+        "p1": "La synchronisation photo lit la date de prise de vue (EXIF) et range les photos dans des dossiers par date, p. ex. selon le modèle {{pattern}}.",
+        "p2": "« Analyser » montre d’abord tous les déplacements prévus, les doublons et les photos sans date EXIF — rien n’est déplacé avant votre confirmation.",
+        "alt": "Synchronisation photo avec réglages d’analyse et aperçu",
+        "caption": "Synchronisation photo — classer les photos par date"
+      },
+      "ai": {
+        "p1": "L’assistant IA crée des tâches à partir d’une description en langage courant. Il fonctionne en local avec Ollama ou avec le fournisseur cloud de votre choix.",
+        "p2": "Configurez-le dans Paramètres › Assistant IA et ouvrez-le depuis la page Tâches. Exemple : « Sauvegarde mon dossier Documents vers D:\\Backup chaque nuit à 2 h ». La proposition est affichée avant tout enregistrement.",
+        "alt": "Assistant IA avec une conversation et une tâche proposée",
+        "caption": "Assistant IA — créer des tâches en langage courant"
+      },
+      "keyboard": {
+        "tableLabel": "Raccourcis clavier",
+        "colShortcut": "Raccourci",
+        "colAction": "Action",
+        "navigate": "Aller à la n-ième entrée de la barre latérale : 1 Tableau de bord, 2 Tâches, 3 Historique, 4 Synchronisation photo, 5 Restauration, 6 Paramètres, 7 Mises à jour, 8 Aide",
+        "escape": "Fermer une boîte de dialogue ou un panneau",
+        "undo": "Annuler la dernière modification (éditeur avancé)",
+        "redo": "Rétablir (éditeur avancé)",
+        "delete": "Supprimer le nœud sélectionné (éditeur avancé)",
+        "or": "ou",
+        "deleteKey": "Suppr"
+      }
     }
   },
   "ai": {
@@ -983,7 +1020,9 @@
     "customTesting": "Test en cours…",
     "customKeyValid": "Connexion réussie",
     "customKeyInvalid": "Échec de la connexion",
-    "customKeyStored": "Clé API enregistrée"
+    "customKeyStored": "Clé API enregistrée",
+    "pullStatusFailed": "Impossible d’interroger la progression du téléchargement. Réessayez plus tard.",
+    "keyRequiredAgain": "Le point de terminaison a changé — saisissez à nouveau la clé API. La clé enregistrée n’est jamais envoyée à une nouvelle adresse."
   },
   "wizard": {
     "title": "Nouveau workflow",
@@ -1026,7 +1065,8 @@
     "errors": "Erreurs",
     "skipped": "Ignorés",
     "success": "Réussie",
-    "failed": "Échouée"
+    "failed": "Échouée",
+    "partial": "Avec avertissements — tous les fichiers n’ont pas été sauvegardés"
   },
   "pipelineSidebar": {
     "title": "Blocs de construction",

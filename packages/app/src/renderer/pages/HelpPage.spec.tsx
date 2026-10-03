@@ -2,7 +2,6 @@
 // SyncVault — HelpPage unit tests
 // ---------------------------------------------------------------------------
 
-import React from 'react';
 import { render, screen } from '@testing-library/react';
 import { describe, it, expect, vi, beforeAll } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
@@ -134,7 +133,19 @@ describe('HelpPage', () => {
 
   it('renders keyboard shortcuts table', () => {
     renderHelp();
-    const table = screen.getByRole('table', { name: /keyboard shortcuts/i });
+    const table = screen.getByRole('table', { name: /Tastenkürzel/i });
     expect(table).toBeInTheDocument();
+  });
+
+  // APP-29: the body was hard-coded English and documented shortcuts that do
+  // not exist (Alt+1..4, "?", F1, Ctrl+S). The real ones: Ctrl+1..8 in
+  // sidebar order (4 = Photo sync).
+  it('is translated and documents the real navigation shortcuts', () => {
+    renderHelp();
+    const table = screen.getByRole('table', { name: /Tastenkürzel/i });
+    expect(table.textContent).toMatch(/Ctrl\s*\+\s*1\s*…\s*8/);
+    expect(table.textContent).toContain('4 Foto-Sync');
+    expect(table.textContent).not.toMatch(/Alt|F1/);
+    expect(screen.getByRole('article').textContent).not.toContain('SyncVault is a Windows');
   });
 });

@@ -337,39 +337,24 @@ export function buildJobPayload(f: SimpleJobForm): BuildResult {
     return { kind: 'job', payload };
   }
 
-  // ── Multiple sources → workflow: each source → copy → destination ──────────
-  const copyId = 'copy-1';
-  const destId = 'dest-1';
-  const steps: CreateWorkflowPayload['steps'] = [];
-  const edges: CreateWorkflowPayload['edges'] = [];
-  sources.forEach((path, i) => {
-    const id = `source-${i + 1}`;
-    steps.push(sourceStep(id, path));
-    edges.push({ id: `e-${id}-${copyId}`, from: id, to: copyId, condition: 'always' });
-  });
-  steps.push({
-    id: copyId,
-    type: 'copy',
-    config: {
-      conflictStrategy: options.conflictStrategy,
-      deleteOrphans: options.deleteOrphans,
-      filters,
-    },
-    retryCount: 3,
-    retryDelayMs: 5000,
-  });
-  steps.push({
-    id: destId,
-    type: 'destination',
-    config: { type: 'local', path: destPath },
-    retryCount: 0,
-    retryDelayMs: 5000,
-  });
-  edges.push({ id: `e-${copyId}-${destId}`, from: copyId, to: destId, condition: 'always' });
-  return {
-    kind: 'workflow',
-    payload: { name, description: '', steps, edges, triggers, enabled: true },
-  };
+  // ── Multiple sources with a sync mode: refused (CORE-7) ───────────────────
+  // This branch used to compile to source(s) → copy → destination with a
+  // `copy` config carrying conflictStrategy/deleteOrphans/filters and a
+  // `destination` config carrying `type`. Both schemas are `.strict()`, so
+  // every such workflow was rejected with a 400 on save — and the workflow
+  // `copy` step reads none of those options anyway, so even a "valid"
+  // spelling would have silently dropped the user's mirror/conflict/filter
+  // choices. Several folders are a Sicherung feature; `validateSimpleForm`
+  // reports this to the user before a save can get here.
+  throw new Error('Multiple source folders are only supported for a Sicherung (mode "backup")');
+}
+
+/** Validation key for "several folders, but not a Sicherung" (CORE-7). */
+export const MULTI_SOURCE_BACKUP_ONLY = 'simpleJob.error.multiSourceBackupOnly';
+
+/** True when the form has several (non-blank) source folders but a sync mode. */
+export function hasMultiSourceSync(f: SimpleJobForm): boolean {
+  return f.mode !== 'backup' && cleanSourcesOf(f).length > 1;
 }
 
 export function validateSimpleForm(f: SimpleJobForm): Partial<Record<keyof SimpleJobForm, string>> {
@@ -377,6 +362,10 @@ export function validateSimpleForm(f: SimpleJobForm): Partial<Record<keyof Simpl
   if (!f.name.trim()) e.name = 'simpleJob.error.name';
   const sources = cleanSourcesOf(f);
   if (sources.length === 0) e.sources = 'simpleJob.error.sources';
+  else if (sources.length > 1 && f.mode !== 'backup') {
+    // CORE-7: see the refusal at the end of `buildJobPayload`.
+    e.sources = MULTI_SOURCE_BACKUP_ONLY;
+  }
   if (!f.destination.trim()) {
     e.destination = 'simpleJob.error.destination';
   } else if (sources.some((s) => isSameFolder(s, f.destination.trim()))) {

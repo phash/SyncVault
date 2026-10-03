@@ -11,7 +11,7 @@
 // The node-based pipeline editor remains available as an "advanced" mode.
 // ---------------------------------------------------------------------------
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ConflictStrategy } from '@syncvault/core';
 import type { Job, Workflow } from '@syncvault/core';
@@ -23,7 +23,9 @@ import { BackupHistoryList, type BackupHistoryApi } from '../components/BackupHi
 import {
   applyTemplate,
   buildJobPayload,
+  hasMultiSourceSync,
   jobToSimpleForm,
+  MULTI_SOURCE_BACKUP_ONLY,
   previewBackupPath,
   validateSimpleForm,
   workflowToSimpleForm,
@@ -134,6 +136,16 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   // the same effect can't clobber a template already loaded from storage
   // before the user has touched anything.
   const [templateTouched, setTemplateTouched] = useState(isEditing);
+  // APP-10: the entity created by a cross-kind save (job ↔ Sicherung). Set
+  // as soon as the create succeeded, BEFORE the old entity is deleted, so a
+  // failed delete followed by "Save" again repeats only the delete instead
+  // of creating a second copy.
+  const createdRef = useRef<{ kind: 'job' | 'workflow'; id: string } | null>(null);
+  /**
+   * Kind of the entity a cross-kind save CREATED, set while the old entity
+   * could not be deleted yet (partial success); `null` otherwise.
+   */
+  const [partialSave, setPartialSave] = useState<'job' | 'workflow' | null>(null);
 
   // -- Load existing job/workflow for editing --------------------------------
   // A Sicherung is always saved as a Workflow (buildJobPayload's mode==='backup'
@@ -237,7 +249,36 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   }, []);
 
   // -- Save -----------------------------------------------------------------
+  /**
+   * Delete the entity this page was opened for, after the replacement was
+   * created. A failure is a PARTIAL success — the new entity exists — so it
+   * is reported as such, never as "save failed" (which would invite a retry
+   * that creates a duplicate).
+   */
+  const deleteOriginal = useCallback(async (): Promise<boolean> => {
+    try {
+      if (jobId) await api.deleteJob(jobId);
+      else if (workflowId) await api.deleteWorkflow(workflowId);
+      setPartialSave(null);
+      return true;
+    } catch {
+      setPartialSave(createdRef.current?.kind ?? null);
+      return false;
+    }
+  }, [api, jobId, workflowId]);
+
   const handleSave = useCallback(async () => {
+    // APP-10: the replacement already exists — only the old entity is left.
+    if (createdRef.current !== null) {
+      setIsSaving(true);
+      try {
+        if (await deleteOriginal()) navigate('jobs');
+      } finally {
+        setIsSaving(false);
+      }
+      return;
+    }
+
     const validation = validateSimpleForm(form);
     setErrors(validation);
     if (Object.keys(validation).length > 0) return;
@@ -266,15 +307,21 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
         if (jobId) {
           await api.updateJob(jobId, result.payload);
         } else {
-          await api.createJob(result.payload);
-          if (workflowId) await api.deleteWorkflow(workflowId);
+          const created = await api.createJob(result.payload);
+          if (workflowId) {
+            createdRef.current = { kind: 'job', id: created.id };
+            if (!(await deleteOriginal())) return;
+          }
         }
       } else {
         if (workflowId) {
           await api.updateWorkflow(workflowId, result.payload);
         } else {
-          await api.createWorkflow(result.payload);
-          if (jobId) await api.deleteJob(jobId);
+          const created = await api.createWorkflow(result.payload);
+          if (jobId) {
+            createdRef.current = { kind: 'workflow', id: created.id };
+            if (!(await deleteOriginal())) return;
+          }
         }
       }
       navigate('jobs');
@@ -283,7 +330,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     } finally {
       setIsSaving(false);
     }
-  }, [form, jobId, workflowId, isEditing, loadedOk, api, navigate]);
+  }, [form, jobId, workflowId, isEditing, loadedOk, api, navigate, deleteOriginal]);
 
   const handleCancel = useCallback(() => navigate('jobs'), [navigate]);
 
@@ -318,6 +365,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
 
   const title = isEditing ? t('simpleJob.titleEdit') : t('simpleJob.titleNew');
   const isBackup = form.mode === 'backup';
+  const multiSourceSync = hasMultiSourceSync(form);
   const currentFormatValue = formatSelectValue(form);
   // See formatSelectValue's doc comment: true only for a packed format none
   // of the four current choices can represent.
@@ -504,15 +552,24 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
               </li>
             ))}
           </ul>
-          <button
-            type="button"
-            className="sv-btn sv-btn--ghost sv-simple-job__add"
-            data-testid="simple-add-source"
-            onClick={addSource}
-          >
-            + {t('simpleJob.addFolder')}
-          </button>
-          {errors.sources && (
+          {/* CORE-7: several folders are a Sicherung feature. A sync job has
+              exactly one source; the button only appears where it works. */}
+          {isBackup && (
+            <button
+              type="button"
+              className="sv-btn sv-btn--ghost sv-simple-job__add"
+              data-testid="simple-add-source"
+              onClick={addSource}
+            >
+              + {t('simpleJob.addFolder')}
+            </button>
+          )}
+          {multiSourceSync && (
+            <p className="sv-error-text" role="alert" data-testid="simple-multi-source-hint">
+              <span aria-hidden="true">⚠</span> {t(MULTI_SOURCE_BACKUP_ONLY)}
+            </p>
+          )}
+          {errors.sources && !(multiSourceSync && errors.sources === MULTI_SOURCE_BACKUP_ONLY) && (
             <p className="sv-error-text" role="alert">
               {t(errors.sources)}
             </p>
@@ -623,9 +680,10 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                     </option>
                   ))}
                 </select>
-                {/* Always visible, not only once it fails: the ZIP writer
-                    assembles the whole archive in memory, so the limit is a
-                    property of the choice the user is making right now. */}
+                {/* Always visible, not only once it fails: the classic ZIP
+                    format caps every file and the archive at 4 GB and the
+                    entry count at 65,535 — a property of the choice the user
+                    is making right now. */}
                 <p id="backup-format-zip-hint" className="sv-simple-job__hint">
                   {t('simpleJob.formatZipLimitHint')}
                 </p>
@@ -885,6 +943,16 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
               {t(saveError)}
             </span>
           )}
+          {partialSave !== null && (
+            <span className="sv-error-text" role="alert" data-testid="simple-partial-save">
+              <span aria-hidden="true">⚠</span>{' '}
+              {t(
+                partialSave === 'workflow'
+                  ? 'simpleJob.partialSaveOldJob'
+                  : 'simpleJob.partialSaveOldWorkflow',
+              )}
+            </span>
+          )}
           <button
             type="button"
             className="sv-btn sv-btn--primary"
@@ -894,7 +962,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
             aria-busy={isSaving}
           >
             {isSaving ? <span className="sv-spinner" aria-hidden="true" /> : null}
-            {t('simpleJob.save')}
+            {partialSave !== null ? t('simpleJob.retryDeleteOld') : t('simpleJob.save')}
           </button>
         </div>
       </div>
