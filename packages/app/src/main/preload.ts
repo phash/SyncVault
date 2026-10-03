@@ -58,6 +58,11 @@ contextBridge.exposeInMainWorld('syncvault', {
     /** Ask an administrator (UAC) to pair this user with the Windows Service. */
     pair: (): Promise<{ state: string; error?: 'cancelled' | 'failed' }> =>
       ipcRenderer.invoke('service:pair'),
+    /** SEC-6: let the service account reach these folders (UAC). */
+    grant: (
+      folders: string[],
+    ): Promise<{ ok: boolean; error?: 'invalid' | 'cancelled' | 'failed' }> =>
+      ipcRenderer.invoke('service:grant', folders),
     waitReady: (): Promise<{ success: boolean; error?: string }> =>
       ipcRenderer.invoke('service:waitReady'),
     /**

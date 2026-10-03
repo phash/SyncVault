@@ -117,7 +117,11 @@
       "grant": "Autorizar carpeta",
       "granting": "Autorizando…",
       "denied": "Esta carpeta está protegida por el sistema y no se puede usar.",
-      "grantError": "No se pudo autorizar la carpeta."
+      "grantError": "No se pudo autorizar la carpeta.",
+      "serviceNoAccess": "El servicio SyncVault no puede acceder a esta carpeta. Sin acceso, sus copias de seguridad fallarán.",
+      "serviceGrant": "Dar acceso al servicio",
+      "serviceGrantCancelled": "Se canceló la autorización. El servicio sigue sin poder acceder a esta carpeta.",
+      "noPermission": "SyncVault no tiene permiso para esta carpeta. Comprueba los permisos de la carpeta."
     },
     "partialSaveOldJob": "La nueva copia de seguridad se guardó, pero no se pudo eliminar la tarea antigua. «Eliminar entrada antigua» lo vuelve a intentar sin crear nada por duplicado.",
     "partialSaveOldWorkflow": "La nueva tarea se guardó, pero no se pudo eliminar la copia de seguridad antigua. «Eliminar entrada antigua» lo vuelve a intentar sin crear nada por duplicado.",

@@ -23,6 +23,10 @@ export interface SyncVaultAPI {
     getLink: () => Promise<'embedded' | 'paired' | 'needs-pairing' | 'foreign' | 'unreachable'>;
     /** Ask an administrator (UAC) to pair this user with the Windows Service. */
     pair: () => Promise<{ state: string; error?: 'cancelled' | 'failed' }>;
+    /** SEC-6: let the service account reach these folders (UAC). */
+    grant: (
+      folders: string[],
+    ) => Promise<{ ok: boolean; error?: 'invalid' | 'cancelled' | 'failed' }>;
     waitReady: () => Promise<{ success: boolean; error?: string }>;
     restart: () => Promise<void>;
   };

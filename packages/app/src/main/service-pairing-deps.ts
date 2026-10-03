@@ -86,24 +86,35 @@ export async function createPairingDeps(): Promise<PairingDeps> {
       await unlink(service.pairingFilePath(sid)).catch(() => undefined);
     },
 
-    // `Start-Process -Verb RunAs` shows the UAC prompt (consent, or an
-    // administrator's credentials for a standard user). -Wait + -PassThru
-    // carry the elevated process's exit code back; a declined prompt throws,
-    // which PowerShell turns into a non-zero exit.
-    runElevatedPair: async (sid) => {
-      const shim = path.join(path.dirname(process.execPath), 'syncvault.cmd');
-      const quote = (s: string): string => `'${s.replace(/'/g, "''")}'`;
-      const script =
-        `$p = Start-Process -FilePath ${quote(shim)} ` +
-        `-ArgumentList 'service','pair','--user-sid',${quote(sid)} ` +
-        `-Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode`;
-      const { code } = await run(system32('WindowsPowerShell\\v1.0\\powershell.exe'), [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        script,
-      ]);
-      return code;
-    },
+    runElevatedPair: (sid) => runElevatedCli(['service', 'pair', '--user-sid', sid]),
   };
+}
+
+/**
+ * Run `syncvault <args>` elevated: `Start-Process -Verb RunAs` shows the UAC
+ * prompt (consent, or an administrator's credentials for a standard user).
+ * -Wait + -PassThru carry the elevated process's exit code back; a declined
+ * prompt throws, which PowerShell turns into a non-zero exit.
+ *
+ * Start-Process joins -ArgumentList with plain spaces, so every argument is
+ * wrapped in double quotes here (a Windows path cannot contain one) — a
+ * folder like `C:\Meine Fotos` must arrive as ONE argument.
+ */
+export async function runElevatedCli(args: readonly string[]): Promise<number> {
+  for (const arg of args) {
+    if (arg.includes('"')) throw new Error('argument contains a double quote');
+  }
+  const shim = path.join(path.dirname(process.execPath), 'syncvault.cmd');
+  const quote = (s: string): string => `'${s.replace(/'/g, "''")}'`;
+  const argumentLine = args.map((a) => `"${a}"`).join(' ');
+  const script =
+    `$p = Start-Process -FilePath ${quote(shim)} -ArgumentList ${quote(argumentLine)} ` +
+    `-Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode`;
+  const { code } = await run(system32('WindowsPowerShell\\v1.0\\powershell.exe'), [
+    '-NoProfile',
+    '-NonInteractive',
+    '-Command',
+    script,
+  ]);
+  return code;
 }

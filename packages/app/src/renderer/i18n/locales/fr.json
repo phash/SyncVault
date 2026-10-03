@@ -117,7 +117,11 @@
       "grant": "Autoriser le dossier",
       "granting": "Autorisation…",
       "denied": "Ce dossier est protégé par le système et ne peut pas être utilisé.",
-      "grantError": "Le dossier n’a pas pu être autorisé."
+      "grantError": "Le dossier n’a pas pu être autorisé.",
+      "serviceNoAccess": "Le service SyncVault ne peut pas accéder à ce dossier. Sans accès, ses sauvegardes échoueront.",
+      "serviceGrant": "Donner l'accès au service",
+      "serviceGrantCancelled": "L'autorisation a été annulée. Le service ne peut toujours pas accéder à ce dossier.",
+      "noPermission": "SyncVault n'a pas l'autorisation d'accéder à ce dossier. Vérifiez les autorisations du dossier."
     },
     "partialSaveOldJob": "La nouvelle sauvegarde a été enregistrée, mais l'ancienne tâche n'a pas pu être supprimée. « Supprimer l'ancienne entrée » réessaie sans rien créer en double.",
     "partialSaveOldWorkflow": "La nouvelle tâche a été enregistrée, mais l'ancienne sauvegarde n'a pas pu être supprimée. « Supprimer l'ancienne entrée » réessaie sans rien créer en double.",

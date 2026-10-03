@@ -117,7 +117,11 @@
       "grant": "Autorizza cartella",
       "granting": "Autorizzazione…",
       "denied": "Questa cartella è protetta dal sistema e non può essere usata.",
-      "grantError": "Non è stato possibile autorizzare la cartella."
+      "grantError": "Non è stato possibile autorizzare la cartella.",
+      "serviceNoAccess": "Il servizio SyncVault non può accedere a questa cartella. Senza accesso, i backup non riusciranno.",
+      "serviceGrant": "Concedi l'accesso al servizio",
+      "serviceGrantCancelled": "L'autorizzazione è stata annullata. Il servizio continua a non poter accedere alla cartella.",
+      "noPermission": "SyncVault non ha l'autorizzazione per questa cartella. Controlla i permessi della cartella."
     },
     "partialSaveOldJob": "Il nuovo backup è stato salvato, ma non è stato possibile rimuovere il vecchio job. «Rimuovi la vecchia voce» riprova senza creare duplicati.",
     "partialSaveOldWorkflow": "Il nuovo job è stato salvato, ma non è stato possibile rimuovere il vecchio backup. «Rimuovi la vecchia voce» riprova senza creare duplicati.",

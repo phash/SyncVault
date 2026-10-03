@@ -178,8 +178,8 @@ describe('registerIpcHandlers', () => {
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
     registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore';
-    // SVC-6 added 'service:link' + 'service:pair' — update count when channels change.
-    expect(ipcMain.handle).toHaveBeenCalledTimes(22);
+    // SVC-6 added service:link + service:pair, SEC-6 service:grant — update count when channels change.
+    expect(ipcMain.handle).toHaveBeenCalledTimes(23);
   });
 
   // SVC-6: the renderer asks how it is connected and can request pairing.
@@ -602,7 +602,7 @@ describe('removeIpcHandlers', () => {
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore' — update count when channels change.
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(22);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(23);
   });
 
   it('removes each expected channel', async () => {

@@ -117,7 +117,11 @@
       "grant": "Ordner freigeben",
       "granting": "Wird freigegeben …",
       "denied": "Dieser Ordner ist vom System geschützt und kann nicht verwendet werden.",
-      "grantError": "Der Ordner konnte nicht freigegeben werden."
+      "grantError": "Der Ordner konnte nicht freigegeben werden.",
+      "serviceNoAccess": "Der SyncVault-Dienst hat keinen Zugriff auf diesen Ordner. Ohne Freigabe schlagen Sicherungen hier fehl.",
+      "serviceGrant": "Dem Dienst Zugriff geben",
+      "serviceGrantCancelled": "Die Freigabe wurde abgebrochen. Der Dienst hat weiterhin keinen Zugriff auf diesen Ordner.",
+      "noPermission": "SyncVault hat keine Berechtigung für diesen Ordner. Prüfe die Ordnerrechte."
     },
     "partialSaveOldJob": "Die neue Sicherung wurde gespeichert, aber der alte Job konnte nicht entfernt werden. „Alten Eintrag entfernen“ versucht es erneut, ohne etwas doppelt anzulegen.",
     "partialSaveOldWorkflow": "Der neue Job wurde gespeichert, aber die alte Sicherung konnte nicht entfernt werden. „Alten Eintrag entfernen“ versucht es erneut, ohne etwas doppelt anzulegen.",

@@ -117,7 +117,11 @@
       "grant": "Grant access",
       "granting": "Granting…",
       "denied": "This folder is protected by the system and cannot be used.",
-      "grantError": "Access could not be granted."
+      "grantError": "Access could not be granted.",
+      "serviceNoAccess": "The SyncVault service cannot access this folder. Without access, backups of it will fail.",
+      "serviceGrant": "Give the service access",
+      "serviceGrantCancelled": "The approval was cancelled. The service still cannot access this folder.",
+      "noPermission": "SyncVault has no permission for this folder. Check the folder's permissions."
     },
     "partialSaveOldJob": "The new backup was saved, but the old job could not be removed. “Remove old entry” tries again without creating anything twice.",
     "partialSaveOldWorkflow": "The new job was saved, but the old backup could not be removed. “Remove old entry” tries again without creating anything twice.",

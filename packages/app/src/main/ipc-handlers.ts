@@ -15,7 +15,7 @@ import {
   setServiceLinkState,
 } from './auth-state.js';
 import { pairWithService, PairingFailedError } from './service-pairing.js';
-import { createPairingDeps } from './service-pairing-deps.js';
+import { createPairingDeps, runElevatedCli } from './service-pairing-deps.js';
 import { waitForService } from './service-state.js';
 import {
   getUpdateStatus,
@@ -53,6 +53,7 @@ const CHANNELS = [
   'service:authToken',
   'service:link',
   'service:pair',
+  'service:grant',
   'service:waitReady',
   'service:restart',
   'app:version',
@@ -168,6 +169,24 @@ export function registerIpcHandlers(
         state: getServiceLinkState(),
         error: err instanceof PairingFailedError ? 'cancelled' : 'failed',
       };
+    }
+  });
+
+  // SEC-6: let the service account reach a folder the user picked (UAC).
+  ipcMainHandle('service:grant', async (_event, folders: unknown) => {
+    if (
+      !Array.isArray(folders) ||
+      folders.length === 0 ||
+      folders.length > 32 ||
+      !folders.every((f) => typeof f === 'string' && /^[A-Za-z]:[\\/]/.test(f))
+    ) {
+      return { ok: false, error: 'invalid' };
+    }
+    try {
+      const code = await runElevatedCli(['service', 'grant', ...(folders as string[])]);
+      return code === 0 ? { ok: true } : { ok: false, error: 'cancelled' };
+    } catch {
+      return { ok: false, error: 'failed' };
     }
   });
 

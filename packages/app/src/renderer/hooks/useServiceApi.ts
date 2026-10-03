@@ -44,6 +44,12 @@ export type UpdateJobPayload = Partial<CreateJobPayload>;
  */
 export type PathCheckStatus = 'allowed' | 'not-allowed' | 'denied' | 'unknown';
 
+/**
+ * Whether the SERVICE process can read and write a folder (SEC-6). In service
+ * mode it runs as NT SERVICE\syncvault.exe and reaches only granted folders.
+ */
+export type PathAccess = 'ok' | 'no-access' | 'missing' | 'unknown';
+
 /** A job or workflow referencing a local path inside a given allowed root. */
 export interface AllowedRootEntity {
   id: string;
@@ -241,6 +247,8 @@ export interface ServiceApi {
   saveAllowedRoots: (roots: string[]) => Promise<void>;
   /** Classify one folder against the policy. Never throws; see PathCheckStatus. */
   checkPathAllowed: (path: string) => Promise<PathCheckStatus>;
+  /** Whether the service itself can reach the folder. Never throws. */
+  checkPathAccess: (path: string) => Promise<PathAccess>;
   /** Per allowed root, the jobs and workflows that reference a path inside it. */
   fetchAllowedRootsUsage: () => Promise<AllowedRootUsage[]>;
   /** Fetch the compare/diff plan for a job. */
@@ -521,6 +529,20 @@ export function useServiceApi(): ServiceApi {
       method: 'PUT',
       body: JSON.stringify({ roots }),
     });
+  }, []);
+
+  const checkPathAccess = useCallback(async (p: string): Promise<PathAccess> => {
+    try {
+      const data = await request<{ access?: unknown }>('/api/settings/allowed-roots/check', {
+        method: 'POST',
+        body: JSON.stringify({ path: p }),
+      });
+      return data?.access === 'ok' || data?.access === 'no-access' || data?.access === 'missing'
+        ? data.access
+        : 'unknown';
+    } catch {
+      return 'unknown';
+    }
   }, []);
 
   const checkPathAllowed = useCallback(async (p: string): Promise<PathCheckStatus> => {
@@ -856,6 +878,7 @@ export function useServiceApi(): ServiceApi {
       fetchAllowedRoots,
       saveAllowedRoots,
       checkPathAllowed,
+      checkPathAccess,
       fetchAllowedRootsUsage,
       fetchComparePlan,
       fetchUndoItems,
@@ -905,6 +928,7 @@ export function useServiceApi(): ServiceApi {
       fetchAllowedRoots,
       saveAllowedRoots,
       checkPathAllowed,
+      checkPathAccess,
       fetchAllowedRootsUsage,
       fetchComparePlan,
       fetchUndoItems,

@@ -248,3 +248,81 @@ describe('FolderAccessNotice', () => {
     }
   });
 });
+
+// SEC-6: in service mode the service runs as NT SERVICE\syncvault.exe and
+// reaches only folders it was granted. The policy can say `allowed` while
+// the service itself cannot read the folder — say so before the job runs.
+describe('FolderAccessNotice — what the service itself can reach', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  /** A check endpoint whose `access` flips to `ok` once access was granted. */
+  function accessFetch(): { fetch: ReturnType<typeof vi.fn>; grant: () => void } {
+    let granted = false;
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/allowed-roots/check')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              data: { status: 'allowed', access: granted ? 'ok' : 'no-access' },
+            }),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ data: [] }) });
+    });
+    return { fetch: fetchMock, grant: () => (granted = true) };
+  }
+
+  it('offers to grant the service access, and re-checks after the UAC grant', async () => {
+    const backend = accessFetch();
+    vi.stubGlobal('fetch', backend.fetch);
+    const grant = vi.fn(async () => {
+      backend.grant();
+      return { ok: true };
+    });
+    vi.stubGlobal('syncvault', {
+      service: { getAuthToken: async () => 't', getLink: async () => 'paired', grant },
+    });
+
+    render(<FolderAccessNotice path={DOCS} />, { wrapper: Wrapper });
+
+    const button = await screen.findByTestId('folder-access-service-grant');
+    expect(screen.getByRole('alert')).toHaveTextContent(/Dienst/);
+    fireEvent.click(button);
+    await waitFor(() => expect(grant).toHaveBeenCalledWith([DOCS]));
+    await waitFor(() =>
+      expect(screen.queryByTestId('folder-access-notice')).not.toBeInTheDocument(),
+    );
+  });
+
+  it('without the service, says the folder is not accessible — and offers no UAC button', async () => {
+    vi.stubGlobal('fetch', accessFetch().fetch);
+    vi.stubGlobal('syncvault', {
+      service: { getAuthToken: async () => 't', getLink: async () => 'embedded' },
+    });
+
+    render(<FolderAccessNotice path={DOCS} />, { wrapper: Wrapper });
+
+    expect(await screen.findByTestId('folder-access-notice')).toHaveTextContent(/Berechtigung/);
+    expect(screen.queryByTestId('folder-access-service-grant')).not.toBeInTheDocument();
+  });
+
+  it('says so when the administrator prompt was declined', async () => {
+    vi.stubGlobal('fetch', accessFetch().fetch);
+    vi.stubGlobal('syncvault', {
+      service: {
+        getAuthToken: async () => 't',
+        getLink: async () => 'paired',
+        grant: async () => ({ ok: false, error: 'cancelled' }),
+      },
+    });
+
+    render(<FolderAccessNotice path={DOCS} />, { wrapper: Wrapper });
+    fireEvent.click(await screen.findByTestId('folder-access-service-grant'));
+    expect(await screen.findByTestId('folder-access-error')).toHaveTextContent(/abgebrochen/);
+  });
+});
