@@ -140,7 +140,23 @@ describe('secureDataDir on Windows', () => {
     // directory set just above. It is also what heals a database left with an
     // empty DACL by 0.10.0: the service holds Administrators (owner), so it
     // may rewrite a DACL that grants it nothing.
-    expect(reset).toEqual(['icacls', 'C:\\ProgramData\\SyncVault\\*', '/reset', '/T', '/C', '/Q']);
+    expect(reset).toEqual([
+      'icacls',
+      'C:\\ProgramData\\SyncVault\\*',
+      '/reset',
+      '/T',
+      '/C',
+      '/L',
+      '/Q',
+    ]);
+  });
+
+  it('never follows a symlink or junction out of the data directory', () => {
+    // A junction raced into the directory on first start must not lead the
+    // SYSTEM-run `/T` walks to re-own or reset ACLs elsewhere on the volume.
+    for (const cmd of windowsHardeningCommands('C:\\ProgramData\\SyncVault')) {
+      expect(cmd).toContain('/L');
+    }
   });
 
   it('warns and stops at the first failing command instead of throwing', () => {

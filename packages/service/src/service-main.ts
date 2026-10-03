@@ -272,7 +272,12 @@ export function windowsHardeningCommands(dir: string): string[][] {
     // Ownership FIRST. An owner always holds WRITE_DAC implicitly, so a
     // directory a standard user created (and therefore owns) can have its
     // permissions rewritten by that user no matter what DACL we set below.
-    ['icacls', dir, '/setowner', SID_ADMINISTRATORS, '/T', '/C', '/Q'],
+    // `/L` on every command: act on a symlink/junction ITSELF, never on its
+    // target. On the very first start the freshly created directory briefly
+    // inherits ProgramData's `Users:(CI)(AD)`, so a standard user can race a
+    // junction into it; without `/L` the `/T` walks below would follow it and
+    // re-own / reset ACLs anywhere on the volume, as SYSTEM.
+    ['icacls', dir, '/setowner', SID_ADMINISTRATORS, '/T', '/C', '/L', '/Q'],
     // Then the DACL — on the DIRECTORY ONLY: drop every inherited ACE and
     // grant exactly three, inheritable. `/inheritance:r` is the load-bearing
     // switch — what is inherited from `C:\ProgramData` is precisely the
@@ -290,6 +295,7 @@ export function windowsHardeningCommands(dir: string): string[][] {
       `${SID_ADMINISTRATORS}:(OI)(CI)F`,
       `${SID_USERS}:(OI)(CI)RX`,
       '/C',
+      '/L',
       '/Q',
     ],
     // Finally everything below inherits from the directory and nothing else:
@@ -299,7 +305,7 @@ export function windowsHardeningCommands(dir: string): string[][] {
     // may always rewrite a DACL. icacls expands the `*` itself; there is no
     // shell. The logs and undo-trash directories exist by now, so the glob
     // always matches.
-    ['icacls', `${dir}\\*`, '/reset', '/T', '/C', '/Q'],
+    ['icacls', `${dir}\\*`, '/reset', '/T', '/C', '/L', '/Q'],
   ];
 }
 
