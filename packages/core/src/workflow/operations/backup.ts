@@ -660,6 +660,8 @@ async function collectReadableInputs(
   inputPaths: string[],
   ctx: BackupIoContext,
   canonicalDestDir: string,
+  /** Canonical source roots that lie INSIDE the destination. */
+  sourcesInsideDest: readonly string[] = [],
 ): Promise<string[]> {
   const usable: string[] = [];
   // S6: one marker read per candidate staging directory, not per file.
@@ -685,7 +687,17 @@ async function collectReadableInputs(
     // or junction spelling of the destination is caught too. Not reported as
     // a file error: these are our own artifacts, there is nothing to fix per
     // file — `findNestedBackupPaths` is what tells the user at save time.
-    if (isUnder(await canonicalOrResolved(file), canonicalDestDir)) {
+    //
+    // Only for what is under the destination and NOT under a source that is
+    // itself inside it: with source ~/Documents/Projekt and destination
+    // ~/Documents, that source is user data, not our output — excluding it
+    // made a single-source Sicherung "succeed" with nothing (regression
+    // review 2026-10-03).
+    const canonicalFile = await canonicalOrResolved(file);
+    if (
+      isUnder(canonicalFile, canonicalDestDir) &&
+      !sourcesInsideDest.some((root) => isUnder(canonicalFile, root))
+    ) {
       ctx.onInputExcluded?.(file, 'inside-destination');
       continue;
     }
@@ -730,7 +742,15 @@ export async function createBackup(
   const destDir = path.resolve(options.destDir);
   await fsp.mkdir(destDir, { recursive: true });
 
-  const files = await collectReadableInputs(inputPaths, ctx, await fsp.realpath(destDir));
+  const canonicalDestDir = await fsp.realpath(destDir);
+  const sourcesInsideDest: string[] = [];
+  for (const root of options.sourceRoots ?? []) {
+    const canonical = await canonicalOrResolved(root);
+    if (isUnder(canonical, canonicalDestDir) && canonical !== canonicalDestDir) {
+      sourcesInsideDest.push(canonical);
+    }
+  }
+  const files = await collectReadableInputs(inputPaths, ctx, canonicalDestDir, sourcesInsideDest);
   if (files.length === 0) throw new BackupEmptyError(destDir);
 
   const expanded = expandNameTemplate(options.nameTemplate, options.now);

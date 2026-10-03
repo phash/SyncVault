@@ -1340,6 +1340,8 @@ export class WorkflowExecutor extends EventEmitter {
          * log that rotates by day and not by size.
          */
         const renamedEntries: string[] = [];
+        /** Inputs skipped because they are our own output inside the destination. */
+        let excludedOwnOutput = 0;
         /** Coalescing clock for the `step:progress` stream — see `onFile`. */
         let lastProgressAt = 0;
 
@@ -1363,6 +1365,11 @@ export class WorkflowExecutor extends EventEmitter {
                 return true;
               },
               existsInLedger: (p) => Boolean(this.backupArtifacts?.findByPath(p)),
+              // CORE-20: counted, and said once after the run — a backup
+              // that silently left files out is what this module forbids.
+              onInputExcluded: () => {
+                excludedOwnOutput++;
+              },
               // M2/L7. A zip-slip-shaped filename (`..\..\evil.exe` is ONE
               // legal component on Linux) is folded into a single safe name,
               // and two files that would share one name inside the artifact
@@ -1462,6 +1469,15 @@ export class WorkflowExecutor extends EventEmitter {
           // retention step downstream does not prune a complete backup to make
           // room for it.
           ctx.partial.add(step.id);
+        }
+
+        if (excludedOwnOutput > 0) {
+          this.emitStepLog(
+            runId,
+            step.id,
+            `${excludedOwnOutput} file(s) inside the backup destination were not packed into the backup ` +
+              '(earlier backups and this run’s own output).',
+          );
         }
 
         if (renamedEntries.length > 0) {
