@@ -38,7 +38,17 @@ import { execFileSync } from 'node:child_process';
 import { findBundledSevenZip, findSevenZip, SyncVaultError } from '@syncvault/core';
 import { createServer } from './server.js';
 import { system32Binary, windowsPowerShell } from './windows-binaries.js';
-import { protectedDirectoryAclScript, SID_ADMINISTRATORS } from './windows-acl.js';
+import {
+  aclReportScript,
+  isLockedDown,
+  parseAclReport,
+  protectedDirectoryAclScript,
+  SERVICE_ACCOUNT,
+  serviceSid,
+  SID_ADMINISTRATORS,
+  SID_LOCAL_SYSTEM,
+  type AclReport,
+} from './windows-acl.js';
 import { getFileLogger, initFileLogger } from './logger.js';
 import { SERVICE_BASE_URL, SERVICE_HOST, SERVICE_PORT } from './constants.js';
 import { resolveDataDir } from './paths.js';
@@ -407,6 +417,79 @@ export interface SecureDataDirDeps {
   failOpen?: boolean;
 }
 
+/**
+ * Thrown when the service runs as its virtual account and finds its data
+ * directory missing or not locked down. Code: `DATA_DIR_NOT_PREPARED`.
+ */
+export class DataDirNotPreparedError extends SyncVaultError {
+  constructor(dir: string, reason: string) {
+    super(
+      `Refusing to start: the data directory "${dir}" is not prepared for the SyncVault service ` +
+        `account (${reason}). The service runs as ${SERVICE_ACCOUNT}, which may use but never ` +
+        'change the permissions of its own directory. Run "syncvault service install" (or ' +
+        '"syncvault service reconfigure") from an administrator prompt.',
+      'DATA_DIR_NOT_PREPARED',
+      { dir, reason },
+    );
+    this.name = 'DataDirNotPreparedError';
+  }
+}
+
+export interface PreparedDataDirDeps {
+  exists: (p: string) => boolean;
+  readAclReport: (dir: string) => AclReport | null;
+}
+
+/**
+ * The virtual account's side of the data-directory contract (SEC-6).
+ *
+ * As `NT SERVICE\syncvault.exe` the service holds no SeRestorePrivilege and
+ * no ownership: it cannot set an owner or a protected DACL, and it must not
+ * create the directory itself (ProgramData would lend it `Users:(CI)(AD)`).
+ * The elevated `syncvault service install`/`reconfigure` prepares the
+ * directory; at runtime the service only VERIFIES and refuses anything else.
+ */
+export function verifyPreparedDataDir(dir: string, deps: PreparedDataDirDeps): void {
+  if (!deps.exists(dir)) throw new DataDirNotPreparedError(dir, 'it does not exist');
+  const report = deps.readAclReport(dir);
+  if (report === null) throw new DataDirNotPreparedError(dir, 'its permissions cannot be read');
+  const allowed = [SID_LOCAL_SYSTEM.slice(1), SID_ADMINISTRATORS.slice(1), serviceSid()];
+  if (!isLockedDown(report, allowed)) {
+    throw new DataDirNotPreparedError(dir, 'its permissions are not the expected ones');
+  }
+}
+
+function readProcessSid(): string | null {
+  try {
+    const out = execFileSync(system32Binary('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 15_000,
+    });
+    return /"(S-1-[\d-]+)"/.exec(out)?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function readAclReport(dir: string): AclReport | null {
+  try {
+    return parseAclReport(
+      execFileSync(
+        windowsPowerShell(),
+        ['-NoProfile', '-NonInteractive', '-Command', aclReportScript(dir)],
+        {
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 15_000,
+        },
+      ),
+    );
+  } catch {
+    return null;
+  }
+}
+
 /** Thrown when the data directory could not be locked down. Code: `DATA_DIR_NOT_HARDENED`. */
 export class DataDirHardeningError extends SyncVaultError {
   constructor(dir: string, command: string, cause: string) {
@@ -548,60 +631,70 @@ export async function main(): Promise<void> {
   const isWindows = process.platform === 'win32';
   const trustEscape = process.env['SYNCVAULT_TRUST_DATA_DIR'] === '1';
 
-  // Ensure the data dir exists before Fastify tries to open the DB.
-  mkdirSync(dataDir, { recursive: true });
-
-  if (isWindows) {
-    // Again, now that it exists: `mkdirSync` happily accepts a directory a
-    // standard user raced in after the first check. And never let the
-    // privileged icacls calls below act through a link.
-    assertTrustedDataDir(dataDir, dbPath, trustDeps);
-    assertDataDirIsNotALink(dataDir);
-  }
-
-  // L2: harden the directory BEFORE anything is created inside it. The logger
-  // does not exist yet — warnings are held and written once it does.
+  // As LocalSystem (installs from before the virtual account, or a service
+  // not yet reconfigured) the service hardens its own directory. As
+  // NT SERVICE\syncvault.exe it cannot, and only verifies what the elevated
+  // install prepared. An unreadable identity counts as unprivileged.
   const hardeningWarnings: Array<[string, Record<string, unknown>]> = [];
-  const treeMarker = path.join(dataDir, TREE_HARDENED_MARKER);
-  secureDataDir(dataDir, {
-    platform: process.platform,
-    chmod: chmodSync,
-    run: (file, args) => {
-      execFileSync(file, args, { stdio: 'ignore', windowsHide: true, timeout: 120_000 });
-    },
-    hasChildren: (dir) => readdirSync(dir).length > 0,
-    // Trusted only when the marker is ours: a marker planted while the fresh
-    // directory still carried ProgramData's ACL would skip the walk that
-    // re-owns and resets whatever was planted alongside it.
-    treeHardened: () => {
-      if (!existsSync(treeMarker)) return false;
-      const sid = trustDeps.ownerSid(treeMarker);
-      return sid !== null && TRUSTED_OWNER_SIDS.has(sid);
-    },
-    // Runs right after the walk, so nobody but the service can write here any
-    // more — and still never through an existing entry: a link is refused, a
-    // stale (untrusted) marker replaced, the new one created exclusively.
-    markTreeHardened: () => {
-      if (existsSync(treeMarker) || isDanglingLink(treeMarker)) {
-        if (lstatSync(treeMarker).isSymbolicLink()) {
-          throw new DataDirIsLinkError(dataDir, treeMarker);
-        }
-        unlinkSync(treeMarker);
-      }
-      writeFileSync(treeMarker, `${new Date().toISOString()}\n`, { flag: 'wx' });
-    },
-    failOpen: trustEscape,
-    warn: (message, meta) => hardeningWarnings.push([message, meta]),
-  });
-
-  if (isWindows && !trustEscape) {
-    // AFTER hardening: from here a standard user can no longer plant or swap
-    // anything in the tree, so what these see is what the service will use.
+  const runsAsSystem = !isWindows || readProcessSid() === SID_LOCAL_SYSTEM.slice(1);
+  if (isWindows && !trustEscape && !runsAsSystem) {
+    verifyPreparedDataDir(dataDir, { exists: existsSync, readAclReport });
     assertNoLinksInDataDir(dataDir);
-    // A database that was not there at the trust check was planted while the
-    // directory was still open — never adopt it.
-    if (!dbExisted && existsSync(dbPath)) {
-      throw new UntrustedDataDirError(dataDir, 'database appeared during startup');
+  } else {
+    // Ensure the data dir exists before Fastify tries to open the DB.
+    mkdirSync(dataDir, { recursive: true });
+
+    if (isWindows) {
+      // Again, now that it exists: `mkdirSync` happily accepts a directory a
+      // standard user raced in after the first check. And never let the
+      // privileged icacls calls below act through a link.
+      assertTrustedDataDir(dataDir, dbPath, trustDeps);
+      assertDataDirIsNotALink(dataDir);
+    }
+
+    // L2: harden the directory BEFORE anything is created inside it. The logger
+    // does not exist yet — warnings are held and written once it does.
+    const treeMarker = path.join(dataDir, TREE_HARDENED_MARKER);
+    secureDataDir(dataDir, {
+      platform: process.platform,
+      chmod: chmodSync,
+      run: (file, args) => {
+        execFileSync(file, args, { stdio: 'ignore', windowsHide: true, timeout: 120_000 });
+      },
+      hasChildren: (dir) => readdirSync(dir).length > 0,
+      // Trusted only when the marker is ours: a marker planted while the fresh
+      // directory still carried ProgramData's ACL would skip the walk that
+      // re-owns and resets whatever was planted alongside it.
+      treeHardened: () => {
+        if (!existsSync(treeMarker)) return false;
+        const sid = trustDeps.ownerSid(treeMarker);
+        return sid !== null && TRUSTED_OWNER_SIDS.has(sid);
+      },
+      // Runs right after the walk, so nobody but the service can write here any
+      // more — and still never through an existing entry: a link is refused, a
+      // stale (untrusted) marker replaced, the new one created exclusively.
+      markTreeHardened: () => {
+        if (existsSync(treeMarker) || isDanglingLink(treeMarker)) {
+          if (lstatSync(treeMarker).isSymbolicLink()) {
+            throw new DataDirIsLinkError(dataDir, treeMarker);
+          }
+          unlinkSync(treeMarker);
+        }
+        writeFileSync(treeMarker, `${new Date().toISOString()}\n`, { flag: 'wx' });
+      },
+      failOpen: trustEscape,
+      warn: (message, meta) => hardeningWarnings.push([message, meta]),
+    });
+
+    if (isWindows && !trustEscape) {
+      // AFTER hardening: from here a standard user can no longer plant or swap
+      // anything in the tree, so what these see is what the service will use.
+      assertNoLinksInDataDir(dataDir);
+      // A database that was not there at the trust check was planted while the
+      // directory was still open — never adopt it.
+      if (!dbExisted && existsSync(dbPath)) {
+        throw new UntrustedDataDirError(dataDir, 'database appeared during startup');
+      }
     }
   }
 

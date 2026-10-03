@@ -11,7 +11,7 @@ import os from 'node:os';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { findSevenZipInDir } from '@syncvault/core';
-import { getAppDbPath, getDbPath } from '../paths.js';
+import { getAppDbPath, getDbPath, resolveDataDir } from '../paths.js';
 import { system32Binary, windowsPowerShell } from '../windows-binaries.js';
 import {
   isUserSid,
@@ -20,7 +20,17 @@ import {
   pairingFilePath,
   verifyServiceIdentity,
 } from '../pairing.js';
-import { protectedDirectoryAclScript } from '../windows-acl.js';
+import {
+  grantServiceAccessArgs,
+  protectedDirectoryAclScript,
+  SERVICE_ACCOUNT,
+} from '../windows-acl.js';
+import {
+  collectConfiguredFolders,
+  isAbsoluteWindowsPath,
+  planReconfigure,
+  type PlannedCommand,
+} from '../service-account.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -1039,6 +1049,9 @@ async function installWindowsService(): Promise<void> {
     );
   }
   console.log(chalk.green('Service installed.'));
+  // SEC-6: never start it as LocalSystem — switch to the virtual account and
+  // prepare what that account cannot prepare itself, first.
+  await reconfigureService();
   // Started only once the SCM has confirmed the registration — starting a
   // service that does not exist is another way to print success over nothing.
   svc.start();
@@ -1155,6 +1168,143 @@ async function uninstallWindowsService(): Promise<void> {
   });
 }
 
+/**
+ * Run `cmd`, printing what it is for. Throws with the label on failure so the
+ * caller can say WHICH step of an administrator's reconfigure failed.
+ */
+async function runPlanned(cmd: PlannedCommand): Promise<void> {
+  const { execFileSync } = await import('node:child_process');
+  try {
+    execFileSync(cmd.file, cmd.args, { stdio: 'ignore', windowsHide: true, timeout: 10 * 60_000 });
+    console.log(chalk.gray(`  ✓ ${cmd.label}`));
+  } catch (err) {
+    throw new Error(`${cmd.label}: ${err instanceof Error ? err.message : String(err)}`, {
+      cause: err,
+    });
+  }
+}
+
+/** Folders existing jobs, workflows and the allowlist use — read from the service DB. */
+async function readConfiguredFolders(): Promise<string[]> {
+  const { existsSync } = await import('node:fs');
+  const dbPath = getDbPath();
+  if (!existsSync(dbPath)) return [];
+  const { default: Database } = await import('better-sqlite3');
+  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  try {
+    const jobs = (
+      db.prepare('SELECT source, destination FROM jobs').all() as Array<{
+        source: string;
+        destination: string;
+      }>
+    ).flatMap((r) => [r.source, r.destination]);
+    const workflows = (
+      db.prepare('SELECT steps_json FROM workflows').all() as Array<{ steps_json: string }>
+    ).map((r) => r.steps_json);
+    const row = db
+      .prepare("SELECT value FROM settings WHERE key = 'file_path_allowed_roots'")
+      .get() as { value: string } | undefined;
+    return collectConfiguredFolders({ jobs, workflows, allowedRoots: row?.value ?? null });
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * `syncvault service reconfigure` — move the service to its virtual account
+ * (SEC-6). Elevated. Also run by `service install` and by the installer on
+ * every update, so existing installs migrate without anyone typing it.
+ */
+async function reconfigureService(): Promise<void> {
+  if (process.platform !== 'win32') {
+    console.error(chalk.red('Only the Windows Service has a service account.'));
+    process.exit(EXIT_ERROR);
+  }
+  const { mkdirSync, lstatSync, readdirSync, existsSync } = await import('node:fs');
+  const dataDir = resolveDataDir();
+  mkdirSync(dataDir, { recursive: true });
+  if (lstatSync(dataDir).isSymbolicLink()) {
+    console.error(chalk.red(`Refusing: ${dataDir} is a symbolic link or junction.`));
+    process.exit(EXIT_ERROR);
+  }
+  const daemonRoot = resolveServiceDaemonRoot(resolveServiceMainPath());
+  const daemonDir = daemonRoot === null ? null : path.join(daemonRoot, 'daemon');
+  const folders = (await readConfiguredFolders()).filter((f) => existsSync(f));
+  const plan = planReconfigure({
+    dataDir,
+    daemonDir: daemonDir !== null && existsSync(daemonDir) ? daemonDir : null,
+    folders,
+    dataDirHasChildren: readdirSync(dataDir).length > 0,
+    sc: system32Binary('sc.exe'),
+    icacls: system32Binary('icacls.exe'),
+    powershell: windowsPowerShell(),
+  });
+  console.log(chalk.yellow(`Configuring the SyncVault service to run as ${SERVICE_ACCOUNT}...`));
+  // The account switch and the data dir are fatal; a folder grant is not —
+  // that job reports "access denied" loudly and can be granted later.
+  const [account, lock, ...rest] = plan;
+  try {
+    for (const cmd of [account, lock].filter((c): c is PlannedCommand => c !== undefined)) {
+      await runPlanned(cmd);
+    }
+  } catch (err) {
+    console.error(
+      chalk.red(`Reconfigure failed: ${err instanceof Error ? err.message : String(err)}`),
+    );
+    console.error(chalk.gray('  Tip: run this command from an Administrator PowerShell.'));
+    process.exit(EXIT_ERROR);
+  }
+  let failures = 0;
+  for (const cmd of rest) {
+    try {
+      await runPlanned(cmd);
+    } catch (err) {
+      failures++;
+      console.error(chalk.red(`  ✗ ${err instanceof Error ? err.message : String(err)}`));
+    }
+  }
+  if (failures > 0) {
+    console.error(
+      chalk.red(`${failures} step(s) failed — the affected jobs will report "access denied".`),
+    );
+    process.exit(EXIT_ERROR);
+  }
+  console.log(chalk.green('Service account configured.'));
+}
+
+/**
+ * `syncvault service grant <folder...>` — let the service account read and
+ * write folders a user wants to back up (elevated; the desktop app runs it
+ * through UAC when a folder check says the service cannot reach it).
+ */
+async function grantServiceFolders(folders: readonly string[]): Promise<void> {
+  if (folders.length === 0) {
+    console.error(chalk.red('Usage: syncvault service grant <folder> [<folder> ...]'));
+    process.exit(EXIT_ERROR);
+  }
+  const { lstatSync } = await import('node:fs');
+  let failures = 0;
+  for (const folder of folders) {
+    try {
+      if (!isAbsoluteWindowsPath(folder)) throw new Error('not an absolute local path');
+      const stat = lstatSync(folder);
+      if (stat.isSymbolicLink()) throw new Error('is a symbolic link or junction');
+      if (!stat.isDirectory()) throw new Error('is not a folder');
+      await runPlanned({
+        label: `access to ${folder}`,
+        file: system32Binary('icacls.exe'),
+        args: grantServiceAccessArgs(folder),
+      });
+    } catch (err) {
+      failures++;
+      console.error(
+        chalk.red(`  ✗ ${folder}: ${err instanceof Error ? err.message : String(err)}`),
+      );
+    }
+  }
+  if (failures > 0) process.exit(EXIT_ERROR);
+}
+
 interface PairOptions {
   userSid?: string;
   name?: string;
@@ -1247,10 +1397,23 @@ async function unpairClient(id: string | undefined): Promise<void> {
   console.log(chalk.green('Client revoked.'));
 }
 
-async function manageService(action: string, id?: string, opts: PairOptions = {}): Promise<void> {
+async function manageService(
+  action: string,
+  id?: string,
+  opts: PairOptions = {},
+  extra: readonly string[] = [],
+): Promise<void> {
   switch (action) {
     case 'pair': {
       await pairClient(opts);
+      break;
+    }
+    case 'reconfigure': {
+      await reconfigureService();
+      break;
+    }
+    case 'grant': {
+      await grantServiceFolders(extra);
       break;
     }
     case 'clients': {
@@ -1316,7 +1479,7 @@ async function manageService(action: string, id?: string, opts: PairOptions = {}
       console.error(
         chalk.red(
           `Unknown service action: ${action}. ` +
-            'Use install|uninstall|start|stop|status|pair|clients|unpair',
+            'Use install|uninstall|start|stop|status|pair|clients|unpair|reconfigure|grant',
         ),
       );
       process.exit(EXIT_ERROR);
@@ -1611,13 +1774,15 @@ export function createProgram(): Command {
 
   program
     .command('service')
-    .description('Manage Windows service (install|uninstall|start|stop|status|pair|clients|unpair)')
+    .description(
+      'Manage Windows service (install|uninstall|start|stop|status|pair|clients|unpair|reconfigure|grant)',
+    )
     .argument('<action>', 'Action: install, uninstall, start, stop, status, pair, clients, unpair')
-    .argument('[id]', 'Client id (unpair)')
+    .argument('[args...]', 'unpair: client id; grant: folders')
     .option('--user-sid <sid>', 'pair: the SID of the user whose desktop app may connect')
     .option('--name <name>', 'pair: a label for the paired client')
-    .action(async (action: string, id: string | undefined, opts: PairOptions) => {
-      await manageService(action, id, opts);
+    .action(async (action: string, args: string[], opts: PairOptions) => {
+      await manageService(action, args[0], opts, args);
     });
 
   program

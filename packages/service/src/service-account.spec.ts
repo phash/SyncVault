@@ -1,0 +1,95 @@
+// ---------------------------------------------------------------------------
+// SyncVault — virtual service account plan (SEC-6)
+// ---------------------------------------------------------------------------
+
+import { describe, it, expect } from 'vitest';
+import { collectConfiguredFolders, planReconfigure } from './service-account.js';
+import { serviceSid } from './windows-acl.js';
+
+const TOOLS = {
+  sc: 'C:\\Windows\\System32\\sc.exe',
+  icacls: 'C:\\Windows\\System32\\icacls.exe',
+  powershell: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+};
+
+describe('planReconfigure', () => {
+  const sid = serviceSid();
+  const plan = planReconfigure({
+    ...TOOLS,
+    dataDir: 'C:\\ProgramData\\SyncVault',
+    daemonDir: 'C:\\Program Files\\SyncVault\\resources\\daemon',
+    folders: ['C:\\Users\\m\\Documents', 'D:\\Backups', 'c:\\users\\M\\documents'],
+    dataDirHasChildren: true,
+  });
+
+  it('switches the SCM to the virtual account first', () => {
+    expect(plan[0]).toMatchObject({
+      file: TOOLS.sc,
+      args: ['config', 'syncvault.exe', 'obj=', 'NT SERVICE\\syncvault.exe', 'password=', ''],
+    });
+  });
+
+  it('locks the data dir to SYSTEM, Administrators and the service SID — no Users', () => {
+    const lock = plan[1]!;
+    expect(lock.file).toBe(TOOLS.powershell);
+    const script = lock.args.at(-1) ?? '';
+    expect(script).toContain(`foreach ($sid in 'S-1-5-18', 'S-1-5-32-544', '${sid}')`);
+    expect(script).not.toContain('S-1-5-32-545');
+  });
+
+  it('re-owns and resets the existing tree without following links', () => {
+    const walks = plan.filter((c) => c.args.includes('/T'));
+    expect(walks).toHaveLength(2);
+    for (const w of walks) expect(w.args).toContain('/L');
+  });
+
+  it('lets the account write its winsw logs', () => {
+    expect(plan.some((c) => c.args[0] === 'C:\\Program Files\\SyncVault\\resources\\daemon')).toBe(
+      true,
+    );
+  });
+
+  it('grants every configured folder once, case-insensitively', () => {
+    const grants = plan.filter((c) => c.args[1] === '/grant' && !c.args[0]?.includes('daemon'));
+    expect(grants.map((g) => g.args[0])).toEqual(['C:\\Users\\m\\Documents', 'D:\\Backups']);
+    for (const g of grants) expect(g.args[2]).toBe(`*${sid}:(OI)(CI)M`);
+  });
+
+  it('skips the tree walk for an empty data dir, whose glob matches nothing', () => {
+    const empty = planReconfigure({
+      ...TOOLS,
+      dataDir: 'C:\\ProgramData\\SyncVault',
+      daemonDir: null,
+      folders: [],
+      dataDirHasChildren: false,
+    });
+    expect(empty.some((c) => c.args.includes('/T'))).toBe(false);
+  });
+});
+
+describe('collectConfiguredFolders', () => {
+  it('finds job, workflow and allowlist folders, and nothing else', () => {
+    const folders = collectConfiguredFolders({
+      jobs: [
+        JSON.stringify({ path: 'C:\\Users\\m\\Documents', type: 'local' }),
+        JSON.stringify({ path: 'D:\\Backup', host: 'ftp.example' }),
+      ],
+      workflows: [
+        JSON.stringify([
+          { type: 'source', config: { path: 'C:\\Data' } },
+          { type: 'backup', config: { destDir: 'E:\\Sicherung', name: 'C:\\not-a-path-key' } },
+          { type: 'copy', config: { destPath: '\\\\nas\\share' } },
+        ]),
+        'not json',
+      ],
+      allowedRoots: JSON.stringify(['C:\\Users\\m\\Pictures', 'relative\\x']),
+    });
+    expect(folders).toEqual([
+      'C:\\Users\\m\\Documents',
+      'D:\\Backup',
+      'C:\\Data',
+      'E:\\Sicherung',
+      'C:\\Users\\m\\Pictures',
+    ]);
+  });
+});

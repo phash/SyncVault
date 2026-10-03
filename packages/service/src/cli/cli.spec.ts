@@ -1158,3 +1158,28 @@ describe('waitForServiceRunning (SVC-12)', () => {
     expect(calls).toBe(4);
   });
 });
+
+// SEC-6: `service grant` runs elevated — it must refuse anything that is not
+// an existing, real local folder before it reaches icacls.
+describe('service grant (virtual service account)', () => {
+  beforeEach(() => {
+    consoleErrors.length = 0;
+    console.error = (...args: unknown[]) => consoleErrors.push(args.map(String).join(' '));
+  });
+  afterEach(() => {
+    console.error = originalError;
+  });
+
+  it('needs at least one folder', async () => {
+    await expect(runCommand(['service', 'grant'])).rejects.toThrow('process.exit called');
+    expect(consoleErrors.join('\n')).toMatch(/Usage: syncvault service grant/);
+  });
+
+  it('refuses relative and UNC paths', async () => {
+    await expect(runCommand(['service', 'grant', 'relative\\x', '\\\\nas\\share'])).rejects.toThrow(
+      'process.exit called',
+    );
+    expect(consoleErrors.join('\n')).toMatch(/relative\\x: not an absolute local path/);
+    expect(consoleErrors.join('\n')).toMatch(/nas\\share: not an absolute local path/);
+  });
+});

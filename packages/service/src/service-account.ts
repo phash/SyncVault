@@ -1,0 +1,169 @@
+// ---------------------------------------------------------------------------
+// SyncVault — run the Windows Service as a virtual account (SEC-6)
+// ---------------------------------------------------------------------------
+// Owner decision 2026-10-03: the service runs as `NT SERVICE\syncvault.exe`
+// instead of LocalSystem. A local user who redirects one of its file
+// operations (oplock + junction between check and use) then gets the rights
+// of an account that can touch only the folders it was GRANTED — not every
+// file on the machine.
+//
+// The account can grant itself nothing, so everything it needs is set up by
+// the elevated CLI (`service install`, `service reconfigure`, `service
+// grant`). This module only PLANS those commands — pure, so a Linux test can
+// assert exactly what an administrator's prompt will run.
+// ---------------------------------------------------------------------------
+
+import path from 'node:path';
+import {
+  grantServiceAccessArgs,
+  protectedDirectoryAclScript,
+  SERVICE_ACCOUNT,
+  SERVICE_KEY,
+  serviceSid,
+  SID_ADMINISTRATORS,
+} from './windows-acl.js';
+
+/** One process to spawn: absolute executable + arguments. */
+export type PlannedCommand = { file: string; args: string[]; label: string };
+
+export interface ReconfigurePlanInput {
+  dataDir: string;
+  /** winsw's working folder (`<install>\resources\daemon`), where it writes logs. */
+  daemonDir: string | null;
+  /** Existing job/workflow/allowlist folders the service must keep reaching. */
+  folders: readonly string[];
+  /** Whether the data dir already has entries (the icacls glob needs one). */
+  dataDirHasChildren: boolean;
+  sc: string;
+  icacls: string;
+  powershell: string;
+}
+
+/**
+ * The full move to the virtual account, in order:
+ *   1. the SCM runs the service as NT SERVICE\syncvault.exe;
+ *   2. the data dir gets owner + a protected DACL of SYSTEM, Administrators
+ *      and the service SID (one atomic Set-Acl), and everything below is
+ *      re-owned and made to inherit it — which also repairs a 0.10.0 tree;
+ *   3. winsw's daemon folder becomes writable for the account (its logs);
+ *   4. every folder an existing job or the allowlist uses is granted, so an
+ *      update does not turn every scheduled backup into "access denied".
+ */
+export function planReconfigure(input: ReconfigurePlanInput): PlannedCommand[] {
+  const sid = serviceSid();
+  const plan: PlannedCommand[] = [
+    {
+      label: `service account → ${SERVICE_ACCOUNT}`,
+      file: input.sc,
+      // `obj=` / `password=` are separate tokens for sc.exe; a virtual
+      // account has no password.
+      args: ['config', SERVICE_KEY, 'obj=', SERVICE_ACCOUNT, 'password=', ''],
+    },
+    {
+      label: `lock down ${input.dataDir}`,
+      file: input.powershell,
+      args: [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        protectedDirectoryAclScript(input.dataDir, [sid]),
+      ],
+    },
+  ];
+  if (input.dataDirHasChildren) {
+    const glob = `${input.dataDir}\\*`;
+    plan.push(
+      {
+        label: 'take ownership of the data dir contents',
+        file: input.icacls,
+        args: [glob, '/setowner', SID_ADMINISTRATORS, '/T', '/C', '/L', '/Q'],
+      },
+      {
+        label: 'data dir contents inherit the new permissions',
+        file: input.icacls,
+        args: [glob, '/reset', '/T', '/C', '/L', '/Q'],
+      },
+    );
+  }
+  if (input.daemonDir !== null) {
+    plan.push({
+      label: `service logs in ${input.daemonDir}`,
+      file: input.icacls,
+      args: grantServiceAccessArgs(input.daemonDir, sid),
+    });
+  }
+  for (const folder of uniqueFolders(input.folders)) {
+    plan.push({
+      label: `access to ${folder}`,
+      file: input.icacls,
+      args: grantServiceAccessArgs(folder, sid),
+    });
+  }
+  return plan;
+}
+
+/** Case-insensitive de-duplication (Windows paths), first spelling kept. */
+function uniqueFolders(folders: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const folder of folders) {
+    const key = path.win32.resolve(folder).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(folder);
+  }
+  return out;
+}
+
+/** Config keys of jobs/workflow steps that name a local folder. */
+const PATH_KEYS = new Set(['path', 'localPath', 'destPath', 'destDir', 'destination']);
+
+/**
+ * Every local folder named anywhere in stored job/workflow JSON or the
+ * allowlist setting. Over-collecting is harmless (a grant on a folder no job
+ * uses any more); missing one turns a scheduled backup into a failure.
+ */
+export function collectConfiguredFolders(sources: {
+  jobs: readonly string[];
+  workflows: readonly string[];
+  allowedRoots: string | null;
+}): string[] {
+  const found: string[] = [];
+  const visit = (value: unknown, key?: string): void => {
+    if (typeof value === 'string') {
+      if (key !== undefined && PATH_KEYS.has(key) && isAbsoluteWindowsPath(value))
+        found.push(value);
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (value !== null && typeof value === 'object') {
+      for (const [k, v] of Object.entries(value)) visit(v, k);
+    }
+  };
+  for (const raw of [...sources.jobs, ...sources.workflows]) {
+    try {
+      visit(JSON.parse(raw) as unknown);
+    } catch {
+      // A row that is not JSON names no folder.
+    }
+  }
+  if (sources.allowedRoots !== null) {
+    try {
+      const roots: unknown = JSON.parse(sources.allowedRoots);
+      if (Array.isArray(roots)) {
+        for (const r of roots) if (typeof r === 'string' && isAbsoluteWindowsPath(r)) found.push(r);
+      }
+    } catch {
+      // Unparseable allowlist: nothing to grant from it.
+    }
+  }
+  return found;
+}
+
+/** `C:\…` only — no UNC (the machine account reaches shares), no relative. */
+export function isAbsoluteWindowsPath(p: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(p);
+}

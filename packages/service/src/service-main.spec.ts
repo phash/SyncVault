@@ -23,6 +23,8 @@ import {
   assertTrustedDataDir,
   DataDirHardeningError,
   DataDirIsLinkError,
+  DataDirNotPreparedError,
+  verifyPreparedDataDir,
   protectedDirectoryAclScript,
   isAddressInUse,
   ownerSidCommand,
@@ -31,6 +33,7 @@ import {
   secureDataDir,
   windowsHardeningCommands,
 } from './service-main.js';
+import { serviceSid } from './windows-acl.js';
 
 let tmp: string;
 
@@ -584,5 +587,47 @@ describe('installShutdownHandlers (SVC-3)', () => {
     proc.emit('SIGBREAK');
 
     expect(reasons).toEqual(['ipc', 'SIGTERM', 'SIGINT', 'SIGBREAK']);
+  });
+});
+
+// SEC-6 (owner decision 2026-10-03): the service runs as NT SERVICE\syncvault.exe.
+// That account cannot set an owner or a protected DACL, so it only VERIFIES
+// the directory `syncvault service install` prepared, and refuses otherwise.
+describe('verifyPreparedDataDir (virtual service account)', () => {
+  const DIR = 'C:\\ProgramData\\SyncVault';
+  const sid = serviceSid();
+  const prepared = {
+    owner: 'S-1-5-32-544',
+    protected: true,
+    aces: [
+      { sid: 'S-1-5-18', type: 'Allow' },
+      { sid: 'S-1-5-32-544', type: 'Allow' },
+      { sid, type: 'Allow' },
+    ],
+  };
+
+  it('accepts the directory the elevated install prepared', () => {
+    expect(() =>
+      verifyPreparedDataDir(DIR, { exists: () => true, readAclReport: () => prepared }),
+    ).not.toThrow();
+  });
+
+  it('refuses to create it — ProgramData would lend it Users:(CI)(AD)', () => {
+    expect(() =>
+      verifyPreparedDataDir(DIR, { exists: () => false, readAclReport: () => prepared }),
+    ).toThrow(DataDirNotPreparedError);
+  });
+
+  it('refuses an ACL that grants standard users anything', () => {
+    const open = { ...prepared, aces: [...prepared.aces, { sid: 'S-1-5-32-545', type: 'Allow' }] };
+    expect(() =>
+      verifyPreparedDataDir(DIR, { exists: () => true, readAclReport: () => open }),
+    ).toThrow(/syncvault service install/);
+  });
+
+  it('refuses when the permissions cannot be read', () => {
+    expect(() =>
+      verifyPreparedDataDir(DIR, { exists: () => true, readAclReport: () => null }),
+    ).toThrow(DataDirNotPreparedError);
   });
 });
