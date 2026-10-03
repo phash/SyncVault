@@ -19,6 +19,10 @@ export interface SyncVaultAPI {
   service: {
     getStatus: () => Promise<'running' | 'stopped' | 'error'>;
     getAuthToken: () => Promise<string | null>;
+    /** SVC-6: how the app is connected to port 7432. */
+    getLink: () => Promise<'embedded' | 'paired' | 'needs-pairing' | 'foreign' | 'unreachable'>;
+    /** Ask an administrator (UAC) to pair this user with the Windows Service. */
+    pair: () => Promise<{ state: string; error?: 'cancelled' | 'failed' }>;
     waitReady: () => Promise<{ success: boolean; error?: string }>;
     restart: () => Promise<void>;
   };

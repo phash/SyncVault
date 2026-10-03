@@ -1089,5 +1089,13 @@
     "willPruneFile": "Il file verrà eliminato alla prossima esecuzione",
     "limitationNote": "Questo elenco mostra solo i backup effettivamente creati. Un'esecuzione non riuscita non genera alcuna voce e non compare qui.",
     "loadFailed": "Non è stato possibile caricare l'elenco dei backup. Questo NON significa che non esistano backup: verifica che il servizio SyncVault sia in esecuzione e riprova."
+  },
+  "servicePairing": {
+    "title": "SyncVault è in esecuzione come servizio Windows",
+    "explain": "Per controllare il servizio da qui, un amministratore deve autorizzare questo computer una sola volta. Dopo l'app si connette automaticamente.",
+    "action": "Connetti al servizio",
+    "cancelled": "L'autorizzazione è stata annullata. Senza la conferma di un amministratore l'app non può controllare il servizio.",
+    "failed": "Connessione al servizio non riuscita. Verifica che il servizio sia in esecuzione e riprova.",
+    "foreign": "La porta 7432 è occupata da un altro programma o da un'altra istanza di SyncVault. L'app non può avviare il suo servizio. Chiudi l'altro programma e riavvia SyncVault."
   }
 }

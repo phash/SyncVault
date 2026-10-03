@@ -1089,5 +1089,13 @@
     "willPruneFile": "El archivo se eliminará en la próxima ejecución",
     "limitationNote": "Esta lista solo muestra las copias de seguridad que se crearon realmente. Una ejecución fallida no genera ninguna entrada y no aparecerá aquí.",
     "loadFailed": "No se pudo cargar la lista de copias de seguridad. Esto NO significa que no haya copias — comprueba que el servicio SyncVault esté en ejecución e inténtalo de nuevo."
+  },
+  "servicePairing": {
+    "title": "SyncVault se ejecuta como servicio de Windows",
+    "explain": "Para controlar el servicio desde aquí, un administrador debe autorizar este equipo una sola vez. Después, la aplicación se conecta automáticamente.",
+    "action": "Conectar con el servicio",
+    "cancelled": "Se canceló la autorización. Sin la confirmación de un administrador, la aplicación no puede controlar el servicio.",
+    "failed": "No se pudo conectar con el servicio. Comprueba que el servicio esté en ejecución e inténtalo de nuevo.",
+    "foreign": "El puerto 7432 lo usa otro programa u otra instancia de SyncVault. La aplicación no puede iniciar su servicio. Cierra el otro programa y reinicia SyncVault."
   }
 }

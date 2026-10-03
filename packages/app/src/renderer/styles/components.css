@@ -243,6 +243,23 @@
   margin-bottom: var(--sv-space-4);
 }
 
+/* SVC-6: pairing with the Windows Service */
+.sv-pairing-notice {
+  padding: var(--sv-space-4);
+  border: 1px solid var(--sv-border-default);
+  border-radius: var(--sv-radius-md, 8px);
+  background: var(--sv-surface-card);
+}
+
+.sv-pairing-notice__title {
+  margin: 0 0 var(--sv-space-2);
+  font-size: 1rem;
+}
+
+.sv-pairing-notice__problem {
+  color: var(--sv-status-error);
+}
+
 /* Status indicator */
 .sv-sidebar__status {
   display: flex;
@@ -3915,7 +3932,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 .sv-help-figure {
   margin: var(--sv-space-6) 0;
-  border: 1px solid var(--sv-border);
+  border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius-md);
   overflow: hidden;
 }
@@ -3968,7 +3985,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   width: 32px;
   height: 32px;
   border-radius: var(--sv-radius-sm);
-  border: 1px solid var(--sv-border);
+  border: 1px solid var(--sv-border-default);
   background: transparent;
   color: var(--sv-text-muted);
   cursor: pointer;
@@ -4138,7 +4155,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 .sv-live-log {
   overflow-y: auto;
-  border: 1px solid var(--sv-border);
+  border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius);
   background: var(--sv-bg-inset, #0d1117);
   font-family: var(--sv-font-mono, monospace);
@@ -4191,7 +4208,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
    ========================================================================== */
 
 .sv-run-summary {
-  border: 1px solid var(--sv-border);
+  border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius);
   background: var(--sv-bg-inset, #0d1117);
   padding: var(--sv-space-3);
@@ -4253,7 +4270,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   gap: var(--sv-space-1);
   padding: var(--sv-space-1) var(--sv-space-2);
   border-radius: var(--sv-radius);
-  border: 1px solid var(--sv-border);
+  border: 1px solid var(--sv-border-default);
   background: var(--sv-surface-card, #1e2430);
   font-size: 0.75rem;
   white-space: nowrap;
@@ -4319,7 +4336,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
    ========================================================================== */
 
 .sv-job-card {
-  border: 1px solid var(--sv-border);
+  border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius-md);
   background: var(--sv-surface-card, #1e2430);
   padding: var(--sv-space-3);
@@ -4845,7 +4862,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 .sv-wizard {
   background: var(--sv-surface-card, #1e2430);
-  border: 1px solid var(--sv-border);
+  border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius-lg, 12px);
   width: min(600px, 90vw);
   max-height: 80vh;
@@ -4894,7 +4911,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   align-items: center;
   gap: var(--sv-space-1);
   padding: var(--sv-space-3);
-  border: 1px solid var(--sv-border);
+  border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius-md);
   background: transparent;
   color: var(--sv-text-primary);
@@ -4964,7 +4981,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 .sv-modal {
   background: var(--sv-bg-primary);
-  border: 1px solid var(--sv-border);
+  border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius-lg);
   box-shadow: var(--sv-shadow-lg);
   width: min(720px, 90vw);
@@ -5109,7 +5126,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 .sv-confirm-dialog {
   background: var(--sv-bg-primary);
-  border: 1px solid var(--sv-border);
+  border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius-lg);
   box-shadow: var(--sv-shadow-lg);
   width: min(420px, 90vw);
@@ -5219,7 +5236,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   gap: var(--sv-space-2);
   padding: var(--sv-space-4);
   background: var(--sv-surface-card);
-  border: 1px solid var(--sv-border);
+  border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius-lg);
   transition: border-color 0.15s ease;
 }

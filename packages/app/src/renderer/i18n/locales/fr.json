@@ -1089,5 +1089,13 @@
     "willPruneFile": "Le fichier sera supprimé à la prochaine exécution",
     "limitationNote": "Cette liste n’affiche que les sauvegardes réellement créées. Une exécution en échec ne crée aucune entrée et n’apparaîtra pas ici.",
     "loadFailed": "La liste des sauvegardes n'a pas pu être chargée. Cela ne signifie PAS qu'il n'existe aucune sauvegarde — vérifiez que le service SyncVault est démarré, puis réessayez."
+  },
+  "servicePairing": {
+    "title": "SyncVault s'exécute en tant que service Windows",
+    "explain": "Pour contrôler le service depuis ici, un administrateur doit autoriser cet ordinateur une seule fois. Ensuite, l'application se connecte automatiquement.",
+    "action": "Se connecter au service",
+    "cancelled": "L'autorisation a été annulée. Sans la confirmation d'un administrateur, l'application ne peut pas contrôler le service.",
+    "failed": "La connexion au service a échoué. Vérifiez que le service est en cours d'exécution et réessayez.",
+    "foreign": "Le port 7432 est utilisé par un autre programme ou une autre instance de SyncVault. L'application ne peut pas démarrer son service. Fermez l'autre programme et redémarrez SyncVault."
   }
 }

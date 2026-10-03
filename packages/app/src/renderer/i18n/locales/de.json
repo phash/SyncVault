@@ -1089,5 +1089,13 @@
     "willPruneFile": "Datei wird beim nächsten Lauf gelöscht",
     "limitationNote": "Diese Liste zeigt nur erfolgreich erstellte Sicherungen. Ein fehlgeschlagener Lauf legt keinen Eintrag an und erscheint hier nicht.",
     "loadFailed": "Die Liste der Sicherungen konnte nicht geladen werden. Das heißt NICHT, dass keine Sicherungen vorhanden sind — bitte prüfen, ob der SyncVault-Dienst läuft, und es erneut versuchen."
+  },
+  "servicePairing": {
+    "title": "SyncVault läuft als Windows-Dienst",
+    "explain": "Damit du den Dienst von hier aus steuern kannst, muss ein Administrator diesen Computer einmalig freigeben. Danach verbindet sich die App automatisch.",
+    "action": "Mit Dienst verbinden",
+    "cancelled": "Die Freigabe wurde abgebrochen. Ohne Administrator-Bestätigung kann die App den Dienst nicht steuern.",
+    "failed": "Die Verbindung mit dem Dienst ist fehlgeschlagen. Prüfe, ob der Dienst läuft, und versuche es erneut.",
+    "foreign": "Port 7432 wird von einem anderen Programm oder einer anderen SyncVault-Instanz belegt. Die App kann ihren Dienst nicht starten. Beende das andere Programm und starte SyncVault neu."
   }
 }
