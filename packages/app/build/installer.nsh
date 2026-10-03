@@ -1,10 +1,12 @@
 ; ---------------------------------------------------------------------------
 ; SyncVault — NSIS installer customizations
 ; ---------------------------------------------------------------------------
-; - customUnInstall: on a REAL uninstall (not an update) snapshot the config
-;   DB to the Desktop before removal (additive + safe; restorable via
+; - customUnInstall: on a REAL uninstall (not an update) snapshot the per-user
+;   config DB to the Desktop before removal (additive + safe; restorable via
 ;   "syncvault restore <folder>" or the in-app Restore, both of which accept a
-;   bare syncvault.db). No folder is created when there is no DB.
+;   bare syncvault.db). No folder is created when there is no DB. The
+;   service-mode DB holds secrets and goes to an admin-only folder in
+;   ProgramData instead.
 ; - customUnInstallSection: an OPT-IN component checkbox to also delete the
 ;   per-user + per-machine data dirs. Runs AFTER customUnInstall, so the
 ;   safety backup already exists.
@@ -35,8 +37,9 @@
 ;   We stop the service through the SCM first, then run the stock check.
 ; - An update runs the OLD uninstaller, which deletes $INSTDIR including the
 ;   daemon folder. The service registration survives and would point at a
-;   deleted wrapper. We copy the folder to $PLUGINSDIR before, put it back in
-;   customInstall, and start the service again if it was running.
+;   deleted wrapper. We copy the folder to an admin-only sibling of $INSTDIR
+;   before, put it back in customInstall, and start the service again if it
+;   was running.
 ; - The SCM knows the service as "syncvault.exe", not "SyncVault" (see
 ;   scmServiceName in packages/service/src/cli/cli.ts). `sc` only accepts the
 ;   key; exit codes are used, never output, which is localized.
@@ -46,6 +49,13 @@
 !include "LogicLib.nsh"
 
 !define SYNCVAULT_SERVICE_KEY "syncvault.exe"
+; Where the winsw daemon folder waits while the old uninstaller wipes
+; $INSTDIR. A sibling of the install dir, i.e. under Program Files: only
+; administrators can write there. NOT $PLUGINSDIR — that lives in the
+; elevating user's own %TEMP%, where any unelevated process of that user
+; could swap syncvault.exe / syncvault.xml before `net start` runs it as the
+; service account (SEC-9, review 2026-10-03).
+!define SYNCVAULT_DAEMON_STASH "$INSTDIR.daemon-update"
 ; "1" when this run stopped a running service and has to start it again.
 Var SvServiceWasRunning
 
@@ -61,10 +71,19 @@ Var pid
   nsExec::Exec `"$SYSDIR\sc.exe" query ${SYNCVAULT_SERVICE_KEY}`
   Pop $0
   ${If} $0 == 0
+    ; Was it running? Asked BEFORE stopping, because `net stop` exits 2 both
+    ; for "was not started" and for "could not be stopped" — reading that
+    ; code alone left a service that failed to stop cleanly (and was then
+    ; killed by the check below) stopped after the update (INST-4).
+    ; Get-Service compares the enum, not localized text.
+    nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "if ((Get-Service -Name '${SYNCVAULT_SERVICE_KEY}').Status -eq 'Running') { exit 0 } else { exit 1 }"`
+    Pop $0
+    ${If} $0 == 0
+      StrCpy $SvServiceWasRunning "1"
+    ${EndIf}
     DetailPrint "Stopping the SyncVault service"
-    ; net stop waits for STOPPED; exit 0 means it WAS running, 2 means it
-    ; was not started (or could not be stopped — the stock check below then
-    ; reports the leftover process as before).
+    ; net stop waits for STOPPED. Exit 0 also proves it was running — the
+    ; fallback when PowerShell is unavailable.
     nsExec::Exec `"$SYSDIR\net.exe" stop ${SYNCVAULT_SERVICE_KEY}`
     Pop $0
     ${If} $0 == 0
@@ -73,9 +92,9 @@ Var pid
     !ifndef BUILD_UNINSTALLER
       ; Keep the winsw wrapper + its XML alive across the old uninstaller.
       ${If} ${FileExists} "$INSTDIR\resources\daemon\*.*"
-        RMDir /r "$PLUGINSDIR\syncvault-daemon"
-        CreateDirectory "$PLUGINSDIR\syncvault-daemon"
-        CopyFiles /SILENT "$INSTDIR\resources\daemon\*.*" "$PLUGINSDIR\syncvault-daemon"
+        RMDir /r "${SYNCVAULT_DAEMON_STASH}"
+        CreateDirectory "${SYNCVAULT_DAEMON_STASH}"
+        CopyFiles /SILENT "$INSTDIR\resources\daemon\*.*" "${SYNCVAULT_DAEMON_STASH}"
       ${EndIf}
     !endif
   ${EndIf}
@@ -87,10 +106,12 @@ Var pid
 !macroend
 
 !macro customInstall
-  ${If} ${FileExists} "$PLUGINSDIR\syncvault-daemon\*.*"
-  ${AndIfNot} ${FileExists} "$INSTDIR\resources\daemon\*.*"
-    CreateDirectory "$INSTDIR\resources\daemon"
-    CopyFiles /SILENT "$PLUGINSDIR\syncvault-daemon\*.*" "$INSTDIR\resources\daemon"
+  ${If} ${FileExists} "${SYNCVAULT_DAEMON_STASH}\*.*"
+    ${IfNot} ${FileExists} "$INSTDIR\resources\daemon\*.*"
+      CreateDirectory "$INSTDIR\resources\daemon"
+      CopyFiles /SILENT "${SYNCVAULT_DAEMON_STASH}\*.*" "$INSTDIR\resources\daemon"
+    ${EndIf}
+    RMDir /r "${SYNCVAULT_DAEMON_STASH}"
   ${EndIf}
 
   ${If} $SvServiceWasRunning == "1"
@@ -138,12 +159,25 @@ Var pid
       CopyFiles /SILENT "$APPDATA\SyncVault\syncvault.db-shm" "$R0"
     ${EndIf}
 
-    ; Per-machine service-mode DB (if service mode was used).
+    ; Per-machine service-mode DB (if service mode was used). NOT to the
+    ; Desktop: it holds the service's auth token and SMTP credentials, and
+    ; the Desktop is readable by whoever owns it — often not an admin, and
+    ; often cloud-synced (SEC-22). It goes next to the data dir instead, in
+    ; a folder locked to SYSTEM + Administrators BEFORE anything is copied in.
     ${If} ${FileExists} "$R8\SyncVault\syncvault.db"
-      CreateDirectory "$R0\programdata"
-      CopyFiles /SILENT "$R8\SyncVault\syncvault.db" "$R0\programdata"
-      CopyFiles /SILENT "$R8\SyncVault\syncvault.db-wal" "$R0\programdata"
-      CopyFiles /SILENT "$R8\SyncVault\syncvault.db-shm" "$R0\programdata"
+      StrCpy $R9 "$R8\SyncVault-Uninstall-Backup-$R3-$R2-$R1_$R5-$R6"
+      CreateDirectory "$R9"
+      nsExec::Exec `"$SYSDIR\icacls.exe" "$R9" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /Q`
+      Pop $0
+      ${If} $0 == 0
+        CopyFiles /SILENT "$R8\SyncVault\syncvault.db" "$R9"
+        CopyFiles /SILENT "$R8\SyncVault\syncvault.db-wal" "$R9"
+        CopyFiles /SILENT "$R8\SyncVault\syncvault.db-shm" "$R9"
+        DetailPrint "Service database backed up to $R9 (administrators only)"
+      ${Else}
+        RMDir "$R9"
+        DetailPrint "Service database NOT backed up: could not restrict $R9 (code $0)"
+      ${EndIf}
     ${EndIf}
   ${EndIf}
 !macroend

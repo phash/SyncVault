@@ -580,7 +580,7 @@ describe('build/installer.nsh service-mode update', () => {
     const check = macroBody('customCheckAppRunning');
     expect(check).toMatch(/CopyFiles[^\n]*\$INSTDIR\\resources\\daemon/);
     const install = macroBody('customInstall');
-    expect(install).toMatch(/CopyFiles[^\n]*daemon[^\n]*\$INSTDIR\\resources/);
+    expect(install).toMatch(/CopyFiles[^\n]*DAEMON_STASH[^\n]*\$INSTDIR\\resources/);
     // Restart only what was running before — an operator who stopped the
     // service on purpose must not find it running after an update.
     expect(install).toMatch(/\$\{If\} \$SvServiceWasRunning == "1"/);
@@ -616,9 +616,131 @@ describe('build/installer.nsh service-mode update', () => {
     expect(firstCreate).toBeGreaterThan(body.indexOf('${If} ${FileExists} "$APPDATA'));
   });
 
+  it('parks the daemon folder somewhere only administrators can write (SEC-9)', () => {
+    // $PLUGINSDIR is in the elevating user's own %TEMP%: any unelevated
+    // process of that user could swap the wrapper before `net start` runs it
+    // as the service account.
+    expect(code).not.toMatch(/\$PLUGINSDIR/);
+    expect(code).toMatch(/!define SYNCVAULT_DAEMON_STASH "\$INSTDIR\.daemon-update"/);
+    // Same location on both sides, or the restore silently finds nothing.
+    expect(macroBody('customCheckAppRunning')).toMatch(
+      /CopyFiles[^\n]*\$INSTDIR\\resources\\daemon\\\*\.\*" "\$\{SYNCVAULT_DAEMON_STASH\}"/,
+    );
+    const install = macroBody('customInstall');
+    expect(install).toMatch(
+      /CopyFiles[^\n]*"\$\{SYNCVAULT_DAEMON_STASH\}\\\*\.\*" "\$INSTDIR\\resources\\daemon"/,
+    );
+    expect(install).toMatch(/RMDir \/r "\$\{SYNCVAULT_DAEMON_STASH\}"/);
+  });
+
+  it('asks whether the service runs BEFORE stopping it (INST-4)', () => {
+    // `net stop` exits 2 for "not started" AND for "could not be stopped".
+    const body = macroBody('customCheckAppRunning');
+    const query = body.indexOf("Get-Service -Name '${SYNCVAULT_SERVICE_KEY}'");
+    const stop = body.indexOf('net.exe" stop');
+    expect(query, 'no Get-Service status query').toBeGreaterThan(-1);
+    expect(stop).toBeGreaterThan(query);
+  });
+
+  it('never copies the service database (token, SMTP secret) to the Desktop (SEC-22)', () => {
+    const body = macroBody('customUnInstall');
+    expect(body).not.toMatch(/\$R0\\programdata/);
+    const lock = body.indexOf('icacls.exe" "$R9" /inheritance:r');
+    const copy = body.indexOf('CopyFiles /SILENT "$R8\\SyncVault\\syncvault.db" "$R9"');
+    expect(lock, 'the backup folder is not locked down').toBeGreaterThan(-1);
+    // Locked BEFORE the secrets go in.
+    expect(copy).toBeGreaterThan(lock);
+  });
+
   it('says so out loud when the service does not come back', () => {
     // A backup service that silently stays down after an update is exactly
     // the silent misbehaviour CLAUDE.md forbids.
     expect(macroBody('customInstall')).toMatch(/MessageBox[^\n]*\/SD IDOK/);
   });
+});
+
+// ---------------------------------------------------------------------------
+// build/installer.nsh really compiles (TST-21)
+// ---------------------------------------------------------------------------
+// The string checks above cannot see an NSIS error. The first version of the
+// service-mode fix died in makensis with `Invalid command: "${GetProcessInfo}"`
+// — something only a Windows build would ever have shown. electron-builder
+// caches a Linux makensis; compile the real installer.nsh against stubs of the
+// electron-builder macros it relies on, with -WX like electron-builder does,
+// once as installer and once as uninstaller.
+describe('build/installer.nsh compiles with makensis', () => {
+  const nsisRoot = path.join(
+    process.env['HOME'] ?? '',
+    '.cache',
+    'electron-builder',
+    'nsis',
+    'nsis-3.0.4.1-nsis-3.0.4.1',
+  );
+  const makensis = path.join(nsisRoot, 'linux', 'makensis');
+  const itIfMakensis = process.platform === 'linux' && existsSync(makensis) ? it : it.skip;
+
+  const stub = [
+    'Unicode true',
+    '!addincludedir "${STUBDIR}"',
+    '!macro IS_POWERSHELL_AVAILABLE',
+    '!macroend',
+    '!macro _CHECK_APP_RUNNING',
+    '  StrCpy $pid "0"',
+    '!macroend',
+    '!macro _isUpdated _a _b _t _f',
+    '  StrCmp "" "" `${_t}` `${_f}`',
+    '!macroend',
+    '!define isUpdated `"" isUpdated ""`',
+    '!include "${INSTALLER_NSH}"',
+    'OutFile "${OUTFILE}"',
+    'RequestExecutionLevel admin',
+    '!ifdef BUILD_UNINSTALLER',
+    'Section "un.x"',
+    '  !insertmacro customCheckAppRunning',
+    '  !insertmacro customUnInstall',
+    'SectionEnd',
+    '!insertmacro customUnInstallSection',
+    'Section "x"',
+    '  WriteUninstaller "$TEMP\\u.exe"',
+    'SectionEnd',
+    '!else',
+    'Section "x"',
+    '  InitPluginsDir',
+    '  !insertmacro customCheckAppRunning',
+    '  !insertmacro customInstall',
+    'SectionEnd',
+    '!endif',
+  ].join('\n');
+
+  for (const variant of ['installer', 'uninstaller'] as const) {
+    itIfMakensis(`compiles as the ${variant}`, () => {
+      const scratch = mkdtempSync(path.join(tmpdir(), 'sv-nsis-'));
+      try {
+        const inc = path.join(scratch, 'inc');
+        mkdirSync(inc);
+        // allowOnlyOneInstallerInstance.nsh skips this include once
+        // customCheckAppRunning exists; installer.nsh must bring it itself.
+        writeFileSync(path.join(inc, 'getProcessInfo.nsh'), '; stub\n');
+        const nsi = path.join(scratch, 'stub.nsi');
+        writeFileSync(nsi, stub);
+        const args = [
+          '-WX',
+          '-INPUTCHARSET',
+          'UTF8',
+          `-DSTUBDIR=${inc}`,
+          `-DINSTALLER_NSH=${path.join(APP_DIR, 'build', 'installer.nsh')}`,
+          `-DOUTFILE=${path.join(scratch, 'out.exe')}`,
+          ...(variant === 'uninstaller' ? ['-DBUILD_UNINSTALLER'] : []),
+          nsi,
+        ];
+        const res = spawnSync(makensis, args, {
+          encoding: 'utf8',
+          env: { ...process.env, NSISDIR: nsisRoot },
+        });
+        expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    });
+  }
 });
