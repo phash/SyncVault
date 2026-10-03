@@ -4,7 +4,7 @@
 
 import { describe, it, expect, afterEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { createServer } from './server.js';
+import { createServer, isLoopbackHost } from './server.js';
 
 let server: FastifyInstance | null = null;
 
@@ -177,5 +177,40 @@ describe('/health version reporting', () => {
     const res = await server.inject({ method: 'GET', url: '/health' });
     const body = res.json<{ version: string }>();
     expect(body.version).toBe('unknown');
+  });
+});
+
+// SEC-3 (review 2026-10-03): DNS rebinding. A page that re-points its own
+// hostname at 127.0.0.1 is same-origin with itself, so CORS never fires — only
+// the Host header still names the attacker's domain.
+describe('Host header (DNS rebinding)', () => {
+  let app: FastifyInstance | undefined;
+  afterEach(async () => {
+    await app?.close();
+    app = undefined;
+  });
+
+  it('refuses a request addressed to a foreign hostname, before auth', async () => {
+    app = await createServer({ dbPath: ':memory:', logger: false });
+    const res = await app.inject({
+      method: 'GET',
+      url: '/health',
+      headers: { host: 'evil.example:7432' },
+    });
+    expect(res.statusCode).toBe(421);
+  });
+
+  for (const host of ['localhost:7432', '127.0.0.1:7432', '[::1]:7432', 'LOCALHOST']) {
+    it(`answers a request addressed to ${host}`, async () => {
+      app = await createServer({ dbPath: ':memory:', logger: false });
+      const res = await app.inject({ method: 'GET', url: '/health', headers: { host } });
+      expect(res.statusCode).toBe(200);
+    });
+  }
+
+  it('refuses a request without a Host header', () => {
+    expect(isLoopbackHost(undefined)).toBe(false);
+    expect(isLoopbackHost('')).toBe(false);
+    expect(isLoopbackHost('127.0.0.1.evil.example')).toBe(false);
   });
 });

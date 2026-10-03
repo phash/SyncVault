@@ -125,3 +125,53 @@ describe('Auth Plugin', () => {
     expect(res.statusCode).toBe(201);
   });
 });
+
+// SEC-1 (review 2026-10-03): the hook used to test `request.url` — the RAW
+// URL — for the `/api` prefix, while the router matches the DECODED path. So
+// `/%61pi/jobs` skipped auth and still reached `GET /api/jobs`: full API
+// access, as SYSTEM in service mode, with no token at all.
+describe('Auth Plugin — the decision follows the matched route', () => {
+  let app: FastifyInstance;
+
+  beforeEach(async () => {
+    app = await createAuthTestServer();
+  });
+
+  afterEach(async () => {
+    await app.close();
+  });
+
+  const bypasses = [
+    '/%61pi/jobs',
+    '/%61%70%69/jobs',
+    '/api/%6aobs',
+    '/%61pi/settings',
+    '/%61pi/settings/allowed-roots',
+  ];
+
+  for (const url of bypasses) {
+    it(`refuses ${url} without a token`, async () => {
+      const res = await app.inject({ method: 'GET', url });
+      expect(res.statusCode).toBe(401);
+    });
+  }
+
+  it('refuses a percent-encoded write without a token', async () => {
+    const res = await app.inject({
+      method: 'PUT',
+      url: '/%61pi/settings/allowed-roots',
+      payload: { roots: ['/tmp'] },
+    });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('still serves /health without a token', async () => {
+    const res = await app.inject({ method: 'GET', url: '/health' });
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('refuses an unmatched /api path without a token instead of leaking a 404', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/does-not-exist' });
+    expect(res.statusCode).toBe(401);
+  });
+});

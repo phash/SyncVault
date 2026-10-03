@@ -137,6 +137,20 @@ export interface ServerOptions {
 // Server factory
 // ---------------------------------------------------------------------------
 
+/** Hostnames the loopback-only service answers to, whatever the port. */
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * Whether a `Host` header names this machine's loopback interface. The port
+ * is irrelevant to rebinding (the attacker picks the name, not the port), and
+ * a missing header — HTTP/1.0 — is refused.
+ */
+export function isLoopbackHost(host: string | undefined): boolean {
+  if (host === undefined || host === '') return false;
+  const name = host.startsWith('[') ? host.slice(0, host.indexOf(']') + 1) : host.split(':')[0];
+  return LOOPBACK_HOSTS.has((name ?? '').toLowerCase());
+}
+
 export async function createServer(options?: ServerOptions): Promise<FastifyInstance> {
   // CODE-C1: always merge the shared redact defaults into the logger option
   // so callers passing `logger: true` (or omitting it entirely) don't end up
@@ -164,6 +178,17 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     initFileLogger(options.logDir);
     getFileLogger().info('SyncVault service starting');
   }
+
+  // SEC-3 (review 2026-10-03): DNS rebinding. CORS does not stop it — a page
+  // whose own hostname has been re-pointed at 127.0.0.1 is same-origin with
+  // itself, and its requests carry its OWN hostname in `Host`. The service
+  // only ever listens on loopback, so anything not addressed to a loopback
+  // name is refused before auth, rate limiting or routing see it.
+  app.addHook('onRequest', async (request, reply) => {
+    if (!isLoopbackHost(request.headers.host)) {
+      return reply.status(421).send({ error: 'Misdirected request' });
+    }
+  });
 
   // Register plugins
   await app.register(cors, {

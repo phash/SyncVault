@@ -31,10 +31,8 @@ function authPlugin(app: FastifyInstance): void {
 
   // Add onRequest hook only for /api/* routes
   app.addHook('onRequest', async (request: FastifyRequest, reply: FastifyReply) => {
-    const url = request.url;
-
-    // Skip auth for non-API routes
-    if (!url.startsWith('/api')) {
+    // Skip auth for non-API routes (/health, /ws with its own token check).
+    if (!isApiRequest(request)) {
       return;
     }
 
@@ -62,6 +60,31 @@ function authPlugin(app: FastifyInstance): void {
       return reply.status(401).send({ error: 'Invalid token' });
     }
   });
+}
+
+/**
+ * Whether `request` targets the token-protected `/api` surface.
+ *
+ * Decided on the route the router actually MATCHED, never on the raw URL.
+ * The router decodes the path before matching, so a raw-prefix test let
+ * `/%61pi/jobs` skip auth and still reach `GET /api/jobs` (SEC-1, review
+ * 2026-10-03) — full API access without a token, as SYSTEM in service mode.
+ * Routing happens before `onRequest`, so `routeOptions.url` is the matched
+ * pattern here. For a request that matched nothing, the DECODED path decides;
+ * one that cannot be decoded is treated as protected.
+ */
+export function isApiRequest(request: FastifyRequest): boolean {
+  const route = request.routeOptions.url;
+  if (route !== undefined) return route === '/api' || route.startsWith('/api/');
+  const rawPath = request.url.split('?', 1)[0] ?? '';
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    return true;
+  }
+  const path = decoded.replace(/\/+/g, '/').toLowerCase();
+  return path === '/api' || path.startsWith('/api/');
 }
 
 export default fp(authPlugin, {
