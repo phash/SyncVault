@@ -11,6 +11,7 @@ import os from 'node:os';
 import { readFile } from 'node:fs/promises';
 import {
   existsSync as existsSyncImmediate,
+  lstatSync as lstatSyncImmediate,
   readFileSync as readFileSyncImmediate,
   writeFileSync as writeFileSyncImmediate,
 } from 'node:fs';
@@ -33,6 +34,7 @@ import {
   protectedDirectoryAclScript,
   SERVICE_ACCOUNT,
   SERVICE_KEY,
+  serviceSid,
   type AclReport,
 } from '../windows-acl.js';
 import {
@@ -1273,8 +1275,19 @@ async function grantVetDeps(): Promise<GrantVetDeps> {
  * before the virtual account logged next to the wrapper, in Program Files).
  */
 function pointWinswLogsAt(daemonDir: string, logDir: string): void {
+  // The account must never hold a write ACE here (a build between commits
+  // granted one): revoke it before an administrator touches anything inside.
+  execFileSync(
+    system32Binary('icacls.exe'),
+    [daemonDir, '/remove:g', `*${serviceSid()}`, '/T', '/C', '/L', '/Q'],
+    { stdio: 'ignore', windowsHide: true },
+  );
   const xmlPath = path.join(daemonDir, `${SERVICE_KEY.replace(/\.exe$/, '')}.xml`);
   if (!existsSyncImmediate(xmlPath)) return;
+  // A link here would make this administrator write elsewhere.
+  if (lstatSyncImmediate(xmlPath).isSymbolicLink()) {
+    throw new Error(`${xmlPath} is a symbolic link`);
+  }
   const xml = readFileSyncImmediate(xmlPath, 'utf8');
   const next = withWinswLogpath(xml, logDir);
   if (next !== xml) writeFileSyncImmediate(xmlPath, next, 'utf8');
