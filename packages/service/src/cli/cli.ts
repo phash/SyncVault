@@ -9,6 +9,11 @@ import Table from 'cli-table3';
 import path from 'node:path';
 import os from 'node:os';
 import { readFile } from 'node:fs/promises';
+import {
+  existsSync as existsSyncImmediate,
+  readFileSync as readFileSyncImmediate,
+  writeFileSync as writeFileSyncImmediate,
+} from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { findSevenZipInDir, resolveSafePath } from '@syncvault/core';
@@ -27,11 +32,14 @@ import {
   parseAclReport,
   protectedDirectoryAclScript,
   SERVICE_ACCOUNT,
+  SERVICE_KEY,
   type AclReport,
 } from '../windows-acl.js';
 import {
   collectConfiguredFolders,
   planReconfigure,
+  winswLogDir,
+  withWinswLogpath,
   vetFolderForGrant,
   type GrantRefusal,
   type GrantVetDeps,
@@ -669,8 +677,18 @@ export function windowsServiceOptions(
     // install — a user's PowerShell prompt, which may not exist tomorrow.
     // Pin it to the daemon root when we know one.
     ...(daemonRoot === null ? {} : { workingdirectory: daemonRoot }),
+    // winsw logs go into the data dir, never next to the wrapper: the service
+    // account must not be able to modify files an administrator executes.
+    logpath: winswLogDir(serviceDataDir(env)),
     ...(envEntries.length === 0 ? {} : { env: envEntries }),
   };
+}
+
+/** The service data dir as `resolveDataDir` would compute it on Windows, from `env`. */
+function serviceDataDir(env: NodeJS.ProcessEnv): string {
+  const override = env['SYNCVAULT_DATA_DIR'];
+  if (override) return override;
+  return path.win32.join(env['ProgramData'] ?? 'C:\\ProgramData', 'SyncVault');
 }
 
 /**
@@ -1250,6 +1268,19 @@ async function grantVetDeps(): Promise<GrantVetDeps> {
   };
 }
 
+/**
+ * Point an installed service's winsw logs into the data dir (installs from
+ * before the virtual account logged next to the wrapper, in Program Files).
+ */
+function pointWinswLogsAt(daemonDir: string, logDir: string): void {
+  const xmlPath = path.join(daemonDir, `${SERVICE_KEY.replace(/\.exe$/, '')}.xml`);
+  if (!existsSyncImmediate(xmlPath)) return;
+  const xml = readFileSyncImmediate(xmlPath, 'utf8');
+  const next = withWinswLogpath(xml, logDir);
+  if (next !== xml) writeFileSyncImmediate(xmlPath, next, 'utf8');
+  console.log(chalk.gray(`  ✓ service logs → ${logDir}`));
+}
+
 /** Folders existing jobs, workflows and the allowlist use — read from the service DB. */
 async function readConfiguredFolders(): Promise<string[]> {
   const { existsSync } = await import('node:fs');
@@ -1286,7 +1317,7 @@ async function reconfigureService(): Promise<void> {
     console.error(chalk.red('Only the Windows Service has a service account.'));
     process.exit(EXIT_ERROR);
   }
-  const { mkdirSync, lstatSync, readdirSync, existsSync, realpathSync } = await import('node:fs');
+  const { mkdirSync, lstatSync, readdirSync, realpathSync } = await import('node:fs');
   const dataDir = resolveDataDir();
   mkdirSync(dataDir, { recursive: true });
   // The Set-Acl below runs as an administrator. A directory that is a link,
@@ -1319,6 +1350,7 @@ async function reconfigureService(): Promise<void> {
   }
   const daemonRoot = resolveServiceDaemonRoot(resolveServiceMainPath());
   const daemonDir = daemonRoot === null ? null : path.join(daemonRoot, 'daemon');
+  const logDir = winswLogDir(dataDir);
   const vet = await grantVetDeps();
   const folders: string[] = [];
   for (const folder of await readConfiguredFolders()) {
@@ -1330,7 +1362,6 @@ async function reconfigureService(): Promise<void> {
   }
   const plan = planReconfigure({
     dataDir,
-    daemonDir: daemonDir !== null && existsSync(daemonDir) ? daemonDir : null,
     folders,
     dataDirHasChildren: readdirSync(dataDir).length > 0,
     sc: system32Binary('sc.exe'),
@@ -1345,6 +1376,9 @@ async function reconfigureService(): Promise<void> {
     for (const cmd of [account, lock].filter((c): c is PlannedCommand => c !== undefined)) {
       await runPlanned(cmd);
     }
+    // After the lock-down, so it inherits the protected DACL.
+    mkdirSync(logDir, { recursive: true });
+    if (daemonDir !== null) pointWinswLogsAt(daemonDir, logDir);
   } catch (err) {
     console.error(
       chalk.red(`Reconfigure failed: ${err instanceof Error ? err.message : String(err)}`),

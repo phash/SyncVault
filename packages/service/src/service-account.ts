@@ -30,8 +30,6 @@ export type PlannedCommand = { file: string; args: string[]; label: string };
 
 export interface ReconfigurePlanInput {
   dataDir: string;
-  /** winsw's working folder (`<install>\resources\daemon`), where it writes logs. */
-  daemonDir: string | null;
   /** Existing job/workflow/allowlist folders the service must keep reaching. */
   folders: readonly string[];
   /** Whether the data dir already has entries (the icacls glob needs one). */
@@ -47,8 +45,7 @@ export interface ReconfigurePlanInput {
  *   2. the data dir gets owner + a protected DACL of SYSTEM, Administrators
  *      and the service SID (one atomic Set-Acl), and everything below is
  *      re-owned and made to inherit it — which also repairs a 0.10.0 tree;
- *   3. winsw's daemon folder becomes writable for the account (its logs);
- *   4. every folder an existing job or the allowlist uses is granted, so an
+ *   3. every folder an existing job or the allowlist uses is granted, so an
  *      update does not turn every scheduled backup into "access denied".
  */
 export function planReconfigure(input: ReconfigurePlanInput): PlannedCommand[] {
@@ -86,13 +83,6 @@ export function planReconfigure(input: ReconfigurePlanInput): PlannedCommand[] {
         args: [glob, '/reset', '/T', '/C', '/L', '/Q'],
       },
     );
-  }
-  if (input.daemonDir !== null) {
-    plan.push({
-      label: `service logs in ${input.daemonDir}`,
-      file: input.icacls,
-      args: grantServiceAccessArgs(input.daemonDir, sid),
-    });
   }
   for (const folder of uniqueFolders(input.folders)) {
     plan.push({
@@ -252,4 +242,25 @@ export function vetFolderForGrant(folder: string, deps: GrantVetDeps): GrantRefu
     current = parent;
   }
   return null;
+}
+
+/**
+ * Where winsw writes its own logs: inside the data dir, which the account
+ * may write anyway. NOT winsw's folder under Program Files — the account
+ * must never be able to modify the wrapper or its XML, which an
+ * administrator executes again on the next `service install` (security
+ * review 2026-10-03).
+ */
+export function winswLogDir(dataDir: string): string {
+  return path.win32.join(dataDir, 'logs', 'winsw');
+}
+
+/** `xml` with its `<logpath>` set to `dir` (replaced, or added before `</service>`). */
+export function withWinswLogpath(xml: string, dir: string): string {
+  const escaped = dir.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const element = `<logpath>${escaped}</logpath>`;
+  if (/<logpath>[\s\S]*?<\/logpath>/.test(xml)) {
+    return xml.replace(/<logpath>[\s\S]*?<\/logpath>/, element);
+  }
+  return xml.replace(/<\/service>\s*$/, `  ${element}\n</service>\n`);
 }

@@ -3,7 +3,13 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from 'vitest';
-import { collectConfiguredFolders, planReconfigure, vetFolderForGrant } from './service-account.js';
+import {
+  collectConfiguredFolders,
+  planReconfigure,
+  vetFolderForGrant,
+  winswLogDir,
+  withWinswLogpath,
+} from './service-account.js';
 import { serviceSid } from './windows-acl.js';
 
 const TOOLS = {
@@ -17,7 +23,6 @@ describe('planReconfigure', () => {
   const plan = planReconfigure({
     ...TOOLS,
     dataDir: 'C:\\ProgramData\\SyncVault',
-    daemonDir: 'C:\\Program Files\\SyncVault\\resources\\daemon',
     folders: ['C:\\Users\\m\\Documents', 'D:\\Backups', 'c:\\users\\M\\documents'],
     dataDirHasChildren: true,
   });
@@ -43,10 +48,10 @@ describe('planReconfigure', () => {
     for (const w of walks) expect(w.args).toContain('/L');
   });
 
-  it('lets the account write its winsw logs', () => {
-    expect(plan.some((c) => c.args[0] === 'C:\\Program Files\\SyncVault\\resources\\daemon')).toBe(
-      true,
-    );
+  // Security review: Modify on winsw's folder would let the account replace
+  // the wrapper an administrator executes on the next `service install`.
+  it('never grants the account anything under Program Files', () => {
+    expect(plan.some((c) => c.args.some((a) => a.includes('Program Files')))).toBe(false);
   });
 
   it('grants every configured folder once, case-insensitively', () => {
@@ -59,7 +64,6 @@ describe('planReconfigure', () => {
     const empty = planReconfigure({
       ...TOOLS,
       dataDir: 'C:\\ProgramData\\SyncVault',
-      daemonDir: null,
       folders: [],
       dataDirHasChildren: false,
     });
@@ -209,5 +213,23 @@ describe('vetFolderForGrant', () => {
       }),
     ).toBe('not-a-folder');
     expect(vetFolderForGrant('D:\\gone', { ...deps, lstat: () => null })).toBe('missing');
+  });
+});
+
+describe('winsw log location', () => {
+  it('lives in the data dir, never in the wrapper folder', () => {
+    expect(winswLogDir('C:\\ProgramData\\SyncVault')).toBe(
+      'C:\\ProgramData\\SyncVault\\logs\\winsw',
+    );
+  });
+
+  it('rewrites an existing <logpath> and adds a missing one', () => {
+    const dir = 'C:\\ProgramData\\SyncVault\\logs\\winsw';
+    expect(withWinswLogpath('<service><id>x</id><logpath>C:\\old</logpath></service>', dir)).toBe(
+      `<service><id>x</id><logpath>${dir}</logpath></service>`,
+    );
+    expect(withWinswLogpath('<service>\n  <id>x</id>\n</service>\n', dir)).toContain(
+      `<logpath>${dir}</logpath>\n</service>`,
+    );
   });
 });
