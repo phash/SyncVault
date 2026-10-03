@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  assertDataDirIsNotALink,
+  assertNoLinksInDataDir,
   assertTrustedDataDir,
   DataDirIsLinkError,
   isAddressInUse,
@@ -478,11 +478,10 @@ describe('parseOwnerSid (an unreadable owner must never read as trusted)', () =>
 });
 
 // The icacls walks carry `/L` so they never follow a link OUT of the data
-// directory. The flip side: if the data directory ITSELF is a junction, `/L`
-// would set the DACL on the junction object and leave the real target as
-// writable as it was. A junction raced in between the trust check and
-// `mkdirSync` (which accepts an existing link) must therefore stop the start.
-describe('assertDataDirIsNotALink', () => {
+// directory. A link that IS the data directory, or sits inside it, still
+// hurts: `/L` would protect the junction object instead of its target, and a
+// junction named `logs` would have the SYSTEM logger write wherever it points.
+describe('assertNoLinksInDataDir', () => {
   let tmp: string;
   beforeEach(() => {
     // realpath: a symlinked $TMPDIR would otherwise look like a linked parent.
@@ -492,18 +491,19 @@ describe('assertDataDirIsNotALink', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  it('accepts a real directory', () => {
+  it('accepts a real directory tree', () => {
     const dir = path.join(tmp, 'data');
-    fs.mkdirSync(dir);
-    expect(() => assertDataDirIsNotALink(dir)).not.toThrow();
+    fs.mkdirSync(path.join(dir, 'logs'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'syncvault.db'), '');
+    expect(() => assertNoLinksInDataDir(dir)).not.toThrow();
   });
 
-  it('refuses a data directory that is a symlink (junctions report the same)', () => {
+  it('refuses a data directory that is a link (junctions report the same)', () => {
     const target = path.join(tmp, 'elsewhere');
     fs.mkdirSync(target);
     const dir = path.join(tmp, 'data');
     fs.symlinkSync(target, dir, 'junction');
-    expect(() => assertDataDirIsNotALink(dir)).toThrow(DataDirIsLinkError);
+    expect(() => assertNoLinksInDataDir(dir)).toThrow(DataDirIsLinkError);
   });
 
   it('refuses a data directory reached through a linked parent', () => {
@@ -511,8 +511,31 @@ describe('assertDataDirIsNotALink', () => {
     fs.mkdirSync(path.join(realParent, 'data'), { recursive: true });
     const linkedParent = path.join(tmp, 'linked');
     fs.symlinkSync(realParent, linkedParent, 'junction');
-    expect(() => assertDataDirIsNotALink(path.join(linkedParent, 'data'))).toThrow(
+    expect(() => assertNoLinksInDataDir(path.join(linkedParent, 'data'))).toThrow(
       DataDirIsLinkError,
     );
+  });
+
+  it('refuses a link planted anywhere inside the tree, naming it', () => {
+    const dir = path.join(tmp, 'data');
+    fs.mkdirSync(path.join(dir, 'undo-trash', 'job-1'), { recursive: true });
+    const target = path.join(tmp, 'C-Windows');
+    fs.mkdirSync(target);
+    const planted = path.join(dir, 'undo-trash', 'job-1', 'logs');
+    fs.symlinkSync(target, planted, 'junction');
+    expect(() => assertNoLinksInDataDir(dir)).toThrow(planted);
+  });
+});
+
+describe('secureDataDir on an empty directory', () => {
+  it('skips the /reset walk, whose glob would match nothing', () => {
+    const calls: string[][] = [];
+    secureDataDir('C:\\ProgramData\\SyncVault', {
+      ...deps({ platform: 'win32' }),
+      run: (file, args) => calls.push([file, ...args]),
+      hasChildren: () => false,
+    });
+    expect(calls).toHaveLength(2);
+    expect(calls.some((c) => c.includes('/reset'))).toBe(false);
   });
 });

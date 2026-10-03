@@ -24,7 +24,15 @@
 
 import path from 'node:path';
 import os from 'node:os';
-import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { findBundledSevenZip, findSevenZip, SyncVaultError } from '@syncvault/core';
 import { createServer } from './server.js';
@@ -98,35 +106,41 @@ export class UntrustedDataDirError extends SyncVaultError {
 }
 
 /**
- * Thrown when the data directory is, or is reached through, a symlink or
+ * Thrown when the data directory is, sits below, or contains a symlink or
  * junction. Code: `DATA_DIR_IS_LINK`. ASCII only, like the error above.
  */
 export class DataDirIsLinkError extends SyncVaultError {
-  constructor(dir: string, realPath: string) {
+  constructor(dir: string, linkPath: string) {
     super(
-      `Refusing to start: the data directory "${dir}" is a symbolic link or junction ` +
-        `(it resolves to "${realPath}"). The service restricts the permissions of its data ` +
-        'directory without following links, so through a link it would protect the link and ' +
-        'leave the real directory as writable as it was. Replace the link with a real ' +
-        'directory, or point SYNCVAULT_DATA_DIR at the real location.',
+      `Refusing to start: "${linkPath}" in the data directory "${dir}" is a symbolic link or ` +
+        'junction. The service runs with full privileges and restricts its data directory ' +
+        'without following links, so a link here could make it protect the wrong place or ' +
+        'write its files somewhere else entirely. Nothing creates links in this directory on ' +
+        'its own: remove the link (or point SYNCVAULT_DATA_DIR at a real directory) and start ' +
+        'the service again.',
       'DATA_DIR_IS_LINK',
-      { dir, realPath },
+      { dir, linkPath },
     );
     this.name = 'DataDirIsLinkError';
   }
 }
 
 /**
- * Refuse a data directory that is a link, or sits below one.
+ * Refuse a data directory that is a link, sits below one, or contains one.
  *
  * `windowsHardeningCommands` passes `/L` so its recursive walks never follow a
- * junction OUT of the directory. Applied to the directory itself, `/L` would
- * set the DACL on the junction object and leave the target untouched — so the
- * directory must be a real one. Checked AFTER `mkdirSync`, because
- * `mkdirSync(..., { recursive: true })` happily accepts an existing link, and a
- * junction can be raced in between the trust check and the mkdir.
+ * junction OUT of the directory. That leaves two ways a link still hurts:
+ * applied to a directory that IS a junction, `/L` protects the junction object
+ * and not its target; and a junction left inside (say `logs`) would have the
+ * SYSTEM logger write wherever it points. Both can be planted while the
+ * directory still carries ProgramData's inherited `Users:(CI)(AD)` — or at any
+ * time by a user who created the directory before the first start.
+ *
+ * So this runs AFTER `secureDataDir`: from then on a standard user can no
+ * longer create, rename or delete anything in the tree, and what this walk
+ * sees is what the service will use. Nothing legitimate puts a link here.
  */
-export function assertDataDirIsNotALink(dir: string): void {
+export function assertNoLinksInDataDir(dir: string): void {
   const resolved = path.resolve(dir);
   const real = realpathSync.native(resolved);
   const same =
@@ -134,7 +148,17 @@ export function assertDataDirIsNotALink(dir: string): void {
       ? real.toLowerCase() === resolved.toLowerCase()
       : real === resolved;
   if (lstatSync(resolved).isSymbolicLink() || !same) {
-    throw new DataDirIsLinkError(dir, real);
+    throw new DataDirIsLinkError(dir, resolved);
+  }
+  const pending = [resolved];
+  for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      // Dirent reports junctions and symlinks alike as symbolic links, and
+      // never follows them — so a linked directory is not walked into.
+      if (entry.isSymbolicLink()) throw new DataDirIsLinkError(dir, full);
+      if (entry.isDirectory()) pending.push(full);
+    }
   }
 }
 
@@ -344,8 +368,8 @@ export function windowsHardeningCommands(dir: string): string[][] {
     // inheritance. It also heals a tree 0.10.0 left with empty DACLs — the
     // owner (Administrators, set above; the SYSTEM token holds that group)
     // may always rewrite a DACL. icacls expands the `*` itself; there is no
-    // shell. The logs and undo-trash directories exist by now, so the glob
-    // always matches.
+    // shell. `secureDataDir` skips this command for an empty directory, where
+    // the glob would match nothing and icacls would exit non-zero.
     ['icacls', `${dir}\\*`, '/reset', '/T', '/C', '/L', '/Q'],
   ];
 }
@@ -354,6 +378,12 @@ export interface SecureDataDirDeps {
   platform: NodeJS.Platform;
   chmod: (p: string, mode: number) => void;
   run: (file: string, args: string[]) => void;
+  /**
+   * Whether `dir` has any entries. The final `icacls <dir>\\* /reset` exits
+   * non-zero when the glob matches nothing, which would read as a failed
+   * hardening on a first start. Defaults to "yes".
+   */
+  hasChildren?: (dir: string) => boolean;
   warn: (message: string, meta: Record<string, unknown>) => void;
 }
 
@@ -400,7 +430,11 @@ export function secureDataDir(dir: string, deps: SecureDataDirDeps): void {
     return;
   }
 
-  for (const [file, ...args] of windowsHardeningCommands(dir)) {
+  const commands = windowsHardeningCommands(dir);
+  // The `/reset` walk is only for what already exists; anything created after
+  // this call inherits the directory's DACL by itself.
+  if (deps.hasChildren !== undefined && !deps.hasChildren(dir)) commands.pop();
+  for (const [file, ...args] of commands) {
     try {
       // `file` is always 'icacls' — the array shape is what keeps the command
       // and its arguments together for the test to assert on.
@@ -484,27 +518,35 @@ export async function main(): Promise<void> {
 
   // Ensure the data dir exists before Fastify tries to open the DB.
   mkdirSync(dataDir, { recursive: true });
-  // Before anything is created INSIDE it: a linked data dir would make the
-  // `/L` hardening below protect the link instead of the directory. Windows
-  // only — POSIX hardening is a chmod that follows links anyway, and a
-  // symlinked home (Fedora Atomic: /home -> /var/home) is normal there.
-  if (process.platform === 'win32') assertDataDirIsNotALink(dataDir);
-  mkdirSync(logDir, { recursive: true });
-  mkdirSync(undoDir, { recursive: true });
 
-  initFileLogger(logDir);
-  const log = getFileLogger();
-
-  // L2: before anything writes into it. The final `/reset /T` makes the log
-  // and undo-trash directories created just above inherit the DACL too.
+  // L2: harden the directory BEFORE anything is created inside it, so nothing
+  // the service writes is ever reachable through the ACL ProgramData lends a
+  // fresh directory. The logger does not exist yet — warnings are held and
+  // written once it does.
+  const hardeningWarnings: Array<[string, Record<string, unknown>]> = [];
   secureDataDir(dataDir, {
     platform: process.platform,
     chmod: chmodSync,
     run: (file, args) => {
       execFileSync(file, args, { stdio: 'ignore', windowsHide: true });
     },
-    warn: (message, meta) => log.warn(message, meta),
+    hasChildren: (dir) => readdirSync(dir).length > 0,
+    warn: (message, meta) => hardeningWarnings.push([message, meta]),
   });
+  // AFTER hardening: from here a standard user can no longer plant or swap
+  // anything in the tree. Windows only — POSIX hardening is a chmod on a
+  // directory under the user's own state dir, and a symlinked home (Fedora
+  // Atomic: /home -> /var/home) is normal there.
+  if (process.platform === 'win32') assertNoLinksInDataDir(dataDir);
+
+  // Created by the service into the hardened directory, so they inherit its
+  // DACL.
+  mkdirSync(logDir, { recursive: true });
+  mkdirSync(undoDir, { recursive: true });
+
+  initFileLogger(logDir);
+  const log = getFileLogger();
+  for (const [message, meta] of hardeningWarnings) log.warn(message, meta);
   // Distinct from `server.ts`'s own start line: in service mode BOTH fire, and
   // two identical entries 70 ms apart made a real log ambiguous about which
   // component was starting.
