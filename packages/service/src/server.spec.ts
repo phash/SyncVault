@@ -157,6 +157,38 @@ describe('global error handler (A-3 / B-3)', () => {
   });
 });
 
+describe('global error handler log line (SVC-19)', () => {
+  it('never writes a ?token= query value into the log', async () => {
+    const lines: string[] = [];
+    const { Writable } = await import('node:stream');
+    const stream = new Writable({
+      write(chunk: Buffer, _enc, cb) {
+        lines.push(chunk.toString());
+        cb();
+      },
+    });
+    server = await createServer({
+      dbPath: ':memory:',
+      enableAuth: false,
+      logger: { level: 'error', stream },
+    });
+    server.get('/test-boom-token', () => {
+      throw new Error('boom');
+    });
+    await server.ready();
+
+    const res = await server.inject({
+      method: 'GET',
+      url: '/test-boom-token?token=SUPERSECRET123&x=1',
+    });
+    expect(res.statusCode).toBe(500);
+    const log = lines.join('');
+    expect(log).toContain('unhandled request error');
+    expect(log).not.toContain('SUPERSECRET123');
+    expect(log).toContain('token=[REDACTED]');
+  });
+});
+
 describe('/health version reporting', () => {
   it('reports the injected appVersion (not a hard-coded literal)', async () => {
     server = await createServer({
@@ -212,5 +244,61 @@ describe('Host header (DNS rebinding)', () => {
     expect(isLoopbackHost(undefined)).toBe(false);
     expect(isLoopbackHost('')).toBe(false);
     expect(isLoopbackHost('127.0.0.1.evil.example')).toBe(false);
+  });
+});
+
+// SEC-20 (review 2026-10-03): every request reaches the service from
+// 127.0.0.1, so an IP-keyed limiter put the GUI in the same bucket as any
+// local process — 100 junk requests a minute and the app itself got 429s.
+// The holder of the real token gets a bucket of its own; everything else
+// (no token, a wrong token, a rotating guess) still shares the IP bucket, so
+// an unauthenticated flood cannot mint itself fresh buckets either.
+describe('rate-limit keying (SEC-20)', () => {
+  it('keys the token holder separately and everything else by IP', async () => {
+    const { rateLimitKey } = await import('./server.js');
+    const token = 'a'.repeat(64);
+    const authKey = rateLimitKey(`Bearer ${token}`, '127.0.0.1', token);
+    expect(authKey).not.toBe('127.0.0.1');
+    expect(authKey).not.toContain(token);
+    expect(rateLimitKey(undefined, '127.0.0.1', token)).toBe('127.0.0.1');
+    expect(rateLimitKey(`Bearer ${'b'.repeat(64)}`, '127.0.0.1', token)).toBe('127.0.0.1');
+    expect(rateLimitKey('Bearer x', '127.0.0.1', undefined)).toBe('127.0.0.1');
+  });
+
+  it('an unauthenticated flood does not starve the authenticated client', async () => {
+    const { createAuthTestServer } = await import('./test-helpers.js');
+    server = await createAuthTestServer();
+    let last = 0;
+    // `/health` is outside the auth hook, so every one of these is counted
+    // (an unauthenticated `/api` request is refused by auth before the
+    // route-level limiter runs, and never reaches the bucket at all).
+    for (let i = 0; i < 101; i++) {
+      const res = await server.inject({ method: 'GET', url: '/health' });
+      last = res.statusCode;
+    }
+    expect(last).toBe(429);
+
+    const ok = await server.inject({
+      method: 'GET',
+      url: '/api/jobs',
+      headers: { authorization: `Bearer ${server.authToken}` },
+    });
+    expect(ok.statusCode).toBe(200);
+  });
+});
+
+describe('/health reports who hosts the server', () => {
+  let app: FastifyInstance | undefined;
+  afterEach(async () => {
+    await app?.close();
+    app = undefined;
+  });
+
+  it("says 'app' by default and 'service' when the Windows Service hosts it", async () => {
+    app = await createServer({ dbPath: ':memory:', logger: false });
+    expect((await app.inject({ url: '/health' })).json<{ mode: string }>().mode).toBe('app');
+    await app.close();
+    app = await createServer({ dbPath: ':memory:', logger: false, mode: 'service' });
+    expect((await app.inject({ url: '/health' })).json<{ mode: string }>().mode).toBe('service');
   });
 });

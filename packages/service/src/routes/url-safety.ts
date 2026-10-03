@@ -20,6 +20,7 @@
 // ---------------------------------------------------------------------------
 
 import { promises as dns, type LookupAddress } from 'node:dns';
+import { isIPv4, isIPv6 } from 'node:net';
 import { Agent } from 'undici';
 import { SyncVaultError } from '@syncvault/core';
 
@@ -128,47 +129,116 @@ export function createPinnedDispatcher(safe: SafeExternalUrl): Agent {
 // ---------------------------------------------------------------------------
 
 /**
- * Returns true when `ip` falls inside a private / loopback / link-local range
- * that must not be reachable from an external provider URL.
+ * Returns true when `ip` is anything but a plain public unicast address, and
+ * must therefore not be reachable from an external provider URL.
  *
  * Covered ranges:
- *   IPv4: 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16,
- *         169.254.0.0/16 (link-local / cloud metadata), 0.0.0.0
- *   IPv6: ::1, fe80::/10 (link-local), fc00::/7 (ULA), ::ffff:x.x.x.x
- *         (IPv4-mapped — re-checked against the embedded IPv4)
+ *   IPv4: 0.0.0.0/8 ("this network"), 10.0.0.0/8, 100.64.0.0/10 (CGNAT),
+ *         127.0.0.0/8, 169.254.0.0/16 (link-local / cloud metadata),
+ *         172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15 (benchmarking),
+ *         224.0.0.0/3 (multicast, reserved, broadcast)
+ *   IPv6: ::, ::1, fe80::/10, fc00::/7, ff00::/8, and every form that
+ *         carries an IPv4 address inside it — ::ffff:a.b.c.d (mapped),
+ *         ::a.b.c.d (IPv4-compatible), 64:ff9b::/96 (NAT64) and 2002::/16
+ *         (6to4) — which are judged by the IPv4 address they embed.
+ *
+ * SEC-19 (review 2026-10-03): the first cut matched string prefixes, so it
+ * missed CGNAT, 0/8 and multicast entirely, read `fe80:` as the whole /10, and
+ * let `::127.0.0.1`, `64:ff9b::7f00:1` and `2002:7f00:1::` through because
+ * only the `::ffff:` spelling was unwrapped. Parsing to numbers removes the
+ * spelling question. Anything that does not parse is refused: this only ever
+ * sees resolver output, and an address we cannot read is not one we can vouch
+ * for.
  */
 export function isPrivateOrLoopback(ip: string): boolean {
-  const lower = ip.toLowerCase();
+  if (isIPv4(ip)) return isNonPublicIPv4(parseIPv4(ip));
+  if (isIPv6(ip)) return isNonPublicIPv6(parseIPv6(ip));
+  return true;
+}
 
-  // IPv4-mapped IPv6 (::ffff:127.0.0.1): unwrap and re-check the IPv4 part so
-  // a mapped private address cannot bypass the IPv4 rules below.
-  const mapped = lower.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
-  if (mapped?.[1]) {
-    return isPrivateOrLoopback(mapped[1]);
+/** `a.b.c.d` → unsigned 32-bit integer. Caller has checked `isIPv4`. */
+function parseIPv4(ip: string): number {
+  return ip.split('.').reduce((acc, octet) => acc * 256 + Number(octet), 0);
+}
+
+/** True when `addr` lies in `base/prefix`. */
+function inV4(addr: number, base: string, prefix: number): boolean {
+  const size = 2 ** (32 - prefix);
+  const start = parseIPv4(base);
+  return addr >= start && addr < start + size;
+}
+
+function isNonPublicIPv4(addr: number): boolean {
+  return (
+    inV4(addr, '0.0.0.0', 8) ||
+    inV4(addr, '10.0.0.0', 8) ||
+    inV4(addr, '100.64.0.0', 10) ||
+    inV4(addr, '127.0.0.0', 8) ||
+    inV4(addr, '169.254.0.0', 16) ||
+    inV4(addr, '172.16.0.0', 12) ||
+    inV4(addr, '192.168.0.0', 16) ||
+    inV4(addr, '198.18.0.0', 15) ||
+    // 224/4 multicast + 240/4 reserved, including 255.255.255.255.
+    inV4(addr, '224.0.0.0', 3)
+  );
+}
+
+/**
+ * IPv6 text → eight 16-bit groups. Handles `::` compression and a trailing
+ * dotted quad. Caller has checked `isIPv6`, so the shape is valid; a zone
+ * suffix (`%eth0`) is dropped because it does not change the address.
+ */
+function parseIPv6(ip: string): number[] {
+  let text = ip.toLowerCase();
+  const zone = text.indexOf('%');
+  if (zone !== -1) text = text.slice(0, zone);
+
+  const toGroups = (part: string): number[] => {
+    if (part === '') return [];
+    const groups: number[] = [];
+    for (const piece of part.split(':')) {
+      if (piece.includes('.')) {
+        const v4 = parseIPv4(piece);
+        groups.push(Math.floor(v4 / 65536), v4 % 65536);
+      } else {
+        groups.push(parseInt(piece, 16));
+      }
+    }
+    return groups;
+  };
+
+  const [head = '', tail] = text.split('::');
+  const left = toGroups(head);
+  if (tail === undefined) return left;
+  const right = toGroups(tail);
+  return [...left, ...new Array<number>(8 - left.length - right.length).fill(0), ...right];
+}
+
+/** The IPv4 address held in two 16-bit groups. */
+function v4From(high: number, low: number): number {
+  return high * 65536 + low;
+}
+
+function isNonPublicIPv6(g: number[]): boolean {
+  const [g0 = 0, g1 = 0, g2 = 0, g3 = 0, g4 = 0, g5 = 0, g6 = 0, g7 = 0] = g;
+  const firstFiveZero = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0;
+
+  // ::ffff:a.b.c.d (mapped) and ::a.b.c.d (compatible, which also covers
+  // `::` and `::1` — both are inside 0.0.0.0/8 once read as IPv4).
+  if (firstFiveZero && (g5 === 0xffff || g5 === 0)) return isNonPublicIPv4(v4From(g6, g7));
+  // 64:ff9b::/96 — NAT64: the gateway connects to the embedded IPv4.
+  if (g0 === 0x64 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+    return isNonPublicIPv4(v4From(g6, g7));
   }
-
-  // ── IPv4 ────────────────────────────────────────────────────────────────
-
-  // 127.0.0.0/8 — loopback
-  if (/^127\./.test(ip)) return true;
-  // 10.0.0.0/8 — private
-  if (/^10\./.test(ip)) return true;
-  // 192.168.0.0/16 — private
-  if (/^192\.168\./.test(ip)) return true;
-  // 172.16.0.0/12 — private (172.16.x.x – 172.31.x.x)
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(ip)) return true;
-  // 169.254.0.0/16 — link-local (includes AWS 169.254.169.254 metadata)
-  if (/^169\.254\./.test(ip)) return true;
-  // 0.0.0.0 — any-address
-  if (ip === '0.0.0.0') return true;
-
-  // ── IPv6 ────────────────────────────────────────────────────────────────
-  // ::1 — loopback (also bare "::" unspecified)
-  if (lower === '::1' || lower === '::') return true;
-  // fe80::/10 — link-local
-  if (lower.startsWith('fe80:')) return true;
-  // fc00::/7 — unique local (ULA): fc00:: – fdff::
-  if (lower.startsWith('fc') || lower.startsWith('fd')) return true;
-
+  // 64:ff9b:1::/48 — local-use NAT64 (RFC 8215), never a public route.
+  if (g0 === 0x64 && g1 === 0xff9b && g2 === 1) return true;
+  // 2002::/16 — 6to4: the relay tunnels to the IPv4 in groups 1-2.
+  if (g0 === 0x2002) return isNonPublicIPv4(v4From(g1, g2));
+  // fe80::/10 — link-local.
+  if ((g0 & 0xffc0) === 0xfe80) return true;
+  // fc00::/7 — unique local.
+  if ((g0 & 0xfe00) === 0xfc00) return true;
+  // ff00::/8 — multicast.
+  if ((g0 & 0xff00) === 0xff00) return true;
   return false;
 }

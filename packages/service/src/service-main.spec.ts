@@ -85,6 +85,15 @@ describe('secureDataDir on POSIX', () => {
 
 describe('secureDataDir on Windows', () => {
   const DIR = 'C:\\ProgramData\\SyncVault';
+  const ICACLS = 'C:\\Windows\\System32\\icacls.exe';
+
+  it('spawns every tool by its absolute System32 path (SEC-21)', () => {
+    // A bare name is resolved through the CURRENT DIRECTORY first.
+    const { directory, tree } = windowsHardeningCommands(DIR, { SystemRoot: 'D:\\Win' });
+    for (const [file] of [...directory, ...tree]) {
+      expect(file).toMatch(/^D:\\Win\\System32\\/);
+    }
+  });
   function runAll(over: Partial<Parameters<typeof secureDataDir>[1]> = {}): string[][] {
     const calls: string[][] = [];
     secureDataDir(DIR, {
@@ -102,7 +111,7 @@ describe('secureDataDir on Windows', () => {
     const { directory } = windowsHardeningCommands(DIR);
     expect(directory).toHaveLength(1);
     const [file, ...args] = directory[0] ?? [];
-    expect(file).toBe('powershell.exe');
+    expect(file).toBe('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
     const script = args.at(-1) ?? '';
     expect(script).toBe(protectedDirectoryAclScript(DIR));
     expect(script.endsWith(`Set-Acl -LiteralPath '${DIR}' -AclObject $acl`)).toBe(true);
@@ -143,7 +152,7 @@ describe('secureDataDir on Windows', () => {
     const { tree } = windowsHardeningCommands(DIR);
     expect(tree).toEqual([
       [
-        'icacls',
+        ICACLS,
         'C:\\ProgramData\\SyncVault\\*',
         '/setowner',
         '*S-1-5-32-544',
@@ -152,7 +161,7 @@ describe('secureDataDir on Windows', () => {
         '/L',
         '/Q',
       ],
-      ['icacls', 'C:\\ProgramData\\SyncVault\\*', '/reset', '/T', '/C', '/L', '/Q'],
+      [ICACLS, 'C:\\ProgramData\\SyncVault\\*', '/reset', '/T', '/C', '/L', '/Q'],
     ]);
   });
 
@@ -168,7 +177,7 @@ describe('secureDataDir on Windows', () => {
     expect(marked).toBe(1);
     const later = runAll({ treeHardened: () => true, markTreeHardened: () => (marked += 1) });
     expect(later.some((c) => c.includes('/T'))).toBe(false);
-    expect(later.some((c) => c[0] === 'powershell.exe')).toBe(true);
+    expect(later.some((c) => c[0]?.endsWith('powershell.exe') === true)).toBe(true);
     expect(marked).toBe(1);
   });
 
@@ -554,5 +563,26 @@ describe('assertNoLinksInDataDir', () => {
     const planted = path.join(dir, 'undo-trash', 'job-1', 'logs');
     fs.symlinkSync(target, planted, 'junction');
     expect(() => assertNoLinksInDataDir(dir)).toThrow(planted);
+  });
+});
+
+// SVC-3 (review 2026-10-03): node-windows stops the service with an IPC
+// message, not a signal. Without a 'message' handler `net stop` skipped the
+// whole graceful drain.
+describe('installShutdownHandlers (SVC-3)', () => {
+  it("drains on node-windows' IPC 'shutdown' message and on every signal", async () => {
+    const { EventEmitter } = await import('node:events');
+    const { installShutdownHandlers } = await import('./service-main.js');
+    const proc = new EventEmitter();
+    const reasons: string[] = [];
+    installShutdownHandlers(proc, (r) => reasons.push(r));
+
+    proc.emit('message', 'shutdown');
+    proc.emit('message', { unrelated: true });
+    proc.emit('SIGTERM');
+    proc.emit('SIGINT');
+    proc.emit('SIGBREAK');
+
+    expect(reasons).toEqual(['ipc', 'SIGTERM', 'SIGINT', 'SIGBREAK']);
   });
 });

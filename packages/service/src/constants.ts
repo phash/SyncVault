@@ -40,6 +40,8 @@ export const RATE_LIMIT_TEST_CONNECTION_MAX = 5;
 export const RATE_LIMIT_RUN_MAX = 20;
 /** photo-sync /execute: a batch copy that can churn the disk. */
 export const RATE_LIMIT_PHOTO_EXECUTE_MAX = 10;
+/** POST /jobs/:id/verify: hashes every file on both sides of a job (SVC-23). */
+export const RATE_LIMIT_VERIFY_MAX = 5;
 /** config-backup POST /backup: triggers a DB hot-snapshot + fs writes. */
 export const RATE_LIMIT_BACKUP_MAX = 10;
 

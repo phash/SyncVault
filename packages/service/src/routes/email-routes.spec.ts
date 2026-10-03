@@ -142,6 +142,106 @@ describe('Email Routes', () => {
     });
   });
 
+  // ── SEC-11 / SVC-5 (review 2026-10-03) ────────────────────────────────
+  describe('PUT /api/settings/email — secret handling and enable flag', () => {
+    it('keeps the stored password when host and user are unchanged and none is sent', async () => {
+      await app.inject({ method: 'PUT', url: '/api/settings/email', payload: validEmailConfig });
+      const { smtp_pass: _omit, ...withoutPass } = validEmailConfig;
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/email',
+        payload: { ...withoutPass, notification_email: 'other@example.com' },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(app.repos.settings.get('smtp_pass')).toBe('secret123');
+      expect(app.repos.settings.get('notification_email')).toBe('other@example.com');
+    });
+
+    it.each([
+      ['smtp_host', 'evil.example.net'],
+      ['smtp_user', 'someone-else@example.com'],
+      ['smtp_port', 2525],
+    ] as const)(
+      'refuses to change %s without re-entering the password (exfiltration guard)',
+      async (field, value) => {
+        await app.inject({ method: 'PUT', url: '/api/settings/email', payload: validEmailConfig });
+        const { smtp_pass: _omit, ...withoutPass } = validEmailConfig;
+        const res = await app.inject({
+          method: 'PUT',
+          url: '/api/settings/email',
+          payload: { ...withoutPass, [field]: value },
+        });
+        expect(res.statusCode).toBe(400);
+        expect(res.json<{ code: string }>().code).toBe('SECRET_REQUIRED');
+        // Nothing was written — the stored password still points at the old host.
+        expect(app.repos.settings.get('smtp_host')).toBe('smtp.example.com');
+        expect(app.repos.settings.get('smtp_user')).toBe('user@example.com');
+        expect(app.repos.settings.get('smtp_port')).toBe('587');
+      },
+    );
+
+    it('refuses a host change without a password even when the stored one is empty', async () => {
+      await app.inject({ method: 'PUT', url: '/api/settings/email', payload: validEmailConfig });
+      app.repos.settings.set('smtp_pass', '');
+      const { smtp_pass: _omit, ...withoutPass } = validEmailConfig;
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/email',
+        payload: { ...withoutPass, smtp_host: 'evil.example.net' },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json<{ code: string }>().code).toBe('SECRET_REQUIRED');
+    });
+
+    it('accepts a host change when the password is re-entered', async () => {
+      await app.inject({ method: 'PUT', url: '/api/settings/email', payload: validEmailConfig });
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/email',
+        payload: { ...validEmailConfig, smtp_host: 'mail.example.org', smtp_pass: 'new-pass' },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(app.repos.settings.get('smtp_host')).toBe('mail.example.org');
+      expect(app.repos.settings.get('smtp_pass')).toBe('new-pass');
+    });
+
+    it('requires a password on first configuration', async () => {
+      const { smtp_pass: _omit, ...withoutPass } = validEmailConfig;
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/email',
+        payload: withoutPass,
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json<{ code: string }>().code).toBe('SECRET_REQUIRED');
+    });
+
+    it('persists the enable flag and reports it on GET', async () => {
+      const put = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/email',
+        payload: { ...validEmailConfig, enabled: true },
+      });
+      expect(put.statusCode).toBe(200);
+      expect(put.json<{ data: { enabled: boolean } }>().data.enabled).toBe(true);
+      expect(app.repos.settings.get('notification_email_enabled')).toBe('true');
+
+      const get = await app.inject({ method: 'GET', url: '/api/settings/email' });
+      expect(get.json<{ data: { enabled: boolean } }>().data.enabled).toBe(true);
+    });
+
+    it('defaults the From address to the SMTP user when omitted', async () => {
+      const { smtp_from: _omit, ...withoutFrom } = validEmailConfig;
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/email',
+        payload: withoutFrom,
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json<{ data: { smtp_from: string } }>().data.smtp_from).toBe('user@example.com');
+    });
+  });
+
   // ── POST /api/settings/test-email ──────────────────────────────────
 
   describe('POST /api/settings/test-email', () => {

@@ -56,6 +56,11 @@ function dropSignalHandlers(): void {
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGBREAK'] as const) {
     process.removeAllListeners(signal);
   }
+  // Only OUR IPC listener: the test runner talks to this worker over the
+  // same 'message' channel.
+  for (const l of process.listeners('message')) {
+    if (l.name === 'onServiceIpcMessage') process.off('message', l);
+  }
 }
 
 beforeEach(() => {

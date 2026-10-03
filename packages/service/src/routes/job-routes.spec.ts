@@ -217,6 +217,40 @@ describe('Job Routes', () => {
       expect(getRes.statusCode).toBe(404);
     });
 
+    // SVC-10: deleting mid-run must stop the run first, not pull the rows out
+    // from under a still-copying executor.
+    it('cancels and waits for a running run before deleting (SVC-10)', async () => {
+      const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+      const { tmpdir } = await import('node:os');
+      const { join } = await import('node:path');
+      const src = mkdtempSync(join(tmpdir(), 'sv-jobdel-src-'));
+      const dst = mkdtempSync(join(tmpdir(), 'sv-jobdel-dst-'));
+      try {
+        for (let i = 0; i < 200; i++) writeFileSync(join(src, `f${i}.txt`), `${i}`);
+        const created = (
+          await app.inject({
+            method: 'POST',
+            url: '/api/jobs',
+            payload: makeJobPayload({
+              source: { type: 'local', path: src },
+              destination: { type: 'local', path: dst },
+            }),
+          })
+        ).json<{ data: { id: string } }>().data;
+        const run = await app.inject({ method: 'POST', url: `/api/jobs/${created.id}/run` });
+        expect(run.statusCode).toBe(202);
+
+        const res = await app.inject({ method: 'DELETE', url: `/api/jobs/${created.id}` });
+
+        expect(res.statusCode).toBe(204);
+        expect(app.syncEngine.getRunningJobs()).not.toContain(created.id);
+        expect(app.repos.jobs.findById(created.id)).toBeNull();
+      } finally {
+        rmSync(src, { recursive: true, force: true });
+        rmSync(dst, { recursive: true, force: true });
+      }
+    });
+
     it('should return 404 for non-existent job', async () => {
       const res = await app.inject({
         method: 'DELETE',

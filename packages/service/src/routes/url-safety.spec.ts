@@ -132,6 +132,53 @@ describe('isPrivateOrLoopback', () => {
   it('returns true for :: (unspecified)', () => {
     expect(isPrivateOrLoopback('::')).toBe(true);
   });
+
+  // ── SEC-19 (review 2026-10-03): ranges the first cut did not cover ────────
+  // Every one of these is reachable-but-not-public: carrier-grade NAT and the
+  // benchmark net route inside the ISP / lab, "this network" 0/8 is answered
+  // by the local host on several stacks, and multicast/reserved space is never
+  // a provider. The IPv6 forms all carry an IPv4 address inside them, so the
+  // embedded address decides — otherwise `::127.0.0.1` or `2002:7f00:1::`
+  // walks straight past the IPv4 rules.
+  it.each([
+    ['100.64.0.1', 'carrier-grade NAT 100.64.0.0/10 (lower)'],
+    ['100.127.255.254', 'carrier-grade NAT 100.64.0.0/10 (upper)'],
+    ['0.1.2.3', '"this network" 0.0.0.0/8'],
+    ['198.18.0.1', 'benchmarking 198.18.0.0/15 (lower)'],
+    ['198.19.255.254', 'benchmarking 198.18.0.0/15 (upper)'],
+    ['224.0.0.1', 'multicast 224.0.0.0/4'],
+    ['239.255.255.250', 'multicast (SSDP)'],
+    ['240.0.0.1', 'reserved 240.0.0.0/4'],
+    ['255.255.255.255', 'broadcast'],
+    ['64:ff9b::7f00:1', 'NAT64 of 127.0.0.1'],
+    ['64:ff9b::a9fe:a9fe', 'NAT64 of the metadata address'],
+    ['::127.0.0.1', 'IPv4-compatible loopback (dotted)'],
+    ['::a9fe:a9fe', 'IPv4-compatible metadata address (hex)'],
+    ['2002:7f00:1::', '6to4 of 127.0.0.1'],
+    ['2002:c0a8:0101::1', '6to4 of 192.168.1.1'],
+    ['febf::1', 'link-local fe80::/10 upper end'],
+    ['ff02::1', 'IPv6 multicast'],
+    ['::ffff:100.64.0.1', 'IPv4-mapped CGNAT'],
+    ['not-an-ip', 'an unparseable address (fail closed)'],
+  ])('returns true for %s (%s)', (ip) => {
+    expect(isPrivateOrLoopback(ip)).toBe(true);
+  });
+
+  it.each([
+    ['100.63.255.255', 'just below CGNAT'],
+    ['100.128.0.1', 'just above CGNAT'],
+    ['198.17.255.255', 'just below 198.18.0.0/15'],
+    ['198.20.0.1', 'just above 198.18.0.0/15'],
+    ['223.255.255.254', 'just below multicast'],
+    ['64:ff9b::808:808', 'NAT64 of 8.8.8.8'],
+    ['2002:808:808::1', '6to4 of 8.8.8.8'],
+    [
+      'fec0::1',
+      'just above fe80::/10 (deprecated site-local, globally unroutable but not ours to judge)',
+    ],
+  ])('returns false for %s (%s)', (ip) => {
+    expect(isPrivateOrLoopback(ip)).toBe(false);
+  });
 });
 
 // ---------------------------------------------------------------------------

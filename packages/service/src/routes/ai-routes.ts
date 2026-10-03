@@ -376,6 +376,39 @@ async function runProviderChat(
 export default function aiRoutes(app: FastifyInstance): void {
   const repos = app.repos;
 
+  // SVC-9 (review 2026-10-03): every route that runs inference, loads a model
+  // or opens an outbound connection carries the strict AI limit — not just
+  // the two "provider" routes. The legacy and Ollama routes did the same work
+  // under only the global 100/min.
+  const aiLimit = {
+    config: { rateLimit: { max: RATE_LIMIT_AI_MAX, timeWindow: RATE_LIMIT_WINDOW_MS } },
+  };
+
+  /**
+   * Log the real failure server-side and answer with a fixed message. The
+   * error text of a model load, an inference run or a provider call carries
+   * absolute model paths, upstream response bodies, sometimes request URLs —
+   * none of which belongs in a response body (CLEAN-05 envelope convention).
+   */
+  /** Any custom-provider key present — in the keyring or as a settings value. */
+  const customKeyIsStored = async (): Promise<boolean> => {
+    const marker = repos.settings.get(SETTINGS_CUSTOM_KEY);
+    if (marker !== null && marker !== '') return true;
+    try {
+      const key = await loadApiKey('custom');
+      return key !== null && key !== '';
+    } catch {
+      // A keyring we cannot read cannot prove there is no key — refuse.
+      return true;
+    }
+  };
+
+  const fail500 = (reply: FastifyReply, err: unknown, what: string): FastifyReply => {
+    app.log.error({ err }, what);
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    return reply.status(500).send({ error: what, ...(typeof code === 'string' ? { code } : {}) });
+  };
+
   // ── GET /api/ai/status ────────────────────────────────────────────────
   // Legacy GGUF feature status (kept for backward compatibility).
 
@@ -413,6 +446,7 @@ export default function aiRoutes(app: FastifyInstance): void {
 
   app.post(
     '/ai/model',
+    aiLimit,
     async (request: FastifyRequest<{ Body: SetModelBodyType }>, reply: FastifyReply) => {
       const parsed = SetModelBody.safeParse(request.body);
       if (!parsed.success) {
@@ -428,8 +462,7 @@ export default function aiRoutes(app: FastifyInstance): void {
       try {
         await llmService.loadModel(modelPath);
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Failed to load model';
-        return reply.status(500).send({ error: `Model load failed: ${message}` });
+        return fail500(reply, err, 'Model load failed');
       }
       return reply.send({ data: { modelLoaded: true, modelPath } });
     },
@@ -440,6 +473,7 @@ export default function aiRoutes(app: FastifyInstance): void {
 
   app.post(
     '/ai/chat',
+    aiLimit,
     async (request: FastifyRequest<{ Body: ChatBodyType }>, reply: FastifyReply) => {
       const parsed = ChatBody.safeParse(request.body);
       if (!parsed.success) {
@@ -466,8 +500,7 @@ export default function aiRoutes(app: FastifyInstance): void {
         const reply_text = await llmService.chat(parsed.data.messages);
         return reply.send({ data: { reply: reply_text } });
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Inference failed';
-        return reply.status(500).send({ error: message });
+        return fail500(reply, err, 'Inference failed');
       }
     },
   );
@@ -521,8 +554,7 @@ export default function aiRoutes(app: FastifyInstance): void {
         },
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Status check failed';
-      return reply.status(500).send({ error: message });
+      return fail500(reply, err, 'Status check failed');
     }
   });
 
@@ -532,6 +564,7 @@ export default function aiRoutes(app: FastifyInstance): void {
 
   app.post(
     '/ai/ollama/pull/start',
+    aiLimit,
     async (request: FastifyRequest<{ Body: z.infer<typeof OllamaPullStartBody> }>, reply) => {
       const parsed = OllamaPullStartBody.safeParse(request.body);
       if (!parsed.success) {
@@ -583,7 +616,9 @@ export default function aiRoutes(app: FastifyInstance): void {
         })
         .catch((err: unknown) => {
           pullState.done = true;
-          pullState.error = err instanceof Error ? err.message : 'Pull failed';
+          // Polled by the client; keep the detail in the log, not the body.
+          app.log.warn({ err, model }, 'Ollama model pull failed');
+          pullState.error = 'Pull failed';
           setTimeout(() => activePulls.delete(pullId), 60_000);
         });
 
@@ -629,6 +664,7 @@ export default function aiRoutes(app: FastifyInstance): void {
 
   app.post(
     '/ai/ollama/chat',
+    aiLimit,
     async (request: FastifyRequest<{ Body: OllamaChatBodyType }>, reply: FastifyReply) => {
       const parsed = OllamaChatBody.safeParse(request.body);
       if (!parsed.success) {
@@ -644,8 +680,7 @@ export default function aiRoutes(app: FastifyInstance): void {
         const text = await ollamaChat(model, messagesWithSystem);
         return reply.send({ data: { reply: text } });
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Ollama chat failed';
-        return reply.status(500).send({ error: message });
+        return fail500(reply, err, 'Ollama chat failed');
       }
     },
   );
@@ -655,7 +690,7 @@ export default function aiRoutes(app: FastifyInstance): void {
 
   app.post<{ Body: ProviderChatBodyType }>(
     '/ai/provider/chat',
-    { config: { rateLimit: { max: RATE_LIMIT_AI_MAX, timeWindow: RATE_LIMIT_WINDOW_MS } } },
+    aiLimit,
     async (request: FastifyRequest<{ Body: ProviderChatBodyType }>, reply: FastifyReply) => {
       const parsed = ProviderChatBody.safeParse(request.body);
       if (!parsed.success) {
@@ -695,8 +730,7 @@ export default function aiRoutes(app: FastifyInstance): void {
         );
         return reply.send({ data: { reply: text } });
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Chat failed';
-        return reply.status(500).send({ error: message });
+        return fail500(reply, err, 'Chat failed');
       } finally {
         // Free the pinned connection pool (one-shot request).
         if (customDispatcher) {
@@ -711,7 +745,7 @@ export default function aiRoutes(app: FastifyInstance): void {
 
   app.post<{ Body: ProviderTestBodyType }>(
     '/ai/provider/test',
-    { config: { rateLimit: { max: RATE_LIMIT_AI_MAX, timeWindow: RATE_LIMIT_WINDOW_MS } } },
+    aiLimit,
     async (request: FastifyRequest<{ Body: ProviderTestBodyType }>, reply: FastifyReply) => {
       const parsed = ProviderTestBody.safeParse(request.body);
       if (!parsed.success) {
@@ -774,6 +808,27 @@ export default function aiRoutes(app: FastifyInstance): void {
       }
       const body = parsed.data;
 
+      // SEC-11 (review 2026-10-03): moving the custom endpoint while a key is
+      // stored sends that key to the new host on the next chat. Re-entering
+      // the key (or clearing the URL) is the proof the user meant it. Checked
+      // before anything is written, so a refused request changes nothing.
+      //
+      // "A key is stored" is decided on the real storage, not on the settings
+      // marker alone: the key lives in the OS keyring and the marker is only
+      // a hint for the UI — a missing or differently spelled marker must not
+      // switch the guard off (fail closed).
+      const urlChanges =
+        body.customUrl !== undefined &&
+        body.customUrl !== '' &&
+        body.customKey === undefined &&
+        (repos.settings.get(SETTINGS_CUSTOM_URL) ?? '') !== body.customUrl;
+      if (urlChanges && (await customKeyIsStored())) {
+        return reply.status(400).send({
+          error: 'Enter the API key again to change the custom provider URL',
+          code: 'SECRET_REQUIRED',
+        });
+      }
+
       if (body.backend) repos.settings.set(SETTINGS_AI_BACKEND, body.backend);
       if (body.ollamaModel) repos.settings.set(SETTINGS_OLLAMA_MODEL, body.ollamaModel);
 
@@ -829,7 +884,7 @@ export default function aiRoutes(app: FastifyInstance): void {
 
   // ── POST /api/ai/anthropic/test (legacy) ─────────────────────────────
 
-  app.post('/ai/anthropic/test', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/ai/anthropic/test', aiLimit, async (request: FastifyRequest, reply: FastifyReply) => {
     const parsed = LegacyAnthropicTestBody.safeParse(request.body);
     if (!parsed.success) {
       return reply.status(400).send({ error: 'Invalid request', details: parsed.error.issues });
@@ -840,7 +895,7 @@ export default function aiRoutes(app: FastifyInstance): void {
 
   // ── POST /api/ai/anthropic/chat (legacy) ─────────────────────────────
 
-  app.post('/ai/anthropic/chat', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post('/ai/anthropic/chat', aiLimit, async (request: FastifyRequest, reply: FastifyReply) => {
     const parsed = LegacyAnthropicChatBody.safeParse(request.body);
     if (!parsed.success) {
       return reply.status(400).send({ error: 'Invalid request', details: parsed.error.issues });
@@ -856,8 +911,7 @@ export default function aiRoutes(app: FastifyInstance): void {
       );
       return reply.send({ data: { reply: text } });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Anthropic chat failed';
-      return reply.status(500).send({ error: message });
+      return fail500(reply, err, 'Anthropic chat failed');
     }
   });
 }

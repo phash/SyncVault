@@ -3,8 +3,14 @@
 // ---------------------------------------------------------------------------
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import { BackupVerifier, RunStatus } from '@syncvault/core';
-import type { VerificationReport } from '@syncvault/core';
+import {
+  BackupVerifier,
+  RunStatus,
+  resolveAllowedRootsForSync,
+  resolveSafePath,
+} from '@syncvault/core';
+import type { Run, VerificationReport } from '@syncvault/core';
+import { RATE_LIMIT_VERIFY_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
 
 // ---------------------------------------------------------------------------
 // In-memory verification report store
@@ -48,17 +54,25 @@ export default function verificationRoutes(app: FastifyInstance): void {
   // Triggers verification for the last successful run of a job.
   app.post<{ Params: IdParams }>(
     '/jobs/:id/verify',
+    // SVC-23: the verifier hashes every file on both sides, synchronously in
+    // the request. Without a limit of its own a token holder could keep the
+    // disk saturated under the global 100/min.
+    { config: { rateLimit: { max: RATE_LIMIT_VERIFY_MAX, timeWindow: RATE_LIMIT_WINDOW_MS } } },
     async (request: FastifyRequest<{ Params: IdParams }>, reply: FastifyReply) => {
       const job = repos.jobs.findById(request.params.id);
       if (!job) {
         return reply.status(404).send({ error: 'Job not found' });
       }
 
-      // Find the last successful run for this job
-      const runs = repos.runs.findByJobId(request.params.id, { limit: 50, offset: 0 });
-      const lastSuccess = runs.find(
-        (r) => r.status === RunStatus.Success || r.status === RunStatus.Warning,
-      );
+      // SVC-23: ask for the newest Success and the newest Warning run
+      // directly. The previous "newest 50 runs, then filter" missed a success
+      // hiding behind 50 skipped runs — routine for a watcher-triggered job —
+      // and answered a false 404.
+      const candidates = [
+        repos.runs.findLatestByJobIdAndStatus(request.params.id, RunStatus.Success),
+        repos.runs.findLatestByJobIdAndStatus(request.params.id, RunStatus.Warning),
+      ].filter((r): r is Run => r !== null);
+      const lastSuccess = candidates.sort((a, b) => b.startedAt - a.startedAt)[0];
 
       if (!lastSuccess) {
         return reply.status(404).send({ error: 'No successful run found for this job' });
@@ -72,11 +86,44 @@ export default function verificationRoutes(app: FastifyInstance): void {
         return reply.status(400).send({ error: 'Verification only supports local-to-local jobs' });
       }
 
+      // SEC-18: the verifier reads every file under both roots — the same
+      // runtime allowlist check the sync engine applies before a run, and the
+      // canonical paths it returns are what the verifier is handed (A-1).
+      let safeSource: string;
+      let safeDest: string;
+      try {
+        const allowedRoots = resolveAllowedRootsForSync(
+          repos.settings.get('file_path_allowed_roots'),
+        );
+        safeSource = resolveSafePath(sourceRoot, { allowedRoots });
+        safeDest = resolveSafePath(destRoot, { allowedRoots });
+      } catch (err) {
+        app.log.warn({ err, jobId: job.id }, 'Verification roots rejected by path policy');
+        return reply.status(403).send({ error: 'Path not allowed', code: 'PATH_POLICY' });
+      }
+
       // Run verification asynchronously and store the report
       const verifier = new BackupVerifier();
 
       try {
-        const report = await verifier.verifyRun(lastSuccess.id, sourceRoot, destRoot);
+        // CORE-24: verify what the job actually syncs — same filters as the
+        // scanner, destination-only files too for SyncTwo — and stop at the
+        // next file boundary when the client goes away.
+        const abort = new AbortController();
+        reply.raw.once('close', () => {
+          if (!reply.raw.writableFinished) abort.abort();
+        });
+        const report = await verifier.verifyRun(lastSuccess.id, safeSource, safeDest, {
+          filters: {
+            includePatterns: job.filters.include,
+            excludePatterns: job.filters.exclude,
+            minSize: job.filters.minSize,
+            maxSize: job.filters.maxSize,
+            includeHidden: job.filters.includeHidden,
+          },
+          jobType: job.type,
+          signal: abort.signal,
+        });
         setVerificationReport(lastSuccess.id, report);
 
         return reply.status(200).send({ data: report });

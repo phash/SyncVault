@@ -11,6 +11,29 @@ import DailyRotateFile from 'winston-daily-rotate-file';
 let logger: winston.Logger | null = null;
 
 /**
+ * Render a log entry's meta object as JSON, with Errors spelled out.
+ *
+ * SVC-18 (review 2026-10-03): an Error's `message`, `code` and `stack` are
+ * non-enumerable, so plain `JSON.stringify` wrote every `{ err }` the service
+ * logs as `{"err":{}}` — the failure was recorded, its reason was not. The
+ * replacer runs for nested values too, so `{ detail: { cause } }` is covered.
+ * The stack only goes out at debug level: it carries absolute install paths
+ * and turns one line per failure into twenty at the levels operators read.
+ */
+export function formatLogMeta(meta: Record<string, unknown>, level: string): string {
+  if (Object.keys(meta).length === 0) return '';
+  const withStack = level === 'debug';
+  return JSON.stringify(meta, (_key, value: unknown) => {
+    if (!(value instanceof Error)) return value;
+    const out: Record<string, unknown> = { name: value.name, message: value.message };
+    const code = (value as NodeJS.ErrnoException).code;
+    if (code !== undefined) out['code'] = code;
+    if (withStack && value.stack !== undefined) out['stack'] = value.stack;
+    return out;
+  });
+}
+
+/**
  * Initialise the file logger.
  * @param logDir  Absolute path to the log directory
  *                (e.g. `%APPDATA%\SyncVault\logs`)
@@ -21,7 +44,8 @@ export function initFileLogger(logDir: string): winston.Logger {
 
   const timestampFormat = winston.format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss.SSS' });
   const printFormat = winston.format.printf(({ timestamp, level, message, ...meta }) => {
-    const metaStr = Object.keys(meta).length > 0 ? ` ${JSON.stringify(meta)}` : '';
+    const formatted = formatLogMeta(meta, level);
+    const metaStr = formatted === '' ? '' : ` ${formatted}`;
     return `[${timestamp as string}] ${level.toUpperCase().padEnd(5)} ${message as string}${metaStr}`;
   });
 

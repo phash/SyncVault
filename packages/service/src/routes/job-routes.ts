@@ -12,7 +12,7 @@ import {
   JobTypeSchema,
 } from '@syncvault/core';
 import { redactJobSecrets, redactJobListSecrets } from '../redact-job.js';
-import { JobStateError } from '../services/job-state-error.js';
+import { JobStateError, JobStateErrorCode } from '../services/job-state-error.js';
 import { RATE_LIMIT_RUN_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
 
 /**
@@ -171,8 +171,15 @@ export default function jobRoutes(app: FastifyInstance): void {
       return reply.status(404).send({ error: 'Job not found' });
     }
 
-    syncEngine.removeJobFromScheduler(existing.id);
-    repos.jobs.delete(request.params.id);
+    // SVC-10: cancel a running run and wait for it before the rows go, and
+    // take the job's undo-trash files with it (see SyncEngineService.deleteJob).
+    const outcome = await syncEngine.deleteJob(existing.id);
+    if (outcome === 'still-running') {
+      return reply.status(409).send({
+        error: 'The job is still stopping — try again in a moment',
+        code: JobStateErrorCode.AlreadyRunning,
+      });
+    }
     return reply.status(204).send();
   });
 
@@ -193,6 +200,10 @@ export default function jobRoutes(app: FastifyInstance): void {
         }
         return reply.status(202).send({ data: { runId } });
       } catch (err: unknown) {
+        // e.g. ENGINE_STOPPED during shutdown — a precondition, not a crash.
+        if (err instanceof JobStateError) {
+          return reply.status(409).send({ error: err.message, code: err.code });
+        }
         // A path-policy / fs error here embeds absolute paths in err.message —
         // log it server-side, return only a generic message + errno code.
         app.log.error({ err, jobId: request.params.id }, 'Job run failed');

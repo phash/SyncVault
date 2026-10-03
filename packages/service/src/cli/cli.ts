@@ -11,7 +11,8 @@ import os from 'node:os';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { findSevenZipInDir } from '@syncvault/core';
-import { getDbPath } from '../paths.js';
+import { getAppDbPath, getDbPath } from '../paths.js';
+import { system32Binary, windowsPowerShell } from '../windows-binaries.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -865,7 +866,7 @@ async function readScmState(name: string): Promise<ScmState> {
   const { execFileSync } = await import('node:child_process');
   try {
     return parseScmState(
-      execFileSync('powershell.exe', scmStateCommand(name), {
+      execFileSync(windowsPowerShell(), scmStateCommand(name), {
         encoding: 'utf8',
         windowsHide: true,
         timeout: 15_000,
@@ -884,7 +885,7 @@ async function verifyServiceRegistered(
 ): Promise<'registered' | 'missing' | 'unknown'> {
   const { execFileSync } = await import('node:child_process');
   try {
-    execFileSync('sc', ['query', name], { stdio: 'ignore' });
+    execFileSync(system32Binary('sc.exe'), ['query', name], { stdio: 'ignore' });
     return 'registered';
   } catch (err: unknown) {
     // Separate "sc said no such service" (a numeric exit status — 1060) from
@@ -941,23 +942,33 @@ async function installWindowsService(): Promise<void> {
     console.log(chalk.gray(`  Service files: ${daemonDir}`));
   }
 
-  await new Promise<void>((resolve, reject) => {
-    svc.on('install', () => {
-      resolve();
-    });
-    svc.on('alreadyinstalled', () => {
-      console.log(chalk.yellow('Service was already installed — starting it.'));
-      resolve();
-    });
-    svc.on('error', (err) => {
-      reject(err instanceof Error ? err : new Error(String(err)));
-    });
-    svc.install();
-  }).catch((err: Error) => {
-    console.error(chalk.red(`Install failed: ${err.message}`));
-    console.error(chalk.gray('  Tip: run this command from an Administrator PowerShell.'));
-    process.exit(EXIT_ERROR);
-  });
+  // SVC-12: an existing registration is NOT left as it is. Its winsw XML
+  // carries the script path, working directory and environment of whatever
+  // version installed it — after an update or a move those point at files
+  // that no longer exist, and "already installed — starting it" started a
+  // service that could not run. Re-register so everything is current.
+  const outcome = await runServiceAction(svc, 'install', ['install', 'alreadyinstalled']).catch(
+    (err: Error) => {
+      console.error(chalk.red(`Install failed: ${err.message}`));
+      console.error(chalk.gray('  Tip: run this command from an Administrator PowerShell.'));
+      process.exit(EXIT_ERROR);
+    },
+  );
+  if (outcome === 'alreadyinstalled') {
+    console.log(
+      chalk.yellow('Service was already installed — re-registering it so its paths are current.'),
+    );
+    try {
+      await runServiceAction(svc, 'uninstall', ['uninstall']);
+      await runServiceAction(svc, 'install', ['install']);
+    } catch (err) {
+      console.error(
+        chalk.red(`Re-registering failed: ${err instanceof Error ? err.message : String(err)}`),
+      );
+      console.error(chalk.gray('  Tip: run this command from an Administrator PowerShell.'));
+      process.exit(EXIT_ERROR);
+    }
+  }
 
   // node-windows emits `install` whether or not the SCM registration actually
   // happened — ask the SCM itself before telling the user it worked. Ask about
@@ -988,6 +999,84 @@ async function installWindowsService(): Promise<void> {
   // Started only once the SCM has confirmed the registration — starting a
   // service that does not exist is another way to print success over nothing.
   svc.start();
+
+  // SVC-12: `svc.start()` is fire-and-forget (node-windows runs `net start`
+  // and ignores the result). Ask the SCM until the service runs, so a service
+  // that crashes on start — a refused data directory (S4), a taken port —
+  // is a non-zero exit with a pointer to the log, not "installed".
+  const state = await waitForServiceRunning(() => readScmState(scmName));
+  if (state === 'running') {
+    console.log(chalk.green('Service is running.'));
+    return;
+  }
+  if (state === 'unknown') {
+    console.log(
+      chalk.yellow(
+        `  Could not read the state of "${scmName}" — check Services (services.msc) yourself.`,
+      ),
+    );
+    return;
+  }
+  console.error(chalk.red('The service was installed but did not start.'));
+  console.error(
+    chalk.gray(
+      '  Check the service log in %ProgramData%\\SyncVault\\logs and the Windows event log, ' +
+        'then run:  syncvault service start',
+    ),
+  );
+  process.exit(EXIT_ERROR);
+}
+
+/**
+ * Call `action()` on a node-windows service and resolve with the first of
+ * `events` it emits; reject on `error`. node-windows reports through events
+ * only, and registers listeners cumulatively — each call adds its own.
+ */
+function runServiceAction<E extends 'install' | 'uninstall' | 'alreadyinstalled'>(
+  svc: import('node-windows').Service,
+  action: 'install' | 'uninstall',
+  events: readonly E[],
+): Promise<E> {
+  return new Promise<E>((resolve, reject) => {
+    let settled = false;
+    for (const event of events) {
+      svc.on(event, () => {
+        if (settled) return;
+        settled = true;
+        resolve(event);
+      });
+    }
+    svc.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err instanceof Error ? err : new Error(String(err)));
+    });
+    svc[action]();
+  });
+}
+
+/**
+ * Poll the SCM until the service is running, it is definitively not there,
+ * or `timeoutMs` passes. `unknown` (no PowerShell, access denied) ends the
+ * wait at once: more polling cannot turn an unreadable state into an answer.
+ * Exported for tests.
+ */
+export async function waitForServiceRunning(
+  read: () => Promise<ScmState>,
+  options: { timeoutMs?: number; intervalMs?: number; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<ScmState> {
+  const timeoutMs = options.timeoutMs ?? 30_000;
+  const intervalMs = options.intervalMs ?? 1_000;
+  const sleep =
+    options.sleep ?? ((ms: number): Promise<void> => new Promise<void>((r) => setTimeout(r, ms)));
+  let waited = 0;
+  for (;;) {
+    const state = await read();
+    if (state === 'running' || state === 'unknown' || state === 'not-installed') return state;
+    if (waited >= timeoutMs) return state;
+    await sleep(intervalMs);
+    waited += intervalMs;
+  }
 }
 
 async function uninstallWindowsService(): Promise<void> {
@@ -1056,7 +1145,7 @@ async function manageService(action: string): Promise<void> {
       console.log(chalk.yellow('Starting Windows service...'));
       try {
         const { execFileSync } = await import('node:child_process');
-        execFileSync('net', ['start', 'SyncVault'], { stdio: 'inherit' });
+        execFileSync(system32Binary('net.exe'), ['start', 'SyncVault'], { stdio: 'inherit' });
         console.log(chalk.green('Service started.'));
       } catch {
         console.error(chalk.red('Failed to start service. Run as Administrator.'));
@@ -1068,7 +1157,7 @@ async function manageService(action: string): Promise<void> {
       console.log(chalk.yellow('Stopping Windows service...'));
       try {
         const { execFileSync } = await import('node:child_process');
-        execFileSync('net', ['stop', 'SyncVault'], { stdio: 'inherit' });
+        execFileSync(system32Binary('net.exe'), ['stop', 'SyncVault'], { stdio: 'inherit' });
         console.log(chalk.green('Service stopped.'));
       } catch {
         console.error(chalk.red('Failed to stop service. Run as Administrator.'));
@@ -1166,7 +1255,7 @@ async function createBackup(opts: { out?: string }): Promise<void> {
   console.log(chalk.green(`Backup created: ${res.data?.backupDir}`));
 }
 
-async function restoreBackup(source: string): Promise<void> {
+async function restoreBackup(source: string, opts: { service?: boolean }): Promise<void> {
   // Restore is an OFFLINE operation: the service/app must not hold the DB.
   const health = await fetch('http://localhost:7432/health').then(
     () => true,
@@ -1175,14 +1264,42 @@ async function restoreBackup(source: string): Promise<void> {
   if (health) {
     console.error(
       chalk.red(
-        'Refusing to restore while the SyncVault service is running.\n' +
-          'Stop it first:  syncvault service stop',
+        'Refusing to restore while SyncVault is running.\n' +
+          'Close the app, or stop the service first:  syncvault service stop',
       ),
     );
     process.exit(EXIT_ERROR);
   }
+
+  // SVC-13 (review 2026-10-03): the target used to be the SERVICE database,
+  // always. Run from an ordinary prompt that created `ProgramData\SyncVault`
+  // owned by the user — a directory the service then refuses to adopt (S4),
+  // so the next start failed. The desktop app's own database is the default;
+  // the service database is chosen explicitly. The target directory must
+  // already exist: the CLI never creates a data directory, because whoever
+  // creates it owns it.
+  const dbPath = opts.service ? getDbPath() : getAppDbPath();
+  const targetDir = path.dirname(dbPath);
+  const { stat } = await import('node:fs/promises');
+  const dirOk = await stat(targetDir).then(
+    (st) => st.isDirectory(),
+    () => false,
+  );
+  if (!dirOk) {
+    console.error(chalk.red(`The SyncVault data directory does not exist: ${targetDir}`));
+    console.error(
+      chalk.gray(
+        opts.service
+          ? '  Install and start the service once (syncvault service install), then retry from ' +
+              'an Administrator prompt.'
+          : '  Start the SyncVault app once so it creates its data, or use --service for the ' +
+              'Windows Service database.',
+      ),
+    );
+    process.exit(EXIT_ERROR);
+  }
+
   const { ConfigBackupService, createConsoleLogger } = await import('@syncvault/core');
-  const dbPath = getDbPath();
   try {
     const res = await ConfigBackupService.restoreBackup({
       source,
@@ -1195,6 +1312,9 @@ async function restoreBackup(source: string): Promise<void> {
     }
   } catch (err) {
     console.error(chalk.red(`Restore failed: ${err instanceof Error ? err.message : String(err)}`));
+    if (opts.service && process.platform === 'win32') {
+      console.error(chalk.gray('  The service database needs an Administrator prompt.'));
+    }
     process.exit(EXIT_ERROR);
   }
 }
@@ -1375,8 +1495,9 @@ export function createProgram(): Command {
     .command('restore')
     .description('Restore the config DB from a backup folder or a syncvault.db file')
     .argument('<source>', 'Backup folder or syncvault.db path')
-    .action(async (source: string) => {
-      await restoreBackup(source);
+    .option('--service', 'Restore the Windows Service database instead of the app database')
+    .action(async (source: string, opts: { service?: boolean }) => {
+      await restoreBackup(source, opts);
     });
 
   program

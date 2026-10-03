@@ -7,7 +7,13 @@
 import { promises as fs } from 'node:fs';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
-import { TriggerSchema, WorkflowStepSchema, VALID_WORKFLOW_STEP_TYPES } from '@syncvault/core';
+import {
+  TriggerSchema,
+  WorkflowStepSchema,
+  VALID_WORKFLOW_STEP_TYPES,
+  findNestedBackupPaths,
+  findWorkflowCycle,
+} from '@syncvault/core';
 import type { Workflow } from '@syncvault/core';
 import {
   BACKUP_HISTORY_MAX_LIMIT,
@@ -130,6 +136,65 @@ interface IdParams {
   id: string;
 }
 
+type GraphStep = { id: string; type: string; config: Record<string, unknown> };
+type GraphEdge = { from: string; to: string };
+
+/**
+ * Structural problems the step schemas cannot see, because they span steps.
+ * Returns a client-facing message (no filesystem paths) or null.
+ *
+ * - CORE-10: a cycle. The executor starts only steps without incoming edges,
+ *   so every step on a cycle silently never ran — and a fully cyclic workflow
+ *   was a green no-op.
+ * - CORE-20: a backup whose destination lies inside (or is) one of the
+ *   sources feeding it. Each run would pack the previous archives again, and
+ *   the backup grows without bound.
+ */
+function workflowGraphProblem(
+  steps: readonly GraphStep[],
+  edges: readonly GraphEdge[],
+): { error: string; code: string } | null {
+  const cycle = findWorkflowCycle(steps, edges);
+  if (cycle !== null) {
+    return {
+      error: `The workflow contains a cycle (${cycle.join(' -> ')}); steps on it would never run`,
+      code: 'WORKFLOW_CYCLE',
+    };
+  }
+
+  const byId = new Map(steps.map((st) => [st.id, st]));
+  const upstreamSources = (stepId: string): string[] => {
+    const seen = new Set<string>([stepId]);
+    const stack = [stepId];
+    const paths: string[] = [];
+    while (stack.length > 0) {
+      const current = stack.pop() as string;
+      for (const e of edges) {
+        if (e.to !== current || seen.has(e.from)) continue;
+        seen.add(e.from);
+        stack.push(e.from);
+        const st = byId.get(e.from);
+        const p = st?.config['path'];
+        if (st?.type === 'source' && typeof p === 'string') paths.push(p);
+      }
+    }
+    return paths;
+  };
+
+  for (const st of steps) {
+    if (st.type !== 'backup') continue;
+    const destDir = st.config['destDir'];
+    if (typeof destDir !== 'string') continue;
+    if (findNestedBackupPaths(upstreamSources(st.id), destDir).length > 0) {
+      return {
+        error: `Backup step "${st.id}" writes into a folder it backs up; choose a destination outside the source`,
+        code: 'BACKUP_DEST_INSIDE_SOURCE',
+      };
+    }
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // Plugin
 // ---------------------------------------------------------------------------
@@ -155,6 +220,8 @@ export default function workflowRoutes(app: FastifyInstance): void {
         .status(400)
         .send({ error: 'Invalid workflow data', details: parsed.error.issues });
     }
+    const problem = workflowGraphProblem(parsed.data.steps, parsed.data.edges);
+    if (problem) return reply.status(400).send(problem);
     const workflow = app.repos.workflows.create(parsed.data);
     app.syncEngine.addWorkflowToScheduler(workflow);
     return reply.status(201).send({ data: workflow });
@@ -243,6 +310,14 @@ export default function workflowRoutes(app: FastifyInstance): void {
         .send({ error: 'Invalid workflow data', details: parsed.error.issues });
     }
 
+    // Judged on the graph as it will be stored: a PATCH may send only the
+    // steps or only the edges.
+    const problem = workflowGraphProblem(
+      parsed.data.steps ?? existing.steps,
+      parsed.data.edges ?? existing.edges,
+    );
+    if (problem) return reply.status(400).send(problem);
+
     const updated = app.repos.workflows.update(id, parsed.data);
     // Re-register cron triggers with updated config
     app.syncEngine.removeWorkflowFromScheduler(id);
@@ -277,6 +352,14 @@ export default function workflowRoutes(app: FastifyInstance): void {
       try {
         // Delegate to the SyncEngine which creates a DB run entry and manages execution
         const runId = await app.syncEngine.runWorkflow(id);
+        // The engine skips (and returns '') when this workflow is already
+        // running. SVC-8: say so, like POST /jobs/:id/run does, instead of
+        // reporting a run that was never started as accepted.
+        if (!runId) {
+          return reply
+            .status(409)
+            .send({ error: 'Workflow is already running', code: 'ALREADY_RUNNING' });
+        }
         return reply.status(202).send({ data: { runId } });
       } catch (err: unknown) {
         // Do NOT echo err.message — a path-policy / fs error embeds absolute

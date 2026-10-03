@@ -4,8 +4,9 @@
 // ---------------------------------------------------------------------------
 
 import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import { stat, rm, rmdir } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, join, resolve as resolvePath, sep } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import cron, { type ScheduledTask } from 'node-cron';
 import { watch, type FSWatcher } from 'chokidar';
@@ -22,8 +23,9 @@ import {
   resolveAllowedRootsForSync,
   resolveSafePath,
   isStagingWatchPath,
+  sweepExecutorTempFiles,
 } from '@syncvault/core';
-import type { SyncPlan } from '@syncvault/core';
+import type { DiffPlan, SyncPlan } from '@syncvault/core';
 import type {
   Job,
   Run,
@@ -127,6 +129,21 @@ export interface SyncEngineEvents {
   'step:completed': [StepCompletedEvent];
   'step:log': [StepLogEvent];
   'run:summary': [RunSummaryEvent];
+  /**
+   * A workflow run has ended. Workflows have no `runs` row, so this is their
+   * only terminal event that says whether the user cancelled it — the email
+   * notifier must not report a cancelled Sicherung as a failure. `status`
+   * maps CORE-19: a successful run with a partial step is a Warning.
+   */
+  'workflow:finished': [
+    {
+      workflowId: string;
+      runId: string;
+      summary: RunSummaryEvent;
+      cancelled: boolean;
+      status: RunStatus;
+    },
+  ];
 }
 
 /** One entry in `runningJobs` — a legacy Job run or a workflow run. */
@@ -165,6 +182,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   private stopped: boolean = false;
   private undoDir: string | undefined;
   private undoCleanupTimer: NodeJS.Timeout | undefined;
+  /**
+   * SVC-7: pending file-watcher debounce timers per workflow. Kept so that
+   * unscheduling a workflow (edit, delete, disable) and `stop()` can cancel a
+   * trigger that is already counting down — before, it fired anyway and ran
+   * a workflow that had been deleted or reconfigured seconds earlier.
+   */
+  private workflowDebounceTimers: Map<string, Set<NodeJS.Timeout>> = new Map();
 
   constructor(
     repos: Repositories,
@@ -200,6 +224,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * updates the DB. Returns the run ID.
    */
   runJob(jobId: string): string {
+    // SVC-16: after `stop()` nothing would ever finish this run — the row
+    // would sit in `running` until the next start's orphan sweep. Refuse.
+    if (this.stopped) {
+      throw new JobStateError('The sync engine is stopped', JobStateErrorCode.EngineStopped);
+    }
     const job = this.repos.jobs.findById(jobId);
     if (!job) {
       throw new Error(`Job not found: ${jobId}`);
@@ -212,6 +241,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       this.emit('job:skipped', { jobId, reason: 'already-running' });
       return '';
     }
+
+    // SVC-11: a fresh run supersedes a paused one. Leaving the paused run in
+    // place meant a later "resume" replayed its stale plan on top of the
+    // newer run's work — and the UI showed two unfinished runs for one job.
+    this.supersedePausedRun(jobId, 'Superseded by a new run');
 
     // Create a new run record
     const run = this.repos.runs.create({ jobId });
@@ -228,9 +262,29 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     this.emit('job:started', { jobId, runId: run.id });
 
     // Execute the sync asynchronously
-    void this.executeSync(job, run, abortController.signal);
+    void this.executeRun(job, run, abortController.signal, pauseController, false);
 
     return run.id;
+  }
+
+  /** Finish a paused run of `jobId` as Cancelled. Returns its id, or null. */
+  private supersedePausedRun(jobId: string, reason: string): string | null {
+    const paused = this.repos.runs.findLatestByJobIdAndStatus(jobId, RunStatus.Paused);
+    if (!paused) return null;
+    this.repos.runs.markAsFinished(paused.id, RunStatus.Cancelled, reason);
+    this.repos.runs.clearRemainingPlan(paused.id);
+    this.repos.logs.create({
+      runId: paused.id,
+      level: LogLevel.Info,
+      message: reason,
+      filePath: null,
+      timestamp: Date.now(),
+    });
+    getFileLogger().info(`Paused run of job "${jobId}" cancelled: ${reason}`, {
+      jobId,
+      runId: paused.id,
+    });
+    return paused.id;
   }
 
   /**
@@ -239,6 +293,14 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   cancelJob(jobId: string): void {
     const entry = this.runningJobs.get(jobId);
     if (!entry) {
+      // SVC-11: a PAUSED run has no executor to abort, but it is not finished
+      // either — "not running" left the user with a run they could neither
+      // resume (stale) nor get rid of.
+      const pausedRunId = this.supersedePausedRun(jobId, 'Cancelled by user');
+      if (pausedRunId !== null) {
+        this.emit('job:finished', { jobId, runId: pausedRunId, status: RunStatus.Cancelled });
+        return;
+      }
       throw new JobStateError(`Job "${jobId}" is not running`, JobStateErrorCode.NotRunning);
     }
 
@@ -315,9 +377,21 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   }
 
   /**
-   * Resume a paused job. Loads the remaining plan from the DB and continues.
+   * Resume a paused job on the same run row.
+   *
+   * SVC-11 (review 2026-10-03): the resumed pass RE-PLANS against the trees
+   * as they are now instead of replaying the plan persisted at pause time.
+   * That plan can be days old: a delete it scheduled could hit a file that
+   * has since reappeared in the source, and a copy could name a source file
+   * that is gone. A fresh scan + diff skips everything the first pass already
+   * copied (identical size + mtime) and acts only on what is still needed.
+   * The persisted plan is kept for the configuration check below and the
+   * "remaining" figure in the log.
    */
   resumeJob(jobId: string): string {
+    if (this.stopped) {
+      throw new JobStateError('The sync engine is stopped', JobStateErrorCode.EngineStopped);
+    }
     const job = this.repos.jobs.findById(jobId);
     if (!job) {
       throw new Error(`Job not found: ${jobId}`);
@@ -378,14 +452,15 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     });
     this.emit('job:resumed', { jobId, runId: pausedRun.id });
 
-    // Continue execution with the remaining plan
-    void this.executeSyncResume(
-      job,
-      pausedRun,
-      remainingPlan,
-      abortController.signal,
-      pauseController,
-    );
+    this.repos.logs.create({
+      runId: pausedRun.id,
+      level: LogLevel.Info,
+      message: `Resuming sync for job "${job.name}" — ${remainingPlan.toCopy.length + remainingPlan.toDelete.length} action(s) were pending; re-planning against the current files`,
+      filePath: null,
+      timestamp: Date.now(),
+    });
+
+    void this.executeRun(job, pausedRun, abortController.signal, pauseController, true);
 
     return pausedRun.id;
   }
@@ -426,6 +501,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * Start the scheduler with all enabled jobs and workflows.
    */
   start(): void {
+    // SVC-16: a stop() followed by start() (Electron relaunch, the e2e
+    // harness) must leave a working engine, not one that refuses every run.
+    this.stopped = false;
+
     // S4 (audit v0.4.2 re-review): sweep orphan `status='running'` rows
     // left over by a previous crash / taskkill / power loss. Without this
     // the Dashboard and `GET /api/runs` show a ghost active job forever.
@@ -455,6 +534,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // then periodically. `unref()` so this timer never keeps the event loop (or
     // the e2e harness / before-quit path) alive on its own.
     void this.sweepExpiredUndo();
+    void this.sweepStaleTempFiles();
     this.undoCleanupTimer = setInterval(() => {
       void this.sweepExpiredUndo();
     }, UNDO_CLEANUP_INTERVAL_MS);
@@ -466,6 +546,58 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // broadcast, not a count measured against the `jobs` table.
       activeJobs: this.getRunningIds(),
     });
+  }
+
+  /**
+   * CORE-22: remove the `*.svtmp-<runId>` staging files a crash, taskkill or
+   * power loss left in job folders. Only roots that pass the allowlist are
+   * touched, and staging files of runs active right now are spared. Best
+   * effort: every failure is logged and the start carries on.
+   */
+  private async sweepStaleTempFiles(): Promise<void> {
+    let roots: string[];
+    try {
+      const allowedRoots = resolveAllowedRootsForSync(
+        this.repos.settings.get('file_path_allowed_roots'),
+      );
+      const candidates = new Set<string>();
+      for (const job of this.repos.jobs.findAll()) {
+        if (job.source.type === 'local' && job.source.path) candidates.add(job.source.path);
+        if (job.destination.type === 'local' && job.destination.path) {
+          candidates.add(job.destination.path);
+        }
+      }
+      roots = [];
+      for (const root of candidates) {
+        try {
+          roots.push(resolveSafePath(root, { allowedRoots }));
+        } catch {
+          // Outside the allowlist: not ours to clean.
+        }
+      }
+    } catch (err) {
+      getFileLogger().warn('Temp-file sweep: could not enumerate job roots', { err });
+      return;
+    }
+
+    for (const root of roots) {
+      if (!(await pathExists(root))) continue;
+      const activeRunIds = Array.from(this.runningJobs.values(), (e) => e.runId);
+      try {
+        const result = await sweepExecutorTempFiles(root, { activeRunIds });
+        if (result.removed.length > 0) {
+          getFileLogger().info(
+            `Temp-file sweep: removed ${result.removed.length} stale staging file(s)`,
+            { root },
+          );
+        }
+        for (const e of result.errors) {
+          getFileLogger().warn('Temp-file sweep: could not remove a staging file', e);
+        }
+      } catch (err) {
+        getFileLogger().warn('Temp-file sweep failed for a job root', { root, err });
+      }
+    }
   }
 
   /**
@@ -515,6 +647,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * Note: Workflow runs are tracked via logs only (no FK to jobs table).
    */
   runWorkflow(workflowId: string): Promise<string> {
+    // SVC-7 / SVC-16: a cron tick or a debounced watcher trigger that lands
+    // after stop() must not start a run the shutdown can no longer abort.
+    if (this.stopped) {
+      return Promise.reject(
+        new JobStateError('The sync engine is stopped', JobStateErrorCode.EngineStopped),
+      );
+    }
     const workflow = this.repos.workflows.findById(workflowId);
     if (!workflow) {
       return Promise.reject(new Error(`Workflow not found: ${workflowId}`));
@@ -528,7 +667,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       return Promise.resolve('');
     }
 
-    const runId = `wf-run-${Date.now()}`;
+    // SVC-25: unique, not `wf-run-<Date.now()>` — two runs of different
+    // workflows in the same millisecond shared an id in every log line and
+    // WebSocket event that is keyed by it.
+    const runId = `wf-run-${randomUUID()}`;
     // Register BEFORE anything async can interleave: the dedup guard above is
     // only real if a second caller (cron, file watcher, POST /run) finds the
     // entry already there. Two concurrent runs of one Sicherung resolve the
@@ -594,7 +736,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     executor.onFinished((event) => {
       this.app.log.info(
         { workflowId, runId, event },
-        `Workflow "${workflow.name}" ${event.success ? 'completed successfully' : 'finished with errors'}`,
+        `Workflow "${workflow.name}" ${event.success ? 'completed' : 'finished with errors'}`,
       );
     });
 
@@ -631,12 +773,48 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         }
       }
     });
+    let summary: RunSummaryEvent | undefined;
     executor.on('run:summary', (event: RunSummaryEvent) => {
+      summary = event;
       this.emit('run:summary', event);
     });
+    const startedAt = Date.now();
+    const emitFinished = (): void => {
+      this.emit('workflow:finished', {
+        workflowId,
+        runId,
+        // An executor that threw never produced a summary; report the run as
+        // failed rather than leaving listeners without a terminal event.
+        summary: summary ?? {
+          runId,
+          workflowId,
+          success: false,
+          durationMs: Date.now() - startedAt,
+          filesScanned: 0,
+          filesCopied: 0,
+          bytesTransferred: 0,
+          errors: 1,
+          skipped: 0,
+          stepResults: [],
+        },
+        cancelled: abortController.signal.aborted,
+        status: workflowStatus(),
+      });
+    };
+    // CORE-19: `success && partial` (a source with unreadable folders, a
+    // backup that skipped unreadable files) is a Warning, never a clean run.
+    const workflowStatus = (): RunStatus => {
+      if (abortController.signal.aborted) return RunStatus.Cancelled;
+      if (!summary?.success) return RunStatus.Error;
+      return partial || summary.partial === true ? RunStatus.Warning : RunStatus.Success;
+    };
 
+    let partial = false;
     void executor
       .execute(workflow, runId, abortController.signal)
+      .then((result) => {
+        partial = result.partial === true;
+      })
       .catch((err: unknown) => {
         this.app.log.error({ workflowId, runId, err }, 'Workflow execution error');
       })
@@ -652,6 +830,14 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         // apart share it.
         if (this.runningJobs.get(workflowId) === entry) {
           this.runningJobs.delete(workflowId);
+        }
+        // After the id is free, so a listener that starts the next run is not
+        // skipped as a duplicate — and guarded, so a throwing listener cannot
+        // turn into an unhandled rejection of this detached promise.
+        try {
+          emitFinished();
+        } catch (err) {
+          this.app.log.error({ workflowId, runId, err }, 'workflow:finished listener threw');
         }
       });
 
@@ -766,11 +952,16 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     }
     this.workflowCronTasks.clear();
 
-    // Close workflow file watchers
+    // Close workflow file watchers, and drop the triggers they already armed
+    // (SVC-7) — a debounce timer firing after stop() started a run the
+    // shutdown could no longer abort.
     for (const watchers of this.workflowWatchers.values()) {
       for (const w of watchers) void w.close();
     }
     this.workflowWatchers.clear();
+    for (const id of Array.from(this.workflowDebounceTimers.keys())) {
+      this.clearWorkflowTriggers(id);
+    }
 
     // Cancel all running jobs AND workflows. Without the workflow half, a
     // Sicherung kept writing its archive through `before-quit` and the run
@@ -863,19 +1054,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           atomic: true,
           ignored: isStagingWatchPath,
         });
-        let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-
         const debouncedRun = (): void => {
-          if (debounceTimer !== null) clearTimeout(debounceTimer);
-          debounceTimer = setTimeout(() => {
-            debounceTimer = null;
-            void this.runWorkflow(workflow.id).catch((err: unknown) => {
-              this.app.log.error(
-                { workflowId: workflow.id, err },
-                'Workflow file-watcher trigger error',
-              );
-            });
-          }, debounceMs);
+          this.triggerWorkflowDebounced(workflow.id, debounceMs);
         };
 
         if (trigger.type === TriggerType.FileWatcher) {
@@ -909,9 +1089,49 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   }
 
   /**
+   * Arm (or re-arm) the debounced file-watcher trigger of a workflow: the run
+   * starts `debounceMs` after the LAST call. Public for the watchers above and
+   * for tests; returns the timer.
+   *
+   * SVC-7 (review 2026-10-03): the timer is tracked per workflow so it can be
+   * cancelled, and `unref()`ed so a pending trigger never keeps the process
+   * (or a test, or Electron's before-quit) alive on its own.
+   */
+  triggerWorkflowDebounced(workflowId: string, debounceMs: number): NodeJS.Timeout {
+    this.clearWorkflowTriggers(workflowId);
+    const timers = new Set<NodeJS.Timeout>();
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      if (this.workflowDebounceTimers.get(workflowId) === timers) {
+        this.workflowDebounceTimers.delete(workflowId);
+      }
+      void this.runWorkflow(workflowId).catch((err: unknown) => {
+        this.app.log.error({ workflowId, err }, 'Workflow file-watcher trigger error');
+      });
+    }, debounceMs);
+    timer.unref();
+    timers.add(timer);
+    this.workflowDebounceTimers.set(workflowId, timers);
+    return timer;
+  }
+
+  /** Number of armed, not yet fired watcher triggers for a workflow. */
+  pendingWorkflowTriggers(workflowId: string): number {
+    return this.workflowDebounceTimers.get(workflowId)?.size ?? 0;
+  }
+
+  private clearWorkflowTriggers(workflowId: string): void {
+    const timers = this.workflowDebounceTimers.get(workflowId);
+    if (!timers) return;
+    for (const t of timers) clearTimeout(t);
+    this.workflowDebounceTimers.delete(workflowId);
+  }
+
+  /**
    * Remove a workflow's triggers from the scheduler.
    */
   removeWorkflowFromScheduler(workflowId: string): void {
+    this.clearWorkflowTriggers(workflowId);
     const tasks = this.workflowCronTasks.get(workflowId);
     if (tasks) {
       for (const task of tasks) void task.stop();
@@ -939,11 +1159,38 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     });
   }
 
-  private async executeSync(job: Job, run: Run, signal: AbortSignal): Promise<void> {
-    // STABILITY-H4 (v0.2.3): file-log buffer lives at function scope so the
-    // catch block can flush it too. Previously it was declared inside try
-    // and up to 99 completed file-copy entries silently disappeared on any
-    // exception path. Same pattern applies to executeSyncResume below.
+  /**
+   * One sync pass: scan, diff, execute, record. Used for a fresh run and for
+   * a resumed one (`resumed`), which re-plans on the same run row and adds
+   * its copies/deletes/bytes to what the paused pass already recorded.
+   *
+   * SVC-25 (review 2026-10-03): this replaced two ~300-line copies
+   * (`executeSync` / `executeSyncResume`) that had already drifted — the
+   * resume copy's abort path did not record the work done before the cancel.
+   */
+  private async executeRun(
+    job: Job,
+    run: Run,
+    signal: AbortSignal,
+    pauseController: PauseController,
+    resumed: boolean,
+  ): Promise<void> {
+    const prev = resumed
+      ? {
+          copied: run.filesCopied,
+          deleted: run.filesDeleted,
+          bytes: run.bytesTotal,
+        }
+      : { copied: 0, deleted: 0, bytes: 0 };
+
+    // STABILITY-H4 (v0.2.3): the per-file log buffer lives at function scope
+    // so every exit path, the catch included, can flush it.
+    //
+    // SVC-15: every flush — including the ones triggered from inside the
+    // executor's event handlers — goes through this guarded function. A
+    // throwing listener throws INTO the executor's `emit`, which recorded the
+    // file as failed (or broke the loop) although it had been copied. A DB
+    // that cannot take the log rows is logged, never thrown.
     const fileLogBuffer: Array<{
       runId: string;
       level: LogLevel;
@@ -953,17 +1200,22 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     }> = [];
     const flushFileLogBuffer = (): void => {
       if (fileLogBuffer.length === 0) return;
+      const batch = fileLogBuffer.splice(0);
       try {
-        this.repos.logs.createMany(fileLogBuffer.splice(0));
-      } catch {
-        // DB may be closed (service stopped) — swallow.
+        this.repos.logs.createMany(batch);
+      } catch (err) {
+        if (this.stopped) return; // DB closed during shutdown
+        this.app.log.warn({ err, runId: run.id }, 'Failed to persist per-file log batch');
+        getFileLogger().warn(`Could not persist ${batch.length} per-file log row(s)`, {
+          runId: run.id,
+          err,
+        });
       }
     };
 
-    // Perf audit (2026-05) H2: buffer per-file undo-backup rows and flush them
-    // in a single transaction (UndoRepository.createMany) instead of one
-    // implicit WAL transaction per file. Same function-scope + flush-on-exit
-    // pattern as fileLogBuffer.
+    // Perf audit (2026-05) H2: undo rows are batched into one transaction.
+    // A failed flush must NOT abort the run — the backup files are already
+    // on disk.
     const undoBuffer: Array<{
       runId: string;
       originalPath: string;
@@ -974,64 +1226,66 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     }> = [];
     const flushUndoBuffer = (): void => {
       if (undoBuffer.length === 0) return;
+      const batch = undoBuffer.splice(0);
       try {
-        this.repos.undo.createMany(undoBuffer.splice(0));
+        this.repos.undo.createMany(batch);
       } catch (err) {
-        // A failed undo flush must NOT abort the run — the backup files are
-        // already on disk (same guarantee as the old per-row create, now at
-        // batch granularity).
+        if (this.stopped) return;
         this.app.log.warn({ err, runId: run.id }, 'Failed to persist undo_items batch');
+        getFileLogger().warn(`Could not persist ${batch.length} undo row(s)`, {
+          runId: run.id,
+          err,
+        });
       }
     };
 
     // Perf audit (2026-05) C1: function-scoped so the catch block can flush
-    // the final progress frame too (same pattern as fileLogBuffer above).
+    // the final progress frame too.
     const progressThrottle = this.createProgressThrottle();
+    const flushAll = (): void => {
+      flushFileLogBuffer();
+      flushUndoBuffer();
+      progressThrottle.flush();
+    };
+
+    // The run ends here without a terminal status of its own: cancelled
+    // (cancelJob / stop already finalised the row) or the service stopped.
+    const abandon = (): void => {
+      this.runningJobs.delete(job.id);
+    };
+
+    // A run that cannot start at all (bad roots, policy). Error, logged.
+    const failEarly = (message: string): void => {
+      this.repos.runs.markAsFinished(run.id, RunStatus.Error, message);
+      this.runningJobs.delete(job.id);
+      this.emit('job:error', { jobId: job.id, runId: run.id, error: message });
+    };
 
     try {
       if (signal.aborted || this.stopped) {
-        this.runningJobs.delete(job.id);
+        abandon();
         return;
       }
 
-      this.repos.logs.create({
-        runId: run.id,
-        level: LogLevel.Info,
-        message: `Starting sync for job "${job.name}"`,
-        filePath: null,
-        timestamp: Date.now(),
-      });
+      if (!resumed) {
+        this.repos.logs.create({
+          runId: run.id,
+          level: LogLevel.Info,
+          message: `Starting sync for job "${job.name}"`,
+          filePath: null,
+          timestamp: Date.now(),
+        });
+      }
 
-      // For local-to-local sync, scan both sides
       const sourceRoot = job.source.type === 'local' ? job.source.path : '';
       const destRoot = job.destination.type === 'local' ? job.destination.path : '';
-
       if (!sourceRoot || !destRoot) {
-        // For FTP/SFTP we would need adapters; for now, only local-to-local is supported
-        this.repos.runs.markAsFinished(
-          run.id,
-          RunStatus.Error,
-          'Only local-to-local sync is currently supported',
-        );
-        this.runningJobs.delete(job.id);
-        this.emit('job:error', {
-          jobId: job.id,
-          runId: run.id,
-          error: 'Only local-to-local sync is currently supported',
-        });
+        failEarly('Only local-to-local sync is currently supported');
         return;
       }
 
-      // SEC-C2 (review): enforce path allowlist at run time, not just create time.
-      // The schema-level refine catches structural issues at job CREATE time but
-      // an attacker who edits the DB directly (or whose config is loaded at run
-      // time) bypasses that check.  Validate both roots here before touching FS.
-      //
-      // FILE-POLICY-H1 (v0.2.2): switched from `parseAllowedRootsFromSettings`
-      // (which returned `undefined` = skip allowlist on unset settings) to
-      // `resolveAllowedRootsForSync` which falls back to
-      // `getDefaultAllowedRoots()` — guarantees an allowlist is always
-      // enforced, even on a fresh install with no stored setting.
+      // SEC-C2 / FILE-POLICY-H1: enforce the allowlist at run time, with the
+      // safe-default fallback so an unset setting still means "restricted".
       const allowedRoots = resolveAllowedRootsForSync(
         this.repos.settings.get('file_path_allowed_roots'),
       );
@@ -1039,66 +1293,46 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         resolveSafePath(sourceRoot, { allowedRoots });
         resolveSafePath(destRoot, { allowedRoots });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Path not allowed by FilePathPolicy';
-        this.repos.runs.markAsFinished(run.id, RunStatus.Error, msg);
-        this.runningJobs.delete(job.id);
-        this.emit('job:error', { jobId: job.id, runId: run.id, error: msg });
+        failEarly(err instanceof Error ? err.message : 'Path not allowed by FilePathPolicy');
         return;
       }
 
       if (signal.aborted) {
-        this.runningJobs.delete(job.id);
+        abandon();
         return;
       }
 
-      // Scan source
       const scanOptions = {
         includePatterns: job.filters.include,
         excludePatterns: job.filters.exclude,
         minSize: job.filters.minSize,
         maxSize: job.filters.maxSize,
         includeHidden: job.filters.includeHidden,
-        // FIND-2: when the job opts into integrity verification, hash every
-        // file during the scan so DiffCalculator can use the content hash as
-        // authoritative (FUNC-H-01). This catches an in-place edit that keeps
-        // the same byte size and mtime — the charter's worst case ("reports
-        // success but didn't copy"). Off by default (size+mtime heuristic).
+        // FIND-2: with integrity verification on, hash during the scan so the
+        // diff treats the content hash as authoritative (FUNC-H-01).
         computeHash: job.options.verifyIntegrity ?? false,
       };
 
       const sourceTree = await this.scanner.scan(sourceRoot, scanOptions);
-
       if (signal.aborted) {
-        this.runningJobs.delete(job.id);
+        abandon();
         return;
       }
 
-      // Scan destination. A missing destination directory is the normal
-      // state before the first run of a backup, so treat it as an empty
-      // tree: the diff then copies everything, and the executor creates the
-      // dest dirs per-file via `mkdir(..., { recursive: true })`. A missing
-      // SOURCE still fails above (scan(sourceRoot)) — you cannot back up from
-      // nothing. This source-strict / dest-lenient asymmetry is intentional
-      // and regression-guarded in sync-engine-service.spec.ts. The guard
-      // adds no fs write in this validated path, so it opens no new symlink
-      // race (audit A-1).
-      let destTree: typeof sourceTree;
-      if (await pathExists(destRoot)) {
-        destTree = await this.scanner.scan(destRoot, scanOptions);
-      } else {
-        // Empty tree — a direct typed assignment (not a ternary branch) so
-        // `new Map()` picks up the FileTree contextual type and stays clear
-        // of @typescript-eslint/no-unsafe-assignment.
-        destTree = new Map();
-      }
-
+      // A missing DESTINATION is the normal state before the first run: an
+      // empty tree, everything gets copied. A missing SOURCE fails in the
+      // scan above — you cannot back up from nothing. Regression-guarded.
+      const destTree = (await pathExists(destRoot))
+        ? await this.scanner.scan(destRoot, scanOptions)
+        : new Map<string, never>();
       if (signal.aborted) {
-        this.runningJobs.delete(job.id);
+        abandon();
         return;
       }
 
-      // Calculate diff
-      const plan = this.diffCalc.calculate(
+      // CORE-1: the plan carries every scan error of either tree; paths the
+      // scan could not see are never planned as deletions.
+      const plan: DiffPlan = this.diffCalc.calculate(
         sourceTree,
         destTree,
         job.type,
@@ -1106,44 +1340,32 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         // FIND-1: honour the user's deleteOrphans toggle for one-way sync.
         job.options.deleteOrphans,
       );
-
-      const totalFiles =
+      const plannedFiles =
         plan.toCopy.length + plan.toDelete.length + plan.toSkip.length + plan.conflicts.length;
-      this.repos.runs.updateStats(run.id, { filesScanned: totalFiles });
-
+      this.repos.runs.updateStats(run.id, { filesScanned: plannedFiles });
       if (signal.aborted) {
-        this.runningJobs.delete(job.id);
+        abandon();
         return;
       }
 
-      // Execute the plan
-      // STABILITY-H3 (v0.2.3): pass undoDir so the executor actually
-      // writes undo backups before overwrites/deletes. Set to undefined
-      // when no undoDir is configured — the executor skips the backup
-      // step entirely (preserves the pre-v0.2.3 behaviour for callers
-      // that haven't migrated yet).
       const executor = new SyncExecutor({
         dryRun: false,
+        // STABILITY-H3: undo backups before overwrites/deletes (skipped when
+        // no undoDir is configured).
         undoDir: this.undoDir,
-        // REL-01: re-validate every per-file write target against the same
-        // allowlist the roots were checked against above (defense-in-depth
-        // vs a mid-run symlink/junction plant).
+        // REL-01: re-validate every per-file write target.
         allowedRoots,
-        // REL-03: cheap post-write size readback so a silent bad write
-        // downgrades the run to a loud Warning instead of a false Success.
+        // REL-03: post-write size readback turns a silent bad write loud.
         verifyAfterWrite: true,
-        // PERF-01: overlap per-file syscall latency to saturate the disk.
+        // PERF-01: overlap per-file syscall latency.
         concurrency: SYNC_FILE_CONCURRENCY,
       });
 
       executor.on('progress', (progress: SyncProgress) => {
         progressThrottle.push(progress);
       });
-
-      // STABILITY-H3 / ENGINE-B2 (v0.2.3): persist undo backups into the
-      // undo_items table so the Undo page UI can list + restore them.
-      // Before v0.2.3 the executor wrote the backup file to disk but
-      // nothing ever inserted the row — the Undo page was a no-op.
+      // STABILITY-H3 / ENGINE-B2: persist undo backups so the Undo page can
+      // list and restore them. 30-day retention (konzept.md §2.5).
       executor.on(
         'undo-backup-created',
         (event: {
@@ -1159,20 +1381,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
             backupPath: event.backupPath,
             action: event.action,
             size: event.size,
-            // Default retention: 30 days. The UI will later allow users to
-            // override via settings, but for v0.2.3 a fixed 30-day window
-            // matches the original konzept.md spec (§2.5).
             expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
           });
-          if (undoBuffer.length >= 100) {
-            flushUndoBuffer();
-          }
+          if (undoBuffer.length >= 100) flushUndoBuffer();
         },
       );
-
-      // fileLogBuffer + flushFileLogBuffer are declared at function scope
-      // above for STABILITY-H4 (catch-block access).
-
       executor.on('file-copied', (event: { source: string; dest: string; size: number }) => {
         fileLogBuffer.push({
           runId: run.id,
@@ -1181,164 +1394,163 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           filePath: event.source,
           timestamp: Date.now(),
         });
-        if (fileLogBuffer.length >= 100) {
-          this.repos.logs.createMany(fileLogBuffer.splice(0));
-        }
+        if (fileLogBuffer.length >= 100) flushFileLogBuffer();
       });
-
       executor.on('file-deleted', (event: { path: string }) => {
         fileLogBuffer.push({
           runId: run.id,
           level: LogLevel.Info,
-          // FU3 (audit v0.4.2): log messages stay language-neutral at the
-          // service layer so all locales see the same content. Previously
-          // "[gelöscht]" leaked German into EN/IT/FR/ES renderings.
+          // FU3 (audit v0.4.2): language-neutral at the service layer.
           message: `${event.path} (deleted)`,
           filePath: event.path,
           timestamp: Date.now(),
         });
-        if (fileLogBuffer.length >= 100) {
-          this.repos.logs.createMany(fileLogBuffer.splice(0));
-        }
+        if (fileLogBuffer.length >= 100) flushFileLogBuffer();
       });
 
-      const entry = this.runningJobs.get(job.id);
       const result = await executor.execute(
         plan,
         sourceRoot,
         destRoot,
         run.id,
-        entry?.pauseController,
-        signal, // STABILITY-H1 (v0.2.3): executor now honours AbortSignal
+        pauseController,
+        signal, // STABILITY-H1: the executor honours AbortSignal
       );
 
-      // STABILITY-H4 (v0.2.3): flush remaining file-log buffer BEFORE the
-      // abort return. Previously the abort branch returned without flushing,
-      // so up to 99 completed file-copy entries silently disappeared from
-      // the logs table whenever a run was cancelled mid-way.
-      flushFileLogBuffer();
-      flushUndoBuffer(); // H2: persist the remaining undo rows in one transaction
-      // C1: deliver the final (100 %-complete) progress frame synchronously
-      // before job:finished, instead of leaving it to a dropped trailing edge.
-      progressThrottle.flush();
+      // STABILITY-H4: flush before ANY early return, the abort one included.
+      // C1: the final progress frame goes out before job:finished.
+      flushAll();
 
-      // If cancelled while executing, record the work ACTUALLY done before the
-      // abort (REL-05: previously the run row kept its pre-cancel stats, so the
-      // disk and the recorded counts disagreed for a backup tool) and return
-      // without overwriting the Cancelled status that cancelJob already set —
-      // markAsFinished is idempotent (REL-04), so even a race cannot clobber it.
+      // Copies, deletes and bytes accumulate across a pause; scanned and
+      // skipped describe the (re-)planned pass, which saw the whole tree.
+      const totals = {
+        filesScanned: result.filesScanned,
+        filesCopied: prev.copied + result.filesCopied,
+        filesDeleted: prev.deleted + result.filesDeleted,
+        filesSkipped: result.filesSkipped,
+        bytesTotal: prev.bytes + result.bytesTotal,
+      };
+      // REL-05: record the work actually done, also when cancelled — the disk
+      // and the recorded counts must agree. The Cancelled status itself was
+      // set by cancelJob/stop; markAsFinished is idempotent (REL-04).
+      this.repos.runs.updateStats(run.id, totals);
       if (signal.aborted) {
-        this.repos.runs.updateStats(run.id, {
-          filesScanned: result.filesScanned,
-          filesCopied: result.filesCopied,
-          filesDeleted: result.filesDeleted,
-          filesSkipped: result.filesSkipped,
-          bytesTotal: result.bytesTotal,
-        });
-        this.runningJobs.delete(job.id);
+        abandon();
         return;
       }
 
-      // Update run stats
-      this.repos.runs.updateStats(run.id, {
-        filesScanned: result.filesScanned,
-        filesCopied: result.filesCopied,
-        filesDeleted: result.filesDeleted,
-        filesSkipped: result.filesSkipped,
-        bytesTotal: result.bytesTotal,
-      });
-
-      // Handle pause
       if (result.paused && result.remainingPlan) {
         // REL-07: snapshot the resolved roots alongside the plan.
         this.repos.runs.markAsPaused(
           run.id,
           serializePausedState(result.remainingPlan, sourceRoot, destRoot),
         );
+        const remaining = result.remainingPlan.toCopy.length + result.remainingPlan.toDelete.length;
         this.repos.logs.create({
           runId: run.id,
           level: LogLevel.Info,
-          message: `Job paused: ${result.filesCopied} copied so far, ${result.remainingPlan.toCopy.length + result.remainingPlan.toDelete.length} remaining`,
+          message: `Job paused: ${totals.filesCopied} copied so far, ${remaining} remaining`,
           filePath: null,
           timestamp: Date.now(),
         });
-
         getFileLogger().info(
-          `Job "${job.name}" paused — ${result.filesCopied} copied, ${result.remainingPlan.toCopy.length} files remaining`,
+          `Job "${job.name}" paused — ${totals.filesCopied} copied, ${remaining} remaining`,
           { jobId: job.id, runId: run.id },
         );
-
         this.runningJobs.delete(job.id);
         this.emit('job:paused', { jobId: job.id, runId: run.id });
         return;
       }
 
-      // Determine final status
-      const finalStatus = result.errors.length > 0 ? RunStatus.Warning : RunStatus.Success;
-      const errorMsg =
-        result.errors.length > 0 ? `${result.errors.length} file(s) had errors` : undefined;
+      // Anything the run could not do is a Warning, never a quiet Success:
+      // per-file errors, paths the scan could not read (CORE-1), and
+      // conflicts left for the user under the manual strategy (TST-9).
+      const conflicts = result.conflicts ?? [];
+      const problems: string[] = [];
+      if (result.errors.length > 0) problems.push(`${result.errors.length} file(s) had errors`);
+      if (plan.scanErrors.length > 0) {
+        problems.push(`${plan.scanErrors.length} path(s) could not be scanned`);
+      }
+      if (conflicts.length > 0) {
+        problems.push(`${conflicts.length} conflict(s) need a manual decision`);
+      }
+      const finalStatus = problems.length > 0 ? RunStatus.Warning : RunStatus.Success;
+      this.repos.runs.markAsFinished(
+        run.id,
+        finalStatus,
+        problems.length > 0 ? problems.join('; ') : undefined,
+      );
 
-      this.repos.runs.markAsFinished(run.id, finalStatus, errorMsg);
+      const now = Date.now();
+      const detail = [
+        ...result.errors.map((e) => ({
+          runId: run.id,
+          level: LogLevel.Error,
+          message: e.error,
+          filePath: e.path,
+          timestamp: now,
+        })),
+        ...plan.scanErrors.map((e) => ({
+          runId: run.id,
+          level: LogLevel.Warn,
+          message: `Could not scan (${e.kind}): ${e.path} — ${e.message}`,
+          filePath: e.path,
+          timestamp: now,
+        })),
+        ...conflicts.map((rel) => ({
+          runId: run.id,
+          level: LogLevel.Warn,
+          message: `Conflict — changed on both sides, left untouched: ${rel}`,
+          filePath: rel,
+          timestamp: now,
+        })),
+      ];
+      fileLogBuffer.push(...detail);
+      fileLogBuffer.push({
+        runId: run.id,
+        level: LogLevel.Info,
+        message: `Sync completed${resumed ? ' (resumed)' : ''}: ${totals.filesCopied} copied, ${totals.filesDeleted} deleted, ${totals.filesSkipped} skipped`,
+        filePath: null,
+        timestamp: now,
+      });
+      flushFileLogBuffer();
 
       getFileLogger().info(
-        `Job "${job.name}" finished: ${finalStatus} — ${result.filesCopied} copied, ${result.filesDeleted} deleted, ${result.filesSkipped} skipped, ${result.errors.length} error(s)`,
+        `Job "${job.name}" ${resumed ? 'resumed and ' : ''}finished: ${finalStatus} — ${totals.filesCopied} copied, ${totals.filesDeleted} deleted, ${totals.filesSkipped} skipped${problems.length > 0 ? ` (${problems.join('; ')})` : ''}`,
         { jobId: job.id, runId: run.id, status: finalStatus },
       );
 
-      // Log errors
-      for (const err of result.errors) {
-        this.repos.logs.create({
-          runId: run.id,
-          level: LogLevel.Error,
-          message: err.error,
-          filePath: err.path,
-          timestamp: Date.now(),
-        });
-      }
-
-      this.repos.logs.create({
-        runId: run.id,
-        level: LogLevel.Info,
-        message: `Sync completed: ${result.filesCopied} copied, ${result.filesDeleted} deleted, ${result.filesSkipped} skipped`,
-        filePath: null,
-        timestamp: Date.now(),
-      });
-
       this.runningJobs.delete(job.id);
 
+      // CODE-H4: WS consumers see the cumulative statistics of the run, not
+      // only the resumed portion. Errors are not merged — the logs table
+      // holds the full history; the WS payload is display-only.
+      const cumulative: SyncResult = { ...result, ...totals };
       this.emit('job:finished', {
         jobId: job.id,
         runId: run.id,
         status: finalStatus,
-        result,
+        result: cumulative,
       });
     } catch (err: unknown) {
-      // If the service has been stopped, the DB may be closed. Silently
-      // discard errors that occur after shutdown.
+      // After stop() the DB may already be closed: drop pending progress,
+      // kill the throttle timer, and leave quietly.
       if (this.stopped) {
-        this.runningJobs.delete(job.id);
-        // C1: drop any pending progress + kill the throttle timer; the
-        // service is going away and there are no clients left to notify.
         progressThrottle.dispose();
+        abandon();
         return;
       }
 
-      // STABILITY-H4 (v0.2.3): flush the file-log buffer before the early
-      // returns in catch. The buffer is hoisted to function scope so it's
-      // visible here.
-      flushFileLogBuffer();
-      flushUndoBuffer(); // H2
-      progressThrottle.flush();
+      flushAll();
 
-      // If the job was cancelled, don't overwrite the cancelled status
+      // A cancelled run keeps the Cancelled status cancelJob set.
       if (signal.aborted) {
-        this.runningJobs.delete(job.id);
+        abandon();
         return;
       }
 
       const message = err instanceof Error ? err.message : String(err);
-
-      getFileLogger().error(`Job "${job.name}" failed: ${message}`, {
+      getFileLogger().error(`Job "${job.name}" ${resumed ? 'resume ' : ''}failed: ${message}`, {
         jobId: job.id,
         runId: run.id,
       });
@@ -1348,311 +1560,88 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         this.repos.logs.create({
           runId: run.id,
           level: LogLevel.Error,
-          message: `Sync failed: ${message}`,
+          message: `${resumed ? 'Resume' : 'Sync'} failed: ${message}`,
           filePath: null,
           timestamp: Date.now(),
         });
       } catch {
-        // DB may be closed; swallow secondary errors
-      }
-
-      this.runningJobs.delete(job.id);
-
-      this.emit('job:error', {
-        jobId: job.id,
-        runId: run.id,
-        error: message,
-      });
-    }
-  }
-
-  /**
-   * Resume execution of a paused job with the remaining plan.
-   * Skips scan/diff — goes straight to executor.
-   */
-  private async executeSyncResume(
-    job: Job,
-    run: Run,
-    remainingPlan: SyncPlan,
-    signal: AbortSignal,
-    pauseController: PauseController,
-  ): Promise<void> {
-    // STABILITY-H4 (v0.2.3): function-scoped file-log buffer, same as
-    // executeSync above. Flushed on every exit path including catch.
-    const fileLogBuffer: Array<{
-      runId: string;
-      level: LogLevel;
-      message: string;
-      filePath: string | null;
-      timestamp: number;
-    }> = [];
-    const flushFileLogBuffer = (): void => {
-      if (fileLogBuffer.length === 0) return;
-      try {
-        this.repos.logs.createMany(fileLogBuffer.splice(0));
-      } catch {
-        // DB may be closed — swallow.
-      }
-    };
-
-    // Perf audit (2026-05) H2: same batched undo buffer as executeSync.
-    const undoBuffer: Array<{
-      runId: string;
-      originalPath: string;
-      backupPath: string;
-      action: 'overwrite' | 'delete';
-      size: number;
-      expiresAt: number;
-    }> = [];
-    const flushUndoBuffer = (): void => {
-      if (undoBuffer.length === 0) return;
-      try {
-        this.repos.undo.createMany(undoBuffer.splice(0));
-      } catch (err) {
-        this.app.log.warn({ err, runId: run.id }, 'Failed to persist undo_items batch (resume)');
-      }
-    };
-
-    // Perf audit (2026-05) C1: same coalescing as executeSync.
-    const progressThrottle = this.createProgressThrottle();
-
-    try {
-      const sourceRoot = job.source.type === 'local' ? job.source.path : '';
-      const destRoot = job.destination.type === 'local' ? job.destination.path : '';
-
-      // SEC-C2 (review): same runtime allowlist check as executeSync.
-      // FILE-POLICY-H1 (v0.2.2): use the safe-default fallback helper.
-      const resumeAllowedRoots = resolveAllowedRootsForSync(
-        this.repos.settings.get('file_path_allowed_roots'),
-      );
-      try {
-        resolveSafePath(sourceRoot, { allowedRoots: resumeAllowedRoots });
-        resolveSafePath(destRoot, { allowedRoots: resumeAllowedRoots });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Path not allowed by FilePathPolicy';
-        this.repos.runs.markAsFinished(run.id, RunStatus.Error, msg);
-        this.runningJobs.delete(job.id);
-        this.emit('job:error', { jobId: job.id, runId: run.id, error: msg });
-        return;
-      }
-
-      this.repos.logs.create({
-        runId: run.id,
-        level: LogLevel.Info,
-        message: `Resuming sync for job "${job.name}" — ${remainingPlan.toCopy.length} files to copy, ${remainingPlan.toDelete.length} to delete`,
-        filePath: null,
-        timestamp: Date.now(),
-      });
-
-      // STABILITY-H3 (v0.2.3): same undoDir wiring + undo-backup listener
-      // as executeSync. Resume keeps the same undo semantics.
-      const executor = new SyncExecutor({
-        dryRun: false,
-        undoDir: this.undoDir,
-        allowedRoots: resumeAllowedRoots, // REL-01
-        verifyAfterWrite: true, // REL-03
-        concurrency: SYNC_FILE_CONCURRENCY, // PERF-01
-      });
-
-      executor.on('progress', (progress: SyncProgress) => {
-        progressThrottle.push(progress);
-      });
-
-      executor.on(
-        'undo-backup-created',
-        (event: {
-          runId: string;
-          originalPath: string;
-          backupPath: string;
-          action: 'overwrite' | 'delete';
-          size: number;
-        }) => {
-          undoBuffer.push({
-            runId: event.runId,
-            originalPath: event.originalPath,
-            backupPath: event.backupPath,
-            action: event.action,
-            size: event.size,
-            expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
-          });
-          if (undoBuffer.length >= 100) {
-            flushUndoBuffer();
-          }
-        },
-      );
-
-      // fileLogBuffer + flushFileLogBuffer are at function scope above
-      // (STABILITY-H4).
-
-      executor.on('file-copied', (event: { source: string; dest: string; size: number }) => {
-        fileLogBuffer.push({
-          runId: run.id,
-          level: LogLevel.Info,
-          message: `${event.source} → ${event.dest}`,
-          filePath: event.source,
-          timestamp: Date.now(),
-        });
-        if (fileLogBuffer.length >= 100) {
-          this.repos.logs.createMany(fileLogBuffer.splice(0));
-        }
-      });
-
-      executor.on('file-deleted', (event: { path: string }) => {
-        fileLogBuffer.push({
-          runId: run.id,
-          level: LogLevel.Info,
-          // FU3 (audit v0.4.2): log messages stay language-neutral at the
-          // service layer so all locales see the same content. Previously
-          // "[gelöscht]" leaked German into EN/IT/FR/ES renderings.
-          message: `${event.path} (deleted)`,
-          filePath: event.path,
-          timestamp: Date.now(),
-        });
-        if (fileLogBuffer.length >= 100) {
-          this.repos.logs.createMany(fileLogBuffer.splice(0));
-        }
-      });
-
-      const result = await executor.execute(
-        remainingPlan,
-        sourceRoot,
-        destRoot,
-        run.id,
-        pauseController,
-        signal, // STABILITY-H1 (v0.2.3): executor honours AbortSignal here too
-      );
-
-      // STABILITY-H4 (v0.2.3): flush before any early return.
-      flushFileLogBuffer();
-      flushUndoBuffer(); // H2
-      progressThrottle.flush(); // C1: final progress frame before job:finished
-
-      if (signal.aborted) {
-        this.runningJobs.delete(job.id);
-        return;
-      }
-
-      // Accumulate stats from the resumed run
-      const prevCopied = run.filesCopied;
-      const prevDeleted = run.filesDeleted;
-      const prevSkipped = run.filesSkipped;
-      const prevBytes = run.bytesTotal;
-
-      this.repos.runs.updateStats(run.id, {
-        filesCopied: prevCopied + result.filesCopied,
-        filesDeleted: prevDeleted + result.filesDeleted,
-        filesSkipped: prevSkipped + result.filesSkipped,
-        bytesTotal: prevBytes + result.bytesTotal,
-      });
-
-      // Handle re-pause
-      if (result.paused && result.remainingPlan) {
-        // REL-07: snapshot the resolved roots alongside the plan.
-        this.repos.runs.markAsPaused(
-          run.id,
-          serializePausedState(result.remainingPlan, sourceRoot, destRoot),
-        );
-        this.repos.logs.create({
-          runId: run.id,
-          level: LogLevel.Info,
-          message: `Job paused again: ${prevCopied + result.filesCopied} copied total, ${result.remainingPlan.toCopy.length + result.remainingPlan.toDelete.length} remaining`,
-          filePath: null,
-          timestamp: Date.now(),
-        });
-        getFileLogger().info(`Job "${job.name}" paused again`, { jobId: job.id, runId: run.id });
-        this.runningJobs.delete(job.id);
-        this.emit('job:paused', { jobId: job.id, runId: run.id });
-        return;
-      }
-
-      const finalStatus = result.errors.length > 0 ? RunStatus.Warning : RunStatus.Success;
-      const errorMsg =
-        result.errors.length > 0 ? `${result.errors.length} file(s) had errors` : undefined;
-
-      this.repos.runs.markAsFinished(run.id, finalStatus, errorMsg);
-
-      getFileLogger().info(`Job "${job.name}" resumed and finished: ${finalStatus}`, {
-        jobId: job.id,
-        runId: run.id,
-        status: finalStatus,
-      });
-
-      for (const err of result.errors) {
-        this.repos.logs.create({
-          runId: run.id,
-          level: LogLevel.Error,
-          message: err.error,
-          filePath: err.path,
-          timestamp: Date.now(),
-        });
-      }
-
-      this.repos.logs.create({
-        runId: run.id,
-        level: LogLevel.Info,
-        message: `Sync completed (resumed): ${prevCopied + result.filesCopied} copied total, ${prevDeleted + result.filesDeleted} deleted total`,
-        filePath: null,
-        timestamp: Date.now(),
-      });
-
-      this.runningJobs.delete(job.id);
-
-      // Build a cumulative result so WS consumers see the full run statistics
-      // (not just the resumed portion — CODE-H4 fix).
-      // errors intentionally not merged — logs table holds the full history; WS payload is display-only
-      const cumulativeResult: SyncResult = {
-        ...result,
-        filesCopied: prevCopied + result.filesCopied,
-        filesDeleted: prevDeleted + result.filesDeleted,
-        filesSkipped: prevSkipped + result.filesSkipped,
-        bytesTotal: prevBytes + result.bytesTotal,
-      };
-
-      this.emit('job:finished', {
-        jobId: job.id,
-        runId: run.id,
-        status: finalStatus,
-        result: cumulativeResult,
-      });
-    } catch (err: unknown) {
-      // STABILITY-H4 (v0.2.3): flush the file-log buffer before ALL early
-      // returns in the catch, including the stopped/aborted branches.
-      // Previously any exception lost up to 99 completed file-copy entries.
-      if (!this.stopped) {
-        flushFileLogBuffer();
-        flushUndoBuffer(); // H2
-        progressThrottle.flush();
-      } else {
-        // C1: service going away — drop pending progress + kill the timer.
-        progressThrottle.dispose();
-      }
-
-      if (this.stopped || signal.aborted) {
-        this.runningJobs.delete(job.id);
-        return;
-      }
-
-      const message = err instanceof Error ? err.message : String(err);
-      getFileLogger().error(`Job "${job.name}" resume failed: ${message}`, {
-        jobId: job.id,
-        runId: run.id,
-      });
-
-      try {
-        this.repos.runs.markAsFinished(run.id, RunStatus.Error, message);
-        this.repos.logs.create({
-          runId: run.id,
-          level: LogLevel.Error,
-          message: `Resume failed: ${message}`,
-          filePath: null,
-          timestamp: Date.now(),
-        });
-      } catch {
-        // DB may be closed
+        // DB may be closed; the file log above already has the failure.
       }
 
       this.runningJobs.delete(job.id);
       this.emit('job:error', { jobId: job.id, runId: run.id, error: message });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Job deletion (SVC-10)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Delete a job safely.
+   *
+   * SVC-10 (review 2026-10-03): the route used to delete the row while a run
+   * of it was still executing. The cascade removed the run's rows, the
+   * executor kept copying, and every later log/undo flush failed on the
+   * foreign key; the run's undo-trash files were orphaned on disk with no row
+   * left to find them. Now: cancel, wait for the executor to let go (bounded),
+   * remove the undo-trash files of every run of the job, then delete.
+   *
+   * Returns `'still-running'` when the run did not stop within the deadline —
+   * nothing is deleted then, and the caller should ask the user to retry.
+   */
+  async deleteJob(jobId: string, deadlineMs = 10_000): Promise<'deleted' | 'still-running'> {
+    this.removeJobFromScheduler(jobId);
+    if (this.runningJobs.has(jobId)) {
+      try {
+        this.cancelJob(jobId);
+      } catch {
+        // Finished between the check and the cancel — fine.
+      }
+      const startedAt = Date.now();
+      while (this.runningJobs.has(jobId)) {
+        if (Date.now() - startedAt > deadlineMs) return 'still-running';
+        await new Promise((r) => setTimeout(r, 25));
+      }
+    }
+
+    await this.removeUndoFilesOfJob(jobId);
+    this.repos.jobs.delete(jobId);
+    return 'deleted';
+  }
+
+  /**
+   * Unlink the undo backups of every run of `jobId` (only files inside the
+   * configured undo-trash) and prune the per-run directories. Best effort:
+   * a file that cannot be removed is logged; the rows go with the cascade.
+   */
+  private async removeUndoFilesOfJob(jobId: string): Promise<void> {
+    if (!this.undoDir) return;
+    const root = resolvePath(this.undoDir);
+    const inside = (p: string): boolean => resolvePath(p).startsWith(root + sep);
+    // `findByJobId` pages (default 100) — walk every page.
+    const runs = [];
+    for (let offset = 0; ; offset += 200) {
+      const page = this.repos.runs.findByJobId(jobId, { limit: 200, offset });
+      runs.push(...page);
+      if (page.length < 200) break;
+    }
+    for (const run of runs) {
+      for (const item of this.repos.undo.findByRunId(run.id)) {
+        if (!inside(item.backupPath)) continue;
+        try {
+          await rm(item.backupPath, { force: true });
+        } catch (err) {
+          getFileLogger().warn('Job delete: could not remove an undo backup', { jobId, err });
+        }
+      }
+      const runDir = join(root, run.id);
+      await rm(runDir, { recursive: true, force: true }).catch((err: unknown) => {
+        getFileLogger().warn('Job delete: could not remove an undo-trash run folder', {
+          jobId,
+          err,
+        });
+      });
     }
   }
 }

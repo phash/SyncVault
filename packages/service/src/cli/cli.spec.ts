@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { writeFileSync, unlinkSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { writeFileSync, unlinkSync, mkdtempSync, mkdirSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createProgram, windowsServiceOptions } from './cli.js';
@@ -12,8 +12,9 @@ import { createProgram, windowsServiceOptions } from './cli.js';
 //
 // `vi.hoisted` is load-bearing: `vi.mock` is hoisted above every import, and
 // `cli.ts` now imports `@syncvault/core` (for `findSevenZipInDir`, S5), whose
-// barrel pulls in `vss-provider.ts` — which imports `node:child_process` at
-// module scope. The factory therefore runs during that import, and a plain
+// barrel pulls in modules that import `node:child_process` at module scope
+// (the 7-Zip helpers among them). The factory therefore runs during that
+// import, and a plain
 // `const` declared below it is still in its temporal dead zone.
 const mockExecFileSync = vi.hoisted(() => vi.fn());
 vi.mock('node:child_process', async (importOriginal) => ({
@@ -51,6 +52,10 @@ const originalElevate = vi.hoisted(
     },
 );
 const nodeWindowsCjs = vi.hoisted(() => ({ elevate: originalElevate }));
+// What each successive `install()` emits, and every lifecycle call in order —
+// SVC-12 drives the "already installed" refresh through these.
+const nodeWindowsInstallEvents = vi.hoisted(() => [] as string[]);
+const nodeWindowsLifecycle = vi.hoisted(() => [] as string[]);
 vi.mock('node-windows', () => {
   class FakeService {
     private handlers = new Map<string, Array<(err?: unknown) => void>>();
@@ -67,13 +72,16 @@ vi.mock('node-windows', () => {
       return `${dir ?? ''}/daemon`;
     }
     install(): void {
-      for (const cb of this.handlers.get('install') ?? []) cb();
+      nodeWindowsLifecycle.push('install');
+      const event = nodeWindowsInstallEvents.shift() ?? 'install';
+      for (const cb of this.handlers.get(event) ?? []) cb();
     }
     uninstall(): void {
+      nodeWindowsLifecycle.push('uninstall');
       for (const cb of this.handlers.get('uninstall') ?? []) cb();
     }
     start(): void {
-      /* no-op stub */
+      nodeWindowsLifecycle.push('start');
     }
     stop(): void {
       /* no-op stub */
@@ -476,6 +484,56 @@ describe('CLI', () => {
       // app.asar by cmd.exe and (b) is fire-and-forget, so its own callback
       // ignores the failure. Patching the CJS exports object is what makes
       // that command run — and its errors visible — at all.
+      // SVC-12 (review 2026-10-03): `svc.start()` is fire-and-forget, so an
+      // install whose service then failed to start exited 0 with "installed".
+      describe('start confirmation and refresh (SVC-12)', () => {
+        function scmSays(state: string): void {
+          mockExecFileSync.mockImplementation((file: string) =>
+            String(file).toLowerCase().endsWith('powershell.exe') ? `${state}\r\n` : undefined,
+          );
+        }
+
+        beforeEach(() => {
+          nodeWindowsInstallEvents.length = 0;
+          nodeWindowsLifecycle.length = 0;
+        });
+
+        afterEach(() => {
+          mockExecFileSync.mockReset();
+        });
+
+        it('reports success only once the SCM says the service is running', async () => {
+          scmSays('Running');
+          await runCommand(['service', 'install']);
+          expect(consoleLogs.join('\n')).toMatch(/running/i);
+          expect(mockExit).not.toHaveBeenCalled();
+        });
+
+        it('exits non-zero when the service is not there after start', async () => {
+          scmSays('');
+          await expect(runCommand(['service', 'install'])).rejects.toThrow('process.exit');
+          expect(mockExit).toHaveBeenCalledWith(1);
+          expect(consoleErrors.join('\n')).toMatch(/did not start/i);
+        });
+
+        it('re-registers an already installed service so its paths are current', async () => {
+          scmSays('Running');
+          nodeWindowsInstallEvents.push('alreadyinstalled', 'install');
+          await runCommand(['service', 'install']);
+          expect(nodeWindowsLifecycle).toEqual(['install', 'uninstall', 'install', 'start']);
+        });
+      });
+
+      // SEC-21: never resolve system tools through the current directory.
+      it('queries the SCM through absolute System32 paths', async () => {
+        await runCommand(['service', 'install']);
+        const files = mockExecFileSync.mock.calls.map((c) => String(c[0]));
+        expect(files.length).toBeGreaterThan(0);
+        for (const f of files) {
+          expect(f).toMatch(/^[A-Za-z]:\\.*\\System32\\/i);
+        }
+      });
+
       it('replaces node-windows own fire-and-forget elevate before installing', async () => {
         await runCommand(['service', 'install']);
 
@@ -752,6 +810,69 @@ describe('CLI', () => {
     });
   });
 
+  // ── SVC-13: restore targets ───────────────────────────────────
+  // `restore` always wrote the SERVICE database. Run unelevated it could
+  // create `ProgramData\SyncVault` owned by the user — which the service then
+  // refuses to adopt (S4). The target is now explicit and its directory must
+  // already exist; the CLI never creates it.
+  describe('restore target (SVC-13)', () => {
+    let tmp: string;
+    let snapshot: string;
+
+    beforeEach(async () => {
+      tmp = mkdtempSync(join(tmpdir(), 'sv-cli-restore-'));
+      snapshot = join(tmp, 'snapshot.db');
+      const { default: Database } = await import('better-sqlite3');
+      const db = new Database(snapshot);
+      db.exec(
+        "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT); INSERT INTO settings VALUES ('theme','dark');",
+      );
+      db.close();
+      mockFetch.mockRejectedValue(new TypeError('fetch failed')); // nothing running
+    });
+
+    afterEach(() => {
+      delete process.env['XDG_CONFIG_HOME'];
+      delete process.env['APPDATA'];
+      delete process.env['SYNCVAULT_DATA_DIR'];
+      rmSync(tmp, { recursive: true, force: true });
+    });
+
+    it('defaults to the per-user app database', async () => {
+      const appDir = join(tmp, 'appdata');
+      process.env['XDG_CONFIG_HOME'] = appDir;
+      process.env['APPDATA'] = appDir;
+      const userDir = join(appDir, 'SyncVault');
+      mkdirSync(userDir, { recursive: true });
+      process.env['SYNCVAULT_DATA_DIR'] = join(tmp, 'service-data-must-stay-untouched');
+
+      await runCommand(['restore', snapshot]);
+
+      expect(existsSync(join(userDir, 'syncvault.db'))).toBe(true);
+      expect(existsSync(join(tmp, 'service-data-must-stay-untouched'))).toBe(false);
+    });
+
+    it('--service targets the service database', async () => {
+      const svcDir = join(tmp, 'service-data');
+      mkdirSync(svcDir);
+      process.env['SYNCVAULT_DATA_DIR'] = svcDir;
+
+      await runCommand(['restore', snapshot, '--service']);
+
+      expect(existsSync(join(svcDir, 'syncvault.db'))).toBe(true);
+    });
+
+    it('never creates a missing target directory', async () => {
+      const svcDir = join(tmp, 'never-created');
+      process.env['SYNCVAULT_DATA_DIR'] = svcDir;
+
+      await expect(runCommand(['restore', snapshot, '--service'])).rejects.toThrow('process.exit');
+
+      expect(existsSync(svcDir)).toBe(false);
+      expect(consoleErrors.join('\n')).toMatch(/does not exist/i);
+    });
+  });
+
   // ── service start / stop ───────────────────────────────────────
 
   describe('service start', () => {
@@ -762,6 +883,8 @@ describe('CLI', () => {
 
       const output = consoleLogs.join('\n');
       expect(output).toContain('started');
+      // SEC-21: `net` from System32, not whatever `net.exe` the CWD holds.
+      expect(String(mockExecFileSync.mock.calls.at(-1)?.[0])).toMatch(/System32\\net\.exe$/i);
     });
 
     it('should exit with code 1 when net start fails', async () => {
@@ -969,5 +1092,32 @@ describe('CLI', () => {
       const output = consoleLogs.join('\n');
       expect(output).toContain('Entry 1');
     });
+  });
+});
+
+describe('waitForServiceRunning (SVC-12)', () => {
+  it('keeps polling through Start Pending until Running', async () => {
+    const { waitForServiceRunning } = await import('./cli.js');
+    const states = ['stopped', 'stopped', 'running'] as const;
+    let i = 0;
+    const result = await waitForServiceRunning(async () => states[i++] ?? 'running', {
+      sleep: async () => undefined,
+    });
+    expect(result).toBe('running');
+    expect(i).toBe(3);
+  });
+
+  it('gives up with the last state after the timeout', async () => {
+    const { waitForServiceRunning } = await import('./cli.js');
+    let calls = 0;
+    const result = await waitForServiceRunning(
+      async () => {
+        calls++;
+        return 'stopped';
+      },
+      { timeoutMs: 3_000, intervalMs: 1_000, sleep: async () => undefined },
+    );
+    expect(result).toBe('stopped');
+    expect(calls).toBe(4);
   });
 });

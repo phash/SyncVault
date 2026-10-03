@@ -89,13 +89,21 @@ export const LOGGER_REDACT_CONFIG = {
 } as const;
 
 /**
+ * Replace the value of every `token` query parameter in a raw request URL.
+ * The WebSocket upgrade carries the bearer token as `?token=`, so any code
+ * path that logs `request.url` must go through this first.
+ */
+export function scrubTokenFromUrl(url: string): string {
+  return url.replace(/([?&])token=[^&]*/g, '$1token=[REDACTED]');
+}
+
+/**
  * `req` serializer that strips `?token=...` from the URL before logging.
  * Defense-in-depth: the `req.query.token` redact path handles parsed query
  * state, but Fastify's default `req` serializer logs the raw URL string too.
  */
 export function loggerReqSerializer(request: FastifyRequest): Record<string, unknown> {
-  const url = request.url;
-  const scrubbed = url.replace(/([?&])token=[^&]*/g, '$1token=[REDACTED]');
+  const scrubbed = scrubTokenFromUrl(request.url);
   return {
     method: request.method,
     url: scrubbed,

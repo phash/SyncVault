@@ -7,6 +7,72 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import fp from 'fastify-plugin';
 
 const AUTH_TOKEN_KEY = 'auth_token';
+/** Paired client tokens, as `{ id, name, hash, createdAt }[]` — never the token. */
+const AUTH_CLIENTS_KEY = 'auth_clients';
+/** The challenge id that stands for the master token (the CLI, the embedded app). */
+const MASTER_CLIENT_ID = 'master';
+
+interface PairedClient {
+  id: string;
+  name: string;
+  /** SHA-256 of the client token, hex. */
+  hash: string;
+  createdAt: string;
+}
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    /** Which credential authenticated this request; null on public routes. */
+    authKind: 'master' | 'client' | null;
+  }
+}
+
+function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+/**
+ * The identity proof a client checks BEFORE it sends its token (SEC-10).
+ *
+ * Keyed with the HASH of the token, which is all the service stores for a
+ * paired client — so the service can answer for every client, and a process
+ * squatting on port 7432 while the service is stopped cannot answer for any.
+ */
+export function challengeMac(token: string, nonce: string): string {
+  return macFromHash(sha256Hex(token), nonce);
+}
+
+function macFromHash(hash: string, nonce: string): string {
+  return crypto.createHmac('sha256', hash).update(nonce, 'utf8').digest('hex');
+}
+
+function safeEqualHex(a: string, b: string): boolean {
+  const left = Buffer.from(a, 'utf8');
+  const right = Buffer.from(b, 'utf8');
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+function readClients(repos: FastifyInstance['repos']): PairedClient[] {
+  const raw = repos.settings.get(AUTH_CLIENTS_KEY);
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter(isPairedClient) : [];
+  } catch {
+    return [];
+  }
+}
+
+function isPairedClient(value: unknown): value is PairedClient {
+  if (value === null || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  return (
+    typeof v['id'] === 'string' &&
+    typeof v['name'] === 'string' &&
+    typeof v['hash'] === 'string' &&
+    typeof v['createdAt'] === 'string'
+  );
+}
 
 /**
  * Simple bearer-token auth plugin.
@@ -28,6 +94,7 @@ function authPlugin(app: FastifyInstance): void {
   }
 
   app.decorate('authToken', token);
+  app.decorateRequest('authKind', null);
 
   // Add onRequest hook only for /api/* routes
   app.addHook('onRequest', async (request: FastifyRequest, reply: FastifyReply) => {
@@ -54,12 +121,97 @@ function authPlugin(app: FastifyInstance): void {
     if (!currentToken) {
       return reply.status(503).send({ error: 'Service not ready' });
     }
-    const provided = Buffer.from(parts[1] ?? '', 'utf8');
-    const actual = Buffer.from(currentToken, 'utf8');
-    if (provided.length !== actual.length || !timingSafeEqual(provided, actual)) {
-      return reply.status(401).send({ error: 'Invalid token' });
+    const provided = parts[1] ?? '';
+    if (provided !== '' && safeEqualHex(provided, currentToken)) {
+      request.authKind = 'master';
+      return;
     }
+    // A paired client: compare hashes, every one of them, in constant time
+    // per comparison — the list is a handful of entries.
+    const providedHash = sha256Hex(provided);
+    let matched = false;
+    for (const client of readClients(repos)) {
+      if (safeEqualHex(providedHash, client.hash)) matched = true;
+    }
+    if (provided !== '' && matched) {
+      request.authKind = 'client';
+      return;
+    }
+    return reply.status(401).send({ error: 'Invalid token' });
   });
+
+  // ── Pairing (SVC-6, review 2026-10-03) ───────────────────────────────────
+  // Only the MASTER token may mint, list or revoke client tokens: in service
+  // mode that is whoever can read the service database — an administrator,
+  // through the elevated `syncvault service pair`.
+  const requireMaster = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    if (request.authKind !== 'master') {
+      await reply.status(403).send({ error: 'Only the service owner token may manage clients' });
+    }
+  };
+
+  app.post<{ Body: { name?: unknown } }>(
+    '/api/auth/clients',
+    { preHandler: requireMaster },
+    async (request, reply) => {
+      const name = typeof request.body?.name === 'string' ? request.body.name.trim() : '';
+      if (name === '' || name.length > 64) {
+        return reply.status(400).send({ error: 'name must be 1-64 characters' });
+      }
+      const token = crypto.randomBytes(32).toString('hex');
+      const client: PairedClient = {
+        id: crypto.randomUUID(),
+        name,
+        hash: sha256Hex(token),
+        createdAt: new Date().toISOString(),
+      };
+      repos.settings.set(AUTH_CLIENTS_KEY, JSON.stringify([...readClients(repos), client]));
+      // The only time the token itself ever leaves the service.
+      return reply.status(201).send({ data: { id: client.id, token } });
+    },
+  );
+
+  app.get('/api/auth/clients', { preHandler: requireMaster }, () => ({
+    data: readClients(repos).map(({ id, name, createdAt }) => ({ id, name, createdAt })),
+  }));
+
+  app.delete<{ Params: { id: string } }>(
+    '/api/auth/clients/:id',
+    { preHandler: requireMaster },
+    async (request, reply) => {
+      const clients = readClients(repos);
+      const remaining = clients.filter((c) => c.id !== request.params.id);
+      if (remaining.length === clients.length) {
+        return reply.status(404).send({ error: 'Unknown client' });
+      }
+      repos.settings.set(AUTH_CLIENTS_KEY, JSON.stringify(remaining));
+      return reply.status(204).send();
+    },
+  );
+
+  // Public on purpose: it is how a client decides whether to trust the
+  // listener at all. It reveals nothing a squatter could use — an HMAC over
+  // the client's own random nonce — and is rate limited.
+  app.get<{ Querystring: { client?: string; nonce?: string } }>(
+    '/auth/challenge',
+    { config: { rateLimit: { max: 30, timeWindow: 60_000 } } },
+    async (request, reply) => {
+      const nonce = request.query.nonce ?? '';
+      if (!/^[0-9a-f]{32,128}$/i.test(nonce)) {
+        return reply.status(400).send({ error: 'nonce must be 32-128 hex characters' });
+      }
+      const clientId = request.query.client ?? '';
+      let hash: string | undefined;
+      if (clientId === MASTER_CLIENT_ID) {
+        const master = repos.settings.get(AUTH_TOKEN_KEY);
+        hash = master ? sha256Hex(master) : undefined;
+      } else {
+        hash = readClients(repos).find((c) => c.id === clientId)?.hash;
+      }
+      if (hash === undefined) return reply.status(404).send({ error: 'Unknown client' });
+      return { mac: macFromHash(hash, nonce) };
+    },
+  );
 }
 
 /**

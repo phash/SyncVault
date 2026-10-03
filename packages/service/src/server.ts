@@ -3,12 +3,13 @@
 // ---------------------------------------------------------------------------
 
 import path from 'node:path';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import Fastify from 'fastify';
 import type { FastifyInstance, FastifyServerOptions } from 'fastify';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import websocket from '@fastify/websocket';
-import { withRedactDefaults } from './logger-config.js';
+import { scrubTokenFromUrl, withRedactDefaults } from './logger-config.js';
 import {
   RATE_LIMIT_GLOBAL_MAX,
   RATE_LIMIT_WINDOW_MS,
@@ -28,6 +29,8 @@ import {
 } from '@syncvault/core';
 import type { Database } from '@syncvault/core';
 import { SyncEngineService } from './services/sync-engine-service.js';
+import { migrateLegacyEmailSettings } from './settings-keys.js';
+import { attachEmailNotifications } from './services/email-notifier.js';
 import { initFileLogger, getFileLogger } from './logger.js';
 import authPlugin from './auth.js';
 import jobRoutes from './routes/job-routes.js';
@@ -38,7 +41,6 @@ import verificationRoutes from './routes/verification-routes.js';
 import mobileRoutes from './routes/mobile-routes.js';
 import photoRoutes from './routes/photo-routes.js';
 import companionRoutes from './routes/companion-routes.js';
-import peerRoutes from './routes/peer-routes.js';
 import relayRoutes from './routes/relay-routes.js';
 import wsRoutes from './routes/ws-routes.js';
 import workflowRoutes from './routes/workflow-routes.js';
@@ -75,6 +77,8 @@ declare module 'fastify' {
     authToken: string;
     db: Database.Database;
     dataDir: string;
+    /** Where the executor puts undo backups; '' when undo is not configured. */
+    undoDir: string;
     appVersion: string;
   }
 }
@@ -85,6 +89,13 @@ declare module 'fastify' {
 
 export interface ServerOptions {
   dbPath?: string;
+  /**
+   * Who hosts this server, reported by `/health`. The desktop app reads it
+   * when port 7432 is already taken: `'service'` means the Windows Service
+   * owns the port and the app must pair with it instead of using its own
+   * embedded server. Defaults to `'app'`.
+   */
+  mode?: 'app' | 'service';
   /**
    * Fastify logger configuration. Pass `false` to disable (default for the
    * embedded Electron server) or a Pino config object to customize serializers
@@ -151,6 +162,32 @@ export function isLoopbackHost(host: string | undefined): boolean {
   return LOOPBACK_HOSTS.has((name ?? '').toLowerCase());
 }
 
+/**
+ * The bucket a request is rate-limited in.
+ *
+ * SEC-20 (review 2026-10-03): every caller of this loopback-only service is
+ * 127.0.0.1, so keying by IP alone put the desktop app in one bucket with any
+ * other local process — a script sending junk could 429 the GUI. A request
+ * that presents the CURRENT token gets a bucket derived from it (hashed, so
+ * the limiter's store never holds the secret). Anything else — no header, a
+ * wrong token — stays in the IP bucket: keying by whatever token was sent
+ * would let a flood rotate random headers and mint itself a fresh bucket per
+ * request.
+ */
+export function rateLimitKey(
+  authorization: string | undefined,
+  ip: string,
+  currentToken: string | undefined,
+): string {
+  if (!authorization || !currentToken) return ip;
+  const [scheme, provided] = authorization.split(' ');
+  if (scheme !== 'Bearer' || provided === undefined) return ip;
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(currentToken, 'utf8');
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return ip;
+  return `token:${createHash('sha256').update(currentToken).digest('hex').slice(0, 32)}`;
+}
+
 export async function createServer(options?: ServerOptions): Promise<FastifyInstance> {
   // CODE-C1: always merge the shared redact defaults into the logger option
   // so callers passing `logger: true` (or omitting it entirely) don't end up
@@ -198,6 +235,15 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     global: true,
     max: RATE_LIMIT_GLOBAL_MAX,
     timeWindow: RATE_LIMIT_WINDOW_MS,
+    // Applies to the per-route overrides too: they inherit the key generator.
+    // `repos` is decorated further down; by the time a request arrives it is
+    // there (and a test server without auth simply has no token row → IP).
+    keyGenerator: (request) =>
+      rateLimitKey(
+        request.headers.authorization,
+        request.ip,
+        (app.hasDecorator('repos') ? app.repos.settings.get('auth_token') : null) ?? undefined,
+      ),
     errorResponseBuilder: (_req, context) => ({
       statusCode: 429,
       error: 'Too Many Requests',
@@ -265,6 +311,7 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   const resolvedDbPath = options?.dbPath ?? ':memory:';
   app.decorate('dataDir', resolvedDbPath === ':memory:' ? '' : path.dirname(resolvedDbPath));
   app.decorate('appVersion', options?.appVersion ?? 'unknown');
+  app.decorate('undoDir', options?.undoDir ?? '');
 
   // One-shot migration: move any scrypt-encrypted AI keys to OS keyring (SEC-H3).
   // No-op after first pass (already-migrated entries are '***').
@@ -299,11 +346,19 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     }
   }
 
+  // SVC-5: the settings page used to save SMTP config under camelCase keys the
+  // EmailService never read. Move them to the canonical keys (and the
+  // plaintext camelCase password out of an unredacted row) before any route
+  // can serve them.
+  migrateLegacyEmailSettings(repos.settings);
+
   // Create sync engine service
   // STABILITY-H3 (v0.2.3): pass undoDir through so the executor actually
   // writes undo backups AND the UndoRepository gets populated.
   const syncEngine = new SyncEngineService(repos, app, { undoDir: options?.undoDir });
   app.decorate('syncEngine', syncEngine);
+  // SVC-5: completion / failure mails. Reads the enable flag per event.
+  attachEmailNotifications(syncEngine, repos);
 
   // Register auth plugin (optional, enabled by default)
   if (options?.enableAuth !== false) {
@@ -328,7 +383,6 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     app.register(emailRoutes, { prefix: '/api' }),
     app.register(verificationRoutes, { prefix: '/api' }),
     app.register(photoRoutes, { prefix: '/api' }),
-    app.register(peerRoutes, { prefix: '/api' }),
     app.register(wsRoutes),
     app.register(workflowRoutes, { prefix: '/api' }),
     app.register(aiRoutes, { prefix: '/api' }),
@@ -377,7 +431,9 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   //      routes build the envelope themselves rather than re-leaking the path
   //      through the typed-throw path. Do NOT remove that stripping.
   app.setErrorHandler((err, request, reply) => {
-    request.log.error({ err, url: request.url }, 'unhandled request error');
+    // SVC-19: the raw URL of a WebSocket upgrade carries `?token=`; the
+    // `req` serializer scrubs it, but this explicit field bypassed that.
+    request.log.error({ err, url: scrubTokenFromUrl(request.url) }, 'unhandled request error');
     const typedErr = err as { statusCode?: number; message?: string; code?: string };
     const statusRaw = typedErr.statusCode;
     const status = typeof statusRaw === 'number' && statusRaw >= 400 ? statusRaw : 500;
@@ -399,6 +455,7 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     return {
       status: 'ok',
       version: app.appVersion,
+      mode: options?.mode ?? 'app',
       uptime: process.uptime(),
     };
   });

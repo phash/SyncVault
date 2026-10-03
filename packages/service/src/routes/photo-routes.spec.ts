@@ -52,6 +52,9 @@ async function buildApp() {
 describe('photo-routes', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // The route uses resolveSafePath's RETURN value (the canonical path) for
+    // everything downstream, so the default double echoes its input.
+    mockResolveSafePath.mockImplementation((p: string) => p);
   });
 
   // ── POST /api/photo-sync/plan ─────────────────────────────────────────────
@@ -161,6 +164,26 @@ describe('photo-routes', () => {
       );
     });
 
+    // SVC-20 / A-1: the organizer must scan the CANONICAL directories the
+    // policy approved, not the raw client strings it was asked about.
+    it('hands the canonical, policy-approved paths to the organizer', async () => {
+      mockOrganize.mockResolvedValueOnce({ moves: [], duplicates: [], noExif: [] });
+      mockResolveSafePath.mockImplementation((p: string) => `/canonical${p}`);
+
+      const app = await buildApp();
+      await app.inject({
+        method: 'POST',
+        url: '/api/photo-sync/plan',
+        payload: { sourceDir: '/photos', pattern: '{year}/{filename}', destDir: '/sorted' },
+      });
+
+      expect(mockOrganize).toHaveBeenCalledWith(
+        '/canonical/photos',
+        '{year}/{filename}',
+        '/canonical/sorted',
+      );
+    });
+
     it('should handle plan with duplicates and noExif entries', async () => {
       const plan = {
         moves: [],
@@ -244,6 +267,8 @@ describe('photo-routes', () => {
         },
       });
       expect(res.statusCode).toBe(403);
+      // SVC-20: neither the policy message nor the attempted paths go back.
+      expect(res.json()).toEqual({ error: 'Path not allowed', code: 'PATH_POLICY' });
     });
 
     it('copies files to their destination with parent directory creation', async () => {
@@ -318,6 +343,34 @@ describe('photo-routes', () => {
       expect(body.data.copied).toBe(0);
       expect((await readFile(dest)).toString()).toBe('EXISTING content');
 
+      await rm(root, { recursive: true, force: true });
+    });
+
+    // SVC-20 (review 2026-10-03): the exists-check and the copy were two
+    // steps, so a file created between them was overwritten even with
+    // overwrite=false. The refusal has to be the copy itself (COPYFILE_EXCL).
+    it('makes the no-overwrite refusal atomic (COPYFILE_EXCL)', async () => {
+      const fsMod = await import('node:fs');
+      const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+      const { tmpdir } = await import('node:os');
+      const { join } = await import('node:path');
+      const root = await mkdtemp(join(tmpdir(), 'sv-photo-excl-'));
+      const src = join(root, 'src.jpg');
+      const dest = join(root, 'dest.jpg');
+      await writeFile(src, 'NEW');
+      mockResolveSafePath.mockImplementation((p: string) => p);
+      const copySpy = vi.spyOn(fsMod.promises, 'copyFile');
+
+      const app = await buildApp();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/photo-sync/execute',
+        payload: { moves: [{ from: src, to: dest }] },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(copySpy).toHaveBeenCalledWith(src, dest, fsMod.constants.COPYFILE_EXCL);
+      copySpy.mockRestore();
       await rm(root, { recursive: true, force: true });
     });
 

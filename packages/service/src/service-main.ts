@@ -23,7 +23,6 @@
 // ---------------------------------------------------------------------------
 
 import path from 'node:path';
-import os from 'node:os';
 import {
   chmodSync,
   existsSync,
@@ -38,42 +37,17 @@ import {
 import { execFileSync } from 'node:child_process';
 import { findBundledSevenZip, findSevenZip, SyncVaultError } from '@syncvault/core';
 import { createServer } from './server.js';
+import { system32Binary, windowsPowerShell } from './windows-binaries.js';
+import { protectedDirectoryAclScript, SID_ADMINISTRATORS } from './windows-acl.js';
 import { getFileLogger, initFileLogger } from './logger.js';
 import { SERVICE_BASE_URL, SERVICE_HOST, SERVICE_PORT } from './constants.js';
+import { resolveDataDir } from './paths.js';
 
 // ── Paths ────────────────────────────────────────────────────────────────
 
-/**
- * Resolve the service's persistent data directory.
- *
- * Windows: `%ProgramData%\SyncVault` — per-machine, survives user changes,
- *          doesn't require a logged-in user to exist.
- * Linux:   `$XDG_STATE_HOME/syncvault` or `~/.local/state/syncvault`.
- * macOS:   `~/Library/Application Support/SyncVault`.
- *
- * The service process writes the DB, logs, and undo-trash under here.
- * `SYNCVAULT_DATA_DIR` environment override takes precedence if set
- * (useful for testing + for users who want to relocate the data dir).
- */
-function resolveDataDir(): string {
-  const override = process.env['SYNCVAULT_DATA_DIR'];
-  if (override) return path.resolve(override);
-
-  if (process.platform === 'win32') {
-    const programData = process.env['ProgramData'] ?? 'C:\\ProgramData';
-    return path.join(programData, 'SyncVault');
-  }
-
-  if (process.platform === 'darwin') {
-    return path.join(os.homedir(), 'Library', 'Application Support', 'SyncVault');
-  }
-
-  // POSIX / Linux
-  const xdgState = process.env['XDG_STATE_HOME'];
-  const base =
-    xdgState && path.isAbsolute(xdgState) ? xdgState : path.join(os.homedir(), '.local', 'state');
-  return path.join(base, 'syncvault');
-}
+// SVC-25: `resolveDataDir` lives in paths.ts, the single source the CLI uses
+// too — two copies of the same platform switch had already been kept in sync
+// by a comment asking for it. Re-exported below for existing importers.
 
 // ── Data-directory trust (S4) ────────────────────────────────────────────
 
@@ -251,7 +225,7 @@ export function parseOwnerSid(out: string): string | null {
 function readWindowsOwnerSid(dir: string): string | null {
   try {
     return parseOwnerSid(
-      execFileSync('powershell.exe', ownerSidCommand(dir), {
+      execFileSync(windowsPowerShell(), ownerSidCommand(dir), {
         encoding: 'utf8',
         windowsHide: true,
         timeout: 15_000,
@@ -355,54 +329,6 @@ function dataDirTrustDeps(): DataDirTrustDeps {
 // ── Data-directory hardening (L2) ────────────────────────────────────────
 
 /**
- * Well-known SIDs, used instead of account names.
- *
- * `icacls` resolves names through the local language pack — `Users` is
- * `Benutzer` on a German install and `Utilisateurs` on a French one — so a
- * name-based ACE silently fails to apply on most of the world's machines.
- * SIDs are the same everywhere; `*` is how icacls is told the string is one.
- */
-const SID_LOCAL_SYSTEM = '*S-1-5-18';
-const SID_ADMINISTRATORS = '*S-1-5-32-544';
-
-/**
- * One atomic `Set-Acl` that gives `dir` its owner and a PROTECTED DACL of
- * exactly two inheritable entries: SYSTEM and Administrators, full control.
- *
- * Atomic on purpose. The obvious icacls sequence — `/reset` to drop explicit
- * ACEs, then `/inheritance:r /grant:r` — re-enables inheritance in between,
- * and for that moment the directory carries ProgramData's
- * `Users:(CI)(AD)` again, on every start. A fresh `DirectorySecurity` object
- * has no ACEs at all, so writing it replaces whatever was there — including
- * an ACE a standard user planted on a directory they created before the
- * first start, which `/grant:r` would have kept — without ever passing
- * through an inherited state.
- *
- * NOT BUILTIN\Users, not even read: the database holds the service's auth
- * token, SMTP credentials and job configs, and reading it is control of a
- * SYSTEM service. SIDs, not names (`Administratoren` on a German install).
- * The path is interpolated into a command run as LocalSystem, so `'` is
- * doubled for the single-quoted literal and `-LiteralPath` is used — see
- * `ownerSidCommand`. `main()` has already refused a directory that is a link.
- */
-export function protectedDirectoryAclScript(dir: string): string {
-  const literal = dir.replace(/'/g, "''");
-  return [
-    "$ErrorActionPreference = 'Stop'",
-    '$acl = New-Object System.Security.AccessControl.DirectorySecurity',
-    '$acl.SetAccessRuleProtection($true, $false)',
-    `$acl.SetOwner([System.Security.Principal.SecurityIdentifier]'${SID_ADMINISTRATORS.slice(1)}')`,
-    // One statement per element: they are joined with "; " into a single
-    // -Command line, so nothing may span elements.
-    `foreach ($sid in '${SID_LOCAL_SYSTEM.slice(1)}', '${SID_ADMINISTRATORS.slice(1)}') { ` +
-      '$acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(' +
-      "[System.Security.Principal.SecurityIdentifier]$sid, 'FullControl', " +
-      "'ContainerInherit,ObjectInherit', 'None', 'Allow'))) }",
-    `Set-Acl -LiteralPath '${literal}' -AclObject $acl`,
-  ].join('; ');
-}
-
-/**
  * The commands that lock down `dir`, in the order they must run.
  *
  * `directory` touches the directory alone and runs on every start. `tree`
@@ -415,14 +341,19 @@ export function protectedDirectoryAclScript(dir: string): string {
  * its target — so no walk can be led out of the directory.
  * (`assertNoLinksInDataDir` then refuses a tree that contains a link at all.)
  */
-export function windowsHardeningCommands(dir: string): {
+export function windowsHardeningCommands(
+  dir: string,
+  env: NodeJS.ProcessEnv = process.env,
+): {
   directory: string[][];
   tree: string[][];
 } {
   return {
     directory: [
       [
-        'powershell.exe',
+        // Absolute paths (SEC-21): a bare name is resolved through the
+        // current directory first.
+        windowsPowerShell(env),
         '-NoProfile',
         '-NonInteractive',
         '-Command',
@@ -430,12 +361,21 @@ export function windowsHardeningCommands(dir: string): {
       ],
     ],
     tree: [
-      ['icacls', `${dir}\\*`, '/setowner', SID_ADMINISTRATORS, '/T', '/C', '/L', '/Q'],
+      [
+        system32Binary('icacls.exe', env),
+        `${dir}\\*`,
+        '/setowner',
+        SID_ADMINISTRATORS,
+        '/T',
+        '/C',
+        '/L',
+        '/Q',
+      ],
       // Everything below inherits from the directory and nothing else. Also
       // heals a tree 0.10.0 left with empty DACLs: the owner (set just above;
       // the SYSTEM token holds Administrators) may always rewrite a DACL.
       // icacls expands the `*` itself; there is no shell.
-      ['icacls', `${dir}\\*`, '/reset', '/T', '/C', '/L', '/Q'],
+      [system32Binary('icacls.exe', env), `${dir}\\*`, '/reset', '/T', '/C', '/L', '/Q'],
     ],
   };
 }
@@ -540,6 +480,8 @@ export function secureDataDir(dir: string, deps: SecureDataDirDeps): void {
   }
   if (walkTree) deps.markTreeHardened?.(dir);
 }
+
+export { protectedDirectoryAclScript } from './windows-acl.js';
 
 // ── Port conflict ──────────────────────────────────────────
 
@@ -701,6 +643,7 @@ export async function main(): Promise<void> {
 
   const app = await createServer({
     dbPath,
+    mode: 'service',
     logger: { level: 'info' },
     logDir,
     undoDir,
@@ -728,9 +671,8 @@ export async function main(): Promise<void> {
   log.info(`SyncVault service ready on ${SERVICE_BASE_URL}`);
 
   // ── Graceful shutdown ──────────────────────────────────────────────────
-  // node-windows stops the service by sending SIGTERM. `net stop SyncVault`
-  // on Windows translates to SCM_CONTROL_STOP which node-windows's wrapper
-  // translates to process.exit() after giving us a brief grace window.
+  // `net stop SyncVault` reaches node-windows's wrapper, which forwards it to
+  // this process as the IPC message 'shutdown' (see installShutdownHandlers).
   // systemd sends SIGTERM with a 90s default timeout before SIGKILL.
   //
   // The shutdown flow mirrors STABILITY-H2 in Electron:
@@ -768,10 +710,37 @@ export async function main(): Promise<void> {
     process.exit(0);
   }
 
-  process.on('SIGTERM', () => void shutdown('SIGTERM'));
-  process.on('SIGINT', () => void shutdown('SIGINT'));
+  installShutdownHandlers(process, (signal) => void shutdown(signal));
+}
+
+/** The slice of `process` the shutdown wiring needs — injectable for tests. */
+export interface ShutdownSignalSource {
+  on(event: 'SIGTERM' | 'SIGINT' | 'SIGBREAK', listener: () => void): unknown;
+  on(event: 'message', listener: (message: unknown) => void): unknown;
+}
+
+/**
+ * Route every way the service can be told to stop into one `shutdown`.
+ *
+ * SVC-3 (review 2026-10-03): under node-windows the service is NOT signalled.
+ * Its wrapper (`node-windows/lib/wrapper.js`) forks this script and, with
+ * `stopparentfirst` (see `windowsServiceOptions`), stops it on `net stop` with
+ * `child.send('shutdown')` — an IPC message. Only SIGTERM/SIGINT/SIGBREAK
+ * were handled, so the message was ignored and the wrapper's exit took the
+ * process down mid-copy: no SystemShutdown jobs, no engine stop, no clean
+ * DB close. The signals stay for systemd and a console Ctrl+C.
+ */
+export function installShutdownHandlers(
+  proc: ShutdownSignalSource,
+  shutdown: (reason: string) => void,
+): void {
+  proc.on('SIGTERM', () => shutdown('SIGTERM'));
+  proc.on('SIGINT', () => shutdown('SIGINT'));
   // Windows Service Control Manager sends SIGBREAK on Ctrl+Break / stop
-  process.on('SIGBREAK', () => void shutdown('SIGBREAK'));
+  proc.on('SIGBREAK', () => shutdown('SIGBREAK'));
+  proc.on('message', function onServiceIpcMessage(message: unknown) {
+    if (message === 'shutdown') shutdown('ipc');
+  });
 }
 
 // Only auto-run when invoked directly (not when imported by tests).

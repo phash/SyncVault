@@ -11,7 +11,7 @@ import type { FastifyInstance } from 'fastify';
 import { createTestServer } from '../test-helpers.js';
 import type { SyncEngineService } from './sync-engine-service.js';
 import type { Repositories } from '../server.js';
-import { RunStatus } from '@syncvault/core';
+import { LogLevel, RunStatus } from '@syncvault/core';
 
 // A stand-in for the Winston file logger. `getFileLogger()` hands back a fresh
 // silent logger whenever `initFileLogger` was never called, so spying on the
@@ -628,6 +628,9 @@ describe('SyncEngineService', () => {
       // Electron `before-quit`: the map is cleared, but the run is still
       // finishing its current step and its `.finally` has not fired yet.
       syncEngine.stop();
+      // ...and the relaunch starts the engine again (a stopped engine refuses
+      // new runs — SVC-16).
+      syncEngine.start();
 
       const second = await syncEngine.runWorkflow(workflow.id);
       expect(second).toMatch(/^wf-run-/);
@@ -751,9 +754,13 @@ describe('SyncEngineService', () => {
       const latestRuns = repos.runs.findByJobId(job.id, { limit: 1 });
       expect(latestRuns[0]?.status).toBe(RunStatus.Skipped);
 
-      // Await job:finished so the background executor completes before afterEach teardown
+      // Await the run's end so the background executor completes before
+      // afterEach teardown. Since SVC-11 a resume re-plans against the real
+      // trees; `/tmp/src` does not exist here, so that pass ends in job:error
+      // — the assertion of this test is only that resumeJob found the run.
       const finished = new Promise<void>((resolve) => {
         syncEngine.once('job:finished', () => resolve());
+        syncEngine.once('job:error', () => resolve());
       });
 
       // resumeJob should NOT throw — it must find the paused run via status filter
@@ -1106,6 +1113,375 @@ describe('SyncEngineService', () => {
       expect(
         persisted.some(([message]) => String(message).includes('Scanning source directory')),
       ).toBe(false);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Review 2026-10-03 — engine lifecycle findings
+  // ---------------------------------------------------------------------------
+
+  function localJob(
+    src: string,
+    dst: string,
+    overrides: { type?: string; deleteOrphans?: boolean } = {},
+  ): ReturnType<Repositories['jobs']['create']> {
+    return repos.jobs.create({
+      name: 'Review Job',
+      description: '',
+      type: (overrides.type ?? 'backup') as never,
+      source: { type: 'local', path: src },
+      destination: { type: 'local', path: dst },
+      triggers: [],
+      filters: {},
+      options: {
+        conflictStrategy: 'newer-wins' as never,
+        retryCount: 0,
+        retryDelayMs: 0,
+        versionBackup: false,
+        deleteOrphans: overrides.deleteOrphans ?? false,
+      },
+      enabled: true,
+    });
+  }
+
+  function settle(jobId: string): Promise<{ type: 'finished' | 'error'; status?: string }> {
+    return new Promise((resolve) => {
+      const onFinished = (e: { jobId: string; status: RunStatus }): void => {
+        if (e.jobId !== jobId) return;
+        cleanup();
+        resolve({ type: 'finished', status: e.status });
+      };
+      const onError = (e: { jobId: string }): void => {
+        if (e.jobId !== jobId) return;
+        cleanup();
+        resolve({ type: 'error' });
+      };
+      const cleanup = (): void => {
+        syncEngine.off('job:finished', onFinished);
+        syncEngine.off('job:error', onError);
+      };
+      syncEngine.on('job:finished', onFinished);
+      syncEngine.on('job:error', onError);
+    });
+  }
+
+  describe('review 2026-10-03', () => {
+    let src: string;
+    let dst: string;
+
+    beforeEach(() => {
+      src = mkdtempSync(join(tmpdir(), 'sv-review-src-'));
+      dst = mkdtempSync(join(tmpdir(), 'sv-review-dst-'));
+    });
+
+    afterEach(() => {
+      rmSync(src, { recursive: true, force: true });
+      rmSync(dst, { recursive: true, force: true });
+    });
+
+    // TST-15: the old cancel test cancelled a run on a non-existent dir
+    // before it had done anything. This one cancels a real copy mid-flight.
+    it('cancels a real 500-file copy mid-flight and leaves no staging files (TST-15)', async () => {
+      const total = 500;
+      for (let i = 0; i < total; i++) writeFileSync(join(src, `f${i}.txt`), `content ${i}`);
+      const job = localJob(src, dst);
+      const done = settle(job.id);
+      let cancelled = false;
+      // Cancel on the very first progress frame — the copy is under way.
+      syncEngine.on('job:progress', () => {
+        if (!cancelled) {
+          cancelled = true;
+          syncEngine.cancelJob(job.id);
+        }
+      });
+
+      const runId = syncEngine.runJob(job.id);
+      await done;
+
+      const { readdirSync } = await import('node:fs');
+      const names = readdirSync(dst);
+      expect(cancelled).toBe(true);
+      expect(names.length).toBeLessThan(total);
+      expect(names.some((n) => n.includes('.svtmp-'))).toBe(false);
+      expect(repos.runs.findById(runId)?.status).toBe(RunStatus.Cancelled);
+    });
+
+    // SVC-11: a paused run used to be a dead end — cancel said "not running".
+    it('cancels a PAUSED run (SVC-11)', () => {
+      const job = localJob(src, dst);
+      const paused = repos.runs.create({ jobId: job.id });
+      repos.runs.markAsPaused(
+        paused.id,
+        JSON.stringify({ toCopy: [], toDelete: [], toSkip: [], conflicts: [] }),
+      );
+      const events: string[] = [];
+      syncEngine.on('job:finished', (e) => events.push(e.status));
+
+      syncEngine.cancelJob(job.id);
+
+      const row = repos.runs.findById(paused.id);
+      expect(row?.status).toBe(RunStatus.Cancelled);
+      expect(row?.remainingPlan).toBeNull();
+      expect(events).toEqual([RunStatus.Cancelled]);
+    });
+
+    it('a new run supersedes (cancels) a paused one instead of leaving two (SVC-11)', async () => {
+      const job = localJob(src, dst);
+      const paused = repos.runs.create({ jobId: job.id });
+      repos.runs.markAsPaused(
+        paused.id,
+        JSON.stringify({ toCopy: [], toDelete: [], toSkip: [], conflicts: [] }),
+      );
+
+      const done = settle(job.id);
+      syncEngine.runJob(job.id);
+      await done;
+
+      expect(repos.runs.findById(paused.id)?.status).toBe(RunStatus.Cancelled);
+      expect(() => syncEngine.resumeJob(job.id)).toThrow('No paused run found');
+    });
+
+    // SVC-11: resuming replayed the plan computed at pause time — possibly
+    // days old. A delete planned then must not run against a file that has
+    // since reappeared in the source, and a copy of a file that is gone now
+    // must not turn the run into a Warning.
+    it('resume re-plans against the current trees instead of replaying a stale plan (SVC-11)', async () => {
+      writeFileSync(join(src, 'keep.txt'), 'source now has it');
+      writeFileSync(join(dst, 'keep.txt'), 'dest copy');
+      const job = localJob(src, dst, { type: 'sync-one', deleteOrphans: true });
+      const paused = repos.runs.create({ jobId: job.id });
+      repos.runs.markAsPaused(
+        paused.id,
+        JSON.stringify({
+          __v: 2,
+          sourceRoot: src,
+          destRoot: dst,
+          plan: {
+            toCopy: [{ type: 'copy', fileInfo: { relativePath: 'gone.txt', size: 3, mtime: 0 } }],
+            toDelete: [
+              { type: 'delete', fileInfo: { relativePath: 'keep.txt', size: 9, mtime: 0 } },
+            ],
+            toSkip: [],
+            conflicts: [],
+          },
+        }),
+      );
+
+      const done = settle(job.id);
+      syncEngine.resumeJob(job.id);
+      const outcome = await done;
+
+      expect(existsSync(join(dst, 'keep.txt'))).toBe(true);
+      expect(readFileSync(join(dst, 'keep.txt'), 'utf-8')).toBe('source now has it');
+      expect(outcome).toEqual({ type: 'finished', status: RunStatus.Success });
+    });
+
+    // SVC-16: after stop() the engine is shut down; a runJob then created a
+    // `running` row nothing would ever finish.
+    it('refuses runJob after stop() without leaving a ghost row, and runs again after start() (SVC-16)', async () => {
+      const job = localJob(src, dst);
+      syncEngine.stop();
+
+      expect(() => syncEngine.runJob(job.id)).toThrow(/stopped/i);
+      expect(repos.runs.findByJobId(job.id)).toHaveLength(0);
+      await expect(syncEngine.runWorkflow('anything')).rejects.toThrow();
+
+      syncEngine.start();
+      const done = settle(job.id);
+      syncEngine.runJob(job.id);
+      expect((await done).status).toBe(RunStatus.Success);
+      syncEngine.stop();
+    });
+
+    // SVC-7: watcher debounce timers outlived the workflow they belonged to.
+    it('drops pending watcher triggers when a workflow is unscheduled, and on stop (SVC-7)', async () => {
+      const spy = vi.spyOn(syncEngine, 'runWorkflow');
+      syncEngine.triggerWorkflowDebounced('wf-a', 30);
+      syncEngine.triggerWorkflowDebounced('wf-b', 30);
+      expect(syncEngine.pendingWorkflowTriggers('wf-a')).toBe(1);
+
+      syncEngine.removeWorkflowFromScheduler('wf-a');
+      expect(syncEngine.pendingWorkflowTriggers('wf-a')).toBe(0);
+      syncEngine.stop();
+      expect(syncEngine.pendingWorkflowTriggers('wf-b')).toBe(0);
+
+      await new Promise((r) => setTimeout(r, 80));
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+    it('debounce timers never hold the process open (SVC-7)', () => {
+      const timer = syncEngine.triggerWorkflowDebounced('wf-c', 10_000);
+      expect(timer.hasRef()).toBe(false);
+      syncEngine.removeWorkflowFromScheduler('wf-c');
+    });
+
+    // CORE-1 consumer: a folder the scan could not read must not be reported
+    // as a clean run.
+    it('finishes as Warning and logs the path when part of the source could not be scanned', async () => {
+      if (process.platform === 'win32' || process.getuid?.() === 0) return; // chmod denies nothing there
+      const { mkdirSync, chmodSync } = await import('node:fs');
+      writeFileSync(join(src, 'ok.txt'), 'ok');
+      mkdirSync(join(src, 'locked'));
+      writeFileSync(join(src, 'locked', 'secret.txt'), 'x');
+      chmodSync(join(src, 'locked'), 0o000);
+      try {
+        const job = localJob(src, dst);
+        const done = settle(job.id);
+        const runId = syncEngine.runJob(job.id);
+        expect((await done).status).toBe(RunStatus.Warning);
+        const logs = repos.logs.findByRunId(runId, { limit: 200, offset: 0 });
+        expect(logs.some((l) => l.level === LogLevel.Warn && l.message.includes('locked'))).toBe(
+          true,
+        );
+        expect(repos.runs.findById(runId)?.errorMessage).toMatch(/could not be scanned/);
+      } finally {
+        chmodSync(join(src, 'locked'), 0o700);
+      }
+    });
+
+    // TST-9 consumer: a two-way conflict under the manual strategy is left
+    // for the user — that run is not a clean Success.
+    it('finishes as Warning and names the conflict when both sides changed (TST-9)', async () => {
+      writeFileSync(join(src, 'both.txt'), 'source edit');
+      writeFileSync(join(dst, 'both.txt'), 'dest edit, longer');
+      const job = repos.jobs.create({
+        name: 'Two-way manual',
+        description: '',
+        type: 'sync-two' as never,
+        source: { type: 'local', path: src },
+        destination: { type: 'local', path: dst },
+        triggers: [],
+        filters: {},
+        options: {
+          conflictStrategy: 'manual' as never,
+          retryCount: 0,
+          retryDelayMs: 0,
+          versionBackup: false,
+          deleteOrphans: false,
+        },
+        enabled: true,
+      });
+      const done = settle(job.id);
+      const runId = syncEngine.runJob(job.id);
+      expect((await done).status).toBe(RunStatus.Warning);
+      expect(repos.runs.findById(runId)?.errorMessage).toMatch(/conflict/);
+      const logs = repos.logs.findByRunId(runId, { limit: 50, offset: 0 });
+      expect(logs.some((l) => l.message.includes('both.txt') && l.level === LogLevel.Warn)).toBe(
+        true,
+      );
+      expect(readFileSync(join(dst, 'both.txt'), 'utf-8')).toBe('dest edit, longer');
+    });
+
+    // CORE-19 consumer: a workflow whose source could not read everything is
+    // a Warning, never a clean run.
+    it('reports a successful-but-partial workflow as Warning (CORE-19)', async () => {
+      if (process.platform === 'win32' || process.getuid?.() === 0) return;
+      const { mkdirSync, chmodSync } = await import('node:fs');
+      writeFileSync(join(src, 'ok.txt'), 'ok');
+      mkdirSync(join(src, 'locked'));
+      chmodSync(join(src, 'locked'), 0o000);
+      try {
+        const workflow = repos.workflows.create({
+          name: 'Partial',
+          description: '',
+          steps: [
+            {
+              id: 'source-1',
+              type: 'source',
+              config: { path: src },
+              retryCount: 0,
+              retryDelayMs: 0,
+            },
+          ],
+          edges: [],
+          triggers: [],
+          enabled: true,
+        });
+        const finished = new Promise<RunStatus>((resolve) => {
+          syncEngine.once('workflow:finished', (e) => resolve(e.status));
+        });
+        await syncEngine.runWorkflow(workflow.id);
+        expect(await finished).toBe(RunStatus.Warning);
+      } finally {
+        chmodSync(join(src, 'locked'), 0o700);
+      }
+    });
+
+    // CORE-22 consumer: staging debris from a crashed run is swept at start.
+    it('sweeps stale executor staging files from job roots at start (CORE-22)', async () => {
+      writeFileSync(join(dst, 'photo.jpg.svtmp-deadrun'), 'half-written');
+      writeFileSync(join(dst, 'keep.txt'), 'user data');
+      localJob(src, dst);
+      syncEngine.start();
+      await vi.waitFor(() => expect(existsSync(join(dst, 'photo.jpg.svtmp-deadrun'))).toBe(false));
+      expect(existsSync(join(dst, 'keep.txt'))).toBe(true);
+      syncEngine.stop();
+    });
+
+    // SVC-15: a DB failure while flushing the per-file log must be logged,
+    // not thrown into the executor's emit (which aborted the copy loop).
+    it('a failing log flush does not break the run (SVC-15)', async () => {
+      for (let i = 0; i < 150; i++) writeFileSync(join(src, `f${i}.txt`), `${i}`);
+      const job = localJob(src, dst);
+      const createMany = vi.spyOn(repos.logs, 'createMany').mockImplementation(() => {
+        throw new Error('SQLITE_BUSY');
+      });
+      try {
+        const done = settle(job.id);
+        syncEngine.runJob(job.id);
+        const outcome = await done;
+        // Not even a Warning: every file WAS copied; only the log write failed.
+        expect(outcome).toEqual({ type: 'finished', status: RunStatus.Success });
+        const { readdirSync } = await import('node:fs');
+        expect(readdirSync(dst)).toHaveLength(150);
+      } finally {
+        createMany.mockRestore();
+      }
+    });
+  });
+
+  // SVC-10: deleting a job mid-run left the executor writing rows for a job
+  // that no longer existed and orphaned its undo-trash files.
+  describe('deleteJob (SVC-10)', () => {
+    it('cancels the running run, waits for it, removes its undo files, then deletes', async () => {
+      const src = mkdtempSync(join(tmpdir(), 'sv-del-src-'));
+      const dst = mkdtempSync(join(tmpdir(), 'sv-del-dst-'));
+      const undoDir = mkdtempSync(join(tmpdir(), 'sv-del-undo-'));
+      await app.close();
+      app = await createTestServer({ undoDir });
+      syncEngine = app.syncEngine;
+      repos = app.repos;
+      try {
+        for (let i = 0; i < 300; i++) writeFileSync(join(src, `f${i}.txt`), `${i}`);
+        const job = localJob(src, dst);
+        const oldRun = repos.runs.create({ jobId: job.id });
+        repos.runs.markAsFinished(oldRun.id, RunStatus.Success);
+        const { mkdirSync } = await import('node:fs');
+        mkdirSync(join(undoDir, oldRun.id));
+        const backup = join(undoDir, oldRun.id, 'old.txt');
+        writeFileSync(backup, 'old');
+        repos.undo.create({
+          runId: oldRun.id,
+          originalPath: join(dst, 'old.txt'),
+          backupPath: backup,
+          action: 'delete',
+          size: 3,
+          expiresAt: Date.now() + 60_000,
+        });
+
+        syncEngine.runJob(job.id);
+        const result = await syncEngine.deleteJob(job.id);
+
+        expect(result).toBe('deleted');
+        expect(syncEngine.getRunningJobs()).not.toContain(job.id);
+        expect(repos.jobs.findById(job.id)).toBeNull();
+        expect(existsSync(backup)).toBe(false);
+        expect(existsSync(join(undoDir, oldRun.id))).toBe(false);
+      } finally {
+        rmSync(src, { recursive: true, force: true });
+        rmSync(dst, { recursive: true, force: true });
+        rmSync(undoDir, { recursive: true, force: true });
+      }
     });
   });
 });

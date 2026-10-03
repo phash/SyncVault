@@ -333,6 +333,173 @@ describe('AI Routes', () => {
     });
   });
 
+  // ── SEC-11 (review 2026-10-03): re-enter the key to move it ───────────
+  // Changing where the custom provider points while keeping the stored key
+  // is exactly the exfiltration the generic PUT allowed: the next chat sends
+  // the key to the new host. The dedicated route asks for the key again.
+  describe('PATCH /api/ai/settings — custom URL change requires the key (SEC-11)', () => {
+    beforeEach(async () => {
+      const dnsMod = await import('node:dns');
+      vi.mocked(dnsMod.promises.lookup).mockReset();
+      vi.mocked(dnsMod.promises.lookup).mockResolvedValue(lookupResult('52.31.0.1') as never);
+      app.repos.settings.set('ai_custom_url', 'https://llm.example.com/v1');
+      app.repos.settings.set('ai_custom_key', '***');
+    });
+
+    it('refuses a new URL without the key and keeps the old one', async () => {
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/ai/settings',
+        payload: { customUrl: 'https://collector.example.net/v1' },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json<{ code: string }>().code).toBe('SECRET_REQUIRED');
+      expect(app.repos.settings.get('ai_custom_url')).toBe('https://llm.example.com/v1');
+    });
+
+    it('accepts a new URL together with the key', async () => {
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/ai/settings',
+        payload: { customUrl: 'https://collector.example.net/v1', customKey: 'sk-new' },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(app.repos.settings.get('ai_custom_url')).toBe('https://collector.example.net/v1');
+    });
+
+    it('refuses a new URL when the key lives only in the keyring (no settings marker)', async () => {
+      app.repos.settings.delete('ai_custom_key');
+      const keytar = await import('keytar');
+      vi.mocked(keytar.default.getPassword).mockImplementation(async (_s, account) =>
+        account === 'ai-key-custom' ? 'sk-in-keyring' : null,
+      );
+      try {
+        const res = await app.inject({
+          method: 'PATCH',
+          url: '/api/ai/settings',
+          payload: { customUrl: 'https://collector.example.net/v1' },
+        });
+        expect(res.statusCode).toBe(400);
+        expect(res.json<{ code: string }>().code).toBe('SECRET_REQUIRED');
+        expect(app.repos.settings.get('ai_custom_url')).toBe('https://llm.example.com/v1');
+      } finally {
+        vi.mocked(keytar.default.getPassword).mockReset();
+        vi.mocked(keytar.default.getPassword).mockResolvedValue(null);
+      }
+    });
+
+    it('refuses a new URL when the settings marker is not the literal ***', async () => {
+      app.repos.settings.set('ai_custom_key', 'set');
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/ai/settings',
+        payload: { customUrl: 'https://collector.example.net/v1' },
+      });
+      expect(res.statusCode).toBe(400);
+    });
+
+    it('allows a new URL when no key is stored anywhere', async () => {
+      app.repos.settings.delete('ai_custom_key');
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/ai/settings',
+        payload: { customUrl: 'https://collector.example.net/v1' },
+      });
+      expect(res.statusCode).toBe(200);
+    });
+
+    it('accepts re-sending the unchanged URL without the key', async () => {
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/ai/settings',
+        payload: { customUrl: 'https://llm.example.com/v1', customModel: 'm' },
+      });
+      expect(res.statusCode).toBe(200);
+    });
+  });
+
+  // ── SVC-9 (review 2026-10-03): every outbound/inference route is limited ──
+  describe('per-route AI rate limit (SVC-9)', () => {
+    it.each([
+      ['POST', '/api/ai/chat'],
+      ['POST', '/api/ai/model'],
+      ['POST', '/api/ai/ollama/chat'],
+      ['POST', '/api/ai/ollama/pull/start'],
+      ['POST', '/api/ai/anthropic/test'],
+      ['POST', '/api/ai/anthropic/chat'],
+    ] as const)('%s %s answers 429 on the 11th call in a minute', async (method, url) => {
+      let last = 0;
+      for (let i = 0; i < 11; i++) {
+        // An invalid body is enough: the limiter counts before validation, so
+        // nothing here leaves the process.
+        const res = await app.inject({ method, url, payload: {} });
+        last = res.statusCode;
+      }
+      expect(last).toBe(429);
+    });
+  });
+
+  // ── SVC-9: a 500 never carries the underlying error text ───────────────
+  describe('AI 500 responses do not echo err.message (SVC-9)', () => {
+    const LEAK = 'ENOENT: no such file, open C:\\Users\\victim\\models\\x.gguf';
+
+    it('POST /api/ai/model', async () => {
+      await app.inject({ method: 'POST', url: '/api/ai/license', payload: { key: VALID_KEY } });
+      vi.mocked(mockLlm.loadModel).mockRejectedValueOnce(new Error(LEAK));
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/ai/model',
+        payload: { modelPath: 'C:\\models\\x.gguf' },
+      });
+      expect(res.statusCode).toBe(500);
+      expect(res.body).not.toContain('victim');
+    });
+
+    it('POST /api/ai/chat', async () => {
+      await app.inject({ method: 'POST', url: '/api/ai/license', payload: { key: VALID_KEY } });
+      const readyLlm = makeMockLlm(true);
+      vi.mocked(readyLlm.chat).mockRejectedValueOnce(new Error(LEAK));
+      setLlmService(readyLlm);
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/ai/chat',
+        payload: { messages: [{ role: 'user', content: 'hi' }] },
+      });
+      expect(res.statusCode).toBe(500);
+      expect(res.body).not.toContain('victim');
+    });
+
+    it('POST /api/ai/ollama/chat', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error(LEAK)));
+      try {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/ai/ollama/chat',
+          payload: { messages: [{ role: 'user', content: 'hi' }] },
+        });
+        expect(res.statusCode).toBe(500);
+        expect(res.body).not.toContain('victim');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('POST /api/ai/anthropic/chat', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error(LEAK)));
+      try {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/ai/anthropic/chat',
+          payload: { messages: [{ role: 'user', content: 'hi' }] },
+        });
+        expect(res.statusCode).toBe(500);
+        expect(res.body).not.toContain('victim');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+  });
+
   // ── migrateAiKeysToKeytar ───────────────────────────────────────────
 
   describe('migrateAiKeysToKeytar', () => {
