@@ -15,7 +15,11 @@ import {
   setServiceLinkState,
 } from './auth-state.js';
 import { pairWithService, PairingFailedError } from './service-pairing.js';
-import { createPairingDeps, runElevatedCli } from './service-pairing-deps.js';
+import {
+  createPairingDeps,
+  grantServiceAccess,
+  regrantAfterConnect,
+} from './service-pairing-deps.js';
 import { waitForService } from './service-state.js';
 import {
   getUpdateStatus,
@@ -162,7 +166,10 @@ export function registerIpcHandlers(
     try {
       const link = await pairWithService('http://localhost:7432', await createPairingDeps());
       setServiceLinkState(link.state);
-      if (link.state === 'paired') setEmbeddedAuthToken(link.token);
+      if (link.state === 'paired') {
+        setEmbeddedAuthToken(link.token);
+        void regrantAfterConnect('http://localhost:7432', link.token).catch(() => undefined);
+      }
       return { state: link.state };
     } catch (err) {
       return {
@@ -183,7 +190,7 @@ export function registerIpcHandlers(
       return { ok: false, error: 'invalid' };
     }
     try {
-      const code = await runElevatedCli(['service', 'grant', ...(folders as string[])]);
+      const code = await grantServiceAccess(folders as string[]);
       return code === 0 ? { ok: true } : { ok: false, error: 'cancelled' };
     } catch {
       return { ok: false, error: 'failed' };

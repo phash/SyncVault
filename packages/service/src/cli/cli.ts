@@ -9,6 +9,7 @@ import Table from 'cli-table3';
 import path from 'node:path';
 import os from 'node:os';
 import { readFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { findSevenZipInDir, resolveSafePath } from '@syncvault/core';
 import { getAppDbPath, getDbPath, resolveDataDir } from '../paths.js';
@@ -1195,11 +1196,12 @@ const GRANT_REFUSAL_TEXT: Record<GrantRefusal, string> = {
   'not-a-folder': 'is not a folder',
   link: 'is a symbolic link or junction',
   'link-in-path': 'passes through a symbolic link or junction',
+  'user-owned':
+    "belongs to a standard user — that user's SyncVault app grants it, without administrator rights",
 };
 
 /** Owner SID of `p`, via the same Get-Acl report the service uses. */
-async function readOwnerSid(p: string): Promise<string | null> {
-  const { execFileSync } = await import('node:child_process');
+function readOwnerSid(p: string): string | null {
   try {
     const out = execFileSync(
       windowsPowerShell(),
@@ -1216,6 +1218,7 @@ async function readOwnerSid(p: string): Promise<string | null> {
 async function grantVetDeps(): Promise<GrantVetDeps> {
   const fs = await import('node:fs');
   return {
+    ownerOf: readOwnerSid,
     policyAllows: (p) => {
       try {
         resolveSafePath(p);
@@ -1279,7 +1282,6 @@ async function reconfigureService(): Promise<void> {
   }
   const { mkdirSync, lstatSync, readdirSync, existsSync, realpathSync } = await import('node:fs');
   const dataDir = resolveDataDir();
-  const existed = existsSync(dataDir);
   mkdirSync(dataDir, { recursive: true });
   // The Set-Acl below runs as an administrator. A directory that is a link,
   // passes through one, or was created (and can therefore be swapped) by a
@@ -1294,8 +1296,10 @@ async function reconfigureService(): Promise<void> {
     );
     process.exit(EXIT_ERROR);
   }
-  if (existed) {
-    const owner = await readOwnerSid(dataDir);
+  // ALWAYS, not only when it existed before: a directory a standard user
+  // creates between our existsSync and mkdirSync is theirs to swap.
+  {
+    const owner = readOwnerSid(dataDir);
     if (owner !== 'S-1-5-18' && owner !== 'S-1-5-32-544') {
       console.error(
         chalk.red(
@@ -1315,7 +1319,7 @@ async function reconfigureService(): Promise<void> {
     const refusal = vetFolderForGrant(folder, vet);
     if (refusal === null) folders.push(folder);
     else if (refusal !== 'missing') {
-      console.error(chalk.yellow(`  ! not granting ${folder}: ${refusal}`));
+      console.error(chalk.yellow(`  ! not granting ${folder}: ${GRANT_REFUSAL_TEXT[refusal]}`));
     }
   }
   const plan = planReconfigure({
@@ -1420,14 +1424,25 @@ async function pairClient(opts: PairOptions): Promise<void> {
     console.error(chalk.red(`Error: ${res.error ?? 'no client token returned'}`));
     process.exit(EXIT_ERROR);
   }
-  const { mkdirSync, lstatSync, writeFileSync, unlinkSync, existsSync } = await import('node:fs');
+  const { mkdirSync, lstatSync, writeFileSync, unlinkSync, existsSync, realpathSync } =
+    await import('node:fs');
   const { execFileSync } = await import('node:child_process');
   const dir = pairingDir();
   try {
     mkdirSync(dir, { recursive: true });
     // Administrator-only BEFORE anything is written into it, and never
-    // through a link someone planted in ProgramData before we got here.
+    // through a link or a directory a standard user created in ProgramData
+    // (and could swap for a junction before the Set-Acl below).
     if (lstatSync(dir).isSymbolicLink()) throw new Error(`${dir} is a link`);
+    if (realpathSync.native(dir).toLowerCase() !== path.resolve(dir).toLowerCase()) {
+      throw new Error(`${dir} passes through a link`);
+    }
+    const owner = readOwnerSid(dir);
+    if (owner !== 'S-1-5-18' && owner !== 'S-1-5-32-544') {
+      throw new Error(
+        `${dir} is owned by ${owner ?? 'an unreadable owner'}, not by Administrators`,
+      );
+    }
     execFileSync(
       windowsPowerShell(),
       ['-NoProfile', '-NonInteractive', '-Command', protectedDirectoryAclScript(dir)],

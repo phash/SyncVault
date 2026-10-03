@@ -49,7 +49,11 @@ vi.mock('./service-pairing.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./service-pairing.js')>()),
   pairWithService: pairing.pairWithService,
 }));
-vi.mock('./service-pairing-deps.js', () => ({ createPairingDeps: vi.fn().mockResolvedValue({}) }));
+vi.mock('./service-pairing-deps.js', () => ({
+  createPairingDeps: vi.fn().mockResolvedValue({}),
+  grantServiceAccess: vi.fn().mockResolvedValue(0),
+  regrantAfterConnect: vi.fn().mockResolvedValue([]),
+}));
 
 vi.mock('./service-state.js', () => ({
   waitForService: vi.fn().mockResolvedValue({ success: true }),
@@ -204,6 +208,21 @@ describe('registerIpcHandlers', () => {
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
     registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     expect(await (await getHandler('service:pair'))()).toMatchObject({ error: 'cancelled' });
+  });
+
+  // SEC-6: folder paths cross into an elevated process — validate first.
+  it('service:grant refuses anything but absolute local folder paths', async () => {
+    const deps = await import('./service-pairing-deps.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const grant = await getHandler('service:grant');
+    for (const bad of [undefined, [], ['relative'], ['\\\\nas\\share'], [42]]) {
+      // First argument is the event slot (undefined = trusted sender).
+      expect(await grant(undefined, bad)).toEqual({ ok: false, error: 'invalid' });
+    }
+    expect(deps.grantServiceAccess).not.toHaveBeenCalled();
+    expect(await grant(undefined, ['C:\\Users\\m\\Fotos'])).toEqual({ ok: true });
+    expect(deps.grantServiceAccess).toHaveBeenCalledWith(['C:\\Users\\m\\Fotos']);
   });
 
   it('window:minimize calls mainWindow.minimize', async () => {

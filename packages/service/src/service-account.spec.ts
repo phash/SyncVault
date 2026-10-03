@@ -99,10 +99,12 @@ describe('collectConfiguredFolders', () => {
 // junction's TARGET.
 describe('vetFolderForGrant', () => {
   const dir = { isSymbolicLink: () => false, isDirectory: () => true };
+  const ADMINS = 'S-1-5-32-544';
   const deps = {
     policyAllows: () => true,
     lstat: () => dir,
     realpath: (p: string) => p,
+    ownerOf: (): string | null => ADMINS,
   };
 
   it('accepts a real folder', () => {
@@ -125,6 +127,27 @@ describe('vetFolderForGrant', () => {
         realpath: () => 'C:\\Windows\\System32\\x',
       }),
     ).toBe('link-in-path');
+  });
+
+  // A standard user who owns the folder or ANY ancestor can swap that
+  // ancestor for a junction between the vetting and icacls, so an elevated
+  // grant there could land anywhere. Such folders are granted by the user's
+  // own app, with the user's own rights — no privilege boundary crossed.
+  it('refuses an elevated grant when a standard user owns the folder or an ancestor', () => {
+    const userOwned = (p: string): string =>
+      p.toLowerCase().startsWith('c:\\users\\m') ? 'S-1-5-21-1-2-3-1001' : ADMINS;
+    expect(vetFolderForGrant('C:\\Users\\m\\Docs\\Fotos', { ...deps, ownerOf: userOwned })).toBe(
+      'user-owned',
+    );
+    expect(vetFolderForGrant('D:\\Data\\Shared', { ...deps, ownerOf: userOwned })).toBeNull();
+  });
+
+  it('accepts TrustedInstaller- and SYSTEM-owned ancestors, refuses an unreadable owner', () => {
+    const ti = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464';
+    expect(
+      vetFolderForGrant('D:\\Data', { ...deps, ownerOf: (p) => (p === 'D:\\' ? ti : 'S-1-5-18') }),
+    ).toBeNull();
+    expect(vetFolderForGrant('D:\\Data', { ...deps, ownerOf: () => null })).toBe('user-owned');
   });
 
   it('refuses OS-protected folders, relative paths and files', () => {

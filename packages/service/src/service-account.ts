@@ -175,14 +175,31 @@ export type GrantRefusal =
   | 'missing'
   | 'not-a-folder'
   | 'link'
-  | 'link-in-path';
+  | 'link-in-path'
+  /**
+   * A standard user owns the folder or an ancestor: an elevated grant is
+   * refused. The user's own app grants it, with the user's own rights.
+   */
+  | 'user-owned';
 
 export interface GrantVetDeps {
   /** Structural checks + OS denylist (`resolveSafePath` without allowlist). */
   policyAllows: (p: string) => boolean;
   lstat: (p: string) => { isSymbolicLink(): boolean; isDirectory(): boolean } | null;
   realpath: (p: string) => string | null;
+  /** Owner SID of `p`, or null when it cannot be read. */
+  ownerOf: (p: string) => string | null;
 }
+
+/**
+ * Owners under whom no standard user can rename, delete or replace an entry:
+ * SYSTEM, Administrators, TrustedInstaller.
+ */
+const PRIVILEGED_OWNERS: ReadonlySet<string> = new Set([
+  'S-1-5-18',
+  'S-1-5-32-544',
+  'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464',
+]);
 
 /**
  * Whether an ELEVATED caller may grant the service account access to
@@ -192,7 +209,8 @@ export interface GrantVetDeps {
  * the junction's target: `C:\Windows\System32`, another user's profile. The
  * folder must be a real directory whose canonical path IS its path, and
  * outside the OS denylist. Folders read from the service database are vetted
- * the same way: the database is written through the API.
+ * the same way: the database is written through the API. Folders a standard
+ * user owns (or sits below) are refused with `user-owned` — see the loop.
  */
 export function vetFolderForGrant(folder: string, deps: GrantVetDeps): GrantRefusal | null {
   if (!isAbsoluteWindowsPath(folder)) return 'not-absolute';
@@ -205,6 +223,17 @@ export function vetFolderForGrant(folder: string, deps: GrantVetDeps): GrantRefu
   if (real === null) return 'missing';
   if (path.win32.resolve(real).toLowerCase() !== path.win32.resolve(folder).toLowerCase()) {
     return 'link-in-path';
+  }
+  // Vetting and icacls are two steps; `/L` protects only the LAST component.
+  // Whoever owns an ancestor can swap it for a junction in between and steer
+  // an administrator's grant into any directory. So an elevated grant needs
+  // the whole chain owned by principals no standard user can act as.
+  for (let current = path.win32.resolve(folder); ; ) {
+    const owner = deps.ownerOf(current);
+    if (owner === null || !PRIVILEGED_OWNERS.has(owner)) return 'user-owned';
+    const parent = path.win32.dirname(current);
+    if (parent === current) break;
+    current = parent;
   }
   return null;
 }

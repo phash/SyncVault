@@ -11,6 +11,7 @@ import { execFile } from 'node:child_process';
 import { app, safeStorage } from 'electron';
 import type { PairingDeps, StoredClient } from './service-pairing.js';
 import { parseWhoamiSid } from './service-pairing.js';
+import { grantAsOwner, regrantOwnedJobFolders } from './service-folder-access.js';
 
 /** `%SystemRoot%\System32\<name>` — never resolved through the current dir. */
 function system32(name: string): string {
@@ -117,4 +118,64 @@ export async function runElevatedCli(args: readonly string[]): Promise<number> {
     script,
   ]);
   return code;
+}
+
+async function runCode(file: string, args: string[]): Promise<number> {
+  return (await run(file, args)).code;
+}
+
+/**
+ * SEC-6: grant the service account access — first as the folder's owner
+ * (no UAC), then elevated for what this user does not own. The elevated CLI
+ * refuses user-owned trees itself, so nothing falls through unsafely.
+ */
+export async function grantServiceAccess(folders: readonly string[]): Promise<number> {
+  const service = await import('@syncvault/service');
+  const remaining = await grantAsOwner(folders, {
+    icacls: system32('icacls.exe'),
+    run: runCode,
+    grantArgs: (f) => service.grantServiceAccessArgs(f, service.serviceSid()),
+  });
+  return remaining.length === 0 ? 0 : runElevatedCli(['service', 'grant', ...remaining]);
+}
+
+/**
+ * After connecting to the service: silently grant the user's own job
+ * folders the service cannot reach (see regrantOwnedJobFolders). Best
+ * effort — a folder left unreachable makes its job fail loudly, and the
+ * folder notice in the builder offers the elevated grant.
+ */
+export async function regrantAfterConnect(baseUrl: string, token: string): Promise<string[]> {
+  if (process.platform !== 'win32') return [];
+  const service = await import('@syncvault/service');
+  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+  return regrantOwnedJobFolders({
+    icacls: system32('icacls.exe'),
+    run: runCode,
+    grantArgs: (f) => service.grantServiceAccessArgs(f, service.serviceSid()),
+    collectFolders: (sources) => service.collectConfiguredFolders(sources),
+    getJson: async (p) => {
+      try {
+        const res = await fetch(`${baseUrl}${p}`, { headers, redirect: 'error' });
+        return res.ok ? ((await res.json()) as unknown) : null;
+      } catch {
+        return null;
+      }
+    },
+    checkAccess: async (folder) => {
+      try {
+        const res = await fetch(`${baseUrl}/api/settings/allowed-roots/check`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ path: folder }),
+          redirect: 'error',
+        });
+        if (!res.ok) return null;
+        const body = (await res.json()) as { data?: { access?: unknown } };
+        return typeof body.data?.access === 'string' ? body.data.access : null;
+      } catch {
+        return null;
+      }
+    },
+  });
 }

@@ -433,6 +433,20 @@ describe('CLI', () => {
     // stubbed to `win32` so the real registration path is reached.
     describe('service install wiring (S5)', () => {
       const originalPlatform = process.platform;
+
+      /**
+       * PowerShell answers: the Get-Acl report `reconfigure` reads (the data
+       * dir is owned by Administrators) and, for everything else, the SCM
+       * state `readScmState` asks for.
+       */
+      function fakeWindowsTools(scmState: string) {
+        return (file: string, args?: readonly string[]): string | undefined => {
+          if (!String(file).toLowerCase().endsWith('powershell.exe')) return undefined;
+          return (args ?? []).some((a) => a.includes('Get-Acl'))
+            ? 'OWNER S-1-5-32-544\r\nPROTECTED True\r\n'
+            : `${scmState}\r\n`;
+        };
+      }
       let tmp: string;
       let scriptPath: string;
       let resourcesDir: string;
@@ -457,6 +471,7 @@ describe('CLI', () => {
         // win32 the default `C:\ProgramData\SyncVault` is a RELATIVE name on
         // this Linux host and would be created inside the repository.
         process.env['SYNCVAULT_DATA_DIR'] = join(tmp, 'data');
+        mockExecFileSync.mockImplementation(fakeWindowsTools('Running'));
         nodeWindowsServiceCalls.length = 0;
         nodeWindowsDirectoryCalls.length = 0;
         nodeWindowsCjs.elevate = originalElevate;
@@ -544,9 +559,7 @@ describe('CLI', () => {
       // install whose service then failed to start exited 0 with "installed".
       describe('start confirmation and refresh (SVC-12)', () => {
         function scmSays(state: string): void {
-          mockExecFileSync.mockImplementation((file: string) =>
-            String(file).toLowerCase().endsWith('powershell.exe') ? `${state}\r\n` : undefined,
-          );
+          mockExecFileSync.mockImplementation(fakeWindowsTools(state));
         }
 
         beforeEach(() => {
