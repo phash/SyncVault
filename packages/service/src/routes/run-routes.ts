@@ -5,7 +5,12 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import { resolveAllowedRootsForSync, resolveSafePath } from '@syncvault/core';
+import {
+  PathNotAllowedError,
+  PathTraversalError,
+  resolveAllowedRootsForSync,
+  resolveSafePath,
+} from '@syncvault/core';
 import { MAX_PAGE_LIMIT } from '../constants.js';
 import {
   parsePaginationQuery,
@@ -324,7 +329,9 @@ export default function runRoutes(app: FastifyInstance): void {
         // the path as it resolves NOW.
         safeOriginal = resolveSafePath(safeOriginal, { allowedRoots });
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === undefined) {
+        // A policy refusal carries its own `code` (PATH_NOT_ALLOWED), so the
+        // old `code === undefined` test never matched and this was a 500.
+        if (err instanceof PathNotAllowedError || err instanceof PathTraversalError) {
           app.log.error({ err, undoId: item.id }, 'Undo restore: target moved out of policy');
           return reply.status(403).send({ error: 'Path not allowed', code: 'PATH_POLICY' });
         }

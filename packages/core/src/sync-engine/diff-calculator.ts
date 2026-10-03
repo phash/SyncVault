@@ -207,7 +207,9 @@ export class DiffCalculator {
     if (a.hash !== undefined && b.hash !== undefined) {
       return a.hash === b.hash;
     }
-    const MTIME_TOLERANCE_MS = 1_000;
+    // 2 s: FAT32/exFAT destinations store mtime in 2-second steps, so a 1 s
+    // window re-copied files on every run (same value as the workflow copy).
+    const MTIME_TOLERANCE_MS = 2_000;
     return Math.abs(a.mtime - b.mtime) < MTIME_TOLERANCE_MS && a.size === b.size;
   }
 

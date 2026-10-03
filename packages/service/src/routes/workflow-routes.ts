@@ -311,12 +311,16 @@ export default function workflowRoutes(app: FastifyInstance): void {
     }
 
     // Judged on the graph as it will be stored: a PATCH may send only the
-    // steps or only the edges.
-    const problem = workflowGraphProblem(
-      parsed.data.steps ?? existing.steps,
-      parsed.data.edges ?? existing.edges,
-    );
-    if (problem) return reply.status(400).send(problem);
+    // steps or only the edges. Only when it touches the graph at all — a
+    // stored legacy workflow with a cycle must still be disableable and
+    // reschedulable (regression review 2026-10-03).
+    if (parsed.data.steps !== undefined || parsed.data.edges !== undefined) {
+      const problem = workflowGraphProblem(
+        parsed.data.steps ?? existing.steps,
+        parsed.data.edges ?? existing.edges,
+      );
+      if (problem) return reply.status(400).send(problem);
+    }
 
     const updated = app.repos.workflows.update(id, parsed.data);
     // Re-register cron triggers with updated config
