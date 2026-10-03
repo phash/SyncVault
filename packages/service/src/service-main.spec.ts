@@ -21,7 +21,9 @@ import path from 'node:path';
 import {
   assertNoLinksInDataDir,
   assertTrustedDataDir,
+  DataDirHardeningError,
   DataDirIsLinkError,
+  protectedDirectoryAclScript,
   isAddressInUse,
   ownerSidCommand,
   parseOwnerSid,
@@ -82,116 +84,131 @@ describe('secureDataDir on POSIX', () => {
 });
 
 describe('secureDataDir on Windows', () => {
-  it('takes ownership before rewriting the DACL', () => {
+  const DIR = 'C:\\ProgramData\\SyncVault';
+  function runAll(over: Partial<Parameters<typeof secureDataDir>[1]> = {}): string[][] {
     const calls: string[][] = [];
-    secureDataDir('C:\\ProgramData\\SyncVault', {
+    secureDataDir(DIR, {
       ...deps({ platform: 'win32' }),
       run: (file, args) => calls.push([file, ...args]),
+      ...over,
     });
+    return calls;
+  }
 
-    expect(calls).toHaveLength(3);
-    // Ownership FIRST: an owner holds WRITE_DAC implicitly, so a directory a
-    // standard user created can have any DACL we set rewritten by that user.
-    expect(calls[0]).toContain('/setowner');
-    expect(calls[1]).toContain('/inheritance:r');
-    expect(calls[2]).toContain('/reset');
+  it('sets owner and DACL of the directory in ONE atomic Set-Acl', () => {
+    // The icacls way (`/reset`, then `/inheritance:r /grant:r`) re-enables
+    // inheritance in between: for that moment the directory carries
+    // ProgramData's Users:(CI)(AD) again — on every start.
+    const { directory } = windowsHardeningCommands(DIR);
+    expect(directory).toHaveLength(1);
+    const [file, ...args] = directory[0] ?? [];
+    expect(file).toBe('powershell.exe');
+    const script = args.at(-1) ?? '';
+    expect(script).toBe(protectedDirectoryAclScript(DIR));
+    expect(script.endsWith(`Set-Acl -LiteralPath '${DIR}' -AclObject $acl`)).toBe(true);
   });
 
-  it('drops the inherited ProgramData ACEs and grants three well-known SIDs', () => {
-    const [, dacl] = windowsHardeningCommands('C:\\ProgramData\\SyncVault');
-    // `/inheritance:r` is the load-bearing switch: what is inherited from
-    // C:\ProgramData (Users:(CI)(AD) and CREATOR OWNER:(OI)(CI)(IO)(F)) is
-    // precisely the problem.
-    expect(dacl).toContain('/inheritance:r');
-    expect(dacl).toContain('/grant:r');
-    // SIDs, not names: `icacls` resolves names through the local language
-    // pack, so `Users` does not exist on a German or French Windows and the
-    // ACE would silently fail to apply.
-    expect(dacl).toContain('*S-1-5-18:(OI)(CI)F'); // LocalSystem
-    expect(dacl).toContain('*S-1-5-32-544:(OI)(CI)F'); // Administrators
-    expect(dacl).toContain('*S-1-5-32-545:(OI)(CI)RX'); // Users — read only
-    // No write grant for standard users anywhere in the command.
-    expect(
-      dacl?.some(
-        (arg) => arg.startsWith('*S-1-5-32-545:') && /[FMW]/.test(arg.split(':')[1] ?? ''),
-      ),
-    ).toBe(false);
+  it('starts from an EMPTY, protected ACL — no planted or inherited ACE survives', () => {
+    const script = protectedDirectoryAclScript(DIR);
+    // A fresh object: writing it replaces every ACE, explicit or inherited.
+    expect(script).toContain('New-Object System.Security.AccessControl.DirectorySecurity');
+    expect(script).not.toMatch(/Get-Acl/);
+    // Protected, and inherited ACEs NOT copied in.
+    expect(script).toContain('SetAccessRuleProtection($true, $false)');
+    expect(script).toContain(
+      "SetOwner([System.Security.Principal.SecurityIdentifier]'S-1-5-32-544')",
+    );
+    expect(script).toContain("$ErrorActionPreference = 'Stop'");
   });
 
-  it('takes ownership of the whole tree', () => {
-    const [owner] = windowsHardeningCommands('C:\\ProgramData\\SyncVault');
-    expect(owner).toContain('/T');
+  it('grants exactly SYSTEM and Administrators — standard users get nothing', () => {
+    const script = protectedDirectoryAclScript(DIR);
+    // SIDs, not names: `Administratoren` on a German install.
+    const sids = /foreach \(\$sid in ([^)]*)\)/.exec(script)?.[1] ?? '';
+    expect(sids).toBe("'S-1-5-18', 'S-1-5-32-544'");
+    // The database holds the auth token and SMTP credentials: read access is
+    // control of a SYSTEM service.
+    expect(script).not.toContain('S-1-5-32-545');
+    expect(script).toContain("'ContainerInherit,ObjectInherit'");
   });
 
-  // The 0.10.0 service died on its SECOND start with SQLITE_CANTOPEN. The
-  // DACL command carried `/T`, so `/inheritance:r` + `/grant:r …(OI)(CI)…`
-  // also ran against every FILE in the tree. Inheritance flags are invalid on
-  // a file, the grant failed (swallowed by `/C`), and `/inheritance:r` had
-  // already stripped what it inherited: syncvault.db ended with an EMPTY
-  // DACL that even SYSTEM cannot open. The first start never noticed because
-  // the database did not exist yet when icacls ran.
-  it('sets the explicit DACL on the directory alone, never on files', () => {
-    const [, dacl] = windowsHardeningCommands('C:\\ProgramData\\SyncVault');
-    expect(dacl?.[1]).toBe('C:\\ProgramData\\SyncVault');
-    expect(dacl).not.toContain('/T');
+  it('quotes the path so it cannot break out of the literal', () => {
+    // Runs as LocalSystem with an operator-controlled path.
+    const evil = "C:\\x'; Remove-Item C:\\ ; '";
+    const script = protectedDirectoryAclScript(evil);
+    expect(script).toContain(`-LiteralPath '${evil.replace(/'/g, "''")}' -AclObject`);
   });
 
-  it('makes everything below the directory inherit from it — repairing a broken tree', () => {
-    const [, , reset] = windowsHardeningCommands('C:\\ProgramData\\SyncVault');
-    // `/reset` replaces a child's ACL with what it inherits from the
-    // directory set just above. It is also what heals a database left with an
-    // empty DACL by 0.10.0: the service holds Administrators (owner), so it
-    // may rewrite a DACL that grants it nothing.
-    expect(reset).toEqual([
-      'icacls',
-      'C:\\ProgramData\\SyncVault\\*',
-      '/reset',
-      '/T',
-      '/C',
-      '/L',
-      '/Q',
+  it('re-owns and resets everything below, which also heals a 0.10.0 tree', () => {
+    const { tree } = windowsHardeningCommands(DIR);
+    expect(tree).toEqual([
+      [
+        'icacls',
+        'C:\\ProgramData\\SyncVault\\*',
+        '/setowner',
+        '*S-1-5-32-544',
+        '/T',
+        '/C',
+        '/L',
+        '/Q',
+      ],
+      ['icacls', 'C:\\ProgramData\\SyncVault\\*', '/reset', '/T', '/C', '/L', '/Q'],
     ]);
   });
 
-  it('never follows a symlink or junction out of the data directory', () => {
-    // A junction raced into the directory on first start must not lead the
-    // SYSTEM-run `/T` walks to re-own or reset ACLs elsewhere on the volume.
-    for (const cmd of windowsHardeningCommands('C:\\ProgramData\\SyncVault')) {
-      expect(cmd).toContain('/L');
-    }
+  it('never lets a tree walk follow a symlink or junction out of the directory', () => {
+    const { tree } = windowsHardeningCommands(DIR);
+    for (const cmd of tree) expect(cmd).toContain('/L');
   });
 
-  it('warns and stops at the first failing command instead of throwing', () => {
+  it('walks the tree until it succeeded once, then only touches the directory', () => {
+    let marked = 0;
+    const first = runAll({ treeHardened: () => false, markTreeHardened: () => (marked += 1) });
+    expect(first.some((c) => c.includes('/T'))).toBe(true);
+    expect(marked).toBe(1);
+    const later = runAll({ treeHardened: () => true, markTreeHardened: () => (marked += 1) });
+    expect(later.some((c) => c.includes('/T'))).toBe(false);
+    expect(later.some((c) => c[0] === 'powershell.exe')).toBe(true);
+    expect(marked).toBe(1);
+  });
+
+  it('skips the tree walk in an empty directory, where its glob matches nothing', () => {
+    let marked = 0;
+    const calls = runAll({ hasChildren: () => false, markTreeHardened: () => (marked += 1) });
+    expect(calls.some((c) => c.includes('/T'))).toBe(false);
+    // Not marked: the logs created next still need their one walk.
+    expect(marked).toBe(0);
+  });
+
+  it('refuses to start when hardening fails — fail closed', () => {
+    let marked = 0;
+    expect(() =>
+      runAll({
+        run: () => {
+          throw new Error('Access is denied.');
+        },
+        markTreeHardened: () => (marked += 1),
+      }),
+    ).toThrow(DataDirHardeningError);
+    expect(marked).toBe(0);
+  });
+
+  it('warns and carries on only under the developer escape hatch', () => {
     const warnings: string[] = [];
     let calls = 0;
-    secureDataDir('C:\\ProgramData\\SyncVault', {
+    secureDataDir(DIR, {
       ...deps({ platform: 'win32' }),
       run: () => {
         calls += 1;
         throw new Error('Access is denied.');
       },
+      failOpen: true,
       warn: (message) => warnings.push(message),
     });
-    // A developer running `node service-main.js` unelevated must still get a
-    // working service — but must be told the directory is not protected.
     expect(calls).toBe(1);
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain('writable by standard users');
   });
 });
-
-// ---------------------------------------------------------------------------
-// S4 — the attack L2 diagnosed but did not stop
-// ---------------------------------------------------------------------------
-// `secureDataDir` rewrites ownership and the DACL unconditionally, and never
-// asks who owned the directory BEFORE. So the scenario it was written for
-// survived on a FIRST start: a standard user creates
-// `C:\ProgramData\SyncVault` (BUILTIN\Users holds "create folders" there, and
-// CREATOR OWNER gets full control), plants `syncvault.db`, and the SYSTEM
-// service adopts an attacker-authored database — `workflows` rows carrying
-// `delete` steps and cron triggers included. The directory became a trust
-// boundary from the SECOND start onward.
-// ---------------------------------------------------------------------------
 
 describe('assertTrustedDataDir (S4)', () => {
   const DIR = 'C:\\ProgramData\\SyncVault';
@@ -239,16 +256,29 @@ describe('assertTrustedDataDir (S4)', () => {
     );
   });
 
-  it('does not fire on a first install, when there is no database to adopt', () => {
-    // Scoped to ADOPTION. With nothing to adopt, hardening the directory is
-    // the whole answer — and a fresh install must not be refused.
+  it('does not fire on a first install, when the directory does not exist yet', () => {
+    const nothing = trustDeps({ ownerSid: () => 'S-1-5-21-1-2-3-1001', exists: () => false });
+    expect(() => assertTrustedDataDir(DIR, DB, nothing)).not.toThrow();
+  });
+
+  it('on Windows refuses a user-owned directory even without a database', () => {
+    // A directory a standard user created can be swapped for a junction, or
+    // keep a WRITE_DAC handle, until the hardening takes it away — "no
+    // database yet" does not make it safe to harden through.
     const noDb = trustDeps({
       ownerSid: () => 'S-1-5-21-1-2-3-1001',
       exists: (p: string) => p === DIR,
     });
+    expect(() => assertTrustedDataDir(DIR, DB, noDb)).toThrow(/Refusing to start/);
+  });
+
+  it('on POSIX stays scoped to adopting an existing database', () => {
+    const noDb = trustDeps({
+      platform: 'linux',
+      statDir: () => ({ uid: 4242, mode: 0o40777 }),
+      exists: (p: string) => p === DIR,
+    });
     expect(() => assertTrustedDataDir(DIR, DB, noDb)).not.toThrow();
-    const nothing = trustDeps({ ownerSid: () => 'S-1-5-21-1-2-3-1001', exists: () => false });
-    expect(() => assertTrustedDataDir(DIR, DB, nothing)).not.toThrow();
   });
 
   it('honours SYNCVAULT_TRUST_DATA_DIR=1', () => {
@@ -524,18 +554,5 @@ describe('assertNoLinksInDataDir', () => {
     const planted = path.join(dir, 'undo-trash', 'job-1', 'logs');
     fs.symlinkSync(target, planted, 'junction');
     expect(() => assertNoLinksInDataDir(dir)).toThrow(planted);
-  });
-});
-
-describe('secureDataDir on an empty directory', () => {
-  it('skips the /reset walk, whose glob would match nothing', () => {
-    const calls: string[][] = [];
-    secureDataDir('C:\\ProgramData\\SyncVault', {
-      ...deps({ platform: 'win32' }),
-      run: (file, args) => calls.push([file, ...args]),
-      hasChildren: () => false,
-    });
-    expect(calls).toHaveLength(2);
-    expect(calls.some((c) => c.includes('/reset'))).toBe(false);
   });
 });

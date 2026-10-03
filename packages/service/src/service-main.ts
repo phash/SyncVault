@@ -32,6 +32,8 @@ import {
   readdirSync,
   realpathSync,
   statSync,
+  unlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { findBundledSevenZip, findSevenZip, SyncVaultError } from '@syncvault/core';
@@ -125,6 +127,33 @@ export class DataDirIsLinkError extends SyncVaultError {
   }
 }
 
+/** `existsSync` follows links, so a link to nothing reads as absent. */
+function isDanglingLink(p: string): boolean {
+  try {
+    return lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Refuse a data directory that is, or sits below, a symlink or junction.
+ * Cheap (no walk): `main()` runs it BEFORE any privileged icacls call, so
+ * the hardening never acts through a link, and again as part of
+ * `assertNoLinksInDataDir` afterwards.
+ */
+export function assertDataDirIsNotALink(dir: string): void {
+  const resolved = path.resolve(dir);
+  const real = realpathSync.native(resolved);
+  const same =
+    process.platform === 'win32'
+      ? real.toLowerCase() === resolved.toLowerCase()
+      : real === resolved;
+  if (lstatSync(resolved).isSymbolicLink() || !same) {
+    throw new DataDirIsLinkError(dir, resolved);
+  }
+}
+
 /**
  * Refuse a data directory that is a link, sits below one, or contains one.
  *
@@ -141,16 +170,8 @@ export class DataDirIsLinkError extends SyncVaultError {
  * sees is what the service will use. Nothing legitimate puts a link here.
  */
 export function assertNoLinksInDataDir(dir: string): void {
-  const resolved = path.resolve(dir);
-  const real = realpathSync.native(resolved);
-  const same =
-    process.platform === 'win32'
-      ? real.toLowerCase() === resolved.toLowerCase()
-      : real === resolved;
-  if (lstatSync(resolved).isSymbolicLink() || !same) {
-    throw new DataDirIsLinkError(dir, resolved);
-  }
-  const pending = [resolved];
+  assertDataDirIsNotALink(dir);
+  const pending = [path.resolve(dir)];
   for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
     for (const entry of readdirSync(current, { withFileTypes: true })) {
       const full = path.join(current, entry.name);
@@ -161,6 +182,12 @@ export function assertNoLinksInDataDir(dir: string): void {
     }
   }
 }
+
+/**
+ * Written into the data directory once the recursive icacls walk succeeded,
+ * so later starts touch only the directory itself.
+ */
+export const TREE_HARDENED_MARKER = '.syncvault-acl-v2';
 
 /** Owner SIDs a pre-existing data directory may legitimately have on Windows. */
 const TRUSTED_OWNER_SIDS = new Set([
@@ -258,10 +285,15 @@ function readWindowsOwnerSid(dir: string): string | null {
  * is visible immediately (the SCM reports a failed start, the UI cannot
  * reach the service), and names its own remedy above.
  *
- * SCOPED TO ADOPTION, so a first install cannot trip it. The check only runs
- * when the database ALREADY EXISTS: with no database there is nothing to
- * adopt, and hardening the directory — which happens either way — is the
- * whole answer.
+ * ON WINDOWS ANY EXISTING DIRECTORY IS CHECKED, database or not. A directory
+ * a standard user created and owns can be swapped for a junction, or carry
+ * an open handle with WRITE_DAC, at any moment before the hardening takes it
+ * away — "no database yet" does not make it safe. A first install is not
+ * affected: the directory does not exist, and the service creates it (owner
+ * SYSTEM or Administrators). `main()` calls this again right after
+ * `mkdirSync`, so a directory raced in between the two is caught as well.
+ * On POSIX the check stays scoped to adoption (database present): the
+ * directory lives in the user's own state dir.
  *
  * `SYNCVAULT_TRUST_DATA_DIR=1` is the escape hatch, for the developer running
  * `node service-main.js` unelevated on Windows (where `secureDataDir`'s
@@ -270,8 +302,8 @@ function readWindowsOwnerSid(dir: string): string | null {
  */
 export function assertTrustedDataDir(dir: string, dbPath: string, deps: DataDirTrustDeps): void {
   if (deps.env['SYNCVAULT_TRUST_DATA_DIR'] === '1') return;
-  // Nothing on disk yet, or nothing to adopt: `secureDataDir` owns the rest.
-  if (!deps.exists(dir) || !deps.exists(dbPath)) return;
+  // Nothing on disk yet: the service will create it.
+  if (!deps.exists(dir)) return;
 
   if (deps.platform === 'win32') {
     const sid = deps.ownerSid(dir);
@@ -282,6 +314,9 @@ export function assertTrustedDataDir(dir: string, dbPath: string, deps: DataDirT
     if (!TRUSTED_OWNER_SIDS.has(sid)) throw new UntrustedDataDirError(dir, sid);
     return;
   }
+
+  // Nothing to adopt: `secureDataDir`'s chmod is the whole answer on POSIX.
+  if (!deps.exists(dbPath)) return;
 
   // POSIX equivalent. The directory lives under the user's own state dir, so
   // "owned by me or by root" is the norm; anything else means another local
@@ -329,62 +364,123 @@ function dataDirTrustDeps(): DataDirTrustDeps {
  */
 const SID_LOCAL_SYSTEM = '*S-1-5-18';
 const SID_ADMINISTRATORS = '*S-1-5-32-544';
-const SID_USERS = '*S-1-5-32-545';
 
-/** The `icacls` invocations that lock down `dir`, in the order they must run. */
-export function windowsHardeningCommands(dir: string): string[][] {
+/**
+ * One atomic `Set-Acl` that gives `dir` its owner and a PROTECTED DACL of
+ * exactly two inheritable entries: SYSTEM and Administrators, full control.
+ *
+ * Atomic on purpose. The obvious icacls sequence — `/reset` to drop explicit
+ * ACEs, then `/inheritance:r /grant:r` — re-enables inheritance in between,
+ * and for that moment the directory carries ProgramData's
+ * `Users:(CI)(AD)` again, on every start. A fresh `DirectorySecurity` object
+ * has no ACEs at all, so writing it replaces whatever was there — including
+ * an ACE a standard user planted on a directory they created before the
+ * first start, which `/grant:r` would have kept — without ever passing
+ * through an inherited state.
+ *
+ * NOT BUILTIN\Users, not even read: the database holds the service's auth
+ * token, SMTP credentials and job configs, and reading it is control of a
+ * SYSTEM service. SIDs, not names (`Administratoren` on a German install).
+ * The path is interpolated into a command run as LocalSystem, so `'` is
+ * doubled for the single-quoted literal and `-LiteralPath` is used — see
+ * `ownerSidCommand`. `main()` has already refused a directory that is a link.
+ */
+export function protectedDirectoryAclScript(dir: string): string {
+  const literal = dir.replace(/'/g, "''");
   return [
-    // Ownership FIRST. An owner always holds WRITE_DAC implicitly, so a
-    // directory a standard user created (and therefore owns) can have its
-    // permissions rewritten by that user no matter what DACL we set below.
-    // `/L` on every command: act on a symlink/junction ITSELF, never on its
-    // target. On the very first start the freshly created directory briefly
-    // inherits ProgramData's `Users:(CI)(AD)`, so a standard user can race a
-    // junction into it; without `/L` the `/T` walks below would follow it and
-    // re-own / reset ACLs anywhere on the volume, as SYSTEM.
-    ['icacls', dir, '/setowner', SID_ADMINISTRATORS, '/T', '/C', '/L', '/Q'],
-    // Then the DACL — on the DIRECTORY ONLY: drop every inherited ACE and
-    // grant exactly three, inheritable. `/inheritance:r` is the load-bearing
-    // switch — what is inherited from `C:\ProgramData` is precisely the
-    // problem (see `secureDataDir`). NO `/T` here: run against a file, the
-    // `(OI)(CI)` grant is invalid and fails under `/C` after
-    // `/inheritance:r` already stripped the file's ACEs, leaving an EMPTY
-    // DACL. That is how 0.10.0 locked its own SYSTEM service out of
-    // syncvault.db on every start after the first (SQLITE_CANTOPEN).
-    [
-      'icacls',
-      dir,
-      '/inheritance:r',
-      '/grant:r',
-      `${SID_LOCAL_SYSTEM}:(OI)(CI)F`,
-      `${SID_ADMINISTRATORS}:(OI)(CI)F`,
-      `${SID_USERS}:(OI)(CI)RX`,
-      '/C',
-      '/L',
-      '/Q',
+    "$ErrorActionPreference = 'Stop'",
+    '$acl = New-Object System.Security.AccessControl.DirectorySecurity',
+    '$acl.SetAccessRuleProtection($true, $false)',
+    `$acl.SetOwner([System.Security.Principal.SecurityIdentifier]'${SID_ADMINISTRATORS.slice(1)}')`,
+    // One statement per element: they are joined with "; " into a single
+    // -Command line, so nothing may span elements.
+    `foreach ($sid in '${SID_LOCAL_SYSTEM.slice(1)}', '${SID_ADMINISTRATORS.slice(1)}') { ` +
+      '$acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(' +
+      "[System.Security.Principal.SecurityIdentifier]$sid, 'FullControl', " +
+      "'ContainerInherit,ObjectInherit', 'None', 'Allow'))) }",
+    `Set-Acl -LiteralPath '${literal}' -AclObject $acl`,
+  ].join('; ');
+}
+
+/**
+ * The commands that lock down `dir`, in the order they must run.
+ *
+ * `directory` touches the directory alone and runs on every start. `tree`
+ * walks everything below it and only has to run until it has succeeded once
+ * (see `SecureDataDirDeps.treeHardened`): from then on nobody but SYSTEM and
+ * the administrators can create anything in the tree, and what the service
+ * creates inherits the directory's DACL by itself.
+ *
+ * Every icacls walk carries `/L` — act on a symlink/junction ITSELF, never on
+ * its target — so no walk can be led out of the directory.
+ * (`assertNoLinksInDataDir` then refuses a tree that contains a link at all.)
+ */
+export function windowsHardeningCommands(dir: string): {
+  directory: string[][];
+  tree: string[][];
+} {
+  return {
+    directory: [
+      [
+        'powershell.exe',
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        protectedDirectoryAclScript(dir),
+      ],
     ],
-    // Finally everything below inherits from the directory and nothing else:
-    // `/reset` drops explicit ACEs a planter may have added and re-enables
-    // inheritance. It also heals a tree 0.10.0 left with empty DACLs — the
-    // owner (Administrators, set above; the SYSTEM token holds that group)
-    // may always rewrite a DACL. icacls expands the `*` itself; there is no
-    // shell. `secureDataDir` skips this command for an empty directory, where
-    // the glob would match nothing and icacls would exit non-zero.
-    ['icacls', `${dir}\\*`, '/reset', '/T', '/C', '/L', '/Q'],
-  ];
+    tree: [
+      ['icacls', `${dir}\\*`, '/setowner', SID_ADMINISTRATORS, '/T', '/C', '/L', '/Q'],
+      // Everything below inherits from the directory and nothing else. Also
+      // heals a tree 0.10.0 left with empty DACLs: the owner (set just above;
+      // the SYSTEM token holds Administrators) may always rewrite a DACL.
+      // icacls expands the `*` itself; there is no shell.
+      ['icacls', `${dir}\\*`, '/reset', '/T', '/C', '/L', '/Q'],
+    ],
+  };
 }
 
 export interface SecureDataDirDeps {
   platform: NodeJS.Platform;
   chmod: (p: string, mode: number) => void;
   run: (file: string, args: string[]) => void;
+  warn: (message: string, meta: Record<string, unknown>) => void;
   /**
-   * Whether `dir` has any entries. The final `icacls <dir>\\* /reset` exits
-   * non-zero when the glob matches nothing, which would read as a failed
-   * hardening on a first start. Defaults to "yes".
+   * Whether `dir` has any entries. The tree commands glob `<dir>\\*`, which
+   * matches nothing — and makes icacls exit non-zero — in an empty directory.
+   * Defaults to "yes".
    */
   hasChildren?: (dir: string) => boolean;
-  warn: (message: string, meta: Record<string, unknown>) => void;
+  /**
+   * Whether the tree walk already succeeded on an earlier start. Walking
+   * 100k undo-trash files on every boot delays the service for no gain.
+   * Defaults to "no".
+   */
+  treeHardened?: (dir: string) => boolean;
+  /** Record that the tree walk succeeded. */
+  markTreeHardened?: (dir: string) => void;
+  /**
+   * Windows only: carry on with a warning when icacls fails, instead of
+   * refusing to start. For the developer running `node service-main.js`
+   * unelevated (`SYNCVAULT_TRUST_DATA_DIR=1`), never for the real service.
+   */
+  failOpen?: boolean;
+}
+
+/** Thrown when the data directory could not be locked down. Code: `DATA_DIR_NOT_HARDENED`. */
+export class DataDirHardeningError extends SyncVaultError {
+  constructor(dir: string, command: string, cause: string) {
+    super(
+      `Refusing to start: could not restrict the permissions of the data directory "${dir}" ` +
+        `(${command}: ${cause}). Without that, standard users could read or rewrite the ` +
+        'SyncVault database this service runs with full privileges. Run the service as ' +
+        'LocalSystem (the default after "syncvault service install"), or fix the permissions by ' +
+        'hand so that only SYSTEM and Administrators have access.',
+      'DATA_DIR_NOT_HARDENED',
+      { dir, command, cause },
+    );
+    this.name = 'DataDirHardeningError';
+  }
 }
 
 /**
@@ -400,22 +496,15 @@ export interface SecureDataDirDeps {
  *   BUILTIN\Users:(CI)(AD)        create folders / append data
  *   CREATOR OWNER:(OI)(CI)(IO)(F) full control, to whoever created it
  *
- * A standard user can therefore create `C:\ProgramData\SyncVault` BEFORE the
- * service ever starts, become its CREATOR OWNER with full control, and plant
- * or later rewrite `syncvault.db`. A crafted row then reaches `fs.rm(...,
- * { recursive: true })` running as SYSTEM — and the workflows table in the
- * same file is worse still, since a `delete` step is arbitrary by design. The
- * database file is the trust boundary for the whole service, so the directory
- * holding it has to be one too.
+ * A standard user could otherwise plant or rewrite `syncvault.db`, and a
+ * crafted row then reaches `fs.rm(..., { recursive: true })` running as
+ * SYSTEM. The database file is the trust boundary for the whole service, so
+ * the directory holding it has to be one too.
  *
- * The remedy is ownership plus an explicit DACL, both of which need
- * administrative rights — which the service has and a developer running
- * `node service-main.js` by hand does not. A failure is therefore LOUD but
- * not fatal: refusing to start would break every unprivileged invocation, and
- * a service that will not start is not more secure than one that warns.
- *
- * POSIX gets the equivalent: `0700`, so the data directory is not readable by
- * other local accounts.
+ * FAIL CLOSED on Windows: a SYSTEM service on an unprotected database is the
+ * exact exposure this exists to prevent, and a refusal is loud. POSIX gets the
+ * equivalent `0700` with a warning on failure — the directory sits in the
+ * user's own state dir there.
  */
 export function secureDataDir(dir: string, deps: SecureDataDirDeps): void {
   if (deps.platform !== 'win32') {
@@ -430,29 +519,26 @@ export function secureDataDir(dir: string, deps: SecureDataDirDeps): void {
     return;
   }
 
-  const commands = windowsHardeningCommands(dir);
-  // The `/reset` walk is only for what already exists; anything created after
-  // this call inherits the directory's DACL by itself.
-  if (deps.hasChildren !== undefined && !deps.hasChildren(dir)) commands.pop();
-  for (const [file, ...args] of commands) {
+  const { directory, tree } = windowsHardeningCommands(dir);
+  const walkTree = !(deps.treeHardened?.(dir) ?? false) && (deps.hasChildren?.(dir) ?? true);
+  for (const [file, ...args] of walkTree ? [...directory, ...tree] : directory) {
     try {
-      // `file` is always 'icacls' — the array shape is what keeps the command
-      // and its arguments together for the test to assert on.
+      // The array shape keeps each command and its arguments together for
+      // the test to assert on.
       deps.run(file as string, args);
     } catch (err) {
+      const command = [file, ...args].join(' ');
+      const cause = err instanceof Error ? err.message : String(err);
+      if (deps.failOpen !== true) throw new DataDirHardeningError(dir, command, cause);
       deps.warn(
-        'Could not take ownership of / restrict the data directory. It may be writable by ' +
-          'standard users, which would let them rewrite the SyncVault database this service ' +
-          'runs as SYSTEM. Re-run the service install elevated, or set the permissions by hand.',
-        {
-          dir,
-          command: [file, ...args].join(' '),
-          error: err instanceof Error ? err.message : String(err),
-        },
+        'Could not take ownership of / restrict the data directory. It may be readable or ' +
+          'writable by standard users. Continuing only because SYNCVAULT_TRUST_DATA_DIR=1.',
+        { dir, command, error: cause },
       );
       return;
     }
   }
+  if (walkTree) deps.markTreeHardened?.(dir);
 }
 
 // ── Port conflict ──────────────────────────────────────────
@@ -512,32 +598,70 @@ export async function main(): Promise<void> {
   const undoDir = path.join(dataDir, 'undo-trash');
 
   // S4: BEFORE anything is created, opened or written. If the directory is
-  // already there and holds a database this service cannot prove is its own,
-  // it is not adopted — and no log file is written into it either.
-  assertTrustedDataDir(dataDir, dbPath, dataDirTrustDeps());
+  // already there and this service cannot prove it is its own, it is not
+  // adopted — and no log file is written into it either.
+  const trustDeps = dataDirTrustDeps();
+  assertTrustedDataDir(dataDir, dbPath, trustDeps);
+  const dbExisted = existsSync(dbPath);
+  const isWindows = process.platform === 'win32';
+  const trustEscape = process.env['SYNCVAULT_TRUST_DATA_DIR'] === '1';
 
   // Ensure the data dir exists before Fastify tries to open the DB.
   mkdirSync(dataDir, { recursive: true });
 
-  // L2: harden the directory BEFORE anything is created inside it, so nothing
-  // the service writes is ever reachable through the ACL ProgramData lends a
-  // fresh directory. The logger does not exist yet — warnings are held and
-  // written once it does.
+  if (isWindows) {
+    // Again, now that it exists: `mkdirSync` happily accepts a directory a
+    // standard user raced in after the first check. And never let the
+    // privileged icacls calls below act through a link.
+    assertTrustedDataDir(dataDir, dbPath, trustDeps);
+    assertDataDirIsNotALink(dataDir);
+  }
+
+  // L2: harden the directory BEFORE anything is created inside it. The logger
+  // does not exist yet — warnings are held and written once it does.
   const hardeningWarnings: Array<[string, Record<string, unknown>]> = [];
+  const treeMarker = path.join(dataDir, TREE_HARDENED_MARKER);
   secureDataDir(dataDir, {
     platform: process.platform,
     chmod: chmodSync,
     run: (file, args) => {
-      execFileSync(file, args, { stdio: 'ignore', windowsHide: true });
+      execFileSync(file, args, { stdio: 'ignore', windowsHide: true, timeout: 120_000 });
     },
     hasChildren: (dir) => readdirSync(dir).length > 0,
+    // Trusted only when the marker is ours: a marker planted while the fresh
+    // directory still carried ProgramData's ACL would skip the walk that
+    // re-owns and resets whatever was planted alongside it.
+    treeHardened: () => {
+      if (!existsSync(treeMarker)) return false;
+      const sid = trustDeps.ownerSid(treeMarker);
+      return sid !== null && TRUSTED_OWNER_SIDS.has(sid);
+    },
+    // Runs right after the walk, so nobody but the service can write here any
+    // more — and still never through an existing entry: a link is refused, a
+    // stale (untrusted) marker replaced, the new one created exclusively.
+    markTreeHardened: () => {
+      if (existsSync(treeMarker) || isDanglingLink(treeMarker)) {
+        if (lstatSync(treeMarker).isSymbolicLink()) {
+          throw new DataDirIsLinkError(dataDir, treeMarker);
+        }
+        unlinkSync(treeMarker);
+      }
+      writeFileSync(treeMarker, `${new Date().toISOString()}\n`, { flag: 'wx' });
+    },
+    failOpen: trustEscape,
     warn: (message, meta) => hardeningWarnings.push([message, meta]),
   });
-  // AFTER hardening: from here a standard user can no longer plant or swap
-  // anything in the tree. Windows only — POSIX hardening is a chmod on a
-  // directory under the user's own state dir, and a symlinked home (Fedora
-  // Atomic: /home -> /var/home) is normal there.
-  if (process.platform === 'win32') assertNoLinksInDataDir(dataDir);
+
+  if (isWindows && !trustEscape) {
+    // AFTER hardening: from here a standard user can no longer plant or swap
+    // anything in the tree, so what these see is what the service will use.
+    assertNoLinksInDataDir(dataDir);
+    // A database that was not there at the trust check was planted while the
+    // directory was still open — never adopt it.
+    if (!dbExisted && existsSync(dbPath)) {
+      throw new UntrustedDataDirError(dataDir, 'database appeared during startup');
+    }
+  }
 
   // Created by the service into the hardened directory, so they inherit its
   // DACL.

@@ -85,6 +85,14 @@ async function resolveTokenFromDisk(): Promise<string | undefined> {
   return undefined;
 }
 
+/**
+ * What an unelevated `syncvault` prints instead of a bare 401. The token lives
+ * in the service database, which standard users may not read.
+ */
+export const CLI_NEEDS_ELEVATION =
+  'Not authorised: the SyncVault service token can only be read by administrators. Run ' +
+  'this command from an elevated prompt ("Run as administrator"), or set SYNCVAULT_TOKEN.';
+
 async function getAuthToken(): Promise<string | undefined> {
   const envToken = process.env['SYNCVAULT_TOKEN'];
   if (envToken) return envToken;
@@ -114,6 +122,11 @@ async function apiFetch<T = unknown>(path: string, options?: RequestInit): Promi
 
     const json = (await res.json()) as ApiResponse<T>;
 
+    if (res.status === 401 && token === undefined) {
+      // The service database — and with it the token — is readable only by
+      // SYSTEM and Administrators (it controls a service running as SYSTEM).
+      return { error: CLI_NEEDS_ELEVATION };
+    }
     if (!res.ok) {
       return { error: json.error ?? `HTTP ${res.status}` };
     }
