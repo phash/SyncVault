@@ -37,7 +37,12 @@ import { spawnSync } from 'node:child_process';
 // REMOVE this entry the moment `storybook` ships a release whose esbuild
 // dependency allows ^0.28.1 (the gate will then print a "safe to remove" hint).
 const ALLOWLIST = new Map([
-  ['GHSA-gv7w-rqvm-qjhr', 'esbuild Deno binary-integrity RCE (dev-only; storybook nested esbuild@0.27.7)'],
+  [
+    'GHSA-ch52-4w7c-c8xp',
+    'http-cache-semantics: no fixed release exists (every version affected). Build-time only: ' +
+      'reached through got/cacheable-request in @electron/rebuild and make-fetch-happen in ' +
+      'node-gyp, a single-user client cache while rebuilding native modules. Never shipped.',
+  ],
 ]);
 
 const BLOCKING = new Set(['high', 'critical']);
