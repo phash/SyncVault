@@ -172,10 +172,7 @@ describe('isPrivateOrLoopback', () => {
     ['223.255.255.254', 'just below multicast'],
     ['64:ff9b::808:808', 'NAT64 of 8.8.8.8'],
     ['2002:808:808::1', '6to4 of 8.8.8.8'],
-    [
-      'fec0::1',
-      'just above fe80::/10 (deprecated site-local, globally unroutable but not ours to judge)',
-    ],
+    ['fe00::1', 'just below fe80::/10 and not site-local'],
   ])('returns false for %s (%s)', (ip) => {
     expect(isPrivateOrLoopback(ip)).toBe(false);
   });
@@ -297,5 +294,27 @@ describe('assertSafeExternalUrl', () => {
     await expect(assertSafeExternalUrl('http://example.com')).rejects.toBeInstanceOf(
       SyncVaultError,
     );
+  });
+});
+
+// Security review after SEC-19: forms that still slipped through.
+describe('isPrivateOrLoopback — remaining embedded and reserved forms', () => {
+  it.each([
+    ['::ffff:0:7f00:1', 'IPv4-translated (SIIT) loopback'],
+    ['::ffff:0:a9fe:a9fe', 'IPv4-translated metadata address'],
+    ['2001:0:4136:e378:8000:63bf:3fff:fdd2', 'Teredo — tunnels to an address we cannot vet'],
+    ['fec0::1', 'site-local (deprecated, never public)'],
+    ['2001:db8::1', 'documentation'],
+    ['100::1', 'discard-only'],
+    ['192.0.0.1', 'IETF protocol assignments'],
+    ['192.0.2.1', 'TEST-NET-1'],
+    ['198.51.100.1', 'TEST-NET-2'],
+    ['203.0.113.1', 'TEST-NET-3'],
+  ])('refuses %s (%s)', (ip) => {
+    expect(isPrivateOrLoopback(ip)).toBe(true);
+  });
+
+  it.each(['8.8.8.8', '2606:4700::1111', '2a00:1450:4001::1'])('still allows public %s', (ip) => {
+    expect(isPrivateOrLoopback(ip)).toBe(false);
   });
 });

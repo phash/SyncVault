@@ -502,6 +502,35 @@ describe('delete and delete-condition failures (CORE-11)', () => {
     expect(logs.some((l) => l.message === 'Deleted 2 file(s)')).toBe(false);
   });
 
+  // Security review: `this.safe()` dereferences the LEAF, so a delete of a
+  // symlink deleted the file it points to. Delete targets go through
+  // resolveSafeWritePath — parent resolved, a link leaf refused.
+  it('delete: never deletes the target of a file swapped for a symlink', async () => {
+    const fsSync = await import('node:fs');
+    const elsewhere = join(src, '..', 'elsewhere');
+    fsSync.mkdirSync(elsewhere, { recursive: true });
+    const victim = join(elsewhere, 'victim.txt');
+    await writeFile(victim, 'keep me');
+    const planted = join(src, 'planted.txt');
+    await writeFile(planted, 'listed by the source step');
+    const executor = new WorkflowExecutor();
+    // Between listing and deleting, the listed file becomes a link to a file
+    // the workflow never listed.
+    executor.on('step:started', (e: { stepId: string }) => {
+      if (e.stepId !== 'delete-1') return;
+      fsSync.unlinkSync(planted);
+      fsSync.symlinkSync(victim, planted);
+    });
+    await executor.execute(
+      makeWorkflow({
+        steps: [step('source-1', 'source', { path: src }), step('delete-1', 'delete')],
+        edges: [{ id: 'e1', from: 'source-1', to: 'delete-1', condition: 'always' }],
+      }),
+      'run-del-link',
+    );
+    expect(existsSync(victim)).toBe(true);
+  });
+
   it('delete-condition: a failed unlink fails the step', async () => {
     await writeFile(join(src, 'big.bin'), Buffer.alloc(4096));
     vi.spyOn(fsp, 'unlink').mockRejectedValue(

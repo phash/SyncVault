@@ -178,6 +178,12 @@ function isNonPublicIPv4(addr: number): boolean {
     inV4(addr, '172.16.0.0', 12) ||
     inV4(addr, '192.168.0.0', 16) ||
     inV4(addr, '198.18.0.0', 15) ||
+    // IETF protocol assignments and the three documentation networks: never
+    // a provider's address, so nothing legitimate is lost by refusing them.
+    inV4(addr, '192.0.0.0', 24) ||
+    inV4(addr, '192.0.2.0', 24) ||
+    inV4(addr, '198.51.100.0', 24) ||
+    inV4(addr, '203.0.113.0', 24) ||
     // 224/4 multicast + 240/4 reserved, including 255.255.255.255.
     inV4(addr, '224.0.0.0', 3)
   );
@@ -226,6 +232,20 @@ function isNonPublicIPv6(g: number[]): boolean {
   // ::ffff:a.b.c.d (mapped) and ::a.b.c.d (compatible, which also covers
   // `::` and `::1` — both are inside 0.0.0.0/8 once read as IPv4).
   if (firstFiveZero && (g5 === 0xffff || g5 === 0)) return isNonPublicIPv4(v4From(g6, g7));
+  // ::ffff:0:a.b.c.d — IPv4-translated (SIIT, RFC 6145): same embedding, one
+  // group further left.
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) {
+    return isNonPublicIPv4(v4From(g6, g7));
+  }
+  // 2001::/32 — Teredo. The real endpoint is an obfuscated IPv4 reached
+  // through a relay we do not control; there is no provider to lose.
+  if (g0 === 0x2001 && g1 === 0) return true;
+  // 2001:db8::/32 — documentation.
+  if (g0 === 0x2001 && g1 === 0x0db8) return true;
+  // 100::/64 — discard-only.
+  if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return true;
+  // fec0::/10 — site-local, deprecated but still routed inside some sites.
+  if ((g0 & 0xffc0) === 0xfec0) return true;
   // 64:ff9b::/96 — NAT64: the gateway connects to the embedded IPv4.
   if (g0 === 0x64 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
     return isNonPublicIPv4(v4From(g6, g7));

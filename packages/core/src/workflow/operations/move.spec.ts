@@ -99,3 +99,38 @@ describe('moveFiles — multi-root safety (CORE-7)', () => {
     await expect(access(src)).resolves.toBeUndefined();
   });
 });
+
+// Security review of the CORE-7 rerun idempotence: copy skips a destination
+// whose size and mtime match the source. Size and mtime are metadata anyone
+// with write access can forge — `move` must never delete the only real copy
+// of a file because a different file LOOKS identical at the destination.
+describe('moveFiles — never deletes a source the destination does not really hold', () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'syncvault-move-forge-'));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('keeps the source when a same-size, same-mtime destination has other bytes', async () => {
+    const { moveFiles, MoveUnlinkError } = await import('./move.js');
+    const { utimes } = await import('node:fs/promises');
+    const src = join(dir, 'src');
+    const dest = join(dir, 'dest');
+    await mkdir(src, { recursive: true });
+    await mkdir(dest, { recursive: true });
+    const original = join(src, 'report.docx');
+    const forged = join(dest, 'report.docx');
+    await writeFile(original, 'the real report');
+    await writeFile(forged, 'a forged report'); // same length on purpose
+    const t = new Date('2026-01-01T00:00:00Z');
+    await utimes(original, t, t);
+    await utimes(forged, t, t);
+
+    await expect(moveFiles([original], dest, src, { skipIdentical: true })).rejects.toBeInstanceOf(
+      MoveUnlinkError,
+    );
+    expect(await readFile(original, 'utf8')).toBe('the real report');
+  });
+});

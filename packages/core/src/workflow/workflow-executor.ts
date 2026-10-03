@@ -796,6 +796,20 @@ export class WorkflowExecutor extends EventEmitter {
   }
 
   /**
+   * Validate paths that are about to be DELETED. `safe()` dereferences the
+   * leaf, so a listed file swapped for a symlink between listing and
+   * deleting made `unlink` remove the file the link points to — one the
+   * workflow never listed. `resolveSafeWritePath` resolves the parent only
+   * and refuses a link leaf; `unlink` itself never follows links, so a link
+   * planted after this check removes only the link.
+   */
+  private async safeDeleteTargetsYielding(paths: string[]): Promise<string[]> {
+    return validatePathsYielding(paths, (p) =>
+      resolveSafeWritePath(p, { allowedRoots: this.allowedRoots }),
+    );
+  }
+
+  /**
    * Audit A-1, second half (M3): validate a destination, create it, and
    * validate it AGAIN.
    *
@@ -1121,7 +1135,7 @@ export class WorkflowExecutor extends EventEmitter {
         this.emitStepLog(runId, step.id, `Deleting ${inputPaths.length} file(s)`);
         // SEC-C2: validate EVERY path before the first deletion — a policy
         // violation half-way through must not leave half the list deleted.
-        const safePaths = await this.safeAllYielding(inputPaths);
+        const safePaths = await this.safeDeleteTargetsYielding(inputPaths);
         // CORE-11: failures are collected and fail the step once every file
         // has been tried. The old `.catch(() => undefined)` logged "Deleted N"
         // over files that were all still there.
@@ -1154,7 +1168,7 @@ export class WorkflowExecutor extends EventEmitter {
         );
         // CORE-11: the same SEC-C2 gate the plain `delete` step has. This
         // branch passed the raw upstream paths straight to `unlink`.
-        const safePaths = await this.safeAllYielding(inputPaths);
+        const safePaths = await this.safeDeleteTargetsYielding(inputPaths);
         const failures: DeleteConditionError[] = [];
         await deleteFilesConditionally(safePaths, {
           olderThanDays:

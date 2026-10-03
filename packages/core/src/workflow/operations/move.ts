@@ -4,6 +4,8 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { copyFiles } from './copy.js';
 import type { CopyOptions } from './copy.js';
 import { SyncVaultError } from '../../models/errors.js';
@@ -35,6 +37,29 @@ export class MoveUnlinkError extends SyncVaultError {
  * `.catch(() => {})` silently hid the "copied but not removed" case, leaving a
  * duplicate while reporting success.
  */
+/** Byte-for-byte equality via streamed SHA-256 (bounded memory). */
+async function sameContent(a: string, b: string): Promise<boolean> {
+  const [sa, sb] = await Promise.all([fs.stat(a), fs.stat(b)]);
+  if (sa.size !== sb.size) return false;
+  const [ha, hb] = await Promise.all([sha256File(a), sha256File(b)]);
+  return ha === hb;
+}
+
+async function exists(p: string): Promise<boolean> {
+  try {
+    await fs.lstat(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function sha256File(file: string): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
+  return hash.digest('hex');
+}
+
 export async function moveFiles(
   sourcePaths: string[],
   destDir: string,
@@ -54,6 +79,31 @@ export async function moveFiles(
     // the only copy there is.
     const dest = destPaths[index];
     if (dest !== undefined && path.resolve(dest) === path.resolve(src)) continue;
+    // The copy may have SKIPPED this file as "identical" on size and mtime
+    // alone — metadata anyone with write access can forge. The source is
+    // about to become the only copy that ever existed, so delete it only
+    // when the destination provably holds the same bytes.
+    let verified: boolean;
+    try {
+      verified = dest !== undefined && (await sameContent(src, dest));
+    } catch (err) {
+      // ENOENT on the SOURCE means it is already gone — that satisfies
+      // "moved". Anything else (destination missing, unreadable) keeps it.
+      if (!(await exists(src))) continue;
+      verified = false;
+      unlinkFailures.push({
+        path: src,
+        message: `could not verify the destination (${err instanceof Error ? err.message : String(err)}); source kept`,
+      });
+      continue;
+    }
+    if (!verified) {
+      unlinkFailures.push({
+        path: src,
+        message: 'destination does not hold the same content; source kept',
+      });
+      continue;
+    }
     try {
       await fs.unlink(src);
     } catch (err) {
