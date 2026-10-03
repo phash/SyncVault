@@ -1275,18 +1275,27 @@ async function grantVetDeps(): Promise<GrantVetDeps> {
  * before the virtual account logged next to the wrapper, in Program Files).
  */
 function pointWinswLogsAt(daemonDir: string, logDir: string): void {
-  // The account must never hold a write ACE here (a build between commits
-  // granted one): revoke it before an administrator touches anything inside.
-  execFileSync(
-    system32Binary('icacls.exe'),
-    [daemonDir, '/remove:g', `*${serviceSid()}`, '/T', '/C', '/L', '/Q'],
-    { stdio: 'ignore', windowsHide: true },
-  );
   const xmlPath = path.join(daemonDir, `${SERVICE_KEY.replace(/\.exe$/, '')}.xml`);
   if (!existsSyncImmediate(xmlPath)) return;
   // A link here would make this administrator write elsewhere.
   if (lstatSyncImmediate(xmlPath).isSymbolicLink()) {
     throw new Error(`${xmlPath} is a symbolic link`);
+  }
+  // If the service account could ever write here, the XML's content is not
+  // ours any more (it names the executable the SCM starts): an administrator
+  // must not read it back and re-save it. Refuse and ask for a reinstall.
+  const sid = serviceSid();
+  for (const target of [daemonDir, xmlPath]) {
+    const security = readSecurity(target);
+    if (security === null || !['S-1-5-18', 'S-1-5-32-544'].includes(security.owner)) {
+      throw new Error(`${target} is not owned by SYSTEM or Administrators`);
+    }
+    if (security.aces.some((ace) => ace.sid === sid)) {
+      throw new Error(
+        `${target} grants the service account access, so its content cannot be trusted. ` +
+          'Run "syncvault service uninstall" and "syncvault service install".',
+      );
+    }
   }
   const xml = readFileSyncImmediate(xmlPath, 'utf8');
   const next = withWinswLogpath(xml, logDir);
@@ -1389,8 +1398,10 @@ async function reconfigureService(): Promise<void> {
     for (const cmd of [account, lock].filter((c): c is PlannedCommand => c !== undefined)) {
       await runPlanned(cmd);
     }
-    // After the lock-down, so it inherits the protected DACL.
-    mkdirSync(logDir, { recursive: true });
+    // The log folder itself is NOT created here: the data dir is writable by
+    // the service account, so an administrator's mkdir could be steered
+    // through a junction it planted. winsw creates its log folder itself,
+    // with the account's own rights.
     if (daemonDir !== null) pointWinswLogsAt(daemonDir, logDir);
   } catch (err) {
     console.error(
