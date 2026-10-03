@@ -163,9 +163,6 @@ describe('Verification Routes', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins' as never,
-          retryCount: 0,
-          retryDelayMs: 0,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -219,9 +216,6 @@ describe('Verification Routes', () => {
         filters: { include: ['*.jpg'], exclude: ['tmp/**'], minSize: 1, includeHidden: false },
         options: {
           conflictStrategy: 'newer-wins' as never,
-          retryCount: 0,
-          retryDelayMs: 0,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -281,9 +275,6 @@ describe('Verification Routes', () => {
           filters: {},
           options: {
             conflictStrategy: 'newer-wins',
-            retryCount: 0,
-            retryDelayMs: 0,
-            versionBackup: false,
             deleteOrphans: false,
           },
           enabled: true,

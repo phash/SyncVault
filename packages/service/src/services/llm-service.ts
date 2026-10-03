@@ -45,7 +45,7 @@ Job configuration JSON schema:
   "source": { "type": "local" | "ftp" | "sftp" | "s3", "path": "string", ...credentials if needed },
   "destination": { "type": "local" | "ftp" | "sftp" | "s3", "path": "string", ...credentials if needed },
   "triggers": [{ "type": "manual" | "schedule" | "watcher", ...schedule if needed }],
-  "options": { "conflictStrategy": "newer-wins" | "overwrite" | "skip", "retryCount": 3, "retryDelayMs": 5000, "versionBackup": false, "deleteOrphans": false }
+  "options": { "conflictStrategy": "newer-wins" | "overwrite" | "skip", "deleteOrphans": false }
 }
 
 Ask clarifying questions if the user's request is ambiguous. Always be brief and friendly.`;

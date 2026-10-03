@@ -84,7 +84,7 @@ export const SYNCVAULT_SYSTEM_PROMPT = [
   '',
   '## Not available as pipeline steps (common user questions)',
   '- encryption: not yet implemented as a pipeline step — do not propose `encrypt` in pipelines.',
-  '- version backup: use the Job-level `versionBackup` option instead.',
+  '- version backup: there is no versioning option — for dated copies suggest a Sicherung (backup + retention steps).',
   '- file comparison: the sync engine handles diff internally; there is no `compare` step.',
   '- email: configure email notifications on the Job, not inside the pipeline.',
   '',

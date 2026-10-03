@@ -1,6 +1,13 @@
 import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
-import type { Job, Location, Trigger, FileFilter, JobOptions, JobType } from '../../models/types.js';
+import type {
+  Job,
+  Location,
+  Trigger,
+  FileFilter,
+  JobOptions,
+  JobType,
+} from '../../models/types.js';
 
 interface JobRow {
   id: string;
@@ -17,6 +24,23 @@ interface JobRow {
   updated_at: number;
 }
 
+/**
+ * Job-level options that were removed because nothing ever read them. Rows
+ * written by older versions still carry them in the `options` JSON column;
+ * they are dropped on read so they never leak back out through the API.
+ */
+const LEGACY_JOB_OPTION_KEYS: readonly string[] = ['retryCount', 'retryDelayMs', 'versionBackup'];
+
+function parseJobOptions(json: string): JobOptions {
+  const raw = JSON.parse(json) as Record<string, unknown>;
+  for (const key of LEGACY_JOB_OPTION_KEYS) {
+    delete raw[key];
+  }
+  // Same trust level as the other JSON columns here: the row was written by
+  // `create`/`update` from an already-validated Job.
+  return raw as unknown as JobOptions;
+}
+
 function rowToJob(row: JobRow): Job {
   return {
     id: row.id,
@@ -27,7 +51,7 @@ function rowToJob(row: JobRow): Job {
     destination: JSON.parse(row.destination) as Location,
     triggers: JSON.parse(row.triggers) as Trigger[],
     filters: JSON.parse(row.filters) as FileFilter,
-    options: JSON.parse(row.options) as JobOptions,
+    options: parseJobOptions(row.options),
     enabled: row.enabled === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -51,23 +75,27 @@ export class JobRepository {
     const id = crypto.randomUUID();
     const now = Date.now();
 
-    this.db.prepare(`
+    this.db
+      .prepare(
+        `
       INSERT INTO jobs (id, name, description, type, source, destination, triggers, filters, options, enabled, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      id,
-      job.name,
-      job.description || null,
-      job.type,
-      JSON.stringify(job.source),
-      JSON.stringify(job.destination),
-      JSON.stringify(job.triggers),
-      JSON.stringify(job.filters),
-      JSON.stringify(job.options),
-      job.enabled ? 1 : 0,
-      now,
-      now,
-    );
+    `,
+      )
+      .run(
+        id,
+        job.name,
+        job.description || null,
+        job.type,
+        JSON.stringify(job.source),
+        JSON.stringify(job.destination),
+        JSON.stringify(job.triggers),
+        JSON.stringify(job.filters),
+        JSON.stringify(job.options),
+        job.enabled ? 1 : 0,
+        now,
+        now,
+      );
 
     return this.findById(id)!;
   }
@@ -137,7 +165,9 @@ export class JobRepository {
   }
 
   findEnabled(): Job[] {
-    const rows = this.db.prepare('SELECT * FROM jobs WHERE enabled = 1 ORDER BY created_at DESC').all() as JobRow[];
+    const rows = this.db
+      .prepare('SELECT * FROM jobs WHERE enabled = 1 ORDER BY created_at DESC')
+      .all() as JobRow[];
     return rows.map(rowToJob);
   }
 }

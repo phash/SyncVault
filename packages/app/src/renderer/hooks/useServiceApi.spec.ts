@@ -110,9 +110,6 @@ describe('useServiceApi', () => {
         filters: {},
         options: {
           conflictStrategy: ConflictStrategy.NewerWins,
-          retryCount: 3,
-          retryDelayMs: 5000,
-          versionBackup: false,
           deleteOrphans: false,
         },
       };

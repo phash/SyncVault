@@ -405,29 +405,13 @@ describe('FileFilterSchema', () => {
 describe('JobOptionsSchema', () => {
   const validOptions = {
     conflictStrategy: ConflictStrategy.NewerWins,
-    retryCount: 3,
-    retryDelayMs: 1000,
-    versionBackup: true,
     deleteOrphans: false,
   };
 
   it('accepts valid options', () => {
     const result = JobOptionsSchema.parse(validOptions);
     expect(result.conflictStrategy).toBe('newer-wins');
-    expect(result.retryCount).toBe(3);
-    expect(result.versionBackup).toBe(true);
-  });
-
-  it('accepts retryCount of 0', () => {
-    expectSuccess(JobOptionsSchema, { ...validOptions, retryCount: 0 });
-  });
-
-  it('rejects negative retryCount', () => {
-    expectFailure(JobOptionsSchema, { ...validOptions, retryCount: -1 });
-  });
-
-  it('rejects negative retryDelayMs', () => {
-    expectFailure(JobOptionsSchema, { ...validOptions, retryDelayMs: -100 });
+    expect(result.deleteOrphans).toBe(false);
   });
 
   it('rejects invalid conflictStrategy', () => {
@@ -436,6 +420,27 @@ describe('JobOptionsSchema', () => {
 
   it('rejects missing required fields', () => {
     expectFailure(JobOptionsSchema, { conflictStrategy: ConflictStrategy.NewerWins });
+  });
+
+  // The job-level retryCount / retryDelayMs / versionBackup options were
+  // never read by the engine and have been removed. Rows and requests written
+  // by older versions still carry them: they must keep validating, and the
+  // dead keys must not survive the parse.
+  it('accepts legacy options carrying the removed keys and drops them', () => {
+    const result = JobOptionsSchema.parse({
+      ...validOptions,
+      retryCount: 3,
+      retryDelayMs: 1000,
+      versionBackup: true,
+    });
+    expect(result).toEqual({
+      conflictStrategy: 'newer-wins',
+      deleteOrphans: false,
+      verifyIntegrity: false,
+    });
+    expect(result).not.toHaveProperty('retryCount');
+    expect(result).not.toHaveProperty('retryDelayMs');
+    expect(result).not.toHaveProperty('versionBackup');
   });
 });
 
@@ -453,9 +458,6 @@ describe('JobSchema', () => {
     filters: { exclude: ['*.tmp'] },
     options: {
       conflictStrategy: ConflictStrategy.NewerWins,
-      retryCount: 3,
-      retryDelayMs: 1000,
-      versionBackup: true,
       deleteOrphans: false,
     },
     enabled: true,
@@ -517,9 +519,6 @@ describe('JobSchema', () => {
       filters: {},
       options: {
         conflictStrategy: ConflictStrategy.NewerWins,
-        retryCount: 3,
-        retryDelayMs: 1000,
-        versionBackup: true,
         deleteOrphans: false,
       },
       enabled: true,

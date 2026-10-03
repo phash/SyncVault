@@ -20,10 +20,7 @@ const jobs = [
     type: 'backup',
     source: { type: 'local', path: 'C:\\Users\\Max\\Bilder' },
     destination: { type: 'local', path: 'E:\\Backup\\Fotos' },
-    triggers: [
-      { type: 'schedule', cron: '0 2 * * *' },
-      { type: 'drive-connect' },
-    ],
+    triggers: [{ type: 'schedule', cron: '0 2 * * *' }, { type: 'drive-connect' }],
     filters: {
       include: ['*.jpg', '*.png', '*.raw', '*.heic'],
       exclude: ['Thumbs.db', '.picasa*'],
@@ -31,9 +28,6 @@ const jobs = [
     },
     options: {
       conflictStrategy: 'newer-wins',
-      retryCount: 3,
-      retryDelayMs: 5000,
-      versionBackup: true,
       deleteOrphans: false,
     },
     enabled: true,
@@ -61,9 +55,6 @@ const jobs = [
     },
     options: {
       conflictStrategy: 'newer-wins',
-      retryCount: 2,
-      retryDelayMs: 3000,
-      versionBackup: false,
       deleteOrphans: true,
     },
     enabled: true,
@@ -93,9 +84,6 @@ const jobs = [
     },
     options: {
       conflictStrategy: 'source-wins',
-      retryCount: 5,
-      retryDelayMs: 10000,
-      versionBackup: false,
       deleteOrphans: false,
     },
     enabled: true,
@@ -117,9 +105,6 @@ const jobs = [
     },
     options: {
       conflictStrategy: 'source-wins',
-      retryCount: 3,
-      retryDelayMs: 5000,
-      versionBackup: true,
       deleteOrphans: true,
     },
     enabled: false,
@@ -294,13 +279,21 @@ const syncPlan = {
       type: 'copy' as const,
       sourcePath: 'fotos/urlaub/IMG_001.jpg',
       destPath: 'fotos/urlaub/IMG_001.jpg',
-      fileInfo: { relativePath: 'fotos/urlaub/IMG_001.jpg', size: 4_200_000, mtime: now - 1 * hour },
+      fileInfo: {
+        relativePath: 'fotos/urlaub/IMG_001.jpg',
+        size: 4_200_000,
+        mtime: now - 1 * hour,
+      },
     },
     {
       type: 'copy' as const,
       sourcePath: 'fotos/urlaub/IMG_002.jpg',
       destPath: 'fotos/urlaub/IMG_002.jpg',
-      fileInfo: { relativePath: 'fotos/urlaub/IMG_002.jpg', size: 3_800_000, mtime: now - 2 * hour },
+      fileInfo: {
+        relativePath: 'fotos/urlaub/IMG_002.jpg',
+        size: 3_800_000,
+        mtime: now - 2 * hour,
+      },
     },
     {
       type: 'copy' as const,
@@ -312,13 +305,21 @@ const syncPlan = {
       type: 'copy' as const,
       sourcePath: 'fotos/portrait/foto_neu.png',
       destPath: 'fotos/portrait/foto_neu.png',
-      fileInfo: { relativePath: 'fotos/portrait/foto_neu.png', size: 5_600_000, mtime: now - 30 * 60_000 },
+      fileInfo: {
+        relativePath: 'fotos/portrait/foto_neu.png',
+        size: 5_600_000,
+        mtime: now - 30 * 60_000,
+      },
     },
     {
       type: 'copy' as const,
       sourcePath: 'musik/album/track01.flac',
       destPath: 'musik/album/track01.flac',
-      fileInfo: { relativePath: 'musik/album/track01.flac', size: 42_000_000, mtime: now - 5 * hour },
+      fileInfo: {
+        relativePath: 'musik/album/track01.flac',
+        size: 42_000_000,
+        mtime: now - 5 * hour,
+      },
     },
   ],
   toDelete: [
@@ -364,10 +365,22 @@ const syncPlan = {
     {
       type: 'conflict' as const,
       sourcePath: 'fotos/portrait/profilbild.jpg',
-      fileInfo: { relativePath: 'fotos/portrait/profilbild.jpg', size: 2_100_000, mtime: now - 1 * hour },
+      fileInfo: {
+        relativePath: 'fotos/portrait/profilbild.jpg',
+        size: 2_100_000,
+        mtime: now - 1 * hour,
+      },
       conflictInfo: {
-        sourceInfo: { relativePath: 'fotos/portrait/profilbild.jpg', size: 2_100_000, mtime: now - 1 * hour },
-        destInfo: { relativePath: 'fotos/portrait/profilbild.jpg', size: 1_900_000, mtime: now - 2 * hour },
+        sourceInfo: {
+          relativePath: 'fotos/portrait/profilbild.jpg',
+          size: 2_100_000,
+          mtime: now - 1 * hour,
+        },
+        destInfo: {
+          relativePath: 'fotos/portrait/profilbild.jpg',
+          size: 1_900_000,
+          mtime: now - 2 * hour,
+        },
       },
     },
     {
@@ -375,7 +388,11 @@ const syncPlan = {
       sourcePath: 'dokumente/notizen.md',
       fileInfo: { relativePath: 'dokumente/notizen.md', size: 45_000, mtime: now - 30 * 60_000 },
       conflictInfo: {
-        sourceInfo: { relativePath: 'dokumente/notizen.md', size: 45_000, mtime: now - 30 * 60_000 },
+        sourceInfo: {
+          relativePath: 'dokumente/notizen.md',
+          size: 45_000,
+          mtime: now - 30 * 60_000,
+        },
         destInfo: { relativePath: 'dokumente/notizen.md', size: 42_000, mtime: now - 45 * 60_000 },
       },
     },
@@ -393,9 +410,7 @@ const syncPlan = {
 
 // -- Route matching -----------------------------------------------------------
 
-function matchRoute(
-  url: string,
-): { data: unknown; status: number } {
+function matchRoute(url: string): { data: unknown; status: number } {
   const path = url.replace(BASE, '');
   const cleanPath = path.split('?')[0]!;
 

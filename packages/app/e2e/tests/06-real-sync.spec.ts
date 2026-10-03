@@ -160,9 +160,6 @@ test.describe('Real sync integration — actual filesystem round-trip', () => {
               filters: {},
               options: {
                 conflictStrategy: 'newer-wins',
-                retryCount: 0,
-                retryDelayMs: 0,
-                versionBackup: false,
                 deleteOrphans: false,
               },
               enabled: true,

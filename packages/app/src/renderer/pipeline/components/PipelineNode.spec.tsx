@@ -78,6 +78,7 @@ function makeExpandedContext(
     onExpandNode: vi.fn(),
     onNodeConfigUpdate: vi.fn(),
     onNodeConfigCancel: vi.fn(),
+    hiddenConfigKeys: new Set(),
     ...overrides,
   };
 }
@@ -243,6 +244,52 @@ describe('PipelineNode', () => {
       const ctx = renderExpanded();
       fireEvent.click(screen.getByText('Übernehmen'));
       expect(ctx.onNodeConfigUpdate).not.toHaveBeenCalled();
+    });
+  });
+
+  // The editor hides the per-step retry fields while the graph would be saved
+  // through the Job API (a Job has no retry). PipelineNode must forward the
+  // editor's hidden keys to the inline config, or the dead fields reappear.
+  describe('hidden config keys from the editor context', () => {
+    beforeEach(() => {
+      vi.mocked(getNodeDefinition).mockReturnValue({
+        type: 'filter',
+        category: 'action',
+        labelKey: 'pipeline.nodes.filter',
+        descriptionKey: 'pipeline.nodes.filterDesc',
+        icon: 'filter',
+        configFields: [
+          { key: 'include', labelKey: 'pipeline.config.includePatterns', type: 'text' },
+          {
+            key: 'retry',
+            labelKey: 'pipeline.config.retry',
+            type: 'checkbox',
+            section: 'advanced',
+          },
+        ],
+        validPredecessors: [],
+        validSuccessors: [],
+      });
+    });
+
+    function renderFilter(ctxOverrides: Partial<PipelineEditorContextValue>): void {
+      render(
+        <PipelineEditorContext.Provider value={makeExpandedContext(ctxOverrides)}>
+          <PipelineNode {...makeProps({ category: 'action', nodeType: 'filter' })} />
+        </PipelineEditorContext.Provider>,
+        { wrapper: Wrapper },
+      );
+    }
+
+    it('hides the fields the context marks as hidden', () => {
+      renderFilter({ hiddenConfigKeys: new Set(['retry']) });
+      expect(document.getElementById('cfg-node-1-include')).toBeInTheDocument();
+      expect(document.getElementById('cfg-node-1-retry')).not.toBeInTheDocument();
+    });
+
+    it('shows them when nothing is hidden', () => {
+      renderFilter({ hiddenConfigKeys: new Set() });
+      expect(document.getElementById('cfg-node-1-retry')).toBeInTheDocument();
     });
   });
 });

@@ -39,9 +39,6 @@ function makeJob(watchPath: string): Job {
     filters: {},
     options: {
       conflictStrategy: ConflictStrategy.NewerWins,
-      retryCount: 0,
-      retryDelayMs: 0,
-      versionBackup: false,
       deleteOrphans: false,
     },
     enabled: true,

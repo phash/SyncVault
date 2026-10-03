@@ -29,9 +29,6 @@ function makeJob(overrides: Partial<Job> = {}): Job {
     filters: { exclude: ['node_modules'] },
     options: {
       conflictStrategy: ConflictStrategy.NewerWins,
-      retryCount: 3,
-      retryDelayMs: 1000,
-      versionBackup: true,
       deleteOrphans: false,
     },
     enabled: true,

@@ -298,6 +298,72 @@ describe('NodeConfigFields', () => {
     expect(Array.from(select.options).some((o) => o.value === '7z')).toBe(false);
   });
 
+  // ── Hidden field keys ────────────────────────────────────────────────────
+  // A graph the editor saves through the Job API has no per-step retry: the
+  // retry fields the registry attaches to every action node must not be
+  // offered there, because nothing would ever read the values.
+
+  describe('hiddenFieldKeys', () => {
+    beforeEach(() => {
+      vi.mocked(getNodeDefinition).mockReturnValue({
+        type: 'filter',
+        category: 'action',
+        labelKey: 'pipeline.nodes.filter',
+        descriptionKey: 'pipeline.nodes.filterDesc',
+        icon: 'filter',
+        configFields: [
+          { key: 'include', labelKey: 'pipeline.config.includePatterns', type: 'text' },
+          {
+            key: 'retry',
+            labelKey: 'pipeline.config.retry',
+            type: 'checkbox',
+            section: 'advanced',
+          },
+          {
+            key: 'retryCount',
+            labelKey: 'pipeline.config.retryCount',
+            type: 'number',
+            dependsOn: { key: 'retry', value: true },
+            section: 'advanced',
+          },
+        ],
+        validPredecessors: [],
+        validSuccessors: [],
+      });
+    });
+
+    function renderFilter(hiddenFieldKeys?: ReadonlySet<string>): void {
+      render(
+        <NodeConfigFields
+          nodeId="node-1"
+          nodeType="filter"
+          config={{ retry: true }}
+          onChange={vi.fn()}
+          onSave={vi.fn()}
+          onCancel={vi.fn()}
+          hiddenFieldKeys={hiddenFieldKeys}
+        />,
+        { wrapper: Wrapper },
+      );
+    }
+
+    it('renders every field when no keys are hidden', () => {
+      renderFilter();
+      expect(document.getElementById('cfg-node-1-include')).toBeInTheDocument();
+      expect(document.getElementById('cfg-node-1-retry')).toBeInTheDocument();
+      expect(document.getElementById('cfg-node-1-retryCount')).toBeInTheDocument();
+    });
+
+    it('omits the hidden fields and keeps the rest', () => {
+      renderFilter(new Set(['retry', 'retryCount']));
+      expect(document.getElementById('cfg-node-1-include')).toBeInTheDocument();
+      expect(document.getElementById('cfg-node-1-retry')).not.toBeInTheDocument();
+      expect(document.getElementById('cfg-node-1-retryCount')).not.toBeInTheDocument();
+      // The advanced section only held retry fields — it must disappear too.
+      expect(document.querySelector('.sv-node-config-panel__advanced')).not.toBeInTheDocument();
+    });
+  });
+
   it('calls onSave with config when validation passes', () => {
     const onSave = vi.fn();
     vi.mocked(getNodeDefinition).mockReturnValue({

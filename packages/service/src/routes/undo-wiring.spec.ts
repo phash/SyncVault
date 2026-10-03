@@ -48,9 +48,6 @@ describe('undo wiring (TST-4)', () => {
       filters: {},
       options: {
         conflictStrategy: 'newer-wins' as never,
-        retryCount: 0,
-        retryDelayMs: 0,
-        versionBackup: false,
         deleteOrphans: false,
       },
       enabled: true,

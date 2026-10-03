@@ -108,9 +108,6 @@ function buildFilters(f: SimpleJobForm): FileFilter {
 function buildOptions(f: SimpleJobForm): JobOptions {
   return {
     conflictStrategy: f.conflict,
-    retryCount: 3,
-    retryDelayMs: 5000,
-    versionBackup: false,
     // Deletion semantics are fully implied by the chosen mode: mirror makes the
     // destination an exact image (delete orphans); copy and two-way never delete.
     deleteOrphans: orphanDefaultForMode(f.mode),

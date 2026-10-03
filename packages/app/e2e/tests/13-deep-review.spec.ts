@@ -275,9 +275,6 @@ test.describe('Deep review exploration', () => {
             filters: {},
             options: {
               conflictStrategy: 'newer-wins',
-              retryCount: 0,
-              retryDelayMs: 0,
-              versionBackup: false,
               deleteOrphans: false,
             },
             enabled: true,

@@ -13,6 +13,7 @@ import {
   compileWorkflow,
   decompileWorkflow,
   requiresWorkflowApi,
+  hiddenConfigKeysForGraph,
 } from './compiler.js';
 import type { PipelineNodeData, PipelineMetadata } from './types.js';
 
@@ -138,9 +139,27 @@ describe('compilePipeline', () => {
   });
 
   // B4 (audit v0.4.2): the `version-backup` action node was removed —
-  // the corresponding executor branch was a pass-through stub. The
-  // Job-level `options.versionBackup` flag is still honoured directly
-  // by the sync engine (no longer via a pipeline node).
+  // the corresponding executor branch was a pass-through stub.
+
+  // Owner decision: the job-level retryCount / retryDelayMs / versionBackup
+  // options were never read by the engine and are gone. The compiled Job must
+  // not carry them — even when a node in the graph has per-step retry config,
+  // which only a Workflow can honour.
+  it('emits no job-level retry or versionBackup options', () => {
+    const nodes = [
+      makeNode('s1', 'source', 'local-source', { path: 'C:\\Source' }),
+      makeNode('f1', 'action', 'filter', { include: '*.txt', retry: true, retryCount: 5 }),
+      makeNode('d1', 'destination', 'local-dest', { path: 'D:\\Backup' }),
+    ];
+    const edges = [makeEdge('s1', 'f1'), makeEdge('f1', 'd1')];
+
+    const result = compilePipeline(nodes, edges, baseMeta);
+
+    expect(result.options).toEqual({
+      conflictStrategy: ConflictStrategy.NewerWins,
+      deleteOrphans: false,
+    });
+  });
 
   it('defaults to manual trigger when no triggers provided', () => {
     const nodes = [
@@ -204,9 +223,6 @@ describe('decompilePipeline', () => {
     filters: {},
     options: {
       conflictStrategy: ConflictStrategy.NewerWins,
-      retryCount: 3,
-      retryDelayMs: 5000,
-      versionBackup: false,
       deleteOrphans: false,
     },
     enabled: true,
@@ -258,17 +274,24 @@ describe('decompilePipeline', () => {
   });
 
   // B4 (audit v0.4.2): decompile no longer emits a version-backup pipeline
-  // node — the option is stored on the Job directly and the executor does
-  // not need a graph node for it.
-  it('does NOT emit a version-backup node even when option is enabled', () => {
-    const jobWithVersions: Job = {
+  // node. The job-level versionBackup / retryCount / retryDelayMs options
+  // themselves are gone too (never read by the engine): a job stored by an
+  // older version still carries them, and decompiling it must neither emit a
+  // version-backup node nor copy the dead retry values onto the copy node.
+  it('ignores the removed legacy job options of an old stored job', () => {
+    // Test-only cast: a row persisted before the options were removed from
+    // the core type — exactly the legacy input this guards.
+    const legacyJob = {
       ...baseJob,
-      options: { ...baseJob.options, versionBackup: true },
-    };
+      options: { ...baseJob.options, versionBackup: true, retryCount: 3, retryDelayMs: 5000 },
+    } as unknown as Job;
 
-    const { nodes } = decompilePipeline(jobWithVersions);
+    const { nodes } = decompilePipeline(legacyJob);
 
     expect(nodes.find((n) => n.data.nodeType === 'version-backup')).toBeUndefined();
+    const copyNode = nodes.find((n) => n.data.nodeType === 'copy-action');
+    expect(copyNode?.data.config).not.toHaveProperty('retryCount');
+    expect(copyNode?.data.config).not.toHaveProperty('retryDelayMs');
   });
 
   it('shows a legacy drive-connect trigger as manual (no longer offered)', () => {
@@ -328,13 +351,6 @@ describe('roundtrip', () => {
       filters: { include: ['*.txt'] },
       options: {
         conflictStrategy: ConflictStrategy.NewerWins,
-        retryCount: 3,
-        retryDelayMs: 5000,
-        // B4 (audit v0.4.2): versionBackup is no longer roundtrip-preserved
-        // by the pipeline editor — it is a JobOption that does not have a
-        // visual node. Existing jobs keep the flag; a pipeline-edit roundtrip
-        // resets it to false. Set it on the JobOptions form directly.
-        versionBackup: false,
         deleteOrphans: false,
       },
       enabled: true,
@@ -349,7 +365,7 @@ describe('roundtrip', () => {
     expect(payload.source).toEqual(job.source);
     expect(payload.destination).toEqual(job.destination);
     expect(payload.filters.include).toEqual(job.filters.include);
-    expect(payload.options.versionBackup).toBe(false);
+    expect(payload.options).toEqual(job.options);
   });
 });
 
@@ -651,5 +667,32 @@ describe('advanced editor routing for the Sicherung node types', () => {
     expect(payload.steps[1]?.config['keepCount']).toBe(3);
     // …and the retry intent survives where it belongs: on the step.
     expect(payload.steps[0]?.retryCount).toBe(3);
+  });
+});
+
+// ── Per-step retry fields in a graph saved as a Job ────────────────────────
+
+describe('hiddenConfigKeysForGraph', () => {
+  // A Job has no retry (the job-level retry options were dead and removed), so
+  // the editor must not offer the per-step retry fields while the graph would
+  // be saved through the Job API. On the Workflow path they are real.
+  const jobGraph = (): Node<PipelineNodeData>[] => [
+    makeNode('s1', 'source', 'local-source', { path: 'C:\\Source' }),
+    makeNode('f1', 'action', 'filter', { include: '*.txt' }),
+    makeNode('d1', 'destination', 'local-dest', { path: 'D:\\Backup' }),
+  ];
+
+  it('hides the retry fields for a graph routed to the Job API', () => {
+    const hidden = hiddenConfigKeysForGraph(jobGraph(), { isWorkflowEdit: false });
+    expect([...hidden].sort()).toEqual(['retry', 'retryCount', 'retryDelayMs']);
+  });
+
+  it('hides nothing when the graph needs the Workflow API', () => {
+    const nodes = [...jobGraph(), makeNode('d2', 'destination', 'local-dest', { path: 'E:\\X' })];
+    expect(hiddenConfigKeysForGraph(nodes, { isWorkflowEdit: false }).size).toBe(0);
+  });
+
+  it('hides nothing while editing an existing workflow, even a simple one', () => {
+    expect(hiddenConfigKeysForGraph(jobGraph(), { isWorkflowEdit: true }).size).toBe(0);
   });
 });

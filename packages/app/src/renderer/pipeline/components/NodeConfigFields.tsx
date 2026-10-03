@@ -148,6 +148,12 @@ export interface NodeConfigFieldsProps {
   hideButtons?: boolean;
   /** When true, use the compact CSS class variant. */
   compact?: boolean;
+  /**
+   * Field keys not to offer for this graph, e.g. the per-step retry fields
+   * while the editor would save the graph through the Job API, which has no
+   * retry and would silently drop the values.
+   */
+  hiddenFieldKeys?: ReadonlySet<string>;
 }
 
 // ---------------------------------------------------------------------------
@@ -163,10 +169,14 @@ export function NodeConfigFields({
   onCancel,
   hideButtons,
   compact,
+  hiddenFieldKeys,
 }: NodeConfigFieldsProps): React.JSX.Element {
   const { t } = useTranslation();
   const definition = getNodeDefinition(nodeType);
-  const fields = useMemo<ConfigField[]>(() => definition?.configFields ?? [], [definition]);
+  const fields = useMemo<ConfigField[]>(
+    () => (definition?.configFields ?? []).filter((f) => !hiddenFieldKeys?.has(f.key)),
+    [definition, hiddenFieldKeys],
+  );
 
   /** Set of field keys that failed validation on last save attempt. */
   const [validationErrors, setValidationErrors] = useState<Set<string>>(new Set());

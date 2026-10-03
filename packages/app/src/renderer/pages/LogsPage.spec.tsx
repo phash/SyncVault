@@ -40,9 +40,6 @@ const sampleJobs = [
     filters: {},
     options: {
       conflictStrategy: 'newer-wins',
-      retryCount: 3,
-      retryDelayMs: 5000,
-      versionBackup: false,
       deleteOrphans: false,
     },
     enabled: true,

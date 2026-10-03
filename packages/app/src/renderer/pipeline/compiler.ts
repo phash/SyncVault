@@ -288,11 +288,6 @@ export function compilePipeline(
   let destination: Location = { type: 'local', path: '' };
   const filters: FileFilter = {};
   const jobType: JobType = JobType.Backup;
-  // B4 (audit v0.4.2): versionBackup is a JobOption-level flag; the pipeline
-  // editor no longer has a dedicated node that toggles it. Existing jobs that
-  // have versionBackup=true in the DB still work — the sync engine reads it
-  // directly from JobOptions.
-  const versionBackup = false;
 
   for (const node of ordered) {
     const { category, nodeType, config } = node.data;
@@ -340,8 +335,7 @@ export function compilePipeline(
         }
       }
       // B4 (audit v0.4.2): `version-backup`, `encrypt` branches removed —
-      // those node types no longer exist in the registry; the Job-level
-      // versionBackup JobOption covers the real use case.
+      // those node types no longer exist in the registry.
     }
   }
 
@@ -375,9 +369,6 @@ export function compilePipeline(
 
   const options: JobOptions = {
     conflictStrategy,
-    retryCount: 3,
-    retryDelayMs: 5000,
-    versionBackup,
     deleteOrphans: false,
   };
 
@@ -456,8 +447,6 @@ export function decompilePipeline(job: Job): {
         icon: actionDef?.icon ?? 'copy',
         config: {
           conflictStrategy: job.options.conflictStrategy,
-          retryCount: job.options.retryCount,
-          retryDelayMs: job.options.retryDelayMs,
           deleteOrphans: job.options.deleteOrphans,
         },
         isConfigured: true,
@@ -511,10 +500,6 @@ export function decompilePipeline(job: Job): {
     });
     lastId = filterId;
   }
-
-  // B4 (audit v0.4.2): the version-backup pipeline node used to be emitted
-  // when `job.options.versionBackup === true`. That node type has been
-  // removed — the JobOption is still honoured by the sync engine directly.
 
   // Create destination node
   const destNodeType = `${job.destination.type}-dest`;
@@ -759,6 +744,25 @@ const EDITOR_ONLY_CONFIG_KEYS: ReadonlySet<string> = new Set([
   'retryCount',
   'retryDelayMs',
 ]);
+
+const NO_HIDDEN_CONFIG_KEYS: ReadonlySet<string> = new Set();
+
+/**
+ * Config field keys the editor must not offer for this graph.
+ *
+ * The retry fields are per-STEP settings that only a Workflow carries. A graph
+ * the editor saves through the Job API has nowhere to put them — the job-level
+ * retry options were never read by the engine and have been removed — so
+ * offering them there would let the user configure a retry that silently never
+ * happens. Mirrors the routing in `PipelineEditorPage.handleSave`.
+ */
+export function hiddenConfigKeysForGraph(
+  nodes: Node<PipelineNodeData>[],
+  { isWorkflowEdit }: { isWorkflowEdit: boolean },
+): ReadonlySet<string> {
+  if (isWorkflowEdit || requiresWorkflowApi(nodes)) return NO_HIDDEN_CONFIG_KEYS;
+  return EDITOR_ONLY_CONFIG_KEYS;
+}
 
 /** A node's config minus the keys that belong on the step, not in it. */
 function toStepConfig(config: Record<string, unknown>): Record<string, unknown> {

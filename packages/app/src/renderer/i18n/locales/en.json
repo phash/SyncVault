@@ -608,8 +608,6 @@
       "filterDesc": "Filter files by pattern, size, or attributes.",
       "encrypt": "Encrypt",
       "encryptDesc": "Encrypt files with AES-256-GCM.",
-      "versionBackup": "Version Backup",
-      "versionBackupDesc": "Keep previous versions of changed files.",
       "localDest": "Local Folder",
       "localDestDesc": "Write files to a local directory.",
       "ftpDest": "FTP Server",

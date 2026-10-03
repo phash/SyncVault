@@ -58,6 +58,36 @@ describe('Job Routes', () => {
   // ── POST /api/jobs ──────────────────────────────────────────────────
 
   describe('POST /api/jobs', () => {
+    // Older UIs, the CLI and scripts still send the removed job-level
+    // retryCount / retryDelayMs / versionBackup options. Such a request must
+    // not 400, and the dead keys must not be stored or echoed back.
+    it('accepts a request carrying the removed legacy options and drops them', async () => {
+      const legacyOptions = {
+        conflictStrategy: 'newer-wins',
+        retryCount: 3,
+        retryDelayMs: 5000,
+        versionBackup: true,
+        deleteOrphans: false,
+      };
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        payload: makeJobPayload({ options: legacyOptions }),
+      });
+
+      expect(res.statusCode).toBe(201);
+      const body = res.json<{ data: { id: string; options: Record<string, unknown> } }>();
+      expect(body.data.options).not.toHaveProperty('retryCount');
+      expect(body.data.options).not.toHaveProperty('retryDelayMs');
+      expect(body.data.options).not.toHaveProperty('versionBackup');
+      const stored = app.repos.jobs.findById(body.data.id);
+      expect(stored?.options).toEqual({
+        conflictStrategy: 'newer-wins',
+        deleteOrphans: false,
+        verifyIntegrity: false,
+      });
+    });
+
     it('should create a job and return 201', async () => {
       const payload = makeJobPayload();
       const res = await app.inject({
@@ -362,9 +392,6 @@ describe('Job Routes', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins' as never,
-          retryCount: 3,
-          retryDelayMs: 1000,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -452,9 +479,6 @@ describe('Job Routes', () => {
           filters: {},
           options: {
             conflictStrategy: 'newer-wins',
-            retryCount: 3,
-            retryDelayMs: 1000,
-            versionBackup: false,
             deleteOrphans: false,
           },
           enabled: true,
@@ -488,9 +512,6 @@ describe('Job Routes', () => {
           filters: {},
           options: {
             conflictStrategy: 'newer-wins',
-            retryCount: 3,
-            retryDelayMs: 1000,
-            versionBackup: false,
             deleteOrphans: false,
           },
           enabled: true,

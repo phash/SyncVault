@@ -33,6 +33,11 @@ export interface PipelineEditorContextValue {
   onNodeConfigUpdate: (nodeId: string, config: Record<string, unknown>) => void;
   /** Cancel inline config editing for a node. */
   onNodeConfigCancel: (nodeId: string) => void;
+  /**
+   * Config field keys the inline editor must not offer for the current graph
+   * (the per-step retry fields while the graph would be saved as a Job).
+   */
+  hiddenConfigKeys: ReadonlySet<string>;
 }
 
 export const PipelineEditorContext = createContext<PipelineEditorContextValue>({
@@ -42,6 +47,7 @@ export const PipelineEditorContext = createContext<PipelineEditorContextValue>({
   onExpandNode: () => undefined,
   onNodeConfigUpdate: () => undefined,
   onNodeConfigCancel: () => undefined,
+  hiddenConfigKeys: new Set(),
 });
 
 /** SVG icons for pipeline nodes. */
@@ -275,11 +281,13 @@ function InlineNodeConfig({
   nodeData,
   onUpdate,
   onCancel,
+  hiddenFieldKeys,
 }: {
   nodeId: string;
   nodeData: PipelineNodeData;
   onUpdate: (nodeId: string, config: Record<string, unknown>) => void;
   onCancel: (nodeId: string) => void;
+  hiddenFieldKeys: ReadonlySet<string>;
 }): React.JSX.Element {
   const [localConfig, setLocalConfig] = useState<Record<string, unknown>>({
     ...(nodeData.config ?? {}),
@@ -310,6 +318,7 @@ function InlineNodeConfig({
         onChange={handleChange}
         onSave={handleSave}
         onCancel={handleCancel}
+        hiddenFieldKeys={hiddenFieldKeys}
       />
     </div>
   );
@@ -323,6 +332,7 @@ function PipelineNodeComponent({ id, data, selected }: NodeProps): React.JSX.Ele
     expandedNodeId,
     onNodeConfigUpdate,
     onNodeConfigCancel,
+    hiddenConfigKeys,
   } = useContext(PipelineEditorContext);
   const nodeRef = useRef<HTMLDivElement>(null);
   const nodeData = data as unknown as PipelineNodeData;
@@ -430,6 +440,7 @@ function PipelineNodeComponent({ id, data, selected }: NodeProps): React.JSX.Ele
           nodeData={nodeData}
           onUpdate={onNodeConfigUpdate}
           onCancel={onNodeConfigCancel}
+          hiddenFieldKeys={hiddenConfigKeys}
         />
       )}
 

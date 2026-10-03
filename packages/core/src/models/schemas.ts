@@ -122,11 +122,14 @@ export const FileFilterSchema = z.object({
 
 // ── Job Options Schema ─────────────────────────────────────────────────────
 
+// Not `.strict()` on purpose: job rows and API requests written by versions
+// before the dead job-level `retryCount` / `retryDelayMs` / `versionBackup`
+// options were removed still carry those keys. A plain `z.object` strips
+// unknown keys, so such payloads keep validating and the dead keys are
+// dropped instead of 400ing. (Per-step retry on workflow steps is unrelated
+// and lives in workflow-schemas.ts.)
 export const JobOptionsSchema = z.object({
   conflictStrategy: ConflictStrategySchema,
-  retryCount: z.number().int().nonnegative(),
-  retryDelayMs: z.number().int().nonnegative(),
-  versionBackup: z.boolean(),
   deleteOrphans: z.boolean(),
   // FIND-2: optional with a default so job rows persisted before this field
   // existed still validate (parse to `false`), while new jobs can opt in.

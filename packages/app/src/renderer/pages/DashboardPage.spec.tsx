@@ -72,9 +72,6 @@ describe('DashboardPage', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins',
-          retryCount: 3,
-          retryDelayMs: 5000,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -197,9 +194,6 @@ describe('DashboardPage', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins',
-          retryCount: 3,
-          retryDelayMs: 5000,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -261,9 +255,6 @@ describe('DashboardPage', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins',
-          retryCount: 3,
-          retryDelayMs: 5000,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -305,9 +296,6 @@ describe('DashboardPage', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins',
-          retryCount: 3,
-          retryDelayMs: 5000,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -349,9 +337,6 @@ describe('DashboardPage', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins',
-          retryCount: 3,
-          retryDelayMs: 5000,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: false,
@@ -392,9 +377,6 @@ describe('DashboardPage', () => {
       filters: {},
       options: {
         conflictStrategy: 'newer-wins',
-        retryCount: 3,
-        retryDelayMs: 5000,
-        versionBackup: false,
         deleteOrphans: false,
       },
       enabled: true,
@@ -454,9 +436,6 @@ describe('DashboardPage — a failed quick run is announced', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins',
-          retryCount: 3,
-          retryDelayMs: 5000,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,

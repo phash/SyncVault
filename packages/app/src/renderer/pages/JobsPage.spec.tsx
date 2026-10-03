@@ -47,9 +47,6 @@ const sampleJobs = [
     filters: {},
     options: {
       conflictStrategy: 'newer-wins',
-      retryCount: 3,
-      retryDelayMs: 5000,
-      versionBackup: false,
       deleteOrphans: false,
     },
     enabled: true,
@@ -67,9 +64,6 @@ const sampleJobs = [
     filters: { include: ['*.jpg', '*.png'] },
     options: {
       conflictStrategy: 'source-wins',
-      retryCount: 1,
-      retryDelayMs: 3000,
-      versionBackup: true,
       deleteOrphans: false,
     },
     enabled: false,

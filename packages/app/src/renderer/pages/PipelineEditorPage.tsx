@@ -42,6 +42,7 @@ import {
   decompilePipeline,
   decompileWorkflow,
   requiresWorkflowApi,
+  hiddenConfigKeysForGraph,
   validatePipeline,
 } from '../pipeline/compiler.js';
 import { getNodeDefinition } from '../pipeline/node-registry.js';
@@ -716,6 +717,18 @@ function PipelineEditorInner(): React.JSX.Element {
       .map((d) => d.nodeType);
   }, [nodes]);
 
+  // Per-step retry fields are only offered when the graph saves as a Workflow.
+  const hiddenConfigKeys = useMemo(
+    () =>
+      hiddenConfigKeysForGraph(
+        // Same narrowing as handleSave: every non-placeholder node carries
+        // PipelineNodeData.
+        nodes.filter((n) => n.type !== 'addNode') as Node<PipelineNodeData>[],
+        { isWorkflowEdit },
+      ),
+    [nodes, isWorkflowEdit],
+  );
+
   // Context value for child node components
   const editorContextValue = useMemo(
     () => ({
@@ -725,6 +738,7 @@ function PipelineEditorInner(): React.JSX.Element {
       onExpandNode: setExpandedNodeId,
       onNodeConfigUpdate: handleNodeConfigUpdate,
       onNodeConfigCancel: handleNodeConfigCancel,
+      hiddenConfigKeys,
     }),
     [
       handleDeleteNodeRequest,
@@ -732,6 +746,7 @@ function PipelineEditorInner(): React.JSX.Element {
       expandedNodeId,
       handleNodeConfigUpdate,
       handleNodeConfigCancel,
+      hiddenConfigKeys,
     ],
   );
 

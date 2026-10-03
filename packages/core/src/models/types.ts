@@ -143,9 +143,6 @@ export interface FileFilter {
 
 export interface JobOptions {
   conflictStrategy: ConflictStrategy;
-  retryCount: number;
-  retryDelayMs: number;
-  versionBackup: boolean;
   deleteOrphans: boolean;
   /**
    * FIND-2: when true, the scanner hashes every file so the diff uses content

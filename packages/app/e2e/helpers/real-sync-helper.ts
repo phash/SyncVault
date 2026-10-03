@@ -224,9 +224,6 @@ export interface CreateJobOptions {
   name?: string;
   type?: JobType;
   conflictStrategy?: ConflictStrategy;
-  retryCount?: number;
-  retryDelayMs?: number;
-  versionBackup?: boolean;
   deleteOrphans?: boolean;
   /**
    * Optional file filter. Each field maps to `FileFilterSchema`; undefined
@@ -274,9 +271,6 @@ export async function createJobViaApi(
     filters: opts.filters ?? {},
     options: {
       conflictStrategy: opts.conflictStrategy ?? 'newer-wins',
-      retryCount: opts.retryCount ?? 0,
-      retryDelayMs: opts.retryDelayMs ?? 0,
-      versionBackup: opts.versionBackup ?? false,
       deleteOrphans: opts.deleteOrphans ?? false,
     },
     enabled: true,

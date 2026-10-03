@@ -17,9 +17,6 @@ function makeJobInput(): Omit<Job, 'id' | 'createdAt' | 'updatedAt'> {
     filters: { include: ['*'], exclude: [] },
     options: {
       conflictStrategy: ConflictStrategy.NewerWins,
-      retryCount: 3,
-      retryDelayMs: 1000,
-      versionBackup: false,
       deleteOrphans: false,
     },
     enabled: true,

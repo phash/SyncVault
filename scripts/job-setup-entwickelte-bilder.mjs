@@ -91,9 +91,6 @@ async function main() {
     filters: {},
     options: {
       conflictStrategy: 'newer-wins',
-      retryCount: 2,
-      retryDelayMs: 5000,
-      versionBackup: false,
       deleteOrphans: false,
     },
     enabled: true,

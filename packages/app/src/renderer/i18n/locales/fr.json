@@ -608,8 +608,6 @@
       "filterDesc": "Filtrer les fichiers par motif, taille ou attributs.",
       "encrypt": "Chiffrer",
       "encryptDesc": "Chiffrer les fichiers avec AES-256-GCM.",
-      "versionBackup": "Sauvegarde versionnée",
-      "versionBackupDesc": "Conserver les versions précédentes des fichiers modifiés.",
       "localDest": "Dossier local",
       "localDestDesc": "Écrire des fichiers dans un répertoire local.",
       "ftpDest": "Serveur FTP",

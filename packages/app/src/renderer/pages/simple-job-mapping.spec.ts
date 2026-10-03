@@ -212,9 +212,6 @@ describe('jobToSimpleForm', () => {
       filters: {},
       options: {
         conflictStrategy: ConflictStrategy.NewerWins,
-        retryCount: 3,
-        retryDelayMs: 5000,
-        versionBackup: false,
         deleteOrphans: false,
       },
       enabled: true,
@@ -240,9 +237,6 @@ describe('jobToSimpleForm', () => {
       filters: {},
       options: {
         conflictStrategy: ConflictStrategy.NewerWins,
-        retryCount: 3,
-        retryDelayMs: 5000,
-        versionBackup: false,
         deleteOrphans: true,
       },
       enabled: true,

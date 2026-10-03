@@ -66,9 +66,6 @@ function makeJob(overrides: Partial<Job> = {}): Job {
     filters: {},
     options: {
       conflictStrategy: ConflictStrategy.NewerWins,
-      retryCount: 3,
-      retryDelayMs: 1000,
-      versionBackup: false,
       deleteOrphans: false,
     },
     enabled: true,

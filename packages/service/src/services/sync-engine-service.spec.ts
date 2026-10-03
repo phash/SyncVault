@@ -72,9 +72,6 @@ describe('SyncEngineService', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins' as never,
-          retryCount: 0,
-          retryDelayMs: 0,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -101,9 +98,6 @@ describe('SyncEngineService', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins' as never,
-          retryCount: 0,
-          retryDelayMs: 0,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -131,9 +125,6 @@ describe('SyncEngineService', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins' as never,
-          retryCount: 0,
-          retryDelayMs: 0,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -160,9 +151,6 @@ describe('SyncEngineService', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins' as never,
-          retryCount: 0,
-          retryDelayMs: 0,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -186,9 +174,6 @@ describe('SyncEngineService', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins' as never,
-          retryCount: 0,
-          retryDelayMs: 0,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -232,9 +217,6 @@ describe('SyncEngineService', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins' as never,
-          retryCount: 0,
-          retryDelayMs: 0,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -265,9 +247,6 @@ describe('SyncEngineService', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins' as never,
-          retryCount: 0,
-          retryDelayMs: 0,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -305,9 +284,6 @@ describe('SyncEngineService', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins' as never,
-          retryCount: 0,
-          retryDelayMs: 0,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -349,9 +325,6 @@ describe('SyncEngineService', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins' as never,
-          retryCount: 0,
-          retryDelayMs: 0,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -386,9 +359,6 @@ describe('SyncEngineService', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins' as never,
-          retryCount: 0,
-          retryDelayMs: 0,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -434,9 +404,6 @@ describe('SyncEngineService', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins' as never,
-          retryCount: 0,
-          retryDelayMs: 0,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -487,9 +454,6 @@ describe('SyncEngineService', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins' as never,
-          retryCount: 0,
-          retryDelayMs: 0,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -722,9 +686,6 @@ describe('SyncEngineService', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins' as never,
-          retryCount: 0,
-          retryDelayMs: 0,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -781,9 +742,6 @@ describe('SyncEngineService', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins' as never,
-          retryCount: 0,
-          retryDelayMs: 0,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -833,9 +791,6 @@ describe('SyncEngineService', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins' as never,
-          retryCount: 0,
-          retryDelayMs: 0,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -943,9 +898,6 @@ describe('SyncEngineService', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins' as never,
-          retryCount: 0,
-          retryDelayMs: 0,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -980,9 +932,6 @@ describe('SyncEngineService', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins' as never,
-          retryCount: 0,
-          retryDelayMs: 0,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: false,
@@ -1008,9 +957,6 @@ describe('SyncEngineService', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins' as never,
-          retryCount: 0,
-          retryDelayMs: 0,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -1135,9 +1081,6 @@ describe('SyncEngineService', () => {
       filters: {},
       options: {
         conflictStrategy: 'newer-wins' as never,
-        retryCount: 0,
-        retryDelayMs: 0,
-        versionBackup: false,
         deleteOrphans: overrides.deleteOrphans ?? false,
       },
       enabled: true,
@@ -1354,9 +1297,6 @@ describe('SyncEngineService', () => {
         filters: {},
         options: {
           conflictStrategy: 'manual' as never,
-          retryCount: 0,
-          retryDelayMs: 0,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
