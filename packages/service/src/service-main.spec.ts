@@ -19,7 +19,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  assertDataDirIsNotALink,
   assertTrustedDataDir,
+  DataDirIsLinkError,
   isAddressInUse,
   ownerSidCommand,
   parseOwnerSid,
@@ -472,5 +474,45 @@ describe('parseOwnerSid (an unreadable owner must never read as trusted)', () =>
   it('rejects a SID with a PowerShell warning banner glued to it', () => {
     // -NoProfile makes this unlikely, not impossible. Two lines is not a SID.
     expect(parseOwnerSid('WARNING: something\nS-1-5-32-544')).toBeNull();
+  });
+});
+
+// The icacls walks carry `/L` so they never follow a link OUT of the data
+// directory. The flip side: if the data directory ITSELF is a junction, `/L`
+// would set the DACL on the junction object and leave the real target as
+// writable as it was. A junction raced in between the trust check and
+// `mkdirSync` (which accepts an existing link) must therefore stop the start.
+describe('assertDataDirIsNotALink', () => {
+  let tmp: string;
+  beforeEach(() => {
+    // realpath: a symlinked $TMPDIR would otherwise look like a linked parent.
+    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sv-link-')));
+  });
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('accepts a real directory', () => {
+    const dir = path.join(tmp, 'data');
+    fs.mkdirSync(dir);
+    expect(() => assertDataDirIsNotALink(dir)).not.toThrow();
+  });
+
+  it('refuses a data directory that is a symlink (junctions report the same)', () => {
+    const target = path.join(tmp, 'elsewhere');
+    fs.mkdirSync(target);
+    const dir = path.join(tmp, 'data');
+    fs.symlinkSync(target, dir, 'junction');
+    expect(() => assertDataDirIsNotALink(dir)).toThrow(DataDirIsLinkError);
+  });
+
+  it('refuses a data directory reached through a linked parent', () => {
+    const realParent = path.join(tmp, 'real');
+    fs.mkdirSync(path.join(realParent, 'data'), { recursive: true });
+    const linkedParent = path.join(tmp, 'linked');
+    fs.symlinkSync(realParent, linkedParent, 'junction');
+    expect(() => assertDataDirIsNotALink(path.join(linkedParent, 'data'))).toThrow(
+      DataDirIsLinkError,
+    );
   });
 });

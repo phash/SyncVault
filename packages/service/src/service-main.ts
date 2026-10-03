@@ -24,7 +24,7 @@
 
 import path from 'node:path';
 import os from 'node:os';
-import { chmodSync, existsSync, mkdirSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { findBundledSevenZip, findSevenZip, SyncVaultError } from '@syncvault/core';
 import { createServer } from './server.js';
@@ -94,6 +94,47 @@ export class UntrustedDataDirError extends SyncVaultError {
       { dir, owner },
     );
     this.name = 'UntrustedDataDirError';
+  }
+}
+
+/**
+ * Thrown when the data directory is, or is reached through, a symlink or
+ * junction. Code: `DATA_DIR_IS_LINK`. ASCII only, like the error above.
+ */
+export class DataDirIsLinkError extends SyncVaultError {
+  constructor(dir: string, realPath: string) {
+    super(
+      `Refusing to start: the data directory "${dir}" is a symbolic link or junction ` +
+        `(it resolves to "${realPath}"). The service restricts the permissions of its data ` +
+        'directory without following links, so through a link it would protect the link and ' +
+        'leave the real directory as writable as it was. Replace the link with a real ' +
+        'directory, or point SYNCVAULT_DATA_DIR at the real location.',
+      'DATA_DIR_IS_LINK',
+      { dir, realPath },
+    );
+    this.name = 'DataDirIsLinkError';
+  }
+}
+
+/**
+ * Refuse a data directory that is a link, or sits below one.
+ *
+ * `windowsHardeningCommands` passes `/L` so its recursive walks never follow a
+ * junction OUT of the directory. Applied to the directory itself, `/L` would
+ * set the DACL on the junction object and leave the target untouched — so the
+ * directory must be a real one. Checked AFTER `mkdirSync`, because
+ * `mkdirSync(..., { recursive: true })` happily accepts an existing link, and a
+ * junction can be raced in between the trust check and the mkdir.
+ */
+export function assertDataDirIsNotALink(dir: string): void {
+  const resolved = path.resolve(dir);
+  const real = realpathSync.native(resolved);
+  const same =
+    process.platform === 'win32'
+      ? real.toLowerCase() === resolved.toLowerCase()
+      : real === resolved;
+  if (lstatSync(resolved).isSymbolicLink() || !same) {
+    throw new DataDirIsLinkError(dir, real);
   }
 }
 
@@ -443,6 +484,11 @@ export async function main(): Promise<void> {
 
   // Ensure the data dir exists before Fastify tries to open the DB.
   mkdirSync(dataDir, { recursive: true });
+  // Before anything is created INSIDE it: a linked data dir would make the
+  // `/L` hardening below protect the link instead of the directory. Windows
+  // only — POSIX hardening is a chmod that follows links anyway, and a
+  // symlinked home (Fedora Atomic: /home -> /var/home) is normal there.
+  if (process.platform === 'win32') assertDataDirIsNotALink(dataDir);
   mkdirSync(logDir, { recursive: true });
   mkdirSync(undoDir, { recursive: true });
 
