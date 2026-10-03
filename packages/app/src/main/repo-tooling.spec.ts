@@ -604,6 +604,18 @@ describe('build/installer.nsh service-mode update', () => {
     );
   });
 
+  it('snapshots the database to the Desktop on a real uninstall only', () => {
+    // An update leaves every data dir alone; a backup folder per update (and
+    // per silent auto-update) only litters the Desktop.
+    const body = macroBody('customUnInstall');
+    const guard = body.indexOf('${IfNot} ${isUpdated}', body.indexOf('sc.exe" delete'));
+    expect(guard, 'no isUpdated guard around the Desktop backup').toBeGreaterThan(-1);
+    expect(body.indexOf('$DESKTOP\\SyncVault-Backup')).toBeGreaterThan(guard);
+    // No empty folder when there is nothing to back up.
+    const firstCreate = body.indexOf('CreateDirectory "$R0"');
+    expect(firstCreate).toBeGreaterThan(body.indexOf('${If} ${FileExists} "$APPDATA'));
+  });
+
   it('says so out loud when the service does not come back', () => {
     // A backup service that silently stays down after an update is exactly
     // the silent misbehaviour CLAUDE.md forbids.

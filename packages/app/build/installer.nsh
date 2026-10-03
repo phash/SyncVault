@@ -1,9 +1,10 @@
 ; ---------------------------------------------------------------------------
 ; SyncVault — NSIS installer customizations
 ; ---------------------------------------------------------------------------
-; - customUnInstall: ALWAYS snapshot the config DB to the Desktop before
-;   removal (additive + safe; restorable via "syncvault restore <folder>" or
-;   the in-app Restore, both of which accept a bare syncvault.db).
+; - customUnInstall: on a REAL uninstall (not an update) snapshot the config
+;   DB to the Desktop before removal (additive + safe; restorable via
+;   "syncvault restore <folder>" or the in-app Restore, both of which accept a
+;   bare syncvault.db). No folder is created when there is no DB.
 ; - customUnInstallSection: an OPT-IN component checkbox to also delete the
 ;   per-user + per-machine data dirs. Runs AFTER customUnInstall, so the
 ;   safety backup already exists.
@@ -112,33 +113,38 @@ Var pid
     Pop $0
   ${EndIf}
 
-  ; Per-user locations ($APPDATA, $DESKTOP) resolve against the current user.
-  SetShellVarContext current
+  ; An update keeps every data dir untouched, so the Desktop backup is for a
+  ; REAL uninstall only. Before 0.10.1 every update — including silent
+  ; auto-updates — dropped another SyncVault-Backup-* folder on the Desktop.
+  ${IfNot} ${isUpdated}
+    ; Per-user locations ($APPDATA, $DESKTOP) resolve against the current user.
+    SetShellVarContext current
 
-  ; Service-mode data dir — no NSIS constant for ProgramData; read the env var.
-  ReadEnvStr $R8 "ProgramData"
-  ${If} $R8 == ""
-    StrCpy $R8 "C:\ProgramData"
-  ${EndIf}
+    ; Service-mode data dir — no NSIS constant for ProgramData; read the env var.
+    ReadEnvStr $R8 "ProgramData"
+    ${If} $R8 == ""
+      StrCpy $R8 "C:\ProgramData"
+    ${EndIf}
 
-  ; Timestamped Desktop backup folder: SyncVault-Backup-YYYY-MM-DD_HH-MM
-  ${GetTime} "" "L" $R1 $R2 $R3 $R4 $R5 $R6 $R7
-  StrCpy $R0 "$DESKTOP\SyncVault-Backup-$R3-$R2-$R1_$R5-$R6"
-  CreateDirectory "$R0"
+    ; Timestamped Desktop backup folder: SyncVault-Backup-YYYY-MM-DD_HH-MM
+    ${GetTime} "" "L" $R1 $R2 $R3 $R4 $R5 $R6 $R7
+    StrCpy $R0 "$DESKTOP\SyncVault-Backup-$R3-$R2-$R1_$R5-$R6"
 
-  ; Per-user embedded DB (default install).
-  ${If} ${FileExists} "$APPDATA\SyncVault\syncvault.db"
-    CopyFiles /SILENT "$APPDATA\SyncVault\syncvault.db" "$R0"
-    CopyFiles /SILENT "$APPDATA\SyncVault\syncvault.db-wal" "$R0"
-    CopyFiles /SILENT "$APPDATA\SyncVault\syncvault.db-shm" "$R0"
-  ${EndIf}
+    ; Per-user embedded DB (default install).
+    ${If} ${FileExists} "$APPDATA\SyncVault\syncvault.db"
+      CreateDirectory "$R0"
+      CopyFiles /SILENT "$APPDATA\SyncVault\syncvault.db" "$R0"
+      CopyFiles /SILENT "$APPDATA\SyncVault\syncvault.db-wal" "$R0"
+      CopyFiles /SILENT "$APPDATA\SyncVault\syncvault.db-shm" "$R0"
+    ${EndIf}
 
-  ; Per-machine service-mode DB (if service mode was used).
-  ${If} ${FileExists} "$R8\SyncVault\syncvault.db"
-    CreateDirectory "$R0\programdata"
-    CopyFiles /SILENT "$R8\SyncVault\syncvault.db" "$R0\programdata"
-    CopyFiles /SILENT "$R8\SyncVault\syncvault.db-wal" "$R0\programdata"
-    CopyFiles /SILENT "$R8\SyncVault\syncvault.db-shm" "$R0\programdata"
+    ; Per-machine service-mode DB (if service mode was used).
+    ${If} ${FileExists} "$R8\SyncVault\syncvault.db"
+      CreateDirectory "$R0\programdata"
+      CopyFiles /SILENT "$R8\SyncVault\syncvault.db" "$R0\programdata"
+      CopyFiles /SILENT "$R8\SyncVault\syncvault.db-wal" "$R0\programdata"
+      CopyFiles /SILENT "$R8\SyncVault\syncvault.db-shm" "$R0\programdata"
+    ${EndIf}
   ${EndIf}
 !macroend
 
