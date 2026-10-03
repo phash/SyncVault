@@ -87,11 +87,12 @@ describe('secureDataDir on Windows', () => {
       run: (file, args) => calls.push([file, ...args]),
     });
 
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
     // Ownership FIRST: an owner holds WRITE_DAC implicitly, so a directory a
     // standard user created can have any DACL we set rewritten by that user.
     expect(calls[0]).toContain('/setowner');
     expect(calls[1]).toContain('/inheritance:r');
+    expect(calls[2]).toContain('/reset');
   });
 
   it('drops the inherited ProgramData ACEs and grants three well-known SIDs', () => {
@@ -115,11 +116,31 @@ describe('secureDataDir on Windows', () => {
     ).toBe(false);
   });
 
-  it('applies the change to the whole tree', () => {
-    for (const cmd of windowsHardeningCommands('C:\\ProgramData\\SyncVault')) {
-      // The log and undo-trash directories are created before this runs.
-      expect(cmd).toContain('/T');
-    }
+  it('takes ownership of the whole tree', () => {
+    const [owner] = windowsHardeningCommands('C:\\ProgramData\\SyncVault');
+    expect(owner).toContain('/T');
+  });
+
+  // The 0.10.0 service died on its SECOND start with SQLITE_CANTOPEN. The
+  // DACL command carried `/T`, so `/inheritance:r` + `/grant:r …(OI)(CI)…`
+  // also ran against every FILE in the tree. Inheritance flags are invalid on
+  // a file, the grant failed (swallowed by `/C`), and `/inheritance:r` had
+  // already stripped what it inherited: syncvault.db ended with an EMPTY
+  // DACL that even SYSTEM cannot open. The first start never noticed because
+  // the database did not exist yet when icacls ran.
+  it('sets the explicit DACL on the directory alone, never on files', () => {
+    const [, dacl] = windowsHardeningCommands('C:\\ProgramData\\SyncVault');
+    expect(dacl?.[1]).toBe('C:\\ProgramData\\SyncVault');
+    expect(dacl).not.toContain('/T');
+  });
+
+  it('makes everything below the directory inherit from it — repairing a broken tree', () => {
+    const [, , reset] = windowsHardeningCommands('C:\\ProgramData\\SyncVault');
+    // `/reset` replaces a child's ACL with what it inherits from the
+    // directory set just above. It is also what heals a database left with an
+    // empty DACL by 0.10.0: the service holds Administrators (owner), so it
+    // may rewrite a DACL that grants it nothing.
+    expect(reset).toEqual(['icacls', 'C:\\ProgramData\\SyncVault\\*', '/reset', '/T', '/C', '/Q']);
   });
 
   it('warns and stops at the first failing command instead of throwing', () => {

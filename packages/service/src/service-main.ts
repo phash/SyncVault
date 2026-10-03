@@ -273,9 +273,14 @@ export function windowsHardeningCommands(dir: string): string[][] {
     // directory a standard user created (and therefore owns) can have its
     // permissions rewritten by that user no matter what DACL we set below.
     ['icacls', dir, '/setowner', SID_ADMINISTRATORS, '/T', '/C', '/Q'],
-    // Then the DACL: drop every inherited ACE and grant exactly three.
-    // `/inheritance:r` is the load-bearing switch — what is inherited from
-    // `C:\ProgramData` is precisely the problem (see `secureDataDir`).
+    // Then the DACL — on the DIRECTORY ONLY: drop every inherited ACE and
+    // grant exactly three, inheritable. `/inheritance:r` is the load-bearing
+    // switch — what is inherited from `C:\ProgramData` is precisely the
+    // problem (see `secureDataDir`). NO `/T` here: run against a file, the
+    // `(OI)(CI)` grant is invalid and fails under `/C` after
+    // `/inheritance:r` already stripped the file's ACEs, leaving an EMPTY
+    // DACL. That is how 0.10.0 locked its own SYSTEM service out of
+    // syncvault.db on every start after the first (SQLITE_CANTOPEN).
     [
       'icacls',
       dir,
@@ -284,10 +289,17 @@ export function windowsHardeningCommands(dir: string): string[][] {
       `${SID_LOCAL_SYSTEM}:(OI)(CI)F`,
       `${SID_ADMINISTRATORS}:(OI)(CI)F`,
       `${SID_USERS}:(OI)(CI)RX`,
-      '/T',
       '/C',
       '/Q',
     ],
+    // Finally everything below inherits from the directory and nothing else:
+    // `/reset` drops explicit ACEs a planter may have added and re-enables
+    // inheritance. It also heals a tree 0.10.0 left with empty DACLs — the
+    // owner (Administrators, set above; the SYSTEM token holds that group)
+    // may always rewrite a DACL. icacls expands the `*` itself; there is no
+    // shell. The logs and undo-trash directories exist by now, so the glob
+    // always matches.
+    ['icacls', `${dir}\\*`, '/reset', '/T', '/C', '/Q'],
   ];
 }
 
@@ -431,8 +443,8 @@ export async function main(): Promise<void> {
   initFileLogger(logDir);
   const log = getFileLogger();
 
-  // L2: before anything writes into it. `/T` applies the change to the log
-  // and undo-trash directories created just above as well.
+  // L2: before anything writes into it. The final `/reset /T` makes the log
+  // and undo-trash directories created just above inherit the DACL too.
   secureDataDir(dataDir, {
     platform: process.platform,
     chmod: chmodSync,
