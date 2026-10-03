@@ -520,3 +520,93 @@ describe('.win-test/run-test.bat service naming', () => {
     expect(commands).toMatch(/sc delete "%SVCKEY%"/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// build/installer.nsh — an update must get past a running Windows Service
+// ---------------------------------------------------------------------------
+// electron-builder's stock `_CHECK_APP_RUNNING` (allowOnlyOneInstallerInstance
+// .nsh) does not look for SyncVault.exe alone: it kills EVERY process whose
+// path starts with $INSTDIR. In service mode that includes the winsw wrapper
+// in `<install>\resources\daemon\syncvault.exe` and the SyncVault.exe child it
+// runs as SYSTEM under ELECTRON_RUN_AS_NODE. Kill the child and winsw
+// restarts it; kill the wrapper and the SCM restarts that. The check never
+// sees an empty install dir, so the 0.10.0 installer aborted on every machine
+// with the service installed: "SyncVault kann nicht geschlossen werden".
+//
+// Second half of the same trap: during an update the OLD uninstaller wipes
+// $INSTDIR — including the `daemon` folder that holds the winsw wrapper and
+// its XML. The service registration survives and points at a deleted exe, so
+// the update would "succeed" with a dead backup service. The installer must
+// carry the folder across and start the service again.
+describe('build/installer.nsh service-mode update', () => {
+  const nsh = readFileSync(path.join(APP_DIR, 'build', 'installer.nsh'), 'utf8');
+  /** Comment lines explain the trap — only real NSIS statements count. */
+  const code = nsh
+    .split('\n')
+    .filter((line) => !/^\s*;/.test(line))
+    .join('\n');
+  const macroBody = (name: string): string => {
+    const m = new RegExp(`!macro ${name}\\b([\\s\\S]*?)!macroend`).exec(code);
+    expect(m, `installer.nsh defines no ${name} macro`).not.toBeNull();
+    return m?.[1] ?? '';
+  };
+
+  it('addresses the service by its SCM key, the one cli.ts registers', () => {
+    // node-windows registers display name `SyncVault` as `syncvault.exe`
+    // (see scmServiceName in packages/service/src/cli/cli.ts). `sc` only
+    // understands the key; asking for `SyncVault` reports 1060 and the
+    // installer would believe no service exists.
+    const cli = readFileSync(
+      path.join(REPO_ROOT, 'packages', 'service', 'src', 'cli', 'cli.ts'),
+      'utf8',
+    );
+    expect(cli).toMatch(/WINDOWS_SERVICE_DISPLAY_NAME = 'SyncVault'/);
+    expect(code).toMatch(/!define SYNCVAULT_SERVICE_KEY "syncvault\.exe"/);
+    expect(code).not.toMatch(/\b(sc|sc\.exe")\s+\w+\s+"?SyncVault"?\s/i);
+  });
+
+  it('stops the service before running the stock process check', () => {
+    const body = macroBody('customCheckAppRunning');
+    const stop = body.indexOf('stop');
+    const stockCheck = body.indexOf('!insertmacro _CHECK_APP_RUNNING');
+    expect(stop, 'no service stop in customCheckAppRunning').toBeGreaterThan(-1);
+    // Overriding the macro replaces the stock check — it must still run, or a
+    // plain GUI instance would hold files open during the update.
+    expect(body).toContain('!insertmacro IS_POWERSHELL_AVAILABLE');
+    expect(stockCheck).toBeGreaterThan(stop);
+  });
+
+  it('carries the daemon folder across the old uninstaller and restarts the service', () => {
+    const check = macroBody('customCheckAppRunning');
+    expect(check).toMatch(/CopyFiles[^\n]*\$INSTDIR\\resources\\daemon/);
+    const install = macroBody('customInstall');
+    expect(install).toMatch(/CopyFiles[^\n]*daemon[^\n]*\$INSTDIR\\resources/);
+    // Restart only what was running before — an operator who stopped the
+    // service on purpose must not find it running after an update.
+    expect(install).toMatch(/\$\{If\} \$SvServiceWasRunning == "1"/);
+    expect(install).toMatch(/net\.exe" start/);
+  });
+
+  it('declares what the stock check needs once customCheckAppRunning exists', () => {
+    // allowOnlyOneInstallerInstance.nsh wraps `!include "getProcessInfo.nsh"`
+    // and `Var pid` in `!ifmacrondef customCheckAppRunning`. We still insert
+    // its _CHECK_APP_RUNNING, so without these makensis stops with
+    // `Invalid command: "${GetProcessInfo}"` — only in a Windows build, which
+    // no vitest run ever performs.
+    expect(code).toMatch(/!include "getProcessInfo\.nsh"/);
+    expect(code).toMatch(/^Var pid$/m);
+  });
+
+  it('removes the registration on a real uninstall, keeps it on an update', () => {
+    const body = macroBody('customUnInstall');
+    expect(body).toMatch(
+      /\$\{IfNot\} \$\{isUpdated\}\s*\n\s*nsExec::Exec `"\$SYSDIR\\sc\.exe" delete/,
+    );
+  });
+
+  it('says so out loud when the service does not come back', () => {
+    // A backup service that silently stays down after an update is exactly
+    // the silent misbehaviour CLAUDE.md forbids.
+    expect(macroBody('customInstall')).toMatch(/MessageBox[^\n]*\/SD IDOK/);
+  });
+});

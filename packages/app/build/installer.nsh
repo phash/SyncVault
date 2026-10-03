@@ -24,12 +24,94 @@
 ;   $R1 = Day, $R2 = Month, $R3 = Year, $R4 = DayOfWeekName,
 ;   $R5 = Hour, $R6 = Minute, $R7 = Second
 ; Folder name: SyncVault-Backup-$R3-$R2-$R1_$R5-$R6 -> YYYY-MM-DD_HH-MM
+;
+; Windows Service mode (customCheckAppRunning + customInstall):
+; - electron-builder's stock check kills EVERY process whose path starts with
+;   $INSTDIR. The winsw wrapper (resources\daemon\syncvault.exe) and the
+;   SyncVault.exe child it runs as SYSTEM both qualify, and winsw / the SCM
+;   restart whatever the check kills — so the check never sees an empty
+;   install dir and aborts with "SyncVault kann nicht geschlossen werden".
+;   We stop the service through the SCM first, then run the stock check.
+; - An update runs the OLD uninstaller, which deletes $INSTDIR including the
+;   daemon folder. The service registration survives and would point at a
+;   deleted wrapper. We copy the folder to $PLUGINSDIR before, put it back in
+;   customInstall, and start the service again if it was running.
+; - The SCM knows the service as "syncvault.exe", not "SyncVault" (see
+;   scmServiceName in packages/service/src/cli/cli.ts). `sc` only accepts the
+;   key; exit codes are used, never output, which is localized.
 ; ---------------------------------------------------------------------------
 
 !include "FileFunc.nsh"
 !include "LogicLib.nsh"
 
+!define SYNCVAULT_SERVICE_KEY "syncvault.exe"
+; "1" when this run stopped a running service and has to start it again.
+Var SvServiceWasRunning
+
+; Defining customCheckAppRunning makes allowOnlyOneInstallerInstance.nsh skip
+; the two declarations its own _CHECK_APP_RUNNING needs. We still insert that
+; macro below, so declare them here (this file is included before it).
+!include "getProcessInfo.nsh"
+Var pid
+
+!macro customCheckAppRunning
+  StrCpy $SvServiceWasRunning "0"
+  ; Exit code 0 = registered (any state), 1060 = no such service.
+  nsExec::Exec `"$SYSDIR\sc.exe" query ${SYNCVAULT_SERVICE_KEY}`
+  Pop $0
+  ${If} $0 == 0
+    DetailPrint "Stopping the SyncVault service"
+    ; net stop waits for STOPPED; exit 0 means it WAS running, 2 means it
+    ; was not started (or could not be stopped — the stock check below then
+    ; reports the leftover process as before).
+    nsExec::Exec `"$SYSDIR\net.exe" stop ${SYNCVAULT_SERVICE_KEY}`
+    Pop $0
+    ${If} $0 == 0
+      StrCpy $SvServiceWasRunning "1"
+    ${EndIf}
+    !ifndef BUILD_UNINSTALLER
+      ; Keep the winsw wrapper + its XML alive across the old uninstaller.
+      ${If} ${FileExists} "$INSTDIR\resources\daemon\*.*"
+        RMDir /r "$PLUGINSDIR\syncvault-daemon"
+        CreateDirectory "$PLUGINSDIR\syncvault-daemon"
+        CopyFiles /SILENT "$INSTDIR\resources\daemon\*.*" "$PLUGINSDIR\syncvault-daemon"
+      ${EndIf}
+    !endif
+  ${EndIf}
+
+  ; Overriding the macro replaces electron-builder's check — run it anyway,
+  ; it still has to close a GUI instance holding files open.
+  !insertmacro IS_POWERSHELL_AVAILABLE
+  !insertmacro _CHECK_APP_RUNNING
+!macroend
+
+!macro customInstall
+  ${If} ${FileExists} "$PLUGINSDIR\syncvault-daemon\*.*"
+  ${AndIfNot} ${FileExists} "$INSTDIR\resources\daemon\*.*"
+    CreateDirectory "$INSTDIR\resources\daemon"
+    CopyFiles /SILENT "$PLUGINSDIR\syncvault-daemon\*.*" "$INSTDIR\resources\daemon"
+  ${EndIf}
+
+  ${If} $SvServiceWasRunning == "1"
+    DetailPrint "Starting the SyncVault service"
+    nsExec::Exec `"$SYSDIR\net.exe" start ${SYNCVAULT_SERVICE_KEY}`
+    Pop $0
+    ${If} $0 != 0
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Der SyncVault-Dienst konnte nach dem Update nicht gestartet werden (Code $0). Geplante Sicherungen laufen erst wieder, wenn er läuft: als Administrator 'syncvault service start' ausführen.$\r$\n$\r$\nThe SyncVault service could not be restarted after the update (code $0). Scheduled backups will not run until it is: run 'syncvault service start' as administrator." /SD IDOK
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 !macro customUnInstall
+  ; A real uninstall removes the daemon folder, so a still-registered service
+  ; would point at a deleted wrapper and block a later `service install`
+  ; ("already exists"). customCheckAppRunning has already stopped it. An
+  ; update keeps the registration — the new installer restores the folder.
+  ${IfNot} ${isUpdated}
+    nsExec::Exec `"$SYSDIR\sc.exe" delete ${SYNCVAULT_SERVICE_KEY}`
+    Pop $0
+  ${EndIf}
+
   ; Per-user locations ($APPDATA, $DESKTOP) resolve against the current user.
   SetShellVarContext current
 
