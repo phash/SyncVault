@@ -32,6 +32,10 @@ export function ServicePairingNotice({
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<'cancelled' | 'failed' | 'unsupported-name' | null>(null);
   const [unreachable, setUnreachable] = useState<string[]>([]);
+  // Opt-in per folder, nothing preselected: the list comes from jobs any
+  // paired client may have written, so the user must pick each folder they
+  // recognise as their own — one click must not open everything.
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
 
   // SEC-6: once paired, the job folders the service cannot reach. The main
   // process finds them in the background after connecting, so ask again
@@ -85,9 +89,12 @@ export function ServicePairingNotice({
       setBusy(true);
       setProblem(null);
       try {
-        const result = await window.syncvault?.service?.grant?.(unreachable);
-        if (result?.ok === true) setUnreachable([]);
-        else
+        const chosen = unreachable.filter((f) => selected.has(f));
+        const result = await window.syncvault?.service?.grant?.(chosen);
+        if (result?.ok === true) {
+          setUnreachable((current) => current.filter((f) => !selected.has(f)));
+          setSelected(new Set());
+        } else
           setProblem(
             result?.error === 'cancelled'
               ? 'cancelled'
@@ -112,10 +119,22 @@ export function ServicePairingNotice({
           {t('servicePairing.unreachableTitle', { count: unreachable.length })}
         </h2>
         <p>{t('servicePairing.unreachableExplain')}</p>
-        <ul>
+        <ul className="sv-pairing-notice__folders">
           {unreachable.map((folder) => (
             <li key={folder}>
-              <code>{folder}</code>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={selected.has(folder)}
+                  onChange={(e) => {
+                    const next = new Set(selected);
+                    if (e.target.checked) next.add(folder);
+                    else next.delete(folder);
+                    setSelected(next);
+                  }}
+                />{' '}
+                <code>{folder}</code>
+              </label>
             </li>
           ))}
         </ul>
@@ -130,8 +149,13 @@ export function ServicePairingNotice({
             )}
           </p>
         )}
-        <Button variant="primary" loading={busy} disabled={busy} onClick={() => void grant()}>
-          {t('servicePairing.grantAction')}
+        <Button
+          variant="primary"
+          loading={busy}
+          disabled={busy || selected.size === 0}
+          onClick={() => void grant()}
+        >
+          {t('servicePairing.grantAction', { count: selected.size })}
         </Button>
       </section>
     );

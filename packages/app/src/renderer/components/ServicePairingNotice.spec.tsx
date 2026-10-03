@@ -80,7 +80,7 @@ describe('ServicePairingNotice — job folders the service cannot reach', () => 
     vi.unstubAllGlobals();
   });
 
-  it('lists them and grants only on the user’s click', async () => {
+  it('lists them, preselects nothing, and grants only what the user ticks', async () => {
     const grant = vi.fn().mockResolvedValue({ ok: true });
     vi.stubGlobal('syncvault', {
       service: {
@@ -91,8 +91,12 @@ describe('ServicePairingNotice — job folders the service cannot reach', () => 
     });
     render(<ServicePairingNotice onPaired={vi.fn()} />);
     expect(await screen.findByText('C:\\Users\\m\\Fotos')).toBeVisible();
+    const button = screen.getByRole('button', { name: /freigeben/ });
+    // Nothing is preselected: one click must not open everything.
+    expect(button).toBeDisabled();
     expect(grant).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole('button', { name: /freigeben/ }));
+    await userEvent.click(screen.getByRole('checkbox', { name: /Fotos/ }));
+    await userEvent.click(button);
     expect(grant).toHaveBeenCalledWith(['C:\\Users\\m\\Fotos']);
     await waitFor(() =>
       expect(screen.queryByTestId('service-unreachable-folders')).not.toBeInTheDocument(),
