@@ -5,3 +5,10 @@ export type { ServerOptions, Repositories } from './server.js';
 export { SyncEngineService } from './services/sync-engine-service.js';
 export type { SyncEngineEvents } from './services/sync-engine-service.js';
 export { initFileLogger, getFileLogger } from './logger.js';
+export {
+  isUserSid,
+  pairingFilePath,
+  parsePairingRecord,
+  verifyServiceIdentity,
+} from './pairing.js';
+export type { IdentityVerdict, PairingRecord } from './pairing.js';

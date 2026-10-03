@@ -52,6 +52,12 @@ contextBridge.exposeInMainWorld('syncvault', {
   service: {
     getStatus: (): Promise<'running' | 'stopped' | 'error'> => ipcRenderer.invoke('service:status'),
     getAuthToken: (): Promise<string | null> => ipcRenderer.invoke('service:authToken'),
+    /** SVC-6: 'embedded' | 'paired' | 'needs-pairing' | 'foreign' | 'unreachable'. */
+    getLink: (): Promise<'embedded' | 'paired' | 'needs-pairing' | 'foreign' | 'unreachable'> =>
+      ipcRenderer.invoke('service:link'),
+    /** Ask an administrator (UAC) to pair this user with the Windows Service. */
+    pair: (): Promise<{ state: string; error?: 'cancelled' | 'failed' }> =>
+      ipcRenderer.invoke('service:pair'),
     waitReady: (): Promise<{ success: boolean; error?: string }> =>
       ipcRenderer.invoke('service:waitReady'),
     /**

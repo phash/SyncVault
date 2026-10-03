@@ -7,6 +7,7 @@ import { writeFileSync, unlinkSync, mkdtempSync, mkdirSync, rmSync, existsSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createProgram, windowsServiceOptions } from './cli.js';
+import { challengeMac } from '../auth.js';
 
 // Mock node:child_process for service start/stop tests.
 //
@@ -153,15 +154,51 @@ describe('CLI', () => {
       delete process.env['SYNCVAULT_TOKEN'];
     });
 
+    /** Answers /auth/challenge the way the real service does for `token`. */
+    function serviceHolding(token: string, apiBody: unknown): void {
+      mockFetch.mockImplementation((input: string) => {
+        const url = new URL(input);
+        if (url.pathname === '/auth/challenge') {
+          const nonce = url.searchParams.get('nonce') ?? '';
+          return Promise.resolve(jsonResponse(200, { mac: challengeMac(token, nonce) }));
+        }
+        return Promise.resolve(jsonResponse(200, apiBody));
+      });
+    }
+
+    // SEC-10: runs FIRST — the identity check is memoised per process once it
+    // has succeeded.
+    it('refuses to send the token to a listener that cannot prove it holds it', async () => {
+      process.env['SYNCVAULT_TOKEN'] = 'test-token-123';
+      serviceHolding('a-different-token', { data: [] });
+
+      await expect(runCommand(['list'])).rejects.toThrow('process.exit called');
+
+      // Only the challenge went out — never a request carrying the token.
+      for (const [, init] of mockFetch.mock.calls as Array<[string, RequestInit | undefined]>) {
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        expect(headers['Authorization']).toBeUndefined();
+      }
+      expect(consoleErrors.join('\n')).toContain('could not prove');
+    });
+
+    it('fails closed when the challenge itself cannot be reached', async () => {
+      process.env['SYNCVAULT_TOKEN'] = 'test-token-123';
+      mockFetch.mockRejectedValue(new TypeError('fetch failed'));
+      await expect(runCommand(['list'])).rejects.toThrow('process.exit called');
+      expect(mockFetch.mock.calls.every(([u]) => String(u).includes('/auth/challenge'))).toBe(true);
+    });
+
     it('sends the bearer token from SYNCVAULT_TOKEN on /api/* calls', async () => {
       process.env['SYNCVAULT_TOKEN'] = 'test-token-123';
-      mockFetch.mockResolvedValueOnce(jsonResponse(200, { data: [] }));
+      serviceHolding('test-token-123', { data: [] });
 
       await runCommand(['list']);
 
-      expect(mockFetch).toHaveBeenCalled();
-      const init = mockFetch.mock.calls[0]?.[1] as RequestInit;
-      const headers = init.headers as Record<string, string>;
+      const apiCall = (mockFetch.mock.calls as Array<[string, RequestInit]>).find(([u]) =>
+        u.includes('/api/jobs'),
+      );
+      const headers = apiCall?.[1].headers as Record<string, string>;
       expect(headers['Authorization']).toBe('Bearer test-token-123');
     });
   });

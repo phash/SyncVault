@@ -39,7 +39,17 @@ vi.mock('./auto-updater.js', () => ({
 
 vi.mock('./auth-state.js', () => ({
   getEmbeddedAuthToken: vi.fn().mockReturnValue('test-token'),
+  setEmbeddedAuthToken: vi.fn(),
+  getServiceLinkState: vi.fn().mockReturnValue('needs-pairing'),
+  setServiceLinkState: vi.fn(),
 }));
+
+const pairing = vi.hoisted(() => ({ pairWithService: vi.fn() }));
+vi.mock('./service-pairing.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./service-pairing.js')>()),
+  pairWithService: pairing.pairWithService,
+}));
+vi.mock('./service-pairing-deps.js', () => ({ createPairingDeps: vi.fn().mockResolvedValue({}) }));
 
 vi.mock('./service-state.js', () => ({
   waitForService: vi.fn().mockResolvedValue({ success: true }),
@@ -167,8 +177,33 @@ describe('registerIpcHandlers', () => {
     const { ipcMain } = await import('electron');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
     registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
-    // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore' — update count when channels change.
-    expect(ipcMain.handle).toHaveBeenCalledTimes(20);
+    // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore';
+    // SVC-6 added 'service:link' + 'service:pair' — update count when channels change.
+    expect(ipcMain.handle).toHaveBeenCalledTimes(22);
+  });
+
+  // SVC-6: the renderer asks how it is connected and can request pairing.
+  it('service:link reports the pairing state', async () => {
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    expect(await (await getHandler('service:link'))()).toBe('needs-pairing');
+  });
+
+  it('service:pair adopts the client token once paired', async () => {
+    const auth = await import('./auth-state.js');
+    pairing.pairWithService.mockResolvedValueOnce({ state: 'paired', token: 'client-tok' });
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    expect(await (await getHandler('service:pair'))()).toEqual({ state: 'paired' });
+    expect(auth.setEmbeddedAuthToken).toHaveBeenCalledWith('client-tok');
+  });
+
+  it('service:pair says "cancelled" when the UAC prompt was declined', async () => {
+    const { PairingFailedError } = await import('./service-pairing.js');
+    pairing.pairWithService.mockRejectedValueOnce(new PairingFailedError(1223));
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    expect(await (await getHandler('service:pair'))()).toMatchObject({ error: 'cancelled' });
   });
 
   it('window:minimize calls mainWindow.minimize', async () => {
@@ -567,7 +602,7 @@ describe('removeIpcHandlers', () => {
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore' — update count when channels change.
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(20);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(22);
   });
 
   it('removes each expected channel', async () => {

@@ -16,3 +16,20 @@ export function setEmbeddedAuthToken(token: string): void {
 export function getEmbeddedAuthToken(): string | null {
   return embeddedAuthToken;
 }
+
+/**
+ * How the app is connected to the server on port 7432 (SVC-6). `embedded`:
+ * our own server. Otherwise the Windows Service owns the port, and the state
+ * says whether this user is paired with it.
+ */
+export type ServiceLinkState = 'embedded' | 'paired' | 'needs-pairing' | 'foreign' | 'unreachable';
+
+let serviceLinkState: ServiceLinkState = 'embedded';
+
+export function setServiceLinkState(state: ServiceLinkState): void {
+  serviceLinkState = state;
+}
+
+export function getServiceLinkState(): ServiceLinkState {
+  return serviceLinkState;
+}

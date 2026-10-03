@@ -8,7 +8,14 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readFileSync, existsSync } from 'node:fs';
 import type { ServiceManager } from './service-manager.js';
-import { getEmbeddedAuthToken } from './auth-state.js';
+import {
+  getEmbeddedAuthToken,
+  getServiceLinkState,
+  setEmbeddedAuthToken,
+  setServiceLinkState,
+} from './auth-state.js';
+import { pairWithService, PairingFailedError } from './service-pairing.js';
+import { createPairingDeps } from './service-pairing-deps.js';
 import { waitForService } from './service-state.js';
 import {
   getUpdateStatus,
@@ -44,6 +51,8 @@ const CHANNELS = [
   'window:isMaximized',
   'service:status',
   'service:authToken',
+  'service:link',
+  'service:pair',
   'service:waitReady',
   'service:restart',
   'app:version',
@@ -142,6 +151,24 @@ export function registerIpcHandlers(
       }
     }
     return null;
+  });
+
+  // SVC-6: how this app is connected to port 7432, so the renderer can offer
+  // the one-time, administrator-approved pairing with the Windows Service.
+  ipcMainHandle('service:link', () => getServiceLinkState());
+
+  ipcMainHandle('service:pair', async () => {
+    try {
+      const link = await pairWithService('http://localhost:7432', await createPairingDeps());
+      setServiceLinkState(link.state);
+      if (link.state === 'paired') setEmbeddedAuthToken(link.token);
+      return { state: link.state };
+    } catch (err) {
+      return {
+        state: getServiceLinkState(),
+        error: err instanceof PairingFailedError ? 'cancelled' : 'failed',
+      };
+    }
   });
 
   ipcMainHandle('service:waitReady', async () => {

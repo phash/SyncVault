@@ -1,0 +1,109 @@
+// ---------------------------------------------------------------------------
+// SyncVault — production wiring for service-pairing.ts
+// ---------------------------------------------------------------------------
+// Kept apart from the decision logic so that logic stays testable without
+// Electron, DPAPI or a UAC prompt.
+// ---------------------------------------------------------------------------
+
+import path from 'node:path';
+import { readFile, writeFile, unlink, rm } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { app, safeStorage } from 'electron';
+import type { PairingDeps, StoredClient } from './service-pairing.js';
+import { parseWhoamiSid } from './service-pairing.js';
+
+/** `%SystemRoot%\System32\<name>` — never resolved through the current dir. */
+function system32(name: string): string {
+  const root = process.env['SystemRoot'] ?? 'C:\\Windows';
+  return path.win32.join(root, 'System32', name);
+}
+
+function run(file: string, args: string[]): Promise<{ code: number; stdout: string }> {
+  return new Promise((resolve) => {
+    execFile(file, args, { windowsHide: true, timeout: 10 * 60_000 }, (err, stdout) => {
+      const code =
+        err === null
+          ? 0
+          : typeof (err as { code?: unknown }).code === 'number'
+            ? Number((err as { code: number }).code)
+            : 1;
+      resolve({ code, stdout: String(stdout) });
+    });
+  });
+}
+
+/** Encrypted with DPAPI (safeStorage) under the user's profile. */
+function storePath(): string {
+  return path.join(app.getPath('userData'), 'service-client.bin');
+}
+
+export async function createPairingDeps(): Promise<PairingDeps> {
+  const service = await import('@syncvault/service');
+  return {
+    fetch,
+    verify: (baseUrl, clientId, token) => service.verifyServiceIdentity(baseUrl, clientId, token),
+    parseRecord: (raw) => service.parsePairingRecord(raw),
+
+    readStoredClient: async (): Promise<StoredClient | null> => {
+      if (!safeStorage.isEncryptionAvailable()) return null;
+      try {
+        const decrypted = safeStorage.decryptString(await readFile(storePath()));
+        const parsed: unknown = JSON.parse(decrypted);
+        if (parsed === null || typeof parsed !== 'object') return null;
+        const v = parsed as Record<string, unknown>;
+        return typeof v['clientId'] === 'string' && typeof v['token'] === 'string'
+          ? { clientId: v['clientId'], token: v['token'] }
+          : null;
+      } catch {
+        return null;
+      }
+    },
+    // Never written in plaintext: without encryption the token lives in
+    // memory for this session only, and the next start pairs again.
+    storeClient: async (client) => {
+      if (!safeStorage.isEncryptionAvailable()) return;
+      await writeFile(storePath(), safeStorage.encryptString(JSON.stringify(client)), {
+        mode: 0o600,
+      });
+    },
+    forgetStoredClient: async () => {
+      await rm(storePath(), { force: true });
+    },
+
+    currentUserSid: async () => {
+      if (process.platform !== 'win32') return null;
+      const { code, stdout } = await run(system32('whoami.exe'), ['/user', '/fo', 'csv', '/nh']);
+      return code === 0 ? parseWhoamiSid(stdout) : null;
+    },
+    readHandover: async (sid) => {
+      try {
+        return await readFile(service.pairingFilePath(sid), 'utf8');
+      } catch {
+        return null;
+      }
+    },
+    deleteHandover: async (sid) => {
+      await unlink(service.pairingFilePath(sid)).catch(() => undefined);
+    },
+
+    // `Start-Process -Verb RunAs` shows the UAC prompt (consent, or an
+    // administrator's credentials for a standard user). -Wait + -PassThru
+    // carry the elevated process's exit code back; a declined prompt throws,
+    // which PowerShell turns into a non-zero exit.
+    runElevatedPair: async (sid) => {
+      const shim = path.join(path.dirname(process.execPath), 'syncvault.cmd');
+      const quote = (s: string): string => `'${s.replace(/'/g, "''")}'`;
+      const script =
+        `$p = Start-Process -FilePath ${quote(shim)} ` +
+        `-ArgumentList 'service','pair','--user-sid',${quote(sid)} ` +
+        `-Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode`;
+      const { code } = await run(system32('WindowsPowerShell\\v1.0\\powershell.exe'), [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        script,
+      ]);
+      return code;
+    },
+  };
+}

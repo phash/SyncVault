@@ -13,7 +13,9 @@ import {
 } from './ipc-handlers.js';
 import { setupAutoUpdater } from './auto-updater.js';
 import { setupDeepLinks, handleDeepLink } from './deep-links.js';
-import { setEmbeddedAuthToken, getEmbeddedAuthToken } from './auth-state.js';
+import { setEmbeddedAuthToken, getEmbeddedAuthToken, setServiceLinkState } from './auth-state.js';
+import { connectToRunningService } from './service-pairing.js';
+import { createPairingDeps } from './service-pairing-deps.js';
 import { setServiceReadyPromise } from './service-state.js';
 import { mt, resolveMainLocale, setMainLocaleProvider } from './main-i18n.js';
 import { isTrustedRendererUrl, rendererTrustFor } from './renderer-trust.js';
@@ -25,6 +27,8 @@ import {
 } from './shutdown-drain.js';
 import { confirmWhileJobsRunning } from './confirm-running.js';
 import type { RunningConfirmKind } from './confirm-running.js';
+
+const SERVICE_BASE = 'http://localhost:7432';
 
 type EmbeddedFastify = FastifyInstance & {
   repos: Repositories;
@@ -157,14 +161,24 @@ async function startEmbeddedService(): Promise<{ success: boolean; error?: strin
         : err.message.includes('EADDRINUSE'));
 
     if (isAddrInUse) {
-      try {
-        const res = await fetch('http://127.0.0.1:7432/health');
-        if (res.ok) {
-          // External service already running, use it
-          return { success: true };
-        }
-      } catch {
-        // External service not reachable either
+      // SVC-6 / SEC-10: the port is taken. Only the Windows Service may be
+      // used in our place, only with this user's own client token, and only
+      // after it proved its identity — never "whatever answers /health".
+      const link = await connectToRunningService(SERVICE_BASE, await createPairingDeps());
+      setServiceLinkState(link.state);
+      if (link.state === 'paired') {
+        setEmbeddedAuthToken(link.token);
+        return { success: true };
+      }
+      if (link.state === 'needs-pairing') {
+        // Started, but unusable until an administrator approves the pairing;
+        // the renderer offers that.
+        return { success: true };
+      }
+      if (link.state === 'foreign') {
+        const message = 'Port 7432 is used by another program or another SyncVault instance';
+        logServiceError('Failed to start embedded service', new Error(message));
+        return { success: false, error: 'port-in-use' };
       }
     }
 

@@ -13,6 +13,14 @@ import { fileURLToPath } from 'node:url';
 import { findSevenZipInDir } from '@syncvault/core';
 import { getAppDbPath, getDbPath } from '../paths.js';
 import { system32Binary, windowsPowerShell } from '../windows-binaries.js';
+import {
+  isUserSid,
+  pairingDir,
+  pairingFileAclArgs,
+  pairingFilePath,
+  verifyServiceIdentity,
+} from '../pairing.js';
+import { protectedDirectoryAclScript } from '../windows-acl.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -103,9 +111,44 @@ async function getAuthToken(): Promise<string | undefined> {
   return diskTokenMemo.value;
 }
 
+/**
+ * SEC-10 (review 2026-10-03): before a token leaves this process, the
+ * listener on 7432 must prove it holds that token. While the service is
+ * stopped any local process can bind the port, and the CLI used to hand the
+ * service's master token to whoever answered. Checked once per process.
+ */
+let identityChecked = false;
+
+async function assertServiceIdentity(token: string): Promise<void> {
+  if (identityChecked) return;
+  const clientId = process.env['SYNCVAULT_CLIENT_ID'] ?? 'master';
+  const verdict = await verifyServiceIdentity(API_BASE, clientId, token);
+  if (verdict === 'verified') {
+    identityChecked = true;
+    return;
+  }
+  // Fail closed: a listener that could not be ASKED was not verified either,
+  // and the token never goes out unverified.
+  if (verdict === 'unreachable') {
+    console.error(chalk.red('Error: SyncVault service is not reachable at ' + API_BASE));
+    process.exit(EXIT_UNREACHABLE);
+  }
+  console.error(chalk.red(SERVICE_IDENTITY_FAILED));
+  process.exit(EXIT_ERROR);
+}
+
+/** Printed when the listener on 7432 cannot prove it is the SyncVault service. */
+export const SERVICE_IDENTITY_FAILED =
+  'Refusing to send the SyncVault token: the program answering on port 7432 could not prove ' +
+  'it is the SyncVault service (it may be the desktop app with its own database, or another ' +
+  'program using the port). Check "syncvault service status".';
+
 async function apiFetch<T = unknown>(path: string, options?: RequestInit): Promise<ApiResponse<T>> {
   const url = `${API_BASE}${path}`;
-  const token = await getAuthToken();
+  // /health is public and is never sent a credential: it is also what we ask
+  // BEFORE the listener has been verified.
+  const token = path === '/health' ? undefined : await getAuthToken();
+  if (token !== undefined) await assertServiceIdentity(token);
 
   try {
     const res = await fetch(url, {
@@ -1112,8 +1155,112 @@ async function uninstallWindowsService(): Promise<void> {
   });
 }
 
-async function manageService(action: string): Promise<void> {
+interface PairOptions {
+  userSid?: string;
+  name?: string;
+}
+
+/**
+ * `syncvault service pair --user-sid <SID>` — run elevated, with an
+ * administrator's consent, once per user who should control the service from
+ * their desktop app. See pairing.ts for why the token is handed over in an
+ * administrator-only ProgramData folder instead of a path the user chooses.
+ */
+async function pairClient(opts: PairOptions): Promise<void> {
+  const sid = opts.userSid ?? '';
+  if (!isUserSid(sid)) {
+    console.error(chalk.red('Error: --user-sid must be a user account SID (S-1-5-21-...).'));
+    process.exit(EXIT_ERROR);
+  }
+  if (process.platform !== 'win32') {
+    console.error(chalk.red('Pairing is only needed for the Windows Service.'));
+    process.exit(EXIT_ERROR);
+  }
+  const res = await apiFetch<{ id: string; token: string }>('/api/auth/clients', {
+    method: 'POST',
+    body: JSON.stringify({ name: opts.name ?? sid }),
+  });
+  if (res.error !== undefined || res.data === undefined) {
+    console.error(chalk.red(`Error: ${res.error ?? 'no client token returned'}`));
+    process.exit(EXIT_ERROR);
+  }
+  const { mkdirSync, lstatSync, writeFileSync, unlinkSync, existsSync } = await import('node:fs');
+  const { execFileSync } = await import('node:child_process');
+  const dir = pairingDir();
+  try {
+    mkdirSync(dir, { recursive: true });
+    // Administrator-only BEFORE anything is written into it, and never
+    // through a link someone planted in ProgramData before we got here.
+    if (lstatSync(dir).isSymbolicLink()) throw new Error(`${dir} is a link`);
+    execFileSync(
+      windowsPowerShell(),
+      ['-NoProfile', '-NonInteractive', '-Command', protectedDirectoryAclScript(dir)],
+      { stdio: 'ignore', windowsHide: true, timeout: 60_000 },
+    );
+    const file = pairingFilePath(sid);
+    if (existsSync(file)) unlinkSync(file);
+    writeFileSync(
+      file,
+      JSON.stringify({
+        clientId: res.data.id,
+        token: res.data.token,
+        createdAt: new Date().toISOString(),
+      }),
+      { flag: 'wx' },
+    );
+    execFileSync(system32Binary('icacls.exe'), pairingFileAclArgs(file, sid), {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    console.log(chalk.green(`Paired. The desktop app of ${sid} can now connect to the service.`));
+  } catch (err) {
+    // The token was minted but not handed over: revoke it rather than leave
+    // a credential nobody holds.
+    await apiFetch(`/api/auth/clients/${encodeURIComponent(res.data.id)}`, { method: 'DELETE' });
+    console.error(chalk.red(`Pairing failed: ${err instanceof Error ? err.message : String(err)}`));
+    process.exit(EXIT_ERROR);
+  }
+}
+
+async function listClients(): Promise<void> {
+  const res =
+    await apiFetch<Array<{ id: string; name: string; createdAt: string }>>('/api/auth/clients');
+  if (res.error !== undefined) {
+    console.error(chalk.red(`Error: ${res.error}`));
+    process.exit(EXIT_ERROR);
+  }
+  const table = new Table({ head: ['ID', 'Name', 'Paired'] });
+  for (const c of res.data ?? []) table.push([c.id, c.name, c.createdAt]);
+  console.log(table.toString());
+}
+
+async function unpairClient(id: string | undefined): Promise<void> {
+  if (id === undefined || id === '') {
+    console.error(chalk.red('Usage: syncvault service unpair <client-id>'));
+    process.exit(EXIT_ERROR);
+  }
+  const res = await apiFetch(`/api/auth/clients/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (res.error !== undefined) {
+    console.error(chalk.red(`Error: ${res.error}`));
+    process.exit(EXIT_ERROR);
+  }
+  console.log(chalk.green('Client revoked.'));
+}
+
+async function manageService(action: string, id?: string, opts: PairOptions = {}): Promise<void> {
   switch (action) {
+    case 'pair': {
+      await pairClient(opts);
+      break;
+    }
+    case 'clients': {
+      await listClients();
+      break;
+    }
+    case 'unpair': {
+      await unpairClient(id);
+      break;
+    }
     case 'install': {
       await installWindowsService();
       break;
@@ -1167,7 +1314,10 @@ async function manageService(action: string): Promise<void> {
     }
     default:
       console.error(
-        chalk.red(`Unknown service action: ${action}. Use install|uninstall|start|stop|status`),
+        chalk.red(
+          `Unknown service action: ${action}. ` +
+            'Use install|uninstall|start|stop|status|pair|clients|unpair',
+        ),
       );
       process.exit(EXIT_ERROR);
   }
@@ -1461,10 +1611,13 @@ export function createProgram(): Command {
 
   program
     .command('service')
-    .description('Manage Windows service (install|uninstall|start|stop|status)')
-    .argument('<action>', 'Action: install, uninstall, start, stop, or status')
-    .action(async (action: string) => {
-      await manageService(action);
+    .description('Manage Windows service (install|uninstall|start|stop|status|pair|clients|unpair)')
+    .argument('<action>', 'Action: install, uninstall, start, stop, status, pair, clients, unpair')
+    .argument('[id]', 'Client id (unpair)')
+    .option('--user-sid <sid>', 'pair: the SID of the user whose desktop app may connect')
+    .option('--name <name>', 'pair: a label for the paired client')
+    .action(async (action: string, id: string | undefined, opts: PairOptions) => {
+      await manageService(action, id, opts);
     });
 
   program
