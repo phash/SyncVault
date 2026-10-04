@@ -92,7 +92,11 @@ export function parsePairingRecord(raw: string): PairingRecord | null {
   }
 }
 
-/** Why `verifyServiceIdentity` refused, for a message the user can act on. */
+/**
+ * The outcome of the identity challenge. ONLY `verified` permits sending the
+ * token; every other verdict means "do not send it", and differs only in what
+ * the user is told (and whether a later retry may help: `unreachable`).
+ */
 export type IdentityVerdict = 'verified' | 'mismatch' | 'unknown-client' | 'unreachable';
 
 /**
@@ -120,10 +124,12 @@ export async function verifyServiceIdentity(
     return 'unreachable';
   }
   if (res.status === 404) return 'unknown-client';
-  // Rate limited or a server error is "could not ask", not "an impostor":
-  // any local process can flood the challenge into 429s, and reading that as
-  // a mismatch made the app show 'foreign' and the CLI refuse its token.
-  if (!res.ok) return 'unreachable';
+  // Rate limited is "could not ask (yet)", not "an impostor": any local
+  // process can flood the challenge into 429s, and reading that as a
+  // mismatch made the app show 'foreign'. Every other failure stays a
+  // mismatch. Either way the token is NOT sent — see IdentityVerdict.
+  if (res.status === 429) return 'unreachable';
+  if (!res.ok) return 'mismatch';
   let body: unknown;
   try {
     body = await res.json();
