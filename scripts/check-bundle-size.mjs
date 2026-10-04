@@ -59,10 +59,15 @@ const BUDGETS = [
   // into the main entry so the first paint is translated (i18n/index.ts).
   // ~13 KB each at 933 keys; the budget leaves room for roughly 15% key
   // growth before someone has to look at it.
-  { name: 'locale (en)', pattern: /^en\.js$/, maxKbGzip: 16 },
-  { name: 'locale (it)', pattern: /^it\.js$/, maxKbGzip: 16 },
-  { name: 'locale (fr)', pattern: /^fr\.js$/, maxKbGzip: 16 },
-  { name: 'locale (es)', pattern: /^es\.js$/, maxKbGzip: 16 },
+  // v0.10.1: 16 -> 20. Looked at: 1010 keys, and the growth is user-facing
+  // explanations the service-mode and data-safety reviews required (pairing,
+  // "Dienst härten", refused overlapping folders, withheld deletions) —
+  // fr/es/it run 15-18 KB. Only the selected language is ever loaded, and
+  // the chunk is not on the first-paint path.
+  { name: 'locale (en)', pattern: /^en\.js$/, maxKbGzip: 20 },
+  { name: 'locale (it)', pattern: /^it\.js$/, maxKbGzip: 20 },
+  { name: 'locale (fr)', pattern: /^fr\.js$/, maxKbGzip: 20 },
+  { name: 'locale (es)', pattern: /^es\.js$/, maxKbGzip: 20 },
 
   // React runtime — separate chunk via manualChunks
   { name: 'react runtime', pattern: /^react\.js$/, maxKbGzip: 65 },
