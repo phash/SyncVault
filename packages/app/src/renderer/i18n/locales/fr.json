@@ -1105,6 +1105,7 @@
     "unreachableExplain": "Le service SyncVault s'exécute avec un compte restreint et a besoin d'une autorisation pour chaque dossier. Ne sélectionnez que les dossiers que vous avez configurés vous-même pour vos sauvegardes.",
     "grantAction": "Autoriser les dossiers sélectionnés ({{count}})",
     "grantCancelled": "L'autorisation a été annulée. Les sauvegardes de ces dossiers continueront d'échouer.",
-    "grantUnsupportedName": "Au moins un nom de dossier contient des caractères (%, guillemets, $ ou `) qui ne peuvent pas être autorisés automatiquement. Demandez à un administrateur d'exécuter 'syncvault service grant'."
+    "grantUnsupportedName": "Au moins un nom de dossier contient des caractères (%, guillemets, $ ou `) qui ne peuvent pas être autorisés automatiquement. Demandez à un administrateur d'exécuter 'syncvault service grant'.",
+    "serviceDown": "Le service SyncVault est installé mais ne répond pas. Démarrez-le dans Services (services.msc) ou en tant qu'administrateur avec 'syncvault service start'. D'ici là, aucune sauvegarde planifiée ne s'exécute."
   }
 }

@@ -12,6 +12,8 @@ import { app, safeStorage } from 'electron';
 import type { PairingDeps, StoredClient } from './service-pairing.js';
 import { parseWhoamiSid } from './service-pairing.js';
 import { findUnreachableJobFolders, grantAsOwner } from './service-folder-access.js';
+import { verifiedServiceToken } from './service-identity.js';
+import { getEmbeddedAuthToken } from './auth-state.js';
 
 /** `%SystemRoot%\System32\<name>` — never resolved through the current dir. */
 function system32(name: string): string {
@@ -206,4 +208,24 @@ export async function findUnreachableAfterConnect(
       }
     },
   });
+}
+
+/**
+ * The token for requests to port 7432: a paired client's token only while
+ * the listener is verified (re-checked after every lost connection), else
+ * the embedded server's own token. Null while unverified — never the
+ * token sent to an unproven listener.
+ */
+export async function currentServiceToken(baseUrl: string): Promise<string | null> {
+  const verified = await verifiedServiceToken(async (clientId, token) => {
+    const service = await import('@syncvault/service');
+    return service.verifyServiceIdentity(baseUrl, clientId, token);
+  });
+  return verified === undefined ? getEmbeddedAuthToken() : verified;
+}
+
+/** Whether the SyncVault Windows Service is registered (any state). */
+export async function isServiceRegistered(): Promise<boolean> {
+  if (process.platform !== 'win32') return false;
+  return (await runCode(system32('sc.exe'), ['query', 'syncvault.exe'])) === 0;
 }

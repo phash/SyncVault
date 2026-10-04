@@ -72,6 +72,22 @@ export function ServicePairingNotice({
     };
   }, []);
 
+  if (link === 'unreachable') {
+    // M14: the service is installed, so the app does NOT fall back to its own
+    // server (that would show and run a different database). Say what is
+    // wrong instead of a blank "service unavailable".
+    return (
+      <div
+        className="sv-app-content__notice sv-pairing-notice"
+        role="alert"
+        data-testid="service-unreachable"
+      >
+        <span aria-hidden="true">⚠ </span>
+        {t('servicePairing.serviceDown')}
+      </div>
+    );
+  }
+
   if (link === 'foreign') {
     return (
       <div

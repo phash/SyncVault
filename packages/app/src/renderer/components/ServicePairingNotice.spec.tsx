@@ -65,6 +65,12 @@ describe('ServicePairingNotice', () => {
     expect(reload).not.toHaveBeenCalled();
   });
 
+  it('says the installed service is down instead of silently using another database', async () => {
+    stubBridge('unreachable');
+    render(<ServicePairingNotice onPaired={reload} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/syncvault service start/);
+  });
+
   it('warns when another program holds the port instead of pretending all is well', async () => {
     stubBridge('foreign');
     render(<ServicePairingNotice onPaired={reload} />);

@@ -51,7 +51,9 @@ vi.mock('./service-pairing.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./service-pairing.js')>()),
   pairWithService: pairing.pairWithService,
 }));
+vi.mock('./service-identity.js', () => ({ setPairedClient: vi.fn() }));
 vi.mock('./service-pairing-deps.js', () => ({
+  currentServiceToken: vi.fn().mockResolvedValue('test-token'),
   createPairingDeps: vi.fn().mockResolvedValue({}),
   grantServiceAccess: vi.fn().mockResolvedValue(0),
   findUnreachableAfterConnect: vi.fn().mockResolvedValue([]),
@@ -197,12 +199,16 @@ describe('registerIpcHandlers', () => {
   });
 
   it('service:pair adopts the client token once paired', async () => {
-    const auth = await import('./auth-state.js');
-    pairing.pairWithService.mockResolvedValueOnce({ state: 'paired', token: 'client-tok' });
+    const identity = await import('./service-identity.js');
+    pairing.pairWithService.mockResolvedValueOnce({
+      state: 'paired',
+      clientId: 'c1',
+      token: 'client-tok',
+    });
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
     registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     expect(await (await getHandler('service:pair'))()).toEqual({ state: 'paired' });
-    expect(auth.setEmbeddedAuthToken).toHaveBeenCalledWith('client-tok');
+    expect(identity.setPairedClient).toHaveBeenCalledWith({ clientId: 'c1', token: 'client-tok' });
   });
 
   it('service:pair says "cancelled" when the UAC prompt was declined', async () => {

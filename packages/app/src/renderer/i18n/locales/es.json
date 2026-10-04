@@ -1105,6 +1105,7 @@
     "unreachableExplain": "El servicio SyncVault se ejecuta con una cuenta restringida y necesita una autorización para cada carpeta. Selecciona solo las carpetas que tú configuraste para tus copias de seguridad.",
     "grantAction": "Autorizar las carpetas seleccionadas ({{count}})",
     "grantCancelled": "Se canceló la autorización. Las copias de estas carpetas seguirán fallando.",
-    "grantUnsupportedName": "Al menos un nombre de carpeta contiene caracteres (%, comillas, $ o `) que no se pueden autorizar automáticamente. Pide a un administrador que ejecute 'syncvault service grant'."
+    "grantUnsupportedName": "Al menos un nombre de carpeta contiene caracteres (%, comillas, $ o `) que no se pueden autorizar automáticamente. Pide a un administrador que ejecute 'syncvault service grant'.",
+    "serviceDown": "El servicio SyncVault está instalado pero no responde. Inícialo en Servicios (services.msc) o como administrador con 'syncvault service start'. Hasta entonces no se ejecutan copias de seguridad programadas."
   }
 }

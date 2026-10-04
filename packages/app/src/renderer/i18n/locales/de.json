@@ -1105,6 +1105,7 @@
     "unreachableExplain": "Der SyncVault-Dienst läuft mit einem eingeschränkten Konto und braucht für jeden Ordner eine Freigabe. Wähle nur Ordner aus, die du selbst für deine Sicherungen eingerichtet hast.",
     "grantAction": "Ausgewählte Ordner freigeben ({{count}})",
     "grantCancelled": "Die Freigabe wurde abgebrochen. Sicherungen dieser Ordner schlagen weiter fehl.",
-    "grantUnsupportedName": "Mindestens ein Ordnername enthält Zeichen (%, Anführungszeichen, $ oder `), die nicht automatisch freigegeben werden können. Bitte einen Administrator, 'syncvault service grant' auszuführen."
+    "grantUnsupportedName": "Mindestens ein Ordnername enthält Zeichen (%, Anführungszeichen, $ oder `), die nicht automatisch freigegeben werden können. Bitte einen Administrator, 'syncvault service grant' auszuführen.",
+    "serviceDown": "Der SyncVault-Dienst ist installiert, antwortet aber nicht. Starte ihn in der Dienste-Verwaltung (services.msc) oder als Administrator mit 'syncvault service start'. Bis dahin laufen keine geplanten Sicherungen."
   }
 }

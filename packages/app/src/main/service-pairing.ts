@@ -17,7 +17,7 @@ import type { IdentityVerdict, PairingRecord } from '@syncvault/service';
 
 /** What the app knows about the server on port 7432. */
 export type ServiceLink =
-  | { state: 'paired'; token: string }
+  | { state: 'paired'; clientId: string; token: string }
   /** The service runs, this user has no (valid) client token yet. */
   | { state: 'needs-pairing' }
   /**
@@ -77,12 +77,14 @@ export async function connectToRunningService(
   const stored = await deps.readStoredClient();
   if (stored !== null) {
     const verdict = await deps.verify(baseUrl, stored.clientId, stored.token);
-    if (verdict === 'verified') return { state: 'paired', token: stored.token };
+    if (verdict === 'verified') {
+      return { state: 'paired', clientId: stored.clientId, token: stored.token };
+    }
     if (verdict === 'mismatch') return { state: 'foreign' };
     if (verdict === 'unreachable') return { state: 'unreachable' };
-    // unknown-client: revoked by an administrator — drop it and look for a
-    // fresh hand-over below.
-    await deps.forgetStoredClient();
+    // unknown-client: revoked by an administrator — or a squatter answering
+    // 404 to make us throw a good token away. Keep it; a fresh hand-over
+    // below replaces it, and otherwise the next start tries it again.
   }
 
   const sid = await deps.currentUserSid();
@@ -97,7 +99,7 @@ export async function connectToRunningService(
   await deps.storeClient({ clientId: record.clientId, token: record.token });
   // The plaintext hand-over has done its job; the encrypted copy is ours.
   await deps.deleteHandover(sid);
-  return { state: 'paired', token: record.token };
+  return { state: 'paired', clientId: record.clientId, token: record.token };
 }
 
 /** Thrown when the elevated pairing did not complete (UAC declined, …). */

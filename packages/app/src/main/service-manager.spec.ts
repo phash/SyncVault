@@ -317,6 +317,34 @@ describe('ServiceManager', () => {
       expect(firstClose).toHaveBeenCalled();
     });
 
+    // SEC-10 follow-up: a lost connection means the listener may be someone
+    // else next time — the token must be re-verified before it is reused.
+    it('reports every lost connection so the token is re-verified', () => {
+      const lost = vi.fn();
+      tokenManager.setDisconnectListener(lost);
+      tokenManager.connectWebSocket();
+      mockWs.emit('close');
+      expect(lost).toHaveBeenCalledTimes(1);
+    });
+
+    it('waits for an async (verified) token before connecting', async () => {
+      const asyncManager = new ServiceManager('http://localhost:7432', async () => 'verified-tok');
+      asyncManager.connectWebSocket();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(WsSpy).toHaveBeenCalledWith('ws://localhost:7432/ws?token=verified-tok');
+      asyncManager.disconnect();
+    });
+
+    it('backs off instead of retrying every 100 ms forever without a token', async () => {
+      const noToken = vi.fn().mockReturnValue(null);
+      const idle = new ServiceManager('http://localhost:7432', noToken);
+      idle.connectWebSocket();
+      await vi.advanceTimersByTimeAsync(60_000);
+      // 100, 200, 400 … capped at 5 s: about 16 attempts a minute, not 600.
+      expect(noToken.mock.calls.length).toBeLessThan(25);
+      idle.disconnect();
+    });
+
     it('schedules reconnect after close', async () => {
       tokenManager.connectWebSocket();
       expect(WsSpy).toHaveBeenCalledTimes(1);

@@ -8,7 +8,11 @@ export type ActivityStatus = 'idle' | 'running' | 'error';
 export class ServiceManager {
   private readonly baseUrl: string;
   private readonly wsUrl: string;
-  private readonly tokenProvider: () => string | null;
+  private readonly tokenProvider: () => string | null | Promise<string | null>;
+  /** Called whenever the connection drops (the listener may change). */
+  private onDisconnect: (() => void) | null = null;
+  /** Consecutive token-less retries, for the backoff below. */
+  private tokenRetries = 0;
   private ws: WebSocket | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private mainWindow: BrowserWindow | null = null;
@@ -22,7 +26,10 @@ export class ServiceManager {
   private readonly activeRuns = new Set<string>();
   private lastRunFailed = false;
 
-  constructor(baseUrl = 'http://localhost:7432', tokenProvider: () => string | null = () => null) {
+  constructor(
+    baseUrl = 'http://localhost:7432',
+    tokenProvider: () => string | null | Promise<string | null> = () => null,
+  ) {
     this.baseUrl = baseUrl;
     this.wsUrl = baseUrl.replace(/^http/, 'ws') + '/ws';
     this.tokenProvider = tokenProvider;
@@ -30,6 +37,11 @@ export class ServiceManager {
 
   setMainWindow(window: BrowserWindow): void {
     this.mainWindow = window;
+  }
+
+  /** SEC-10: called on every lost connection, so the token is re-verified. */
+  setDisconnectListener(listener: () => void): void {
+    this.onDisconnect = listener;
   }
 
   /** Register a callback invoked when sync activity transitions. */
@@ -54,19 +66,32 @@ export class ServiceManager {
       this.ws.close();
     }
 
-    // If the auth token is not yet cached, the embedded service may still be
-    // starting up.  Rather than connecting without a token (which would cause a
-    // 4401 rejection and a 5s reconnect delay), retry quickly until the token
-    // becomes available.
-    const token = this.tokenProvider();
+    // If no token is available yet — the embedded service still starting, or
+    // a Windows Service this user is not paired with / could not verify —
+    // retry instead of connecting without one (a 4401 and a 5 s delay). Fast
+    // at first, then backing off: a user who never pairs must not cost a
+    // retry every 100 ms forever.
+    const provided = this.tokenProvider();
+    // A synchronous provider connects synchronously, as before.
+    if (provided instanceof Promise) void provided.then((token) => this.connectWith(token));
+    else this.connectWith(provided);
+  }
+
+  private connectWith(token: string | null): void {
     if (!token) {
+      const delay = Math.min(100 * 2 ** this.tokenRetries, 5000);
+      this.tokenRetries++;
       this.reconnectTimer = setTimeout(() => {
         this.reconnectTimer = null;
         this.connectWebSocket();
-      }, 100);
+      }, delay);
       return;
     }
+    this.tokenRetries = 0;
+    this.openSocket(token);
+  }
 
+  private openSocket(token: string): void {
     try {
       const wsUrl = `${this.wsUrl}?token=${encodeURIComponent(token)}`;
       this.ws = new WebSocket(wsUrl);
@@ -82,6 +107,7 @@ export class ServiceManager {
 
       this.ws.addEventListener('close', () => {
         this.ws = null;
+        this.onDisconnect?.();
         // Whatever ended while disconnected never reports back to us.
         this.activeRuns.clear();
         this.notifyRenderer('service:status-changed', 'stopped');

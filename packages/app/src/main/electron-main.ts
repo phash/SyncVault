@@ -15,12 +15,17 @@ import { setupAutoUpdater } from './auto-updater.js';
 import { setupDeepLinks, handleDeepLink } from './deep-links.js';
 import {
   setEmbeddedAuthToken,
-  getEmbeddedAuthToken,
   setServiceLinkState,
   setUnreachableJobFolders,
 } from './auth-state.js';
 import { connectToRunningService } from './service-pairing.js';
-import { createPairingDeps, findUnreachableAfterConnect } from './service-pairing-deps.js';
+import {
+  createPairingDeps,
+  currentServiceToken,
+  findUnreachableAfterConnect,
+  isServiceRegistered,
+} from './service-pairing-deps.js';
+import { markServiceIdentityUnverified, setPairedClient } from './service-identity.js';
 import { setServiceReadyPromise } from './service-state.js';
 import { mt, resolveMainLocale, setMainLocaleProvider } from './main-i18n.js';
 import { isTrustedRendererUrl, rendererTrustFor } from './renderer-trust.js';
@@ -44,7 +49,10 @@ let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
 let embeddedServer: EmbeddedFastify | null = null;
 
-const serviceManager = new ServiceManager('http://localhost:7432', getEmbeddedAuthToken);
+const serviceManager = new ServiceManager('http://localhost:7432', () =>
+  currentServiceToken('http://localhost:7432'),
+);
+serviceManager.setDisconnectListener(markServiceIdentityUnverified);
 // APP-30: tray "Quit" asks first while syncs run, then goes through
 // app.quit() (→ before-quit drain) instead of destroying the window.
 const trayManager = new TrayManager({ onQuit: (): void => void requestQuit() });
@@ -132,6 +140,13 @@ async function startEmbeddedService(): Promise<{ success: boolean; error?: strin
   // real Fastify server avoids port conflicts AND prevents teardown hangs
   // caused by the service's long-lived scheduler + file-watcher event loops.
   if (process.env['SYNCVAULT_E2E'] === '1') return { success: true };
+  // M14 (service-mode review): with the Windows Service installed the app
+  // never starts its own server — not even while the service is down or
+  // still starting. Winning the port would mean running the user's own
+  // per-user database while the service, the real one, fails to bind.
+  if (await isServiceRegistered()) {
+    return (await adoptRunningService()) ?? { success: true };
+  }
   try {
     const { createServer } = await import('@syncvault/service');
     const dbPath = path.join(app.getPath('userData'), 'syncvault.db');
@@ -166,29 +181,8 @@ async function startEmbeddedService(): Promise<{ success: boolean; error?: strin
         : err.message.includes('EADDRINUSE'));
 
     if (isAddrInUse) {
-      // SVC-6 / SEC-10: the port is taken. Only the Windows Service may be
-      // used in our place, only with this user's own client token, and only
-      // after it proved its identity — never "whatever answers /health".
-      const link = await connectToRunningService(SERVICE_BASE, await createPairingDeps());
-      setServiceLinkState(link.state);
-      if (link.state === 'paired') {
-        setEmbeddedAuthToken(link.token);
-        // SEC-6: background, best effort — see findUnreachableAfterConnect.
-        void findUnreachableAfterConnect(SERVICE_BASE, link.token)
-          .then(setUnreachableJobFolders)
-          .catch(() => undefined);
-        return { success: true };
-      }
-      if (link.state === 'needs-pairing') {
-        // Started, but unusable until an administrator approves the pairing;
-        // the renderer offers that.
-        return { success: true };
-      }
-      if (link.state === 'foreign') {
-        const message = 'Port 7432 is used by another program or another SyncVault instance';
-        logServiceError('Failed to start embedded service', new Error(message));
-        return { success: false, error: 'port-in-use' };
-      }
+      const adopted = await adoptRunningService();
+      if (adopted !== null) return adopted;
     }
 
     const errorMsg = err instanceof Error ? err.message : String(err);
@@ -196,6 +190,30 @@ async function startEmbeddedService(): Promise<{ success: boolean; error?: strin
     console.error('Failed to start embedded service:', err);
     return { success: false, error: errorMsg };
   }
+}
+
+/**
+ * SVC-6 / SEC-10: use the Windows Service in our place — only with this
+ * user's own client token, and only after it proved its identity, never
+ * "whatever answers /health". Null when the caller should report its own
+ * error.
+ */
+async function adoptRunningService(): Promise<{ success: boolean; error?: string } | null> {
+  const link = await connectToRunningService(SERVICE_BASE, await createPairingDeps());
+  setServiceLinkState(link.state);
+  if (link.state === 'paired') {
+    setPairedClient({ clientId: link.clientId, token: link.token });
+    // SEC-6: background — the renderer lists what the service cannot reach.
+    void findUnreachableAfterConnect(SERVICE_BASE, link.token)
+      .then(setUnreachableJobFolders)
+      .catch(() => undefined);
+    return { success: true };
+  }
+  // needs-pairing / unreachable: started, the renderer says what is missing.
+  if (link.state === 'needs-pairing' || link.state === 'unreachable') return { success: true };
+  const message = 'Port 7432 is used by another program or another SyncVault instance';
+  logServiceError('Failed to start embedded service', new Error(message));
+  return { success: false, error: 'port-in-use' };
 }
 
 /**

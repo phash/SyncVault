@@ -9,16 +9,16 @@ import { pathToFileURL } from 'node:url';
 import { readFileSync, existsSync } from 'node:fs';
 import type { ServiceManager } from './service-manager.js';
 import {
-  getEmbeddedAuthToken,
   getServiceLinkState,
   getUnreachableJobFolders,
-  setEmbeddedAuthToken,
   setServiceLinkState,
   setUnreachableJobFolders,
 } from './auth-state.js';
 import { pairWithService, PairingFailedError } from './service-pairing.js';
+import { setPairedClient } from './service-identity.js';
 import {
   createPairingDeps,
+  currentServiceToken,
   findUnreachableAfterConnect,
   grantServiceAccess,
   UnsafeElevatedArgumentError,
@@ -145,10 +145,11 @@ export function registerIpcHandlers(
     return serviceManager.checkStatus();
   });
 
-  ipcMainHandle('service:authToken', () => {
-    // Production: embedded server
-    const embedded = getEmbeddedAuthToken();
-    if (embedded) return embedded;
+  ipcMainHandle('service:authToken', async () => {
+    // Production: embedded server, or a paired Windows Service — the latter
+    // only while its identity is verified (SEC-10).
+    const current = await currentServiceToken('http://localhost:7432');
+    if (current) return current;
 
     // Development: read sidecar file written by the external dev service
     if (process.env['NODE_ENV'] === 'development') {
@@ -171,7 +172,7 @@ export function registerIpcHandlers(
       const link = await pairWithService('http://localhost:7432', await createPairingDeps());
       setServiceLinkState(link.state);
       if (link.state === 'paired') {
-        setEmbeddedAuthToken(link.token);
+        setPairedClient({ clientId: link.clientId, token: link.token });
         void findUnreachableAfterConnect('http://localhost:7432', link.token)
           .then(setUnreachableJobFolders)
           .catch(() => undefined);

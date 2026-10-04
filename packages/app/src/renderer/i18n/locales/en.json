@@ -1105,6 +1105,7 @@
     "unreachableExplain": "The SyncVault service runs with a restricted account and needs access granted for each folder. Select only folders you set up for your own backups.",
     "grantAction": "Grant selected folders ({{count}})",
     "grantCancelled": "The approval was cancelled. Backups of these folders will keep failing.",
-    "grantUnsupportedName": "At least one folder name contains characters (%, quotes, $ or `) that cannot be granted automatically. Ask an administrator to run 'syncvault service grant'."
+    "grantUnsupportedName": "At least one folder name contains characters (%, quotes, $ or `) that cannot be granted automatically. Ask an administrator to run 'syncvault service grant'.",
+    "serviceDown": "The SyncVault service is installed but not responding. Start it in Services (services.msc) or as administrator with 'syncvault service start'. Until then, no scheduled backups run."
   }
 }

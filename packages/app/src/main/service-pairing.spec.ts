@@ -79,7 +79,11 @@ describe('connectToRunningService', () => {
   it('uses the stored client token only after the service proved itself', async () => {
     const deps = makeDeps();
     await deps.storeClient({ clientId: 'c1', token: 'tok' });
-    expect(await connectToRunningService(BASE, deps)).toEqual({ state: 'paired', token: 'tok' });
+    expect(await connectToRunningService(BASE, deps)).toEqual({
+      state: 'paired',
+      clientId: 'c1',
+      token: 'tok',
+    });
   });
 
   it('never hands the token to a listener that fails the challenge (port squatter)', async () => {
@@ -96,6 +100,7 @@ describe('connectToRunningService', () => {
     deps.handovers.set(SID, JSON.stringify({ clientId: 'new', token: 'new-tok', createdAt: 'x' }));
     expect(await connectToRunningService(BASE, deps)).toEqual({
       state: 'paired',
+      clientId: 'new',
       token: 'new-tok',
     });
     expect(deps.stored()).toEqual({ clientId: 'new', token: 'new-tok' });
@@ -112,7 +117,11 @@ describe('pairWithService', () => {
       return 0;
     });
     deps.runElevatedPair = run;
-    expect(await pairWithService(BASE, deps)).toEqual({ state: 'paired', token: 't9' });
+    expect(await pairWithService(BASE, deps)).toEqual({
+      state: 'paired',
+      clientId: 'c9',
+      token: 't9',
+    });
     expect(run).toHaveBeenCalledWith(SID);
   });
 
