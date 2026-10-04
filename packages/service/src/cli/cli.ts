@@ -1321,7 +1321,7 @@ function pointWinswLogsAt(daemonDir: string, logDir: string): { restore: () => v
       exists: existsSyncImmediate,
       isLink: (p) => lstatSyncImmediate(p).isSymbolicLink(),
       mkdir: (p) => {
-        mkdirSyncImmediate(p, { recursive: true });
+        mkdirSyncImmediate(p);
       },
       read: (p) => readFileSyncImmediate(p, 'utf8'),
       write: (p, content) => writeFileSyncImmediate(p, content, 'utf8'),
@@ -1502,8 +1502,10 @@ async function reconfigureService(
   const sc = system32Binary('sc.exe');
   let winswLogs: { restore: () => void } | null = null;
   try {
-    await switchToVirtualAccount(sc);
+    // Before the switch: until the restart no process runs as the virtual
+    // account, so nothing can swap the log folder while it is created.
     if (daemonDir !== null) winswLogs = pointWinswLogsAt(daemonDir, winswLogDir(dataDir));
+    await switchToVirtualAccount(sc);
     if (wasRunning) await restartService(scmName);
   } catch (err) {
     console.error(

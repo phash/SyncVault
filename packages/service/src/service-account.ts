@@ -347,7 +347,7 @@ export function withWinswLogpath(xml: string, dir: string): string {
 export interface WinswLogFs {
   exists: (p: string) => boolean;
   isLink: (p: string) => boolean;
-  /** Recursive; must not fail when the folder exists. */
+  /** One level, NOT recursive: a recursive mkdir follows a planted junction. */
   mkdir: (p: string) => void;
   read: (p: string) => string;
   write: (p: string, content: string) => void;
@@ -390,11 +390,17 @@ export function pointWinswLogs(opts: {
       );
     }
   }
-  fs.mkdir(logDir);
-  if (fs.isLink(logDir)) throw new Error(`${logDir} is a symbolic link`);
-  const logSecurity = fs.securityOf(logDir);
-  if (logSecurity === null || !SYSTEM_OR_ADMINS.has(logSecurity.owner)) {
-    throw new Error(`${logDir} is not owned by SYSTEM or Administrators`);
+  // The data dir itself was vetted by the caller. Below it, every level is
+  // created on its own and checked BEFORE the next one is created inside it:
+  // the service account may write the data dir, so `logs` could be a junction.
+  const dataDir = path.win32.dirname(path.win32.dirname(logDir));
+  for (const level of [path.win32.join(dataDir, 'logs'), logDir]) {
+    if (!fs.exists(level)) fs.mkdir(level);
+    if (fs.isLink(level)) throw new Error(`${level} is a symbolic link`);
+    const security = fs.securityOf(level);
+    if (security === null || !SYSTEM_OR_ADMINS.has(security.owner)) {
+      throw new Error(`${level} is not owned by SYSTEM or Administrators`);
+    }
   }
   const original = fs.read(xmlPath);
   const next = withWinswLogpath(original, logDir);

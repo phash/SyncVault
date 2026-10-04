@@ -300,7 +300,11 @@ describe('pointWinswLogs', () => {
       },
     });
     expect(dirs.has(logDir)).toBe(true);
-    expect(order).toEqual([`mkdir ${logDir}`, `write ${xmlPath}`]);
+    expect(order).toEqual([
+      'mkdir C:\\ProgramData\\SyncVault\\logs',
+      `mkdir ${logDir}`,
+      `write ${xmlPath}`,
+    ]);
     expect(files.get(xmlPath)).toContain(`<logpath>${logDir}</logpath>`);
   });
 
@@ -325,6 +329,48 @@ describe('pointWinswLogs', () => {
     });
     expect(() => pointWinswLogs({ daemonDir, logDir, fs: foreign.fs })).toThrow(/owned/);
     expect(foreign.files.get(xmlPath)).toBe(original);
+  });
+
+  // Security review: a recursive mkdir follows a junction planted at `logs`
+  // (the service account may write the data dir) and the leaf check never
+  // sees it. Each level is created on its own, and checked before descending.
+  it('refuses a junction at an intermediate level and creates nothing below it', () => {
+    const logsDir = 'C:\\ProgramData\\SyncVault\\logs';
+    const { fs, dirs, files } = fakeFs({ isLink: (p) => p === logsDir });
+    const created: string[] = [];
+    expect(() =>
+      pointWinswLogs({
+        daemonDir,
+        logDir,
+        fs: {
+          ...fs,
+          exists: (p) => p === logsDir || fs.exists(p),
+          mkdir: (p) => {
+            created.push(p);
+            dirs.add(p);
+          },
+        },
+      }),
+    ).toThrow(/link/);
+    expect(created).toEqual([]);
+    expect(files.get(xmlPath)).toBe(original);
+  });
+
+  it('creates each missing level separately, from the data dir down', () => {
+    const { fs } = fakeFs();
+    const created: string[] = [];
+    pointWinswLogs({
+      daemonDir,
+      logDir,
+      fs: {
+        ...fs,
+        mkdir: (p) => {
+          created.push(p);
+          fs.mkdir(p);
+        },
+      },
+    });
+    expect(created).toEqual(['C:\\ProgramData\\SyncVault\\logs', logDir]);
   });
 
   it('refuses a wrapper folder the service account may access', () => {
