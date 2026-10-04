@@ -254,9 +254,42 @@ the signed 0.10.1 build, opt-in hardening, real sync, uninstall.
 | ---- | ---- | ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | VM-1 | HIGH | winsw does not create its `<logpath>`; after the switch the service refused to start (`DirectoryNotFoundException`)       | done — folder created and vetted first (`pointWinswLogs`)                                |
 | VM-2 | HIGH | Rollback restored only the account, not the XML: a failed "Dienst härten" left the service stopped, even as LocalSystem   | done — `restore()` puts the original XML back before the LocalSystem rollback            |
-| VM-3 | MED  | Log folder created with a recursive mkdir by the elevated CLI followed a junction at `logs` (security review of VM-1 fix) | done — one level at a time, link + owner check per level, before the account switch      |
+| VM-3 | MED  | Log folder created with a recursive mkdir by the elevated CLI followed a junction at `logs` (security review of VM-1 fix) | done — service stopped first; one level at a time, link + owner check per level          |
 | VM-4 | MED  | `service status` always said "not answering": it read `/health` through a `{ data }` envelope it does not have            | done                                                                                     |
 | VM-5 | MED  | `sc config obj= "NT SERVICE\…" password= ""` refused on Windows 11                                                        | done — documented form without a password first; tool output now part of the error       |
 | VM-6 | LOW  | Emptied `SyncVault-Backup-*` folder left on the Desktop after moving the 0.10.0 uninstaller's service DB copy             | done                                                                                     |
 | VM-7 | INFO | In service mode the default allowlist resolves against the service profile: every job folder must be granted first        | by design — the app's folder notice grants it; the harness does the same through the API |
 | VM-8 | INFO | Admin-created folders below `C:\` inherit `Authenticated Users: Modify`, so reconfigure correctly refuses to grant them   | by design (`vetFolderForGrant`) — the owner grants from the app                          |
+
+## Fourth round — intensive review of the whole branch (2026-10-04)
+
+Four independent reviews (service lifecycle, auth/API, core engine, app);
+every finding verified against the code, fixed test-first. Full
+`npm run ci:local` green afterwards (72 e2e incl. `19-mirror-safety`).
+
+| ID        | Sev      | Finding                                                                                     | Status |
+| --------- | -------- | ------------------------------------------------------------------------------------------- | ------ |
+| ENG-1     | CRITICAL | Destination containing the source: mirror deleted the source as "orphan", run green         | done   |
+| ENG-2     | HIGH     | Per-side size filter: backup deleted / stale copy written over the newer file               | done   |
+| ENG-3     | HIGH     | Reparse-point files (OneDrive, dedup) silently not backed up                                | done   |
+| ENG-4     | MED      | Empty source emptied the destination                                                        | done   |
+| ENG-5     | MED      | Two-way reverse copy over a file edited after the scan                                      | done   |
+| ENG-6     | MED      | Undo rows batched (crash lost them); no fsync before rename                                 | done   |
+| ENG-7..10 | LOW      | Temp sweep by name, partial copy left, retention leaf link, unused adapter, stale comments  | done   |
+| AUTH H-1  | HIGH     | Clients used localhost (::1 first) while the service binds 127.0.0.1: token relay           | done   |
+| AUTH H-2  | HIGH     | App never reconnected after starting before the service                                     | done   |
+| AUTH H-3  | MED      | Challenge rate limit shared by everyone: lockout of paired users                            | done   |
+| AUTH M/L  | MED/LOW  | Client tokens in the IP bucket, disconnect revived sockets, stale verify, re-pair, photo    | done   |
+| SVC F1    | HIGH     | SCM "running" taken as started; rollback never fired                                        | done   |
+| SVC F2    | HIGH     | Not-ready install started a service without its winsw log folder                            | done   |
+| SVC F3/F4 | HIGH/MED | Installer: failing old uninstaller Quit without restore; stash deleted unverified           | done   |
+| SVC F5/F6 | MED      | Rollback always to LocalSystem, failures swallowed; re-install downgraded a virtual service | done   |
+| SVC F7/F8 | MED      | Uninstall-backup and pairing folders created non-atomically                                 | done   |
+| SVC F9-11 | LOW      | FullControl for the service SID, read-only grant counted, stale texts                       | done   |
+| APP F1    | HIGH     | Preload never exposed getHardening/harden: "Dienst härten" never rendered                   | done   |
+| APP F3    | HIGH     | Config restore in service mode wrote an unused DB and reported success                      | done   |
+| APP F4-11 | MED/LOW  | Mount race, elevated quoting, false quit warning, workflowId, scan polling, a11y/i18n       | done   |
+
+Known limitation (documented in `installer.nsh`): cancelling while
+electron-builder extracts the package Quits inside its own template with no
+hook; the next setup run (or `syncvault service start`) restores the service.

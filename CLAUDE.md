@@ -292,6 +292,18 @@ the user first. The re-enable commands are documented in
 
 ### Stability hard rules (ENGINE-B1 lesson)
 
+- **Mirror safety (review 2026-10-04, all reproduced as green runs that
+  lost data).** A job whose source and destination are equal or nested is
+  refused at save time (400 `nested-sync-roots`) AND at run time
+  (`assertSyncRootsDisjoint`, canonical paths — links followed): with the
+  source inside the destination, a mirror deleted the source as an
+  "orphan". A path the size filter drops on EITHER side is skipped on BOTH.
+  An empty source never empties the destination (`withheldDeletes`, run
+  ends as Warning). Two-way copies carry `expectedTarget` and are skipped
+  when the target changed after the scan. Undo rows are written per file
+  the moment it lands in the trash (`undo-backup-moved`), and temp files
+  are `datasync`ed before the rename. Regression guards:
+  `root-overlap.spec.ts`, `engine-review.spec.ts`, `mirror-safety.spec.ts`.
 - **`SyncAction.direction` is load-bearing.** Every `SyncAction` with
   `type: 'copy'` carries a `direction: 'forward' | 'reverse'` field
   (default `'forward'`). The `SyncExecutor` honours it to pick the
@@ -488,6 +500,23 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   `authenticateToken`; revoking a client closes its open sockets. Pairing
   delegates control of the WHOLE service — the UI and CLI say so. With the
   service registered, the app never starts its own embedded server.
+  The hand-over file is trusted only when owned by SYSTEM/Administrators;
+  `verifiedServiceToken` runs one verification at a time and drops a result
+  that started before a disconnect.
+- **The app keeps trying to reach the service.** `service-link-supervisor.ts`
+  retries while the link is `unreachable` / `needs-pairing` (an app that
+  autostarts before the service must not stay unauthenticated) and pushes
+  `service:link-changed`; components use `useServiceLink`, never a one-shot
+  `getLink`. In service mode config restore is refused (`service-mode` —
+  it would overwrite a per-user DB nothing uses) and the quit confirmation
+  is skipped (quitting the app does not stop the service's syncs).
+- **"Running" in the SCM is not "started".** winsw is up long before
+  `service-main` is; install/reconfigure count as successful only after
+  `/health` answers `mode: 'service'` and still answers after a stability
+  window. Rollback returns to the account read BEFORE the change and
+  restores the winsw XML; every rollback failure is printed. winsw does not
+  create its `<logpath>` — the folder is created (one level at a time,
+  link + owner checked) before every start.
 
 ### Security — hard rules from the v0.1.9 audit
 
@@ -499,7 +528,6 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
 - **Paths must go through `FilePathPolicy`**. `packages/core/src/models/file-path-policy.ts`
   exports `resolveSafePath(p, { allowedRoots })`. Enforced at:
   - Zod schema refine on `LocalLocationSchema.path` (structural only)
-  - `LocalFsAdapter` defense-in-depth
   - `SyncEngineService.executeSync()` and `executeSyncResume()` at runtime
   - Workflow executor `source`/`copy`/`move`/`delete`/`pack`/`destination` steps
   - `WorkflowStepSchema` path fields (via `workflow-schemas.ts`)
@@ -517,12 +545,17 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
 - **`shell.openExternal`** is allowlist-restricted to `https:`, `http:`,
   `mailto:`. Opening local files uses the dedicated `app:openDocs` IPC
   channel which routes through `shell.openPath` instead.
-- **`file:// `is not in the CORS allowlist**. The Electron renderer makes
-  its API calls against `http://localhost:7432` which IS allowed. **Must
-  use `localhost` not `127.0.0.1`** — the renderer CSP `connect-src` only
-  lists `http://localhost:7432` and `ws://localhost:7432`; a fetch to
-  `http://127.0.0.1:7432` gets blocked with `TypeError: Failed to fetch`.
-  e2e tests that POST from `page.evaluate` must use `localhost`.
+- **Every client talks to `http://127.0.0.1:7432` / `ws://127.0.0.1:7432`,
+  never `localhost`** (review 2026-10-04, H-1). The service binds 127.0.0.1
+  only; Windows resolves `localhost` to `::1` first, where any unprivileged
+  process can listen, relay `/health` and the HMAC challenge to the real
+  service — and then receive the bearer token. Renderer, main process, CLI
+  and e2e `page.evaluate` all use the one constant
+  (`packages/app/src/shared/service-endpoint.ts`, `SERVICE_BASE_URL` in
+  `packages/service/src/constants.ts`); the CSP `connect-src` (prod and dev
+  headers, `index.html` meta) and the CORS allowlist list only 127.0.0.1.
+  `src/shared/service-endpoint.spec.ts` fails on any `localhost:7432`.
+  `file://` is not in the CORS allowlist.
 - **CSP prohibits inline styles at the element level — in PRODUCTION.**
   The prod header CSP in `packages/app/src/main/electron-main.ts` is
   `style-src 'self'; style-src-attr 'unsafe-inline'`. React runtime
