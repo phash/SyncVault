@@ -203,6 +203,8 @@ FunctionEnd
       ${If} $R9 != ""
         CopyFiles /SILENT "$DESKTOP\$R7\programdata\*.*" "$R9"
         RMDir /r "$DESKTOP\$R7\programdata"
+        ; Only removed when nothing else (a per-user DB copy) is left in it.
+        RMDir "$DESKTOP\$R7"
         DetailPrint "Moved a service database copy from the Desktop to $R9 (administrators only)"
       ${EndIf}
     ${EndIf}

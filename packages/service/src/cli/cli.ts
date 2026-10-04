@@ -1220,7 +1220,10 @@ async function runPlanned(cmd: PlannedCommand): Promise<void> {
   const { execFileSync } = await import('node:child_process');
   try {
     execFileSync(cmd.file, cmd.args, {
-      stdio: 'ignore',
+      // Captured, so a failure says WHAT the tool answered (sc.exe's reason
+      // for refusing an account change was invisible behind stdio: 'ignore').
+      stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8',
       windowsHide: true,
       timeout: 10 * 60_000,
       // Values such as the data dir travel as environment variables, never
@@ -1229,7 +1232,13 @@ async function runPlanned(cmd: PlannedCommand): Promise<void> {
     });
     console.log(chalk.gray(`  ✓ ${cmd.label}`));
   } catch (err) {
-    throw new Error(`${cmd.label}: ${err instanceof Error ? err.message : String(err)}`, {
+    const output = err as { stdout?: unknown; stderr?: unknown };
+    const detail = [output.stdout, output.stderr]
+      .filter((x): x is string => typeof x === 'string' && x.trim() !== '')
+      .map((x) => x.trim())
+      .join(' | ');
+    const message = err instanceof Error ? (err.message.split('\n')[0] ?? '') : String(err);
+    throw new Error(`${cmd.label}: ${message}${detail === '' ? '' : ` — ${detail}`}`, {
       cause: err,
     });
   }
@@ -1502,7 +1511,7 @@ async function reconfigureService(
   const daemonDir = daemonRoot === null ? null : path.join(daemonRoot, 'daemon');
   const sc = system32Binary('sc.exe');
   try {
-    await runPlanned(planAccountSwitch(sc, true));
+    await switchToVirtualAccount(sc);
     if (daemonDir !== null) pointWinswLogsAt(daemonDir, winswLogDir(dataDir));
     if (wasRunning) await restartService(scmName);
   } catch (err) {
@@ -1523,6 +1532,20 @@ async function reconfigureService(
     ),
   );
   return 'switched';
+}
+
+/**
+ * `sc config obj= "NT SERVICE\\…"` — Microsoft documents virtual accounts
+ * WITHOUT a password argument; some builds refuse `password= ""` for them.
+ * Try the documented form first, the explicit empty password second.
+ */
+async function switchToVirtualAccount(sc: string): Promise<void> {
+  const documented = planAccountSwitch(sc, true);
+  try {
+    await runPlanned({ ...documented, args: documented.args.slice(0, 4) });
+  } catch {
+    await runPlanned(documented);
+  }
 }
 
 /** Restart the service and wait until the SCM says it is running. */
@@ -1730,8 +1753,13 @@ async function manageService(
     case 'status': {
       let healthOk = false;
       try {
-        const res = await apiFetch<HealthData>('/health');
-        healthOk = res.data !== undefined && res.data !== null;
+        // /health answers its body directly — there is no `{ data }` envelope,
+        // so `res.data` was always undefined and `service status` always
+        // reported a running service as "not answering on its port".
+        const res = (await apiFetch<HealthData>('/health')) as Partial<HealthData> & {
+          error?: string;
+        };
+        healthOk = res.error === undefined && res.status === 'ok';
       } catch {
         healthOk = false;
       }

@@ -389,8 +389,11 @@ describe('CLI', () => {
 
   describe('service', () => {
     it('should show running status when health check succeeds', async () => {
+      // The REAL /health shape — no `{ data }` envelope. The old mock wrapped
+      // it in one, which is exactly what hid the bug that made every real
+      // `service status` say "not answering on its port" (VM run 2026-10-04).
       mockFetch.mockResolvedValueOnce(
-        jsonResponse(200, { data: { status: 'ok', version: '0.1.0', uptime: 100 } }),
+        jsonResponse(200, { status: 'ok', version: '0.10.1', mode: 'service', uptime: 100 }),
       );
 
       await runCommand(['service', 'status']);
@@ -534,6 +537,9 @@ describe('CLI', () => {
         );
         expect(scConfig, 'no sc config obj= call').toBeGreaterThan(-1);
         expect(mockExecFileSync.mock.calls[scConfig]?.[1]).toContain('NT SERVICE\\syncvault.exe');
+        // Found in the Windows 11 VM: sc.exe refused `password= ""` for the
+        // virtual account. The documented form (no password argument) goes first.
+        expect(mockExecFileSync.mock.calls[scConfig]?.[1]).not.toContain('password=');
         const start = nodeWindowsLifecycle.indexOf('start');
         expect(start).toBeGreaterThan(-1);
       });
