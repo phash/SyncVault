@@ -773,7 +773,12 @@ export async function main(): Promise<void> {
   // `portConflictMessage` for why adopting the other instance is not an
   // option here even though Electron adopting US is correct.
   try {
-    await app.listen({ port: SERVICE_PORT, host: SERVICE_HOST });
+    // A predecessor still shutting down — or an orphan about to notice its
+    // wrapper is gone (see installShutdownHandlers) — holds the port for a few
+    // seconds. Failing at once used up node-windows' restarts.
+    await listenWithRetry(() =>
+      app.listen({ port: SERVICE_PORT, host: SERVICE_HOST }).then(() => undefined),
+    );
   } catch (err) {
     if (!isAddressInUse(err)) throw err;
     const conflict = new PortInUseError(SERVICE_PORT, dataDir);
@@ -803,12 +808,17 @@ export async function main(): Promise<void> {
     shuttingDown = true;
     log.info(`Received ${signal}, starting graceful shutdown`);
 
-    try {
-      await app.syncEngine.runShutdownJobsWithDeadline(13_000);
-    } catch (err) {
-      log.warn('runShutdownJobsWithDeadline threw', {
-        error: err instanceof Error ? err.message : String(err),
-      });
+    // An orphan (its wrapper is gone) must free the port quickly: the
+    // replacement instance is already trying to bind it. SystemShutdown jobs
+    // are for a machine shutdown, not for this.
+    if (signal !== 'parent-lost') {
+      try {
+        await app.syncEngine.runShutdownJobsWithDeadline(13_000);
+      } catch (err) {
+        log.warn('runShutdownJobsWithDeadline threw', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
 
     try {
@@ -832,7 +842,9 @@ export async function main(): Promise<void> {
 
 /** The slice of `process` the shutdown wiring needs — injectable for tests. */
 export interface ShutdownSignalSource {
-  on(event: 'SIGTERM' | 'SIGINT' | 'SIGBREAK', listener: () => void): unknown;
+  /** True when forked with an IPC channel (node-windows' wrapper.js). */
+  connected?: boolean;
+  on(event: 'SIGTERM' | 'SIGINT' | 'SIGBREAK' | 'disconnect', listener: () => void): unknown;
   on(event: 'message', listener: (message: unknown) => void): unknown;
 }
 
@@ -858,6 +870,42 @@ export function installShutdownHandlers(
   proc.on('message', function onServiceIpcMessage(message: unknown) {
     if (message === 'shutdown') shutdown('ipc');
   });
+  // Orphan guard (found in the Windows 11 VM): winsw killed wrapper.js, then
+  // aborted its stop ("Access is denied" on a PID-reused csrss it took for a
+  // child) before it reached this process. The orphan kept the port, and
+  // every later start failed while /health still answered. The IPC channel
+  // closes whenever the parent dies, however it dies.
+  if (proc.connected === true) {
+    proc.on('disconnect', () => shutdown('parent-lost'));
+  }
+}
+
+/**
+ * `listen`, retried while the port is taken (EADDRINUSE), for up to
+ * `timeoutMs`. Any other error, and the last address-in-use error after the
+ * timeout, is thrown unchanged.
+ */
+export async function listenWithRetry(
+  listen: () => Promise<void>,
+  options: {
+    timeoutMs?: number;
+    intervalMs?: number;
+    sleep?: (ms: number) => Promise<void>;
+  } = {},
+): Promise<void> {
+  const timeoutMs = options.timeoutMs ?? 20_000;
+  const intervalMs = options.intervalMs ?? 1_000;
+  const sleep =
+    options.sleep ?? ((ms: number): Promise<void> => new Promise<void>((r) => setTimeout(r, ms)));
+  for (let waited = 0; ; waited += intervalMs) {
+    try {
+      await listen();
+      return;
+    } catch (err) {
+      if (!isAddressInUse(err) || waited >= timeoutMs) throw err;
+    }
+    await sleep(intervalMs);
+  }
 }
 
 // Only auto-run when invoked directly (not when imported by tests).

@@ -1160,6 +1160,7 @@ async function installWindowsService(): Promise<void> {
   }
   // Started only once the SCM has confirmed the registration — starting a
   // service that does not exist is another way to print success over nothing.
+  const startedAt = Date.now();
   svc.start();
 
   // SVC-12 + F1: `svc.start()` is fire-and-forget (node-windows runs `net
@@ -1167,7 +1168,7 @@ async function installWindowsService(): Promise<void> {
   // wrapper. A service that crashes on start — a refused data directory (S4),
   // a taken port — is a non-zero exit with a pointer to the log, not
   // "installed".
-  const verdict = await confirmRunningService(scmName);
+  const verdict = await confirmRunningService(scmName, startedAt);
   if (verdict.ok) {
     console.log(chalk.green('Service is running.'));
     if (verdict.scm === 'unknown') {
@@ -1333,21 +1334,42 @@ export async function confirmServiceHealthy(
   return { ok: true, scm };
 }
 
-/** `/health` answers 200 with `status: ok` AS THE SERVICE. Never throws. */
-async function probeServiceHealth(): Promise<boolean> {
+/**
+ * A `/health` body from the service process started at or after `startedAt`.
+ * Found in the Windows 11 VM: winsw's stop aborted half-way and left the OLD
+ * service-main running on the port; every new start failed, yet /health kept
+ * answering "ok, service" — from the orphan. Its `uptime` gives it away.
+ * Exported for tests.
+ */
+export function isFreshServiceHealth(body: unknown, startedAt: number, now: number): boolean {
+  if (body === null || typeof body !== 'object') return false;
+  const { status, mode, uptime } = body as { status?: unknown; mode?: unknown; uptime?: unknown };
+  if (status !== 'ok' || mode !== 'service' || typeof uptime !== 'number') return false;
+  // 2 s for clock granularity between our timestamp and the process start.
+  return now - uptime * 1_000 >= startedAt - 2_000;
+}
+
+/** `/health` answers as a service process started after `startedAt`. Never throws. */
+async function probeServiceHealth(startedAt: number): Promise<boolean> {
   try {
     const res = await fetch(`${API_BASE}/health`, { signal: AbortSignal.timeout(5_000) });
     if (!res.ok) return false;
-    const body = (await res.json()) as { status?: unknown; mode?: unknown } | null;
-    return body?.status === 'ok' && body.mode === 'service';
+    return isFreshServiceHealth(await res.json(), startedAt, Date.now());
   } catch {
     return false;
   }
 }
 
-/** Production wiring of {@link confirmServiceHealthy}. */
-function confirmRunningService(scmName: string): Promise<ServiceConfirmation> {
-  return confirmServiceHealthy(() => readScmState(scmName), probeServiceHealth, serviceTiming);
+/**
+ * Production wiring of {@link confirmServiceHealthy}. `startedAt` is taken
+ * BEFORE the start command: only a process younger than that counts.
+ */
+function confirmRunningService(scmName: string, startedAt: number): Promise<ServiceConfirmation> {
+  return confirmServiceHealthy(
+    () => readScmState(scmName),
+    () => probeServiceHealth(startedAt),
+    serviceTiming,
+  );
 }
 
 /**
@@ -1951,6 +1973,7 @@ async function stopServiceAndWait(scmName: string): Promise<boolean> {
 
 /** `net start`, then require a healthy, stable service (F1). Throws with the reason. */
 async function startAndConfirm(scmName: string): Promise<void> {
+  const startedAt = Date.now();
   try {
     execFileSync(system32Binary('net.exe'), ['start', scmName], {
       stdio: 'ignore',
@@ -1962,7 +1985,7 @@ async function startAndConfirm(scmName: string): Promise<void> {
       { cause: err },
     );
   }
-  const verdict = await confirmRunningService(scmName);
+  const verdict = await confirmRunningService(scmName, startedAt);
   if (!verdict.ok) throw new Error(verdict.reason);
 }
 

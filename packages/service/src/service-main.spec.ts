@@ -592,6 +592,83 @@ describe('installShutdownHandlers (SVC-3)', () => {
   });
 });
 
+// Found in the Windows 11 VM: winsw killed node-windows' wrapper.js, then
+// aborted ("Access is denied" on a PID-reused csrss it took for a child)
+// before it reached this process — which kept running, held the port and
+// made every later start fail. A forked child learns of its parent's death
+// through the IPC channel closing.
+describe('installShutdownHandlers — orphan guard', () => {
+  it("shuts down as 'parent-lost' when the wrapper's IPC channel closes", async () => {
+    const { EventEmitter } = await import('node:events');
+    const { installShutdownHandlers } = await import('./service-main.js');
+    const proc = Object.assign(new EventEmitter(), { connected: true });
+    const reasons: string[] = [];
+    installShutdownHandlers(proc, (r) => reasons.push(r));
+    proc.emit('disconnect');
+    expect(reasons).toEqual(['parent-lost']);
+  });
+
+  it('ignores disconnect when it was never forked (console, systemd)', async () => {
+    const { EventEmitter } = await import('node:events');
+    const { installShutdownHandlers } = await import('./service-main.js');
+    const proc = Object.assign(new EventEmitter(), { connected: false });
+    const reasons: string[] = [];
+    installShutdownHandlers(proc, (r) => reasons.push(r));
+    proc.emit('disconnect');
+    expect(reasons).toEqual([]);
+  });
+});
+
+// A predecessor that is still shutting down (or an orphan the guard above is
+// about to end) holds the port for a few seconds; failing at once burned
+// node-windows' few restarts and left the service stopped.
+describe('listenWithRetry', () => {
+  const inUse = Object.assign(new Error('listen EADDRINUSE'), { code: 'EADDRINUSE' });
+
+  it('retries while the port is taken and succeeds once it is free', async () => {
+    const { listenWithRetry } = await import('./service-main.js');
+    let calls = 0;
+    await listenWithRetry(
+      async () => {
+        if (++calls < 3) throw inUse;
+      },
+      { timeoutMs: 10_000, intervalMs: 1, sleep: async () => undefined },
+    );
+    expect(calls).toBe(3);
+  });
+
+  it('gives up with the address-in-use error after the timeout', async () => {
+    const { listenWithRetry } = await import('./service-main.js');
+    let calls = 0;
+    await expect(
+      listenWithRetry(
+        async () => {
+          calls++;
+          throw inUse;
+        },
+        { timeoutMs: 5, intervalMs: 1, sleep: async () => undefined },
+      ),
+    ).rejects.toBe(inUse);
+    expect(calls).toBeGreaterThan(1);
+  });
+
+  it('does not retry other errors', async () => {
+    const { listenWithRetry } = await import('./service-main.js');
+    const other = new Error('EACCES');
+    let calls = 0;
+    await expect(
+      listenWithRetry(
+        async () => {
+          calls++;
+          throw other;
+        },
+        { timeoutMs: 10_000, intervalMs: 1, sleep: async () => undefined },
+      ),
+    ).rejects.toBe(other);
+    expect(calls).toBe(1);
+  });
+});
+
 // SEC-6 (owner decision 2026-10-03): the service runs as NT SERVICE\syncvault.exe.
 // That account cannot set an owner or a protected DACL, so it only VERIFIES
 // the directory `syncvault service install` prepared, and refuses otherwise.

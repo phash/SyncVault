@@ -520,6 +520,14 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   restores the winsw XML; every rollback failure is printed. winsw does not
   create its `<logpath>` — the folder is created (one level at a time,
   link + owner checked) before every start.
+- **service-main ends itself when its wrapper dies** (`'disconnect'` on the
+  IPC channel → `parent-lost`, quick shutdown without SystemShutdown jobs),
+  and retries a taken port for 20 s (`listenWithRetry`). winsw's own stop is
+  not reliable: in the VM it took a PID-reused `csrss.exe` for a child,
+  failed to kill it ("Access is denied") and never reached service-main —
+  the orphan held the port, every new start failed, and `/health` still
+  answered. For the same reason install/reconfigure accept only a `/health`
+  whose `uptime` is younger than their start command (`isFreshServiceHealth`).
 
 ### Security — hard rules from the v0.1.9 audit
 

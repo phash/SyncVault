@@ -501,7 +501,8 @@ describe('CLI', () => {
           if (String(input).endsWith('/health')) {
             const up = typeof ok === 'function' ? ok() : ok;
             return up
-              ? Promise.resolve(jsonResponse(200, { status: 'ok', mode: 'service' }))
+              ? // A freshly started process: the real /health always sends uptime.
+                Promise.resolve(jsonResponse(200, { status: 'ok', mode: 'service', uptime: 0 }))
               : Promise.reject(new TypeError('fetch failed'));
           }
           return Promise.reject(new TypeError('fetch failed'));
@@ -696,6 +697,34 @@ describe('CLI', () => {
 
       // F1: SCM "running" is only the winsw wrapper — the service has to
       // answer as itself, and keep doing so.
+      // VM finding: an orphaned service-main from a half-finished winsw stop
+      // kept answering /health as "the service" while every new start failed
+      // on the taken port. Its old uptime must not count as a started service.
+      it('reconfigure rolls back when only an older process answers on the port', async () => {
+        const dataDir = await emptyServiceDb();
+        packagedLayout(dataDir);
+        let running = true;
+        mockExecFileSync.mockImplementation(
+          fakeWindowsTools(() => (running ? 'Running' : 'Stopped'), {
+            account: 'LocalSystem',
+            onNet: (args) => {
+              running = args[0] === 'start';
+            },
+          }),
+        );
+        mockFetch.mockImplementation((input: string) =>
+          String(input).endsWith('/health')
+            ? Promise.resolve(jsonResponse(200, { status: 'ok', mode: 'service', uptime: 86_400 }))
+            : Promise.reject(new TypeError('fetch failed')),
+        );
+        mockExecFileSync.mockClear();
+
+        await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+
+        expect(mockExit).toHaveBeenCalledWith(1);
+        expect(consoleLogs.join('\n')).not.toMatch(/Service account configured/);
+      });
+
       it('reconfigure rolls back when the restarted service never answers', async () => {
         const dataDir = await emptyServiceDb();
         const { xmlPath } = packagedLayout(dataDir);
@@ -1657,6 +1686,41 @@ describe('service grant (virtual service account)', () => {
     );
     expect(consoleErrors.join('\n')).toMatch(/relative\\x: not an absolute local path/);
     expect(consoleErrors.join('\n')).toMatch(/nas\\share: not an absolute local path/);
+  });
+});
+
+// Found in the Windows 11 VM: winsw's stop aborted half-way (it took csrss
+// for a child after a PID reuse and failed to kill it) and left the old
+// service-main running, still holding the port. Every new start failed with
+// PortInUse, yet /health kept answering 200 "as the service" — the orphan.
+// Only a process started AFTER our start command counts.
+describe('isFreshServiceHealth', () => {
+  it('accepts the service started after the command', async () => {
+    const { isFreshServiceHealth } = await import('./cli.js');
+    const startedAt = 1_000_000;
+    const now = startedAt + 20_000;
+    expect(
+      isFreshServiceHealth({ status: 'ok', mode: 'service', uptime: 15 }, startedAt, now),
+    ).toBe(true);
+  });
+
+  it('refuses an older process still answering on the port', async () => {
+    const { isFreshServiceHealth } = await import('./cli.js');
+    const startedAt = 1_000_000;
+    const now = startedAt + 20_000;
+    expect(
+      isFreshServiceHealth({ status: 'ok', mode: 'service', uptime: 300 }, startedAt, now),
+    ).toBe(false);
+  });
+
+  it('refuses the desktop app, a non-ok status and junk', async () => {
+    const { isFreshServiceHealth } = await import('./cli.js');
+    expect(isFreshServiceHealth({ status: 'ok', mode: 'app', uptime: 1 }, 0, 5_000)).toBe(false);
+    expect(isFreshServiceHealth({ status: 'down', mode: 'service', uptime: 1 }, 0, 5_000)).toBe(
+      false,
+    );
+    expect(isFreshServiceHealth({ status: 'ok', mode: 'service' }, 0, 5_000)).toBe(false);
+    expect(isFreshServiceHealth(null, 0, 5_000)).toBe(false);
   });
 });
 
