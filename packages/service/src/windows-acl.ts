@@ -76,8 +76,12 @@ export function aclReportScript(dir: string): string {
     "'PROTECTED ' + $a.AreAccessRulesProtected",
     // rights as the raw mask; `1` when the ACE is inherit-only (applies to
     // children, not to this object).
-    'foreach ($r in $a.Access) { ' +
-      "'ACE ' + $r.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value + ' ' + $r.AccessControlType + ' ' + [int]$r.FileSystemRights + ' ' + [int](($r.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) }",
+    // GetAccessRules with [SecurityIdentifier] returns SIDs directly — no
+    // per-ACE name translation, which throws (and aborted the whole report)
+    // for entries like APPLICATION PACKAGE AUTHORITY\…. Rights as the raw
+    // mask; `1` when the ACE is inherit-only (children only, not this object).
+    'foreach ($r in $a.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) { ' +
+      "'ACE ' + $r.IdentityReference.Value + ' ' + $r.AccessControlType + ' ' + [int]$r.FileSystemRights + ' ' + [int](($r.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) }",
   ].join('; ');
 }
 

@@ -139,3 +139,11 @@ describe('parseWhoamiSid', () => {
     expect(parseWhoamiSid('garbage')).toBeNull();
   });
 });
+
+describe('parseWhoamiSid — Microsoft Entra ID', () => {
+  it('reads an Entra ID (S-1-12-1-…) user SID', () => {
+    expect(parseWhoamiSid('"azuread\\\\manuel","S-1-12-1-111-222-333-444"')).toBe(
+      'S-1-12-1-111-222-333-444',
+    );
+  });
+});

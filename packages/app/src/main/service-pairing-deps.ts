@@ -115,9 +115,14 @@ export async function runElevatedCli(args: readonly string[]): Promise<number> {
   // No value is ever spliced into the PowerShell source: the shim path and
   // the argument line travel as environment variables, so no quote character
   // in a folder name can end a literal (security review 2026-10-03).
+  // A declined UAC prompt makes Start-Process throw a NON-terminating error:
+  // without Stop + catch the script went on to `exit $p.ExitCode` with
+  // $p = $null — exit 0, so a refused grant or pairing read as success.
   const script =
+    "$ErrorActionPreference = 'Stop'; try { " +
     '$p = Start-Process -FilePath $env:SV_SHIM -ArgumentList $env:SV_ARGS ' +
-    '-Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode';
+    '-Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode ' +
+    '} catch { exit 1223 }';
   const { code } = await run(
     system32('WindowsPowerShell\\v1.0\\powershell.exe'),
     ['-NoProfile', '-NonInteractive', '-Command', script],

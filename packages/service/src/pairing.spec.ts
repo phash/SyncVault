@@ -24,6 +24,10 @@ describe('pairing locations', () => {
     expect(pairingDir({})).toBe('C:\\ProgramData\\SyncVault-pairing');
   });
 
+  it('accepts Microsoft Entra ID user SIDs', () => {
+    expect(isUserSid('S-1-12-1-1234567890-1234567890-1234567890-1234567890')).toBe(true);
+  });
+
   it('refuses anything that is not a user account SID', () => {
     // A path or a group SID in that slot must never become a file name.
     for (const bad of ['S-1-5-18', 'S-1-5-32-545', '..\\..\\Windows\\x', `${SID}\\..\\y`, '']) {
@@ -35,7 +39,7 @@ describe('pairing locations', () => {
   it('lets only the target user read and delete the file', () => {
     const args = pairingFileAclArgs('C:\\x.json', SID);
     expect(args).toContain('/inheritance:r');
-    expect(args).toContain(`*${SID}:(R,D)`);
+    expect(args).toContain(`*${SID}:(M)`);
     // No write for the user, no inheritance flags on a file, no Users group.
     expect(args.some((a) => a.includes('(OI)') || a.includes('S-1-5-32-545'))).toBe(false);
   });
@@ -83,6 +87,11 @@ describe('verifyServiceIdentity (SEC-10)', () => {
     const squatter = (async () =>
       new Response(JSON.stringify({ mac: 'ff'.repeat(32) }), { status: 200 })) as typeof fetch;
     expect(await verifyServiceIdentity('http://x', 'master', 'tok', squatter)).toBe('mismatch');
+  });
+
+  it('treats a rate-limited challenge as unreachable, not as an impostor', async () => {
+    const limited = (async () => new Response('{}', { status: 429 })) as typeof fetch;
+    expect(await verifyServiceIdentity('http://x', 'master', 'tok', limited)).toBe('unreachable');
   });
 
   it('reports an unknown client and an unreachable listener distinctly', async () => {

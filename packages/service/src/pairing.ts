@@ -25,10 +25,11 @@ import { challengeMac } from './auth.js';
 import { SID_ADMINISTRATORS, SID_LOCAL_SYSTEM } from './windows-acl.js';
 
 /**
- * A real (local or domain) user account SID — `S-1-5-21-<domain>-<rid>`.
- * Well-known SIDs (SYSTEM, groups) are refused: a pairing is for a person.
+ * A real user account SID: local or Active Directory (`S-1-5-21-…`) or
+ * Microsoft Entra ID (`S-1-12-1-…`, cloud-joined machines). Well-known SIDs
+ * (SYSTEM, groups) are refused: a pairing is for a person.
  */
-const USER_SID = /^S-1-5-21-\d+-\d+-\d+-\d+$/;
+const USER_SID = /^(S-1-5-21-\d+-\d+-\d+-\d+|S-1-12-1-\d+-\d+-\d+-\d+)$/;
 
 export function isUserSid(sid: string): boolean {
   return USER_SID.test(sid);
@@ -50,8 +51,8 @@ export function pairingFilePath(sid: string, env: NodeJS.ProcessEnv = process.en
 
 /**
  * icacls arguments for the hand-over file: the target user may read and
- * delete it (`R,D`), SYSTEM and Administrators keep full control, nothing is
- * inherited. No `(OI)(CI)` — it is a file.
+ * delete it (`M` — see below), SYSTEM and Administrators keep full control,
+ * nothing is inherited. No `(OI)(CI)` — it is a file.
  */
 export function pairingFileAclArgs(file: string, sid: string): string[] {
   if (!isUserSid(sid)) throw new Error(`Not a user account SID: ${sid}`);
@@ -59,7 +60,10 @@ export function pairingFileAclArgs(file: string, sid: string): string[] {
     file,
     '/inheritance:r',
     '/grant:r',
-    `*${sid}:(R,D)`,
+    // Modify on this one file: the user must be able to DELETE it, and
+    // Node's unlink on Windows also needs write-attributes — with only
+    // (R,D) the delete failed silently and the plaintext token stayed.
+    `*${sid}:(M)`,
     `${SID_LOCAL_SYSTEM}:F`,
     `${SID_ADMINISTRATORS}:F`,
     '/Q',
@@ -116,7 +120,10 @@ export async function verifyServiceIdentity(
     return 'unreachable';
   }
   if (res.status === 404) return 'unknown-client';
-  if (!res.ok) return 'mismatch';
+  // Rate limited or a server error is "could not ask", not "an impostor":
+  // any local process can flood the challenge into 429s, and reading that as
+  // a mismatch made the app show 'foreign' and the CLI refuse its token.
+  if (!res.ok) return 'unreachable';
   let body: unknown;
   try {
     body = await res.json();

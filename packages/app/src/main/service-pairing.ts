@@ -121,6 +121,7 @@ export async function pairWithService(baseUrl: string, deps: PairingDeps): Promi
 
 /** `whoami /user /fo csv /nh` → `"desktop\\name","S-1-5-21-…"` → the SID. */
 export function parseWhoamiSid(output: string): string | null {
-  const match = /"(S-1-5-21-\d+-\d+-\d+-\d+)"/.exec(output);
+  // Local/AD (S-1-5-21-…) and Microsoft Entra ID (S-1-12-1-…) accounts.
+  const match = /"(S-1-5-21-\d+-\d+-\d+-\d+|S-1-12-1-\d+-\d+-\d+-\d+)"/.exec(output);
   return match?.[1] ?? null;
 }
