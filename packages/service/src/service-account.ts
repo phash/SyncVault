@@ -343,3 +343,65 @@ export function withWinswLogpath(xml: string, dir: string): string {
   }
   return xml.replace(/<\/service>\s*$/, `  ${element}\n</service>\n`);
 }
+
+export interface WinswLogFs {
+  exists: (p: string) => boolean;
+  isLink: (p: string) => boolean;
+  /** Recursive; must not fail when the folder exists. */
+  mkdir: (p: string) => void;
+  read: (p: string) => string;
+  write: (p: string, content: string) => void;
+  securityOf: (p: string) => AclReport | null;
+}
+
+const SYSTEM_OR_ADMINS: ReadonlySet<string> = new Set(['S-1-5-18', 'S-1-5-32-544']);
+
+/**
+ * Point winsw's `<logpath>` at `logDir`, creating that folder first — winsw
+ * does not create it and refuses to start without it (found in the Windows
+ * 11 VM: `DirectoryNotFoundException ... syncvault.wrapper.log`). Returns a
+ * `restore()` that puts the original XML back, for the rollback: without it
+ * a failed switch left the service unable to start even as LocalSystem.
+ * Null when there is no winsw XML to rewrite.
+ */
+export function pointWinswLogs(opts: {
+  daemonDir: string;
+  logDir: string;
+  fs: WinswLogFs;
+}): { restore: () => void } | null {
+  const { daemonDir, logDir, fs } = opts;
+  const xmlPath = path.win32.join(daemonDir, `${SERVICE_KEY.replace(/\.exe$/, '')}.xml`);
+  if (!fs.exists(xmlPath)) return null;
+  // A link here would make this administrator write elsewhere.
+  if (fs.isLink(xmlPath)) throw new Error(`${xmlPath} is a symbolic link`);
+  // If the service account could ever write here, the XML's content is not
+  // ours any more (it names the executable the SCM starts): an administrator
+  // must not read it back and re-save it. Refuse and ask for a reinstall.
+  const sid = serviceSid();
+  for (const target of [daemonDir, xmlPath]) {
+    const security = fs.securityOf(target);
+    if (security === null || !SYSTEM_OR_ADMINS.has(security.owner)) {
+      throw new Error(`${target} is not owned by SYSTEM or Administrators`);
+    }
+    if (security.aces.some((ace) => ace.sid === sid)) {
+      throw new Error(
+        `${target} grants the service account access, so its content cannot be trusted. ` +
+          'Run "syncvault service uninstall" and "syncvault service install".',
+      );
+    }
+  }
+  fs.mkdir(logDir);
+  if (fs.isLink(logDir)) throw new Error(`${logDir} is a symbolic link`);
+  const logSecurity = fs.securityOf(logDir);
+  if (logSecurity === null || !SYSTEM_OR_ADMINS.has(logSecurity.owner)) {
+    throw new Error(`${logDir} is not owned by SYSTEM or Administrators`);
+  }
+  const original = fs.read(xmlPath);
+  const next = withWinswLogpath(original, logDir);
+  if (next !== original) fs.write(xmlPath, next);
+  return {
+    restore: (): void => {
+      if (next !== original) fs.write(xmlPath, original);
+    },
+  };
+}

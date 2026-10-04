@@ -8,11 +8,12 @@ import {
   collectConfiguredFolders,
   planAccountSwitch,
   planReconfigure,
+  pointWinswLogs,
   vetFolderForGrant,
   winswLogDir,
   withWinswLogpath,
 } from './service-account.js';
-import { serviceSid } from './windows-acl.js';
+import { serviceSid, type AclReport } from './windows-acl.js';
 
 const TOOLS = {
   sc: 'C:\\Windows\\System32\\sc.exe',
@@ -246,6 +247,101 @@ describe('winsw log location', () => {
     expect(withWinswLogpath('<service>\n  <id>x</id>\n</service>\n', dir)).toContain(
       `<logpath>${dir}</logpath>\n</service>`,
     );
+  });
+});
+
+// Found in the Windows 11 VM: winsw does NOT create its <logpath>. With the
+// folder missing it refused to start ("DirectoryNotFoundException ...
+// syncvault.wrapper.log") — under the new account AND after the rollback to
+// LocalSystem, because the rollback left the rewritten XML in place.
+describe('pointWinswLogs', () => {
+  const daemonDir = 'C:\\Program Files\\SyncVault\\resources\\daemon';
+  const xmlPath = `${daemonDir}\\syncvault.xml`;
+  const logDir = 'C:\\ProgramData\\SyncVault\\logs\\winsw';
+  const original = '<service>\n  <id>syncvault.exe</id>\n</service>\n';
+
+  function fakeFs(over: Partial<Parameters<typeof pointWinswLogs>[0]['fs']> = {}) {
+    const files = new Map<string, string>([[xmlPath, original]]);
+    const dirs = new Set<string>([daemonDir]);
+    const fs = {
+      exists: (p: string) => files.has(p) || dirs.has(p),
+      isLink: () => false,
+      mkdir: (p: string) => {
+        dirs.add(p);
+      },
+      read: (p: string) => files.get(p) ?? '',
+      write: (p: string, content: string) => {
+        files.set(p, content);
+      },
+      securityOf: (): AclReport | null => ({ owner: 'S-1-5-32-544', protected: true, aces: [] }),
+      ...over,
+    };
+    return { fs, files, dirs };
+  }
+
+  it('creates the log folder before the XML points at it', () => {
+    const order: string[] = [];
+    const { fs, dirs, files } = fakeFs();
+    const mkdir = fs.mkdir;
+    const write = fs.write;
+    pointWinswLogs({
+      daemonDir,
+      logDir,
+      fs: {
+        ...fs,
+        mkdir: (p) => {
+          order.push(`mkdir ${p}`);
+          mkdir(p);
+        },
+        write: (p, c) => {
+          order.push(`write ${p}`);
+          write(p, c);
+        },
+      },
+    });
+    expect(dirs.has(logDir)).toBe(true);
+    expect(order).toEqual([`mkdir ${logDir}`, `write ${xmlPath}`]);
+    expect(files.get(xmlPath)).toContain(`<logpath>${logDir}</logpath>`);
+  });
+
+  it('restore() puts the original XML back', () => {
+    const { fs, files } = fakeFs();
+    const result = pointWinswLogs({ daemonDir, logDir, fs });
+    result?.restore();
+    expect(files.get(xmlPath)).toBe(original);
+  });
+
+  it('refuses a log folder that is a link or not owned by SYSTEM/Administrators', () => {
+    const linked = fakeFs({ isLink: (p) => p === logDir });
+    expect(() => pointWinswLogs({ daemonDir, logDir, fs: linked.fs })).toThrow(/link/);
+    expect(linked.files.get(xmlPath)).toBe(original);
+
+    const foreign = fakeFs({
+      securityOf: (p) => ({
+        owner: p === logDir ? 'S-1-5-21-1-2-3-1001' : 'S-1-5-18',
+        protected: true,
+        aces: [],
+      }),
+    });
+    expect(() => pointWinswLogs({ daemonDir, logDir, fs: foreign.fs })).toThrow(/owned/);
+    expect(foreign.files.get(xmlPath)).toBe(original);
+  });
+
+  it('refuses a wrapper folder the service account may access', () => {
+    const { fs, files } = fakeFs({
+      securityOf: (p) => ({
+        owner: 'S-1-5-32-544',
+        protected: true,
+        aces: p === daemonDir ? [{ sid: serviceSid(), type: 'Allow', rights: 0x1f01ff }] : [],
+      }),
+    });
+    expect(() => pointWinswLogs({ daemonDir, logDir, fs })).toThrow(/cannot be trusted/);
+    expect(files.get(xmlPath)).toBe(original);
+  });
+
+  it('does nothing without a winsw XML', () => {
+    const { fs } = fakeFs({ exists: () => false });
+    expect(pointWinswLogs({ daemonDir, logDir, fs })).toBeNull();
   });
 });
 

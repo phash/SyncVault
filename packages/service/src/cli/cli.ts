@@ -12,6 +12,7 @@ import { readFile } from 'node:fs/promises';
 import {
   existsSync as existsSyncImmediate,
   lstatSync as lstatSyncImmediate,
+  mkdirSync as mkdirSyncImmediate,
   readFileSync as readFileSyncImmediate,
   writeFileSync as writeFileSyncImmediate,
 } from 'node:fs';
@@ -35,7 +36,6 @@ import {
   parseAclReport,
   protectedDirectoryAclScript,
   SERVICE_ACCOUNT,
-  SERVICE_KEY,
   serviceSid,
   type AclReport,
 } from '../windows-acl.js';
@@ -45,7 +45,7 @@ import {
   planAccountSwitch,
   planReconfigure,
   winswLogDir,
-  withWinswLogpath,
+  pointWinswLogs,
   vetFolderForGrant,
   type GrantRefusal,
   type GrantVetDeps,
@@ -1313,33 +1313,23 @@ async function grantVetDeps(): Promise<GrantVetDeps> {
  * Point an installed service's winsw logs into the data dir (installs from
  * before the virtual account logged next to the wrapper, in Program Files).
  */
-function pointWinswLogsAt(daemonDir: string, logDir: string): void {
-  const xmlPath = path.join(daemonDir, `${SERVICE_KEY.replace(/\.exe$/, '')}.xml`);
-  if (!existsSyncImmediate(xmlPath)) return;
-  // A link here would make this administrator write elsewhere.
-  if (lstatSyncImmediate(xmlPath).isSymbolicLink()) {
-    throw new Error(`${xmlPath} is a symbolic link`);
-  }
-  // If the service account could ever write here, the XML's content is not
-  // ours any more (it names the executable the SCM starts): an administrator
-  // must not read it back and re-save it. Refuse and ask for a reinstall.
-  const sid = serviceSid();
-  for (const target of [daemonDir, xmlPath]) {
-    const security = readSecurity(target);
-    if (security === null || !['S-1-5-18', 'S-1-5-32-544'].includes(security.owner)) {
-      throw new Error(`${target} is not owned by SYSTEM or Administrators`);
-    }
-    if (security.aces.some((ace) => ace.sid === sid)) {
-      throw new Error(
-        `${target} grants the service account access, so its content cannot be trusted. ` +
-          'Run "syncvault service uninstall" and "syncvault service install".',
-      );
-    }
-  }
-  const xml = readFileSyncImmediate(xmlPath, 'utf8');
-  const next = withWinswLogpath(xml, logDir);
-  if (next !== xml) writeFileSyncImmediate(xmlPath, next, 'utf8');
-  console.log(chalk.gray(`  ✓ service logs → ${logDir}`));
+function pointWinswLogsAt(daemonDir: string, logDir: string): { restore: () => void } | null {
+  const result = pointWinswLogs({
+    daemonDir,
+    logDir,
+    fs: {
+      exists: existsSyncImmediate,
+      isLink: (p) => lstatSyncImmediate(p).isSymbolicLink(),
+      mkdir: (p) => {
+        mkdirSyncImmediate(p, { recursive: true });
+      },
+      read: (p) => readFileSyncImmediate(p, 'utf8'),
+      write: (p, content) => writeFileSyncImmediate(p, content, 'utf8'),
+      securityOf: readSecurity,
+    },
+  });
+  if (result !== null) console.log(chalk.gray(`  ✓ service logs → ${logDir}`));
+  return result;
 }
 
 /** Folders existing jobs, workflows and the allowlist use — read from the service DB. */
@@ -1510,9 +1500,10 @@ async function reconfigureService(
   const daemonRoot = resolveServiceDaemonRoot(resolveServiceMainPath());
   const daemonDir = daemonRoot === null ? null : path.join(daemonRoot, 'daemon');
   const sc = system32Binary('sc.exe');
+  let winswLogs: { restore: () => void } | null = null;
   try {
     await switchToVirtualAccount(sc);
-    if (daemonDir !== null) pointWinswLogsAt(daemonDir, winswLogDir(dataDir));
+    if (daemonDir !== null) winswLogs = pointWinswLogsAt(daemonDir, winswLogDir(dataDir));
     if (wasRunning) await restartService(scmName);
   } catch (err) {
     console.error(
@@ -1520,6 +1511,16 @@ async function reconfigureService(
         `Switch failed, going back to LocalSystem: ${err instanceof Error ? err.message : String(err)}`,
       ),
     );
+    // The previous XML too: the account alone is not "the previous state".
+    try {
+      winswLogs?.restore();
+    } catch (restoreErr) {
+      console.error(
+        chalk.red(
+          `Could not restore the winsw XML: ${restoreErr instanceof Error ? restoreErr.message : String(restoreErr)}`,
+        ),
+      );
+    }
     await runPlanned(planAccountSwitch(sc, false)).catch(() => undefined);
     if (wasRunning) await restartService(scmName).catch(() => undefined);
     process.exit(EXIT_ERROR);
