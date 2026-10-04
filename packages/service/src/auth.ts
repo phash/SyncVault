@@ -58,20 +58,31 @@ function safeEqualHex(a: string, b: string): boolean {
  * two can never disagree about who is authenticated. Null when no master
  * token is stored (fail closed).
  */
+export type TokenIdentity = { kind: 'master' } | { kind: 'client'; clientId: string };
+
 export function authenticateToken(
   repos: FastifyInstance['repos'],
   provided: string,
-): 'master' | 'client' | null {
+): TokenIdentity | null {
   const master = repos.settings.get(AUTH_TOKEN_KEY);
   if (!master || provided === '') return null;
-  if (safeEqualHex(provided, master)) return 'master';
+  if (safeEqualHex(provided, master)) return { kind: 'master' };
   const providedHash = sha256Hex(provided);
-  let matched = false;
+  let matched: string | null = null;
   // Every entry compared, each in constant time — the list is short.
   for (const client of readClients(repos)) {
-    if (safeEqualHex(providedHash, client.hash)) matched = true;
+    if (safeEqualHex(providedHash, client.hash)) matched = client.id;
   }
-  return matched ? 'client' : null;
+  return matched === null ? null : { kind: 'client', clientId: matched };
+}
+
+/** Called with the id of a client the moment it is revoked. */
+const revokeListeners = new Set<(clientId: string) => void>();
+
+/** Subscribe to client revocations; returns the unsubscribe. */
+export function onClientRevoked(listener: (clientId: string) => void): () => void {
+  revokeListeners.add(listener);
+  return () => revokeListeners.delete(listener);
 }
 
 function readClients(repos: FastifyInstance['repos']): PairedClient[] {
@@ -143,9 +154,9 @@ function authPlugin(app: FastifyInstance): void {
     if (!currentToken) {
       return reply.status(503).send({ error: 'Service not ready' });
     }
-    const kind = authenticateToken(repos, parts[1] ?? '');
-    if (kind === null) return reply.status(401).send({ error: 'Invalid token' });
-    request.authKind = kind;
+    const identity = authenticateToken(repos, parts[1] ?? '');
+    if (identity === null) return reply.status(401).send({ error: 'Invalid token' });
+    request.authKind = identity.kind;
   });
 
   // ── Pairing (SVC-6, review 2026-10-03) ───────────────────────────────────
@@ -193,6 +204,9 @@ function authPlugin(app: FastifyInstance): void {
         return reply.status(404).send({ error: 'Unknown client' });
       }
       repos.settings.set(AUTH_CLIENTS_KEY, JSON.stringify(remaining));
+      // A revoked client must lose its OPEN connections too, not only future
+      // requests — its WebSocket would otherwise keep streaming job events.
+      for (const revoke of revokeListeners) revoke(request.params.id);
       return reply.status(204).send();
     },
   );

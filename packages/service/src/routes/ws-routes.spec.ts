@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import WebSocket from 'ws';
-import { createTestServer } from '../test-helpers.js';
+import { createAuthTestServer, createTestServer } from '../test-helpers.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -377,6 +377,30 @@ describe('WebSocket Routes', () => {
       const ws = await connectWs(port, `/ws?token=${clientToken}`);
       const status = await waitForMessage<{ type: string }>(ws, 'service:status');
       expect(status.type).toBe('service:status');
+    });
+
+    it('cuts off a paired client the moment it is revoked', async () => {
+      // The client-management routes exist only with auth enabled.
+      await app.close();
+      app = await createAuthTestServer();
+      enableAuthToken(app);
+      const clientToken = 'paired-client-token-revoked-0123456789';
+      const hash = createHash('sha256').update(clientToken, 'utf8').digest('hex');
+      app.repos.settings.set(
+        'auth_clients',
+        JSON.stringify([{ id: 'c9', name: 'x', hash, createdAt: new Date().toISOString() }]),
+      );
+      const port = await startListening(app);
+      const ws = await connectWs(port, `/ws?token=${clientToken}`);
+      const closed = new Promise<number>((resolve) => ws.on('close', (code) => resolve(code)));
+
+      const res = await app.inject({
+        method: 'DELETE',
+        url: '/api/auth/clients/c9',
+        headers: { authorization: `Bearer ${TEST_TOKEN}` },
+      });
+      expect(res.statusCode).toBe(204);
+      expect(await closed).toBe(4401);
     });
 
     it('should close with 4401 when no token at all is provided', async () => {
