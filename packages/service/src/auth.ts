@@ -52,6 +52,28 @@ function safeEqualHex(a: string, b: string): boolean {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
+/**
+ * Which credential `provided` is: the master token, a paired client's token,
+ * or neither. One implementation for the REST hook AND the WebSocket, so the
+ * two can never disagree about who is authenticated. Null when no master
+ * token is stored (fail closed).
+ */
+export function authenticateToken(
+  repos: FastifyInstance['repos'],
+  provided: string,
+): 'master' | 'client' | null {
+  const master = repos.settings.get(AUTH_TOKEN_KEY);
+  if (!master || provided === '') return null;
+  if (safeEqualHex(provided, master)) return 'master';
+  const providedHash = sha256Hex(provided);
+  let matched = false;
+  // Every entry compared, each in constant time — the list is short.
+  for (const client of readClients(repos)) {
+    if (safeEqualHex(providedHash, client.hash)) matched = true;
+  }
+  return matched ? 'client' : null;
+}
+
 function readClients(repos: FastifyInstance['repos']): PairedClient[] {
   const raw = repos.settings.get(AUTH_CLIENTS_KEY);
   if (!raw) return [];
@@ -121,23 +143,9 @@ function authPlugin(app: FastifyInstance): void {
     if (!currentToken) {
       return reply.status(503).send({ error: 'Service not ready' });
     }
-    const provided = parts[1] ?? '';
-    if (provided !== '' && safeEqualHex(provided, currentToken)) {
-      request.authKind = 'master';
-      return;
-    }
-    // A paired client: compare hashes, every one of them, in constant time
-    // per comparison — the list is a handful of entries.
-    const providedHash = sha256Hex(provided);
-    let matched = false;
-    for (const client of readClients(repos)) {
-      if (safeEqualHex(providedHash, client.hash)) matched = true;
-    }
-    if (provided !== '' && matched) {
-      request.authKind = 'client';
-      return;
-    }
-    return reply.status(401).send({ error: 'Invalid token' });
+    const kind = authenticateToken(repos, parts[1] ?? '');
+    if (kind === null) return reply.status(401).send({ error: 'Invalid token' });
+    request.authKind = kind;
   });
 
   // ── Pairing (SVC-6, review 2026-10-03) ───────────────────────────────────

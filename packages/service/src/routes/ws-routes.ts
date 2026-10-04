@@ -2,9 +2,9 @@
 // SyncVault — WebSocket Routes
 // ---------------------------------------------------------------------------
 
-import { timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { WebSocket } from 'ws';
+import { authenticateToken } from '../auth.js';
 
 // ---------------------------------------------------------------------------
 // WebSocket message types
@@ -106,9 +106,8 @@ export default function wsRoutes(app: FastifyInstance): void {
       return;
     }
 
-    const provided = Buffer.from(token ?? '', 'utf8');
-    const actual = Buffer.from(currentToken, 'utf8');
-    if (provided.length !== actual.length || !timingSafeEqual(provided, actual)) {
+    // Same decision as the REST hook — master OR a paired client token.
+    if (authenticateToken(app.repos, token ?? '') === null) {
       socket.close(4401, 'Unauthorized');
       return;
     }

@@ -2,6 +2,7 @@
 // SyncVault — WebSocket Routes Tests
 // ---------------------------------------------------------------------------
 
+import { createHash } from 'node:crypto';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import WebSocket from 'ws';
@@ -358,6 +359,24 @@ describe('WebSocket Routes', () => {
       });
 
       expect(closeCode).toBe(4401);
+    });
+
+    // Service-mode review: a paired desktop app authenticates with its own
+    // CLIENT token — /ws compared only against the master token, so a paired
+    // app never received live progress and reconnected every 5 s forever.
+    it('accepts a paired client token, like the REST API does', async () => {
+      enableAuthToken(app);
+      const clientToken = 'paired-client-token-0123456789abcdef';
+      const hash = createHash('sha256').update(clientToken, 'utf8').digest('hex');
+      app.repos.settings.set(
+        'auth_clients',
+        JSON.stringify([{ id: 'c1', name: 'manuel', hash, createdAt: new Date().toISOString() }]),
+      );
+      const port = await startListening(app);
+
+      const ws = await connectWs(port, `/ws?token=${clientToken}`);
+      const status = await waitForMessage<{ type: string }>(ws, 'service:status');
+      expect(status.type).toBe('service:status');
     });
 
     it('should close with 4401 when no token at all is provided', async () => {
