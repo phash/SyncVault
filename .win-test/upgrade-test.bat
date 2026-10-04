@@ -94,6 +94,11 @@ timeout /t 20 /nobreak >nul
 call :state "base installed, service started"
 if not "!SVSTATE!"=="Running" ( >> "%RES%" echo ERROR: service not running before the update — nothing to test & goto :done )
 >> "%RES%" echo   . create a job on the base install
+REM Admin-only, not inherited from C:\ (where every user may modify new
+REM sub-folders): only then may the elevated reconfigure grant the folders
+REM itself. A folder any user could swap for a junction is refused (vetFolderForGrant).
+mkdir "%JOBDIR%" >nul 2>&1
+icacls "%JOBDIR%" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F >nul
 mkdir "%JOBDIR%\src" >nul 2>&1
 mkdir "%JOBDIR%\dst" >nul 2>&1
 > "%JOBDIR%\job.json" echo [{"name":"%JOBNAME%","description":"","type":"backup","source":{"type":"local","path":"C:\\SvUpgrade\\src"},"destination":{"type":"local","path":"C:\\SvUpgrade\\dst"},"triggers":[{"type":"manual"}],"filters":{},"options":{"conflictStrategy":"newer-wins","deleteOrphans":false,"retryCount":3,"retryDelayMs":5000,"versionBackup":false},"enabled":true}]
@@ -148,9 +153,14 @@ if errorlevel 1 ( >> "%RES%" echo   FAIL ServiceStatusCli: 'syncvault service st
 type "%TEMP%\sv-list.txt" >> "%RES%"
 findstr /C:"%JOBNAME%" "%TEMP%\sv-list.txt" >nul
 if errorlevel 1 ( >> "%RES%" echo   FAIL JobSurvivesUpdate: %JOBNAME% missing after the update ) else ( >> "%RES%" echo   PASS JobSurvivesUpdate: %JOBNAME% still listed after the update )
+REM In service mode the default allowlist resolves against the service
+REM profile, so the job folder must be granted, as the app does it.
+%CHECK% AllowFolder -Cli "%CLI%" -Folder "%JOBDIR%" >> "%RES%" 2>&1 <nul
+REM Real sync still LocalSystem, right after the update.
+%CHECK% RunJob -Cli "%CLI%" -JobName "%JOBNAME%" -JobSrc "%JOBDIR%\src" -JobDst "%JOBDIR%\dst" >> "%RES%" 2>&1 <nul
 
 >> "%RES%" echo [5b/6] Opt-in hardening: service reconfigure ^(virtual account^) ...
-REM The job's folders were created by this admin, so reconfigure may grant
+REM The job's folders are admin-owned and admin-only, so reconfigure may grant
 REM them itself and must switch (exit 0), restart the service and keep it up.
 %STEP% -Label "service reconfigure" -TimeoutSec 600 -File "%CLI%" -Arguments "service reconfigure" > "%TEMP%\sv-reconf.txt" 2>&1 <nul
 type "%TEMP%\sv-reconf.txt" >> "%RES%"
@@ -159,6 +169,7 @@ if errorlevel 1 ( >> "%RES%" echo   FAIL Reconfigure: 'syncvault service reconfi
 timeout /t 15 /nobreak >nul
 call :state "after reconfigure"
 if "!SVSTATE!"=="Running" ( >> "%RES%" echo   PASS ServiceRunningVirtual: running as the virtual account ) else ( >> "%RES%" echo   FAIL ServiceRunningVirtual: state !SVSTATE! after reconfigure )
+if not "!SVSTATE!"=="Running" %CHECK% ServiceDiag >> "%RES%" 2>&1 <nul
 %CHECK% ServiceAccount -Expect Virtual >> "%RES%" 2>&1 <nul
 %CHECK% DataDirAcl -Expect Virtual >> "%RES%" 2>&1 <nul
 %CHECK% DaemonDirAcl >> "%RES%" 2>&1 <nul

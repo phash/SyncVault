@@ -10,7 +10,7 @@
 # Systeme, ...), SIDs are the same on every install.
 param(
   [Parameter(Mandatory)]
-  [ValidateSet('CleanSlate', 'ServiceAccount', 'DataDirAcl', 'DaemonDirAcl', 'BeforeUninstall', 'UninstallBackup', 'RunJob')]
+  [ValidateSet('CleanSlate', 'ServiceAccount', 'DataDirAcl', 'DaemonDirAcl', 'BeforeUninstall', 'UninstallBackup', 'RunJob', 'AllowFolder', 'ServiceDiag')]
   [string] $Check,
   [string] $ServiceKey = 'syncvault.exe',
   [string] $DataDir = (Join-Path $env:ProgramData 'SyncVault'),
@@ -23,7 +23,9 @@ param(
   [string] $Cli = 'C:\Program Files\SyncVault\syncvault.cmd',
   [string] $JobName = '',
   [string] $JobSrc = '',
-  [string] $JobDst = ''
+  [string] $JobDst = '',
+  # AllowFolder: the folder added to the service's allowlist.
+  [string] $Folder = ''
 )
 $ErrorActionPreference = 'Stop'
 
@@ -106,6 +108,55 @@ switch ($Check) {
     else { Fail "runs as '$($svc.StartName)', expected '$expected'" }
   }
 
+  'ServiceDiag' {
+    # Evidence only, never PASS/FAIL: why the SCM could not start the service.
+    $xml = Join-Path $DaemonDir 'syncvault.xml'
+    "    --- $xml ---"
+    if (Test-Path -LiteralPath $xml) { Get-Content -LiteralPath $xml | ForEach-Object { "    | $_" } }
+    foreach ($dir in @($DaemonDir, (Join-Path $DataDir 'logs\winsw'))) {
+      "    --- logs in $dir ---"
+      Get-ChildItem -LiteralPath $dir -Filter '*.log' -ErrorAction SilentlyContinue | ForEach-Object {
+        "    == $($_.Name) ($($_.Length) bytes, $($_.LastWriteTime))"
+        Get-Content -LiteralPath $_.FullName -Tail 25 | ForEach-Object { "    | $_" }
+      }
+    }
+    "    --- System log: Service Control Manager ---"
+    Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager'; StartTime = (Get-Date).AddMinutes(-20) } -MaxEvents 15 -ErrorAction SilentlyContinue |
+      ForEach-Object { "    | $($_.TimeCreated.ToString('HH:mm:ss')) $($_.Id) $($_.Message -replace '\s+', ' ')" }
+    "    --- Application log: errors ---"
+    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 2; StartTime = (Get-Date).AddMinutes(-20) } -MaxEvents 10 -ErrorAction SilentlyContinue |
+      ForEach-Object {
+        $msg = $_.Message -replace '\s+', ' '
+        "    | $($_.TimeCreated.ToString('HH:mm:ss')) $($_.ProviderName) $($_.Id) $($msg.Substring(0, [Math]::Min(600, $msg.Length)))"
+      }
+  }
+
+  'AllowFolder' {
+    # The way the app does it: a client token from the elevated
+    # `service pair` (handed over in the admin-only pairing folder), then
+    # PUT the FULL allowlist plus the job folder. In service mode the
+    # defaults resolve against the service profile, so a job folder outside
+    # it is refused by FilePathPolicy until someone grants it.
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $pairOut = & $Cli service pair --user-sid $sid 2>&1
+    $pairOut | ForEach-Object { "    | $_" }
+    $pairFile = Join-Path $env:ProgramData "SyncVault-pairing\$sid.json"
+    if (-not (Test-Path -LiteralPath $pairFile)) { Fail "service pair wrote no $pairFile"; break }
+    $token = (Get-Content -LiteralPath $pairFile -Raw | ConvertFrom-Json).token
+    $headers = @{ Authorization = "Bearer $token" }
+    $base = 'http://localhost:7432/api/settings/allowed-roots'
+    try {
+      $roots = @((Invoke-RestMethod -Uri $base -Headers $headers -TimeoutSec 20).data)
+      "    allowlist before: $($roots -join ', ')"
+      $body = @{ roots = @($roots + $Folder) } | ConvertTo-Json -Compress
+      Invoke-RestMethod -Method Put -Uri $base -Headers $headers -ContentType 'application/json' -Body $body -TimeoutSec 20 | Out-Null
+      $after = @((Invoke-RestMethod -Uri $base -Headers $headers -TimeoutSec 20).data)
+      "    allowlist after: $($after -join ', ')"
+      if ($after -contains $Folder) { Pass "$Folder is on the service allowlist (client token from service pair)" }
+      else { Fail "$Folder missing from the allowlist after PUT" }
+    } catch { Fail "allowlist API: $($_.Exception.Message)" }
+  }
+
   'RunJob' {
     # The real-sync proof under the virtual account: a file put into the
     # job's source must land in its destination after `syncvault run`.
@@ -116,11 +167,15 @@ switch ($Check) {
     if (-not (Test-Path -LiteralPath $export)) { Fail 'syncvault export produced nothing'; break }
     $job = (Get-Content -LiteralPath $export -Raw | ConvertFrom-Json) | Where-Object { $_.name -eq $JobName } | Select-Object -First 1
     if ($null -eq $job) { Fail "job '$JobName' not found in the export"; break }
-    & $Cli run $job.id *> $null
+    & $Cli run $job.id 2>&1 | ForEach-Object { "    | $_" }
     $target = Join-Path $JobDst $marker
     for ($i = 0; $i -lt 30 -and -not (Test-Path -LiteralPath $target); $i++) { Start-Sleep -Seconds 2 }
     if (Test-Path -LiteralPath $target) { Pass "the job copied $marker into the destination" }
-    else { Fail "$marker did not arrive in $JobDst within 60 s" }
+    else {
+      # Evidence: what the service recorded for the run.
+      & $Cli logs --job $job.id 2>&1 | Select-Object -Last 15 | ForEach-Object { "    | $_" }
+      Fail "$marker did not arrive in $JobDst within 60 s"
+    }
   }
 
   'DataDirAcl' {
