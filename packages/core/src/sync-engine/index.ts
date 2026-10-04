@@ -1,4 +1,4 @@
-export { FileScanner, ScannedFileTree, getScanIssues } from './file-scanner.js';
+export { FileScanner, ScannedFileTree, getScanIssues, getFilteredPaths } from './file-scanner.js';
 export type {
   FileInfo,
   FileTree,
@@ -19,3 +19,11 @@ export type {
 export { PauseController } from './pause-controller.js';
 export { sweepExecutorTempFiles, isExecutorTempName, EXECUTOR_TEMP_INFIX } from './temp-files.js';
 export type { SweepTempFilesOptions, SweepTempFilesResult } from './temp-files.js';
+export {
+  findSyncRootOverlap,
+  assertSyncRootsDisjoint,
+  describeOverlap,
+  SyncRootsOverlapError,
+  SYNC_ROOTS_OVERLAP_CODE,
+} from './root-overlap.js';
+export type { SyncRootOverlap } from './root-overlap.js';

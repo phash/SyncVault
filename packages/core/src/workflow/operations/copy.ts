@@ -2,11 +2,13 @@
 // SyncVault — Workflow Copy Operation
 // ---------------------------------------------------------------------------
 
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 import { SyncVaultError, WorkflowAbortedError } from '../../models/errors.js';
 import { PathChangedError } from './safe-fs.js';
+import { EXECUTOR_TEMP_INFIX } from '../../sync-engine/temp-files.js';
 
 /**
  * How far apart two mtimes may be and still count as "the same file".
@@ -288,20 +290,59 @@ export async function copyFileTo(
     return dest;
   }
 
+  if (options.overwrite) {
+    // ENG-8: overwrite through a sibling temp + rename. `copyFile` onto the
+    // existing file truncates it first, so a copy failing halfway (full disk,
+    // dropped share) destroyed the previous version AND left a torn file.
+    // The temp name has the executor's staging shape, so the scanner never
+    // lists it and the startup sweep collects it after a crash.
+    const tmp = `${dest}${EXECUTOR_TEMP_INFIX}${randomUUID()}`;
+    try {
+      await fs.copyFile(src, tmp, fsConstants.COPYFILE_EXCL);
+      await preserveTimes(src, tmp);
+      await fs.rename(tmp, dest);
+    } catch (err) {
+      await fs.rm(tmp, { force: true }).catch(() => undefined);
+      throw err;
+    }
+    return dest;
+  }
+
+  // ENG-8: remember whether the name was free BEFORE the copy. A copy failing
+  // halfway (full disk, dropped share) leaves a partial file at `dest`, and
+  // with COPYFILE_EXCL every later run then failed with EEXIST — forever. Only
+  // a file THIS call created may be removed: if the name was taken, the copy
+  // fails with EEXIST and whatever is there belongs to someone else.
+  const wasFree = await fs.lstat(dest).then(
+    () => false,
+    (err: NodeJS.ErrnoException) => err.code === 'ENOENT',
+  );
+
   // COPYFILE_EXCL makes copyFile reject with EEXIST when the destination
   // already exists, surfacing the collision instead of clobbering it.
-  const mode = options.overwrite ? 0 : fsConstants.COPYFILE_EXCL;
-  await fs.copyFile(src, dest, mode);
+  try {
+    await fs.copyFile(src, dest, fsConstants.COPYFILE_EXCL);
+  } catch (err) {
+    if (wasFree && (err as NodeJS.ErrnoException).code !== 'EEXIST') {
+      // The source side failing BEFORE anything was created (ENOENT, EACCES)
+      // leaves the name free; rm with force is then a no-op.
+      await fs.rm(dest, { force: true }).catch(() => undefined);
+    }
+    throw err;
+  }
 
-  // Preserve the source mtime (and atime) on the destination.
+  await preserveTimes(src, dest);
+  return dest;
+}
+
+/** Preserve the source mtime (and atime) on `dest`. */
+async function preserveTimes(src: string, dest: string): Promise<void> {
   try {
     const srcStat = await fs.stat(src);
     await fs.utimes(dest, srcStat.atime, srcStat.mtime);
   } catch {
     // mtime preservation is best-effort; the copy itself already succeeded.
   }
-
-  return dest;
 }
 
 /** True when `dest` already holds a file with `src`'s size and mtime. */

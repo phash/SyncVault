@@ -214,6 +214,11 @@ export const SyncActionSchema = z.object({
   destPath: z.string().optional(),
   fileInfo: FileInfoSchema,
   direction: z.enum(['forward', 'reverse']).optional(),
+  // ENG-5: what the plan saw at the write target (null = absent).
+  expectedTarget: z
+    .object({ size: z.number().nonnegative(), mtime: z.number() })
+    .nullable()
+    .optional(),
   conflictInfo: z
     .object({
       sourceInfo: FileInfoSchema,

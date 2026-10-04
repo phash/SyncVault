@@ -1095,6 +1095,17 @@ function reportSevenZipSkips(
  * guarantee the run-folder branch gets from its non-recursive `mkdir`.
  */
 async function moveIntoPlace(staged: string, target: string): Promise<void> {
+  // ENG-6: flush the finished archive to the device before it takes the
+  // artifact's name. Otherwise a power loss right after the link / rename can
+  // leave a zero-length or torn file under a name the ledger records as a
+  // complete backup — which retention then counts as one of the kept ones.
+  // 'r+': FlushFileBuffers on Windows needs a handle with write access.
+  const handle = await fsp.open(staged, 'r+');
+  try {
+    await handle.datasync();
+  } finally {
+    await handle.close();
+  }
   try {
     await fsp.link(staged, target);
   } catch (err) {

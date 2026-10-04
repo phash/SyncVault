@@ -3,7 +3,17 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmdirSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import {
+  mkdtempSync,
+  mkdirSync,
+  chmodSync,
+  readdirSync,
+  rmdirSync,
+  rmSync,
+  writeFileSync,
+  existsSync,
+  readFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type Database from 'better-sqlite3';
@@ -1347,33 +1357,41 @@ describe('SyncEngineService', () => {
       }
     });
 
+    // ENG-7: only the executor's exact `<name>.svtmp-<uuid>` shape is debris.
+    const DEAD_RUN = '00000000-0000-4000-8000-00000000dead';
+    const LIVE_RUN = '00000000-0000-4000-8000-00000000a1b2';
+
     // CORE-22 consumer: staging debris from a crashed run is swept at start.
     it('sweeps stale executor staging files from job roots at start (CORE-22)', async () => {
       const { utimesSync } = await import('node:fs');
-      writeFileSync(join(dst, 'photo.jpg.svtmp-deadrun'), 'half-written');
+      writeFileSync(join(dst, `photo.jpg.svtmp-${DEAD_RUN}`), 'half-written');
       const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
-      utimesSync(join(dst, 'photo.jpg.svtmp-deadrun'), twoHoursAgo, twoHoursAgo);
+      utimesSync(join(dst, `photo.jpg.svtmp-${DEAD_RUN}`), twoHoursAgo, twoHoursAgo);
       writeFileSync(join(dst, 'keep.txt'), 'user data');
       localJob(src, dst);
       syncEngine.start();
-      await vi.waitFor(() => expect(existsSync(join(dst, 'photo.jpg.svtmp-deadrun'))).toBe(false));
+      await vi.waitFor(() =>
+        expect(existsSync(join(dst, `photo.jpg.svtmp-${DEAD_RUN}`))).toBe(false),
+      );
       expect(existsSync(join(dst, 'keep.txt'))).toBe(true);
       syncEngine.stop();
     });
 
-    // The sweep runs while the scheduler is already live, and an adapter's
-    // `.svtmp-<random>` name never matches a run id: a FRESH staging file may
-    // be a write in flight and is never the sweep's to delete.
+    // The sweep runs while the scheduler is already live, and a run it does
+    // not know about cannot be matched by id: a FRESH staging file may be a
+    // write in flight and is never the sweep's to delete.
     it('leaves a fresh staging file alone at start (CORE-22)', async () => {
-      writeFileSync(join(dst, 'old.jpg.svtmp-deadrun'), 'stale');
+      writeFileSync(join(dst, `old.jpg.svtmp-${DEAD_RUN}`), 'stale');
       const { utimesSync } = await import('node:fs');
       const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
-      utimesSync(join(dst, 'old.jpg.svtmp-deadrun'), twoHoursAgo, twoHoursAgo);
-      writeFileSync(join(dst, 'live.jpg.svtmp-a1b2c3'), 'being written right now');
+      utimesSync(join(dst, `old.jpg.svtmp-${DEAD_RUN}`), twoHoursAgo, twoHoursAgo);
+      writeFileSync(join(dst, `live.jpg.svtmp-${LIVE_RUN}`), 'being written right now');
       localJob(src, dst);
       syncEngine.start();
-      await vi.waitFor(() => expect(existsSync(join(dst, 'old.jpg.svtmp-deadrun'))).toBe(false));
-      expect(existsSync(join(dst, 'live.jpg.svtmp-a1b2c3'))).toBe(true);
+      await vi.waitFor(() =>
+        expect(existsSync(join(dst, `old.jpg.svtmp-${DEAD_RUN}`))).toBe(false),
+      );
+      expect(existsSync(join(dst, `live.jpg.svtmp-${LIVE_RUN}`))).toBe(true);
       syncEngine.stop();
     });
 
@@ -1442,5 +1460,144 @@ describe('SyncEngineService', () => {
         rmSync(undoDir, { recursive: true, force: true });
       }
     });
+  });
+  // Engine review 2026-10-04. Each case was a run that destroyed or skipped
+  // user data and still reported success; each asserts on the disk.
+  describe('engine review 2026-10-04', () => {
+    let root: string;
+
+    beforeEach(() => {
+      root = mkdtempSync(join(tmpdir(), 'sv-eng-svc-'));
+    });
+
+    afterEach(() => {
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    // ENG-1: a legacy job saved before the route check existed. Reproduced:
+    // source <x>/Docs, destination <x>, mirror + deleteOrphans → the source
+    // file was deleted as a destination orphan and the run was green.
+    it('refuses to run a job whose destination contains the source (ENG-1)', async () => {
+      const docs = join(root, 'Docs');
+      mkdirSync(docs);
+      writeFileSync(join(docs, 'thesis.docx'), 'four years of work');
+      const job = localJob(docs, root, { type: 'sync-one', deleteOrphans: true });
+
+      const done = settle(job.id);
+      const runId = syncEngine.runJob(job.id);
+      expect(await done).toEqual({ type: 'error' });
+
+      expect(readFileSync(join(docs, 'thesis.docx'), 'utf-8')).toBe('four years of work');
+      const run = repos.runs.findById(runId);
+      expect(run?.status).toBe(RunStatus.Error);
+      expect(run?.errorMessage).toContain('nested-sync-roots');
+    });
+
+    it('refuses to run a job whose destination lies inside the source (ENG-1)', async () => {
+      const docs = join(root, 'Docs');
+      mkdirSync(join(docs, 'Mirror'), { recursive: true });
+      writeFileSync(join(docs, 'a.txt'), 'a');
+      const job = localJob(docs, join(docs, 'Mirror'), { type: 'sync-one', deleteOrphans: true });
+
+      const done = settle(job.id);
+      const runId = syncEngine.runJob(job.id);
+      expect(await done).toEqual({ type: 'error' });
+
+      expect(readdirSync(join(docs, 'Mirror'))).toEqual([]);
+      expect(repos.runs.findById(runId)?.status).toBe(RunStatus.Error);
+    });
+
+    // ENG-4: an empty source (unplugged drive, cloud folder before sign-in)
+    // used to make a mirror delete the whole backup — status Success.
+    it('an empty source withholds every deletion and ends as a Warning (ENG-4)', async () => {
+      const src = join(root, 'src');
+      const dst = join(root, 'dst');
+      mkdirSync(src);
+      mkdirSync(join(dst, 'deep'), { recursive: true });
+      writeFileSync(join(dst, 'a.txt'), 'a');
+      writeFileSync(join(dst, 'deep', 'b.txt'), 'b');
+      const job = localJob(src, dst, { type: 'sync-one', deleteOrphans: true });
+
+      const done = settle(job.id);
+      const runId = syncEngine.runJob(job.id);
+      expect(await done).toEqual({ type: 'finished', status: RunStatus.Warning });
+
+      expect(readFileSync(join(dst, 'a.txt'), 'utf-8')).toBe('a');
+      expect(readFileSync(join(dst, 'deep', 'b.txt'), 'utf-8')).toBe('b');
+      expect(repos.runs.findById(runId)?.errorMessage).toMatch(/source folder is empty/i);
+    });
+
+    // ENG-6: undo rows were buffered and flushed every 100 events, so a crash
+    // left the files already moved into the trash with no row to restore
+    // them from. The row now exists the moment the file is in the trash.
+    it('persists the undo row as soon as a file is in the trash (ENG-6)', async () => {
+      const undoDir = join(root, 'undo');
+      await app.close();
+      app = await createTestServer({ undoDir });
+      syncEngine = app.syncEngine;
+      repos = app.repos;
+      const src = join(root, 'src');
+      const dst = join(root, 'dst');
+      mkdirSync(src);
+      mkdirSync(dst);
+      writeFileSync(join(src, 'keep.txt'), 'k');
+      writeFileSync(join(dst, 'keep.txt'), 'k');
+      const { utimesSync } = await import('node:fs');
+      const t = new Date(Date.now() - 60_000);
+      utimesSync(join(src, 'keep.txt'), t, t);
+      utimesSync(join(dst, 'keep.txt'), t, t);
+      for (let i = 0; i < 5; i++) writeFileSync(join(dst, `orphan${i}.txt`), `${i}`);
+      const job = localJob(src, dst, { type: 'sync-one', deleteOrphans: true });
+
+      // The first progress frame goes out synchronously after the first
+      // delete — long before any batch flush would have run.
+      const rowsAtFirstProgress = new Promise<number>((resolve) => {
+        syncEngine.once('job:progress', (p: { runId: string }) => {
+          resolve(repos.undo.findByRunId(p.runId).length);
+        });
+      });
+      const done = settle(job.id);
+      const runId = syncEngine.runJob(job.id);
+
+      expect(await rowsAtFirstProgress).toBeGreaterThanOrEqual(1);
+      expect(await done).toEqual({ type: 'finished', status: RunStatus.Success });
+      const rows = repos.undo.findByRunId(runId);
+      expect(rows).toHaveLength(5);
+      for (const row of rows) expect(existsSync(row.backupPath)).toBe(true);
+    });
+
+    // ENG-10: the pause branch returned without logging the per-file errors
+    // and scan errors of the pass it had just run.
+    const canDenyByChmod =
+      process.platform !== 'win32' &&
+      typeof process.getuid === 'function' &&
+      process.getuid() !== 0;
+    (canDenyByChmod ? it : it.skip)(
+      'logs scan errors of a pass that ends paused (ENG-10)',
+      async () => {
+        const src = join(root, 'src');
+        const dst = join(root, 'dst');
+        mkdirSync(join(src, 'locked'), { recursive: true });
+        writeFileSync(join(src, 'locked', 'x.txt'), 'x');
+        for (let i = 0; i < 300; i++) writeFileSync(join(src, `f${i}.txt`), `${i}`);
+        chmodSync(join(src, 'locked'), 0o000);
+        try {
+          const job = localJob(src, dst);
+          const paused = new Promise<void>((resolve) => {
+            syncEngine.once('job:paused', () => resolve());
+          });
+          syncEngine.once('job:progress', () => syncEngine.pauseJob(job.id));
+          const runId = syncEngine.runJob(job.id);
+          await paused;
+
+          const logs = repos.logs.findByRunId(runId, { limit: 1000 });
+          expect(logs.some((l) => l.level === LogLevel.Warn && l.message.includes('locked'))).toBe(
+            true,
+          );
+        } finally {
+          chmodSync(join(src, 'locked'), 0o755);
+        }
+      },
+    );
   });
 });

@@ -25,6 +25,9 @@ import {
   isPathWithinRoot,
   isStagingWatchPath,
   sweepExecutorTempFiles,
+  findSyncRootOverlap,
+  describeOverlap,
+  SYNC_ROOTS_OVERLAP_CODE,
 } from '@syncvault/core';
 import type { DiffPlan, SyncPlan } from '@syncvault/core';
 import type {
@@ -557,8 +560,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * This runs while the scheduler is ALREADY live (a file-watcher or a
    * catch-up trigger can start a run mid-sweep), so three things keep it off
    * live data: only staging files untouched for an hour are candidates (the
-   * core default — a file being written has a fresh mtime, and the adapters'
-   * `.svtmp-<random>` names carry no run id at all); the active run ids are
+   * core default — a file being written has a fresh mtime; only the exact
+   * `.svtmp-<uuid>` shape counts, ENG-7); the active run ids are
    * asked per file, right before the unlink, instead of snapshotted per root;
    * and a root nested inside another is walked once, not twice. The walk is
    * bounded per root; the remainder waits for the next start.
@@ -1244,29 +1247,50 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       }
     };
 
-    // Perf audit (2026-05) H2: undo rows are batched into one transaction.
-    // A failed flush must NOT abort the run — the backup files are already
-    // on disk.
-    const undoBuffer: Array<{
-      runId: string;
+    // ENG-6: one undo row per trashed file, written the moment the file is in
+    // the trash (`undo-backup-moved`) — not batched. The batch of 100 (perf
+    // audit H2) meant a crash, taskkill or power cut left up to 99 files in
+    // the trash with no row: invisible on the Undo page, deleted unseen by
+    // the 30-day sweep. A single INSERT under WAL + synchronous=NORMAL does
+    // not fsync, so the per-file cost is microseconds next to the file I/O.
+    // A failed write must NOT abort the run — the backup file is on disk.
+    const undoRows = new Map<string, { id: string; action: 'overwrite' | 'delete' }>();
+    const persistUndo = (event: {
       originalPath: string;
       backupPath: string;
       action: 'overwrite' | 'delete';
       size: number;
-      expiresAt: number;
-    }> = [];
-    const flushUndoBuffer = (): void => {
-      if (undoBuffer.length === 0) return;
-      const batch = undoBuffer.splice(0);
+    }): void => {
       try {
-        this.repos.undo.createMany(batch);
+        const row = this.repos.undo.create({
+          runId: run.id,
+          originalPath: event.originalPath,
+          backupPath: event.backupPath,
+          action: event.action,
+          size: event.size,
+          expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
+        });
+        undoRows.set(event.backupPath, { id: row.id, action: event.action });
       } catch (err) {
         if (this.stopped) return;
-        this.app.log.warn({ err, runId: run.id }, 'Failed to persist undo_items batch');
-        getFileLogger().warn(`Could not persist ${batch.length} undo row(s)`, {
+        this.app.log.warn({ err, runId: run.id }, 'Failed to persist an undo_items row');
+        getFileLogger().warn('Could not persist an undo row', {
           runId: run.id,
+          backupPath: event.backupPath,
           err,
         });
+      }
+    };
+    const dropUndo = (backupPath: string): void => {
+      const row = undoRows.get(backupPath);
+      if (!row) return;
+      undoRows.delete(backupPath);
+      try {
+        this.repos.undo.delete(row.id);
+      } catch (err) {
+        if (this.stopped) return;
+        // A stale row whose backup is gone: restore fails loudly. Logged.
+        getFileLogger().warn('Could not remove a void undo row', { runId: run.id, err });
       }
     };
 
@@ -1275,7 +1299,6 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     const progressThrottle = this.createProgressThrottle();
     const flushAll = (): void => {
       flushFileLogBuffer();
-      flushUndoBuffer();
       progressThrottle.flush();
     };
 
@@ -1325,6 +1348,17 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         resolveSafePath(destRoot, { allowedRoots });
       } catch (err) {
         failEarly(err instanceof Error ? err.message : 'Path not allowed by FilePathPolicy');
+        return;
+      }
+
+      // ENG-1: source and destination must not be the same folder or nested.
+      // The job routes refuse such a job at save time; this guards every job
+      // saved before that check existed and every link created after saving.
+      // With the destination containing the source, a mirror deleted the
+      // source files as destination "orphans" — and reported Success.
+      const overlap = findSyncRootOverlap(sourceRoot, destRoot);
+      if (overlap !== undefined) {
+        failEarly(`${describeOverlap(overlap)} (${SYNC_ROOTS_OVERLAP_CODE})`);
         return;
       }
 
@@ -1396,27 +1430,31 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         progressThrottle.push(progress);
       });
       // STABILITY-H3 / ENGINE-B2: persist undo backups so the Undo page can
-      // list and restore them. 30-day retention (konzept.md §2.5).
-      executor.on(
-        'undo-backup-created',
-        (event: {
-          runId: string;
-          originalPath: string;
-          backupPath: string;
-          action: 'overwrite' | 'delete';
-          size: number;
-        }) => {
-          undoBuffer.push({
-            runId: event.runId,
-            originalPath: event.originalPath,
-            backupPath: event.backupPath,
-            action: event.action,
-            size: event.size,
-            expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
-          });
-          if (undoBuffer.length >= 100) flushUndoBuffer();
-        },
+      // list and restore them. 30-day retention (konzept.md §2.5). ENG-6: the
+      // row is written when the file reaches the trash, voided when a failed
+      // overwrite moves it back, and re-typed when a failed rollback leaves
+      // the trash copy as the only one (restorable as a delete, which refuses
+      // to clobber anything the user puts at the original path meanwhile).
+      type UndoEvent = {
+        originalPath: string;
+        backupPath: string;
+        action: 'overwrite' | 'delete';
+        size: number;
+      };
+      executor.on('undo-backup-moved', (event: UndoEvent) => persistUndo(event));
+      executor.on('undo-backup-restored', (event: { backupPath: string }) =>
+        dropUndo(event.backupPath),
       );
+      executor.on('undo-backup-created', (event: UndoEvent) => {
+        const row = undoRows.get(event.backupPath);
+        if (row?.action === event.action) {
+          undoRows.delete(event.backupPath); // committed; nothing left to track
+          return;
+        }
+        if (row) dropUndo(event.backupPath);
+        persistUndo(event);
+        undoRows.delete(event.backupPath);
+      });
       executor.on('file-copied', (event: { source: string; dest: string; size: number }) => {
         fileLogBuffer.push({
           runId: run.id,
@@ -1470,7 +1508,57 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         return;
       }
 
+      // Log rows describing what this pass could not do. Built once, used by
+      // the paused AND the finished branch: ENG-10 — the pause branch used to
+      // return without logging any of it, so the errors of the pass before a
+      // pause existed nowhere but in the WebSocket payload.
+      const conflicts = result.conflicts ?? [];
+      const passDetail = (now: number): Array<(typeof fileLogBuffer)[number]> => [
+        ...result.errors.map((e) => ({
+          runId: run.id,
+          level: LogLevel.Error,
+          message: e.error,
+          filePath: e.path,
+          timestamp: now,
+        })),
+        ...plan.scanErrors.map((e) => ({
+          runId: run.id,
+          level: LogLevel.Warn,
+          message: `Could not scan (${e.kind}): ${e.path} — ${e.message}`,
+          filePath: e.path,
+          timestamp: now,
+        })),
+        ...conflicts.map((rel) => ({
+          runId: run.id,
+          level: LogLevel.Warn,
+          message: `Conflict — changed on both sides, left untouched: ${rel}`,
+          filePath: rel,
+          timestamp: now,
+        })),
+        // ENG-3: links are deliberately not followed; say which ones.
+        ...sourceTree.skippedLinks.map((rel) => ({
+          runId: run.id,
+          level: LogLevel.Info,
+          message: `Link / junction in the source not followed: ${rel}`,
+          filePath: rel,
+          timestamp: now,
+        })),
+        ...(plan.withheldDeletes > 0
+          ? [
+              {
+                runId: run.id,
+                level: LogLevel.Warn,
+                message: `Source folder is empty — ${plan.withheldDeletes} deletion(s) on the destination were withheld. If the source really is meant to be empty, delete the destination files yourself.`,
+                filePath: null,
+                timestamp: now,
+              },
+            ]
+          : []),
+      ];
+
       if (result.paused && result.remainingPlan) {
+        fileLogBuffer.push(...passDetail(Date.now()));
+        flushFileLogBuffer();
         // REL-07: snapshot the resolved roots alongside the plan.
         this.repos.runs.markAsPaused(
           run.id,
@@ -1494,9 +1582,9 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       }
 
       // Anything the run could not do is a Warning, never a quiet Success:
-      // per-file errors, paths the scan could not read (CORE-1), and
-      // conflicts left for the user under the manual strategy (TST-9).
-      const conflicts = result.conflicts ?? [];
+      // per-file errors, paths the scan could not read (CORE-1), conflicts
+      // left for the user under the manual strategy (TST-9), and deletions
+      // withheld because the source was empty (ENG-4).
       const problems: string[] = [];
       if (result.errors.length > 0) problems.push(`${result.errors.length} file(s) had errors`);
       if (plan.scanErrors.length > 0) {
@@ -1504,6 +1592,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       }
       if (conflicts.length > 0) {
         problems.push(`${conflicts.length} conflict(s) need a manual decision`);
+      }
+      if (plan.withheldDeletes > 0) {
+        problems.push(
+          `Source folder is empty — ${plan.withheldDeletes} deletion(s) on the destination were withheld`,
+        );
       }
       const finalStatus = problems.length > 0 ? RunStatus.Warning : RunStatus.Success;
       this.repos.runs.markAsFinished(
@@ -1513,30 +1606,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       );
 
       const now = Date.now();
-      const detail = [
-        ...result.errors.map((e) => ({
-          runId: run.id,
-          level: LogLevel.Error,
-          message: e.error,
-          filePath: e.path,
-          timestamp: now,
-        })),
-        ...plan.scanErrors.map((e) => ({
-          runId: run.id,
-          level: LogLevel.Warn,
-          message: `Could not scan (${e.kind}): ${e.path} — ${e.message}`,
-          filePath: e.path,
-          timestamp: now,
-        })),
-        ...conflicts.map((rel) => ({
-          runId: run.id,
-          level: LogLevel.Warn,
-          message: `Conflict — changed on both sides, left untouched: ${rel}`,
-          filePath: rel,
-          timestamp: now,
-        })),
-      ];
-      fileLogBuffer.push(...detail);
+      fileLogBuffer.push(...passDetail(now));
       fileLogBuffer.push({
         runId: run.id,
         level: LogLevel.Info,

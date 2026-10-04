@@ -41,6 +41,25 @@ export interface SyncExecutorFsOps {
   unlink(path: string): Promise<void>;
   stat(path: string): Promise<Stats>;
   utimes(path: string, atime: Date, mtime: Date): Promise<void>;
+  /**
+   * ENG-6: flush a staged file's data to the device before it is renamed
+   * over the destination. Without it a power loss shortly after the rename
+   * can leave the NEW name pointing at a zero-length or partly written file
+   * on filesystems that commit the rename before the data (ext4 without
+   * auto_da_alloc, NTFS write-back) — while the previous version already
+   * sits in the undo trash.
+   */
+  datasync(path: string): Promise<void>;
+}
+
+async function datasyncFile(p: string): Promise<void> {
+  // 'r+': FlushFileBuffers on Windows needs a handle with write access.
+  const handle = await open(p, 'r+');
+  try {
+    await handle.datasync();
+  } finally {
+    await handle.close();
+  }
 }
 
 const defaultExecutorFs: SyncExecutorFsOps = {
@@ -50,6 +69,7 @@ const defaultExecutorFs: SyncExecutorFsOps = {
   unlink: (p) => unlink(p),
   stat: (p) => stat(p),
   utimes: (p, atime, mtime) => utimes(p, atime, mtime),
+  datasync: (p) => datasyncFile(p),
 };
 
 /**
@@ -145,7 +165,7 @@ export interface SyncExecutorOptions {
    * actual fs op. Closes the symlink/junction TOCTOU the routes were already
    * hardened against but the engine's own (higher-volume) write loop was not.
    * Optional so existing unit-test call sites keep working without it
-   * (defense-in-depth, same posture as the LocalFsAdapter).
+   * (defense-in-depth).
    */
   allowedRoots?: string[];
   /**
@@ -170,6 +190,17 @@ export interface SyncExecutorOptions {
  * - Emits `'file-error'`  — `{ path: string; error: string }` on per-file errors.
  * - Emits `'file-copied'` — `{ source: string; dest: string; size: number }` after a copy.
  * - Emits `'file-deleted'` — `{ path: string }` after a delete.
+ * - Emits `'undo-backup-moved'` — `{ runId, originalPath, backupPath, action,
+ *   size }` the moment a file has been moved into the undo trash, BEFORE the
+ *   operation it backs commits (ENG-6). A listener that persists the undo row
+ *   synchronously here leaves no window in which a crash strands a file in
+ *   the trash with no row pointing at it.
+ * - Emits `'undo-backup-restored'` — `{ backupPath }` when a failed overwrite
+ *   moved that backup back into place: the row from `undo-backup-moved` is
+ *   void.
+ * - Emits `'undo-backup-created'` — as `undo-backup-moved`, but only once the
+ *   operation committed (or, as `action: 'delete'`, when a rollback failed and
+ *   the trash copy is the only one left).
  *
  * Per-file errors are recorded but do **not** abort the run.
  */
@@ -509,6 +540,10 @@ export class SyncExecutor extends EventEmitter {
           );
         }
       }
+      // ENG-6: the staged bytes reach the device before the rename makes them
+      // the destination (one flush per file — the price of a backup tool that
+      // never trades the previous version for a zero-length file).
+      await this.fs.datasync(tmpPath);
     } catch (err) {
       await rm(tmpPath, { force: true }).catch(() => undefined);
       throw err;
@@ -518,8 +553,13 @@ export class SyncExecutor extends EventEmitter {
     try {
       // CORE-16: last check immediately before the destination is touched.
       writePath = this.assertWritable(writePath, writeRoot);
+      // ENG-5: the target must still be what the plan saw. Checked as late as
+      // possible — right before it is moved aside.
+      if (action.expectedTarget !== undefined) {
+        await this.assertTargetUnchanged(writePath, action.expectedTarget, relPath);
+      }
       if (this.options.undoDir) {
-        backup = await this.backupIfExists(writePath, relPath, runId);
+        backup = await this.backupIfExists(writePath, relPath, runId, 'overwrite');
       }
       await this.fs.rename(tmpPath, writePath);
     } catch (err) {
@@ -530,6 +570,8 @@ export class SyncExecutor extends EventEmitter {
       if (backup) {
         try {
           await this.moveFile(backup.backupPath, writePath);
+          // ENG-6: the trash copy is back in place — its row is void.
+          this.emit('undo-backup-restored', { backupPath: backup.backupPath });
         } catch (restoreErr) {
           // TST-12: the rollback itself failed. The original now exists ONLY
           // in the trash. Swallowing this (the pre-fix `.catch(() => undefined)`)
@@ -609,7 +651,7 @@ export class SyncExecutor extends EventEmitter {
     destPath = this.assertWritable(destPath, destRoot);
 
     if (this.options.undoDir) {
-      const backup = await this.backupIfExists(destPath, relPath, runId);
+      const backup = await this.backupIfExists(destPath, relPath, runId, 'delete');
       if (backup) {
         this.emit('undo-backup-created', {
           runId,
@@ -652,6 +694,7 @@ export class SyncExecutor extends EventEmitter {
     filePath: string,
     relativePath: string,
     runId: string,
+    action: 'overwrite' | 'delete',
   ): Promise<{ backupPath: string; originalPath: string; size: number } | undefined> {
     let fileStat: Stats;
     try {
@@ -672,7 +715,49 @@ export class SyncExecutor extends EventEmitter {
     );
     await mkdir(dirname(backupPath), { recursive: true });
     await this.moveFile(filePath, backupPath);
+    // ENG-6: announced synchronously, the moment the file is in the trash —
+    // not later, when the operation commits. The service persists the undo
+    // row in this listener, so no crash can leave a trashed file unlisted.
+    this.emit('undo-backup-moved', {
+      runId,
+      originalPath: filePath,
+      backupPath,
+      action,
+      size,
+    });
     return { backupPath, originalPath: filePath, size };
+  }
+
+  /**
+   * ENG-5: refuse to replace a write target that changed since the scan.
+   * `expected === null` means the plan saw nothing there. lstat, not stat: a
+   * link at the target is a change too (and is refused later anyway).
+   */
+  private async assertTargetUnchanged(
+    target: string,
+    expected: { size: number; mtime: number } | null,
+    relPath: string,
+  ): Promise<void> {
+    let current: Stats | undefined;
+    try {
+      current = await lstat(target);
+    } catch (err) {
+      if (errorCode(err) !== 'ENOENT') throw err;
+    }
+    const unchanged =
+      expected === null
+        ? current === undefined
+        : current !== undefined &&
+          current.isFile() &&
+          current.size === expected.size &&
+          current.mtimeMs === expected.mtime;
+    if (!unchanged) {
+      throw new Error(
+        `${relPath}: skipped — the file at the target changed since the scan ` +
+          `(${expected === null ? 'it was created meanwhile' : 'it was edited, replaced or removed meanwhile'}); ` +
+          'it was left untouched and will be compared again on the next run',
+      );
+    }
   }
 
   /**

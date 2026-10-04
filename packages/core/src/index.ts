@@ -24,10 +24,16 @@ export {
   FileScanner,
   ScannedFileTree,
   getScanIssues,
+  getFilteredPaths,
   DiffCalculator,
   sweepExecutorTempFiles,
   isExecutorTempName,
   EXECUTOR_TEMP_INFIX,
+  findSyncRootOverlap,
+  assertSyncRootsDisjoint,
+  describeOverlap,
+  SyncRootsOverlapError,
+  SYNC_ROOTS_OVERLAP_CODE,
 } from './sync-engine/index.js';
 export type {
   ScanOptions,
@@ -38,6 +44,7 @@ export type {
   DiffCalculatorOptions,
   SweepTempFilesOptions,
   SweepTempFilesResult,
+  SyncRootOverlap,
 } from './sync-engine/index.js';
 
 export { SyncExecutor, PauseController } from './sync-engine/index.js';
@@ -47,7 +54,7 @@ export type {
   SyncExecutorFsOps,
 } from './sync-engine/index.js';
 
-export { createAdapter, LocalFsAdapter } from './adapters/index.js';
+export { createAdapter } from './adapters/index.js';
 export type {
   AdapterType,
   FileSystemAdapter,

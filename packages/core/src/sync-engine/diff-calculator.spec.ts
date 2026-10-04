@@ -168,7 +168,8 @@ describe('DiffCalculator', () => {
     });
 
     it('should delete files only in destination (mirror behavior)', () => {
-      const source: FileTree = new Map();
+      // A non-empty source: an EMPTY one withholds every delete (ENG-4).
+      const source = buildTree([makeFileInfo('keep.txt', 10, 100)]);
       const dest = buildTree([makeFileInfo('orphan.txt', 50, 500)]);
 
       const plan = calc.calculate(source, dest, jobType, strategy);
@@ -179,7 +180,10 @@ describe('DiffCalculator', () => {
       expect(plan.toDelete[0]?.destPath).toBe('orphan.txt');
     });
 
-    it('should delete all dest files when source is empty', () => {
+    // ENG-4: this used to assert that an empty source deletes the whole
+    // destination. An empty source is usually an unplugged drive or a cloud
+    // folder before sign-in — the deletes are withheld and reported instead.
+    it('withholds every delete when the source is empty (ENG-4)', () => {
       const source: FileTree = new Map();
       const dest = buildTree([
         makeFileInfo('a.txt', 100, 1000),
@@ -189,7 +193,9 @@ describe('DiffCalculator', () => {
 
       const plan = calc.calculate(source, dest, jobType, strategy);
 
-      expect(plan.toDelete).toHaveLength(3);
+      expect(plan.toDelete).toHaveLength(0);
+      expect(plan.withheldDeletes).toBe(3);
+      expect(plan.toSkip).toHaveLength(3);
       expect(plan.toCopy).toHaveLength(0);
     });
 
@@ -221,7 +227,7 @@ describe('DiffCalculator', () => {
     });
 
     it('should delete dest-only files when deleteOrphans=true (explicit)', () => {
-      const source: FileTree = new Map();
+      const source = buildTree([makeFileInfo('keep.txt', 10, 100)]);
       const dest = buildTree([makeFileInfo('orphan.txt', 50, 500)]);
 
       const plan = calc.calculate(source, dest, jobType, strategy, /* deleteOrphans */ true);

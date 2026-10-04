@@ -11,8 +11,11 @@
 // Type exports (cheap, no runtime cost)
 export type { FileSystemAdapter, FileEntry, FileStat } from './file-system-adapter.js';
 
-// Cheap always-loaded adapter
-export { LocalFsAdapter } from './local-fs-adapter.js';
+// ENG-10 (review 2026-10-04): `LocalFsAdapter` was removed. Nothing in the
+// service or the app constructed it — the sync engine reads and writes local
+// folders through FileScanner / SyncExecutor — and its `delete` resolved the
+// target with `resolveSafePath`, which FOLLOWS a link at the leaf: dead code
+// with a latent delete-through-symlink bug.
 
 // Config types only — no runtime import cost
 export type { FtpConfig } from './ftp-adapter.js';

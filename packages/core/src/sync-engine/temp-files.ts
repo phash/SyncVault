@@ -8,7 +8,16 @@ import { join } from 'node:path';
  */
 export const EXECUTOR_TEMP_INFIX = '.svtmp-';
 
-const EXECUTOR_TEMP_PATTERN = /\.svtmp-[A-Za-z0-9_-]+$/;
+/**
+ * ENG-7: the EXACT shape the executor writes — `.svtmp-` plus a run id, which
+ * the service always mints with `crypto.randomUUID()`. The pattern used to be
+ * `.svtmp-<any word>`, so the sweep deleted (and the scanner hid) user files
+ * such as `notes.svtmp-draft` in every job root, sources included. A sweep
+ * that runs unattended over the user's folders may only touch names nobody
+ * but the engine produces.
+ */
+const EXECUTOR_TEMP_PATTERN =
+  /\.svtmp-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * CORE-22: true for a basename the executor produced as a staging file. The
@@ -30,8 +39,7 @@ function runIdOf(name: string): string | undefined {
  * Default minimum age of a staging file before the sweep may remove it. A
  * run rewrites its staging file continuously (every write bumps the mtime),
  * so a file untouched for an hour is debris. Anything younger may belong to
- * a run the caller cannot see — the adapters' `.svtmp-<random>` names carry
- * no run id at all, and a run may start while the sweep is walking.
+ * a run the caller cannot see — a run may start while the sweep is walking.
  */
 export const DEFAULT_TEMP_SWEEP_MIN_AGE_MS = 60 * 60 * 1000;
 
@@ -78,7 +86,7 @@ export interface SweepTempFilesResult {
 }
 
 /**
- * CORE-22: remove stale executor staging files (`*.svtmp-<runId>`) below
+ * CORE-22: remove stale executor staging files (`*.svtmp-<uuid run id>`) below
  * `root`, so the leftovers of a crash / taskkill / power loss do not
  * accumulate in the user's folders.
  *

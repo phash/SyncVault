@@ -259,6 +259,15 @@ export interface SyncCopyAction {
    *   has the higher mtime.
    */
   direction?: 'forward' | 'reverse';
+  /**
+   * ENG-5: what the plan saw at the WRITE target — `null` for "nothing
+   * there", otherwise its size and mtime. Set for two-way sync, where both
+   * sides are live user data: the executor re-checks the target right before
+   * replacing it and refuses when it changed since the scan (a user saving
+   * the file mid-run), instead of moving the fresh edit into the undo trash.
+   * Absent = no check (one-way modes: the destination is a mirror).
+   */
+  expectedTarget?: { size: number; mtime: number } | null;
 }
 
 /** Delete a file from the destination root. Always forward-only. */

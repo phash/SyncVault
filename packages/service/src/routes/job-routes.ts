@@ -10,7 +10,11 @@ import {
   FileFilterSchema,
   JobOptionsSchema,
   JobTypeSchema,
+  findSyncRootOverlap,
+  describeOverlap,
+  SYNC_ROOTS_OVERLAP_CODE,
 } from '@syncvault/core';
+import type { Location } from '@syncvault/core';
 import { redactJobSecrets, redactJobListSecrets } from '../redact-job.js';
 import { JobStateError, JobStateErrorCode } from '../services/job-state-error.js';
 import { RATE_LIMIT_RUN_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
@@ -43,6 +47,30 @@ function rejectNonLocalLocation(
     code: 'adapter-not-wired',
     field: which,
     adapter: type,
+  });
+}
+
+/**
+ * ENG-1: refuse a job whose source and destination are the same folder or
+ * nested. With the destination containing the source, a mirror listed the
+ * source files as destination "orphans" and deleted them; the other way round
+ * every run copied the previous copy into itself. Canonical comparison
+ * (symlinks / junctions resolved), shared with the engine's run-time check.
+ * Returns the reply when refused, `undefined` when the roots are fine.
+ */
+function rejectOverlappingRoots(
+  reply: FastifyReply,
+  source: Location,
+  destination: Location,
+): FastifyReply | undefined {
+  if (source.type !== 'local' || destination.type !== 'local') return undefined;
+  const overlap = findSyncRootOverlap(source.path, destination.path);
+  if (overlap === undefined) return undefined;
+  return reply.status(400).send({
+    error: describeOverlap(overlap),
+    code: SYNC_ROOTS_OVERLAP_CODE,
+    field: 'destination',
+    overlap,
   });
 }
 
@@ -115,6 +143,12 @@ export default function jobRoutes(app: FastifyInstance): void {
       if (parsed.data.destination.type !== 'local') {
         return rejectNonLocalLocation(reply, 'destination', parsed.data.destination.type);
       }
+      const overlapping = rejectOverlappingRoots(
+        reply,
+        parsed.data.source,
+        parsed.data.destination,
+      );
+      if (overlapping) return overlapping;
 
       const job = repos.jobs.create(parsed.data);
       syncEngine.addJobToScheduler(job);
@@ -151,6 +185,17 @@ export default function jobRoutes(app: FastifyInstance): void {
     }
     if (parsed.data.destination && parsed.data.destination.type !== 'local') {
       return rejectNonLocalLocation(reply, 'destination', parsed.data.destination.type);
+    }
+    // ENG-1: checked against the MERGED job, but only when a root changes —
+    // a legacy job that already overlaps must stay editable (disable,
+    // rename); the engine refuses to run it.
+    if (parsed.data.source || parsed.data.destination) {
+      const overlapping = rejectOverlappingRoots(
+        reply,
+        parsed.data.source ?? existing.source,
+        parsed.data.destination ?? existing.destination,
+      );
+      if (overlapping) return overlapping;
     }
 
     const updated = repos.jobs.update(request.params.id, parsed.data);

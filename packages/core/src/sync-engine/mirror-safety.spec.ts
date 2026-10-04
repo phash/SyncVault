@@ -104,6 +104,14 @@ describe('mirror safety (CORE-1) — scan → diff → execute', () => {
   });
 });
 
+// ENG-7: the sweep only recognises the executor's exact `<name>.svtmp-<uuid>`.
+const DEAD = '00000000-0000-4000-8000-00000000dead';
+const LIVE = '00000000-0000-4000-8000-0000000011fe';
+const UNKNOWN = '00000000-0000-4000-8000-00000000abcd';
+const RUN1 = '00000000-0000-4000-8000-000000000001';
+const RUN2 = '00000000-0000-4000-8000-000000000002';
+const OLD = '00000000-0000-4000-8000-000000000003';
+
 describe('sweepExecutorTempFiles (CORE-22)', () => {
   let root: string;
 
@@ -119,15 +127,15 @@ describe('sweepExecutorTempFiles (CORE-22)', () => {
     await mkdir(join(root, 'sub'), { recursive: true });
     await writeFile(join(root, 'keep.txt'), 'user');
     await writeFile(join(root, 'notes.svtmp.txt'), 'user file with a similar name');
-    await writeFile(join(root, 'sub', 'a.txt.svtmp-deadrun'), 'stale');
-    await writeFile(join(root, 'b.txt.svtmp-liverun'), 'in flight');
+    await writeFile(join(root, 'sub', `a.txt.svtmp-${DEAD}`), 'stale');
+    await writeFile(join(root, `b.txt.svtmp-${LIVE}`), 'in flight');
 
-    const result = await sweepExecutorTempFiles(root, { activeRunIds: ['liverun'], minAgeMs: 0 });
+    const result = await sweepExecutorTempFiles(root, { activeRunIds: [LIVE], minAgeMs: 0 });
 
     expect(result.errors).toEqual([]);
-    expect(result.removed).toEqual([join(root, 'sub', 'a.txt.svtmp-deadrun')]);
+    expect(result.removed).toEqual([join(root, 'sub', `a.txt.svtmp-${DEAD}`)]);
     expect((await readdir(root)).sort()).toEqual([
-      'b.txt.svtmp-liverun',
+      `b.txt.svtmp-${LIVE}`,
       'keep.txt',
       'notes.svtmp.txt',
       'sub',
@@ -135,18 +143,18 @@ describe('sweepExecutorTempFiles (CORE-22)', () => {
   });
 
   it('honours minAgeMs', async () => {
-    await writeFile(join(root, 'a.svtmp-old'), 'x');
+    await writeFile(join(root, `a.svtmp-${OLD}`), 'x');
     const result = await sweepExecutorTempFiles(root, { minAgeMs: 60_000 });
     expect(result.removed).toEqual([]);
   });
 
   // A staging file is rewritten (mtime bumped) while its run writes it, so
   // only a file untouched for a long time can be debris. The default must
-  // spare anything fresh: the adapters' `.svtmp-<random>` names can never be
-  // matched against an active run id at all.
+  // spare anything fresh: a run the caller does not know about (another
+  // process, a run that is just starting) cannot be matched by id.
   it('spares a fresh staging file by default', async () => {
-    await writeFile(join(root, 'a.txt.svtmp-unknownrun'), 'in flight');
-    const old = join(root, 'b.txt.svtmp-deadrun');
+    await writeFile(join(root, `a.txt.svtmp-${UNKNOWN}`), 'in flight');
+    const old = join(root, `b.txt.svtmp-${DEAD}`);
     await writeFile(old, 'stale');
     const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
     await utimes(old, twoHoursAgo, twoHoursAgo);
@@ -154,14 +162,14 @@ describe('sweepExecutorTempFiles (CORE-22)', () => {
     const result = await sweepExecutorTempFiles(root);
 
     expect(result.removed).toEqual([old]);
-    expect(await readdir(root)).toEqual(['a.txt.svtmp-unknownrun']);
+    expect(await readdir(root)).toEqual([`a.txt.svtmp-${UNKNOWN}`]);
   });
 
   // The service sweeps while the scheduler is already live. A snapshot of
   // the active ids taken before the walk misses a run that starts during it.
   it('asks isRunActive per file, at the moment it is about to delete', async () => {
-    await writeFile(join(root, 'a.txt.svtmp-run1'), 'x');
-    await writeFile(join(root, 'b.txt.svtmp-run2'), 'x');
+    await writeFile(join(root, `a.txt.svtmp-${RUN1}`), 'x');
+    await writeFile(join(root, `b.txt.svtmp-${RUN2}`), 'x');
     const active = new Set<string>();
     const asked: string[] = [];
     const result = await sweepExecutorTempFiles(root, {
@@ -169,14 +177,14 @@ describe('sweepExecutorTempFiles (CORE-22)', () => {
       isRunActive: (runId) => {
         asked.push(runId);
         // run2 starts while the sweep is busy with run1's file.
-        active.add('run2');
+        active.add(RUN2);
         return active.has(runId);
       },
     });
 
-    expect(asked.sort()).toEqual(['run1', 'run2']);
-    expect(result.removed).toEqual([join(root, 'a.txt.svtmp-run1')]);
-    expect(await readdir(root)).toEqual(['b.txt.svtmp-run2']);
+    expect(asked.sort()).toEqual([RUN1, RUN2]);
+    expect(result.removed).toEqual([join(root, `a.txt.svtmp-${RUN1}`)]);
+    expect(await readdir(root)).toEqual([`b.txt.svtmp-${RUN2}`]);
   });
 
   it('stops after maxEntries and reports the sweep as truncated', async () => {

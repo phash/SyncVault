@@ -8,7 +8,7 @@ import type {
   SyncConflictAction,
 } from '../models/types.js';
 import { JobType, ConflictStrategy } from '../models/types.js';
-import { getScanIssues, type ScanError } from './file-scanner.js';
+import { getScanIssues, getFilteredPaths, type ScanError } from './file-scanner.js';
 
 /**
  * CORE-1: the plan plus every scan error from either tree. A run whose plan
@@ -17,6 +17,14 @@ import { getScanIssues, type ScanError } from './file-scanner.js';
  */
 export interface DiffPlan extends SyncPlan {
   scanErrors: ScanError[];
+  /**
+   * ENG-4: destination deletions the plan REFUSED because the source tree was
+   * empty. An empty source is far more often an unplugged drive whose mount
+   * point still exists, or a cloud folder before sign-in, than a user who
+   * really deleted everything — and mirroring it would wipe the backup. The
+   * files are kept (as skips) and the service reports the run as a Warning.
+   */
+  withheldDeletes: number;
 }
 
 export interface DiffCalculatorOptions {
@@ -89,7 +97,16 @@ export class DiffCalculator {
       toSkip: [],
       conflicts: [],
       scanErrors: [...sourceIssues.scanErrors, ...destIssues.scanErrors],
+      withheldDeletes: 0,
     };
+
+    // ENG-2: a path the size filter left out on EITHER side is left alone on
+    // BOTH. Filtering per side made a source file that grew past `maxSize`
+    // look deleted: a mirror then deleted its backup copy, and a two-way sync
+    // copied the stale small destination copy back over the newer source.
+    const filtered = new Set(
+      [...getFilteredPaths(source), ...getFilteredPaths(dest)].map(this.fold),
+    );
 
     // CORE-1: folders/files a scan could not see. Nothing at or below them may
     // be treated as "absent on that side": that is how an unreadable source
@@ -117,6 +134,10 @@ export class DiffCalculator {
     for (const [relativePath, sourceInfo] of source) {
       const key = this.fold(relativePath);
       sourceKeys.add(key);
+      if (filtered.has(key)) {
+        plan.toSkip.push(this.makeSkipAction(sourceInfo));
+        continue;
+      }
       const bucket = destByKey.get(key);
       const destInfo = bucket?.find((d) => d.relativePath === relativePath) ?? bucket?.[0];
 
@@ -125,7 +146,10 @@ export class DiffCalculator {
         // sync, the destination folder could not be read: we cannot tell
         // whether a newer copy sits there, so we do not overwrite it blind.
         if (jobType === JobType.SyncTwo && inBlind(relativePath, destBlind)) continue;
-        plan.toCopy.push(this.makeCopyAction(sourceInfo));
+        // ENG-5: in a two-way sync the plan promises "nothing is there yet".
+        plan.toCopy.push(
+          this.makeCopyAction(sourceInfo, jobType === JobType.SyncTwo ? null : undefined),
+        );
       } else if (this.isSameFile(sourceInfo, destInfo)) {
         if (
           jobType !== JobType.SyncTwo &&
@@ -153,6 +177,11 @@ export class DiffCalculator {
         continue; // Already handled above (other same-key names are left alone).
       }
       for (const destInfo of bucket) {
+        if (filtered.has(key)) {
+          // ENG-2: present on the source side but outside the size window.
+          plan.toSkip.push(this.makeSkipAction(destInfo));
+          continue;
+        }
         if (inBlind(destInfo.relativePath, sourceBlind)) {
           // CORE-1: the source side of this path was never seen. Neither a
           // delete (mirror) nor a reverse copy (two-way, which would overwrite
@@ -162,6 +191,14 @@ export class DiffCalculator {
         }
         this.handleDestOnly(destInfo, jobType, deleteOrphans, plan);
       }
+    }
+
+    // ENG-4: an empty source never empties the destination. Only deletions
+    // are held back; copies (two-way sync filling the source) are harmless.
+    if (source.size === 0 && plan.toDelete.length > 0) {
+      plan.withheldDeletes = plan.toDelete.length;
+      for (const action of plan.toDelete) plan.toSkip.push(this.makeSkipAction(action.fileInfo));
+      plan.toDelete = [];
     }
 
     return plan;
@@ -195,12 +232,12 @@ export class DiffCalculator {
    * where one side rounded to the nearest second almost never matched
    * exactly, so every run re-copied every file.
    *
-   * The tolerance is kept at **1 s** on purpose: widening it would double
-   * the window in which a same-size in-place edit is silently treated as
-   * unchanged, which for a backup tool is worse than an occasional
-   * needless re-copy (priority #3: a silent miss beats a loud one). A real
-   * edit almost always changes the size too, caught by `a.size === b.size`.
-   * Users on coarse-mtime filesystems (FAT32) should enable `computeHash`,
+   * The tolerance is **2 s** (it was 1 s): FAT32/exFAT store mtime in
+   * 2-second steps, so a 1 s window re-copied every file on every run to
+   * such a destination — the same value the workflow copy uses. The cost is
+   * a 2 s window in which a same-size in-place edit is treated as unchanged;
+   * a real edit almost always changes the size too, caught by
+   * `a.size === b.size`, and users who need certainty enable `computeHash`,
    * which takes the authoritative path above.
    */
   private isSameFile(a: FileInfo, b: FileInfo): boolean {
@@ -247,7 +284,7 @@ export class DiffCalculator {
   ): void {
     switch (conflictStrategy) {
       case ConflictStrategy.SourceWins:
-        plan.toCopy.push(this.makeCopyAction(sourceInfo));
+        plan.toCopy.push(this.makeCopyAction(sourceInfo, this.seen(destInfo)));
         break;
 
       case ConflictStrategy.NewerWins: {
@@ -262,10 +299,10 @@ export class DiffCalculator {
         // deterministic; changing to `>` would flip to dest-wins on
         // ties, equally arbitrary.
         if (sourceInfo.mtime >= destInfo.mtime) {
-          plan.toCopy.push(this.makeCopyAction(sourceInfo));
+          plan.toCopy.push(this.makeCopyAction(sourceInfo, this.seen(destInfo)));
         } else {
           // Destination is newer → copy dest back to source (reversed).
-          plan.toCopy.push(this.makeReverseCopyAction(destInfo));
+          plan.toCopy.push(this.makeReverseCopyAction(destInfo, this.seen(sourceInfo)));
         }
         break;
       }
@@ -305,8 +342,9 @@ export class DiffCalculator {
         break;
 
       case JobType.SyncTwo:
-        // Bidirectional sync → copy destination file back to source.
-        plan.toCopy.push(this.makeReverseCopyAction(destInfo));
+        // Bidirectional sync → copy destination file back to source. ENG-5:
+        // the plan promises the source has nothing at this path.
+        plan.toCopy.push(this.makeReverseCopyAction(destInfo, null));
         break;
     }
   }
@@ -315,17 +353,30 @@ export class DiffCalculator {
   // Action factory helpers
   // ---------------------------------------------------------------------------
 
-  private makeCopyAction(fileInfo: FileInfo): SyncCopyAction {
+  /** ENG-5: the write-target snapshot a two-way copy is checked against. */
+  private seen(info: FileInfo): { size: number; mtime: number } {
+    return { size: info.size, mtime: info.mtime };
+  }
+
+  private makeCopyAction(
+    fileInfo: FileInfo,
+    expectedTarget?: SyncCopyAction['expectedTarget'],
+  ): SyncCopyAction {
     return {
       type: 'copy',
       sourcePath: fileInfo.relativePath,
       destPath: fileInfo.relativePath,
       fileInfo,
+      ...(expectedTarget !== undefined ? { expectedTarget } : {}),
     };
   }
 
-  private makeReverseCopyAction(destInfo: FileInfo): SyncCopyAction {
+  private makeReverseCopyAction(
+    destInfo: FileInfo,
+    expectedTarget: SyncCopyAction['expectedTarget'],
+  ): SyncCopyAction {
     return {
+      expectedTarget,
       type: 'copy',
       sourcePath: destInfo.relativePath,
       destPath: destInfo.relativePath,

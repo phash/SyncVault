@@ -7,7 +7,7 @@
 
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
-import { statSync } from 'node:fs';
+import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import { minimatch } from 'minimatch';
 import type {
@@ -1103,7 +1103,34 @@ export class WorkflowExecutor extends EventEmitter {
         // [], and a Sicherung of a tree with a single locked folder backed up
         // nothing — then took the "empty source" branch and went green, and
         // the retention step behind it pruned the last good backups.
-        const { files, errors } = await walkDirectory(safeSourcePath, signal);
+        const { files, errors, unsupported, links } = await walkDirectory(safeSourcePath, signal);
+        if (links.length > 0) {
+          // ENG-3: links are deliberately not followed — said, not hidden.
+          const shown = links.slice(0, 3).join('; ');
+          const more = links.length > 3 ? ` (and ${links.length - 3} more)` : '';
+          this.emitStepLog(
+            runId,
+            step.id,
+            `${links.length} link(s) / junction(s) in the source were not followed: ${shown}${more}`,
+          );
+        }
+        if (unsupported.length > 0) {
+          // ENG-3: something the user can see in Explorer that is not in the
+          // backup — the run must not read as complete.
+          const described = unsupported.map(
+            (p) => `${p} (not a regular file, folder or link — not copied)`,
+          );
+          const shown = described.slice(0, 3).join('; ');
+          const more = described.length > 3 ? ` (and ${described.length - 3} more)` : '';
+          ctx.scanErrors.set(step.id, [...(ctx.scanErrors.get(step.id) ?? []), ...described]);
+          ctx.partial.add(step.id);
+          this.emitStepLog(
+            runId,
+            step.id,
+            `${unsupported.length} entr(y/ies) in the source could not be backed up: ${shown}${more}`,
+            'warn',
+          );
+        }
         if (errors.length > 0) {
           const described = errors.map((e) => `${e.path} (folder could not be listed: ${e.code})`);
           const shown = described.slice(0, 3).join('; ');
@@ -1118,7 +1145,7 @@ export class WorkflowExecutor extends EventEmitter {
               { path: safeSourcePath, failedFolders: errors.length },
             );
           }
-          ctx.scanErrors.set(step.id, described);
+          ctx.scanErrors.set(step.id, [...(ctx.scanErrors.get(step.id) ?? []), ...described]);
           ctx.partial.add(step.id);
           this.emitStepLog(
             runId,
@@ -1682,7 +1709,15 @@ export class WorkflowExecutor extends EventEmitter {
             isInsideDestDir: (artifactPath, destDir) => {
               try {
                 const canonicalDir = this.safe(destDir);
-                const canonicalPath = this.safe(artifactPath);
+                // ENG-9: the artifact itself is about to be DELETED, so its
+                // leaf must not be dereferenced. `safe()` followed a link
+                // planted at the recorded name and handed `rm` its target —
+                // any file inside destDir, whatever its name, since the prefix
+                // guard looked at the raw ledger path. The write-path variant
+                // resolves the parent only and refuses a link leaf outright.
+                const canonicalPath = resolveSafeWritePath(artifactPath, {
+                  allowedRoots: this.allowedRoots,
+                });
                 const rel = path.relative(canonicalDir, canonicalPath);
                 const inside = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
                 if (inside) canonicalPaths.set(artifactPath, canonicalPath);
@@ -1699,7 +1734,8 @@ export class WorkflowExecutor extends EventEmitter {
               // must not be read as "the artifact is gone" either.
               if (canonical === undefined) return 'unverifiable';
               try {
-                const stat = statSync(canonical);
+                // lstat: a link at the recorded name is not the artifact.
+                const stat = lstatSync(canonical);
                 // Something of the wrong kind at the recorded path means the
                 // artifact itself is gone: the check RAN and answered.
                 return (kind === 'directory' ? stat.isDirectory() : stat.isFile())
@@ -1762,6 +1798,17 @@ export class WorkflowExecutor extends EventEmitter {
             );
             continue;
           }
+          // ENG-9: the prefix guard ran on the raw ledger path; it must also
+          // hold for the path `rm` will actually receive.
+          if (!path.basename(canonicalPath).startsWith(decision.artifact.namePrefix)) {
+            this.emitStepLog(
+              runId,
+              step.id,
+              `Retention refused ${decision.artifact.path}: its resolved name does not start with the recorded prefix`,
+              'warn',
+            );
+            continue;
+          }
           try {
             // L1. `probeOnDisk` stat-ed this path while the plan was being
             // built; the whole plan is then walked before the first removal,
@@ -1770,7 +1817,9 @@ export class WorkflowExecutor extends EventEmitter {
             // itself immediately before acting on it. This narrows the window
             // to two adjacent calls — no API can close it, since nothing
             // removes a path atomically with respect to its own ancestors.
-            assertPathUnchanged(canonicalPath, (p) => this.safe(p));
+            assertPathUnchanged(canonicalPath, (p) =>
+              resolveSafeWritePath(p, { allowedRoots: this.allowedRoots }),
+            );
             await fs.rm(canonicalPath, {
               recursive: decision.artifact.kind === 'directory',
               force: false,
@@ -2059,9 +2108,11 @@ interface WalkError {
 async function walkDirectory(
   dir: string,
   signal?: AbortSignal,
-): Promise<{ files: string[]; errors: WalkError[] }> {
+): Promise<{ files: string[]; errors: WalkError[]; unsupported: string[]; links: string[] }> {
   const files: string[] = [];
   const errors: WalkError[] = [];
+  const unsupported: string[] = [];
+  const links: string[] = [];
   const pending: string[] = [dir];
   for (;;) {
     const current = pending.pop();
@@ -2078,9 +2129,27 @@ async function walkDirectory(
       const full = path.join(current, entry.name);
       if (entry.isDirectory()) pending.push(full);
       else if (entry.isFile()) files.push(full);
+      else {
+        // ENG-3: never dropped silently. Windows types EVERY reparse point as
+        // a link in readdir — OneDrive placeholders and dedup files included,
+        // which lstat reports as the plain files they are. Real links stay
+        // unfollowed (see above) but are named; FIFOs, sockets and devices
+        // cannot be backed up and make the run partial.
+        let st;
+        try {
+          st = await fs.lstat(full);
+        } catch (err) {
+          errors.push({ path: full, code: errnoCode(err) });
+          continue;
+        }
+        if (st.isFile()) files.push(full);
+        else if (st.isDirectory()) pending.push(full);
+        else if (st.isSymbolicLink()) links.push(full);
+        else unsupported.push(full);
+      }
     }
   }
-  return { files, errors };
+  return { files, errors, unsupported, links };
 }
 
 /** Sleep `ms`, returning early when `signal` aborts (CORE-9). */
