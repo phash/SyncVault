@@ -58,23 +58,54 @@
 !define SYNCVAULT_DAEMON_STASH "$INSTDIR.daemon-update"
 ; "1" when this run stopped a running service and has to start it again.
 Var SvServiceWasRunning
-; "1" when the service is registered at all (running or not).
-Var SvServiceRegistered
 
 ; Defining customCheckAppRunning makes allowOnlyOneInstallerInstance.nsh skip
-; the two declarations its own _CHECK_APP_RUNNING needs. We still insert that
-; macro below, so declare them here (this file is included before it).
+; the declarations its own check needs (getProcessInfo, $pid). The process
+; macros below (FIND_PROCESS / KILL_PROCESS) still use them.
 !include "getProcessInfo.nsh"
 Var pid
 
+; Put the daemon folder back (if the old uninstaller removed it) and start
+; the service again if this run stopped it. Used on success AND on every
+; abort path — a cancelled or failed update must never leave the backup
+; service stopped (service-mode review 2026-10-03).
+!macro svRestoreDaemonAndService
+  ${If} ${FileExists} "${SYNCVAULT_DAEMON_STASH}\*.*"
+    ${IfNot} ${FileExists} "$INSTDIR\resources\daemon\*.*"
+      CreateDirectory "$INSTDIR\resources\daemon"
+      CopyFiles /SILENT "${SYNCVAULT_DAEMON_STASH}\*.*" "$INSTDIR\resources\daemon"
+    ${EndIf}
+    RMDir /r "${SYNCVAULT_DAEMON_STASH}"
+  ${EndIf}
+  ${If} $SvServiceWasRunning == "1"
+    DetailPrint "Starting the SyncVault service"
+    nsExec::Exec `"$SYSDIR\net.exe" start ${SYNCVAULT_SERVICE_KEY}`
+    Pop $0
+    ${If} $0 != 0
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Der SyncVault-Dienst konnte nicht wieder gestartet werden (Code $0). Geplante Sicherungen laufen erst wieder, wenn er läuft: als Administrator 'syncvault service start' ausführen.$\r$\n$\r$\nThe SyncVault service could not be started again (code $0). Scheduled backups will not run until it is: run 'syncvault service start' as administrator." /SD IDOK
+    ${EndIf}
+    StrCpy $SvServiceWasRunning "0"
+  ${EndIf}
+!macroend
+
+!macro svRestoreAndQuit
+  !ifndef BUILD_UNINSTALLER
+    !insertmacro svRestoreDaemonAndService
+  !else
+    ${If} $SvServiceWasRunning == "1"
+      nsExec::Exec `"$SYSDIR\net.exe" start ${SYNCVAULT_SERVICE_KEY}`
+      Pop $0
+    ${EndIf}
+  !endif
+  Quit
+!macroend
+
 !macro customCheckAppRunning
   StrCpy $SvServiceWasRunning "0"
-  StrCpy $SvServiceRegistered "0"
   ; Exit code 0 = registered (any state), 1060 = no such service.
   nsExec::Exec `"$SYSDIR\sc.exe" query ${SYNCVAULT_SERVICE_KEY}`
   Pop $0
   ${If} $0 == 0
-    StrCpy $SvServiceRegistered "1"
     ; Was it running? Asked BEFORE stopping, because `net stop` exits 2 both
     ; for "was not started" and for "could not be stopped" — reading that
     ; code alone left a service that failed to stop cleanly (and was then
@@ -93,50 +124,111 @@ Var pid
     ${If} $0 == 0
       StrCpy $SvServiceWasRunning "1"
     ${EndIf}
-    !ifndef BUILD_UNINSTALLER
-      ; Keep the winsw wrapper + its XML alive across the old uninstaller.
-      ${If} ${FileExists} "$INSTDIR\resources\daemon\*.*"
-        RMDir /r "${SYNCVAULT_DAEMON_STASH}"
-        CreateDirectory "${SYNCVAULT_DAEMON_STASH}"
-        CopyFiles /SILENT "$INSTDIR\resources\daemon\*.*" "${SYNCVAULT_DAEMON_STASH}"
-      ${EndIf}
-    !endif
   ${EndIf}
 
-  ; Overriding the macro replaces electron-builder's check — run it anyway,
-  ; it still has to close a GUI instance holding files open.
+  ; Our own version of electron-builder's check (which kills every process
+  ; under $INSTDIR and asks the user): the same FIND/KILL macros, but every
+  ; way out that QUITS first starts the service again — the stock check's
+  ; `Quit` left a stopped service behind on Cancel.
+  ${GetProcessInfo} 0 $pid $1 $2 $3 $4
   !insertmacro IS_POWERSHELL_AVAILABLE
-  !insertmacro _CHECK_APP_RUNNING
+  !insertmacro FIND_PROCESS "${APP_EXECUTABLE_FILENAME}" $R0
+  ${If} $R0 == 0
+    ${IfNot} ${isUpdated}
+      MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "$(appRunning)" /SD IDOK IDOK svStopApp
+      !insertmacro svRestoreAndQuit
+    ${EndIf}
+    svStopApp:
+    DetailPrint "$(appClosing)"
+    !insertmacro KILL_PROCESS "${APP_EXECUTABLE_FILENAME}" 0
+    Sleep 1000
+    StrCpy $R1 0
+    svWaitApp:
+      IntOp $R1 $R1 + 1
+      !insertmacro FIND_PROCESS "${APP_EXECUTABLE_FILENAME}" $R0
+      ${If} $R0 == 0
+        !insertmacro KILL_PROCESS "${APP_EXECUTABLE_FILENAME}" 1
+        Sleep 2000
+        ${If} $R1 > 3
+          MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY svWaitApp
+          !insertmacro svRestoreAndQuit
+        ${EndIf}
+        Goto svWaitApp
+      ${EndIf}
+  ${EndIf}
+
+  !ifndef BUILD_UNINSTALLER
+    ; Only now, with every process gone: keep the winsw wrapper + its XML
+    ; alive across the old uninstaller.
+    ${If} ${FileExists} "$INSTDIR\resources\daemon\*.*"
+      RMDir /r "${SYNCVAULT_DAEMON_STASH}"
+      CreateDirectory "${SYNCVAULT_DAEMON_STASH}"
+      CopyFiles /SILENT "$INSTDIR\resources\daemon\*.*" "${SYNCVAULT_DAEMON_STASH}"
+    ${EndIf}
+  !endif
 !macroend
 
+!ifndef BUILD_UNINSTALLER
+; A failure after the service was stopped (the old uninstaller could not
+; remove a busy file, a write error) must not leave it stopped either.
+Function .onInstFailed
+  !insertmacro svRestoreDaemonAndService
+FunctionEnd
+!endif
+
 !macro customInstall
-  ${If} ${FileExists} "${SYNCVAULT_DAEMON_STASH}\*.*"
-    ${IfNot} ${FileExists} "$INSTDIR\resources\daemon\*.*"
-      CreateDirectory "$INSTDIR\resources\daemon"
-      CopyFiles /SILENT "${SYNCVAULT_DAEMON_STASH}\*.*" "$INSTDIR\resources\daemon"
-    ${EndIf}
-    RMDir /r "${SYNCVAULT_DAEMON_STASH}"
-  ${EndIf}
+  ; Owner decision 2026-10-03: an UPDATE does not switch an existing service
+  ; to the virtual account — jobs on user folders, network shares and stored
+  ; AI keys would stop working until every user granted access. The app
+  ; offers the switch ("Dienst härten") once nothing would break; a NEW
+  ; `syncvault service install` uses the virtual account from the start.
+  !insertmacro svRestoreDaemonAndService
+  !insertmacro svRelocateDesktopServiceBackups
+!macroend
 
-  ; SEC-6: move an existing service to its virtual account (and repair its
-  ; data dir and folder grants) on every update, so no install keeps running
-  ; as LocalSystem because nobody typed `service reconfigure`. Idempotent.
-  ; The installer is elevated, which this needs; the service is stopped.
-  ${If} $SvServiceRegistered == "1"
-    DetailPrint "Configuring the SyncVault service account"
-    nsExec::Exec `"$INSTDIR\syncvault.cmd" service reconfigure`
+; The 0.10.0 uninstaller — which runs during this very update — copied the
+; service database (master token, SMTP credentials) to
+; $DESKTOP\SyncVault-Backup-*\programdata. Move every such copy into an
+; administrator-only folder instead of leaving the secrets on the Desktop.
+!macro svRelocateDesktopServiceBackups
+  SetShellVarContext current
+  ReadEnvStr $R8 "ProgramData"
+  ${If} $R8 == ""
+    StrCpy $R8 "C:\ProgramData"
+  ${EndIf}
+  FindFirst $R6 $R7 "$DESKTOP\SyncVault-Backup-*"
+  ${DoWhile} $R7 != ""
+    ${If} ${FileExists} "$DESKTOP\$R7\programdata\syncvault.db"
+      !insertmacro svCreateLockedBackupDir "$R8" "$R9"
+      ${If} $R9 != ""
+        CopyFiles /SILENT "$DESKTOP\$R7\programdata\*.*" "$R9"
+        RMDir /r "$DESKTOP\$R7\programdata"
+        DetailPrint "Moved a service database copy from the Desktop to $R9 (administrators only)"
+      ${EndIf}
+    ${EndIf}
+    FindNext $R6 $R7
+  ${Loop}
+  FindClose $R6
+!macroend
+
+; Create a fresh folder for a copy of the service database: an unpredictable
+; name (a standard user cannot pre-create or junction it), never an existing
+; directory, locked to SYSTEM + Administrators BEFORE anything is copied in.
+; Sets ${OUT} to the folder, or "" when that could not be done.
+!macro svCreateLockedBackupDir PROGRAMDATA OUT
+  System::Call 'kernel32::GetTickCount()i.r9'
+  ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
+  StrCpy ${OUT} "${PROGRAMDATA}\SyncVault-Uninstall-Backup-$3-$2-$1_$5-$6-$9"
+  ${If} ${FileExists} "${OUT}\*.*"
+  ${OrIf} ${FileExists} "${OUT}"
+    StrCpy ${OUT} ""
+  ${Else}
+    CreateDirectory "${OUT}"
+    nsExec::Exec `"$SYSDIR\icacls.exe" "${OUT}" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /L /Q`
     Pop $0
     ${If} $0 != 0
-      MessageBox MB_OK|MB_ICONEXCLAMATION "Der SyncVault-Dienst konnte nicht auf sein eingeschränktes Dienstkonto umgestellt werden (Code $0). Bitte als Administrator 'syncvault service reconfigure' ausführen.$\r$\n$\r$\nThe SyncVault service could not be switched to its restricted service account (code $0). Please run 'syncvault service reconfigure' as administrator." /SD IDOK
-    ${EndIf}
-  ${EndIf}
-
-  ${If} $SvServiceWasRunning == "1"
-    DetailPrint "Starting the SyncVault service"
-    nsExec::Exec `"$SYSDIR\net.exe" start ${SYNCVAULT_SERVICE_KEY}`
-    Pop $0
-    ${If} $0 != 0
-      MessageBox MB_OK|MB_ICONEXCLAMATION "Der SyncVault-Dienst konnte nach dem Update nicht gestartet werden (Code $0). Geplante Sicherungen laufen erst wieder, wenn er läuft: als Administrator 'syncvault service start' ausführen.$\r$\n$\r$\nThe SyncVault service could not be restarted after the update (code $0). Scheduled backups will not run until it is: run 'syncvault service start' as administrator." /SD IDOK
+      RMDir "${OUT}"
+      StrCpy ${OUT} ""
     ${EndIf}
   ${EndIf}
 !macroend
@@ -182,20 +274,21 @@ Var pid
     ; often cloud-synced (SEC-22). It goes next to the data dir instead, in
     ; a folder locked to SYSTEM + Administrators BEFORE anything is copied in.
     ${If} ${FileExists} "$R8\SyncVault\syncvault.db"
-      StrCpy $R9 "$R8\SyncVault-Uninstall-Backup-$R3-$R2-$R1_$R5-$R6"
-      CreateDirectory "$R9"
-      nsExec::Exec `"$SYSDIR\icacls.exe" "$R9" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /Q`
-      Pop $0
-      ${If} $0 == 0
+      !insertmacro svCreateLockedBackupDir "$R8" "$R9"
+      ${If} $R9 != ""
         CopyFiles /SILENT "$R8\SyncVault\syncvault.db" "$R9"
         CopyFiles /SILENT "$R8\SyncVault\syncvault.db-wal" "$R9"
         CopyFiles /SILENT "$R8\SyncVault\syncvault.db-shm" "$R9"
         DetailPrint "Service database backed up to $R9 (administrators only)"
       ${Else}
-        RMDir "$R9"
-        DetailPrint "Service database NOT backed up: could not restrict $R9 (code $0)"
+        DetailPrint "Service database NOT backed up: could not create a protected folder"
       ${EndIf}
     ${EndIf}
+
+    ; Leftovers of the service mode: an interrupted update's daemon stash,
+    ; and the pairing hand-over folder (one file per paired user).
+    RMDir /r "${SYNCVAULT_DAEMON_STASH}"
+    RMDir /r "$R8\SyncVault-pairing"
   ${EndIf}
 !macroend
 
