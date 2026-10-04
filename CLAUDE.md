@@ -325,16 +325,16 @@ the user first. The re-enable commands are documented in
   _before_ `embeddedServer.close()`. Without this, the cron
   scheduler + chokidar watchers keep the Node event loop alive and
   every real-service e2e test hangs on `app.close()`. Don't remove.
-- **`packages/service/src/test-helpers.ts` `applyTestAllowlist` must push
-  `path.parse(process.cwd()).root`** so synthetic paths like `/tmp/src` (which
-  `path.resolve` maps to `<cwd-drive>:\tmp\src` on Windows) pass the
-  FilePathPolicy allowlist regardless of which drive the repo sits on. Before
-  v0.3.0 the helper used a literal `C:\\`, which silently broke four
-  dedup/cancel/resume tests in `sync-engine-service.spec.ts` on any Windows
-  host with the repo outside C:. The failure mode is insidious: `executeSync`
-  catches the `PathNotAllowedError`, synchronously deletes the entry from
-  `runningJobs`, and returns — breaking tests that depend on the map still
-  having the entry after `runJob` returns. Don't revert to hard-coded drives.
+- **`packages/service/src/test-helpers.ts` `applyTestAllowlist` allows only
+  the temp dir (as reported and resolved) plus `path.resolve('/tmp')`** — so
+  synthetic paths like `/tmp/src` (which `path.resolve` maps to
+  `<cwd-drive>:\tmp\src` on Windows) pass on any drive, while the allowlist
+  stays meaningful (TST-5: it used to push `/`, which switched the allowlist
+  off in every service spec). A spec that needs another synthetic root
+  passes it as `extraRoots`. Never hard-code a drive letter: before v0.3.0 a
+  literal `C:\\` silently broke four dedup/cancel/resume tests on hosts
+  with the repo outside C: (`executeSync` catches the `PathNotAllowedError`
+  and drops the job from `runningJobs` synchronously).
 - **Canonical paths for filesystem ops in API routes (audit A-1).**
   Any route that accepts client-supplied paths MUST capture the
   canonical return value of `resolveSafePath(p, { allowedRoots })`
