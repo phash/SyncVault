@@ -3,19 +3,13 @@
 // ---------------------------------------------------------------------------
 
 import path from 'node:path';
-import { createHash, timingSafeEqual } from 'node:crypto';
 import Fastify from 'fastify';
 import type { FastifyInstance, FastifyServerOptions } from 'fastify';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import websocket from '@fastify/websocket';
 import { scrubTokenFromUrl, withRedactDefaults } from './logger-config.js';
-import {
-  RATE_LIMIT_GLOBAL_MAX,
-  RATE_LIMIT_WINDOW_MS,
-  SERVICE_BASE_URL,
-  SERVICE_PORT,
-} from './constants.js';
+import { RATE_LIMIT_GLOBAL_MAX, RATE_LIMIT_WINDOW_MS, SERVICE_BASE_URL } from './constants.js';
 import {
   createDatabase,
   JobRepository,
@@ -32,7 +26,7 @@ import { SyncEngineService } from './services/sync-engine-service.js';
 import { migrateLegacyEmailSettings } from './settings-keys.js';
 import { attachEmailNotifications } from './services/email-notifier.js';
 import { initFileLogger, getFileLogger } from './logger.js';
-import authPlugin from './auth.js';
+import authPlugin, { authenticateToken, type TokenIdentity } from './auth.js';
 import jobRoutes from './routes/job-routes.js';
 import runRoutes from './routes/run-routes.js';
 import settingsRoutes from './routes/settings-routes.js';
@@ -114,9 +108,10 @@ export interface ServerOptions {
    * STABILITY-H3 / ENGINE-B2 (v0.2.3): absolute path where the sync engine
    * writes undo backups before overwriting or deleting destination files.
    * When set, the executor moves the original file into
-   * `<undoDir>/<runId>/<relativePath>` and emits `undo-backup-created`, and
-   * `SyncEngineService` persists the corresponding `undo_items` row so the
-   * Undo page UI actually works.
+   * `<undoDir>/<runId>/<relativePath>` and emits `undo-backup-moved` as soon
+   * as the file is in the trash; `SyncEngineService` writes the `undo_items`
+   * row right then (ENG-6: no batching a crash could lose), so the Undo page
+   * UI actually works.
    *
    * When unset (the test default), backups are skipped entirely — existing
    * unit tests that don't care about Undo keep passing. Production callers
@@ -174,24 +169,26 @@ export function isLoopbackHost(host: string | undefined): boolean {
  * SEC-20 (review 2026-10-03): every caller of this loopback-only service is
  * 127.0.0.1, so keying by IP alone put the desktop app in one bucket with any
  * other local process — a script sending junk could 429 the GUI. A request
- * that presents the CURRENT token gets a bucket derived from it (hashed, so
- * the limiter's store never holds the secret). Anything else — no header, a
- * wrong token — stays in the IP bucket: keying by whatever token was sent
+ * that presents a VALID token — the master token or a paired client's — gets a
+ * bucket named after that identity (never after the secret). Anything else —
+ * no header, a wrong token — stays in the IP bucket: keying by whatever token was sent
  * would let a flood rotate random headers and mint itself a fresh bucket per
  * request.
  */
 export function rateLimitKey(
   authorization: string | undefined,
   ip: string,
-  currentToken: string | undefined,
+  identify: (token: string) => TokenIdentity | null,
 ): string {
-  if (!authorization || !currentToken) return ip;
+  if (!authorization) return ip;
   const [scheme, provided] = authorization.split(' ');
-  if (scheme !== 'Bearer' || provided === undefined) return ip;
-  const a = Buffer.from(provided, 'utf8');
-  const b = Buffer.from(currentToken, 'utf8');
-  if (a.length !== b.length || !timingSafeEqual(a, b)) return ip;
-  return `token:${createHash('sha256').update(currentToken).digest('hex').slice(0, 32)}`;
+  if (scheme !== 'Bearer' || provided === undefined || provided === '') return ip;
+  // M-1 (review 2026-10-04): the same `authenticateToken` the auth hook uses,
+  // so a PAIRED client — the normal caller in service mode — gets a bucket of
+  // its own (keyed by its id, never by the secret) instead of the IP bucket.
+  const identity = identify(provided);
+  if (identity === null) return ip;
+  return identity.kind === 'master' ? 'auth:master' : `auth:client:${identity.clientId}`;
 }
 
 export async function createServer(options?: ServerOptions): Promise<FastifyInstance> {
@@ -235,7 +232,9 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
 
   // Register plugins
   await app.register(cors, {
-    origin: [SERVICE_BASE_URL, `http://127.0.0.1:${SERVICE_PORT}`],
+    // H-1: only the bind address. A page at http://localhost:7432 may be served
+    // by whoever holds [::1]:7432, not by this service.
+    origin: [SERVICE_BASE_URL],
   });
   await app.register(rateLimit, {
     global: true,
@@ -245,10 +244,8 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     // `repos` is decorated further down; by the time a request arrives it is
     // there (and a test server without auth simply has no token row → IP).
     keyGenerator: (request) =>
-      rateLimitKey(
-        request.headers.authorization,
-        request.ip,
-        (app.hasDecorator('repos') ? app.repos.settings.get('auth_token') : null) ?? undefined,
+      rateLimitKey(request.headers.authorization, request.ip, (token) =>
+        app.hasDecorator('repos') ? authenticateToken(app.repos, token) : null,
       ),
     errorResponseBuilder: (_req, context) => ({
       statusCode: 429,

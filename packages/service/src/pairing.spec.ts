@@ -10,8 +10,11 @@ import {
   pairingFileAclArgs,
   pairingFilePath,
   parsePairingRecord,
+  preparePairingDir,
   verifyServiceIdentity,
+  type PairingDirDeps,
 } from './pairing.js';
+import type { AclReport } from './windows-acl.js';
 import { createAuthTestServer } from './test-helpers.js';
 
 const SID = 'S-1-5-21-1004336348-1177238915-682003330-1001';
@@ -103,5 +106,108 @@ describe('verifyServiceIdentity (SEC-10)', () => {
       throw new TypeError('fetch failed');
     }) as typeof fetch;
     expect(await verifyServiceIdentity('http://x', 'master', 'tok', down)).toBe('unreachable');
+  });
+});
+
+// F8 (review 2026-10-04): `mkdirSync(pairingDir)` left the folder with
+// ProgramData's inherited `Users:(CI)(WD,AD)` until a Set-Acl a second later —
+// long enough for a standard user to plant a `<victim SID>.json` with a token
+// of their choosing (the victim's app would then trust a listener the planter
+// controls). The folder is created WITH its protected ACL, an existing one is
+// verified (and re-locked), and every entry an administrator did not create
+// is removed before anything is written.
+describe('preparePairingDir (F8)', () => {
+  const DIR = 'C:\\ProgramData\\SyncVault-pairing';
+  const locked: AclReport = {
+    owner: 'S-1-5-32-544',
+    protected: true,
+    aces: [
+      { sid: 'S-1-5-18', type: 'Allow' },
+      { sid: 'S-1-5-32-544', type: 'Allow' },
+    ],
+  };
+
+  function deps(over: Partial<PairingDirDeps> = {}) {
+    const calls: string[] = [];
+    const d: PairingDirDeps = {
+      exists: () => true,
+      createProtected: (p) => calls.push(`create ${p}`),
+      reapplyAcl: (p) => calls.push(`acl ${p}`),
+      isLink: () => false,
+      realpath: (p) => p,
+      securityOf: () => locked,
+      list: () => [],
+      remove: (p) => calls.push(`remove ${p}`),
+      ...over,
+    };
+    return { d, calls };
+  }
+
+  it('creates a missing folder atomically with its protected ACL, never with mkdir', () => {
+    let exists = false;
+    const { d, calls } = deps({
+      exists: () => exists,
+      createProtected: (p) => {
+        calls.push(`create ${p}`);
+        exists = true;
+      },
+    });
+    preparePairingDir(DIR, d);
+    expect(calls).toEqual([`create ${DIR}`]);
+  });
+
+  it('refuses a folder that is a link, passes through one, or a user owns', () => {
+    expect(() => preparePairingDir(DIR, deps({ isLink: (p) => p === DIR }).d)).toThrow(/link/);
+    expect(() => preparePairingDir(DIR, deps({ realpath: () => 'D:\\elsewhere' }).d)).toThrow(
+      /link/,
+    );
+    expect(() =>
+      preparePairingDir(
+        DIR,
+        deps({ securityOf: () => ({ ...locked, owner: 'S-1-5-21-1-2-3-1001' }) }).d,
+      ),
+    ).toThrow(/owned/);
+  });
+
+  it('re-locks an existing folder that is not protected, and verifies the result', () => {
+    let report: AclReport = { ...locked, protected: false };
+    const { d, calls } = deps({
+      securityOf: () => report,
+      reapplyAcl: (p) => {
+        calls.push(`acl ${p}`);
+        report = locked;
+      },
+    });
+    preparePairingDir(DIR, d);
+    expect(calls).toEqual([`acl ${DIR}`]);
+
+    const stuck = deps({ securityOf: () => ({ ...locked, protected: false }) });
+    expect(() => preparePairingDir(DIR, stuck.d)).toThrow(/protected/);
+  });
+
+  it('removes entries not created by SYSTEM/Administrators, and links, before writing', () => {
+    const planted = `${DIR}\\S-1-5-21-1-2-3-1002.json`;
+    const link = `${DIR}\\S-1-5-21-1-2-3-1003.json`;
+    const ours = `${DIR}\\S-1-5-21-1-2-3-1004.json`;
+    const { d, calls } = deps({
+      list: () => [planted, link, ours],
+      isLink: (p) => p === link,
+      securityOf: (p) =>
+        p === planted ? { owner: 'S-1-5-21-1-2-3-1001', protected: false, aces: [] } : locked,
+    });
+    expect(preparePairingDir(DIR, d)).toEqual([planted, link]);
+    expect(calls).toEqual([`remove ${planted}`, `remove ${link}`]);
+  });
+
+  it('fails when a planted entry cannot be removed', () => {
+    const planted = `${DIR}\\x`;
+    const { d } = deps({
+      list: () => [planted],
+      securityOf: (p) => (p === planted ? null : locked),
+      remove: () => {
+        throw new Error('EPERM');
+      },
+    });
+    expect(() => preparePairingDir(DIR, d)).toThrow(/EPERM/);
   });
 });

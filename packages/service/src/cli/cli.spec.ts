@@ -3,10 +3,18 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { writeFileSync, unlinkSync, mkdtempSync, mkdirSync, rmSync, existsSync } from 'node:fs';
+import {
+  writeFileSync,
+  readFileSync,
+  unlinkSync,
+  mkdtempSync,
+  mkdirSync,
+  rmSync,
+  existsSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createProgram, windowsServiceOptions } from './cli.js';
+import { createProgram, serviceTiming, windowsServiceOptions } from './cli.js';
 import { challengeMac } from '../auth.js';
 
 // Mock node:child_process for service start/stop tests.
@@ -442,25 +450,64 @@ describe('CLI', () => {
        * dir is owned by Administrators) and, for everything else, the SCM
        * state `readScmState` asks for.
        */
-      function fakeWindowsTools(scmState: string) {
+      /**
+       * `scm` answers every Win32_Service State query (a function sees each
+       * call, so a test can make the service stop after the switch); `account`
+       * answers the StartName query (F5/F6). `onSc`/`onNet` may throw to make
+       * a step fail.
+       */
+      function fakeWindowsTools(
+        scm: string | (() => string),
+        opts: {
+          account?: string;
+          onSc?: (args: string[]) => void;
+          onNet?: (args: string[]) => void;
+        } = {},
+      ) {
+        let state = typeof scm === 'string' ? scm : '';
         return (
           file: string,
           args?: readonly string[],
-          opts?: { env?: Record<string, string | undefined> },
+          execOpts?: { env?: Record<string, string | undefined> },
         ): string | undefined => {
+          const list = (args ?? []).map(String);
+          if (/sc\.exe$/i.test(String(file))) opts.onSc?.(list);
+          if (/net\.exe$/i.test(String(file))) {
+            opts.onNet?.(list);
+            // A plain state string behaves like a real service: net stop
+            // stops it, net start starts it again.
+            if (list[0] === 'stop' && state === 'Running') state = 'Stopped';
+            if (list[0] === 'start' && state === 'Stopped') state = 'Running';
+          }
           if (!String(file).toLowerCase().endsWith('powershell.exe')) return undefined;
           // `reconfigure` creates a missing data dir through PowerShell
           // ([IO.Directory]::CreateDirectory with its ACL).
-          const dir = opts?.env?.['SV_DIR'];
-          if (dir !== undefined && (args ?? []).some((a) => a.includes('CreateDirectory'))) {
+          const dir = execOpts?.env?.['SV_DIR'];
+          if (dir !== undefined && list.some((a) => a.includes('CreateDirectory'))) {
             mkdirSync(dir, { recursive: true });
             return '';
           }
-          return (args ?? []).some((a) => a.includes('Get-Acl'))
-            ? 'OWNER S-1-5-32-544\r\nPROTECTED True\r\n'
-            : `${scmState}\r\n`;
+          if (list.some((a) => a.includes('Get-Acl'))) {
+            return 'OWNER S-1-5-32-544\r\nPROTECTED True\r\n';
+          }
+          if (list.some((a) => a.includes('.StartName')))
+            return `${opts.account ?? 'LocalSystem'}\r\n`;
+          return `${typeof scm === 'function' ? scm() : state}\r\n`;
         };
       }
+      /** The service answers /health as itself (F1) — or, with `false`, not at all. */
+      function healthAnswers(ok: boolean | (() => boolean)): void {
+        mockFetch.mockImplementation((input: string) => {
+          if (String(input).endsWith('/health')) {
+            const up = typeof ok === 'function' ? ok() : ok;
+            return up
+              ? Promise.resolve(jsonResponse(200, { status: 'ok', mode: 'service' }))
+              : Promise.reject(new TypeError('fetch failed'));
+          }
+          return Promise.reject(new TypeError('fetch failed'));
+        });
+      }
+      const savedTiming = { ...serviceTiming };
       let tmp: string;
       let scriptPath: string;
       let resourcesDir: string;
@@ -486,6 +533,14 @@ describe('CLI', () => {
         // this Linux host and would be created inside the repository.
         process.env['SYNCVAULT_DATA_DIR'] = join(tmp, 'data');
         mockExecFileSync.mockImplementation(fakeWindowsTools('Running'));
+        healthAnswers(true);
+        Object.assign(serviceTiming, {
+          startTimeoutMs: 0,
+          healthTimeoutMs: 0,
+          stabilityMs: 0,
+          stopTimeoutMs: 0,
+          intervalMs: 0,
+        });
         nodeWindowsServiceCalls.length = 0;
         nodeWindowsDirectoryCalls.length = 0;
         nodeWindowsCjs.elevate = originalElevate;
@@ -496,6 +551,7 @@ describe('CLI', () => {
         delete process.env['SYNCVAULT_SERVICE_MAIN'];
         delete process.env['SYNCVAULT_RESOURCES_DIR'];
         delete process.env['SYNCVAULT_DATA_DIR'];
+        Object.assign(serviceTiming, savedTiming);
         rmSync(tmp, { recursive: true, force: true });
       });
 
@@ -528,11 +584,8 @@ describe('CLI', () => {
         expect(switched).toBe(false);
       });
 
-      // Security review: only a process running as the service account could
-      // swap the winsw log folder while the elevated CLI creates it. A re-run
-      // of reconfigure on a service already running as that account must
-      // stop it first.
-      it('reconfigure stops a running service before it touches the log folder or the account', async () => {
+      /** An empty service DB (no jobs) in the data dir. */
+      async function emptyServiceDb(): Promise<string> {
         const { default: Database } = await import('better-sqlite3');
         const dataDir = join(tmp, 'data');
         mkdirSync(dataDir, { recursive: true });
@@ -543,25 +596,338 @@ describe('CLI', () => {
             'CREATE TABLE settings (key TEXT, value TEXT);',
         );
         db.close();
-        mockExecFileSync.mockClear();
+        return dataDir;
+      }
 
-        await runCommand(['service', 'reconfigure']).catch(() => undefined);
+      /**
+       * A packaged layout: the entry point inside app.asar, so the daemon
+       * folder (and its winsw XML) is `<tmp>/resources/daemon` — what makes
+       * `pointWinswLogsAt` really run.
+       */
+      function packagedLayout(dataDir: string): { daemonDir: string; xmlPath: string } {
+        process.env['SYNCVAULT_SERVICE_MAIN'] = join(
+          tmp,
+          'resources',
+          'app.asar',
+          'node_modules',
+          '@syncvault',
+          'service',
+          'dist',
+          'service-main.js',
+        );
+        const daemonDir = join(tmp, 'resources', 'daemon');
+        mkdirSync(daemonDir, { recursive: true });
+        const xmlPath = join(daemonDir, 'syncvault.xml');
+        writeFileSync(
+          xmlPath,
+          '<service>\n  <id>syncvault.exe</id>\n' +
+            `  <env name="SYNCVAULT_DATA_DIR" value="${dataDir}"/>\n</service>\n`,
+        );
+        writeFileSync(join(daemonDir, 'syncvault.exe'), 'winsw');
+        return { daemonDir, xmlPath };
+      }
 
-        const calls = mockExecFileSync.mock.calls.map(([file, args]) => ({
+      function execCalls(): Array<{ file: string; args: string[] }> {
+        return mockExecFileSync.mock.calls.map(([file, args]) => ({
           file: String(file),
           args: Array.isArray(args) ? args.map(String) : [],
         }));
+      }
+
+      // Security review: only a process running as the service account could
+      // swap the winsw log folder while the elevated CLI creates it. A re-run
+      // of reconfigure on a service already running as that account must
+      // stop it first. Packaged layout, so the log folder really is created.
+      it('reconfigure stops a running service before it touches the log folder or the account', async () => {
+        const dataDir = await emptyServiceDb();
+        const { xmlPath } = packagedLayout(dataDir);
+        const logs = join(dataDir, 'logs');
+        // Observe the ORDER: was the logs folder there when net stop ran?
+        let logsExistedAtStop: boolean | null = null;
+        let running = true;
+        mockExecFileSync.mockImplementation(
+          fakeWindowsTools(() => (running ? 'Running' : 'Stopped'), {
+            account: 'LocalSystem',
+            onNet: (args) => {
+              if (args[0] === 'stop') {
+                logsExistedAtStop ??= existsSync(logs);
+                running = false;
+              }
+              if (args[0] === 'start') running = true;
+            },
+          }),
+        );
+        mockExecFileSync.mockClear();
+
+        await runCommand(['service', 'reconfigure']);
+
+        expect(mockExit).not.toHaveBeenCalled();
+        const calls = execCalls();
         const stop = calls.findIndex((c) => /net\.exe$/i.test(c.file) && c.args[0] === 'stop');
         const account = calls.findIndex((c) => c.args[0] === 'config' && c.args.includes('obj='));
         expect(account, 'no sc config obj= call').toBeGreaterThan(-1);
         expect(stop, 'no net stop call').toBeGreaterThan(-1);
         expect(stop).toBeLessThan(account);
+        expect(logsExistedAtStop).toBe(false);
+        expect(existsSync(join(logs, 'winsw'))).toBe(true);
+        expect(readFileSync(xmlPath, 'utf8')).toContain(
+          `<logpath>${join(logs, 'winsw')}</logpath>`,
+        );
+        expect(consoleLogs.join('\n')).toMatch(/Service account configured/);
+      });
+
+      // F5: `net stop` exits 2 for "not started" AND "could not stop" — a
+      // service that is still running must abort the reconfigure untouched.
+      it('reconfigure aborts, changing nothing, when the service does not stop', async () => {
+        const dataDir = await emptyServiceDb();
+        packagedLayout(dataDir);
+        mockExecFileSync.mockImplementation(
+          fakeWindowsTools(() => 'Running', { account: 'LocalSystem' }),
+        );
+        mockExecFileSync.mockClear();
+
+        await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+
+        expect(mockExit).toHaveBeenCalledWith(1);
+        expect(execCalls().some((c) => c.args.includes('obj='))).toBe(false);
+        expect(existsSync(join(dataDir, 'logs'))).toBe(false);
+        expect(consoleErrors.join('\n')).toMatch(/could not be stopped/);
+      });
+
+      // F1: SCM "running" is only the winsw wrapper — the service has to
+      // answer as itself, and keep doing so.
+      it('reconfigure rolls back when the restarted service never answers', async () => {
+        const dataDir = await emptyServiceDb();
+        const { xmlPath } = packagedLayout(dataDir);
+        const original = readFileSync(xmlPath, 'utf8');
+        let running = true;
+        let switched = false;
+        mockExecFileSync.mockImplementation(
+          fakeWindowsTools(() => (running ? 'Running' : 'Stopped'), {
+            account: 'LocalSystem',
+            onNet: (args) => {
+              running = args[0] === 'start';
+            },
+            onSc: (args) => {
+              if (args.includes('obj=')) switched = args.includes('NT SERVICE\\syncvault.exe');
+            },
+          }),
+        );
+        // Healthy only while NOT on the virtual account (e.g. logon right missing).
+        healthAnswers(() => !switched);
+        mockExecFileSync.mockClear();
+
+        await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+
+        expect(mockExit).toHaveBeenCalledWith(1);
+        expect(consoleLogs.join('\n')).not.toMatch(/Service account configured/);
+        const accountCalls = execCalls().filter((c) => c.args.includes('obj='));
+        expect(accountCalls.at(-1)?.args).toContain('LocalSystem');
+        expect(readFileSync(xmlPath, 'utf8')).toBe(original);
+        expect(consoleErrors.join('\n')).toMatch(/runs again as LocalSystem/);
+      });
+
+      it('reconfigure treats a service that stops right after the switch as a failure', async () => {
+        const dataDir = await emptyServiceDb();
+        packagedLayout(dataDir);
+        let reads = 0;
+        let stopped = false;
+        let restarted = false;
+        mockExecFileSync.mockImplementation(
+          fakeWindowsTools(
+            () => {
+              if (!stopped) return 'Running';
+              if (!restarted) return 'Stopped';
+              // Running once after the start, then the wrapper gives up.
+              reads++;
+              return reads <= 1 ? 'Running' : 'Stopped';
+            },
+            {
+              account: 'LocalSystem',
+              onNet: (args) => {
+                if (args[0] === 'stop') stopped = true;
+                if (args[0] === 'start') restarted = true;
+              },
+            },
+          ),
+        );
+        mockExecFileSync.mockClear();
+
+        await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+
+        expect(mockExit).toHaveBeenCalledWith(1);
+        expect(consoleLogs.join('\n')).not.toMatch(/Service account configured/);
+        // The rollback could not bring it back either — and says so.
+        expect(consoleErrors.join('\n')).toMatch(/STOPPED/);
+      });
+
+      // F5: a failing rollback is reported, not swallowed.
+      it('reports a rollback whose sc config fails', async () => {
+        const dataDir = await emptyServiceDb();
+        packagedLayout(dataDir);
+        let running = true;
+        mockExecFileSync.mockImplementation(
+          fakeWindowsTools(() => (running ? 'Running' : 'Stopped'), {
+            account: 'LocalSystem',
+            onNet: (args) => {
+              running = args[0] === 'start';
+            },
+            onSc: (args) => {
+              if (args.includes('LocalSystem')) throw new Error('Access is denied.');
+            },
+          }),
+        );
+        healthAnswers(false);
+        mockExecFileSync.mockClear();
+
+        await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+
+        expect(mockExit).toHaveBeenCalledWith(1);
+        expect(consoleErrors.join('\n')).toMatch(
+          /Rollback: could not set the service account back to LocalSystem/,
+        );
+        expect(consoleErrors.join('\n')).toMatch(/STOPPED/);
+      });
+
+      // F5/F6: the rollback goes back to what the service ran as — a virtual
+      // service is never handed to LocalSystem.
+      it('rolls a virtual service back to the virtual account, never to LocalSystem', async () => {
+        const dataDir = await emptyServiceDb();
+        packagedLayout(dataDir);
+        let running = true;
+        mockExecFileSync.mockImplementation(
+          fakeWindowsTools(() => (running ? 'Running' : 'Stopped'), {
+            account: 'NT SERVICE\\syncvault.exe',
+            onNet: (args) => {
+              running = args[0] === 'start';
+            },
+          }),
+        );
+        healthAnswers(false);
+        mockExecFileSync.mockClear();
+
+        await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+
+        expect(mockExit).toHaveBeenCalledWith(1);
+        const toLocalSystem = execCalls().some(
+          (c) => c.args.includes('obj=') && c.args.includes('LocalSystem'),
+        );
+        expect(toLocalSystem).toBe(false);
+      });
+
+      // F11: an admin prompt with SYNCVAULT_DATA_DIR would prepare one
+      // directory and switch a service that runs on another.
+      it('reconfigure refuses when this prompt names another data dir than the service uses', async () => {
+        await emptyServiceDb();
+        packagedLayout(join(tmp, 'somewhere-else'));
+        mockExecFileSync.mockClear();
+
+        await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+
+        expect(mockExit).toHaveBeenCalledWith(1);
+        expect(consoleErrors.join('\n')).toMatch(/not the one the installed service uses/);
+        expect(execCalls().some((c) => c.args.includes('obj='))).toBe(false);
+      });
+
+      // F2: the registration names <data>\logs\winsw as winsw's logpath; on
+      // the not-ready path nothing created it and winsw refused to start
+      // (VM-proven DirectoryNotFoundException).
+      it('install on the not-ready path creates the winsw log folder before starting', async () => {
+        const { default: Database } = await import('better-sqlite3');
+        const dataDir = join(tmp, 'data');
+        mkdirSync(dataDir, { recursive: true });
+        const db = new Database(join(dataDir, 'syncvault.db'));
+        db.exec(
+          'CREATE TABLE jobs (source TEXT, destination TEXT); ' +
+            'CREATE TABLE workflows (steps_json TEXT); ' +
+            'CREATE TABLE settings (key TEXT, value TEXT);',
+        );
+        db.prepare('INSERT INTO jobs VALUES (?, ?)').run(
+          JSON.stringify({ type: 'local', path: 'C:\\Users\\m\\Docs' }),
+          JSON.stringify({ type: 'local', path: 'E:\\Backup' }),
+        );
+        db.close();
+        nodeWindowsLifecycle.length = 0;
+        let logsAtStart: boolean | null = null;
+        const origStart = nodeWindowsLifecycle.push.bind(nodeWindowsLifecycle);
+        nodeWindowsLifecycle.push = (...items: string[]): number => {
+          if (items.includes('start')) logsAtStart = existsSync(join(dataDir, 'logs', 'winsw'));
+          return origStart(...items);
+        };
+        try {
+          await runCommand(['service', 'install']);
+        } finally {
+          // An own `push` property would make later toEqual() checks fail.
+          Reflect.deleteProperty(nodeWindowsLifecycle, 'push');
+        }
+        expect(logsAtStart).toBe(true);
+        expect(mockExit).not.toHaveBeenCalled();
+        // And it does not claim the virtual account when it started as LocalSystem.
+        expect(consoleErrors.join('\n')).toMatch(/as LocalSystem for now/);
+      });
+
+      it('install names the account it really used when the start fails', async () => {
+        const { default: Database } = await import('better-sqlite3');
+        const dataDir = join(tmp, 'data');
+        mkdirSync(dataDir, { recursive: true });
+        const db = new Database(join(dataDir, 'syncvault.db'));
+        db.exec(
+          'CREATE TABLE jobs (source TEXT, destination TEXT); ' +
+            'CREATE TABLE workflows (steps_json TEXT); ' +
+            'CREATE TABLE settings (key TEXT, value TEXT);',
+        );
+        db.prepare('INSERT INTO jobs VALUES (?, ?)').run(
+          JSON.stringify({ type: 'local', path: 'C:\\Users\\m\\Docs' }),
+          JSON.stringify({ type: 'local', path: 'E:\\Backup' }),
+        );
+        db.close();
+        healthAnswers(false);
+
+        await expect(runCommand(['service', 'install'])).rejects.toThrow('process.exit');
+
+        expect(mockExit).toHaveBeenCalledWith(1);
+        expect(consoleErrors.join('\n')).toMatch(/did not start as LocalSystem/);
+        expect(consoleErrors.join('\n')).not.toMatch(/NT SERVICE/);
+      });
+
+      // F6: `service install` over a service that already runs as the virtual
+      // account re-registers it (as LocalSystem) — and must switch it back even
+      // when a job folder is not ready, instead of downgrading it.
+      it('install keeps an existing virtual service virtual, even with folders not ready', async () => {
+        const { default: Database } = await import('better-sqlite3');
+        const dataDir = join(tmp, 'data');
+        mkdirSync(dataDir, { recursive: true });
+        const db = new Database(join(dataDir, 'syncvault.db'));
+        db.exec(
+          'CREATE TABLE jobs (source TEXT, destination TEXT); ' +
+            'CREATE TABLE workflows (steps_json TEXT); ' +
+            'CREATE TABLE settings (key TEXT, value TEXT);',
+        );
+        db.prepare('INSERT INTO jobs VALUES (?, ?)').run(
+          JSON.stringify({ type: 'local', path: 'C:\\Users\\m\\Docs' }),
+          JSON.stringify({ type: 'local', path: 'E:\\Backup' }),
+        );
+        db.close();
+        mockExecFileSync.mockImplementation(
+          fakeWindowsTools('Running', { account: 'NT SERVICE\\syncvault.exe' }),
+        );
+        nodeWindowsInstallEvents.length = 0;
+        nodeWindowsInstallEvents.push('alreadyinstalled', 'install');
+        mockExecFileSync.mockClear();
+
+        await runCommand(['service', 'install']);
+
+        expect(mockExit).not.toHaveBeenCalled();
+        const accountCalls = execCalls().filter((c) => c.args.includes('obj='));
+        expect(accountCalls.at(-1)?.args).toContain('NT SERVICE\\syncvault.exe');
+        expect(consoleErrors.join('\n')).not.toMatch(/as LocalSystem for now/);
       });
 
       // SEC-6: never one start as LocalSystem.
       it('switches the service to NT SERVICE\\syncvault.exe before starting it', async () => {
         mockExecFileSync.mockClear();
-        await runCommand(['service', 'install']).catch(() => undefined);
+        await runCommand(['service', 'install']);
+        expect(mockExit).not.toHaveBeenCalled();
         const scConfig = mockExecFileSync.mock.calls.findIndex(
           ([, args]) => Array.isArray(args) && args[0] === 'config' && args.includes('obj='),
         );
@@ -583,6 +949,8 @@ describe('CLI', () => {
         // Sicherung in service mode.
         expect(nodeWindowsServiceCalls[0]?.env).toEqual([
           { name: 'SYNCVAULT_RESOURCES_DIR', value: resourcesDir },
+          // F11: the data dir this install prepared is the one the service uses.
+          { name: 'SYNCVAULT_DATA_DIR', value: join(tmp, 'data') },
         ]);
         // And not JUST the env entry — the whole options object has to be
         // what `windowsServiceOptions` computes, not a hand-rolled subset
@@ -1289,5 +1657,150 @@ describe('service grant (virtual service account)', () => {
     );
     expect(consoleErrors.join('\n')).toMatch(/relative\\x: not an absolute local path/);
     expect(consoleErrors.join('\n')).toMatch(/nas\\share: not an absolute local path/);
+  });
+});
+
+// F1 (review 2026-10-04): SCM "running" is the winsw wrapper, not the service.
+describe('confirmServiceHealthy (F1)', () => {
+  const fast = { startTimeoutMs: 3, healthTimeoutMs: 3, stabilityMs: 1, intervalMs: 1 };
+  const sleep = async (): Promise<void> => undefined;
+
+  it('needs the service to answer, and still answer after the stability window', async () => {
+    const { confirmServiceHealthy } = await import('./cli.js');
+    const verdict = await confirmServiceHealthy(
+      async () => 'running',
+      async () => true,
+      { ...fast, sleep },
+    );
+    expect(verdict).toEqual({ ok: true, scm: 'running' });
+  });
+
+  it('fails when the wrapper runs but the service never answers', async () => {
+    const { confirmServiceHealthy } = await import('./cli.js');
+    let probes = 0;
+    const verdict = await confirmServiceHealthy(
+      async () => 'running',
+      async () => {
+        probes++;
+        return false;
+      },
+      { ...fast, sleep },
+    );
+    expect(verdict.ok).toBe(false);
+    expect(probes).toBeGreaterThan(1);
+  });
+
+  it('fails when the service stops answering within the stability window', async () => {
+    const { confirmServiceHealthy } = await import('./cli.js');
+    let probes = 0;
+    const verdict = await confirmServiceHealthy(
+      async () => 'running',
+      async () => ++probes === 1,
+      { ...fast, sleep },
+    );
+    expect(verdict).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/stopped answering/),
+    });
+  });
+
+  it('fails when the SCM reports it stopped after first saying running', async () => {
+    const { confirmServiceHealthy } = await import('./cli.js');
+    let reads = 0;
+    const verdict = await confirmServiceHealthy(
+      async () => (++reads === 1 ? 'running' : 'stopped'),
+      async () => true,
+      { ...fast, sleep },
+    );
+    expect(verdict.ok).toBe(false);
+  });
+
+  it('accepts an unreadable SCM when the service answers', async () => {
+    const { confirmServiceHealthy } = await import('./cli.js');
+    const verdict = await confirmServiceHealthy(
+      async () => 'unknown',
+      async () => true,
+      { ...fast, sleep },
+    );
+    expect(verdict).toEqual({ ok: true, scm: 'unknown' });
+  });
+});
+
+// F5: `net stop`'s exit code proves nothing; only `Stopped` counts.
+describe('waitForServiceStopped (F5)', () => {
+  it('waits through Stop Pending until Stopped', async () => {
+    const { waitForServiceStopped } = await import('./cli.js');
+    const states = ['Running', 'Stop Pending', 'Stopped'];
+    let i = 0;
+    expect(
+      await waitForServiceStopped(() => states[i++] ?? 'Stopped', {
+        timeoutMs: 10,
+        intervalMs: 1,
+        sleep: async () => undefined,
+      }),
+    ).toBe(true);
+  });
+
+  it('reports false when it is still running at the timeout, or unreadable', async () => {
+    const { waitForServiceStopped } = await import('./cli.js');
+    const opts = { timeoutMs: 2, intervalMs: 1, sleep: async () => undefined };
+    expect(await waitForServiceStopped(() => 'Running', opts)).toBe(false);
+    expect(await waitForServiceStopped(() => null, opts)).toBe(false);
+  });
+});
+
+describe('Win32_Service queries', () => {
+  it('reads the account through StartName and refuses anything but a service key', async () => {
+    const { serviceAccountCommand, scmStateCommand } = await import('./cli.js');
+    expect(serviceAccountCommand('syncvault.exe').at(-1)).toMatch(/\.StartName$/);
+    // Never a quoting scheme: a name that would need one is refused.
+    expect(() => scmStateCommand("x' or Name like '%")).toThrow(/Not a service key/);
+  });
+});
+
+// L-2 (review 2026-10-04): re-pairing must let the service revoke the user's
+// earlier client — the CLI names the account it pairs.
+describe('service pair', () => {
+  const originalPlatform = process.platform;
+  beforeEach(() => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    process.env['SYNCVAULT_TOKEN'] = 'pair-token';
+    // Earlier fakes create directories for CreateDirectory scripts — on this
+    // Linux host `C:\ProgramData\…` would land in the working directory.
+    mockExecFileSync.mockReset();
+    mockFetch.mockReset();
+    mockExit.mockClear();
+    console.error = () => undefined;
+    console.log = () => undefined;
+  });
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', { value: originalPlatform });
+    delete process.env['SYNCVAULT_TOKEN'];
+    console.error = originalError;
+    console.log = originalLog;
+    mockExecFileSync.mockReset();
+  });
+
+  it('sends the user SID with the client request', async () => {
+    const sid = 'S-1-5-21-1-2-3-1001';
+    mockFetch.mockImplementation((input: string) => {
+      const url = new URL(input);
+      if (url.pathname === '/auth/challenge') {
+        const nonce = url.searchParams.get('nonce') ?? '';
+        return Promise.resolve(jsonResponse(200, { mac: challengeMac('pair-token', nonce) }));
+      }
+      if (url.pathname === '/api/auth/clients') {
+        return Promise.resolve(jsonResponse(201, { data: { id: 'c1', token: 't' } }));
+      }
+      return Promise.resolve(new Response(null, { status: 204 }));
+    });
+    // The hand-over itself fails on this host (no ProgramData) — after the request.
+    await runCommand(['service', 'pair', '--user-sid', sid]).catch(() => undefined);
+    const post = (mockFetch.mock.calls as Array<[string, RequestInit | undefined]>).find(
+      ([u, init]) => u.endsWith('/api/auth/clients') && init?.method === 'POST',
+    );
+    const body = post?.[1]?.body;
+    expect(typeof body).toBe('string');
+    expect(JSON.parse(typeof body === 'string' ? body : '{}')).toMatchObject({ userSid: sid });
   });
 });

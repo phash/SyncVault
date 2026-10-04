@@ -2,10 +2,13 @@
 // SyncVault — Windows ACL building blocks (virtual service account, SEC-6)
 // ---------------------------------------------------------------------------
 
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import {
   aclReportScript,
+  createProtectedDirectoryScript,
   grantServiceAccessArgs,
+  grantsModify,
   isLockedDown,
   parseAclReport,
   protectedDirectoryAclScript,
@@ -34,7 +37,41 @@ describe('protectedDirectoryAclScript with the service account', () => {
   it('grants exactly SYSTEM, Administrators and the extra SIDs', () => {
     const sid = serviceSid();
     const script = protectedDirectoryAclScript('C:\\ProgramData\\SyncVault', [sid]);
-    expect(script).toContain(`foreach ($sid in 'S-1-5-18', 'S-1-5-32-544', '${sid}')`);
+    expect(script).toContain(`foreach ($sid in 'S-1-5-18', 'S-1-5-32-544') {`);
+    expect(script).toContain(`foreach ($sid in '${sid}') {`);
+  });
+
+  // F9 (review 2026-10-04): the service SID held FullControl — including
+  // WRITE_DAC and WRITE_OWNER — on its own data dir, so a compromised service
+  // could re-permission the directory it is meant to be confined to. Modify is
+  // all it needs; FullControl stays with SYSTEM and Administrators.
+  it('gives the extra SIDs Modify, never FullControl (F9)', () => {
+    const sid = serviceSid();
+    for (const script of [
+      protectedDirectoryAclScript('C:\\ProgramData\\SyncVault', [sid]),
+      createProtectedDirectoryScript([sid]),
+    ]) {
+      const extra =
+        new RegExp(`foreach \\(\\$sid in '${sid}'\\) \\{[^}]*\\}`).exec(script)?.[0] ?? '';
+      expect(extra).toContain("'Modify'");
+      expect(extra).not.toContain('FullControl');
+      const admins =
+        /foreach \(\$sid in 'S-1-5-18', 'S-1-5-32-544'\) \{[^}]*\}/.exec(script)?.[0] ?? '';
+      expect(admins).toContain("'FullControl'");
+    }
+  });
+
+  it('builds the ACL the same way whether it creates or re-applies (F11)', () => {
+    const sid = serviceSid();
+    const apply = protectedDirectoryAclScript('C:\\x', [sid]).split('; ');
+    const create = createProtectedDirectoryScript([sid]).split('; ');
+    // Everything but the last statement (Set-Acl vs CreateDirectory) is shared.
+    expect(apply.slice(0, -1)).toEqual(create.slice(0, -1));
+    expect(create.at(-1)).toContain('CreateDirectory($env:SV_DIR, $acl)');
+  });
+
+  it('no extra foreach at all without extra SIDs', () => {
+    expect(protectedDirectoryAclScript('C:\\x').match(/foreach/g)).toHaveLength(1);
   });
 
   it('refuses anything that is not a SID — it runs with full privileges', () => {
@@ -91,5 +128,61 @@ describe('ACL verification for the unprivileged service', () => {
   it('takes the path from the environment, not from the script text', () => {
     // Never spliced in: the path is read from the environment.
     expect(aclReportScript()).toContain('-LiteralPath $env:SV_ACL_TARGET');
+  });
+});
+
+// F10 (review 2026-10-04): classifyFolders counted ANY Allow ACE of the
+// service SID as "granted" — a read-only ACE included — and the switch then
+// broke every backup INTO that folder.
+describe('grantsModify', () => {
+  const sid = serviceSid();
+  it('accepts what grantServiceAccessArgs grants: (OI)(CI) Modify', () => {
+    // FileSystemRights Modify|Synchronize as Get-Acl reports it, inheritance 3.
+    expect(grantsModify({ sid, type: 'Allow', rights: 0x1301bf, inheritance: 3 })).toBe(true);
+    expect(grantsModify({ sid, type: 'Allow', rights: 0x1f01ff, inheritance: 3 })).toBe(true);
+    expect(grantsModify({ sid, type: 'Allow', rights: 0x10000000, inheritance: 3 })).toBe(true);
+  });
+
+  it('refuses read-only, deny, inherit-only and non-inheritable ACEs', () => {
+    expect(grantsModify({ sid, type: 'Allow', rights: 0x1200a9, inheritance: 3 })).toBe(false);
+    expect(grantsModify({ sid, type: 'Deny', rights: 0x1301bf, inheritance: 3 })).toBe(false);
+    expect(
+      grantsModify({ sid, type: 'Allow', rights: 0x1301bf, inheritance: 3, inheritOnly: true }),
+    ).toBe(false);
+    expect(grantsModify({ sid, type: 'Allow', rights: 0x1301bf, inheritance: 0 })).toBe(false);
+    expect(grantsModify({ sid, type: 'Allow' })).toBe(false);
+  });
+
+  it('reads the inheritance flags from the ACL report', () => {
+    const report = parseAclReport(
+      ['OWNER S-1-5-32-544', 'PROTECTED False', `ACE ${sid} Allow 1245631 0 3`].join('\n'),
+    );
+    expect(report?.aces[0]).toEqual({
+      sid,
+      type: 'Allow',
+      rights: 1245631,
+      inheritOnly: false,
+      inheritance: 3,
+    });
+    expect(aclReportScript()).toContain('InheritanceFlags');
+  });
+});
+
+describe('aclReportScript / protectedDirectoryAclScript docs (F11)', () => {
+  it('has no duplicated comment lines in the report script source', () => {
+    const src = readFileSync(new URL('./windows-acl.ts', import.meta.url), 'utf8');
+    const block = src.slice(
+      src.indexOf('export function aclReportScript'),
+      src.indexOf('export interface AclReport'),
+    );
+    const comments = block
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.startsWith('//'));
+    expect(new Set(comments).size).toBe(comments.length);
+    expect(block).not.toMatch(
+      /mask; `1` when the ACE is inherit-only[\s\S]*mask; `1` when the ACE is inherit-only/,
+    );
+    expect(src).not.toMatch(/`'` is\s*\n?\s*\*?\s*doubled/);
   });
 });

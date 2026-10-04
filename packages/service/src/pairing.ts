@@ -22,18 +22,17 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { challengeMac } from './auth.js';
-import { SID_ADMINISTRATORS, SID_LOCAL_SYSTEM } from './windows-acl.js';
+import {
+  isLockedDown,
+  isUserSid,
+  SID_ADMINISTRATORS,
+  SID_LOCAL_SYSTEM,
+  type AclReport,
+} from './windows-acl.js';
 
-/**
- * A real user account SID: local or Active Directory (`S-1-5-21-…`) or
- * Microsoft Entra ID (`S-1-12-1-…`, cloud-joined machines). Well-known SIDs
- * (SYSTEM, groups) are refused: a pairing is for a person.
- */
-const USER_SID = /^(S-1-5-21-\d+-\d+-\d+-\d+|S-1-12-1-\d+-\d+-\d+-\d+)$/;
-
-export function isUserSid(sid: string): boolean {
-  return USER_SID.test(sid);
-}
+// The SID shape check lives with the other ACL building blocks so auth.ts can
+// use it without importing this module (which imports auth.ts).
+export { isUserSid };
 
 /** `%ProgramData%\SyncVault-pairing` — administrator-only. */
 export function pairingDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -47,6 +46,71 @@ export function pairingDir(env: NodeJS.ProcessEnv = process.env): string {
 export function pairingFilePath(sid: string, env: NodeJS.ProcessEnv = process.env): string {
   if (!isUserSid(sid)) throw new Error(`Not a user account SID: ${sid}`);
   return path.win32.join(pairingDir(env), `${sid}.json`);
+}
+
+/** Owners an administrator-created entry has: SYSTEM or Administrators. */
+const ADMIN_OWNERS: ReadonlySet<string> = new Set([
+  SID_LOCAL_SYSTEM.slice(1),
+  SID_ADMINISTRATORS.slice(1),
+]);
+
+/** What `preparePairingDir` needs; the CLI wires the real filesystem + PowerShell. */
+export interface PairingDirDeps {
+  exists: (p: string) => boolean;
+  /** Create `dir` WITH its protected ACL in one call (createProtectedDirectoryScript). */
+  createProtected: (dir: string) => void;
+  /** Re-apply the protected ACL to an existing `dir` (protectedDirectoryAclScript). */
+  reapplyAcl: (dir: string) => void;
+  isLink: (p: string) => boolean;
+  realpath: (p: string) => string;
+  securityOf: (p: string) => AclReport | null;
+  /** Full paths of the entries in `dir`. */
+  list: (dir: string) => string[];
+  /** Remove one entry (a link itself, never its target). Throws on failure. */
+  remove: (p: string) => void;
+}
+
+/**
+ * Make the pairing folder safe to write a token into (F8). Returns the
+ * entries it removed.
+ *
+ * `mkdirSync` left it, until a Set-Acl a second later, with ProgramData's
+ * inherited `Users:(CI)(WD,AD)` — long enough for a standard user to plant a
+ * `<victim SID>.json` carrying a token of their own, which the victim's app
+ * would then use to "verify" a listener the planter controls. So: a missing
+ * folder is created with its ACL in one call; an existing one must not be or
+ * pass through a link, must be owned by SYSTEM/Administrators, and is
+ * re-locked if it is not protected; and every entry that SYSTEM or
+ * Administrators did not create — or that is a link — is removed.
+ */
+export function preparePairingDir(dir: string, deps: PairingDirDeps): string[] {
+  if (!deps.exists(dir)) deps.createProtected(dir);
+  if (deps.isLink(dir)) throw new Error(`${dir} is a link`);
+  if (deps.realpath(dir).toLowerCase() !== path.win32.resolve(dir).toLowerCase()) {
+    throw new Error(`${dir} passes through a link`);
+  }
+  const allowed = [...ADMIN_OWNERS];
+  let security = deps.securityOf(dir);
+  if (security === null || !ADMIN_OWNERS.has(security.owner)) {
+    throw new Error(
+      `${dir} is owned by ${security?.owner ?? 'an unreadable owner'}, not by Administrators`,
+    );
+  }
+  if (!isLockedDown(security, allowed)) {
+    deps.reapplyAcl(dir);
+    security = deps.securityOf(dir);
+    if (security === null || !isLockedDown(security, allowed)) {
+      throw new Error(`${dir} could not be protected (administrators only)`);
+    }
+  }
+  const removed: string[] = [];
+  for (const entry of deps.list(dir)) {
+    const entrySecurity = deps.isLink(entry) ? null : deps.securityOf(entry);
+    if (entrySecurity !== null && ADMIN_OWNERS.has(entrySecurity.owner)) continue;
+    deps.remove(entry);
+    removed.push(entry);
+  }
+  return removed;
 }
 
 /**

@@ -686,12 +686,131 @@ describe('build/installer.nsh service-mode update', () => {
     expect(relocate).toMatch(/RMDir \/r "\$DESKTOP\\\$R7\\programdata"/);
   });
 
-  it('never reuses an existing or predictable folder for a database copy', () => {
-    const create = macroBody('svCreateLockedBackupDir');
-    expect(create).toMatch(/GetTickCount/);
-    expect(create).toMatch(/\$\{If\} \$\{FileExists\}/);
-    // Locked (and never through a link) before anything is copied in.
-    expect(create).toMatch(/icacls\.exe" "\$\{OUT\}" \/inheritance:r[^\n]*\/L/);
+  // F7 (review 2026-10-04): CreateDirectory + a separate icacls left the
+  // folder with ProgramData's inherited `Users:(CI)(AD)` in between, under a
+  // predictable name — a user could pre-create (or junction) it and read the
+  // copied database. The folder is now created WITH its protected ACL in one
+  // call, under a random name, and refused unless SYSTEM/Administrators own it
+  // and it is not a reparse point.
+  describe('locked backup folder (F7)', () => {
+    const create = (): string => macroBody('svCreateLockedBackupDir');
+    const encoded = (): string => {
+      const m = /!define SV_LOCKED_DIR_PS "([A-Za-z0-9+/=]+)"/.exec(code);
+      expect(m, 'no SV_LOCKED_DIR_PS define').not.toBeNull();
+      return Buffer.from(m?.[1] ?? '', 'base64').toString('utf16le');
+    };
+
+    it('creates the folder through the encoded PowerShell, the base path in an env var', () => {
+      expect(create()).toMatch(/SetEnvironmentVariable\(t "SV_BACKUP_BASE"/);
+      expect(create()).toMatch(/nsExec::ExecToStack[^\n]*-EncodedCommand \$\{SV_LOCKED_DIR_PS\}/);
+      expect(create()).not.toMatch(/CreateDirectory "\$\{OUT\}"/);
+      expect(create()).not.toMatch(/icacls/);
+    });
+
+    it('creates atomically with a protected ACL under a random name', () => {
+      const ps = encoded();
+      expect(ps).toContain('$env:SV_BACKUP_BASE');
+      expect(ps).toMatch(/NewGuid/);
+      expect(ps).toMatch(/SetAccessRuleProtection\(\$true, \$false\)/);
+      expect(ps).toMatch(/\[System\.IO\.Directory\]::CreateDirectory\(\$dir, \$acl\)/);
+      // An existing folder is never reused.
+      expect(ps.indexOf('Test-Path')).toBeGreaterThan(-1);
+      expect(ps.indexOf('Test-Path')).toBeLessThan(ps.indexOf('CreateDirectory'));
+    });
+
+    it('refuses a folder that is a reparse point or not owned by SYSTEM/Administrators', () => {
+      const ps = encoded();
+      const created = ps.indexOf('CreateDirectory');
+      expect(ps.indexOf('ReparsePoint')).toBeGreaterThan(created);
+      expect(ps.indexOf('GetOwner')).toBeGreaterThan(created);
+      expect(ps).toContain("'S-1-5-32-544'");
+      expect(ps).toContain("'S-1-5-18'");
+      expect(ps).not.toMatch(/'S-1-5-32-545'/);
+    });
+
+    it('documents the encoded script verbatim next to it', () => {
+      // The define is unreadable; the comment block above it is what a
+      // reviewer reads, so the two must not drift.
+      const doc = /; SV_LOCKED_DIR_PS source:\n((?:; {2}.*\n)+)/.exec(nsh);
+      expect(doc, 'no "; SV_LOCKED_DIR_PS source:" comment block').not.toBeNull();
+      const source = (doc?.[1] ?? '')
+        .split('\n')
+        .filter((l) => l !== '')
+        .map((l) => l.slice(3))
+        .join('\n');
+      expect(encoded()).toBe(source);
+    });
+
+    it('skips the copy, out loud, when no folder could be created', () => {
+      const body = macroBody('customUnInstall');
+      expect(body).toMatch(/NOT backed up/);
+    });
+  });
+
+  // F4 (review 2026-10-04): `daemon\*.*` is true for an empty or partial
+  // folder, so the restore was skipped and the stash deleted anyway; and a
+  // failed CopyFiles went unnoticed. Both files winsw needs are checked by
+  // name, copy errors are caught, and the stash is deleted only once both
+  // files are verified in place.
+  describe('daemon stash integrity (F4)', () => {
+    it('decides the restore on syncvault.exe AND syncvault.xml, not on any file', () => {
+      const restore = macroBody('svRestoreDaemonAndService');
+      expect(restore).not.toMatch(/daemon\\\*\.\*"\s*$/m);
+      expect(restore).toMatch(/\$INSTDIR\\resources\\daemon\\syncvault\.exe/);
+      expect(restore).toMatch(/\$INSTDIR\\resources\\daemon\\syncvault\.xml/);
+      expect(restore).toMatch(/SYNCVAULT_DAEMON_STASH\}\\syncvault\.exe/);
+      expect(restore).toMatch(/SYNCVAULT_DAEMON_STASH\}\\syncvault\.xml/);
+    });
+
+    it('checks for errors after copying the stash back', () => {
+      const restore = macroBody('svRestoreDaemonAndService');
+      expect(restore).toMatch(
+        /ClearErrors\s*\n\s*CopyFiles[^\n]*SYNCVAULT_DAEMON_STASH[^\n]*\n\s*\$\{If\} \$\{Errors\}/,
+      );
+    });
+
+    it('deletes the stash only after both files are verified in the install dir', () => {
+      const restore = macroBody('svRestoreDaemonAndService');
+      const rm = restore.indexOf('RMDir /r "${SYNCVAULT_DAEMON_STASH}"');
+      const verify = restore.lastIndexOf('$INSTDIR\\resources\\daemon\\syncvault.xml', rm);
+      expect(rm).toBeGreaterThan(-1);
+      expect(verify).toBeGreaterThan(restore.indexOf('CopyFiles'));
+      // Kept — and said — when they are not there.
+      expect(restore).toMatch(/MessageBox[^\n]*SYNCVAULT_DAEMON_STASH/);
+    });
+
+    it('aborts the update (service restarted) when the stash itself cannot be written', () => {
+      const check = macroBody('customCheckAppRunning');
+      expect(check).toMatch(
+        /ClearErrors\s*\n\s*CopyFiles[^\n]*\$INSTDIR\\resources\\daemon[^\n]*\n\s*\$\{If\} \$\{Errors\}/,
+      );
+      const err = check.indexOf('${If} ${Errors}');
+      expect(check.indexOf('!insertmacro svRestoreAndQuit', err)).toBeGreaterThan(err);
+    });
+  });
+
+  // F3 (review 2026-10-04): when the OLD uninstaller fails, electron-builder's
+  // handleUninstallResult shows a message and QUITS — .onInstFailed is never
+  // reached, so the stopped service stayed stopped (and its daemon folder
+  // possibly half-deleted). customUnInstallCheck replaces that check.
+  describe('failed old uninstaller (F3)', () => {
+    for (const name of ['customUnInstallCheck', 'customUnInstallCheckCurrentUser']) {
+      it(`${name} restores the daemon and restarts the service before quitting`, () => {
+        const body = macroBody(name);
+        const inner = body.includes('svUninstallCheck') ? macroBody('svUninstallCheck') : body;
+        expect(inner).toMatch(/\$R0 != 0/);
+        const restore = inner.indexOf('!insertmacro svRestoreDaemonAndService');
+        expect(restore).toBeGreaterThan(-1);
+        expect(inner.indexOf('Quit')).toBeGreaterThan(restore);
+        expect(inner).toMatch(/SetErrorLevel 2/);
+        // electron-builder's own behaviour on a launch error is kept.
+        expect(inner).toMatch(/\$\{Errors\}/);
+      });
+    }
+
+    it('documents the extraction-cancel path it cannot reach', () => {
+      expect(nsh).toMatch(/;[^\n]*(extract|7za)[^\n]*/i);
+    });
   });
 
   it('says so out loud when the service does not come back', () => {
@@ -744,6 +863,7 @@ describe('build/installer.nsh compiles with makensis', () => {
     'LangString appRunning ${LANG_ENGLISH} "running"',
     'LangString appClosing ${LANG_ENGLISH} "closing"',
     'LangString appCannotBeClosed ${LANG_ENGLISH} "cannot be closed"',
+    'LangString uninstallFailed ${LANG_ENGLISH} "uninstall failed"',
     '!macro _isUpdated _a _b _t _f',
     '  StrCmp "" "" `${_t}` `${_f}`',
     '!macroend',
@@ -762,9 +882,16 @@ describe('build/installer.nsh compiles with makensis', () => {
     '  WriteUninstaller "$TEMP\\u.exe"',
     'SectionEnd',
     '!else',
+    // electron-builder runs customUnInstallCheck inside its Function
+    // handleUninstallResult, with the old uninstaller's exit code in $R0.
+    'Function stubHandleUninstallResult',
+    '  !insertmacro customUnInstallCheck',
+    '  !insertmacro customUnInstallCheckCurrentUser',
+    'FunctionEnd',
     'Section "x"',
     '  InitPluginsDir',
     '  !insertmacro CHECK_APP_RUNNING',
+    '  Call stubHandleUninstallResult',
     '  !insertmacro customInstall',
     'SectionEnd',
     '!endif',

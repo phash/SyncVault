@@ -16,6 +16,7 @@ export {
   ACL_TARGET_ENV,
   aclReportScript,
   grantServiceAccessArgs,
+  grantsModify,
   parseAclReport,
   psSingleQuoted,
   serviceSid,

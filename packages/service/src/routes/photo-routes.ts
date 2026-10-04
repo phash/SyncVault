@@ -148,18 +148,18 @@ export default function photoRoutes(app: FastifyInstance): void {
       let skipped = 0;
       let failed = 0;
 
-      for (const { from, to, safeFrom, safeTo } of resolved) {
+      for (const { from, to, safeFrom, safeTo: preflightTo } of resolved) {
+        // Rebound after the mkdir below; the catch logs whichever was last.
+        let safeTo = preflightTo;
         try {
           await fs.mkdir(path.dirname(safeTo), { recursive: true });
           // A-1: re-validate destination parent AFTER mkdir — `recursive:true`
           // may have resolved through a symlink newly planted by an attacker
           // between pre-flight and this line. Throwing here surfaces as a
           // per-file failure rather than a silent cross-allowlist write.
-          try {
-            resolveSafePath(safeTo, { allowedRoots });
-          } catch (err) {
-            throw err instanceof Error ? err : new Error('post-mkdir path rejected');
-          }
+          // L-3: and the copy goes to the path as it resolves NOW (like the
+          // undo restore in run-routes.ts), not to the pre-flight answer.
+          safeTo = resolveSafePath(safeTo, { allowedRoots });
           // Refuse to clobber unless explicitly asked — and let the COPY do
           // the refusing (SVC-20). A separate `access()` check followed by a
           // plain copy overwrote any file that appeared in between.

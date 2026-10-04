@@ -18,6 +18,17 @@ export const SID_ADMINISTRATORS = '*S-1-5-32-544';
 const SID_PATTERN = /^S-1-\d+(-\d+)+$/;
 
 /**
+ * A real user account SID: local or Active Directory (`S-1-5-21-…`) or
+ * Microsoft Entra ID (`S-1-12-1-…`, cloud-joined machines). Well-known SIDs
+ * (SYSTEM, groups) are refused: a pairing is for a person.
+ */
+const USER_SID = /^(S-1-5-21-\d+-\d+-\d+-\d+|S-1-12-1-\d+-\d+-\d+-\d+)$/;
+
+export function isUserSid(sid: string): boolean {
+  return USER_SID.test(sid);
+}
+
+/**
  * `s` as a PowerShell single-quoted literal, for scripts that run with full
  * privileges. PowerShell treats FIVE characters as a single quote — the
  * ASCII apostrophe and U+2018, U+2019, U+201A, U+201B — and ends the literal
@@ -82,22 +93,30 @@ export function aclReportScript(): string {
     `$a = Get-Acl -LiteralPath $env:${ACL_TARGET_ENV}`,
     "'OWNER ' + $a.GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
     "'PROTECTED ' + $a.AreAccessRulesProtected",
-    // rights as the raw mask; `1` when the ACE is inherit-only (applies to
-    // children, not to this object).
     // GetAccessRules with [SecurityIdentifier] returns SIDs directly — no
     // per-ACE name translation, which throws (and aborted the whole report)
-    // for entries like APPLICATION PACKAGE AUTHORITY\…. Rights as the raw
-    // mask; `1` when the ACE is inherit-only (children only, not this object).
+    // for entries like APPLICATION PACKAGE AUTHORITY\…. Per ACE: rights as
+    // the raw mask; `1` when it is inherit-only (children only, not this
+    // object); the InheritanceFlags (1 = containers, 2 = files, 3 = both).
     'foreach ($r in $a.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) { ' +
-      "'ACE ' + $r.IdentityReference.Value + ' ' + $r.AccessControlType + ' ' + [int]$r.FileSystemRights + ' ' + [int](($r.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) }",
+      "'ACE ' + $r.IdentityReference.Value + ' ' + $r.AccessControlType + ' ' + [int]$r.FileSystemRights + ' ' + [int](($r.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) + ' ' + [int]$r.InheritanceFlags }",
   ].join('; ');
 }
 
 export interface AclReport {
   owner: string;
   protected: boolean;
-  /** `rights` is the FileSystemRights mask; `inheritOnly` ACEs skip this object. */
-  aces: Array<{ sid: string; type: string; rights?: number; inheritOnly?: boolean }>;
+  /**
+   * `rights` is the FileSystemRights mask; `inheritOnly` ACEs skip this
+   * object; `inheritance` is the InheritanceFlags value (3 = `(OI)(CI)`).
+   */
+  aces: Array<{
+    sid: string;
+    type: string;
+    rights?: number;
+    inheritOnly?: boolean;
+    inheritance?: number;
+  }>;
 }
 
 /**
@@ -113,6 +132,34 @@ export function grantsReplace(ace: AclReport['aces'][number]): boolean {
   );
 }
 
+/** FileSystemRights.Modify — what `grantServiceAccessArgs`' `M` grants. */
+const MODIFY_RIGHTS = 0x301bf;
+const GENERIC_ALL = 0x10000000;
+/** ContainerInherit | ObjectInherit — `(OI)(CI)`. */
+const INHERIT_BOTH = 3;
+
+/**
+ * Whether `ace` gives its holder what `grantServiceAccessArgs` grants: Modify
+ * (or more), on the folder itself, inherited by files and subfolders (F10).
+ * Any Allow ACE used to count — a read-only one too — and the account switch
+ * then broke every backup INTO that folder. An ACE whose inheritance flags
+ * were not reported is not proof either.
+ */
+export function grantsModify(ace: AclReport['aces'][number]): boolean {
+  if (ace.type !== 'Allow' || ace.inheritOnly === true) return false;
+  if (ace.inheritance !== INHERIT_BOTH) return false;
+  const rights = ace.rights ?? 0;
+  return (rights & GENERIC_ALL) !== 0 || (rights & MODIFY_RIGHTS) === MODIFY_RIGHTS;
+}
+
+/** WRITE_DAC | WRITE_OWNER | GenericAll — re-permission or re-own the object. */
+const REPERMISSION_RIGHTS = 0x40000 | 0x80000 | GENERIC_ALL;
+
+/** Whether `ace` lets its holder change the object's permissions or owner. */
+export function grantsRepermission(ace: AclReport['aces'][number]): boolean {
+  return ace.type === 'Allow' && ((ace.rights ?? 0) & REPERMISSION_RIGHTS) !== 0;
+}
+
 export function parseAclReport(out: string): AclReport | null {
   let owner: string | undefined;
   let isProtected: boolean | undefined;
@@ -122,12 +169,13 @@ export function parseAclReport(out: string): AclReport | null {
     if (line.startsWith('OWNER ')) owner = line.slice(6);
     else if (line.startsWith('PROTECTED ')) isProtected = line.slice(10).toLowerCase() === 'true';
     else if (line.startsWith('ACE ')) {
-      const [sid = '', type = '', rights, inheritOnly] = line.slice(4).split(' ');
+      const [sid = '', type = '', rights, inheritOnly, inheritance] = line.slice(4).split(' ');
       aces.push({
         sid,
         type,
         ...(rights === undefined ? {} : { rights: Number(rights) }),
         ...(inheritOnly === undefined ? {} : { inheritOnly: inheritOnly === '1' }),
+        ...(inheritance === undefined ? {} : { inheritance: Number(inheritance) }),
       });
     }
   }
@@ -150,8 +198,42 @@ export function isLockedDown(report: AclReport, allowedSids: readonly string[]):
 }
 
 /**
- * One atomic `Set-Acl` that gives `dir` its owner and a PROTECTED DACL of
- * exactly two inheritable entries: SYSTEM and Administrators, full control.
+ * The statements that build the protected DACL both scripts below write:
+ * a fresh `DirectorySecurity` (no ACEs at all), protection on, owner
+ * Administrators, FullControl for SYSTEM and Administrators — and Modify, NOT
+ * FullControl, for `extraSids` (the service SID, F9): FullControl includes
+ * WRITE_DAC and WRITE_OWNER, and the service must never be able to
+ * re-permission the directory it is confined to. One builder, so creating a
+ * directory and re-applying its ACL can never drift apart.
+ */
+function protectedAclStatements(extraSids: readonly string[]): string[] {
+  // Interpolated into a command run with full privileges: SIDs only.
+  for (const sid of extraSids) {
+    if (!SID_PATTERN.test(sid)) throw new Error(`Not a SID: ${sid}`);
+  }
+  const rule = (rights: string): string =>
+    '$acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(' +
+    `[System.Security.Principal.SecurityIdentifier]$sid, '${rights}', ` +
+    "'ContainerInherit,ObjectInherit', 'None', 'Allow')))";
+  const list = (sids: readonly string[]): string => sids.map((sid) => `'${sid}'`).join(', ');
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    '$acl = New-Object System.Security.AccessControl.DirectorySecurity',
+    '$acl.SetAccessRuleProtection($true, $false)',
+    `$acl.SetOwner([System.Security.Principal.SecurityIdentifier]'${SID_ADMINISTRATORS.slice(1)}')`,
+    // One statement per element: they are joined with "; " into a single
+    // -Command line, so nothing may span elements.
+    `foreach ($sid in ${list([SID_LOCAL_SYSTEM.slice(1), SID_ADMINISTRATORS.slice(1)])}) { ${rule('FullControl')} }`,
+    ...(extraSids.length === 0
+      ? []
+      : [`foreach ($sid in ${list(extraSids)}) { ${rule('Modify')} }`]),
+  ];
+}
+
+/**
+ * One atomic `Set-Acl` that gives `dir` its owner and a PROTECTED DACL:
+ * SYSTEM and Administrators with full control, `extraSids` with Modify, all
+ * inheritable (see `protectedAclStatements`).
  *
  * Atomic on purpose. The obvious icacls sequence — `/reset` to drop explicit
  * ACEs, then `/inheritance:r /grant:r` — re-enables inheritance in between,
@@ -165,32 +247,17 @@ export function isLockedDown(report: AclReport, allowedSids: readonly string[]):
  * NOT BUILTIN\Users, not even read: the database holds the service's auth
  * token, SMTP credentials and job configs, and reading it is control of a
  * SYSTEM service. SIDs, not names (`Administratoren` on a German install).
- * The path is interpolated into a command run as LocalSystem, so `'` is
- * doubled for the single-quoted literal and `-LiteralPath` is used — see
- * `ownerSidCommand`. `main()` has already refused a directory that is a link.
+ * The path is interpolated into a command run as LocalSystem, so it goes
+ * through `psSingleQuoted` (all five PowerShell quote characters doubled)
+ * and `-LiteralPath` is used. `main()` has already refused a directory that
+ * is a link.
  */
 export function protectedDirectoryAclScript(
   dir: string,
   extraSids: readonly string[] = [],
 ): string {
-  // Interpolated into a command run with full privileges: SIDs only.
-  for (const sid of extraSids) {
-    if (!SID_PATTERN.test(sid)) throw new Error(`Not a SID: ${sid}`);
-  }
-  const sids = [SID_LOCAL_SYSTEM.slice(1), SID_ADMINISTRATORS.slice(1), ...extraSids]
-    .map((sid) => `'${sid}'`)
-    .join(', ');
   return [
-    "$ErrorActionPreference = 'Stop'",
-    '$acl = New-Object System.Security.AccessControl.DirectorySecurity',
-    '$acl.SetAccessRuleProtection($true, $false)',
-    `$acl.SetOwner([System.Security.Principal.SecurityIdentifier]'${SID_ADMINISTRATORS.slice(1)}')`,
-    // One statement per element: they are joined with "; " into a single
-    // -Command line, so nothing may span elements.
-    `foreach ($sid in ${sids}) { ` +
-      '$acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(' +
-      "[System.Security.Principal.SecurityIdentifier]$sid, 'FullControl', " +
-      "'ContainerInherit,ObjectInherit', 'None', 'Allow'))) }",
+    ...protectedAclStatements(extraSids),
     `Set-Acl -LiteralPath ${psSingleQuoted(dir)} -AclObject $acl`,
   ].join('; ');
 }
@@ -200,24 +267,12 @@ export function protectedDirectoryAclScript(
  * call ([IO.Directory]::CreateDirectory(path, security)): it never exists
  * with an inherited ACL, not even for the seconds a separate Set-Acl would
  * take. The path comes in as an environment variable — nothing is spliced
- * into the script.
+ * into the script. NOTE: CreateDirectory does nothing to a directory that
+ * already exists; callers verify owner and protection afterwards.
  */
 export function createProtectedDirectoryScript(extraSids: readonly string[] = []): string {
-  for (const sid of extraSids) {
-    if (!SID_PATTERN.test(sid)) throw new Error(`Not a SID: ${sid}`);
-  }
-  const sids = [SID_LOCAL_SYSTEM.slice(1), SID_ADMINISTRATORS.slice(1), ...extraSids]
-    .map((sid) => `'${sid}'`)
-    .join(', ');
   return [
-    "$ErrorActionPreference = 'Stop'",
-    '$acl = New-Object System.Security.AccessControl.DirectorySecurity',
-    '$acl.SetAccessRuleProtection($true, $false)',
-    `$acl.SetOwner([System.Security.Principal.SecurityIdentifier]'${SID_ADMINISTRATORS.slice(1)}')`,
-    `foreach ($sid in ${sids}) { ` +
-      '$acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(' +
-      "[System.Security.Principal.SecurityIdentifier]$sid, 'FullControl', " +
-      "'ContainerInherit,ObjectInherit', 'None', 'Allow'))) }",
+    ...protectedAclStatements(extraSids),
     '[void][System.IO.Directory]::CreateDirectory($env:SV_DIR, $acl)',
   ].join('; ');
 }

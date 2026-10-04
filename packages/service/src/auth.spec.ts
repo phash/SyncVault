@@ -292,7 +292,7 @@ describe('Auth Plugin — client tokens and the identity challenge', () => {
     expect(asMaster.json<{ mac: string }>().mac).toBe(challengeMac(master, nonce));
   });
 
-  it('refuses a weak nonce and an unknown client without revealing which', async () => {
+  it('refuses a weak nonce (400) and an unknown client (404) with distinct codes', async () => {
     const short = await app.inject({
       method: 'GET',
       url: '/auth/challenge?client=master&nonce=ab',
@@ -303,5 +303,103 @@ describe('Auth Plugin — client tokens and the identity challenge', () => {
       url: `/auth/challenge?client=nope&nonce=${'a'.repeat(64)}`,
     });
     expect(unknown.statusCode).toBe(404);
+  });
+
+  // H-3 (review 2026-10-04): the challenge limiter was 30/min keyed by IP for
+  // EVERYONE. Every caller is 127.0.0.1, so any local process could 429 every
+  // paired user's identity check (their app then refuses to send its token).
+  it('keeps a flood of challenges for one client from starving another (H-3)', async () => {
+    const client = await pair();
+    const nonce = 'a'.repeat(64);
+    let last = 0;
+    for (let i = 0; i < 200 && last !== 429; i++) {
+      last = (await app.inject({ url: `/auth/challenge?client=master&nonce=${nonce}` })).statusCode;
+    }
+    expect(last).toBe(429);
+    const res = await app.inject({ url: `/auth/challenge?client=${client.id}&nonce=${nonce}` });
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('allows each client a sensible number of checks per minute (H-3)', async () => {
+    const client = await pair();
+    for (let i = 0; i < 60; i++) {
+      const res = await app.inject({
+        url: `/auth/challenge?client=${client.id}&nonce=${'b'.repeat(64)}`,
+      });
+      expect(res.statusCode, `request ${i + 1}`).toBe(200);
+    }
+  });
+
+  it('does not let rotating unknown client ids mint fresh buckets (H-3)', async () => {
+    let last = 0;
+    for (let i = 0; i < 200 && last !== 429; i++) {
+      last = (
+        await app.inject({
+          url: `/auth/challenge?client=${crypto.randomUUID()}&nonce=${'c'.repeat(64)}`,
+        })
+      ).statusCode;
+    }
+    expect(last).toBe(429);
+  });
+
+  // L-2 (review 2026-10-04): re-pairing the same user minted a second token
+  // and left the first one valid forever — a stale credential nobody holds.
+  it('revokes the earlier client of the same user when it is paired again (L-2)', async () => {
+    const sid = 'S-1-5-21-1-2-3-1001';
+    const mint = async (): Promise<{ id: string; token: string }> => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/auth/clients',
+        headers: { authorization: `Bearer ${master}` },
+        payload: { name: 'manuel', userSid: sid },
+      });
+      expect(res.statusCode).toBe(201);
+      return res.json<{ data: { id: string; token: string } }>().data;
+    };
+    const other = await pair('someone-else');
+    const first = await mint();
+    const second = await mint();
+    const asFirst = await app.inject({
+      url: '/api/jobs',
+      headers: { authorization: `Bearer ${first.token}` },
+    });
+    const asSecond = await app.inject({
+      url: '/api/jobs',
+      headers: { authorization: `Bearer ${second.token}` },
+    });
+    const asOther = await app.inject({
+      url: '/api/jobs',
+      headers: { authorization: `Bearer ${other.token}` },
+    });
+    expect(asFirst.statusCode).toBe(401);
+    expect(asSecond.statusCode).toBe(200);
+    expect(asOther.statusCode).toBe(200);
+  });
+
+  it('also revokes a pre-L-2 client whose name is the SID (the old CLI default)', async () => {
+    const sid = 'S-1-5-21-1-2-3-1002';
+    const legacy = await pair(sid);
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/auth/clients',
+      headers: { authorization: `Bearer ${master}` },
+      payload: { name: sid, userSid: sid },
+    });
+    expect(res.statusCode).toBe(201);
+    const asLegacy = await app.inject({
+      url: '/api/jobs',
+      headers: { authorization: `Bearer ${legacy.token}` },
+    });
+    expect(asLegacy.statusCode).toBe(401);
+  });
+
+  it('refuses a userSid that is not a user account SID', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/auth/clients',
+      headers: { authorization: `Bearer ${master}` },
+      payload: { name: 'x', userSid: 'S-1-5-18' },
+    });
+    expect(res.statusCode).toBe(400);
   });
 });

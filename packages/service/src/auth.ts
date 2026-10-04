@@ -5,6 +5,7 @@
 import crypto, { timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import fp from 'fastify-plugin';
+import { isUserSid } from './windows-acl.js';
 
 const AUTH_TOKEN_KEY = 'auth_token';
 /** Paired client tokens, as `{ id, name, hash, createdAt }[]` — never the token. */
@@ -18,6 +19,12 @@ interface PairedClient {
   /** SHA-256 of the client token, hex. */
   hash: string;
   createdAt: string;
+  /**
+   * The Windows account the client was paired for (L-2). Pairing the same
+   * account again revokes its earlier client instead of leaving a second
+   * valid token nobody holds.
+   */
+  userSid?: string;
 }
 
 declare module 'fastify' {
@@ -103,7 +110,8 @@ function isPairedClient(value: unknown): value is PairedClient {
     typeof v['id'] === 'string' &&
     typeof v['name'] === 'string' &&
     typeof v['hash'] === 'string' &&
-    typeof v['createdAt'] === 'string'
+    typeof v['createdAt'] === 'string' &&
+    (v['userSid'] === undefined || typeof v['userSid'] === 'string')
   );
 }
 
@@ -169,7 +177,7 @@ function authPlugin(app: FastifyInstance): void {
     }
   };
 
-  app.post<{ Body: { name?: unknown } }>(
+  app.post<{ Body: { name?: unknown; userSid?: unknown } }>(
     '/api/auth/clients',
     { preHandler: requireMaster },
     async (request, reply) => {
@@ -177,14 +185,35 @@ function authPlugin(app: FastifyInstance): void {
       if (name === '' || name.length > 64) {
         return reply.status(400).send({ error: 'name must be 1-64 characters' });
       }
+      const rawSid = request.body?.userSid;
+      if (rawSid !== undefined && (typeof rawSid !== 'string' || !isUserSid(rawSid))) {
+        return reply.status(400).send({ error: 'userSid must be a user account SID' });
+      }
+      const userSid = typeof rawSid === 'string' ? rawSid : undefined;
       const token = crypto.randomBytes(32).toString('hex');
       const client: PairedClient = {
         id: crypto.randomUUID(),
         name,
         hash: sha256Hex(token),
         createdAt: new Date().toISOString(),
+        ...(userSid === undefined ? {} : { userSid }),
       };
-      repos.settings.set(AUTH_CLIENTS_KEY, JSON.stringify([...readClients(repos), client]));
+      // L-2: one client per paired account. The earlier one's hand-over file
+      // is replaced by this pairing, so its token is held by nobody — revoke
+      // it (and its open sockets). Clients from before `userSid` existed were
+      // named after the SID by the CLI's default.
+      const existing = readClients(repos);
+      const superseded =
+        userSid === undefined
+          ? []
+          : existing.filter(
+              (c) => c.userSid === userSid || (c.userSid === undefined && c.name === userSid),
+            );
+      const kept = existing.filter((c) => !superseded.includes(c));
+      repos.settings.set(AUTH_CLIENTS_KEY, JSON.stringify([...kept, client]));
+      for (const old of superseded) {
+        for (const revoke of revokeListeners) revoke(old.id);
+      }
       // The only time the token itself ever leaves the service.
       return reply.status(201).send({ data: { id: client.id, token } });
     },
@@ -213,10 +242,25 @@ function authPlugin(app: FastifyInstance): void {
 
   // Public on purpose: it is how a client decides whether to trust the
   // listener at all. It reveals nothing a squatter could use — an HMAC over
-  // the client's own random nonce — and is rate limited.
+  // the client's own random nonce — and is rate limited PER CLIENT (H-3):
+  // keyed by IP alone, any local process could 429 every paired user's
+  // verification, and the app then withholds its token.
   app.get<{ Querystring: { client?: string; nonce?: string } }>(
     '/auth/challenge',
-    { config: { rateLimit: { max: 30, timeWindow: 60_000 } } },
+    {
+      config: {
+        rateLimit: {
+          max: CHALLENGE_RATE_MAX,
+          timeWindow: 60_000,
+          keyGenerator: (request: FastifyRequest) =>
+            challengeRateKey(
+              (request.query as { client?: unknown }).client,
+              request.ip,
+              (id) => id === MASTER_CLIENT_ID || readClients(repos).some((c) => c.id === id),
+            ),
+        },
+      },
+    },
     async (request, reply) => {
       const nonce = request.query.nonce ?? '';
       if (!/^[0-9a-f]{32,128}$/i.test(nonce)) {
@@ -234,6 +278,32 @@ function authPlugin(app: FastifyInstance): void {
       return { mac: macFromHash(hash, nonce) };
     },
   );
+}
+
+/**
+ * Challenges per client and minute. The app re-verifies after every lost
+ * connection and at least every 15 s; 60 leaves room for reconnect storms.
+ */
+export const CHALLENGE_RATE_MAX = 60;
+
+/**
+ * The rate-limit bucket of an identity challenge (H-3). A KNOWN client id —
+ * `master` or a paired client — gets its own bucket, so flooding one id does
+ * not lock out the others. Unknown ids share one bucket per IP: keying by
+ * whatever id was sent would let a flood rotate random ids and mint itself a
+ * fresh bucket per request. Paired ids are random UUIDs only their user
+ * holds; the public `master` bucket can still be flooded, which costs the
+ * administrator's CLI a retry, never a paired user.
+ */
+export function challengeRateKey(
+  client: unknown,
+  ip: string,
+  isKnown: (id: string) => boolean,
+): string {
+  if (typeof client === 'string' && client !== '' && client.length <= 64 && isKnown(client)) {
+    return `challenge:${ip}:${client}`;
+  }
+  return `challenge-unknown:${ip}`;
 }
 
 /**

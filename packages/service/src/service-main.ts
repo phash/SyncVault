@@ -41,6 +41,7 @@ import { system32Binary, windowsPowerShell } from './windows-binaries.js';
 import {
   ACL_TARGET_ENV,
   aclReportScript,
+  grantsRepermission,
   isLockedDown,
   parseAclReport,
   protectedDirectoryAclScript,
@@ -83,7 +84,9 @@ export class UntrustedDataDirError extends SyncVaultError {
         'decides what this service - running with full privileges - copies, overwrites and ' +
         'deletes, so adopting one that a standard user could have written is not something a ' +
         'backup tool may do quietly. Fix it by taking ownership of the directory (on Windows: ' +
-        `icacls "${dir}" /setowner Administrators /T), by deleting it if it is not yours, or ` +
+        // By SID: icacls resolves `Administrators` through the language pack
+        // (`Administratoren` on a German Windows) and the command would fail.
+        `icacls "${dir}" /setowner *S-1-5-32-544 /T), by deleting it if it is not yours, or ` +
         'by pointing SYNCVAULT_DATA_DIR somewhere you control. Set SYNCVAULT_TRUST_DATA_DIR=1 ' +
         'only if you are certain the directory and the database in it are yours.',
       'DATA_DIR_UNTRUSTED',
@@ -450,14 +453,29 @@ export interface PreparedDataDirDeps {
  * The elevated `syncvault service install`/`reconfigure` prepares the
  * directory; at runtime the service only VERIFIES and refuses anything else.
  */
-export function verifyPreparedDataDir(dir: string, deps: PreparedDataDirDeps): void {
+export function verifyPreparedDataDir(dir: string, deps: PreparedDataDirDeps): string[] {
   if (!deps.exists(dir)) throw new DataDirNotPreparedError(dir, 'it does not exist');
   const report = deps.readAclReport(dir);
   if (report === null) throw new DataDirNotPreparedError(dir, 'its permissions cannot be read');
-  const allowed = [SID_LOCAL_SYSTEM.slice(1), SID_ADMINISTRATORS.slice(1), serviceSid()];
+  const sid = serviceSid();
+  const allowed = [SID_LOCAL_SYSTEM.slice(1), SID_ADMINISTRATORS.slice(1), sid];
   if (!isLockedDown(report, allowed)) {
     throw new DataDirNotPreparedError(dir, 'its permissions are not the expected ones');
   }
+  // F9: the service SID needs Modify only. Installs prepared before that
+  // grant it FullControl — WRITE_DAC / WRITE_OWNER on its own directory. The
+  // account cannot reduce its own rights, and refusing would brick every one
+  // of those installs, so it starts and SAYS so; the elevated reconfigure
+  // rewrites the DACL with Modify.
+  const warnings: string[] = [];
+  if (report.aces.some((ace) => ace.sid === sid && grantsRepermission(ace))) {
+    warnings.push(
+      `The service account may change the permissions of its data directory "${dir}" (it was ` +
+        'prepared by an older version). Run "syncvault service reconfigure" from an ' +
+        'administrator prompt to reduce that to read/write access.',
+    );
+  }
+  return warnings;
 }
 
 function readProcessSid(): string | null {
@@ -498,9 +516,10 @@ export class DataDirHardeningError extends SyncVaultError {
     super(
       `Refusing to start: could not restrict the permissions of the data directory "${dir}" ` +
         `(${command}: ${cause}). Without that, standard users could read or rewrite the ` +
-        'SyncVault database this service runs with full privileges. Run the service as ' +
-        'LocalSystem (the default after "syncvault service install"), or fix the permissions by ' +
-        'hand so that only SYSTEM and Administrators have access.',
+        'SyncVault database this service runs with full privileges. Run "syncvault service ' +
+        'reconfigure" from an administrator prompt (it prepares the directory and moves the ' +
+        'service to its own account), or fix the permissions by hand so that only SYSTEM and ' +
+        'Administrators have access.',
       'DATA_DIR_NOT_HARDENED',
       { dir, command, cause },
     );
@@ -640,7 +659,9 @@ export async function main(): Promise<void> {
   const hardeningWarnings: Array<[string, Record<string, unknown>]> = [];
   const runsAsSystem = !isWindows || readProcessSid() === SID_LOCAL_SYSTEM.slice(1);
   if (isWindows && !trustEscape && !runsAsSystem) {
-    verifyPreparedDataDir(dataDir, { exists: existsSync, readAclReport });
+    for (const warning of verifyPreparedDataDir(dataDir, { exists: existsSync, readAclReport })) {
+      hardeningWarnings.push([warning, { dataDir }]);
+    }
     assertNoLinksInDataDir(dataDir);
   } else {
     // Ensure the data dir exists before Fastify tries to open the DB.

@@ -388,7 +388,9 @@ describe('UntrustedDataDirError message (read back from a real winsw log)', () =
     // printed. At a security refusal the remedy has to be copy-pasteable.
     const msg = messageFor();
     expect(msg).not.toContain('<dir>');
-    expect(msg).toContain(`icacls "${DIR}" /setowner Administrators /T`);
+    // F11: by SID — `Administrators` is `Administratoren` on a German Windows,
+    // and icacls resolves names through the language pack.
+    expect(msg).toContain(`icacls "${DIR}" /setowner *S-1-5-32-544 /T`);
   });
 
   it('is pure ASCII — winsw logs are read in the console codepage', () => {
@@ -629,5 +631,51 @@ describe('verifyPreparedDataDir (virtual service account)', () => {
     expect(() =>
       verifyPreparedDataDir(DIR, { exists: () => true, readAclReport: () => null }),
     ).toThrow(DataDirNotPreparedError);
+  });
+
+  // F9 (review 2026-10-04): the service SID gets Modify now. Installs hardened
+  // before that grant it FullControl (WRITE_DAC / WRITE_OWNER); the virtual
+  // account cannot repair that itself, and refusing would brick every one of
+  // them — so it starts, and says how to repair (elevated reconfigure).
+  it('accepts a service SID with FullControl but warns how to reduce it (F9)', () => {
+    const legacy = {
+      ...prepared,
+      aces: [
+        { sid: 'S-1-5-18', type: 'Allow', rights: 0x1f01ff },
+        { sid: 'S-1-5-32-544', type: 'Allow', rights: 0x1f01ff },
+        { sid, type: 'Allow', rights: 0x1f01ff },
+      ],
+    };
+    const warnings = verifyPreparedDataDir(DIR, {
+      exists: () => true,
+      readAclReport: () => legacy,
+    });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/syncvault service reconfigure/);
+  });
+
+  it('has nothing to warn about with the Modify grant', () => {
+    const current = {
+      ...prepared,
+      aces: [
+        { sid: 'S-1-5-18', type: 'Allow', rights: 0x1f01ff },
+        { sid: 'S-1-5-32-544', type: 'Allow', rights: 0x1f01ff },
+        { sid, type: 'Allow', rights: 0x1301bf },
+      ],
+    };
+    expect(
+      verifyPreparedDataDir(DIR, { exists: () => true, readAclReport: () => current }),
+    ).toEqual([]);
+  });
+});
+
+// F11 (review 2026-10-04): the hardening refusal told the operator to "run
+// the service as LocalSystem (the default after syncvault service install)" —
+// a fresh install runs as the virtual account.
+describe('DataDirHardeningError message', () => {
+  it('does not claim LocalSystem is the default after install', () => {
+    const msg = new DataDirHardeningError('C:\\ProgramData\\SyncVault', 'icacls', 'denied').message;
+    expect(msg).not.toMatch(/default after/i);
+    expect(msg).toMatch(/syncvault service reconfigure/);
   });
 });

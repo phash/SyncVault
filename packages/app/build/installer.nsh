@@ -34,12 +34,23 @@
 ;   SyncVault.exe child it runs as SYSTEM both qualify, and winsw / the SCM
 ;   restart whatever the check kills — so the check never sees an empty
 ;   install dir and aborts with "SyncVault kann nicht geschlossen werden".
-;   We stop the service through the SCM first, then run the stock check.
+;   We stop the service through the SCM first, then run OUR OWN version of
+;   that check (same FIND/KILL macros), whose every way out restarts it.
 ; - An update runs the OLD uninstaller, which deletes $INSTDIR including the
 ;   daemon folder. The service registration survives and would point at a
 ;   deleted wrapper. We copy the folder to an admin-only sibling of $INSTDIR
 ;   before, put it back in customInstall, and start the service again if it
 ;   was running.
+; - Every way out after the stop restarts the service: Cancel/give-up in the
+;   check (svRestoreAndQuit), a failing OLD uninstaller (customUnInstallCheck —
+;   electron-builder's handleUninstallResult Quits without .onInstFailed), and
+;   any other install failure (.onInstFailed).
+;   LIMITATION: cancelling while electron-builder extracts the app package
+;   (its 7za / nsis7z extract step) ends in a bare `Quit` inside
+;   electron-builder's own templates with no hook for us; the daemon folder
+;   then stays in ${SYNCVAULT_DAEMON_STASH} and the service stays stopped
+;   until the installer is run again (which restores both) or an
+;   administrator runs "syncvault service start".
 ; - The SCM knows the service as "syncvault.exe", not "SyncVault" (see
 ;   scmServiceName in packages/service/src/cli/cli.ts). `sc` only accepts the
 ;   key; exit codes are used, never output, which is localized.
@@ -69,13 +80,27 @@ Var pid
 ; the service again if this run stopped it. Used on success AND on every
 ; abort path — a cancelled or failed update must never leave the backup
 ; service stopped (service-mode review 2026-10-03).
+; F4: decided on the two files winsw needs, by name — `daemon\*.*` is also
+; true for an empty or half-deleted folder. The stash is deleted only once both
+; are verified in place; otherwise it is KEPT and the user is told where.
 !macro svRestoreDaemonAndService
-  ${If} ${FileExists} "${SYNCVAULT_DAEMON_STASH}\*.*"
-    ${IfNot} ${FileExists} "$INSTDIR\resources\daemon\*.*"
+  ${If} ${FileExists} "${SYNCVAULT_DAEMON_STASH}\syncvault.exe"
+  ${AndIf} ${FileExists} "${SYNCVAULT_DAEMON_STASH}\syncvault.xml"
+    ${IfNot} ${FileExists} "$INSTDIR\resources\daemon\syncvault.exe"
+    ${OrIfNot} ${FileExists} "$INSTDIR\resources\daemon\syncvault.xml"
       CreateDirectory "$INSTDIR\resources\daemon"
+      ClearErrors
       CopyFiles /SILENT "${SYNCVAULT_DAEMON_STASH}\*.*" "$INSTDIR\resources\daemon"
+      ${If} ${Errors}
+        DetailPrint "Could not copy every service file back from ${SYNCVAULT_DAEMON_STASH}"
+      ${EndIf}
     ${EndIf}
-    RMDir /r "${SYNCVAULT_DAEMON_STASH}"
+    ${If} ${FileExists} "$INSTDIR\resources\daemon\syncvault.exe"
+    ${AndIf} ${FileExists} "$INSTDIR\resources\daemon\syncvault.xml"
+      RMDir /r "${SYNCVAULT_DAEMON_STASH}"
+    ${Else}
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Die Dateien des SyncVault-Dienstes konnten nicht wiederhergestellt werden. Sie liegen in ${SYNCVAULT_DAEMON_STASH}; bitte das Setup erneut ausführen.$\r$\n$\r$\nThe SyncVault service files could not be restored. They are kept in ${SYNCVAULT_DAEMON_STASH}; please run the setup again." /SD IDOK
+    ${EndIf}
   ${EndIf}
   ${If} $SvServiceWasRunning == "1"
     DetailPrint "Starting the SyncVault service"
@@ -160,12 +185,47 @@ Var pid
   !ifndef BUILD_UNINSTALLER
     ; Only now, with every process gone: keep the winsw wrapper + its XML
     ; alive across the old uninstaller.
+    ; F4: a stash that could not be written completely would be all that is
+    ; left once the old uninstaller wipes $INSTDIR — abort instead, with the
+    ; service started again.
     ${If} ${FileExists} "$INSTDIR\resources\daemon\*.*"
       RMDir /r "${SYNCVAULT_DAEMON_STASH}"
       CreateDirectory "${SYNCVAULT_DAEMON_STASH}"
+      ClearErrors
       CopyFiles /SILENT "$INSTDIR\resources\daemon\*.*" "${SYNCVAULT_DAEMON_STASH}"
+      ${If} ${Errors}
+        RMDir /r "${SYNCVAULT_DAEMON_STASH}"
+        MessageBox MB_OK|MB_ICONSTOP "Die Dateien des SyncVault-Dienstes konnten nicht gesichert werden; das Update wird abgebrochen.$\r$\n$\r$\nThe SyncVault service files could not be saved; the update is cancelled." /SD IDOK
+        !insertmacro svRestoreAndQuit
+      ${EndIf}
     ${EndIf}
   !endif
+!macroend
+
+; F3: electron-builder's handleUninstallResult QUITS when the old uninstaller
+; returns non-zero — .onInstFailed is never reached, so the service stayed
+; stopped and its daemon folder possibly half-deleted. Defining these macros
+; replaces that check (installUtil.nsh `!ifmacrodef customUnInstallCheck`,
+; the old uninstaller's exit code in $R0); electron-builder's own behaviour is
+; kept, plus the restore.
+!macro svUninstallCheck
+  ${If} ${Errors}
+    DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`
+  ${ElseIf} $R0 != 0
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0" /SD IDOK
+    DetailPrint `Uninstall was not successful. Uninstaller error code: $R0.`
+    !insertmacro svRestoreDaemonAndService
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+!macroend
+
+!macro customUnInstallCheck
+  !insertmacro svUninstallCheck
+!macroend
+
+!macro customUnInstallCheckCurrentUser
+  !insertmacro svUninstallCheck
 !macroend
 
 !ifndef BUILD_UNINSTALLER
@@ -213,25 +273,48 @@ FunctionEnd
   FindClose $R6
 !macroend
 
-; Create a fresh folder for a copy of the service database: an unpredictable
-; name (a standard user cannot pre-create or junction it), never an existing
-; directory, locked to SYSTEM + Administrators BEFORE anything is copied in.
+; Create a fresh folder for a copy of the service database (F7): a random
+; name, created WITH its protected ACL in one call ([IO.Directory]::
+; CreateDirectory(path, security)) — never with ProgramData's inherited
+; `Users:(CI)(AD)`, not even for a moment — and refused unless it is not a
+; reparse point and SYSTEM/Administrators own it, with no other ACE. A folder a
+; standard user pre-created or junctioned fails the owner check. The base
+; path travels in an environment variable, never spliced into the script.
 ; Sets ${OUT} to the folder, or "" when that could not be done.
+;
+; SV_LOCKED_DIR_PS source:
+;  $ErrorActionPreference = 'Stop'
+;  $name = 'SyncVault-Uninstall-Backup-' + (Get-Date -Format 'yyyy-MM-dd_HH-mm') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+;  $dir = Join-Path -Path $env:SV_BACKUP_BASE -ChildPath $name
+;  if (Test-Path -LiteralPath $dir) { exit 3 }
+;  $acl = New-Object System.Security.AccessControl.DirectorySecurity
+;  $acl.SetAccessRuleProtection($true, $false)
+;  $acl.SetOwner([System.Security.Principal.SecurityIdentifier]'S-1-5-32-544')
+;  foreach ($sid in 'S-1-5-18', 'S-1-5-32-544') { $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule([System.Security.Principal.SecurityIdentifier]$sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))) }
+;  [void][System.IO.Directory]::CreateDirectory($dir, $acl)
+;  $item = Get-Item -LiteralPath $dir -Force
+;  if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { exit 4 }
+;  $a = Get-Acl -LiteralPath $dir
+;  $owner = $a.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+;  if ($owner -ne 'S-1-5-32-544' -and $owner -ne 'S-1-5-18') { exit 5 }
+;  if (-not $a.AreAccessRulesProtected) { exit 6 }
+;  foreach ($r in $a.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) { if ($r.IdentityReference.Value -ne 'S-1-5-18' -and $r.IdentityReference.Value -ne 'S-1-5-32-544') { exit 7 } }
+;  [Console]::Out.Write($dir)
+!define SV_LOCKED_DIR_PS "JABFAHIAcgBvAHIAQQBjAHQAaQBvAG4AUAByAGUAZgBlAHIAZQBuAGMAZQAgAD0AIAAnAFMAdABvAHAAJwAKACQAbgBhAG0AZQAgAD0AIAAnAFMAeQBuAGMAVgBhAHUAbAB0AC0AVQBuAGkAbgBzAHQAYQBsAGwALQBCAGEAYwBrAHUAcAAtACcAIAArACAAKABHAGUAdAAtAEQAYQB0AGUAIAAtAEYAbwByAG0AYQB0ACAAJwB5AHkAeQB5AC0ATQBNAC0AZABkAF8ASABIAC0AbQBtACcAKQAgACsAIAAnAC0AJwAgACsAIABbAGcAdQBpAGQAXQA6ADoATgBlAHcARwB1AGkAZAAoACkALgBUAG8AUwB0AHIAaQBuAGcAKAAnAE4AJwApAC4AUwB1AGIAcwB0AHIAaQBuAGcAKAAwACwAIAAxADIAKQAKACQAZABpAHIAIAA9ACAASgBvAGkAbgAtAFAAYQB0AGgAIAAtAFAAYQB0AGgAIAAkAGUAbgB2ADoAUwBWAF8AQgBBAEMASwBVAFAAXwBCAEEAUwBFACAALQBDAGgAaQBsAGQAUABhAHQAaAAgACQAbgBhAG0AZQAKAGkAZgAgACgAVABlAHMAdAAtAFAAYQB0AGgAIAAtAEwAaQB0AGUAcgBhAGwAUABhAHQAaAAgACQAZABpAHIAKQAgAHsAIABlAHgAaQB0ACAAMwAgAH0ACgAkAGEAYwBsACAAPQAgAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABTAHkAcwB0AGUAbQAuAFMAZQBjAHUAcgBpAHQAeQAuAEEAYwBjAGUAcwBzAEMAbwBuAHQAcgBvAGwALgBEAGkAcgBlAGMAdABvAHIAeQBTAGUAYwB1AHIAaQB0AHkACgAkAGEAYwBsAC4AUwBlAHQAQQBjAGMAZQBzAHMAUgB1AGwAZQBQAHIAbwB0AGUAYwB0AGkAbwBuACgAJAB0AHIAdQBlACwAIAAkAGYAYQBsAHMAZQApAAoAJABhAGMAbAAuAFMAZQB0AE8AdwBuAGUAcgAoAFsAUwB5AHMAdABlAG0ALgBTAGUAYwB1AHIAaQB0AHkALgBQAHIAaQBuAGMAaQBwAGEAbAAuAFMAZQBjAHUAcgBpAHQAeQBJAGQAZQBuAHQAaQBmAGkAZQByAF0AJwBTAC0AMQAtADUALQAzADIALQA1ADQANAAnACkACgBmAG8AcgBlAGEAYwBoACAAKAAkAHMAaQBkACAAaQBuACAAJwBTAC0AMQAtADUALQAxADgAJwAsACAAJwBTAC0AMQAtADUALQAzADIALQA1ADQANAAnACkAIAB7ACAAJABhAGMAbAAuAEEAZABkAEEAYwBjAGUAcwBzAFIAdQBsAGUAKAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABTAHkAcwB0AGUAbQAuAFMAZQBjAHUAcgBpAHQAeQAuAEEAYwBjAGUAcwBzAEMAbwBuAHQAcgBvAGwALgBGAGkAbABlAFMAeQBzAHQAZQBtAEEAYwBjAGUAcwBzAFIAdQBsAGUAKABbAFMAeQBzAHQAZQBtAC4AUwBlAGMAdQByAGkAdAB5AC4AUAByAGkAbgBjAGkAcABhAGwALgBTAGUAYwB1AHIAaQB0AHkASQBkAGUAbgB0AGkAZgBpAGUAcgBdACQAcwBpAGQALAAgACcARgB1AGwAbABDAG8AbgB0AHIAbwBsACcALAAgACcAQwBvAG4AdABhAGkAbgBlAHIASQBuAGgAZQByAGkAdAAsAE8AYgBqAGUAYwB0AEkAbgBoAGUAcgBpAHQAJwAsACAAJwBOAG8AbgBlACcALAAgACcAQQBsAGwAbwB3ACcAKQApACkAIAB9AAoAWwB2AG8AaQBkAF0AWwBTAHkAcwB0AGUAbQAuAEkATwAuAEQAaQByAGUAYwB0AG8AcgB5AF0AOgA6AEMAcgBlAGEAdABlAEQAaQByAGUAYwB0AG8AcgB5ACgAJABkAGkAcgAsACAAJABhAGMAbAApAAoAJABpAHQAZQBtACAAPQAgAEcAZQB0AC0ASQB0AGUAbQAgAC0ATABpAHQAZQByAGEAbABQAGEAdABoACAAJABkAGkAcgAgAC0ARgBvAHIAYwBlAAoAaQBmACAAKAAoACQAaQB0AGUAbQAuAEEAdAB0AHIAaQBiAHUAdABlAHMAIAAtAGIAYQBuAGQAIABbAFMAeQBzAHQAZQBtAC4ASQBPAC4ARgBpAGwAZQBBAHQAdAByAGkAYgB1AHQAZQBzAF0AOgA6AFIAZQBwAGEAcgBzAGUAUABvAGkAbgB0ACkAIAAtAG4AZQAgADAAKQAgAHsAIABlAHgAaQB0ACAANAAgAH0ACgAkAGEAIAA9ACAARwBlAHQALQBBAGMAbAAgAC0ATABpAHQAZQByAGEAbABQAGEAdABoACAAJABkAGkAcgAKACQAbwB3AG4AZQByACAAPQAgACQAYQAuAEcAZQB0AE8AdwBuAGUAcgAoAFsAUwB5AHMAdABlAG0ALgBTAGUAYwB1AHIAaQB0AHkALgBQAHIAaQBuAGMAaQBwAGEAbAAuAFMAZQBjAHUAcgBpAHQAeQBJAGQAZQBuAHQAaQBmAGkAZQByAF0AKQAuAFYAYQBsAHUAZQAKAGkAZgAgACgAJABvAHcAbgBlAHIAIAAtAG4AZQAgACcAUwAtADEALQA1AC0AMwAyAC0ANQA0ADQAJwAgAC0AYQBuAGQAIAAkAG8AdwBuAGUAcgAgAC0AbgBlACAAJwBTAC0AMQAtADUALQAxADgAJwApACAAewAgAGUAeABpAHQAIAA1ACAAfQAKAGkAZgAgACgALQBuAG8AdAAgACQAYQAuAEEAcgBlAEEAYwBjAGUAcwBzAFIAdQBsAGUAcwBQAHIAbwB0AGUAYwB0AGUAZAApACAAewAgAGUAeABpAHQAIAA2ACAAfQAKAGYAbwByAGUAYQBjAGgAIAAoACQAcgAgAGkAbgAgACQAYQAuAEcAZQB0AEEAYwBjAGUAcwBzAFIAdQBsAGUAcwAoACQAdAByAHUAZQAsACAAJAB0AHIAdQBlACwAIABbAFMAeQBzAHQAZQBtAC4AUwBlAGMAdQByAGkAdAB5AC4AUAByAGkAbgBjAGkAcABhAGwALgBTAGUAYwB1AHIAaQB0AHkASQBkAGUAbgB0AGkAZgBpAGUAcgBdACkAKQAgAHsAIABpAGYAIAAoACQAcgAuAEkAZABlAG4AdABpAHQAeQBSAGUAZgBlAHIAZQBuAGMAZQAuAFYAYQBsAHUAZQAgAC0AbgBlACAAJwBTAC0AMQAtADUALQAxADgAJwAgAC0AYQBuAGQAIAAkAHIALgBJAGQAZQBuAHQAaQB0AHkAUgBlAGYAZQByAGUAbgBjAGUALgBWAGEAbAB1AGUAIAAtAG4AZQAgACcAUwAtADEALQA1AC0AMwAyAC0ANQA0ADQAJwApACAAewAgAGUAeABpAHQAIAA3ACAAfQAgAH0ACgBbAEMAbwBuAHMAbwBsAGUAXQA6ADoATwB1AHQALgBXAHIAaQB0AGUAKAAkAGQAaQByACkA"
+
 !macro svCreateLockedBackupDir PROGRAMDATA OUT
-  System::Call 'kernel32::GetTickCount()i.r9'
-  ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
-  StrCpy ${OUT} "${PROGRAMDATA}\SyncVault-Uninstall-Backup-$3-$2-$1_$5-$6-$9"
-  ${If} ${FileExists} "${OUT}\*.*"
-  ${OrIf} ${FileExists} "${OUT}"
-    StrCpy ${OUT} ""
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_BACKUP_BASE", t "${PROGRAMDATA}")i.r0'
+  nsExec::ExecToStack `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -EncodedCommand ${SV_LOCKED_DIR_PS}`
+  Pop $0
+  Pop $1
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_BACKUP_BASE", p 0)i'
+  ${If} $0 == 0
+  ${AndIf} $1 != ""
+  ${AndIf} ${FileExists} "$1\*.*"
+    StrCpy ${OUT} $1
   ${Else}
-    CreateDirectory "${OUT}"
-    nsExec::Exec `"$SYSDIR\icacls.exe" "${OUT}" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /L /Q`
-    Pop $0
-    ${If} $0 != 0
-      RMDir "${OUT}"
-      StrCpy ${OUT} ""
-    ${EndIf}
+    DetailPrint "Could not create a protected backup folder (code $0)"
+    StrCpy ${OUT} ""
   ${EndIf}
 !macroend
 

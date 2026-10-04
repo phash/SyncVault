@@ -5,6 +5,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { createServer, isLoopbackHost } from './server.js';
+import type { TokenIdentity } from './auth.js';
 
 let server: FastifyInstance | null = null;
 
@@ -32,7 +33,9 @@ describe('CORS origin allowlist', () => {
     // Either the header is absent entirely OR it's set to the wildcard / another value
   });
 
-  it('allows CORS preflight from http://localhost:7432', async () => {
+  // H-1: localhost resolves to ::1 first on Windows, where another process
+  // may listen; only the bind address is a trusted origin.
+  it('does not allow CORS preflight from http://localhost:7432', async () => {
     server = await createServer({ dbPath: ':memory:', enableAuth: false, logger: false });
     const response = await server.inject({
       method: 'OPTIONS',
@@ -43,7 +46,7 @@ describe('CORS origin allowlist', () => {
         'access-control-request-headers': 'content-type',
       },
     });
-    expect(response.headers['access-control-allow-origin']).toBe('http://localhost:7432');
+    expect(response.headers['access-control-allow-origin']).toBeUndefined();
   });
 
   it('allows CORS preflight from http://127.0.0.1:7432', async () => {
@@ -257,12 +260,50 @@ describe('rate-limit keying (SEC-20)', () => {
   it('keys the token holder separately and everything else by IP', async () => {
     const { rateLimitKey } = await import('./server.js');
     const token = 'a'.repeat(64);
-    const authKey = rateLimitKey(`Bearer ${token}`, '127.0.0.1', token);
+    const clientToken = 'c'.repeat(64);
+    const identify = (t: string): TokenIdentity | null =>
+      t === token
+        ? { kind: 'master' }
+        : t === clientToken
+          ? { kind: 'client', clientId: 'id-1' }
+          : null;
+    const authKey = rateLimitKey(`Bearer ${token}`, '127.0.0.1', identify);
     expect(authKey).not.toBe('127.0.0.1');
     expect(authKey).not.toContain(token);
-    expect(rateLimitKey(undefined, '127.0.0.1', token)).toBe('127.0.0.1');
-    expect(rateLimitKey(`Bearer ${'b'.repeat(64)}`, '127.0.0.1', token)).toBe('127.0.0.1');
-    expect(rateLimitKey('Bearer x', '127.0.0.1', undefined)).toBe('127.0.0.1');
+    expect(rateLimitKey(undefined, '127.0.0.1', identify)).toBe('127.0.0.1');
+    expect(rateLimitKey(`Bearer ${'b'.repeat(64)}`, '127.0.0.1', identify)).toBe('127.0.0.1');
+    expect(rateLimitKey('Bearer x', '127.0.0.1', () => null)).toBe('127.0.0.1');
+    // M-1: a paired client gets a bucket of its own, distinct from master's.
+    const clientKey = rateLimitKey(`Bearer ${clientToken}`, '127.0.0.1', identify);
+    expect(clientKey).not.toBe('127.0.0.1');
+    expect(clientKey).not.toBe(authKey);
+    expect(clientKey).not.toContain(clientToken);
+  });
+
+  // M-1 (review 2026-10-04): only the master token was recognised, so a
+  // paired user's app — the normal client in service mode — shared the IP
+  // bucket with every local process and could be 429'd by any of them.
+  it('an unauthenticated flood does not starve a paired client (M-1)', async () => {
+    const { createAuthTestServer } = await import('./test-helpers.js');
+    server = await createAuthTestServer();
+    const minted = await server.inject({
+      method: 'POST',
+      url: '/api/auth/clients',
+      headers: { authorization: `Bearer ${server.authToken}` },
+      payload: { name: 'paired' },
+    });
+    const { token: clientToken } = minted.json<{ data: { token: string } }>().data;
+    let last = 0;
+    for (let i = 0; i < 101; i++) {
+      last = (await server.inject({ method: 'GET', url: '/health' })).statusCode;
+    }
+    expect(last).toBe(429);
+    const ok = await server.inject({
+      method: 'GET',
+      url: '/api/jobs',
+      headers: { authorization: `Bearer ${clientToken}` },
+    });
+    expect(ok.statusCode).toBe(200);
   });
 
   it('an unauthenticated flood does not starve the authenticated client', async () => {

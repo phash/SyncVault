@@ -5,8 +5,11 @@
 import { describe, it, expect } from 'vitest';
 import {
   classifyFolders,
+  classifyServiceAccount,
   collectConfiguredFolders,
+  ensureWinswLogDir,
   planAccountSwitch,
+  planDemandStart,
   planReconfigure,
   pointWinswLogs,
   vetFolderForGrant,
@@ -53,7 +56,10 @@ describe('planReconfigure', () => {
     const lock = plan[0]!;
     expect(lock.file).toBe(TOOLS.powershell);
     const script = lock.args.at(-1) ?? '';
-    expect(script).toContain(`foreach ($sid in 'S-1-5-18', 'S-1-5-32-544', '${sid}')`);
+    expect(script).toContain(`foreach ($sid in 'S-1-5-18', 'S-1-5-32-544') {`);
+    // F9: the service SID gets Modify — never WRITE_DAC / WRITE_OWNER. Re-running
+    // reconfigure is also what repairs an install that still grants it FullControl.
+    expect(script).toMatch(new RegExp(`foreach \\(\\$sid in '${sid}'\\) \\{[^}]*'Modify'`));
     expect(script).not.toContain('S-1-5-32-545');
   });
 
@@ -411,7 +417,7 @@ describe('classifyFolders', () => {
             return {
               owner: 'S-1-5-32-544',
               protected: false,
-              aces: [{ sid, type: 'Allow', rights: 0x301bf }],
+              aces: [{ sid, type: 'Allow', rights: 0x1301bf, inheritance: 3 }],
             };
           }
           const owner = p.toLowerCase().startsWith('c:\\users')
@@ -429,5 +435,93 @@ describe('classifyFolders', () => {
       network: ['\\\\nas\\share'],
       missing: [],
     });
+  });
+
+  // F10 (review 2026-10-04): a read-only ACE is not a grant.
+  it('does not count a read-only or non-inheritable ACE as granted', () => {
+    const securityOf = (p: string): AclReport => ({
+      owner: 'S-1-5-32-544',
+      protected: false,
+      aces:
+        p === 'D:\\ReadOnly'
+          ? [{ sid, type: 'Allow', rights: 0x1200a9, inheritance: 3 }]
+          : p === 'D:\\ThisFolderOnly'
+            ? [{ sid, type: 'Allow', rights: 0x1301bf, inheritance: 0 }]
+            : [],
+    });
+    const result = classifyFolders(
+      ['D:\\ReadOnly', 'D:\\ThisFolderOnly'],
+      { ...base, securityOf },
+      sid,
+    );
+    expect(result.granted).toEqual([]);
+    expect(result.grantable).toEqual(['D:\\ReadOnly', 'D:\\ThisFolderOnly']);
+  });
+});
+
+// F2 (review 2026-10-04): every registration names <data>\logs\winsw as
+// winsw's <logpath>, but only the account switch created it — a service
+// installed on the not-ready path (LocalSystem) could not start at all
+// (DirectoryNotFoundException, VM-proven). The folder is created on its own,
+// with the same one-level-at-a-time checks.
+describe('ensureWinswLogDir', () => {
+  const logDir = 'C:\\ProgramData\\SyncVault\\logs\\winsw';
+  const logsDir = 'C:\\ProgramData\\SyncVault\\logs';
+  function fakeFs(over: Partial<Parameters<typeof ensureWinswLogDir>[0]['fs']> = {}) {
+    const dirs = new Set<string>();
+    const created: string[] = [];
+    const fs = {
+      exists: (p: string) => dirs.has(p),
+      isLink: () => false,
+      mkdir: (p: string) => {
+        created.push(p);
+        dirs.add(p);
+      },
+      securityOf: (): AclReport | null => ({ owner: 'S-1-5-18', protected: true, aces: [] }),
+      ...over,
+    };
+    return { fs, created };
+  }
+
+  it('creates logs, then logs\\winsw, one level at a time', () => {
+    const { fs, created } = fakeFs();
+    ensureWinswLogDir({ logDir, fs });
+    expect(created).toEqual([logsDir, logDir]);
+  });
+
+  it('is a no-op for levels that already exist and are ours', () => {
+    const { fs, created } = fakeFs({ exists: () => true });
+    ensureWinswLogDir({ logDir, fs });
+    expect(created).toEqual([]);
+  });
+
+  it('refuses a junction or a foreign owner at any level', () => {
+    const linked = fakeFs({ isLink: (p) => p === logsDir, exists: (p) => p === logsDir });
+    expect(() => ensureWinswLogDir({ logDir, fs: linked.fs })).toThrow(/link/);
+    expect(linked.created).toEqual([]);
+    const foreign = fakeFs({
+      securityOf: () => ({ owner: 'S-1-5-21-1-2-3-1001', protected: true, aces: [] }),
+    });
+    expect(() => ensureWinswLogDir({ logDir, fs: foreign.fs })).toThrow(/owned/);
+  });
+});
+
+// F5/F6 (review 2026-10-04): the rollback always went to LocalSystem — also
+// for a service that ran as the virtual account before. It now goes back to
+// what the service ran as, read from Win32_Service.StartName.
+describe('classifyServiceAccount', () => {
+  it('maps Win32_Service.StartName to the account kind', () => {
+    expect(classifyServiceAccount('LocalSystem\r\n')).toBe('localsystem');
+    expect(classifyServiceAccount('NT AUTHORITY\\SYSTEM')).toBe('localsystem');
+    expect(classifyServiceAccount('NT SERVICE\\syncvault.exe')).toBe('virtual');
+    expect(classifyServiceAccount('nt service\\SYNCVAULT.EXE')).toBe('virtual');
+    expect(classifyServiceAccount('')).toBe('not-installed');
+    expect(classifyServiceAccount('.\\backupuser')).toBe('other');
+  });
+});
+
+describe('planDemandStart', () => {
+  it('sets the service to manual start, through the SCM key', () => {
+    expect(planDemandStart(TOOLS.sc).args).toEqual(['config', 'syncvault.exe', 'start=', 'demand']);
   });
 });

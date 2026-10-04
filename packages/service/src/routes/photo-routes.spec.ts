@@ -319,6 +319,39 @@ describe('photo-routes', () => {
       await rm(root, { recursive: true, force: true });
     });
 
+    // L-3 (review 2026-10-04): the post-mkdir re-validation computed the
+    // destination as it resolves NOW and then threw the answer away — the copy
+    // still went to the pre-flight path. Like run-routes' undo restore, the
+    // copy must target the re-validated canonical path.
+    it('copies to the destination as re-validated AFTER mkdir (L-3)', async () => {
+      const { mkdtemp, writeFile, readFile, rm, access } = await import('node:fs/promises');
+      const { tmpdir } = await import('node:os');
+      const { join } = await import('node:path');
+      const root = await mkdtemp(join(tmpdir(), 'sv-photo-reval-'));
+      const src = join(root, 'src.jpg');
+      const dest = join(root, 'dest.jpg');
+      const canonicalNow = join(root, 'canonical-now.jpg');
+      await writeFile(src, 'bytes');
+      let calls = 0;
+      mockResolveSafePath.mockImplementation((p: string) => {
+        calls++;
+        // 1: from, 2: to (pre-flight), 3: to after mkdir → resolves elsewhere now.
+        return calls === 3 ? canonicalNow : p;
+      });
+
+      const app = await buildApp();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/photo-sync/execute',
+        payload: { moves: [{ from: src, to: dest }] },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect((await readFile(canonicalNow)).toString()).toBe('bytes');
+      await expect(access(dest)).rejects.toThrow();
+      await rm(root, { recursive: true, force: true });
+    });
+
     it('skips the move when destination exists and overwrite is false (default)', async () => {
       const { mkdtemp, writeFile, mkdir, readFile, rm } = await import('node:fs/promises');
       const { tmpdir } = await import('node:os');

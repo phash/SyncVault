@@ -15,6 +15,7 @@
 
 import path from 'node:path';
 import {
+  grantsModify,
   grantsReplace,
   grantServiceAccessArgs,
   protectedDirectoryAclScript,
@@ -113,6 +114,37 @@ export function planAccountSwitch(sc: string, toVirtual: boolean): PlannedComman
       };
 }
 
+/**
+ * What the service runs as, from `Win32_Service.StartName` (empty output: the
+ * filter matched no service). Read BEFORE any change, so a rollback can go
+ * back to it instead of always to LocalSystem (F5/F6).
+ */
+export type ServiceAccountKind = 'localsystem' | 'virtual' | 'other' | 'not-installed' | 'unknown';
+
+export function classifyServiceAccount(startName: string): ServiceAccountKind {
+  const name = startName.trim().toLowerCase();
+  if (name === '') return 'not-installed';
+  if (name === 'localsystem' || name === 'nt authority\\system' || name === '.\\localsystem') {
+    return 'localsystem';
+  }
+  if (name === SERVICE_ACCOUNT.toLowerCase()) return 'virtual';
+  return 'other';
+}
+
+/**
+ * `sc config <key> start= demand` — after a failed switch on a FRESH install,
+ * so the LocalSystem registration left behind does not start by itself at
+ * the next boot (owner decision: a fresh install never runs as LocalSystem
+ * because something failed).
+ */
+export function planDemandStart(sc: string): PlannedCommand {
+  return {
+    label: 'service start type → manual',
+    file: sc,
+    args: ['config', SERVICE_KEY, 'start=', 'demand'],
+  };
+}
+
 /** Where each configured folder stands before the switch. */
 export interface FolderReadiness {
   /** Already reachable for the service account (it holds an ACE). */
@@ -145,11 +177,10 @@ export function classifyFolders(
   };
   for (const folder of uniqueFolders(folders.filter(isAbsoluteWindowsPath))) {
     const security = deps.securityOf(folder);
-    if (
-      security?.aces.some(
-        (ace) => ace.sid === sid && ace.type === 'Allow' && ace.inheritOnly !== true,
-      )
-    ) {
+    // F10: only a grant that really lets the account write — Modify (or
+    // more), inherited by files and subfolders — counts; a read-only ACE
+    // would let the switch break every backup INTO the folder.
+    if (security?.aces.some((ace) => ace.sid === sid && grantsModify(ace))) {
       out.granted.push(folder);
       continue;
     }
@@ -331,7 +362,16 @@ export function vetFolderForGrant(folder: string, deps: GrantVetDeps): GrantRefu
  * review 2026-10-03).
  */
 export function winswLogDir(dataDir: string): string {
-  return path.win32.join(dataDir, 'logs', 'winsw');
+  return pathFlavor(dataDir).join(dataDir, 'logs', 'winsw');
+}
+
+/**
+ * `path.win32` for a Windows path (always, in production); the host's own
+ * `path` for a POSIX one — only the Linux specs hand these helpers POSIX temp
+ * dirs, and `path.win32` would turn `/tmp/x` into a relative `\tmp\x`.
+ */
+function pathFlavor(p: string): typeof path.win32 {
+  return p.startsWith('/') ? path.posix : path.win32;
 }
 
 /** `xml` with its `<logpath>` set to `dir` (replaced, or added before `</service>`). */
@@ -344,17 +384,43 @@ export function withWinswLogpath(xml: string, dir: string): string {
   return xml.replace(/<\/service>\s*$/, `  ${element}\n</service>\n`);
 }
 
-export interface WinswLogFs {
+/** What `ensureWinswLogDir` needs from the filesystem. */
+export interface WinswLogDirFs {
   exists: (p: string) => boolean;
   isLink: (p: string) => boolean;
   /** One level, NOT recursive: a recursive mkdir follows a planted junction. */
   mkdir: (p: string) => void;
-  read: (p: string) => string;
-  write: (p: string, content: string) => void;
   securityOf: (p: string) => AclReport | null;
 }
 
+export interface WinswLogFs extends WinswLogDirFs {
+  read: (p: string) => string;
+  write: (p: string, content: string) => void;
+}
+
 const SYSTEM_OR_ADMINS: ReadonlySet<string> = new Set(['S-1-5-18', 'S-1-5-32-544']);
+
+/**
+ * Create `<data>\logs\winsw` — winsw does not create its `<logpath>` and
+ * refuses to start without it (F2: a service installed on the not-ready path
+ * died with DirectoryNotFoundException). The data dir itself was vetted by
+ * the caller. Below it, every level is created on its own and checked BEFORE
+ * the next one is created inside it: the service account may write the data
+ * dir, so `logs` could be a junction. Run while nothing runs as that account.
+ */
+export function ensureWinswLogDir(opts: { logDir: string; fs: WinswLogDirFs }): void {
+  const { logDir, fs } = opts;
+  const p = pathFlavor(logDir);
+  const dataDir = p.dirname(p.dirname(logDir));
+  for (const level of [p.join(dataDir, 'logs'), logDir]) {
+    if (!fs.exists(level)) fs.mkdir(level);
+    if (fs.isLink(level)) throw new Error(`${level} is a symbolic link`);
+    const security = fs.securityOf(level);
+    if (security === null || !SYSTEM_OR_ADMINS.has(security.owner)) {
+      throw new Error(`${level} is not owned by SYSTEM or Administrators`);
+    }
+  }
+}
 
 /**
  * Point winsw's `<logpath>` at `logDir`, creating that folder first — winsw
@@ -370,7 +436,7 @@ export function pointWinswLogs(opts: {
   fs: WinswLogFs;
 }): { restore: () => void } | null {
   const { daemonDir, logDir, fs } = opts;
-  const xmlPath = path.win32.join(daemonDir, `${SERVICE_KEY.replace(/\.exe$/, '')}.xml`);
+  const xmlPath = pathFlavor(daemonDir).join(daemonDir, `${SERVICE_KEY.replace(/\.exe$/, '')}.xml`);
   if (!fs.exists(xmlPath)) return null;
   // A link here would make this administrator write elsewhere.
   if (fs.isLink(xmlPath)) throw new Error(`${xmlPath} is a symbolic link`);
@@ -390,18 +456,7 @@ export function pointWinswLogs(opts: {
       );
     }
   }
-  // The data dir itself was vetted by the caller. Below it, every level is
-  // created on its own and checked BEFORE the next one is created inside it:
-  // the service account may write the data dir, so `logs` could be a junction.
-  const dataDir = path.win32.dirname(path.win32.dirname(logDir));
-  for (const level of [path.win32.join(dataDir, 'logs'), logDir]) {
-    if (!fs.exists(level)) fs.mkdir(level);
-    if (fs.isLink(level)) throw new Error(`${level} is a symbolic link`);
-    const security = fs.securityOf(level);
-    if (security === null || !SYSTEM_OR_ADMINS.has(security.owner)) {
-      throw new Error(`${level} is not owned by SYSTEM or Administrators`);
-    }
-  }
+  ensureWinswLogDir({ logDir, fs });
   const original = fs.read(xmlPath);
   const next = withWinswLogpath(original, logDir);
   if (next !== original) fs.write(xmlPath, next);
