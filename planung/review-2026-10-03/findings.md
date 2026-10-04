@@ -244,3 +244,19 @@ delegation, disclosed** (per-user isolation → backlog).
 | SVM-23 | LOW     | 404 wiped stored client; 100 ms retry forever                              | done                                                                                   |
 | SVM-24 | LOW     | Uninstall leftovers                                                        | done (stash, pairing dir); grant ACEs on user folders remain (harmless, documented)    |
 | SVM-25 | LOW     | One untranslatable ACE aborted the ACL report                              | done                                                                                   |
+
+## Third round — signed 0.10.1 build in the Windows 11 VM (2026-10-04)
+
+`.win-test/upgrade-test.bat`: 0.10.0 with a running service, silent update to
+the signed 0.10.1 build, opt-in hardening, real sync, uninstall.
+
+| ID   | Sev  | Finding                                                                                                                   | Status                                                                                   |
+| ---- | ---- | ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| VM-1 | HIGH | winsw does not create its `<logpath>`; after the switch the service refused to start (`DirectoryNotFoundException`)       | done — folder created and vetted first (`pointWinswLogs`)                                |
+| VM-2 | HIGH | Rollback restored only the account, not the XML: a failed "Dienst härten" left the service stopped, even as LocalSystem   | done — `restore()` puts the original XML back before the LocalSystem rollback            |
+| VM-3 | MED  | Log folder created with a recursive mkdir by the elevated CLI followed a junction at `logs` (security review of VM-1 fix) | done — one level at a time, link + owner check per level, before the account switch      |
+| VM-4 | MED  | `service status` always said "not answering": it read `/health` through a `{ data }` envelope it does not have            | done                                                                                     |
+| VM-5 | MED  | `sc config obj= "NT SERVICE\…" password= ""` refused on Windows 11                                                        | done — documented form without a password first; tool output now part of the error       |
+| VM-6 | LOW  | Emptied `SyncVault-Backup-*` folder left on the Desktop after moving the 0.10.0 uninstaller's service DB copy             | done                                                                                     |
+| VM-7 | INFO | In service mode the default allowlist resolves against the service profile: every job folder must be granted first        | by design — the app's folder notice grants it; the harness does the same through the API |
+| VM-8 | INFO | Admin-created folders below `C:\` inherit `Authenticated Users: Modify`, so reconfigure correctly refuses to grant them   | by design (`vetFolderForGrant`) — the owner grants from the app                          |
