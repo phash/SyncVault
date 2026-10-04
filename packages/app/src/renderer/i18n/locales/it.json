@@ -1102,7 +1102,7 @@
   },
   "servicePairing": {
     "title": "SyncVault è in esecuzione come servizio Windows",
-    "explain": "Per controllare il servizio da qui, un amministratore deve autorizzare questo computer una sola volta. Dopo l'app si connette automaticamente.",
+    "explain": "Per controllare il servizio da qui, un amministratore deve autorizzare questo computer una sola volta. Dopo l'app si connette automaticamente. Gli utenti associati possono controllare tutti i job e le autorizzazioni del servizio, non solo i propri. Un amministratore vede chi è connesso con 'syncvault service clients'.",
     "action": "Connetti al servizio",
     "cancelled": "L'autorizzazione è stata annullata. Senza la conferma di un amministratore l'app non può controllare il servizio.",
     "failed": "Connessione al servizio non riuscita. Verifica che il servizio sia in esecuzione e riprova.",
@@ -1113,5 +1113,24 @@
     "grantCancelled": "L'autorizzazione è stata annullata. I backup di queste cartelle continueranno a non riuscire.",
     "grantUnsupportedName": "Almeno un nome di cartella contiene caratteri (%, virgolette, $ o `) che non possono essere autorizzati automaticamente. Chiedi a un amministratore di eseguire 'syncvault service grant'.",
     "serviceDown": "Il servizio SyncVault è installato ma non risponde. Avvialo da Servizi (services.msc) o come amministratore con 'syncvault service start'. Fino ad allora nessun backup pianificato viene eseguito."
+  },
+  "serviceHardening": {
+    "title": "Proteggi il servizio (consigliato)",
+    "explain": "Il servizio SyncVault usa ancora l'account di sistema (LocalSystem). Con un account di servizio limitato può usare solo le cartelle che hai autorizzato. Il passaggio avviene solo quando tutte le cartelle dei tuoi backup sono raggiungibili.",
+    "state": {
+      "granted": "autorizzata",
+      "needsGrant": "serve l'autorizzazione",
+      "missing": "non esiste",
+      "network": "unità di rete – dopo il passaggio accesso come account del computer"
+    },
+    "grant": "Autorizza le selezionate ({{count}})",
+    "harden": "Proteggi ora",
+    "later": "Più tardi",
+    "problem": {
+      "not-ready": "Non ancora possibile: almeno una cartella non è autorizzata, non esiste o si trova su un'unità di rete. L'elenco mostra cosa manca.",
+      "cancelled": "La conferma dell'amministratore è stata annullata. Il servizio continua invariato.",
+      "failed": "Il passaggio non è riuscito. Il servizio continua invariato con l'account di sistema.",
+      "grant-failed": "Non è stato possibile autorizzare almeno una cartella."
+    }
   }
 }

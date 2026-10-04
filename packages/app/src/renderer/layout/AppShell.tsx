@@ -6,6 +6,7 @@ import type { Page } from '../context/NavigationContext.js';
 import { useUpdateNotifications } from '../hooks/useUpdateNotifications.js';
 import { Toast } from '../components/ui/Toast.js';
 import { ServicePairingNotice } from '../components/ServicePairingNotice.js';
+import { ServiceHardeningPanel } from '../components/ServiceHardeningPanel.js';
 
 export interface AppShellProps {
   children: React.ReactNode;
@@ -46,6 +47,7 @@ export function AppShell({
           aria-label={t('common.pageContent')}
         >
           <ServicePairingNotice />
+          <ServiceHardeningPanel />
           {updates.backupFailed !== null && (
             <div className="sv-app-content__notice" data-testid="update-backup-failed">
               <Toast

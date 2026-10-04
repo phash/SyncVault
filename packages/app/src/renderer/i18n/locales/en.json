@@ -1102,7 +1102,7 @@
   },
   "servicePairing": {
     "title": "SyncVault runs as a Windows service",
-    "explain": "To control the service from here, an administrator has to approve this computer once. After that the app connects automatically.",
+    "explain": "To control the service from here, an administrator has to approve this computer once. After that the app connects automatically. Paired users can control all jobs and folder grants of the service — not only their own. An administrator can see who is connected with 'syncvault service clients'.",
     "action": "Connect to service",
     "cancelled": "The approval was cancelled. Without an administrator's confirmation the app cannot control the service.",
     "failed": "Connecting to the service failed. Check that the service is running and try again.",
@@ -1113,5 +1113,24 @@
     "grantCancelled": "The approval was cancelled. Backups of these folders will keep failing.",
     "grantUnsupportedName": "At least one folder name contains characters (%, quotes, $ or `) that cannot be granted automatically. Ask an administrator to run 'syncvault service grant'.",
     "serviceDown": "The SyncVault service is installed but not responding. Start it in Services (services.msc) or as administrator with 'syncvault service start'. Until then, no scheduled backups run."
+  },
+  "serviceHardening": {
+    "title": "Harden the service (recommended)",
+    "explain": "The SyncVault service still runs as the system account (LocalSystem). With a restricted service account it may only use folders you have granted. It is switched only once every folder of your backups is reachable.",
+    "state": {
+      "granted": "granted",
+      "needsGrant": "needs access",
+      "missing": "does not exist",
+      "network": "network share – accessed as the computer account after the switch"
+    },
+    "grant": "Grant selected ({{count}})",
+    "harden": "Harden now",
+    "later": "Later",
+    "problem": {
+      "not-ready": "Not possible yet: at least one folder is not granted, does not exist or is on a network share. The list shows what is missing.",
+      "cancelled": "The administrator confirmation was cancelled. The service keeps running unchanged.",
+      "failed": "The switch failed. The service keeps running unchanged as the system account.",
+      "grant-failed": "At least one folder could not be granted."
+    }
   }
 }

@@ -1643,6 +1643,15 @@ async function pairClient(opts: PairOptions): Promise<void> {
       windowsHide: true,
     });
     console.log(chalk.green(`Paired. The desktop app of ${sid} can now connect to the service.`));
+    // Owner decision 2026-10-03: pairing is a delegation of the WHOLE service,
+    // said out loud rather than implied.
+    console.log(
+      chalk.yellow(
+        '  This user can now control ALL jobs and folder grants of the service, not only their ' +
+          'own. List paired users with "syncvault service clients", revoke with ' +
+          '"syncvault service unpair <id>".',
+      ),
+    );
   } catch (err) {
     // The token was minted but not handed over: revoke it rather than leave
     // a credential nobody holds.

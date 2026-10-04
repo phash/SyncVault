@@ -1102,7 +1102,7 @@
   },
   "servicePairing": {
     "title": "SyncVault se ejecuta como servicio de Windows",
-    "explain": "Para controlar el servicio desde aquí, un administrador debe autorizar este equipo una sola vez. Después, la aplicación se conecta automáticamente.",
+    "explain": "Para controlar el servicio desde aquí, un administrador debe autorizar este equipo una sola vez. Después, la aplicación se conecta automáticamente. Los usuarios emparejados pueden controlar todos los trabajos y autorizaciones del servicio, no solo los suyos. Un administrador ve quién está conectado con 'syncvault service clients'.",
     "action": "Conectar con el servicio",
     "cancelled": "Se canceló la autorización. Sin la confirmación de un administrador, la aplicación no puede controlar el servicio.",
     "failed": "No se pudo conectar con el servicio. Comprueba que el servicio esté en ejecución e inténtalo de nuevo.",
@@ -1113,5 +1113,24 @@
     "grantCancelled": "Se canceló la autorización. Las copias de estas carpetas seguirán fallando.",
     "grantUnsupportedName": "Al menos un nombre de carpeta contiene caracteres (%, comillas, $ o `) que no se pueden autorizar automáticamente. Pide a un administrador que ejecute 'syncvault service grant'.",
     "serviceDown": "El servicio SyncVault está instalado pero no responde. Inícialo en Servicios (services.msc) o como administrador con 'syncvault service start'. Hasta entonces no se ejecutan copias de seguridad programadas."
+  },
+  "serviceHardening": {
+    "title": "Reforzar el servicio (recomendado)",
+    "explain": "El servicio SyncVault todavía se ejecuta con la cuenta del sistema (LocalSystem). Con una cuenta de servicio restringida solo puede usar las carpetas que hayas autorizado. El cambio se realiza solo cuando todas las carpetas de tus copias de seguridad son accesibles.",
+    "state": {
+      "granted": "autorizada",
+      "needsGrant": "necesita autorización",
+      "missing": "no existe",
+      "network": "unidad de red – tras el cambio, acceso como cuenta del equipo"
+    },
+    "grant": "Autorizar seleccionadas ({{count}})",
+    "harden": "Reforzar ahora",
+    "later": "Más tarde",
+    "problem": {
+      "not-ready": "Aún no es posible: al menos una carpeta no está autorizada, no existe o está en una unidad de red. La lista muestra lo que falta.",
+      "cancelled": "Se canceló la confirmación del administrador. El servicio sigue igual.",
+      "failed": "El cambio falló. El servicio sigue igual con la cuenta del sistema.",
+      "grant-failed": "No se pudo autorizar al menos una carpeta."
+    }
   }
 }

@@ -13,6 +13,7 @@ import type { PairingDeps, StoredClient } from './service-pairing.js';
 import { parseWhoamiSid } from './service-pairing.js';
 import { findUnreachableJobFolders, grantAsOwner } from './service-folder-access.js';
 import { verifiedServiceToken } from './service-identity.js';
+import { hardeningStatus, type HardeningStatus } from './service-hardening.js';
 import { getEmbeddedAuthToken } from './auth-state.js';
 
 /** `%SystemRoot%\System32\<name>` — never resolved through the current dir. */
@@ -233,4 +234,43 @@ export async function currentServiceToken(baseUrl: string): Promise<string | nul
 export async function isServiceRegistered(): Promise<boolean> {
   if (process.platform !== 'win32') return false;
   return (await runCode(system32('sc.exe'), ['query', 'syncvault.exe'])) === 0;
+}
+
+/** "Dienst härten": which job folders the virtual account could not reach yet. */
+export async function currentHardeningStatus(baseUrl: string): Promise<HardeningStatus> {
+  if (process.platform !== 'win32') return { offer: false, folders: [] };
+  const service = await import('@syncvault/service');
+  const sid = service.serviceSid();
+  const token = await currentServiceToken(baseUrl);
+  return hardeningStatus({
+    collectFolders: (sources) => service.collectConfiguredFolders(sources),
+    getJson: async (p) => {
+      try {
+        const res = await fetch(`${baseUrl}${p}`, {
+          headers: token === null ? {} : { Authorization: `Bearer ${token}` },
+          redirect: 'error',
+        });
+        return res.ok ? ((await res.json()) as unknown) : null;
+      } catch {
+        return null;
+      }
+    },
+    // Read with the user's own rights — no elevation needed to look.
+    hasServiceAce: async (folder) => {
+      const { existsSync } = await import('node:fs');
+      if (!existsSync(folder)) return null;
+      const { code, stdout } = await run(system32('WindowsPowerShell\\v1.0\\powershell.exe'), [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        service.aclReportScript(folder),
+      ]);
+      const report = code === 0 ? service.parseAclReport(stdout) : null;
+      return (
+        report?.aces.some(
+          (ace) => ace.sid === sid && ace.type === 'Allow' && ace.inheritOnly !== true,
+        ) ?? false
+      );
+    },
+  });
 }

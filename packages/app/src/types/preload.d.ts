@@ -29,6 +29,13 @@ export interface SyncVaultAPI {
     ) => Promise<{ ok: boolean; error?: 'invalid' | 'cancelled' | 'failed' | 'unsupported-name' }>;
     /** SEC-6: job folders the service cannot reach (found after connecting). */
     getUnreachableFolders: () => Promise<string[]>;
+    /** "Dienst härten": status of every job folder for the virtual account. */
+    getHardening: () => Promise<{
+      offer: boolean;
+      folders: Array<{ path: string; state: 'granted' | 'needs-grant' | 'missing' | 'network' }>;
+    }>;
+    /** Switch the service to its virtual account (UAC). */
+    harden: () => Promise<{ result: 'done' | 'not-ready' | 'cancelled' | 'failed' }>;
     waitReady: () => Promise<{ success: boolean; error?: string }>;
     restart: () => Promise<void>;
   };

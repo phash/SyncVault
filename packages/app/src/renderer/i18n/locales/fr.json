@@ -1102,7 +1102,7 @@
   },
   "servicePairing": {
     "title": "SyncVault s'exécute en tant que service Windows",
-    "explain": "Pour contrôler le service depuis ici, un administrateur doit autoriser cet ordinateur une seule fois. Ensuite, l'application se connecte automatiquement.",
+    "explain": "Pour contrôler le service depuis ici, un administrateur doit autoriser cet ordinateur une seule fois. Ensuite, l'application se connecte automatiquement. Les utilisateurs associés peuvent contrôler toutes les tâches et autorisations du service, pas seulement les leurs. Un administrateur voit qui est connecté avec 'syncvault service clients'.",
     "action": "Se connecter au service",
     "cancelled": "L'autorisation a été annulée. Sans la confirmation d'un administrateur, l'application ne peut pas contrôler le service.",
     "failed": "La connexion au service a échoué. Vérifiez que le service est en cours d'exécution et réessayez.",
@@ -1113,5 +1113,24 @@
     "grantCancelled": "L'autorisation a été annulée. Les sauvegardes de ces dossiers continueront d'échouer.",
     "grantUnsupportedName": "Au moins un nom de dossier contient des caractères (%, guillemets, $ ou `) qui ne peuvent pas être autorisés automatiquement. Demandez à un administrateur d'exécuter 'syncvault service grant'.",
     "serviceDown": "Le service SyncVault est installé mais ne répond pas. Démarrez-le dans Services (services.msc) ou en tant qu'administrateur avec 'syncvault service start'. D'ici là, aucune sauvegarde planifiée ne s'exécute."
+  },
+  "serviceHardening": {
+    "title": "Renforcer le service (recommandé)",
+    "explain": "Le service SyncVault s'exécute encore avec le compte système (LocalSystem). Avec un compte de service restreint, il ne peut utiliser que les dossiers que vous avez autorisés. Le changement n'a lieu que lorsque tous les dossiers de vos sauvegardes sont accessibles.",
+    "state": {
+      "granted": "autorisé",
+      "needsGrant": "autorisation nécessaire",
+      "missing": "n'existe pas",
+      "network": "lecteur réseau – accès en tant que compte ordinateur après le changement"
+    },
+    "grant": "Autoriser la sélection ({{count}})",
+    "harden": "Renforcer maintenant",
+    "later": "Plus tard",
+    "problem": {
+      "not-ready": "Pas encore possible : au moins un dossier n'est pas autorisé, n'existe pas ou se trouve sur un lecteur réseau. La liste indique ce qui manque.",
+      "cancelled": "La confirmation de l'administrateur a été annulée. Le service continue sans changement.",
+      "failed": "Le changement a échoué. Le service continue sans changement avec le compte système.",
+      "grant-failed": "Au moins un dossier n'a pas pu être autorisé."
+    }
   }
 }

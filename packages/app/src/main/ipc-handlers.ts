@@ -18,7 +18,9 @@ import { pairWithService, PairingFailedError } from './service-pairing.js';
 import { setPairedClient } from './service-identity.js';
 import {
   createPairingDeps,
+  currentHardeningStatus,
   currentServiceToken,
+  runElevatedCli,
   findUnreachableAfterConnect,
   grantServiceAccess,
   UnsafeElevatedArgumentError,
@@ -62,6 +64,8 @@ const CHANNELS = [
   'service:pair',
   'service:grant',
   'service:unreachableFolders',
+  'service:hardening',
+  'service:harden',
   'service:waitReady',
   'service:restart',
   'app:version',
@@ -215,6 +219,22 @@ export function registerIpcHandlers(
   });
 
   ipcMainHandle('service:unreachableFolders', () => getUnreachableJobFolders());
+
+  // "Dienst härten" (owner decision 2026-10-03): status, then the elevated
+  // switch — which itself refuses (exit 3) while a folder is not ready.
+  ipcMainHandle('service:hardening', () => currentHardeningStatus('http://localhost:7432'));
+
+  ipcMainHandle('service:harden', async () => {
+    try {
+      const code = await runElevatedCli(['service', 'reconfigure']);
+      if (code === 0) return { result: 'done' };
+      if (code === 3) return { result: 'not-ready' };
+      if (code === 1223) return { result: 'cancelled' };
+      return { result: 'failed' };
+    } catch {
+      return { result: 'failed' };
+    }
+  });
 
   ipcMainHandle('service:waitReady', async () => {
     return waitForService();

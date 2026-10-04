@@ -1102,7 +1102,7 @@
   },
   "servicePairing": {
     "title": "SyncVault läuft als Windows-Dienst",
-    "explain": "Damit du den Dienst von hier aus steuern kannst, muss ein Administrator diesen Computer einmalig freigeben. Danach verbindet sich die App automatisch.",
+    "explain": "Damit du den Dienst von hier aus steuern kannst, muss ein Administrator diesen Computer einmalig freigeben. Danach verbindet sich die App automatisch. Gepaarte Nutzer können alle Jobs und Freigaben des Dienstes steuern – nicht nur ihre eigenen. Ein Administrator sieht mit 'syncvault service clients', wer verbunden ist.",
     "action": "Mit Dienst verbinden",
     "cancelled": "Die Freigabe wurde abgebrochen. Ohne Administrator-Bestätigung kann die App den Dienst nicht steuern.",
     "failed": "Die Verbindung mit dem Dienst ist fehlgeschlagen. Prüfe, ob der Dienst läuft, und versuche es erneut.",
@@ -1113,5 +1113,24 @@
     "grantCancelled": "Die Freigabe wurde abgebrochen. Sicherungen dieser Ordner schlagen weiter fehl.",
     "grantUnsupportedName": "Mindestens ein Ordnername enthält Zeichen (%, Anführungszeichen, $ oder `), die nicht automatisch freigegeben werden können. Bitte einen Administrator, 'syncvault service grant' auszuführen.",
     "serviceDown": "Der SyncVault-Dienst ist installiert, antwortet aber nicht. Starte ihn in der Dienste-Verwaltung (services.msc) oder als Administrator mit 'syncvault service start'. Bis dahin laufen keine geplanten Sicherungen."
+  },
+  "serviceHardening": {
+    "title": "Dienst härten (empfohlen)",
+    "explain": "Der SyncVault-Dienst läuft noch mit dem Systemkonto (LocalSystem). Mit einem eingeschränkten Dienstkonto darf er nur Ordner verwenden, die du freigegeben hast. Erst wenn alle Ordner deiner Sicherungen erreichbar sind, wird umgestellt.",
+    "state": {
+      "granted": "freigegeben",
+      "needsGrant": "Freigabe nötig",
+      "missing": "existiert nicht",
+      "network": "Netzlaufwerk – nach der Umstellung Zugriff als Computerkonto"
+    },
+    "grant": "Ausgewählte freigeben ({{count}})",
+    "harden": "Jetzt härten",
+    "later": "Später",
+    "problem": {
+      "not-ready": "Noch nicht möglich: Mindestens ein Ordner ist nicht freigegeben, existiert nicht oder liegt auf einem Netzlaufwerk. Die Liste zeigt, was fehlt.",
+      "cancelled": "Die Administrator-Bestätigung wurde abgebrochen. Der Dienst läuft unverändert weiter.",
+      "failed": "Die Umstellung ist fehlgeschlagen. Der Dienst läuft unverändert mit dem Systemkonto weiter.",
+      "grant-failed": "Mindestens ein Ordner konnte nicht freigegeben werden."
+    }
   }
 }

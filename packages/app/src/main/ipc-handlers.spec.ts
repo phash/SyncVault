@@ -54,6 +54,8 @@ vi.mock('./service-pairing.js', async (importOriginal) => ({
 vi.mock('./service-identity.js', () => ({ setPairedClient: vi.fn() }));
 vi.mock('./service-pairing-deps.js', () => ({
   currentServiceToken: vi.fn().mockResolvedValue('test-token'),
+  currentHardeningStatus: vi.fn().mockResolvedValue({ offer: false, folders: [] }),
+  runElevatedCli: vi.fn().mockResolvedValue(0),
   createPairingDeps: vi.fn().mockResolvedValue({}),
   grantServiceAccess: vi.fn().mockResolvedValue(0),
   findUnreachableAfterConnect: vi.fn().mockResolvedValue([]),
@@ -188,7 +190,7 @@ describe('registerIpcHandlers', () => {
     registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore';
     // SVC-6 added service:link + service:pair, SEC-6 service:grant — update count when channels change.
-    expect(ipcMain.handle).toHaveBeenCalledTimes(24);
+    expect(ipcMain.handle).toHaveBeenCalledTimes(26);
   });
 
   // SVC-6: the renderer asks how it is connected and can request pairing.
@@ -232,6 +234,21 @@ describe('registerIpcHandlers', () => {
     expect(deps.grantServiceAccess).not.toHaveBeenCalled();
     expect(await grant(undefined, ['C:\\Users\\m\\Fotos'])).toEqual({ ok: true });
     expect(deps.grantServiceAccess).toHaveBeenCalledWith(['C:\\Users\\m\\Fotos']);
+  });
+
+  // "Dienst härten": exit 3 = folders not ready — told apart from a failure.
+  it('service:harden maps the reconfigure exit code', async () => {
+    const deps = await import('./service-pairing-deps.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const harden = await getHandler('service:harden');
+    vi.mocked(deps.runElevatedCli).mockResolvedValueOnce(0);
+    expect(await harden()).toEqual({ result: 'done' });
+    vi.mocked(deps.runElevatedCli).mockResolvedValueOnce(3);
+    expect(await harden()).toEqual({ result: 'not-ready' });
+    vi.mocked(deps.runElevatedCli).mockResolvedValueOnce(1223);
+    expect(await harden()).toEqual({ result: 'cancelled' });
+    expect(deps.runElevatedCli).toHaveBeenCalledWith(['service', 'reconfigure']);
   });
 
   it('window:minimize calls mainWindow.minimize', async () => {
@@ -630,7 +647,7 @@ describe('removeIpcHandlers', () => {
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore' — update count when channels change.
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(24);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(26);
   });
 
   it('removes each expected channel', async () => {

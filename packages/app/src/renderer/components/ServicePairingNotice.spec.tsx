@@ -41,8 +41,10 @@ describe('ServicePairingNotice', () => {
     stubBridge('needs-pairing');
     render(<ServicePairingNotice onPaired={reload} />);
     expect(await screen.findByRole('button', { name: /Mit Dienst verbinden/ })).toBeVisible();
-    // Says WHY an administrator is involved, not just "error".
+    // Says WHY an administrator is involved, not just "error" — and that a
+    // pairing delegates control of every job of the service.
     expect(screen.getByText(/Administrator/)).toBeVisible();
+    expect(screen.getByText(/alle Jobs/)).toBeVisible();
   });
 
   it('pairs and reloads so every request and the live connection use the new token', async () => {
