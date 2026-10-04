@@ -15,6 +15,7 @@ import type {
   RunSummaryEvent,
 } from '@syncvault/core';
 import { WebSocketSharedContext } from './websocket-shared-context.js';
+import { SERVICE_WS_BASE_URL } from '../../shared/service-endpoint.js';
 import { markRunsDisconnected, reduceWorkflowEvent } from './useWorkflowProgress.js';
 import type { WorkflowRunProgress } from './useWorkflowProgress.js';
 
@@ -84,7 +85,8 @@ export function jobErrorText(payload: { error?: string; message?: string }): str
 // Constants
 // ---------------------------------------------------------------------------
 
-const WS_URL = 'ws://localhost:7432/ws';
+// H-1: the bind address, never `localhost` (::1 first on Windows).
+const WS_URL = `${SERVICE_WS_BASE_URL}/ws`;
 const RECONNECT_DELAY_MS = 5_000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
 
@@ -111,6 +113,11 @@ export function useWebSocketConnection(enabled = true): UseWebSocketReturn {
     };
   }, []);
 
+  // F7: what the stream says beyond the run map, so a workflow run joined
+  // mid-step can be attributed to its workflow (see reduceWorkflowEvent).
+  const activeIdsRef = useRef<string[]>([]);
+  const plainJobIdsRef = useRef<Set<string>>(new Set());
+
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectDelayRef = useRef(RECONNECT_DELAY_MS);
@@ -125,6 +132,26 @@ export function useWebSocketConnection(enabled = true): UseWebSocketReturn {
       if (!parsed || typeof parsed['type'] !== 'string') return;
 
       const event = parsed as unknown as ServiceEvent;
+
+      // F7: keep the attribution context current before reducing.
+      if (event.type === 'service:status') {
+        activeIdsRef.current = Array.isArray(event.payload.activeJobs)
+          ? [...event.payload.activeJobs]
+          : [];
+      } else if (
+        event.type === 'job:started' ||
+        event.type === 'job:finished' ||
+        event.type === 'job:error' ||
+        event.type === 'job:paused' ||
+        event.type === 'job:resumed'
+      ) {
+        plainJobIdsRef.current.add(event.payload.jobId);
+        if (event.type !== 'job:started' && event.type !== 'job:resumed') {
+          activeIdsRef.current = activeIdsRef.current.filter((id) => id !== event.payload.jobId);
+        }
+      } else if (event.type === 'run:summary') {
+        activeIdsRef.current = activeIdsRef.current.filter((id) => id !== event.payload.workflowId);
+      }
 
       if (event.type === 'job:progress') {
         setJobProgress((prev) => {
@@ -154,7 +181,11 @@ export function useWebSocketConnection(enabled = true): UseWebSocketReturn {
         // missed while disconnected (see `reduceWorkflowEvent`).
         event.type === 'service:status'
       ) {
-        setWorkflowRuns((prev) => reduceWorkflowEvent(prev, event));
+        const ctx = {
+          activeIds: activeIdsRef.current,
+          nonWorkflowIds: new Set(plainJobIdsRef.current),
+        };
+        setWorkflowRuns((prev) => reduceWorkflowEvent(prev, event, ctx));
       }
 
       // Snapshot so a listener that unsubscribes mid-dispatch can't skip

@@ -19,6 +19,19 @@ export interface PairedClientRef {
 let paired: PairedClientRef | null = null;
 /** When the listener last proved itself; 0 = not verified. */
 let verifiedAt = 0;
+/**
+ * When the CURRENT client was last verified on THIS connection — only for the
+ * rate-limit grace below. Cleared by every lost connection and client change.
+ */
+let lastVerifiedAt = 0;
+/**
+ * L-1: bumped by every lost connection and every client change. A verdict
+ * that arrives for an older generation describes a listener (or a token) that
+ * is gone: it neither releases a token nor marks anything verified.
+ */
+let generation = 0;
+/** H-3: the one challenge in flight, shared by every caller of its generation. */
+let inflight: { generation: number; promise: Promise<string | null> } | null = null;
 
 /**
  * How long one verification is trusted. A lost WebSocket connection resets
@@ -28,15 +41,30 @@ let verifiedAt = 0;
  */
 export const VERIFICATION_TTL_MS = 15_000;
 
+/**
+ * H-3: a re-check that comes back `unreachable` — the service answers the
+ * challenge with 429 when anything on the machine floods it — keeps the
+ * previous verdict for at most this long, but ONLY while that verdict was
+ * `verified` for the same client and no connection loss was seen since. A
+ * lost connection (possibly a new listener) or a `mismatch` never gets grace.
+ */
+export const UNREACHABLE_GRACE_MS = 30_000;
+
 /** Remember the client token, verified by the connect that produced it. */
 export function setPairedClient(client: PairedClientRef | null, now = Date.now()): void {
+  generation++;
+  inflight = null;
   paired = client;
   verifiedAt = client === null ? 0 : now;
+  lastVerifiedAt = verifiedAt;
 }
 
 /** The listener may have changed (connection lost): verify before reuse. */
 export function markServiceIdentityUnverified(): void {
+  generation++;
+  inflight = null;
   verifiedAt = 0;
+  lastVerifiedAt = 0;
 }
 
 export type VerifyFn = (clientId: string, token: string) => Promise<IdentityVerdict>;
@@ -52,12 +80,37 @@ export async function verifiedServiceToken(
 ): Promise<string | null | undefined> {
   if (paired === null) return undefined;
   if (verifiedAt !== 0 && now() - verifiedAt < VERIFICATION_TTL_MS) return paired.token;
+  if (inflight !== null && inflight.generation === generation) return inflight.promise;
+
   const client = paired;
-  const verdict = await verify(client.clientId, client.token);
-  if (verdict !== 'verified') {
+  const gen = generation;
+  const promise = (async (): Promise<string | null> => {
+    let verdict: IdentityVerdict;
+    try {
+      verdict = await verify(client.clientId, client.token);
+    } catch {
+      verdict = 'unreachable';
+    }
+    // L-1: the connection dropped or the client changed meanwhile.
+    if (gen !== generation) return null;
+    if (verdict === 'verified') {
+      verifiedAt = now();
+      lastVerifiedAt = verifiedAt;
+      return client.token;
+    }
     verifiedAt = 0;
-    return null;
+    if (verdict !== 'unreachable') {
+      // mismatch / unknown-client: a real "no", never bridged by grace.
+      lastVerifiedAt = 0;
+      return null;
+    }
+    const withinGrace = lastVerifiedAt !== 0 && now() - lastVerifiedAt < UNREACHABLE_GRACE_MS;
+    return withinGrace ? client.token : null;
+  })();
+  inflight = { generation: gen, promise };
+  try {
+    return await promise;
+  } finally {
+    if (inflight?.promise === promise) inflight = null;
   }
-  verifiedAt = now();
-  return client.token;
 }

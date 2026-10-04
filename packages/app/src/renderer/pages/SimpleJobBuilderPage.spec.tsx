@@ -402,6 +402,42 @@ describe('SimpleJobBuilderPage', () => {
     expect(screen.getByTestId('current-page')).toHaveTextContent('jobs');
   });
 
+  // Review 2026-10-04 (ENG-1): the service refuses a job whose source lies
+  // inside its destination (a mirror deleted the source as an "orphan"). The
+  // user must learn WHY, not read "Speichern fehlgeschlagen".
+  it.each([
+    ['source-inside-dest', /Quellordner liegt innerhalb des Zielordners/],
+    ['dest-inside-source', /nicht innerhalb eines Quellordners/],
+    ['same', /nicht identisch/],
+  ])('explains a refused %s overlap instead of a generic save error', async (overlap, text) => {
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/api/jobs') && init?.method === 'POST') {
+        const body = JSON.stringify({ error: 'x', code: 'nested-sync-roots', overlap });
+        return Promise.resolve({
+          ok: false,
+          status: 400,
+          text: () => Promise.resolve(body),
+          json: () => Promise.resolve(JSON.parse(body)),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilder();
+
+    await gotoForm(user, 'custom');
+    await user.type(screen.getByTestId('simple-name'), 'Backup');
+    await user.type(screen.getByTestId('simple-source-0'), 'C:\\Daten\\Docs');
+    await user.type(screen.getByTestId('simple-destination'), 'C:\\Daten');
+    await user.click(screen.getByTestId('simple-when-manual'));
+    await user.click(screen.getByTestId('simple-save'));
+
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(screen.queryByText('Speichern fehlgeschlagen. Bitte erneut versuchen.')).toBeNull();
+    expect(screen.getByTestId('current-page')).not.toHaveTextContent(/^jobs$/);
+  });
+
   it('navigates to jobs when cancel is clicked', async () => {
     const user = userEvent.setup();
     renderBuilder();

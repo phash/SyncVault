@@ -49,6 +49,23 @@ export interface RegrantDeps {
   }) => string[];
 }
 
+/**
+ * F11: one entry per folder. Windows paths are case-insensitive, and two jobs
+ * on the same folder listed it twice (duplicate React keys, two checkboxes
+ * for one grant). The first spelling wins.
+ */
+export function dedupeFolders(folders: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const folder of folders) {
+    const key = folder.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(folder);
+  }
+  return out;
+}
+
 function dataArray(body: unknown): unknown[] {
   if (Array.isArray(body)) return body;
   if (
@@ -73,7 +90,7 @@ function dataArray(body: unknown): unknown[] {
 export async function findUnreachableJobFolders(deps: RegrantDeps): Promise<string[]> {
   const jobs = dataArray(await deps.getJson('/api/jobs')).map((j) => JSON.stringify(j));
   const workflows = dataArray(await deps.getJson('/api/workflows')).map((w) => JSON.stringify(w));
-  const folders = deps.collectFolders({ jobs, workflows, allowedRoots: null });
+  const folders = dedupeFolders(deps.collectFolders({ jobs, workflows, allowedRoots: null }));
   const unreachable: string[] = [];
   for (const folder of folders) {
     if ((await deps.checkAccess(folder)) === 'no-access') unreachable.push(folder);

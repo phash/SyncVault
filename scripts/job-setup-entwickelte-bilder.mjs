@@ -11,7 +11,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 
 const DB_PATH = path.join(homedir(), 'AppData', 'Roaming', '@syncvault', 'app', 'syncvault.db');
-const BASE_URL = 'http://localhost:7432';
+const BASE_URL = 'http://127.0.0.1:7432'; // never localhost: ::1 first on Windows
 const SOURCE = 'D:\\entwickelte Bilder';
 const DEST = 'W:\\entwickelte bilder';
 

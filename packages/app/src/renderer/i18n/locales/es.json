@@ -86,6 +86,7 @@
       "nameTemplateInvalid": "El patrón de nombre contiene un carácter no permitido en los nombres de archivo.",
       "keepCount": "El número de copias de seguridad a conservar debe estar entre 0 y 999.",
       "destInsideSource": "El destino no puede estar dentro de una carpeta de origen; de lo contrario, la siguiente ejecución incluiría también la copia de seguridad anterior.",
+      "sourceInsideDest": "La carpeta de origen está dentro de la carpeta de destino: una sincronización tomaría los archivos de origen por archivos sobrantes en el destino y podría eliminarlos. Elige un destino fuera del origen.",
       "packFormat": "El formato guardado ya no es compatible aquí. Elige un formato actual.",
       "allFilesUnreadable": "Se encontraron archivos, pero ninguno pudo leerse: no se realizó ninguna copia de seguridad. Comprueba los permisos de acceso de la carpeta de origen.",
       "sourceUnavailable": "La carpeta de origen no está disponible o no se puede leer: no se ha copiado nada. Compruebe que la unidad está conectada, que la carpeta sigue existiendo y que los permisos son correctos.",
@@ -357,7 +358,8 @@
       "restoreError": "Error al restaurar",
       "restoreConfirm": "¿Reemplazar la configuración actual por esta copia? La base actual se renombra por seguridad.",
       "keyringNote": "Nota: los secretos del llavero del sistema (p. ej. claves API de IA) NO forman parte de esta copia.",
-      "restoreBlockedRunning": "La restauración está bloqueada mientras haya trabajos en ejecución."
+      "restoreBlockedRunning": "La restauración está bloqueada mientras haya trabajos en ejecución.",
+      "restoreServiceMode": "SyncVault se ejecuta como servicio de Windows: aquí no se puede restaurar. Un administrador restaura la copia con \"syncvault restore <backup> --service\" mientras el servicio está detenido."
     },
     "paths": {
       "tab": "Carpetas y acceso",
@@ -1113,7 +1115,8 @@
     "grantAction": "Autorizar las carpetas seleccionadas ({{count}})",
     "grantCancelled": "Se canceló la autorización. Las copias de estas carpetas seguirán fallando.",
     "grantUnsupportedName": "Al menos un nombre de carpeta contiene caracteres (%, comillas, $ o `) que no se pueden autorizar automáticamente. Pide a un administrador que ejecute 'syncvault service grant'.",
-    "serviceDown": "El servicio SyncVault está instalado pero no responde. Inícialo en Servicios (services.msc) o como administrador con 'syncvault service start'. Hasta entonces no se ejecutan copias de seguridad programadas."
+    "serviceDown": "El servicio SyncVault está instalado pero no responde. Inícialo en Servicios (services.msc) o como administrador con 'syncvault service start'. Hasta entonces no se ejecutan copias de seguridad programadas.",
+    "networkNotGrantable": "Recurso compartido de red: no se puede autorizar desde aquí. Un administrador debe dar acceso a la cuenta del equipo en el servidor."
   },
   "serviceHardening": {
     "title": "Reforzar el servicio (recomendado)",
@@ -1132,6 +1135,7 @@
       "cancelled": "Se canceló la confirmación del administrador. El servicio sigue igual.",
       "failed": "El cambio falló. El servicio sigue igual con la cuenta del sistema.",
       "grant-failed": "No se pudo autorizar al menos una carpeta."
-    }
+    },
+    "done": "Listo: el servicio ahora usa la cuenta de servicio restringida y solo accede a las carpetas autorizadas."
   }
 }

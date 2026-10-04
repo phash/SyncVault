@@ -14,11 +14,16 @@ import {
 import { setupAutoUpdater } from './auto-updater.js';
 import { setupDeepLinks, handleDeepLink } from './deep-links.js';
 import {
+  getServiceLinkState,
+  onServiceLinkStateChange,
+  onUnreachableJobFoldersChange,
   setEmbeddedAuthToken,
   setServiceLinkState,
   setUnreachableJobFolders,
 } from './auth-state.js';
 import { connectToRunningService } from './service-pairing.js';
+import type { ServiceLink } from './service-pairing.js';
+import { createLinkSupervisor } from './service-link-supervisor.js';
 import {
   createPairingDeps,
   currentServiceToken,
@@ -37,8 +42,11 @@ import {
 } from './shutdown-drain.js';
 import { confirmWhileJobsRunning } from './confirm-running.js';
 import type { RunningConfirmKind } from './confirm-running.js';
-
-const SERVICE_BASE = 'http://localhost:7432';
+import {
+  SERVICE_BASE_URL as SERVICE_BASE,
+  SERVICE_CLIENT_HOST,
+  SERVICE_CLIENT_PORT,
+} from '../shared/service-endpoint.js';
 
 type EmbeddedFastify = FastifyInstance & {
   repos: Repositories;
@@ -49,9 +57,7 @@ let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
 let embeddedServer: EmbeddedFastify | null = null;
 
-const serviceManager = new ServiceManager('http://localhost:7432', () =>
-  currentServiceToken('http://localhost:7432'),
-);
+const serviceManager = new ServiceManager(SERVICE_BASE, () => currentServiceToken(SERVICE_BASE));
 serviceManager.setDisconnectListener(markServiceIdentityUnverified);
 // APP-30: tray "Quit" asks first while syncs run, then goes through
 // app.quit() (→ before-quit drain) instead of destroying the window.
@@ -88,10 +94,15 @@ function runningJobCount(): number {
 }
 
 function confirmRunning(kind: RunningConfirmKind): Promise<boolean> {
-  return confirmWhileJobsRunning(kind, runningJobCount(), (options) =>
-    mainWindow && !mainWindow.isDestroyed()
-      ? dialog.showMessageBox(mainWindow, options)
-      : dialog.showMessageBox(options),
+  return confirmWhileJobsRunning(
+    kind,
+    runningJobCount(),
+    (options) =>
+      mainWindow && !mainWindow.isDestroyed()
+        ? dialog.showMessageBox(mainWindow, options)
+        : dialog.showMessageBox(options),
+    // F6: in service mode a quit stops no sync — no false warning.
+    getServiceLinkState(),
   );
 }
 
@@ -110,6 +121,7 @@ const runShutdownDrain = createShutdownDrain({
   teardown: () => {
     // Tray + preload connection are sync — kill them immediately so the
     // user sees the window disappear even while we drain below.
+    linkSupervisor.stop();
     try {
       serviceManager.disconnect();
     } catch {
@@ -164,7 +176,7 @@ async function startEmbeddedService(): Promise<{ success: boolean; error?: strin
       enableDocs: false,
       appVersion: app.getVersion(),
     });
-    await embeddedServer.listen({ port: 7432, host: '127.0.0.1' });
+    await embeddedServer.listen({ port: SERVICE_CLIENT_PORT, host: SERVICE_CLIENT_HOST });
     const token = embeddedServer.repos.settings.get('auth_token');
     if (!token) {
       throw new Error('Embedded service did not generate an auth token');
@@ -192,6 +204,47 @@ async function startEmbeddedService(): Promise<{ success: boolean; error?: strin
   }
 }
 
+async function connectLink(): Promise<ServiceLink> {
+  return connectToRunningService(SERVICE_BASE, await createPairingDeps());
+}
+
+/**
+ * Make `link` the app's link. The paired client is set BEFORE the state, so
+ * a renderer that reacts to `service:link-changed` → 'paired' already gets
+ * the token.
+ */
+function applyLink(link: ServiceLink): void {
+  if (link.state === 'paired') {
+    setPairedClient({ clientId: link.clientId, token: link.token });
+    // SEC-6: background — the renderer lists what the service cannot reach.
+    void findUnreachableAfterConnect(SERVICE_BASE, link.token)
+      .then(setUnreachableJobFolders)
+      .catch(() => undefined);
+  }
+  setServiceLinkState(link.state);
+}
+
+// H-2: an app started before the service (autostart at logon) or before an
+// administrator paired it keeps trying instead of staying unusable until
+// the next start.
+const linkSupervisor = createLinkSupervisor({
+  connect: connectLink,
+  apply: applyLink,
+  currentState: getServiceLinkState,
+});
+
+// H-2 / F4 / F8: every later change reaches the renderer, which asked once.
+onServiceLinkStateChange((state) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('service:link-changed', state);
+  }
+});
+onUnreachableJobFoldersChange((folders) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('service:unreachable-folders-changed', folders);
+  }
+});
+
 /**
  * SVC-6 / SEC-10: use the Windows Service in our place — only with this
  * user's own client token, and only after it proved its identity, never
@@ -199,21 +252,19 @@ async function startEmbeddedService(): Promise<{ success: boolean; error?: strin
  * error.
  */
 async function adoptRunningService(): Promise<{ success: boolean; error?: string } | null> {
-  const link = await connectToRunningService(SERVICE_BASE, await createPairingDeps());
-  setServiceLinkState(link.state);
-  if (link.state === 'paired') {
-    setPairedClient({ clientId: link.clientId, token: link.token });
-    // SEC-6: background — the renderer lists what the service cannot reach.
-    void findUnreachableAfterConnect(SERVICE_BASE, link.token)
-      .then(setUnreachableJobFolders)
-      .catch(() => undefined);
+  const link = await connectLink();
+  applyLink(link);
+  if (link.state === 'paired') return { success: true };
+  // needs-pairing / unreachable: started, the renderer says what is missing,
+  // and the supervisor keeps trying (H-2).
+  if (link.state === 'needs-pairing' || link.state === 'unreachable') {
+    linkSupervisor.watch();
     return { success: true };
   }
-  // needs-pairing / unreachable: started, the renderer says what is missing.
-  if (link.state === 'needs-pairing' || link.state === 'unreachable') return { success: true };
   const message = 'Port 7432 is used by another program or another SyncVault instance';
   logServiceError('Failed to start embedded service', new Error(message));
-  return { success: false, error: 'port-in-use' };
+  // F11: localized — this text reaches the error box and the renderer.
+  return { success: false, error: mt('serviceError.portInUse') };
 }
 
 /**
@@ -265,6 +316,10 @@ function createWindow(): void {
   // via the narrower style-src-attr directive — CSP3 splits inline-
   // element styles from inline-attribute styles. The splash screen
   // lives in public/splash.css as a real stylesheet file.
+  //
+  // H-1: connect-src names 127.0.0.1:7432 — the address the service binds —
+  // never `localhost`, which Windows resolves to ::1 first, a port any local
+  // process can take. Kept equal to shared/service-endpoint.ts by its spec.
   const isDev = isDevMode;
   mainWindow.webContents.session.webRequest.onHeadersReceived((details, callback) => {
     callback({
@@ -272,10 +327,10 @@ function createWindow(): void {
         ...details.responseHeaders,
         'Content-Security-Policy': isDev
           ? [
-              "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; connect-src 'self' ws://localhost:7432 http://localhost:7432 ws://localhost:5173 http://localhost:5173",
+              "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:7432 http://127.0.0.1:7432 ws://localhost:5173 http://localhost:5173",
             ]
           : [
-              "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; connect-src 'self' ws://localhost:7432 http://localhost:7432",
+              "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:7432 http://127.0.0.1:7432",
             ],
       },
     });
@@ -540,6 +595,7 @@ if (!gotLock) {
 app.on('window-all-closed', () => {
   // On macOS, keep app running until Cmd+Q
   if (process.platform !== 'darwin') {
+    linkSupervisor.stop();
     serviceManager.disconnect();
     trayManager.destroy();
     app.quit();

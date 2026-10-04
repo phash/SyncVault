@@ -9,19 +9,29 @@
 
 import type { MessageBoxOptions } from 'electron';
 import { mt } from './main-i18n.js';
+import type { ServiceLinkState } from './auth-state.js';
 
 export type RunningConfirmKind = 'quit' | 'install';
 
 /** `dialog.showMessageBox` bound to a window — injected for testability. */
 export type ShowMessageBox = (options: MessageBoxOptions) => Promise<{ response: number }>;
 
-/** Resolves true when it is OK to proceed. Never asks when `runningCount` is 0. */
+/**
+ * Resolves true when it is OK to proceed. Never asks when `runningCount` is 0.
+ *
+ * F6: never asks before a QUIT while the Windows Service owns port 7432
+ * (`link` other than 'embedded') — the service keeps syncing after the app
+ * is gone, so "running syncs will be stopped" was simply false. An update
+ * install still asks: the installer stops the service itself.
+ */
 export async function confirmWhileJobsRunning(
   kind: RunningConfirmKind,
   runningCount: number,
   show: ShowMessageBox,
+  link: ServiceLinkState = 'embedded',
 ): Promise<boolean> {
   if (runningCount <= 0) return true;
+  if (kind === 'quit' && link !== 'embedded') return true;
   const isQuit = kind === 'quit';
   const { response } = await show({
     type: 'warning',

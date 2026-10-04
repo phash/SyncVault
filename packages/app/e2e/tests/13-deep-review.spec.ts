@@ -262,7 +262,7 @@ test.describe('Deep review exploration', () => {
     const jobId = await page.evaluate(
       async (payload: { src: string; dst: string }) => {
         const token = await window.syncvault.service.getAuthToken();
-        const res = await fetch('http://localhost:7432/api/jobs', {
+        const res = await fetch('http://127.0.0.1:7432/api/jobs', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -316,7 +316,7 @@ test.describe('Deep review exploration', () => {
     // engine hasn't refreshed the JobsPage state)
     await page.evaluate(async (id: string) => {
       const token = await window.syncvault.service.getAuthToken();
-      await fetch(`http://localhost:7432/api/jobs/${id}/run`, {
+      await fetch(`http://127.0.0.1:7432/api/jobs/${id}/run`, {
         method: 'POST',
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });

@@ -26,8 +26,36 @@ export type ServiceLinkState = 'embedded' | 'paired' | 'needs-pairing' | 'foreig
 
 let serviceLinkState: ServiceLinkState = 'embedded';
 
+type Listener<T> = (value: T) => void;
+const linkListeners = new Set<Listener<ServiceLinkState>>();
+const folderListeners = new Set<Listener<string[]>>();
+
+function notify<T>(listeners: Set<Listener<T>>, value: T): void {
+  for (const listener of [...listeners]) {
+    try {
+      listener(value);
+    } catch {
+      /* a destroyed window must not stop the others */
+    }
+  }
+}
+
+/**
+ * H-2 / F4: the link changes after startup (the service came up, a pairing
+ * appeared), and the renderer asked once on mount. electron-main forwards
+ * every change as `service:link-changed`. Returns the unsubscribe.
+ */
+export function onServiceLinkStateChange(listener: Listener<ServiceLinkState>): () => void {
+  linkListeners.add(listener);
+  return () => {
+    linkListeners.delete(listener);
+  };
+}
+
 export function setServiceLinkState(state: ServiceLinkState): void {
+  if (state === serviceLinkState) return;
   serviceLinkState = state;
+  notify(linkListeners, state);
 }
 
 export function getServiceLinkState(): ServiceLinkState {
@@ -37,8 +65,20 @@ export function getServiceLinkState(): ServiceLinkState {
 /** Job folders the service cannot reach, found after connecting (SEC-6). */
 let unreachableJobFolders: string[] = [];
 
+/**
+ * F8: the scan runs in the background and may take far longer than the
+ * renderer's first look — every finished scan is pushed, even an empty one.
+ */
+export function onUnreachableJobFoldersChange(listener: Listener<string[]>): () => void {
+  folderListeners.add(listener);
+  return () => {
+    folderListeners.delete(listener);
+  };
+}
+
 export function setUnreachableJobFolders(folders: string[]): void {
   unreachableJobFolders = folders;
+  notify(folderListeners, folders);
 }
 
 export function getUnreachableJobFolders(): string[] {

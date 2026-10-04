@@ -18,8 +18,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import type { PathAccess, PathCheckStatus } from '../hooks/useServiceApi.js';
-
-type Link = 'embedded' | 'paired' | 'needs-pairing' | 'foreign' | 'unreachable';
+import { useServiceLink } from '../hooks/useServiceLink.js';
 
 export interface FolderAccessNoticeProps {
   /** The folder to check. Empty / undefined means "nothing chosen yet". */
@@ -44,19 +43,8 @@ export function FolderAccessNotice({ path }: FolderAccessNoticeProps): React.JSX
   const [verdict, setVerdict] = useState<Verdict | null>(null);
   const [granting, setGranting] = useState(false);
   const [failure, setFailure] = useState<{ path: string; message: string } | null>(null);
-  const [link, setLink] = useState<Link>('embedded');
-
-  useEffect(() => {
-    let alive = true;
-    void (window.syncvault?.service?.getLink?.() ?? Promise.resolve<Link>('embedded'))
-      .then((state) => {
-        if (alive) setLink(state);
-      })
-      .catch(() => undefined);
-    return () => {
-      alive = false;
-    };
-  }, []);
+  // F4: follows link changes pushed by main (null until the first answer).
+  const link = useServiceLink();
 
   /** The policy verdict plus, for an allowed folder, the service's own access. */
   const check = useCallback(

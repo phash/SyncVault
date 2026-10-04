@@ -38,7 +38,11 @@ const DE = {
     'Für die Installation wird SyncVault beendet. Laufende Synchronisierungen werden nach der aktuellen Datei abgebrochen.',
   'confirm.installAction': 'Trotzdem installieren',
   'restore.jobsRunning':
-    'Die Wiederherstellung wurde nicht gestartet, weil noch {count} Synchronisierung(en) laufen. Bitte warten Sie, bis sie fertig sind, oder brechen Sie sie ab.',
+    'Die Wiederherstellung wurde nicht gestartet, weil noch {count} Synchronisierung(en) laufen. Warte, bis sie fertig sind, oder brich sie ab.',
+  'restore.serviceMode':
+    'SyncVault läuft als Windows-Dienst. Die Wiederherstellung hier würde nur die ungenutzte Datenbank dieser App ändern, nicht die des Dienstes. Stelle die Sicherung als Administrator mit „syncvault restore <Sicherung> --service“ wieder her, während der Dienst gestoppt ist.',
+  'serviceError.portInUse':
+    'Port 7432 wird von einem anderen Programm oder einer anderen SyncVault-Instanz belegt. Beende das andere Programm und starte SyncVault neu.',
 } as const;
 
 export type MainStringKey = keyof typeof DE;
@@ -69,6 +73,10 @@ const EN: StringTable = {
   'confirm.installAction': 'Install anyway',
   'restore.jobsRunning':
     'The restore was not started because {count} sync(s) are still running. Please wait for them to finish or cancel them.',
+  'restore.serviceMode':
+    'SyncVault runs as a Windows service. Restoring here would only change this app\'s unused database, not the service\'s. Restore the backup as an administrator with "syncvault restore <backup> --service" while the service is stopped.',
+  'serviceError.portInUse':
+    'Port 7432 is used by another program or another SyncVault instance. Close the other program and start SyncVault again.',
 };
 
 const IT: StringTable = {
@@ -96,6 +104,10 @@ const IT: StringTable = {
   'confirm.installAction': 'Installa comunque',
   'restore.jobsRunning':
     'Il ripristino non è stato avviato perché {count} sincronizzazione/i sono ancora in corso. Attendi che terminino o annullale.',
+  'restore.serviceMode':
+    'SyncVault è in esecuzione come servizio Windows. Il ripristino qui modificherebbe solo il database inutilizzato di questa app, non quello del servizio. Ripristina il backup come amministratore con "syncvault restore <backup> --service" mentre il servizio è arrestato.',
+  'serviceError.portInUse':
+    "La porta 7432 è usata da un altro programma o da un'altra istanza di SyncVault. Chiudi l'altro programma e riavvia SyncVault.",
 };
 
 const FR: StringTable = {
@@ -122,6 +134,10 @@ const FR: StringTable = {
   'confirm.installAction': 'Installer quand même',
   'restore.jobsRunning':
     "La restauration n'a pas été lancée car {count} synchronisation(s) sont encore en cours. Attendez qu'elles se terminent ou annulez-les.",
+  'restore.serviceMode':
+    "SyncVault s'exécute en tant que service Windows. Une restauration ici ne modifierait que la base de données inutilisée de cette application, pas celle du service. Restaurez la sauvegarde en tant qu'administrateur avec « syncvault restore <sauvegarde> --service » pendant que le service est arrêté.",
+  'serviceError.portInUse':
+    "Le port 7432 est utilisé par un autre programme ou une autre instance de SyncVault. Fermez l'autre programme et redémarrez SyncVault.",
 };
 
 const ES: StringTable = {
@@ -149,6 +165,10 @@ const ES: StringTable = {
   'confirm.installAction': 'Instalar de todos modos',
   'restore.jobsRunning':
     'La restauración no se inició porque todavía hay {count} sincronización(es) en curso. Espera a que terminen o cancélalas.',
+  'restore.serviceMode':
+    'SyncVault se ejecuta como servicio de Windows. Restaurar aquí solo cambiaría la base de datos sin uso de esta aplicación, no la del servicio. Restaura la copia como administrador con "syncvault restore <backup> --service" mientras el servicio está detenido.',
+  'serviceError.portInUse':
+    'El puerto 7432 lo usa otro programa u otra instancia de SyncVault. Cierra el otro programa y vuelve a iniciar SyncVault.',
 };
 
 export const MAIN_STRINGS: Readonly<Record<MainLocale, StringTable>> = {

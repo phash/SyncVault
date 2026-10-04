@@ -49,3 +49,22 @@ describe('hardeningStatus', () => {
     });
   });
 });
+
+describe('hardeningStatus — one entry per folder (F11)', () => {
+  it('dedupes case-insensitively, keeping the first spelling', async () => {
+    const status = await hardeningStatus({
+      getJson: async (p) => (p === '/health' ? { serviceAccount: 'localsystem' } : { data: [] }),
+      collectFolders: () => [
+        'C:\\Users\\m\\Docs',
+        'c:\\users\\M\\docs',
+        '\\\\NAS\\x',
+        '\\\\nas\\X',
+      ],
+      hasServiceAce: async () => false,
+    });
+    expect(status.folders).toEqual([
+      { path: 'C:\\Users\\m\\Docs', state: 'needs-grant' },
+      { path: '\\\\NAS\\x', state: 'network' },
+    ]);
+  });
+});

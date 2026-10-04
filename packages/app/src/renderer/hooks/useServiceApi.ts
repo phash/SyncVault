@@ -2,10 +2,11 @@
 // SyncVault — useServiceApi hook
 // ---------------------------------------------------------------------------
 // Provides typed fetch wrappers for communicating with the SyncVault service
-// REST API running on localhost:7432.
+// REST API running on 127.0.0.1:7432.
 // ---------------------------------------------------------------------------
 
 import { useCallback, useMemo } from 'react';
+import { SERVICE_BASE_URL } from '../../shared/service-endpoint.js';
 import type {
   Job,
   Run,
@@ -152,15 +153,30 @@ export interface EmailConfigInput {
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-const BASE_URL = 'http://localhost:7432';
+// H-1: the bind address, never `localhost` (::1 first on Windows).
+const BASE_URL = SERVICE_BASE_URL;
 
-class ServiceApiError extends Error {
+export class ServiceApiError extends Error {
+  /** The service's stable `code` from a JSON error body, when it sent one. */
+  readonly code: string | undefined;
+  /** The parsed JSON error body (e.g. `overlap` for `nested-sync-roots`). */
+  readonly body: Record<string, unknown> | undefined;
+
   constructor(
     message: string,
     public readonly status: number,
   ) {
     super(message);
     this.name = 'ServiceApiError';
+    let body: unknown;
+    try {
+      body = JSON.parse(message);
+    } catch {
+      body = undefined;
+    }
+    this.body =
+      body !== null && typeof body === 'object' ? (body as Record<string, unknown>) : undefined;
+    this.code = typeof this.body?.['code'] === 'string' ? this.body['code'] : undefined;
   }
 }
 

@@ -71,7 +71,7 @@ describe('useServiceApi', () => {
       });
 
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://localhost:7432/api/jobs',
+        'http://127.0.0.1:7432/api/jobs',
         expect.objectContaining({
           headers: {},
         }),
@@ -120,7 +120,7 @@ describe('useServiceApi', () => {
       });
 
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://localhost:7432/api/jobs',
+        'http://127.0.0.1:7432/api/jobs',
         expect.objectContaining({
           method: 'POST',
           body: JSON.stringify(payload),
@@ -144,7 +144,7 @@ describe('useServiceApi', () => {
       });
 
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://localhost:7432/api/jobs/1',
+        'http://127.0.0.1:7432/api/jobs/1',
         expect.objectContaining({ method: 'PUT' }),
       );
     });
@@ -163,7 +163,7 @@ describe('useServiceApi', () => {
       });
 
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://localhost:7432/api/jobs/1',
+        'http://127.0.0.1:7432/api/jobs/1',
         expect.objectContaining({ method: 'DELETE' }),
       );
     });
@@ -184,7 +184,7 @@ describe('useServiceApi', () => {
       });
 
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://localhost:7432/api/jobs/1/run',
+        'http://127.0.0.1:7432/api/jobs/1/run',
         expect.objectContaining({ method: 'POST' }),
       );
       expect(data).toEqual(runResult);
@@ -204,7 +204,7 @@ describe('useServiceApi', () => {
       });
 
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://localhost:7432/api/jobs/1/cancel',
+        'http://127.0.0.1:7432/api/jobs/1/cancel',
         expect.objectContaining({ method: 'POST' }),
       );
     });
@@ -277,7 +277,7 @@ describe('useServiceApi', () => {
       });
 
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://localhost:7432/api/runs/run-1',
+        'http://127.0.0.1:7432/api/runs/run-1',
         expect.objectContaining({ headers: expect.any(Object) }),
       );
       expect((data as { logs: unknown[] }).logs).toHaveLength(1);
@@ -311,7 +311,7 @@ describe('useServiceApi', () => {
       });
 
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://localhost:7432/api/settings',
+        'http://127.0.0.1:7432/api/settings',
         expect.objectContaining({
           method: 'PUT',
           body: JSON.stringify({ language: 'en' }),
@@ -346,7 +346,7 @@ describe('useServiceApi', () => {
       });
 
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://localhost:7432/api/settings/allowed-roots',
+        'http://127.0.0.1:7432/api/settings/allowed-roots',
         expect.objectContaining({ method: 'PUT', body: JSON.stringify({ roots }) }),
       );
     });
@@ -365,7 +365,7 @@ describe('useServiceApi', () => {
 
       expect(status).toBe('not-allowed');
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://localhost:7432/api/settings/allowed-roots/check',
+        'http://127.0.0.1:7432/api/settings/allowed-roots/check',
         expect.objectContaining({
           method: 'POST',
           body: JSON.stringify({ path: 'E:\\T2medBackup' }),
@@ -460,7 +460,7 @@ describe('useServiceApi — auth header', () => {
     });
 
     expect(fetchMock).toHaveBeenCalledWith(
-      'http://localhost:7432/api/jobs',
+      'http://127.0.0.1:7432/api/jobs',
       expect.objectContaining({
         headers: expect.objectContaining({
           Authorization: 'Bearer test-token-abc',
@@ -511,7 +511,7 @@ describe('useServiceApi — e-mail settings', () => {
     await act(async () => {
       cfg = await result.current.fetchEmailConfig();
     });
-    expect(fetchMock.mock.calls[0]![0]).toBe('http://localhost:7432/api/settings/email');
+    expect(fetchMock.mock.calls[0]![0]).toBe('http://127.0.0.1:7432/api/settings/email');
     expect(cfg).toEqual({ smtp_host: 'h', enabled: true });
   });
 
@@ -528,7 +528,7 @@ describe('useServiceApi — e-mail settings', () => {
       });
     });
     const [url, init] = fetchMock.mock.calls[0]! as [string, RequestInit];
-    expect(url).toBe('http://localhost:7432/api/settings/email');
+    expect(url).toBe('http://127.0.0.1:7432/api/settings/email');
     expect(init.method).toBe('PUT');
     expect(JSON.parse(bodyText(init.body))).toMatchObject({ smtp_port: 587 });
   });
@@ -542,7 +542,7 @@ describe('useServiceApi — e-mail settings', () => {
     await act(async () => {
       res = await result.current.testEmail();
     });
-    expect(fetchMock.mock.calls[0]![0]).toBe('http://localhost:7432/api/settings/test-email');
+    expect(fetchMock.mock.calls[0]![0]).toBe('http://127.0.0.1:7432/api/settings/test-email');
     expect((fetchMock.mock.calls[0]![1] as RequestInit).method).toBe('POST');
     expect(res).toEqual({ success: false, error: 'nope' });
   });

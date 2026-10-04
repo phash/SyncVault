@@ -1,4 +1,5 @@
 import type { BrowserWindow } from 'electron';
+import { SERVICE_BASE_URL } from '../shared/service-endpoint.js';
 
 export type ServiceStatus = 'running' | 'stopped' | 'error';
 
@@ -14,6 +15,12 @@ export class ServiceManager {
   /** Consecutive token-less retries, for the backoff below. */
   private tokenRetries = 0;
   private ws: WebSocket | null = null;
+  /**
+   * M-2: bumped by every connect attempt and by disconnect(). A token fetch,
+   * a retry or a socket event that belongs to an older generation is
+   * stale — after disconnect() (quit) nothing may revive the connection.
+   */
+  private generation = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private mainWindow: BrowserWindow | null = null;
   // FUNC-S-58/59: a consumer for the forwarded job events. Wired to the tray
@@ -27,7 +34,7 @@ export class ServiceManager {
   private lastRunFailed = false;
 
   constructor(
-    baseUrl = 'http://localhost:7432',
+    baseUrl = SERVICE_BASE_URL,
     tokenProvider: () => string | null | Promise<string | null> = () => null,
   ) {
     this.baseUrl = baseUrl;
@@ -62,8 +69,11 @@ export class ServiceManager {
   }
 
   connectWebSocket(): void {
+    this.clearReconnectTimer();
+    const gen = ++this.generation;
     if (this.ws) {
       this.ws.close();
+      this.ws = null;
     }
 
     // If no token is available yet — the embedded service still starting, or
@@ -73,11 +83,17 @@ export class ServiceManager {
     // retry every 100 ms forever.
     const provided = this.tokenProvider();
     // A synchronous provider connects synchronously, as before.
-    if (provided instanceof Promise) void provided.then((token) => this.connectWith(token));
-    else this.connectWith(provided);
+    if (provided instanceof Promise) {
+      void provided.then(
+        (token) => this.connectWith(token, gen),
+        () => this.connectWith(null, gen),
+      );
+    } else this.connectWith(provided, gen);
   }
 
-  private connectWith(token: string | null): void {
+  private connectWith(token: string | null, gen: number): void {
+    // M-2: disconnected (or superseded) while the token was being fetched.
+    if (gen !== this.generation) return;
     if (!token) {
       const delay = Math.min(100 * 2 ** this.tokenRetries, 5000);
       this.tokenRetries++;
@@ -88,37 +104,46 @@ export class ServiceManager {
       return;
     }
     this.tokenRetries = 0;
-    this.openSocket(token);
+    this.openSocket(token, gen);
   }
 
-  private openSocket(token: string): void {
+  private openSocket(token: string, gen: number): void {
     try {
       const wsUrl = `${this.wsUrl}?token=${encodeURIComponent(token)}`;
-      this.ws = new WebSocket(wsUrl);
+      const socket = new WebSocket(wsUrl);
+      this.ws = socket;
 
-      this.ws.addEventListener('open', () => {
+      socket.addEventListener('open', () => {
+        if (gen !== this.generation) {
+          socket.close();
+          return;
+        }
         this.clearReconnectTimer();
         this.notifyRenderer('service:status-changed', 'running');
       });
 
-      this.ws.addEventListener('message', (event: MessageEvent<unknown>) => {
-        this.handleMessage(event.data);
+      socket.addEventListener('message', (event: MessageEvent<unknown>) => {
+        if (gen === this.generation) this.handleMessage(event.data);
       });
 
-      this.ws.addEventListener('close', () => {
-        this.ws = null;
+      socket.addEventListener('close', () => {
+        if (this.ws === socket) this.ws = null;
+        // Always: whichever socket closed, the listener may have changed.
         this.onDisconnect?.();
+        // A socket closed by disconnect() or superseded by a newer connect
+        // must not schedule a reconnect of its own.
+        if (gen !== this.generation) return;
         // Whatever ended while disconnected never reports back to us.
         this.activeRuns.clear();
         this.notifyRenderer('service:status-changed', 'stopped');
         this.scheduleReconnect();
       });
 
-      this.ws.addEventListener('error', () => {
+      socket.addEventListener('error', () => {
         // Error will trigger close, which handles reconnect
       });
     } catch {
-      this.scheduleReconnect();
+      if (gen === this.generation) this.scheduleReconnect();
     }
   }
 
@@ -207,6 +232,7 @@ export class ServiceManager {
   }
 
   disconnect(): void {
+    this.generation++;
     this.clearReconnectTimer();
     if (this.ws) {
       this.ws.close();

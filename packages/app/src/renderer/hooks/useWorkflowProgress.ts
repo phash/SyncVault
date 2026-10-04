@@ -165,11 +165,72 @@ function settleFromStatus(
 }
 
 /**
+ * F7: what the connection knows beyond the run map — kept by the caller
+ * (useWebSocket) from the event stream.
+ */
+export interface WorkflowAttributionContext {
+  /** Ids executing per the last `service:status`, minus what finished since. */
+  activeIds: readonly string[];
+  /** Ids seen in `job:*` events — plain sync jobs, never a workflow. */
+  nonWorkflowIds: ReadonlySet<string>;
+}
+
+/**
+ * F7: `step:progress` / `step:log` / `step:completed` carry no workflow id.
+ * A tracker that joins a run mid-step (renderer reload during a long copy)
+ * creates it with workflowId '' — the card showed no running state and no
+ * Stop button until the next step started.
+ *
+ * Such an orphan started before this connection, so its workflow is in the
+ * connect-time `service:status` snapshot. When exactly ONE orphan is open and
+ * exactly ONE active id is neither a known plain job nor already claimed by
+ * a running run, that id is its workflow. Anything less certain is left
+ * alone — the next `step:started` or `run:summary` fills the id in anyway.
+ */
+function attributeOrphanRun(
+  runs: Map<string, WorkflowRunProgress>,
+  ctx: WorkflowAttributionContext,
+): Map<string, WorkflowRunProgress> {
+  const orphans: WorkflowRunProgress[] = [];
+  const claimed = new Set<string>();
+  for (const run of runs.values()) {
+    if (run.summary !== null) continue;
+    if (run.workflowId === '') orphans.push(run);
+    else if (run.isRunning) claimed.add(run.workflowId);
+  }
+  if (orphans.length !== 1) return runs;
+  const candidates = [...new Set(ctx.activeIds)].filter(
+    (id) => !claimed.has(id) && !ctx.nonWorkflowIds.has(id),
+  );
+  if (candidates.length !== 1) return runs;
+  const orphan = orphans[0]!;
+  const next = new Map(runs);
+  next.set(orphan.runId, { ...orphan, workflowId: candidates[0]! });
+  return next;
+}
+
+/**
  * Pure reducer for workflow step events. Returns `prev` unchanged (same
  * reference) for events that are not about workflow steps, so a caller can
- * skip a state update.
+ * skip a state update. With `ctx`, a run joined mid-step is attributed to its
+ * workflow when that is unambiguous (F7).
  */
 export function reduceWorkflowEvent(
+  prev: Map<string, WorkflowRunProgress>,
+  event: ServiceEvent,
+  ctx?: WorkflowAttributionContext,
+): Map<string, WorkflowRunProgress> {
+  if (ctx === undefined) return reduceEvent(prev, event);
+  if (event.type === 'service:status') {
+    // Attribute BEFORE settling: settling decides "running" by workflow id.
+    const attributed = attributeOrphanRun(prev, ctx);
+    return settleFromStatus(attributed, event.payload.activeJobs);
+  }
+  const next = reduceEvent(prev, event);
+  return next === prev ? prev : attributeOrphanRun(next, ctx);
+}
+
+function reduceEvent(
   prev: Map<string, WorkflowRunProgress>,
   event: ServiceEvent,
 ): Map<string, WorkflowRunProgress> {

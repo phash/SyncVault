@@ -184,7 +184,7 @@ describe('PhotoSyncPage', () => {
 
     await waitFor(() => {
       expect(mockFetch).toHaveBeenCalledWith(
-        'http://localhost:7432/api/photo-sync/plan',
+        'http://127.0.0.1:7432/api/photo-sync/plan',
         expect.objectContaining({ method: 'POST' }),
       );
     });

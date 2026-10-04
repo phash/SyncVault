@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
@@ -1139,6 +1139,123 @@ describe('SettingsPage', () => {
       fireEvent.click(screen.getByRole('tab', { name: /Sicherung/i }));
       const btn = (await screen.findAllByTestId('backup-restore-btn'))[0]!;
       expect(btn).toBeDisabled();
+    });
+  });
+
+  // F3: in service mode the app's own database is not the one in use.
+  describe('config restore in Windows Service mode (F3)', () => {
+    const oneBackup = (url: string): unknown =>
+      url.endsWith('/api/backup')
+        ? [
+            {
+              backupDir: '/x/b1',
+              createdAt: '2026-06-16T10:00:00.000Z',
+              sizeBytes: 1,
+              manifest: null,
+            },
+          ]
+        : {};
+
+    it('disables restore and explains why while linked to the service', async () => {
+      const restore = vi.fn();
+      Object.defineProperty(window, 'syncvault', {
+        value: {
+          service: {
+            getStatus: vi.fn().mockResolvedValue('running'),
+            getLink: vi.fn().mockResolvedValue('paired'),
+          },
+          app: { getVersion: vi.fn().mockResolvedValue('9.9.9') },
+          backup: { restore },
+          on: vi.fn(),
+          removeAllListeners: vi.fn(),
+        },
+        writable: true,
+        configurable: true,
+      });
+      stubRoutes(oneBackup);
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Sicherung/i }));
+      const btn = (await screen.findAllByTestId('backup-restore-btn'))[0]!;
+      await waitFor(() => expect(btn).toBeDisabled());
+      const note = screen.getByTestId('backup-restore-service-mode');
+      expect(note).toHaveTextContent(/Windows-Dienst/);
+      expect(btn).toHaveAttribute('aria-describedby', 'backup-restore-service-mode');
+      expect(restore).not.toHaveBeenCalled();
+    });
+
+    it('shows the main process "service-mode" refusal if it still happens', async () => {
+      const restore = vi.fn().mockResolvedValue({
+        success: false,
+        code: 'service-mode',
+        error: 'Läuft als Dienst',
+      });
+      Object.defineProperty(window, 'syncvault', {
+        value: {
+          service: { getStatus: vi.fn().mockResolvedValue('running') },
+          app: { getVersion: vi.fn().mockResolvedValue('9.9.9') },
+          backup: { restore },
+          on: vi.fn(),
+          removeAllListeners: vi.fn(),
+        },
+        writable: true,
+        configurable: true,
+      });
+      stubRoutes(oneBackup);
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Sicherung/i }));
+      fireEvent.click((await screen.findAllByTestId('backup-restore-btn'))[0]!);
+      const dialog = await screen.findByRole('alertdialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: /Wiederherstellen/i }));
+      expect(await screen.findByTestId('backup-msg')).toHaveTextContent('Läuft als Dienst');
+    });
+  });
+
+  // F6: relaunching the app in service mode stops no sync — no false warning.
+  describe('restart in Windows Service mode (F6)', () => {
+    it('restarts without the "syncs will end" confirmation', async () => {
+      socket = createFakeWebSocket({
+        jobProgress: new Map([
+          [
+            'r1',
+            {
+              runId: 'r1',
+              currentFile: '',
+              filesTotal: 1,
+              filesCopied: 0,
+              bytesTotal: 1,
+              bytesCopied: 0,
+              bytesPerSecond: 0,
+            },
+          ],
+        ]),
+      });
+      const restart = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(window, 'syncvault', {
+        value: {
+          service: {
+            getStatus: vi.fn().mockResolvedValue('running'),
+            getLink: vi.fn().mockResolvedValue('paired'),
+            restart,
+          },
+          app: { getVersion: vi.fn().mockResolvedValue('9.9.9') },
+          on: vi.fn(),
+          removeAllListeners: vi.fn(),
+        },
+        writable: true,
+        configurable: true,
+      });
+      stubRoutes(() => ({}));
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Dienst/i }));
+      await waitFor(() => expect(window.syncvault.service.getLink).toHaveBeenCalled());
+      // Let the link answer land before clicking.
+      await act(async () => {});
+      fireEvent.click(screen.getByRole('button', { name: /neustarten/i }));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(restart).toHaveBeenCalledTimes(1);
     });
   });
 

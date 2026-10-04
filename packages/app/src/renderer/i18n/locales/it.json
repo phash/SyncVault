@@ -86,6 +86,7 @@
       "nameTemplateInvalid": "Lo schema del nome contiene un carattere non consentito nei nomi dei file.",
       "keepCount": "Il numero di backup da conservare deve essere compreso tra 0 e 999.",
       "destInsideSource": "La destinazione non può trovarsi all'interno di una cartella di origine, altrimenti l'esecuzione successiva includerebbe nel backup anche il backup precedente.",
+      "sourceInsideDest": "La cartella di origine si trova all’interno della cartella di destinazione: una sincronizzazione considererebbe i file di origine come file in eccesso nella destinazione e potrebbe eliminarli. Scegli una destinazione esterna all’origine.",
       "packFormat": "Il formato salvato non è più supportato qui. Scegli un formato attuale.",
       "allFilesUnreadable": "Sono stati trovati dei file, ma nessuno di essi è risultato leggibile: non è stato eseguito alcun backup. Controlla i permessi di accesso alla cartella di origine.",
       "sourceUnavailable": "La cartella di origine non è disponibile o non è leggibile — non è stato eseguito alcun backup. Verificare che l’unità sia collegata, che la cartella esista ancora e che i permessi siano corretti.",
@@ -357,7 +358,8 @@
       "restoreError": "Ripristino non riuscito",
       "restoreConfirm": "Sostituire la configurazione attuale con questo backup? L'attuale DB viene rinominato per sicurezza.",
       "keyringNote": "Nota: i segreti nel portachiavi del sistema operativo (es. chiavi API AI) NON fanno parte di questo backup.",
-      "restoreBlockedRunning": "Il ripristino è bloccato mentre ci sono job in esecuzione."
+      "restoreBlockedRunning": "Il ripristino è bloccato mentre ci sono job in esecuzione.",
+      "restoreServiceMode": "SyncVault è in esecuzione come servizio Windows – qui non è possibile ripristinare. Un amministratore ripristina il backup con \"syncvault restore <backup> --service\" mentre il servizio è arrestato."
     },
     "paths": {
       "tab": "Cartelle e accessi",
@@ -1113,7 +1115,8 @@
     "grantAction": "Autorizza le cartelle selezionate ({{count}})",
     "grantCancelled": "L'autorizzazione è stata annullata. I backup di queste cartelle continueranno a non riuscire.",
     "grantUnsupportedName": "Almeno un nome di cartella contiene caratteri (%, virgolette, $ o `) che non possono essere autorizzati automaticamente. Chiedi a un amministratore di eseguire 'syncvault service grant'.",
-    "serviceDown": "Il servizio SyncVault è installato ma non risponde. Avvialo da Servizi (services.msc) o come amministratore con 'syncvault service start'. Fino ad allora nessun backup pianificato viene eseguito."
+    "serviceDown": "Il servizio SyncVault è installato ma non risponde. Avvialo da Servizi (services.msc) o come amministratore con 'syncvault service start'. Fino ad allora nessun backup pianificato viene eseguito.",
+    "networkNotGrantable": "Condivisione di rete – non può essere autorizzata da qui. Un amministratore deve concedere l'accesso all'account del computer sul server."
   },
   "serviceHardening": {
     "title": "Proteggi il servizio (consigliato)",
@@ -1132,6 +1135,7 @@
       "cancelled": "La conferma dell'amministratore è stata annullata. Il servizio continua invariato.",
       "failed": "Il passaggio non è riuscito. Il servizio continua invariato con l'account di sistema.",
       "grant-failed": "Non è stato possibile autorizzare almeno una cartella."
-    }
+    },
+    "done": "Fatto: il servizio ora usa l'account di servizio limitato e accede solo alle cartelle autorizzate."
   }
 }

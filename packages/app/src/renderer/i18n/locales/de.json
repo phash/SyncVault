@@ -86,6 +86,7 @@
       "nameTemplateInvalid": "Das Namensmuster enthält ein in Dateinamen nicht erlaubtes Zeichen.",
       "keepCount": "Die Aufbewahrungsanzahl muss zwischen 0 und 999 liegen.",
       "destInsideSource": "Das Ziel darf nicht innerhalb eines Quellordners liegen — sonst sichert der nächste Lauf die vorherige Sicherung mit.",
+      "sourceInsideDest": "Der Quellordner liegt innerhalb des Zielordners — ein Abgleich würde die Quelldateien für überzählige Dateien im Ziel halten und könnte sie löschen. Bitte ein Ziel außerhalb der Quelle wählen.",
       "packFormat": "Das gespeicherte Format wird hier nicht mehr unterstützt. Bitte ein aktuelles Format wählen.",
       "allFilesUnreadable": "Es wurden Dateien gefunden, aber keine davon konnte gelesen werden — es wurde nichts gesichert. Bitte die Zugriffsrechte auf den Quellordner prüfen.",
       "sourceUnavailable": "Der Quellordner ist nicht verfügbar oder nicht lesbar — es wurde nichts gesichert. Bitte prüfen, ob das Laufwerk verbunden ist, der Ordner noch existiert und die Zugriffsrechte stimmen.",
@@ -357,7 +358,8 @@
       "restoreError": "Wiederherstellung fehlgeschlagen",
       "restoreConfirm": "Aktuelle Konfiguration durch dieses Backup ersetzen? Die bisherige DB wird zur Sicherheit umbenannt.",
       "keyringNote": "Hinweis: Im OS-Schlüsselbund gespeicherte Geheimnisse (z. B. KI-API-Schlüssel) sind NICHT Teil dieses Backups.",
-      "restoreBlockedRunning": "Wiederherstellen ist gesperrt, solange Jobs laufen."
+      "restoreBlockedRunning": "Wiederherstellen ist gesperrt, solange Jobs laufen.",
+      "restoreServiceMode": "SyncVault läuft als Windows-Dienst – Wiederherstellen ist hier nicht möglich. Ein Administrator stellt die Sicherung mit „syncvault restore <Sicherung> --service“ wieder her, während der Dienst gestoppt ist."
     },
     "paths": {
       "tab": "Ordner & Zugriff",
@@ -1113,7 +1115,8 @@
     "grantAction": "Ausgewählte Ordner freigeben ({{count}})",
     "grantCancelled": "Die Freigabe wurde abgebrochen. Sicherungen dieser Ordner schlagen weiter fehl.",
     "grantUnsupportedName": "Mindestens ein Ordnername enthält Zeichen (%, Anführungszeichen, $ oder `), die nicht automatisch freigegeben werden können. Bitte einen Administrator, 'syncvault service grant' auszuführen.",
-    "serviceDown": "Der SyncVault-Dienst ist installiert, antwortet aber nicht. Starte ihn in der Dienste-Verwaltung (services.msc) oder als Administrator mit 'syncvault service start'. Bis dahin laufen keine geplanten Sicherungen."
+    "serviceDown": "Der SyncVault-Dienst ist installiert, antwortet aber nicht. Starte ihn in der Dienste-Verwaltung (services.msc) oder als Administrator mit 'syncvault service start'. Bis dahin laufen keine geplanten Sicherungen.",
+    "networkNotGrantable": "Netzwerkfreigabe – kann hier nicht freigegeben werden. Ein Administrator muss dem Computerkonto auf dem Server Zugriff geben."
   },
   "serviceHardening": {
     "title": "Dienst härten (empfohlen)",
@@ -1132,6 +1135,7 @@
       "cancelled": "Die Administrator-Bestätigung wurde abgebrochen. Der Dienst läuft unverändert weiter.",
       "failed": "Die Umstellung ist fehlgeschlagen. Der Dienst läuft unverändert mit dem Systemkonto weiter.",
       "grant-failed": "Mindestens ein Ordner konnte nicht freigegeben werden."
-    }
+    },
+    "done": "Geschafft: Der Dienst läuft jetzt mit dem eingeschränkten Dienstkonto und verwendet nur noch die freigegebenen Ordner."
   }
 }

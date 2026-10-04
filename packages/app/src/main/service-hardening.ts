@@ -9,6 +9,8 @@
 // refuses to switch while a folder is still not ready.
 // ---------------------------------------------------------------------------
 
+import { dedupeFolders } from './service-folder-access.js';
+
 export type FolderState = 'granted' | 'needs-grant' | 'missing' | 'network';
 
 export interface HardeningStatus {
@@ -55,7 +57,10 @@ export async function hardeningStatus(deps: HardeningDeps): Promise<HardeningSta
   const jobs = dataArray(await deps.getJson('/api/jobs')).map((j) => JSON.stringify(j));
   const workflows = dataArray(await deps.getJson('/api/workflows')).map((w) => JSON.stringify(w));
   const folders: HardeningStatus['folders'] = [];
-  for (const folder of deps.collectFolders({ jobs, workflows, allowedRoots: null })) {
+  // F11: one entry per folder (case-insensitive) — see dedupeFolders.
+  for (const folder of dedupeFolders(
+    deps.collectFolders({ jobs, workflows, allowedRoots: null }),
+  )) {
     if (/^(\\\\|\/\/)/.test(folder)) {
       folders.push({ path: folder, state: 'network' });
       continue;

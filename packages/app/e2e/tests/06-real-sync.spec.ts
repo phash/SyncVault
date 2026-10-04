@@ -124,7 +124,7 @@ test.describe('Real sync integration — actual filesystem round-trip', () => {
       await page.evaluate(
         async ({ src, dst }) => {
           const token = await window.syncvault.service.getAuthToken();
-          const res = await fetch('http://localhost:7432/api/settings/allowed-roots', {
+          const res = await fetch('http://127.0.0.1:7432/api/settings/allowed-roots', {
             method: 'PUT',
             headers: {
               'Content-Type': 'application/json',
@@ -144,10 +144,10 @@ test.describe('Real sync integration — actual filesystem round-trip', () => {
       const createResult = await page.evaluate(
         async ({ src, dst }) => {
           const token = await window.syncvault.service.getAuthToken();
-          // Must use `localhost` not `127.0.0.1` — the renderer CSP
-          // connect-src lists only `http://localhost:7432`, so a 127.0.0.1
+          // Must use `127.0.0.1` not `localhost` (H-1) — the renderer CSP
+          // connect-src lists only `http://127.0.0.1:7432`, so a localhost
           // request would be blocked with TypeError: Failed to fetch.
-          const res = await fetch('http://localhost:7432/api/jobs', {
+          const res = await fetch('http://127.0.0.1:7432/api/jobs', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',

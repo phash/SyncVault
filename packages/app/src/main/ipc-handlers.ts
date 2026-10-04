@@ -26,6 +26,7 @@ import {
   UnsafeElevatedArgumentError,
 } from './service-pairing-deps.js';
 import { waitForService } from './service-state.js';
+import { SERVICE_BASE_URL } from '../shared/service-endpoint.js';
 import {
   getUpdateStatus,
   triggerUpdateCheck,
@@ -39,7 +40,7 @@ import {
 // scrutiny. Removed by default: a compromised renderer that calls
 // `ipcRenderer.invoke('shell:openExternal', 'http://attacker/x.exe')`
 // could ask the default browser to open arbitrary content. The renderer
-// fetches its own API over `http://localhost:7432` but that never goes
+// fetches its own API over `http://127.0.0.1:7432` but that never goes
 // through this IPC channel (it uses plain `fetch`). Real-world outbound
 // links from the UI are https (GitHub docs, update server, ollama.com,
 // etc.) + mailto — those stay.
@@ -152,7 +153,7 @@ export function registerIpcHandlers(
   ipcMainHandle('service:authToken', async () => {
     // Production: embedded server, or a paired Windows Service — the latter
     // only while its identity is verified (SEC-10).
-    const current = await currentServiceToken('http://localhost:7432');
+    const current = await currentServiceToken(SERVICE_BASE_URL);
     if (current) return current;
 
     // Development: read sidecar file written by the external dev service
@@ -169,18 +170,26 @@ export function registerIpcHandlers(
 
   // SVC-6: how this app is connected to port 7432, so the renderer can offer
   // the one-time, administrator-approved pairing with the Windows Service.
-  ipcMainHandle('service:link', () => getServiceLinkState());
+  // F4: answered only after the startup adoption finished — before that the
+  // state is the default 'embedded', and the renderer asks on mount, while
+  // main is still adopting. Later changes arrive as `service:link-changed`.
+  ipcMainHandle('service:link', async () => {
+    await waitForService();
+    return getServiceLinkState();
+  });
 
   ipcMainHandle('service:pair', async () => {
     try {
-      const link = await pairWithService('http://localhost:7432', await createPairingDeps());
-      setServiceLinkState(link.state);
+      const link = await pairWithService(SERVICE_BASE_URL, await createPairingDeps());
+      // The client first: a renderer reacting to `service:link-changed`
+      // ('paired') must already get the token.
       if (link.state === 'paired') {
         setPairedClient({ clientId: link.clientId, token: link.token });
-        void findUnreachableAfterConnect('http://localhost:7432', link.token)
+        void findUnreachableAfterConnect(SERVICE_BASE_URL, link.token)
           .then(setUnreachableJobFolders)
           .catch(() => undefined);
       }
+      setServiceLinkState(link.state);
       return { state: link.state };
     } catch (err) {
       return {
@@ -218,11 +227,22 @@ export function registerIpcHandlers(
     }
   });
 
-  ipcMainHandle('service:unreachableFolders', () => getUnreachableJobFolders());
+  ipcMainHandle('service:unreachableFolders', async () => {
+    await waitForService();
+    return getUnreachableJobFolders();
+  });
 
   // "Dienst härten" (owner decision 2026-10-03): status, then the elevated
   // switch — which itself refuses (exit 3) while a folder is not ready.
-  ipcMainHandle('service:hardening', () => currentHardeningStatus('http://localhost:7432'));
+  //
+  // F10: only for a PAIRED app. The folder list needs the jobs, i.e. a client
+  // token; unpaired, the offer came from the public /health alone and showed
+  // an empty list. (The embedded server has no service account to harden.)
+  ipcMainHandle('service:hardening', async () => {
+    await waitForService();
+    if (getServiceLinkState() !== 'paired') return { offer: false, folders: [] };
+    return currentHardeningStatus(SERVICE_BASE_URL);
+  });
 
   ipcMainHandle('service:harden', async () => {
     try {
@@ -353,6 +373,14 @@ export function registerIpcHandlers(
   ipcMainHandle('backup:restore', async (_event, source: unknown) => {
     if (typeof source !== 'string' || source.length === 0) {
       return { success: false, error: 'Invalid backup source' };
+    }
+    // F3: restore swaps the APP's own database. Linked to the Windows Service
+    // that database is not the one in use: the restore changed nothing the
+    // service runs and still reported success. Refuse, and say why — after
+    // the startup adoption, so the state is not the 'embedded' default.
+    await waitForService();
+    if (getServiceLinkState() !== 'embedded') {
+      return { success: false, code: 'service-mode', error: mt('restore.serviceMode') };
     }
     try {
       await hooks.restoreConfig(source);

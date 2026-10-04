@@ -9,12 +9,13 @@ import {
   pairWithService,
   PairingFailedError,
   parseWhoamiSid,
+  readAdminOwnedHandover,
   type PairingDeps,
   type StoredClient,
 } from './service-pairing.js';
 
 const SID = 'S-1-5-21-1-2-3-1001';
-const BASE = 'http://localhost:7432';
+const BASE = 'http://127.0.0.1:7432';
 
 function health(mode: string | undefined): Response {
   return new Response(
@@ -145,5 +146,50 @@ describe('parseWhoamiSid — Microsoft Entra ID', () => {
     expect(parseWhoamiSid('"azuread\\\\manuel","S-1-12-1-111-222-333-444"')).toBe(
       'S-1-12-1-111-222-333-444',
     );
+  });
+});
+
+// F-app: the hand-over file is trusted only when an administrator (or the
+// service) wrote it. A standard user could create %ProgramData%\SyncVault-
+// pairing before the first `service pair` and plant a record there.
+describe('readAdminOwnedHandover', () => {
+  const FILE = 'C:\\ProgramData\\SyncVault-pairing\\' + SID + '.json';
+
+  it.each([['S-1-5-18'], ['S-1-5-32-544']])('reads a file owned by %s', async (owner) => {
+    const readFile = vi.fn(async () => '{"clientId":"c"}');
+    await expect(
+      readAdminOwnedHandover(FILE, { readOwnerSid: async () => owner, readFile }),
+    ).resolves.toBe('{"clientId":"c"}');
+    expect(readFile).toHaveBeenCalledWith(FILE);
+  });
+
+  it.each([['S-1-5-21-1-2-3-1001'], [null]])(
+    'refuses (and never reads) a file owned by %s',
+    async (owner) => {
+      const readFile = vi.fn(async () => 'planted');
+      await expect(
+        readAdminOwnedHandover(FILE, { readOwnerSid: async () => owner, readFile }),
+      ).resolves.toBeNull();
+      expect(readFile).not.toHaveBeenCalled();
+    },
+  );
+
+  it('is null when the file does not exist or cannot be read', async () => {
+    await expect(
+      readAdminOwnedHandover(FILE, {
+        readOwnerSid: async () => 'S-1-5-18',
+        readFile: async () => {
+          throw new Error('ENOENT');
+        },
+      }),
+    ).resolves.toBeNull();
+    await expect(
+      readAdminOwnedHandover(FILE, {
+        readOwnerSid: async () => {
+          throw new Error('powershell failed');
+        },
+        readFile: async () => 'x',
+      }),
+    ).resolves.toBeNull();
   });
 });

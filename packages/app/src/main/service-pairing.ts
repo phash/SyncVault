@@ -119,6 +119,38 @@ export async function pairWithService(baseUrl: string, deps: PairingDeps): Promi
   return connectToRunningService(baseUrl, deps);
 }
 
+/** SYSTEM and BUILTIN\Administrators — the only owners a hand-over may have. */
+const HANDOVER_OWNERS: ReadonlySet<string> = new Set(['S-1-5-18', 'S-1-5-32-544']);
+
+export interface HandoverReadDeps {
+  /** The owner SID of `file`, null when it cannot be read. */
+  readOwnerSid: (file: string) => Promise<string | null>;
+  readFile: (file: string) => Promise<string>;
+}
+
+/**
+ * The hand-over file's content — only when SYSTEM or Administrators own it.
+ *
+ * `%ProgramData%` lets every user create folders, so a standard user can
+ * create `SyncVault-pairing` before the first `service pair` and plant a
+ * record of their own there: the app would then "pair" with a client token
+ * that user controls. The elevated pairing writes the file as Administrators
+ * (and refuses a directory anyone else owns), so the owner tells the two apart.
+ * Null — "no hand-over" — on any doubt.
+ */
+export async function readAdminOwnedHandover(
+  file: string,
+  deps: HandoverReadDeps,
+): Promise<string | null> {
+  try {
+    const owner = await deps.readOwnerSid(file);
+    if (owner === null || !HANDOVER_OWNERS.has(owner)) return null;
+    return await deps.readFile(file);
+  } catch {
+    return null;
+  }
+}
+
 /** `whoami /user /fo csv /nh` → `"desktop\\name","S-1-5-21-…"` → the SID. */
 export function parseWhoamiSid(output: string): string | null {
   // Local/AD (S-1-5-21-…) and Microsoft Entra ID (S-1-12-1-…) accounts.

@@ -38,6 +38,14 @@ export interface SyncVaultAPI {
     harden: () => Promise<{ result: 'done' | 'not-ready' | 'cancelled' | 'failed' }>;
     waitReady: () => Promise<{ success: boolean; error?: string }>;
     restart: () => Promise<void>;
+    /** H-2 / F4: the link changed after startup. Returns the unsubscribe. */
+    onLinkChanged: (
+      callback: (
+        state: 'embedded' | 'paired' | 'needs-pairing' | 'foreign' | 'unreachable',
+      ) => void,
+    ) => () => void;
+    /** F8: a background unreachable-folder scan finished. Returns the unsubscribe. */
+    onUnreachableFoldersChanged: (callback: (folders: string[]) => void) => () => void;
   };
   update: {
     getStatus: () => Promise<UpdateStatusResult>;
@@ -70,9 +78,13 @@ export interface SyncVaultAPI {
   };
   backup: {
     /** APP-22: `code: 'jobs-running'` when syncs were still running at the deadline. */
-    restore: (
-      source: string,
-    ) => Promise<{ success: boolean; error?: string; code?: 'jobs-running'; count?: number }>;
+    restore: (source: string) => Promise<{
+      success: boolean;
+      error?: string;
+      /** F3: `service-mode` — linked to the Windows Service, nothing was changed. */
+      code?: 'jobs-running' | 'service-mode';
+      count?: number;
+    }>;
   };
   on: (channel: string, callback: (...args: unknown[]) => void) => void;
   removeAllListeners: (channel: string) => void;

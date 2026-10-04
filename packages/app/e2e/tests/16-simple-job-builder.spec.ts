@@ -79,7 +79,7 @@ test.describe('SimpleJobBuilder — sentence-style job creation round-trip', () 
       // Resolve the created job's id (the UI flow doesn't expose it).
       const jobId = await page.evaluate(async (name) => {
         const token = await window.syncvault.service.getAuthToken();
-        const res = await fetch('http://localhost:7432/api/jobs', {
+        const res = await fetch('http://127.0.0.1:7432/api/jobs', {
           headers: token ? { Authorization: `Bearer ${token}` } : {},
         });
         const json = (await res.json()) as { data: Array<{ id: string; name: string }> };

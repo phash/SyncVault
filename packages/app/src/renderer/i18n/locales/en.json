@@ -86,6 +86,7 @@
       "nameTemplateInvalid": "The name pattern contains a character that isn't allowed in filenames.",
       "keepCount": "The number of backups to keep must be between 0 and 999.",
       "destInsideSource": "The destination can't be inside a source folder — otherwise the next run would back up the previous backup too.",
+      "sourceInsideDest": "The source folder lies inside the destination folder — a sync would treat the source files as extra files in the destination and could delete them. Please choose a destination outside the source.",
       "packFormat": "The stored format is no longer supported here. Please choose a current format.",
       "allFilesUnreadable": "Files were found, but none of them could be read — nothing was backed up. Please check the source folder's access permissions.",
       "sourceUnavailable": "The source folder is unavailable or cannot be read — nothing was backed up. Check that the drive is connected, the folder still exists and the access permissions are right.",
@@ -357,7 +358,8 @@
       "restoreError": "Restore failed",
       "restoreConfirm": "Replace the current configuration with this backup? The current DB is renamed aside for safety.",
       "keyringNote": "Note: Secrets stored in the OS keyring (e.g. AI API keys) are NOT part of this backup.",
-      "restoreBlockedRunning": "Restore is locked while jobs are running."
+      "restoreBlockedRunning": "Restore is locked while jobs are running.",
+      "restoreServiceMode": "SyncVault runs as a Windows service – restoring is not possible here. An administrator restores the backup with \"syncvault restore <backup> --service\" while the service is stopped."
     },
     "paths": {
       "tab": "Folders & access",
@@ -1113,7 +1115,8 @@
     "grantAction": "Grant selected folders ({{count}})",
     "grantCancelled": "The approval was cancelled. Backups of these folders will keep failing.",
     "grantUnsupportedName": "At least one folder name contains characters (%, quotes, $ or `) that cannot be granted automatically. Ask an administrator to run 'syncvault service grant'.",
-    "serviceDown": "The SyncVault service is installed but not responding. Start it in Services (services.msc) or as administrator with 'syncvault service start'. Until then, no scheduled backups run."
+    "serviceDown": "The SyncVault service is installed but not responding. Start it in Services (services.msc) or as administrator with 'syncvault service start'. Until then, no scheduled backups run.",
+    "networkNotGrantable": "Network share – cannot be granted from here. An administrator has to give the computer account access on the server."
   },
   "serviceHardening": {
     "title": "Harden the service (recommended)",
@@ -1132,6 +1135,7 @@
       "cancelled": "The administrator confirmation was cancelled. The service keeps running unchanged.",
       "failed": "The switch failed. The service keeps running unchanged as the system account.",
       "grant-failed": "At least one folder could not be granted."
-    }
+    },
+    "done": "Done: the service now runs with the restricted service account and only uses the folders you granted."
   }
 }

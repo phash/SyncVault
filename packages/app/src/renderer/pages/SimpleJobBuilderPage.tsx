@@ -15,7 +15,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next';
 import { ConflictStrategy } from '@syncvault/core';
 import type { Job, Workflow } from '@syncvault/core';
-import { useServiceApi } from '../hooks/useServiceApi.js';
+import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { SchedulePicker } from '../components/SchedulePicker.js';
 import { FolderAccessNotice } from '../components/FolderAccessNotice.js';
@@ -96,6 +96,25 @@ const KNOWN_FORMAT_VALUES = new Set(FORMAT_CHOICES.map((c) => c.value));
  */
 function formatSelectValue(f: Pick<SimpleJobForm, 'packed' | 'packFormat'>): string {
   return f.packed ? f.packFormat.replace('.', '') : 'unpacked';
+}
+
+/**
+ * The message for a refused save. The service decides whether the folders
+ * overlap (canonical paths, links followed — never re-derived here); the
+ * form only translates its verdict, so the user learns WHY instead of
+ * reading "Speichern fehlgeschlagen" (review 2026-10-04, ENG-1).
+ */
+function saveErrorKey(err: unknown): string {
+  if (!(err instanceof ServiceApiError)) return 'simpleJob.error.save';
+  if (err.code === 'nested-sync-roots') {
+    const overlap = err.body?.['overlap'];
+    if (overlap === 'same') return 'simpleJob.error.sameAsSource';
+    if (overlap === 'source-inside-dest') return 'simpleJob.error.sourceInsideDest';
+    return 'simpleJob.error.destInsideSource';
+  }
+  if (err.code === 'BACKUP_DEST_INSIDE_SOURCE') return 'simpleJob.error.destInsideSource';
+  if (err.code === 'COPY_DEST_INSIDE_SOURCE') return 'simpleJob.error.copyDestInsideSource';
+  return 'simpleJob.error.save';
 }
 
 export function SimpleJobBuilderPage(): React.JSX.Element {
@@ -329,8 +348,8 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
         }
       }
       navigate('jobs');
-    } catch {
-      setSaveError('simpleJob.error.save');
+    } catch (err) {
+      setSaveError(saveErrorKey(err));
     } finally {
       setIsSaving(false);
     }

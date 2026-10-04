@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
@@ -297,6 +297,29 @@ describe('FolderAccessNotice — what the service itself can reach', () => {
     await waitFor(() =>
       expect(screen.queryByTestId('folder-access-notice')).not.toBeInTheDocument(),
     );
+  });
+
+  // F4: main was still adopting the service when the notice mounted and
+  // answered 'embedded'; the UAC button must appear once the real link is pushed.
+  it('offers the service grant once main reports the paired link after mount', async () => {
+    vi.stubGlobal('fetch', accessFetch().fetch);
+    let onLink: ((l: string) => void) | null = null;
+    vi.stubGlobal('syncvault', {
+      service: {
+        getAuthToken: async () => 't',
+        getLink: async () => 'embedded',
+        onLinkChanged: (cb: (l: string) => void) => {
+          onLink = cb;
+          return () => (onLink = null);
+        },
+      },
+    });
+
+    render(<FolderAccessNotice path={DOCS} />, { wrapper: Wrapper });
+    expect(await screen.findByTestId('folder-access-notice')).toBeInTheDocument();
+    expect(screen.queryByTestId('folder-access-service-grant')).not.toBeInTheDocument();
+    act(() => onLink?.('paired'));
+    expect(await screen.findByTestId('folder-access-service-grant')).toBeInTheDocument();
   });
 
   it('without the service, says the folder is not accessible — and offers no UAC button', async () => {

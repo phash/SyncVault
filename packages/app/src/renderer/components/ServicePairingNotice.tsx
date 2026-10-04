@@ -7,14 +7,14 @@
 // pairing in one click instead of leaving the user with "service unavailable".
 // ---------------------------------------------------------------------------
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from './ui/Button.js';
+import { useServiceLink, type ServiceLink } from '../hooks/useServiceLink.js';
+import { dedupeFolders, isUncPath } from '../utils/folders.js';
 
-type Link = 'embedded' | 'paired' | 'needs-pairing' | 'foreign' | 'unreachable';
-
-/** When to ask the main process again for unreachable job folders. */
-const UNREACHABLE_RECHECK_MS = 5000;
+/** Links in which nothing worked yet — becoming 'paired' from there reloads. */
+const UNUSABLE: ReadonlySet<ServiceLink> = new Set(['unreachable', 'needs-pairing']);
 
 export interface ServicePairingNoticeProps {
   /**
@@ -28,7 +28,9 @@ export function ServicePairingNotice({
   onPaired = () => window.location.reload(),
 }: ServicePairingNoticeProps): React.JSX.Element | null {
   const { t } = useTranslation();
-  const [link, setLink] = useState<Link | null>(null);
+  // F4 / H-2: follows every change main pushes, not only the mount-time answer.
+  const link = useServiceLink();
+  const previousLink = useRef<ServiceLink | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<'cancelled' | 'failed' | 'unsupported-name' | null>(null);
   const [unreachable, setUnreachable] = useState<string[]>([]);
@@ -37,40 +39,39 @@ export function ServicePairingNotice({
   // recognise as their own — one click must not open everything.
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
 
+  // H-2: the service came up (or a pairing appeared) after the app started.
+  // Everything loaded so far failed without a token — start over cleanly,
+  // exactly like after a pairing from this notice.
+  useEffect(() => {
+    const before = previousLink.current;
+    previousLink.current = link;
+    if (link === 'paired' && before !== null && UNUSABLE.has(before)) onPaired();
+  }, [link, onPaired]);
+
   // SEC-6: once paired, the job folders the service cannot reach. The main
-  // process finds them in the background after connecting, so ask again
-  // shortly after mount. Listed, never granted silently.
+  // process scans in the background after connecting — however long that
+  // takes, it pushes the result (F8). Listed, never granted silently.
   useEffect(() => {
     if (link !== 'paired') return;
     let alive = true;
-    const ask = (): void => {
-      void (window.syncvault?.service?.getUnreachableFolders?.() ?? Promise.resolve<string[]>([]))
-        .then((folders) => {
-          if (alive) setUnreachable(folders);
-        })
-        .catch(() => undefined);
+    let pushed = false;
+    const show = (folders: string[]): void => {
+      if (alive) setUnreachable(dedupeFolders(folders));
     };
-    ask();
-    const timer = setTimeout(ask, UNREACHABLE_RECHECK_MS);
-    return () => {
+    const off = window.syncvault?.service?.onUnreachableFoldersChanged?.((folders) => {
+      pushed = true;
+      show(folders);
+    });
+    void (window.syncvault?.service?.getUnreachableFolders?.() ?? Promise.resolve<string[]>([]))
+      .then((folders) => {
+        if (!pushed) show(folders);
+      })
+      .catch(() => undefined);
+    return (): void => {
       alive = false;
-      clearTimeout(timer);
+      off?.();
     };
   }, [link]);
-
-  useEffect(() => {
-    let alive = true;
-    void (window.syncvault?.service?.getLink?.() ?? Promise.resolve<Link>('embedded'))
-      .then((state) => {
-        if (alive) setLink(state);
-      })
-      .catch(() => {
-        if (alive) setLink('embedded');
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
 
   if (link === 'unreachable') {
     // M14: the service is installed, so the app does NOT fall back to its own
@@ -105,7 +106,7 @@ export function ServicePairingNotice({
       setBusy(true);
       setProblem(null);
       try {
-        const chosen = unreachable.filter((f) => selected.has(f));
+        const chosen = unreachable.filter((f) => selected.has(f) && !isUncPath(f));
         const result = await window.syncvault?.service?.grant?.(chosen);
         if (result?.ok === true) {
           setUnreachable((current) => current.filter((f) => !selected.has(f)));
@@ -136,23 +137,33 @@ export function ServicePairingNotice({
         </h2>
         <p>{t('servicePairing.unreachableExplain')}</p>
         <ul className="sv-pairing-notice__folders">
-          {unreachable.map((folder) => (
-            <li key={folder}>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={selected.has(folder)}
-                  onChange={(e) => {
-                    const next = new Set(selected);
-                    if (e.target.checked) next.add(folder);
-                    else next.delete(folder);
-                    setSelected(next);
-                  }}
-                />{' '}
-                <code>{folder}</code>
-              </label>
-            </li>
-          ))}
+          {unreachable.map((folder) =>
+            // F11: the service account cannot be granted a share from here
+            // (service:grant refuses it) — say so instead of a checkbox that
+            // can only fail.
+            isUncPath(folder) ? (
+              <li key={folder}>
+                <code>{folder}</code> <span aria-hidden="true">⚠</span>{' '}
+                <span>{t('servicePairing.networkNotGrantable')}</span>
+              </li>
+            ) : (
+              <li key={folder}>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={selected.has(folder)}
+                    onChange={(e) => {
+                      const next = new Set(selected);
+                      if (e.target.checked) next.add(folder);
+                      else next.delete(folder);
+                      setSelected(next);
+                    }}
+                  />{' '}
+                  <code>{folder}</code>
+                </label>
+              </li>
+            ),
+          )}
         </ul>
         {problem !== null && (
           <p role="alert" className="sv-pairing-notice__problem">

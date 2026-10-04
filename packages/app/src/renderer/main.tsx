@@ -6,6 +6,7 @@ import { WebSocketProvider } from './context/WebSocketContext.js';
 import i18n, { SUPPORTED_LANGUAGES } from './i18n/index.js';
 import { serviceFailureText } from './service-failure-text.js';
 import { applyTheme, isThemeSetting } from './utils/theme.js';
+import { SERVICE_BASE_URL } from '../shared/service-endpoint.js';
 import './styles/global.css';
 
 /**
@@ -17,7 +18,7 @@ async function applySavedLanguage(): Promise<void> {
     const token = (await window.syncvault?.service?.getAuthToken?.()) ?? '';
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch('http://localhost:7432/api/settings', { headers });
+    const res = await fetch(`${SERVICE_BASE_URL}/api/settings`, { headers });
     if (!res.ok) return;
     const json = (await res.json()) as Record<string, unknown>;
     const settings = (json && typeof json === 'object' && 'data' in json ? json.data : json) as

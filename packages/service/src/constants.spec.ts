@@ -23,11 +23,11 @@ import {
 } from './constants.js';
 
 describe('service constants', () => {
-  it('pins the service port + derives the localhost URLs from it', () => {
+  it('pins the service port + derives the loopback URLs from the bind host (H-1)', () => {
     expect(SERVICE_PORT).toBe(7432);
     expect(SERVICE_HOST).toBe('127.0.0.1');
-    expect(SERVICE_BASE_URL).toBe('http://localhost:7432');
-    expect(SERVICE_WS_URL).toBe('ws://localhost:7432');
+    expect(SERVICE_BASE_URL).toBe('http://127.0.0.1:7432');
+    expect(SERVICE_WS_URL).toBe('ws://127.0.0.1:7432');
   });
 
   it('pins the audited rate-limit window + per-route caps', () => {

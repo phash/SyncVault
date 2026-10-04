@@ -469,3 +469,92 @@ describe('stale and unbounded workflow runs', () => {
     expect(runs.has(`r${MAX_FINISHED_RUNS + 9}`)).toBe(true);
   });
 });
+
+// F7: only `step:started` and `run:summary` carry the workflow id. A tracker
+// that joins a run mid-step (renderer reload during a long copy) created the
+// run with workflowId '' — no running card, no Stop button until the next
+// step started. The connect-time `service:status` snapshot names what runs;
+// when exactly one unclaimed workflow can own exactly one such orphan run, it
+// does.
+describe('reduceWorkflowEvent — attributing a run joined mid-step (F7)', () => {
+  const progress = (runId: string) =>
+    ({
+      type: 'step:progress',
+      payload: { runId, stepId: 'copy', filesCopied: 3, filesTotal: 10, currentFile: 'a.txt' },
+    }) as const;
+  const ctx = (activeIds: string[], nonWorkflowIds: string[] = []) => ({
+    activeIds,
+    nonWorkflowIds: new Set(nonWorkflowIds),
+  });
+
+  it('gives the orphan run the one active workflow from the connect snapshot', () => {
+    const runs = reduceWorkflowEvent(new Map(), progress('r1'), ctx(['wf-1']));
+    expect(runs.get('r1')?.workflowId).toBe('wf-1');
+    expect(currentRunForWorkflow(runs, 'wf-1')?.isRunning).toBe(true);
+  });
+
+  it('attributes on the status snapshot too, when the orphan came first', () => {
+    let runs = reduceWorkflowEvent(new Map(), progress('r1'), ctx([]));
+    expect(runs.get('r1')?.workflowId).toBe('');
+    runs = reduceWorkflowEvent(
+      runs,
+      { type: 'service:status', payload: { running: true, activeJobs: ['wf-1'] } },
+      ctx(['wf-1']),
+    );
+    expect(runs.get('r1')?.workflowId).toBe('wf-1');
+    expect(runs.get('r1')?.isRunning).toBe(true);
+  });
+
+  it('ignores ids known to be plain sync jobs', () => {
+    const runs = reduceWorkflowEvent(new Map(), progress('r1'), ctx(['job-1', 'wf-1'], ['job-1']));
+    expect(runs.get('r1')?.workflowId).toBe('wf-1');
+  });
+
+  it('never guesses between two candidates', () => {
+    const runs = reduceWorkflowEvent(new Map(), progress('r1'), ctx(['job-x', 'wf-1']));
+    expect(runs.get('r1')?.workflowId).toBe('');
+  });
+
+  it('never guesses with two orphan runs', () => {
+    let runs = reduceWorkflowEvent(new Map(), progress('r1'), ctx([]));
+    runs = reduceWorkflowEvent(runs, progress('r2'), ctx(['wf-1']));
+    expect(runs.get('r1')?.workflowId).toBe('');
+    expect(runs.get('r2')?.workflowId).toBe('');
+  });
+
+  it('skips a workflow already claimed by a running run it knows', () => {
+    let runs = reduceWorkflowEvent(
+      new Map(),
+      {
+        type: 'step:started',
+        payload: {
+          runId: 'r0',
+          workflowId: 'wf-0',
+          stepId: 's',
+          stepType: 'source',
+          stepIndex: 0,
+          totalSteps: 2,
+        },
+      },
+      ctx(['wf-0', 'wf-1']),
+    );
+    runs = reduceWorkflowEvent(runs, progress('r1'), ctx(['wf-0', 'wf-1']));
+    expect(runs.get('r1')?.workflowId).toBe('wf-1');
+  });
+
+  it('a later step:started still fills in the id (no context needed)', () => {
+    let runs = reduceWorkflowEvent(new Map(), progress('r1'));
+    runs = reduceWorkflowEvent(runs, {
+      type: 'step:started',
+      payload: {
+        runId: 'r1',
+        workflowId: 'wf-9',
+        stepId: 'next',
+        stepType: 'backup',
+        stepIndex: 1,
+        totalSteps: 2,
+      },
+    });
+    expect(runs.get('r1')?.workflowId).toBe('wf-9');
+  });
+});

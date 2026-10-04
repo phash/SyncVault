@@ -91,7 +91,7 @@ test.describe('Multi-job scenarios', () => {
       // Run histories should be independent
       const runs = await page.evaluate(async () => {
         const token = await window.syncvault.service.getAuthToken();
-        const res = await fetch('http://localhost:7432/api/runs?limit=50', {
+        const res = await fetch('http://127.0.0.1:7432/api/runs?limit=50', {
           headers: token ? { Authorization: `Bearer ${token}` } : {},
         });
         const body = (await res.json()) as { data: Array<{ jobId: string; status: string }> };
@@ -125,7 +125,7 @@ test.describe('Multi-job scenarios', () => {
       // DELETE the job via REST
       const deleteResult = await page.evaluate(async (targetJobId: string) => {
         const token = await window.syncvault.service.getAuthToken();
-        const res = await fetch(`http://localhost:7432/api/jobs/${targetJobId}`, {
+        const res = await fetch(`http://127.0.0.1:7432/api/jobs/${targetJobId}`, {
           method: 'DELETE',
           headers: token ? { Authorization: `Bearer ${token}` } : {},
         });
@@ -136,7 +136,7 @@ test.describe('Multi-job scenarios', () => {
       // GET /api/jobs → job no longer listed
       const jobs = await page.evaluate(async () => {
         const token = await window.syncvault.service.getAuthToken();
-        const res = await fetch('http://localhost:7432/api/jobs', {
+        const res = await fetch('http://127.0.0.1:7432/api/jobs', {
           headers: token ? { Authorization: `Bearer ${token}` } : {},
         });
         const body = (await res.json()) as { data: Array<{ id: string }> };
@@ -150,7 +150,7 @@ test.describe('Multi-job scenarios', () => {
       // load-bearing assertion is that the query doesn't crash.
       const runs = await page.evaluate(async () => {
         const token = await window.syncvault.service.getAuthToken();
-        const res = await fetch('http://localhost:7432/api/runs?limit=50', {
+        const res = await fetch('http://127.0.0.1:7432/api/runs?limit=50', {
           headers: token ? { Authorization: `Bearer ${token}` } : {},
         });
         const body = (await res.json()) as { data: Array<{ jobId: string }> };
@@ -193,7 +193,7 @@ test.describe('Multi-job scenarios', () => {
         const w = window as unknown as Bag; // test-only state parked on window
         w.__e43 = { started: 0, skipped: [] };
         const token = await window.syncvault.service.getAuthToken();
-        const ws = new WebSocket(`ws://localhost:7432/ws?token=${encodeURIComponent(token ?? '')}`);
+        const ws = new WebSocket(`ws://127.0.0.1:7432/ws?token=${encodeURIComponent(token ?? '')}`);
         ws.addEventListener('message', (ev: MessageEvent<unknown>) => {
           if (typeof ev.data !== 'string') return;
           let msg: { type?: string; payload?: { jobId?: string } };

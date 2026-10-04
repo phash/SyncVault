@@ -77,7 +77,7 @@ describe('useWebSocket', () => {
   it('creates a WebSocket after the initial timer fires', async () => {
     renderHook(() => useWebSocket());
     await act(() => vi.runAllTimersAsync());
-    expect(WsSpy).toHaveBeenCalledWith('ws://localhost:7432/ws');
+    expect(WsSpy).toHaveBeenCalledWith('ws://127.0.0.1:7432/ws');
   });
 
   it('starts with isConnected=false', async () => {
@@ -414,6 +414,34 @@ describe('useWebSocket', () => {
     expect(result.current.workflowRuns.get('wf-run-1')?.workflowId).toBe('wf-1');
   });
 
+  // F7: a reload during a long copy step joins the run mid-step; the connect
+  // snapshot names the workflow, a running sync job is told apart by its
+  // job:* events.
+  it('attributes a workflow run joined mid-step from the connect snapshot', async () => {
+    const { result } = renderHook(() => useWebSocket());
+    await act(() => vi.runAllTimersAsync());
+    act(() => {
+      mockWs.emit('open');
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'service:status',
+          payload: { running: true, activeJobs: ['job-1', 'wf-1'] },
+        }),
+      });
+      mockWs.emit('message', {
+        data: JSON.stringify({ type: 'job:started', payload: { runId: 'jr', jobId: 'job-1' } }),
+      });
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'step:progress',
+          payload: { runId: 'wr', stepId: 'copy', filesCopied: 1, filesTotal: 9, currentFile: 'x' },
+        }),
+      });
+    });
+    expect(result.current.workflowRuns.get('wr')?.workflowId).toBe('wf-1');
+    expect(result.current.workflowRuns.get('wr')?.isRunning).toBe(true);
+  });
+
   // A workflow whose run:summary was lost while disconnected must not show
   // "running" (and a Stop button) forever; the service's connect snapshot
   // (`service:status`) decides what is really still running.
@@ -478,7 +506,7 @@ describe('useWebSocket', () => {
       renderHook(() => useWebSocket());
       await act(() => vi.runAllTimersAsync());
 
-      expect(WsSpy).toHaveBeenCalledWith('ws://localhost:7432/ws?token=test-ws-token');
+      expect(WsSpy).toHaveBeenCalledWith('ws://127.0.0.1:7432/ws?token=test-ws-token');
     });
 
     it('opens WS without token when getAuthToken returns null', async () => {
@@ -491,7 +519,7 @@ describe('useWebSocket', () => {
       renderHook(() => useWebSocket());
       await act(() => vi.runAllTimersAsync());
 
-      expect(WsSpy).toHaveBeenCalledWith('ws://localhost:7432/ws');
+      expect(WsSpy).toHaveBeenCalledWith('ws://127.0.0.1:7432/ws');
     });
 
     it('URL-encodes the token before appending', async () => {
@@ -505,7 +533,7 @@ describe('useWebSocket', () => {
       await act(() => vi.runAllTimersAsync());
 
       expect(WsSpy).toHaveBeenCalledWith(
-        'ws://localhost:7432/ws?token=token%20with%20spaces%26symbols',
+        'ws://127.0.0.1:7432/ws?token=token%20with%20spaces%26symbols',
       );
     });
   });

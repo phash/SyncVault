@@ -45,3 +45,18 @@ describe('findUnreachableJobFolders', () => {
     expect(left).toEqual(['C:\\Users\\m\\Docs']);
   });
 });
+
+// F11: two jobs on the same folder (any letter case) listed it twice —
+// duplicate React keys, and two checkboxes for one grant.
+describe('findUnreachableJobFolders — one entry per folder (F11)', () => {
+  it('dedupes case-insensitively and asks the service once per folder', async () => {
+    const checkAccess = vi.fn(async () => 'no-access');
+    const left = await findUnreachableJobFolders({
+      getJson: async () => ({ data: [] }),
+      checkAccess,
+      collectFolders: () => ['D:\\Fotos', 'd:\\fotos', 'D:\\Fotos', 'E:\\B'],
+    });
+    expect(left).toEqual(['D:\\Fotos', 'E:\\B']);
+    expect(checkAccess).toHaveBeenCalledTimes(2);
+  });
+});

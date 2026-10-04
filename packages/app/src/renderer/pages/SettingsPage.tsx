@@ -11,6 +11,7 @@ import type {
   EmailNotificationMode,
 } from '../hooks/useServiceApi.js';
 import { useWebSocket } from '../hooks/useWebSocket.js';
+import { useServiceLink } from '../hooks/useServiceLink.js';
 import { applyTheme } from '../utils/theme.js';
 import { usePipelineSettings } from '../hooks/usePipelineSettings.js';
 import { Tabs } from '../components/ui/Tabs.js';
@@ -65,6 +66,13 @@ export function SettingsPage(): React.JSX.Element {
   const api = useServiceApi();
   const pipelineSettings = usePipelineSettings();
   const { jobProgress, workflowRuns } = useWebSocket();
+  /**
+   * F3 / F6: linked to the Windows Service. The app's own database is then
+   * not the one in use (restore would change nothing real), and relaunching
+   * the app stops no sync (no "syncs will end" confirmation).
+   */
+  const serviceLink = useServiceLink();
+  const serviceMode = serviceLink !== null && serviceLink !== 'embedded';
   /** True while any sync job or Sicherung is running (APP-3, APP-22). */
   const jobsRunning = useMemo(
     () => jobProgress.size > 0 || [...workflowRuns.values()].some((r) => r.isRunning),
@@ -475,8 +483,11 @@ export function SettingsPage(): React.JSX.Element {
       } else {
         // APP-22: the main process refuses while jobs run, with a localized
         // message — show it instead of the generic failure.
+        // F3: likewise the refusal in Windows Service mode.
         setBackupMsg(
-          res?.code === 'jobs-running' && res.error ? res.error : t('settings.backup.restoreError'),
+          (res?.code === 'jobs-running' || res?.code === 'service-mode') && res.error
+            ? res.error
+            : t('settings.backup.restoreError'),
         );
         setBackupBusy(false);
       }
@@ -762,7 +773,7 @@ export function SettingsPage(): React.JSX.Element {
                   className="sv-btn sv-btn--secondary"
                   aria-label={t('settings.restartService')}
                   onClick={() => {
-                    if (jobsRunning) setRestartConfirm(true);
+                    if (jobsRunning && !serviceMode) setRestartConfirm(true);
                     else doRestart();
                   }}
                 >
@@ -1569,8 +1580,14 @@ export function SettingsPage(): React.JSX.Element {
                     <button
                       type="button"
                       className="sv-btn sv-btn--secondary"
-                      disabled={backupBusy || jobsRunning}
-                      aria-describedby={jobsRunning ? 'backup-restore-blocked' : undefined}
+                      disabled={backupBusy || jobsRunning || serviceMode}
+                      aria-describedby={
+                        serviceMode
+                          ? 'backup-restore-service-mode'
+                          : jobsRunning
+                            ? 'backup-restore-blocked'
+                            : undefined
+                      }
                       data-testid="backup-restore-btn"
                       onClick={() => setRestoreConfirm({ source: b.backupDir })}
                     >
@@ -1580,8 +1597,19 @@ export function SettingsPage(): React.JSX.Element {
                 ))}
               </ul>
             )}
+            {/* F3: in service mode the app's own DB is not the one in use. */}
+            {serviceMode && backups.length > 0 && (
+              <p
+                className="sv-help-text"
+                id="backup-restore-service-mode"
+                role="status"
+                data-testid="backup-restore-service-mode"
+              >
+                ⚠ {t('settings.backup.restoreServiceMode')}
+              </p>
+            )}
             {/* APP-22: restoring replaces the config DB under a running job. */}
-            {jobsRunning && backups.length > 0 && (
+            {jobsRunning && !serviceMode && backups.length > 0 && (
               <p className="sv-help-text" id="backup-restore-blocked" role="status">
                 ⚠ {t('settings.backup.restoreBlockedRunning')}
               </p>

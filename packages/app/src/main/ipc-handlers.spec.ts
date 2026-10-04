@@ -200,6 +200,64 @@ describe('registerIpcHandlers', () => {
     expect(await (await getHandler('service:link'))()).toBe('needs-pairing');
   });
 
+  // F4: the renderer mounts while main is still adopting the service — the
+  // answer before that finished was the default 'embedded', for the session.
+  it('service:link answers only after the startup adoption finished', async () => {
+    const auth = await import('./auth-state.js');
+    const state = await import('./service-state.js');
+    let ready!: (v: { success: boolean }) => void;
+    vi.mocked(state.waitForService).mockReturnValueOnce(
+      new Promise((r) => {
+        ready = r;
+      }),
+    );
+    vi.mocked(auth.getServiceLinkState).mockReturnValue('embedded');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const answer = Promise.resolve((await getHandler('service:link'))());
+    // Adoption completes: the link is now known.
+    vi.mocked(auth.getServiceLinkState).mockReturnValue('paired');
+    ready({ success: true });
+    expect(await answer).toBe('paired');
+    vi.mocked(auth.getServiceLinkState).mockReturnValue('needs-pairing');
+  });
+
+  it('service:unreachableFolders waits for the startup adoption too', async () => {
+    const state = await import('./service-state.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    await (
+      await getHandler('service:unreachableFolders')
+    )();
+    expect(state.waitForService).toHaveBeenCalled();
+  });
+
+  // F10: hardening needs the job list, i.e. a client token — only a paired
+  // app has one in service mode. Unpaired, the offer came from the public
+  // /health and showed an empty folder list.
+  it('service:hardening offers nothing unless paired', async () => {
+    const deps = await import('./service-pairing-deps.js');
+    const auth = await import('./auth-state.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const hardening = await getHandler('service:hardening');
+    for (const link of ['embedded', 'needs-pairing', 'unreachable', 'foreign'] as const) {
+      vi.mocked(auth.getServiceLinkState).mockReturnValue(link);
+      expect(await hardening()).toEqual({ offer: false, folders: [] });
+    }
+    expect(deps.currentHardeningStatus).not.toHaveBeenCalled();
+    vi.mocked(auth.getServiceLinkState).mockReturnValue('paired');
+    vi.mocked(deps.currentHardeningStatus).mockResolvedValueOnce({
+      offer: true,
+      folders: [{ path: 'D:\\X', state: 'granted' }],
+    });
+    expect(await hardening()).toEqual({
+      offer: true,
+      folders: [{ path: 'D:\\X', state: 'granted' }],
+    });
+    vi.mocked(auth.getServiceLinkState).mockReturnValue('needs-pairing');
+  });
+
   it('service:pair adopts the client token once paired', async () => {
     const identity = await import('./service-identity.js');
     pairing.pairWithService.mockResolvedValueOnce({
@@ -503,6 +561,30 @@ describe('registerIpcHandlers', () => {
   });
 
   describe('backup:restore', () => {
+    beforeEach(async () => {
+      const auth = await import('./auth-state.js');
+      vi.mocked(auth.getServiceLinkState).mockReturnValue('embedded');
+    });
+    afterEach(async () => {
+      const auth = await import('./auth-state.js');
+      vi.mocked(auth.getServiceLinkState).mockReturnValue('needs-pairing');
+    });
+
+    // F3: with the Windows Service the app's own %APPDATA% database is not
+    // the one in use — "restoring" it changed nothing and reported success.
+    it.each(['paired', 'needs-pairing', 'unreachable', 'foreign'] as const)(
+      'refuses with code "service-mode" while linked to the Windows Service (%s)',
+      async (link) => {
+        const auth = await import('./auth-state.js');
+        vi.mocked(auth.getServiceLinkState).mockReturnValue(link);
+        const { registerIpcHandlers } = await import('./ipc-handlers.js');
+        registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+        const result = await (await getHandler('backup:restore'))(undefined, '/path/to/backup');
+        expect(result).toEqual({ success: false, code: 'service-mode', error: expect.any(String) });
+        expect(stubHooks.restoreConfig).not.toHaveBeenCalled();
+      },
+    );
+
     it('calls hooks.restoreConfig and returns { success: true } on success', async () => {
       const { registerIpcHandlers } = await import('./ipc-handlers.js');
       stubHooks.restoreConfig.mockResolvedValue(undefined);

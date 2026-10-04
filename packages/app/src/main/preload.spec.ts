@@ -118,3 +118,49 @@ describe('preload service bridge', () => {
     expect(Object.keys(service).sort()).toEqual(declared);
   });
 });
+
+// H-2 / F4 / F8: main pushes link and folder-scan changes; a component that
+// subscribes must be able to unsubscribe ONLY its own listener.
+describe('preload service subscriptions', () => {
+  interface ServiceSubs {
+    onLinkChanged: (cb: (state: string) => void) => () => void;
+    onUnreachableFoldersChanged: (cb: (folders: string[]) => void) => () => void;
+  }
+  let service: ServiceSubs;
+
+  beforeEach(async () => {
+    ipc.listeners.clear();
+    vi.resetModules();
+    await import('./preload.js');
+    service = (ipc.exposed.value as { service: ServiceSubs }).service;
+  });
+
+  it('onLinkChanged delivers the state and unsubscribes only its own listener', () => {
+    const a = vi.fn();
+    const b = vi.fn();
+    const offA = service.onLinkChanged(a);
+    service.onLinkChanged(b);
+    emit('service:link-changed', 'paired');
+    expect(a).toHaveBeenCalledWith('paired');
+    offA();
+    emit('service:link-changed', 'unreachable');
+    expect(a).toHaveBeenCalledTimes(1);
+    expect(b).toHaveBeenLastCalledWith('unreachable');
+  });
+
+  it('onUnreachableFoldersChanged delivers the folder list', () => {
+    const cb = vi.fn();
+    const off = service.onUnreachableFoldersChanged(cb);
+    emit('service:unreachable-folders-changed', ['D:\\Fotos']);
+    expect(cb).toHaveBeenCalledWith(['D:\\Fotos']);
+    off();
+  });
+
+  it('accepts the new channels on the generic on() allowlist', () => {
+    const api = ipc.exposed.value as { on: (ch: string, cb: () => void) => void };
+    api.on('service:link-changed', vi.fn());
+    api.on('service:unreachable-folders-changed', vi.fn());
+    expect(ipc.listeners.get('service:link-changed')?.size).toBe(1);
+    expect(ipc.listeners.get('service:unreachable-folders-changed')?.size).toBe(1);
+  });
+});

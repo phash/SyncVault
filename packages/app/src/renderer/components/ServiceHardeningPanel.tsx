@@ -9,9 +9,10 @@
 // so here) while anything would still break.
 // ---------------------------------------------------------------------------
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from './ui/Button.js';
+import { useServiceLink } from '../hooks/useServiceLink.js';
 
 type FolderState = 'granted' | 'needs-grant' | 'missing' | 'network';
 interface Status {
@@ -27,11 +28,25 @@ export function ServiceHardeningPanel(): React.JSX.Element | null {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [dismissed, setDismissed] = useState(false);
+  /** F10: the switch succeeded — said out loud instead of silently vanishing. */
+  const [done, setDone] = useState(false);
+  // F4 / F10: main offers the switch only to a PAIRED app (it needs the job
+  // list), and the link can change after mount — ask again on every change.
+  const link = useServiceLink();
 
   const refresh = useCallback(async (): Promise<void> => {
     try {
       const next = await window.syncvault?.service?.getHardening?.();
-      setStatus(next ?? { offer: false, folders: [] });
+      const status = next ?? { offer: false, folders: [] };
+      // F11: one row per folder, case-insensitively (first spelling wins).
+      const seen = new Set<string>();
+      const folders = status.folders.filter((f) => {
+        const key = f.path.toLowerCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      setStatus({ offer: status.offer, folders });
     } catch {
       setStatus({ offer: false, folders: [] });
     }
@@ -41,7 +56,40 @@ export function ServiceHardeningPanel(): React.JSX.Element | null {
     void refresh();
   }, [refresh]);
 
-  if (dismissed || status === null || !status.offer) return null;
+  // Re-ask only on a real CHANGE of a known link — the first answer arriving
+  // is not one (the mount already asked).
+  const lastLink = useRef(link);
+  useEffect(() => {
+    const before = lastLink.current;
+    lastLink.current = link;
+    if (before !== null && link !== null && before !== link) void refresh();
+  }, [link, refresh]);
+
+  if (dismissed) return null;
+
+  if (done) {
+    return (
+      <section
+        className="sv-app-content__notice sv-pairing-notice"
+        aria-labelledby="sv-hardening-title"
+        data-testid="service-hardening-done"
+      >
+        <h2 id="sv-hardening-title" className="sv-pairing-notice__title">
+          <span aria-hidden="true">🛡 </span>
+          {t('serviceHardening.title')}
+        </h2>
+        <p role="status">
+          <span aria-hidden="true">✓ </span>
+          {t('serviceHardening.done')}
+        </p>
+        <Button variant="ghost" onClick={() => setDismissed(true)}>
+          {t('common.close')}
+        </Button>
+      </section>
+    );
+  }
+
+  if (status === null || !status.offer) return null;
 
   const grant = async (): Promise<void> => {
     setBusy(true);
@@ -51,6 +99,9 @@ export function ServiceHardeningPanel(): React.JSX.Element | null {
       if (result?.ok !== true) setProblem('grant-failed');
       setSelected(new Set());
       await refresh();
+    } catch {
+      // F9: a rejected IPC call was an unhandled rejection with no feedback.
+      setProblem('grant-failed');
     } finally {
       setBusy(false);
     }
@@ -61,8 +112,10 @@ export function ServiceHardeningPanel(): React.JSX.Element | null {
     setProblem(null);
     try {
       const result = await window.syncvault?.service?.harden?.();
-      if (result?.result === 'done') await refresh();
-      else setProblem(result?.result ?? 'failed');
+      if (result?.result === 'done') {
+        setDone(true);
+        await refresh();
+      } else setProblem(result?.result ?? 'failed');
     } catch {
       setProblem('failed');
     } finally {

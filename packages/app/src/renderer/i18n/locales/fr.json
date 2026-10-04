@@ -86,6 +86,7 @@
       "nameTemplateInvalid": "Le modèle de nom contient un caractère interdit dans les noms de fichiers.",
       "keepCount": "Le nombre de sauvegardes à conserver doit être compris entre 0 et 999.",
       "destInsideSource": "La destination ne peut pas se trouver à l'intérieur d'un dossier source, sinon la prochaine exécution sauvegarderait aussi la sauvegarde précédente.",
+      "sourceInsideDest": "Le dossier source se trouve dans le dossier de destination : une synchronisation prendrait les fichiers source pour des fichiers en trop dans la destination et pourrait les supprimer. Choisis une destination en dehors de la source.",
       "packFormat": "Le format enregistré n'est plus pris en charge ici. Veuillez choisir un format actuel.",
       "allFilesUnreadable": "Des fichiers ont été trouvés, mais aucun n'a pu être lu — aucune sauvegarde n'a été effectuée. Vérifiez les droits d'accès au dossier source.",
       "sourceUnavailable": "Le dossier source est indisponible ou illisible — rien n’a été sauvegardé. Vérifier que le lecteur est connecté, que le dossier existe toujours et que les droits d’accès sont corrects.",
@@ -357,7 +358,8 @@
       "restoreError": "Échec de la restauration",
       "restoreConfirm": "Remplacer la configuration actuelle par cette sauvegarde ? La base actuelle est renommée par sécurité.",
       "keyringNote": "Remarque : les secrets stockés dans le trousseau du système (p. ex. clés API IA) ne font PAS partie de cette sauvegarde.",
-      "restoreBlockedRunning": "La restauration est bloquée tant que des tâches sont en cours."
+      "restoreBlockedRunning": "La restauration est bloquée tant que des tâches sont en cours.",
+      "restoreServiceMode": "SyncVault s'exécute en tant que service Windows – la restauration n'est pas possible ici. Un administrateur restaure la sauvegarde avec « syncvault restore <sauvegarde> --service » pendant que le service est arrêté."
     },
     "paths": {
       "tab": "Dossiers et accès",
@@ -1113,7 +1115,8 @@
     "grantAction": "Autoriser les dossiers sélectionnés ({{count}})",
     "grantCancelled": "L'autorisation a été annulée. Les sauvegardes de ces dossiers continueront d'échouer.",
     "grantUnsupportedName": "Au moins un nom de dossier contient des caractères (%, guillemets, $ ou `) qui ne peuvent pas être autorisés automatiquement. Demandez à un administrateur d'exécuter 'syncvault service grant'.",
-    "serviceDown": "Le service SyncVault est installé mais ne répond pas. Démarrez-le dans Services (services.msc) ou en tant qu'administrateur avec 'syncvault service start'. D'ici là, aucune sauvegarde planifiée ne s'exécute."
+    "serviceDown": "Le service SyncVault est installé mais ne répond pas. Démarrez-le dans Services (services.msc) ou en tant qu'administrateur avec 'syncvault service start'. D'ici là, aucune sauvegarde planifiée ne s'exécute.",
+    "networkNotGrantable": "Partage réseau – impossible de l'autoriser ici. Un administrateur doit donner accès au compte de l'ordinateur sur le serveur."
   },
   "serviceHardening": {
     "title": "Renforcer le service (recommandé)",
@@ -1132,6 +1135,7 @@
       "cancelled": "La confirmation de l'administrateur a été annulée. Le service continue sans changement.",
       "failed": "Le changement a échoué. Le service continue sans changement avec le compte système.",
       "grant-failed": "Au moins un dossier n'a pas pu être autorisé."
-    }
+    },
+    "done": "C'est fait : le service s'exécute désormais avec le compte de service restreint et n'utilise que les dossiers autorisés."
   }
 }

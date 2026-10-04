@@ -10,7 +10,7 @@ import { readFile, writeFile, unlink, rm } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { app, safeStorage } from 'electron';
 import type { PairingDeps, StoredClient } from './service-pairing.js';
-import { parseWhoamiSid } from './service-pairing.js';
+import { parseWhoamiSid, readAdminOwnedHandover } from './service-pairing.js';
 import { findUnreachableJobFolders, grantAsOwner } from './service-folder-access.js';
 import { verifiedServiceToken } from './service-identity.js';
 import { hardeningStatus, type HardeningStatus } from './service-hardening.js';
@@ -84,12 +84,26 @@ export async function createPairingDeps(): Promise<PairingDeps> {
       const { code, stdout } = await run(system32('whoami.exe'), ['/user', '/fo', 'csv', '/nh']);
       return code === 0 ? parseWhoamiSid(stdout) : null;
     },
+    // F-app: trusted only when an administrator (or the service) wrote it.
     readHandover: async (sid) => {
+      let file: string;
       try {
-        return await readFile(service.pairingFilePath(sid), 'utf8');
+        file = service.pairingFilePath(sid);
       } catch {
         return null;
       }
+      return readAdminOwnedHandover(file, {
+        readOwnerSid: async (target) => {
+          // The path travels as an environment variable, never as script text.
+          const { code, stdout } = await run(
+            system32('WindowsPowerShell\\v1.0\\powershell.exe'),
+            ['-NoProfile', '-NonInteractive', '-Command', service.aclReportScript()],
+            { [service.ACL_TARGET_ENV]: target },
+          );
+          return code === 0 ? (service.parseAclReport(stdout)?.owner ?? null) : null;
+        },
+        readFile: (target) => readFile(target, 'utf8'),
+      });
     },
     deleteHandover: async (sid) => {
       await unlink(service.pairingFilePath(sid)).catch(() => undefined);
@@ -107,12 +121,13 @@ export async function createPairingDeps(): Promise<PairingDeps> {
  *
  * Start-Process joins -ArgumentList with plain spaces, so every argument is
  * wrapped in double quotes here (a Windows path cannot contain one) — a
- * folder like `C:\Meine Fotos` must arrive as ONE argument.
+ * folder like `C:\Meine Fotos` must arrive as ONE argument. See
+ * elevatedArgumentLine for the backslashes.
  */
 export async function runElevatedCli(args: readonly string[]): Promise<number> {
   assertSafeElevatedArgs(args);
   const shim = path.join(path.dirname(process.execPath), 'syncvault.cmd');
-  const argumentLine = args.map((a) => `"${a}"`).join(' ');
+  const argumentLine = elevatedArgumentLine(args);
   // No value is ever spliced into the PowerShell source: the shim path and
   // the argument line travel as environment variables, so no quote character
   // in a folder name can end a literal (security review 2026-10-03).
@@ -130,6 +145,32 @@ export async function runElevatedCli(args: readonly string[]): Promise<number> {
     { SV_SHIM: shim, SV_ARGS: argumentLine },
   );
   return code;
+}
+
+/**
+ * F5: quote each argument by the MSVC command-line rules the shim's node.exe
+ * parses with. A run of backslashes is literal EXCEPT before a `"`, where it
+ * is halved — so `"E:\"` used to escape its own closing quote, and the drive
+ * root swallowed the next folder. Backslashes before the closing quote (and
+ * before an embedded quote, which assertSafeElevatedArgs refuses anyway) are
+ * doubled.
+ */
+export function elevatedArgumentLine(args: readonly string[]): string {
+  return args
+    .map((arg) => {
+      let out = '"';
+      let backslashes = 0;
+      for (const ch of arg) {
+        if (ch === '\\') {
+          backslashes++;
+          continue;
+        }
+        out += ch === '"' ? '\\'.repeat(backslashes * 2 + 1) + '"' : '\\'.repeat(backslashes) + ch;
+        backslashes = 0;
+      }
+      return out + '\\'.repeat(backslashes * 2) + '"';
+    })
+    .join(' ');
 }
 
 /** Thrown for an argument the elevated cmd.exe hop cannot carry safely. */
@@ -267,11 +308,10 @@ export async function currentHardeningStatus(baseUrl: string): Promise<Hardening
         { [service.ACL_TARGET_ENV]: folder },
       );
       const report = code === 0 ? service.parseAclReport(stdout) : null;
-      return (
-        report?.aces.some(
-          (ace) => ace.sid === sid && ace.type === 'Allow' && ace.inheritOnly !== true,
-        ) ?? false
-      );
+      // Modify inherited by files and subfolders, like the service's own
+      // classifyFolders — a read-only grant would let the switch go ahead
+      // and every backup into that folder fail.
+      return report?.aces.some((ace) => ace.sid === sid && service.grantsModify(ace)) ?? false;
     },
   });
 }

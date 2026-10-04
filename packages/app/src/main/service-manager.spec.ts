@@ -37,7 +37,7 @@ describe('ServiceManager', () => {
   let manager: ServiceManager;
 
   beforeEach(() => {
-    manager = new ServiceManager('http://localhost:7432');
+    manager = new ServiceManager('http://127.0.0.1:7432');
     vi.restoreAllMocks();
   });
 
@@ -71,7 +71,7 @@ describe('ServiceManager', () => {
   describe('tokenProvider', () => {
     it('should use the token from the provider when connecting WebSocket', () => {
       const tokenProvider = vi.fn().mockReturnValue('provider-token-123');
-      const managerWithToken = new ServiceManager('http://localhost:7432', tokenProvider);
+      const managerWithToken = new ServiceManager('http://127.0.0.1:7432', tokenProvider);
 
       const mockWs = createMockWs();
       const WsSpy = vi.fn(function MockWS(this: object) {
@@ -81,7 +81,7 @@ describe('ServiceManager', () => {
 
       managerWithToken.connectWebSocket();
 
-      expect(WsSpy).toHaveBeenCalledWith('ws://localhost:7432/ws?token=provider-token-123');
+      expect(WsSpy).toHaveBeenCalledWith('ws://127.0.0.1:7432/ws?token=provider-token-123');
       vi.unstubAllGlobals();
       managerWithToken.disconnect();
     });
@@ -89,7 +89,7 @@ describe('ServiceManager', () => {
     it('should defer connection (no WebSocket created) when provider returns null', () => {
       vi.useFakeTimers();
       const tokenProvider = vi.fn().mockReturnValue(null);
-      const managerWithNullToken = new ServiceManager('http://localhost:7432', tokenProvider);
+      const managerWithNullToken = new ServiceManager('http://127.0.0.1:7432', tokenProvider);
 
       const mockWs = createMockWs();
       const WsSpy = vi.fn(function MockWS(this: object) {
@@ -118,7 +118,7 @@ describe('ServiceManager', () => {
       );
 
       // Use a manager with a token so the connection happens immediately
-      const managerWithToken = new ServiceManager('http://localhost:7432', () => 'test-token');
+      const managerWithToken = new ServiceManager('http://127.0.0.1:7432', () => 'test-token');
       managerWithToken.connectWebSocket();
       managerWithToken.disconnect();
 
@@ -151,7 +151,7 @@ describe('ServiceManager', () => {
         webContents: { send: vi.fn() },
       };
       // Use a manager with a token so the connection happens immediately
-      const managerWithToken = new ServiceManager('http://localhost:7432', () => 'test-token');
+      const managerWithToken = new ServiceManager('http://127.0.0.1:7432', () => 'test-token');
       managerWithToken.setMainWindow(win as never);
 
       const mockWs = createMockWs();
@@ -184,7 +184,7 @@ describe('ServiceManager', () => {
         Object.assign(this, mockWs);
       });
       vi.stubGlobal('WebSocket', WsSpy);
-      tokenManager = new ServiceManager('http://localhost:7432', () => 'test-token');
+      tokenManager = new ServiceManager('http://127.0.0.1:7432', () => 'test-token');
     });
 
     afterEach(() => {
@@ -206,7 +206,7 @@ describe('ServiceManager', () => {
 
     it('creates a WebSocket connection with token in URL', () => {
       tokenManager.connectWebSocket();
-      expect(WsSpy).toHaveBeenCalledWith('ws://localhost:7432/ws?token=test-token');
+      expect(WsSpy).toHaveBeenCalledWith('ws://127.0.0.1:7432/ws?token=test-token');
     });
 
     it('notifies renderer with "running" when WebSocket opens', () => {
@@ -328,16 +328,16 @@ describe('ServiceManager', () => {
     });
 
     it('waits for an async (verified) token before connecting', async () => {
-      const asyncManager = new ServiceManager('http://localhost:7432', async () => 'verified-tok');
+      const asyncManager = new ServiceManager('http://127.0.0.1:7432', async () => 'verified-tok');
       asyncManager.connectWebSocket();
       await vi.advanceTimersByTimeAsync(0);
-      expect(WsSpy).toHaveBeenCalledWith('ws://localhost:7432/ws?token=verified-tok');
+      expect(WsSpy).toHaveBeenCalledWith('ws://127.0.0.1:7432/ws?token=verified-tok');
       asyncManager.disconnect();
     });
 
     it('backs off instead of retrying every 100 ms forever without a token', async () => {
       const noToken = vi.fn().mockReturnValue(null);
-      const idle = new ServiceManager('http://localhost:7432', noToken);
+      const idle = new ServiceManager('http://127.0.0.1:7432', noToken);
       idle.connectWebSocket();
       await vi.advanceTimersByTimeAsync(60_000);
       // 100, 200, 400 … capped at 5 s: about 16 attempts a minute, not 600.
@@ -466,5 +466,66 @@ describe('ServiceManager', () => {
       });
       expect(activity).toHaveBeenLastCalledWith('idle');
     });
+  });
+});
+
+// M-2: disconnect() during quit must also cancel a token fetch still in
+// flight — otherwise the resolved token opens a socket (and a reconnect timer)
+// after the app has torn the connection down.
+describe('ServiceManager.disconnect cancels an in-flight token fetch (M-2)', () => {
+  let WsSpy: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    WsSpy = vi.fn(function MockWS(this: object) {
+      Object.assign(this, createMockWs());
+    });
+    vi.stubGlobal('WebSocket', WsSpy);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  function deferredToken(): {
+    provider: () => Promise<string | null>;
+    resolve: (t: string | null) => void;
+  } {
+    let resolve!: (t: string | null) => void;
+    const promise = new Promise<string | null>((r) => (resolve = r));
+    return { provider: () => promise, resolve };
+  }
+
+  it('a token that resolves after disconnect opens no socket', async () => {
+    const token = deferredToken();
+    const m = new ServiceManager('http://127.0.0.1:7432', token.provider);
+    m.connectWebSocket();
+    m.disconnect();
+    token.resolve('late-token');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(WsSpy).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a null token that resolves after disconnect schedules no retry timer', async () => {
+    const token = deferredToken();
+    const m = new ServiceManager('http://127.0.0.1:7432', token.provider);
+    m.connectWebSocket();
+    m.disconnect();
+    token.resolve(null);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(WsSpy).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('connects again after an explicit connectWebSocket following disconnect', async () => {
+    const m = new ServiceManager('http://127.0.0.1:7432', async () => 'tok');
+    m.connectWebSocket();
+    m.disconnect();
+    m.connectWebSocket();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(WsSpy).toHaveBeenCalledTimes(1);
+    m.disconnect();
   });
 });

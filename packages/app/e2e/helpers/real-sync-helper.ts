@@ -237,7 +237,7 @@ export async function setAllowedRootsViaApi(page: Page, roots: string[]): Promis
     const hdr: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
 
     // GET existing allowlist (returns the stored or default roots).
-    const getRes = await fetch('http://localhost:7432/api/settings/allowed-roots', {
+    const getRes = await fetch('http://127.0.0.1:7432/api/settings/allowed-roots', {
       headers: hdr,
     });
     if (!getRes.ok) {
@@ -249,7 +249,7 @@ export async function setAllowedRootsViaApi(page: Page, roots: string[]): Promis
     // Merge + dedupe. Preserves existing entries so multiple calls accumulate.
     const merged = Array.from(new Set([...existing, ...newRoots]));
 
-    const putRes = await fetch('http://localhost:7432/api/settings/allowed-roots', {
+    const putRes = await fetch('http://127.0.0.1:7432/api/settings/allowed-roots', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', ...hdr },
       body: JSON.stringify({ roots: merged }),
@@ -326,9 +326,9 @@ export async function createJobViaApi(
 
   const id = await page.evaluate(async (payload) => {
     const token = await window.syncvault.service.getAuthToken();
-    // Must use `localhost` not `127.0.0.1` — the renderer CSP
-    // connect-src lists only http://localhost:7432.
-    const res = await fetch('http://localhost:7432/api/jobs', {
+    // Must use `127.0.0.1` not `localhost` (H-1) — the renderer CSP
+    // connect-src lists only http://127.0.0.1:7432.
+    const res = await fetch('http://127.0.0.1:7432/api/jobs', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -414,7 +414,7 @@ export const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set([
 export async function listRunsForJobViaApi(page: Page, jobId: string): Promise<RunRow[]> {
   return page.evaluate(async (id) => {
     const token = await window.syncvault.service.getAuthToken();
-    const res = await fetch('http://localhost:7432/api/runs?limit=200', {
+    const res = await fetch('http://127.0.0.1:7432/api/runs?limit=200', {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) {
@@ -456,7 +456,7 @@ export async function waitForTerminalRuns(
 export async function postRunViaApi(page: Page, jobId: string): Promise<number> {
   return page.evaluate(async (id) => {
     const token = await window.syncvault.service.getAuthToken();
-    const res = await fetch(`http://localhost:7432/api/jobs/${id}/run`, {
+    const res = await fetch(`http://127.0.0.1:7432/api/jobs/${id}/run`, {
       method: 'POST',
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
@@ -542,9 +542,9 @@ export async function createBackupWorkflowViaApi(
   const id = await page.evaluate(
     async (payload) => {
       const token = await window.syncvault.service.getAuthToken();
-      // `localhost`, never 127.0.0.1 — the renderer CSP connect-src lists
-      // only http://localhost:7432.
-      const res = await fetch('http://localhost:7432/api/workflows', {
+      // `127.0.0.1`, never localhost (H-1) — the renderer CSP connect-src lists
+      // only http://127.0.0.1:7432.
+      const res = await fetch('http://127.0.0.1:7432/api/workflows', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -617,8 +617,8 @@ interface RecorderWindow {
  * every connected client, so a passive extra listener changes nothing about
  * what the app itself sees.
  *
- * `ws://localhost:7432` — the renderer CSP `connect-src` lists that exact
- * origin and NOT `127.0.0.1`.
+ * `ws://127.0.0.1:7432` — the renderer CSP `connect-src` lists that exact
+ * origin and NOT `localhost` (H-1).
  */
 export async function startRunRecorder(page: Page): Promise<void> {
   await page.evaluate(async () => {
@@ -631,8 +631,8 @@ export async function startRunRecorder(page: Page): Promise<void> {
 
     const token = await window.syncvault.service.getAuthToken();
     const url = token
-      ? `ws://localhost:7432/ws?token=${encodeURIComponent(token)}`
-      : 'ws://localhost:7432/ws';
+      ? `ws://127.0.0.1:7432/ws?token=${encodeURIComponent(token)}`
+      : 'ws://127.0.0.1:7432/ws';
     const ws = new WebSocket(url);
 
     ws.addEventListener('message', (ev: MessageEvent<unknown>) => {
@@ -729,7 +729,7 @@ export async function getBackupHistoryViaApi(
 ): Promise<BackupHistoryEntry[]> {
   return page.evaluate(async (id) => {
     const token = await window.syncvault.service.getAuthToken();
-    const res = await fetch(`http://localhost:7432/api/workflows/${id}/backups`, {
+    const res = await fetch(`http://127.0.0.1:7432/api/workflows/${id}/backups`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) {

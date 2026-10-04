@@ -39,4 +39,28 @@ describe('confirmWhileJobsRunning', () => {
     const opts = show.mock.calls[0]![0] as { buttons: string[] };
     expect(opts.buttons[0]).toBe('Trotzdem installieren');
   });
+
+  // F6: with the Windows Service, quitting the app stops nothing — the
+  // service keeps syncing. The dialog claimed the opposite.
+  it.each(['paired', 'needs-pairing', 'unreachable', 'foreign'] as const)(
+    'does not ask before quitting in service mode (%s)',
+    async (link) => {
+      const show = vi.fn();
+      await expect(confirmWhileJobsRunning('quit', 2, show, link)).resolves.toBe(true);
+      expect(show).not.toHaveBeenCalled();
+    },
+  );
+
+  it('still asks before quitting the embedded server', async () => {
+    const show = vi.fn().mockResolvedValue({ response: 1 });
+    await expect(confirmWhileJobsRunning('quit', 2, show, 'embedded')).resolves.toBe(false);
+    expect(show).toHaveBeenCalledTimes(1);
+  });
+
+  // The installer stops the service itself — running syncs DO end there.
+  it('still asks before installing an update in service mode', async () => {
+    const show = vi.fn().mockResolvedValue({ response: 1 });
+    await expect(confirmWhileJobsRunning('install', 1, show, 'paired')).resolves.toBe(false);
+    expect(show).toHaveBeenCalledTimes(1);
+  });
 });
