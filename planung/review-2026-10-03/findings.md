@@ -196,3 +196,51 @@ characters, elevated-grant ancestor rules, no silent grants).
 | SEC-PS-1    | HIGH | PowerShell typographic single quotes break `'`-only escaping → psSingleQuoted / env vars         | done   |
 | CORE-MOVE-1 | MED  | Move deleted the source when dest matched only on size+mtime → content hash                      | done   |
 | CORE-DEL-1  | MED  | Delete step dereferenced a link leaf → resolveSafeWritePath                                      | done   |
+
+## Second round — independent reviews of the fix branch (2026-10-04)
+
+Regression review (13) and service-mode review (25), plus the automated
+commit security review on every commit. Owner decisions: **update keeps
+LocalSystem, switch is opt-in ("Dienst härten")**; **pairing = full
+delegation, disclosed** (per-user isolation → backlog).
+
+| ID     | Sev     | Summary                                                                    | Status                                                                                 |
+| ------ | ------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| REG-1  | HIGH    | Source inside the backup destination silently dropped                      | done                                                                                   |
+| REG-2  | MED     | Job delete / job→workflow conversion deletes Undo copies without saying so | done (confirmations)                                                                   |
+| REG-3  | MED     | PATCH re-validated an untouched legacy graph (could not disable)           | done                                                                                   |
+| REG-4  | MED     | Startup temp sweep could delete live staging files                         | done                                                                                   |
+| REG-5  | MED     | foreign_key_check on every start                                           | done                                                                                   |
+| REG-6  | MED     | Copy/move/destination into its own source nested forever                   | done                                                                                   |
+| REG-7  | MED     | Workflow runs stuck "running" after a lost connection                      | done                                                                                   |
+| REG-8  | LOW-MED | Email on every success (flood)                                             | done (failures-only default)                                                           |
+| REG-9  | LOW     | Undo restore policy error returned 500                                     | done                                                                                   |
+| REG-10 | LOW     | removeEmptyDirs vs linked destination (could remove the real root)         | done                                                                                   |
+| REG-11 | LOW     | 1 s mtime tolerance re-copied FAT32 destinations                           | done                                                                                   |
+| REG-12 | LOW     | Host check breaks opt-in companion LAN mode                                | wontfix (service binds loopback only; companion is opt-in and documented)              |
+| REG-13 | LOW     | test-helper allowlist vs CLAUDE.md rule                                    | done (rule text)                                                                       |
+| SVM-1  | HIGH    | Service account Modify on winsw's Program Files folder                     | done (logs → data dir, ACE revoked, untrusted XML refused)                             |
+| SVM-2  | HIGH    | Paired users control each other's folders                                  | done (delegation disclosed) — isolation → backlog                                      |
+| SVM-3  | HIGH    | Fresh-install race on the data dir                                         | done (atomic protected CreateDirectory)                                                |
+| SVM-4  | HIGH    | No re-verification after a service restart                                 | done (re-verify on disconnect + 15 s TTL)                                              |
+| SVM-5  | HIGH    | WebSocket rejected client tokens                                           | done                                                                                   |
+| SVM-6  | HIGH    | Access probe ignored ACLs on Windows                                       | done (list + probe file)                                                               |
+| SVM-7  | HIGH    | Installer abort paths left the service stopped                             | done                                                                                   |
+| SVM-8  | HIGH    | Update to virtual account broke user-folder jobs silently                  | done (opt-in; reconfigure refuses until ready)                                         |
+| SVM-9  | HIGH    | Network-share jobs after the switch                                        | done (listed; block the switch)                                                        |
+| SVM-10 | MED     | reconfigure read the DB before repairing it                                | done                                                                                   |
+| SVM-11 | MED     | Partial reconfigure left an unusable service                               | done (switch last, rollback)                                                           |
+| SVM-12 | MED     | Predictable uninstall backup folder                                        | done                                                                                   |
+| SVM-13 | MED     | 0.10.0 uninstaller's Desktop DB copy during the update                     | done (moved to admin-only folder)                                                      |
+| SVM-14 | MED     | App could win port 7432 from the service                                   | done                                                                                   |
+| SVM-15 | MED     | Rate limit / challenge 429 read as "foreign"                               | done                                                                                   |
+| SVM-16 | MED     | Entra ID accounts could not pair                                           | done                                                                                   |
+| SVM-17 | MED     | Declined UAC read as success                                               | done                                                                                   |
+| SVM-18 | MED     | Logon-as-service policy failure                                            | done (reported; no auto-downgrade)                                                     |
+| SVM-19 | MED     | Hand-over file not deletable                                               | done                                                                                   |
+| SVM-20 | MED     | Grants broader than needed / missing dest parent                           | partial — Modify kept (sync modes write to sources); missing folders block the switch  |
+| SVM-21 | LOW-MED | Upgraded installs keep their old winsw XML                                 | wontfix — `syncvault service install` regenerates it; logpath rewritten by reconfigure |
+| SVM-22 | LOW     | AI keys invisible after the switch                                         | done (told on switch)                                                                  |
+| SVM-23 | LOW     | 404 wiped stored client; 100 ms retry forever                              | done                                                                                   |
+| SVM-24 | LOW     | Uninstall leftovers                                                        | done (stash, pairing dir); grant ACEs on user folders remain (harmless, documented)    |
+| SVM-25 | LOW     | One untranslatable ACE aborted the ACL report                              | done                                                                                   |

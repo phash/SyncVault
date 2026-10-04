@@ -442,17 +442,25 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   every process under `$INSTDIR`; winsw and the SCM restart them, so it never
   finishes. The old uninstaller deletes `resources\daemon`; the folder is
   carried in an admin-only sibling of `$INSTDIR` (never `$PLUGINSDIR`, the
-  user's `%TEMP%`), then `service reconfigure` runs and the service restarts
-  if it was running. `repo-tooling.spec.ts` compiles the real `installer.nsh`
+  user's `%TEMP%`) and the service restarts if it was running — also on
+  every abort path (Cancel, give-up, `.onInstFailed`). An update does NOT
+  switch the service account (see next rule). `repo-tooling.spec.ts` compiles the real `installer.nsh`
   with the cached Linux `makensis -WX` — an NSIS error otherwise shows up only
   in a Windows build.
-- **The service runs as `NT SERVICE\syncvault.exe`, not LocalSystem.** That
-  account can change nothing about its own permissions: `service install` /
-  `service reconfigure` (elevated) prepare the data dir (one atomic `Set-Acl`:
-  protected, owner Administrators, SYSTEM + Administrators + the service SID,
-  never `Users`), winsw's daemon folder and the folder grants. At runtime the
-  virtual account only VERIFIES (`verifyPreparedDataDir`) and refuses
-  otherwise. As LocalSystem (unmigrated installs) it still hardens itself.
+- **Service account: `NT SERVICE\syncvault.exe` for new installs, opt-in for
+  existing ones.** `service install` switches a fresh service; an update
+  leaves an existing one on LocalSystem (owner decision 2026-10-03), and the
+  app offers "Dienst härten". `service reconfigure` prepares first (data dir
+  created/locked atomically, repaired BEFORE the DB is read, admin-grantable
+  folders granted) and switches LAST — and refuses (exit 3) while any job
+  folder needs its owner's grant, is a network share or does not exist
+  (`--force` overrides). A failed switch returns to the previous state; a
+  fresh install never falls back to LocalSystem automatically (that would be
+  a downgrade anyone squatting port 7432 could force). The virtual account
+  can change nothing about its own permissions: at runtime it only VERIFIES
+  its data dir (`verifyPreparedDataDir`). winsw logs go to the data dir
+  (`logs\winsw`) — the account must never be able to write the wrapper
+  folder an administrator executes from.
 - **icacls:** never `/T` on a command that grants `(OI)(CI)` — on a file the
   grant fails after `/inheritance:r` already stripped it (the empty DACL that
   killed 0.10.0). Every walk and grant carries `/L`. A data dir that is, sits
@@ -462,9 +470,10 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   refuses a folder unless it and every ancestor are owned by SYSTEM /
   Administrators / TrustedInstaller and no one else may delete, re-own or
   re-permission them. User-owned folders are granted by their owner, from the
-  app, without UAC. Nothing is granted silently: folders come from
-  API-written jobs, so the app lists what the service cannot reach and grants
-  what the user confirms.
+  app, without UAC. Nothing is granted silently or preselected: folders come
+  from API-written jobs, so the app lists them and grants what the user
+  ticks. The access probe (`probeAccess`) lists the folder and creates a
+  probe file — `fs.access` ignores ACLs on Windows.
 - **PowerShell run with privileges:** values go in as environment variables
   or through `psSingleQuoted` (five quote characters, not one). Never
   `replace(/'/g, "''")`.
@@ -473,7 +482,12 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   the elevated `syncvault service pair` and handed over in admin-only
   `%ProgramData%\SyncVault-pairing\<SID>.json` — never a user-chosen path.
   Before sending ANY token, app and CLI verify the listener with the HMAC
-  challenge (`/auth/challenge`); `/health` is never sent a credential.
+  challenge (`/auth/challenge`); only the verdict `verified` releases it,
+  `/health` is never sent a credential, and the app re-verifies after every
+  lost connection (and at least every 15 s). REST and WebSocket share
+  `authenticateToken`; revoking a client closes its open sockets. Pairing
+  delegates control of the WHOLE service — the UI and CLI say so. With the
+  service registered, the app never starts its own embedded server.
 
 ### Security — hard rules from the v0.1.9 audit
 
