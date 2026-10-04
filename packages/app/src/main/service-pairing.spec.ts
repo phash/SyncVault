@@ -156,39 +156,31 @@ describe('readAdminOwnedHandover', () => {
   const FILE = 'C:\\ProgramData\\SyncVault-pairing\\' + SID + '.json';
 
   it.each([['S-1-5-18'], ['S-1-5-32-544']])('reads a file owned by %s', async (owner) => {
-    const readFile = vi.fn(async () => '{"clientId":"c"}');
-    await expect(
-      readAdminOwnedHandover(FILE, { readOwnerSid: async () => owner, readFile }),
-    ).resolves.toBe('{"clientId":"c"}');
-    expect(readFile).toHaveBeenCalledWith(FILE);
+    const readOwnedFile = vi.fn(async () => ({ owner, content: '{"clientId":"c"}' }));
+    await expect(readAdminOwnedHandover(FILE, { readOwnedFile })).resolves.toBe('{"clientId":"c"}');
+    expect(readOwnedFile).toHaveBeenCalledWith(FILE);
   });
 
-  it.each([['S-1-5-21-1-2-3-1001'], [null]])(
-    'refuses (and never reads) a file owned by %s',
-    async (owner) => {
-      const readFile = vi.fn(async () => 'planted');
-      await expect(
-        readAdminOwnedHandover(FILE, { readOwnerSid: async () => owner, readFile }),
-      ).resolves.toBeNull();
-      expect(readFile).not.toHaveBeenCalled();
-    },
-  );
+  // Security review 2026-10-04: owner and content come from ONE read (one
+  // open handle) — a separate owner check followed by a read by path could
+  // be raced by swapping the file in between.
+  it('refuses content whose owner is not SYSTEM/Administrators', async () => {
+    await expect(
+      readAdminOwnedHandover(FILE, {
+        readOwnedFile: async () => ({ owner: 'S-1-5-21-1-2-3-1001', content: 'planted' }),
+      }),
+    ).resolves.toBeNull();
+  });
 
   it('is null when the file does not exist or cannot be read', async () => {
     await expect(
-      readAdminOwnedHandover(FILE, {
-        readOwnerSid: async () => 'S-1-5-18',
-        readFile: async () => {
-          throw new Error('ENOENT');
-        },
-      }),
+      readAdminOwnedHandover(FILE, { readOwnedFile: async () => null }),
     ).resolves.toBeNull();
     await expect(
       readAdminOwnedHandover(FILE, {
-        readOwnerSid: async () => {
+        readOwnedFile: async () => {
           throw new Error('powershell failed');
         },
-        readFile: async () => 'x',
       }),
     ).resolves.toBeNull();
   });

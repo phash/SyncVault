@@ -17,6 +17,8 @@ export {
   aclReportScript,
   grantServiceAccessArgs,
   grantsModify,
+  ownedFileReadScript,
+  parseOwnedFileRead,
   parseAclReport,
   psSingleQuoted,
   serviceSid,

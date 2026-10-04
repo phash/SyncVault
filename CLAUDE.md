@@ -500,9 +500,12 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   `authenticateToken`; revoking a client closes its open sockets. Pairing
   delegates control of the WHOLE service — the UI and CLI say so. With the
   service registered, the app never starts its own embedded server.
-  The hand-over file is trusted only when owned by SYSTEM/Administrators;
-  `verifiedServiceToken` runs one verification at a time and drops a result
-  that started before a disconnect.
+  The hand-over file is trusted only when owned by SYSTEM/Administrators —
+  owner and content read through ONE handle (`ownedFileReadScript`), never a
+  check followed by a read by path. `verifiedServiceToken` runs one
+  verification at a time, drops a result that started before a disconnect,
+  and releases the token ONLY on `verified` — no grace on `unreachable`
+  (a squatter on a restarting service's port answers 429).
 - **The app keeps trying to reach the service.** `service-link-supervisor.ts`
   retries while the link is `unreachable` / `needs-pairing` (an app that
   autostarts before the service must not stay unauthenticated) and pushes

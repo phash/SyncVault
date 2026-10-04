@@ -6,6 +6,8 @@ import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import {
   aclReportScript,
+  ownedFileReadScript,
+  parseOwnedFileRead,
   createProtectedDirectoryScript,
   grantServiceAccessArgs,
   grantsModify,
@@ -184,5 +186,33 @@ describe('aclReportScript / protectedDirectoryAclScript docs (F11)', () => {
       /mask; `1` when the ACE is inherit-only[\s\S]*mask; `1` when the ACE is inherit-only/,
     );
     expect(src).not.toMatch(/`'` is\s*\n?\s*\*?\s*doubled/);
+  });
+});
+
+// Security review 2026-10-04: checking a file's owner and then reading it by
+// path is a TOCTOU — the file can be swapped in between. One handle answers
+// both questions.
+describe('ownedFileReadScript', () => {
+  it('reads owner and content through ONE open handle, path from the environment', () => {
+    const script = ownedFileReadScript();
+    expect(script).toContain('$env:SV_ACL_TARGET');
+    expect(script).toContain('[System.IO.File]::Open(');
+    expect(script).toContain('.GetAccessControl()');
+    // Read from the same stream, never re-opened by path.
+    expect(script).not.toMatch(/Get-Content|ReadAllText|Get-Acl/);
+  });
+
+  it('parses owner and base64 content', () => {
+    const content = Buffer.from('{"clientId":"c","token":"t"}', 'utf8').toString('base64');
+    expect(parseOwnedFileRead(`OWNER S-1-5-32-544\r\nCONTENT ${content}\r\n`)).toEqual({
+      owner: 'S-1-5-32-544',
+      content: '{"clientId":"c","token":"t"}',
+    });
+  });
+
+  it('is null for anything incomplete', () => {
+    expect(parseOwnedFileRead('OWNER S-1-5-18\n')).toBeNull();
+    expect(parseOwnedFileRead('CONTENT e30=\n')).toBeNull();
+    expect(parseOwnedFileRead('')).toBeNull();
   });
 });

@@ -93,16 +93,15 @@ export async function createPairingDeps(): Promise<PairingDeps> {
         return null;
       }
       return readAdminOwnedHandover(file, {
-        readOwnerSid: async (target) => {
+        readOwnedFile: async (target) => {
           // The path travels as an environment variable, never as script text.
           const { code, stdout } = await run(
             system32('WindowsPowerShell\\v1.0\\powershell.exe'),
-            ['-NoProfile', '-NonInteractive', '-Command', service.aclReportScript()],
+            ['-NoProfile', '-NonInteractive', '-Command', service.ownedFileReadScript()],
             { [service.ACL_TARGET_ENV]: target },
           );
-          return code === 0 ? (service.parseAclReport(stdout)?.owner ?? null) : null;
+          return code === 0 ? service.parseOwnedFileRead(stdout) : null;
         },
-        readFile: (target) => readFile(target, 'utf8'),
       });
     },
     deleteHandover: async (sid) => {

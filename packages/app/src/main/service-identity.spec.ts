@@ -6,7 +6,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   markServiceIdentityUnverified,
   setPairedClient,
-  UNREACHABLE_GRACE_MS,
   VERIFICATION_TTL_MS,
   verifiedServiceToken,
 } from './service-identity.js';
@@ -73,18 +72,14 @@ describe('verifiedServiceToken — single flight (H-3)', () => {
     expect(verify).toHaveBeenCalledTimes(1);
   });
 
-  it('a rate-limited re-check keeps a verdict that was verified for the same client (≤ grace)', async () => {
+  // Security review 2026-10-04: a grace period on `unreachable` was fail-open.
+  // While the service restarts, any local process can bind 127.0.0.1:7432 and
+  // answer the challenge with 429 — the token must never go to a listener
+  // that did not prove itself, not even for a moment.
+  it('an unreachable re-check never releases the token, not even right after a verify', async () => {
     let clock = 1_000_000;
     setPairedClient({ clientId: 'c1', token: 'tok' }, clock);
     clock += VERIFICATION_TTL_MS + 1;
-    expect(
-      await verifiedServiceToken(
-        async () => 'unreachable',
-        () => clock,
-      ),
-    ).toBe('tok');
-    // Past the grace the token is withheld again.
-    clock += UNREACHABLE_GRACE_MS;
     expect(
       await verifiedServiceToken(
         async () => 'unreachable',

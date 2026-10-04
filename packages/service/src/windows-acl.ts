@@ -103,6 +103,38 @@ export function aclReportScript(): string {
   ].join('; ');
 }
 
+/**
+ * Owner and content of `$env:SV_ACL_TARGET`, read through ONE open handle
+ * (security review 2026-10-04): checking the owner by path and then reading
+ * by path again lets the file be swapped in between. Read-only, sharing
+ * read only, so nobody can rewrite it while it is open. Output:
+ * `OWNER <sid>` and `CONTENT <base64>`. Run with the caller's own rights.
+ */
+export function ownedFileReadScript(): string {
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    `$fs = [System.IO.File]::Open($env:${ACL_TARGET_ENV}, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)`,
+    'try { ' +
+      "'OWNER ' + $fs.GetAccessControl().GetOwner([System.Security.Principal.SecurityIdentifier]).Value; " +
+      '$ms = New-Object System.IO.MemoryStream; $fs.CopyTo($ms); ' +
+      "'CONTENT ' + [Convert]::ToBase64String($ms.ToArray()) " +
+      '} finally { $fs.Dispose() }',
+  ].join('; ');
+}
+
+/** Parse {@link ownedFileReadScript}'s output; null unless both parts are there. */
+export function parseOwnedFileRead(out: string): { owner: string; content: string } | null {
+  let owner: string | undefined;
+  let content: string | undefined;
+  for (const raw of out.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line.startsWith('OWNER ')) owner = line.slice(6);
+    else if (line.startsWith('CONTENT '))
+      content = Buffer.from(line.slice(8), 'base64').toString('utf8');
+  }
+  return owner !== undefined && owner !== '' && content !== undefined ? { owner, content } : null;
+}
+
 export interface AclReport {
   owner: string;
   protected: boolean;

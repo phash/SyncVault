@@ -123,9 +123,12 @@ export async function pairWithService(baseUrl: string, deps: PairingDeps): Promi
 const HANDOVER_OWNERS: ReadonlySet<string> = new Set(['S-1-5-18', 'S-1-5-32-544']);
 
 export interface HandoverReadDeps {
-  /** The owner SID of `file`, null when it cannot be read. */
-  readOwnerSid: (file: string) => Promise<string | null>;
-  readFile: (file: string) => Promise<string>;
+  /**
+   * Owner SID and content of `file` from ONE open handle (never an owner
+   * check followed by a second read by path — that could be raced); null
+   * when it cannot be read.
+   */
+  readOwnedFile: (file: string) => Promise<{ owner: string; content: string } | null>;
 }
 
 /**
@@ -143,9 +146,9 @@ export async function readAdminOwnedHandover(
   deps: HandoverReadDeps,
 ): Promise<string | null> {
   try {
-    const owner = await deps.readOwnerSid(file);
-    if (owner === null || !HANDOVER_OWNERS.has(owner)) return null;
-    return await deps.readFile(file);
+    const read = await deps.readOwnedFile(file);
+    if (read === null || !HANDOVER_OWNERS.has(read.owner)) return null;
+    return read.content;
   } catch {
     return null;
   }

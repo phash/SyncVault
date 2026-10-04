@@ -20,11 +20,6 @@ let paired: PairedClientRef | null = null;
 /** When the listener last proved itself; 0 = not verified. */
 let verifiedAt = 0;
 /**
- * When the CURRENT client was last verified on THIS connection — only for the
- * rate-limit grace below. Cleared by every lost connection and client change.
- */
-let lastVerifiedAt = 0;
-/**
  * L-1: bumped by every lost connection and every client change. A verdict
  * that arrives for an older generation describes a listener (or a token) that
  * is gone: it neither releases a token nor marks anything verified.
@@ -41,22 +36,12 @@ let inflight: { generation: number; promise: Promise<string | null> } | null = n
  */
 export const VERIFICATION_TTL_MS = 15_000;
 
-/**
- * H-3: a re-check that comes back `unreachable` — the service answers the
- * challenge with 429 when anything on the machine floods it — keeps the
- * previous verdict for at most this long, but ONLY while that verdict was
- * `verified` for the same client and no connection loss was seen since. A
- * lost connection (possibly a new listener) or a `mismatch` never gets grace.
- */
-export const UNREACHABLE_GRACE_MS = 30_000;
-
 /** Remember the client token, verified by the connect that produced it. */
 export function setPairedClient(client: PairedClientRef | null, now = Date.now()): void {
   generation++;
   inflight = null;
   paired = client;
   verifiedAt = client === null ? 0 : now;
-  lastVerifiedAt = verifiedAt;
 }
 
 /** The listener may have changed (connection lost): verify before reuse. */
@@ -64,7 +49,6 @@ export function markServiceIdentityUnverified(): void {
   generation++;
   inflight = null;
   verifiedAt = 0;
-  lastVerifiedAt = 0;
 }
 
 export type VerifyFn = (clientId: string, token: string) => Promise<IdentityVerdict>;
@@ -95,17 +79,16 @@ export async function verifiedServiceToken(
     if (gen !== generation) return null;
     if (verdict === 'verified') {
       verifiedAt = now();
-      lastVerifiedAt = verifiedAt;
       return client.token;
     }
+    // Every other verdict withholds the token — `unreachable` included. A
+    // grace period here was fail-open (security review 2026-10-04): while the
+    // service restarts, any local process can bind 127.0.0.1:7432 and answer
+    // the challenge with 429. Flooding is handled where it belongs: the
+    // service rate-limits challenges per client, and callers share one
+    // verification in flight.
     verifiedAt = 0;
-    if (verdict !== 'unreachable') {
-      // mismatch / unknown-client: a real "no", never bridged by grace.
-      lastVerifiedAt = 0;
-      return null;
-    }
-    const withinGrace = lastVerifiedAt !== 0 && now() - lastVerifiedAt < UNREACHABLE_GRACE_MS;
-    return withinGrace ? client.token : null;
+    return null;
   })();
   inflight = { generation: gen, promise };
   try {
