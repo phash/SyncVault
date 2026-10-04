@@ -97,6 +97,12 @@ export interface ServerOptions {
    */
   mode?: 'app' | 'service';
   /**
+   * The Windows account the service runs as, reported by `/health` so the
+   * desktop app can offer the switch to the virtual account ("Dienst
+   * härten") while it still runs as LocalSystem.
+   */
+  serviceAccount?: 'localsystem' | 'virtual';
+  /**
    * Fastify logger configuration. Pass `false` to disable (default for the
    * embedded Electron server) or a Pino config object to customize serializers
    * / levels. A plain `true` enables the default Pino logger.
@@ -456,6 +462,7 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
       status: 'ok',
       version: app.appVersion,
       mode: options?.mode ?? 'app',
+      ...(options?.serviceAccount === undefined ? {} : { serviceAccount: options.serviceAccount }),
       uptime: process.uptime(),
     };
   });

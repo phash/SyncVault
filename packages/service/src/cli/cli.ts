@@ -1105,22 +1105,17 @@ async function installWindowsService(): Promise<void> {
     return;
   }
   // M18: a domain policy may refuse the virtual account the "Log on as a
-  // service" right (error 1069). A backup service that does not run is
-  // worse than one running as LocalSystem: fall back, say so, and retry.
+  // service" right (error 1069) — or a local user squats port 7432. Falling
+  // back to LocalSystem automatically would let anyone who can make one start
+  // fail downgrade a fresh install to the account this exists to avoid
+  // (security review), so it is said, not done.
   console.error(
     chalk.yellow(
-      `The service did not start as ${SERVICE_ACCOUNT} — falling back to LocalSystem. ` +
-        'Check the "Log on as a service" policy, then run "syncvault service reconfigure".',
+      `The service did not start as ${SERVICE_ACCOUNT}. If the "Log on as a service" policy ` +
+        'is the cause, fix it and run "syncvault service start"; check that no other program ' +
+        'uses port 7432.',
     ),
   );
-  try {
-    await runPlanned(planAccountSwitch(system32Binary('sc.exe'), false));
-    await restartService(scmName);
-    console.log(chalk.green('Service is running (as LocalSystem).'));
-    return;
-  } catch {
-    // Falls through to the error below.
-  }
   console.error(chalk.red('The service was installed but did not start.'));
   console.error(
     chalk.gray(

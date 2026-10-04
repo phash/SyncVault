@@ -737,6 +737,7 @@ export async function main(): Promise<void> {
   const app = await createServer({
     dbPath,
     mode: 'service',
+    ...(isWindows ? { serviceAccount: runsAsSystem ? 'localsystem' : 'virtual' } : {}),
     logger: { level: 'info' },
     logDir,
     undoDir,

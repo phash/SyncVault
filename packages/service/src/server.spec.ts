@@ -302,3 +302,22 @@ describe('/health reports who hosts the server', () => {
     expect((await app.inject({ url: '/health' })).json<{ mode: string }>().mode).toBe('service');
   });
 });
+
+describe('/health reports the service account', () => {
+  let app: FastifyInstance | undefined;
+  afterEach(async () => {
+    await app?.close();
+    app = undefined;
+  });
+
+  it('includes serviceAccount when the Windows Service passes it', async () => {
+    app = await createServer({
+      dbPath: ':memory:',
+      logger: false,
+      mode: 'service',
+      serviceAccount: 'localsystem',
+    });
+    const body = (await app.inject({ url: '/health' })).json<{ serviceAccount?: string }>();
+    expect(body.serviceAccount).toBe('localsystem');
+  });
+});
