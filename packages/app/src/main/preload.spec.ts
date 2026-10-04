@@ -74,3 +74,47 @@ describe('preload update subscriptions (APP-21)', () => {
     expect(cb).toHaveBeenNthCalledWith(2, {});
   });
 });
+
+// Review 2026-10-04: `getHardening`/`harden` were declared in preload.d.ts,
+// handled in the main process and called by ServiceHardeningPanel — but never
+// exposed here. Component specs stub `window.syncvault`, so nothing noticed,
+// and "Dienst härten" never rendered in the real app. Every service method
+// the renderer type promises must reach its IPC channel.
+describe('preload service bridge', () => {
+  const expected: Record<string, string> = {
+    getStatus: 'service:status',
+    getAuthToken: 'service:authToken',
+    getLink: 'service:link',
+    pair: 'service:pair',
+    grant: 'service:grant',
+    getUnreachableFolders: 'service:unreachableFolders',
+    getHardening: 'service:hardening',
+    harden: 'service:harden',
+    waitReady: 'service:waitReady',
+    restart: 'service:restart',
+  };
+
+  beforeEach(async () => {
+    vi.resetModules();
+    ipc.invoke.mockReset();
+    await import('./preload.js');
+  });
+
+  it.each(Object.entries(expected))('service.%s invokes %s', async (method, channel) => {
+    const service = (ipc.exposed.value as { service: Record<string, unknown> }).service;
+    const fn = service[method];
+    expect(typeof fn, `service.${method} is not exposed`).toBe('function');
+    await (fn as (...args: unknown[]) => unknown)();
+    expect(ipc.invoke).toHaveBeenCalledWith(channel, ...(method === 'grant' ? [undefined] : []));
+  });
+
+  it('exposes exactly the methods preload.d.ts declares', async () => {
+    const { readFileSync } = await import('node:fs');
+    const path = await import('node:path');
+    const dts = readFileSync(path.resolve(__dirname, '..', 'types', 'preload.d.ts'), 'utf8');
+    const block = /service: \{([\s\S]*?)\n {2}\};/.exec(dts)?.[1] ?? '';
+    const declared = [...block.matchAll(/^ {4}(\w+): /gm)].map((m) => m[1]).sort();
+    const service = (ipc.exposed.value as { service: Record<string, unknown> }).service;
+    expect(Object.keys(service).sort()).toEqual(declared);
+  });
+});

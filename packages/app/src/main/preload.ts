@@ -66,6 +66,14 @@ contextBridge.exposeInMainWorld('syncvault', {
     /** SEC-6: job folders the service cannot reach (found after connecting). */
     getUnreachableFolders: (): Promise<string[]> =>
       ipcRenderer.invoke('service:unreachableFolders'),
+    /** "Dienst härten": status of every job folder for the virtual account. */
+    getHardening: (): Promise<{
+      offer: boolean;
+      folders: Array<{ path: string; state: 'granted' | 'needs-grant' | 'missing' | 'network' }>;
+    }> => ipcRenderer.invoke('service:hardening'),
+    /** Switch the service to its virtual account (UAC). */
+    harden: (): Promise<{ result: 'done' | 'not-ready' | 'cancelled' | 'failed' }> =>
+      ipcRenderer.invoke('service:harden'),
     waitReady: (): Promise<{ success: boolean; error?: string }> =>
       ipcRenderer.invoke('service:waitReady'),
     /**
