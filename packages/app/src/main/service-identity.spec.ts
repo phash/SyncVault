@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   markServiceIdentityUnverified,
   setPairedClient,
+  VERIFICATION_TTL_MS,
   verifiedServiceToken,
 } from './service-identity.js';
 
@@ -33,6 +34,20 @@ describe('verifiedServiceToken', () => {
     expect(verify).toHaveBeenCalledWith('c1', 'tok');
     // Verified again: no further round trip until the next disconnect.
     expect(await verifiedServiceToken(verify)).toBe('tok');
+    expect(verify).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('verifiedServiceToken — a verification expires', () => {
+  beforeEach(() => setPairedClient(null));
+
+  it('asks again once the TTL is over, even without an observed disconnect', async () => {
+    let clock = 1_000_000;
+    setPairedClient({ clientId: 'c1', token: 'tok' }, clock);
+    const verify = vi.fn(async () => 'mismatch' as const);
+    expect(await verifiedServiceToken(verify, () => clock)).toBe('tok');
+    clock += VERIFICATION_TTL_MS + 1;
+    expect(await verifiedServiceToken(verify, () => clock)).toBeNull();
     expect(verify).toHaveBeenCalledTimes(1);
   });
 });

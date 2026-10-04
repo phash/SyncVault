@@ -17,17 +17,26 @@ export interface PairedClientRef {
 }
 
 let paired: PairedClientRef | null = null;
-let verified = false;
+/** When the listener last proved itself; 0 = not verified. */
+let verifiedAt = 0;
+
+/**
+ * How long one verification is trusted. A lost WebSocket connection resets
+ * it at once, but a request can race that close event — so it also simply
+ * expires. Verification and use are still two steps (an HMAC challenge
+ * cannot pin a TCP listener); the window is kept short.
+ */
+export const VERIFICATION_TTL_MS = 15_000;
 
 /** Remember the client token, verified by the connect that produced it. */
-export function setPairedClient(client: PairedClientRef | null): void {
+export function setPairedClient(client: PairedClientRef | null, now = Date.now()): void {
   paired = client;
-  verified = client !== null;
+  verifiedAt = client === null ? 0 : now;
 }
 
 /** The listener may have changed (connection lost): verify before reuse. */
 export function markServiceIdentityUnverified(): void {
-  verified = false;
+  verifiedAt = 0;
 }
 
 export type VerifyFn = (clientId: string, token: string) => Promise<IdentityVerdict>;
@@ -37,11 +46,18 @@ export type VerifyFn = (clientId: string, token: string) => Promise<IdentityVerd
  * `undefined` when no paired client exists — the caller falls back to the
  * embedded server's own token.
  */
-export async function verifiedServiceToken(verify: VerifyFn): Promise<string | null | undefined> {
+export async function verifiedServiceToken(
+  verify: VerifyFn,
+  now: () => number = Date.now,
+): Promise<string | null | undefined> {
   if (paired === null) return undefined;
-  if (verified) return paired.token;
-  const verdict = await verify(paired.clientId, paired.token);
-  if (verdict !== 'verified') return null;
-  verified = true;
-  return paired.token;
+  if (verifiedAt !== 0 && now() - verifiedAt < VERIFICATION_TTL_MS) return paired.token;
+  const client = paired;
+  const verdict = await verify(client.clientId, client.token);
+  if (verdict !== 'verified') {
+    verifiedAt = 0;
+    return null;
+  }
+  verifiedAt = now();
+  return client.token;
 }
