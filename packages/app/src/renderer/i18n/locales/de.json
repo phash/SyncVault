@@ -228,7 +228,8 @@
     "noJobs": "Keine Jobs vorhanden",
     "noJobsHint": "Erstelle deinen ersten Job mit dem Button oben.",
     "sort": "Sortieren",
-    "cardPreview": "Vorschau (was würde synchronisiert?)"
+    "cardPreview": "Vorschau (was würde synchronisiert?)",
+    "convertConfirm": "Diese Änderung macht aus dem Job einen Workflow. Dabei wird der Job gelöscht – mit ihm seine Wiederherstellungskopien (Rückgängig). Quell- und Zieldateien bleiben unverändert. Fortfahren?"
   },
   "jobEditor": {
     "step2": {

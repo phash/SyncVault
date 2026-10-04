@@ -228,7 +228,8 @@
     "noJobs": "Nessun job trovato",
     "noJobsHint": "Creare il primo job usando il pulsante qui sopra.",
     "sort": "Ordina",
-    "cardPreview": "Anteprima (cosa verrebbe sincronizzato?)"
+    "cardPreview": "Anteprima (cosa verrebbe sincronizzato?)",
+    "convertConfirm": "Questa modifica trasforma il job in un workflow. Il job viene eliminato, insieme alle sue copie di ripristino (Annulla). I file di origine e di destinazione restano invariati. Continuare?"
   },
   "jobEditor": {
     "step2": {

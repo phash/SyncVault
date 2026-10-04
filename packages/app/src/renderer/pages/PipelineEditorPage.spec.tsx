@@ -318,6 +318,8 @@ describe('PipelineEditorPage — workflow-only nodes on a job (APP-19)', () => {
   }
 
   it('converts: creates a workflow, then deletes the job — never PATCHes /workflows/<jobId>', async () => {
+    // The conversion deletes the job (and its Undo copies): confirmed.
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
     await editJobAndSave();
     await waitFor(() => expect(mockDeleteJob).toHaveBeenCalledWith('job-1'));
     expect(mockCreateWorkflow).toHaveBeenCalledTimes(1);
@@ -328,7 +330,17 @@ describe('PipelineEditorPage — workflow-only nodes on a job (APP-19)', () => {
     );
   });
 
+  it('converts nothing when the user declines losing the job and its restore copies', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(false);
+    await editJobAndSave();
+    expect(window.confirm).toHaveBeenCalled();
+    expect(mockCreateWorkflow).not.toHaveBeenCalled();
+    expect(mockDeleteJob).not.toHaveBeenCalled();
+  });
+
   it('on a failed delete reports partial success, and the retry ONLY deletes (no duplicate workflow)', async () => {
+    // The conversion deletes the job (and its Undo copies): confirmed.
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
     mockDeleteJob.mockRejectedValueOnce(new Error('500'));
     await editJobAndSave();
     expect(await screen.findByText(/alte Job konnte nicht entfernt werden/i)).toBeInTheDocument();

@@ -228,7 +228,8 @@
     "noJobs": "No jobs found",
     "noJobsHint": "Create your first job using the button above.",
     "sort": "Sort",
-    "cardPreview": "Preview (what would be synced?)"
+    "cardPreview": "Preview (what would be synced?)",
+    "convertConfirm": "This change turns the job into a workflow. The job is deleted — and with it its restore copies (Undo). Source and destination files stay unchanged. Continue?"
   },
   "jobEditor": {
     "step2": {

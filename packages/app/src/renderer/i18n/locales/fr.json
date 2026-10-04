@@ -228,7 +228,8 @@
     "noJobs": "Aucune tâche trouvée",
     "noJobsHint": "Créez votre première tâche en utilisant le bouton ci-dessus.",
     "sort": "Trier",
-    "cardPreview": "Aperçu (qu’est-ce qui serait synchronisé ?)"
+    "cardPreview": "Aperçu (qu’est-ce qui serait synchronisé ?)",
+    "convertConfirm": "Cette modification transforme la tâche en workflow. La tâche est supprimée, avec ses copies de restauration (Annuler). Les fichiers source et de destination restent inchangés. Continuer ?"
   },
   "jobEditor": {
     "step2": {

@@ -506,6 +506,9 @@ function PipelineEditorInner(): React.JSX.Element {
         // with the job's id is a 404 — convert instead: create the workflow
         // FIRST (a failed create never loses the job), then delete the job.
         if (convertedWorkflowIdRef.current === null) {
+          // The conversion deletes the job and its restore copies (Undo):
+          // asked like a delete, before anything is created.
+          if (!window.confirm(t('jobs.convertConfirm'))) return;
           const created = await api.createWorkflow(compileWorkflow(realNodes, edges, metadata));
           convertedWorkflowIdRef.current = created.id;
         }

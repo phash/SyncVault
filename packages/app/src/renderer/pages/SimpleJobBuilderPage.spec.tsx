@@ -839,6 +839,8 @@ describe('Changing a job into a Sicherung (cross-kind save)', () => {
     ).length;
 
   it('tells the user about the partial success when deleting the old job fails', async () => {
+    // The conversion deletes the job (and its Undo copies): confirmed.
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const fetchMock = crossKindFetch(1);
     vi.stubGlobal('fetch', fetchMock);
     const user = userEvent.setup();
@@ -852,6 +854,8 @@ describe('Changing a job into a Sicherung (cross-kind save)', () => {
   });
 
   it('a retry after a failed delete repeats ONLY the delete — no second workflow', async () => {
+    // The conversion deletes the job (and its Undo copies): confirmed.
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const fetchMock = crossKindFetch(1);
     vi.stubGlobal('fetch', fetchMock);
     const user = userEvent.setup();

@@ -228,7 +228,8 @@
     "noJobs": "No se encontraron trabajos",
     "noJobsHint": "Cree su primer trabajo usando el botón de arriba.",
     "sort": "Ordenar",
-    "cardPreview": "Vista previa (¿qué se sincronizaría?)"
+    "cardPreview": "Vista previa (¿qué se sincronizaría?)",
+    "convertConfirm": "Este cambio convierte el trabajo en un flujo de trabajo. El trabajo se elimina, junto con sus copias de restauración (Deshacer). Los archivos de origen y destino no cambian. ¿Continuar?"
   },
   "jobEditor": {
     "step2": {

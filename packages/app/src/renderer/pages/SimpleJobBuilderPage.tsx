@@ -317,6 +317,10 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
         if (workflowId) {
           await api.updateWorkflow(workflowId, result.payload);
         } else {
+          // Turning a job into a workflow deletes the job — and with it its
+          // restore copies (Undo). Asked, like a delete, before anything is
+          // created (regression review 2026-10-03).
+          if (jobId && !window.confirm(t('jobs.convertConfirm'))) return;
           const created = await api.createWorkflow(result.payload);
           if (jobId) {
             createdRef.current = { kind: 'workflow', id: created.id };
@@ -330,7 +334,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     } finally {
       setIsSaving(false);
     }
-  }, [form, jobId, workflowId, isEditing, loadedOk, api, navigate, deleteOriginal]);
+  }, [form, jobId, workflowId, isEditing, loadedOk, api, navigate, deleteOriginal, t]);
 
   const handleCancel = useCallback(() => navigate('jobs'), [navigate]);
 
