@@ -35,6 +35,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import net from 'node:net';
 
 // Launch Electron with the app ROOT directory (not the main JS file) so
 // it reads packages/app/package.json and `app.getVersion()` returns the
@@ -118,6 +119,52 @@ export function existsRel(baseDir: string, relPath: string): boolean {
 // App lifecycle
 // ---------------------------------------------------------------------------
 
+/** The port the embedded service binds (`electron-main.ts`: `127.0.0.1:7432`). */
+export const SERVICE_PORT = 7432;
+
+/** One TCP connect attempt: true when something accepts on the port. */
+function portAcceptsConnections(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect({ port, host: '127.0.0.1' });
+    socket.setTimeout(1_000);
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('timeout', () => {
+      socket.destroy();
+      resolve(false);
+    });
+    socket.once('error', () => resolve(false));
+  });
+}
+
+/**
+ * Fail fast, and say why, when port 7432 is already taken.
+ *
+ * Without this, a stray SyncVault (a dev session, an installed service, a
+ * previous test's Electron that never quit) owns the port, the freshly
+ * launched app's embedded server fails to bind, and the renderer talks to the
+ * STRANGER's service with the wrong token — every test then fails three
+ * assertions later with a 401 or an empty destination that reads like a sync
+ * bug. A short grace period covers the previous test's app still releasing
+ * the socket.
+ */
+export async function assertServicePortFree(graceMs = 5_000): Promise<void> {
+  const deadline = Date.now() + graceMs;
+  for (;;) {
+    if (!(await portAcceptsConnections(SERVICE_PORT))) return;
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `port ${SERVICE_PORT} busy: another process (a running SyncVault, the installed ` +
+          `service or a leftover Electron from an earlier test) is listening on ` +
+          `127.0.0.1:${SERVICE_PORT}. Stop it before running the real-service e2e tests.`,
+      );
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
+
 /**
  * Launch Electron WITHOUT SYNCVAULT_E2E=1 so the real embedded Fastify
  * service starts. Returns the app + page, both ready to use.
@@ -130,6 +177,7 @@ export async function launchRealApp(
   userDataDir: string,
   extraEnv?: Record<string, string>,
 ): Promise<{ app: ElectronApplication; page: Page }> {
+  await assertServicePortFree();
   const app = await electron.launch({
     args: [APP_ROOT, `--user-data-dir=${userDataDir}`],
     env: {
@@ -186,7 +234,7 @@ export async function cleanupRealSync(dirs: RealSyncDirs): Promise<void> {
 export async function setAllowedRootsViaApi(page: Page, roots: string[]): Promise<void> {
   await page.evaluate(async (newRoots) => {
     const token = await window.syncvault.service.getAuthToken();
-    const hdr = token ? { Authorization: `Bearer ${token}` } : {};
+    const hdr: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
 
     // GET existing allowlist (returns the stored or default roots).
     const getRes = await fetch('http://localhost:7432/api/settings/allowed-roots', {
@@ -331,6 +379,89 @@ export async function waitForDest(
     await new Promise((r) => setTimeout(r, pollMs));
   }
   return snapshot;
+}
+
+// ---------------------------------------------------------------------------
+// Run-history helpers
+// ---------------------------------------------------------------------------
+// A sync run is asynchronous: `POST /jobs/:id/run` answers 202 long before the
+// engine finishes, and a FAILED run leaves no trace in the destination at all.
+// So "the destination is still empty" proves nothing until the run has
+// actually ended. Every negative assertion waits for a terminal run row first.
+// ---------------------------------------------------------------------------
+
+/** One row of `GET /api/runs` (the subset the specs assert on). */
+export interface RunRow {
+  id: string;
+  jobId: string;
+  status: string;
+  startedAt: number;
+  finishedAt: number | null;
+  filesCopied: number;
+  errorMessage: string | null;
+}
+
+/** Statuses after which the engine will not touch the run again. */
+export const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set([
+  'success',
+  'warning',
+  'error',
+  'cancelled',
+  'skipped',
+]);
+
+/** Every run row for `jobId`, newest first (as the service orders them). */
+export async function listRunsForJobViaApi(page: Page, jobId: string): Promise<RunRow[]> {
+  return page.evaluate(async (id) => {
+    const token = await window.syncvault.service.getAuthToken();
+    const res = await fetch('http://localhost:7432/api/runs?limit=200', {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(`GET /api/runs failed: ${res.status} ${text}`);
+    }
+    const json = (await res.json()) as { data: RunRow[] };
+    return json.data.filter((r) => r.jobId === id);
+  }, jobId);
+}
+
+/**
+ * Wait until `jobId` has at least `minRuns` executed (non-`skipped`) runs and
+ * none of them is still `running`/`paused`. Returns every run row for the job.
+ * Throws — never returns a half-finished snapshot — on timeout.
+ */
+export async function waitForTerminalRuns(
+  page: Page,
+  jobId: string,
+  { minRuns = 1, timeoutMs = 30_000 }: { minRuns?: number; timeoutMs?: number } = {},
+): Promise<RunRow[]> {
+  const deadline = Date.now() + timeoutMs;
+  let rows: RunRow[] = [];
+  while (Date.now() < deadline) {
+    rows = await listRunsForJobViaApi(page, jobId);
+    const executed = rows.filter((r) => r.status !== 'skipped');
+    if (executed.length >= minRuns && executed.every((r) => TERMINAL_RUN_STATUSES.has(r.status))) {
+      return rows;
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error(
+    `job ${jobId} did not reach ${minRuns} terminal run(s) within ${timeoutMs} ms; ` +
+      `last snapshot: ${JSON.stringify(rows.map((r) => r.status))}`,
+  );
+}
+
+/** `POST /api/jobs/:id/run` from the renderer; returns the HTTP status. */
+export async function postRunViaApi(page: Page, jobId: string): Promise<number> {
+  return page.evaluate(async (id) => {
+    const token = await window.syncvault.service.getAuthToken();
+    const res = await fetch(`http://localhost:7432/api/jobs/${id}/run`, {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    return res.status;
+  }, jobId);
 }
 
 // ---------------------------------------------------------------------------

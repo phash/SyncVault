@@ -16,12 +16,15 @@ vi.mock('node:dns', () => ({
 }));
 
 import { assertSafeExternalUrl, isPrivateOrLoopback } from './url-safety.js';
-import { promises as dns } from 'node:dns';
+import { promises as dns, type LookupAddress, type LookupAllOptions } from 'node:dns';
 
-const mockLookup = vi.mocked(dns.lookup);
+// `dns.lookup` is overloaded; pin the mock to the `{ all: true }` overload the
+// product code calls so `mockResolvedValue` accepts an address list.
+type LookupAll = (hostname: string, options: LookupAllOptions) => Promise<LookupAddress[]>;
+const mockLookup = vi.mocked<LookupAll>(dns.lookup);
 
 /** Build the LookupAddress[] shape `dns.lookup(host, { all: true })` returns. */
-function lookupResult(...ips: string[]): { address: string; family: number }[] {
+function lookupResult(...ips: string[]): LookupAddress[] {
   return ips.map((address) => ({ address, family: address.includes(':') ? 6 : 4 }));
 }
 

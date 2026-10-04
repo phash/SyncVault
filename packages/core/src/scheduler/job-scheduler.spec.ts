@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import cron, { type ScheduledTask } from 'node-cron';
+import cron, { type ScheduledTask, type TaskFn } from 'node-cron';
 import type { Job, Trigger, ScheduleTrigger, FileWatcherTrigger } from '../models/types.js';
 import { JobType, ConflictStrategy, TriggerType } from '../models/types.js';
 import { JobScheduler } from './job-scheduler.js';
@@ -161,39 +161,38 @@ describe('JobScheduler', () => {
     scheduler.on('job:trigger', triggerHandler);
 
     // Capture the callback passed to cron.schedule
-    let cronCallback: (() => void) | undefined;
-    vi.spyOn(cron, 'schedule').mockImplementation(
-      (_expr: string, callback: (now: Date | 'manual' | 'init') => void) => {
-        cronCallback = callback as () => void;
-        return {
-          start: vi.fn(),
-          stop: vi.fn(),
-          now: vi.fn(),
-          // Provide minimal EventEmitter stubs
-          addListener: vi.fn(),
-          on: vi.fn(),
-          once: vi.fn(),
-          removeListener: vi.fn(),
-          off: vi.fn(),
-          removeAllListeners: vi.fn(),
-          setMaxListeners: vi.fn(),
-          getMaxListeners: vi.fn(),
-          listeners: vi.fn(),
-          rawListeners: vi.fn(),
-          emit: vi.fn(),
-          listenerCount: vi.fn(),
-          prependListener: vi.fn(),
-          prependOnceListener: vi.fn(),
-          eventNames: vi.fn(),
-        } as unknown as ScheduledTask;
-      },
-    );
+    let cronCallback: TaskFn | undefined;
+    vi.spyOn(cron, 'schedule').mockImplementation((_expr: string, callback: TaskFn | string) => {
+      if (typeof callback === 'function') cronCallback = callback;
+      return {
+        start: vi.fn(),
+        stop: vi.fn(),
+        now: vi.fn(),
+        // Provide minimal EventEmitter stubs
+        addListener: vi.fn(),
+        on: vi.fn(),
+        once: vi.fn(),
+        removeListener: vi.fn(),
+        off: vi.fn(),
+        removeAllListeners: vi.fn(),
+        setMaxListeners: vi.fn(),
+        getMaxListeners: vi.fn(),
+        listeners: vi.fn(),
+        rawListeners: vi.fn(),
+        emit: vi.fn(),
+        listenerCount: vi.fn(),
+        prependListener: vi.fn(),
+        prependOnceListener: vi.fn(),
+        eventNames: vi.fn(),
+      } as unknown as ScheduledTask;
+    });
 
     const job = makeJob({ id: 'cron-job', triggers: [cronTrigger()] });
     scheduler.start([job]);
 
     expect(cronCallback).toBeDefined();
-    cronCallback!();
+    const now = new Date();
+    cronCallback?.({ date: now, dateLocalIso: now.toISOString(), triggeredAt: now });
 
     expect(triggerHandler).toHaveBeenCalledWith({
       jobId: 'cron-job',

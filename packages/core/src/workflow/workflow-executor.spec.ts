@@ -71,12 +71,12 @@ describe('WorkflowExecutor — step-level events', () => {
       await executor.execute(workflow, 'run-1');
 
       expect(started).toHaveLength(1);
-      expect(started[0].runId).toBe('run-1');
-      expect(started[0].workflowId).toBe('wf-1');
-      expect(started[0].stepId).toBe('s1');
-      expect(started[0].stepType).toBe('source');
-      expect(started[0].stepIndex).toBe(0);
-      expect(started[0].totalSteps).toBe(1);
+      expect(started[0]?.runId).toBe('run-1');
+      expect(started[0]?.workflowId).toBe('wf-1');
+      expect(started[0]?.stepId).toBe('s1');
+      expect(started[0]?.stepType).toBe('source');
+      expect(started[0]?.stepIndex).toBe(0);
+      expect(started[0]?.totalSteps).toBe(1);
     });
 
     it('should emit step:started for multiple steps with correct indices', async () => {
@@ -105,10 +105,10 @@ describe('WorkflowExecutor — step-level events', () => {
       await executor.execute(workflow, 'run-2');
 
       expect(started).toHaveLength(2);
-      expect(started[0].stepId).toBe('s1');
-      expect(started[0].totalSteps).toBe(2);
-      expect(started[1].stepId).toBe('s2');
-      expect(started[1].totalSteps).toBe(2);
+      expect(started[0]?.stepId).toBe('s1');
+      expect(started[0]?.totalSteps).toBe(2);
+      expect(started[1]?.stepId).toBe('s2');
+      expect(started[1]?.totalSteps).toBe(2);
     });
 
     it('should NOT emit step:started when runId is empty', async () => {
@@ -147,11 +147,11 @@ describe('WorkflowExecutor — step-level events', () => {
       await executor.execute(workflow, 'run-3');
 
       expect(completed).toHaveLength(1);
-      expect(completed[0].runId).toBe('run-3');
-      expect(completed[0].stepId).toBe('s1');
-      expect(completed[0].status).toBe('success');
-      expect(completed[0].durationMs).toBeGreaterThanOrEqual(0);
-      expect(completed[0].error).toBeUndefined();
+      expect(completed[0]?.runId).toBe('run-3');
+      expect(completed[0]?.stepId).toBe('s1');
+      expect(completed[0]?.status).toBe('success');
+      expect(completed[0]?.durationMs).toBeGreaterThanOrEqual(0);
+      expect(completed[0]?.error).toBeUndefined();
     });
 
     it('should emit step:completed with status error when step fails', async () => {
@@ -217,8 +217,8 @@ describe('WorkflowExecutor — step-level events', () => {
       expect(completed).toHaveLength(2);
 
       // Both should be success
-      expect(completed[0].status).toBe('success');
-      expect(completed[1].status).toBe('success');
+      expect(completed[0]?.status).toBe('success');
+      expect(completed[1]?.status).toBe('success');
 
       // Duration should be a non-negative number
       for (const c of completed) {
@@ -265,15 +265,15 @@ describe('WorkflowExecutor — step-level events', () => {
       await executor.execute(workflow, 'run-5');
 
       expect(logs.length).toBeGreaterThanOrEqual(2);
-      expect(logs[0].runId).toBe('run-5');
-      expect(logs[0].stepId).toBe('s1');
-      expect(logs[0].level).toBe('info');
-      expect(logs[0].timestamp).toBeGreaterThan(0);
+      expect(logs[0]?.runId).toBe('run-5');
+      expect(logs[0]?.stepId).toBe('s1');
+      expect(logs[0]?.level).toBe('info');
+      expect(logs[0]?.timestamp).toBeGreaterThan(0);
 
       // First log: scanning, second log: found N files
-      expect(logs[0].message).toContain('Scanning source directory');
-      expect(logs[1].message).toContain('Found');
-      expect(logs[1].message).toContain('file(s)');
+      expect(logs[0]?.message).toContain('Scanning source directory');
+      expect(logs[1]?.message).toContain('Found');
+      expect(logs[1]?.message).toContain('file(s)');
     });
 
     it('should emit step:log events during copy/destination step execution', async () => {
@@ -302,8 +302,8 @@ describe('WorkflowExecutor — step-level events', () => {
 
       const destLogs = logs.filter((l) => l.stepId === 's2');
       expect(destLogs.length).toBeGreaterThanOrEqual(2);
-      expect(destLogs[0].message).toContain('Copying');
-      expect(destLogs[0].message).toContain('destination');
+      expect(destLogs[0]?.message).toContain('Copying');
+      expect(destLogs[0]?.message).toContain('destination');
     });
 
     it('should NOT emit step:log when runId is empty', async () => {
@@ -354,6 +354,7 @@ describe('WorkflowExecutor — step-level events', () => {
       expect(summaries).toHaveLength(1);
 
       const summary = summaries[0];
+      if (!summary) throw new Error('expected exactly one workflow summary');
       expect(summary.runId).toBe('run-7');
       expect(summary.workflowId).toBe('wf-1');
       expect(summary.success).toBe(true);
@@ -362,12 +363,12 @@ describe('WorkflowExecutor — step-level events', () => {
       expect(summary.filesCopied).toBe(1);
       expect(summary.errors).toBe(0);
       expect(summary.stepResults).toHaveLength(2);
-      expect(summary.stepResults[0].stepId).toBe('s1');
-      expect(summary.stepResults[0].stepType).toBe('source');
-      expect(summary.stepResults[0].status).toBe('success');
-      expect(summary.stepResults[1].stepId).toBe('s2');
-      expect(summary.stepResults[1].stepType).toBe('destination');
-      expect(summary.stepResults[1].status).toBe('success');
+      expect(summary.stepResults[0]?.stepId).toBe('s1');
+      expect(summary.stepResults[0]?.stepType).toBe('source');
+      expect(summary.stepResults[0]?.status).toBe('success');
+      expect(summary.stepResults[1]?.stepId).toBe('s2');
+      expect(summary.stepResults[1]?.stepType).toBe('destination');
+      expect(summary.stepResults[1]?.status).toBe('success');
     });
 
     it('should NOT emit run:summary when runId is empty', async () => {
@@ -425,6 +426,7 @@ describe('WorkflowExecutor — step-level events', () => {
 
       expect(summaries).toHaveLength(1);
       const summary = summaries[0];
+      if (!summary) throw new Error('expected exactly one workflow summary');
       expect(summary.filesScanned).toBe(2);
       expect(summary.skipped).toBe(1); // remove.log was filtered out
       expect(summary.filesCopied).toBe(1); // only keep.txt copied to destination

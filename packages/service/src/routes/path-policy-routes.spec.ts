@@ -337,7 +337,7 @@ describe('Path Policy Routes', () => {
         destination: { type: 'local', path: path.join(ROOT, 'daily') },
         triggers: [{ type: TriggerType.Manual }],
         filters: {},
-        options: { conflictStrategy: ConflictStrategy.SourceWins },
+        options: { conflictStrategy: ConflictStrategy.SourceWins, deleteOrphans: false },
         enabled: true,
       });
 
@@ -397,7 +397,7 @@ describe('Path Policy Routes', () => {
         },
         triggers: [{ type: TriggerType.Manual }],
         filters: {},
-        options: { conflictStrategy: ConflictStrategy.SourceWins },
+        options: { conflictStrategy: ConflictStrategy.SourceWins, deleteOrphans: false },
         enabled: true,
       });
 

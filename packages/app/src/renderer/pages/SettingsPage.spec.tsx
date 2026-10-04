@@ -822,9 +822,9 @@ describe('SettingsPage', () => {
       fireEvent.click(screen.getByRole('tab', { name: /Benachrichtigungen/i }));
 
       const pass = await screen.findByLabelText(/SMTP-Passwort/i);
-      expect(pass.value).toBe('');
+      expect(pass).toHaveValue('');
       expect(screen.getByTestId('smtp-password-stored')).toBeInTheDocument();
-      expect(screen.getByLabelText(/SMTP-Host/i).value).toBe('mail.example.com');
+      expect(screen.getByLabelText(/SMTP-Host/i)).toHaveValue('mail.example.com');
 
       fireEvent.change(screen.getByLabelText(/Empfänger/i), {
         target: { value: 'other@example.com' },

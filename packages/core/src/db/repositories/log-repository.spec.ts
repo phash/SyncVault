@@ -5,14 +5,7 @@ import { LogRepository } from './log-repository.js';
 import { RunRepository } from './run-repository.js';
 import { JobRepository } from './job-repository.js';
 import { LogLevel, JobType, ConflictStrategy, TriggerType } from '../../models/types.js';
-import type {
-  Job,
-  LogEntry,
-  Location,
-  Trigger,
-  FileFilter,
-  JobOptions,
-} from '../../models/types.js';
+import type { Job, LogEntry, Trigger } from '../../models/types.js';
 
 function makeJobInput(): Omit<Job, 'id' | 'createdAt' | 'updatedAt'> {
   return {

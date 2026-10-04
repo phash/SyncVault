@@ -6,24 +6,23 @@
 // launches Electron multiple times (warmup + measurement runs) and has
 // its own longer timeout.
 //
-// This is LOCAL-DEV measurement. Numbers collected on Linux do not
-// represent the real user experience (target is Windows). Relative
-// metrics (page A vs page B) remain meaningful cross-platform.
+// This is LOCAL-DEV measurement against the product budgets in CLAUDE.md
+// ("Performant": cold start < 1.5 s, warm page navigation < 100 ms). The
+// welle-d report (planung/audit-v0.1.9/welle-d-report.md §5) defines the
+// protocol (3 warmups + 5 measured runs, median/p95); the last recorded run
+// of this spec (performance-report.json, 2026-09-06, Linux) measured a
+// cold start median of ~0.7 s and warm navigation of 13–29 ms.
 //
-// **PLATFORM NOTE — 2026-04-10:** On Linux dev workstations the full e2e
-// suite (including this spec) currently fails at Electron launch because
-// the copied @syncvault/core package.json exports field has only an
-// `import` condition and Electron's CJS Module._resolveFilename wrapper
-// ends up in the CJS resolver for the dynamic-import chain. See error:
-//   `No "exports" main defined in .../@syncvault/core/package.json`
-// This is NOT a bug in this spec — the same failure reproduces for the
-// pre-existing 01..04 e2e specs. The fix belongs in the copy-workspace-
-// deps script (add a `require` condition or emit a CJS build) and is
-// tracked as a Phase 3 backlog follow-up, not part of Welle D.
-//
-// Until that is fixed, run this spec on Windows (the real target OS) via
-// `npm run e2e` from packages/app or skip it on Linux with
-// `test.skip(process.platform === 'linux', 'Electron e2e blocked on Linux')`.
+// E2E TOLERANCE — why the asserted ceilings are the budget × a factor:
+//   - the e2e host is a shared dev box (other processes, swap pressure, no
+//     GPU — Chromium falls back to software compositing),
+//   - the cold-start clock includes Playwright's own launch handshake (CDP
+//     attach to the Electron process), which a user never pays,
+//   - navigation is timed inside the renderer, but a garbage-collection
+//     pause on a loaded host can still land in one sample.
+// A factor of 1.5 keeps the gate meaningful — a regression that doubles
+// either number still fails — while not flaking on a busy machine. Medians
+// are asserted, never single samples.
 //
 // Output: writes a JSON report to packages/app/e2e/performance-report.json
 // which is consumed by the Welle D summary report.
@@ -36,6 +35,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { FETCH_MOCK_SCRIPT } from '../helpers/service-mock.js';
+import { assertServicePortFree } from '../helpers/real-sync-helper.js';
 
 // Launch via app root (not main script) so app.getVersion() reads
 // the real SyncVault version — see PR #73 deep-review finding.
@@ -45,8 +45,16 @@ const REPORT_PATH = path.join(__dirname, '..', 'performance-report.json');
 const WARMUP_RUNS = 3;
 const MEASURED_RUNS = 5;
 
-// Electron cold-start on Linux is ~2–5 s; each run takes ~4 s overall
-// (launch + mount + teardown). 8 runs × 4 s = 32 s + margin = 120 s.
+/** CLAUDE.md product budgets. */
+const COLD_START_BUDGET_MS = 1_500;
+const WARM_NAV_BUDGET_MS = 100;
+/** See the E2E TOLERANCE note in the header. */
+const E2E_TOLERANCE = 1.5;
+/** Warm navigation passes over every page after the first (chunk-loading) pass. */
+const WARM_NAV_PASSES = 3;
+
+// Each cold-start run is launch + mount + teardown (a few seconds with the
+// port-release wait); 8 runs plus margin fit comfortably in 180 s.
 test.describe('Performance benchmarks', () => {
   test.setTimeout(180_000);
 
@@ -55,11 +63,20 @@ test.describe('Performance benchmarks', () => {
   // ──────────────────────────────────────────────────────────────────────
 
   interface RunTiming {
+    /** `electron.launch()` until the process is attached. */
     launchMs: number;
-    firstPaintMs: number;
+    /** Process attached until the first window exists. */
+    firstWindowMs: number;
+    /** First window until the app shell is mounted. */
     appShellMs: number;
   }
 
+  /**
+   * One REAL cold start: fresh user-data dir, embedded service booting for
+   * real (no `SYNCVAULT_E2E`, no fetch mock, no reload), so the clock covers
+   * DB creation + migrations + the first /api round-trips the shell waits
+   * for — the path a user's first launch takes.
+   */
   async function launchMeasured(): Promise<RunTiming> {
     const uniqueUserData = path.join(
       os.tmpdir(),
@@ -67,6 +84,7 @@ test.describe('Performance benchmarks', () => {
       `${Date.now()}-${randomBytes(4).toString('hex')}`,
     );
 
+    await assertServicePortFree();
     const launchStart = Date.now();
     const app = await electron.launch({
       args: [APP_ROOT, `--user-data-dir=${uniqueUserData}`],
@@ -74,24 +92,19 @@ test.describe('Performance benchmarks', () => {
         ...process.env,
         NODE_ENV: 'production',
         ELECTRON_IS_DEV: '0',
-        SYNCVAULT_E2E: '1',
       },
     });
     const launchMs = Date.now() - launchStart;
 
     // Every step below can throw (a 20 s selector timeout on a loaded box is
     // the common one). Without the `finally`, the Electron survives holding
-    // 7432, and the NEXT spec's embedded server hits EADDRINUSE, adopts the
-    // dying instance, and fails with `TypeError: Failed to fetch` — one real
-    // failure turning into a run of them.
-    let firstPaintMs: number;
+    // 7432 and the next launch fails on the port probe.
+    let firstWindowMs: number;
     let appShellMs: number;
     try {
-      const firstPaintStart = Date.now();
+      const windowStart = Date.now();
       const page = await app.firstWindow();
-      await page.addInitScript(FETCH_MOCK_SCRIPT);
-      await page.reload();
-      firstPaintMs = Date.now() - firstPaintStart;
+      firstWindowMs = Date.now() - windowStart;
 
       const appShellStart = Date.now();
       await page.waitForSelector('[data-testid="app-shell"]', { timeout: 20_000 });
@@ -107,7 +120,7 @@ test.describe('Performance benchmarks', () => {
       /* best-effort */
     }
 
-    return { launchMs, firstPaintMs, appShellMs };
+    return { launchMs, firstWindowMs, appShellMs };
   }
 
   function median(xs: number[]): number {
@@ -126,28 +139,11 @@ test.describe('Performance benchmarks', () => {
   // Cold start
   // ──────────────────────────────────────────────────────────────────────
   //
-  // START-04 (perf review 2026-06-15) — HONEST MEASUREMENT CAVEAT:
-  // This benchmark launches with `SYNCVAULT_E2E: '1'`, which makes
-  // `startEmbeddedService()` in electron-main.ts return early WITHOUT
-  // creating the real Fastify server (and the renderer uses FETCH_MOCK_SCRIPT
-  // instead of a real /api). That means this run never:
-  //   - opens the SQLite DB or runs its migrations,
-  //   - performs the keytar AI-key migration,
-  //   - loads ssh2 / exifreader via the core barrel (START-01),
-  //   - serializes first paint behind the real /api/settings round-trip
-  //     (START-02).
-  // So the numbers here measure the Electron + renderer shell ONLY, not the
-  // real cold start. The product's "< 1.5 s cold start" target therefore
-  // CANNOT be validated by this test, and START-01/02/03 regressions are
-  // invisible to it.
-  //
-  // The 1.5 s figure must be measured MANUALLY on Windows against a real
-  // (non-stubbed) build: launch the packaged app with a fresh
-  // `--user-data-dir` and no `SYNCVAULT_E2E`, and time window-ready. We do
-  // not fake a benchmark here (a stubbed "1.5 s" would be a false green); the
-  // assertion below remains an explicit 15 s "fundamentally broken" tripwire,
-  // NOT a 1.5 s budget. A real automated cold-start gate requires a launch
-  // path that boots the embedded service, which is tracked as a follow-up.
+  // START-04 (perf review 2026-06-15) asked for an honest measurement: the
+  // earlier version launched with `SYNCVAULT_E2E: '1'` (no embedded service,
+  // fetch mock + a reload), so it timed the Electron shell only and asserted
+  // a 15 s "fundamentally broken" tripwire. It now boots the real service on
+  // a fresh profile and asserts the 1.5 s budget (× E2E_TOLERANCE).
 
   test('cold start — median of 5 runs after 3 warmups', async () => {
     const warmups: RunTiming[] = [];
@@ -161,9 +157,9 @@ test.describe('Performance benchmarks', () => {
     }
 
     const launchMsValues = measured.map((m) => m.launchMs);
-    const firstPaintValues = measured.map((m) => m.firstPaintMs);
+    const firstWindowValues = measured.map((m) => m.firstWindowMs);
     const appShellValues = measured.map((m) => m.appShellMs);
-    const totalValues = measured.map((m) => m.launchMs + m.firstPaintMs + m.appShellMs);
+    const totalValues = measured.map((m) => m.launchMs + m.firstWindowMs + m.appShellMs);
 
     const result = {
       runs: MEASURED_RUNS,
@@ -175,10 +171,10 @@ test.describe('Performance benchmarks', () => {
         max: Math.max(...launchMsValues),
         samples: launchMsValues,
       },
-      firstPaint: {
-        median: median(firstPaintValues),
-        p95: p95(firstPaintValues),
-        samples: firstPaintValues,
+      firstWindow: {
+        median: median(firstWindowValues),
+        p95: p95(firstWindowValues),
+        samples: firstWindowValues,
       },
       appShellMount: {
         median: median(appShellValues),
@@ -194,11 +190,12 @@ test.describe('Performance benchmarks', () => {
 
     console.log('COLD-START:', JSON.stringify(result, null, 2));
 
-    // Sanity ceiling — not a performance budget, just a "something is
-    // fundamentally broken" tripwire. Cold start on Linux dev boxes should
-    // never exceed 15 s. If this fires, investigate before accepting a
-    // regression.
-    expect(result.total.median).toBeLessThan(15_000);
+    // The CLAUDE.md budget, with the documented e2e tolerance.
+    const ceiling = COLD_START_BUDGET_MS * E2E_TOLERANCE;
+    expect(
+      result.total.median,
+      `cold start median ${result.total.median} ms exceeds ${COLD_START_BUDGET_MS} ms × ${E2E_TOLERANCE}`,
+    ).toBeLessThan(ceiling);
 
     // Stash for the per-page navigation test below
     void globalThis;
@@ -209,12 +206,15 @@ test.describe('Performance benchmarks', () => {
   // Per-page navigation
   // ──────────────────────────────────────────────────────────────────────
 
-  test('page navigation — time to mount each main page', async () => {
+  test('page navigation — warm navigation stays inside the budget', async () => {
     const uniqueUserData = path.join(
       os.tmpdir(),
       'syncvault-e2e-perf',
       `${Date.now()}-${randomBytes(4).toString('hex')}`,
     );
+    // Navigation is measured against the fetch mock so the number is the
+    // renderer's own cost (route switch + page mount), not the latency of
+    // whatever the page loads afterwards.
     const app = await electron.launch({
       args: [APP_ROOT, `--user-data-dir=${uniqueUserData}`],
       env: {
@@ -224,43 +224,92 @@ test.describe('Performance benchmarks', () => {
         SYNCVAULT_E2E: '1',
       },
     });
-    // Wrapped so a failure closes the app. A leaked Electron keeps 7432,
-    // and the next spec then adopts a dying server and fails with
-    // `TypeError: Failed to fetch` — see the same guard in launchMeasured.
+    // Wrapped so a failure closes the app (a leaked Electron keeps 7432).
     let memSnapshot: Record<string, number> | null = null;
-    let timings: Array<{ page: string; ms: number; found: boolean }> = [];
+    const firstVisit: Array<{ page: string; ms: number }> = [];
+    const warm: Array<{ page: string; samples: number[]; median: number }> = [];
+    // A page that throws while rendering is not "fast", it is broken: the
+    // undo page crashed on the mock's catch-all `{}` and the old version of
+    // this test never noticed.
+    const pageErrors: string[] = [];
     try {
       const page = await app.firstWindow();
+      page.on('pageerror', (err) => pageErrors.push(err.message));
       await page.addInitScript(FETCH_MOCK_SCRIPT);
       await page.reload();
       await page.waitForSelector('[data-testid="app-shell"]');
 
-      // Sidebar navigation items reached via keyboard shortcuts. Using
-      // Ctrl+N is locale-independent and unambiguous — no regex matching
-      // or accessible-name guessing. Shortcut bindings live in Sidebar.tsx
-      // NAV_ITEMS (`shortcutKey` field). The compareView and help pages
-      // live outside the sidebar and are not measured here.
-      const navPages: Array<{ id: string; shortcut: string; testId: string }> = [
-        { id: 'dashboard', shortcut: 'Control+1', testId: 'page-dashboard' },
-        { id: 'jobs', shortcut: 'Control+2', testId: 'page-jobs' },
-        { id: 'logs', shortcut: 'Control+3', testId: 'page-logs' },
-        { id: 'settings', shortcut: 'Control+4', testId: 'page-settings' },
-        { id: 'undo', shortcut: 'Control+5', testId: 'page-undo' },
-        { id: 'photos', shortcut: 'Control+6', testId: 'page-photo-sync' },
-        { id: 'update', shortcut: 'Control+7', testId: 'page-update' },
+      // Every sidebar page, by its Ctrl+N shortcut — the single source of
+      // truth is NAV_ITEMS in layout/Sidebar.tsx (`shortcutKey`). Keep this
+      // list in the same order; a wrong mapping now fails the test instead of
+      // silently timing out as "not found".
+      const navPages: Array<{ id: string; key: string; testId: string }> = [
+        { id: 'dashboard', key: '1', testId: 'page-dashboard' },
+        { id: 'jobs', key: '2', testId: 'page-jobs' },
+        { id: 'logs', key: '3', testId: 'page-logs' },
+        { id: 'photos', key: '4', testId: 'page-photo-sync' },
+        { id: 'undo', key: '5', testId: 'page-undo' },
+        { id: 'settings', key: '6', testId: 'page-settings' },
+        { id: 'update', key: '7', testId: 'page-update' },
+        { id: 'help', key: '8', testId: 'page-help' },
       ];
 
-      timings = [];
+      /**
+       * Time one navigation INSIDE the renderer: from dispatching the
+       * shortcut until the target page is in the DOM and a frame has been
+       * produced. Timing from the test process instead would add two
+       * Playwright round-trips per sample, which on a loaded host dwarf a
+       * sub-100 ms budget.
+       */
+      const navigate = (key: string, testId: string): Promise<number> =>
+        page.evaluate(
+          ({ k, id }) =>
+            new Promise<number>((resolve, reject) => {
+              const selector = `[data-testid="${id}"]`;
+              const t0 = performance.now();
+              const deadline = t0 + 5_000;
+              const check = (): void => {
+                if (document.querySelector(selector) !== null) {
+                  requestAnimationFrame(() => resolve(performance.now() - t0));
+                } else if (performance.now() > deadline) {
+                  const shown = Array.from(document.querySelectorAll('[data-testid^="page-"]'))
+                    .map((el) => el.getAttribute('data-testid'))
+                    .join(', ');
+                  reject(
+                    new Error(
+                      `${selector} did not mount within 5 s of Ctrl+${k} (showing: ${shown || 'nothing'})`,
+                    ),
+                  );
+                } else {
+                  requestAnimationFrame(check);
+                }
+              };
+              document.dispatchEvent(
+                new KeyboardEvent('keydown', { key: k, ctrlKey: true, bubbles: true }),
+              );
+              check();
+            }),
+          { k: key, id: testId },
+        );
 
+      // Start from a page that is not first in the list, so every
+      // measurement is a real route change.
+      await navigate('8', 'page-help');
+
+      // Pass 1: first visit (lazy chunks load) — recorded, not budgeted.
       for (const nav of navPages) {
-        const start = Date.now();
-        try {
-          await page.keyboard.press(nav.shortcut);
-          await page.waitForSelector(`[data-testid="${nav.testId}"]`, { timeout: 5_000 });
-          timings.push({ page: nav.id, ms: Date.now() - start, found: true });
-        } catch {
-          timings.push({ page: nav.id, ms: Date.now() - start, found: false });
+        firstVisit.push({ page: nav.id, ms: await navigate(nav.key, nav.testId) });
+      }
+      // Passes 2..n: warm navigation — this is what the 100 ms budget covers.
+      const samples = new Map<string, number[]>(navPages.map((n) => [n.id, []]));
+      for (let pass = 0; pass < WARM_NAV_PASSES; pass++) {
+        for (const nav of navPages) {
+          samples.get(nav.id)?.push(await navigate(nav.key, nav.testId));
         }
+      }
+      for (const nav of navPages) {
+        const xs = samples.get(nav.id) ?? [];
+        warm.push({ page: nav.id, samples: xs, median: median(xs) });
       }
 
       // Read the JS heap snapshot after navigating through every page.
@@ -290,7 +339,8 @@ test.describe('Performance benchmarks', () => {
     }
 
     const navResult = {
-      pages: timings,
+      firstVisit,
+      warm,
       memory: memSnapshot,
     };
 
@@ -308,10 +358,15 @@ test.describe('Performance benchmarks', () => {
     writeFileSync(REPORT_PATH, JSON.stringify(report, null, 2));
     console.log(`Performance report written to: ${REPORT_PATH}`);
 
-    // Sanity: at least 3 of the navigable pages should be reachable under the
-    // default (German) labels. If fewer, either the sidebar broke or the
-    // locale changed and this test needs updating.
-    const found = timings.filter((t) => t.found);
-    expect(found.length).toBeGreaterThanOrEqual(3);
+    expect(pageErrors, 'uncaught renderer errors during navigation').toEqual([]);
+
+    // Every page was reached (a failed navigation throws above) and every
+    // warm median is inside the budget × the documented tolerance.
+    const ceiling = WARM_NAV_BUDGET_MS * E2E_TOLERANCE;
+    const slow = warm.filter((w) => w.median >= ceiling);
+    expect(
+      slow,
+      `warm navigation over ${WARM_NAV_BUDGET_MS} ms × ${E2E_TOLERANCE}: ${JSON.stringify(slow)}`,
+    ).toEqual([]);
   });
 });

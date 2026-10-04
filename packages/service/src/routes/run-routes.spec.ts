@@ -265,7 +265,7 @@ describe('Run Routes', () => {
       expect(res.statusCode).toBe(200);
       const body = res.json<{ data: { jobId: string }[] }>();
       expect(body.data.length).toBeGreaterThanOrEqual(1);
-      expect(body.data[0].jobId).toBe(job.id);
+      expect(body.data[0]?.jobId).toBe(job.id);
     });
   });
 

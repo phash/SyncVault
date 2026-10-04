@@ -145,7 +145,7 @@ describe('PhotoOrganizer', () => {
 
       mockExifReadFn.mockResolvedValue(makeExifData());
 
-      const plan = await organizer.organize('/photos/source', '{year}/{month}/{filename}');
+      await organizer.organize('/photos/source', '{year}/{month}/{filename}');
 
       // Should only process image files (7 total), not pdf or txt
       expect(mockExifReadFn).toHaveBeenCalledTimes(7);
@@ -156,7 +156,7 @@ describe('PhotoOrganizer', () => {
 
       mockExifReadFn.mockResolvedValue(makeExifData());
 
-      const plan = await organizer.organize('/photos/source', '{year}/{month}/{filename}');
+      await organizer.organize('/photos/source', '{year}/{month}/{filename}');
 
       // Should only process the file, not the directory
       expect(mockExifReadFn).toHaveBeenCalledTimes(1);
@@ -405,7 +405,7 @@ describe('PhotoOrganizer', () => {
       let hashCount = 0;
       mockDigest.mockImplementation(() => `unique-hash-${hashCount++}`);
 
-      const plan = await organizer.organize('/photos/source', '{year}/{month}/{filename}');
+      await organizer.organize('/photos/source', '{year}/{month}/{filename}');
 
       expect(mockExifReadFn).toHaveBeenCalledTimes(7);
     });

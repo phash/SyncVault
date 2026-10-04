@@ -14,7 +14,13 @@ import {
 } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import type { SyncPlan, SyncAction, FileInfo, SyncProgress } from '../models/types.js';
+import type {
+  SyncPlan,
+  SyncCopyAction,
+  SyncDeleteAction,
+  FileInfo,
+  SyncProgress,
+} from '../models/types.js';
 import { SyncExecutor } from './sync-executor.js';
 
 describe('SyncExecutor', () => {
@@ -66,7 +72,7 @@ describe('SyncExecutor', () => {
     return { relativePath, size, mtime };
   }
 
-  function makeCopyAction(relativePath: string, size = 0): SyncAction {
+  function makeCopyAction(relativePath: string, size = 0): SyncCopyAction {
     return {
       type: 'copy',
       sourcePath: relativePath,
@@ -75,7 +81,7 @@ describe('SyncExecutor', () => {
     };
   }
 
-  function makeDeleteAction(relativePath: string, size = 0): SyncAction {
+  function makeDeleteAction(relativePath: string, size = 0): SyncDeleteAction {
     return {
       type: 'delete',
       destPath: relativePath,
@@ -255,11 +261,11 @@ describe('SyncExecutor', () => {
     // The good file should still have been copied.
     expect(result.filesCopied).toBe(1);
     expect(result.errors).toHaveLength(1);
-    expect(result.errors[0].path).toBe('missing-source.txt');
+    expect(result.errors[0]?.path).toBe('missing-source.txt');
 
     // file-error event should have been emitted.
     expect(errorEvents).toHaveLength(1);
-    expect(errorEvents[0].path).toBe('missing-source.txt');
+    expect(errorEvents[0]?.path).toBe('missing-source.txt');
 
     // Verify the good file made it.
     const goodContent = await readFile(join(destDir, 'good.txt'), 'utf-8');
@@ -296,7 +302,7 @@ describe('SyncExecutor', () => {
     }
 
     // After the second copy, filesCopied should be 2.
-    expect(progressEvents[1].filesCopied).toBe(2);
+    expect(progressEvents[1]?.filesCopied).toBe(2);
 
     // v0.3.0: bytesTotal is the PLANNED total (sum of toCopy sizes),
     // fixed for the whole run. bytesCopied increases monotonically.
@@ -308,12 +314,12 @@ describe('SyncExecutor', () => {
       expect(p.bytesTotal).toBe(plannedBytes);
     }
     // After the first copy: 3 bytes copied, 6 planned.
-    expect(progressEvents[0].bytesCopied).toBe(3);
-    expect(progressEvents[0].bytesTotal).toBe(6);
+    expect(progressEvents[0]?.bytesCopied).toBe(3);
+    expect(progressEvents[0]?.bytesTotal).toBe(6);
     // After both copies: 6 of 6 copied. The delete event follows and
     // does not increase bytesCopied.
-    expect(progressEvents[1].bytesCopied).toBe(6);
-    expect(progressEvents[2].bytesCopied).toBe(6);
+    expect(progressEvents[1]?.bytesCopied).toBe(6);
+    expect(progressEvents[2]?.bytesCopied).toBe(6);
 
     // v0.3.0: bytesPerSecond is a non-negative finite number on every
     // emission. Value may be 0 when the window is too narrow or no
@@ -407,19 +413,19 @@ describe('SyncExecutor', () => {
     await executor.execute(plan, sourceDir, destDir, 'run-events');
 
     expect(copiedEvents).toHaveLength(1);
-    expect(copiedEvents[0].source).toBe(join(sourceDir, 'copied.txt'));
-    expect(copiedEvents[0].dest).toBe(join(destDir, 'copied.txt'));
-    expect(copiedEvents[0].size).toBe(Buffer.byteLength('data'));
+    expect(copiedEvents[0]?.source).toBe(join(sourceDir, 'copied.txt'));
+    expect(copiedEvents[0]?.dest).toBe(join(destDir, 'copied.txt'));
+    expect(copiedEvents[0]?.size).toBe(Buffer.byteLength('data'));
 
     expect(deletedEvents).toHaveLength(1);
-    expect(deletedEvents[0].path).toBe(join(destDir, 'deleted.txt'));
+    expect(deletedEvents[0]?.path).toBe(join(destDir, 'deleted.txt'));
   });
 
   it('should include skipped and conflict counts in filesScanned and filesSkipped', async () => {
     const plan: SyncPlan = {
       toCopy: [],
       toDelete: [],
-      toSkip: [{ type: 'copy', fileInfo: makeFileInfo('skipped.txt') }],
+      toSkip: [{ type: 'skip', fileInfo: makeFileInfo('skipped.txt') }],
       conflicts: [
         {
           type: 'conflict',
@@ -537,7 +543,7 @@ describe('SyncExecutor', () => {
   // ---------------------------------------------------------------------------
 
   describe('reverse-direction actions (ENGINE-B1)', () => {
-    function makeReverseCopyAction(relativePath: string, size = 0): SyncAction {
+    function makeReverseCopyAction(relativePath: string, size = 0): SyncCopyAction {
       return {
         type: 'copy',
         sourcePath: relativePath,
@@ -1086,7 +1092,7 @@ describe('SyncExecutor', () => {
 
       expect(result.filesCopied).toBe(0);
       expect(result.errors).toHaveLength(1);
-      expect(result.errors[0].error).toMatch(/verification failed/i);
+      expect(result.errors[0]?.error).toMatch(/verification failed/i);
     });
 
     it('passes verification when the written size matches', async () => {

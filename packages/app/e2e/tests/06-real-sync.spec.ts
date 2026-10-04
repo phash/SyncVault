@@ -41,6 +41,7 @@ import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
+import { assertServicePortFree } from '../helpers/real-sync-helper.js';
 
 // Launch via app root so app.getVersion() reads the real SyncVault
 // version — see PR #73 deep-review finding.
@@ -99,6 +100,8 @@ test.describe('Real sync integration — actual filesystem round-trip', () => {
   test('creates job, clicks Start in UI, verifies files land in destination', async () => {
     // Launch with NO SYNCVAULT_E2E=1 → embedded Fastify service starts
     // for real and the app talks to a real sync engine.
+    // Real embedded service → it must be able to bind 7432.
+    await assertServicePortFree();
     const app = await electron.launch({
       args: [APP_ROOT, `--user-data-dir=${userDataDir}`],
       env: {

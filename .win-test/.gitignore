@@ -4,3 +4,4 @@ share/run-test.bat
 share/base/
 share/upgrade-result.txt
 share/run-step.ps1
+share/upgrade-checks.ps1

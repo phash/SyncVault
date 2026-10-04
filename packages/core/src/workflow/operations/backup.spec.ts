@@ -235,7 +235,7 @@ describe('zip-slip in produced archives (M2)', () => {
     const renamed: string[] = [];
     const result = await createBackup(files, evilOptions({ packed: true, format: 'zip' }), {
       ...ctx,
-      onEntryRenamed: (file, entryName, reason) => renamed.push(`${entryName}:${reason}`),
+      onEntryRenamed: (_file, entryName, reason) => renamed.push(`${entryName}:${reason}`),
     });
 
     const names = zipEntryNames(result.path);
@@ -478,7 +478,6 @@ describe('artifact lifetime (L6)', () => {
     vi.spyOn(fsp, 'open').mockImplementation(async (p, ...rest) => {
       // Someone takes the name in the instant before the reservation.
       if (p === target) await fsp.writeFile(target, 'jemand anderes war schneller');
-      // @ts-expect-error — forwarding the original variadic signature.
       return realOpen(p, ...rest);
     });
 
@@ -1455,7 +1454,7 @@ describe('createBackup — packed', () => {
       options({ packed: true, format: '7z' }),
       {
         ...collectingCtx(errors),
-        onEntryRenamed: (file, entryName, reason) => renamed.push(`${entryName}:${reason}`),
+        onEntryRenamed: (_file, entryName, reason) => renamed.push(`${entryName}:${reason}`),
       },
     );
 

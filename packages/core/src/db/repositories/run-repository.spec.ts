@@ -4,7 +4,7 @@ import { createDatabase } from '../database.js';
 import { RunRepository } from './run-repository.js';
 import { JobRepository } from './job-repository.js';
 import { RunStatus, JobType, ConflictStrategy, TriggerType } from '../../models/types.js';
-import type { Job, Location, Trigger, FileFilter, JobOptions } from '../../models/types.js';
+import type { Job, Trigger } from '../../models/types.js';
 
 function makeJobInput(): Omit<Job, 'id' | 'createdAt' | 'updatedAt'> {
   return {

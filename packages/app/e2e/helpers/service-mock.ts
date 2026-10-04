@@ -90,6 +90,9 @@ export const FETCH_MOCK_SCRIPT = /* js */ `
     // ── Runs ────────────────────────────────────────────────────────────
     if (pathname.startsWith('/api/runs')) return json(db.runs);
 
+    // ── Undo history (list endpoint answers an array) ────────────────────
+    if (pathname === '/api/undo' && method === 'GET') return json([]);
+
     // ── Workflows ────────────────────────────────────────────────────────
     if (pathname === '/api/workflows') return json(db.workflows);
 

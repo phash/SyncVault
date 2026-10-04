@@ -207,12 +207,12 @@ describe('WebSocket Routes', () => {
 
       const eventPromise = waitForMessage<{ type: string }>(ws, 'job:progress');
       app.syncEngine.emit('job:progress', {
-        jobId: 'j1',
         runId: 'r1',
-        filesProcessed: 5,
+        filesCopied: 5,
         filesTotal: 10,
-        bytesProcessed: 512,
+        bytesCopied: 512,
         bytesTotal: 1024,
+        bytesPerSecond: 0,
         currentFile: 'file.txt',
       });
       const event = await eventPromise;

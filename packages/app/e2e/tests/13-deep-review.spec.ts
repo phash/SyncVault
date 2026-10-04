@@ -19,6 +19,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
+import { assertServicePortFree } from '../helpers/real-sync-helper.js';
 
 // Launch via app root so app.getVersion() reads the real SyncVault
 // version — see PR #73 deep-review finding.
@@ -75,6 +76,8 @@ test.describe('Deep review exploration', () => {
     );
     mkdirSync(userDataDir, { recursive: true });
 
+    // Real embedded service → it must be able to bind 7432.
+    await assertServicePortFree();
     const app = await electron.launch({
       args: [APP_ROOT, `--user-data-dir=${userDataDir}`],
       env: {

@@ -5,6 +5,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import Fastify from 'fastify';
 import photoRoutes from './photo-routes.js';
+import type { Repositories } from '../server.js';
 
 // ---------------------------------------------------------------------------
 // Mock PhotoOrganizer + path-policy helpers from @syncvault/core
@@ -18,14 +19,18 @@ import photoRoutes from './photo-routes.js';
 
 const mockOrganize = vi.fn();
 const mockResolveSafePath = vi.fn();
-const mockResolveAllowedRootsForSync = vi.fn(() => ['/', 'C:\\']);
+const mockResolveAllowedRootsForSync = vi.fn((_stored: string | null | undefined): string[] => [
+  '/',
+  'C:\\',
+]);
 
 vi.mock('@syncvault/core', () => ({
   PhotoOrganizer: vi.fn(function (this: { organize: typeof mockOrganize }) {
     this.organize = mockOrganize;
   }),
   resolveSafePath: (...args: unknown[]) => mockResolveSafePath(...args),
-  resolveAllowedRootsForSync: (...args: unknown[]) => mockResolveAllowedRootsForSync(...args),
+  resolveAllowedRootsForSync: (stored: string | null | undefined) =>
+    mockResolveAllowedRootsForSync(stored),
 }));
 
 // ---------------------------------------------------------------------------
@@ -37,9 +42,11 @@ async function buildApp() {
   // Minimal decorate: photo-routes reads `app.repos.settings.get(...)` for
   // the allowlist key. The mock above ignores the value, but Fastify still
   // needs the decorator to exist at registration time.
+  // Partial stub: photo-routes only ever touches `repos.settings.get`, so the
+  // other repositories are deliberately absent.
   app.decorate('repos', {
     settings: { get: () => null },
-  } as unknown as Record<string, unknown>);
+  } as unknown as Repositories);
   await app.register(photoRoutes, { prefix: '/api' });
   await app.ready();
   return app;

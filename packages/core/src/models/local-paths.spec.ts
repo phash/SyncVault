@@ -54,7 +54,7 @@ function job(source: Location, destination: Location): Job {
     destination,
     triggers: [{ type: TriggerType.Manual }],
     filters: {},
-    options: { conflictStrategy: ConflictStrategy.SourceWins },
+    options: { conflictStrategy: ConflictStrategy.SourceWins, deleteOrphans: false },
     enabled: true,
     createdAt: 0,
     updatedAt: 0,

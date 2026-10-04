@@ -7,6 +7,8 @@ import { JobType, ConflictStrategy } from '../models/types.js';
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+// mtimes that should count as DIFFERENT are kept more than 2 s apart: the
+// diff treats up to 2 s as equal (FAT32/exFAT store mtime in 2 s steps).
 
 function makeFileInfo(relativePath: string, size: number, mtime: number): FileInfo {
   return { relativePath, size, mtime };
@@ -41,21 +43,21 @@ describe('DiffCalculator', () => {
       const plan = calc.calculate(source, dest, jobType, strategy);
 
       expect(plan.toCopy).toHaveLength(1);
-      expect(plan.toCopy[0].fileInfo.relativePath).toBe('a.txt');
+      expect(plan.toCopy[0]?.fileInfo.relativePath).toBe('a.txt');
       expect(plan.toDelete).toHaveLength(0);
       expect(plan.toSkip).toHaveLength(0);
       expect(plan.conflicts).toHaveLength(0);
     });
 
     it('should copy modified files (source newer mtime) → toCopy', () => {
-      const source = buildTree([makeFileInfo('a.txt', 100, 2000)]);
+      const source = buildTree([makeFileInfo('a.txt', 100, 4000)]);
       const dest = buildTree([makeFileInfo('a.txt', 100, 1000)]);
 
       const plan = calc.calculate(source, dest, jobType, strategy);
 
       expect(plan.toCopy).toHaveLength(1);
-      expect(plan.toCopy[0].fileInfo.relativePath).toBe('a.txt');
-      expect(plan.toCopy[0].fileInfo.mtime).toBe(2000);
+      expect(plan.toCopy[0]?.fileInfo.relativePath).toBe('a.txt');
+      expect(plan.toCopy[0]?.fileInfo.mtime).toBe(4000);
       expect(plan.toSkip).toHaveLength(0);
     });
 
@@ -66,7 +68,7 @@ describe('DiffCalculator', () => {
       const plan = calc.calculate(source, dest, jobType, strategy);
 
       expect(plan.toCopy).toHaveLength(1);
-      expect(plan.toCopy[0].fileInfo.size).toBe(200);
+      expect(plan.toCopy[0]?.fileInfo.size).toBe(200);
     });
 
     it('should skip unchanged files (same mtime and size) → toSkip', () => {
@@ -76,7 +78,7 @@ describe('DiffCalculator', () => {
       const plan = calc.calculate(source, dest, jobType, strategy);
 
       expect(plan.toSkip).toHaveLength(1);
-      expect(plan.toSkip[0].fileInfo.relativePath).toBe('a.txt');
+      expect(plan.toSkip[0]?.fileInfo.relativePath).toBe('a.txt');
       expect(plan.toCopy).toHaveLength(0);
     });
 
@@ -87,7 +89,7 @@ describe('DiffCalculator', () => {
       const plan = calc.calculate(source, dest, jobType, strategy);
 
       expect(plan.toSkip).toHaveLength(1);
-      expect(plan.toSkip[0].fileInfo.relativePath).toBe('orphan.txt');
+      expect(plan.toSkip[0]?.fileInfo.relativePath).toBe('orphan.txt');
       expect(plan.toDelete).toHaveLength(0);
     });
 
@@ -132,17 +134,17 @@ describe('DiffCalculator', () => {
       const plan = calc.calculate(source, dest, jobType, strategy);
 
       expect(plan.toCopy).toHaveLength(1);
-      expect(plan.toCopy[0].fileInfo.relativePath).toBe('new.txt');
+      expect(plan.toCopy[0]?.fileInfo.relativePath).toBe('new.txt');
     });
 
     it('should copy modified files (source newer mtime) → toCopy', () => {
-      const source = buildTree([makeFileInfo('a.txt', 100, 2000)]);
+      const source = buildTree([makeFileInfo('a.txt', 100, 4000)]);
       const dest = buildTree([makeFileInfo('a.txt', 100, 1000)]);
 
       const plan = calc.calculate(source, dest, jobType, strategy);
 
       expect(plan.toCopy).toHaveLength(1);
-      expect(plan.toCopy[0].fileInfo.mtime).toBe(2000);
+      expect(plan.toCopy[0]?.fileInfo.mtime).toBe(4000);
     });
 
     it('should copy modified files (different size, same mtime) → toCopy', () => {
@@ -152,7 +154,7 @@ describe('DiffCalculator', () => {
       const plan = calc.calculate(source, dest, jobType, strategy);
 
       expect(plan.toCopy).toHaveLength(1);
-      expect(plan.toCopy[0].fileInfo.size).toBe(999);
+      expect(plan.toCopy[0]?.fileInfo.size).toBe(999);
     });
 
     it('should skip unchanged files → toSkip', () => {
@@ -172,9 +174,9 @@ describe('DiffCalculator', () => {
       const plan = calc.calculate(source, dest, jobType, strategy);
 
       expect(plan.toDelete).toHaveLength(1);
-      expect(plan.toDelete[0].fileInfo.relativePath).toBe('orphan.txt');
-      expect(plan.toDelete[0].type).toBe('delete');
-      expect(plan.toDelete[0].destPath).toBe('orphan.txt');
+      expect(plan.toDelete[0]?.fileInfo.relativePath).toBe('orphan.txt');
+      expect(plan.toDelete[0]?.type).toBe('delete');
+      expect(plan.toDelete[0]?.destPath).toBe('orphan.txt');
     });
 
     it('should delete all dest files when source is empty', () => {
@@ -225,7 +227,7 @@ describe('DiffCalculator', () => {
       const plan = calc.calculate(source, dest, jobType, strategy, /* deleteOrphans */ true);
 
       expect(plan.toDelete).toHaveLength(1);
-      expect(plan.toDelete[0].fileInfo.relativePath).toBe('orphan.txt');
+      expect(plan.toDelete[0]?.fileInfo.relativePath).toBe('orphan.txt');
     });
   });
 
@@ -242,7 +244,7 @@ describe('DiffCalculator', () => {
       const plan = calc.calculate(source, dest, jobType, ConflictStrategy.Manual);
 
       expect(plan.toCopy).toHaveLength(1);
-      expect(plan.toCopy[0].fileInfo.relativePath).toBe('src-only.txt');
+      expect(plan.toCopy[0]?.fileInfo.relativePath).toBe('src-only.txt');
     });
 
     it('should copy files only in dest → toCopy (reversed)', () => {
@@ -252,12 +254,12 @@ describe('DiffCalculator', () => {
       const plan = calc.calculate(source, dest, jobType, ConflictStrategy.Manual);
 
       expect(plan.toCopy).toHaveLength(1);
-      expect(plan.toCopy[0].fileInfo.relativePath).toBe('dest-only.txt');
+      expect(plan.toCopy[0]?.fileInfo.relativePath).toBe('dest-only.txt');
       expect(plan.toDelete).toHaveLength(0);
       // ENGINE-B1: dest-only files in sync-two mode must be flagged
       // as reverse-copy actions so the executor reads from destRoot
       // and writes to sourceRoot instead of silently no-op'ing.
-      expect(plan.toCopy[0].direction).toBe('reverse');
+      expect(plan.toCopy[0]?.direction).toBe('reverse');
     });
 
     it('should skip same files → toSkip', () => {
@@ -275,30 +277,30 @@ describe('DiffCalculator', () => {
       const strategy = ConflictStrategy.NewerWins;
 
       it('should pick the source file when source is newer', () => {
-        const source = buildTree([makeFileInfo('file.txt', 100, 2000)]);
+        const source = buildTree([makeFileInfo('file.txt', 100, 4000)]);
         const dest = buildTree([makeFileInfo('file.txt', 100, 1000)]);
 
         const plan = calc.calculate(source, dest, jobType, strategy);
 
         expect(plan.toCopy).toHaveLength(1);
-        expect(plan.toCopy[0].fileInfo.mtime).toBe(2000);
+        expect(plan.toCopy[0]?.fileInfo.mtime).toBe(4000);
         expect(plan.conflicts).toHaveLength(0);
         // Forward direction — source → dest
-        expect(plan.toCopy[0].direction ?? 'forward').toBe('forward');
+        expect(plan.toCopy[0]?.direction ?? 'forward').toBe('forward');
       });
 
       it('should pick the dest file when dest is newer', () => {
         const source = buildTree([makeFileInfo('file.txt', 100, 1000)]);
-        const dest = buildTree([makeFileInfo('file.txt', 100, 2000)]);
+        const dest = buildTree([makeFileInfo('file.txt', 100, 4000)]);
 
         const plan = calc.calculate(source, dest, jobType, strategy);
 
         expect(plan.toCopy).toHaveLength(1);
-        expect(plan.toCopy[0].fileInfo.mtime).toBe(2000);
+        expect(plan.toCopy[0]?.fileInfo.mtime).toBe(4000);
         expect(plan.conflicts).toHaveLength(0);
         // ENGINE-B1: dest newer means the winner is on the destination
         // side — the copy must travel back to source, hence reverse.
-        expect(plan.toCopy[0].direction).toBe('reverse');
+        expect(plan.toCopy[0]?.direction).toBe('reverse');
       });
 
       it('should pick the source file when mtimes are equal (source wins tie)', () => {
@@ -309,7 +311,7 @@ describe('DiffCalculator', () => {
 
         // Same mtime but different size → files differ; source mtime >= dest mtime
         expect(plan.toCopy).toHaveLength(1);
-        expect(plan.toCopy[0].fileInfo.size).toBe(200);
+        expect(plan.toCopy[0]?.fileInfo.size).toBe(200);
       });
     });
 
@@ -323,9 +325,9 @@ describe('DiffCalculator', () => {
         const plan = calc.calculate(source, dest, jobType, strategy);
 
         expect(plan.toCopy).toHaveLength(1);
-        expect(plan.toCopy[0].fileInfo.relativePath).toBe('file.txt');
-        expect(plan.toCopy[0].fileInfo.size).toBe(100);
-        expect(plan.toCopy[0].fileInfo.mtime).toBe(1000);
+        expect(plan.toCopy[0]?.fileInfo.relativePath).toBe('file.txt');
+        expect(plan.toCopy[0]?.fileInfo.size).toBe(100);
+        expect(plan.toCopy[0]?.fileInfo.mtime).toBe(1000);
         expect(plan.conflicts).toHaveLength(0);
       });
 
@@ -336,7 +338,7 @@ describe('DiffCalculator', () => {
         const plan = calc.calculate(source, dest, jobType, strategy);
 
         expect(plan.toCopy).toHaveLength(1);
-        expect(plan.toCopy[0].fileInfo.mtime).toBe(1000);
+        expect(plan.toCopy[0]?.fileInfo.mtime).toBe(1000);
       });
     });
 
@@ -443,7 +445,7 @@ describe('DiffCalculator', () => {
 
       // 20 files in both — modified (different mtime)
       for (let i = 0; i < 20; i++) {
-        sourceFiles.push(makeFileInfo(`shared/mod${i}.txt`, 400, 5000));
+        sourceFiles.push(makeFileInfo(`shared/mod${i}.txt`, 400, 8000));
         destFiles.push(makeFileInfo(`shared/mod${i}.txt`, 400, 4000));
       }
 
@@ -513,7 +515,7 @@ describe('DiffCalculator', () => {
       // deep.txt is identical → skip; y.txt has different size → copy
       expect(plan.toSkip).toHaveLength(1);
       expect(plan.toCopy).toHaveLength(1);
-      expect(plan.toCopy[0].fileInfo.relativePath).toBe('x/y.txt');
+      expect(plan.toCopy[0]?.fileInfo.relativePath).toBe('x/y.txt');
     });
 
     it('should not produce duplicates when a file is in both trees', () => {
@@ -529,13 +531,13 @@ describe('DiffCalculator', () => {
 
     it('should copy source file when dest has older mtime in backup mode', () => {
       const source = buildTree([makeFileInfo('report.pdf', 5000, 1000)]);
-      const dest = buildTree([makeFileInfo('report.pdf', 5000, 2000)]);
+      const dest = buildTree([makeFileInfo('report.pdf', 5000, 4000)]);
 
       // Source is older but different mtime → still counts as modified in backup
       const plan = calc.calculate(source, dest, JobType.Backup, ConflictStrategy.SourceWins);
 
       expect(plan.toCopy).toHaveLength(1);
-      expect(plan.toCopy[0].fileInfo.mtime).toBe(1000);
+      expect(plan.toCopy[0]?.fileInfo.mtime).toBe(1000);
     });
   });
 
@@ -578,7 +580,7 @@ describe('DiffCalculator', () => {
       expect(plan.toCopy).toHaveLength(1); // style.css updated
       expect(plan.toSkip).toHaveLength(1); // index.html same
       expect(plan.toDelete).toHaveLength(1); // old-page.html orphan
-      expect(plan.toDelete[0].fileInfo.relativePath).toBe('old-page.html');
+      expect(plan.toDelete[0]?.fileInfo.relativePath).toBe('old-page.html');
     });
 
     it('should handle a realistic bidirectional sync with mixed conflict strategies', () => {

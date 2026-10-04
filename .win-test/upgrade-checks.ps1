@@ -1,0 +1,181 @@
+# Assertions for upgrade-test.bat. Every check prints its evidence and ends in
+# exactly one line "  PASS <check>: ..." or "  FAIL <check>: ...", so the
+# result file can be judged by grepping instead of by reading icacls output.
+#
+# Lives in a .ps1 (copy it into ./share next to upgrade-test.bat, like
+# run-step.ps1) because the checks need quotes, braces and pipes that cmd
+# would re-parse inside a one-line `powershell -Command "..."`.
+#
+# SIDs, never account names: names are localized (Administratoren,
+# Systeme, ...), SIDs are the same on every install.
+param(
+  [Parameter(Mandatory)]
+  [ValidateSet('CleanSlate', 'ServiceAccount', 'DataDirAcl', 'DaemonDirAcl', 'BeforeUninstall', 'UninstallBackup')]
+  [string] $Check,
+  [string] $ServiceKey = 'syncvault.exe',
+  [string] $DataDir = (Join-Path $env:ProgramData 'SyncVault'),
+  [string] $DaemonDir = 'C:\Program Files\SyncVault\resources\daemon'
+)
+$ErrorActionPreference = 'Stop'
+
+$SYSTEM = 'S-1-5-18'
+$ADMINS = 'S-1-5-32-544'
+
+# The per-service SID of NT SERVICE\<key>, computed exactly like
+# packages/service/src/windows-acl.ts serviceSid(): S-1-5-80 followed by the
+# SHA-1 of the UPPER-CASED name in UTF-16LE, read as five little-endian
+# 32-bit words. Computed, not looked up, so it works before the service exists.
+function Get-ServiceSid([string] $name) {
+  $bytes = [System.Text.Encoding]::Unicode.GetBytes($name.ToUpperInvariant())
+  $sha = [System.Security.Cryptography.SHA1]::Create()
+  $hash = $sha.ComputeHash($bytes)
+  $words = 0..4 | ForEach-Object { [System.BitConverter]::ToUInt32($hash, $_ * 4) }
+  'S-1-5-80-' + ($words -join '-')
+}
+
+function Pass([string] $msg) { "  PASS ${Check}: $msg" }
+function Fail([string] $msg) { "  FAIL ${Check}: $msg" }
+
+# Owner, protection flag and every ACE of $path, as SIDs. Returns $null when
+# the path is missing.
+function Get-AclFacts([string] $path) {
+  if (-not (Test-Path -LiteralPath $path)) { return $null }
+  $acl = Get-Acl -LiteralPath $path
+  $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+  [pscustomobject]@{
+    Owner     = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    Protected = $acl.AreAccessRulesProtected
+    Aces      = @($rules | ForEach-Object {
+        [pscustomobject]@{
+          Sid       = $_.IdentityReference.Value
+          Type      = [string]$_.AccessControlType
+          Rights    = [string]$_.FileSystemRights
+          Mask      = [int]$_.FileSystemRights
+          Inherited = $_.IsInherited
+        }
+      })
+  }
+}
+
+function Write-AclFacts([string] $label, $facts) {
+  "    $label owner=$($facts.Owner) protected=$($facts.Protected)"
+  foreach ($a in $facts.Aces) { "      ace $($a.Sid) $($a.Type) $($a.Rights) inherited=$($a.Inherited)" }
+}
+
+# Problems with $facts against "only these SIDs, all Allow"; empty = fine.
+function Test-OnlySids($facts, [string[]] $allowed) {
+  $problems = @()
+  foreach ($a in $facts.Aces) {
+    if ($allowed -notcontains $a.Sid) { $problems += "foreign ACE $($a.Sid)" }
+    if ($a.Type -ne 'Allow') { $problems += "non-Allow ACE $($a.Sid) $($a.Type)" }
+  }
+  $problems
+}
+
+$svcSid = Get-ServiceSid $ServiceKey
+$desktops = @([Environment]::GetFolderPath('Desktop'), (Join-Path $env:PUBLIC 'Desktop'))
+
+switch ($Check) {
+  'CleanSlate' {
+    # Backups left by an earlier boot would make the uninstall checks below
+    # count a folder this run never created.
+    Get-ChildItem -LiteralPath $env:ProgramData -Directory -Filter 'SyncVault-Uninstall-Backup-*' -ErrorAction SilentlyContinue |
+      ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force; "    removed $($_.FullName)" }
+    foreach ($d in $desktops) {
+      Get-ChildItem -LiteralPath $d -Directory -Filter 'SyncVault-Backup-*' -ErrorAction SilentlyContinue |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force; "    removed $($_.FullName)" }
+    }
+    Pass 'no leftover uninstall backups'
+  }
+
+  'ServiceAccount' {
+    $svc = Get-CimInstance Win32_Service -Filter "Name='$ServiceKey'" -ErrorAction SilentlyContinue
+    if ($null -eq $svc) { Fail "service '$ServiceKey' is not registered"; break }
+    $expected = "NT SERVICE\$ServiceKey"
+    "    StartName=$($svc.StartName) State=$($svc.State)"
+    if ($svc.StartName -ieq $expected) { Pass "runs as $expected" }
+    else { Fail "runs as '$($svc.StartName)', expected '$expected'" }
+  }
+
+  'DataDirAcl' {
+    "    service SID ($ServiceKey) = $svcSid"
+    $dir = Get-AclFacts $DataDir
+    if ($null -eq $dir) { Fail "$DataDir is missing"; break }
+    Write-AclFacts $DataDir $dir
+    $problems = @()
+    if (-not $dir.Protected) { $problems += 'data dir inherits ACEs (not protected)' }
+    if (@($SYSTEM, $ADMINS) -notcontains $dir.Owner) { $problems += "owner $($dir.Owner) is not SYSTEM/Administrators" }
+    $problems += @(Test-OnlySids $dir @($SYSTEM, $ADMINS, $svcSid))
+    if (-not ($dir.Aces | Where-Object { $_.Sid -eq $svcSid })) { $problems += 'service SID has no ACE on the data dir' }
+
+    # The database itself: 0.10.0 left it with an EMPTY DACL (SQLITE_CANTOPEN
+    # on the next start). It must carry the service SID, and nothing foreign.
+    $dbPath = Join-Path $DataDir 'syncvault.db'
+    $db = Get-AclFacts $dbPath
+    if ($null -eq $db) { $problems += 'syncvault.db is missing' }
+    else {
+      Write-AclFacts 'syncvault.db' $db
+      $problems += @(Test-OnlySids $db @($SYSTEM, $ADMINS, $svcSid))
+      if (-not ($db.Aces | Where-Object { $_.Sid -eq $svcSid })) { $problems += 'service SID has no ACE on syncvault.db' }
+    }
+    if ($problems.Count -eq 0) { Pass 'protected, owned by SYSTEM/Administrators, ACEs only SYSTEM + Administrators + service SID' }
+    else { Fail ($problems -join '; ') }
+  }
+
+  'DaemonDirAcl' {
+    # The winsw wrapper + its XML decide what the service runs. If the
+    # service account could write there, it could rewrite its own command
+    # line. Logs moved to $DataDir\logs\winsw for exactly that reason.
+    # Write-ish bits: WriteData 0x2, AppendData 0x4, WriteEA 0x10,
+    # DeleteChild 0x40, WriteAttributes 0x100, Delete 0x10000,
+    # WRITE_DAC 0x40000, WRITE_OWNER 0x80000, GENERIC_ALL 0x10000000,
+    # GENERIC_WRITE 0x40000000.
+    $writeMask = 0x2 -bor 0x4 -bor 0x10 -bor 0x40 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
+    "    service SID ($ServiceKey) = $svcSid"
+    $problems = @()
+    foreach ($p in @($DaemonDir, (Join-Path $DaemonDir 'syncvault.exe'), (Join-Path $DaemonDir 'syncvault.xml'))) {
+      $facts = Get-AclFacts $p
+      if ($null -eq $facts) { $problems += "$p is missing"; continue }
+      Write-AclFacts $p $facts
+      foreach ($a in $facts.Aces) {
+        if ($a.Sid -eq $svcSid -and $a.Type -eq 'Allow' -and ($a.Mask -band $writeMask) -ne 0) {
+          $problems += "service SID may write $p ($($a.Rights))"
+        }
+      }
+    }
+    if ($problems.Count -eq 0) { Pass 'service account has no write ACE on resources\daemon' }
+    else { Fail ($problems -join '; ') }
+  }
+
+  'BeforeUninstall' {
+    # The uninstaller copies a PER-USER app DB (%APPDATA%\SyncVault) to the
+    # Desktop by design. The GUI the installer auto-launched may have created
+    # one; remove it so a Desktop copy below can only be the SERVICE DB - the
+    # SEC-22 leak this test guards against.
+    $userDir = Join-Path $env:APPDATA 'SyncVault'
+    if (Test-Path -LiteralPath $userDir) { Remove-Item -LiteralPath $userDir -Recurse -Force; "    removed $userDir" }
+    if (Test-Path -LiteralPath (Join-Path $DataDir 'syncvault.db')) { Pass 'service DB present, per-user DB absent' }
+    else { Fail "no service DB at $DataDir - the uninstall backup cannot be tested" }
+  }
+
+  'UninstallBackup' {
+    $problems = @()
+    $backups = @(Get-ChildItem -LiteralPath $env:ProgramData -Directory -Filter 'SyncVault-Uninstall-Backup-*' -ErrorAction SilentlyContinue)
+    if ($backups.Count -eq 0) { $problems += "no SyncVault-Uninstall-Backup-* folder in $env:ProgramData" }
+    foreach ($b in $backups) {
+      $facts = Get-AclFacts $b.FullName
+      Write-AclFacts $b.FullName $facts
+      if (-not (Test-Path -LiteralPath (Join-Path $b.FullName 'syncvault.db'))) { $problems += "$($b.Name) holds no syncvault.db" }
+      if (-not $facts.Protected) { $problems += "$($b.Name) inherits ACEs (readable beyond admins)" }
+      $problems += @(Test-OnlySids $facts @($SYSTEM, $ADMINS))
+    }
+    foreach ($d in $desktops) {
+      $leaks = @(Get-ChildItem -LiteralPath $d -Recurse -Filter 'syncvault.db*' -ErrorAction SilentlyContinue)
+      foreach ($l in $leaks) { $problems += "DB copy on the Desktop: $($l.FullName)" }
+      $folders = @(Get-ChildItem -LiteralPath $d -Directory -Filter 'SyncVault-Backup-*' -ErrorAction SilentlyContinue)
+      foreach ($f in $folders) { $problems += "backup folder on the Desktop: $($f.FullName)" }
+    }
+    if ($problems.Count -eq 0) { Pass 'admin-only DB backup in ProgramData, nothing on the Desktop' }
+    else { Fail ($problems -join '; ') }
+  }
+}

@@ -16,8 +16,14 @@ REM
 REM Run it instead of run-test.bat (the VM's Startup launcher calls
 REM \\host.lan\Data\run-test.bat):
 REM   cp .win-test/upgrade-test.bat .win-test/share/run-test.bat
+REM   cp .win-test/run-step.ps1 .win-test/upgrade-checks.ps1 .win-test/share/
 REM   docker compose -f .win-test/docker-compose.yml restart
 REM Put the real run-test.bat back afterwards.
+REM
+REM Verdict: every assertion writes one "  PASS <check>: ..." or
+REM "  FAIL <check>: ..." line; UPGRADE_VERDICT=PASS|FAIL before the control
+REM section summarises them. The control section (7/7) shows the BASE
+REM installer's known-broken behaviour and is deliberately not judged.
 REM ---------------------------------------------------------------------------
 set "SHARE=\\host.lan\Data"
 set "RES=%SHARE%\upgrade-result.txt"
@@ -27,9 +33,19 @@ set "APP=%APPDIR%SyncVault.exe"
 set "DAEMONDIR=%APPDIR%resources\daemon"
 set "UNINST=%APPDIR%Uninstall SyncVault.exe"
 set "DATADIR=C:\ProgramData\SyncVault"
+set "WINSWLOGS=%DATADIR%\logs\winsw"
 REM Every installer / CLI call goes through run-step.ps1: a hard timeout plus a
 REM process listing, so a hang names its culprit instead of eating an hour.
 set "STEP=powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File %SHARE%\run-step.ps1"
+REM ACL / account / backup assertions live in a .ps1: they need quotes and
+REM braces that cmd would re-parse inside a one-line -Command.
+set "CHECK=powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File %SHARE%\upgrade-checks.ps1 -Check"
+set "CLI=%APPDIR%syncvault.cmd"
+REM A job created on the BASE install; it must still be listed after the
+REM update. Fixed path without spaces: it goes through Start-Process -ArgumentList.
+set "JOBDIR=C:\SvUpgrade"
+set "JOBNAME=SvUpgradeJob"
+set "VERDICT="
 
 set "BASE="
 for %%F in ("%SHARE%\base\SyncVault Setup *.exe") do set "BASE=%%~fF"
@@ -63,6 +79,8 @@ REM test would measure an update over a STOPPED service — not the bug.
 takeown /F "%DATADIR%" /R /D Y >nul 2>&1
 icacls "%DATADIR%" /grant "%USERNAME%":F /T /C /Q >nul 2>&1
 rmdir /S /Q "%DATADIR%" >nul 2>&1
+rmdir /S /Q "%JOBDIR%" >nul 2>&1
+%CHECK% CleanSlate >> "%RES%" 2>&1 <nul
 
 >> "%RES%" echo [1/6] Install base + register and start the service ...
 %STEP% -Label "base install" -TimeoutSec 300 -File "%TEMP%\sv-base.exe" -Arguments "/S" >> "%RES%" 2>&1 <nul
@@ -75,6 +93,15 @@ sc start "%SVCKEY%" >nul 2>&1
 timeout /t 20 /nobreak >nul
 call :state "base installed, service started"
 if not "!SVSTATE!"=="Running" ( >> "%RES%" echo ERROR: service not running before the update — nothing to test & goto :done )
+>> "%RES%" echo   . create a job on the base install
+mkdir "%JOBDIR%\src" >nul 2>&1
+mkdir "%JOBDIR%\dst" >nul 2>&1
+> "%JOBDIR%\job.json" echo [{"name":"%JOBNAME%","description":"","type":"backup","source":{"type":"local","path":"C:\\SvUpgrade\\src"},"destination":{"type":"local","path":"C:\\SvUpgrade\\dst"},"triggers":[{"type":"manual"}],"filters":{},"options":{"conflictStrategy":"newer-wins","deleteOrphans":false},"enabled":true}]
+%STEP% -Label "import job (base CLI)" -TimeoutSec 120 -File "%CLI%" -Arguments "import %JOBDIR%\job.json" >> "%RES%" 2>&1 <nul
+%STEP% -Label "job list (base CLI)" -TimeoutSec 120 -File "%CLI%" -Arguments "list" > "%TEMP%\sv-list.txt" 2>&1 <nul
+type "%TEMP%\sv-list.txt" >> "%RES%"
+findstr /C:"%JOBNAME%" "%TEMP%\sv-list.txt" >nul
+if errorlevel 1 ( >> "%RES%" echo   FAIL JobBeforeUpdate: %JOBNAME% not listed on the base install ) else ( >> "%RES%" echo   PASS JobBeforeUpdate: %JOBNAME% listed on the base install )
 
 >> "%RES%" echo [2/6] Install the build under test over it, silently ...
 REM Silent mode answers appCannotBeClosed with IDCANCEL -> Quit, so the bug
@@ -87,6 +114,11 @@ powershell -NoProfile -Command "'  FileVersion=' + (Get-Item '!APP!').VersionInf
 
 >> "%RES%" echo [4/6] Service state after the update ...
 call :state "after update"
+if "!SVSTATE!"=="Running" ( >> "%RES%" echo   PASS ServiceRunning: running after the update ) else ( >> "%RES%" echo   FAIL ServiceRunning: state !SVSTATE! after the update )
+REM The update migrates the service off LocalSystem to its virtual account.
+%CHECK% ServiceAccount >> "%RES%" 2>&1 <nul
+REM The service account must not be able to rewrite its own wrapper/XML.
+%CHECK% DaemonDirAcl >> "%RES%" 2>&1 <nul
 
 >> "%RES%" echo [5/6] Service survives TWO restarts through the SCM ...
 REM 0.10.0 died on every start after the first (SQLITE_CANTOPEN: icacls /T
@@ -99,15 +131,41 @@ for %%n in (1 2) do (
   timeout /t 20 /nobreak >nul
   call :state "after SCM restart %%n"
 )
+if "!SVSTATE!"=="Running" ( >> "%RES%" echo   PASS ServiceRestarts: running after two SCM restarts ) else ( >> "%RES%" echo   FAIL ServiceRestarts: state !SVSTATE! after two SCM restarts )
 >> "%RES%" echo   --- icacls of the database after the restarts ---
 icacls "%DATADIR%\syncvault.db" >> "%RES%" 2>&1
+REM Judged by SID: data dir protected, owned by SYSTEM/Administrators, ACEs
+REM only SYSTEM + Administrators + NT SERVICE\syncvault.exe; same for the DB.
+%CHECK% DataDirAcl >> "%RES%" 2>&1 <nul
+>> "%RES%" echo   . syncvault service status ^(new CLI^)
+%STEP% -Label "service status" -TimeoutSec 120 -File "%CLI%" -Arguments "service status" > "%TEMP%\sv-status.txt" 2>&1 <nul
+type "%TEMP%\sv-status.txt" >> "%RES%"
+findstr /C:"STEP 'service status' exit=0 " "%TEMP%\sv-status.txt" >nul
+if errorlevel 1 ( >> "%RES%" echo   FAIL ServiceStatusCli: 'syncvault service status' did not exit 0 ) else ( >> "%RES%" echo   PASS ServiceStatusCli: 'syncvault service status' exit 0 )
+>> "%RES%" echo   . job list after the update ^(new CLI^)
+%STEP% -Label "job list (new CLI)" -TimeoutSec 120 -File "%CLI%" -Arguments "list" > "%TEMP%\sv-list.txt" 2>&1 <nul
+type "%TEMP%\sv-list.txt" >> "%RES%"
+findstr /C:"%JOBNAME%" "%TEMP%\sv-list.txt" >nul
+if errorlevel 1 ( >> "%RES%" echo   FAIL JobSurvivesUpdate: %JOBNAME% missing after the update ) else ( >> "%RES%" echo   PASS JobSurvivesUpdate: %JOBNAME% still listed after the update )
 
 >> "%RES%" echo [6/6] Real uninstall removes the registration ...
+REM A GUI left running would keep a per-user DB alive; BeforeUninstall then
+REM removes that per-user DB so a Desktop copy can only be the SERVICE DB.
+taskkill /F /IM SyncVault.exe /FI "USERNAME eq %USERNAME%" >nul 2>&1
+%CHECK% BeforeUninstall >> "%RES%" 2>&1 <nul
 %STEP% -Label "real uninstall" -TimeoutSec 180 -File "!UNINST!" -Arguments "/S" >> "%RES%" 2>&1 <nul
 timeout /t 40 /nobreak >nul
 sc query "%SVCKEY%" >nul 2>&1
 if errorlevel 1 ( >> "%RES%" echo   SERVICE_AFTER_UNINSTALL=GONE ) else ( >> "%RES%" echo   SERVICE_AFTER_UNINSTALL=STILL_REGISTERED )
+sc query "%SVCKEY%" >nul 2>&1
+if errorlevel 1 ( >> "%RES%" echo   PASS UninstallService: registration removed ) else ( >> "%RES%" echo   FAIL UninstallService: service still registered )
 if exist "%APPDIR%" ( >> "%RES%" echo   APPDIR_AFTER_UNINSTALL=PRESENT ) else ( >> "%RES%" echo   APPDIR_AFTER_UNINSTALL=GONE )
+REM The service DB goes to an admin-only ProgramData folder, never the Desktop.
+%CHECK% UninstallBackup >> "%RES%" 2>&1 <nul
+
+findstr /C:"  FAIL " "%RES%" >nul
+if errorlevel 1 ( set "VERDICT=PASS" ) else ( set "VERDICT=FAIL" )
+>> "%RES%" echo UPGRADE_VERDICT=!VERDICT!
 
 >> "%RES%" echo [7/7] Control: the BASE installer over its own running service ...
 REM Shows what the unfixed installer does, so the steps above are measured
@@ -160,13 +218,16 @@ REM an hour.
 for /f %%c in ('curl -s --max-time 10 -o nul -w "%%{http_code}" http://127.0.0.1:7432/health') do set "HC=%%c"
 >> "%RES%" echo   HEALTH_HTTP=!HC!
 if not "!HC!"=="200" (
-  powershell -NoProfile -Command "Get-ChildItem '%DAEMONDIR%' -Filter '*.err.log' -ErrorAction SilentlyContinue | ForEach-Object { '  == ' + $_.Name; Get-Content $_.FullName -Tail 4 }" >> "%RES%" 2>&1
+  REM winsw logs live in the data dir since the virtual-account change
+  REM (reconfigure rewrites <logpath>); readable by SYSTEM/Administrators only.
+  powershell -NoProfile -Command "Get-ChildItem '%WINSWLOGS%' -Include '*.err.log','*.out.log' -Recurse -ErrorAction SilentlyContinue | ForEach-Object { '  == ' + $_.Name; Get-Content $_.FullName -Tail 4 }" >> "%RES%" 2>&1
   powershell -NoProfile -Command "$p='%DATADIR%'; if(-not (Test-Path $p)){ '  DATADIR MISSING'; exit }; $a=Get-Acl $p; '  DATADIR ownerSid=' + $a.GetOwner([System.Security.Principal.SecurityIdentifier]).Value + ' protected=' + $a.AreAccessRulesProtected; foreach($r in $a.Access){ '    ace: ' + $r.IdentityReference + ' = ' + $r.FileSystemRights + ' inh=' + $r.IsInherited }; Get-ChildItem $p -Force | ForEach-Object { $fa=Get-Acl $_.FullName; '    child: ' + $_.Name + ' ' + $_.Length + ' owner=' + $fa.Owner + ' attr=' + $_.Attributes }" >> "%RES%" 2>&1
   powershell -NoProfile -Command "$d=Join-Path '%DATADIR%' 'logs'; Get-ChildItem $d -Filter '*.log' -ErrorAction SilentlyContinue | ForEach-Object { '  == ' + $_.Name; Get-Content $_.FullName -Encoding UTF8 -Tail 6 }" >> "%RES%" 2>&1
 )
 goto :eof
 
 :done
+if not defined VERDICT >> "%RES%" echo UPGRADE_VERDICT=FAIL ^(aborted before the checks finished^)
 >> "%RES%" echo.
 >> "%RES%" echo End: %date% %time%
 >> "%RES%" echo TEST_COMPLETE

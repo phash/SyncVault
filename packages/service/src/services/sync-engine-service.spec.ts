@@ -11,7 +11,7 @@ import type { FastifyInstance } from 'fastify';
 import { createTestServer } from '../test-helpers.js';
 import type { SyncEngineService } from './sync-engine-service.js';
 import type { Repositories } from '../server.js';
-import { LogLevel, RunStatus } from '@syncvault/core';
+import { LogLevel, RunStatus, type WorkflowStep } from '@syncvault/core';
 
 // A stand-in for the Winston file logger. `getFileLogger()` hands back a fresh
 // silent logger whenever `initFileLogger` was never called, so spying on the
@@ -504,7 +504,7 @@ describe('SyncEngineService', () => {
 
     /** Two chained `wait` steps — long enough to observe, short enough to run. */
     function slowWorkflow(name: string) {
-      const waitStep = (id: string) => ({
+      const waitStep = (id: string): WorkflowStep => ({
         id,
         type: 'wait',
         // 0.004 min = 240 ms.
@@ -765,12 +765,12 @@ describe('SyncEngineService', () => {
 
     afterEach(() => {
       try {
-        rmdirSync(srcDir, { recursive: true });
+        rmSync(srcDir, { recursive: true, force: true });
       } catch {
         /* ignore */
       }
       try {
-        rmdirSync(dstDir, { recursive: true });
+        rmSync(dstDir, { recursive: true, force: true });
       } catch {
         /* ignore */
       }
@@ -867,12 +867,12 @@ describe('SyncEngineService', () => {
 
     afterEach(() => {
       try {
-        rmdirSync(srcDir, { recursive: true });
+        rmSync(srcDir, { recursive: true, force: true });
       } catch {
         /* ignore */
       }
       try {
-        rmdirSync(dstDir, { recursive: true });
+        rmSync(dstDir, { recursive: true, force: true });
       } catch {
         /* ignore */
       }

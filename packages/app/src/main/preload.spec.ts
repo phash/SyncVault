@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const ipc = vi.hoisted(() => {
   const listeners = new Map<string, Set<(event: unknown, ...args: unknown[]) => void>>();
+  const exposed: { value: unknown } = { value: null };
   return {
     listeners,
     on: vi.fn((ch: string, fn: (event: unknown, ...args: unknown[]) => void) => {
@@ -17,7 +18,7 @@ const ipc = vi.hoisted(() => {
     }),
     removeAllListeners: vi.fn((ch: string) => listeners.delete(ch)),
     invoke: vi.fn(),
-    exposed: { value: null },
+    exposed,
   };
 });
 
