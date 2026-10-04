@@ -1502,8 +1502,11 @@ async function reconfigureService(
   const sc = system32Binary('sc.exe');
   let winswLogs: { restore: () => void } | null = null;
   try {
-    // Before the switch: until the restart no process runs as the virtual
-    // account, so nothing can swap the log folder while it is created.
+    // Only a process running as the service account could swap the log
+    // folder while it is created (it may write the data dir). Stopped first,
+    // nothing runs as that account until the restart below — also on a
+    // re-run against a service that already uses it.
+    if (wasRunning) stopService(scmName);
     if (daemonDir !== null) winswLogs = pointWinswLogsAt(daemonDir, winswLogDir(dataDir));
     await switchToVirtualAccount(sc);
     if (wasRunning) await restartService(scmName);
@@ -1551,8 +1554,8 @@ async function switchToVirtualAccount(sc: string): Promise<void> {
   }
 }
 
-/** Restart the service and wait until the SCM says it is running. */
-async function restartService(scmName: string): Promise<void> {
+/** `net stop`; a service that is not running is fine. */
+function stopService(scmName: string): void {
   try {
     execFileSync(system32Binary('net.exe'), ['stop', scmName], {
       stdio: 'ignore',
@@ -1561,6 +1564,11 @@ async function restartService(scmName: string): Promise<void> {
   } catch {
     // Not running is fine.
   }
+}
+
+/** Restart the service and wait until the SCM says it is running. */
+async function restartService(scmName: string): Promise<void> {
+  stopService(scmName);
   execFileSync(system32Binary('net.exe'), ['start', scmName], {
     stdio: 'ignore',
     windowsHide: true,

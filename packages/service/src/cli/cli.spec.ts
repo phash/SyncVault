@@ -528,6 +528,36 @@ describe('CLI', () => {
         expect(switched).toBe(false);
       });
 
+      // Security review: only a process running as the service account could
+      // swap the winsw log folder while the elevated CLI creates it. A re-run
+      // of reconfigure on a service already running as that account must
+      // stop it first.
+      it('reconfigure stops a running service before it touches the log folder or the account', async () => {
+        const { default: Database } = await import('better-sqlite3');
+        const dataDir = join(tmp, 'data');
+        mkdirSync(dataDir, { recursive: true });
+        const db = new Database(join(dataDir, 'syncvault.db'));
+        db.exec(
+          'CREATE TABLE jobs (source TEXT, destination TEXT); ' +
+            'CREATE TABLE workflows (steps_json TEXT); ' +
+            'CREATE TABLE settings (key TEXT, value TEXT);',
+        );
+        db.close();
+        mockExecFileSync.mockClear();
+
+        await runCommand(['service', 'reconfigure']).catch(() => undefined);
+
+        const calls = mockExecFileSync.mock.calls.map(([file, args]) => ({
+          file: String(file),
+          args: Array.isArray(args) ? args.map(String) : [],
+        }));
+        const stop = calls.findIndex((c) => /net\.exe$/i.test(c.file) && c.args[0] === 'stop');
+        const account = calls.findIndex((c) => c.args[0] === 'config' && c.args.includes('obj='));
+        expect(account, 'no sc config obj= call').toBeGreaterThan(-1);
+        expect(stop, 'no net stop call').toBeGreaterThan(-1);
+        expect(stop).toBeLessThan(account);
+      });
+
       // SEC-6: never one start as LocalSystem.
       it('switches the service to NT SERVICE\\syncvault.exe before starting it', async () => {
         mockExecFileSync.mockClear();
