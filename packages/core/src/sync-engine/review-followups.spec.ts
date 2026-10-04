@@ -38,3 +38,15 @@ describe('DiffCalculator — mtime tolerance', () => {
     expect(plan.toCopy).toHaveLength(1);
   });
 });
+
+describe('FileScanner — an unreadable root is reported as such', () => {
+  it('says "Access denied", not "does not exist", for EACCES on the root', async () => {
+    const { FileScanner } = await import('./file-scanner.js');
+    const scanner = new FileScanner(undefined, {
+      stat: async () => {
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      },
+    });
+    await expect(scanner.scan('/some/root')).rejects.toThrow(/Access denied to root path/);
+  });
+});

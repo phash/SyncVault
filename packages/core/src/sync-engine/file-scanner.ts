@@ -139,9 +139,16 @@ export class FileScanner {
     // Verify the root exists and is a directory.
     let rootStat;
     try {
-      rootStat = await stat(rootPath);
-    } catch {
-      throw new Error(`Root path does not exist: ${rootPath}`);
+      rootStat = await this.fs.stat(rootPath);
+    } catch (err) {
+      // Say WHICH: a missing folder and a folder the (service) account may
+      // not read need different fixes — with the virtual service account the
+      // second one means "grant access", not "check the path".
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'EACCES' || code === 'EPERM') {
+        throw new Error(`Access denied to root path: ${rootPath}`, { cause: err });
+      }
+      throw new Error(`Root path does not exist: ${rootPath}`, { cause: err });
     }
 
     if (!rootStat.isDirectory()) {

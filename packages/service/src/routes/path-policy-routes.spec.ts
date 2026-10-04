@@ -437,3 +437,29 @@ describe('probeAccess (what the service itself can reach)', () => {
     }
   });
 });
+
+describe('probeAccess asks the filesystem, not the attribute bits', () => {
+  it('leaves no probe file behind', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-probe-'));
+    try {
+      expect(await probeAccess(dir)).toBe('ok');
+      expect(fs.readdirSync(dir)).toEqual([]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  const itPosixUser = process.platform !== 'win32' && process.getuid?.() !== 0 ? it : it.skip;
+  // A folder that can be listed but not written — what a read-only grant or
+  // an admin-owned folder looks like to the service account.
+  itPosixUser('reports a readable but unwritable folder as no-access', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-probe-'));
+    fs.chmodSync(dir, 0o500);
+    try {
+      expect(await probeAccess(dir)).toBe('no-access');
+    } finally {
+      fs.chmodSync(dir, 0o700);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
