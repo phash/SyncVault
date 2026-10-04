@@ -88,7 +88,8 @@ describe('ACL verification for the unprivileged service', () => {
     expect(parseAclReport('Get-Acl : Access is denied')).toBeNull();
   });
 
-  it('quotes the path in the report script', () => {
-    expect(aclReportScript("C:\\x'y")).toContain("-LiteralPath 'C:\\x''y'");
+  it('takes the path from the environment, not from the script text', () => {
+    // Never spliced in: the path is read from the environment.
+    expect(aclReportScript()).toContain('-LiteralPath $env:SV_ACL_TARGET');
   });
 });

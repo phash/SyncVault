@@ -259,12 +259,13 @@ export async function currentHardeningStatus(baseUrl: string): Promise<Hardening
     hasServiceAce: async (folder) => {
       const { existsSync } = await import('node:fs');
       if (!existsSync(folder)) return null;
-      const { code, stdout } = await run(system32('WindowsPowerShell\\v1.0\\powershell.exe'), [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        service.aclReportScript(folder),
-      ]);
+      // The folder comes from job configurations OTHER paired users may have
+      // written: it travels as an environment variable, never as script text.
+      const { code, stdout } = await run(
+        system32('WindowsPowerShell\\v1.0\\powershell.exe'),
+        ['-NoProfile', '-NonInteractive', '-Command', service.aclReportScript()],
+        { [service.ACL_TARGET_ENV]: folder },
+      );
       const report = code === 0 ? service.parseAclReport(stdout) : null;
       return (
         report?.aces.some(

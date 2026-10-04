@@ -13,6 +13,7 @@ export {
 } from './pairing.js';
 export type { IdentityVerdict, PairingRecord } from './pairing.js';
 export {
+  ACL_TARGET_ENV,
   aclReportScript,
   grantServiceAccessArgs,
   parseAclReport,

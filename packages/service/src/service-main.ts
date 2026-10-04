@@ -39,6 +39,7 @@ import { findBundledSevenZip, findSevenZip, SyncVaultError } from '@syncvault/co
 import { createServer } from './server.js';
 import { system32Binary, windowsPowerShell } from './windows-binaries.js';
 import {
+  ACL_TARGET_ENV,
   aclReportScript,
   isLockedDown,
   parseAclReport,
@@ -477,11 +478,12 @@ function readAclReport(dir: string): AclReport | null {
     return parseAclReport(
       execFileSync(
         windowsPowerShell(),
-        ['-NoProfile', '-NonInteractive', '-Command', aclReportScript(dir)],
+        ['-NoProfile', '-NonInteractive', '-Command', aclReportScript()],
         {
           encoding: 'utf8',
           windowsHide: true,
           timeout: 15_000,
+          env: { ...process.env, [ACL_TARGET_ENV]: dir },
         },
       ),
     );

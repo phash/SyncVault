@@ -67,11 +67,19 @@ export function grantServiceAccessArgs(dir: string, sid: string = serviceSid()):
   return [dir, '/grant', `*${sid}:(OI)(CI)M`, '/C', '/L', '/Q'];
 }
 
-/** PowerShell that reports `dir`'s owner, protection flag and every ACE. */
-export function aclReportScript(dir: string): string {
+/**
+ * The environment variable that carries the path into `aclReportScript`.
+ * The script is a CONSTANT: the paths it reads come from job configurations
+ * other users may have written, and are never spliced into PowerShell source
+ * (security review 2026-10-04).
+ */
+export const ACL_TARGET_ENV = 'SV_ACL_TARGET';
+
+/** PowerShell that reports the owner, protection flag and every ACE of `$env:SV_ACL_TARGET`. */
+export function aclReportScript(): string {
   return [
     "$ErrorActionPreference = 'Stop'",
-    `$a = Get-Acl -LiteralPath ${psSingleQuoted(dir)}`,
+    `$a = Get-Acl -LiteralPath $env:${ACL_TARGET_ENV}`,
     "'OWNER ' + $a.GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
     "'PROTECTED ' + $a.AreAccessRulesProtected",
     // rights as the raw mask; `1` when the ACE is inherit-only (applies to

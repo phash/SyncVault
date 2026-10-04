@@ -28,6 +28,7 @@ import {
   verifyServiceIdentity,
 } from '../pairing.js';
 import {
+  ACL_TARGET_ENV,
   aclReportScript,
   createProtectedDirectoryScript,
   grantServiceAccessArgs,
@@ -1255,8 +1256,13 @@ function readSecurity(p: string): AclReport | null {
   try {
     const out = execFileSync(
       windowsPowerShell(),
-      ['-NoProfile', '-NonInteractive', '-Command', aclReportScript(p)],
-      { encoding: 'utf8', windowsHide: true, timeout: 30_000 },
+      ['-NoProfile', '-NonInteractive', '-Command', aclReportScript()],
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 30_000,
+        env: { ...process.env, [ACL_TARGET_ENV]: p },
+      },
     );
     return parseAclReport(out);
   } catch {
