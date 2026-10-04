@@ -125,7 +125,15 @@ export interface EmailConfigView {
   notification_email?: string;
   smtp_secure?: boolean;
   enabled?: boolean;
+  mode?: EmailNotificationMode;
 }
+
+/**
+ * Which finished runs are mailed: `failures` (errors and Warning runs — the
+ * service default) or `all` (successes too). Mirrors the service's
+ * `EMAIL_NOTIFICATION_MODES`.
+ */
+export type EmailNotificationMode = 'failures' | 'all';
 
 /** Body of `PUT /api/settings/email`. Omit `smtp_pass` to keep the stored one. */
 export interface EmailConfigInput {
@@ -137,6 +145,7 @@ export interface EmailConfigInput {
   notification_email: string;
   smtp_secure?: boolean;
   enabled?: boolean;
+  mode?: EmailNotificationMode;
 }
 
 // ---------------------------------------------------------------------------

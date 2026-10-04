@@ -74,4 +74,46 @@ describe('undo wiring (TST-4)', () => {
     expect(existsSync(item.backupPath)).toBe(false);
     expect(app.repos.undo.findById(item.id)).toBeNull();
   });
+
+  // Deleting a job deletes its restore copies (SyncEngineService.deleteJob):
+  // the rows cascade with the runs, so a backup file left behind could never
+  // be restored from the UI anyway. The Jobs page confirmation says so; this
+  // pins that the Undo list really stops offering them.
+  it('deleting the job removes its items from the Undo list and their backup files', async () => {
+    writeFileSync(join(dst, 'report.txt'), 'OLD');
+    utimesSync(join(dst, 'report.txt'), new Date(2020, 0, 1), new Date(2020, 0, 1));
+    writeFileSync(join(src, 'report.txt'), 'NEW');
+    const job = app.repos.jobs.create({
+      name: 'Undo then delete',
+      description: '',
+      type: 'backup' as never,
+      source: { type: 'local', path: src },
+      destination: { type: 'local', path: dst },
+      triggers: [],
+      filters: {},
+      options: { conflictStrategy: 'newer-wins' as never, deleteOrphans: false },
+      enabled: true,
+    });
+    const finished = new Promise<string>((resolve) => {
+      app.syncEngine.once('job:finished', (e) => resolve(e.status));
+      app.syncEngine.once('job:error', () => resolve('error'));
+    });
+    app.syncEngine.runJob(job.id);
+    expect(await finished).toBe('success');
+
+    const before = await app.inject({ method: 'GET', url: '/api/undo' });
+    const listed = before.json<{ data: Array<{ id: string; backupPath: string }> }>().data;
+    expect(listed).toHaveLength(1);
+    const backupPath = listed[0]!.backupPath;
+    expect(existsSync(backupPath)).toBe(true);
+
+    const del = await app.inject({ method: 'DELETE', url: `/api/jobs/${job.id}` });
+    expect(del.statusCode).toBe(204);
+
+    const after = await app.inject({ method: 'GET', url: '/api/undo' });
+    expect(after.json<{ data: unknown[] }>().data).toEqual([]);
+    expect(existsSync(backupPath)).toBe(false);
+    // The user's destination file itself is untouched by the job delete.
+    expect(readFileSync(join(dst, 'report.txt'), 'utf-8')).toBe('NEW');
+  });
 });

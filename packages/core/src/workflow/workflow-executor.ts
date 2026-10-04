@@ -22,7 +22,8 @@ import type {
   StepLogEvent,
   RunSummaryEvent,
 } from './workflow-types.js';
-import { copyFiles, CopyFailedError } from './operations/copy.js';
+import { copyFiles, CopyFailedError, CopyDestInsideSourceError } from './operations/copy.js';
+import { findNestedBackupPaths } from './operations/backup-paths-pure.js';
 import type { CopyOptions } from './operations/copy.js';
 import { moveFiles } from './operations/move.js';
 import { deleteFilesConditionally, DeleteFailedError } from './operations/delete-condition.js';
@@ -92,6 +93,9 @@ const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   'WORKFLOW_ABORTED',
   // The step is missing destDir / nameTemplate — a saved-config problem.
   'BACKUP_CONFIG_INCOMPLETE',
+  // A copy / move / destination target inside its own source. The layout is
+  // the saved configuration; a retry would hit the same folders.
+  'COPY_DEST_INSIDE_SOURCE',
   // The archive format is not one this build can write.
   'PACK_FORMAT_UNSUPPORTED',
   // The name template can never expand to a legal filename.
@@ -835,6 +839,33 @@ export class WorkflowExecutor extends EventEmitter {
   }
 
   /**
+   * Refuse a copy / move / destination step whose target lies inside (or is)
+   * one of the `source` folders feeding it — see
+   * {@link CopyDestInsideSourceError}. Runs BEFORE `safeDestDir`, so not even
+   * the target folder is created.
+   *
+   * Compares CANONICAL paths: the save route runs the same check lexically,
+   * and a source reached through a link or junction is only caught here. A
+   * source that no longer passes the path policy is left out — its own step
+   * fails on it anyway.
+   */
+  private assertDestOutsideSources(step: WorkflowStep, workflow: Workflow, destPath: string): void {
+    const dest = this.safe(destPath);
+    const sources: string[] = [];
+    for (const root of this.resolveSourceRoots(step, workflow)) {
+      try {
+        sources.push(this.safe(root));
+      } catch {
+        // Not ours to judge — the source step reports the policy violation.
+      }
+    }
+    const conflict = findNestedBackupPaths(sources, dest)[0];
+    if (conflict !== undefined) {
+      throw new CopyDestInsideSourceError(step.type, dest, conflict.sourceRoot);
+    }
+  }
+
+  /**
    * Resolve destination path for an action step by looking at the successor
    * destination node in the DAG.  Falls back to the step's own `destPath` config
    * for backward compatibility with older workflows.
@@ -1103,6 +1134,7 @@ export class WorkflowExecutor extends EventEmitter {
       case 'copy': {
         const destPath = this.resolveDestPath(step, workflow);
         if (!destPath || inputPaths.length === 0) return inputPaths;
+        this.assertDestOutsideSources(step, workflow, destPath);
         // SEC-C2: validate destination path and all input paths
         const safeDest = await this.safeDestDir(destPath);
         const safeInputs = await this.safeAllYielding(inputPaths);
@@ -1115,6 +1147,7 @@ export class WorkflowExecutor extends EventEmitter {
       case 'move': {
         const destPath = this.resolveDestPath(step, workflow);
         if (!destPath || inputPaths.length === 0) return inputPaths;
+        this.assertDestOutsideSources(step, workflow, destPath);
         // SEC-C2: validate destination path and all input paths
         const safeDest = await this.safeDestDir(destPath);
         const safeInputs = await this.safeAllYielding(inputPaths);
@@ -1861,6 +1894,7 @@ export class WorkflowExecutor extends EventEmitter {
       case 'destination': {
         const destPath = cfgStr(cfg['path']);
         if (!destPath || inputPaths.length === 0) return inputPaths;
+        this.assertDestOutsideSources(step, workflow, destPath);
         // SEC-C2: validate destination path and all input paths — matches the
         // copy/move/pack branches so a standalone `destination` step cannot be
         // used to bypass the allowlist.

@@ -1349,12 +1349,31 @@ describe('SyncEngineService', () => {
 
     // CORE-22 consumer: staging debris from a crashed run is swept at start.
     it('sweeps stale executor staging files from job roots at start (CORE-22)', async () => {
+      const { utimesSync } = await import('node:fs');
       writeFileSync(join(dst, 'photo.jpg.svtmp-deadrun'), 'half-written');
+      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      utimesSync(join(dst, 'photo.jpg.svtmp-deadrun'), twoHoursAgo, twoHoursAgo);
       writeFileSync(join(dst, 'keep.txt'), 'user data');
       localJob(src, dst);
       syncEngine.start();
       await vi.waitFor(() => expect(existsSync(join(dst, 'photo.jpg.svtmp-deadrun'))).toBe(false));
       expect(existsSync(join(dst, 'keep.txt'))).toBe(true);
+      syncEngine.stop();
+    });
+
+    // The sweep runs while the scheduler is already live, and an adapter's
+    // `.svtmp-<random>` name never matches a run id: a FRESH staging file may
+    // be a write in flight and is never the sweep's to delete.
+    it('leaves a fresh staging file alone at start (CORE-22)', async () => {
+      writeFileSync(join(dst, 'old.jpg.svtmp-deadrun'), 'stale');
+      const { utimesSync } = await import('node:fs');
+      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      utimesSync(join(dst, 'old.jpg.svtmp-deadrun'), twoHoursAgo, twoHoursAgo);
+      writeFileSync(join(dst, 'live.jpg.svtmp-a1b2c3'), 'being written right now');
+      localJob(src, dst);
+      syncEngine.start();
+      await vi.waitFor(() => expect(existsSync(join(dst, 'old.jpg.svtmp-deadrun'))).toBe(false));
+      expect(existsSync(join(dst, 'live.jpg.svtmp-a1b2c3'))).toBe(true);
       syncEngine.stop();
     });
 

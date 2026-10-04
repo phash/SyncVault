@@ -4,6 +4,7 @@ import {
   lstat,
   mkdir,
   open,
+  realpath,
   rm,
   rmdir,
   stat,
@@ -12,7 +13,7 @@ import {
   utimes,
 } from 'node:fs/promises';
 import { constants as fsConstants, type Stats } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, isAbsolute, resolve } from 'node:path';
 import type {
   SyncPlan,
   SyncProgress,
@@ -745,11 +746,31 @@ export class SyncExecutor extends EventEmitter {
    * any entry — and `destRoot` itself — is never removed.
    */
   private async removeEmptyDirs(dirs: Set<string>, destRoot: string): Promise<void> {
+    // The emptied dirs come from `assertWritable`, i.e. they are CANONICAL
+    // (links / junctions in the parent chain dereferenced). Comparing them
+    // with the RAW `destRoot` cleaned nothing when the root was reached
+    // through a link — and when the real root's name merely extended the
+    // link's (`dst` → `dst-real`) a raw prefix test took the real root for a
+    // subfolder and climbed right past it. Compare against the canonical root,
+    // case-folded on Windows where NTFS spells one folder several ways.
+    let root: string;
+    try {
+      root = await realpath(resolve(destRoot));
+    } catch {
+      return; // The root itself is gone — nothing of ours to tidy.
+    }
+    const fold = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
+    const rootKey = fold(root);
+    const strictlyInside = (dir: string): boolean => {
+      const rel = relative(rootKey, fold(dir));
+      return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+    };
+
     // Deepest paths first so children are removed before their parents.
     const sorted = [...dirs].sort((a, b) => b.length - a.length);
     for (const start of sorted) {
       let dir = start;
-      while (dir !== destRoot && dir.startsWith(destRoot)) {
+      while (strictlyInside(dir)) {
         try {
           await rmdir(dir);
         } catch {

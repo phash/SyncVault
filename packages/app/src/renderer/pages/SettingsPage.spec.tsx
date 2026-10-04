@@ -852,6 +852,36 @@ describe('SettingsPage', () => {
       }
     });
 
+    // A file-watcher job finishes every few minutes; mailing each success
+    // floods the inbox. The mode is part of the dedicated e-mail config.
+    it('shows the notification mode (default: problems only) and saves a change', async () => {
+      const fetchMock = stubRoutes((url) => (url.endsWith('/api/settings/email') ? stored : {}));
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Benachrichtigungen/i }));
+
+      const mode = await screen.findByLabelText(/Benachrichtigen bei/i);
+      expect(mode).toHaveValue('failures');
+      fireEvent.change(mode, { target: { value: 'all' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+
+      await vi.waitFor(() =>
+        expect(callsTo(fetchMock, '/api/settings/email', 'PUT')).toHaveLength(1),
+      );
+      const put = callsTo(fetchMock, '/api/settings/email', 'PUT')[0]![1] as RequestInit;
+      expect(JSON.parse(bodyText(put.body))).toMatchObject({ mode: 'all' });
+    });
+
+    it('loads a stored "all" mode', async () => {
+      stubRoutes((url) =>
+        url.endsWith('/api/settings/email') ? { data: { ...stored.data, mode: 'all' } } : {},
+      );
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Benachrichtigungen/i }));
+      expect(await screen.findByLabelText(/Benachrichtigen bei/i)).toHaveValue('all');
+    });
+
     it('sends a newly typed password to the dedicated route only', async () => {
       const fetchMock = stubRoutes((url) => (url.endsWith('/api/settings/email') ? stored : {}));
       render(<SettingsPage />, { wrapper: Wrapper });

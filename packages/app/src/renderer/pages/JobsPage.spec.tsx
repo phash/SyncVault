@@ -89,7 +89,7 @@ const sampleRuns = [
 ];
 
 /** Helper to mock fetch for jobs + runs. */
-function stubFetchJobsAndRuns(): ReturnType<typeof vi.fn> {
+function stubFetchJobsAndRuns(workflows: unknown[] = []): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
     if (url.includes('/api/jobs/') && init?.method === 'POST') {
       return Promise.resolve({
@@ -113,6 +113,13 @@ function stubFetchJobsAndRuns(): ReturnType<typeof vi.fn> {
         ok: true,
         status: 200,
         json: () => Promise.resolve(sampleRuns),
+      });
+    }
+    if (url.includes('/api/workflows')) {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ data: workflows }),
       });
     }
     return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
@@ -355,6 +362,9 @@ describe('JobsPage', () => {
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog).toBeInTheDocument();
     expect(screen.getByText(/Job "Daily Backup" wirklich löschen/)).toBeInTheDocument();
+    // Deleting a job also deletes its restore copies (the Undo page's
+    // entries) — the confirmation must say so before the user agrees.
+    expect(dialog).toHaveTextContent(/Wiederherstellungskopien/);
 
     // Click confirm button in dialog (the danger-styled one)
     const confirmBtn = within(dialog).getByRole('button', { name: 'Löschen' });
@@ -366,6 +376,31 @@ describe('JobsPage', () => {
         expect.objectContaining({ method: 'DELETE' }),
       );
     });
+  });
+
+  it('a workflow delete confirmation does not claim to delete restore copies', async () => {
+    const workflow = {
+      id: 'wf-1',
+      name: 'Fotos sichern',
+      description: '',
+      steps: [],
+      edges: [],
+      triggers: [],
+      enabled: true,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    stubFetchJobsAndRuns([workflow]);
+
+    render(<JobsPage />, { wrapper: Wrapper });
+    const card = await screen.findByRole('listitem', { name: 'Fotos sichern' });
+    fireEvent.click(within(card).getByRole('button', { name: /Löschen/i }));
+
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent(/Fotos sichern/);
+    // Workflows write no undo copies; promising their deletion would be as
+    // dishonest as hiding it for a job.
+    expect(dialog).not.toHaveTextContent(/Wiederherstellungskopien/);
   });
 
   it('should not delete a job when confirmation is cancelled', async () => {

@@ -679,3 +679,113 @@ describe('pack step per-file skips and cancellation', () => {
     expect(existsSync(join(dest, 'out.zip'))).toBe(false);
   });
 });
+
+// ── A copy / move / destination target inside its own source ──────────────
+// With the source tree preserved (CORE-7), `D:\Data → D:\Data\copy` copies
+// `copy\` into `copy\copy\` on the next run, and so on — a green run every
+// time, until the disk is full. Refused before a single file is written.
+
+describe('target inside its own source (COPY_DEST_INSIDE_SOURCE)', () => {
+  function codesOf(executor: WorkflowExecutor): string[] {
+    const codes: string[] = [];
+    executor.on('step:log', (e: StepLogEvent) => {
+      if (e.code !== undefined) codes.push(e.code);
+    });
+    return codes;
+  }
+
+  beforeEach(async () => {
+    await mkdir(join(src, 'a'), { recursive: true });
+    await writeFile(join(src, 'a', 'one.txt'), 'one');
+    await writeFile(join(src, 'two.txt'), 'two');
+  });
+  const original = ['a/one.txt', 'two.txt'];
+
+  it.each([
+    ['copy', 'destPath'],
+    ['move', 'destPath'],
+    ['destination', 'path'],
+  ] as const)('refuses a %s step writing into its source', async (type, key) => {
+    const inside = join(src, 'out');
+    const wf = makeWorkflow({
+      steps: [
+        step('source-1', 'source', { path: src }),
+        step('step-1', type, { [key]: inside }, { retryCount: 2 }),
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'step-1', condition: 'always' }],
+    });
+    const executor = new WorkflowExecutor([tempDir]);
+    const codes = codesOf(executor);
+
+    const result = await executor.execute(wf, 'run-1');
+
+    expect(result.success).toBe(false);
+    expect(codes).toContain('COPY_DEST_INSIDE_SOURCE');
+    // A configuration problem: not retried, and nothing written or moved.
+    expect(codes.filter((c) => c === 'COPY_DEST_INSIDE_SOURCE')).toHaveLength(1);
+    expect(existsSync(inside)).toBe(false);
+    expect(treeOf(src)).toEqual(original);
+  });
+
+  it('refuses a copy onto the source folder itself', async () => {
+    const wf = makeWorkflow({
+      steps: [step('source-1', 'source', { path: src }), step('copy-1', 'copy', { destPath: src })],
+      edges: [{ id: 'e1', from: 'source-1', to: 'copy-1', condition: 'always' }],
+    });
+    const executor = new WorkflowExecutor([tempDir]);
+    const codes = codesOf(executor);
+    expect((await executor.execute(wf, 'run-1')).success).toBe(false);
+    expect(codes).toContain('COPY_DEST_INSIDE_SOURCE');
+  });
+
+  it('refuses through a link: compared canonically, not by spelling', async () => {
+    const { symlinkSync } = await import('node:fs');
+    const link = join(tempDir, 'src-link');
+    symlinkSync(src, link, process.platform === 'win32' ? 'junction' : 'dir');
+    const wf = makeWorkflow({
+      steps: [
+        step('source-1', 'source', { path: link }),
+        step('copy-1', 'copy', { destPath: join(src, 'out') }),
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'copy-1', condition: 'always' }],
+    });
+    const executor = new WorkflowExecutor([tempDir]);
+    const codes = codesOf(executor);
+    expect((await executor.execute(wf, 'run-1')).success).toBe(false);
+    expect(codes).toContain('COPY_DEST_INSIDE_SOURCE');
+    expect(existsSync(join(src, 'out'))).toBe(false);
+  });
+
+  it('a source INSIDE the destination is fine', async () => {
+    const inbox = join(dest, 'inbox');
+    await mkdir(inbox, { recursive: true });
+    await writeFile(join(inbox, 'mail.txt'), 'mail');
+    const wf = makeWorkflow({
+      steps: [
+        step('source-1', 'source', { path: inbox }),
+        step('copy-1', 'copy', { destPath: dest }),
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'copy-1', condition: 'always' }],
+    });
+    const result = await new WorkflowExecutor([tempDir]).execute(wf, 'run-1');
+    expect(result.success, JSON.stringify(result.stepResults)).toBe(true);
+    expect(treeOf(dest)).toEqual(['inbox/mail.txt', 'mail.txt']);
+  });
+
+  it('copy → destination outside the source still works (no false positive)', async () => {
+    const wf = makeWorkflow({
+      steps: [
+        step('source-1', 'source', { path: src }),
+        step('copy-1', 'copy'),
+        step('dest-1', 'destination', { path: dest }),
+      ],
+      edges: [
+        { id: 'e1', from: 'source-1', to: 'copy-1', condition: 'always' },
+        { id: 'e2', from: 'copy-1', to: 'dest-1', condition: 'on-success' },
+      ],
+    });
+    const result = await new WorkflowExecutor([tempDir]).execute(wf, 'run-1');
+    expect(result.success, JSON.stringify(result.stepResults)).toBe(true);
+    expect(treeOf(dest)).toEqual(original);
+  });
+});

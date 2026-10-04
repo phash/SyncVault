@@ -22,6 +22,7 @@ import {
   TriggerType,
   resolveAllowedRootsForSync,
   resolveSafePath,
+  isPathWithinRoot,
   isStagingWatchPath,
   sweepExecutorTempFiles,
 } from '@syncvault/core';
@@ -551,8 +552,16 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   /**
    * CORE-22: remove the `*.svtmp-<runId>` staging files a crash, taskkill or
    * power loss left in job folders. Only roots that pass the allowlist are
-   * touched, and staging files of runs active right now are spared. Best
-   * effort: every failure is logged and the start carries on.
+   * touched. Best effort: every failure is logged and the start carries on.
+   *
+   * This runs while the scheduler is ALREADY live (a file-watcher or a
+   * catch-up trigger can start a run mid-sweep), so three things keep it off
+   * live data: only staging files untouched for an hour are candidates (the
+   * core default — a file being written has a fresh mtime, and the adapters'
+   * `.svtmp-<random>` names carry no run id at all); the active run ids are
+   * asked per file, right before the unlink, instead of snapshotted per root;
+   * and a root nested inside another is walked once, not twice. The walk is
+   * bounded per root; the remainder waits for the next start.
    */
   private async sweepStaleTempFiles(): Promise<void> {
     let roots: string[];
@@ -567,32 +576,54 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           candidates.add(job.destination.path);
         }
       }
-      roots = [];
+      const safe: string[] = [];
       for (const root of candidates) {
         try {
-          roots.push(resolveSafePath(root, { allowedRoots }));
+          safe.push(resolveSafePath(root, { allowedRoots }));
         } catch {
           // Outside the allowlist: not ours to clean.
         }
+      }
+      // Shortest first, so a parent is kept and its nested roots dropped.
+      safe.sort((a, b) => a.length - b.length);
+      roots = [];
+      for (const root of safe) {
+        if (!roots.some((kept) => isPathWithinRoot(root, kept))) roots.push(root);
       }
     } catch (err) {
       getFileLogger().warn('Temp-file sweep: could not enumerate job roots', { err });
       return;
     }
 
+    const isRunActive = (runId: string): boolean => {
+      for (const entry of this.runningJobs.values()) {
+        if (entry.runId === runId) return true;
+      }
+      return false;
+    };
+
     for (const root of roots) {
+      if (this.stopped) return;
       if (!(await pathExists(root))) continue;
-      const activeRunIds = Array.from(this.runningJobs.values(), (e) => e.runId);
       try {
-        const result = await sweepExecutorTempFiles(root, { activeRunIds });
+        const result = await sweepExecutorTempFiles(root, { isRunActive });
         if (result.removed.length > 0) {
           getFileLogger().info(
             `Temp-file sweep: removed ${result.removed.length} stale staging file(s)`,
             { root },
           );
         }
-        for (const e of result.errors) {
+        if (result.truncated) {
+          getFileLogger().info('Temp-file sweep: stopped early in a large folder', { root });
+        }
+        for (const e of result.errors.slice(0, 20)) {
           getFileLogger().warn('Temp-file sweep: could not remove a staging file', e);
+        }
+        if (result.errors.length > 20) {
+          getFileLogger().warn(
+            `Temp-file sweep: ${result.errors.length - 20} more entries could not be processed`,
+            { root },
+          );
         }
       } catch (err) {
         getFileLogger().warn('Temp-file sweep failed for a job root', { root, err });

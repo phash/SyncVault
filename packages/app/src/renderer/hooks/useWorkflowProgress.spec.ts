@@ -1,6 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { currentRunForWorkflow, useWorkflowProgress } from './useWorkflowProgress.js';
+import {
+  currentRunForWorkflow,
+  markRunsDisconnected,
+  reduceWorkflowEvent,
+  useWorkflowProgress,
+  MAX_FINISHED_RUNS,
+} from './useWorkflowProgress.js';
 import type { WorkflowRunProgress } from './useWorkflowProgress.js';
 
 describe('useWorkflowProgress', () => {
@@ -372,5 +378,94 @@ describe('currentRunForWorkflow', () => {
     ]);
     expect(currentRunForWorkflow(runs, 'wf-1')?.runId).toBe('wf-run-2');
     expect(currentRunForWorkflow(runs, 'wf-missing')).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A run whose run:summary was lost (socket dropped while it ended) must not
+// stay "running" forever — card with a Stop button, Settings thinking a job
+// is active — and the per-session map must not grow without bound.
+// ---------------------------------------------------------------------------
+
+describe('stale and unbounded workflow runs', () => {
+  function started(runId: string, workflowId: string): Parameters<typeof reduceWorkflowEvent>[1] {
+    return {
+      type: 'step:started',
+      payload: { runId, workflowId, stepId: 's1', stepType: 'source', stepIndex: 0, totalSteps: 1 },
+    };
+  }
+  function status(activeJobs: string[]): Parameters<typeof reduceWorkflowEvent>[1] {
+    return { type: 'service:status', payload: { running: true, activeJobs } };
+  }
+  function summary(runId: string, workflowId: string): Parameters<typeof reduceWorkflowEvent>[1] {
+    return {
+      type: 'run:summary',
+      payload: {
+        runId,
+        workflowId,
+        success: true,
+        durationMs: 1,
+        filesScanned: 0,
+        filesCopied: 0,
+        bytesTransferred: 0,
+        errors: 0,
+        skipped: 0,
+        stepResults: [],
+      },
+    };
+  }
+
+  it('markRunsDisconnected stops every running run from counting as running', () => {
+    let runs = reduceWorkflowEvent(new Map(), started('r1', 'wf-1'));
+    runs = markRunsDisconnected(runs);
+    expect(runs.get('r1')?.isRunning).toBe(false);
+    // Nothing running → same reference, no needless re-render.
+    expect(markRunsDisconnected(runs)).toBe(runs);
+  });
+
+  it('a step event after the reconnect brings a really-running run back', () => {
+    let runs = markRunsDisconnected(reduceWorkflowEvent(new Map(), started('r1', 'wf-1')));
+    runs = reduceWorkflowEvent(runs, {
+      type: 'step:progress',
+      payload: { runId: 'r1', stepId: 's1', filesCopied: 1, filesTotal: 2, currentFile: 'a' },
+    });
+    expect(runs.get('r1')?.isRunning).toBe(true);
+  });
+
+  it('service:status (sent on every connect) settles runs the service no longer runs', () => {
+    let runs = reduceWorkflowEvent(new Map(), started('r1', 'wf-1'));
+    runs = reduceWorkflowEvent(runs, started('r2', 'wf-2'));
+    runs = reduceWorkflowEvent(runs, status(['wf-2']));
+    expect(runs.get('r1')?.isRunning).toBe(false);
+    expect(runs.get('r2')?.isRunning).toBe(true);
+    expect(currentRunForWorkflow(runs, 'wf-1')?.isRunning).toBe(false);
+  });
+
+  it('service:status revives only the NEWEST summary-less run of an active workflow', () => {
+    let runs = reduceWorkflowEvent(new Map(), started('old', 'wf-1'));
+    runs = reduceWorkflowEvent(runs, started('new', 'wf-1'));
+    runs = markRunsDisconnected(runs);
+    runs = reduceWorkflowEvent(runs, status(['wf-1']));
+    expect(runs.get('old')?.isRunning).toBe(false);
+    expect(runs.get('new')?.isRunning).toBe(true);
+  });
+
+  it('service:status never revives a run that has its summary', () => {
+    let runs = reduceWorkflowEvent(new Map(), started('r1', 'wf-1'));
+    runs = reduceWorkflowEvent(runs, summary('r1', 'wf-1'));
+    runs = reduceWorkflowEvent(runs, status(['wf-1']));
+    expect(runs.get('r1')?.isRunning).toBe(false);
+  });
+
+  it(`keeps only the newest ${MAX_FINISHED_RUNS} finished runs, and every running one`, () => {
+    let runs = reduceWorkflowEvent(new Map(), started('live', 'wf-live'));
+    for (let i = 0; i < MAX_FINISHED_RUNS + 10; i++) {
+      runs = reduceWorkflowEvent(runs, started(`r${i}`, 'wf-1'));
+      runs = reduceWorkflowEvent(runs, summary(`r${i}`, 'wf-1'));
+    }
+    expect(runs.size).toBe(MAX_FINISHED_RUNS + 1);
+    expect(runs.get('live')?.isRunning).toBe(true);
+    expect(runs.has('r0')).toBe(false);
+    expect(runs.has(`r${MAX_FINISHED_RUNS + 9}`)).toBe(true);
   });
 });

@@ -45,6 +45,14 @@ const MAX_LOGS_PER_STEP = 200;
  */
 const MAX_PROBLEM_LOGS_PER_STEP = 1_000;
 
+/**
+ * Finished (or settled-as-stale) runs kept per session. The map is keyed by
+ * run id and every run of the session lands in it; a file-watcher Sicherung
+ * running every few minutes grew it — and every step's log array — without
+ * bound. Running runs are never evicted.
+ */
+export const MAX_FINISHED_RUNS = 50;
+
 type StepLogEntry = StepProgress['logs'][number];
 
 function blankStep(stepId: string, stepType = ''): StepProgress {
@@ -93,6 +101,69 @@ function ensureRun(
   return { runId, workflowId: workflowId ?? '', steps: new Map(), summary: null, isRunning: true };
 }
 
+/** Drop the oldest non-running runs beyond {@link MAX_FINISHED_RUNS}. */
+function pruneFinished(runs: Map<string, WorkflowRunProgress>): Map<string, WorkflowRunProgress> {
+  let finished = 0;
+  for (const run of runs.values()) if (!run.isRunning) finished++;
+  if (finished <= MAX_FINISHED_RUNS) return runs;
+  let excess = finished - MAX_FINISHED_RUNS;
+  // Insertion order is arrival order: the first non-running entries are the oldest.
+  for (const [id, run] of runs) {
+    if (excess === 0) break;
+    if (run.isRunning) continue;
+    runs.delete(id);
+    excess--;
+  }
+  return runs;
+}
+
+/**
+ * The connection dropped: whatever ended meanwhile never sends us its
+ * `run:summary`, so no run may keep counting as running on the strength of
+ * the last event we heard. A run that IS still running comes back with its
+ * next step event, or with the `service:status` snapshot the service sends
+ * on every connect. Returns `prev` when nothing was running.
+ */
+export function markRunsDisconnected(
+  prev: Map<string, WorkflowRunProgress>,
+): Map<string, WorkflowRunProgress> {
+  if (![...prev.values()].some((r) => r.isRunning)) return prev;
+  const next = new Map<string, WorkflowRunProgress>();
+  for (const [id, run] of prev) next.set(id, run.isRunning ? { ...run, isRunning: false } : run);
+  return pruneFinished(next);
+}
+
+/**
+ * `service:status` carries the ids of everything executing (jobs AND
+ * workflows), and the service sends it on every connect. A run without a
+ * summary is running exactly when its workflow is active — and only the
+ * newest such run of that workflow: an older one whose summary was lost is
+ * over, a workflow never runs twice at once.
+ */
+function settleFromStatus(
+  prev: Map<string, WorkflowRunProgress>,
+  activeIds: readonly string[],
+): Map<string, WorkflowRunProgress> {
+  const active = new Set(activeIds);
+  const newestOpen = new Map<string, string>();
+  for (const run of prev.values()) {
+    if (run.summary === null && run.workflowId !== '') newestOpen.set(run.workflowId, run.runId);
+  }
+  let changed = false;
+  const next = new Map<string, WorkflowRunProgress>();
+  for (const [id, run] of prev) {
+    const running =
+      run.summary === null && active.has(run.workflowId) && newestOpen.get(run.workflowId) === id;
+    if (running !== run.isRunning) {
+      changed = true;
+      next.set(id, { ...run, isRunning: running });
+    } else {
+      next.set(id, run);
+    }
+  }
+  return changed ? pruneFinished(next) : prev;
+}
+
 /**
  * Pure reducer for workflow step events. Returns `prev` unchanged (same
  * reference) for events that are not about workflow steps, so a caller can
@@ -129,6 +200,8 @@ export function reduceWorkflowEvent(
         filesTotal: e.filesTotal,
         currentFile: e.currentFile,
       });
+      // Any step event is proof of life — revives a run settled as stale.
+      run.isRunning = run.summary === null;
       next.set(e.runId, run);
       return next;
     }
@@ -140,6 +213,8 @@ export function reduceWorkflowEvent(
       const step = run.steps.get(e.stepId) ?? blankStep(e.stepId);
       run.steps = new Map(run.steps);
       run.steps.set(e.stepId, { ...step, status: e.status, durationMs: e.durationMs });
+      // Any step event is proof of life — revives a run settled as stale.
+      run.isRunning = run.summary === null;
       next.set(e.runId, run);
       return next;
     }
@@ -161,6 +236,8 @@ export function reduceWorkflowEvent(
           ...(e.code === undefined ? {} : { code: e.code }),
         }),
       });
+      // Any step event is proof of life — revives a run settled as stale.
+      run.isRunning = run.summary === null;
       next.set(e.runId, run);
       return next;
     }
@@ -170,8 +247,11 @@ export function reduceWorkflowEvent(
       const next = new Map(prev);
       const run = ensureRun(next, e.runId, e.workflowId);
       next.set(e.runId, { ...run, summary: e, isRunning: false });
-      return next;
+      return pruneFinished(next);
     }
+
+    case 'service:status':
+      return settleFromStatus(prev, event.payload.activeJobs);
 
     default:
       return prev;

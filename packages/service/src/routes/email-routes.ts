@@ -5,7 +5,7 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { EmailError } from '@syncvault/core';
-import { EmailService } from '../services/email-service.js';
+import { EmailService, EMAIL_NOTIFICATION_MODES } from '../services/email-service.js';
 import { RATE_LIMIT_TEST_CONNECTION_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
 
 // ---------------------------------------------------------------------------
@@ -39,6 +39,8 @@ const UpdateEmailConfigSchema = z.object({
   smtp_secure: z.boolean().optional(),
   /** Send job/workflow completion + failure notifications. */
   enabled: z.boolean().optional(),
+  /** Which finished runs are mailed: problems only (default) or all. */
+  mode: z.enum(EMAIL_NOTIFICATION_MODES).optional(),
 });
 
 type UpdateEmailConfigBody = z.infer<typeof UpdateEmailConfigSchema>;
@@ -53,7 +55,9 @@ export default function emailRoutes(app: FastifyInstance): void {
   // ── GET /settings/email ─────────────────────────────────────────────
   const redactedWithFlag = (): Record<string, unknown> | null => {
     const config = emailService.getConfigRedacted();
-    return config === null ? null : { ...config, enabled: emailService.isEnabled() };
+    return config === null
+      ? null
+      : { ...config, enabled: emailService.isEnabled(), mode: emailService.getMode() };
   };
 
   app.get('/settings/email', async (_request: FastifyRequest, reply: FastifyReply) => {
@@ -77,7 +81,7 @@ export default function emailRoutes(app: FastifyInstance): void {
       // `PUT { smtp_host: 'my-server' }` followed by "send test email" hands
       // the user's SMTP password to whoever runs `my-server`. Changing host,
       // port or user therefore requires the password again.
-      const { enabled, smtp_pass, ...rest } = parsed.data;
+      const { enabled, mode, smtp_pass, ...rest } = parsed.data;
       if (smtp_pass === undefined) {
         const s = app.repos.settings;
         const unchanged =
@@ -96,6 +100,7 @@ export default function emailRoutes(app: FastifyInstance): void {
       emailService.updateConfig(smtp_pass === undefined ? rest : { ...rest, smtp_pass });
       if (rest.smtp_from === undefined) app.repos.settings.delete('smtp_from');
       if (enabled !== undefined) emailService.setEnabled(enabled);
+      if (mode !== undefined) emailService.setMode(mode);
 
       return reply.send({ data: redactedWithFlag() });
     },

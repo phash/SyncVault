@@ -15,7 +15,7 @@ import type {
   RunSummaryEvent,
 } from '@syncvault/core';
 import { WebSocketSharedContext } from './websocket-shared-context.js';
-import { reduceWorkflowEvent } from './useWorkflowProgress.js';
+import { markRunsDisconnected, reduceWorkflowEvent } from './useWorkflowProgress.js';
 import type { WorkflowRunProgress } from './useWorkflowProgress.js';
 
 // ---------------------------------------------------------------------------
@@ -147,7 +147,13 @@ export function useWebSocketConnection(enabled = true): UseWebSocketReturn {
           next.delete(runId);
           return next;
         });
-      } else if (event.type.startsWith('step:') || event.type === 'run:summary') {
+      } else if (
+        event.type.startsWith('step:') ||
+        event.type === 'run:summary' ||
+        // Sent on every connect: settles workflow runs whose summary we
+        // missed while disconnected (see `reduceWorkflowEvent`).
+        event.type === 'service:status'
+      ) {
         setWorkflowRuns((prev) => reduceWorkflowEvent(prev, event));
       }
 
@@ -206,6 +212,10 @@ export function useWebSocketConnection(enabled = true): UseWebSocketReturn {
           // job:finished. Drop the live bars; the next job:progress after
           // the reconnect re-creates the ones that are really still running.
           setJobProgress((prev) => (prev.size === 0 ? prev : new Map()));
+          // Same for workflow runs: a lost run:summary must not leave a card
+          // "running" with a Stop button forever. The connect snapshot
+          // (`service:status`) and the next step event restore the live ones.
+          setWorkflowRuns(markRunsDisconnected);
           scheduleReconnect();
         });
 

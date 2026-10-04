@@ -135,6 +135,19 @@ export interface JobFailedData {
 /** The notification on/off switch the settings page exposes. */
 export const EMAIL_ENABLED_KEY = 'notification_email_enabled';
 
+/** Which finished runs produce a mail (see {@link EmailNotificationMode}). */
+export const EMAIL_MODE_KEY = 'notification_email_mode';
+
+/**
+ * `failures` (default): only runs that need the user's attention — errors
+ * and Warning runs (something was skipped or left unresolved). `all`: every
+ * finished run, successes included. A file-watcher job finishes every few
+ * minutes, so mailing every success floods the inbox until the user turns
+ * notifications off — and then misses the failure mail that mattered.
+ */
+export const EMAIL_NOTIFICATION_MODES = ['failures', 'all'] as const;
+export type EmailNotificationMode = (typeof EMAIL_NOTIFICATION_MODES)[number];
+
 export class EmailService {
   private settings: SettingsRepository;
 
@@ -189,6 +202,15 @@ export class EmailService {
 
   setEnabled(enabled: boolean): void {
     this.settings.set(EMAIL_ENABLED_KEY, String(enabled));
+  }
+
+  /** The stored notification mode; anything unknown reads as `failures`. */
+  getMode(): EmailNotificationMode {
+    return this.settings.get(EMAIL_MODE_KEY) === 'all' ? 'all' : 'failures';
+  }
+
+  setMode(mode: EmailNotificationMode): void {
+    this.settings.set(EMAIL_MODE_KEY, mode);
   }
 
   /**

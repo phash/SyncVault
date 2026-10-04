@@ -230,6 +230,37 @@ describe('Email Routes', () => {
       expect(get.json<{ data: { enabled: boolean } }>().data.enabled).toBe(true);
     });
 
+    it('reports the notification mode, defaulting to failures', async () => {
+      const put = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/email',
+        payload: validEmailConfig,
+      });
+      expect(put.json<{ data: { mode: string } }>().data.mode).toBe('failures');
+    });
+
+    it('persists the notification mode and reports it on GET', async () => {
+      const put = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/email',
+        payload: { ...validEmailConfig, mode: 'all' },
+      });
+      expect(put.statusCode).toBe(200);
+      expect(app.repos.settings.get('notification_email_mode')).toBe('all');
+      const get = await app.inject({ method: 'GET', url: '/api/settings/email' });
+      expect(get.json<{ data: { mode: string } }>().data.mode).toBe('all');
+    });
+
+    it('rejects an unknown notification mode', async () => {
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/email',
+        payload: { ...validEmailConfig, mode: 'everything' },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(app.repos.settings.get('notification_email_mode')).toBeNull();
+    });
+
     it('defaults the From address to the SMTP user when omitted', async () => {
       const { smtp_from: _omit, ...withoutFrom } = validEmailConfig;
       const res = await app.inject({

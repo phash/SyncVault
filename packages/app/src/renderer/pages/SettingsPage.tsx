@@ -5,7 +5,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useServiceApi } from '../hooks/useServiceApi.js';
-import type { BackupListItem, EmailConfigInput } from '../hooks/useServiceApi.js';
+import type {
+  BackupListItem,
+  EmailConfigInput,
+  EmailNotificationMode,
+} from '../hooks/useServiceApi.js';
 import { useWebSocket } from '../hooks/useWebSocket.js';
 import { applyTheme } from '../utils/theme.js';
 import { usePipelineSettings } from '../hooks/usePipelineSettings.js';
@@ -90,6 +94,8 @@ export function SettingsPage(): React.JSX.Element {
   // The password field is write-only: the stored secret is never sent to the
   // renderer, the field only says whether one is stored.
   const [enableEmail, setEnableEmail] = useState(false);
+  /** Which runs are mailed; `failures` is the service default. */
+  const [emailMode, setEmailMode] = useState<EmailNotificationMode>('failures');
   const [smtpHost, setSmtpHost] = useState('');
   const [smtpPort, setSmtpPort] = useState('587');
   const [smtpUser, setSmtpUser] = useState('');
@@ -191,6 +197,7 @@ export function SettingsPage(): React.JSX.Element {
         setEmailLoadFailed(false);
         if (email && typeof email === 'object') {
           setEnableEmail(email.enabled === true);
+          setEmailMode(email.mode === 'all' ? 'all' : 'failures');
           setSmtpHost(email.smtp_host ?? '');
           if (typeof email.smtp_port === 'number') setSmtpPort(String(email.smtp_port));
           setSmtpUser(email.smtp_user ?? '');
@@ -318,6 +325,7 @@ export function SettingsPage(): React.JSX.Element {
       smtp_user: user,
       notification_email: recipient,
       enabled: enableEmail,
+      mode: emailMode,
       ...emailExtra,
       ...(smtpPassword ? { smtp_pass: smtpPassword } : {}),
     };
@@ -340,6 +348,7 @@ export function SettingsPage(): React.JSX.Element {
     api,
     emailDirty,
     enableEmail,
+    emailMode,
     smtpHost,
     smtpPort,
     smtpUser,
@@ -801,6 +810,30 @@ export function SettingsPage(): React.JSX.Element {
               </label>
               <p className="sv-help-text">{t('settings.enableEmailHint')}</p>
             </div>
+
+            {enableEmail && (
+              <div className="sv-form-group">
+                <label htmlFor="email-mode" className="sv-label">
+                  {t('settings.emailMode')}
+                </label>
+                <select
+                  id="email-mode"
+                  className="sv-select"
+                  style={{ maxWidth: 360 }}
+                  value={emailMode}
+                  aria-describedby="email-mode-hint"
+                  onChange={(e) =>
+                    editEmail(setEmailMode)(e.target.value === 'all' ? 'all' : 'failures')
+                  }
+                >
+                  <option value="failures">{t('settings.emailModeFailures')}</option>
+                  <option value="all">{t('settings.emailModeAll')}</option>
+                </select>
+                <p id="email-mode-hint" className="sv-help-text">
+                  {t('settings.emailModeHint')}
+                </p>
+              </div>
+            )}
 
             {enableEmail && (
               <fieldset className="sv-email-config">

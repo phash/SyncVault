@@ -1150,6 +1150,52 @@ describe('SyncExecutor', () => {
       expect(await fileExists(join(destDir, 'x'))).toBe(true);
       expect(await fileExists(join(destDir, 'x', 'keep.txt'))).toBe(true);
     });
+
+    // The delete paths are canonical (CORE-16) while `destRoot` is what the
+    // user configured. A destination reached through a link / junction must
+    // still be cleaned — and its REAL root must never be climbed past.
+    async function linkedDest(linkName: string, realName: string): Promise<string> {
+      const real = join(tempDir, realName);
+      await mkdir(real, { recursive: true });
+      const link = join(tempDir, linkName);
+      await symlink(real, link, process.platform === 'win32' ? 'junction' : 'dir');
+      return real;
+    }
+
+    it('cleans emptied folders when the destination root is a link', async () => {
+      const real = await linkedDest('dest-link', 'elsewhere');
+      await mkdir(join(real, 'sub'), { recursive: true });
+      await writeFile(join(real, 'sub', 'a.txt'), 'a');
+
+      const plan: SyncPlan = {
+        toCopy: [],
+        toDelete: [makeDeleteAction('sub/a.txt')],
+        toSkip: [],
+        conflicts: [],
+      };
+      await new SyncExecutor().execute(plan, sourceDir, join(tempDir, 'dest-link'), 'run-m05-l');
+
+      expect(await fileExists(join(real, 'sub'))).toBe(false);
+      expect(await fileExists(real)).toBe(true);
+    });
+
+    it('never removes the real destination root, even when its name extends the link name', async () => {
+      // `dst` → `dst-real`: the canonical root starts with the raw root's
+      // spelling, so a raw-prefix test took the real root for a subfolder.
+      const real = await linkedDest('dst', 'dst-real');
+      await writeFile(join(real, 'only.txt'), 'x');
+
+      const plan: SyncPlan = {
+        toCopy: [],
+        toDelete: [makeDeleteAction('only.txt')],
+        toSkip: [],
+        conflicts: [],
+      };
+      await new SyncExecutor().execute(plan, sourceDir, join(tempDir, 'dst'), 'run-m05-p');
+
+      expect(await fileExists(join(real, 'only.txt'))).toBe(false);
+      expect(await fileExists(real)).toBe(true);
+    });
   });
 
   describe('PERF-01 — bounded concurrency preserves correctness', () => {

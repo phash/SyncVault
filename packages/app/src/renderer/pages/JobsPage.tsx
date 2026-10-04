@@ -168,6 +168,12 @@ export function JobsPage(): React.JSX.Element {
 
   const [confirmDialog, setConfirmDialog] = useState<{
     name: string;
+    /**
+     * A job delete also deletes the job's restore copies (its Undo entries —
+     * `SyncEngineService.deleteJob`); a workflow writes none. Each kind gets
+     * the confirmation that is true for it.
+     */
+    messageKey: 'jobs.confirmDelete' | 'jobs.confirmDeleteWorkflow';
     onConfirm: () => void;
   } | null>(null);
   const [errorDialog, setErrorDialog] = useState<string | null>(null);
@@ -371,6 +377,7 @@ export function JobsPage(): React.JSX.Element {
     (job: Job) => {
       setConfirmDialog({
         name: job.name,
+        messageKey: 'jobs.confirmDelete',
         onConfirm: () => {
           setConfirmDialog(null);
           void executeDeleteJob(job);
@@ -397,6 +404,7 @@ export function JobsPage(): React.JSX.Element {
     (workflow: Workflow) => {
       setConfirmDialog({
         name: workflow.name,
+        messageKey: 'jobs.confirmDeleteWorkflow',
         onConfirm: () => {
           setConfirmDialog(null);
           void executeDeleteWorkflow(workflow);
@@ -738,7 +746,7 @@ export function JobsPage(): React.JSX.Element {
       {confirmDialog && (
         <ConfirmDialog
           title={t('jobs.delete')}
-          message={t('jobs.confirmDelete', { name: confirmDialog.name })}
+          message={t(confirmDialog.messageKey, { name: confirmDialog.name })}
           confirmLabel={t('jobs.delete')}
           cancelLabel={t('common.cancel')}
           variant="danger"

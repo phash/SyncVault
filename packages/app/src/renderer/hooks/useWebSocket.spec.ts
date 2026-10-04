@@ -414,6 +414,51 @@ describe('useWebSocket', () => {
     expect(result.current.workflowRuns.get('wf-run-1')?.workflowId).toBe('wf-1');
   });
 
+  // A workflow whose run:summary was lost while disconnected must not show
+  // "running" (and a Stop button) forever; the service's connect snapshot
+  // (`service:status`) decides what is really still running.
+  it('settles workflow runs on close and re-syncs them from the connect snapshot', async () => {
+    const { result } = renderHook(() => useWebSocket());
+    await act(() => vi.runAllTimersAsync());
+    const startedMsg = (runId: string, workflowId: string): { data: string } => ({
+      data: JSON.stringify({
+        type: 'step:started',
+        payload: {
+          runId,
+          workflowId,
+          stepId: 's1',
+          stepType: 'source',
+          stepIndex: 0,
+          totalSteps: 1,
+        },
+      }),
+    });
+    act(() => {
+      mockWs.emit('open');
+      mockWs.emit('message', startedMsg('run-a', 'wf-a'));
+      mockWs.emit('message', startedMsg('run-b', 'wf-b'));
+    });
+    expect(result.current.workflowRuns.get('run-a')?.isRunning).toBe(true);
+
+    act(() => mockWs.emit('close'));
+    expect(result.current.workflowRuns.get('run-a')?.isRunning).toBe(false);
+    expect(result.current.workflowRuns.get('run-b')?.isRunning).toBe(false);
+
+    // Reconnect: the service says only wf-b is still executing.
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    act(() => {
+      mockWs.emit('open');
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'service:status',
+          payload: { running: true, activeJobs: ['wf-b'] },
+        }),
+      });
+    });
+    expect(result.current.workflowRuns.get('run-a')?.isRunning).toBe(false);
+    expect(result.current.workflowRuns.get('run-b')?.isRunning).toBe(true);
+  });
+
   // -------------------------------------------------------------------------
   // Auth token — appended as ?token=... query param to the WebSocket URL
   // -------------------------------------------------------------------------

@@ -149,6 +149,10 @@ type GraphEdge = { from: string; to: string };
  * - CORE-20: a backup whose destination lies inside (or is) one of the
  *   sources feeding it. Each run would pack the previous archives again, and
  *   the backup grows without bound.
+ * - The same for a copy / move / destination step: with the source tree
+ *   preserved, `Data -> Data/copy` copies `copy/` into `copy/copy/` on the
+ *   next run, and so on until the disk is full. Lexical here; the executor
+ *   repeats the check on canonical paths at run time.
  */
 function workflowGraphProblem(
   steps: readonly GraphStep[],
@@ -189,6 +193,18 @@ function workflowGraphProblem(
       return {
         error: `Backup step "${st.id}" writes into a folder it backs up; choose a destination outside the source`,
         code: 'BACKUP_DEST_INSIDE_SOURCE',
+      };
+    }
+  }
+
+  for (const st of steps) {
+    if (st.type !== 'copy' && st.type !== 'move' && st.type !== 'destination') continue;
+    const target = st.type === 'destination' ? st.config['path'] : st.config['destPath'];
+    if (typeof target !== 'string' || target === '') continue;
+    if (findNestedBackupPaths(upstreamSources(st.id), target).length > 0) {
+      return {
+        error: `Step "${st.id}" writes into a folder it reads from; choose a target outside the source`,
+        code: 'COPY_DEST_INSIDE_SOURCE',
       };
     }
   }

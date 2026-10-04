@@ -92,6 +92,10 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   // A computed target would have left the destination folder (`../` in a
   // source name, or a link inside the destination) — refused, nothing written.
   COPY_TARGET_OUTSIDE_DEST: 'simpleJob.error.copyTargetOutside',
+  // A copy / move / destination target inside its own source: every run
+  // would copy the previous output again one level deeper. Refused, nothing
+  // written; the saved layout has to change.
+  COPY_DEST_INSIDE_SOURCE: 'simpleJob.error.copyDestInsideSource',
   // Cancelled (or the time limit hit) in a non-Sicherung step.
   WORKFLOW_ABORTED: 'simpleJob.error.workflowAborted',
   // A stored workflow whose connections loop back on themselves.

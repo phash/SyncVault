@@ -16,6 +16,23 @@ import { attachEmailNotifications } from './email-notifier.js';
 
 const mockSendMail = vi.fn().mockResolvedValue({ messageId: 'id' });
 
+// `getFileLogger()` hands back a fresh silent logger when `initFileLogger`
+// was never called, so the module is intercepted to observe warnings.
+const fileLoggerMock = vi.hoisted(() => ({
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  debug: vi.fn(),
+}));
+
+vi.mock('../logger.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../logger.js')>();
+  return {
+    ...actual,
+    getFileLogger: () => fileLoggerMock as unknown as ReturnType<typeof actual.getFileLogger>,
+  };
+});
+
 vi.mock('nodemailer', () => ({
   default: {
     createTransport: vi.fn(() => ({ sendMail: mockSendMail, close: vi.fn() })),
@@ -85,8 +102,9 @@ describe('attachEmailNotifications (SVC-5)', () => {
     await notifier.pending();
   }
 
-  it('mails a completed job when notifications are enabled', async () => {
+  it('mails a completed job when notifications are enabled in mode "all"', async () => {
     new EmailService(app.repos.settings).setEnabled(true);
+    new EmailService(app.repos.settings).setMode('all');
     writeFileSync(join(src, 'a.txt'), 'a');
     const job = app.repos.jobs.create(jobPayload(src, dst));
 
@@ -133,6 +151,7 @@ describe('attachEmailNotifications (SVC-5)', () => {
 
   it('mails a finished workflow, and not a cancelled one', async () => {
     new EmailService(app.repos.settings).setEnabled(true);
+    new EmailService(app.repos.settings).setMode('all');
     const workflow = app.repos.workflows.create({
       name: 'Sicherung Fotos',
       description: '',
@@ -164,5 +183,76 @@ describe('attachEmailNotifications (SVC-5)', () => {
     await cancelled;
     await notifier.pending();
     expect(mockSendMail).not.toHaveBeenCalled();
+  });
+
+  // A file-watcher job finishes every few minutes. Mailing every success
+  // floods the inbox until the user turns notifications off altogether — and
+  // then misses the one failure mail that mattered. Default: problems only.
+  describe('notification mode', () => {
+    it('defaults to failures: a successful job sends nothing', async () => {
+      const email = new EmailService(app.repos.settings);
+      email.setEnabled(true);
+      expect(email.getMode()).toBe('failures');
+      writeFileSync(join(src, 'a.txt'), 'a');
+      const job = app.repos.jobs.create(jobPayload(src, dst));
+
+      await runToEnd(job.id);
+
+      expect(app.repos.runs.findByJobId(job.id)[0]?.status).toBe('success');
+      expect(mockSendMail).not.toHaveBeenCalled();
+    });
+
+    it('mails a Warning run in failures mode — an incomplete run is a problem', async () => {
+      new EmailService(app.repos.settings).setEnabled(true);
+      writeFileSync(join(src, 'both.txt'), 'source edit');
+      writeFileSync(join(dst, 'both.txt'), 'dest edit, longer');
+      const job = app.repos.jobs.create({
+        ...jobPayload(src, dst),
+        type: 'sync-two' as never,
+        options: { conflictStrategy: 'manual' as never, deleteOrphans: false },
+      });
+
+      await runToEnd(job.id);
+
+      expect(app.repos.runs.findByJobId(job.id)[0]?.status).toBe('warning');
+      expect(mockSendMail).toHaveBeenCalledOnce();
+    });
+
+    it('mails a successful workflow only in mode "all"', async () => {
+      new EmailService(app.repos.settings).setEnabled(true);
+      const workflow = app.repos.workflows.create({
+        name: 'Sicherung Fotos',
+        description: '',
+        steps: [
+          { id: 'source-1', type: 'source', config: { path: src }, retryCount: 0, retryDelayMs: 0 },
+        ],
+        edges: [],
+        triggers: [],
+        enabled: true,
+      });
+      const finished = new Promise<void>((resolve) => {
+        app.syncEngine.once('workflow:finished', () => resolve());
+      });
+      await app.syncEngine.runWorkflow(workflow.id);
+      await finished;
+      await notifier.pending();
+      expect(mockSendMail).not.toHaveBeenCalled();
+    });
+
+    it('warns ONCE when notifications are on but SMTP is not configured', async () => {
+      new EmailService(app.repos.settings).setEnabled(true);
+      app.repos.settings.delete('smtp_host');
+      fileLoggerMock.warn.mockClear();
+      const job = app.repos.jobs.create(jobPayload(join(src, 'missing'), dst));
+
+      await runToEnd(job.id);
+      await runToEnd(job.id);
+
+      expect(mockSendMail).not.toHaveBeenCalled();
+      const smtpWarnings = fileLoggerMock.warn.mock.calls.filter(([msg]) =>
+        /SMTP/i.test(String(msg)),
+      );
+      expect(smtpWarnings).toHaveLength(1);
+    });
   });
 });

@@ -77,6 +77,25 @@ export class CopyTargetOutsideDestError extends SyncVaultError {
 }
 
 /**
+ * A copy / move / destination step whose target folder lies inside (or is)
+ * one of the source folders feeding it. With the source tree preserved
+ * (CORE-7) every run copies the previous run's output again one level deeper
+ * — `Data\copy\copy\copy\…` — and reports success each time until the
+ * disk is full. Refused before anything is written; a source INSIDE the
+ * target is fine (nothing grows).
+ */
+export class CopyDestInsideSourceError extends SyncVaultError {
+  constructor(stepType: string, destDir: string, sourceRoot: string) {
+    super(
+      `Refusing the ${stepType} step: its target "${destDir}" lies inside its source "${sourceRoot}" — every run would copy the previous output again`,
+      'COPY_DEST_INSIDE_SOURCE',
+      { destDir, sourceRoot },
+    );
+    this.name = 'CopyDestInsideSourceError';
+  }
+}
+
+/**
  * Thrown after a copy / destination step tried every file, naming the ones
  * it could not copy. Per-file errors do not abort the batch (the other files
  * still arrive), but they do fail the step — a copy that silently left files

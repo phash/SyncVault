@@ -26,14 +26,46 @@ function runIdOf(name: string): string | undefined {
   return idx === -1 ? undefined : name.slice(idx + EXECUTOR_TEMP_INFIX.length);
 }
 
+/**
+ * Default minimum age of a staging file before the sweep may remove it. A
+ * run rewrites its staging file continuously (every write bumps the mtime),
+ * so a file untouched for an hour is debris. Anything younger may belong to
+ * a run the caller cannot see — the adapters' `.svtmp-<random>` names carry
+ * no run id at all, and a run may start while the sweep is walking.
+ */
+export const DEFAULT_TEMP_SWEEP_MIN_AGE_MS = 60 * 60 * 1000;
+
+/**
+ * Default ceiling on directory entries the sweep visits. The sweep runs at
+ * service start over every job root; a root holding millions of files must
+ * not turn it into minutes of disk churn. What is left over is swept at the
+ * next start.
+ */
+export const DEFAULT_TEMP_SWEEP_MAX_ENTRIES = 200_000;
+
 export interface SweepTempFilesOptions {
   /**
    * Staging files belonging to these runs are left alone — they are being
-   * written right now. The service passes the ids of every run still active.
+   * written right now. A SNAPSHOT: prefer {@link isRunActive} whenever runs
+   * can start while the sweep is walking.
    */
   activeRunIds?: Iterable<string>;
-  /** Only remove staging files whose mtime is at least this old. Default 0. */
+  /**
+   * Asked once per staging file, immediately before it would be removed, so
+   * a run that started after the sweep began is still spared. Combined with
+   * {@link activeRunIds} (either one marking a run active spares its file).
+   */
+  isRunActive?: (runId: string) => boolean;
+  /**
+   * Only remove staging files whose mtime is at least this old.
+   * Default {@link DEFAULT_TEMP_SWEEP_MIN_AGE_MS}.
+   */
   minAgeMs?: number;
+  /**
+   * Stop after visiting this many directory entries.
+   * Default {@link DEFAULT_TEMP_SWEEP_MAX_ENTRIES}.
+   */
+  maxEntries?: number;
   /** Clock seam for tests. */
   now?: () => number;
 }
@@ -41,25 +73,33 @@ export interface SweepTempFilesOptions {
 export interface SweepTempFilesResult {
   removed: string[];
   errors: Array<{ path: string; error: string }>;
+  /** True when {@link SweepTempFilesOptions.maxEntries} cut the walk short. */
+  truncated: boolean;
 }
 
 /**
  * CORE-22: remove stale executor staging files (`*.svtmp-<runId>`) below
- * `root`. Meant for service start, before any job runs, so the leftovers of a
- * crash / taskkill / power loss do not accumulate in the user's folders.
+ * `root`, so the leftovers of a crash / taskkill / power loss do not
+ * accumulate in the user's folders.
  *
- * Only regular files matching the exact staging pattern are touched; symlinks
- * are never followed. A failure on one entry is collected, not thrown — one
- * locked leftover must not stop the sweep (or the service start) for the rest.
+ * Only regular files matching the exact staging pattern AND older than
+ * `minAgeMs` are touched; symlinks are never followed; a file whose run is
+ * active (asked per file) is spared. A failure on one entry is collected, not
+ * thrown — one locked leftover must not stop the sweep (or the service start)
+ * for the rest.
  */
 export async function sweepExecutorTempFiles(
   root: string,
   options: SweepTempFilesOptions = {},
 ): Promise<SweepTempFilesResult> {
-  const active = new Set(options.activeRunIds ?? []);
-  const minAgeMs = options.minAgeMs ?? 0;
+  const snapshot = new Set(options.activeRunIds ?? []);
+  const isActive = (runId: string): boolean =>
+    snapshot.has(runId) || (options.isRunActive?.(runId) ?? false);
+  const minAgeMs = options.minAgeMs ?? DEFAULT_TEMP_SWEEP_MIN_AGE_MS;
+  const maxEntries = options.maxEntries ?? DEFAULT_TEMP_SWEEP_MAX_ENTRIES;
   const now = options.now ?? Date.now;
-  const result: SweepTempFilesResult = { removed: [], errors: [] };
+  const result: SweepTempFilesResult = { removed: [], errors: [], truncated: false };
+  let visited = 0;
 
   const walk = async (dir: string): Promise<void> => {
     let entries;
@@ -70,17 +110,27 @@ export async function sweepExecutorTempFiles(
       return;
     }
     for (const entry of entries) {
+      if (result.truncated) return;
+      if (++visited > maxEntries) {
+        result.truncated = true;
+        return;
+      }
       const full = join(dir, entry.name);
       if (entry.isDirectory()) {
         await walk(full);
         continue;
       }
       if (!entry.isFile() || !isExecutorTempName(entry.name)) continue;
-      const runId = runIdOf(entry.name);
-      if (runId !== undefined && active.has(runId)) continue;
       try {
         const st = await lstat(full);
-        if (!st.isFile() || now() - st.mtimeMs < minAgeMs) continue;
+        if (!st.isFile()) continue;
+        // `> 0` guard: a fresh mtime can sit a hair ahead of `Date.now()`
+        // (filesystem timestamp rounding), and 0 means "no age requirement".
+        if (minAgeMs > 0 && now() - st.mtimeMs < minAgeMs) continue;
+        // Asked last, right before the unlink: the narrowest window for a
+        // run that started while the walk was busy elsewhere.
+        const runId = runIdOf(entry.name);
+        if (runId !== undefined && isActive(runId)) continue;
         await rm(full);
         result.removed.push(full);
       } catch (err) {
