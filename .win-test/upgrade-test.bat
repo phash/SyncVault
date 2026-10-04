@@ -115,8 +115,9 @@ powershell -NoProfile -Command "'  FileVersion=' + (Get-Item '!APP!').VersionInf
 >> "%RES%" echo [4/6] Service state after the update ...
 call :state "after update"
 if "!SVSTATE!"=="Running" ( >> "%RES%" echo   PASS ServiceRunning: running after the update ) else ( >> "%RES%" echo   FAIL ServiceRunning: state !SVSTATE! after the update )
-REM The update migrates the service off LocalSystem to its virtual account.
-%CHECK% ServiceAccount >> "%RES%" 2>&1 <nul
+REM Owner decision 2026-10-03: an UPDATE keeps LocalSystem; the switch to the
+REM virtual account is opt-in (step 5b).
+%CHECK% ServiceAccount -Expect LocalSystem >> "%RES%" 2>&1 <nul
 REM The service account must not be able to rewrite its own wrapper/XML.
 %CHECK% DaemonDirAcl >> "%RES%" 2>&1 <nul
 
@@ -147,6 +148,33 @@ if errorlevel 1 ( >> "%RES%" echo   FAIL ServiceStatusCli: 'syncvault service st
 type "%TEMP%\sv-list.txt" >> "%RES%"
 findstr /C:"%JOBNAME%" "%TEMP%\sv-list.txt" >nul
 if errorlevel 1 ( >> "%RES%" echo   FAIL JobSurvivesUpdate: %JOBNAME% missing after the update ) else ( >> "%RES%" echo   PASS JobSurvivesUpdate: %JOBNAME% still listed after the update )
+
+>> "%RES%" echo [5b/6] Opt-in hardening: service reconfigure ^(virtual account^) ...
+REM The job's folders were created by this admin, so reconfigure may grant
+REM them itself and must switch (exit 0), restart the service and keep it up.
+%STEP% -Label "service reconfigure" -TimeoutSec 600 -File "%CLI%" -Arguments "service reconfigure" > "%TEMP%\sv-reconf.txt" 2>&1 <nul
+type "%TEMP%\sv-reconf.txt" >> "%RES%"
+findstr /C:"STEP 'service reconfigure' exit=0 " "%TEMP%\sv-reconf.txt" >nul
+if errorlevel 1 ( >> "%RES%" echo   FAIL Reconfigure: 'syncvault service reconfigure' did not exit 0 ) else ( >> "%RES%" echo   PASS Reconfigure: switched )
+timeout /t 15 /nobreak >nul
+call :state "after reconfigure"
+if "!SVSTATE!"=="Running" ( >> "%RES%" echo   PASS ServiceRunningVirtual: running as the virtual account ) else ( >> "%RES%" echo   FAIL ServiceRunningVirtual: state !SVSTATE! after reconfigure )
+%CHECK% ServiceAccount -Expect Virtual >> "%RES%" 2>&1 <nul
+%CHECK% DataDirAcl >> "%RES%" 2>&1 <nul
+%CHECK% DaemonDirAcl >> "%RES%" 2>&1 <nul
+REM One more SCM restart under the virtual account: it must VERIFY (not
+REM harden) its data dir and come back up.
+sc stop "%SVCKEY%" >nul 2>&1
+timeout /t 12 /nobreak >nul
+sc start "%SVCKEY%" >nul 2>&1
+timeout /t 25 /nobreak >nul
+call :state "virtual account after SCM restart"
+if "!SVSTATE!"=="Running" ( >> "%RES%" echo   PASS VirtualRestart: running after an SCM restart ) else ( >> "%RES%" echo   FAIL VirtualRestart: state !SVSTATE! )
+if "!HC!"=="200" ( >> "%RES%" echo   PASS VirtualHealth: /health 200 ) else ( >> "%RES%" echo   FAIL VirtualHealth: /health !HC! )
+%STEP% -Label "job list (virtual account)" -TimeoutSec 120 -File "%CLI%" -Arguments "list" > "%TEMP%\sv-list.txt" 2>&1 <nul
+findstr /C:"%JOBNAME%" "%TEMP%\sv-list.txt" >nul
+if errorlevel 1 ( >> "%RES%" echo   FAIL JobAfterHardening: %JOBNAME% missing ) else ( >> "%RES%" echo   PASS JobAfterHardening: %JOBNAME% listed )
+%CHECK% RunJob -Cli "%CLI%" -JobName "%JOBNAME%" -JobSrc "%JOBDIR%\src" -JobDst "%JOBDIR%\dst" >> "%RES%" 2>&1 <nul
 
 >> "%RES%" echo [6/6] Real uninstall removes the registration ...
 REM A GUI left running would keep a per-user DB alive; BeforeUninstall then

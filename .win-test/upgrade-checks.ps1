@@ -10,11 +10,20 @@
 # Systeme, ...), SIDs are the same on every install.
 param(
   [Parameter(Mandatory)]
-  [ValidateSet('CleanSlate', 'ServiceAccount', 'DataDirAcl', 'DaemonDirAcl', 'BeforeUninstall', 'UninstallBackup')]
+  [ValidateSet('CleanSlate', 'ServiceAccount', 'DataDirAcl', 'DaemonDirAcl', 'BeforeUninstall', 'UninstallBackup', 'RunJob')]
   [string] $Check,
   [string] $ServiceKey = 'syncvault.exe',
   [string] $DataDir = (Join-Path $env:ProgramData 'SyncVault'),
-  [string] $DaemonDir = 'C:\Program Files\SyncVault\resources\daemon'
+  [string] $DaemonDir = 'C:\Program Files\SyncVault\resources\daemon',
+  # ServiceAccount: which account is expected. An update keeps LocalSystem
+  # (owner decision 2026-10-03); 'service reconfigure' switches to Virtual.
+  [ValidateSet('LocalSystem', 'Virtual')]
+  [string] $Expect = 'Virtual',
+  # RunJob: the syncvault.cmd shim, the job's name and its source/dest.
+  [string] $Cli = 'C:\Program Files\SyncVault\syncvault.cmd',
+  [string] $JobName = '',
+  [string] $JobSrc = '',
+  [string] $JobDst = ''
 )
 $ErrorActionPreference = 'Stop'
 
@@ -91,10 +100,27 @@ switch ($Check) {
   'ServiceAccount' {
     $svc = Get-CimInstance Win32_Service -Filter "Name='$ServiceKey'" -ErrorAction SilentlyContinue
     if ($null -eq $svc) { Fail "service '$ServiceKey' is not registered"; break }
-    $expected = "NT SERVICE\$ServiceKey"
+    $expected = if ($Expect -eq 'Virtual') { "NT SERVICE\$ServiceKey" } else { 'LocalSystem' }
     "    StartName=$($svc.StartName) State=$($svc.State)"
     if ($svc.StartName -ieq $expected) { Pass "runs as $expected" }
     else { Fail "runs as '$($svc.StartName)', expected '$expected'" }
+  }
+
+  'RunJob' {
+    # The real-sync proof under the virtual account: a file put into the
+    # job's source must land in its destination after `syncvault run`.
+    $marker = "vm-proof-$([guid]::NewGuid().ToString('N')).txt"
+    Set-Content -LiteralPath (Join-Path $JobSrc $marker) -Value 'proof' -Encoding ASCII
+    $export = Join-Path $env:TEMP 'sv-export.json'
+    & $Cli export --output $export *> $null
+    if (-not (Test-Path -LiteralPath $export)) { Fail 'syncvault export produced nothing'; break }
+    $job = (Get-Content -LiteralPath $export -Raw | ConvertFrom-Json) | Where-Object { $_.name -eq $JobName } | Select-Object -First 1
+    if ($null -eq $job) { Fail "job '$JobName' not found in the export"; break }
+    & $Cli run $job.id *> $null
+    $target = Join-Path $JobDst $marker
+    for ($i = 0; $i -lt 30 -and -not (Test-Path -LiteralPath $target); $i++) { Start-Sleep -Seconds 2 }
+    if (Test-Path -LiteralPath $target) { Pass "the job copied $marker into the destination" }
+    else { Fail "$marker did not arrive in $JobDst within 60 s" }
   }
 
   'DataDirAcl' {
