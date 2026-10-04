@@ -131,8 +131,10 @@ switch ($Check) {
     $problems = @()
     if (-not $dir.Protected) { $problems += 'data dir inherits ACEs (not protected)' }
     if (@($SYSTEM, $ADMINS) -notcontains $dir.Owner) { $problems += "owner $($dir.Owner) is not SYSTEM/Administrators" }
+    # Under LocalSystem (update path, owner decision 2026-10-03) the service
+    # SID is optional; under the virtual account it is required.
     $problems += @(Test-OnlySids $dir @($SYSTEM, $ADMINS, $svcSid))
-    if (-not ($dir.Aces | Where-Object { $_.Sid -eq $svcSid })) { $problems += 'service SID has no ACE on the data dir' }
+    if ($Expect -eq 'Virtual' -and -not ($dir.Aces | Where-Object { $_.Sid -eq $svcSid })) { $problems += 'service SID has no ACE on the data dir' }
 
     # The database itself: 0.10.0 left it with an EMPTY DACL (SQLITE_CANTOPEN
     # on the next start). It must carry the service SID, and nothing foreign.
@@ -142,9 +144,11 @@ switch ($Check) {
     else {
       Write-AclFacts 'syncvault.db' $db
       $problems += @(Test-OnlySids $db @($SYSTEM, $ADMINS, $svcSid))
-      if (-not ($db.Aces | Where-Object { $_.Sid -eq $svcSid })) { $problems += 'service SID has no ACE on syncvault.db' }
+      if ($Expect -eq 'Virtual' -and -not ($db.Aces | Where-Object { $_.Sid -eq $svcSid })) { $problems += 'service SID has no ACE on syncvault.db' }
+      # An EMPTY DACL is the 0.10.0 bug, whichever account runs the service.
+      if (@($db.Aces).Count -eq 0) { $problems += 'syncvault.db has an empty DACL' }
     }
-    if ($problems.Count -eq 0) { Pass 'protected, owned by SYSTEM/Administrators, ACEs only SYSTEM + Administrators + service SID' }
+    if ($problems.Count -eq 0) { Pass "protected, owned by SYSTEM/Administrators, ACEs only SYSTEM + Administrators + service SID (expect $Expect)" }
     else { Fail ($problems -join '; ') }
   }
 
@@ -195,11 +199,17 @@ switch ($Check) {
       if (-not $facts.Protected) { $problems += "$($b.Name) inherits ACEs (readable beyond admins)" }
       $problems += @(Test-OnlySids $facts @($SYSTEM, $ADMINS))
     }
+    # Only the SERVICE database (ProgramData) must never land on a Desktop:
+    # the installer's per-user backup of %APPDATA%\SyncVault may sit there
+    # (it is the user's own data). A service copy is recognisable by its
+    # 'programdata' sub-folder.
     foreach ($d in $desktops) {
-      $leaks = @(Get-ChildItem -LiteralPath $d -Recurse -Filter 'syncvault.db*' -ErrorAction SilentlyContinue)
-      foreach ($l in $leaks) { $problems += "DB copy on the Desktop: $($l.FullName)" }
       $folders = @(Get-ChildItem -LiteralPath $d -Directory -Filter 'SyncVault-Backup-*' -ErrorAction SilentlyContinue)
-      foreach ($f in $folders) { $problems += "backup folder on the Desktop: $($f.FullName)" }
+      foreach ($f in $folders) {
+        $svc = Join-Path $f.FullName 'programdata'
+        if (Test-Path -LiteralPath $svc) { $problems += "service DB copy on the Desktop: $svc" }
+        else { "    per-user backup on the Desktop (allowed): $($f.FullName)" }
+      }
     }
     if ($problems.Count -eq 0) { Pass 'admin-only DB backup in ProgramData, nothing on the Desktop' }
     else { Fail ($problems -join '; ') }

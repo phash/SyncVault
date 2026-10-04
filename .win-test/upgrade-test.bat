@@ -96,7 +96,7 @@ if not "!SVSTATE!"=="Running" ( >> "%RES%" echo ERROR: service not running befor
 >> "%RES%" echo   . create a job on the base install
 mkdir "%JOBDIR%\src" >nul 2>&1
 mkdir "%JOBDIR%\dst" >nul 2>&1
-> "%JOBDIR%\job.json" echo [{"name":"%JOBNAME%","description":"","type":"backup","source":{"type":"local","path":"C:\\SvUpgrade\\src"},"destination":{"type":"local","path":"C:\\SvUpgrade\\dst"},"triggers":[{"type":"manual"}],"filters":{},"options":{"conflictStrategy":"newer-wins","deleteOrphans":false},"enabled":true}]
+> "%JOBDIR%\job.json" echo [{"name":"%JOBNAME%","description":"","type":"backup","source":{"type":"local","path":"C:\\SvUpgrade\\src"},"destination":{"type":"local","path":"C:\\SvUpgrade\\dst"},"triggers":[{"type":"manual"}],"filters":{},"options":{"conflictStrategy":"newer-wins","deleteOrphans":false,"retryCount":3,"retryDelayMs":5000,"versionBackup":false},"enabled":true}]
 %STEP% -Label "import job (base CLI)" -TimeoutSec 120 -File "%CLI%" -Arguments "import %JOBDIR%\job.json" >> "%RES%" 2>&1 <nul
 %STEP% -Label "job list (base CLI)" -TimeoutSec 120 -File "%CLI%" -Arguments "list" > "%TEMP%\sv-list.txt" 2>&1 <nul
 type "%TEMP%\sv-list.txt" >> "%RES%"
@@ -136,8 +136,8 @@ if "!SVSTATE!"=="Running" ( >> "%RES%" echo   PASS ServiceRestarts: running afte
 >> "%RES%" echo   --- icacls of the database after the restarts ---
 icacls "%DATADIR%\syncvault.db" >> "%RES%" 2>&1
 REM Judged by SID: data dir protected, owned by SYSTEM/Administrators, ACEs
-REM only SYSTEM + Administrators + NT SERVICE\syncvault.exe; same for the DB.
-%CHECK% DataDirAcl >> "%RES%" 2>&1 <nul
+REM only SYSTEM + Administrators (+ the service SID, optional under LocalSystem).
+%CHECK% DataDirAcl -Expect LocalSystem >> "%RES%" 2>&1 <nul
 >> "%RES%" echo   . syncvault service status ^(new CLI^)
 %STEP% -Label "service status" -TimeoutSec 120 -File "%CLI%" -Arguments "service status" > "%TEMP%\sv-status.txt" 2>&1 <nul
 type "%TEMP%\sv-status.txt" >> "%RES%"
@@ -160,7 +160,7 @@ timeout /t 15 /nobreak >nul
 call :state "after reconfigure"
 if "!SVSTATE!"=="Running" ( >> "%RES%" echo   PASS ServiceRunningVirtual: running as the virtual account ) else ( >> "%RES%" echo   FAIL ServiceRunningVirtual: state !SVSTATE! after reconfigure )
 %CHECK% ServiceAccount -Expect Virtual >> "%RES%" 2>&1 <nul
-%CHECK% DataDirAcl >> "%RES%" 2>&1 <nul
+%CHECK% DataDirAcl -Expect Virtual >> "%RES%" 2>&1 <nul
 %CHECK% DaemonDirAcl >> "%RES%" 2>&1 <nul
 REM One more SCM restart under the virtual account: it must VERIFY (not
 REM harden) its data dir and come back up.
