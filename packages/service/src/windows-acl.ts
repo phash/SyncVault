@@ -186,3 +186,30 @@ export function protectedDirectoryAclScript(
     `Set-Acl -LiteralPath ${psSingleQuoted(dir)} -AclObject $acl`,
   ].join('; ');
 }
+
+/**
+ * Create the directory named by `$env:SV_DIR` WITH a protected DACL in one
+ * call ([IO.Directory]::CreateDirectory(path, security)): it never exists
+ * with an inherited ACL, not even for the seconds a separate Set-Acl would
+ * take. The path comes in as an environment variable — nothing is spliced
+ * into the script.
+ */
+export function createProtectedDirectoryScript(extraSids: readonly string[] = []): string {
+  for (const sid of extraSids) {
+    if (!SID_PATTERN.test(sid)) throw new Error(`Not a SID: ${sid}`);
+  }
+  const sids = [SID_LOCAL_SYSTEM.slice(1), SID_ADMINISTRATORS.slice(1), ...extraSids]
+    .map((sid) => `'${sid}'`)
+    .join(', ');
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    '$acl = New-Object System.Security.AccessControl.DirectorySecurity',
+    '$acl.SetAccessRuleProtection($true, $false)',
+    `$acl.SetOwner([System.Security.Principal.SecurityIdentifier]'${SID_ADMINISTRATORS.slice(1)}')`,
+    `foreach ($sid in ${sids}) { ` +
+      '$acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(' +
+      "[System.Security.Principal.SecurityIdentifier]$sid, 'FullControl', " +
+      "'ContainerInherit,ObjectInherit', 'None', 'Allow'))) }",
+    '[void][System.IO.Directory]::CreateDirectory($env:SV_DIR, $acl)',
+  ].join('; ');
+}

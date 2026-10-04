@@ -25,8 +25,13 @@ import {
   type AclReport,
 } from './windows-acl.js';
 
-/** One process to spawn: absolute executable + arguments. */
-export type PlannedCommand = { file: string; args: string[]; label: string };
+/** One process to spawn: absolute executable + arguments (+ extra env). */
+export type PlannedCommand = {
+  file: string;
+  args: string[];
+  label: string;
+  env?: Record<string, string>;
+};
 
 export interface ReconfigurePlanInput {
   dataDir: string;
@@ -51,13 +56,6 @@ export interface ReconfigurePlanInput {
 export function planReconfigure(input: ReconfigurePlanInput): PlannedCommand[] {
   const sid = serviceSid();
   const plan: PlannedCommand[] = [
-    {
-      label: `service account → ${SERVICE_ACCOUNT}`,
-      file: input.sc,
-      // `obj=` / `password=` are separate tokens for sc.exe; a virtual
-      // account has no password.
-      args: ['config', SERVICE_KEY, 'obj=', SERVICE_ACCOUNT, 'password=', ''],
-    },
     {
       label: `lock down ${input.dataDir}`,
       file: input.powershell,
@@ -94,6 +92,78 @@ export function planReconfigure(input: ReconfigurePlanInput): PlannedCommand[] {
   return plan;
 }
 
+/**
+ * The account switch itself — LAST, once the data dir and every folder are
+ * ready, so a refusal leaves the service exactly as it was. `toVirtual:
+ * false` is the rollback when the service does not start under it.
+ */
+export function planAccountSwitch(sc: string, toVirtual: boolean): PlannedCommand {
+  return toVirtual
+    ? {
+        label: `service account → ${SERVICE_ACCOUNT}`,
+        file: sc,
+        // `obj=` / `password=` are separate tokens for sc.exe; a virtual
+        // account has no password.
+        args: ['config', SERVICE_KEY, 'obj=', SERVICE_ACCOUNT, 'password=', ''],
+      }
+    : {
+        label: 'service account → LocalSystem (rollback)',
+        file: sc,
+        args: ['config', SERVICE_KEY, 'obj=', 'LocalSystem'],
+      };
+}
+
+/** Where each configured folder stands before the switch. */
+export interface FolderReadiness {
+  /** Already reachable for the service account (it holds an ACE). */
+  granted: string[];
+  /** Grantable by this administrator (vetted, admin-owned chain). */
+  grantable: string[];
+  /** Owned by a standard user: that user must grant it from the app. */
+  needsUserGrant: string[];
+  /** UNC paths: reached as the computer account after the switch. */
+  network: string[];
+  /**
+   * Do not exist (yet). A destination the service must CREATE needs write
+   * access to its parent — often a user's folder — so it blocks the switch
+   * too rather than failing at the next run.
+   */
+  missing: string[];
+}
+
+export function classifyFolders(
+  folders: readonly string[],
+  deps: GrantVetDeps,
+  sid: string = serviceSid(),
+): FolderReadiness {
+  const out: FolderReadiness = {
+    granted: [],
+    grantable: [],
+    needsUserGrant: [],
+    network: [],
+    missing: [],
+  };
+  for (const folder of uniqueFolders(folders.filter(isAbsoluteWindowsPath))) {
+    const security = deps.securityOf(folder);
+    if (
+      security?.aces.some(
+        (ace) => ace.sid === sid && ace.type === 'Allow' && ace.inheritOnly !== true,
+      )
+    ) {
+      out.granted.push(folder);
+      continue;
+    }
+    const refusal = vetFolderForGrant(folder, deps);
+    if (refusal === null) out.grantable.push(folder);
+    else if (refusal === 'missing') out.missing.push(folder);
+    else out.needsUserGrant.push(folder);
+  }
+  for (const folder of folders) {
+    if (/^(\\\\|\/\/)/.test(folder)) out.network.push(folder);
+  }
+  return out;
+}
+
 /** Case-insensitive de-duplication (Windows paths), first spelling kept. */
 function uniqueFolders(folders: readonly string[]): string[] {
   const seen = new Set<string>();
@@ -123,7 +193,11 @@ export function collectConfiguredFolders(sources: {
   const found: string[] = [];
   const visit = (value: unknown, key?: string): void => {
     if (typeof value === 'string') {
-      if (key !== undefined && PATH_KEYS.has(key) && isAbsoluteWindowsPath(value))
+      if (
+        key !== undefined &&
+        PATH_KEYS.has(key) &&
+        (isAbsoluteWindowsPath(value) || isUncPath(value))
+      )
         found.push(value);
       return;
     }
@@ -153,6 +227,11 @@ export function collectConfiguredFolders(sources: {
     }
   }
   return found;
+}
+
+/** `\\server\share…` (either slash). */
+export function isUncPath(p: string): boolean {
+  return /^(\\\\|\/\/)[^\\/]/.test(p);
 }
 
 /** `C:\…` only — no UNC (the machine account reaches shares), no relative. */

@@ -4,7 +4,9 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+  classifyFolders,
   collectConfiguredFolders,
+  planAccountSwitch,
   planReconfigure,
   vetFolderForGrant,
   winswLogDir,
@@ -27,15 +29,27 @@ describe('planReconfigure', () => {
     dataDirHasChildren: true,
   });
 
-  it('switches the SCM to the virtual account first', () => {
-    expect(plan[0]).toMatchObject({
+  // The switch is planned SEPARATELY and runs last, so a refusal (folders
+  // not ready) leaves the service exactly as it was.
+  it('never switches the account as part of preparing', () => {
+    expect(plan.some((c) => c.args.includes('obj='))).toBe(false);
+  });
+
+  it('switches to the virtual account, and back to LocalSystem as the rollback', () => {
+    expect(planAccountSwitch(TOOLS.sc, true)).toMatchObject({
       file: TOOLS.sc,
       args: ['config', 'syncvault.exe', 'obj=', 'NT SERVICE\\syncvault.exe', 'password=', ''],
     });
+    expect(planAccountSwitch(TOOLS.sc, false).args).toEqual([
+      'config',
+      'syncvault.exe',
+      'obj=',
+      'LocalSystem',
+    ]);
   });
 
   it('locks the data dir to SYSTEM, Administrators and the service SID — no Users', () => {
-    const lock = plan[1]!;
+    const lock = plan[0]!;
     expect(lock.file).toBe(TOOLS.powershell);
     const script = lock.args.at(-1) ?? '';
     expect(script).toContain(`foreach ($sid in 'S-1-5-18', 'S-1-5-32-544', '${sid}')`);
@@ -93,6 +107,7 @@ describe('collectConfiguredFolders', () => {
       'D:\\Backup',
       'C:\\Data',
       'E:\\Sicherung',
+      '\\\\nas\\share',
       'C:\\Users\\m\\Pictures',
     ]);
   });
@@ -231,5 +246,46 @@ describe('winsw log location', () => {
     expect(withWinswLogpath('<service>\n  <id>x</id>\n</service>\n', dir)).toContain(
       `<logpath>${dir}</logpath>\n</service>`,
     );
+  });
+});
+
+// Owner decision 2026-10-03: switch only once nothing would break.
+describe('classifyFolders', () => {
+  const sid = serviceSid();
+  const dir = { isSymbolicLink: () => false, isDirectory: () => true };
+  const base = {
+    policyAllows: () => true,
+    lstat: () => dir,
+    realpath: (p: string) => p,
+  };
+
+  it('separates granted, admin-grantable, user-owned and network folders', () => {
+    const result = classifyFolders(
+      ['C:\\Granted', 'D:\\AdminData', 'C:\\Users\\m\\Docs', '\\\\nas\\share'],
+      {
+        ...base,
+        securityOf: (p: string) => {
+          if (p === 'C:\\Granted') {
+            return {
+              owner: 'S-1-5-32-544',
+              protected: false,
+              aces: [{ sid, type: 'Allow', rights: 0x301bf }],
+            };
+          }
+          const owner = p.toLowerCase().startsWith('c:\\users')
+            ? 'S-1-5-21-1-2-3-1001'
+            : 'S-1-5-32-544';
+          return { owner, protected: false, aces: [] };
+        },
+      },
+      sid,
+    );
+    expect(result).toEqual({
+      granted: ['C:\\Granted'],
+      grantable: ['D:\\AdminData'],
+      needsUserGrant: ['C:\\Users\\m\\Docs'],
+      network: ['\\\\nas\\share'],
+      missing: [],
+    });
   });
 });

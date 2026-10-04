@@ -29,6 +29,7 @@ import {
 } from '../pairing.js';
 import {
   aclReportScript,
+  createProtectedDirectoryScript,
   grantServiceAccessArgs,
   parseAclReport,
   protectedDirectoryAclScript,
@@ -38,7 +39,9 @@ import {
   type AclReport,
 } from '../windows-acl.js';
 import {
+  classifyFolders,
   collectConfiguredFolders,
+  planAccountSwitch,
   planReconfigure,
   winswLogDir,
   withWinswLogpath,
@@ -1077,7 +1080,9 @@ async function installWindowsService(): Promise<void> {
   console.log(chalk.green('Service installed.'));
   // SEC-6: never start it as LocalSystem — switch to the virtual account and
   // prepare what that account cannot prepare itself, first.
-  await reconfigureService();
+  if ((await reconfigureService({ fromInstall: true })) === 'not-ready') {
+    console.error(chalk.yellow('  Starting the service as LocalSystem for now.'));
+  }
   // Started only once the SCM has confirmed the registration — starting a
   // service that does not exist is another way to print success over nothing.
   svc.start();
@@ -1098,6 +1103,23 @@ async function installWindowsService(): Promise<void> {
       ),
     );
     return;
+  }
+  // M18: a domain policy may refuse the virtual account the "Log on as a
+  // service" right (error 1069). A backup service that does not run is
+  // worse than one running as LocalSystem: fall back, say so, and retry.
+  console.error(
+    chalk.yellow(
+      `The service did not start as ${SERVICE_ACCOUNT} — falling back to LocalSystem. ` +
+        'Check the "Log on as a service" policy, then run "syncvault service reconfigure".',
+    ),
+  );
+  try {
+    await runPlanned(planAccountSwitch(system32Binary('sc.exe'), false));
+    await restartService(scmName);
+    console.log(chalk.green('Service is running (as LocalSystem).'));
+    return;
+  } catch {
+    // Falls through to the error below.
   }
   console.error(chalk.red('The service was installed but did not start.'));
   console.error(
@@ -1201,7 +1223,14 @@ async function uninstallWindowsService(): Promise<void> {
 async function runPlanned(cmd: PlannedCommand): Promise<void> {
   const { execFileSync } = await import('node:child_process');
   try {
-    execFileSync(cmd.file, cmd.args, { stdio: 'ignore', windowsHide: true, timeout: 10 * 60_000 });
+    execFileSync(cmd.file, cmd.args, {
+      stdio: 'ignore',
+      windowsHide: true,
+      timeout: 10 * 60_000,
+      // Values such as the data dir travel as environment variables, never
+      // spliced into a privileged script.
+      ...(cmd.env === undefined ? {} : { env: { ...process.env, ...cmd.env } }),
+    });
     console.log(chalk.gray(`  ✓ ${cmd.label}`));
   } catch (err) {
     throw new Error(`${cmd.label}: ${err instanceof Error ? err.message : String(err)}`, {
@@ -1334,14 +1363,31 @@ async function readConfiguredFolders(): Promise<string[]> {
  * (SEC-6). Elevated. Also run by `service install` and by the installer on
  * every update, so existing installs migrate without anyone typing it.
  */
-async function reconfigureService(): Promise<void> {
+async function reconfigureService(
+  opts: { force?: boolean; fromInstall?: boolean } = {},
+): Promise<'switched' | 'not-ready'> {
   if (process.platform !== 'win32') {
     console.error(chalk.red('Only the Windows Service has a service account.'));
     process.exit(EXIT_ERROR);
   }
-  const { mkdirSync, lstatSync, readdirSync, realpathSync } = await import('node:fs');
+  const { lstatSync, readdirSync, realpathSync, existsSync } = await import('node:fs');
   const dataDir = resolveDataDir();
-  mkdirSync(dataDir, { recursive: true });
+  // H3: a missing data dir is CREATED with its protected ACL in one call —
+  // mkdirSync would leave it, for the seconds until the Set-Acl, open to
+  // ProgramData's "Users may create" and to a planted syncvault.db.
+  if (!existsSync(dataDir)) {
+    await runPlanned({
+      label: `create ${dataDir} (protected)`,
+      file: windowsPowerShell(),
+      args: [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        createProtectedDirectoryScript([serviceSid()]),
+      ],
+      env: { SV_DIR: dataDir },
+    });
+  }
   // The Set-Acl below runs as an administrator. A directory that is a link,
   // passes through one, or was created (and can therefore be swapped) by a
   // standard user would let that user aim it at any directory on the volume.
@@ -1355,54 +1401,32 @@ async function reconfigureService(): Promise<void> {
     );
     process.exit(EXIT_ERROR);
   }
-  // ALWAYS, not only when it existed before: a directory a standard user
-  // creates between our existsSync and mkdirSync is theirs to swap.
-  {
-    const owner = readOwnerSid(dataDir);
-    if (owner !== 'S-1-5-18' && owner !== 'S-1-5-32-544') {
-      console.error(
-        chalk.red(
-          `Refusing: ${dataDir} is owned by ${owner ?? 'an unreadable owner'}, not by SYSTEM or ` +
-            'Administrators. Delete it if it is not yours, or take ownership first ' +
-            `(icacls "${dataDir}" /setowner *S-1-5-32-544 /T).`,
-        ),
-      );
-      process.exit(EXIT_ERROR);
-    }
+  const owner = readOwnerSid(dataDir);
+  if (owner !== 'S-1-5-18' && owner !== 'S-1-5-32-544') {
+    console.error(
+      chalk.red(
+        `Refusing: ${dataDir} is owned by ${owner ?? 'an unreadable owner'}, not by SYSTEM or ` +
+          'Administrators. Delete it if it is not yours, or take ownership first ' +
+          `(icacls "${dataDir}" /setowner *S-1-5-32-544 /T).`,
+      ),
+    );
+    process.exit(EXIT_ERROR);
   }
-  const daemonRoot = resolveServiceDaemonRoot(resolveServiceMainPath());
-  const daemonDir = daemonRoot === null ? null : path.join(daemonRoot, 'daemon');
-  const logDir = winswLogDir(dataDir);
+
+  // Phase 1 — repair and lock the data dir FIRST (M10): a 0.10.0 install's
+  // database can carry an empty DACL that even an administrator cannot open,
+  // so it is only read after this.
   const vet = await grantVetDeps();
-  const folders: string[] = [];
-  for (const folder of await readConfiguredFolders()) {
-    const refusal = vetFolderForGrant(folder, vet);
-    if (refusal === null) folders.push(folder);
-    else if (refusal !== 'missing') {
-      console.error(chalk.yellow(`  ! not granting ${folder}: ${GRANT_REFUSAL_TEXT[refusal]}`));
-    }
-  }
-  const plan = planReconfigure({
+  const lockPlan = planReconfigure({
     dataDir,
-    folders,
+    folders: [],
     dataDirHasChildren: readdirSync(dataDir).length > 0,
     sc: system32Binary('sc.exe'),
     icacls: system32Binary('icacls.exe'),
     powershell: windowsPowerShell(),
   });
-  console.log(chalk.yellow(`Configuring the SyncVault service to run as ${SERVICE_ACCOUNT}...`));
-  // The account switch and the data dir are fatal; a folder grant is not —
-  // that job reports "access denied" loudly and can be granted later.
-  const [account, lock, ...rest] = plan;
   try {
-    for (const cmd of [account, lock].filter((c): c is PlannedCommand => c !== undefined)) {
-      await runPlanned(cmd);
-    }
-    // The log folder itself is NOT created here: the data dir is writable by
-    // the service account, so an administrator's mkdir could be steered
-    // through a junction it planted. winsw creates its log folder itself,
-    // with the account's own rights.
-    if (daemonDir !== null) pointWinswLogsAt(daemonDir, logDir);
+    for (const cmd of lockPlan) await runPlanned(cmd);
   } catch (err) {
     console.error(
       chalk.red(`Reconfigure failed: ${err instanceof Error ? err.message : String(err)}`),
@@ -1410,22 +1434,113 @@ async function reconfigureService(): Promise<void> {
     console.error(chalk.gray('  Tip: run this command from an Administrator PowerShell.'));
     process.exit(EXIT_ERROR);
   }
-  let failures = 0;
-  for (const cmd of rest) {
-    try {
-      await runPlanned(cmd);
-    } catch (err) {
-      failures++;
-      console.error(chalk.red(`  ✗ ${err instanceof Error ? err.message : String(err)}`));
-    }
-  }
-  if (failures > 0) {
+
+  // Phase 2 — which job folders would the account still be unable to reach?
+  let configured: string[];
+  try {
+    configured = await readConfiguredFolders();
+  } catch (err) {
     console.error(
-      chalk.red(`${failures} step(s) failed — the affected jobs will report "access denied".`),
+      chalk.red(
+        `Could not read the job configuration: ${err instanceof Error ? err.message : String(err)}`,
+      ),
     );
     process.exit(EXIT_ERROR);
   }
-  console.log(chalk.green('Service account configured.'));
+  const readiness = classifyFolders(configured, vet);
+  for (const folder of readiness.grantable) {
+    try {
+      await runPlanned({
+        label: `access to ${folder}`,
+        file: system32Binary('icacls.exe'),
+        args: grantServiceAccessArgs(folder),
+      });
+    } catch (err) {
+      readiness.needsUserGrant.push(folder);
+      console.error(chalk.red(`  ✗ ${err instanceof Error ? err.message : String(err)}`));
+    }
+  }
+  // Owner decision 2026-10-03: switch only when nothing would break. Jobs on
+  // folders the account cannot reach, or on network shares (reached as the
+  // computer account afterwards), would fail from the next run on.
+  const blocked =
+    readiness.needsUserGrant.length > 0 ||
+    readiness.network.length > 0 ||
+    readiness.missing.length > 0;
+  if (blocked) {
+    for (const folder of readiness.needsUserGrant) {
+      console.error(chalk.yellow(`  ! needs a grant by its owner (SyncVault app): ${folder}`));
+    }
+    for (const folder of readiness.network) {
+      console.error(chalk.yellow(`  ! network share, reached as the computer account: ${folder}`));
+    }
+    for (const folder of readiness.missing) {
+      console.error(
+        chalk.yellow(`  ! does not exist — create it (or fix the job) before switching: ${folder}`),
+      );
+    }
+    if (opts.force !== true) {
+      console.error(
+        chalk.red(
+          'Not switching the service account yet: the folders above would stop working. Grant ' +
+            'them from the SyncVault app ("Dienst härten"), or re-run with --force.',
+        ),
+      );
+      // From `service install` the service still has to be installed and
+      // started — as LocalSystem, until the folders are ready.
+      if (opts.fromInstall === true) return 'not-ready';
+      process.exit(EXIT_NOT_READY);
+    }
+  }
+
+  // Phase 3 — switch, point winsw's logs into the data dir, restart; any
+  // failure rolls back to LocalSystem so backups keep running (M11, M18).
+  const scmName = WINDOWS_SERVICE_KEY;
+  const wasRunning = (await readScmState(scmName)) === 'running';
+  const daemonRoot = resolveServiceDaemonRoot(resolveServiceMainPath());
+  const daemonDir = daemonRoot === null ? null : path.join(daemonRoot, 'daemon');
+  const sc = system32Binary('sc.exe');
+  try {
+    await runPlanned(planAccountSwitch(sc, true));
+    if (daemonDir !== null) pointWinswLogsAt(daemonDir, winswLogDir(dataDir));
+    if (wasRunning) await restartService(scmName);
+  } catch (err) {
+    console.error(
+      chalk.red(
+        `Switch failed, going back to LocalSystem: ${err instanceof Error ? err.message : String(err)}`,
+      ),
+    );
+    await runPlanned(planAccountSwitch(sc, false)).catch(() => undefined);
+    if (wasRunning) await restartService(scmName).catch(() => undefined);
+    process.exit(EXIT_ERROR);
+  }
+  console.log(chalk.green(`Service account configured: ${SERVICE_ACCOUNT}.`));
+  console.log(
+    chalk.gray(
+      '  AI provider keys stored for the old account are not visible to the new one — re-enter ' +
+        'them in the SyncVault settings if you use the AI assistant.',
+    ),
+  );
+  return 'switched';
+}
+
+/** Restart the service and wait until the SCM says it is running. */
+async function restartService(scmName: string): Promise<void> {
+  try {
+    execFileSync(system32Binary('net.exe'), ['stop', scmName], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+  } catch {
+    // Not running is fine.
+  }
+  execFileSync(system32Binary('net.exe'), ['start', scmName], {
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  if ((await waitForServiceRunning(() => readScmState(scmName))) !== 'running') {
+    throw new Error('the service did not start under the new account');
+  }
 }
 
 /**
@@ -1462,7 +1577,12 @@ async function grantServiceFolders(folders: readonly string[]): Promise<void> {
 interface PairOptions {
   userSid?: string;
   name?: string;
+  /** reconfigure: switch even if job folders would stop working. */
+  force?: boolean;
 }
+
+/** `service reconfigure` refused to switch because job folders are not ready. */
+const EXIT_NOT_READY = 3;
 
 /**
  * `syncvault service pair --user-sid <SID>` — run elevated, with an
@@ -1574,7 +1694,7 @@ async function manageService(
       break;
     }
     case 'reconfigure': {
-      await reconfigureService();
+      await reconfigureService(opts.force === true ? { force: true } : {});
       break;
     }
     case 'grant': {
@@ -1946,6 +2066,7 @@ export function createProgram(): Command {
     .argument('[args...]', 'unpair: client id; grant: folders')
     .option('--user-sid <sid>', 'pair: the SID of the user whose desktop app may connect')
     .option('--name <name>', 'pair: a label for the paired client')
+    .option('--force', 'reconfigure: switch even if job folders would stop working')
     .action(async (action: string, args: string[], opts: PairOptions) => {
       await manageService(action, args[0], opts, args);
     });

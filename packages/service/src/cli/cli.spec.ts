@@ -440,8 +440,19 @@ describe('CLI', () => {
        * state `readScmState` asks for.
        */
       function fakeWindowsTools(scmState: string) {
-        return (file: string, args?: readonly string[]): string | undefined => {
+        return (
+          file: string,
+          args?: readonly string[],
+          opts?: { env?: Record<string, string | undefined> },
+        ): string | undefined => {
           if (!String(file).toLowerCase().endsWith('powershell.exe')) return undefined;
+          // `reconfigure` creates a missing data dir through PowerShell
+          // ([IO.Directory]::CreateDirectory with its ACL).
+          const dir = opts?.env?.['SV_DIR'];
+          if (dir !== undefined && (args ?? []).some((a) => a.includes('CreateDirectory'))) {
+            mkdirSync(dir, { recursive: true });
+            return '';
+          }
           return (args ?? []).some((a) => a.includes('Get-Acl'))
             ? 'OWNER S-1-5-32-544\r\nPROTECTED True\r\n'
             : `${scmState}\r\n`;
@@ -483,6 +494,35 @@ describe('CLI', () => {
         delete process.env['SYNCVAULT_RESOURCES_DIR'];
         delete process.env['SYNCVAULT_DATA_DIR'];
         rmSync(tmp, { recursive: true, force: true });
+      });
+
+      // Owner decision 2026-10-03: the switch happens only when nothing would
+      // break — a job on a folder the account cannot reach keeps the service
+      // on LocalSystem (exit 3) instead of failing every night from then on.
+      it('reconfigure refuses to switch while a job folder is not ready', async () => {
+        const { default: Database } = await import('better-sqlite3');
+        const dataDir = join(tmp, 'data');
+        mkdirSync(dataDir, { recursive: true });
+        const db = new Database(join(dataDir, 'syncvault.db'));
+        db.exec(
+          'CREATE TABLE jobs (source TEXT, destination TEXT); ' +
+            'CREATE TABLE workflows (steps_json TEXT); ' +
+            'CREATE TABLE settings (key TEXT, value TEXT);',
+        );
+        db.prepare('INSERT INTO jobs VALUES (?, ?)').run(
+          JSON.stringify({ type: 'local', path: 'C:\\Users\\m\\Docs' }),
+          JSON.stringify({ type: 'local', path: 'E:\\Backup' }),
+        );
+        db.close();
+        mockExecFileSync.mockClear();
+
+        await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit called');
+
+        expect(mockExit).toHaveBeenCalledWith(3);
+        const switched = mockExecFileSync.mock.calls.some(
+          ([, args]) => Array.isArray(args) && args.includes('obj='),
+        );
+        expect(switched).toBe(false);
       });
 
       // SEC-6: never one start as LocalSystem.
