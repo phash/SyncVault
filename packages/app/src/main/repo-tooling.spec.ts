@@ -700,17 +700,25 @@ describe('build/installer.nsh service-mode update', () => {
       return Buffer.from(m?.[1] ?? '', 'base64').toString('utf16le');
     };
 
-    it('creates the folder through the encoded PowerShell, the base path in an env var', () => {
-      expect(create()).toMatch(/SetEnvironmentVariable\(t "SV_BACKUP_BASE"/);
-      expect(create()).toMatch(/nsExec::ExecToStack[^\n]*-EncodedCommand \$\{SV_LOCKED_DIR_PS\}/);
+    // Found in the Windows 11 VM: the folder was created but stayed EMPTY.
+    // nsExec::ExecToStack merges stderr into the output, and Windows
+    // PowerShell writes `#< CLIXML` progress records there — the returned
+    // path never matched. The installer now picks the (random) name itself
+    // and judges the script by its exit code alone.
+    it('names the folder itself (GUID) and judges the script by exit code, not output', () => {
+      expect(create()).toMatch(/CoCreateGuid/);
+      expect(create()).toMatch(/SetEnvironmentVariable\(t "SV_BACKUP_DIR"/);
+      expect(create()).toMatch(/nsExec::Exec `[^\n]*-EncodedCommand \$\{SV_LOCKED_DIR_PS\}/);
+      expect(create()).not.toMatch(/ExecToStack/);
       expect(create()).not.toMatch(/CreateDirectory "\$\{OUT\}"/);
       expect(create()).not.toMatch(/icacls/);
     });
 
-    it('creates atomically with a protected ACL under a random name', () => {
+    it('creates atomically with a protected ACL, silently', () => {
       const ps = encoded();
-      expect(ps).toContain('$env:SV_BACKUP_BASE');
-      expect(ps).toMatch(/NewGuid/);
+      expect(ps).toContain('$env:SV_BACKUP_DIR');
+      expect(ps).toContain("$ProgressPreference = 'SilentlyContinue'");
+      expect(ps).not.toMatch(/Console\]::Out|Write-Output/);
       expect(ps).toMatch(/SetAccessRuleProtection\(\$true, \$false\)/);
       expect(ps).toMatch(/\[System\.IO\.Directory\]::CreateDirectory\(\$dir, \$acl\)/);
       // An existing folder is never reused.
