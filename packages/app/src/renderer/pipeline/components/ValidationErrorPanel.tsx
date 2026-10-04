@@ -34,7 +34,7 @@ export function ValidationErrorPanel({
       </span>
       <ul
         className="sv-validation-error-panel__list"
-        aria-label={t('pipeline.validation.panelLabel', 'Pipeline errors')}
+        aria-label={t('pipeline.validation.panelLabel')}
       >
         {errors.map((err, idx) => (
           <li key={`${err.type}-${err.nodeId ?? idx}`} className="sv-validation-error-panel__item">
@@ -43,7 +43,7 @@ export function ValidationErrorPanel({
                 type="button"
                 className="sv-validation-error-panel__link"
                 onClick={() => onNodeFocus(err.nodeId!)}
-                aria-label={`${t(err.messageKey)} — ${t('pipeline.validation.focusNode', 'Focus node')}`}
+                aria-label={`${t(err.messageKey)} — ${t('pipeline.validation.focusNode')}`}
               >
                 {t(err.messageKey)}
               </button>

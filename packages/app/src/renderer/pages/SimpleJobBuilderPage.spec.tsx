@@ -158,18 +158,68 @@ function backupWorkflowFixture(id: string): Record<string, unknown> {
 }
 
 /** A workflow shape `workflowToSimpleForm` cannot represent: source(s) → copy → destination,
- * no `backup`/`pack` step — the same shape a multi-source "copy" job compiles to. */
+ * no `backup`/`pack` step. Hand-written: the builder itself no longer produces this
+ * shape (CORE-7 — multi-source is a Sicherung-only feature). */
 function unrepresentableWorkflowFixture(id: string): Record<string, unknown> {
-  const built = buildJobPayload({
-    ...defaultSimpleForm(),
+  return {
+    id,
     name: 'multi-copy',
-    sources: ['C:\\a', 'C:\\b'],
-    destination: 'D:\\out',
-    mode: 'copy',
-    when: 'manual',
-  });
-  if (built.kind !== 'workflow') throw new Error('expected a workflow payload');
-  return { id, createdAt: 0, updatedAt: 0, ...built.payload };
+    description: '',
+    enabled: true,
+    createdAt: 0,
+    updatedAt: 0,
+    triggers: [{ type: 'manual' }],
+    steps: [
+      {
+        id: 'source-1',
+        type: 'source',
+        config: { path: 'C:\\a' },
+        retryCount: 0,
+        retryDelayMs: 5000,
+      },
+      {
+        id: 'source-2',
+        type: 'source',
+        config: { path: 'C:\\b' },
+        retryCount: 0,
+        retryDelayMs: 5000,
+      },
+      { id: 'copy-1', type: 'copy', config: {}, retryCount: 3, retryDelayMs: 5000 },
+      {
+        id: 'dest-1',
+        type: 'destination',
+        config: { path: 'D:\\out' },
+        retryCount: 0,
+        retryDelayMs: 5000,
+      },
+    ],
+    edges: [
+      { id: 'e1', from: 'source-1', to: 'copy-1', condition: 'always' },
+      { id: 'e2', from: 'source-2', to: 'copy-1', condition: 'always' },
+      { id: 'e3', from: 'copy-1', to: 'dest-1', condition: 'always' },
+    ],
+  };
+}
+
+/** A plain single-source local Job as the service stores it. */
+function jobFixture(id: string): Record<string, unknown> {
+  return {
+    id,
+    name: 'Docs',
+    description: '',
+    type: 'backup',
+    source: { type: 'local', path: 'C:\\a' },
+    destination: { type: 'local', path: 'D:\\b' },
+    triggers: [{ type: 'manual' }],
+    filters: {},
+    options: {
+      conflictStrategy: 'newer-wins',
+      deleteOrphans: false,
+    },
+    enabled: true,
+    createdAt: 0,
+    updatedAt: 0,
+  };
 }
 
 /** A legacy pre-v0.9 zip-mode workflow (`pack` step) carrying a format the current three-member
@@ -350,6 +400,42 @@ describe('SimpleJobBuilderPage', () => {
       });
     });
     expect(screen.getByTestId('current-page')).toHaveTextContent('jobs');
+  });
+
+  // Review 2026-10-04 (ENG-1): the service refuses a job whose source lies
+  // inside its destination (a mirror deleted the source as an "orphan"). The
+  // user must learn WHY, not read "Speichern fehlgeschlagen".
+  it.each([
+    ['source-inside-dest', /Quellordner liegt innerhalb des Zielordners/],
+    ['dest-inside-source', /nicht innerhalb eines Quellordners/],
+    ['same', /nicht identisch/],
+  ])('explains a refused %s overlap instead of a generic save error', async (overlap, text) => {
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/api/jobs') && init?.method === 'POST') {
+        const body = JSON.stringify({ error: 'x', code: 'nested-sync-roots', overlap });
+        return Promise.resolve({
+          ok: false,
+          status: 400,
+          text: () => Promise.resolve(body),
+          json: () => Promise.resolve(JSON.parse(body)),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilder();
+
+    await gotoForm(user, 'custom');
+    await user.type(screen.getByTestId('simple-name'), 'Backup');
+    await user.type(screen.getByTestId('simple-source-0'), 'C:\\Daten\\Docs');
+    await user.type(screen.getByTestId('simple-destination'), 'C:\\Daten');
+    await user.click(screen.getByTestId('simple-when-manual'));
+    await user.click(screen.getByTestId('simple-save'));
+
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(screen.queryByText('Speichern fehlgeschlagen. Bitte erneut versuchen.')).toBeNull();
+    expect(screen.getByTestId('current-page')).not.toHaveTextContent(/^jobs$/);
   });
 
   it('navigates to jobs when cancel is clicked', async () => {
@@ -538,15 +624,20 @@ describe('Editing an existing Sicherung workflow', () => {
   });
 
   it('states the ZIP size limit next to the format picker, before it can be hit', async () => {
-    // The ZIP writer assembles the whole archive in memory and refuses a total
-    // above 1 GiB. Saying so only in the error message would make the choice a
-    // trap; the hint is permanent and wired to the select via aria-describedby.
+    // The ZIP writer streams, but the classic format caps files and archive at
+    // 4 GB and the entry count at 65,535. Saying so only in the error message
+    // would make the choice a trap; the hint is permanent and wired to the
+    // select via aria-describedby.
     const user = userEvent.setup();
     renderBuilder();
     await gotoForm(user, 'backup');
 
     const hint = screen.getByText(i18n.t('simpleJob.formatZipLimitHint'));
     expect(hint).toBeInTheDocument();
+    // Streamed now: no "in memory" / "1 GB" claim any more.
+    expect(hint.textContent).toMatch(/4 GB/);
+    expect(hint.textContent).toMatch(/65\.535/);
+    expect(hint.textContent).not.toMatch(/1,0 GB|Arbeitsspeicher/);
     expect(screen.getByTestId('simple-backup-format').getAttribute('aria-describedby')).toContain(
       hint.id,
     );
@@ -661,7 +752,8 @@ describe('Editing an existing Sicherung workflow', () => {
     // wf-b's GET is deliberately never resolved — freezing it here is what
     // makes the exposed window observable on demand instead of racing
     // real microtask timing.
-    let resolveB: ((value: unknown) => void) | null = null;
+    // Boxed so TS does not narrow the callback-assigned binding to `null`.
+    const pending: { resolveB: ((value: unknown) => void) | null } = { resolveB: null };
     const fetchMock = vi.fn((url: unknown, init?: RequestInit) => {
       const method = init?.method ?? 'GET';
       const urlStr = String(url);
@@ -675,7 +767,7 @@ describe('Editing an existing Sicherung workflow', () => {
       }
       if (method === 'GET' && urlStr.includes('/api/workflows/wf-b')) {
         return new Promise((resolve) => {
-          resolveB = resolve;
+          pending.resolveB = resolve;
         });
       }
       return Promise.resolve({
@@ -723,11 +815,143 @@ describe('Editing an existing Sicherung workflow', () => {
 
     // Not exercised further by this test, but resolve the frozen promise
     // so no pending handle is left dangling into the next test.
-    resolveB?.({
+    pending.resolveB?.({
       ok: false,
       status: 404,
       json: () => Promise.resolve({}),
       text: () => Promise.resolve(''),
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// APP-10 — create-new-then-delete-old must not duplicate on retry
+// ---------------------------------------------------------------------------
+
+describe('Changing a job into a Sicherung (cross-kind save)', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function crossKindFetch(deleteFailures: number): ReturnType<typeof vi.fn> {
+    let failuresLeft = deleteFailures;
+    return vi.fn((url: unknown, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      const u = String(url);
+      const reply = (ok: boolean, body: unknown) =>
+        Promise.resolve({
+          ok,
+          status: ok ? 200 : 500,
+          json: () => Promise.resolve(body),
+          text: () => Promise.resolve(JSON.stringify(body)),
+        });
+      if (method === 'GET' && u.includes('/api/jobs/j-1')) return reply(true, jobFixture('j-1'));
+      if (method === 'POST' && u.endsWith('/api/workflows')) return reply(true, { id: 'wf-new' });
+      if (method === 'DELETE' && u.includes('/api/jobs/j-1')) {
+        if (failuresLeft > 0) {
+          failuresLeft -= 1;
+          return reply(false, { error: 'boom' });
+        }
+        return reply(true, {});
+      }
+      if (u.includes('/allowed-roots/check')) return reply(true, { data: { status: 'allowed' } });
+      return reply(false, { error: `unhandled ${method} ${u}` });
+    });
+  }
+
+  async function switchToBackupAndSave(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+    await screen.findByTestId('simple-source-0');
+    await user.click(screen.getByTestId('simple-mode-backup'));
+    await user.type(screen.getByTestId('simple-name-template'), 'docs_%YYYY%MM%DD');
+    await user.click(screen.getByTestId('simple-save'));
+  }
+
+  const count = (fetchMock: ReturnType<typeof vi.fn>, method: string, part: string): number =>
+    fetchMock.mock.calls.filter(
+      (c) => (c[1]?.method ?? 'GET') === method && String(c[0]).includes(part),
+    ).length;
+
+  it('tells the user about the partial success when deleting the old job fails', async () => {
+    // The conversion deletes the job (and its Undo copies): confirmed.
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const fetchMock = crossKindFetch(1);
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilderWithParams({ jobId: 'j-1' });
+    await switchToBackupAndSave(user);
+
+    expect(await screen.findByTestId('simple-partial-save')).toHaveTextContent(
+      /alte Job konnte nicht entfernt werden/i,
+    );
+    expect(screen.getByTestId('current-page')).toHaveTextContent('job-editor');
+  });
+
+  it('a retry after a failed delete repeats ONLY the delete — no second workflow', async () => {
+    // The conversion deletes the job (and its Undo copies): confirmed.
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const fetchMock = crossKindFetch(1);
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilderWithParams({ jobId: 'j-1' });
+    await switchToBackupAndSave(user);
+    await screen.findByTestId('simple-partial-save');
+
+    await user.click(screen.getByTestId('simple-save'));
+
+    await waitFor(() => expect(screen.getByTestId('current-page')).toHaveTextContent('jobs'));
+    expect(count(fetchMock, 'POST', '/api/workflows')).toBe(1);
+    expect(count(fetchMock, 'DELETE', '/api/jobs/j-1')).toBe(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// CORE-7 — several folders only for a Sicherung
+// ---------------------------------------------------------------------------
+
+describe('Several source folders', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.stubGlobal('fetch', fetchRouter({}));
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('offers "add folder" only in Sicherung mode', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user);
+    expect(screen.queryByTestId('simple-add-source')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('simple-mode-backup'));
+    expect(screen.getByTestId('simple-add-source')).toBeInTheDocument();
+  });
+
+  it('explains — and blocks saving — when a Sicherung with two folders is switched to a sync mode', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user);
+    await user.click(screen.getByTestId('simple-mode-backup'));
+    await user.click(screen.getByTestId('simple-add-source'));
+    await user.type(screen.getByTestId('simple-source-0'), 'C:\\a');
+    await user.type(screen.getByTestId('simple-source-1'), 'C:\\b');
+    await user.click(screen.getByTestId('simple-mode-copy'));
+
+    expect(screen.getByTestId('simple-multi-source-hint')).toHaveTextContent(
+      /nur bei einer Sicherung/i,
+    );
+    await user.type(screen.getByTestId('simple-name'), 'x');
+    await user.type(screen.getByTestId('simple-destination'), 'D:\\out');
+    await user.click(screen.getByTestId('simple-save'));
+    // No POST at all: neither a job nor a broken workflow.
+    const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+    const posts = fetchMock.mock.calls.filter(
+      (c) =>
+        c[1]?.method === 'POST' &&
+        (String(c[0]).endsWith('/api/jobs') || String(c[0]).endsWith('/api/workflows')),
+    );
+    expect(posts).toHaveLength(0);
   });
 });

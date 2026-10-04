@@ -16,9 +16,6 @@ function makeJobInput(): Omit<Job, 'id' | 'createdAt' | 'updatedAt'> {
     filters: { include: ['*'], exclude: [] },
     options: {
       conflictStrategy: ConflictStrategy.NewerWins,
-      retryCount: 3,
-      retryDelayMs: 1000,
-      versionBackup: false,
       deleteOrphans: false,
     },
     enabled: true,
@@ -213,9 +210,6 @@ describe('JobRepository', () => {
     it('should correctly round-trip JobOptions objects', () => {
       const options: JobOptions = {
         conflictStrategy: ConflictStrategy.SourceWins,
-        retryCount: 5,
-        retryDelayMs: 2000,
-        versionBackup: true,
         deleteOrphans: true,
       };
       const input = { ...makeJobInput(), options };
@@ -223,6 +217,34 @@ describe('JobRepository', () => {
       const found = repo.findById(job.id)!;
 
       expect(found.options).toEqual(options);
+    });
+
+    // Rows written before the dead job-level retryCount / retryDelayMs /
+    // versionBackup options were removed still carry them in the JSON
+    // column. Reading such a row must keep working and must not hand the
+    // dead keys back out (e.g. through GET /api/jobs).
+    it('drops the removed legacy option keys when reading an old row', () => {
+      const job = repo.create(makeJobInput());
+      db.prepare('UPDATE jobs SET options = ? WHERE id = ?').run(
+        JSON.stringify({
+          conflictStrategy: ConflictStrategy.NewerWins,
+          retryCount: 3,
+          retryDelayMs: 5000,
+          versionBackup: true,
+          deleteOrphans: true,
+          verifyIntegrity: true,
+        }),
+        job.id,
+      );
+
+      const found = repo.findById(job.id)!;
+
+      expect(found.options).toEqual({
+        conflictStrategy: ConflictStrategy.NewerWins,
+        deleteOrphans: true,
+        verifyIntegrity: true,
+      });
+      expect(repo.findAll()[0]!.options).not.toHaveProperty('versionBackup');
     });
   });
 });

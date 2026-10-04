@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from 'vitest';
-import { WorkflowStepSchema } from './workflow-schemas.js';
+import { WorkflowStepSchema, findWorkflowCycle } from './workflow-schemas.js';
 
 describe('WorkflowStepSchema', () => {
   describe('delete-condition', () => {
@@ -609,5 +609,52 @@ describe('backup + retention steps', () => {
         retryDelayMs: 5000,
       }).success,
     ).toBe(false);
+  });
+});
+
+// CORE-10: a cycle used to be accepted at save time and then executed as a
+// green no-op — the steps on it were never started, and an all-cyclic
+// workflow reported success having done nothing at all.
+describe('findWorkflowCycle (CORE-10)', () => {
+  const steps = (ids: string[]) => ids.map((id) => ({ id }));
+  const edge = (from: string, to: string) => ({ from, to });
+
+  it('returns null for an acyclic graph, including diamonds', () => {
+    expect(
+      findWorkflowCycle(steps(['a', 'b', 'c', 'd']), [
+        edge('a', 'b'),
+        edge('a', 'c'),
+        edge('b', 'd'),
+        edge('c', 'd'),
+      ]),
+    ).toBeNull();
+  });
+
+  it('returns null for a graph without edges', () => {
+    expect(findWorkflowCycle(steps(['a']), [])).toBeNull();
+  });
+
+  it('names the steps of a two-step cycle', () => {
+    expect(findWorkflowCycle(steps(['a', 'b']), [edge('a', 'b'), edge('b', 'a')])?.sort()).toEqual([
+      'a',
+      'b',
+    ]);
+  });
+
+  it('finds a cycle hanging off an acyclic root', () => {
+    const cycle = findWorkflowCycle(steps(['s', 'c', 'w']), [
+      edge('s', 'c'),
+      edge('c', 'w'),
+      edge('w', 'c'),
+    ]);
+    expect(cycle?.sort()).toEqual(['c', 'w']);
+  });
+
+  it('treats a self-loop as a cycle', () => {
+    expect(findWorkflowCycle(steps(['a']), [edge('a', 'a')])).toEqual(['a']);
+  });
+
+  it('ignores edges that name unknown steps', () => {
+    expect(findWorkflowCycle(steps(['a']), [edge('a', 'ghost'), edge('ghost', 'a')])).toBeNull();
   });
 });

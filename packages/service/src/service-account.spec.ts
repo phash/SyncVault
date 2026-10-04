@@ -1,0 +1,527 @@
+// ---------------------------------------------------------------------------
+// SyncVault — virtual service account plan (SEC-6)
+// ---------------------------------------------------------------------------
+
+import { describe, it, expect } from 'vitest';
+import {
+  classifyFolders,
+  classifyServiceAccount,
+  collectConfiguredFolders,
+  ensureWinswLogDir,
+  planAccountSwitch,
+  planDemandStart,
+  planReconfigure,
+  pointWinswLogs,
+  vetFolderForGrant,
+  winswLogDir,
+  withWinswLogpath,
+} from './service-account.js';
+import { serviceSid, type AclReport } from './windows-acl.js';
+
+const TOOLS = {
+  sc: 'C:\\Windows\\System32\\sc.exe',
+  icacls: 'C:\\Windows\\System32\\icacls.exe',
+  powershell: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+};
+
+describe('planReconfigure', () => {
+  const sid = serviceSid();
+  const plan = planReconfigure({
+    ...TOOLS,
+    dataDir: 'C:\\ProgramData\\SyncVault',
+    folders: ['C:\\Users\\m\\Documents', 'D:\\Backups', 'c:\\users\\M\\documents'],
+    dataDirHasChildren: true,
+  });
+
+  // The switch is planned SEPARATELY and runs last, so a refusal (folders
+  // not ready) leaves the service exactly as it was.
+  it('never switches the account as part of preparing', () => {
+    expect(plan.some((c) => c.args.includes('obj='))).toBe(false);
+  });
+
+  it('switches to the virtual account, and back to LocalSystem as the rollback', () => {
+    expect(planAccountSwitch(TOOLS.sc, true)).toMatchObject({
+      file: TOOLS.sc,
+      args: ['config', 'syncvault.exe', 'obj=', 'NT SERVICE\\syncvault.exe', 'password=', ''],
+    });
+    expect(planAccountSwitch(TOOLS.sc, false).args).toEqual([
+      'config',
+      'syncvault.exe',
+      'obj=',
+      'LocalSystem',
+    ]);
+  });
+
+  it('locks the data dir to SYSTEM, Administrators and the service SID — no Users', () => {
+    const lock = plan[0]!;
+    expect(lock.file).toBe(TOOLS.powershell);
+    const script = lock.args.at(-1) ?? '';
+    expect(script).toContain(`foreach ($sid in 'S-1-5-18', 'S-1-5-32-544') {`);
+    // F9: the service SID gets Modify — never WRITE_DAC / WRITE_OWNER. Re-running
+    // reconfigure is also what repairs an install that still grants it FullControl.
+    expect(script).toMatch(new RegExp(`foreach \\(\\$sid in '${sid}'\\) \\{[^}]*'Modify'`));
+    expect(script).not.toContain('S-1-5-32-545');
+  });
+
+  it('re-owns and resets the existing tree without following links', () => {
+    const walks = plan.filter((c) => c.args.includes('/T'));
+    expect(walks).toHaveLength(2);
+    for (const w of walks) expect(w.args).toContain('/L');
+  });
+
+  // Security review: Modify on winsw's folder would let the account replace
+  // the wrapper an administrator executes on the next `service install`.
+  it('never grants the account anything under Program Files', () => {
+    expect(plan.some((c) => c.args.some((a) => a.includes('Program Files')))).toBe(false);
+  });
+
+  it('grants every configured folder once, case-insensitively', () => {
+    const grants = plan.filter((c) => c.args[1] === '/grant' && !c.args[0]?.includes('daemon'));
+    expect(grants.map((g) => g.args[0])).toEqual(['C:\\Users\\m\\Documents', 'D:\\Backups']);
+    for (const g of grants) expect(g.args[2]).toBe(`*${sid}:(OI)(CI)M`);
+  });
+
+  it('skips the tree walk for an empty data dir, whose glob matches nothing', () => {
+    const empty = planReconfigure({
+      ...TOOLS,
+      dataDir: 'C:\\ProgramData\\SyncVault',
+      folders: [],
+      dataDirHasChildren: false,
+    });
+    expect(empty.some((c) => c.args.includes('/T'))).toBe(false);
+  });
+});
+
+describe('collectConfiguredFolders', () => {
+  it('finds job, workflow and allowlist folders, and nothing else', () => {
+    const folders = collectConfiguredFolders({
+      jobs: [
+        JSON.stringify({ path: 'C:\\Users\\m\\Documents', type: 'local' }),
+        JSON.stringify({ path: 'D:\\Backup', host: 'ftp.example' }),
+      ],
+      workflows: [
+        JSON.stringify([
+          { type: 'source', config: { path: 'C:\\Data' } },
+          { type: 'backup', config: { destDir: 'E:\\Sicherung', name: 'C:\\not-a-path-key' } },
+          { type: 'copy', config: { destPath: '\\\\nas\\share' } },
+        ]),
+        'not json',
+      ],
+      allowedRoots: JSON.stringify(['C:\\Users\\m\\Pictures', 'relative\\x']),
+    });
+    expect(folders).toEqual([
+      'C:\\Users\\m\\Documents',
+      'D:\\Backup',
+      'C:\\Data',
+      'E:\\Sicherung',
+      '\\\\nas\\share',
+      'C:\\Users\\m\\Pictures',
+    ]);
+  });
+});
+
+// Security review of the virtual-account commit: every grant runs as an
+// administrator; a junction anywhere in the path would grant the account the
+// junction's TARGET.
+describe('vetFolderForGrant', () => {
+  const dir = { isSymbolicLink: () => false, isDirectory: () => true };
+  const ADMINS = 'S-1-5-32-544';
+  type Aces = Array<{ sid: string; type: string; rights?: number; inheritOnly?: boolean }>;
+  /** Every path owned by `ownerOf(p)`, carrying `acesOf(p)`. */
+  function withOwner(
+    ownerOf: (p: string) => string | null,
+    acesOf: (p: string) => Aces = () => [],
+  ) {
+    return {
+      policyAllows: () => true,
+      lstat: () => dir,
+      realpath: (p: string) => p,
+      securityOf: (p: string) => {
+        const owner = ownerOf(p);
+        return owner === null ? null : { owner, protected: false, aces: acesOf(p) };
+      },
+    };
+  }
+  const deps = withOwner(() => ADMINS);
+
+  it('accepts a real folder', () => {
+    expect(vetFolderForGrant('D:\\Backups', deps)).toBeNull();
+  });
+
+  it('refuses a folder that is a junction', () => {
+    expect(
+      vetFolderForGrant('D:\\Backups', {
+        ...deps,
+        lstat: () => ({ isSymbolicLink: () => true, isDirectory: () => false }),
+      }),
+    ).toBe('link');
+  });
+
+  it('refuses a folder reached through a junction higher up', () => {
+    expect(
+      vetFolderForGrant('C:\\Users\\m\\Jobs\\x', {
+        ...deps,
+        realpath: () => 'C:\\Windows\\System32\\x',
+      }),
+    ).toBe('link-in-path');
+  });
+
+  // A standard user who owns the folder or ANY ancestor can swap that
+  // ancestor for a junction between the vetting and icacls, so an elevated
+  // grant there could land anywhere. Such folders are granted by the user's
+  // own app, with the user's own rights — no privilege boundary crossed.
+  it('refuses an elevated grant when a standard user owns the folder or an ancestor', () => {
+    const userOwned = (p: string): string =>
+      p.toLowerCase().startsWith('c:\\users\\m') ? 'S-1-5-21-1-2-3-1001' : ADMINS;
+    expect(vetFolderForGrant('C:\\Users\\m\\Docs\\Fotos', withOwner(userOwned))).toBe('user-owned');
+    expect(vetFolderForGrant('D:\\Data\\Shared', withOwner(userOwned))).toBeNull();
+  });
+
+  it('accepts TrustedInstaller- and SYSTEM-owned ancestors, refuses an unreadable owner', () => {
+    const ti = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464';
+    expect(
+      vetFolderForGrant(
+        'D:\\Data',
+        withOwner((p) => (p === 'D:\\' ? ti : 'S-1-5-18')),
+      ),
+    ).toBeNull();
+    expect(
+      vetFolderForGrant(
+        'D:\\Data',
+        withOwner(() => null),
+      ),
+    ).toBe('user-owned');
+  });
+
+  // Security review: an Administrators-owned folder with an inherited
+  // `Authenticated Users: Modify` (common on a data drive) can still be
+  // renamed and replaced by any user.
+  it('refuses when a non-admin may delete, re-own or re-permission an ancestor', () => {
+    const MODIFY = 0x301bf;
+    const authUsersModify = (p: string): Aces =>
+      p === 'D:\\' ? [{ sid: 'S-1-5-11', type: 'Allow', rights: MODIFY }] : [];
+    expect(
+      vetFolderForGrant(
+        'D:\\Data',
+        withOwner(() => ADMINS, authUsersModify),
+      ),
+    ).toBe('user-owned');
+  });
+
+  it('ignores inherit-only and read-only ACEs, and the service account on the target itself', () => {
+    const READ = 0x1200a9;
+    const aces = (p: string): Aces => [
+      { sid: 'S-1-5-32-545', type: 'Allow', rights: READ },
+      { sid: 'S-1-5-11', type: 'Allow', rights: 0x301bf, inheritOnly: true },
+      ...(p === 'D:\\Data' ? [{ sid: serviceSid(), type: 'Allow', rights: 0x301bf }] : []),
+    ];
+    expect(
+      vetFolderForGrant(
+        'D:\\Data',
+        withOwner(() => ADMINS, aces),
+      ),
+    ).toBeNull();
+  });
+
+  it('refuses OS-protected folders, relative paths and files', () => {
+    expect(vetFolderForGrant('C:\\Windows', { ...deps, policyAllows: () => false })).toBe(
+      'protected',
+    );
+    expect(vetFolderForGrant('relative', deps)).toBe('not-absolute');
+    expect(
+      vetFolderForGrant('D:\\file.txt', {
+        ...deps,
+        lstat: () => ({ isSymbolicLink: () => false, isDirectory: () => false }),
+      }),
+    ).toBe('not-a-folder');
+    expect(vetFolderForGrant('D:\\gone', { ...deps, lstat: () => null })).toBe('missing');
+  });
+});
+
+describe('winsw log location', () => {
+  it('lives in the data dir, never in the wrapper folder', () => {
+    expect(winswLogDir('C:\\ProgramData\\SyncVault')).toBe(
+      'C:\\ProgramData\\SyncVault\\logs\\winsw',
+    );
+  });
+
+  it('rewrites an existing <logpath> and adds a missing one', () => {
+    const dir = 'C:\\ProgramData\\SyncVault\\logs\\winsw';
+    expect(withWinswLogpath('<service><id>x</id><logpath>C:\\old</logpath></service>', dir)).toBe(
+      `<service><id>x</id><logpath>${dir}</logpath></service>`,
+    );
+    expect(withWinswLogpath('<service>\n  <id>x</id>\n</service>\n', dir)).toContain(
+      `<logpath>${dir}</logpath>\n</service>`,
+    );
+  });
+});
+
+// Found in the Windows 11 VM: winsw does NOT create its <logpath>. With the
+// folder missing it refused to start ("DirectoryNotFoundException ...
+// syncvault.wrapper.log") — under the new account AND after the rollback to
+// LocalSystem, because the rollback left the rewritten XML in place.
+describe('pointWinswLogs', () => {
+  const daemonDir = 'C:\\Program Files\\SyncVault\\resources\\daemon';
+  const xmlPath = `${daemonDir}\\syncvault.xml`;
+  const logDir = 'C:\\ProgramData\\SyncVault\\logs\\winsw';
+  const original = '<service>\n  <id>syncvault.exe</id>\n</service>\n';
+
+  function fakeFs(over: Partial<Parameters<typeof pointWinswLogs>[0]['fs']> = {}) {
+    const files = new Map<string, string>([[xmlPath, original]]);
+    const dirs = new Set<string>([daemonDir]);
+    const fs = {
+      exists: (p: string) => files.has(p) || dirs.has(p),
+      isLink: () => false,
+      mkdir: (p: string) => {
+        dirs.add(p);
+      },
+      read: (p: string) => files.get(p) ?? '',
+      write: (p: string, content: string) => {
+        files.set(p, content);
+      },
+      securityOf: (): AclReport | null => ({ owner: 'S-1-5-32-544', protected: true, aces: [] }),
+      ...over,
+    };
+    return { fs, files, dirs };
+  }
+
+  it('creates the log folder before the XML points at it', () => {
+    const order: string[] = [];
+    const { fs, dirs, files } = fakeFs();
+    const mkdir = fs.mkdir;
+    const write = fs.write;
+    pointWinswLogs({
+      daemonDir,
+      logDir,
+      fs: {
+        ...fs,
+        mkdir: (p) => {
+          order.push(`mkdir ${p}`);
+          mkdir(p);
+        },
+        write: (p, c) => {
+          order.push(`write ${p}`);
+          write(p, c);
+        },
+      },
+    });
+    expect(dirs.has(logDir)).toBe(true);
+    expect(order).toEqual([
+      'mkdir C:\\ProgramData\\SyncVault\\logs',
+      `mkdir ${logDir}`,
+      `write ${xmlPath}`,
+    ]);
+    expect(files.get(xmlPath)).toContain(`<logpath>${logDir}</logpath>`);
+  });
+
+  it('restore() puts the original XML back', () => {
+    const { fs, files } = fakeFs();
+    const result = pointWinswLogs({ daemonDir, logDir, fs });
+    result?.restore();
+    expect(files.get(xmlPath)).toBe(original);
+  });
+
+  it('refuses a log folder that is a link or not owned by SYSTEM/Administrators', () => {
+    const linked = fakeFs({ isLink: (p) => p === logDir });
+    expect(() => pointWinswLogs({ daemonDir, logDir, fs: linked.fs })).toThrow(/link/);
+    expect(linked.files.get(xmlPath)).toBe(original);
+
+    const foreign = fakeFs({
+      securityOf: (p) => ({
+        owner: p === logDir ? 'S-1-5-21-1-2-3-1001' : 'S-1-5-18',
+        protected: true,
+        aces: [],
+      }),
+    });
+    expect(() => pointWinswLogs({ daemonDir, logDir, fs: foreign.fs })).toThrow(/owned/);
+    expect(foreign.files.get(xmlPath)).toBe(original);
+  });
+
+  // Security review: a recursive mkdir follows a junction planted at `logs`
+  // (the service account may write the data dir) and the leaf check never
+  // sees it. Each level is created on its own, and checked before descending.
+  it('refuses a junction at an intermediate level and creates nothing below it', () => {
+    const logsDir = 'C:\\ProgramData\\SyncVault\\logs';
+    const { fs, dirs, files } = fakeFs({ isLink: (p) => p === logsDir });
+    const created: string[] = [];
+    expect(() =>
+      pointWinswLogs({
+        daemonDir,
+        logDir,
+        fs: {
+          ...fs,
+          exists: (p) => p === logsDir || fs.exists(p),
+          mkdir: (p) => {
+            created.push(p);
+            dirs.add(p);
+          },
+        },
+      }),
+    ).toThrow(/link/);
+    expect(created).toEqual([]);
+    expect(files.get(xmlPath)).toBe(original);
+  });
+
+  it('creates each missing level separately, from the data dir down', () => {
+    const { fs } = fakeFs();
+    const created: string[] = [];
+    pointWinswLogs({
+      daemonDir,
+      logDir,
+      fs: {
+        ...fs,
+        mkdir: (p) => {
+          created.push(p);
+          fs.mkdir(p);
+        },
+      },
+    });
+    expect(created).toEqual(['C:\\ProgramData\\SyncVault\\logs', logDir]);
+  });
+
+  it('refuses a wrapper folder the service account may access', () => {
+    const { fs, files } = fakeFs({
+      securityOf: (p) => ({
+        owner: 'S-1-5-32-544',
+        protected: true,
+        aces: p === daemonDir ? [{ sid: serviceSid(), type: 'Allow', rights: 0x1f01ff }] : [],
+      }),
+    });
+    expect(() => pointWinswLogs({ daemonDir, logDir, fs })).toThrow(/cannot be trusted/);
+    expect(files.get(xmlPath)).toBe(original);
+  });
+
+  it('does nothing without a winsw XML', () => {
+    const { fs } = fakeFs({ exists: () => false });
+    expect(pointWinswLogs({ daemonDir, logDir, fs })).toBeNull();
+  });
+});
+
+// Owner decision 2026-10-03: switch only once nothing would break.
+describe('classifyFolders', () => {
+  const sid = serviceSid();
+  const dir = { isSymbolicLink: () => false, isDirectory: () => true };
+  const base = {
+    policyAllows: () => true,
+    lstat: () => dir,
+    realpath: (p: string) => p,
+  };
+
+  it('separates granted, admin-grantable, user-owned and network folders', () => {
+    const result = classifyFolders(
+      ['C:\\Granted', 'D:\\AdminData', 'C:\\Users\\m\\Docs', '\\\\nas\\share'],
+      {
+        ...base,
+        securityOf: (p: string) => {
+          if (p === 'C:\\Granted') {
+            return {
+              owner: 'S-1-5-32-544',
+              protected: false,
+              aces: [{ sid, type: 'Allow', rights: 0x1301bf, inheritance: 3 }],
+            };
+          }
+          const owner = p.toLowerCase().startsWith('c:\\users')
+            ? 'S-1-5-21-1-2-3-1001'
+            : 'S-1-5-32-544';
+          return { owner, protected: false, aces: [] };
+        },
+      },
+      sid,
+    );
+    expect(result).toEqual({
+      granted: ['C:\\Granted'],
+      grantable: ['D:\\AdminData'],
+      needsUserGrant: ['C:\\Users\\m\\Docs'],
+      network: ['\\\\nas\\share'],
+      missing: [],
+    });
+  });
+
+  // F10 (review 2026-10-04): a read-only ACE is not a grant.
+  it('does not count a read-only or non-inheritable ACE as granted', () => {
+    const securityOf = (p: string): AclReport => ({
+      owner: 'S-1-5-32-544',
+      protected: false,
+      aces:
+        p === 'D:\\ReadOnly'
+          ? [{ sid, type: 'Allow', rights: 0x1200a9, inheritance: 3 }]
+          : p === 'D:\\ThisFolderOnly'
+            ? [{ sid, type: 'Allow', rights: 0x1301bf, inheritance: 0 }]
+            : [],
+    });
+    const result = classifyFolders(
+      ['D:\\ReadOnly', 'D:\\ThisFolderOnly'],
+      { ...base, securityOf },
+      sid,
+    );
+    expect(result.granted).toEqual([]);
+    expect(result.grantable).toEqual(['D:\\ReadOnly', 'D:\\ThisFolderOnly']);
+  });
+});
+
+// F2 (review 2026-10-04): every registration names <data>\logs\winsw as
+// winsw's <logpath>, but only the account switch created it — a service
+// installed on the not-ready path (LocalSystem) could not start at all
+// (DirectoryNotFoundException, VM-proven). The folder is created on its own,
+// with the same one-level-at-a-time checks.
+describe('ensureWinswLogDir', () => {
+  const logDir = 'C:\\ProgramData\\SyncVault\\logs\\winsw';
+  const logsDir = 'C:\\ProgramData\\SyncVault\\logs';
+  function fakeFs(over: Partial<Parameters<typeof ensureWinswLogDir>[0]['fs']> = {}) {
+    const dirs = new Set<string>();
+    const created: string[] = [];
+    const fs = {
+      exists: (p: string) => dirs.has(p),
+      isLink: () => false,
+      mkdir: (p: string) => {
+        created.push(p);
+        dirs.add(p);
+      },
+      securityOf: (): AclReport | null => ({ owner: 'S-1-5-18', protected: true, aces: [] }),
+      ...over,
+    };
+    return { fs, created };
+  }
+
+  it('creates logs, then logs\\winsw, one level at a time', () => {
+    const { fs, created } = fakeFs();
+    ensureWinswLogDir({ logDir, fs });
+    expect(created).toEqual([logsDir, logDir]);
+  });
+
+  it('is a no-op for levels that already exist and are ours', () => {
+    const { fs, created } = fakeFs({ exists: () => true });
+    ensureWinswLogDir({ logDir, fs });
+    expect(created).toEqual([]);
+  });
+
+  it('refuses a junction or a foreign owner at any level', () => {
+    const linked = fakeFs({ isLink: (p) => p === logsDir, exists: (p) => p === logsDir });
+    expect(() => ensureWinswLogDir({ logDir, fs: linked.fs })).toThrow(/link/);
+    expect(linked.created).toEqual([]);
+    const foreign = fakeFs({
+      securityOf: () => ({ owner: 'S-1-5-21-1-2-3-1001', protected: true, aces: [] }),
+    });
+    expect(() => ensureWinswLogDir({ logDir, fs: foreign.fs })).toThrow(/owned/);
+  });
+});
+
+// F5/F6 (review 2026-10-04): the rollback always went to LocalSystem — also
+// for a service that ran as the virtual account before. It now goes back to
+// what the service ran as, read from Win32_Service.StartName.
+describe('classifyServiceAccount', () => {
+  it('maps Win32_Service.StartName to the account kind', () => {
+    expect(classifyServiceAccount('LocalSystem\r\n')).toBe('localsystem');
+    expect(classifyServiceAccount('NT AUTHORITY\\SYSTEM')).toBe('localsystem');
+    expect(classifyServiceAccount('NT SERVICE\\syncvault.exe')).toBe('virtual');
+    expect(classifyServiceAccount('nt service\\SYNCVAULT.EXE')).toBe('virtual');
+    expect(classifyServiceAccount('')).toBe('not-installed');
+    expect(classifyServiceAccount('.\\backupuser')).toBe('other');
+  });
+});
+
+describe('planDemandStart', () => {
+  it('sets the service to manual start, through the SCM key', () => {
+    expect(planDemandStart(TOOLS.sc).args).toEqual(['config', 'syncvault.exe', 'start=', 'demand']);
+  });
+});

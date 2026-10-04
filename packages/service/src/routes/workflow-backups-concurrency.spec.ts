@@ -20,7 +20,11 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 const probe = vi.hoisted(() => ({ inFlight: 0, peak: 0, calls: 0, delayMs: 5, hang: false }));
 
 vi.mock('node:fs', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:fs')>();
+  // Node's builtin namespace carries a `default` export at runtime that the
+  // `typeof import('node:fs')` type omits; the mock forwards it unchanged.
+  const actual = await importOriginal<
+    typeof import('node:fs') & { default: typeof import('node:fs') }
+  >();
   return {
     ...actual,
     default: actual.default,

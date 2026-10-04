@@ -2,12 +2,13 @@
 // SyncVault — Dashboard Page (Redesigned)
 // ---------------------------------------------------------------------------
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Job, Run, Workflow } from '@syncvault/core';
 import { RunStatus } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
-import { useWebSocket } from '../hooks/useWebSocket.js';
+import { useServiceEvents, useWebSocket } from '../hooks/useWebSocket.js';
+import type { ServiceEvent } from '../hooks/useWebSocket.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
@@ -73,6 +74,21 @@ function statusDotClass(status: RunStatus): string {
   }
 }
 
+/**
+ * Events after which the run list is stale. `job:error` was missing, so a
+ * failed run kept showing as running until the next unrelated refresh (APP-5);
+ * `run:summary` is how a Sicherung (workflow) run reports its end.
+ */
+const REFRESH_EVENTS: ReadonlySet<ServiceEvent['type']> = new Set([
+  'job:started',
+  'job:finished',
+  'job:error',
+  'job:skipped',
+  'job:paused',
+  'job:resumed',
+  'run:summary',
+]);
+
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
@@ -80,7 +96,7 @@ function statusDotClass(status: RunStatus): string {
 export function DashboardPage(): React.JSX.Element {
   const { t } = useTranslation();
   const api = useServiceApi();
-  const { isConnected, lastEvent, jobProgress } = useWebSocket();
+  const { isConnected, jobProgress } = useWebSocket();
   const { navigate } = useNavigation();
 
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -91,22 +107,37 @@ export function DashboardPage(): React.JSX.Element {
   const [logModalRunId, setLogModalRunId] = useState<string | null>(null);
   const [logModalJobName, setLogModalJobName] = useState('');
 
+  /** True once a load succeeded — later loads are silent background refreshes. */
+  const loadedRef = useRef(false);
+  /** Monotonic request id: only the newest response may land (overlapping refreshes). */
+  const loadSeqRef = useRef(0);
+
   const loadData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+    const seq = ++loadSeqRef.current;
+    // APP-14: only the FIRST load shows the full-page spinner. A refresh
+    // triggered by a WebSocket event used to replace the whole page with it,
+    // unmounting the live log and dropping keyboard focus several times per
+    // run.
+    if (!loadedRef.current) setLoading(true);
     try {
       const [fetchedJobs, fetchedRuns, fetchedWorkflows] = await Promise.all([
         api.fetchJobs(),
         api.fetchRuns({ limit: 200 }),
         api.fetchWorkflows(),
       ]);
+      if (seq !== loadSeqRef.current) return;
       setJobs(fetchedJobs);
       setRuns(fetchedRuns);
       setWorkflows(fetchedWorkflows);
+      setError(null);
+      loadedRef.current = true;
     } catch {
-      setError(t('common.serviceUnavailable'));
+      if (seq !== loadSeqRef.current) return;
+      // A failed background refresh keeps the last good data on screen; the
+      // connection banner already tells the user the service is unreachable.
+      if (!loadedRef.current) setError(t('common.serviceUnavailable'));
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [api, t]);
 
@@ -114,27 +145,21 @@ export function DashboardPage(): React.JSX.Element {
     void loadData();
   }, [loadData]);
 
-  useEffect(() => {
-    if (
-      // A1: refetch on job:started too, so the new run is in `runs` by the time
-      // job:progress renders the running-jobs card — otherwise the card resolves
-      // the job name to "Unbekannt" for the entire run.
-      lastEvent?.type === 'job:started' ||
-      lastEvent?.type === 'job:finished' ||
-      lastEvent?.type === 'job:skipped' ||
-      lastEvent?.type === 'job:paused' ||
-      lastEvent?.type === 'job:resumed'
-    ) {
-      void loadData();
-    }
-  }, [lastEvent, loadData]);
+  // A1: refetch on job:started too, so the new run is in `runs` by the time
+  // job:progress renders the running-jobs card. APP-12: subscribe, so two
+  // events in one batch both count.
+  useServiceEvents((event) => {
+    if (REFRESH_EVENTS.has(event.type)) void loadData();
+  });
 
-  // UI-02: O(1) job lookup map instead of an O(jobs) `.find` per activity row.
-  const jobMap = useMemo(() => {
-    const map = new Map<string, Job>();
-    for (const job of jobs) map.set(job.id, job);
+  // APP-15: id → name for jobs AND workflows. A Sicherung is a workflow, and
+  // resolving run names against the job list alone showed it as "Unbekannt".
+  const nameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const wf of workflows) map.set(wf.id, wf.name);
+    for (const job of jobs) map.set(job.id, job.name);
     return map;
-  }, [jobs]);
+  }, [jobs, workflows]);
 
   // UI-02: set of jobIds with a currently-running run (resolved once from the
   // jobProgress stream) instead of an O(runs) scan per job row in the JSX.
@@ -237,23 +262,21 @@ export function DashboardPage(): React.JSX.Element {
   const openLogForJob = useCallback(
     (jobId: string): void => {
       const lastRun = runs.find((r) => r.jobId === jobId);
-      const job = jobMap.get(jobId);
       if (lastRun) {
         setLogModalRunId(lastRun.id);
-        setLogModalJobName(job?.name ?? '');
+        setLogModalJobName(nameMap.get(jobId) ?? '');
       }
     },
-    [runs, jobMap],
+    [runs, nameMap],
   );
 
   const openLogForRun = useCallback(
     (runId: string): void => {
       const run = runs.find((r) => r.id === runId);
-      const job = run ? jobMap.get(run.jobId) : undefined;
       setLogModalRunId(runId);
-      setLogModalJobName(job?.name ?? '');
+      setLogModalJobName(run ? (nameMap.get(run.jobId) ?? '') : '');
     },
-    [runs, jobMap],
+    [runs, nameMap],
   );
 
   if (loading) {
@@ -332,8 +355,7 @@ export function DashboardPage(): React.JSX.Element {
           <ul className="sv-running-jobs" aria-label={t('dashboard.runningJobs')}>
             {Array.from(jobProgress.values()).map((progress) => {
               const run = runs.find((r) => r.id === progress.runId);
-              const job = run ? jobMap.get(run.jobId) : undefined;
-              const name = job?.name ?? t('common.unknown');
+              const name = (run && nameMap.get(run.jobId)) ?? t('common.unknown');
               // v0.3.0: use bytesTotal (planned total) for the denominator
               // instead of filesTotal so the percentage reflects data copied,
               // not file count — a single large file won't tank the bar.
@@ -384,7 +406,7 @@ export function DashboardPage(): React.JSX.Element {
                     </div>
                   )}
                   {/* Mini pipeline visualization */}
-                  {job && <MiniPipelineView jobId={job.id} progress={progress} />}
+                  {run && <MiniPipelineView jobId={run.jobId} progress={progress} />}
                 </li>
               );
             })}
@@ -561,7 +583,7 @@ export function DashboardPage(): React.JSX.Element {
           ) : (
             <ul className="sv-activity-feed" aria-label={t('dashboard.recentActivity')}>
               {runs.map((run) => {
-                const job = jobMap.get(run.jobId);
+                const runName = nameMap.get(run.jobId) ?? t('common.unknown');
                 const { labelKey, className } = statusLabel(run.status);
                 const text = t(labelKey);
                 return (
@@ -578,7 +600,7 @@ export function DashboardPage(): React.JSX.Element {
                         navigate('logs');
                       }
                     }}
-                    aria-label={`${job?.name ?? t('common.unknown')} — ${text}`}
+                    aria-label={`${runName} — ${text}`}
                   >
                     {/* eslint-enable jsx-a11y/no-noninteractive-element-to-interactive-role */}
                     <span className={`sv-activity-feed__status ${className}`} aria-hidden="true">
@@ -596,9 +618,7 @@ export function DashboardPage(): React.JSX.Element {
                       />
                       {text}
                     </span>
-                    <span className="sv-activity-feed__name">
-                      {job?.name ?? t('common.unknown')}
-                    </span>
+                    <span className="sv-activity-feed__name">{runName}</span>
                     <time
                       className="sv-activity-feed__time"
                       dateTime={new Date(run.startedAt).toISOString()}
@@ -786,7 +806,7 @@ export function DashboardPage(): React.JSX.Element {
       </div>
 
       {/* ── Log Console ──────────────────────────────────────── */}
-      <LogConsole lastEvent={lastEvent} jobs={jobs} />
+      <LogConsole names={nameMap} />
 
       {/* Onboarding CTA when no jobs or workflows exist */}
       {jobs.length === 0 && workflows.length === 0 && (

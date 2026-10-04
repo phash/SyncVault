@@ -217,6 +217,49 @@
   min-height: var(--sv-space-3);
 }
 
+/* APP-21: "update available" badge on the Update nav item. */
+.sv-sidebar__nav-badge {
+  margin-left: auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--sv-accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+}
+
+.sv-sidebar--collapsed .sv-sidebar__nav-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  margin-left: 0;
+}
+
+.sv-app-content__notice {
+  margin-bottom: var(--sv-space-4);
+}
+
+/* SVC-6: pairing with the Windows Service */
+.sv-pairing-notice {
+  padding: var(--sv-space-4);
+  border: 1px solid var(--sv-border-default);
+  border-radius: var(--sv-radius-md, 8px);
+  background: var(--sv-surface-card);
+}
+
+.sv-pairing-notice__title {
+  margin: 0 0 var(--sv-space-2);
+  font-size: 1rem;
+}
+
+.sv-pairing-notice__problem {
+  color: var(--sv-status-error);
+}
+
 /* Status indicator */
 .sv-sidebar__status {
   display: flex;
@@ -240,6 +283,16 @@
 }
 
 .sv-sidebar__status-dot--stopped {
+  /* APP-8: a "!" glyph inside, so the state is not colour-only. */
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  color: #1a1a1a;
   background: var(--sv-status-warning);
 }
 
@@ -3879,7 +3932,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 .sv-help-figure {
   margin: var(--sv-space-6) 0;
-  border: 1px solid var(--sv-border);
+  border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius-md);
   overflow: hidden;
 }
@@ -3932,7 +3985,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   width: 32px;
   height: 32px;
   border-radius: var(--sv-radius-sm);
-  border: 1px solid var(--sv-border);
+  border: 1px solid var(--sv-border-default);
   background: transparent;
   color: var(--sv-text-muted);
   cursor: pointer;
@@ -4102,7 +4155,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 .sv-live-log {
   overflow-y: auto;
-  border: 1px solid var(--sv-border);
+  border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius);
   background: var(--sv-bg-inset, #0d1117);
   font-family: var(--sv-font-mono, monospace);
@@ -4137,7 +4190,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   color: var(--sv-color-error, #ef4444);
 }
 .sv-live-log__entry--warn .sv-live-log__msg {
-  color: var(--sv-color-warning, #f59e0b);
+  color: var(--sv-status-warning);
 }
 
 /* Translated explanation under a coded failure. Its own block so it reads as
@@ -4155,7 +4208,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
    ========================================================================== */
 
 .sv-run-summary {
-  border: 1px solid var(--sv-border);
+  border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius);
   background: var(--sv-bg-inset, #0d1117);
   padding: var(--sv-space-3);
@@ -4190,6 +4243,10 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   font-weight: 600;
 }
 
+.sv-run-summary--warning {
+  color: var(--sv-status-warning);
+}
+
 .sv-run-summary--error {
   color: var(--sv-color-error, #ef4444);
   font-weight: 600;
@@ -4213,7 +4270,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   gap: var(--sv-space-1);
   padding: var(--sv-space-1) var(--sv-space-2);
   border-radius: var(--sv-radius);
-  border: 1px solid var(--sv-border);
+  border: 1px solid var(--sv-border-default);
   background: var(--sv-surface-card, #1e2430);
   font-size: 0.75rem;
   white-space: nowrap;
@@ -4279,7 +4336,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
    ========================================================================== */
 
 .sv-job-card {
-  border: 1px solid var(--sv-border);
+  border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius-md);
   background: var(--sv-surface-card, #1e2430);
   padding: var(--sv-space-3);
@@ -4294,28 +4351,49 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   display: flex;
   align-items: center;
   gap: var(--sv-space-2);
-  cursor: pointer;
 }
 
+/* APP-24: the expand toggle is a real button holding status + name. */
+.sv-job-card__toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--sv-space-2);
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--sv-radius-sm);
+}
+
+/* Status glyph (shape + colour, never colour alone). */
 .sv-job-card__status {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
   flex-shrink: 0;
+  width: 1em;
+  font-size: 0.8125rem;
+  line-height: 1;
+  text-align: center;
 }
 
 .sv-job-card__status--idle {
-  background: var(--sv-text-muted);
+  color: var(--sv-text-muted);
 }
 .sv-job-card__status--running {
-  background: var(--sv-color-accent, #7c3aed);
+  color: var(--sv-color-accent, #7c3aed);
   animation: sv-pulse 1.5s ease-in-out infinite;
 }
 .sv-job-card__status--success {
-  background: var(--sv-color-success, #22c55e);
+  color: var(--sv-color-success, #22c55e);
 }
 .sv-job-card__status--error {
-  background: var(--sv-color-error, #ef4444);
+  color: var(--sv-color-error, #ef4444);
+}
+.sv-job-card__status--paused {
+  color: var(--sv-status-warning);
 }
 
 .sv-job-card__name {
@@ -4784,7 +4862,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 .sv-wizard {
   background: var(--sv-surface-card, #1e2430);
-  border: 1px solid var(--sv-border);
+  border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius-lg, 12px);
   width: min(600px, 90vw);
   max-height: 80vh;
@@ -4833,7 +4911,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   align-items: center;
   gap: var(--sv-space-1);
   padding: var(--sv-space-3);
-  border: 1px solid var(--sv-border);
+  border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius-md);
   background: transparent;
   color: var(--sv-text-primary);
@@ -4903,7 +4981,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 .sv-modal {
   background: var(--sv-bg-primary);
-  border: 1px solid var(--sv-border);
+  border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius-lg);
   box-shadow: var(--sv-shadow-lg);
   width: min(720px, 90vw);
@@ -5048,7 +5126,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 .sv-confirm-dialog {
   background: var(--sv-bg-primary);
-  border: 1px solid var(--sv-border);
+  border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius-lg);
   box-shadow: var(--sv-shadow-lg);
   width: min(420px, 90vw);
@@ -5158,7 +5236,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   gap: var(--sv-space-2);
   padding: var(--sv-space-4);
   background: var(--sv-surface-card);
-  border: 1px solid var(--sv-border);
+  border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius-lg);
   transition: border-color 0.15s ease;
 }

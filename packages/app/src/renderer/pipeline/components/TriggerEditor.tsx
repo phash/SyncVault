@@ -21,14 +21,14 @@ const TRIGGER_TYPES: TriggerType[] = [
   TriggerType.FileWatcher,
   TriggerType.FileAdded,
   TriggerType.FileDeleted,
-  TriggerType.DriveConnect,
+  // DriveConnect intentionally absent: the trigger never fired anything
+  // (owner decision — dead features are removed from the UI).
   TriggerType.SystemStart,
 ];
 
 const ADVANCED_TRIGGERS = new Set<TriggerType>([
   TriggerType.FileAdded,
   TriggerType.FileDeleted,
-  TriggerType.DriveConnect,
   TriggerType.SystemStart,
 ]);
 

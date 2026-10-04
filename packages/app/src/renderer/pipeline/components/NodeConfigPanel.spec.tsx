@@ -94,6 +94,7 @@ describe('NodeConfigPanel', () => {
       type: 'local-source',
       category: 'source',
       labelKey: 'pipeline.nodes.localSource',
+      descriptionKey: 'pipeline.nodes.localSource',
       icon: 'folder',
       configFields: [
         { key: 'host', labelKey: 'pipeline.config.host', type: 'text', required: true },
@@ -112,6 +113,7 @@ describe('NodeConfigPanel', () => {
       type: 'ftp-source',
       category: 'source',
       labelKey: 'pipeline.nodes.ftpSource',
+      descriptionKey: 'pipeline.nodes.ftpSource',
       icon: 'server',
       configFields: [
         { key: 'port', labelKey: 'pipeline.config.port', type: 'number', defaultValue: 21 },
@@ -129,6 +131,7 @@ describe('NodeConfigPanel', () => {
       type: 'ftp-source',
       category: 'source',
       labelKey: 'pipeline.nodes.ftpSource',
+      descriptionKey: 'pipeline.nodes.ftpSource',
       icon: 'server',
       configFields: [
         { key: 'password', labelKey: 'pipeline.config.password', type: 'password', required: true },
@@ -146,6 +149,7 @@ describe('NodeConfigPanel', () => {
       type: 'ftp-source',
       category: 'source',
       labelKey: 'pipeline.nodes.ftpSource',
+      descriptionKey: 'pipeline.nodes.ftpSource',
       icon: 'server',
       configFields: [
         {
@@ -168,6 +172,7 @@ describe('NodeConfigPanel', () => {
       type: 'action',
       category: 'action',
       labelKey: 'pipeline.nodes.action',
+      descriptionKey: 'pipeline.nodes.action',
       icon: 'filter',
       configFields: [
         {
@@ -195,6 +200,7 @@ describe('NodeConfigPanel', () => {
       type: 'local-source',
       category: 'source',
       labelKey: 'pipeline.nodes.localSource',
+      descriptionKey: 'pipeline.nodes.localSource',
       icon: 'folder',
       configFields: [
         { key: 'host', labelKey: 'pipeline.config.host', type: 'text', required: true },
@@ -213,6 +219,7 @@ describe('NodeConfigPanel', () => {
       type: 'ftp-source',
       category: 'source',
       labelKey: 'pipeline.nodes.ftpSource',
+      descriptionKey: 'pipeline.nodes.ftpSource',
       icon: 'server',
       configFields: [
         { key: 'port', labelKey: 'pipeline.config.port', type: 'number', defaultValue: 21 },
@@ -231,6 +238,7 @@ describe('NodeConfigPanel', () => {
       type: 'ftp-source',
       category: 'source',
       labelKey: 'pipeline.nodes.ftpSource',
+      descriptionKey: 'pipeline.nodes.ftpSource',
       icon: 'server',
       configFields: [
         { key: 'port', labelKey: 'pipeline.config.port', type: 'number', defaultValue: 21 },
@@ -250,6 +258,7 @@ describe('NodeConfigPanel', () => {
       type: 'ftp-source',
       category: 'source',
       labelKey: 'pipeline.nodes.ftpSource',
+      descriptionKey: 'pipeline.nodes.ftpSource',
       icon: 'server',
       configFields: [
         {
@@ -320,6 +329,7 @@ describe('NodeConfigPanel', () => {
       type: 'local-source',
       category: 'source',
       labelKey: 'pipeline.nodes.localSource',
+      descriptionKey: 'pipeline.nodes.localSource',
       icon: 'folder',
       configFields: [
         { key: 'path', labelKey: 'pipeline.config.path', type: 'path', required: true },

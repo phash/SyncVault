@@ -18,6 +18,8 @@ import {
   waitForDest,
   writeFileRel,
   collectRelativePaths,
+  postRunViaApi,
+  waitForTerminalRuns,
   type RealSyncDirs,
 } from '../helpers/real-sync-helper.js';
 
@@ -89,7 +91,7 @@ test.describe('Multi-job scenarios', () => {
       // Run histories should be independent
       const runs = await page.evaluate(async () => {
         const token = await window.syncvault.service.getAuthToken();
-        const res = await fetch('http://localhost:7432/api/runs?limit=50', {
+        const res = await fetch('http://127.0.0.1:7432/api/runs?limit=50', {
           headers: token ? { Authorization: `Bearer ${token}` } : {},
         });
         const body = (await res.json()) as { data: Array<{ jobId: string; status: string }> };
@@ -123,7 +125,7 @@ test.describe('Multi-job scenarios', () => {
       // DELETE the job via REST
       const deleteResult = await page.evaluate(async (targetJobId: string) => {
         const token = await window.syncvault.service.getAuthToken();
-        const res = await fetch(`http://localhost:7432/api/jobs/${targetJobId}`, {
+        const res = await fetch(`http://127.0.0.1:7432/api/jobs/${targetJobId}`, {
           method: 'DELETE',
           headers: token ? { Authorization: `Bearer ${token}` } : {},
         });
@@ -134,7 +136,7 @@ test.describe('Multi-job scenarios', () => {
       // GET /api/jobs → job no longer listed
       const jobs = await page.evaluate(async () => {
         const token = await window.syncvault.service.getAuthToken();
-        const res = await fetch('http://localhost:7432/api/jobs', {
+        const res = await fetch('http://127.0.0.1:7432/api/jobs', {
           headers: token ? { Authorization: `Bearer ${token}` } : {},
         });
         const body = (await res.json()) as { data: Array<{ id: string }> };
@@ -148,7 +150,7 @@ test.describe('Multi-job scenarios', () => {
       // load-bearing assertion is that the query doesn't crash.
       const runs = await page.evaluate(async () => {
         const token = await window.syncvault.service.getAuthToken();
-        const res = await fetch('http://localhost:7432/api/runs?limit=50', {
+        const res = await fetch('http://127.0.0.1:7432/api/runs?limit=50', {
           headers: token ? { Authorization: `Bearer ${token}` } : {},
         });
         const body = (await res.json()) as { data: Array<{ jobId: string }> };
@@ -160,111 +162,98 @@ test.describe('Multi-job scenarios', () => {
     }
   });
 
-  // ── E4.3 — Sequential runs on the same job accumulate history ───────
-  // Also verifies the CLAUDE.md hard rule "duplicate-run emits
-  // `job:skipped` event instead of throwing" (Post-phase fix #55). We
-  // subscribe to the service WebSocket and collect every `job:skipped`
-  // event for this job, then make sure the back-to-back run emits at
-  // least one. If a future refactor removes the coalescing logic and
-  // lets the second run throw, this test fails loudly.
-  test('sequential runs: duplicate start emits job:skipped, history survives', async () => {
+  // ── E4.3 — A duplicate start is refused, the history keeps ONE run ──
+  // The CLAUDE.md hard rule "duplicate-run emits `job:skipped` instead of
+  // throwing": while a run is in flight, a second `POST /jobs/:id/run` gets a
+  // 409, the engine writes a `skipped` run row and broadcasts `job:skipped`
+  // as `{ type, payload: { jobId, reason } }` (ws-routes.ts).
+  //
+  // The overlap is made deterministic rather than hoped for: the first run
+  // gets a large tree (so it lasts well over a second), and the second POST
+  // is fired only after the service itself announced `job:started` for it.
+  test('duplicate start while running: 409, job:skipped, exactly one executed run', async () => {
     const dirs = (currentDirs = makeRealSyncDirs('sv-e4-sequential-runs'));
-    writeFileRel(dirs.sourceDir, 'original.txt', 'first');
-    // Make the first run take long enough for the second POST to
-    // arrive while the first is still in flight.
-    for (let i = 0; i < 80; i++) {
-      writeFileRel(dirs.sourceDir, `pad-${i}.bin`, 'A'.repeat(512));
+    const FILE_COUNT = 1500;
+    const pad = 'A'.repeat(8 * 1024);
+    for (let i = 0; i < FILE_COUNT; i++) {
+      writeFileRel(dirs.sourceDir, `d${i % 20}/pad-${i}.bin`, pad);
     }
 
     const { app, page } = await launchRealApp(dirs.userDataDir);
     try {
       const jobId = await createJobViaApi(page, dirs.sourceDir, dirs.destDir, {
-        name: 'E4.3 sequential runs',
+        name: 'E4.3 duplicate start',
         type: 'backup',
       });
 
-      // Subscribe to the service WebSocket and collect job:skipped events
-      // for our job id. Runs inside page.evaluate so the ws() call has
-      // access to the preload token.
-      await page.evaluate((id: string) => {
-        (window as unknown as { __skipped?: unknown[] }).__skipped = [];
-        void (async () => {
-          const token = await window.syncvault.service.getAuthToken();
-          const ws = new WebSocket(
-            `ws://localhost:7432/ws?token=${encodeURIComponent(token ?? '')}`,
-          );
-          ws.addEventListener('message', (ev) => {
-            try {
-              const msg = JSON.parse(String(ev.data)) as { event?: string; jobId?: string };
-              if (msg.event === 'job:skipped' && msg.jobId === id) {
-                (window as unknown as { __skipped: unknown[] }).__skipped.push(msg);
-              }
-            } catch {
-              /* ignore */
-            }
-          });
-          (window as unknown as { __ws?: WebSocket }).__ws = ws;
-        })();
+      // Second socket from the renderer that records the wire messages for
+      // this job. The wire format is `{ type, payload }` — NOT `{ event }`.
+      await page.evaluate(async (id: string) => {
+        type Bag = { __e43?: { started: number; skipped: unknown[] }; __e43ws?: WebSocket };
+        const w = window as unknown as Bag; // test-only state parked on window
+        w.__e43 = { started: 0, skipped: [] };
+        const token = await window.syncvault.service.getAuthToken();
+        const ws = new WebSocket(`ws://127.0.0.1:7432/ws?token=${encodeURIComponent(token ?? '')}`);
+        ws.addEventListener('message', (ev: MessageEvent<unknown>) => {
+          if (typeof ev.data !== 'string') return;
+          let msg: { type?: string; payload?: { jobId?: string } };
+          try {
+            msg = JSON.parse(ev.data) as typeof msg;
+          } catch {
+            return;
+          }
+          if (msg.payload?.jobId !== id || w.__e43 === undefined) return;
+          if (msg.type === 'job:started') w.__e43.started += 1;
+          if (msg.type === 'job:skipped') w.__e43.skipped.push(msg.payload);
+        });
+        w.__e43ws = ws;
+        await new Promise<void>((resolve, reject) => {
+          ws.addEventListener('open', () => resolve());
+          ws.addEventListener('error', () => reject(new Error('E4.3 WebSocket failed to open')));
+        });
       }, jobId);
 
-      // Brief pause to let the WebSocket connect before we fire runs.
-      await new Promise((r) => setTimeout(r, 300));
-
-      // Fire first run
+      // First run via the real UI button.
       await clickStartInUi(page, jobId);
 
-      // Immediately fire a second run via REST while the first is
-      // almost certainly still copying the 80 pad files.
-      const secondRunStarted = await page.evaluate(async (targetJobId: string) => {
-        const token = await window.syncvault.service.getAuthToken();
-        const res = await fetch(`http://localhost:7432/api/jobs/${targetJobId}/run`, {
-          method: 'POST',
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-        });
-        return { ok: res.ok, status: res.status };
-      }, jobId);
-      // 202 Accepted if queued, 409 if already running. Engine does not
-      // throw — it emits job:skipped and returns a non-error status.
-      expect([200, 202, 409]).toContain(secondRunStarted.status);
+      // Wait for the engine to confirm the run is in flight.
+      await expect
+        .poll(
+          () =>
+            page.evaluate(
+              () => (window as unknown as { __e43: { started: number } }).__e43.started,
+            ),
+          { timeout: 15_000, intervals: [25] },
+        )
+        .toBe(1);
 
-      // Wait for the first run to finish
-      await waitForDest(dirs.destDir, (paths) => paths.length >= 81, 30_000);
-      await new Promise((r) => setTimeout(r, 800));
+      // Second start while the first is copying 1500 files.
+      const secondStatus = await postRunViaApi(page, jobId);
+      expect(secondStatus, 'a duplicate start must be refused with 409').toBe(409);
 
-      // Verify the job:skipped event was emitted at least once.
-      // If the back-to-back was fully serialised (second started AFTER
-      // first finished) the skip may not fire — accept that by allowing
-      // zero as long as we also see two runs in history.
-      const skippedCount = await page.evaluate(() => {
-        return (window as unknown as { __skipped: unknown[] }).__skipped.length;
-      });
+      // The refusal is announced on the wire with the documented shape.
+      await expect
+        .poll(
+          () =>
+            page.evaluate(
+              () => (window as unknown as { __e43: { skipped: unknown[] } }).__e43.skipped,
+            ),
+          { timeout: 5_000 },
+        )
+        .toEqual([{ jobId, reason: 'already-running' }]);
 
-      const runs = await page.evaluate(async (targetJobId: string) => {
-        const token = await window.syncvault.service.getAuthToken();
-        const res = await fetch('http://localhost:7432/api/runs?limit=20', {
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-        });
-        const body = (await res.json()) as { data: Array<{ jobId: string }> };
-        return body.data.filter((r) => r.jobId === targetJobId);
-      }, jobId);
+      // History: exactly one executed run (successful) plus one skipped row.
+      const runs = await waitForTerminalRuns(page, jobId, { timeoutMs: 90_000 });
+      const executed = runs.filter((r) => r.status !== 'skipped');
+      const skipped = runs.filter((r) => r.status === 'skipped');
+      expect(executed.map((r) => r.status)).toEqual(['success']);
+      expect(skipped).toHaveLength(1);
 
-      // Either path is acceptable:
-      //  (a) Duplicate was coalesced → job:skipped fired ≥1 AND exactly 1 run in history
-      //  (b) Second POST arrived after first completed → ≥2 runs in history
-      // What is NOT acceptable: 0 runs OR an exception thrown from the
-      // second POST (already handled by the status assertion above).
-      const coalesced = skippedCount >= 1 && runs.length === 1;
-      const serialised = runs.length >= 2;
-      expect(
-        coalesced || serialised,
-        `expected coalesced (skipped=${skippedCount}, runs=${runs.length}) OR serialised (runs≥2)`,
-      ).toBe(true);
-      expect(runs.length).toBeGreaterThanOrEqual(1);
+      // And the one run really copied everything.
+      expect(collectRelativePaths(dirs.destDir)).toHaveLength(FILE_COUNT);
 
-      // Clean up WebSocket
       await page.evaluate(() => {
-        const ws = (window as unknown as { __ws?: WebSocket }).__ws;
-        if (ws) ws.close();
+        (window as unknown as { __e43ws?: WebSocket }).__e43ws?.close();
       });
     } finally {
       await app.close();

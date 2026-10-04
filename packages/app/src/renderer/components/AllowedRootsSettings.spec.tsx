@@ -250,4 +250,99 @@ describe('AllowedRootsSettings', () => {
       expect((await dialogButtons()).confirm).toBeInTheDocument();
     });
   });
+
+  // -------------------------------------------------------------------------
+  // APP-2 — a failed GET must never lead to a PUT that replaces the list
+  // -------------------------------------------------------------------------
+
+  describe('when the list could not be loaded (APP-2)', () => {
+    function failingGet(opts: { failGets: number; roots?: string[] }) {
+      let gets = 0;
+      const ok = createMockFetch({ roots: opts.roots ?? [DOCS] });
+      return vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        const isListGet =
+          url.endsWith('/allowed-roots') && (init?.method === undefined || init.method === 'GET');
+        if (isListGet && gets++ < opts.failGets) {
+          return Promise.resolve({
+            ok: false,
+            status: 500,
+            text: () => Promise.resolve('boom'),
+          });
+        }
+        return ok(url, init) as Promise<unknown>;
+      });
+    }
+
+    it('disables Add, shows the load error, and never PUTs', async () => {
+      const fetchMock = failingGet({ failGets: 1 });
+      vi.stubGlobal('fetch', fetchMock);
+
+      render(<AllowedRootsSettings />, { wrapper: Wrapper });
+
+      expect(await screen.findByTestId('allowed-roots-error')).toBeInTheDocument();
+      const add = screen.getByTestId('allowed-roots-add');
+      expect(add).toBeDisabled();
+      fireEvent.click(add);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(lastPutRoots(fetchMock)).toBeNull();
+      // No empty-state claim either — we do not KNOW that the list is empty.
+      expect(screen.queryByTestId('allowed-roots-empty')).not.toBeInTheDocument();
+    });
+
+    it('offers a retry that recovers the list and re-enables Add', async () => {
+      vi.stubGlobal('fetch', failingGet({ failGets: 1 }));
+
+      render(<AllowedRootsSettings />, { wrapper: Wrapper });
+      fireEvent.click(await screen.findByTestId('allowed-roots-retry'));
+
+      expect(await screen.findByText(DOCS)).toBeInTheDocument();
+      expect(screen.getByTestId('allowed-roots-add')).not.toBeDisabled();
+    });
+
+    it('merges with the CURRENT server list at save time (no lost update)', async () => {
+      // Loaded [DOCS]; meanwhile another window granted DESK. Adding BACKUP
+      // must keep DESK.
+      const DESK = 'C:\\Users\\m\\Desktop';
+      let serverRoots = [DOCS];
+      const base = createMockFetch({ roots: [DOCS] });
+      const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url.endsWith('/allowed-roots') && (init?.method ?? 'GET') === 'GET') {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ data: serverRoots }),
+          });
+        }
+        return base(url, init) as Promise<unknown>;
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      render(<AllowedRootsSettings />, { wrapper: Wrapper });
+      await screen.findByText(DOCS);
+      serverRoots = [DOCS, DESK];
+      fireEvent.click(screen.getByTestId('allowed-roots-add'));
+
+      await waitFor(() => expect(lastPutRoots(fetchMock)).toEqual([DOCS, DESK, BACKUP]));
+    });
+
+    it('refuses to save when the re-fetch before saving fails', async () => {
+      // First GET succeeds (initial load), the re-fetch inside save fails.
+      let gets = 0;
+      const base = createMockFetch({ roots: [DOCS] });
+      const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url.endsWith('/allowed-roots') && (init?.method ?? 'GET') === 'GET' && gets++ > 0) {
+          return Promise.resolve({ ok: false, status: 500, text: () => Promise.resolve('x') });
+        }
+        return base(url, init) as Promise<unknown>;
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      render(<AllowedRootsSettings />, { wrapper: Wrapper });
+      await screen.findByText(DOCS);
+      fireEvent.click(screen.getByTestId('allowed-roots-add'));
+
+      expect(await screen.findByTestId('allowed-roots-error')).toBeInTheDocument();
+      expect(lastPutRoots(fetchMock)).toBeNull();
+    });
+  });
 });

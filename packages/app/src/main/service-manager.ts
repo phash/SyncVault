@@ -1,4 +1,5 @@
 import type { BrowserWindow } from 'electron';
+import { SERVICE_BASE_URL } from '../shared/service-endpoint.js';
 
 export type ServiceStatus = 'running' | 'stopped' | 'error';
 
@@ -8,8 +9,18 @@ export type ActivityStatus = 'idle' | 'running' | 'error';
 export class ServiceManager {
   private readonly baseUrl: string;
   private readonly wsUrl: string;
-  private readonly tokenProvider: () => string | null;
+  private readonly tokenProvider: () => string | null | Promise<string | null>;
+  /** Called whenever the connection drops (the listener may change). */
+  private onDisconnect: (() => void) | null = null;
+  /** Consecutive token-less retries, for the backoff below. */
+  private tokenRetries = 0;
   private ws: WebSocket | null = null;
+  /**
+   * M-2: bumped by every connect attempt and by disconnect(). A token fetch,
+   * a retry or a socket event that belongs to an older generation is
+   * stale — after disconnect() (quit) nothing may revive the connection.
+   */
+  private generation = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private mainWindow: BrowserWindow | null = null;
   // FUNC-S-58/59: a consumer for the forwarded job events. Wired to the tray
@@ -17,8 +28,15 @@ export class ServiceManager {
   // a sync (previously the WS forwarded to dead-ended renderer channels and
   // TrayManager.updateStatus was never called in production).
   private onActivityChange: ((status: ActivityStatus) => void) | null = null;
+  // APP-30: run ids currently active, so one finishing/paused run doesn't
+  // flip the tray to idle while another is still copying.
+  private readonly activeRuns = new Set<string>();
+  private lastRunFailed = false;
 
-  constructor(baseUrl = 'http://localhost:7432', tokenProvider: () => string | null = () => null) {
+  constructor(
+    baseUrl = SERVICE_BASE_URL,
+    tokenProvider: () => string | null | Promise<string | null> = () => null,
+  ) {
     this.baseUrl = baseUrl;
     this.wsUrl = baseUrl.replace(/^http/, 'ws') + '/ws';
     this.tokenProvider = tokenProvider;
@@ -26,6 +44,11 @@ export class ServiceManager {
 
   setMainWindow(window: BrowserWindow): void {
     this.mainWindow = window;
+  }
+
+  /** SEC-10: called on every lost connection, so the token is re-verified. */
+  setDisconnectListener(listener: () => void): void {
+    this.onDisconnect = listener;
   }
 
   /** Register a callback invoked when sync activity transitions. */
@@ -46,47 +69,81 @@ export class ServiceManager {
   }
 
   connectWebSocket(): void {
+    this.clearReconnectTimer();
+    const gen = ++this.generation;
     if (this.ws) {
       this.ws.close();
+      this.ws = null;
     }
 
-    // If the auth token is not yet cached, the embedded service may still be
-    // starting up.  Rather than connecting without a token (which would cause a
-    // 4401 rejection and a 5s reconnect delay), retry quickly until the token
-    // becomes available.
-    const token = this.tokenProvider();
+    // If no token is available yet — the embedded service still starting, or
+    // a Windows Service this user is not paired with / could not verify —
+    // retry instead of connecting without one (a 4401 and a 5 s delay). Fast
+    // at first, then backing off: a user who never pairs must not cost a
+    // retry every 100 ms forever.
+    const provided = this.tokenProvider();
+    // A synchronous provider connects synchronously, as before.
+    if (provided instanceof Promise) {
+      void provided.then(
+        (token) => this.connectWith(token, gen),
+        () => this.connectWith(null, gen),
+      );
+    } else this.connectWith(provided, gen);
+  }
+
+  private connectWith(token: string | null, gen: number): void {
+    // M-2: disconnected (or superseded) while the token was being fetched.
+    if (gen !== this.generation) return;
     if (!token) {
+      const delay = Math.min(100 * 2 ** this.tokenRetries, 5000);
+      this.tokenRetries++;
       this.reconnectTimer = setTimeout(() => {
         this.reconnectTimer = null;
         this.connectWebSocket();
-      }, 100);
+      }, delay);
       return;
     }
+    this.tokenRetries = 0;
+    this.openSocket(token, gen);
+  }
 
+  private openSocket(token: string, gen: number): void {
     try {
       const wsUrl = `${this.wsUrl}?token=${encodeURIComponent(token)}`;
-      this.ws = new WebSocket(wsUrl);
+      const socket = new WebSocket(wsUrl);
+      this.ws = socket;
 
-      this.ws.addEventListener('open', () => {
+      socket.addEventListener('open', () => {
+        if (gen !== this.generation) {
+          socket.close();
+          return;
+        }
         this.clearReconnectTimer();
         this.notifyRenderer('service:status-changed', 'running');
       });
 
-      this.ws.addEventListener('message', (event: MessageEvent<unknown>) => {
-        this.handleMessage(event.data);
+      socket.addEventListener('message', (event: MessageEvent<unknown>) => {
+        if (gen === this.generation) this.handleMessage(event.data);
       });
 
-      this.ws.addEventListener('close', () => {
-        this.ws = null;
+      socket.addEventListener('close', () => {
+        if (this.ws === socket) this.ws = null;
+        // Always: whichever socket closed, the listener may have changed.
+        this.onDisconnect?.();
+        // A socket closed by disconnect() or superseded by a newer connect
+        // must not schedule a reconnect of its own.
+        if (gen !== this.generation) return;
+        // Whatever ended while disconnected never reports back to us.
+        this.activeRuns.clear();
         this.notifyRenderer('service:status-changed', 'stopped');
         this.scheduleReconnect();
       });
 
-      this.ws.addEventListener('error', () => {
+      socket.addEventListener('error', () => {
         // Error will trigger close, which handles reconnect
       });
     } catch {
-      this.scheduleReconnect();
+      if (gen === this.generation) this.scheduleReconnect();
     }
   }
 
@@ -97,29 +154,61 @@ export class ServiceManager {
       if (!message || typeof message['type'] !== 'string') return;
 
       const type = message['type'];
+      const payload = message['payload'];
+      const fields =
+        payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
+      const runId = typeof fields['runId'] === 'string' ? fields['runId'] : null;
 
-      if (type === 'job:progress') {
-        this.notifyRenderer('job:progress', message['payload']);
-        this.onActivityChange?.('running');
-      } else if (type === 'job:finished') {
-        this.notifyRenderer('job:finished', message['payload']);
-        // FUNC-S-59: a finished job with a non-success status drives the tray
-        // to the error icon; otherwise back to idle.
-        const payload = message['payload'];
-        const status =
-          payload &&
-          typeof payload === 'object' &&
-          (payload as Record<string, unknown>)['status'] !== 'success' &&
-          (payload as Record<string, unknown>)['status'] !== undefined
-            ? 'error'
-            : 'idle';
-        this.onActivityChange?.(status);
-      } else if (type === 'job:error') {
-        this.onActivityChange?.('error');
+      switch (type) {
+        case 'job:started':
+          if (runId) this.activeRuns.add(runId);
+          this.lastRunFailed = false;
+          break;
+        case 'job:progress':
+          this.notifyRenderer('job:progress', payload);
+          if (runId) this.activeRuns.add(runId);
+          break;
+        case 'job:finished': {
+          this.notifyRenderer('job:finished', payload);
+          if (runId) this.activeRuns.delete(runId);
+          // FUNC-S-59: a non-success finish drives the tray to the error
+          // icon. A user cancel is not a failure.
+          const status = fields['status'];
+          this.lastRunFailed =
+            status !== undefined && status !== 'success' && status !== 'cancelled';
+          break;
+        }
+        case 'job:error':
+          if (runId) this.activeRuns.delete(runId);
+          this.lastRunFailed = true;
+          break;
+        case 'job:paused':
+          // APP-30: a paused run is no longer copying.
+          if (runId) this.activeRuns.delete(runId);
+          break;
+        case 'job:skipped':
+          // Nothing started; re-report so the tray reflects the real state.
+          break;
+        default:
+          return;
       }
+      this.onActivityChange?.(this.currentActivity());
     } catch {
       // Ignore malformed messages
     }
+  }
+
+  private currentActivity(): ActivityStatus {
+    if (this.activeRuns.size > 0) return 'running';
+    return this.lastRunFailed ? 'error' : 'idle';
+  }
+
+  /**
+   * Runs currently active as seen over the WebSocket. Used for the quit /
+   * install confirmations when there is no embedded engine to ask (dev).
+   */
+  getActiveRunCount(): number {
+    return this.activeRuns.size;
   }
 
   private notifyRenderer(channel: string, ...args: unknown[]): void {
@@ -143,6 +232,7 @@ export class ServiceManager {
   }
 
   disconnect(): void {
+    this.generation++;
     this.clearReconnectTimer();
     if (this.ws) {
       this.ws.close();

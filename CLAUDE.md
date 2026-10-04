@@ -44,12 +44,11 @@ i18n: German (default), English, Italian, French, Spanish (863 keys per locale).
 
 ```
 packages/
-  core/      — Sync engine, database, models, adapters (FTP/SFTP/S3/OneDrive),
-               encryption, VSS, photo-sync, backup verification,
-               structured-logger (shared interface)
+  core/      — Sync engine, database, models, FTP adapter (test-ftp only),
+               photo-sync, backup verification, structured-logger
   service/   — Fastify REST/WS API, CLI, email service, mobile routes,
-               shell extension, Windows Service wrapper, shared Pino
-               redact config (`logger-config.ts`)
+               Windows Service host + pairing, shared Pino redact config
+               (`logger-config.ts`)
   app/       — Electron main process + React UI
                (i18n: de, en, it, fr, es)
 ```
@@ -60,7 +59,7 @@ packages/
 npm install --legacy-peer-deps   # Install all deps (flag required — see below)
 npm run dev              # Start dev mode for all packages
 npm run build            # Build all packages
-npm test                 # Run all tests (vitest) — 2860 tests
+npm test                 # Run all tests (vitest) — 3578 tests
 npm run test:core        # Run core package tests only
 npm run test:service     # Run service package tests only
 npm run test:app         # Run app package tests only
@@ -77,11 +76,11 @@ npm run ci:local           # Full suite: ci + security + e2e (~5 min)
 npm run ci:local:fast      # Skip build + e2e, inner loop (~1 min)
 npm run ci:local:ci        # typecheck + lint + vitest + build + bundle-size
 npm run ci:local:security  # npm audit + (optional) semgrep + eslint-security
-npm run ci:local:e2e       # Playwright e2e (68 Electron tests)
+npm run ci:local:e2e       # Playwright e2e (72 Electron tests)
 
 # Playwright e2e (from packages/app)
 cd packages/app
-npm run e2e              # Run all 68 Electron e2e tests
+npm run e2e              # Run all 72 Electron e2e tests
 npm run e2e:ui           # Playwright UI mode (interactive)
 npm run e2e:debug        # Step-through debug mode
 
@@ -293,6 +292,18 @@ the user first. The re-enable commands are documented in
 
 ### Stability hard rules (ENGINE-B1 lesson)
 
+- **Mirror safety (review 2026-10-04, all reproduced as green runs that
+  lost data).** A job whose source and destination are equal or nested is
+  refused at save time (400 `nested-sync-roots`) AND at run time
+  (`assertSyncRootsDisjoint`, canonical paths — links followed): with the
+  source inside the destination, a mirror deleted the source as an
+  "orphan". A path the size filter drops on EITHER side is skipped on BOTH.
+  An empty source never empties the destination (`withheldDeletes`, run
+  ends as Warning). Two-way copies carry `expectedTarget` and are skipped
+  when the target changed after the scan. Undo rows are written per file
+  the moment it lands in the trash (`undo-backup-moved`), and temp files
+  are `datasync`ed before the rename. Regression guards:
+  `root-overlap.spec.ts`, `engine-review.spec.ts`, `mirror-safety.spec.ts`.
 - **`SyncAction.direction` is load-bearing.** Every `SyncAction` with
   `type: 'copy'` carries a `direction: 'forward' | 'reverse'` field
   (default `'forward'`). The `SyncExecutor` honours it to pick the
@@ -326,16 +337,16 @@ the user first. The re-enable commands are documented in
   _before_ `embeddedServer.close()`. Without this, the cron
   scheduler + chokidar watchers keep the Node event loop alive and
   every real-service e2e test hangs on `app.close()`. Don't remove.
-- **`packages/service/src/test-helpers.ts` `applyTestAllowlist` must push
-  `path.parse(process.cwd()).root`** so synthetic paths like `/tmp/src` (which
-  `path.resolve` maps to `<cwd-drive>:\tmp\src` on Windows) pass the
-  FilePathPolicy allowlist regardless of which drive the repo sits on. Before
-  v0.3.0 the helper used a literal `C:\\`, which silently broke four
-  dedup/cancel/resume tests in `sync-engine-service.spec.ts` on any Windows
-  host with the repo outside C:. The failure mode is insidious: `executeSync`
-  catches the `PathNotAllowedError`, synchronously deletes the entry from
-  `runningJobs`, and returns — breaking tests that depend on the map still
-  having the entry after `runJob` returns. Don't revert to hard-coded drives.
+- **`packages/service/src/test-helpers.ts` `applyTestAllowlist` allows only
+  the temp dir (as reported and resolved) plus `path.resolve('/tmp')`** — so
+  synthetic paths like `/tmp/src` (which `path.resolve` maps to
+  `<cwd-drive>:\tmp\src` on Windows) pass on any drive, while the allowlist
+  stays meaningful (TST-5: it used to push `/`, which switched the allowlist
+  off in every service spec). A spec that needs another synthetic root
+  passes it as `extraRoots`. Never hard-code a drive letter: before v0.3.0 a
+  literal `C:\\` silently broke four dedup/cancel/resume tests on hosts
+  with the repo outside C: (`executeSync` catches the `PathNotAllowedError`
+  and drops the job from `runningJobs` synchronously).
 - **Canonical paths for filesystem ops in API routes (audit A-1).**
   Any route that accepts client-supplied paths MUST capture the
   canonical return value of `resolveSafePath(p, { allowedRoots })`
@@ -432,21 +443,109 @@ the user first. The re-enable commands are documented in
   `FolderAccessNotice.spec.tsx` and `18-allowed-roots.spec.ts` (grants from
   the UI, then asserts the file really lands in the destination).
 
+### Windows Service mode — hard rules (review 2026-10-03)
+
+The 0.10.0 installer could not update over a running service, and the
+service died on every start after the first. Fixing that turned into a full
+review (`planung/review-2026-10-03/findings.md`). These hold it together:
+
+- **The installer stops the service itself** (`customCheckAppRunning` in
+  `packages/app/build/installer.nsh`). electron-builder's stock check kills
+  every process under `$INSTDIR`; winsw and the SCM restart them, so it never
+  finishes. The old uninstaller deletes `resources\daemon`; the folder is
+  carried in an admin-only sibling of `$INSTDIR` (never `$PLUGINSDIR`, the
+  user's `%TEMP%`) and the service restarts if it was running — also on
+  every abort path (Cancel, give-up, `.onInstFailed`). An update does NOT
+  switch the service account (see next rule). `repo-tooling.spec.ts` compiles the real `installer.nsh`
+  with the cached Linux `makensis -WX` — an NSIS error otherwise shows up only
+  in a Windows build.
+- **Service account: `NT SERVICE\syncvault.exe` for new installs, opt-in for
+  existing ones.** `service install` switches a fresh service; an update
+  leaves an existing one on LocalSystem (owner decision 2026-10-03), and the
+  app offers "Dienst härten". `service reconfigure` prepares first (data dir
+  created/locked atomically, repaired BEFORE the DB is read, admin-grantable
+  folders granted) and switches LAST — and refuses (exit 3) while any job
+  folder needs its owner's grant, is a network share or does not exist
+  (`--force` overrides). A failed switch returns to the previous state; a
+  fresh install never falls back to LocalSystem automatically (that would be
+  a downgrade anyone squatting port 7432 could force). The virtual account
+  can change nothing about its own permissions: at runtime it only VERIFIES
+  its data dir (`verifyPreparedDataDir`). winsw logs go to the data dir
+  (`logs\winsw`) — the account must never be able to write the wrapper
+  folder an administrator executes from.
+- **icacls:** never `/T` on a command that grants `(OI)(CI)` — on a file the
+  grant fails after `/inheritance:r` already stripped it (the empty DACL that
+  killed 0.10.0). Every walk and grant carries `/L`. A data dir that is, sits
+  below, or contains a link is refused; its owner is checked after EVERY
+  `mkdir`.
+- **Elevated grants never cross a privilege boundary.** `vetFolderForGrant`
+  refuses a folder unless it and every ancestor are owned by SYSTEM /
+  Administrators / TrustedInstaller and no one else may delete, re-own or
+  re-permission them. User-owned folders are granted by their owner, from the
+  app, without UAC. Nothing is granted silently or preselected: folders come
+  from API-written jobs, so the app lists them and grants what the user
+  ticks. The access probe (`probeAccess`) lists the folder and creates a
+  probe file — `fs.access` ignores ACLs on Windows.
+- **PowerShell run with privileges:** values go in as environment variables
+  or through `psSingleQuoted` (five quote characters, not one). Never
+  `replace(/'/g, "''")`.
+- **Pairing.** A standard user's app controls the service only with its own
+  client token (`/api/auth/clients`, stored as a hash, revocable), minted by
+  the elevated `syncvault service pair` and handed over in admin-only
+  `%ProgramData%\SyncVault-pairing\<SID>.json` — never a user-chosen path.
+  Before sending ANY token, app and CLI verify the listener with the HMAC
+  challenge (`/auth/challenge`); only the verdict `verified` releases it,
+  `/health` is never sent a credential, and the app re-verifies after every
+  lost connection (and at least every 15 s). REST and WebSocket share
+  `authenticateToken`; revoking a client closes its open sockets. Pairing
+  delegates control of the WHOLE service — the UI and CLI say so. With the
+  service registered, the app never starts its own embedded server.
+  The hand-over file is trusted only when owned by SYSTEM/Administrators —
+  owner and content read through ONE handle (`ownedFileReadScript`), never a
+  check followed by a read by path. `verifiedServiceToken` runs one
+  verification at a time, drops a result that started before a disconnect,
+  and releases the token ONLY on `verified` — no grace on `unreachable`
+  (a squatter on a restarting service's port answers 429).
+- **The app keeps trying to reach the service.** `service-link-supervisor.ts`
+  retries while the link is `unreachable` / `needs-pairing` (an app that
+  autostarts before the service must not stay unauthenticated) and pushes
+  `service:link-changed`; components use `useServiceLink`, never a one-shot
+  `getLink`. In service mode config restore is refused (`service-mode` —
+  it would overwrite a per-user DB nothing uses) and the quit confirmation
+  is skipped (quitting the app does not stop the service's syncs).
+- **"Running" in the SCM is not "started".** winsw is up long before
+  `service-main` is; install/reconfigure count as successful only after
+  `/health` answers `mode: 'service'` and still answers after a stability
+  window. Rollback returns to the account read BEFORE the change and
+  restores the winsw XML; every rollback failure is printed. winsw does not
+  create its `<logpath>` — the folder is created (one level at a time,
+  link + owner checked) before every start.
+- **service-main ends itself when its wrapper dies** (`'disconnect'` on the
+  IPC channel → `parent-lost`, quick shutdown without SystemShutdown jobs),
+  and retries a taken port for 20 s (`listenWithRetry`). winsw's own stop is
+  not reliable: in the VM it took a PID-reused `csrss.exe` for a child,
+  failed to kill it ("Access is denied") and never reached service-main —
+  the orphan held the port, every new start failed, and `/health` still
+  answered. For the same reason install/reconfigure accept only a `/health`
+  whose `uptime` is younger than their start command (`isFreshServiceHealth`).
+
 ### Security — hard rules from the v0.1.9 audit
 
 - **Auth is mandatory** on the embedded service. `createServer()` without
   `enableAuth: false` is the default. Don't pass `false` in production.
+  The decision follows the MATCHED route (`request.routeOptions.url`), never
+  the raw URL — a raw-prefix test let `/%61pi/jobs` through (SEC-1). Requests
+  whose `Host` is not a loopback name are refused (DNS rebinding, SEC-3).
 - **Paths must go through `FilePathPolicy`**. `packages/core/src/models/file-path-policy.ts`
   exports `resolveSafePath(p, { allowedRoots })`. Enforced at:
   - Zod schema refine on `LocalLocationSchema.path` (structural only)
-  - `LocalFsAdapter` defense-in-depth
   - `SyncEngineService.executeSync()` and `executeSyncResume()` at runtime
   - Workflow executor `source`/`copy`/`move`/`delete`/`pack`/`destination` steps
   - `WorkflowStepSchema` path fields (via `workflow-schemas.ts`)
-- **SftpAdapter requires** a `KnownHostsRepository` — constructor throws
-  without one. Host key fingerprints are OpenSSH format `SHA256:<base64-nopad>`,
-  not lowercase hex. Host key transitions are audit-logged via
-  `StructuredLogger` interface (info/warn/error).
+- **The SFTP, S3 and OneDrive adapters, VSS and CryptoProvider were removed
+  (2026-10-03)** — no sync path used them. `KnownHostsRepository` and its
+  routes remain (fingerprints are OpenSSH `SHA256:<base64-nopad>`). Re-adding a
+  remote adapter means a real-sync e2e test first, per the stability rules.
 - **AI API keys live in the OS keyring** via `keytar`, NOT in the settings DB.
   Storage: `service='SyncVault'`, account=`'ai-key-' + provider`. One-shot
   migration runs on server start (skipped for `:memory:` DBs in tests).
@@ -457,12 +556,17 @@ the user first. The re-enable commands are documented in
 - **`shell.openExternal`** is allowlist-restricted to `https:`, `http:`,
   `mailto:`. Opening local files uses the dedicated `app:openDocs` IPC
   channel which routes through `shell.openPath` instead.
-- **`file:// `is not in the CORS allowlist**. The Electron renderer makes
-  its API calls against `http://localhost:7432` which IS allowed. **Must
-  use `localhost` not `127.0.0.1`** — the renderer CSP `connect-src` only
-  lists `http://localhost:7432` and `ws://localhost:7432`; a fetch to
-  `http://127.0.0.1:7432` gets blocked with `TypeError: Failed to fetch`.
-  e2e tests that POST from `page.evaluate` must use `localhost`.
+- **Every client talks to `http://127.0.0.1:7432` / `ws://127.0.0.1:7432`,
+  never `localhost`** (review 2026-10-04, H-1). The service binds 127.0.0.1
+  only; Windows resolves `localhost` to `::1` first, where any unprivileged
+  process can listen, relay `/health` and the HMAC challenge to the real
+  service — and then receive the bearer token. Renderer, main process, CLI
+  and e2e `page.evaluate` all use the one constant
+  (`packages/app/src/shared/service-endpoint.ts`, `SERVICE_BASE_URL` in
+  `packages/service/src/constants.ts`); the CSP `connect-src` (prod and dev
+  headers, `index.html` meta) and the CORS allowlist list only 127.0.0.1.
+  `src/shared/service-endpoint.spec.ts` fails on any `localhost:7432`.
+  `file://` is not in the CORS allowlist.
 - **CSP prohibits inline styles at the element level — in PRODUCTION.**
   The prod header CSP in `packages/app/src/main/electron-main.ts` is
   `style-src 'self'; style-src-attr 'unsafe-inline'`. React runtime
@@ -582,8 +686,8 @@ ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 
 ## Current state & backlog
 
-Current release: **v0.10.0** on `master`. **2860 vitest tests** +
-**68 Playwright e2e tests**, all green locally. Path-policy tests
+Current release: **v0.10.1** on `master`. **3578 vitest tests** +
+**72 Playwright e2e tests**, all green locally. Path-policy tests
 platform-aware (`itWin` + `ABS()`).
 
 Full version history, audit headlines, completed highlights, and the

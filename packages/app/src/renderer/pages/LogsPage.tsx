@@ -4,10 +4,11 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { Job, Run } from '@syncvault/core';
+import type { Job, Run, Workflow } from '@syncvault/core';
 import { RunStatus } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
-import { useWebSocket } from '../hooks/useWebSocket.js';
+import { useServiceEvents } from '../hooks/useWebSocket.js';
+import type { ServiceEvent } from '../hooks/useWebSocket.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
 import { RunLogModal } from '../components/RunLogModal.js';
@@ -81,13 +82,23 @@ function statusColorClass(status: RunStatus): string {
   }
 }
 
+/** Events after which the run history is stale. */
+const REFRESH_EVENTS: ReadonlySet<ServiceEvent['type']> = new Set([
+  'job:finished',
+  'job:error',
+  'job:skipped',
+  'job:paused',
+  'job:resumed',
+  'run:summary',
+]);
+
 export function LogsPage(): React.JSX.Element {
   const { t } = useTranslation();
   const api = useServiceApi();
-  const { lastEvent } = useWebSocket();
 
   const [runs, setRuns] = useState<Run[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // FUNC-S-56: true when the unfiltered fetch hit the FETCH_LIMIT cap, so the
@@ -111,67 +122,80 @@ export function LogsPage(): React.JSX.Element {
   // filter effect and the WebSocket effect trigger loadData(), so without
   // this guard a slow earlier fetch can clobber newer filtered results.
   const fetchIdRef = useRef(0);
+  /** True once a load succeeded — later loads never show the full-page spinner. */
+  const loadedRef = useRef(false);
 
-  const loadData = useCallback(async () => {
-    const fetchId = ++fetchIdRef.current;
-    setLoading(true);
-    setError(null);
-    try {
-      const [fetchedJobs, fetchedRuns] = await Promise.all([
-        api.fetchJobs(),
-        api.fetchRuns({ limit: FETCH_LIMIT }),
-      ]);
+  /**
+   * @param background  true for an event-driven refresh: keeps the current
+   *   page (clamped) instead of jumping back to page 0 (APP-14).
+   */
+  const loadData = useCallback(
+    async (background = false) => {
+      const fetchId = ++fetchIdRef.current;
+      // APP-14: the full-page spinner only before the first successful load —
+      // replacing the page on every job event unmounted the table and the
+      // filter controls, dropping focus mid-interaction.
+      if (!loadedRef.current) setLoading(true);
+      try {
+        const [fetchedJobs, fetchedRuns, fetchedWorkflows] = await Promise.all([
+          api.fetchJobs(),
+          api.fetchRuns({ limit: FETCH_LIMIT }),
+          api.fetchWorkflows(),
+        ]);
 
-      // Bail if a newer load superseded this one while we were awaiting.
-      if (fetchId !== fetchIdRef.current) return;
+        // Bail if a newer load superseded this one while we were awaiting.
+        if (fetchId !== fetchIdRef.current) return;
 
-      setJobs(fetchedJobs);
-      setTruncated(fetchedRuns.length >= FETCH_LIMIT);
+        setJobs(fetchedJobs);
+        setWorkflows(fetchedWorkflows);
+        setTruncated(fetchedRuns.length >= FETCH_LIMIT);
 
-      // Client-side filtering — backend only supports limit/offset query params
-      // (see FETCH_LIMIT). The "latest N" notice below makes the bound explicit.
-      let filtered = fetchedRuns;
-      if (filterJobId) {
-        filtered = filtered.filter((r) => r.jobId === filterJobId);
+        // Client-side filtering — backend only supports limit/offset query params
+        // (see FETCH_LIMIT). The "latest N" notice below makes the bound explicit.
+        let filtered = fetchedRuns;
+        if (filterJobId) {
+          filtered = filtered.filter((r) => r.jobId === filterJobId);
+        }
+        if (filterStatus) {
+          filtered = filtered.filter((r) => String(r.status) === filterStatus);
+        }
+        if (filterFrom) {
+          const fromTs = new Date(filterFrom).getTime();
+          filtered = filtered.filter((r) => r.startedAt >= fromTs);
+        }
+        if (filterTo) {
+          const toTs = new Date(filterTo).getTime() + 86_400_000; // end of day
+          filtered = filtered.filter((r) => r.startedAt < toTs);
+        }
+
+        setRuns(filtered);
+        if (background) {
+          const lastPage = Math.max(0, Math.ceil(filtered.length / PAGE_SIZE) - 1);
+          setPage((p) => Math.min(p, lastPage));
+        } else {
+          setPage(0);
+        }
+        setError(null);
+        loadedRef.current = true;
+      } catch {
+        if (fetchId !== fetchIdRef.current) return;
+        // A failed background refresh keeps the last good data visible.
+        if (!loadedRef.current || !background) setError(t('common.serviceUnavailable'));
+      } finally {
+        if (fetchId === fetchIdRef.current) setLoading(false);
       }
-      if (filterStatus) {
-        filtered = filtered.filter((r) => String(r.status) === filterStatus);
-      }
-      if (filterFrom) {
-        const fromTs = new Date(filterFrom).getTime();
-        filtered = filtered.filter((r) => r.startedAt >= fromTs);
-      }
-      if (filterTo) {
-        const toTs = new Date(filterTo).getTime() + 86_400_000; // end of day
-        filtered = filtered.filter((r) => r.startedAt < toTs);
-      }
-
-      setRuns(filtered);
-      setPage(0);
-    } catch {
-      if (fetchId !== fetchIdRef.current) return;
-      setError(t('common.serviceUnavailable'));
-    } finally {
-      if (fetchId === fetchIdRef.current) setLoading(false);
-    }
-  }, [api, t, filterJobId, filterStatus, filterFrom, filterTo]);
+    },
+    [api, t, filterJobId, filterStatus, filterFrom, filterTo],
+  );
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
 
-  // Refresh data when a job finishes or errors (via WebSocket)
-  useEffect(() => {
-    if (
-      lastEvent?.type === 'job:finished' ||
-      lastEvent?.type === 'job:error' ||
-      lastEvent?.type === 'job:skipped' ||
-      lastEvent?.type === 'job:paused' ||
-      lastEvent?.type === 'job:resumed'
-    ) {
-      void loadData();
-    }
-  }, [lastEvent, loadData]);
+  // Refresh when a run ends (APP-12: subscribed, so batched events all count).
+  useServiceEvents((event) => {
+    if (REFRESH_EVENTS.has(event.type)) void loadData(true);
+  });
 
   const totalPages = Math.max(1, Math.ceil(runs.length / PAGE_SIZE));
   const paginatedRuns = useMemo(
@@ -179,11 +203,14 @@ export function LogsPage(): React.JSX.Element {
     [runs, page],
   );
 
-  const jobMap = useMemo(() => {
-    const map = new Map<string, Job>();
-    for (const job of jobs) map.set(job.id, job);
+  // APP-15: id → name for jobs AND workflows (Sicherungen); runs of a
+  // workflow used to show their raw id / "Unbekannt".
+  const nameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const wf of workflows) map.set(wf.id, wf.name);
+    for (const job of jobs) map.set(job.id, job.name);
     return map;
-  }, [jobs]);
+  }, [jobs, workflows]);
 
   const selectedRun = useMemo(
     () => (selectedRunId ? (runs.find((r) => r.id === selectedRunId) ?? null) : null),
@@ -206,7 +233,7 @@ export function LogsPage(): React.JSX.Element {
     ];
     const rows = runs.map((r) => [
       r.id,
-      jobMap.get(r.jobId)?.name ?? r.jobId,
+      nameMap.get(r.jobId) ?? r.jobId,
       r.status,
       formatDate(r.startedAt),
       formatDate(r.finishedAt),
@@ -227,7 +254,7 @@ export function LogsPage(): React.JSX.Element {
     a.download = `syncvault-runs-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-  }, [runs, jobMap]);
+  }, [runs, nameMap]);
 
   const handleResetFilters = useCallback(() => {
     setFilterJobId('');
@@ -295,6 +322,11 @@ export function LogsPage(): React.JSX.Element {
             {jobs.map((j) => (
               <option key={j.id} value={j.id}>
                 {j.name}
+              </option>
+            ))}
+            {workflows.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}
               </option>
             ))}
           </select>
@@ -396,7 +428,7 @@ export function LogsPage(): React.JSX.Element {
               </thead>
               <tbody>
                 {paginatedRuns.map((run) => {
-                  const job = jobMap.get(run.jobId);
+                  const runName = nameMap.get(run.jobId) ?? run.jobId;
                   const isSelected = run.id === selectedRunId;
                   return (
                     <tr
@@ -415,7 +447,7 @@ export function LogsPage(): React.JSX.Element {
                       }}
                     >
                       <td className="sv-table__td">
-                        <span style={{ fontWeight: 500 }}>{job?.name ?? run.jobId}</span>
+                        <span style={{ fontWeight: 500 }}>{runName}</span>
                       </td>
                       <td className="sv-table__td">
                         <span
@@ -457,7 +489,7 @@ export function LogsPage(): React.JSX.Element {
                           onClick={(e) => {
                             e.stopPropagation();
                             setLogModalRunId(run.id);
-                            setLogModalJobName(job?.name ?? run.jobId);
+                            setLogModalJobName(runName);
                           }}
                           aria-label={t('runLog.title')}
                           title={t('runLog.title')}

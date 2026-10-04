@@ -5,6 +5,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import Fastify from 'fastify';
 import photoRoutes from './photo-routes.js';
+import type { Repositories } from '../server.js';
 
 // ---------------------------------------------------------------------------
 // Mock PhotoOrganizer + path-policy helpers from @syncvault/core
@@ -18,14 +19,18 @@ import photoRoutes from './photo-routes.js';
 
 const mockOrganize = vi.fn();
 const mockResolveSafePath = vi.fn();
-const mockResolveAllowedRootsForSync = vi.fn(() => ['/', 'C:\\']);
+const mockResolveAllowedRootsForSync = vi.fn((_stored: string | null | undefined): string[] => [
+  '/',
+  'C:\\',
+]);
 
 vi.mock('@syncvault/core', () => ({
   PhotoOrganizer: vi.fn(function (this: { organize: typeof mockOrganize }) {
     this.organize = mockOrganize;
   }),
   resolveSafePath: (...args: unknown[]) => mockResolveSafePath(...args),
-  resolveAllowedRootsForSync: (...args: unknown[]) => mockResolveAllowedRootsForSync(...args),
+  resolveAllowedRootsForSync: (stored: string | null | undefined) =>
+    mockResolveAllowedRootsForSync(stored),
 }));
 
 // ---------------------------------------------------------------------------
@@ -37,9 +42,11 @@ async function buildApp() {
   // Minimal decorate: photo-routes reads `app.repos.settings.get(...)` for
   // the allowlist key. The mock above ignores the value, but Fastify still
   // needs the decorator to exist at registration time.
+  // Partial stub: photo-routes only ever touches `repos.settings.get`, so the
+  // other repositories are deliberately absent.
   app.decorate('repos', {
     settings: { get: () => null },
-  } as unknown as Record<string, unknown>);
+  } as unknown as Repositories);
   await app.register(photoRoutes, { prefix: '/api' });
   await app.ready();
   return app;
@@ -52,6 +59,9 @@ async function buildApp() {
 describe('photo-routes', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // The route uses resolveSafePath's RETURN value (the canonical path) for
+    // everything downstream, so the default double echoes its input.
+    mockResolveSafePath.mockImplementation((p: string) => p);
   });
 
   // ── POST /api/photo-sync/plan ─────────────────────────────────────────────
@@ -161,6 +171,26 @@ describe('photo-routes', () => {
       );
     });
 
+    // SVC-20 / A-1: the organizer must scan the CANONICAL directories the
+    // policy approved, not the raw client strings it was asked about.
+    it('hands the canonical, policy-approved paths to the organizer', async () => {
+      mockOrganize.mockResolvedValueOnce({ moves: [], duplicates: [], noExif: [] });
+      mockResolveSafePath.mockImplementation((p: string) => `/canonical${p}`);
+
+      const app = await buildApp();
+      await app.inject({
+        method: 'POST',
+        url: '/api/photo-sync/plan',
+        payload: { sourceDir: '/photos', pattern: '{year}/{filename}', destDir: '/sorted' },
+      });
+
+      expect(mockOrganize).toHaveBeenCalledWith(
+        '/canonical/photos',
+        '{year}/{filename}',
+        '/canonical/sorted',
+      );
+    });
+
     it('should handle plan with duplicates and noExif entries', async () => {
       const plan = {
         moves: [],
@@ -244,6 +274,8 @@ describe('photo-routes', () => {
         },
       });
       expect(res.statusCode).toBe(403);
+      // SVC-20: neither the policy message nor the attempted paths go back.
+      expect(res.json()).toEqual({ error: 'Path not allowed', code: 'PATH_POLICY' });
     });
 
     it('copies files to their destination with parent directory creation', async () => {
@@ -287,6 +319,39 @@ describe('photo-routes', () => {
       await rm(root, { recursive: true, force: true });
     });
 
+    // L-3 (review 2026-10-04): the post-mkdir re-validation computed the
+    // destination as it resolves NOW and then threw the answer away — the copy
+    // still went to the pre-flight path. Like run-routes' undo restore, the
+    // copy must target the re-validated canonical path.
+    it('copies to the destination as re-validated AFTER mkdir (L-3)', async () => {
+      const { mkdtemp, writeFile, readFile, rm, access } = await import('node:fs/promises');
+      const { tmpdir } = await import('node:os');
+      const { join } = await import('node:path');
+      const root = await mkdtemp(join(tmpdir(), 'sv-photo-reval-'));
+      const src = join(root, 'src.jpg');
+      const dest = join(root, 'dest.jpg');
+      const canonicalNow = join(root, 'canonical-now.jpg');
+      await writeFile(src, 'bytes');
+      let calls = 0;
+      mockResolveSafePath.mockImplementation((p: string) => {
+        calls++;
+        // 1: from, 2: to (pre-flight), 3: to after mkdir → resolves elsewhere now.
+        return calls === 3 ? canonicalNow : p;
+      });
+
+      const app = await buildApp();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/photo-sync/execute',
+        payload: { moves: [{ from: src, to: dest }] },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect((await readFile(canonicalNow)).toString()).toBe('bytes');
+      await expect(access(dest)).rejects.toThrow();
+      await rm(root, { recursive: true, force: true });
+    });
+
     it('skips the move when destination exists and overwrite is false (default)', async () => {
       const { mkdtemp, writeFile, mkdir, readFile, rm } = await import('node:fs/promises');
       const { tmpdir } = await import('node:os');
@@ -318,6 +383,34 @@ describe('photo-routes', () => {
       expect(body.data.copied).toBe(0);
       expect((await readFile(dest)).toString()).toBe('EXISTING content');
 
+      await rm(root, { recursive: true, force: true });
+    });
+
+    // SVC-20 (review 2026-10-03): the exists-check and the copy were two
+    // steps, so a file created between them was overwritten even with
+    // overwrite=false. The refusal has to be the copy itself (COPYFILE_EXCL).
+    it('makes the no-overwrite refusal atomic (COPYFILE_EXCL)', async () => {
+      const fsMod = await import('node:fs');
+      const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+      const { tmpdir } = await import('node:os');
+      const { join } = await import('node:path');
+      const root = await mkdtemp(join(tmpdir(), 'sv-photo-excl-'));
+      const src = join(root, 'src.jpg');
+      const dest = join(root, 'dest.jpg');
+      await writeFile(src, 'NEW');
+      mockResolveSafePath.mockImplementation((p: string) => p);
+      const copySpy = vi.spyOn(fsMod.promises, 'copyFile');
+
+      const app = await buildApp();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/photo-sync/execute',
+        payload: { moves: [{ from: src, to: dest }] },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(copySpy).toHaveBeenCalledWith(src, dest, fsMod.constants.COPYFILE_EXCL);
+      copySpy.mockRestore();
       await rm(root, { recursive: true, force: true });
     });
 

@@ -3,7 +3,9 @@
 # SyncVault — local CI (mirrors .github/workflows/ci.yml)
 # ---------------------------------------------------------------------------
 # Runs the same checks the remote CI job does, in the same order:
-#   1. Typecheck (tsc -b)
+#   1. Typecheck (tsc -b for the build graph, then the noEmit per-package
+#      tsconfig.json files so *.spec.ts / *.spec.tsx are type-checked too —
+#      the build configs exclude specs, so `tsc -b` alone never saw them)
 #   2. Lint (eslint)
 #   3. Unit tests (vitest, 1922 tests across 121 spec files)
 #   4. Build (workspace build)
@@ -38,7 +40,7 @@ info "npm $(npm --version)"
 info "electron $ELECTRON_VERSION"
 info "pwd $(pwd)"
 
-run_step_fatal "Typecheck (tsc -b)" npm run typecheck
+run_step_fatal "Typecheck (tsc -b + specs)" npm run typecheck
 run_step       "Lint (eslint)"      npm run lint
 
 # ── Native module ABI management (v0.2.3) ───────────────────────────────

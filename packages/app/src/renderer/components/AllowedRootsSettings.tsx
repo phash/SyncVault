@@ -32,13 +32,21 @@ export function AllowedRootsSettings(): React.JSX.Element {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [pendingRemoval, setPendingRemoval] = useState<string | null>(null);
+  /**
+   * APP-2: add/remove stay disabled until a GET succeeded. With a failed load
+   * `roots` is `[]`, and "add" used to PUT `[newDir]` — which REPLACES the
+   * whole list and silently revoked Documents and Desktop.
+   */
+  const [loadedOk, setLoadedOk] = useState(false);
 
   const load = useCallback(async () => {
     try {
       setRoots(await api.fetchAllowedRoots());
       setError(null);
+      setLoadedOk(true);
     } catch {
       setError(t('settings.paths.errorLoad'));
+      setLoadedOk(false);
       return;
     }
     try {
@@ -59,10 +67,23 @@ export function AllowedRootsSettings(): React.JSX.Element {
    * defaults while nothing is stored and the first `PUT` freezes whatever it
    * receives, so sending only the added entry would silently drop the user's
    * Documents and Desktop roots.
+   *
+   * APP-2: the list is re-fetched right before the PUT and `change` is applied
+   * to THAT, so an edit made elsewhere since this screen loaded (another
+   * window, the job builder's "grant" button) is not lost. If the re-fetch
+   * fails nothing is written.
    */
   const save = useCallback(
-    async (next: string[]): Promise<boolean> => {
+    async (change: (current: string[]) => string[]): Promise<boolean> => {
       setBusy(true);
+      let next: string[];
+      try {
+        next = change(await api.fetchAllowedRoots());
+      } catch {
+        setError(t('settings.paths.errorLoad'));
+        setBusy(false);
+        return false;
+      }
       try {
         await api.saveAllowedRoots(next);
         setRoots(next);
@@ -85,6 +106,7 @@ export function AllowedRootsSettings(): React.JSX.Element {
   );
 
   const handleAdd = useCallback(async () => {
+    if (!loadedOk) return;
     const dir = await pickFolder();
     if (!dir) return;
     if (roots.includes(dir)) return;
@@ -98,15 +120,15 @@ export function AllowedRootsSettings(): React.JSX.Element {
       return;
     }
 
-    await save([...roots, dir]);
-  }, [api, roots, save, t]);
+    await save((current) => (current.includes(dir) ? current : [...current, dir]));
+  }, [api, loadedOk, roots, save, t]);
 
   const confirmRemoval = useCallback(async () => {
     const target = pendingRemoval;
     setPendingRemoval(null);
-    if (!target) return;
-    await save(roots.filter((root) => root !== target));
-  }, [pendingRemoval, roots, save]);
+    if (!target || !loadedOk) return;
+    await save((current) => current.filter((root) => root !== target));
+  }, [pendingRemoval, loadedOk, save]);
 
   const affectedNames = (root: string): string[] =>
     (usage.find((entry) => entry.root === root)?.entities ?? []).map((entity) => entity.name);
@@ -132,10 +154,23 @@ export function AllowedRootsSettings(): React.JSX.Element {
           data-testid="allowed-roots-error"
         >
           {error}
+          {!loadedOk && (
+            <>
+              {' '}
+              <button
+                type="button"
+                className="sv-btn sv-btn--secondary sv-btn--sm"
+                onClick={() => void load()}
+                data-testid="allowed-roots-retry"
+              >
+                {t('common.retry')}
+              </button>
+            </>
+          )}
         </p>
       )}
 
-      {roots.length === 0 ? (
+      {!loadedOk ? null : roots.length === 0 ? (
         <p className="sv-help-text" data-testid="allowed-roots-empty">
           {t('settings.paths.empty')}
         </p>
@@ -148,7 +183,7 @@ export function AllowedRootsSettings(): React.JSX.Element {
                 type="button"
                 className="sv-btn sv-btn--ghost"
                 onClick={() => setPendingRemoval(root)}
-                disabled={busy}
+                disabled={busy || !loadedOk}
                 aria-label={t('settings.paths.removeAria', { path: root })}
                 data-testid="allowed-root-remove"
               >
@@ -163,7 +198,7 @@ export function AllowedRootsSettings(): React.JSX.Element {
         type="button"
         className="sv-btn sv-btn--primary"
         onClick={() => void handleAdd()}
-        disabled={busy}
+        disabled={busy || !loadedOk}
         data-testid="allowed-roots-add"
       >
         {t('settings.paths.add')}

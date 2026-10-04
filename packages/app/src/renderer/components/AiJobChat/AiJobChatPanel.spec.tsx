@@ -289,4 +289,45 @@ describe('AiJobChatPanel', () => {
       expect(screen.queryByTestId('ai-chat-input')).not.toBeInTheDocument();
     });
   });
+
+  // ── APP-13: pull polling ─────────────────────────────────────────────
+
+  it('polls the pull status no faster than every 2 s and reports a failed poll', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ configured: false }));
+      mockStartOllamaPull.mockResolvedValue({ pullId: 'p1' });
+      mockGetPullStatus
+        .mockResolvedValueOnce({ model: 'm', status: 'dl', percent: 1, done: false })
+        .mockRejectedValueOnce(new Error('429'));
+      render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
+      fireEvent.click(await screen.findByTestId('ai-setup-pull-btn'));
+      await waitFor(() => expect(mockGetPullStatus).toHaveBeenCalledTimes(1));
+
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(mockGetPullStatus).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(mockGetPullStatus).toHaveBeenCalledTimes(2);
+      expect(await screen.findByTestId('ai-setup-pull-error')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops polling when the panel unmounts', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      mockFetchOllamaStatus.mockResolvedValue(ollamaStatus({ configured: false }));
+      mockStartOllamaPull.mockResolvedValue({ pullId: 'p1' });
+      mockGetPullStatus.mockResolvedValue({ model: 'm', status: 'dl', percent: 1, done: false });
+      const { unmount } = render(<AiJobChatPanel onClose={onClose} />, { wrapper: Wrapper });
+      fireEvent.click(await screen.findByTestId('ai-setup-pull-btn'));
+      await waitFor(() => expect(mockGetPullStatus).toHaveBeenCalledTimes(1));
+      unmount();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(mockGetPullStatus).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

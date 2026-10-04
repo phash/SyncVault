@@ -27,9 +27,12 @@
 import { describe, it, expect } from 'vitest';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
+// `packages/app` is a CommonJS package (no `"type": "module"`), so TypeScript
+// rejects `import.meta` here; Vitest injects `__dirname` for every module, the
+// same way `main/repo-tooling.spec.ts` resolves its paths.
+const HERE = __dirname;
 const RENDERER_DIR = HERE;
 const APP_DIR = path.resolve(HERE, '..', '..');
 const CORE_DIR = path.resolve(APP_DIR, '..', 'core');

@@ -77,6 +77,16 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
       if (!job.enabled) continue;
       this.scheduleJob(job);
     }
+
+    // CORE-17: system-start fires from here and nowhere else. It used to fire
+    // inside scheduleJob, which addJob also calls on every job save — so
+    // pressing Save on a job with this trigger ran it.
+    for (const job of jobs) {
+      if (!job.enabled) continue;
+      if (job.triggers.some((t) => t.type === TriggerType.SystemStart)) {
+        this.emit('job:trigger', { jobId: job.id, triggerType: TriggerType.SystemStart });
+      }
+    }
   }
 
   /**
@@ -166,10 +176,7 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
             this.setupFileWatcher(job, trigger, ['unlink']);
             break;
           case TriggerType.SystemStart:
-            this.setupSystemStartTrigger(job);
-            break;
-          case TriggerType.DriveConnect:
-            // Drive-connect triggers are handled externally for now.
+            // Fired once by start() — see CORE-17 there.
             break;
           case TriggerType.SystemShutdown:
             // v0.2.3: shutdown triggers are handled by
@@ -277,10 +284,5 @@ export class JobScheduler extends EventEmitter<SchedulerEvents> {
     } else {
       this.watchers.set(job.id, [info]);
     }
-  }
-
-  private setupSystemStartTrigger(job: Job): void {
-    // System-start triggers fire immediately when the scheduler starts.
-    this.emit('job:trigger', { jobId: job.id, triggerType: TriggerType.SystemStart });
   }
 }

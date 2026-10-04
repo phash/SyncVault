@@ -17,17 +17,23 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useServiceApi } from '../hooks/useServiceApi.js';
-import type { PathCheckStatus } from '../hooks/useServiceApi.js';
+import type { PathAccess, PathCheckStatus } from '../hooks/useServiceApi.js';
+import { useServiceLink } from '../hooks/useServiceLink.js';
 
 export interface FolderAccessNoticeProps {
   /** The folder to check. Empty / undefined means "nothing chosen yet". */
   path: string | null | undefined;
 }
 
+/** Delay between the last change of `path` and the allowlist check. */
+const CHECK_DEBOUNCE_MS = 400;
+
 /** A verdict, tagged with the folder it is about. */
 interface Verdict {
   path: string;
   status: PathCheckStatus;
+  /** Only asked for an allowed folder: can the service itself reach it? */
+  access?: PathAccess;
 }
 
 export function FolderAccessNotice({ path }: FolderAccessNoticeProps): React.JSX.Element | null {
@@ -37,21 +43,66 @@ export function FolderAccessNotice({ path }: FolderAccessNoticeProps): React.JSX
   const [verdict, setVerdict] = useState<Verdict | null>(null);
   const [granting, setGranting] = useState(false);
   const [failure, setFailure] = useState<{ path: string; message: string } | null>(null);
+  // F4: follows link changes pushed by main (null until the first answer).
+  const link = useServiceLink();
+
+  /** The policy verdict plus, for an allowed folder, the service's own access. */
+  const check = useCallback(
+    async (p: string): Promise<Verdict> => {
+      const status = await api.checkPathAllowed(p);
+      return status === 'allowed'
+        ? { path: p, status, access: await api.checkPathAccess(p) }
+        : { path: p, status };
+    },
+    [api],
+  );
 
   useEffect(() => {
     if (!path) return;
     let cancelled = false;
 
-    void api.checkPathAllowed(path).then((status) => {
-      // The user can pick another folder while this is in flight; a late
-      // answer about the previous one would contradict the field.
-      if (!cancelled) setVerdict({ path, status });
-    });
+    // APP-25: debounced — a typed path changes on every keystroke, and one
+    // check per keystroke flooded the service with checks for half-typed
+    // folders. A pick from the dialog waits the same short moment.
+    const timer = setTimeout(() => {
+      void check(path).then((next) => {
+        // The user can pick another folder while this is in flight; a late
+        // answer about the previous one would contradict the field.
+        if (!cancelled) setVerdict(next);
+      });
+    }, CHECK_DEBOUNCE_MS);
 
     return (): void => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [api, path]);
+  }, [check, path]);
+
+  // SEC-6: grant the SERVICE ACCOUNT access through an administrator's
+  // consent (UAC) — `syncvault service grant <folder>`.
+  const handleServiceGrant = useCallback(async () => {
+    if (!path) return;
+    setGranting(true);
+    setFailure(null);
+    try {
+      const result = await window.syncvault?.service?.grant?.([path]);
+      if (result?.ok === true) {
+        setVerdict(await check(path));
+      } else {
+        setFailure({
+          path,
+          message:
+            result?.error === 'cancelled'
+              ? t('simpleJob.access.serviceGrantCancelled')
+              : t('simpleJob.access.grantError'),
+        });
+      }
+    } catch {
+      setFailure({ path, message: t('simpleJob.access.grantError') });
+    } finally {
+      setGranting(false);
+    }
+  }, [check, path, t]);
 
   const handleGrant = useCallback(async () => {
     if (!path) return;
@@ -62,13 +113,13 @@ export function FolderAccessNotice({ path }: FolderAccessNoticeProps): React.JSX
       // Append. `PUT` replaces the whole list, so sending just this folder
       // would revoke every root the user already had.
       await api.saveAllowedRoots(current.includes(path) ? current : [...current, path]);
-      setVerdict({ path, status: await api.checkPathAllowed(path) });
+      setVerdict(await check(path));
     } catch {
       setFailure({ path, message: t('simpleJob.access.grantError') });
     } finally {
       setGranting(false);
     }
-  }, [api, path, t]);
+  }, [api, check, path, t]);
 
   // Both pieces of state are keyed by the folder they describe, and anything
   // about a different folder is ignored rather than cleared in an effect. The
@@ -76,7 +127,35 @@ export function FolderAccessNotice({ path }: FolderAccessNoticeProps): React.JSX
   // folder would read as a verdict about the current one — for the window
   // between the field changing and the new check returning.
   const status: PathCheckStatus = path && verdict?.path === path ? verdict.status : 'unknown';
+  const access = path && verdict?.path === path ? verdict.access : undefined;
   const error = path && failure?.path === path ? failure.message : null;
+  const serviceMode = link === 'paired' || link === 'needs-pairing';
+
+  if (status === 'allowed' && access === 'no-access') {
+    return (
+      <div className="sv-folder-access" data-testid="folder-access-notice">
+        <p className="sv-error-text" role="alert">
+          {serviceMode ? t('simpleJob.access.serviceNoAccess') : t('simpleJob.access.noPermission')}
+        </p>
+        {serviceMode && (
+          <button
+            type="button"
+            className="sv-btn sv-btn--secondary"
+            onClick={() => void handleServiceGrant()}
+            disabled={granting}
+            data-testid="folder-access-service-grant"
+          >
+            {granting ? t('simpleJob.access.granting') : t('simpleJob.access.serviceGrant')}
+          </button>
+        )}
+        {error && (
+          <p className="sv-error-text" role="alert" data-testid="folder-access-error">
+            {error}
+          </p>
+        )}
+      </div>
+    );
+  }
 
   if (status === 'allowed' || status === 'unknown') return null;
 

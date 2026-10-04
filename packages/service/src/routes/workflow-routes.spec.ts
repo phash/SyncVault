@@ -505,6 +505,152 @@ describe('Workflow Routes', () => {
     });
   });
 
+  // ── CORE-10 / CORE-20 graph validation ─────────────────────────────────
+  describe('graph validation (CORE-10 / CORE-20)', () => {
+    const cyclicEdges = [
+      { id: 'e1', from: 'source-1', to: 'dest-1', condition: 'always' },
+      { id: 'e2', from: 'dest-1', to: 'source-1', condition: 'always' },
+    ];
+
+    it('POST refuses a cyclic workflow with 400', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/workflows',
+        payload: makeWorkflowPayload({ edges: cyclicEdges }),
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json<{ code: string }>().code).toBe('WORKFLOW_CYCLE');
+    });
+
+    it('PATCH judges the merged graph (edges only)', async () => {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/workflows',
+        payload: makeWorkflowPayload(),
+      });
+      const id = created.json<{ data: { id: string } }>().data.id;
+      const res = await app.inject({
+        method: 'PATCH',
+        url: `/api/workflows/${id}`,
+        payload: { edges: cyclicEdges },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(app.repos.workflows.findById(id)?.edges).toHaveLength(1);
+    });
+
+    it('refuses a backup step whose destination is inside its source', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/workflows',
+        payload: makeWorkflowPayload({
+          steps: [
+            {
+              id: 'source-1',
+              type: 'source',
+              config: { path: '/tmp/wf-photos' },
+              retryCount: 0,
+              retryDelayMs: 0,
+            },
+            {
+              id: 'backup-1',
+              type: 'backup',
+              config: {
+                destDir: '/tmp/wf-photos/backups',
+                nameTemplate: 'sich_%YYYY%MM%DD',
+                packed: false,
+              },
+              retryCount: 0,
+              retryDelayMs: 0,
+            },
+          ],
+          edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+        }),
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json<{ code: string }>().code).toBe('BACKUP_DEST_INSIDE_SOURCE');
+    });
+
+    // A copy / move / destination step writing into its own source nests
+    // forever (`Data/copy/copy/…`) — the same unbounded growth as a backup.
+    const nestedStep = (type: 'copy' | 'move' | 'destination', target: string) =>
+      makeWorkflowPayload({
+        steps: [
+          {
+            id: 'source-1',
+            type: 'source',
+            config: { path: '/tmp/wf-data' },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+          {
+            id: 'step-1',
+            type,
+            config: type === 'destination' ? { path: target } : { destPath: target },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+        ],
+        edges: [{ id: 'e1', from: 'source-1', to: 'step-1', condition: 'always' }],
+      });
+
+    it.each(['copy', 'move', 'destination'] as const)(
+      'refuses a %s step whose target is inside its source',
+      async (type) => {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/workflows',
+          payload: nestedStep(type, '/tmp/wf-data/copy'),
+        });
+        expect(res.statusCode).toBe(400);
+        expect(res.json<{ code: string }>().code).toBe('COPY_DEST_INSIDE_SOURCE');
+      },
+    );
+
+    it('refuses the same layout on PATCH', async () => {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/workflows',
+        payload: nestedStep('copy', '/tmp/wf-elsewhere'),
+      });
+      expect(created.statusCode).toBe(201);
+      const id = created.json<{ data: { id: string } }>().data.id;
+      const res = await app.inject({
+        method: 'PATCH',
+        url: `/api/workflows/${id}`,
+        payload: { steps: nestedStep('copy', '/tmp/wf-data/sub').steps },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json<{ code: string }>().code).toBe('COPY_DEST_INSIDE_SOURCE');
+    });
+
+    it('accepts a copy whose source lies INSIDE the target', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/workflows',
+        payload: makeWorkflowPayload({
+          steps: [
+            {
+              id: 'source-1',
+              type: 'source',
+              config: { path: '/tmp/wf-data/inbox' },
+              retryCount: 0,
+              retryDelayMs: 0,
+            },
+            {
+              id: 'copy-1',
+              type: 'copy',
+              config: { destPath: '/tmp/wf-data' },
+              retryCount: 0,
+              retryDelayMs: 0,
+            },
+          ],
+          edges: [{ id: 'e1', from: 'source-1', to: 'copy-1', condition: 'always' }],
+        }),
+      });
+      expect(res.statusCode).toBe(201);
+    });
+  });
+
   // ── POST /api/workflows/:id/run ────────────────────────────────────────
 
   describe('POST /api/workflows/:id/run', () => {
@@ -536,6 +682,25 @@ describe('Workflow Routes', () => {
         const body = res.json<{ data: { runId: string } }>();
         expect(body.data.runId).toBeTruthy();
       }
+    });
+
+    // SVC-8 (review 2026-10-03): a second trigger while a run is in flight
+    // used to answer 202 with `runId: ''` — "accepted" for a run that was
+    // never started. Same contract as POST /jobs/:id/run: 409.
+    it('returns 409 when the workflow is already running', async () => {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/workflows',
+        payload: makeWorkflowPayload(),
+      });
+      const id = created.json<{ data: { id: string } }>().data.id;
+      const { vi } = await import('vitest');
+      vi.spyOn(app.syncEngine, 'runWorkflow').mockResolvedValueOnce('');
+
+      const res = await app.inject({ method: 'POST', url: `/api/workflows/${id}/run` });
+
+      expect(res.statusCode).toBe(409);
+      expect(res.json<{ code: string }>().code).toBe('ALREADY_RUNNING');
     });
   });
 });

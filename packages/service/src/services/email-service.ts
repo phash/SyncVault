@@ -132,6 +132,22 @@ export interface JobFailedData {
 // EmailService
 // ---------------------------------------------------------------------------
 
+/** The notification on/off switch the settings page exposes. */
+export const EMAIL_ENABLED_KEY = 'notification_email_enabled';
+
+/** Which finished runs produce a mail (see {@link EmailNotificationMode}). */
+export const EMAIL_MODE_KEY = 'notification_email_mode';
+
+/**
+ * `failures` (default): only runs that need the user's attention — errors
+ * and Warning runs (something was skipped or left unresolved). `all`: every
+ * finished run, successes included. A file-watcher job finishes every few
+ * minutes, so mailing every success floods the inbox until the user turns
+ * notifications off — and then misses the failure mail that mattered.
+ */
+export const EMAIL_NOTIFICATION_MODES = ['failures', 'all'] as const;
+export type EmailNotificationMode = (typeof EMAIL_NOTIFICATION_MODES)[number];
+
 export class EmailService {
   private settings: SettingsRepository;
 
@@ -142,13 +158,19 @@ export class EmailService {
   /**
    * Reads email configuration from the settings DB.
    * Returns null if any required field is missing.
+   *
+   * `smtp_from` falls back to `smtp_user`: for nearly every provider the login
+   * IS the sending address, and the settings page never had a From field.
+   * `smtp_secure` stays `undefined` when it was never stored, so the port can
+   * decide (465 = implicit TLS) — a stored-or-false boolean made 465 unusable
+   * unless the flag had been set explicitly.
    */
   getConfig(): EmailConfig | null {
     const host = this.settings.get('smtp_host');
     const portStr = this.settings.get('smtp_port');
     const user = this.settings.get('smtp_user');
     const pass = this.settings.get('smtp_pass');
-    const from = this.settings.get('smtp_from');
+    const from = this.settings.get('smtp_from') ?? user;
     const notificationEmail = this.settings.get('notification_email');
 
     if (!host || !portStr || !user || !pass || !from || !notificationEmail) {
@@ -161,23 +183,40 @@ export class EmailService {
     }
 
     const secureStr = this.settings.get('smtp_secure');
-    const secure = secureStr === 'true';
-
-    return {
+    const config: EmailConfig = {
       smtp_host: host,
       smtp_port: port,
       smtp_user: user,
       smtp_pass: pass,
       smtp_from: from,
       notification_email: notificationEmail,
-      smtp_secure: secure,
     };
+    if (secureStr !== null) config.smtp_secure = secureStr === 'true';
+    return config;
+  }
+
+  /** Whether job/workflow notifications should be sent at all. Off by default. */
+  isEnabled(): boolean {
+    return this.settings.get(EMAIL_ENABLED_KEY) === 'true';
+  }
+
+  setEnabled(enabled: boolean): void {
+    this.settings.set(EMAIL_ENABLED_KEY, String(enabled));
+  }
+
+  /** The stored notification mode; anything unknown reads as `failures`. */
+  getMode(): EmailNotificationMode {
+    return this.settings.get(EMAIL_MODE_KEY) === 'all' ? 'all' : 'failures';
+  }
+
+  setMode(mode: EmailNotificationMode): void {
+    this.settings.set(EMAIL_MODE_KEY, mode);
   }
 
   /**
    * Returns email config without the password (for API responses).
    */
-  getConfigRedacted(): Omit<EmailConfig, 'smtp_pass'> & { smtp_pass: string } | null {
+  getConfigRedacted(): (Omit<EmailConfig, 'smtp_pass'> & { smtp_pass: string }) | null {
     const config = this.getConfig();
     if (!config) return null;
     return { ...config, smtp_pass: '***' };
@@ -192,29 +231,34 @@ export class EmailService {
     if (config.smtp_user !== undefined) this.settings.set('smtp_user', config.smtp_user);
     if (config.smtp_pass !== undefined) this.settings.set('smtp_pass', config.smtp_pass);
     if (config.smtp_from !== undefined) this.settings.set('smtp_from', config.smtp_from);
-    if (config.notification_email !== undefined) this.settings.set('notification_email', config.notification_email);
-    if (config.smtp_secure !== undefined) this.settings.set('smtp_secure', String(config.smtp_secure));
+    if (config.notification_email !== undefined)
+      this.settings.set('notification_email', config.notification_email);
+    if (config.smtp_secure !== undefined)
+      this.settings.set('smtp_secure', String(config.smtp_secure));
   }
 
   /**
    * Creates a nodemailer transport from the current config.
+   *
+   * Port 465 (or an explicit `smtp_secure`) is implicit TLS. Every other port
+   * must upgrade via STARTTLS — `requireTLS` makes nodemailer refuse to send
+   * AUTH over a connection that did not upgrade. Without it, a server (or a
+   * man in the middle stripping the STARTTLS capability) that does not offer
+   * the upgrade received the password in cleartext (SEC-12).
    */
   private createTransport(config: EmailConfig): Transporter<SMTPTransport.SentMessageInfo> {
-    // Port 465 = implicit TLS (secure: true)
-    // Port 587 = STARTTLS (secure: false, upgrade via STARTTLS)
-    // smtp_secure setting overrides the default behaviour
     const secure = config.smtp_secure ?? config.smtp_port === 465;
 
     return nodemailer.createTransport({
       host: config.smtp_host,
       port: config.smtp_port,
       secure,
+      requireTLS: !secure,
       auth: {
         user: config.smtp_user,
         pass: config.smtp_pass,
       },
       tls: {
-        // Allow self-signed certs in development
         rejectUnauthorized: true,
       },
     });

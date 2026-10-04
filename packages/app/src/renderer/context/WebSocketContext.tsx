@@ -2,7 +2,7 @@
 // SyncVault — WebSocket Provider (UI-04)
 // ---------------------------------------------------------------------------
 // Hoists a SINGLE WebSocket connection above the app so that DashboardPage,
-// JobsPage and LogsPage no longer each open their own `ws://localhost:7432/ws`
+// JobsPage and LogsPage no longer each open their own `ws://127.0.0.1:7432/ws`
 // (three sockets + three reconnect loops for the whole app lifetime).
 //
 // Backward-compatible by design: `useWebSocket()` still works WITHOUT a

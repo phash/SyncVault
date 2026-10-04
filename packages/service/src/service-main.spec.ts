@@ -19,7 +19,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  assertNoLinksInDataDir,
   assertTrustedDataDir,
+  DataDirHardeningError,
+  DataDirIsLinkError,
+  DataDirNotPreparedError,
+  verifyPreparedDataDir,
+  protectedDirectoryAclScript,
   isAddressInUse,
   ownerSidCommand,
   parseOwnerSid,
@@ -27,6 +33,7 @@ import {
   secureDataDir,
   windowsHardeningCommands,
 } from './service-main.js';
+import { serviceSid } from './windows-acl.js';
 
 let tmp: string;
 
@@ -80,79 +87,140 @@ describe('secureDataDir on POSIX', () => {
 });
 
 describe('secureDataDir on Windows', () => {
-  it('takes ownership before rewriting the DACL', () => {
-    const calls: string[][] = [];
-    secureDataDir('C:\\ProgramData\\SyncVault', {
-      ...deps({ platform: 'win32' }),
-      run: (file, args) => calls.push([file, ...args]),
-    });
+  const DIR = 'C:\\ProgramData\\SyncVault';
+  const ICACLS = 'C:\\Windows\\System32\\icacls.exe';
 
-    expect(calls).toHaveLength(2);
-    // Ownership FIRST: an owner holds WRITE_DAC implicitly, so a directory a
-    // standard user created can have any DACL we set rewritten by that user.
-    expect(calls[0]).toContain('/setowner');
-    expect(calls[1]).toContain('/inheritance:r');
-  });
-
-  it('drops the inherited ProgramData ACEs and grants three well-known SIDs', () => {
-    const [, dacl] = windowsHardeningCommands('C:\\ProgramData\\SyncVault');
-    // `/inheritance:r` is the load-bearing switch: what is inherited from
-    // C:\ProgramData (Users:(CI)(AD) and CREATOR OWNER:(OI)(CI)(IO)(F)) is
-    // precisely the problem.
-    expect(dacl).toContain('/inheritance:r');
-    expect(dacl).toContain('/grant:r');
-    // SIDs, not names: `icacls` resolves names through the local language
-    // pack, so `Users` does not exist on a German or French Windows and the
-    // ACE would silently fail to apply.
-    expect(dacl).toContain('*S-1-5-18:(OI)(CI)F'); // LocalSystem
-    expect(dacl).toContain('*S-1-5-32-544:(OI)(CI)F'); // Administrators
-    expect(dacl).toContain('*S-1-5-32-545:(OI)(CI)RX'); // Users — read only
-    // No write grant for standard users anywhere in the command.
-    expect(
-      dacl?.some(
-        (arg) => arg.startsWith('*S-1-5-32-545:') && /[FMW]/.test(arg.split(':')[1] ?? ''),
-      ),
-    ).toBe(false);
-  });
-
-  it('applies the change to the whole tree', () => {
-    for (const cmd of windowsHardeningCommands('C:\\ProgramData\\SyncVault')) {
-      // The log and undo-trash directories are created before this runs.
-      expect(cmd).toContain('/T');
+  it('spawns every tool by its absolute System32 path (SEC-21)', () => {
+    // A bare name is resolved through the CURRENT DIRECTORY first.
+    const { directory, tree } = windowsHardeningCommands(DIR, { SystemRoot: 'D:\\Win' });
+    for (const [file] of [...directory, ...tree]) {
+      expect(file).toMatch(/^D:\\Win\\System32\\/);
     }
   });
+  function runAll(over: Partial<Parameters<typeof secureDataDir>[1]> = {}): string[][] {
+    const calls: string[][] = [];
+    secureDataDir(DIR, {
+      ...deps({ platform: 'win32' }),
+      run: (file, args) => calls.push([file, ...args]),
+      ...over,
+    });
+    return calls;
+  }
 
-  it('warns and stops at the first failing command instead of throwing', () => {
+  it('sets owner and DACL of the directory in ONE atomic Set-Acl', () => {
+    // The icacls way (`/reset`, then `/inheritance:r /grant:r`) re-enables
+    // inheritance in between: for that moment the directory carries
+    // ProgramData's Users:(CI)(AD) again — on every start.
+    const { directory } = windowsHardeningCommands(DIR);
+    expect(directory).toHaveLength(1);
+    const [file, ...args] = directory[0] ?? [];
+    expect(file).toBe('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+    const script = args.at(-1) ?? '';
+    expect(script).toBe(protectedDirectoryAclScript(DIR));
+    expect(script.endsWith(`Set-Acl -LiteralPath '${DIR}' -AclObject $acl`)).toBe(true);
+  });
+
+  it('starts from an EMPTY, protected ACL — no planted or inherited ACE survives', () => {
+    const script = protectedDirectoryAclScript(DIR);
+    // A fresh object: writing it replaces every ACE, explicit or inherited.
+    expect(script).toContain('New-Object System.Security.AccessControl.DirectorySecurity');
+    expect(script).not.toMatch(/Get-Acl/);
+    // Protected, and inherited ACEs NOT copied in.
+    expect(script).toContain('SetAccessRuleProtection($true, $false)');
+    expect(script).toContain(
+      "SetOwner([System.Security.Principal.SecurityIdentifier]'S-1-5-32-544')",
+    );
+    expect(script).toContain("$ErrorActionPreference = 'Stop'");
+  });
+
+  it('grants exactly SYSTEM and Administrators — standard users get nothing', () => {
+    const script = protectedDirectoryAclScript(DIR);
+    // SIDs, not names: `Administratoren` on a German install.
+    const sids = /foreach \(\$sid in ([^)]*)\)/.exec(script)?.[1] ?? '';
+    expect(sids).toBe("'S-1-5-18', 'S-1-5-32-544'");
+    // The database holds the auth token and SMTP credentials: read access is
+    // control of a SYSTEM service.
+    expect(script).not.toContain('S-1-5-32-545');
+    expect(script).toContain("'ContainerInherit,ObjectInherit'");
+  });
+
+  it('quotes the path so it cannot break out of the literal', () => {
+    // Runs as LocalSystem with an operator-controlled path.
+    const evil = "C:\\x'; Remove-Item C:\\ ; '";
+    const script = protectedDirectoryAclScript(evil);
+    expect(script).toContain(`-LiteralPath '${evil.replace(/'/g, "''")}' -AclObject`);
+  });
+
+  it('re-owns and resets everything below, which also heals a 0.10.0 tree', () => {
+    const { tree } = windowsHardeningCommands(DIR);
+    expect(tree).toEqual([
+      [
+        ICACLS,
+        'C:\\ProgramData\\SyncVault\\*',
+        '/setowner',
+        '*S-1-5-32-544',
+        '/T',
+        '/C',
+        '/L',
+        '/Q',
+      ],
+      [ICACLS, 'C:\\ProgramData\\SyncVault\\*', '/reset', '/T', '/C', '/L', '/Q'],
+    ]);
+  });
+
+  it('never lets a tree walk follow a symlink or junction out of the directory', () => {
+    const { tree } = windowsHardeningCommands(DIR);
+    for (const cmd of tree) expect(cmd).toContain('/L');
+  });
+
+  it('walks the tree until it succeeded once, then only touches the directory', () => {
+    let marked = 0;
+    const first = runAll({ treeHardened: () => false, markTreeHardened: () => (marked += 1) });
+    expect(first.some((c) => c.includes('/T'))).toBe(true);
+    expect(marked).toBe(1);
+    const later = runAll({ treeHardened: () => true, markTreeHardened: () => (marked += 1) });
+    expect(later.some((c) => c.includes('/T'))).toBe(false);
+    expect(later.some((c) => c[0]?.endsWith('powershell.exe') === true)).toBe(true);
+    expect(marked).toBe(1);
+  });
+
+  it('skips the tree walk in an empty directory, where its glob matches nothing', () => {
+    let marked = 0;
+    const calls = runAll({ hasChildren: () => false, markTreeHardened: () => (marked += 1) });
+    expect(calls.some((c) => c.includes('/T'))).toBe(false);
+    // Not marked: the logs created next still need their one walk.
+    expect(marked).toBe(0);
+  });
+
+  it('refuses to start when hardening fails — fail closed', () => {
+    let marked = 0;
+    expect(() =>
+      runAll({
+        run: () => {
+          throw new Error('Access is denied.');
+        },
+        markTreeHardened: () => (marked += 1),
+      }),
+    ).toThrow(DataDirHardeningError);
+    expect(marked).toBe(0);
+  });
+
+  it('warns and carries on only under the developer escape hatch', () => {
     const warnings: string[] = [];
     let calls = 0;
-    secureDataDir('C:\\ProgramData\\SyncVault', {
+    secureDataDir(DIR, {
       ...deps({ platform: 'win32' }),
       run: () => {
         calls += 1;
         throw new Error('Access is denied.');
       },
+      failOpen: true,
       warn: (message) => warnings.push(message),
     });
-    // A developer running `node service-main.js` unelevated must still get a
-    // working service — but must be told the directory is not protected.
     expect(calls).toBe(1);
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain('writable by standard users');
   });
 });
-
-// ---------------------------------------------------------------------------
-// S4 — the attack L2 diagnosed but did not stop
-// ---------------------------------------------------------------------------
-// `secureDataDir` rewrites ownership and the DACL unconditionally, and never
-// asks who owned the directory BEFORE. So the scenario it was written for
-// survived on a FIRST start: a standard user creates
-// `C:\ProgramData\SyncVault` (BUILTIN\Users holds "create folders" there, and
-// CREATOR OWNER gets full control), plants `syncvault.db`, and the SYSTEM
-// service adopts an attacker-authored database — `workflows` rows carrying
-// `delete` steps and cron triggers included. The directory became a trust
-// boundary from the SECOND start onward.
-// ---------------------------------------------------------------------------
 
 describe('assertTrustedDataDir (S4)', () => {
   const DIR = 'C:\\ProgramData\\SyncVault';
@@ -200,16 +268,29 @@ describe('assertTrustedDataDir (S4)', () => {
     );
   });
 
-  it('does not fire on a first install, when there is no database to adopt', () => {
-    // Scoped to ADOPTION. With nothing to adopt, hardening the directory is
-    // the whole answer — and a fresh install must not be refused.
+  it('does not fire on a first install, when the directory does not exist yet', () => {
+    const nothing = trustDeps({ ownerSid: () => 'S-1-5-21-1-2-3-1001', exists: () => false });
+    expect(() => assertTrustedDataDir(DIR, DB, nothing)).not.toThrow();
+  });
+
+  it('on Windows refuses a user-owned directory even without a database', () => {
+    // A directory a standard user created can be swapped for a junction, or
+    // keep a WRITE_DAC handle, until the hardening takes it away — "no
+    // database yet" does not make it safe to harden through.
     const noDb = trustDeps({
       ownerSid: () => 'S-1-5-21-1-2-3-1001',
       exists: (p: string) => p === DIR,
     });
+    expect(() => assertTrustedDataDir(DIR, DB, noDb)).toThrow(/Refusing to start/);
+  });
+
+  it('on POSIX stays scoped to adopting an existing database', () => {
+    const noDb = trustDeps({
+      platform: 'linux',
+      statDir: () => ({ uid: 4242, mode: 0o40777 }),
+      exists: (p: string) => p === DIR,
+    });
     expect(() => assertTrustedDataDir(DIR, DB, noDb)).not.toThrow();
-    const nothing = trustDeps({ ownerSid: () => 'S-1-5-21-1-2-3-1001', exists: () => false });
-    expect(() => assertTrustedDataDir(DIR, DB, nothing)).not.toThrow();
   });
 
   it('honours SYNCVAULT_TRUST_DATA_DIR=1', () => {
@@ -307,7 +388,9 @@ describe('UntrustedDataDirError message (read back from a real winsw log)', () =
     // printed. At a security refusal the remedy has to be copy-pasteable.
     const msg = messageFor();
     expect(msg).not.toContain('<dir>');
-    expect(msg).toContain(`icacls "${DIR}" /setowner Administrators /T`);
+    // F11: by SID — `Administrators` is `Administratoren` on a German Windows,
+    // and icacls resolves names through the language pack.
+    expect(msg).toContain(`icacls "${DIR}" /setowner *S-1-5-32-544 /T`);
   });
 
   it('is pure ASCII — winsw logs are read in the console codepage', () => {
@@ -435,5 +518,241 @@ describe('parseOwnerSid (an unreadable owner must never read as trusted)', () =>
   it('rejects a SID with a PowerShell warning banner glued to it', () => {
     // -NoProfile makes this unlikely, not impossible. Two lines is not a SID.
     expect(parseOwnerSid('WARNING: something\nS-1-5-32-544')).toBeNull();
+  });
+});
+
+// The icacls walks carry `/L` so they never follow a link OUT of the data
+// directory. A link that IS the data directory, or sits inside it, still
+// hurts: `/L` would protect the junction object instead of its target, and a
+// junction named `logs` would have the SYSTEM logger write wherever it points.
+describe('assertNoLinksInDataDir', () => {
+  let tmp: string;
+  beforeEach(() => {
+    // realpath: a symlinked $TMPDIR would otherwise look like a linked parent.
+    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sv-link-')));
+  });
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('accepts a real directory tree', () => {
+    const dir = path.join(tmp, 'data');
+    fs.mkdirSync(path.join(dir, 'logs'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'syncvault.db'), '');
+    expect(() => assertNoLinksInDataDir(dir)).not.toThrow();
+  });
+
+  it('refuses a data directory that is a link (junctions report the same)', () => {
+    const target = path.join(tmp, 'elsewhere');
+    fs.mkdirSync(target);
+    const dir = path.join(tmp, 'data');
+    fs.symlinkSync(target, dir, 'junction');
+    expect(() => assertNoLinksInDataDir(dir)).toThrow(DataDirIsLinkError);
+  });
+
+  it('refuses a data directory reached through a linked parent', () => {
+    const realParent = path.join(tmp, 'real');
+    fs.mkdirSync(path.join(realParent, 'data'), { recursive: true });
+    const linkedParent = path.join(tmp, 'linked');
+    fs.symlinkSync(realParent, linkedParent, 'junction');
+    expect(() => assertNoLinksInDataDir(path.join(linkedParent, 'data'))).toThrow(
+      DataDirIsLinkError,
+    );
+  });
+
+  it('refuses a link planted anywhere inside the tree, naming it', () => {
+    const dir = path.join(tmp, 'data');
+    fs.mkdirSync(path.join(dir, 'undo-trash', 'job-1'), { recursive: true });
+    const target = path.join(tmp, 'C-Windows');
+    fs.mkdirSync(target);
+    const planted = path.join(dir, 'undo-trash', 'job-1', 'logs');
+    fs.symlinkSync(target, planted, 'junction');
+    expect(() => assertNoLinksInDataDir(dir)).toThrow(planted);
+  });
+});
+
+// SVC-3 (review 2026-10-03): node-windows stops the service with an IPC
+// message, not a signal. Without a 'message' handler `net stop` skipped the
+// whole graceful drain.
+describe('installShutdownHandlers (SVC-3)', () => {
+  it("drains on node-windows' IPC 'shutdown' message and on every signal", async () => {
+    const { EventEmitter } = await import('node:events');
+    const { installShutdownHandlers } = await import('./service-main.js');
+    const proc = new EventEmitter();
+    const reasons: string[] = [];
+    installShutdownHandlers(proc, (r) => reasons.push(r));
+
+    proc.emit('message', 'shutdown');
+    proc.emit('message', { unrelated: true });
+    proc.emit('SIGTERM');
+    proc.emit('SIGINT');
+    proc.emit('SIGBREAK');
+
+    expect(reasons).toEqual(['ipc', 'SIGTERM', 'SIGINT', 'SIGBREAK']);
+  });
+});
+
+// Found in the Windows 11 VM: winsw killed node-windows' wrapper.js, then
+// aborted ("Access is denied" on a PID-reused csrss it took for a child)
+// before it reached this process — which kept running, held the port and
+// made every later start fail. A forked child learns of its parent's death
+// through the IPC channel closing.
+describe('installShutdownHandlers — orphan guard', () => {
+  it("shuts down as 'parent-lost' when the wrapper's IPC channel closes", async () => {
+    const { EventEmitter } = await import('node:events');
+    const { installShutdownHandlers } = await import('./service-main.js');
+    const proc = Object.assign(new EventEmitter(), { connected: true });
+    const reasons: string[] = [];
+    installShutdownHandlers(proc, (r) => reasons.push(r));
+    proc.emit('disconnect');
+    expect(reasons).toEqual(['parent-lost']);
+  });
+
+  it('ignores disconnect when it was never forked (console, systemd)', async () => {
+    const { EventEmitter } = await import('node:events');
+    const { installShutdownHandlers } = await import('./service-main.js');
+    const proc = Object.assign(new EventEmitter(), { connected: false });
+    const reasons: string[] = [];
+    installShutdownHandlers(proc, (r) => reasons.push(r));
+    proc.emit('disconnect');
+    expect(reasons).toEqual([]);
+  });
+});
+
+// A predecessor that is still shutting down (or an orphan the guard above is
+// about to end) holds the port for a few seconds; failing at once burned
+// node-windows' few restarts and left the service stopped.
+describe('listenWithRetry', () => {
+  const inUse = Object.assign(new Error('listen EADDRINUSE'), { code: 'EADDRINUSE' });
+
+  it('retries while the port is taken and succeeds once it is free', async () => {
+    const { listenWithRetry } = await import('./service-main.js');
+    let calls = 0;
+    await listenWithRetry(
+      async () => {
+        if (++calls < 3) throw inUse;
+      },
+      { timeoutMs: 10_000, intervalMs: 1, sleep: async () => undefined },
+    );
+    expect(calls).toBe(3);
+  });
+
+  it('gives up with the address-in-use error after the timeout', async () => {
+    const { listenWithRetry } = await import('./service-main.js');
+    let calls = 0;
+    await expect(
+      listenWithRetry(
+        async () => {
+          calls++;
+          throw inUse;
+        },
+        { timeoutMs: 5, intervalMs: 1, sleep: async () => undefined },
+      ),
+    ).rejects.toBe(inUse);
+    expect(calls).toBeGreaterThan(1);
+  });
+
+  it('does not retry other errors', async () => {
+    const { listenWithRetry } = await import('./service-main.js');
+    const other = new Error('EACCES');
+    let calls = 0;
+    await expect(
+      listenWithRetry(
+        async () => {
+          calls++;
+          throw other;
+        },
+        { timeoutMs: 10_000, intervalMs: 1, sleep: async () => undefined },
+      ),
+    ).rejects.toBe(other);
+    expect(calls).toBe(1);
+  });
+});
+
+// SEC-6 (owner decision 2026-10-03): the service runs as NT SERVICE\syncvault.exe.
+// That account cannot set an owner or a protected DACL, so it only VERIFIES
+// the directory `syncvault service install` prepared, and refuses otherwise.
+describe('verifyPreparedDataDir (virtual service account)', () => {
+  const DIR = 'C:\\ProgramData\\SyncVault';
+  const sid = serviceSid();
+  const prepared = {
+    owner: 'S-1-5-32-544',
+    protected: true,
+    aces: [
+      { sid: 'S-1-5-18', type: 'Allow' },
+      { sid: 'S-1-5-32-544', type: 'Allow' },
+      { sid, type: 'Allow' },
+    ],
+  };
+
+  it('accepts the directory the elevated install prepared', () => {
+    expect(() =>
+      verifyPreparedDataDir(DIR, { exists: () => true, readAclReport: () => prepared }),
+    ).not.toThrow();
+  });
+
+  it('refuses to create it — ProgramData would lend it Users:(CI)(AD)', () => {
+    expect(() =>
+      verifyPreparedDataDir(DIR, { exists: () => false, readAclReport: () => prepared }),
+    ).toThrow(DataDirNotPreparedError);
+  });
+
+  it('refuses an ACL that grants standard users anything', () => {
+    const open = { ...prepared, aces: [...prepared.aces, { sid: 'S-1-5-32-545', type: 'Allow' }] };
+    expect(() =>
+      verifyPreparedDataDir(DIR, { exists: () => true, readAclReport: () => open }),
+    ).toThrow(/syncvault service install/);
+  });
+
+  it('refuses when the permissions cannot be read', () => {
+    expect(() =>
+      verifyPreparedDataDir(DIR, { exists: () => true, readAclReport: () => null }),
+    ).toThrow(DataDirNotPreparedError);
+  });
+
+  // F9 (review 2026-10-04): the service SID gets Modify now. Installs hardened
+  // before that grant it FullControl (WRITE_DAC / WRITE_OWNER); the virtual
+  // account cannot repair that itself, and refusing would brick every one of
+  // them — so it starts, and says how to repair (elevated reconfigure).
+  it('accepts a service SID with FullControl but warns how to reduce it (F9)', () => {
+    const legacy = {
+      ...prepared,
+      aces: [
+        { sid: 'S-1-5-18', type: 'Allow', rights: 0x1f01ff },
+        { sid: 'S-1-5-32-544', type: 'Allow', rights: 0x1f01ff },
+        { sid, type: 'Allow', rights: 0x1f01ff },
+      ],
+    };
+    const warnings = verifyPreparedDataDir(DIR, {
+      exists: () => true,
+      readAclReport: () => legacy,
+    });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/syncvault service reconfigure/);
+  });
+
+  it('has nothing to warn about with the Modify grant', () => {
+    const current = {
+      ...prepared,
+      aces: [
+        { sid: 'S-1-5-18', type: 'Allow', rights: 0x1f01ff },
+        { sid: 'S-1-5-32-544', type: 'Allow', rights: 0x1f01ff },
+        { sid, type: 'Allow', rights: 0x1301bf },
+      ],
+    };
+    expect(
+      verifyPreparedDataDir(DIR, { exists: () => true, readAclReport: () => current }),
+    ).toEqual([]);
+  });
+});
+
+// F11 (review 2026-10-04): the hardening refusal told the operator to "run
+// the service as LocalSystem (the default after syncvault service install)" —
+// a fresh install runs as the virtual account.
+describe('DataDirHardeningError message', () => {
+  it('does not claim LocalSystem is the default after install', () => {
+    const msg = new DataDirHardeningError('C:\\ProgramData\\SyncVault', 'icacls', 'denied').message;
+    expect(msg).not.toMatch(/default after/i);
+    expect(msg).toMatch(/syncvault service reconfigure/);
   });
 });

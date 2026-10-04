@@ -2,7 +2,6 @@
 // SyncVault — SchedulePicker unit tests
 // ---------------------------------------------------------------------------
 
-import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
@@ -38,13 +37,13 @@ describe('SchedulePicker', () => {
 
   it('renders frequency select with correct value', () => {
     renderPicker('0 2 * * *');
-    const select = screen.getByTestId('schedule-frequency');
+    const select = screen.getByTestId<HTMLSelectElement>('schedule-frequency');
     expect(select.value).toBe('daily');
   });
 
   it('renders time input with correct value', () => {
     renderPicker('30 14 * * *');
-    const input = screen.getByTestId('schedule-time');
+    const input = screen.getByTestId<HTMLInputElement>('schedule-time');
     expect(input.value).toBe('14:30');
   });
 
@@ -57,7 +56,7 @@ describe('SchedulePicker', () => {
 
   it('shows day-of-month input when frequency is monthly', () => {
     renderPicker('0 2 15 * *');
-    const dom = screen.getByTestId('schedule-dom');
+    const dom = screen.getByTestId<HTMLInputElement>('schedule-dom');
     expect(dom.value).toBe('15');
   });
 

@@ -7,17 +7,22 @@ import { renderHook, act } from '@testing-library/react';
 import { JobType, ConflictStrategy } from '@syncvault/core';
 import { useServiceApi } from './useServiceApi.js';
 
+/** A fetch body as the JSON string these tests send — never `[object Object]`. */
+function bodyText(body: unknown): string {
+  return typeof body === 'string' ? body : '';
+}
+
 // ---------------------------------------------------------------------------
 // Auth token mock helpers
 // ---------------------------------------------------------------------------
 
+// TST-29: stub the preload bridge, never `window` itself — replacing jsdom's
+// window with a plain object drops `document` and breaks every
+// testing-library query in the same file.
 function mockAuthToken(token: string | null): void {
-  vi.stubGlobal('window', {
-    ...globalThis.window,
-    syncvault: {
-      service: {
-        getAuthToken: vi.fn().mockResolvedValue(token),
-      },
+  vi.stubGlobal('syncvault', {
+    service: {
+      getAuthToken: vi.fn().mockResolvedValue(token),
     },
   });
 }
@@ -66,7 +71,7 @@ describe('useServiceApi', () => {
       });
 
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://localhost:7432/api/jobs',
+        'http://127.0.0.1:7432/api/jobs',
         expect.objectContaining({
           headers: {},
         }),
@@ -105,9 +110,6 @@ describe('useServiceApi', () => {
         filters: {},
         options: {
           conflictStrategy: ConflictStrategy.NewerWins,
-          retryCount: 3,
-          retryDelayMs: 5000,
-          versionBackup: false,
           deleteOrphans: false,
         },
       };
@@ -118,7 +120,7 @@ describe('useServiceApi', () => {
       });
 
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://localhost:7432/api/jobs',
+        'http://127.0.0.1:7432/api/jobs',
         expect.objectContaining({
           method: 'POST',
           body: JSON.stringify(payload),
@@ -142,7 +144,7 @@ describe('useServiceApi', () => {
       });
 
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://localhost:7432/api/jobs/1',
+        'http://127.0.0.1:7432/api/jobs/1',
         expect.objectContaining({ method: 'PUT' }),
       );
     });
@@ -161,7 +163,7 @@ describe('useServiceApi', () => {
       });
 
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://localhost:7432/api/jobs/1',
+        'http://127.0.0.1:7432/api/jobs/1',
         expect.objectContaining({ method: 'DELETE' }),
       );
     });
@@ -182,7 +184,7 @@ describe('useServiceApi', () => {
       });
 
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://localhost:7432/api/jobs/1/run',
+        'http://127.0.0.1:7432/api/jobs/1/run',
         expect.objectContaining({ method: 'POST' }),
       );
       expect(data).toEqual(runResult);
@@ -202,7 +204,7 @@ describe('useServiceApi', () => {
       });
 
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://localhost:7432/api/jobs/1/cancel',
+        'http://127.0.0.1:7432/api/jobs/1/cancel',
         expect.objectContaining({ method: 'POST' }),
       );
     });
@@ -275,7 +277,7 @@ describe('useServiceApi', () => {
       });
 
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://localhost:7432/api/runs/run-1',
+        'http://127.0.0.1:7432/api/runs/run-1',
         expect.objectContaining({ headers: expect.any(Object) }),
       );
       expect((data as { logs: unknown[] }).logs).toHaveLength(1);
@@ -309,7 +311,7 @@ describe('useServiceApi', () => {
       });
 
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://localhost:7432/api/settings',
+        'http://127.0.0.1:7432/api/settings',
         expect.objectContaining({
           method: 'PUT',
           body: JSON.stringify({ language: 'en' }),
@@ -344,7 +346,7 @@ describe('useServiceApi', () => {
       });
 
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://localhost:7432/api/settings/allowed-roots',
+        'http://127.0.0.1:7432/api/settings/allowed-roots',
         expect.objectContaining({ method: 'PUT', body: JSON.stringify({ roots }) }),
       );
     });
@@ -363,7 +365,7 @@ describe('useServiceApi', () => {
 
       expect(status).toBe('not-allowed');
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://localhost:7432/api/settings/allowed-roots/check',
+        'http://127.0.0.1:7432/api/settings/allowed-roots/check',
         expect.objectContaining({
           method: 'POST',
           body: JSON.stringify({ path: 'E:\\T2medBackup' }),
@@ -458,7 +460,7 @@ describe('useServiceApi — auth header', () => {
     });
 
     expect(fetchMock).toHaveBeenCalledWith(
-      'http://localhost:7432/api/jobs',
+      'http://127.0.0.1:7432/api/jobs',
       expect.objectContaining({
         headers: expect.objectContaining({
           Authorization: 'Bearer test-token-abc',
@@ -488,5 +490,60 @@ describe('useServiceApi — auth header', () => {
       string
     >;
     expect(calledHeaders['Authorization']).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// APP-9 — dedicated e-mail routes (secrets never go through PUT /settings)
+// ---------------------------------------------------------------------------
+
+describe('useServiceApi — e-mail settings', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('fetchEmailConfig GETs /api/settings/email and unwraps data', async () => {
+    const fetchMock = mockFetch({
+      json: () => Promise.resolve({ data: { smtp_host: 'h', enabled: true } }),
+    });
+    const { result } = renderHook(() => useServiceApi());
+    let cfg: unknown;
+    await act(async () => {
+      cfg = await result.current.fetchEmailConfig();
+    });
+    expect(fetchMock.mock.calls[0]![0]).toBe('http://127.0.0.1:7432/api/settings/email');
+    expect(cfg).toEqual({ smtp_host: 'h', enabled: true });
+  });
+
+  it('saveEmailConfig PUTs the config to /api/settings/email', async () => {
+    const fetchMock = mockFetch({ json: () => Promise.resolve({ data: null }) });
+    const { result } = renderHook(() => useServiceApi());
+    await act(async () => {
+      await result.current.saveEmailConfig({
+        smtp_host: 'h',
+        smtp_port: 587,
+        smtp_user: 'u',
+        notification_email: 'a@b.cd',
+        enabled: true,
+      });
+    });
+    const [url, init] = fetchMock.mock.calls[0]! as [string, RequestInit];
+    expect(url).toBe('http://127.0.0.1:7432/api/settings/email');
+    expect(init.method).toBe('PUT');
+    expect(JSON.parse(bodyText(init.body))).toMatchObject({ smtp_port: 587 });
+  });
+
+  it('testEmail POSTs /api/settings/test-email and returns the result', async () => {
+    const fetchMock = mockFetch({
+      json: () => Promise.resolve({ data: { success: false, error: 'nope' } }),
+    });
+    const { result } = renderHook(() => useServiceApi());
+    let res: unknown;
+    await act(async () => {
+      res = await result.current.testEmail();
+    });
+    expect(fetchMock.mock.calls[0]![0]).toBe('http://127.0.0.1:7432/api/settings/test-email');
+    expect((fetchMock.mock.calls[0]![1] as RequestInit).method).toBe('POST');
+    expect(res).toEqual({ success: false, error: 'nope' });
   });
 });

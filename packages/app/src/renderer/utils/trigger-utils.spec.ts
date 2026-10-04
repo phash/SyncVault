@@ -32,11 +32,6 @@ describe('getScheduleCron', () => {
     expect(getScheduleCron(trigger)).toBeNull();
   });
 
-  it('returns null for a DriveConnect trigger', () => {
-    const trigger: Trigger = { type: TriggerType.DriveConnect };
-    expect(getScheduleCron(trigger)).toBeNull();
-  });
-
   it('returns null for a SystemStart trigger', () => {
     const trigger: Trigger = { type: TriggerType.SystemStart };
     expect(getScheduleCron(trigger)).toBeNull();

@@ -520,3 +520,421 @@ describe('.win-test/run-test.bat service naming', () => {
     expect(commands).toMatch(/sc delete "%SVCKEY%"/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// build/installer.nsh — an update must get past a running Windows Service
+// ---------------------------------------------------------------------------
+// electron-builder's stock `_CHECK_APP_RUNNING` (allowOnlyOneInstallerInstance
+// .nsh) does not look for SyncVault.exe alone: it kills EVERY process whose
+// path starts with $INSTDIR. In service mode that includes the winsw wrapper
+// in `<install>\resources\daemon\syncvault.exe` and the SyncVault.exe child it
+// runs as SYSTEM under ELECTRON_RUN_AS_NODE. Kill the child and winsw
+// restarts it; kill the wrapper and the SCM restarts that. The check never
+// sees an empty install dir, so the 0.10.0 installer aborted on every machine
+// with the service installed: "SyncVault kann nicht geschlossen werden".
+//
+// Second half of the same trap: during an update the OLD uninstaller wipes
+// $INSTDIR — including the `daemon` folder that holds the winsw wrapper and
+// its XML. The service registration survives and points at a deleted exe, so
+// the update would "succeed" with a dead backup service. The installer must
+// carry the folder across and start the service again.
+describe('build/installer.nsh service-mode update', () => {
+  const nsh = readFileSync(path.join(APP_DIR, 'build', 'installer.nsh'), 'utf8');
+  /** Comment lines explain the trap — only real NSIS statements count. */
+  const code = nsh
+    .split('\n')
+    .filter((line) => !/^\s*;/.test(line))
+    .join('\n');
+  const macroBody = (name: string): string => {
+    const m = new RegExp(`!macro ${name}\\b([\\s\\S]*?)!macroend`).exec(code);
+    expect(m, `installer.nsh defines no ${name} macro`).not.toBeNull();
+    return m?.[1] ?? '';
+  };
+
+  it('addresses the service by its SCM key, the one cli.ts registers', () => {
+    // node-windows registers display name `SyncVault` as `syncvault.exe`
+    // (see scmServiceName in packages/service/src/cli/cli.ts). `sc` only
+    // understands the key; asking for `SyncVault` reports 1060 and the
+    // installer would believe no service exists.
+    const cli = readFileSync(
+      path.join(REPO_ROOT, 'packages', 'service', 'src', 'cli', 'cli.ts'),
+      'utf8',
+    );
+    expect(cli).toMatch(/WINDOWS_SERVICE_DISPLAY_NAME = 'SyncVault'/);
+    expect(code).toMatch(/!define SYNCVAULT_SERVICE_KEY "syncvault\.exe"/);
+    expect(code).not.toMatch(/\b(sc|sc\.exe")\s+\w+\s+"?SyncVault"?\s/i);
+  });
+
+  it('stops the service before closing the app, then stashes the daemon folder', () => {
+    const body = macroBody('customCheckAppRunning');
+    const stop = body.indexOf('net.exe" stop');
+    const find = body.indexOf('!insertmacro FIND_PROCESS');
+    const stash = body.indexOf('CopyFiles /SILENT "$INSTDIR\\resources\\daemon');
+    expect(stop, 'no service stop in customCheckAppRunning').toBeGreaterThan(-1);
+    // A GUI instance must still be closed, or it holds files open.
+    expect(body).toContain('!insertmacro IS_POWERSHELL_AVAILABLE');
+    expect(find).toBeGreaterThan(stop);
+    // Stashed only once every process is gone.
+    expect(stash).toBeGreaterThan(find);
+  });
+
+  // Service-mode review: the stock check's `Quit` (Cancel on "app is
+  // running", or giving up) left the service stopped and backups dead.
+  it('starts the service again on every way out that quits', () => {
+    const body = macroBody('customCheckAppRunning');
+    expect(body).not.toMatch(/!insertmacro _CHECK_APP_RUNNING/);
+    expect(body).not.toMatch(/^\s*Quit\s*$/m);
+    expect(body.match(/!insertmacro svRestoreAndQuit/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(macroBody('svRestoreAndQuit')).toMatch(/svRestoreDaemonAndService/);
+    // …and on a failure later in the install.
+    expect(code).toMatch(/Function \.onInstFailed\s*\n\s*!insertmacro svRestoreDaemonAndService/);
+  });
+
+  it('carries the daemon folder across the old uninstaller and restarts the service', () => {
+    const check = macroBody('customCheckAppRunning');
+    expect(check).toMatch(/CopyFiles[^\n]*\$INSTDIR\\resources\\daemon/);
+    expect(macroBody('customInstall')).toMatch(/!insertmacro svRestoreDaemonAndService/);
+    const restore = macroBody('svRestoreDaemonAndService');
+    expect(restore).toMatch(/CopyFiles[^\n]*DAEMON_STASH[^\n]*\$INSTDIR\\resources/);
+    // Restart only what was running before — an operator who stopped the
+    // service on purpose must not find it running after an update.
+    expect(restore).toMatch(/\$\{If\} \$SvServiceWasRunning == "1"/);
+    expect(restore).toMatch(/net\.exe" start/);
+  });
+
+  it('declares what the stock check needs once customCheckAppRunning exists', () => {
+    // allowOnlyOneInstallerInstance.nsh wraps `!include "getProcessInfo.nsh"`
+    // and `Var pid` in `!ifmacrondef customCheckAppRunning`. We still insert
+    // its _CHECK_APP_RUNNING, so without these makensis stops with
+    // `Invalid command: "${GetProcessInfo}"` — only in a Windows build, which
+    // no vitest run ever performs.
+    expect(code).toMatch(/!include "getProcessInfo\.nsh"/);
+    expect(code).toMatch(/^Var pid$/m);
+  });
+
+  it('removes the registration on a real uninstall, keeps it on an update', () => {
+    const body = macroBody('customUnInstall');
+    expect(body).toMatch(
+      /\$\{IfNot\} \$\{isUpdated\}\s*\n\s*nsExec::Exec `"\$SYSDIR\\sc\.exe" delete/,
+    );
+  });
+
+  it('snapshots the database to the Desktop on a real uninstall only', () => {
+    // An update leaves every data dir alone; a backup folder per update (and
+    // per silent auto-update) only litters the Desktop.
+    const body = macroBody('customUnInstall');
+    const guard = body.indexOf('${IfNot} ${isUpdated}', body.indexOf('sc.exe" delete'));
+    expect(guard, 'no isUpdated guard around the Desktop backup').toBeGreaterThan(-1);
+    expect(body.indexOf('$DESKTOP\\SyncVault-Backup')).toBeGreaterThan(guard);
+    // No empty folder when there is nothing to back up.
+    const firstCreate = body.indexOf('CreateDirectory "$R0"');
+    expect(firstCreate).toBeGreaterThan(body.indexOf('${If} ${FileExists} "$APPDATA'));
+  });
+
+  it('parks the daemon folder somewhere only administrators can write (SEC-9)', () => {
+    // $PLUGINSDIR is in the elevating user's own %TEMP%: any unelevated
+    // process of that user could swap the wrapper before `net start` runs it
+    // as the service account.
+    expect(code).not.toMatch(/\$PLUGINSDIR/);
+    expect(code).toMatch(/!define SYNCVAULT_DAEMON_STASH "\$INSTDIR\.daemon-update"/);
+    // Same location on both sides, or the restore silently finds nothing.
+    expect(macroBody('customCheckAppRunning')).toMatch(
+      /CopyFiles[^\n]*\$INSTDIR\\resources\\daemon\\\*\.\*" "\$\{SYNCVAULT_DAEMON_STASH\}"/,
+    );
+    const restore = macroBody('svRestoreDaemonAndService');
+    expect(restore).toMatch(
+      /CopyFiles[^\n]*"\$\{SYNCVAULT_DAEMON_STASH\}\\\*\.\*" "\$INSTDIR\\resources\\daemon"/,
+    );
+    expect(restore).toMatch(/RMDir \/r "\$\{SYNCVAULT_DAEMON_STASH\}"/);
+  });
+
+  it('asks whether the service runs BEFORE stopping it (INST-4)', () => {
+    // `net stop` exits 2 for "not started" AND for "could not be stopped".
+    const body = macroBody('customCheckAppRunning');
+    const query = body.indexOf("Get-Service -Name '${SYNCVAULT_SERVICE_KEY}'");
+    const stop = body.indexOf('net.exe" stop');
+    expect(query, 'no Get-Service status query').toBeGreaterThan(-1);
+    expect(stop).toBeGreaterThan(query);
+  });
+
+  it('never copies the service database (token, SMTP secret) to the Desktop (SEC-22)', () => {
+    const body = macroBody('customUnInstall');
+    expect(body).not.toMatch(/\$R0\\programdata/);
+    // The folder comes from the locking helper; nothing is copied unless it
+    // returned one.
+    const lock = body.indexOf('!insertmacro svCreateLockedBackupDir "$R8" "$R9"');
+    const guard = body.indexOf('${If} $R9 != ""', lock);
+    const copy = body.indexOf('CopyFiles /SILENT "$R8\\SyncVault\\syncvault.db" "$R9"');
+    expect(lock, 'the backup folder is not locked down').toBeGreaterThan(-1);
+    expect(guard).toBeGreaterThan(lock);
+    expect(copy).toBeGreaterThan(guard);
+  });
+
+  // Owner decision 2026-10-03: an UPDATE does not switch the service account
+  // (user folders, shares and AI keys would break); the app offers it.
+  it('does not switch the service account during an update', () => {
+    expect(macroBody('customInstall')).not.toMatch(/service reconfigure/);
+  });
+
+  // Service-mode review: the 0.10.0 uninstaller running during this update
+  // copies the service database (token, SMTP secret) to the Desktop.
+  it('moves service database copies off the Desktop into a locked folder', () => {
+    const relocate = macroBody('svRelocateDesktopServiceBackups');
+    expect(macroBody('customInstall')).toMatch(/svRelocateDesktopServiceBackups/);
+    expect(relocate).toMatch(/\$DESKTOP\\SyncVault-Backup-\*/);
+    expect(relocate).toMatch(/svCreateLockedBackupDir/);
+    expect(relocate).toMatch(/RMDir \/r "\$DESKTOP\\\$R7\\programdata"/);
+  });
+
+  // F7 (review 2026-10-04): CreateDirectory + a separate icacls left the
+  // folder with ProgramData's inherited `Users:(CI)(AD)` in between, under a
+  // predictable name — a user could pre-create (or junction) it and read the
+  // copied database. The folder is now created WITH its protected ACL in one
+  // call, under a random name, and refused unless SYSTEM/Administrators own it
+  // and it is not a reparse point.
+  describe('locked backup folder (F7)', () => {
+    const create = (): string => macroBody('svCreateLockedBackupDir');
+    const encoded = (): string => {
+      const m = /!define SV_LOCKED_DIR_PS "([A-Za-z0-9+/=]+)"/.exec(code);
+      expect(m, 'no SV_LOCKED_DIR_PS define').not.toBeNull();
+      return Buffer.from(m?.[1] ?? '', 'base64').toString('utf16le');
+    };
+
+    // Found in the Windows 11 VM: the folder was created but stayed EMPTY.
+    // nsExec::ExecToStack merges stderr into the output, and Windows
+    // PowerShell writes `#< CLIXML` progress records there — the returned
+    // path never matched. The installer now picks the (random) name itself
+    // and judges the script by its exit code alone.
+    it('names the folder itself (GUID) and judges the script by exit code, not output', () => {
+      expect(create()).toMatch(/CoCreateGuid/);
+      expect(create()).toMatch(/SetEnvironmentVariable\(t "SV_BACKUP_DIR"/);
+      expect(create()).toMatch(/nsExec::Exec `[^\n]*-EncodedCommand \$\{SV_LOCKED_DIR_PS\}/);
+      expect(create()).not.toMatch(/ExecToStack/);
+      expect(create()).not.toMatch(/CreateDirectory "\$\{OUT\}"/);
+      expect(create()).not.toMatch(/icacls/);
+    });
+
+    it('creates atomically with a protected ACL, silently', () => {
+      const ps = encoded();
+      expect(ps).toContain('$env:SV_BACKUP_DIR');
+      expect(ps).toContain("$ProgressPreference = 'SilentlyContinue'");
+      expect(ps).not.toMatch(/Console\]::Out|Write-Output/);
+      expect(ps).toMatch(/SetAccessRuleProtection\(\$true, \$false\)/);
+      expect(ps).toMatch(/\[System\.IO\.Directory\]::CreateDirectory\(\$dir, \$acl\)/);
+      // An existing folder is never reused.
+      expect(ps.indexOf('Test-Path')).toBeGreaterThan(-1);
+      expect(ps.indexOf('Test-Path')).toBeLessThan(ps.indexOf('CreateDirectory'));
+    });
+
+    it('refuses a folder that is a reparse point or not owned by SYSTEM/Administrators', () => {
+      const ps = encoded();
+      const created = ps.indexOf('CreateDirectory');
+      expect(ps.indexOf('ReparsePoint')).toBeGreaterThan(created);
+      expect(ps.indexOf('GetOwner')).toBeGreaterThan(created);
+      expect(ps).toContain("'S-1-5-32-544'");
+      expect(ps).toContain("'S-1-5-18'");
+      expect(ps).not.toMatch(/'S-1-5-32-545'/);
+    });
+
+    it('documents the encoded script verbatim next to it', () => {
+      // The define is unreadable; the comment block above it is what a
+      // reviewer reads, so the two must not drift.
+      const doc = /; SV_LOCKED_DIR_PS source:\n((?:; {2}.*\n)+)/.exec(nsh);
+      expect(doc, 'no "; SV_LOCKED_DIR_PS source:" comment block').not.toBeNull();
+      const source = (doc?.[1] ?? '')
+        .split('\n')
+        .filter((l) => l !== '')
+        .map((l) => l.slice(3))
+        .join('\n');
+      expect(encoded()).toBe(source);
+    });
+
+    it('skips the copy, out loud, when no folder could be created', () => {
+      const body = macroBody('customUnInstall');
+      expect(body).toMatch(/NOT backed up/);
+    });
+  });
+
+  // F4 (review 2026-10-04): `daemon\*.*` is true for an empty or partial
+  // folder, so the restore was skipped and the stash deleted anyway; and a
+  // failed CopyFiles went unnoticed. Both files winsw needs are checked by
+  // name, copy errors are caught, and the stash is deleted only once both
+  // files are verified in place.
+  describe('daemon stash integrity (F4)', () => {
+    it('decides the restore on syncvault.exe AND syncvault.xml, not on any file', () => {
+      const restore = macroBody('svRestoreDaemonAndService');
+      expect(restore).not.toMatch(/daemon\\\*\.\*"\s*$/m);
+      expect(restore).toMatch(/\$INSTDIR\\resources\\daemon\\syncvault\.exe/);
+      expect(restore).toMatch(/\$INSTDIR\\resources\\daemon\\syncvault\.xml/);
+      expect(restore).toMatch(/SYNCVAULT_DAEMON_STASH\}\\syncvault\.exe/);
+      expect(restore).toMatch(/SYNCVAULT_DAEMON_STASH\}\\syncvault\.xml/);
+    });
+
+    it('checks for errors after copying the stash back', () => {
+      const restore = macroBody('svRestoreDaemonAndService');
+      expect(restore).toMatch(
+        /ClearErrors\s*\n\s*CopyFiles[^\n]*SYNCVAULT_DAEMON_STASH[^\n]*\n\s*\$\{If\} \$\{Errors\}/,
+      );
+    });
+
+    it('deletes the stash only after both files are verified in the install dir', () => {
+      const restore = macroBody('svRestoreDaemonAndService');
+      const rm = restore.indexOf('RMDir /r "${SYNCVAULT_DAEMON_STASH}"');
+      const verify = restore.lastIndexOf('$INSTDIR\\resources\\daemon\\syncvault.xml', rm);
+      expect(rm).toBeGreaterThan(-1);
+      expect(verify).toBeGreaterThan(restore.indexOf('CopyFiles'));
+      // Kept — and said — when they are not there.
+      expect(restore).toMatch(/MessageBox[^\n]*SYNCVAULT_DAEMON_STASH/);
+    });
+
+    it('aborts the update (service restarted) when the stash itself cannot be written', () => {
+      const check = macroBody('customCheckAppRunning');
+      expect(check).toMatch(
+        /ClearErrors\s*\n\s*CopyFiles[^\n]*\$INSTDIR\\resources\\daemon[^\n]*\n\s*\$\{If\} \$\{Errors\}/,
+      );
+      const err = check.indexOf('${If} ${Errors}');
+      expect(check.indexOf('!insertmacro svRestoreAndQuit', err)).toBeGreaterThan(err);
+    });
+  });
+
+  // F3 (review 2026-10-04): when the OLD uninstaller fails, electron-builder's
+  // handleUninstallResult shows a message and QUITS — .onInstFailed is never
+  // reached, so the stopped service stayed stopped (and its daemon folder
+  // possibly half-deleted). customUnInstallCheck replaces that check.
+  describe('failed old uninstaller (F3)', () => {
+    for (const name of ['customUnInstallCheck', 'customUnInstallCheckCurrentUser']) {
+      it(`${name} restores the daemon and restarts the service before quitting`, () => {
+        const body = macroBody(name);
+        const inner = body.includes('svUninstallCheck') ? macroBody('svUninstallCheck') : body;
+        expect(inner).toMatch(/\$R0 != 0/);
+        const restore = inner.indexOf('!insertmacro svRestoreDaemonAndService');
+        expect(restore).toBeGreaterThan(-1);
+        expect(inner.indexOf('Quit')).toBeGreaterThan(restore);
+        expect(inner).toMatch(/SetErrorLevel 2/);
+        // electron-builder's own behaviour on a launch error is kept.
+        expect(inner).toMatch(/\$\{Errors\}/);
+      });
+    }
+
+    it('documents the extraction-cancel path it cannot reach', () => {
+      expect(nsh).toMatch(/;[^\n]*(extract|7za)[^\n]*/i);
+    });
+  });
+
+  it('says so out loud when the service does not come back', () => {
+    // A backup service that silently stays down after an update is exactly
+    // the silent misbehaviour CLAUDE.md forbids.
+    expect(macroBody('svRestoreDaemonAndService')).toMatch(/MessageBox[^\n]*\/SD IDOK/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// build/installer.nsh really compiles (TST-21)
+// ---------------------------------------------------------------------------
+// The string checks above cannot see an NSIS error. The first version of the
+// service-mode fix died in makensis with `Invalid command: "${GetProcessInfo}"`
+// — something only a Windows build would ever have shown. electron-builder
+// caches a Linux makensis; compile the real installer.nsh against stubs of the
+// electron-builder macros it relies on, with -WX like electron-builder does,
+// once as installer and once as uninstaller.
+describe('build/installer.nsh compiles with makensis', () => {
+  const nsisRoot = path.join(
+    process.env['HOME'] ?? '',
+    '.cache',
+    'electron-builder',
+    'nsis',
+    'nsis-3.0.4.1-nsis-3.0.4.1',
+  );
+  const makensis = path.join(nsisRoot, 'linux', 'makensis');
+
+  // electron-builder's REAL process macros (FIND_PROCESS / KILL_PROCESS,
+  // getProcessInfo) — our customCheckAppRunning drives them directly now.
+  const builderInclude = path.join(
+    REPO_ROOT,
+    'node_modules',
+    'app-builder-lib',
+    'templates',
+    'nsis',
+    'include',
+  );
+  const itIfMakensis =
+    process.platform === 'linux' && existsSync(makensis) && existsSync(builderInclude)
+      ? it
+      : it.skip;
+  const stub = [
+    'Unicode true',
+    '!addincludedir "${STUBDIR}"',
+    '!addincludedir "${BUILDER_INCLUDE}"',
+    '!define APP_EXECUTABLE_FILENAME "SyncVault.exe"',
+    '!define INSTALL_MODE_PER_ALL_USERS',
+    'LoadLanguageFile "${NSISDIR}\\Contrib\\Language files\\English.nlf"',
+    'LangString appRunning ${LANG_ENGLISH} "running"',
+    'LangString appClosing ${LANG_ENGLISH} "closing"',
+    'LangString appCannotBeClosed ${LANG_ENGLISH} "cannot be closed"',
+    'LangString uninstallFailed ${LANG_ENGLISH} "uninstall failed"',
+    '!macro _isUpdated _a _b _t _f',
+    '  StrCmp "" "" `${_t}` `${_f}`',
+    '!macroend',
+    '!define isUpdated `"" isUpdated ""`',
+    '!include "${INSTALLER_NSH}"',
+    '!include "allowOnlyOneInstallerInstance.nsh"',
+    'OutFile "${OUTFILE}"',
+    'RequestExecutionLevel admin',
+    '!ifdef BUILD_UNINSTALLER',
+    'Section "un.x"',
+    '  !insertmacro CHECK_APP_RUNNING',
+    '  !insertmacro customUnInstall',
+    'SectionEnd',
+    '!insertmacro customUnInstallSection',
+    'Section "x"',
+    '  WriteUninstaller "$TEMP\\u.exe"',
+    'SectionEnd',
+    '!else',
+    // electron-builder runs customUnInstallCheck inside its Function
+    // handleUninstallResult, with the old uninstaller's exit code in $R0.
+    'Function stubHandleUninstallResult',
+    '  !insertmacro customUnInstallCheck',
+    '  !insertmacro customUnInstallCheckCurrentUser',
+    'FunctionEnd',
+    'Section "x"',
+    '  InitPluginsDir',
+    '  !insertmacro CHECK_APP_RUNNING',
+    '  Call stubHandleUninstallResult',
+    '  !insertmacro customInstall',
+    'SectionEnd',
+    '!endif',
+  ].join('\n');
+
+  for (const variant of ['installer', 'uninstaller'] as const) {
+    itIfMakensis(`compiles as the ${variant}`, () => {
+      const scratch = mkdtempSync(path.join(tmpdir(), 'sv-nsis-'));
+      try {
+        const inc = path.join(scratch, 'inc');
+        mkdirSync(inc);
+        // nsProcess.nsh is a plugin header electron-builder ships separately;
+        // nothing used here calls it.
+        writeFileSync(path.join(inc, 'nsProcess.nsh'), '!define nsProcess::FindProcess "!error"\n');
+        const nsi = path.join(scratch, 'stub.nsi');
+        writeFileSync(nsi, stub);
+        const args = [
+          '-WX',
+          '-INPUTCHARSET',
+          'UTF8',
+          `-DSTUBDIR=${inc}`,
+          `-DBUILDER_INCLUDE=${builderInclude}`,
+          `-DINSTALLER_NSH=${path.join(APP_DIR, 'build', 'installer.nsh')}`,
+          `-DOUTFILE=${path.join(scratch, 'out.exe')}`,
+          ...(variant === 'uninstaller' ? ['-DBUILD_UNINSTALLER'] : []),
+          nsi,
+        ];
+        const res = spawnSync(makensis, args, {
+          encoding: 'utf8',
+          env: { ...process.env, NSISDIR: nsisRoot },
+        });
+        expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    });
+  }
+});

@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, act, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { AppShell } from './AppShell.js';
 
@@ -118,6 +118,63 @@ describe('AppShell', () => {
       render(<AppShell>Content</AppShell>);
       const dashboardBtn = screen.getByRole('button', { name: /Dashboard/ });
       expect(dashboardBtn).toHaveAttribute('aria-current', 'page');
+    });
+  });
+
+  // APP-21: update events were only heard while the Update page was open,
+  // and `update:backup-failed` had no listener at all.
+  describe('app-level update notifications (APP-21)', () => {
+    type Cb<T> = (info: T) => void;
+    let onAvailable: Cb<{ version: string }> | null;
+    let onBackupFailed: Cb<{ version?: string; message?: string }> | null;
+    const unsubAvailable = vi.fn();
+    const unsubBackup = vi.fn();
+
+    beforeEach(() => {
+      onAvailable = null;
+      onBackupFailed = null;
+      vi.stubGlobal('syncvault', {
+        update: {
+          onAvailable: (cb: Cb<{ version: string }>) => {
+            onAvailable = cb;
+            return unsubAvailable;
+          },
+          onBackupFailed: (cb: Cb<{ version?: string; message?: string }>) => {
+            onBackupFailed = cb;
+            return unsubBackup;
+          },
+        },
+      });
+    });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('badges the Update nav item when an update is available, on any page', () => {
+      render(<AppShell activePage="dashboard">Content</AppShell>);
+      expect(screen.queryByTestId('nav-update-badge')).toBeNull();
+      act(() => onAvailable?.({ version: '0.11.0' }));
+      const badge = screen.getByTestId('nav-update-badge');
+      expect(badge).toBeInTheDocument();
+      // Not colour-only: the nav item's name says it.
+      expect(screen.getByTestId('nav-update')).toHaveAccessibleName(/0\.11\.0/);
+    });
+
+    it('announces a failed pre-update config backup and lets the user dismiss it', async () => {
+      const user = userEvent.setup();
+      render(<AppShell>Content</AppShell>);
+      act(() => onBackupFailed?.({ version: '0.11.0', message: 'disk full' }));
+      const alert = screen.getByTestId('update-backup-failed');
+      expect(alert).toHaveTextContent('disk full');
+      await user.click(within(alert).getByRole('button'));
+      expect(screen.queryByTestId('update-backup-failed')).toBeNull();
+    });
+
+    it('unsubscribes only its own listeners on unmount', () => {
+      const { unmount } = render(<AppShell>Content</AppShell>);
+      unmount();
+      expect(unsubAvailable).toHaveBeenCalled();
+      expect(unsubBackup).toHaveBeenCalled();
     });
   });
 });

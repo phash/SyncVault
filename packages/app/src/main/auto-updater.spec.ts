@@ -191,6 +191,24 @@ describe('auto-updater', () => {
       });
     });
 
+    // APP-21: the renderer can only say WHICH update lost its safety net if
+    // the event carries the version and the reason.
+    it('sends update:backup-failed with version + message when the pre-update backup throws', async () => {
+      const { setupAutoUpdater } = await import('./auto-updater.js');
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+      setupAutoUpdater(mockWindow as never, logger, () => Promise.reject(new Error('disk full')));
+      mockAutoUpdater.emit('update-downloaded', { version: '2.0.0' });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(mockWindow.webContents.send).toHaveBeenCalledWith('update:backup-failed', {
+        version: '2.0.0',
+        message: 'disk full',
+      });
+      // The update itself still proceeds.
+      expect(mockWindow.webContents.send).toHaveBeenCalledWith('update:downloaded', {
+        version: '2.0.0',
+      });
+    });
+
     // ── event handler: error ─────────────────────────────────────────────────
 
     it('error handler sets status and sends a structured IPC payload (message + category)', async () => {

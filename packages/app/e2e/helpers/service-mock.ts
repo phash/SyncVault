@@ -41,7 +41,7 @@ export const FETCH_MOCK_SCRIPT = /* js */ `
 
   window.fetch = async function mockFetch(url, init) {
     const urlStr = String(url);
-    if (!urlStr.includes('localhost:7432')) return _orig(url, init);
+    if (!urlStr.includes('127.0.0.1:7432')) return _orig(url, init);
 
     const method = ((init && init.method) || 'GET').toUpperCase();
     let pathname = '';
@@ -89,6 +89,9 @@ export const FETCH_MOCK_SCRIPT = /* js */ `
 
     // ── Runs ────────────────────────────────────────────────────────────
     if (pathname.startsWith('/api/runs')) return json(db.runs);
+
+    // ── Undo history (list endpoint answers an array) ────────────────────
+    if (pathname === '/api/undo' && method === 'GET') return json([]);
 
     // ── Workflows ────────────────────────────────────────────────────────
     if (pathname === '/api/workflows') return json(db.workflows);

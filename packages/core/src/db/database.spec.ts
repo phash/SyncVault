@@ -82,12 +82,12 @@ describe('createDatabase', () => {
     expect(table?.name).toBe('schema_version');
   });
 
-  it('should set schema version to 9', () => {
+  it('should set schema version to 10', () => {
     const db = makeDb();
     const row = db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as {
       ver: number;
     };
-    expect(row.ver).toBe(9);
+    expect(row.ver).toBe(10);
   });
 
   it('V8 migration — creates the composite (job_id, status, started_at) runs index (DB-01)', () => {
@@ -287,5 +287,126 @@ describe('createDatabase', () => {
         rmSync(dir, { recursive: true, force: true });
       }
     });
+  });
+});
+
+// CORE-8: V4 and V5 rebuild `runs` with DROP TABLE + RENAME. With
+// foreign_keys=ON, `DROP TABLE runs` is an implicit `DELETE FROM runs`, which
+// fires `ON DELETE CASCADE` on logs and undo_items — an upgrade from a v3
+// database used to wipe the whole run history and every undo record.
+describe('runs table rebuild migrations keep dependent rows (CORE-8)', () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  function seedV3(dbPath: string): void {
+    const raw = new Database(dbPath);
+    raw.pragma('foreign_keys = ON');
+    raw.exec(`
+      CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
+      INSERT INTO schema_version (version) VALUES (1), (2), (3);
+      CREATE TABLE jobs (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT,
+        type TEXT NOT NULL, source JSON NOT NULL, destination JSON NOT NULL,
+        triggers JSON NOT NULL, filters JSON NOT NULL, options JSON NOT NULL,
+        enabled INTEGER DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE runs (id TEXT PRIMARY KEY,
+        job_id TEXT REFERENCES jobs(id) ON DELETE CASCADE,
+        status TEXT CHECK(status IN ('running','success','warning','error','cancelled')),
+        started_at INTEGER NOT NULL, finished_at INTEGER, files_scanned INTEGER DEFAULT 0,
+        files_copied INTEGER DEFAULT 0, files_deleted INTEGER DEFAULT 0,
+        files_skipped INTEGER DEFAULT 0, bytes_total INTEGER DEFAULT 0, error_message TEXT);
+      CREATE TABLE logs (id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT REFERENCES runs(id) ON DELETE CASCADE,
+        level TEXT CHECK(level IN ('debug','info','warn','error')),
+        message TEXT NOT NULL, file_path TEXT, timestamp INTEGER NOT NULL);
+      CREATE TABLE undo_items (id TEXT PRIMARY KEY,
+        run_id TEXT REFERENCES runs(id) ON DELETE CASCADE,
+        original_path TEXT NOT NULL, backup_path TEXT NOT NULL,
+        action TEXT CHECK(action IN ('overwrite','delete')), size INTEGER,
+        expires_at INTEGER NOT NULL);
+      CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL,
+        description TEXT DEFAULT '', steps_json TEXT NOT NULL, edges_json TEXT NOT NULL,
+        triggers_json TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      INSERT INTO jobs VALUES ('j1','Job',NULL,'backup','{}','{}','[]','{}','{}',1,1,1);
+      INSERT INTO runs (id, job_id, status, started_at) VALUES ('r1','j1','success',1);
+      INSERT INTO logs (run_id, level, message, timestamp) VALUES ('r1','info','hello',1);
+      INSERT INTO undo_items VALUES ('u1','r1','/a','/b','overwrite',3,9999999999);
+    `);
+    raw.close();
+  }
+
+  it('migrates a v3 database to the current schema without losing logs or undo items', () => {
+    dir = mkdtempSync(join(tmpdir(), 'sv-db-'));
+    const dbPath = join(dir, 'v3.db');
+    seedV3(dbPath);
+
+    const db = createDatabase(dbPath);
+    try {
+      const count = (table: string): number =>
+        (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
+      expect(count('runs')).toBe(1);
+      expect(count('logs')).toBe(1);
+      expect(count('undo_items')).toBe(1);
+      // The rebuilt table is the new one (accepts 'paused') and FKs are back on.
+      db.prepare("UPDATE runs SET status = 'paused' WHERE id = 'r1'").run();
+      const fk = db.pragma('foreign_keys') as Array<{ foreign_keys: number }>;
+      expect(fk[0]?.foreign_keys).toBe(1);
+      expect(db.pragma('foreign_key_check')).toEqual([]);
+      // Cascades still point at the rebuilt runs table.
+      db.prepare("DELETE FROM jobs WHERE id = 'j1'").run();
+      expect(count('logs')).toBe(0);
+      expect(count('undo_items')).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+// CORE-18: the drive-connect trigger was removed. Stored jobs / workflows
+// from older versions must not keep a trigger the schema now rejects — the
+// next save of that job would 400 for a reason the user cannot see.
+describe('V10 migration strips the removed drive-connect trigger (CORE-18)', () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  it('removes drive-connect from jobs and workflows and keeps the other triggers', () => {
+    dir = mkdtempSync(join(tmpdir(), 'sv-db-'));
+    const dbPath = join(dir, 'v9.db');
+    const seed = createDatabase(dbPath);
+    seed.prepare('DELETE FROM schema_version WHERE version >= 10').run();
+    seed
+      .prepare(
+        `INSERT INTO jobs (id,name,type,source,destination,triggers,filters,options,created_at,updated_at)
+         VALUES ('j1','J','backup','{}','{}',?,'{}','{}',1,1)`,
+      )
+      .run(JSON.stringify([{ type: 'drive-connect' }, { type: 'schedule', cron: '0 * * * *' }]));
+    seed
+      .prepare(
+        `INSERT INTO workflows (id,name,steps_json,edges_json,triggers_json,created_at,updated_at)
+         VALUES ('w1','W','[]','[]',?,1,1)`,
+      )
+      .run(JSON.stringify([{ type: 'drive-connect' }]));
+    seed.close();
+
+    const db = createDatabase(dbPath);
+    try {
+      const job = db.prepare("SELECT triggers FROM jobs WHERE id='j1'").get() as {
+        triggers: string;
+      };
+      const wf = db.prepare("SELECT triggers_json FROM workflows WHERE id='w1'").get() as {
+        triggers_json: string;
+      };
+      expect(JSON.parse(job.triggers)).toEqual([{ type: 'schedule', cron: '0 * * * *' }]);
+      expect(JSON.parse(wf.triggers_json)).toEqual([]);
+    } finally {
+      db.close();
+    }
   });
 });

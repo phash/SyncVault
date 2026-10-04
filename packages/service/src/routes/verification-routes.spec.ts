@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmdirSync } from 'node:fs';
+import { mkdtempSync, rmdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
@@ -114,7 +114,9 @@ describe('Verification Routes', () => {
         method: 'POST',
         url: '/api/jobs',
         payload: makeJobPayload({
-          source: { type: 'local', path: '/nonexistent-src-verify-test' },
+          // Inside the (TST-5-narrowed) test allowlist, so the request gets
+          // past the path policy and the verifier itself meets the missing root.
+          source: { type: 'local', path: join(tmpdir(), 'sv-nonexistent-src-verify-test') },
           destination: { type: 'local', path: dstDir },
         }),
       });
@@ -129,8 +131,121 @@ describe('Verification Routes', () => {
         url: `/api/jobs/${job.id}/verify`,
       });
 
-      // The verifier will fail scanning /nonexistent-src-verify-test
-      expect([500, 200]).toContain(res.statusCode);
+      // A missing root is a hard verifier error; the 500 names no path.
+      expect(res.statusCode).toBe(500);
+      expect(res.body).not.toContain('sv-nonexistent-src-verify-test');
+    });
+  });
+
+  // ── SVC-23 (review 2026-10-03) ─────────────────────────────────────────
+  describe('POST /api/jobs/:id/verify (SVC-23)', () => {
+    let srcDir: string;
+    let dstDir: string;
+
+    beforeEach(() => {
+      srcDir = mkdtempSync(join(tmpdir(), 'sv-ver23-src-'));
+      dstDir = mkdtempSync(join(tmpdir(), 'sv-ver23-dst-'));
+    });
+
+    afterEach(() => {
+      rmSync(srcDir, { recursive: true, force: true });
+      rmSync(dstDir, { recursive: true, force: true });
+    });
+
+    function createJob(src = srcDir, dst = dstDir): string {
+      return app.repos.jobs.create({
+        name: 'Verify Job',
+        description: '',
+        type: 'backup' as never,
+        source: { type: 'local', path: src },
+        destination: { type: 'local', path: dst },
+        triggers: [],
+        filters: {},
+        options: {
+          conflictStrategy: 'newer-wins' as never,
+          deleteOrphans: false,
+        },
+        enabled: true,
+      }).id;
+    }
+
+    // A watcher-triggered job that is busy records a skipped run per event;
+    // fifty of them used to push the last success out of the window searched.
+    it('finds the last success behind more than 50 newer skipped runs', async () => {
+      const jobId = createJob();
+      const ok = app.repos.runs.create({ jobId });
+      app.repos.runs.markAsFinished(ok.id, RunStatus.Success);
+      const db = (app.repos.runs as unknown as { db: import('better-sqlite3').Database }).db;
+      db.prepare('UPDATE runs SET started_at = ? WHERE id = ?').run(1000, ok.id);
+      for (let i = 0; i < 60; i++) {
+        app.repos.runs.createSkipped({ jobId, reason: 'Job läuft bereits' });
+      }
+
+      const res = await app.inject({ method: 'POST', url: `/api/jobs/${jobId}/verify` });
+
+      expect(res.statusCode).toBe(200);
+    });
+
+    it('refuses roots outside the allowlist with 403 and no path in the body', async () => {
+      const jobId = createJob();
+      const ok = app.repos.runs.create({ jobId });
+      app.repos.runs.markAsFinished(ok.id, RunStatus.Success);
+      app.repos.settings.set(
+        'file_path_allowed_roots',
+        JSON.stringify([join(tmpdir(), 'sv-only-this-one-is-allowed')]),
+      );
+
+      const res = await app.inject({ method: 'POST', url: `/api/jobs/${jobId}/verify` });
+
+      expect(res.statusCode).toBe(403);
+      expect(res.json<{ code: string }>().code).toBe('PATH_POLICY');
+      expect(res.body).not.toContain(srcDir);
+    });
+
+    it("passes the job's filters, type and an abort signal to the verifier (CORE-24)", async () => {
+      const { BackupVerifier } = await import('@syncvault/core');
+      const { vi } = await import('vitest');
+      const spy = vi.spyOn(BackupVerifier.prototype, 'verifyRun');
+      const jobId = app.repos.jobs.create({
+        name: 'Filtered',
+        description: '',
+        type: 'sync-two' as never,
+        source: { type: 'local', path: srcDir },
+        destination: { type: 'local', path: dstDir },
+        triggers: [],
+        filters: { include: ['*.jpg'], exclude: ['tmp/**'], minSize: 1, includeHidden: false },
+        options: {
+          conflictStrategy: 'newer-wins' as never,
+          deleteOrphans: false,
+        },
+        enabled: true,
+      }).id;
+      const ok = app.repos.runs.create({ jobId });
+      app.repos.runs.markAsFinished(ok.id, RunStatus.Success);
+
+      await app.inject({ method: 'POST', url: `/api/jobs/${jobId}/verify` });
+
+      const opts = spy.mock.calls[0]?.[3];
+      expect(opts?.filters).toMatchObject({
+        includePatterns: ['*.jpg'],
+        excludePatterns: ['tmp/**'],
+        minSize: 1,
+        includeHidden: false,
+      });
+      expect(opts?.jobType).toBe('sync-two');
+      expect(opts?.signal).toBeInstanceOf(AbortSignal);
+      spy.mockRestore();
+    });
+
+    it('is rate limited to 5 per minute (full-hash work)', async () => {
+      const jobId = createJob();
+      const ok = app.repos.runs.create({ jobId });
+      app.repos.runs.markAsFinished(ok.id, RunStatus.Success);
+      let last = 0;
+      for (let i = 0; i < 6; i++) {
+        last = (await app.inject({ method: 'POST', url: `/api/jobs/${jobId}/verify` })).statusCode;
+      }
+      expect(last).toBe(429);
     });
   });
 
@@ -160,9 +275,6 @@ describe('Verification Routes', () => {
           filters: {},
           options: {
             conflictStrategy: 'newer-wins',
-            retryCount: 0,
-            retryDelayMs: 0,
-            versionBackup: false,
             deleteOrphans: false,
           },
           enabled: true,

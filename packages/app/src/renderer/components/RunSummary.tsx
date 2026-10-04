@@ -28,8 +28,25 @@ export function RunSummary({ summary }: RunSummaryProps): React.JSX.Element {
       <h4 className="sv-run-summary__title">{t('liveLog.summary')}</h4>
       <dl className="sv-run-summary__grid">
         <dt>{t('liveLog.result')}</dt>
-        <dd className={summary.success ? 'sv-run-summary--success' : 'sv-run-summary--error'}>
-          {summary.success ? t('liveLog.success') : t('liveLog.failed')}
+        {/* CORE-19: success + partial = skipped files → warning, not green.
+            Icon + text, never colour alone. */}
+        <dd
+          className={
+            !summary.success
+              ? 'sv-run-summary--error'
+              : summary.partial
+                ? 'sv-run-summary--warning'
+                : 'sv-run-summary--success'
+          }
+        >
+          <span aria-hidden="true">
+            {!summary.success ? '\u2717 ' : summary.partial ? '\u26A0 ' : '\u2713 '}
+          </span>
+          {!summary.success
+            ? t('liveLog.failed')
+            : summary.partial
+              ? t('liveLog.partial')
+              : t('liveLog.success')}
         </dd>
         <dt>{t('liveLog.duration')}</dt>
         <dd>{formatDuration(summary.durationMs)}</dd>

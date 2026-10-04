@@ -1,6 +1,6 @@
 {
   "name": "@syncvault/app",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "private": true,
   "description": "SyncVault — Backup and file synchronization desktop app",
   "homepage": "https://github.com/phash/SyncVault",
@@ -41,11 +41,12 @@
     "@syncvault/service": "*",
     "@xyflow/react": "^12.11.1",
     "cron-parser": "^5.6.0",
-    "electron-updater": "^6.8.3",
+    "electron-updater": "^6.8.9",
     "i18next": "^26.3.1",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
-    "react-i18next": "^17.0.8"
+    "react-i18next": "^17.0.8",
+    "undici": "^8.11.2"
   },
   "devDependencies": {
     "@playwright/test": "^1.59.1",
@@ -60,8 +61,8 @@
     "@types/jest-axe": "^3.5.9",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
-    "electron": "^42.4.1",
-    "electron-builder": "^26.0.12",
+    "electron": "^42.11.10",
+    "electron-builder": "^26.15.3",
     "jest-axe": "^10.0.0",
     "jsdom": "^29.1.1",
     "playwright": "^1.59.1",

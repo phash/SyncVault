@@ -90,6 +90,21 @@ describe('LiveLog', () => {
     );
   });
 
+  it('explains a copy target inside its own source', () => {
+    const logs = [
+      {
+        timestamp: 1709300000000,
+        message: 'Refusing the copy step: its target lies inside its source',
+        level: 'error' as const,
+        code: 'COPY_DEST_INSIDE_SOURCE',
+      },
+    ];
+    render(<LiveLog logs={logs} />);
+    expect(screen.getByTestId('live-log-explain-COPY_DEST_INSIDE_SOURCE')).toHaveTextContent(
+      'simpleJob.error.copyDestInsideSource',
+    );
+  });
+
   it('renders nothing extra for an entry with no code, or an unknown one', () => {
     const logs = [
       { timestamp: 1709300000000, message: 'Copying file.txt', level: 'info' as const },

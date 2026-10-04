@@ -1,0 +1,166 @@
+// ---------------------------------------------------------------------------
+// SyncVault — preload bridge tests (APP-21)
+// ---------------------------------------------------------------------------
+
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const ipc = vi.hoisted(() => {
+  const listeners = new Map<string, Set<(event: unknown, ...args: unknown[]) => void>>();
+  const exposed: { value: unknown } = { value: null };
+  return {
+    listeners,
+    on: vi.fn((ch: string, fn: (event: unknown, ...args: unknown[]) => void) => {
+      if (!listeners.has(ch)) listeners.set(ch, new Set());
+      listeners.get(ch)!.add(fn);
+    }),
+    removeListener: vi.fn((ch: string, fn: (event: unknown, ...args: unknown[]) => void) => {
+      listeners.get(ch)?.delete(fn);
+    }),
+    removeAllListeners: vi.fn((ch: string) => listeners.delete(ch)),
+    invoke: vi.fn(),
+    exposed,
+  };
+});
+
+vi.mock('electron', () => ({
+  contextBridge: {
+    exposeInMainWorld: (_key: string, api: unknown) => {
+      ipc.exposed.value = api;
+    },
+  },
+  ipcRenderer: ipc,
+}));
+
+interface UpdateBridge {
+  onAvailable: (cb: (info: { version: string; releaseDate?: string }) => void) => () => void;
+  onBackupFailed: (cb: (info: { version?: string; message?: string }) => void) => () => void;
+}
+
+function emit(channel: string, ...args: unknown[]): void {
+  for (const fn of ipc.listeners.get(channel) ?? []) fn({}, ...args);
+}
+
+describe('preload update subscriptions (APP-21)', () => {
+  let update: UpdateBridge;
+
+  beforeEach(async () => {
+    ipc.listeners.clear();
+    vi.resetModules();
+    await import('./preload.js');
+    update = (ipc.exposed.value as { update: UpdateBridge }).update;
+  });
+
+  it('onAvailable delivers the payload and unsubscribes only its own listener', () => {
+    const a = vi.fn();
+    const b = vi.fn();
+    const offA = update.onAvailable(a);
+    update.onAvailable(b);
+    emit('update:available', { version: '1.2.3', releaseDate: '2026-10-01' });
+    expect(a).toHaveBeenCalledWith({ version: '1.2.3', releaseDate: '2026-10-01' });
+
+    offA();
+    emit('update:available', { version: '1.2.4' });
+    expect(a).toHaveBeenCalledTimes(1);
+    // The Update page's own listener must survive an app-level unsubscribe.
+    expect(b).toHaveBeenCalledTimes(2);
+  });
+
+  it('onBackupFailed delivers the payload (or an empty object for old senders)', () => {
+    const cb = vi.fn();
+    update.onBackupFailed(cb);
+    emit('update:backup-failed', { version: '2.0.0', message: 'disk full' });
+    emit('update:backup-failed');
+    expect(cb).toHaveBeenNthCalledWith(1, { version: '2.0.0', message: 'disk full' });
+    expect(cb).toHaveBeenNthCalledWith(2, {});
+  });
+});
+
+// Review 2026-10-04: `getHardening`/`harden` were declared in preload.d.ts,
+// handled in the main process and called by ServiceHardeningPanel — but never
+// exposed here. Component specs stub `window.syncvault`, so nothing noticed,
+// and "Dienst härten" never rendered in the real app. Every service method
+// the renderer type promises must reach its IPC channel.
+describe('preload service bridge', () => {
+  const expected: Record<string, string> = {
+    getStatus: 'service:status',
+    getAuthToken: 'service:authToken',
+    getLink: 'service:link',
+    pair: 'service:pair',
+    grant: 'service:grant',
+    getUnreachableFolders: 'service:unreachableFolders',
+    getHardening: 'service:hardening',
+    harden: 'service:harden',
+    waitReady: 'service:waitReady',
+    restart: 'service:restart',
+  };
+
+  beforeEach(async () => {
+    vi.resetModules();
+    ipc.invoke.mockReset();
+    await import('./preload.js');
+  });
+
+  it.each(Object.entries(expected))('service.%s invokes %s', async (method, channel) => {
+    const service = (ipc.exposed.value as { service: Record<string, unknown> }).service;
+    const fn = service[method];
+    expect(typeof fn, `service.${method} is not exposed`).toBe('function');
+    await (fn as (...args: unknown[]) => unknown)();
+    expect(ipc.invoke).toHaveBeenCalledWith(channel, ...(method === 'grant' ? [undefined] : []));
+  });
+
+  it('exposes exactly the methods preload.d.ts declares', async () => {
+    const { readFileSync } = await import('node:fs');
+    const path = await import('node:path');
+    const dts = readFileSync(path.resolve(__dirname, '..', 'types', 'preload.d.ts'), 'utf8');
+    const block = /service: \{([\s\S]*?)\n {2}\};/.exec(dts)?.[1] ?? '';
+    const declared = [...block.matchAll(/^ {4}(\w+): /gm)].map((m) => m[1]).sort();
+    const service = (ipc.exposed.value as { service: Record<string, unknown> }).service;
+    expect(Object.keys(service).sort()).toEqual(declared);
+  });
+});
+
+// H-2 / F4 / F8: main pushes link and folder-scan changes; a component that
+// subscribes must be able to unsubscribe ONLY its own listener.
+describe('preload service subscriptions', () => {
+  interface ServiceSubs {
+    onLinkChanged: (cb: (state: string) => void) => () => void;
+    onUnreachableFoldersChanged: (cb: (folders: string[]) => void) => () => void;
+  }
+  let service: ServiceSubs;
+
+  beforeEach(async () => {
+    ipc.listeners.clear();
+    vi.resetModules();
+    await import('./preload.js');
+    service = (ipc.exposed.value as { service: ServiceSubs }).service;
+  });
+
+  it('onLinkChanged delivers the state and unsubscribes only its own listener', () => {
+    const a = vi.fn();
+    const b = vi.fn();
+    const offA = service.onLinkChanged(a);
+    service.onLinkChanged(b);
+    emit('service:link-changed', 'paired');
+    expect(a).toHaveBeenCalledWith('paired');
+    offA();
+    emit('service:link-changed', 'unreachable');
+    expect(a).toHaveBeenCalledTimes(1);
+    expect(b).toHaveBeenLastCalledWith('unreachable');
+  });
+
+  it('onUnreachableFoldersChanged delivers the folder list', () => {
+    const cb = vi.fn();
+    const off = service.onUnreachableFoldersChanged(cb);
+    emit('service:unreachable-folders-changed', ['D:\\Fotos']);
+    expect(cb).toHaveBeenCalledWith(['D:\\Fotos']);
+    off();
+  });
+
+  it('accepts the new channels on the generic on() allowlist', () => {
+    const api = ipc.exposed.value as { on: (ch: string, cb: () => void) => void };
+    api.on('service:link-changed', vi.fn());
+    api.on('service:unreachable-folders-changed', vi.fn());
+    expect(ipc.listeners.get('service:link-changed')?.size).toBe(1);
+    expect(ipc.listeners.get('service:unreachable-folders-changed')?.size).toBe(1);
+  });
+});

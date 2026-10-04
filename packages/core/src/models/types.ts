@@ -15,7 +15,6 @@ export enum TriggerType {
   FileWatcher = 'file-watcher',
   FileAdded = 'file-added',
   FileDeleted = 'file-deleted',
-  DriveConnect = 'drive-connect',
   SystemStart = 'system-start',
   /**
    * v0.2.3: fire the job once before the app/service shuts down. Handled
@@ -106,10 +105,6 @@ export interface FileDeletedTrigger {
   debounceMs?: number;
 }
 
-export interface DriveConnectTrigger {
-  type: TriggerType.DriveConnect;
-}
-
 export interface SystemStartTrigger {
   type: TriggerType.SystemStart;
 }
@@ -131,7 +126,6 @@ export type Trigger =
   | FileWatcherTrigger
   | FileAddedTrigger
   | FileDeletedTrigger
-  | DriveConnectTrigger
   | SystemStartTrigger
   | SystemShutdownTrigger;
 
@@ -149,9 +143,6 @@ export interface FileFilter {
 
 export interface JobOptions {
   conflictStrategy: ConflictStrategy;
-  retryCount: number;
-  retryDelayMs: number;
-  versionBackup: boolean;
   deleteOrphans: boolean;
   /**
    * FIND-2: when true, the scanner hashes every file so the diff uses content
@@ -268,6 +259,15 @@ export interface SyncCopyAction {
    *   has the higher mtime.
    */
   direction?: 'forward' | 'reverse';
+  /**
+   * ENG-5: what the plan saw at the WRITE target — `null` for "nothing
+   * there", otherwise its size and mtime. Set for two-way sync, where both
+   * sides are live user data: the executor re-checks the target right before
+   * replacing it and refuses when it changed since the scan (a user saving
+   * the file mid-run), instead of moving the fresh edit into the undo trash.
+   * Absent = no check (one-way modes: the destination is a mirror).
+   */
+  expectedTarget?: { size: number; mtime: number } | null;
 }
 
 /** Delete a file from the destination root. Always forward-only. */

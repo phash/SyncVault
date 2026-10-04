@@ -9,15 +9,62 @@ import Table from 'cli-table3';
 import path from 'node:path';
 import os from 'node:os';
 import { readFile } from 'node:fs/promises';
+import {
+  existsSync as existsSyncImmediate,
+  lstatSync as lstatSyncImmediate,
+  mkdirSync as mkdirSyncImmediate,
+  readdirSync as readdirSyncImmediate,
+  readFileSync as readFileSyncImmediate,
+  realpathSync as realpathSyncImmediate,
+  unlinkSync as unlinkSyncImmediate,
+  writeFileSync as writeFileSyncImmediate,
+} from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { findSevenZipInDir } from '@syncvault/core';
-import { getDbPath } from '../paths.js';
+import { findSevenZipInDir, resolveSafePath } from '@syncvault/core';
+import { getAppDbPath, getDbPath, resolveDataDir } from '../paths.js';
+import { system32Binary, windowsPowerShell } from '../windows-binaries.js';
+import {
+  isUserSid,
+  pairingDir,
+  pairingFileAclArgs,
+  pairingFilePath,
+  preparePairingDir,
+  verifyServiceIdentity,
+} from '../pairing.js';
+import {
+  ACL_TARGET_ENV,
+  aclReportScript,
+  createProtectedDirectoryScript,
+  grantServiceAccessArgs,
+  parseAclReport,
+  protectedDirectoryAclScript,
+  SERVICE_ACCOUNT,
+  serviceSid,
+  type AclReport,
+} from '../windows-acl.js';
+import {
+  classifyFolders,
+  classifyServiceAccount,
+  collectConfiguredFolders,
+  ensureWinswLogDir,
+  planAccountSwitch,
+  planDemandStart,
+  planReconfigure,
+  winswLogDir,
+  pointWinswLogs,
+  vetFolderForGrant,
+  type GrantRefusal,
+  type GrantVetDeps,
+  type PlannedCommand,
+  type ServiceAccountKind,
+} from '../service-account.js';
 
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 
-const API_BASE = 'http://localhost:7432';
+const API_BASE = 'http://127.0.0.1:7432'; // H-1: the bind address, never localhost (::1 first)
 
 const EXIT_SUCCESS = 0;
 const EXIT_ERROR = 1;
@@ -85,6 +132,14 @@ async function resolveTokenFromDisk(): Promise<string | undefined> {
   return undefined;
 }
 
+/**
+ * What an unelevated `syncvault` prints instead of a bare 401. The token lives
+ * in the service database, which standard users may not read.
+ */
+export const CLI_NEEDS_ELEVATION =
+  'Not authorised: the SyncVault service token can only be read by administrators. Run ' +
+  'this command from an elevated prompt ("Run as administrator"), or set SYNCVAULT_TOKEN.';
+
 async function getAuthToken(): Promise<string | undefined> {
   const envToken = process.env['SYNCVAULT_TOKEN'];
   if (envToken) return envToken;
@@ -94,9 +149,44 @@ async function getAuthToken(): Promise<string | undefined> {
   return diskTokenMemo.value;
 }
 
+/**
+ * SEC-10 (review 2026-10-03): before a token leaves this process, the
+ * listener on 7432 must prove it holds that token. While the service is
+ * stopped any local process can bind the port, and the CLI used to hand the
+ * service's master token to whoever answered. Checked once per process.
+ */
+let identityChecked = false;
+
+async function assertServiceIdentity(token: string): Promise<void> {
+  if (identityChecked) return;
+  const clientId = process.env['SYNCVAULT_CLIENT_ID'] ?? 'master';
+  const verdict = await verifyServiceIdentity(API_BASE, clientId, token);
+  if (verdict === 'verified') {
+    identityChecked = true;
+    return;
+  }
+  // Fail closed: a listener that could not be ASKED was not verified either,
+  // and the token never goes out unverified.
+  if (verdict === 'unreachable') {
+    console.error(chalk.red('Error: SyncVault service is not reachable at ' + API_BASE));
+    process.exit(EXIT_UNREACHABLE);
+  }
+  console.error(chalk.red(SERVICE_IDENTITY_FAILED));
+  process.exit(EXIT_ERROR);
+}
+
+/** Printed when the listener on 7432 cannot prove it is the SyncVault service. */
+export const SERVICE_IDENTITY_FAILED =
+  'Refusing to send the SyncVault token: the program answering on port 7432 could not prove ' +
+  'it is the SyncVault service (it may be the desktop app with its own database, or another ' +
+  'program using the port). Check "syncvault service status".';
+
 async function apiFetch<T = unknown>(path: string, options?: RequestInit): Promise<ApiResponse<T>> {
   const url = `${API_BASE}${path}`;
-  const token = await getAuthToken();
+  // /health is public and is never sent a credential: it is also what we ask
+  // BEFORE the listener has been verified.
+  const token = path === '/health' ? undefined : await getAuthToken();
+  if (token !== undefined) await assertServiceIdentity(token);
 
   try {
     const res = await fetch(url, {
@@ -114,6 +204,11 @@ async function apiFetch<T = unknown>(path: string, options?: RequestInit): Promi
 
     const json = (await res.json()) as ApiResponse<T>;
 
+    if (res.status === 401 && token === undefined) {
+      // The service database — and with it the token — is readable only by
+      // SYSTEM and Administrators (it controls a service running as SYSTEM).
+      return { error: CLI_NEEDS_ELEVATION };
+    }
     if (!res.ok) {
       return { error: json.error ?? `HTTP ${res.status}` };
     }
@@ -585,6 +680,15 @@ export function windowsServiceOptions(
   if (versions.electron !== undefined) {
     envEntries.push({ name: 'ELECTRON_RUN_AS_NODE', value: '1' });
   }
+  // F11: an administrator who installs with SYNCVAULT_DATA_DIR set gets a
+  // service that USES that directory — the winsw logpath below and
+  // `reconfigure`'s preparation already point there. Without the entry the
+  // service ran on %ProgramData%\SyncVault while everything else had been
+  // prepared somewhere else.
+  const dataDirOverride = env['SYNCVAULT_DATA_DIR'];
+  if (dataDirOverride) {
+    envEntries.push({ name: 'SYNCVAULT_DATA_DIR', value: dataDirOverride });
+  }
   return {
     name: 'SyncVault',
     description:
@@ -596,8 +700,18 @@ export function windowsServiceOptions(
     // install — a user's PowerShell prompt, which may not exist tomorrow.
     // Pin it to the daemon root when we know one.
     ...(daemonRoot === null ? {} : { workingdirectory: daemonRoot }),
+    // winsw logs go into the data dir, never next to the wrapper: the service
+    // account must not be able to modify files an administrator executes.
+    logpath: winswLogDir(serviceDataDir(env)),
     ...(envEntries.length === 0 ? {} : { env: envEntries }),
   };
+}
+
+/** The service data dir as `resolveDataDir` would compute it on Windows, from `env`. */
+function serviceDataDir(env: NodeJS.ProcessEnv): string {
+  const override = env['SYNCVAULT_DATA_DIR'];
+  if (override) return override;
+  return path.win32.join(env['ProgramData'] ?? 'C:\\ProgramData', 'SyncVault');
 }
 
 /**
@@ -807,16 +921,31 @@ export function describeServiceStatus(input: {
  * with the display language.
  */
 export function scmStateCommand(serviceName: string): string[] {
-  // Single quotes doubled: the same escaping `ownerSidCommand` needs, for the
-  // same reason. A service name is ours, not the operator's, but the two
-  // functions must not differ in how carefully they build a command.
-  const literal = serviceName.replace(/'/g, "''");
+  return win32ServicePropertyCommand(serviceName, 'State');
+}
+
+/**
+ * `Win32_Service.<property>` of `serviceName`. The name is spliced into a WQL
+ * filter inside PowerShell, so it is REFUSED unless it is a plain service key
+ * (letters, digits, `.`, `_`, `-`) — no quoting scheme to get wrong. It is
+ * always ours (`syncvault.exe`), never the operator's.
+ */
+function win32ServicePropertyCommand(
+  serviceName: string,
+  property: 'State' | 'StartName',
+): string[] {
+  if (!/^[\w.-]+$/.test(serviceName)) throw new Error(`Not a service key: ${serviceName}`);
   return [
     '-NoProfile',
     '-NonInteractive',
     '-Command',
-    `(Get-CimInstance Win32_Service -Filter "Name='${literal}'" -ErrorAction SilentlyContinue).State`,
+    `(Get-CimInstance Win32_Service -Filter "Name='${serviceName}'" -ErrorAction SilentlyContinue).${property}`,
   ];
+}
+
+/** The PowerShell that reads which account a service runs as (F5/F6). */
+export function serviceAccountCommand(serviceName: string): string[] {
+  return win32ServicePropertyCommand(serviceName, 'StartName');
 }
 
 /**
@@ -848,21 +977,42 @@ export function parseScmState(out: string): ScmState {
 }
 
 /** Ask the SCM for the state of `name`. Never throws. */
-async function readScmState(name: string): Promise<ScmState> {
-  const { execFileSync } = await import('node:child_process');
+function readScmState(name: string): Promise<ScmState> {
+  const raw = readScmRawState(name);
+  // The probe itself failed (no PowerShell, a timeout, an access error).
+  // That is not evidence about the service — `describeServiceStatus` falls
+  // back to the health probe for `unknown`.
+  return Promise.resolve(raw === null ? 'unknown' : parseScmState(raw));
+}
+
+/** WMI's raw `State` string ('' when absent), or null when it could not be read. */
+function readScmRawState(name: string): string | null {
   try {
-    return parseScmState(
-      execFileSync('powershell.exe', scmStateCommand(name), {
+    return String(
+      execFileSync(windowsPowerShell(), scmStateCommand(name), {
         encoding: 'utf8',
         windowsHide: true,
         timeout: 15_000,
-      }),
-    );
+      }) ?? '',
+    ).trim();
   } catch {
-    // The probe itself failed (no PowerShell, a timeout, an access error).
-    // That is not evidence about the service — `describeServiceStatus` falls
-    // back to the health probe for `unknown`.
-    return 'unknown';
+    return null;
+  }
+}
+
+/** Which account the service runs as, read BEFORE anything changes it. */
+function readServiceAccount(name: string): { kind: ServiceAccountKind; startName: string } {
+  try {
+    const out = String(
+      execFileSync(windowsPowerShell(), serviceAccountCommand(name), {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 15_000,
+      }) ?? '',
+    ).trim();
+    return { kind: classifyServiceAccount(out), startName: out };
+  } catch {
+    return { kind: 'unknown', startName: '' };
   }
 }
 
@@ -871,7 +1021,7 @@ async function verifyServiceRegistered(
 ): Promise<'registered' | 'missing' | 'unknown'> {
   const { execFileSync } = await import('node:child_process');
   try {
-    execFileSync('sc', ['query', name], { stdio: 'ignore' });
+    execFileSync(system32Binary('sc.exe'), ['query', name], { stdio: 'ignore' });
     return 'registered';
   } catch (err: unknown) {
     // Separate "sc said no such service" (a numeric exit status — 1060) from
@@ -928,29 +1078,44 @@ async function installWindowsService(): Promise<void> {
     console.log(chalk.gray(`  Service files: ${daemonDir}`));
   }
 
-  await new Promise<void>((resolve, reject) => {
-    svc.on('install', () => {
-      resolve();
-    });
-    svc.on('alreadyinstalled', () => {
-      console.log(chalk.yellow('Service was already installed — starting it.'));
-      resolve();
-    });
-    svc.on('error', (err) => {
-      reject(err instanceof Error ? err : new Error(String(err)));
-    });
-    svc.install();
-  }).catch((err: Error) => {
-    console.error(chalk.red(`Install failed: ${err.message}`));
-    console.error(chalk.gray('  Tip: run this command from an Administrator PowerShell.'));
-    process.exit(EXIT_ERROR);
-  });
+  // F6: what an existing service runs as — read BEFORE the re-registration
+  // below, which registers it as LocalSystem and so erases the answer.
+  const scmKey = scmServiceName(svc as unknown as { id?: unknown; _exe?: unknown }, options.name);
+  const previousAccount = readServiceAccount(scmKey).kind;
+
+  // SVC-12: an existing registration is NOT left as it is. Its winsw XML
+  // carries the script path, working directory and environment of whatever
+  // version installed it — after an update or a move those point at files
+  // that no longer exist, and "already installed — starting it" started a
+  // service that could not run. Re-register so everything is current.
+  const outcome = await runServiceAction(svc, 'install', ['install', 'alreadyinstalled']).catch(
+    (err: Error) => {
+      console.error(chalk.red(`Install failed: ${err.message}`));
+      console.error(chalk.gray('  Tip: run this command from an Administrator PowerShell.'));
+      process.exit(EXIT_ERROR);
+    },
+  );
+  if (outcome === 'alreadyinstalled') {
+    console.log(
+      chalk.yellow('Service was already installed — re-registering it so its paths are current.'),
+    );
+    try {
+      await runServiceAction(svc, 'uninstall', ['uninstall']);
+      await runServiceAction(svc, 'install', ['install']);
+    } catch (err) {
+      console.error(
+        chalk.red(`Re-registering failed: ${err instanceof Error ? err.message : String(err)}`),
+      );
+      console.error(chalk.gray('  Tip: run this command from an Administrator PowerShell.'));
+      process.exit(EXIT_ERROR);
+    }
+  }
 
   // node-windows emits `install` whether or not the SCM registration actually
   // happened — ask the SCM itself before telling the user it worked. Ask about
   // the name the SCM was given (`syncvault.exe`), not the display name: the
   // display name returns 1060 for a perfectly registered service.
-  const scmName = scmServiceName(svc as unknown as { id?: unknown; _exe?: unknown }, options.name);
+  const scmName = scmKey;
   const registration = await verifyServiceRegistered(scmName);
   if (registration === 'missing') {
     console.error(chalk.red(`Install failed: Windows does not know a "${scmName}" service.`));
@@ -972,9 +1137,258 @@ async function installWindowsService(): Promise<void> {
     );
   }
   console.log(chalk.green('Service installed.'));
+  // SEC-6: never start it as LocalSystem — switch to the virtual account and
+  // prepare what that account cannot prepare itself, first. An existing
+  // virtual service stays virtual (F6).
+  const account = await reconfigureService({ fromInstall: true, previousAccount });
+  if (account === 'not-ready') {
+    console.error(chalk.yellow('  Starting the service as LocalSystem for now.'));
+  }
+  // F2: winsw refuses to start without its <logpath> folder, and on the
+  // not-ready path nothing has created it yet. Nothing runs as the service
+  // account at this point (the registration was just (re)written).
+  try {
+    ensureWinswLogDirAt(serviceDataDir(process.env));
+  } catch (err) {
+    console.error(
+      chalk.red(
+        `Cannot create the service log folder: ${err instanceof Error ? err.message : String(err)}`,
+      ),
+    );
+    console.error(chalk.red('The service was installed but NOT started.'));
+    process.exit(EXIT_ERROR);
+  }
   // Started only once the SCM has confirmed the registration — starting a
   // service that does not exist is another way to print success over nothing.
+  const startedAt = Date.now();
   svc.start();
+
+  // SVC-12 + F1: `svc.start()` is fire-and-forget (node-windows runs `net
+  // start` and ignores the result), and SCM "running" is only the winsw
+  // wrapper. A service that crashes on start — a refused data directory (S4),
+  // a taken port — is a non-zero exit with a pointer to the log, not
+  // "installed".
+  const verdict = await confirmRunningService(scmName, startedAt);
+  if (verdict.ok) {
+    console.log(chalk.green('Service is running.'));
+    if (verdict.scm === 'unknown') {
+      console.log(
+        chalk.yellow(
+          `  Could not read the state of "${scmName}" from Windows — it answers on its port; ` +
+            'check Services (services.msc) if in doubt.',
+        ),
+      );
+    }
+    return;
+  }
+  const runsAs = account === 'switched' ? SERVICE_ACCOUNT : 'LocalSystem';
+  // M18: a domain policy may refuse the virtual account the "Log on as a
+  // service" right (error 1069) — or a local user squats port 7432. Falling
+  // back to LocalSystem automatically would let anyone who can make one start
+  // fail downgrade a fresh install to the account this exists to avoid
+  // (security review), so it is said, not done.
+  console.error(
+    chalk.yellow(
+      `The service did not start as ${runsAs} (${verdict.reason}).` +
+        (account === 'switched'
+          ? ' If the "Log on as a service" policy is the cause, fix it and run "syncvault service start";'
+          : '') +
+        ' Check that no other program (the SyncVault desktop app) uses port 7432.',
+    ),
+  );
+  console.error(chalk.red('The service was installed but did not start.'));
+  console.error(
+    chalk.gray(
+      '  Check the service log in %ProgramData%\\SyncVault\\logs and the Windows event log, ' +
+        'then run:  syncvault service start',
+    ),
+  );
+  process.exit(EXIT_ERROR);
+}
+
+/**
+ * Call `action()` on a node-windows service and resolve with the first of
+ * `events` it emits; reject on `error`. node-windows reports through events
+ * only, and registers listeners cumulatively — each call adds its own.
+ */
+function runServiceAction<E extends 'install' | 'uninstall' | 'alreadyinstalled'>(
+  svc: import('node-windows').Service,
+  action: 'install' | 'uninstall',
+  events: readonly E[],
+): Promise<E> {
+  return new Promise<E>((resolve, reject) => {
+    let settled = false;
+    for (const event of events) {
+      svc.on(event, () => {
+        if (settled) return;
+        settled = true;
+        resolve(event);
+      });
+    }
+    svc.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err instanceof Error ? err : new Error(String(err)));
+    });
+    svc[action]();
+  });
+}
+
+/**
+ * Poll the SCM until the service is running, it is definitively not there,
+ * or `timeoutMs` passes. `unknown` (no PowerShell, access denied) ends the
+ * wait at once: more polling cannot turn an unreadable state into an answer.
+ * Exported for tests.
+ */
+export async function waitForServiceRunning(
+  read: () => Promise<ScmState>,
+  options: { timeoutMs?: number; intervalMs?: number; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<ScmState> {
+  const timeoutMs = options.timeoutMs ?? 30_000;
+  const intervalMs = options.intervalMs ?? 1_000;
+  const sleep =
+    options.sleep ?? ((ms: number): Promise<void> => new Promise<void>((r) => setTimeout(r, ms)));
+  let waited = 0;
+  for (;;) {
+    const state = await read();
+    if (state === 'running' || state === 'unknown' || state === 'not-installed') return state;
+    if (waited >= timeoutMs) return state;
+    await sleep(intervalMs);
+    waited += intervalMs;
+  }
+}
+
+/**
+ * How long the CLI waits for the service lifecycle. Mutable only so the specs
+ * can run the real install/reconfigure paths without real waits.
+ */
+export const serviceTiming = {
+  /** SCM `running` after `net start`. */
+  startTimeoutMs: 30_000,
+  /** `/health` answering as the service, after the SCM said `running`. */
+  healthTimeoutMs: 45_000,
+  /** Must STILL be running and answering after this long. */
+  stabilityMs: 10_000,
+  /** SCM `Stopped` after `net stop`. */
+  stopTimeoutMs: 30_000,
+  intervalMs: 1_000,
+};
+
+export type ServiceConfirmation = { ok: true; scm: ScmState } | { ok: false; reason: string };
+
+/**
+ * F1 (review 2026-10-04): SCM `running` only means the winsw WRAPPER is up.
+ * node-windows' wrapper.js restarts a dying service-main every few seconds,
+ * so a service that crashes on every start (refused data dir, taken port,
+ * missing log folder) stays `running` to the SCM — and install/reconfigure
+ * reported success while the rollback never fired. Success now needs the
+ * service ITSELF: `/health` answering as `mode: 'service'` (the desktop app
+ * answers the same port with `mode: 'app'`), and still so after a stability
+ * window long enough for a crash-restart cycle to show. Exported for tests.
+ */
+export async function confirmServiceHealthy(
+  readScm: () => Promise<ScmState>,
+  probeHealth: () => Promise<boolean>,
+  options: {
+    startTimeoutMs: number;
+    healthTimeoutMs: number;
+    stabilityMs: number;
+    intervalMs: number;
+    sleep?: (ms: number) => Promise<void>;
+  },
+): Promise<ServiceConfirmation> {
+  const sleep =
+    options.sleep ?? ((ms: number): Promise<void> => new Promise<void>((r) => setTimeout(r, ms)));
+  const scm = await waitForServiceRunning(readScm, {
+    timeoutMs: options.startTimeoutMs,
+    intervalMs: options.intervalMs,
+    sleep,
+  });
+  if (scm === 'stopped' || scm === 'not-installed') {
+    return { ok: false, reason: `Windows reports the service as ${scm}` };
+  }
+  let healthy = await probeHealth();
+  for (let waited = 0; !healthy && waited < options.healthTimeoutMs; ) {
+    await sleep(options.intervalMs);
+    waited += options.intervalMs;
+    if (scm !== 'unknown' && (await readScm()) !== 'running') {
+      return { ok: false, reason: 'the service stopped while starting' };
+    }
+    healthy = await probeHealth();
+  }
+  if (!healthy) {
+    return {
+      ok: false,
+      reason:
+        'the service did not answer on its port (the Windows wrapper may be running while the ' +
+        'service itself keeps crashing)',
+    };
+  }
+  await sleep(options.stabilityMs);
+  if (scm !== 'unknown' && (await readScm()) !== 'running') {
+    return { ok: false, reason: 'the service stopped again shortly after starting' };
+  }
+  if (!(await probeHealth())) {
+    return { ok: false, reason: 'the service stopped answering shortly after starting' };
+  }
+  return { ok: true, scm };
+}
+
+/**
+ * A `/health` body from the service process started at or after `startedAt`.
+ * Found in the Windows 11 VM: winsw's stop aborted half-way and left the OLD
+ * service-main running on the port; every new start failed, yet /health kept
+ * answering "ok, service" — from the orphan. Its `uptime` gives it away.
+ * Exported for tests.
+ */
+export function isFreshServiceHealth(body: unknown, startedAt: number, now: number): boolean {
+  if (body === null || typeof body !== 'object') return false;
+  const { status, mode, uptime } = body as { status?: unknown; mode?: unknown; uptime?: unknown };
+  if (status !== 'ok' || mode !== 'service' || typeof uptime !== 'number') return false;
+  // 2 s for clock granularity between our timestamp and the process start.
+  return now - uptime * 1_000 >= startedAt - 2_000;
+}
+
+/** `/health` answers as a service process started after `startedAt`. Never throws. */
+async function probeServiceHealth(startedAt: number): Promise<boolean> {
+  try {
+    const res = await fetch(`${API_BASE}/health`, { signal: AbortSignal.timeout(5_000) });
+    if (!res.ok) return false;
+    return isFreshServiceHealth(await res.json(), startedAt, Date.now());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Production wiring of {@link confirmServiceHealthy}. `startedAt` is taken
+ * BEFORE the start command: only a process younger than that counts.
+ */
+function confirmRunningService(scmName: string, startedAt: number): Promise<ServiceConfirmation> {
+  return confirmServiceHealthy(
+    () => readScmState(scmName),
+    () => probeServiceHealth(startedAt),
+    serviceTiming,
+  );
+}
+
+/**
+ * Poll the SCM until the service is really `Stopped` (not `Stop Pending` —
+ * `parseScmState` folds that into "stopped" because it no longer serves).
+ * Exported for tests.
+ */
+export async function waitForServiceStopped(
+  readRaw: () => string | null,
+  options: { timeoutMs: number; intervalMs: number; sleep?: (ms: number) => Promise<void> },
+): Promise<boolean> {
+  const sleep =
+    options.sleep ?? ((ms: number): Promise<void> => new Promise<void>((r) => setTimeout(r, ms)));
+  for (let waited = 0; ; waited += options.intervalMs) {
+    const raw = readRaw();
+    if (raw === 'Stopped' || raw === '') return true;
+    if (waited >= options.timeoutMs) return false;
+    await sleep(options.intervalMs);
+  }
 }
 
 async function uninstallWindowsService(): Promise<void> {
@@ -1010,8 +1424,757 @@ async function uninstallWindowsService(): Promise<void> {
   });
 }
 
-async function manageService(action: string): Promise<void> {
+/**
+ * Run `cmd`, printing what it is for. Throws with the label on failure so the
+ * caller can say WHICH step of an administrator's reconfigure failed.
+ */
+async function runPlanned(cmd: PlannedCommand): Promise<void> {
+  const { execFileSync } = await import('node:child_process');
+  try {
+    execFileSync(cmd.file, cmd.args, {
+      // Captured, so a failure says WHAT the tool answered (sc.exe's reason
+      // for refusing an account change was invisible behind stdio: 'ignore').
+      stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 10 * 60_000,
+      // Values such as the data dir travel as environment variables, never
+      // spliced into a privileged script.
+      ...(cmd.env === undefined ? {} : { env: { ...process.env, ...cmd.env } }),
+    });
+    console.log(chalk.gray(`  ✓ ${cmd.label}`));
+  } catch (err) {
+    const output = err as { stdout?: unknown; stderr?: unknown };
+    const detail = [output.stdout, output.stderr]
+      .filter((x): x is string => typeof x === 'string' && x.trim() !== '')
+      .map((x) => x.trim())
+      .join(' | ');
+    const message = err instanceof Error ? (err.message.split('\n')[0] ?? '') : String(err);
+    throw new Error(`${cmd.label}: ${message}${detail === '' ? '' : ` — ${detail}`}`, {
+      cause: err,
+    });
+  }
+}
+
+const GRANT_REFUSAL_TEXT: Record<GrantRefusal, string> = {
+  'not-absolute': 'not an absolute local path',
+  protected: 'is a protected system location',
+  missing: 'does not exist',
+  'not-a-folder': 'is not a folder',
+  link: 'is a symbolic link or junction',
+  'link-in-path': 'passes through a symbolic link or junction',
+  'user-owned':
+    "belongs to a standard user — that user's SyncVault app grants it, without administrator rights",
+};
+
+/** Owner SID of `p`, via the same Get-Acl report the service uses. */
+function readOwnerSid(p: string): string | null {
+  return readSecurity(p)?.owner ?? null;
+}
+
+/** Owner + ACEs of `p` via the Get-Acl report the service also uses. */
+function readSecurity(p: string): AclReport | null {
+  try {
+    const out = execFileSync(
+      windowsPowerShell(),
+      ['-NoProfile', '-NonInteractive', '-Command', aclReportScript()],
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 30_000,
+        env: { ...process.env, [ACL_TARGET_ENV]: p },
+      },
+    );
+    return parseAclReport(out);
+  } catch {
+    return null;
+  }
+}
+
+/** Real filesystem + path policy for `vetFolderForGrant`. */
+async function grantVetDeps(): Promise<GrantVetDeps> {
+  const fs = await import('node:fs');
+  return {
+    securityOf: readSecurity,
+    policyAllows: (p) => {
+      try {
+        resolveSafePath(p);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    lstat: (p) => {
+      try {
+        return fs.lstatSync(p);
+      } catch {
+        return null;
+      }
+    },
+    realpath: (p) => {
+      try {
+        return fs.realpathSync.native(p);
+      } catch {
+        return null;
+      }
+    },
+  };
+}
+
+/** The real filesystem for the winsw log helpers (one level per mkdir). */
+const winswLogFs = {
+  exists: existsSyncImmediate,
+  isLink: (p: string): boolean => lstatSyncImmediate(p).isSymbolicLink(),
+  mkdir: (p: string): void => {
+    mkdirSyncImmediate(p);
+  },
+  read: (p: string): string => readFileSyncImmediate(p, 'utf8'),
+  write: (p: string, content: string): void => writeFileSyncImmediate(p, content, 'utf8'),
+  securityOf: readSecurity,
+};
+
+/**
+ * Point an installed service's winsw logs into the data dir (installs from
+ * before the virtual account logged next to the wrapper, in Program Files).
+ */
+function pointWinswLogsAt(daemonDir: string, logDir: string): { restore: () => void } | null {
+  const result = pointWinswLogs({ daemonDir, logDir, fs: winswLogFs });
+  if (result !== null) console.log(chalk.gray(`  ✓ service logs → ${logDir}`));
+  return result;
+}
+
+/**
+ * F2: create `<data>\logs\winsw` — every registration names it as winsw's
+ * `<logpath>`, and winsw refuses to start when it does not exist. Same
+ * one-level-at-a-time checks as `pointWinswLogs`.
+ */
+function ensureWinswLogDirAt(dataDir: string): void {
+  ensureWinswLogDir({ logDir: winswLogDir(dataDir), fs: winswLogFs });
+}
+
+/** Folders existing jobs, workflows and the allowlist use — read from the service DB. */
+async function readConfiguredFolders(): Promise<string[]> {
+  const { existsSync } = await import('node:fs');
+  const dbPath = getDbPath();
+  if (!existsSync(dbPath)) return [];
+  const { default: Database } = await import('better-sqlite3');
+  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  try {
+    const jobs = (
+      db.prepare('SELECT source, destination FROM jobs').all() as Array<{
+        source: string;
+        destination: string;
+      }>
+    ).flatMap((r) => [r.source, r.destination]);
+    const workflows = (
+      db.prepare('SELECT steps_json FROM workflows').all() as Array<{ steps_json: string }>
+    ).map((r) => r.steps_json);
+    const row = db
+      .prepare("SELECT value FROM settings WHERE key = 'file_path_allowed_roots'")
+      .get() as { value: string } | undefined;
+    return collectConfiguredFolders({ jobs, workflows, allowedRoots: row?.value ?? null });
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * `syncvault service reconfigure` — move the service to its virtual account
+ * (SEC-6). Elevated. Also run by `service install`. NOT run by the installer:
+ * an update leaves an existing service on its account (owner decision
+ * 2026-10-03); the app offers the switch ("Dienst härten").
+ */
+interface ReconfigureOptions {
+  force?: boolean;
+  fromInstall?: boolean;
+  /**
+   * What the service ran as BEFORE `service install` re-registered it
+   * (node-windows registers as LocalSystem). Read by the caller, because the
+   * re-registration has already erased it by the time this runs (F6).
+   */
+  previousAccount?: ServiceAccountKind;
+}
+
+async function reconfigureService(
+  opts: ReconfigureOptions = {},
+): Promise<'switched' | 'not-ready'> {
+  if (process.platform !== 'win32') {
+    console.error(chalk.red('Only the Windows Service has a service account.'));
+    process.exit(EXIT_ERROR);
+  }
+  const { lstatSync, readdirSync, realpathSync, existsSync } = await import('node:fs');
+  const scmName = WINDOWS_SERVICE_KEY;
+  const daemonRoot = resolveServiceDaemonRoot(resolveServiceMainPath());
+  const daemonDir = daemonRoot === null ? null : path.join(daemonRoot, 'daemon');
+  const dataDir = resolveDataDir();
+  // F11: prepare the directory the SERVICE uses. Its XML names it (or the
+  // default); an administrator's prompt with a different SYNCVAULT_DATA_DIR
+  // would otherwise lock down one directory and switch a service that runs
+  // on another.
+  const serviceDir = daemonDir === null ? null : dataDirOfInstalledService(daemonDir);
+  if (serviceDir !== null && serviceDir.toLowerCase() !== path.resolve(dataDir).toLowerCase()) {
+    console.error(
+      chalk.red(
+        `Refusing: this prompt's data directory (${dataDir}) is not the one the installed ` +
+          `service uses (${serviceDir}). Unset SYNCVAULT_DATA_DIR here, or reinstall the ` +
+          'service with it set ("syncvault service install").',
+      ),
+    );
+    process.exit(EXIT_ERROR);
+  }
+  // F5: what the service runs as NOW, so a rollback goes back to it.
+  const previous =
+    opts.previousAccount !== undefined
+      ? { kind: opts.previousAccount, startName: '' }
+      : readServiceAccount(scmName);
+  if (previous.kind === 'not-installed' && opts.fromInstall !== true) {
+    console.error(
+      chalk.red('The SyncVault service is not installed. Run "syncvault service install".'),
+    );
+    process.exit(EXIT_ERROR);
+  }
+  // F6: a service that already ran as the virtual account is never handed
+  // back to LocalSystem because a folder is not ready — those folders did not
+  // work before either.
+  const keepVirtual = previous.kind === 'virtual';
+
+  // H3: a missing data dir is CREATED with its protected ACL in one call —
+  // mkdirSync would leave it, for the seconds until the Set-Acl, open to
+  // ProgramData's "Users may create" and to a planted syncvault.db.
+  if (!existsSync(dataDir)) {
+    await runPlanned({
+      label: `create ${dataDir} (protected)`,
+      file: windowsPowerShell(),
+      args: [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        createProtectedDirectoryScript([serviceSid()]),
+      ],
+      env: { SV_DIR: dataDir },
+    });
+  }
+  // The Set-Acl below runs as an administrator. A directory that is a link,
+  // passes through one, or was created (and can therefore be swapped) by a
+  // standard user would let that user aim it at any directory on the volume.
+  const real = realpathSync.native(dataDir);
+  if (
+    lstatSync(dataDir).isSymbolicLink() ||
+    real.toLowerCase() !== path.resolve(dataDir).toLowerCase()
+  ) {
+    console.error(
+      chalk.red(`Refusing: ${dataDir} is, or passes through, a symbolic link or junction.`),
+    );
+    process.exit(EXIT_ERROR);
+  }
+  const owner = readOwnerSid(dataDir);
+  if (owner !== 'S-1-5-18' && owner !== 'S-1-5-32-544') {
+    console.error(
+      chalk.red(
+        `Refusing: ${dataDir} is owned by ${owner ?? 'an unreadable owner'}, not by SYSTEM or ` +
+          'Administrators. Delete it if it is not yours, or take ownership first ' +
+          `(icacls "${dataDir}" /setowner *S-1-5-32-544 /T).`,
+      ),
+    );
+    process.exit(EXIT_ERROR);
+  }
+
+  // Phase 1 — repair and lock the data dir FIRST (M10): a 0.10.0 install's
+  // database can carry an empty DACL that even an administrator cannot open,
+  // so it is only read after this. Also reduces an older FullControl grant of
+  // the service SID to Modify (F9).
+  const vet = await grantVetDeps();
+  const lockPlan = planReconfigure({
+    dataDir,
+    folders: [],
+    dataDirHasChildren: readdirSync(dataDir).length > 0,
+    sc: system32Binary('sc.exe'),
+    icacls: system32Binary('icacls.exe'),
+    powershell: windowsPowerShell(),
+  });
+  let lockError: string | null = null;
+  try {
+    for (const cmd of lockPlan) await runPlanned(cmd);
+  } catch (err) {
+    lockError = err instanceof Error ? err.message : String(err);
+  }
+  if (lockError !== null) {
+    console.error(chalk.red(`Reconfigure failed: ${lockError}`));
+    console.error(chalk.gray('  Tip: run this command from an Administrator PowerShell.'));
+    process.exit(EXIT_ERROR);
+  }
+
+  // Phase 2 — which job folders would the account still be unable to reach?
+  let configured: string[] = [];
+  let readError: string | null = null;
+  try {
+    configured = await readConfiguredFolders();
+  } catch (err) {
+    readError = err instanceof Error ? err.message : String(err);
+  }
+  if (readError !== null) {
+    console.error(chalk.red(`Could not read the job configuration: ${readError}`));
+    process.exit(EXIT_ERROR);
+  }
+  const readiness = classifyFolders(configured, vet);
+  for (const folder of readiness.grantable) {
+    try {
+      await runPlanned({
+        label: `access to ${folder}`,
+        file: system32Binary('icacls.exe'),
+        args: grantServiceAccessArgs(folder),
+      });
+    } catch (err) {
+      readiness.needsUserGrant.push(folder);
+      console.error(chalk.red(`  ✗ ${err instanceof Error ? err.message : String(err)}`));
+    }
+  }
+  // Owner decision 2026-10-03: switch only when nothing would break. Jobs on
+  // folders the account cannot reach, or on network shares (reached as the
+  // computer account afterwards), would fail from the next run on.
+  const blocked =
+    readiness.needsUserGrant.length > 0 ||
+    readiness.network.length > 0 ||
+    readiness.missing.length > 0;
+  if (blocked) {
+    for (const folder of readiness.needsUserGrant) {
+      console.error(chalk.yellow(`  ! needs a grant by its owner (SyncVault app): ${folder}`));
+    }
+    for (const folder of readiness.network) {
+      console.error(chalk.yellow(`  ! network share, reached as the computer account: ${folder}`));
+    }
+    for (const folder of readiness.missing) {
+      console.error(
+        chalk.yellow(`  ! does not exist — create it (or fix the job) before switching: ${folder}`),
+      );
+    }
+    if (keepVirtual) {
+      console.error(
+        chalk.yellow(
+          `  The service already ran as ${SERVICE_ACCOUNT}; it stays on it — these folders did ` +
+            'not work before either.',
+        ),
+      );
+    } else if (opts.force !== true) {
+      console.error(
+        chalk.red(
+          'Not switching the service account yet: the folders above would stop working. Grant ' +
+            'them from the SyncVault app ("Dienst härten"), or re-run with --force.',
+        ),
+      );
+      // From `service install` the service still has to be installed and
+      // started — as LocalSystem, until the folders are ready.
+      if (opts.fromInstall === true) return 'not-ready';
+      process.exit(EXIT_NOT_READY);
+    }
+  }
+
+  // Phase 3 — switch, point winsw's logs into the data dir, restart; any
+  // failure goes back to the PREVIOUS state (M11, M18, F5).
+  const sc = system32Binary('sc.exe');
+  const wasRunning = (await readScmState(scmName)) === 'running';
+  // Only a process running as the service account could swap the log folder
+  // while it is created (it may write the data dir). Stopped first — and
+  // VERIFIED stopped (F5) — nothing runs as that account until the restart
+  // below; also on a re-run against a service that already uses it.
+  if (wasRunning && !(await stopServiceAndWait(scmName))) {
+    console.error(
+      chalk.red(
+        'Reconfigure aborted: the service could not be stopped. Nothing was changed; the ' +
+          'service keeps running as before.',
+      ),
+    );
+    process.exit(EXIT_ERROR);
+  }
+  let winswLogs: { restore: () => void } | null = null;
+  let switchError: string | null = null;
+  try {
+    winswLogs = daemonDir === null ? null : pointWinswLogsAt(daemonDir, winswLogDir(dataDir));
+    // No winsw XML (a dev checkout): the log folder is still needed (F2).
+    if (winswLogs === null) ensureWinswLogDirAt(dataDir);
+    await switchToVirtualAccount(sc);
+    if (wasRunning) await startAndConfirm(scmName);
+  } catch (err) {
+    switchError = err instanceof Error ? err.message : String(err);
+  }
+  if (switchError !== null) {
+    console.error(chalk.red(`Switch failed: ${switchError}`));
+    const outcome = await rollBackAccountSwitch({
+      sc,
+      scmName,
+      previous,
+      wasRunning,
+      winswLogs,
+      fromInstall: opts.fromInstall === true,
+    });
+    // `service install` over an existing LocalSystem service: that IS the
+    // previous state, so the install starts it as before.
+    if (outcome === 'previous-localsystem-restored' && opts.fromInstall === true) {
+      return 'not-ready';
+    }
+    process.exit(EXIT_ERROR);
+  }
+  console.log(chalk.green(`Service account configured: ${SERVICE_ACCOUNT}.`));
+  console.log(
+    chalk.gray(
+      '  AI provider keys stored for the old account are not visible to the new one — re-enter ' +
+        'them in the SyncVault settings if you use the AI assistant.',
+    ),
+  );
+  return 'switched';
+}
+
+/**
+ * The data dir the INSTALLED service uses: its XML's SYNCVAULT_DATA_DIR
+ * entry, else the default. Null when there is no XML to ask.
+ */
+function dataDirOfInstalledService(daemonDir: string): string | null {
+  const xmlPath = path.join(daemonDir, `${WINDOWS_SERVICE_KEY.replace(/\.exe$/, '')}.xml`);
+  let xml: string;
+  try {
+    xml = readFileSyncImmediate(xmlPath, 'utf8');
+  } catch {
+    return null;
+  }
+  const entry = /<env\s+name="SYNCVAULT_DATA_DIR"\s+value="([^"]*)"\s*\/>/i.exec(xml);
+  const value = entry?.[1]
+    ?.replace(/&quot;/g, '"')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+  return path.resolve(value ?? serviceDataDir({ ProgramData: process.env['ProgramData'] }));
+}
+
+type RollbackOutcome = 'previous-localsystem-restored' | 'other';
+
+/**
+ * Put the service back the way it was before the switch (F5/F6) and SAY what
+ * could not be put back. Every step runs even if an earlier one failed.
+ */
+async function rollBackAccountSwitch(ctx: {
+  sc: string;
+  scmName: string;
+  previous: { kind: ServiceAccountKind; startName: string };
+  wasRunning: boolean;
+  winswLogs: { restore: () => void } | null;
+  fromInstall: boolean;
+}): Promise<RollbackOutcome> {
+  const problems: string[] = [];
+  const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+  // The previous XML too: the account alone is not "the previous state".
+  try {
+    ctx.winswLogs?.restore();
+  } catch (err) {
+    problems.push(`could not restore the winsw XML: ${message(err)}`);
+  }
+  let account: string;
+  let outcome: RollbackOutcome = 'other';
+  if (ctx.previous.kind === 'virtual') {
+    // Going back means staying: it ran as the virtual account before.
+    account = SERVICE_ACCOUNT;
+    try {
+      await switchToVirtualAccount(ctx.sc);
+    } catch (err) {
+      problems.push(
+        `could not set the service account back to ${SERVICE_ACCOUNT}: ${message(err)}`,
+      );
+    }
+  } else if (ctx.previous.kind === 'other') {
+    account = ctx.previous.startName;
+    problems.push(
+      `the previous service account (${ctx.previous.startName}) needs its password and cannot be ` +
+        'restored automatically — set it again in Services (services.msc)',
+    );
+  } else {
+    // 'localsystem', a fresh registration ('not-installed' — node-windows
+    // registers as LocalSystem) or an unreadable account.
+    account = 'LocalSystem';
+    try {
+      await runPlanned(planAccountSwitch(ctx.sc, false));
+      if (ctx.previous.kind === 'localsystem') outcome = 'previous-localsystem-restored';
+    } catch (err) {
+      problems.push(`could not set the service account back to LocalSystem: ${message(err)}`);
+    }
+  }
+  // Owner decision: a fresh install never ends up starting as LocalSystem
+  // because something failed — not at the next boot either.
+  const freshInstall = ctx.fromInstall && ctx.previous.kind !== 'localsystem';
+  if (freshInstall) {
+    try {
+      await runPlanned(planDemandStart(ctx.sc));
+    } catch (err) {
+      problems.push(`could not set the service to manual start: ${message(err)}`);
+    }
+  }
+  let running = false;
+  if (ctx.wasRunning) {
+    try {
+      await startAndConfirm(ctx.scmName);
+      running = true;
+      console.error(chalk.yellow(`  The service runs again as ${account}.`));
+    } catch (err) {
+      problems.push(`could not start the service again: ${message(err)}`);
+    }
+  }
+  for (const problem of problems) console.error(chalk.red(`  ✗ Rollback: ${problem}`));
+  if (ctx.wasRunning && !running) {
+    console.error(
+      chalk.red(
+        'The SyncVault service is STOPPED — scheduled backups do not run. Check the service log ' +
+          'in %ProgramData%\\SyncVault\\logs, then run "syncvault service start" as administrator.',
+      ),
+    );
+  } else if (freshInstall) {
+    console.error(
+      chalk.red(
+        'The service is registered but NOT started and set to manual start. Fix the problem ' +
+          'above and run "syncvault service install" again.',
+      ),
+    );
+  } else if (problems.length === 0) {
+    console.error(chalk.yellow(`  Rolled back: the service account is ${account} again.`));
+  }
+  return problems.length === 0 ? outcome : 'other';
+}
+
+/**
+ * `sc config obj= "NT SERVICE\\…"` — Microsoft documents virtual accounts
+ * WITHOUT a password argument; some builds refuse `password= ""` for them.
+ * Try the documented form first, the explicit empty password second.
+ */
+async function switchToVirtualAccount(sc: string): Promise<void> {
+  const documented = planAccountSwitch(sc, true);
+  try {
+    await runPlanned({ ...documented, args: documented.args.slice(0, 4) });
+  } catch {
+    await runPlanned(documented);
+  }
+}
+
+/**
+ * `net stop`, then wait until the SCM really says `Stopped` (F5). `net stop`
+ * exits 2 both for "not started" and for "could not be stopped", so its exit
+ * code proves nothing; the SCM state does.
+ */
+async function stopServiceAndWait(scmName: string): Promise<boolean> {
+  try {
+    execFileSync(system32Binary('net.exe'), ['stop', scmName], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+  } catch {
+    // Decided by the state below.
+  }
+  return waitForServiceStopped(() => readScmRawState(scmName), {
+    timeoutMs: serviceTiming.stopTimeoutMs,
+    intervalMs: serviceTiming.intervalMs,
+  });
+}
+
+/** `net start`, then require a healthy, stable service (F1). Throws with the reason. */
+async function startAndConfirm(scmName: string): Promise<void> {
+  const startedAt = Date.now();
+  try {
+    execFileSync(system32Binary('net.exe'), ['start', scmName], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+  } catch (err) {
+    throw new Error(
+      `"net start" failed: ${err instanceof Error ? (err.message.split('\n')[0] ?? '') : String(err)}`,
+      { cause: err },
+    );
+  }
+  const verdict = await confirmRunningService(scmName, startedAt);
+  if (!verdict.ok) throw new Error(verdict.reason);
+}
+
+/**
+ * `syncvault service grant <folder...>` — let the service account read and
+ * write folders a user wants to back up (elevated; the desktop app runs it
+ * through UAC when a folder check says the service cannot reach it).
+ */
+async function grantServiceFolders(folders: readonly string[]): Promise<void> {
+  if (folders.length === 0) {
+    console.error(chalk.red('Usage: syncvault service grant <folder> [<folder> ...]'));
+    process.exit(EXIT_ERROR);
+  }
+  const vet = await grantVetDeps();
+  let failures = 0;
+  for (const folder of folders) {
+    try {
+      const refusal = vetFolderForGrant(folder, vet);
+      if (refusal !== null) throw new Error(GRANT_REFUSAL_TEXT[refusal]);
+      await runPlanned({
+        label: `access to ${folder}`,
+        file: system32Binary('icacls.exe'),
+        args: grantServiceAccessArgs(folder),
+      });
+    } catch (err) {
+      failures++;
+      console.error(
+        chalk.red(`  ✗ ${folder}: ${err instanceof Error ? err.message : String(err)}`),
+      );
+    }
+  }
+  if (failures > 0) process.exit(EXIT_ERROR);
+}
+
+interface PairOptions {
+  userSid?: string;
+  name?: string;
+  /** reconfigure: switch even if job folders would stop working. */
+  force?: boolean;
+}
+
+/** `service reconfigure` refused to switch because job folders are not ready. */
+const EXIT_NOT_READY = 3;
+
+/**
+ * `syncvault service pair --user-sid <SID>` — run elevated, with an
+ * administrator's consent, once per user who should control the service from
+ * their desktop app. See pairing.ts for why the token is handed over in an
+ * administrator-only ProgramData folder instead of a path the user chooses.
+ */
+async function pairClient(opts: PairOptions): Promise<void> {
+  const sid = opts.userSid ?? '';
+  if (!isUserSid(sid)) {
+    console.error(chalk.red('Error: --user-sid must be a user account SID (S-1-5-21-...).'));
+    process.exit(EXIT_ERROR);
+  }
+  if (process.platform !== 'win32') {
+    console.error(chalk.red('Pairing is only needed for the Windows Service.'));
+    process.exit(EXIT_ERROR);
+  }
+  // L-2: `userSid` lets the service revoke this user's earlier client — its
+  // hand-over file is replaced below, so its token is held by nobody.
+  const res = await apiFetch<{ id: string; token: string }>('/api/auth/clients', {
+    method: 'POST',
+    body: JSON.stringify({ name: opts.name ?? sid, userSid: sid }),
+  });
+  if (res.error !== undefined || res.data === undefined) {
+    console.error(chalk.red(`Error: ${res.error ?? 'no client token returned'}`));
+    process.exit(EXIT_ERROR);
+  }
+  const dir = pairingDir();
+  try {
+    // F8: administrator-only BEFORE anything is written into it — created
+    // with its ACL in one call, never through a link or a folder a standard
+    // user created, and with every entry an administrator did not create
+    // removed (a planted `<SID>.json` would hand that user's app a token of
+    // the planter's choosing).
+    const removed = preparePairingDir(dir, pairingDirDeps());
+    for (const entry of removed) {
+      console.log(chalk.yellow(`  Removed ${entry}: not created by an administrator.`));
+    }
+    const file = pairingFilePath(sid);
+    if (existsSyncImmediate(file)) unlinkSyncImmediate(file);
+    writeFileSyncImmediate(
+      file,
+      JSON.stringify({
+        clientId: res.data.id,
+        token: res.data.token,
+        createdAt: new Date().toISOString(),
+      }),
+      { flag: 'wx' },
+    );
+    execFileSync(system32Binary('icacls.exe'), pairingFileAclArgs(file, sid), {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    console.log(chalk.green(`Paired. The desktop app of ${sid} can now connect to the service.`));
+    // Owner decision 2026-10-03: pairing is a delegation of the WHOLE service,
+    // said out loud rather than implied.
+    console.log(
+      chalk.yellow(
+        '  This user can now control ALL jobs and folder grants of the service, not only their ' +
+          'own. List paired users with "syncvault service clients", revoke with ' +
+          '"syncvault service unpair <id>".',
+      ),
+    );
+  } catch (err) {
+    // The token was minted but not handed over: revoke it rather than leave
+    // a credential nobody holds.
+    await apiFetch(`/api/auth/clients/${encodeURIComponent(res.data.id)}`, { method: 'DELETE' });
+    console.error(chalk.red(`Pairing failed: ${err instanceof Error ? err.message : String(err)}`));
+    process.exit(EXIT_ERROR);
+  }
+}
+
+/** The real filesystem + PowerShell behind `preparePairingDir`. */
+function pairingDirDeps(): import('../pairing.js').PairingDirDeps {
+  const runPs = (script: string, env: Record<string, string> = {}): void => {
+    execFileSync(windowsPowerShell(), ['-NoProfile', '-NonInteractive', '-Command', script], {
+      stdio: 'ignore',
+      windowsHide: true,
+      timeout: 60_000,
+      env: { ...process.env, ...env },
+    });
+  };
+  return {
+    exists: existsSyncImmediate,
+    createProtected: (dir) => runPs(createProtectedDirectoryScript(), { SV_DIR: dir }),
+    reapplyAcl: (dir) => runPs(protectedDirectoryAclScript(dir)),
+    isLink: (p) => lstatSyncImmediate(p).isSymbolicLink(),
+    realpath: (p) => realpathSyncImmediate.native(p),
+    securityOf: readSecurity,
+    list: (dir) => readdirSyncImmediate(dir).map((name) => path.win32.join(dir, name)),
+    remove: (p) => unlinkSyncImmediate(p),
+  };
+}
+
+async function listClients(): Promise<void> {
+  const res =
+    await apiFetch<Array<{ id: string; name: string; createdAt: string }>>('/api/auth/clients');
+  if (res.error !== undefined) {
+    console.error(chalk.red(`Error: ${res.error}`));
+    process.exit(EXIT_ERROR);
+  }
+  const table = new Table({ head: ['ID', 'Name', 'Paired'] });
+  for (const c of res.data ?? []) table.push([c.id, c.name, c.createdAt]);
+  console.log(table.toString());
+}
+
+async function unpairClient(id: string | undefined): Promise<void> {
+  if (id === undefined || id === '') {
+    console.error(chalk.red('Usage: syncvault service unpair <client-id>'));
+    process.exit(EXIT_ERROR);
+  }
+  const res = await apiFetch(`/api/auth/clients/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (res.error !== undefined) {
+    console.error(chalk.red(`Error: ${res.error}`));
+    process.exit(EXIT_ERROR);
+  }
+  console.log(chalk.green('Client revoked.'));
+}
+
+async function manageService(
+  action: string,
+  id?: string,
+  opts: PairOptions = {},
+  extra: readonly string[] = [],
+): Promise<void> {
   switch (action) {
+    case 'pair': {
+      await pairClient(opts);
+      break;
+    }
+    case 'reconfigure': {
+      await reconfigureService(opts.force === true ? { force: true } : {});
+      break;
+    }
+    case 'grant': {
+      await grantServiceFolders(extra);
+      break;
+    }
+    case 'clients': {
+      await listClients();
+      break;
+    }
+    case 'unpair': {
+      await unpairClient(id);
+      break;
+    }
     case 'install': {
       await installWindowsService();
       break;
@@ -1023,8 +2186,13 @@ async function manageService(action: string): Promise<void> {
     case 'status': {
       let healthOk = false;
       try {
-        const res = await apiFetch<HealthData>('/health');
-        healthOk = res.data !== undefined && res.data !== null;
+        // /health answers its body directly — there is no `{ data }` envelope,
+        // so `res.data` was always undefined and `service status` always
+        // reported a running service as "not answering on its port".
+        const res = (await apiFetch<HealthData>('/health')) as Partial<HealthData> & {
+          error?: string;
+        };
+        healthOk = res.error === undefined && res.status === 'ok';
       } catch {
         healthOk = false;
       }
@@ -1043,7 +2211,7 @@ async function manageService(action: string): Promise<void> {
       console.log(chalk.yellow('Starting Windows service...'));
       try {
         const { execFileSync } = await import('node:child_process');
-        execFileSync('net', ['start', 'SyncVault'], { stdio: 'inherit' });
+        execFileSync(system32Binary('net.exe'), ['start', 'SyncVault'], { stdio: 'inherit' });
         console.log(chalk.green('Service started.'));
       } catch {
         console.error(chalk.red('Failed to start service. Run as Administrator.'));
@@ -1055,7 +2223,7 @@ async function manageService(action: string): Promise<void> {
       console.log(chalk.yellow('Stopping Windows service...'));
       try {
         const { execFileSync } = await import('node:child_process');
-        execFileSync('net', ['stop', 'SyncVault'], { stdio: 'inherit' });
+        execFileSync(system32Binary('net.exe'), ['stop', 'SyncVault'], { stdio: 'inherit' });
         console.log(chalk.green('Service stopped.'));
       } catch {
         console.error(chalk.red('Failed to stop service. Run as Administrator.'));
@@ -1065,7 +2233,10 @@ async function manageService(action: string): Promise<void> {
     }
     default:
       console.error(
-        chalk.red(`Unknown service action: ${action}. Use install|uninstall|start|stop|status`),
+        chalk.red(
+          `Unknown service action: ${action}. ` +
+            'Use install|uninstall|start|stop|status|pair|clients|unpair|reconfigure|grant',
+        ),
       );
       process.exit(EXIT_ERROR);
   }
@@ -1153,23 +2324,51 @@ async function createBackup(opts: { out?: string }): Promise<void> {
   console.log(chalk.green(`Backup created: ${res.data?.backupDir}`));
 }
 
-async function restoreBackup(source: string): Promise<void> {
+async function restoreBackup(source: string, opts: { service?: boolean }): Promise<void> {
   // Restore is an OFFLINE operation: the service/app must not hold the DB.
-  const health = await fetch('http://localhost:7432/health').then(
+  const health = await fetch(`${API_BASE}/health`).then(
     () => true,
     () => false,
   );
   if (health) {
     console.error(
       chalk.red(
-        'Refusing to restore while the SyncVault service is running.\n' +
-          'Stop it first:  syncvault service stop',
+        'Refusing to restore while SyncVault is running.\n' +
+          'Close the app, or stop the service first:  syncvault service stop',
       ),
     );
     process.exit(EXIT_ERROR);
   }
+
+  // SVC-13 (review 2026-10-03): the target used to be the SERVICE database,
+  // always. Run from an ordinary prompt that created `ProgramData\SyncVault`
+  // owned by the user — a directory the service then refuses to adopt (S4),
+  // so the next start failed. The desktop app's own database is the default;
+  // the service database is chosen explicitly. The target directory must
+  // already exist: the CLI never creates a data directory, because whoever
+  // creates it owns it.
+  const dbPath = opts.service ? getDbPath() : getAppDbPath();
+  const targetDir = path.dirname(dbPath);
+  const { stat } = await import('node:fs/promises');
+  const dirOk = await stat(targetDir).then(
+    (st) => st.isDirectory(),
+    () => false,
+  );
+  if (!dirOk) {
+    console.error(chalk.red(`The SyncVault data directory does not exist: ${targetDir}`));
+    console.error(
+      chalk.gray(
+        opts.service
+          ? '  Install and start the service once (syncvault service install), then retry from ' +
+              'an Administrator prompt.'
+          : '  Start the SyncVault app once so it creates its data, or use --service for the ' +
+              'Windows Service database.',
+      ),
+    );
+    process.exit(EXIT_ERROR);
+  }
+
   const { ConfigBackupService, createConsoleLogger } = await import('@syncvault/core');
-  const dbPath = getDbPath();
   try {
     const res = await ConfigBackupService.restoreBackup({
       source,
@@ -1182,6 +2381,9 @@ async function restoreBackup(source: string): Promise<void> {
     }
   } catch (err) {
     console.error(chalk.red(`Restore failed: ${err instanceof Error ? err.message : String(err)}`));
+    if (opts.service && process.platform === 'win32') {
+      console.error(chalk.gray('  The service database needs an Administrator prompt.'));
+    }
     process.exit(EXIT_ERROR);
   }
 }
@@ -1328,10 +2530,16 @@ export function createProgram(): Command {
 
   program
     .command('service')
-    .description('Manage Windows service (install|uninstall|start|stop|status)')
-    .argument('<action>', 'Action: install, uninstall, start, stop, or status')
-    .action(async (action: string) => {
-      await manageService(action);
+    .description(
+      'Manage Windows service (install|uninstall|start|stop|status|pair|clients|unpair|reconfigure|grant)',
+    )
+    .argument('<action>', 'Action: install, uninstall, start, stop, status, pair, clients, unpair')
+    .argument('[args...]', 'unpair: client id; grant: folders')
+    .option('--user-sid <sid>', 'pair: the SID of the user whose desktop app may connect')
+    .option('--name <name>', 'pair: a label for the paired client')
+    .option('--force', 'reconfigure: switch even if job folders would stop working')
+    .action(async (action: string, args: string[], opts: PairOptions) => {
+      await manageService(action, args[0], opts, args);
     });
 
   program
@@ -1362,8 +2570,9 @@ export function createProgram(): Command {
     .command('restore')
     .description('Restore the config DB from a backup folder or a syncvault.db file')
     .argument('<source>', 'Backup folder or syncvault.db path')
-    .action(async (source: string) => {
-      await restoreBackup(source);
+    .option('--service', 'Restore the Windows Service database instead of the app database')
+    .action(async (source: string, opts: { service?: boolean }) => {
+      await restoreBackup(source, opts);
     });
 
   program

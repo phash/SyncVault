@@ -88,6 +88,76 @@ export interface SevenZipRunOptions {
 }
 
 /**
+ * What one `7za a` invocation left out.
+ *
+ * CORE-6: 7-Zip exits 1 — "Warning (non-fatal error)" — when it could not
+ * open some of the listed files (locked by another process, permission
+ * denied, gone) and archived everything else. That used to be thrown as
+ * SEVENZIP_FAILED, so one locked `.pst` failed the entire Sicherung. It is
+ * now handed back here and the caller reports each skipped file through its
+ * per-file error channel — loud, but not fatal.
+ */
+export interface SevenZipAppendResult {
+  /**
+   * The list entries 7-Zip named as skipped, exactly as they were passed in
+   * `relativePaths`. Empty on a clean run — and also on an exit 1 whose output
+   * named none of them, which is why `warning` exists.
+   */
+  skipped: string[];
+  /** 7-Zip's own warning output on exit 1, `null` on a clean run. */
+  warning: string | null;
+}
+
+/** 7-Zip's exit code for "finished, but with non-fatal warnings". */
+const SEVENZIP_EXIT_WARNING = 1;
+
+/**
+ * The list entries that 7-Zip's output names as skipped.
+ *
+ * 7-Zip reports an unreadable path in two shapes: on a line of its own after
+ * a `WARNING:` line (stderr), and as `<path> : <reason>` in the summary
+ * (stdout). Matching only against entries we actually listed — never parsing
+ * free text into a path — means a message line can never invent a skipped
+ * file, and a listed name that merely appears inside some other line is not
+ * reported. Both separators are folded so a Windows 7-Zip printing `a\b`
+ * matches a list entry written as `a/b`, and vice versa.
+ */
+export function parseSevenZipSkipped(output: string, relativePaths: readonly string[]): string[] {
+  const fold = (p: string): string => p.replace(/\\/g, '/');
+  const byFolded = new Map<string, string>();
+  for (const rel of relativePaths) byFolded.set(fold(rel), rel);
+  const hits = new Set<string>();
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = fold(rawLine.trim());
+    if (line === '') continue;
+    const exact = byFolded.get(line);
+    if (exact !== undefined) {
+      hits.add(exact);
+      continue;
+    }
+    const sep = line.indexOf(' : ');
+    if (sep > 0) {
+      const named = byFolded.get(line.slice(0, sep));
+      if (named !== undefined) hits.add(named);
+    }
+  }
+  // List order, not output order: deterministic for the caller and the log.
+  return relativePaths.filter((rel) => hits.has(rel));
+}
+
+/** The `stdout` / `stderr` an `execFile` rejection carries, as one string. */
+function childOutput(err: unknown): string {
+  if (typeof err !== 'object' || err === null) return '';
+  const parts: string[] = [];
+  for (const key of ['stderr', 'stdout'] as const) {
+    const value: unknown = key in err ? Reflect.get(err, key) : undefined;
+    if (typeof value === 'string') parts.push(value);
+    else if (Buffer.isBuffer(value)) parts.push(value.toString('utf8'));
+  }
+  return parts.join('\n');
+}
+
+/**
  * Thrown when no 7-Zip binary could be located.
  *
  * There is deliberately NO fallback to ZIP. A backup tool that quietly
@@ -241,6 +311,9 @@ export function findSevenZip(env: NodeJS.ProcessEnv = process.env): string | nul
 /**
  * Add one group of files to `archivePath`, creating it if absent.
  *
+ * Resolves on exit 0 AND on exit 1 (warning: some inputs skipped — see
+ * {@link SevenZipAppendResult}); rejects on everything else.
+ *
  * @param binary  Path from `findSevenZip()`. Empty string throws.
  */
 export async function appendGroupToArchive(
@@ -248,11 +321,11 @@ export async function appendGroupToArchive(
   archivePath: string,
   group: SevenZipGroup,
   options: SevenZipRunOptions = {},
-): Promise<void> {
+): Promise<SevenZipAppendResult> {
   if (!binary || !isExecutableFile(binary)) {
     throw new SevenZipNotFoundError();
   }
-  if (group.relativePaths.length === 0) return;
+  if (group.relativePaths.length === 0) return { skipped: [], warning: null };
 
   // M2 / L4. The list file is NEWLINE-DELIMITED, so a path holding a `\n` or
   // `\r` is not one entry but two — and POSIX filenames may contain both. The
@@ -334,14 +407,16 @@ export async function appendGroupToArchive(
         ...(options.signal === undefined ? {} : { signal: options.signal }),
       },
     );
+    return { skipped: [], warning: null };
   } catch (err) {
     // Deliberately NO cleanup of `archivePath` here, and none may be added.
     // A mixed group — one readable file plus one unreadable path — exits 1,
-    // the same code as a total failure, yet 7-Zip has already written a real,
-    // listable archive holding the file it could read. Deleting on a non-zero
-    // exit would throw that away, turning one unreadable file into the loss of
-    // every other file in the group (CLAUDE.md: per-file errors must not abort
-    // the whole job; Sicherung §9: log the file, continue the backup).
+    // yet 7-Zip has already written a real, listable archive holding the file
+    // it could read (that exit is now returned as skips, below). Even on a
+    // fatal exit an EARLIER group's data may already be in the archive.
+    // Deleting on a non-zero exit would throw that away, turning one bad input
+    // into the loss of every other file (CLAUDE.md: per-file errors must not
+    // abort the whole job; Sicherung §9: log the file, continue the backup).
     //
     // Artifact lifetime is owned one layer up: `createBackup` packs to
     // `<target>.tmp` and renames into place only on success, removing the
@@ -363,6 +438,19 @@ export async function appendGroupToArchive(
         'SEVENZIP_KILLED',
         { archivePath },
       );
+    }
+    // CORE-6: exit 1 is 7-Zip's WARNING — it skipped what it could not open
+    // and archived the rest. Hand the skips back for per-file reporting.
+    // Exit 2 and up (fatal error, bad command line, out of memory, user
+    // break) stay hard failures below: those are not about one input.
+    const exitCode: unknown =
+      typeof err === 'object' && err !== null && 'code' in err ? err.code : undefined;
+    if (exitCode === SEVENZIP_EXIT_WARNING) {
+      const output = childOutput(err);
+      return {
+        skipped: parseSevenZipSkipped(output, group.relativePaths),
+        warning: output.trim() === '' ? detail : output.trim(),
+      };
     }
     throw new SyncVaultError(`7-Zip failed: ${detail}`, 'SEVENZIP_FAILED', { archivePath });
   } finally {

@@ -57,9 +57,10 @@ Ranked in priority order, these override every other consideration:
 ### 2.1 Technical constraints
 
 - **Desktop platform only.** Windows 10/11 is the primary target
-  (Windows Service, VSS, shell extension). Linux (AppImage + .deb) is
-  a beta target — VSS is a no-op, shell extension disabled, everything
-  else works identically.
+  (Windows Service as `NT SERVICE\syncvault.exe`). Linux (AppImage + .deb)
+  is a beta target — no Windows Service mode, everything else works
+  identically. (VSS and the Explorer shell extension were removed as unused
+  in the 2026-10-03 review.)
 - **Node 22.12+** required — stable `require(esm)` is needed for the
   `@syncvault/core` exports field when Electron compiles main process
   to CJS (see ADR pending, tracked in `phase-3-backlog.md` under
@@ -108,9 +109,9 @@ Ranked in priority order, these override every other consideration:
                                ▼
 ┌───────────────┐      ┌────────────────┐      ┌──────────────────┐
 │  IT admin CLI │◄────►│   SyncVault    │◄────►│  File systems    │
-│  (syncvault)  │      │  (local host)  │      │ (local, SMB,     │
-└───────────────┘      │                │      │  FTP, SFTP, S3,  │
-                       │                │      │  OneDrive)       │
+│  (syncvault)  │      │  (local host)  │      │ (local, SMB)     │
+└───────────────┘      │                │      │                  │
+                       │                │      │                  │
 ┌───────────────┐      │                │      └──────────────────┘
 │  Email SMTP   │◄────►│                │
 │  (notify)     │      │                │      ┌──────────────────┐
@@ -120,8 +121,8 @@ Ranked in priority order, these override every other consideration:
 │  Anthropic API│◄────►│                │      └──────────────────┘
 │  (AI job bot) │      │                │
 └───────────────┘      │                │      ┌──────────────────┐
-                       │                │◄────►│  Peer SyncVaults │
-┌───────────────┐      │                │      │  (LAN relay WS)  │
+                       │                │      │                  │
+┌───────────────┐      │                │      │                  │
 │  Mobile PWA   │◄────►│                │      └──────────────────┘
 │  (companion)  │      └────────────────┘
 └───────────────┘
@@ -129,19 +130,16 @@ Ranked in priority order, these override every other consideration:
 
 External systems:
 
-| System              | Protocol                        | Direction   | Auth                      |
-| ------------------- | ------------------------------- | ----------- | ------------------------- |
-| Local filesystem    | Node `fs`                       | RW          | OS user rights            |
-| SMB / network share | Node `fs` (OS-mounted)          | RW          | OS user rights            |
-| FTP server          | `basic-ftp`                     | RW          | Keyring credentials       |
-| SFTP server         | `ssh2` + TOFU host keys         | RW          | Keyring + known_hosts     |
-| AWS S3              | `@aws-sdk/client-s3`            | RW          | Keyring access key/secret |
-| OneDrive            | Microsoft Graph REST            | RW          | OAuth2 refresh token      |
-| OS keyring          | `keytar`                        | RW          | OS-local trust            |
-| SMTP                | `nodemailer`                    | send        | User-configured           |
-| Anthropic API       | HTTPS + `assertSafeExternalUrl` | send/recv   | API key from OS keyring   |
-| Peer SyncVault      | WebSocket (LAN relay)           | RW          | Relay-level auth (§8.5)   |
-| Mobile PWA          | HTTP/WebSocket                  | read-mostly | localhost only            |
+| System              | Protocol                        | Direction   | Auth                    |
+| ------------------- | ------------------------------- | ----------- | ----------------------- |
+| Local filesystem    | Node `fs`                       | RW          | OS user rights          |
+| SMB / network share | Node `fs` (OS-mounted)          | RW          | OS user rights          |
+| FTP server          | `basic-ftp` (connection test)   | R           | Keyring credentials     |
+| OS keyring          | `keytar`                        | RW          | OS-local trust          |
+| SMTP                | `nodemailer`                    | send        | User-configured         |
+| Anthropic API       | HTTPS + `assertSafeExternalUrl` | send/recv   | API key from OS keyring |
+| Peer SyncVault      | WebSocket (LAN relay)           | RW          | Relay-level auth (§8.5) |
+| Mobile PWA          | HTTP/WebSocket                  | read-mostly | localhost only          |
 
 ### 3.2 Technical context
 
@@ -204,11 +202,9 @@ packages/
 ├─ core/         — sync engine, adapters, repos, crypto, models
 │  └─ src/
 │     ├─ sync-engine/    — DiffCalculator, SyncExecutor, strategies
-│     ├─ adapters/       — local-fs, ftp, sftp, s3, onedrive
+│     ├─ adapters/       — local-fs, ftp (test-ftp only)
 │     ├─ repos/          — Job, Run, Log, Undo, Settings, KnownHosts
 │     ├─ models/         — Zod schemas, SyncAction, FilePathPolicy
-│     ├─ crypto/         — AES-256-GCM provider, key derivation
-│     ├─ vss/            — Windows VSS shadow copy provider
 │     ├─ logging/        — StructuredLogger interface
 │     ├─ relay/          — Peer discovery + relay WS client/server
 │     ├─ photo-sync/     — EXIF reader + organiser
@@ -216,13 +212,14 @@ packages/
 │
 ├─ service/      — Fastify REST/WS API, CLI, Windows Service, email, PWA
 │  └─ src/
-│     ├─ routes/         — jobs, runs, logs, ai, peers, workflows, photo
+│     ├─ routes/         — jobs, runs, logs, ai, workflows, photo, auth/pairing
 │     ├─ services/       — SyncEngineService, EmailService, AiService
 │     ├─ auth/           — Bearer token, rate limit config
 │     ├─ cli/            — 8 commands + shell completion
 │     ├─ windows-service/— node-windows wrapper
 │     ├─ companion/      — Mobile PWA static assets
-│     ├─ shell-extension/— Windows Explorer context menu
+│     ├─ service-account.ts / windows-acl.ts — virtual service account, ACLs
+│     ├─ pairing.ts      — app↔service client tokens + HMAC challenge
 │     └─ logger-config.ts — shared Pino redact (CODE-C1)
 │
 └─ app/          — Electron main + preload + React renderer
@@ -352,7 +349,7 @@ User closes window OR OS shutdown
   `SyncVault_<v>_amd64.deb` (Debian/Ubuntu x86_64).
 - deb depends on: `libgtk-3-0`, `libnotify4`, `libnss3`, `libxss1`,
   `libxtst6`, `xdg-utils`, `libatspi2.0-0`, `libsecret-1-0`.
-- VSS is a no-op, shell extension disabled. Everything else identical.
+- No Windows Service mode. Everything else identical.
 - ~~Known beta limitation: **FILE-POLICY-L1**~~ — fixed in v0.2.2
   (`b751408`): `getAlwaysDeniedPaths()` now returns POSIX entries for
   `/etc`, `/proc`, `/sys`, `/dev`, `/boot`, `/root`, `~/.ssh`,
@@ -430,6 +427,22 @@ page UI works out of the box.
   settings DB (production). The renderer reads it via preload IPC.
 - **Storage:** DPAPI on Windows, libsecret on Linux, Keychain on macOS
   (all via keytar).
+
+### 8.4a Windows Service account and pairing (2026-10-03)
+
+- The service runs as the virtual account `NT SERVICE\syncvault.exe`, not
+  LocalSystem. `syncvault service install` / `reconfigure` (elevated, also run
+  by the installer on every update) prepare its data dir (protected DACL:
+  SYSTEM, Administrators, service SID), its winsw log folder and the folder
+  grants; at runtime the account only verifies them.
+- Folder access for the account: elevated grants only on folders whose whole
+  ancestor chain no standard user can replace; user-owned folders are granted
+  by their owner from the app. Nothing is granted without the user seeing
+  the folder list.
+- A standard user's app controls the service with its own revocable client
+  token, issued through an administrator-approved `syncvault service pair`
+  and stored with DPAPI. App and CLI verify the listener on 7432 with an HMAC
+  challenge before sending any token.
 
 ### 8.5 Network posture
 

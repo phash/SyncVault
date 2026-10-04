@@ -109,6 +109,50 @@ describe('EmailService', () => {
     });
   });
 
+  // ── SEC-12 (review 2026-10-03): no cleartext SMTP AUTH ──────────────
+  // Without `requireTLS`, nodemailer on 587 upgrades only if the server
+  // offers STARTTLS — a stripped EHLO response (or a hostile relay) and the
+  // password goes over the wire in the clear.
+  describe('transport security (SEC-12)', () => {
+    async function transportOptions(): Promise<Record<string, unknown>> {
+      const nodemailer = (await import('nodemailer')).default;
+      const calls = vi.mocked(nodemailer.createTransport).mock.calls;
+      return calls[calls.length - 1]?.[0] as Record<string, unknown>;
+    }
+
+    it('requires STARTTLS on port 587', async () => {
+      emailService.updateConfig({ ...testConfig, smtp_secure: undefined });
+      app.repos.settings.delete('smtp_secure');
+      await emailService.sendTestEmail();
+      const opts = await transportOptions();
+      expect(opts['secure']).toBe(false);
+      expect(opts['requireTLS']).toBe(true);
+    });
+
+    it('uses implicit TLS on 465 when smtp_secure was never set', async () => {
+      emailService.updateConfig({ ...testConfig, smtp_port: 465, smtp_secure: undefined });
+      app.repos.settings.delete('smtp_secure');
+      await emailService.sendTestEmail();
+      const opts = await transportOptions();
+      expect(opts['secure']).toBe(true);
+    });
+
+    it('still requires TLS when smtp_secure is explicitly false', async () => {
+      emailService.updateConfig({ ...testConfig, smtp_secure: false });
+      await emailService.sendTestEmail();
+      expect((await transportOptions())['requireTLS']).toBe(true);
+    });
+  });
+
+  describe('enable flag', () => {
+    it('is off by default and follows setEnabled', () => {
+      expect(emailService.isEnabled()).toBe(false);
+      emailService.setEnabled(true);
+      expect(emailService.isEnabled()).toBe(true);
+      expect(app.repos.settings.get('notification_email_enabled')).toBe('true');
+    });
+  });
+
   // ── sendTestEmail ──────────────────────────────────────────────────
 
   describe('sendTestEmail', () => {

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import cron, { type ScheduledTask } from 'node-cron';
+import cron, { type ScheduledTask, type TaskFn } from 'node-cron';
 import type { Job, Trigger, ScheduleTrigger, FileWatcherTrigger } from '../models/types.js';
 import { JobType, ConflictStrategy, TriggerType } from '../models/types.js';
 import { JobScheduler } from './job-scheduler.js';
@@ -66,9 +66,6 @@ function makeJob(overrides: Partial<Job> = {}): Job {
     filters: {},
     options: {
       conflictStrategy: ConflictStrategy.NewerWins,
-      retryCount: 3,
-      retryDelayMs: 1000,
-      versionBackup: false,
       deleteOrphans: false,
     },
     enabled: true,
@@ -164,39 +161,38 @@ describe('JobScheduler', () => {
     scheduler.on('job:trigger', triggerHandler);
 
     // Capture the callback passed to cron.schedule
-    let cronCallback: (() => void) | undefined;
-    vi.spyOn(cron, 'schedule').mockImplementation(
-      (_expr: string, callback: (now: Date | 'manual' | 'init') => void) => {
-        cronCallback = callback as () => void;
-        return {
-          start: vi.fn(),
-          stop: vi.fn(),
-          now: vi.fn(),
-          // Provide minimal EventEmitter stubs
-          addListener: vi.fn(),
-          on: vi.fn(),
-          once: vi.fn(),
-          removeListener: vi.fn(),
-          off: vi.fn(),
-          removeAllListeners: vi.fn(),
-          setMaxListeners: vi.fn(),
-          getMaxListeners: vi.fn(),
-          listeners: vi.fn(),
-          rawListeners: vi.fn(),
-          emit: vi.fn(),
-          listenerCount: vi.fn(),
-          prependListener: vi.fn(),
-          prependOnceListener: vi.fn(),
-          eventNames: vi.fn(),
-        } as unknown as ScheduledTask;
-      },
-    );
+    let cronCallback: TaskFn | undefined;
+    vi.spyOn(cron, 'schedule').mockImplementation((_expr: string, callback: TaskFn | string) => {
+      if (typeof callback === 'function') cronCallback = callback;
+      return {
+        start: vi.fn(),
+        stop: vi.fn(),
+        now: vi.fn(),
+        // Provide minimal EventEmitter stubs
+        addListener: vi.fn(),
+        on: vi.fn(),
+        once: vi.fn(),
+        removeListener: vi.fn(),
+        off: vi.fn(),
+        removeAllListeners: vi.fn(),
+        setMaxListeners: vi.fn(),
+        getMaxListeners: vi.fn(),
+        listeners: vi.fn(),
+        rawListeners: vi.fn(),
+        emit: vi.fn(),
+        listenerCount: vi.fn(),
+        prependListener: vi.fn(),
+        prependOnceListener: vi.fn(),
+        eventNames: vi.fn(),
+      } as unknown as ScheduledTask;
+    });
 
     const job = makeJob({ id: 'cron-job', triggers: [cronTrigger()] });
     scheduler.start([job]);
 
     expect(cronCallback).toBeDefined();
-    cronCallback!();
+    const now = new Date();
+    cronCallback?.({ date: now, dateLocalIso: now.toISOString(), triggeredAt: now });
 
     expect(triggerHandler).toHaveBeenCalledWith({
       jobId: 'cron-job',
@@ -438,7 +434,9 @@ describe('JobScheduler', () => {
     });
   });
 
-  it('should emit job:trigger immediately for system-start when added via addJob', () => {
+  // CORE-17: addJob runs on every job save (create AND edit). Firing the
+  // system-start trigger there ran the job each time the user pressed Save.
+  it('does NOT fire a system-start trigger when a job is added or re-saved', () => {
     const triggerHandler = vi.fn();
     scheduler.on('job:trigger', triggerHandler);
 
@@ -449,11 +447,36 @@ describe('JobScheduler', () => {
       triggers: [systemStartTrigger()],
     });
     scheduler.addJob(job);
+    scheduler.removeJob(job.id);
+    scheduler.addJob(job);
 
-    expect(triggerHandler).toHaveBeenCalledWith({
-      jobId: 'added-startup',
-      triggerType: 'system-start',
-    });
+    expect(triggerHandler).not.toHaveBeenCalled();
+  });
+
+  it('fires system-start once per start(), not once per scheduleJob', () => {
+    const triggerHandler = vi.fn();
+    scheduler.on('job:trigger', triggerHandler);
+
+    scheduler.start([makeJob({ id: 'boot', triggers: [systemStartTrigger()] })]);
+
+    expect(triggerHandler).toHaveBeenCalledTimes(1);
+  });
+
+  // CORE-18: drive-connect was accepted by the schema but never wired to
+  // anything. A stored trigger from an older version must not throw.
+  it('ignores a legacy drive-connect trigger loaded from an old database', () => {
+    const triggerHandler = vi.fn();
+    const errorHandler = vi.fn();
+    scheduler.on('job:trigger', triggerHandler);
+    scheduler.on('job:error', errorHandler);
+    const legacy: unknown = { type: 'drive-connect' };
+    const job = makeJob({ id: 'legacy' });
+    Object.assign(job, { triggers: [legacy] });
+
+    scheduler.start([job]);
+
+    expect(triggerHandler).not.toHaveBeenCalled();
+    expect(errorHandler).not.toHaveBeenCalled();
   });
 
   // ── Disabled jobs ────────────────────────────────────────────────────────

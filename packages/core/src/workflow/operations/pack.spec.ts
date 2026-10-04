@@ -9,6 +9,7 @@ import fspNs from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import zlib from 'node:zlib';
+import { execFileSync } from 'node:child_process';
 import { packFiles, packEntries } from './pack.js';
 
 /**
@@ -64,6 +65,29 @@ describe('packFiles', () => {
   }
 
   // ── FUNC-M-07 (a): the codec must match the extension ─────────────────────
+  // CORE-9: a cancelled run stopped at the next file boundary in every step
+  // except pack, which kept going until the last entry.
+  describe('cancellation (CORE-9)', () => {
+    it.each(['zip', 'tar.gz'] as const)(
+      'stops at the next entry when the signal aborts (%s) and leaves no archive',
+      async (format) => {
+        const files: string[] = [];
+        for (let i = 0; i < 3; i++) {
+          const f = join(dir, `f${i}.txt`);
+          await writeFile(f, `content ${i}`);
+          files.push(f);
+        }
+        const controller = new AbortController();
+        controller.abort();
+
+        await expect(
+          packFiles(files, { format, outputName: 'out', destDir: dest, signal: controller.signal }),
+        ).rejects.toMatchObject({ code: 'WORKFLOW_ABORTED' });
+        expect(existsSync(join(dest, format === 'zip' ? 'out.zip' : 'out.tar.gz'))).toBe(false);
+      },
+    );
+  });
+
   describe('format/extension labelling (FUNC-M-07a)', () => {
     it('names the brotli-compressed archive ".tar.br", not ".tar.bz2"', async () => {
       const f = join(dir, 'a.txt');
@@ -161,23 +185,21 @@ describe('packFiles', () => {
       return p;
     }
 
-    it('refuses a >1 GiB total BEFORE reading a single byte, and names 7z as the way out', async () => {
-      // THE REGRESSION THIS PINS. `createZipFromEntries` read every entry into
-      // a Buffer, kept them all and concatenated the lot; the 4 GiB guard only
-      // ran inside `buildZip`, i.e. after every byte was already resident. A
-      // 3 GB folder therefore took the service process down with an OOM.
-      //
-      // Reverting the fix makes `readFile` run and this assertion fail — and
-      // on a real (non-sparse) 3 GB folder, take the process with it.
+    it('refuses a total past the 4 GiB ZIP format limit BEFORE opening a single input', async () => {
+      // The writer streams now (CORE-14), so the old 1 GiB MEMORY guard is
+      // gone — but the classic ZIP format still cannot address an offset at
+      // or beyond 4 GiB. That limit has to be answered from stat sizes before
+      // anything is read: discovering it 4 GB into the archive would waste
+      // the whole run and leave a half-written file to clean up.
       const MIB = 1024 * 1024;
       const files = [
-        await sparse('chunk-a.bin', 400 * MIB),
-        await sparse('chunk-b.bin', 400 * MIB),
-        await sparse('chunk-c.bin', 400 * MIB),
+        await sparse('chunk-a.bin', 1500 * MIB),
+        await sparse('chunk-b.bin', 1500 * MIB),
+        await sparse('chunk-c.bin', 1500 * MIB),
       ];
-      if ((await stat(files[0]!)).size < 400 * MIB) return; // FS refused sparseness.
+      if ((await stat(files[0]!)).size < 1500 * MIB) return; // FS refused sparseness.
 
-      const readSpy = vi.spyOn(fspNs, 'readFile');
+      const openSpy = vi.spyOn(fspNs, 'open');
 
       await expect(
         packEntries(
@@ -186,25 +208,26 @@ describe('packFiles', () => {
         ),
       ).rejects.toMatchObject({ code: 'PACK_TOO_LARGE' });
 
-      // The whole point: the guard runs on stat sizes, not on loaded bytes.
-      expect(readSpy).not.toHaveBeenCalled();
+      // The whole point: the guard runs on stat sizes, not on read bytes.
+      const openedInputs = openSpy.mock.calls.filter(([p]) => files.includes(String(p)));
+      expect(openedInputs).toEqual([]);
       // Nothing half-written left behind either.
       expect(existsSync(join(dest, 'toobig.zip'))).toBe(false);
     });
 
     it('states the actual total, the limit and the remedy in the message', async () => {
       const MIB = 1024 * 1024;
-      const files = [await sparse('m-a.bin', 700 * MIB), await sparse('m-b.bin', 500 * MIB)];
-      if ((await stat(files[0]!)).size < 700 * MIB) return;
+      const files = [await sparse('m-a.bin', 2600 * MIB), await sparse('m-b.bin', 2000 * MIB)];
+      if ((await stat(files[0]!)).size < 2600 * MIB) return;
 
       await expect(
         packEntries(
           files.map((f, i) => ({ absolutePath: f, entryName: `d/m-${i}.bin` })),
           { format: 'zip', outputName: 'toobig2', destDir: dest },
         ),
-        // 1200 MiB = 1.2 GB in the message's own units; the limit is 1.0 GB;
+        // 4600 MiB = 4.5 GB in the message's own units; the limit is 4.0 GB;
         // and "7z" is the instruction, not just a complaint.
-      ).rejects.toThrow(/1\.2 GB.*1\.0 GB.*7z/s);
+      ).rejects.toThrow(/4\.5 GB.*4\.0 GB.*7z/s);
     });
 
     it('packs a total UNDER the limit normally', async () => {
@@ -633,5 +656,405 @@ describe('packFiles', () => {
         }),
       ).rejects.toMatchObject({ code: 'PACK_TOO_LARGE' });
     });
+  });
+});
+
+// ── Streaming ZIP writer, file changes during the read, locked inputs ───────
+// CORE-5 / CORE-6 / CORE-13 / CORE-14 / CORE-26.
+
+interface ZipCentralEntry {
+  name: string;
+  flags: number;
+  localFlags: number;
+  crc: number;
+  size: number;
+  data: Buffer;
+}
+
+/**
+ * A strict reader for what this writer emits (stored entries only): walks the
+ * END of central directory record, then every central header, then follows
+ * each one's offset to its local header and data. Unlike the naive scanner
+ * above it fails on a misplaced offset instead of finding a signature
+ * somewhere.
+ */
+async function parseZip(archivePath: string): Promise<ZipCentralEntry[]> {
+  const buf = await readFile(archivePath);
+  const eocd = buf.length - 22;
+  if (buf.readUInt32LE(eocd) !== 0x06054b50) throw new Error('no EOCD at the end');
+  const count = buf.readUInt16LE(eocd + 10);
+  let p = buf.readUInt32LE(eocd + 16);
+  const out: ZipCentralEntry[] = [];
+  for (let i = 0; i < count; i++) {
+    if (buf.readUInt32LE(p) !== 0x02014b50) throw new Error(`bad central header ${i}`);
+    const flags = buf.readUInt16LE(p + 8);
+    const crc = buf.readUInt32LE(p + 16);
+    const size = buf.readUInt32LE(p + 24);
+    const nameLen = buf.readUInt16LE(p + 28);
+    const extraLen = buf.readUInt16LE(p + 30);
+    const commentLen = buf.readUInt16LE(p + 32);
+    const localOffset = buf.readUInt32LE(p + 42);
+    const name = buf.toString('utf8', p + 46, p + 46 + nameLen);
+    if (buf.readUInt32LE(localOffset) !== 0x04034b50) throw new Error(`bad local header ${name}`);
+    const localFlags = buf.readUInt16LE(localOffset + 6);
+    const localNameLen = buf.readUInt16LE(localOffset + 26);
+    const localExtraLen = buf.readUInt16LE(localOffset + 28);
+    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    const data = buf.subarray(dataStart, dataStart + size);
+    out.push({ name, flags, localFlags, crc, size, data });
+    p += 46 + nameLen + extraLen + commentLen;
+  }
+  return out;
+}
+
+/** Python's zipfile as an independent reader, when the host has one. */
+function pythonZipCheck(archivePath: string): { bad: string | null; names: string[] } | null {
+  try {
+    const out = execFileSync(
+      'python3',
+      [
+        '-c',
+        'import zipfile,sys,json; z=zipfile.ZipFile(sys.argv[1]); ' +
+          'print(json.dumps({"bad": z.testzip(), "names": z.namelist()}))',
+        archivePath,
+      ],
+      { encoding: 'utf8' },
+    );
+    return JSON.parse(out) as { bad: string | null; names: string[] };
+  } catch (err) {
+    if (err instanceof Error && 'code' in err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+/** List + extract a tar.gz with the system tar; null when there is none. */
+function systemTarExtract(archivePath: string, into: string): boolean {
+  try {
+    execFileSync('tar', ['-xzf', archivePath, '-C', into]);
+    return true;
+  } catch (err) {
+    if (err instanceof Error && 'code' in err && err.code === 'ENOENT') return false;
+    throw err;
+  }
+}
+
+/**
+ * Make `fsp.open(target)` hand back a handle whose `stat()` reports `size`
+ * instead of the real one — the same view a writer has when the file grows
+ * or shrinks between the moment it is measured and the moment it is read.
+ */
+function misreportSize(target: string, size: number): void {
+  const realOpen = fspNs.open.bind(fspNs);
+  vi.spyOn(fspNs, 'open').mockImplementation(async (p, flags, mode) => {
+    const handle = await realOpen(p, flags, mode);
+    if (String(p) === target) {
+      const realStat = handle.stat.bind(handle);
+      Object.defineProperty(handle, 'stat', {
+        value: async () => {
+          const s = await realStat();
+          return Object.assign(Object.create(Object.getPrototypeOf(s) as object) as fs.Stats, s, {
+            size,
+          });
+        },
+      });
+    }
+    return handle;
+  });
+}
+
+/** Make opening `target` fail like a file another process holds locked. */
+function lockForRead(target: string): void {
+  const realOpen = fspNs.open.bind(fspNs);
+  vi.spyOn(fspNs, 'open').mockImplementation(async (p, flags, mode) => {
+    if (String(p) === target) {
+      throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${target}'`), {
+        code: 'EBUSY',
+      });
+    }
+    return realOpen(p, flags, mode);
+  });
+}
+
+describe('streaming archive writers (CORE-5/6/13/14/26)', () => {
+  let dir: string;
+  let dest: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'syncvault-pack-stream-'));
+    dest = join(dir, 'dest');
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  describe('ZIP UTF-8 names (CORE-13)', () => {
+    it('sets the language-encoding flag (bit 11) in BOTH headers so readers decode UTF-8', async () => {
+      const f = join(dir, 'umlaut.txt');
+      await writeFile(f, 'inhalt');
+      const name = 'Übersicht/日本語 Ärger.txt';
+
+      const out = await packEntries([{ absolutePath: f, entryName: name }], {
+        format: 'zip',
+        outputName: 'utf8',
+        destDir: dest,
+      });
+
+      const [entry] = await parseZip(out);
+      expect(entry?.name).toBe(name);
+      expect((entry?.flags ?? 0) & 0x0800).toBe(0x0800);
+      expect((entry?.localFlags ?? 0) & 0x0800).toBe(0x0800);
+      // Without the flag an independent reader decodes the name as CP437.
+      const py = pythonZipCheck(out);
+      if (py) expect(py.names).toEqual([name]);
+    });
+  });
+
+  describe('ZIP streaming + CRC (CORE-14)', () => {
+    it('streams a multi-chunk file with a correct CRC and never buffers it whole', async () => {
+      const f = join(dir, 'big.bin');
+      // Several read chunks, with content that differs per chunk so an
+      // out-of-order or repeated chunk changes the CRC.
+      const body = Buffer.alloc(700 * 1024);
+      for (let i = 0; i < body.length; i++) body[i] = (i * 31 + (i >> 10)) & 0xff;
+      await writeFile(f, body);
+      const readFileSpy = vi.spyOn(fspNs, 'readFile');
+
+      const out = await packEntries([{ absolutePath: f, entryName: 'd/big.bin' }], {
+        format: 'zip',
+        outputName: 'streamed',
+        destDir: dest,
+      });
+
+      expect(readFileSpy).not.toHaveBeenCalled();
+      const [entry] = await parseZip(out);
+      expect(entry?.size).toBe(body.length);
+      expect(entry?.crc).toBe(zlib.crc32(body));
+      expect(entry?.data.equals(body)).toBe(true);
+      const py = pythonZipCheck(out);
+      if (py) expect(py.bad).toBeNull();
+    });
+
+    it('removes the half-written archive when the writer fails', async () => {
+      const f = join(dir, 'a.txt');
+      await writeFile(f, 'x');
+      const realOpen = fspNs.open.bind(fspNs);
+      vi.spyOn(fspNs, 'open').mockImplementation(async (p, flags, mode) => {
+        const handle = await realOpen(p, flags, mode);
+        if (String(p).endsWith('broken.zip')) {
+          Object.defineProperty(handle, 'write', {
+            value: async () => {
+              throw Object.assign(new Error('ENOSPC: no space left on device'), {
+                code: 'ENOSPC',
+              });
+            },
+          });
+        }
+        return handle;
+      });
+
+      await expect(
+        packEntries([{ absolutePath: f, entryName: 'a.txt' }], {
+          format: 'zip',
+          outputName: 'broken',
+          destDir: dest,
+        }),
+      ).rejects.toThrow(/ENOSPC/);
+      expect(existsSync(join(dest, 'broken.zip'))).toBe(false);
+    });
+  });
+
+  describe('file size changes between measuring and reading (CORE-5)', () => {
+    it('ZIP: records the bytes actually read, not the earlier stat size', async () => {
+      const grower = join(dir, 'grower.log');
+      const after = join(dir, 'after.txt');
+      const content = 'twenty-six bytes of log..\n';
+      await writeFile(grower, content);
+      await writeFile(after, 'next entry');
+      // The stat pass sees a file of 4 bytes; by the time it is read it has
+      // grown to its full length.
+      const realStat = fspNs.stat.bind(fspNs);
+      vi.spyOn(fspNs, 'stat').mockImplementation(async (p) => {
+        const s = await realStat(p);
+        if (String(p) === grower) Object.defineProperty(s, 'size', { value: 4 });
+        return s;
+      });
+
+      const out = await packEntries(
+        [
+          { absolutePath: grower, entryName: 'a/grower.log' },
+          { absolutePath: after, entryName: 'a/after.txt' },
+        ],
+        { format: 'zip', outputName: 'grew', destDir: dest },
+      );
+
+      const entries = await parseZip(out);
+      expect(entries.map((e) => e.name)).toEqual(['a/grower.log', 'a/after.txt']);
+      expect(entries[0]?.data.toString()).toBe(content);
+      expect(entries[0]?.crc).toBe(zlib.crc32(Buffer.from(content)));
+      expect(entries[1]?.data.toString()).toBe('next entry');
+      const py = pythonZipCheck(out);
+      if (py) expect(py.bad).toBeNull();
+    });
+
+    it('TAR: a file that GREW is archived at the measured size and the archive stays aligned', async () => {
+      const grower = join(dir, 'grower.log');
+      const after = join(dir, 'after.txt');
+      await writeFile(grower, '0123456789ABCDEF');
+      await writeFile(after, 'still aligned');
+      misreportSize(grower, 10);
+
+      const out = await packEntries(
+        [
+          { absolutePath: grower, entryName: 'a/grower.log' },
+          { absolutePath: after, entryName: 'a/after.txt' },
+        ],
+        { format: 'tar.gz', outputName: 'grewtar', destDir: dest },
+      );
+
+      const into = join(dir, 'x');
+      await mkdir(into);
+      if (!systemTarExtract(out, into)) return;
+      // Exactly the bytes the header promised — a consistent snapshot of the
+      // file as it was measured — and the next entry is intact.
+      expect(await readFile(join(into, 'a', 'grower.log'), 'utf8')).toBe('0123456789');
+      expect(await readFile(join(into, 'a', 'after.txt'), 'utf8')).toBe('still aligned');
+    });
+
+    it('TAR: a file that SHRANK is reported per file and the rest of the archive stays readable', async () => {
+      const shrinker = join(dir, 'shrinker.bin');
+      const after = join(dir, 'after.txt');
+      await writeFile(shrinker, 'short');
+      await writeFile(after, 'after the short one');
+      misreportSize(shrinker, 2000);
+      const skipped: Array<{ path: string; err: unknown }> = [];
+
+      const out = await packEntries(
+        [
+          { absolutePath: shrinker, entryName: 'a/shrinker.bin' },
+          { absolutePath: after, entryName: 'a/after.txt' },
+        ],
+        {
+          format: 'tar.gz',
+          outputName: 'shranktar',
+          destDir: dest,
+          onSkip: (p, err) => skipped.push({ path: p, err }),
+        },
+      );
+
+      expect(skipped.map((s) => s.path)).toEqual([shrinker]);
+      expect(skipped[0]?.err).toMatchObject({ code: 'PACK_ENTRY_INCOMPLETE' });
+      const into = join(dir, 'y');
+      await mkdir(into);
+      if (!systemTarExtract(out, into)) return;
+      expect(await readFile(join(into, 'a', 'after.txt'), 'utf8')).toBe('after the short one');
+    });
+
+    it('TAR: a SHRUNK file without an onSkip hook fails loudly instead of hiding the gap', async () => {
+      const shrinker = join(dir, 'shrinker2.bin');
+      await writeFile(shrinker, 'short');
+      misreportSize(shrinker, 2000);
+
+      await expect(
+        packFiles([shrinker], { format: 'tar.gz', outputName: 'shrank2', destDir: dest }),
+      ).rejects.toMatchObject({ code: 'PACK_ENTRY_INCOMPLETE' });
+      expect(existsSync(join(dest, 'shrank2.tar.gz'))).toBe(false);
+    });
+  });
+
+  describe('locked inputs (CORE-6)', () => {
+    for (const format of ['zip', 'tar.gz'] as const) {
+      it(`${format}: a file that cannot be OPENED is skipped per file, the rest is archived`, async () => {
+        const locked = join(dir, 'locked.pst');
+        const good = join(dir, 'good.txt');
+        await writeFile(locked, 'outlook holds this');
+        await writeFile(good, 'readable');
+        lockForRead(locked);
+        const skipped: Array<{ path: string; err: unknown }> = [];
+
+        const out = await packEntries(
+          [
+            { absolutePath: locked, entryName: 'a/locked.pst' },
+            { absolutePath: good, entryName: 'a/good.txt' },
+          ],
+          {
+            format,
+            outputName: `locked-${format}`,
+            destDir: dest,
+            onSkip: (p, err) => skipped.push({ path: p, err }),
+          },
+        );
+
+        expect(skipped.map((s) => s.path)).toEqual([locked]);
+        expect(skipped[0]?.err).toMatchObject({ code: 'EBUSY' });
+        if (format === 'zip') {
+          expect((await parseZip(out)).map((e) => e.name)).toEqual(['a/good.txt']);
+        } else {
+          const into = join(dir, `t-${format}`);
+          await mkdir(into);
+          if (!systemTarExtract(out, into)) return;
+          expect(existsSync(join(into, 'a', 'locked.pst'))).toBe(false);
+          expect(await readFile(join(into, 'a', 'good.txt'), 'utf8')).toBe('readable');
+        }
+      });
+    }
+
+    it('zip: a read that fails MID-entry drops just that entry, cleanly', async () => {
+      const flaky = join(dir, 'flaky.bin');
+      const good = join(dir, 'good.txt');
+      await writeFile(flaky, Buffer.alloc(300 * 1024, 0x61));
+      await writeFile(good, 'survivor');
+      const realOpen = fspNs.open.bind(fspNs);
+      vi.spyOn(fspNs, 'open').mockImplementation(async (p, flags, mode) => {
+        const handle = await realOpen(p, flags, mode);
+        if (String(p) === flaky) {
+          const realRead = handle.read.bind(handle);
+          let calls = 0;
+          Object.defineProperty(handle, 'read', {
+            value: async (...args: Parameters<typeof realRead>) => {
+              calls += 1;
+              if (calls > 1) {
+                throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' });
+              }
+              return realRead(...args);
+            },
+          });
+        }
+        return handle;
+      });
+      const skipped: string[] = [];
+
+      const out = await packEntries(
+        [
+          { absolutePath: flaky, entryName: 'a/flaky.bin' },
+          { absolutePath: good, entryName: 'a/good.txt' },
+        ],
+        { format: 'zip', outputName: 'midread', destDir: dest, onSkip: (p) => skipped.push(p) },
+      );
+
+      expect(skipped).toEqual([flaky]);
+      const entries = await parseZip(out);
+      expect(entries.map((e) => e.name)).toEqual(['a/good.txt']);
+      expect(entries[0]?.data.toString()).toBe('survivor');
+      const py = pythonZipCheck(out);
+      if (py) expect(py.bad).toBeNull();
+    });
+  });
+
+  describe('ZIP entry-count limit (CORE-26)', () => {
+    it('refuses more than 65 535 entries with a coded error instead of a RangeError', async () => {
+      const f = join(dir, 'tiny.txt');
+      await writeFile(f, 't');
+      const entries = Array.from({ length: 65_536 }, (_, i) => ({
+        absolutePath: f,
+        entryName: `d/${i}.txt`,
+      }));
+
+      await expect(
+        packEntries(entries, { format: 'zip', outputName: 'many', destDir: dest }),
+      ).rejects.toMatchObject({ code: 'PACK_TOO_MANY_ENTRIES' });
+      expect(existsSync(join(dest, 'many.zip'))).toBe(false);
+    }, 60_000);
   });
 });

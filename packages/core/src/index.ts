@@ -20,28 +20,47 @@ export type { CreateWorkflowData, UpdateWorkflowData, KnownHost } from './db/ind
 export { BackupArtifactRepository } from './db/repositories/index.js';
 export type { BackupArtifact } from './db/repositories/index.js';
 
-export { FileScanner, DiffCalculator } from './sync-engine/index.js';
-export type { ScanOptions } from './sync-engine/index.js';
+export {
+  FileScanner,
+  ScannedFileTree,
+  getScanIssues,
+  getFilteredPaths,
+  DiffCalculator,
+  sweepExecutorTempFiles,
+  isExecutorTempName,
+  EXECUTOR_TEMP_INFIX,
+  findSyncRootOverlap,
+  assertSyncRootsDisjoint,
+  describeOverlap,
+  SyncRootsOverlapError,
+  SYNC_ROOTS_OVERLAP_CODE,
+} from './sync-engine/index.js';
+export type {
+  ScanOptions,
+  ScanError,
+  ScanIssues,
+  ScannerFsOps,
+  DiffPlan,
+  DiffCalculatorOptions,
+  SweepTempFilesOptions,
+  SweepTempFilesResult,
+  SyncRootOverlap,
+} from './sync-engine/index.js';
 
 export { SyncExecutor, PauseController } from './sync-engine/index.js';
-export type { SyncExecutorOptions } from './sync-engine/index.js';
+export type {
+  SyncExecutorOptions,
+  SyncExecutorResult,
+  SyncExecutorFsOps,
+} from './sync-engine/index.js';
 
-export {
-  createAdapter,
-  LocalFsAdapter,
-  HostKeyUnknownError,
-  HostKeyChangedError,
-} from './adapters/index.js';
+export { createAdapter } from './adapters/index.js';
 export type {
   AdapterType,
-  CreateAdapterOptions,
   FileSystemAdapter,
   FileEntry,
   FileStat,
   FtpConfig,
-  SftpConfig,
-  S3AdapterConfig,
-  OneDriveAdapterConfig,
 } from './adapters/index.js';
 
 export { JobScheduler } from './scheduler/index.js';
@@ -53,11 +72,16 @@ export type {
   JobErrorEvent,
 } from './scheduler/index.js';
 
-export { VSSProvider } from './vss/index.js';
-export type { ShadowCopyInfo } from './vss/index.js';
-
 export { ExifReader, PhotoOrganizer } from './photo-sync/index.js';
-export type { ExifData, OrganizePlan, MoveEntry, DuplicateEntry } from './photo-sync/index.js';
+export type {
+  ExifData,
+  OrganizePlan,
+  MoveEntry,
+  DuplicateEntry,
+  FailedPhotoEntry,
+  PhotoExifSource,
+  PhotoOrganizerOptions,
+} from './photo-sync/index.js';
 
 export { BackupVerifier } from './verification/index.js';
 export type {
@@ -66,9 +90,8 @@ export type {
   VerificationReport,
   VerificationProgress,
   BackupVerifierEvents,
+  VerifyRunOptions,
 } from './verification/index.js';
-
-export { CryptoProvider } from './encryption/index.js';
 
 export { SyncConfigManager, SyncConfigError } from './multi-sync/index.js';
 export type {
@@ -92,6 +115,12 @@ export {
   packFiles,
   packEntries,
 } from './workflow/index.js';
+export {
+  PackTooLargeError,
+  PackTooManyEntriesError,
+  PackEntryIncompleteError,
+} from './workflow/operations/pack.js';
+export { DeleteFailedError } from './workflow/operations/delete-condition.js';
 export type {
   Workflow,
   WorkflowStep,
@@ -145,8 +174,13 @@ export {
   BackupSourceNotAFileError,
   BackupTargetExistsError,
   BackupWriteFailedError,
+  BackupSourceSkippedError,
+  findNestedBackupPaths,
 } from './workflow/operations/backup.js';
 export type {
+  TempSweepReport,
+  TempSweepOptions,
+  NestedBackupPathConflict,
   BackupOptions,
   BackupIoContext,
   BackupArtifactResult,
@@ -159,8 +193,9 @@ export {
   findBundledSevenZip,
   findSevenZipInDir,
   SevenZipNotFoundError,
+  parseSevenZipSkipped,
 } from './workflow/operations/sevenzip.js';
-export type { SevenZipGroup } from './workflow/operations/sevenzip.js';
+export type { SevenZipGroup, SevenZipAppendResult } from './workflow/operations/sevenzip.js';
 export {
   planEntryNames,
   sanitiseComponent,

@@ -213,9 +213,8 @@ export function UpdatePage(): React.JSX.Element {
       setStatus({ kind: 'not-available' });
     };
 
-    const onAvailable = (...args: unknown[]): void => {
-      const info = args[0] as { version: string; releaseDate: string };
-      setStatus({ kind: 'available', version: info.version, releaseDate: info.releaseDate });
+    const onAvailable = (info: { version: string; releaseDate?: string }): void => {
+      setStatus({ kind: 'available', version: info.version, releaseDate: info.releaseDate ?? '' });
       setDismissed(false);
     };
 
@@ -235,8 +234,7 @@ export function UpdatePage(): React.JSX.Element {
       });
     };
 
-    const onDownloaded = (...args: unknown[]): void => {
-      const info = args[0] as { version: string };
+    const onDownloaded = (info: { version: string }): void => {
       setStatus({ kind: 'ready', version: info.version });
     };
 
@@ -258,16 +256,18 @@ export function UpdatePage(): React.JSX.Element {
     };
 
     window.syncvault?.on('update:not-available', onNotAvailable);
-    window.syncvault?.on('update:available', onAvailable);
+    // APP-21: per-listener subscriptions for the channels the app shell also
+    // listens on — `removeAllListeners` would tear down its sidebar badge.
+    const offAvailable = window.syncvault?.update?.onAvailable?.(onAvailable);
+    const offDownloaded = window.syncvault?.update?.onDownloaded?.(onDownloaded);
     window.syncvault?.on('update:download-progress', onProgress);
-    window.syncvault?.on('update:downloaded', onDownloaded);
     window.syncvault?.on('update:error', onError);
 
     return (): void => {
       window.syncvault?.removeAllListeners('update:not-available');
-      window.syncvault?.removeAllListeners('update:available');
+      offAvailable?.();
+      offDownloaded?.();
       window.syncvault?.removeAllListeners('update:download-progress');
-      window.syncvault?.removeAllListeners('update:downloaded');
       window.syncvault?.removeAllListeners('update:error');
     };
   }, [t]);

@@ -5,7 +5,28 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import safeRegex from 'safe-regex2';
-import { SyncVaultError } from '../../models/errors.js';
+import { SyncVaultError, WorkflowAbortedError } from '../../models/errors.js';
+
+/**
+ * CORE-11: thrown AFTER a delete / delete-condition step has attempted every
+ * file, naming the ones it could not remove. Same shape as `MoveUnlinkError`:
+ * the step used to `unlink(...).catch(() => undefined)` and then log
+ * "Deleted N file(s)" — a cleanup job that reported success while the files
+ * it was meant to remove were all still there.
+ */
+export class DeleteFailedError extends SyncVaultError {
+  constructor(failures: ReadonlyArray<DeleteConditionError>) {
+    const shown = failures
+      .slice(0, 5)
+      .map((f) => `${f.path} (${f.message})`)
+      .join('; ');
+    const more = failures.length > 5 ? ` (and ${failures.length - 5} more)` : '';
+    super(`Could not delete ${failures.length} file(s): ${shown}${more}`, 'DELETE_FAILED', {
+      failures: failures.slice(0, 50),
+    });
+    this.name = 'DeleteFailedError';
+  }
+}
 
 export interface DeleteConditionError {
   /** Path of the file that matched a condition but could not be deleted. */
@@ -30,6 +51,8 @@ export interface DeleteConditionOptions {
    * distinct from "did not match" and are reported here.
    */
   onError?: (error: DeleteConditionError) => void;
+  /** CORE-9: checked before every file; a cancel stops at the next boundary. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -56,7 +79,10 @@ export async function deleteFilesConditionally(
 
   const deleted: string[] = [];
 
-  for (const filePath of sourcePaths) {
+  for (const [index, filePath] of sourcePaths.entries()) {
+    if (options.signal?.aborted === true) {
+      throw new WorkflowAbortedError(index, sourcePaths.length);
+    }
     // Phase 1: evaluate the condition. A stat failure here means "couldn't
     // evaluate" (file vanished, permission denied) — that is NOT a failed
     // deletion, so it is skipped quietly as before.

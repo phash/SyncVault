@@ -19,6 +19,8 @@ vi.mock('node:fs/promises', () => ({
   readdir: (...args: unknown[]) => mockReaddir(...args),
   stat: (...args: unknown[]) => mockStat(...args),
   readFile: (...args: unknown[]) => mockReadFile(...args),
+  // CORE-23: destination existence probe — nothing exists in these fakes.
+  access: () => Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })),
 }));
 
 // ── Mock fs (createReadStream — PERF-07 streamed hashing) ─────────────────────
@@ -143,7 +145,7 @@ describe('PhotoOrganizer', () => {
 
       mockExifReadFn.mockResolvedValue(makeExifData());
 
-      const plan = await organizer.organize('/photos/source', '{year}/{month}/{filename}');
+      await organizer.organize('/photos/source', '{year}/{month}/{filename}');
 
       // Should only process image files (7 total), not pdf or txt
       expect(mockExifReadFn).toHaveBeenCalledTimes(7);
@@ -154,7 +156,7 @@ describe('PhotoOrganizer', () => {
 
       mockExifReadFn.mockResolvedValue(makeExifData());
 
-      const plan = await organizer.organize('/photos/source', '{year}/{month}/{filename}');
+      await organizer.organize('/photos/source', '{year}/{month}/{filename}');
 
       // Should only process the file, not the directory
       expect(mockExifReadFn).toHaveBeenCalledTimes(1);
@@ -330,6 +332,7 @@ describe('PhotoOrganizer', () => {
         moves: [],
         duplicates: [],
         noExif: [],
+        failed: [],
       });
     });
 
@@ -402,7 +405,7 @@ describe('PhotoOrganizer', () => {
       let hashCount = 0;
       mockDigest.mockImplementation(() => `unique-hash-${hashCount++}`);
 
-      const plan = await organizer.organize('/photos/source', '{year}/{month}/{filename}');
+      await organizer.organize('/photos/source', '{year}/{month}/{filename}');
 
       expect(mockExifReadFn).toHaveBeenCalledTimes(7);
     });

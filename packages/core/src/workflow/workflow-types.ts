@@ -91,12 +91,25 @@ export interface StepResult {
   error?: string;
   /** Files produced/touched by this step (used as input for subsequent steps). */
   outputPaths?: string[];
+  /**
+   * CORE-19: the step succeeded but skipped something — a `source` with
+   * unreadable folders, a `backup` with per-file read errors. A successful
+   * run with a partial step is a WARNING run, not a clean one, and a
+   * `retention` step behind it does not prune.
+   */
+  partial?: boolean;
 }
 
 /** Overall result of a workflow run. */
 export interface WorkflowRunResult {
   workflowId: string;
   success: boolean;
+  /**
+   * CORE-19: true when any step result is `partial`. Callers mapping a run to
+   * a status should show `success && partial` as a warning — a backup that is
+   * missing files must not read as a clean green run.
+   */
+  partial?: boolean;
   stepResults: StepResult[];
   startedAt: number;
   finishedAt: number;
@@ -159,6 +172,8 @@ export interface RunSummaryEvent {
   runId: string;
   workflowId: string;
   success: boolean;
+  /** CORE-19: see `WorkflowRunResult.partial`. */
+  partial?: boolean;
   durationMs: number;
   filesScanned: number;
   filesCopied: number;

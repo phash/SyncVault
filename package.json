@@ -1,6 +1,6 @@
 {
   "name": "syncvault",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "private": true,
   "description": "SyncVault — Backup & Synchronisation for Windows",
   "workspaces": [
@@ -19,7 +19,8 @@
     "coverage": "vitest run --coverage",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
-    "typecheck": "tsc -b",
+    "typecheck": "tsc -b && npm run typecheck:specs",
+    "typecheck:specs": "tsc -p packages/core/tsconfig.json && tsc -p packages/service/tsconfig.json && tsc -p packages/app/tsconfig.json",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "prepare": "husky",
@@ -37,7 +38,16 @@
     "node": ">=24.14.0"
   },
   "overrides": {
-    "esbuild": "$esbuild"
+    "esbuild": "$esbuild",
+    "@xmldom/xmldom": "^0.9.12",
+    "fast-uri@^3": "^3.1.8",
+    "brace-expansion@^5": "^5.0.12",
+    "brace-expansion@^1": "^1.1.21",
+    "js-yaml@^4": "^4.3.2",
+    "tar@^7": "^7.5.22",
+    "nanoid@^5": "^5.1.16",
+    "nanoid@^3": "^3.3.19",
+    "moment": "^2.31.0"
   },
   "license": "MIT",
   "devDependencies": {

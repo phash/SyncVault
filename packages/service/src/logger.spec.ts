@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { existsSync, readdirSync, rmSync, mkdirSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { initFileLogger, getFileLogger } from './logger.js';
@@ -53,5 +53,46 @@ describe('File Logger', () => {
     const logger = initFileLogger(tmpDir);
     expect(getFileLogger()).toBe(logger);
     expect(getFileLogger().silent).toBeFalsy();
+  });
+});
+
+// SVC-18 (review 2026-10-03): `JSON.stringify` of an Error is `{}` — its
+// fields are non-enumerable — so every `log.warn('…', { err })` in the service
+// wrote `{"err":{}}` and the one thing an operator needed from the log was
+// gone. The meta formatter must keep message + code, nested too, and the stack
+// only at debug level (stacks carry absolute paths and are noise at info).
+describe('formatLogMeta (SVC-18)', () => {
+  it('serialises a top-level Error to message + code', async () => {
+    const { formatLogMeta } = await import('./logger.js');
+    const err = Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    const out = JSON.parse(formatLogMeta({ err }, 'warn')) as {
+      err: { message: string; code: string; stack?: string };
+    };
+    expect(out.err.message).toBe('disk full');
+    expect(out.err.code).toBe('ENOSPC');
+    expect(out.err.stack).toBeUndefined();
+  });
+
+  it('serialises nested Errors and keeps plain fields untouched', async () => {
+    const { formatLogMeta } = await import('./logger.js');
+    const out = JSON.parse(
+      formatLogMeta({ jobId: 'j1', detail: { cause: new TypeError('bad') } }, 'error'),
+    ) as { jobId: string; detail: { cause: { message: string; name: string } } };
+    expect(out.jobId).toBe('j1');
+    expect(out.detail.cause.message).toBe('bad');
+    expect(out.detail.cause.name).toBe('TypeError');
+  });
+
+  it('includes the stack at debug level only', async () => {
+    const { formatLogMeta } = await import('./logger.js');
+    const out = JSON.parse(formatLogMeta({ err: new Error('x') }, 'debug')) as {
+      err: { stack?: string };
+    };
+    expect(out.err.stack).toContain('Error: x');
+  });
+
+  it('returns an empty string for empty meta', async () => {
+    const { formatLogMeta } = await import('./logger.js');
+    expect(formatLogMeta({}, 'info')).toBe('');
   });
 });

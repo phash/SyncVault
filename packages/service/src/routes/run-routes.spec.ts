@@ -265,7 +265,7 @@ describe('Run Routes', () => {
       expect(res.statusCode).toBe(200);
       const body = res.json<{ data: { jobId: string }[] }>();
       expect(body.data.length).toBeGreaterThanOrEqual(1);
-      expect(body.data[0].jobId).toBe(job.id);
+      expect(body.data[0]?.jobId).toBe(job.id);
     });
   });
 
@@ -366,6 +366,20 @@ describe('Run Routes', () => {
     // B1 (v0.4.2): restore must actually restore the file, not just delete
     // the DB row. Tests below exercise the real filesystem.
     describe('actual file restore (B1)', () => {
+      // SVC-4: backups live in the engine's undo-trash, so the server under
+      // test has to know where that is.
+      let undoRoot: string;
+
+      beforeEach(async () => {
+        await app.close();
+        undoRoot = await mkTmpDir('trash');
+        app = await createTestServer({ undoDir: undoRoot });
+      });
+
+      afterEach(async () => {
+        await fs.rm(undoRoot, { recursive: true, force: true });
+      });
+
       async function createUndoItem(
         action: 'overwrite' | 'delete',
         originalPath: string,
@@ -392,7 +406,7 @@ describe('Run Routes', () => {
       it('should physically restore the file for a "delete" undo (file was removed)', async () => {
         const work = await mkTmpDir('delete');
         const originalPath = path.join(work, 'orig', 'doc.txt');
-        const backupPath = path.join(work, 'trash', 'doc.txt');
+        const backupPath = path.join(undoRoot, 'run-1', 'doc.txt');
         await fs.mkdir(path.dirname(backupPath), { recursive: true });
         await fs.writeFile(backupPath, 'original content');
 
@@ -415,7 +429,7 @@ describe('Run Routes', () => {
       it('should physically restore the file for an "overwrite" undo (replacing the newer version)', async () => {
         const work = await mkTmpDir('overwrite');
         const originalPath = path.join(work, 'orig', 'doc.txt');
-        const backupPath = path.join(work, 'trash', 'doc.txt');
+        const backupPath = path.join(undoRoot, 'run-1', 'doc.txt');
         await fs.mkdir(path.dirname(originalPath), { recursive: true });
         await fs.writeFile(originalPath, 'NEW content (to be rolled back)');
         await fs.mkdir(path.dirname(backupPath), { recursive: true });
@@ -442,7 +456,7 @@ describe('Run Routes', () => {
       it('returns 409 when action=delete and a file re-appeared at originalPath', async () => {
         const work = await mkTmpDir('targetexists');
         const originalPath = path.join(work, 'doc.txt');
-        const backupPath = path.join(work, 'trash', 'doc.txt');
+        const backupPath = path.join(undoRoot, 'run-1', 'doc.txt');
         await fs.mkdir(path.dirname(backupPath), { recursive: true });
         await fs.writeFile(backupPath, 'OLD content (from trash)');
         // The user re-downloaded a NEW file to the same path.
@@ -472,7 +486,7 @@ describe('Run Routes', () => {
       it('should recreate the parent directory if it was also deleted', async () => {
         const work = await mkTmpDir('parentmkdir');
         const originalPath = path.join(work, 'orig', 'nested', 'deep', 'doc.txt');
-        const backupPath = path.join(work, 'trash', 'doc.txt');
+        const backupPath = path.join(undoRoot, 'run-1', 'doc.txt');
         await fs.mkdir(path.dirname(backupPath), { recursive: true });
         await fs.writeFile(backupPath, 'content');
         // Deliberately do NOT create path.dirname(originalPath)
@@ -494,7 +508,7 @@ describe('Run Routes', () => {
       it('should return 410 and drop the DB row when the backup file is gone', async () => {
         const work = await mkTmpDir('nobackup');
         const originalPath = path.join(work, 'orig', 'doc.txt');
-        const backupPath = path.join(work, 'trash', 'vanished.txt');
+        const backupPath = path.join(undoRoot, 'run-1', 'vanished.txt');
         // Deliberately do NOT create backupPath.
 
         const item = await createUndoItem('delete', originalPath, backupPath);
@@ -513,6 +527,155 @@ describe('Run Routes', () => {
         await fs.rm(work, { recursive: true, force: true });
       });
 
+      // ── SVC-4 (review 2026-10-03) ─────────────────────────────────────
+      // The undo-trash sits in the app/service data directory, which is never
+      // on the user's allowlist (ProgramData is even denylisted) — so checking
+      // the BACKUP path against the allowlist made every restore a 403 in
+      // production. The backup must instead be inside the configured undoDir;
+      // the original still has to pass the user allowlist.
+      it('restores a backup in the undo-trash even when the trash is outside the allowlist', async () => {
+        const work = await mkTmpDir('svc4');
+        const originalPath = path.join(work, 'doc.txt');
+        const backupPath = path.join(undoRoot, 'run-1', 'doc.txt');
+        await fs.mkdir(path.dirname(backupPath), { recursive: true });
+        await fs.writeFile(backupPath, 'from trash');
+        app.repos.settings.set('file_path_allowed_roots', JSON.stringify([work]));
+
+        const item = await createUndoItem('delete', originalPath, backupPath);
+        const res = await app.inject({ method: 'POST', url: `/api/undo/${item.id}/restore` });
+
+        expect(res.statusCode).toBe(200);
+        expect(await fs.readFile(originalPath, 'utf8')).toBe('from trash');
+        await fs.rm(work, { recursive: true, force: true });
+      });
+
+      it('refuses a backup path outside the undo-trash, without echoing it', async () => {
+        const work = await mkTmpDir('svc4-out');
+        const originalPath = path.join(work, 'doc.txt');
+        const backupPath = path.join(work, 'not-the-trash.txt');
+        await fs.writeFile(backupPath, 'planted');
+
+        const item = await createUndoItem('delete', originalPath, backupPath);
+        const res = await app.inject({ method: 'POST', url: `/api/undo/${item.id}/restore` });
+
+        expect(res.statusCode).toBe(403);
+        expect(res.body).not.toContain(work);
+        expect(res.json<{ code: string }>().code).toBe('BACKUP_OUTSIDE_UNDO_DIR');
+        await expect(fs.access(originalPath)).rejects.toThrow();
+        expect(app.repos.undo.findById(item.id)).not.toBeNull();
+        await fs.rm(work, { recursive: true, force: true });
+      });
+
+      it('refuses a backup that is a symlink inside the undo-trash', async () => {
+        if (process.platform === 'win32') return; // symlink creation needs a privilege there
+        const work = await mkTmpDir('svc4-link');
+        const outside = path.join(work, 'secret.txt');
+        await fs.writeFile(outside, 'not yours');
+        const backupPath = path.join(undoRoot, 'run-1', 'doc.txt');
+        await fs.mkdir(path.dirname(backupPath), { recursive: true });
+        await fs.symlink(outside, backupPath);
+
+        const item = await createUndoItem('delete', path.join(work, 'restored.txt'), backupPath);
+        const res = await app.inject({ method: 'POST', url: `/api/undo/${item.id}/restore` });
+
+        expect(res.statusCode).toBe(403);
+        await expect(fs.access(path.join(work, 'restored.txt'))).rejects.toThrow();
+        await fs.rm(work, { recursive: true, force: true });
+      });
+
+      it('refuses (403, no path in body) when the ORIGINAL is outside the allowlist', async () => {
+        const work = await mkTmpDir('svc4-orig');
+        const backupPath = path.join(undoRoot, 'run-1', 'doc.txt');
+        await fs.mkdir(path.dirname(backupPath), { recursive: true });
+        await fs.writeFile(backupPath, 'x');
+        app.repos.settings.set(
+          'file_path_allowed_roots',
+          JSON.stringify([path.join(tmpdir(), 'sv-allowed-only-for-test')]),
+        );
+
+        const item = await createUndoItem('delete', path.join(work, 'doc.txt'), backupPath);
+        const res = await app.inject({ method: 'POST', url: `/api/undo/${item.id}/restore` });
+
+        expect(res.statusCode).toBe(403);
+        expect(res.body).not.toContain(work);
+        await fs.rm(work, { recursive: true, force: true });
+      });
+
+      // ── TST-13: the cross-volume (EXDEV) fallback ─────────────────────
+      describe('EXDEV fallback (TST-13)', () => {
+        async function setup(label: string): Promise<{
+          work: string;
+          originalPath: string;
+          backupPath: string;
+          id: string;
+        }> {
+          const work = await mkTmpDir(label);
+          const originalPath = path.join(work, 'doc.txt');
+          const backupPath = path.join(undoRoot, 'run-1', `${label}.txt`);
+          await fs.mkdir(path.dirname(backupPath), { recursive: true });
+          await fs.writeFile(backupPath, 'OLD bytes');
+          const item = await createUndoItem('delete', originalPath, backupPath);
+          return { work, originalPath, backupPath, id: item.id };
+        }
+
+        function exdev(): NodeJS.ErrnoException {
+          return Object.assign(new Error('cross-device link not permitted'), { code: 'EXDEV' });
+        }
+
+        it('copies across volumes, removes the backup and drops the row', async () => {
+          const { work, originalPath, backupPath, id } = await setup('exdev-ok');
+          const { vi } = await import('vitest');
+          const renameSpy = vi.spyOn(fs, 'rename').mockRejectedValueOnce(exdev());
+
+          const res = await app.inject({ method: 'POST', url: `/api/undo/${id}/restore` });
+
+          expect(res.statusCode).toBe(200);
+          expect(await fs.readFile(originalPath, 'utf8')).toBe('OLD bytes');
+          await expect(fs.access(backupPath)).rejects.toThrow();
+          expect(app.repos.undo.findById(id)).toBeNull();
+          renameSpy.mockRestore();
+          await fs.rm(work, { recursive: true, force: true });
+        });
+
+        it('treats a failed unlink of the backup as a successful restore', async () => {
+          const { work, originalPath, backupPath, id } = await setup('exdev-unlink');
+          const { vi } = await import('vitest');
+          const renameSpy = vi.spyOn(fs, 'rename').mockRejectedValueOnce(exdev());
+          const unlinkSpy = vi
+            .spyOn(fs, 'unlink')
+            .mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+
+          const res = await app.inject({ method: 'POST', url: `/api/undo/${id}/restore` });
+
+          expect(res.statusCode).toBe(200);
+          expect(await fs.readFile(originalPath, 'utf8')).toBe('OLD bytes');
+          await expect(fs.access(backupPath)).resolves.toBeUndefined(); // orphan is fine
+          expect(app.repos.undo.findById(id)).toBeNull();
+          renameSpy.mockRestore();
+          unlinkSpy.mockRestore();
+          await fs.rm(work, { recursive: true, force: true });
+        });
+
+        it('answers 500 and keeps the row when the cross-volume copy fails', async () => {
+          const { work, backupPath, id } = await setup('exdev-copyfail');
+          const { vi } = await import('vitest');
+          const renameSpy = vi.spyOn(fs, 'rename').mockRejectedValueOnce(exdev());
+          const copySpy = vi
+            .spyOn(fs, 'copyFile')
+            .mockRejectedValueOnce(Object.assign(new Error('no space'), { code: 'ENOSPC' }));
+
+          const res = await app.inject({ method: 'POST', url: `/api/undo/${id}/restore` });
+
+          expect(res.statusCode).toBe(500);
+          expect(res.json<{ code: string }>().code).toBe('ENOSPC');
+          expect(await fs.readFile(backupPath, 'utf8')).toBe('OLD bytes');
+          expect(app.repos.undo.findById(id)).not.toBeNull();
+          renameSpy.mockRestore();
+          copySpy.mockRestore();
+          await fs.rm(work, { recursive: true, force: true });
+        });
+      });
+
       it('should return 403 when paths fall outside the allowlist (policy enforcement)', async () => {
         // Shrink the allowlist so tmp is NOT covered.
         app.repos.settings.set(
@@ -522,7 +685,7 @@ describe('Run Routes', () => {
 
         const work = await mkTmpDir('policy');
         const originalPath = path.join(work, 'orig.txt');
-        const backupPath = path.join(work, 'trash.txt');
+        const backupPath = path.join(undoRoot, 'trash.txt');
         await fs.writeFile(backupPath, 'content');
 
         const item = await createUndoItem('delete', originalPath, backupPath);

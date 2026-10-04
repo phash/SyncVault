@@ -1,0 +1,99 @@
+// ---------------------------------------------------------------------------
+// SyncVault — give the service account access to the user's own folders
+// ---------------------------------------------------------------------------
+// SEC-6: the Windows Service runs as NT SERVICE\syncvault.exe and reaches only
+// folders it was granted. An ADMINISTRATOR's grant on a folder a standard
+// user owns is not safe — that user can swap an ancestor for a junction
+// between vetting and icacls — so the elevated CLI refuses those
+// (`user-owned`). The owner grants them instead, with their own rights: the
+// owner of a folder always holds WRITE_DAC, no UAC prompt, and no junction
+// trick can give them anything beyond what they already own.
+// ---------------------------------------------------------------------------
+
+/** Spawns a tool; resolves with its exit code. */
+export type RunTool = (file: string, args: string[]) => Promise<number>;
+
+export interface FolderAccessDeps {
+  icacls: string;
+  run: RunTool;
+  /** `grantServiceAccessArgs` from @syncvault/service. */
+  grantArgs: (folder: string) => string[];
+}
+
+/**
+ * Try to grant each folder as the current (unelevated) user. Returns the
+ * folders that could NOT be granted that way — not owned by this user — for
+ * the caller to hand to the elevated `syncvault service grant`.
+ */
+export async function grantAsOwner(
+  folders: readonly string[],
+  deps: FolderAccessDeps,
+): Promise<string[]> {
+  const remaining: string[] = [];
+  for (const folder of folders) {
+    const code = await deps.run(deps.icacls, deps.grantArgs(folder));
+    if (code !== 0) remaining.push(folder);
+  }
+  return remaining;
+}
+
+export interface RegrantDeps {
+  /** GET a JSON API path with the client token; null on failure. */
+  getJson: (path: string) => Promise<unknown>;
+  /** POST the allowed-roots check for one folder; returns its `access`. */
+  checkAccess: (folder: string) => Promise<string | null>;
+  collectFolders: (sources: {
+    jobs: readonly string[];
+    workflows: readonly string[];
+    allowedRoots: string | null;
+  }) => string[];
+}
+
+/**
+ * F11: one entry per folder. Windows paths are case-insensitive, and two jobs
+ * on the same folder listed it twice (duplicate React keys, two checkboxes
+ * for one grant). The first spelling wins.
+ */
+export function dedupeFolders(folders: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const folder of folders) {
+    const key = folder.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(folder);
+  }
+  return out;
+}
+
+function dataArray(body: unknown): unknown[] {
+  if (Array.isArray(body)) return body;
+  if (
+    body !== null &&
+    typeof body === 'object' &&
+    Array.isArray((body as { data?: unknown }).data)
+  ) {
+    return (body as { data: unknown[] }).data;
+  }
+  return [];
+}
+
+/**
+ * After the app connects to the service: the folders existing jobs and
+ * workflows use that the service cannot reach. Only LISTED — never granted
+ * here. Jobs are written through the API by any paired client, so granting
+ * them silently would let another user make this user's app open THIS
+ * user's folders to the service (a confused deputy, security review
+ * 2026-10-03). The app shows the list and grants only what the user
+ * confirms.
+ */
+export async function findUnreachableJobFolders(deps: RegrantDeps): Promise<string[]> {
+  const jobs = dataArray(await deps.getJson('/api/jobs')).map((j) => JSON.stringify(j));
+  const workflows = dataArray(await deps.getJson('/api/workflows')).map((w) => JSON.stringify(w));
+  const folders = dedupeFolders(deps.collectFolders({ jobs, workflows, allowedRoots: null }));
+  const unreachable: string[] = [];
+  for (const folder of folders) {
+    if ((await deps.checkAccess(folder)) === 'no-access') unreachable.push(folder);
+  }
+  return unreachable;
+}

@@ -5,7 +5,7 @@
 // Uses React Flow for the canvas, custom nodes, and edges.
 // ---------------------------------------------------------------------------
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow,
   ReactFlowProvider,
@@ -22,7 +22,7 @@ import { useTranslation } from 'react-i18next';
 import type { Job, Workflow } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useWebSocket } from '../hooks/useWebSocket.js';
-import { useWorkflowProgress } from '../hooks/useWorkflowProgress.js';
+import { Toast } from '../components/ui/Toast.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { useNodeFrequency } from '../hooks/useNodeFrequency.js';
 import {
@@ -42,6 +42,7 @@ import {
   decompilePipeline,
   decompileWorkflow,
   requiresWorkflowApi,
+  hiddenConfigKeysForGraph,
   validatePipeline,
 } from '../pipeline/compiler.js';
 import { getNodeDefinition } from '../pipeline/node-registry.js';
@@ -85,6 +86,18 @@ function makeAddNodeData(category: NodeCategory = 'source'): PipelineNodeData {
   };
 }
 
+/**
+ * APP-26: true when a keyboard event originates from somewhere the user is
+ * typing. Ctrl+Z / Ctrl+Y there belong to the text field, not to the graph's
+ * undo history.
+ */
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return target.isContentEditable || target.closest('[contenteditable="true"]') !== null;
+}
+
 // ── Component ──────────────────────────────────────────────────────────────
 
 function PipelineEditorInner(): React.JSX.Element {
@@ -114,6 +127,21 @@ function PipelineEditorInner(): React.JSX.Element {
   } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isLoading, setIsLoading] = useState(isEditing);
+  // APP-11: an edited entity that failed to load must never present an
+  // editable graph — neither the empty default nor (without a remount) the
+  // previous entity's — because Save would then overwrite `editId` with it.
+  const [loadError, setLoadError] = useState(false);
+  /** Bumped by "Retry" to re-run the load effect. */
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  // APP-7: a failed "run now" is announced, and the button is disabled while
+  // the request is in flight.
+  const [isStartingRun, setIsStartingRun] = useState(false);
+  const [runError, setRunError] = useState<string | null>(null);
+  // APP-19: id of the workflow already created while converting the edited
+  // JOB into a workflow. Set once the create succeeded, so a retry after a
+  // failed delete of the old job only repeats the delete — never a second
+  // create (which would leave a duplicate).
+  const convertedWorkflowIdRef = useRef<string | null>(null);
   // N3 (audit v0.4.2 re-review): non-empty when the loaded workflow still
   // carries step types removed by B4 (encrypt/compare/version-backup/email).
   // The UI renders a warning banner + the user can't PATCH successfully
@@ -136,19 +164,16 @@ function PipelineEditorInner(): React.JSX.Element {
 
   // ── Live run status via WebSocket ──────────────────────────────────────────
   const { recordEdge } = useNodeFrequency();
-  const { lastEvent } = useWebSocket();
-  const { handleEvent, runs } = useWorkflowProgress();
+  // APP-12/APP-18: the step tracker lives in the shared WebSocket provider,
+  // so events are never lost to React batching and a run that started before
+  // this page opened is still shown.
+  const { workflowRuns: runs } = useWebSocket();
 
-  useEffect(() => {
-    if (lastEvent) handleEvent(lastEvent);
-  }, [lastEvent, handleEvent]);
-
-  // Find the most recent run for this job/workflow and apply step statuses to nodes
-  const activeRunId = editId
-    ? Array.from(runs.keys()).find((rId) => {
-        const run = runs.get(rId);
-        return run?.isRunning;
-      })
+  // The running run of THIS workflow — the tracker holds every run of the
+  // session, so an unfiltered "any running run" would paint another
+  // workflow's step statuses onto this graph.
+  const activeRunId = workflowId
+    ? Array.from(runs.values()).find((run) => run.workflowId === workflowId && run.isRunning)?.runId
     : undefined;
 
   useEffect(() => {
@@ -177,6 +202,7 @@ function PipelineEditorInner(): React.JSX.Element {
 
     let cancelled = false;
     setIsLoading(true);
+    setLoadError(false);
     setLegacyStepTypes([]);
 
     const loadPromise = isWorkflowEdit
@@ -218,14 +244,16 @@ function PipelineEditorInner(): React.JSX.Element {
         setIsLoading(false);
       })
       .catch(() => {
-        if (!cancelled) setIsLoading(false);
+        if (cancelled) return;
+        setLoadError(true);
+        setIsLoading(false);
       });
 
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editId]);
+  }, [editId, loadAttempt]);
 
   // Set up empty canvas for new job
   useEffect(() => {
@@ -472,7 +500,27 @@ function PipelineEditorInner(): React.JSX.Element {
 
     setIsSaving(true);
     try {
-      if (useWorkflowApi || isWorkflowEdit) {
+      if (jobId && (useWorkflowApi || convertedWorkflowIdRef.current !== null)) {
+        // APP-19: a JOB that now contains workflow-only nodes (Sicherung,
+        // Aufbewahrung) can only be stored as a workflow. `updateWorkflow`
+        // with the job's id is a 404 — convert instead: create the workflow
+        // FIRST (a failed create never loses the job), then delete the job.
+        if (convertedWorkflowIdRef.current === null) {
+          // The conversion deletes the job and its restore copies (Undo):
+          // asked like a delete, before anything is created.
+          if (!window.confirm(t('jobs.convertConfirm'))) return;
+          const created = await api.createWorkflow(compileWorkflow(realNodes, edges, metadata));
+          convertedWorkflowIdRef.current = created.id;
+        }
+        try {
+          await api.deleteJob(jobId);
+        } catch {
+          // Partial success: the workflow exists, the old job too. Say so,
+          // and make the next Save repeat ONLY the delete.
+          setSaveError('pipeline.errorConvertPartial');
+          return;
+        }
+      } else if (useWorkflowApi || isWorkflowEdit) {
         const wfPayload = compileWorkflow(realNodes, edges, metadata);
         if (isEditing && editId) {
           await api.updateWorkflow(editId, wfPayload);
@@ -494,7 +542,7 @@ function PipelineEditorInner(): React.JSX.Element {
     } finally {
       setIsSaving(false);
     }
-  }, [nodes, edges, metadata, isEditing, isWorkflowEdit, editId, api, navigate]);
+  }, [nodes, edges, metadata, isEditing, isWorkflowEdit, editId, jobId, api, navigate]);
 
   const handleCancel = useCallback(() => {
     navigate('jobs');
@@ -508,7 +556,9 @@ function PipelineEditorInner(): React.JSX.Element {
   );
 
   const handleRun = useCallback(async () => {
-    if (!editId) return;
+    if (!editId || isStartingRun) return;
+    setIsStartingRun(true);
+    setRunError(null);
     try {
       if (isWorkflowEdit) {
         await api.runWorkflow(editId);
@@ -516,9 +566,12 @@ function PipelineEditorInner(): React.JSX.Element {
         await api.runJob(editId);
       }
     } catch {
-      // ignore
+      // Never silent: without this the user believes a run is in progress.
+      setRunError(t('dashboard.runFailed'));
+    } finally {
+      setIsStartingRun(false);
     }
-  }, [editId, isWorkflowEdit, api]);
+  }, [editId, isWorkflowEdit, isStartingRun, api, t]);
 
   // Discard a pending node when the user cancels the inline config
   const handleNodeConfigCancel = useCallback(
@@ -628,6 +681,9 @@ function PipelineEditorInner(): React.JSX.Element {
   // Keyboard shortcuts: Ctrl+Z = undo, Ctrl+Shift+Z / Ctrl+Y = redo
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      // APP-26: typing in the name field, a config input or a select must
+      // keep the native text undo instead of rewinding the graph.
+      if (isEditableTarget(e.target)) return;
       if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) {
         e.preventDefault();
         handleUndo();
@@ -664,6 +720,18 @@ function PipelineEditorInner(): React.JSX.Element {
       .map((d) => d.nodeType);
   }, [nodes]);
 
+  // Per-step retry fields are only offered when the graph saves as a Workflow.
+  const hiddenConfigKeys = useMemo(
+    () =>
+      hiddenConfigKeysForGraph(
+        // Same narrowing as handleSave: every non-placeholder node carries
+        // PipelineNodeData.
+        nodes.filter((n) => n.type !== 'addNode') as Node<PipelineNodeData>[],
+        { isWorkflowEdit },
+      ),
+    [nodes, isWorkflowEdit],
+  );
+
   // Context value for child node components
   const editorContextValue = useMemo(
     () => ({
@@ -673,6 +741,7 @@ function PipelineEditorInner(): React.JSX.Element {
       onExpandNode: setExpandedNodeId,
       onNodeConfigUpdate: handleNodeConfigUpdate,
       onNodeConfigCancel: handleNodeConfigCancel,
+      hiddenConfigKeys,
     }),
     [
       handleDeleteNodeRequest,
@@ -680,6 +749,7 @@ function PipelineEditorInner(): React.JSX.Element {
       expandedNodeId,
       handleNodeConfigUpdate,
       handleNodeConfigCancel,
+      hiddenConfigKeys,
     ],
   );
 
@@ -694,8 +764,45 @@ function PipelineEditorInner(): React.JSX.Element {
     );
   }
 
+  if (loadError) {
+    return (
+      <div className="sv-page sv-pipeline-editor" data-testid="pipeline-editor">
+        <div
+          role="alert"
+          className="sv-status-message sv-status-message--error"
+          style={{ margin: 'var(--sv-space-3)' }}
+          data-testid="pipeline-load-error"
+        >
+          <span aria-hidden="true">⚠</span> {t('pipeline.loadError')}
+        </div>
+        <div style={{ display: 'flex', gap: 'var(--sv-space-2)', margin: 'var(--sv-space-3)' }}>
+          <button type="button" className="sv-btn sv-btn--ghost" onClick={handleCancel}>
+            {t('pipeline.close')}
+          </button>
+          <button
+            type="button"
+            className="sv-btn sv-btn--primary"
+            onClick={() => setLoadAttempt((n) => n + 1)}
+          >
+            {t('common.retry')}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="sv-page sv-pipeline-editor" data-testid="pipeline-editor">
+      {runError !== null && (
+        <div style={{ margin: 'var(--sv-space-3)' }} data-testid="pipeline-run-error">
+          <Toast
+            message={runError}
+            type="error"
+            onClose={() => setRunError(null)}
+            closeLabel={t('common.close')}
+          />
+        </div>
+      )}
       {/* N3 (audit v0.4.2 re-review): warn when the loaded workflow carries
           step types removed by B4. Saving such a workflow without removing
           the legacy nodes will fail with a 400 at the Zod layer. */}
@@ -732,6 +839,7 @@ function PipelineEditorInner(): React.JSX.Element {
             : undefined
         }
         isSaving={isSaving}
+        isStartingRun={isStartingRun}
         isEditing={isEditing}
         isDirty={isDirty}
         hasErrors={validationErrors.length > 0}
@@ -953,8 +1061,18 @@ function PipelineEditorInner(): React.JSX.Element {
 }
 
 export function PipelineEditorPage(): React.JSX.Element {
+  const { params } = useNavigation();
+  // APP-11: one editor instance per edited entity. `navigate()` to another
+  // id while the editor is mounted would otherwise keep the previous graph,
+  // metadata, undo history and dirty flag — and Save would write them to
+  // the NEW id. The key forces a clean remount on every id change.
+  const entityKey = params['jobId']
+    ? `job:${params['jobId']}`
+    : params['workflowId']
+      ? `workflow:${params['workflowId']}`
+      : 'new';
   return (
-    <ReactFlowProvider>
+    <ReactFlowProvider key={entityKey}>
       <PipelineEditorInner />
     </ReactFlowProvider>
   );

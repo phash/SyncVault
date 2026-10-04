@@ -2,11 +2,11 @@
 // SyncVault — Photo Organizer
 // ---------------------------------------------------------------------------
 
-import { readdir } from 'node:fs/promises';
+import { readdir, access } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { join, extname, posix } from 'node:path';
 import { createHash } from 'node:crypto';
-import { ExifReader } from './exif-reader.js';
+import { ExifReader, type ExifData } from './exif-reader.js';
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
@@ -20,6 +20,23 @@ export interface DuplicateEntry {
   existingFile: string;
 }
 
+/** A photo that could not be read (EXIF or hash) — reported, never fatal. */
+export interface FailedPhotoEntry {
+  file: string;
+  error: string;
+}
+
+/** The part of `ExifReader` the organizer uses; injectable for tests. */
+export interface PhotoExifSource {
+  readExif(filePath: string): Promise<ExifData>;
+}
+
+export interface PhotoOrganizerOptions {
+  exifReader?: PhotoExifSource;
+  /** Decides case folding of destination keys; defaults to the process. */
+  platform?: NodeJS.Platform;
+}
+
 /**
  * The result of organizing photos — a plan of moves, duplicates, and
  * files that lack EXIF date information.
@@ -31,6 +48,12 @@ export interface OrganizePlan {
   duplicates: DuplicateEntry[];
   /** Files that have no EXIF DateTimeOriginal tag. */
   noExif: string[];
+  /**
+   * CORE-23: files that could not be read (locked, permission denied). One
+   * such file used to reject the whole plan; now it is listed here and the
+   * other photos are still planned.
+   */
+  failed: FailedPhotoEntry[];
 }
 
 // ── Constants ───────────────────────────────────────────────────────────────
@@ -57,10 +80,14 @@ const DEFAULT_HASH_CONCURRENCY = 8;
  * Detects duplicate files by comparing SHA-256 hashes.
  */
 export class PhotoOrganizer {
-  private readonly exifReader: ExifReader;
+  private readonly exifReader: PhotoExifSource;
+  private readonly foldCase: boolean;
 
-  constructor() {
-    this.exifReader = new ExifReader();
+  constructor(options: PhotoOrganizerOptions = {}) {
+    this.exifReader = options.exifReader ?? new ExifReader();
+    const platform = options.platform ?? process.platform;
+    // NTFS / default APFS: `IMG.jpg` and `img.JPG` are the SAME destination.
+    this.foldCase = platform === 'win32' || platform === 'darwin';
   }
 
   /**
@@ -75,6 +102,7 @@ export class PhotoOrganizer {
     const moves: MoveEntry[] = [];
     const duplicates: DuplicateEntry[] = [];
     const noExif: string[] = [];
+    const failed: FailedPhotoEntry[] = [];
 
     // Hash → first file path (for duplicate detection)
     const hashMap = new Map<string, string>();
@@ -121,19 +149,34 @@ export class PhotoOrganizer {
       candidates,
       DEFAULT_HASH_CONCURRENCY,
       async ({ filePath }) => {
-        const exif = await this.exifReader.readExif(filePath);
-        // Only hash files that have a usable date — files routed to noExif
-        // never enter duplicate detection, so their hash is wasted work.
-        const hasValidDate = !!exif.dateTimeOriginal && this.parseExifDate(exif.dateTimeOriginal);
-        const hash = hasValidDate ? await this.hashFile(filePath) : undefined;
-        return { exif, hash };
+        // CORE-23: a per-file failure is a result, not a rejection —
+        // mapWithConcurrency is Promise.all underneath, so one locked photo
+        // used to throw away the plan for the entire library.
+        try {
+          const exif = await this.exifReader.readExif(filePath);
+          // Only hash files that have a usable date — files routed to noExif
+          // never enter duplicate detection, so their hash is wasted work.
+          const hasValidDate = !!exif.dateTimeOriginal && this.parseExifDate(exif.dateTimeOriginal);
+          const hash = hasValidDate ? await this.hashFile(filePath) : undefined;
+          return { exif, hash, error: undefined };
+        } catch (err) {
+          return {
+            exif: undefined,
+            hash: undefined,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
       },
     );
 
     // Assemble the plan serially in input order (cheap, in-memory).
     for (let i = 0; i < candidates.length; i++) {
       const { filePath, filename } = candidates[i]!;
-      const { exif, hash } = probed[i]!;
+      const { exif, hash, error } = probed[i]!;
+      if (error !== undefined || exif === undefined) {
+        failed.push({ file: filePath, error: error ?? 'unreadable' });
+        continue;
+      }
 
       // FUNC-M-09: reject malformed / out-of-range EXIF dates. Anything that
       // does not parse into a valid Y-M-D is routed to noExif instead of
@@ -161,13 +204,13 @@ export class PhotoOrganizer {
         filename,
       });
       // FUNC-H-02: ensure no two distinct photos share a destination.
-      const uniqueRel = this.disambiguateDestination(relPath, assignedDests);
+      const uniqueRel = await this.disambiguateDestination(relPath, assignedDests, destDir);
       const destination = destDir ? join(destDir, uniqueRel) : uniqueRel;
 
       moves.push({ from: filePath, to: destination });
     }
 
-    return { moves, duplicates, noExif };
+    return { moves, duplicates, noExif, failed };
   }
 
   // ── Private helpers ─────────────────────────────────────────────────────
@@ -196,11 +239,32 @@ export class PhotoOrganizer {
    * is unique. The set is updated with whichever destination is finally
    * chosen. Comparison is done on a forward-slash-normalised key so the guard
    * holds on both Windows and POSIX.
+   *
+   * CORE-23: the key is case-folded where the filesystem folds case, and a
+   * candidate that already exists under `destDir` counts as taken — the
+   * executor would otherwise overwrite last year's organised photo of the
+   * same name.
    */
-  private disambiguateDestination(relPath: string, assigned: Set<string>): string {
+  private async disambiguateDestination(
+    relPath: string,
+    assigned: Set<string>,
+    destDir: string | undefined,
+  ): Promise<string> {
     const norm = (p: string): string => p.replace(/\\/g, '/');
-    if (!assigned.has(norm(relPath))) {
-      assigned.add(norm(relPath));
+    const key = (p: string): string => (this.foldCase ? norm(p).toLowerCase() : norm(p));
+    const taken = async (p: string): Promise<boolean> => {
+      if (assigned.has(key(p))) return true;
+      if (destDir === undefined) return false;
+      try {
+        await access(join(destDir, p));
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    if (!(await taken(relPath))) {
+      assigned.add(key(relPath));
       return relPath;
     }
 
@@ -211,8 +275,8 @@ export class PhotoOrganizer {
     do {
       candidate = `${base}-${counter}${ext}`;
       counter++;
-    } while (assigned.has(candidate));
-    assigned.add(candidate);
+    } while (await taken(candidate));
+    assigned.add(key(candidate));
     // Return with the original separator style (relPath used forward slashes
     // from `applyPattern`, so candidate already matches).
     return candidate;

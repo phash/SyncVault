@@ -530,4 +530,45 @@ describe('UndoPage', () => {
     expect(screen.getByTestId('undo-row-u-20')).toBeInTheDocument();
     expect(screen.queryByTestId('undo-row-u-0')).not.toBeInTheDocument();
   });
+
+  // APP-28: restores of the same path in parallel race each other — which
+  // backup ends up on disk depended on scheduling. One at a time, newest
+  // first, so the OLDEST backup of a path is the one that ends up on disk.
+  it('restores the selection one at a time, newest first', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const order: string[] = [];
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url.includes('/restore') && init?.method === 'POST') {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        order.push(/undo\/([^/]+)\/restore/.exec(url)?.[1] ?? url);
+        return new Promise((resolve) =>
+          setTimeout(() => {
+            inFlight -= 1;
+            resolve({ ok: true, status: 204 });
+          }, 5),
+        );
+      }
+      if (url.includes('/api/undo')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve(sampleUndoItems),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<UndoPage />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Wiederherstellen' });
+    fireEvent.click(screen.getAllByRole('checkbox')[0]!);
+    fireEvent.click(screen.getByText('Ausgewählte wiederherstellen'));
+
+    await waitFor(() => expect(order).toHaveLength(3));
+    expect(maxInFlight).toBe(1);
+    // expiresAt: undo-3 (+30d) newest, then undo-2 (+14d), then undo-1 (+7d).
+    expect(order).toEqual(['undo-3', 'undo-2', 'undo-1']);
+  });
 });

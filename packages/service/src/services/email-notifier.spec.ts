@@ -1,0 +1,258 @@
+// ---------------------------------------------------------------------------
+// SyncVault — job / workflow notification emails (SVC-5)
+// ---------------------------------------------------------------------------
+// Real engine, real tmp dirs, mocked SMTP: the assertion is that a finished
+// or failed run actually produces a mail, and that the enable flag and a
+// cancellation suppress it.
+
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { FastifyInstance } from 'fastify';
+import { createTestServer } from '../test-helpers.js';
+import { EmailService } from './email-service.js';
+import { attachEmailNotifications } from './email-notifier.js';
+
+const mockSendMail = vi.fn().mockResolvedValue({ messageId: 'id' });
+
+// `getFileLogger()` hands back a fresh silent logger when `initFileLogger`
+// was never called, so the module is intercepted to observe warnings.
+const fileLoggerMock = vi.hoisted(() => ({
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  debug: vi.fn(),
+}));
+
+vi.mock('../logger.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../logger.js')>();
+  return {
+    ...actual,
+    getFileLogger: () => fileLoggerMock as unknown as ReturnType<typeof actual.getFileLogger>,
+  };
+});
+
+vi.mock('nodemailer', () => ({
+  default: {
+    createTransport: vi.fn(() => ({ sendMail: mockSendMail, close: vi.fn() })),
+  },
+}));
+
+function jobPayload(
+  src: string,
+  dst: string,
+): Parameters<FastifyInstance['repos']['jobs']['create']>[0] {
+  return {
+    name: 'Nightly Documents',
+    description: '',
+    type: 'backup' as never,
+    source: { type: 'local', path: src },
+    destination: { type: 'local', path: dst },
+    triggers: [],
+    filters: {},
+    options: {
+      conflictStrategy: 'newer-wins' as never,
+      deleteOrphans: false,
+    },
+    enabled: true,
+  };
+}
+
+describe('attachEmailNotifications (SVC-5)', () => {
+  let app: FastifyInstance;
+  let src: string;
+  let dst: string;
+  let notifier: ReturnType<typeof attachEmailNotifications>;
+
+  beforeEach(async () => {
+    app = await createTestServer();
+    src = mkdtempSync(join(tmpdir(), 'sv-notify-src-'));
+    dst = mkdtempSync(join(tmpdir(), 'sv-notify-dst-'));
+    mockSendMail.mockClear();
+    const email = new EmailService(app.repos.settings);
+    email.updateConfig({
+      smtp_host: 'smtp.example.com',
+      smtp_port: 587,
+      smtp_user: 'me@example.com',
+      smtp_pass: 'pw',
+      notification_email: 'admin@example.com',
+    });
+    // A notifier of our own so the test can await its sends; the server's
+    // built-in one is detached so a mail is not counted twice.
+    app.syncEngine.removeAllListeners('job:finished');
+    app.syncEngine.removeAllListeners('job:error');
+    app.syncEngine.removeAllListeners('workflow:finished');
+    notifier = attachEmailNotifications(app.syncEngine, app.repos, email);
+  });
+
+  afterEach(async () => {
+    await app.close();
+    rmSync(src, { recursive: true, force: true });
+    rmSync(dst, { recursive: true, force: true });
+  });
+
+  async function runToEnd(jobId: string): Promise<void> {
+    const done = new Promise<void>((resolve) => {
+      app.syncEngine.once('job:finished', () => resolve());
+      app.syncEngine.once('job:error', () => resolve());
+    });
+    app.syncEngine.runJob(jobId);
+    await done;
+    await notifier.pending();
+  }
+
+  it('mails a completed job when notifications are enabled in mode "all"', async () => {
+    new EmailService(app.repos.settings).setEnabled(true);
+    new EmailService(app.repos.settings).setMode('all');
+    writeFileSync(join(src, 'a.txt'), 'a');
+    const job = app.repos.jobs.create(jobPayload(src, dst));
+
+    await runToEnd(job.id);
+
+    expect(mockSendMail).toHaveBeenCalledOnce();
+    expect(mockSendMail.mock.calls[0]?.[0]).toMatchObject({
+      to: 'admin@example.com',
+      subject: '[SyncVault] Job Completed: Nightly Documents',
+    });
+  });
+
+  it('mails a failed job', async () => {
+    new EmailService(app.repos.settings).setEnabled(true);
+    const job = app.repos.jobs.create(jobPayload(join(src, 'missing'), dst));
+
+    await runToEnd(job.id);
+
+    expect(mockSendMail).toHaveBeenCalledOnce();
+    expect(mockSendMail.mock.calls[0]?.[0]).toMatchObject({
+      subject: '[SyncVault] Job Failed: Nightly Documents',
+    });
+  });
+
+  it('sends nothing while notifications are disabled', async () => {
+    writeFileSync(join(src, 'a.txt'), 'a');
+    const job = app.repos.jobs.create(jobPayload(src, dst));
+
+    await runToEnd(job.id);
+
+    expect(mockSendMail).not.toHaveBeenCalled();
+  });
+
+  it('a broken SMTP server never disturbs the run', async () => {
+    new EmailService(app.repos.settings).setEnabled(true);
+    mockSendMail.mockRejectedValueOnce(new Error('relay refused'));
+    writeFileSync(join(src, 'a.txt'), 'a');
+    const job = app.repos.jobs.create(jobPayload(src, dst));
+
+    await runToEnd(job.id);
+
+    expect(app.repos.runs.findByJobId(job.id)[0]?.status).toBe('success');
+  });
+
+  it('mails a finished workflow, and not a cancelled one', async () => {
+    new EmailService(app.repos.settings).setEnabled(true);
+    new EmailService(app.repos.settings).setMode('all');
+    const workflow = app.repos.workflows.create({
+      name: 'Sicherung Fotos',
+      description: '',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: src }, retryCount: 0, retryDelayMs: 0 },
+      ],
+      edges: [],
+      triggers: [],
+      enabled: true,
+    });
+
+    const finished = new Promise<void>((resolve) => {
+      app.syncEngine.once('workflow:finished', () => resolve());
+    });
+    await app.syncEngine.runWorkflow(workflow.id);
+    await finished;
+    await notifier.pending();
+    expect(mockSendMail).toHaveBeenCalledOnce();
+    expect(mockSendMail.mock.calls[0]?.[0]).toMatchObject({
+      subject: '[SyncVault] Job Completed: Sicherung Fotos',
+    });
+
+    mockSendMail.mockClear();
+    const cancelled = new Promise<void>((resolve) => {
+      app.syncEngine.once('workflow:finished', () => resolve());
+    });
+    await app.syncEngine.runWorkflow(workflow.id);
+    app.syncEngine.cancelJob(workflow.id);
+    await cancelled;
+    await notifier.pending();
+    expect(mockSendMail).not.toHaveBeenCalled();
+  });
+
+  // A file-watcher job finishes every few minutes. Mailing every success
+  // floods the inbox until the user turns notifications off altogether — and
+  // then misses the one failure mail that mattered. Default: problems only.
+  describe('notification mode', () => {
+    it('defaults to failures: a successful job sends nothing', async () => {
+      const email = new EmailService(app.repos.settings);
+      email.setEnabled(true);
+      expect(email.getMode()).toBe('failures');
+      writeFileSync(join(src, 'a.txt'), 'a');
+      const job = app.repos.jobs.create(jobPayload(src, dst));
+
+      await runToEnd(job.id);
+
+      expect(app.repos.runs.findByJobId(job.id)[0]?.status).toBe('success');
+      expect(mockSendMail).not.toHaveBeenCalled();
+    });
+
+    it('mails a Warning run in failures mode — an incomplete run is a problem', async () => {
+      new EmailService(app.repos.settings).setEnabled(true);
+      writeFileSync(join(src, 'both.txt'), 'source edit');
+      writeFileSync(join(dst, 'both.txt'), 'dest edit, longer');
+      const job = app.repos.jobs.create({
+        ...jobPayload(src, dst),
+        type: 'sync-two' as never,
+        options: { conflictStrategy: 'manual' as never, deleteOrphans: false },
+      });
+
+      await runToEnd(job.id);
+
+      expect(app.repos.runs.findByJobId(job.id)[0]?.status).toBe('warning');
+      expect(mockSendMail).toHaveBeenCalledOnce();
+    });
+
+    it('mails a successful workflow only in mode "all"', async () => {
+      new EmailService(app.repos.settings).setEnabled(true);
+      const workflow = app.repos.workflows.create({
+        name: 'Sicherung Fotos',
+        description: '',
+        steps: [
+          { id: 'source-1', type: 'source', config: { path: src }, retryCount: 0, retryDelayMs: 0 },
+        ],
+        edges: [],
+        triggers: [],
+        enabled: true,
+      });
+      const finished = new Promise<void>((resolve) => {
+        app.syncEngine.once('workflow:finished', () => resolve());
+      });
+      await app.syncEngine.runWorkflow(workflow.id);
+      await finished;
+      await notifier.pending();
+      expect(mockSendMail).not.toHaveBeenCalled();
+    });
+
+    it('warns ONCE when notifications are on but SMTP is not configured', async () => {
+      new EmailService(app.repos.settings).setEnabled(true);
+      app.repos.settings.delete('smtp_host');
+      fileLoggerMock.warn.mockClear();
+      const job = app.repos.jobs.create(jobPayload(join(src, 'missing'), dst));
+
+      await runToEnd(job.id);
+      await runToEnd(job.id);
+
+      expect(mockSendMail).not.toHaveBeenCalled();
+      const smtpWarnings = fileLoggerMock.warn.mock.calls.filter(([msg]) =>
+        /SMTP/i.test(String(msg)),
+      );
+      expect(smtpWarnings).toHaveLength(1);
+    });
+  });
+});

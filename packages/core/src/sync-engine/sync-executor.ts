@@ -1,6 +1,19 @@
 import { EventEmitter } from 'node:events';
-import { copyFile, mkdir, rm, rmdir, stat, rename } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import {
+  copyFile,
+  lstat,
+  mkdir,
+  open,
+  realpath,
+  rm,
+  rmdir,
+  stat,
+  rename,
+  unlink,
+  utimes,
+} from 'node:fs/promises';
+import { constants as fsConstants, type Stats } from 'node:fs';
+import { dirname, join, relative, isAbsolute, resolve } from 'node:path';
 import type {
   SyncPlan,
   SyncProgress,
@@ -8,8 +21,116 @@ import type {
   SyncCopyAction,
   SyncDeleteAction,
 } from '../models/types.js';
-import { resolveSafePath } from '../models/file-path-policy.js';
+import { resolveSafeWritePath } from '../models/file-path-policy.js';
 import type { PauseController } from './pause-controller.js';
+import { EXECUTOR_TEMP_INFIX } from './temp-files.js';
+
+/**
+ * Filesystem seam for the executor's commit path. Production uses
+ * `node:fs/promises`; tests inject an `EXDEV`-throwing `rename` or a failing
+ * commit to cover the cross-volume and rollback branches on any host.
+ */
+export interface SyncExecutorFsOps {
+  rename(from: string, to: string): Promise<void>;
+  copyFile(from: string, to: string, mode?: number): Promise<void>;
+  /**
+   * Cross-volume copy used by the EXDEV fallback. Must not follow a link at
+   * either end — see {@link copyFileNoFollow}.
+   */
+  copyNoFollow(from: string, to: string): Promise<void>;
+  unlink(path: string): Promise<void>;
+  stat(path: string): Promise<Stats>;
+  utimes(path: string, atime: Date, mtime: Date): Promise<void>;
+  /**
+   * ENG-6: flush a staged file's data to the device before it is renamed
+   * over the destination. Without it a power loss shortly after the rename
+   * can leave the NEW name pointing at a zero-length or partly written file
+   * on filesystems that commit the rename before the data (ext4 without
+   * auto_da_alloc, NTFS write-back) — while the previous version already
+   * sits in the undo trash.
+   */
+  datasync(path: string): Promise<void>;
+}
+
+async function datasyncFile(p: string): Promise<void> {
+  // 'r+': FlushFileBuffers on Windows needs a handle with write access.
+  const handle = await open(p, 'r+');
+  try {
+    await handle.datasync();
+  } finally {
+    await handle.close();
+  }
+}
+
+const defaultExecutorFs: SyncExecutorFsOps = {
+  rename: (from, to) => rename(from, to),
+  copyFile: (from, to, mode) => copyFile(from, to, mode),
+  copyNoFollow: (from, to) => copyFileNoFollow(from, to),
+  unlink: (p) => unlink(p),
+  stat: (p) => stat(p),
+  utimes: (p, atime, mtime) => utimes(p, atime, mtime),
+  datasync: (p) => datasyncFile(p),
+};
+
+/**
+ * TST-9: the executor result plus the relative paths of every conflict the
+ * plan left unresolved (manual strategy). They are still counted in
+ * `filesSkipped` for compatibility, but a conflict is NOT a skip — the user
+ * has two diverging versions and has to be told.
+ */
+export interface SyncExecutorResult extends SyncResult {
+  conflicts: string[];
+}
+
+/**
+ * Copy `from` to a NEW file `to` without following a link at either end.
+ *
+ * Security review of CORE-4: the EXDEV fallback runs in the (privileged)
+ * service, so a plain `copyFile` there would read whatever a link planted at
+ * `from` points to and copy it into the trash. The source is opened with
+ * `O_NOFOLLOW` where the platform has it (POSIX; on Windows the constant is
+ * absent and the caller's `lstat` refusal is the guard) and the target with
+ * `O_EXCL`, which refuses to open through an existing link.
+ */
+async function copyFileNoFollow(from: string, to: string): Promise<void> {
+  const noFollow = fsConstants.O_NOFOLLOW ?? 0;
+  const src = await open(from, fsConstants.O_RDONLY | noFollow);
+  try {
+    if (!(await src.stat()).isFile()) {
+      throw new Error(`refusing to copy ${from}: not a regular file`);
+    }
+    const dst = await open(to, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL);
+    try {
+      // Plain read/write loop on the two handles: bounded memory, and the
+      // handles stay ours to close (no stream auto-close interplay).
+      const buf = Buffer.allocUnsafe(1024 * 1024);
+      for (;;) {
+        const { bytesRead } = await src.read(buf, 0, buf.length, null);
+        if (bytesRead === 0) break;
+        let off = 0;
+        while (off < bytesRead) {
+          const { bytesWritten } = await dst.write(buf, off, bytesRead - off);
+          off += bytesWritten;
+        }
+      }
+    } finally {
+      await dst.close();
+    }
+  } finally {
+    await src.close();
+  }
+}
+
+function errorCode(err: unknown): string | undefined {
+  if (err && typeof err === 'object' && 'code' in err && typeof err.code === 'string') {
+    return err.code;
+  }
+  return undefined;
+}
+
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
 
 // ---------------------------------------------------------------------------
 // Options
@@ -39,14 +160,23 @@ export interface SyncExecutorOptions {
   verifyAfterWrite?: boolean;
   /**
    * REL-01 / audit A-1 (v0.5.x): when set, every per-file write/delete target
-   * is re-validated through {@link resolveSafePath} against these roots
+   * is re-validated through {@link resolveSafeWritePath} against these roots
    * *after* the recursive `mkdir` and the canonical result is used for the
    * actual fs op. Closes the symlink/junction TOCTOU the routes were already
    * hardened against but the engine's own (higher-volume) write loop was not.
    * Optional so existing unit-test call sites keep working without it
-   * (defense-in-depth, same posture as the LocalFsAdapter).
+   * (defense-in-depth).
    */
   allowedRoots?: string[];
+  /**
+   * CORE-3: platform whose filesystem semantics apply to undo-backup names.
+   * On win32 two backup paths that differ only in case are the SAME file, so
+   * the second backup would replace the first. Injectable for tests; defaults
+   * to `process.platform`.
+   */
+  platform?: NodeJS.Platform;
+  /** Test seam — see {@link SyncExecutorFsOps}. */
+  fsOps?: Partial<SyncExecutorFsOps>;
 }
 
 // ---------------------------------------------------------------------------
@@ -60,12 +190,32 @@ export interface SyncExecutorOptions {
  * - Emits `'file-error'`  — `{ path: string; error: string }` on per-file errors.
  * - Emits `'file-copied'` — `{ source: string; dest: string; size: number }` after a copy.
  * - Emits `'file-deleted'` — `{ path: string }` after a delete.
+ * - Emits `'undo-backup-moved'` — `{ runId, originalPath, backupPath, action,
+ *   size }` the moment a file has been moved into the undo trash, BEFORE the
+ *   operation it backs commits (ENG-6). A listener that persists the undo row
+ *   synchronously here leaves no window in which a crash strands a file in
+ *   the trash with no row pointing at it.
+ * - Emits `'undo-backup-restored'` — `{ backupPath }` when a failed overwrite
+ *   moved that backup back into place: the row from `undo-backup-moved` is
+ *   void.
+ * - Emits `'undo-backup-created'` — as `undo-backup-moved`, but only once the
+ *   operation committed (or, as `action: 'delete'`, when a rollback failed and
+ *   the trash copy is the only one left).
  *
  * Per-file errors are recorded but do **not** abort the run.
  */
 export class SyncExecutor extends EventEmitter {
+  private readonly fs: SyncExecutorFsOps;
+  private readonly fold: (p: string) => string;
+  /** Backup paths handed out by this executor (folded on win32). */
+  private readonly reservedBackups = new Set<string>();
+
   constructor(private options: SyncExecutorOptions = {}) {
     super();
+    this.fs = { ...defaultExecutorFs, ...options.fsOps };
+    const platform = options.platform ?? process.platform;
+    this.fold =
+      platform === 'win32' ? (p: string): string => p.toLowerCase() : (p: string): string => p;
   }
 
   // -------------------------------------------------------------------------
@@ -99,7 +249,7 @@ export class SyncExecutor extends EventEmitter {
     runId: string,
     pauseController?: PauseController,
     signal?: AbortSignal,
-  ): Promise<SyncResult> {
+  ): Promise<SyncExecutorResult> {
     const startedAt = Date.now();
     const errors: Array<{ path: string; error: string }> = [];
 
@@ -276,12 +426,13 @@ export class SyncExecutor extends EventEmitter {
 
     const finishedAt = Date.now();
 
-    const result: SyncResult = {
+    const result: SyncExecutorResult = {
       runId,
       filesScanned: filesTotal + plan.toSkip.length + plan.conflicts.length,
       filesCopied,
       filesDeleted,
       filesSkipped: plan.toSkip.length + plan.conflicts.length,
+      conflicts: plan.conflicts.map((c) => c.fileInfo.relativePath),
       errors,
       bytesTotal: bytesCopied,
       startedAt,
@@ -334,20 +485,23 @@ export class SyncExecutor extends EventEmitter {
       return { source: readPath, dest: writePath };
     }
 
-    // FIND-4: pre-validate the target against the allowlist BEFORE creating any
-    // directories, so a write that the policy will reject cannot leave empty
-    // directories littered outside the allowed roots. resolveSafePath resolves
-    // the longest existing ancestor, so this works even though writePath does
-    // not exist yet. Throws (aborting this file) when the lexical target is out
-    // of bounds.
-    this.assertAllowed(writePath);
+    // CORE-16: every write target is validated against the WRITE root of this
+    // action (destRoot forward, sourceRoot reverse): parent resolved, a link at
+    // the leaf refused, canonical result required inside the canonical root.
+    const writeRoot = isReverse ? sourceRoot : destRoot;
+
+    // FIND-4: pre-validate the target BEFORE creating any directories, so a
+    // write that the policy will reject cannot leave empty directories
+    // littered outside the allowed roots (or below a symlinked subfolder that
+    // leads out of the write root).
+    this.assertWritable(writePath, writeRoot);
 
     await mkdir(dirname(writePath), { recursive: true });
 
     // REL-01 / audit A-1: re-validate the canonical write target AFTER the
     // recursive mkdir (which can resolve through a freshly-planted symlink or
     // NTFS junction) and use the canonical value for every subsequent fs op.
-    writePath = this.assertAllowed(writePath);
+    writePath = this.assertWritable(writePath, writeRoot);
 
     // REL-02 / STABILITY-C2: stage the new content into a temp file FIRST.
     // Only once the copy fully succeeds do we move the existing destination
@@ -355,9 +509,41 @@ export class SyncExecutor extends EventEmitter {
     // aborts the file with the original still present — closing the window
     // where a failed overwrite left the destination (or, for a reverse
     // action, the SOURCE) holding nothing but a 30-day-expiry trash copy.
-    const tmpPath = `${writePath}.svtmp-${runId}`;
+    const tmpPath = this.assertWritable(`${writePath}${EXECUTOR_TEMP_INFIX}${runId}`, writeRoot);
     try {
-      await copyFile(readPath, tmpPath);
+      // CORE-15: stat the source BEFORE copying so its mtime can be carried
+      // over. `copyFile` does not preserve mtime on Linux; without this every
+      // run saw a "newer" destination, recopied everything, and a SyncTwo
+      // newer-wins job copied the fresh-mtime destination back over the
+      // source. Taking the stat before the copy means a file modified during
+      // the copy gets the OLDER mtime and is simply recopied next run.
+      const srcStat = await this.fs.stat(readPath);
+      // A leftover temp of the same run (resume) is removed first; `rm` on a
+      // link removes the link, never its target. COPYFILE_EXCL then refuses
+      // to create the temp through anything planted at that name meanwhile.
+      await rm(tmpPath, { force: true });
+      await this.fs.copyFile(readPath, tmpPath, fsConstants.COPYFILE_EXCL);
+      try {
+        await this.fs.utimes(tmpPath, srcStat.atime, srcStat.mtime);
+      } catch {
+        // Best-effort (same posture as workflow copy.ts): the bytes are
+        // staged correctly; a lost mtime costs one needless recopy next run.
+      }
+      // TST-26 / REL-03: verify the STAGED bytes before they replace anything.
+      // Verifying only after the rename meant a short copy had already pushed
+      // the good destination into the trash by the time it was caught.
+      if (this.options.verifyAfterWrite) {
+        const staged = await this.fs.stat(tmpPath);
+        if (staged.size !== action.fileInfo.size) {
+          throw new Error(
+            `post-write verification failed for ${relPath}: expected ${action.fileInfo.size} bytes, staged ${staged.size}`,
+          );
+        }
+      }
+      // ENG-6: the staged bytes reach the device before the rename makes them
+      // the destination (one flush per file — the price of a backup tool that
+      // never trades the previous version for a zero-length file).
+      await this.fs.datasync(tmpPath);
     } catch (err) {
       await rm(tmpPath, { force: true }).catch(() => undefined);
       throw err;
@@ -365,17 +551,49 @@ export class SyncExecutor extends EventEmitter {
 
     let backup: { backupPath: string; originalPath: string; size: number } | undefined;
     try {
-      if (this.options.undoDir) {
-        backup = await this.backupIfExists(writePath, relPath, runId);
+      // CORE-16: last check immediately before the destination is touched.
+      writePath = this.assertWritable(writePath, writeRoot);
+      // ENG-5: the target must still be what the plan saw. Checked as late as
+      // possible — right before it is moved aside.
+      if (action.expectedTarget !== undefined) {
+        await this.assertTargetUnchanged(writePath, action.expectedTarget, relPath);
       }
-      await rename(tmpPath, writePath);
+      if (this.options.undoDir) {
+        backup = await this.backupIfExists(writePath, relPath, runId, 'overwrite');
+      }
+      await this.fs.rename(tmpPath, writePath);
     } catch (err) {
       // The new content never committed. Clean up the temp file and, if the
       // original was already moved into the trash, restore it so the
       // destination is never left empty.
       await rm(tmpPath, { force: true }).catch(() => undefined);
       if (backup) {
-        await rename(backup.backupPath, writePath).catch(() => undefined);
+        try {
+          await this.moveFile(backup.backupPath, writePath);
+          // ENG-6: the trash copy is back in place — its row is void.
+          this.emit('undo-backup-restored', { backupPath: backup.backupPath });
+        } catch (restoreErr) {
+          // TST-12: the rollback itself failed. The original now exists ONLY
+          // in the trash. Swallowing this (the pre-fix `.catch(() => undefined)`)
+          // left the user with an empty destination, a green-looking per-file
+          // error and no undo row. Emit the undo row so the Undo page can
+          // restore it (as a 'delete': the destination is empty, and restore
+          // refuses to clobber anything the user puts there meanwhile), and
+          // say in the error exactly where the file is.
+          this.emit('undo-backup-created', {
+            runId,
+            originalPath: backup.originalPath,
+            backupPath: backup.backupPath,
+            action: 'delete',
+            size: backup.size,
+          });
+          throw new Error(
+            `${relPath}: overwrite failed (${messageOf(err)}) and restoring the original failed ` +
+              `(${messageOf(restoreErr)}); the original is preserved at ${backup.backupPath} ` +
+              `and can be restored from Undo`,
+            { cause: restoreErr },
+          );
+        }
       }
       throw err;
     }
@@ -393,12 +611,13 @@ export class SyncExecutor extends EventEmitter {
       });
     }
 
-    // REL-03: optional post-write verification — re-stat the destination and
-    // compare its size against the planned size. Cheap (one stat) and turns a
-    // silent bad write (AV quarantine, a network FS that lies about rename)
-    // into a loud per-file error instead of a falsely-successful run.
+    // REL-03: post-commit re-check of the destination itself. The staged
+    // bytes were already verified above; this catches a filesystem that lies
+    // about the rename (AV quarantine, some network shares). If it fires the
+    // previous version is already in the trash WITH its undo row (emitted
+    // just above), so the error is loud and the old content restorable.
     if (this.options.verifyAfterWrite) {
-      const written = await stat(writePath);
+      const written = await this.fs.stat(writePath);
       if (written.size !== action.fileInfo.size) {
         throw new Error(
           `post-write verification failed for ${relPath}: expected ${action.fileInfo.size} bytes, found ${written.size}`,
@@ -427,10 +646,12 @@ export class SyncExecutor extends EventEmitter {
       return destPath;
     }
 
-    destPath = this.assertAllowed(destPath);
+    // CORE-16: validated against destRoot immediately before the delete; a
+    // symlinked subfolder or a link at the leaf is refused, never followed.
+    destPath = this.assertWritable(destPath, destRoot);
 
     if (this.options.undoDir) {
-      const backup = await this.backupIfExists(destPath, relPath, runId);
+      const backup = await this.backupIfExists(destPath, relPath, runId, 'delete');
       if (backup) {
         this.emit('undo-backup-created', {
           runId,
@@ -446,13 +667,18 @@ export class SyncExecutor extends EventEmitter {
   }
 
   /**
-   * REL-01: re-validate `p` against the configured allowedRoots and return
-   * the canonical safe path. A no-op (returns `p` unchanged) when no
-   * allowedRoots were configured — keeps unit-test call sites working.
+   * REL-01 / CORE-16: validate a write / rename / unlink target and return the
+   * canonical path to use for the fs op. `resolveSafeWritePath` resolves the
+   * PARENT only, refuses a link at the leaf, applies the deny- and allowlist
+   * and requires the result inside the canonical `root`. Before CORE-16 the
+   * leaf was resolved like any other path, so a symlink planted at a
+   * destination file name sent the write wherever it pointed.
+   *
+   * The root-containment and leaf-link checks run even without allowedRoots
+   * (unit tests, direct callers): they do not depend on configuration.
    */
-  private assertAllowed(p: string): string {
-    if (!this.options.allowedRoots) return p;
-    return resolveSafePath(p, { allowedRoots: this.options.allowedRoots });
+  private assertWritable(p: string, root: string): string {
+    return resolveSafeWritePath(p, { allowedRoots: this.options.allowedRoots, root });
   }
 
   /**
@@ -468,20 +694,133 @@ export class SyncExecutor extends EventEmitter {
     filePath: string,
     relativePath: string,
     runId: string,
+    action: 'overwrite' | 'delete',
   ): Promise<{ backupPath: string; originalPath: string; size: number } | undefined> {
-    let size = 0;
+    let fileStat: Stats;
     try {
-      const fileStat = await stat(filePath);
-      size = fileStat.size;
+      // lstat, not stat: a link here must be seen as a link (below), not as
+      // the file it points to.
+      fileStat = await lstat(filePath);
     } catch {
       // File doesn't exist — nothing to back up.
       return undefined;
     }
+    if (fileStat.isSymbolicLink()) {
+      throw new Error(`refusing to back up ${filePath}: it is a symbolic link`);
+    }
+    const size = fileStat.size;
 
-    const backupPath = join(this.options.undoDir!, runId, relativePath);
+    const backupPath = await this.reserveBackupPath(
+      join(this.options.undoDir!, runId, relativePath),
+    );
     await mkdir(dirname(backupPath), { recursive: true });
-    await rename(filePath, backupPath);
+    await this.moveFile(filePath, backupPath);
+    // ENG-6: announced synchronously, the moment the file is in the trash —
+    // not later, when the operation commits. The service persists the undo
+    // row in this listener, so no crash can leave a trashed file unlisted.
+    this.emit('undo-backup-moved', {
+      runId,
+      originalPath: filePath,
+      backupPath,
+      action,
+      size,
+    });
     return { backupPath, originalPath: filePath, size };
+  }
+
+  /**
+   * ENG-5: refuse to replace a write target that changed since the scan.
+   * `expected === null` means the plan saw nothing there. lstat, not stat: a
+   * link at the target is a change too (and is refused later anyway).
+   */
+  private async assertTargetUnchanged(
+    target: string,
+    expected: { size: number; mtime: number } | null,
+    relPath: string,
+  ): Promise<void> {
+    let current: Stats | undefined;
+    try {
+      current = await lstat(target);
+    } catch (err) {
+      if (errorCode(err) !== 'ENOENT') throw err;
+    }
+    const unchanged =
+      expected === null
+        ? current === undefined
+        : current !== undefined &&
+          current.isFile() &&
+          current.size === expected.size &&
+          current.mtimeMs === expected.mtime;
+    if (!unchanged) {
+      throw new Error(
+        `${relPath}: skipped — the file at the target changed since the scan ` +
+          `(${expected === null ? 'it was created meanwhile' : 'it was edited, replaced or removed meanwhile'}); ` +
+          'it was left untouched and will be compared again on the next run',
+      );
+    }
+  }
+
+  /**
+   * CORE-3: hand out a backup path no other backup uses. Two originals whose
+   * names differ only in case (a case-sensitive share seen from Windows) map
+   * to one NTFS path; `rename` onto it would REPLACE the first backup — a
+   * silently lost undo. Same for a second backup of one path in one run.
+   * Candidates are checked against this executor's reservations (folded on
+   * win32, so concurrent workers cannot pick the same name) and the disk.
+   */
+  private async reserveBackupPath(base: string): Promise<string> {
+    for (let i = 0; ; i++) {
+      const candidate = i === 0 ? base : `${base}~${i}`;
+      const key = this.fold(candidate);
+      if (this.reservedBackups.has(key)) continue;
+      this.reservedBackups.add(key);
+      try {
+        await lstat(candidate);
+        continue; // taken on disk (case-insensitively on NTFS)
+      } catch {
+        return candidate;
+      }
+    }
+  }
+
+  /**
+   * Move a file, falling back to copy + verify + unlink across volumes.
+   *
+   * CORE-4: the undo trash lives under the app data dir (C:), so for every
+   * destination on another drive `rename` throws `EXDEV` — before this every
+   * overwrite and delete on a D:/USB/NAS destination failed. The fallback
+   * never loses the original: it is unlinked only after the copy exists with
+   * the same size, and a short copy is removed again and reported.
+   */
+  private async moveFile(from: string, to: string): Promise<void> {
+    try {
+      await this.fs.rename(from, to);
+      return;
+    } catch (err) {
+      if (errorCode(err) !== 'EXDEV') throw err;
+    }
+    // Security review: the fallback copies bytes, so it must not be steered
+    // through a link (rename above moves a link itself, harmlessly).
+    const before = await lstat(from);
+    if (before.isSymbolicLink() || !before.isFile()) {
+      throw new Error(`refusing cross-volume move of ${from}: not a regular file`);
+    }
+    await this.fs.copyNoFollow(from, to);
+    const [src, copied] = await Promise.all([lstat(from), lstat(to)]);
+    if (src.size !== copied.size) {
+      await rm(to, { force: true }).catch(() => undefined);
+      throw new Error(
+        `cross-volume move of ${from} failed verification: ${src.size} bytes, copied ${copied.size}; original left in place`,
+      );
+    }
+    try {
+      await this.fs.unlink(from);
+    } catch (err) {
+      // The copy is good but the original cannot be removed: drop the copy so
+      // the caller does not proceed as if the move happened.
+      await rm(to, { force: true }).catch(() => undefined);
+      throw err;
+    }
   }
 
   /**
@@ -492,11 +831,31 @@ export class SyncExecutor extends EventEmitter {
    * any entry — and `destRoot` itself — is never removed.
    */
   private async removeEmptyDirs(dirs: Set<string>, destRoot: string): Promise<void> {
+    // The emptied dirs come from `assertWritable`, i.e. they are CANONICAL
+    // (links / junctions in the parent chain dereferenced). Comparing them
+    // with the RAW `destRoot` cleaned nothing when the root was reached
+    // through a link — and when the real root's name merely extended the
+    // link's (`dst` → `dst-real`) a raw prefix test took the real root for a
+    // subfolder and climbed right past it. Compare against the canonical root,
+    // case-folded on Windows where NTFS spells one folder several ways.
+    let root: string;
+    try {
+      root = await realpath(resolve(destRoot));
+    } catch {
+      return; // The root itself is gone — nothing of ours to tidy.
+    }
+    const fold = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
+    const rootKey = fold(root);
+    const strictlyInside = (dir: string): boolean => {
+      const rel = relative(rootKey, fold(dir));
+      return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+    };
+
     // Deepest paths first so children are removed before their parents.
     const sorted = [...dirs].sort((a, b) => b.length - a.length);
     for (const start of sorted) {
       let dir = start;
-      while (dir !== destRoot && dir.startsWith(destRoot)) {
+      while (strictlyInside(dir)) {
         try {
           await rmdir(dir);
         } catch {

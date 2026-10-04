@@ -19,14 +19,49 @@ export interface SyncVaultAPI {
   service: {
     getStatus: () => Promise<'running' | 'stopped' | 'error'>;
     getAuthToken: () => Promise<string | null>;
+    /** SVC-6: how the app is connected to port 7432. */
+    getLink: () => Promise<'embedded' | 'paired' | 'needs-pairing' | 'foreign' | 'unreachable'>;
+    /** Ask an administrator (UAC) to pair this user with the Windows Service. */
+    pair: () => Promise<{ state: string; error?: 'cancelled' | 'failed' }>;
+    /** SEC-6: let the service account reach these folders (UAC). */
+    grant: (
+      folders: string[],
+    ) => Promise<{ ok: boolean; error?: 'invalid' | 'cancelled' | 'failed' | 'unsupported-name' }>;
+    /** SEC-6: job folders the service cannot reach (found after connecting). */
+    getUnreachableFolders: () => Promise<string[]>;
+    /** "Dienst härten": status of every job folder for the virtual account. */
+    getHardening: () => Promise<{
+      offer: boolean;
+      folders: Array<{ path: string; state: 'granted' | 'needs-grant' | 'missing' | 'network' }>;
+    }>;
+    /** Switch the service to its virtual account (UAC). */
+    harden: () => Promise<{ result: 'done' | 'not-ready' | 'cancelled' | 'failed' }>;
     waitReady: () => Promise<{ success: boolean; error?: string }>;
     restart: () => Promise<void>;
+    /** H-2 / F4: the link changed after startup. Returns the unsubscribe. */
+    onLinkChanged: (
+      callback: (
+        state: 'embedded' | 'paired' | 'needs-pairing' | 'foreign' | 'unreachable',
+      ) => void,
+    ) => () => void;
+    /** F8: a background unreachable-folder scan finished. Returns the unsubscribe. */
+    onUnreachableFoldersChanged: (callback: (folders: string[]) => void) => () => void;
   };
   update: {
     getStatus: () => Promise<UpdateStatusResult>;
     checkForUpdates: () => Promise<void>;
     downloadUpdate: () => Promise<void>;
-    installAndRestart: () => Promise<void>;
+    /** Resolves `{ installed: false }` when the user declined the confirmation (APP-30). */
+    installAndRestart: () => Promise<{ installed: boolean }>;
+    /** APP-21: returns an unsubscribe that removes only this listener. */
+    onAvailable: (
+      callback: (info: { version: string; releaseDate?: string }) => void,
+    ) => () => void;
+    /** APP-21: the pre-update config backup failed; the update still proceeds. */
+    onBackupFailed: (
+      callback: (info: { version?: string; message?: string }) => void,
+    ) => () => void;
+    onDownloaded: (callback: (info: { version: string }) => void) => () => void;
   };
   app: {
     getVersion: () => Promise<string>;
@@ -42,7 +77,14 @@ export interface SyncVaultAPI {
     openDirectory: () => Promise<string | null>;
   };
   backup: {
-    restore: (source: string) => Promise<{ success: boolean; error?: string }>;
+    /** APP-22: `code: 'jobs-running'` when syncs were still running at the deadline. */
+    restore: (source: string) => Promise<{
+      success: boolean;
+      error?: string;
+      /** F3: `service-mode` — linked to the Windows Service, nothing was changed. */
+      code?: 'jobs-running' | 'service-mode';
+      count?: number;
+    }>;
   };
   on: (channel: string, callback: (...args: unknown[]) => void) => void;
   removeAllListeners: (channel: string) => void;

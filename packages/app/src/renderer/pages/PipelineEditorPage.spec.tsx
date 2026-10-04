@@ -3,43 +3,81 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { useEffect } from 'react';
 import { PipelineEditorPage } from './PipelineEditorPage.js';
-import { NavigationProvider } from '../context/NavigationContext.js';
+import { NavigationProvider, useNavigation } from '../context/NavigationContext.js';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
 
 // Mock the service API
+const JOB_FIXTURE = {
+  id: 'job-1',
+  name: 'Test Job',
+  description: '',
+  type: 'backup',
+  source: { type: 'local', path: 'C:\\Test' },
+  destination: { type: 'local', path: 'D:\\Backup' },
+  triggers: [{ type: 'manual' }],
+  filters: {},
+  options: {
+    conflictStrategy: 'newer-wins',
+    deleteOrphans: false,
+  },
+  enabled: true,
+  createdAt: Date.now(),
+  updatedAt: Date.now(),
+};
+
 const mockCreateJob = vi.fn().mockResolvedValue({ id: 'new-job' });
 const mockUpdateJob = vi.fn().mockResolvedValue({ id: 'job-1' });
+const mockFetchJob = vi.fn();
+const mockFetchWorkflow = vi.fn();
+const mockRunJob = vi.fn();
+const mockRunWorkflow = vi.fn();
+const mockCreateWorkflow = vi.fn();
+const mockUpdateWorkflow = vi.fn();
+const mockDeleteJob = vi.fn();
 
 vi.mock('../hooks/useServiceApi.js', () => ({
   useServiceApi: () => ({
-    fetchJob: vi.fn().mockResolvedValue({
-      id: 'job-1',
-      name: 'Test Job',
-      description: '',
-      type: 'backup',
-      source: { type: 'local', path: 'C:\\Test' },
-      destination: { type: 'local', path: 'D:\\Backup' },
-      triggers: [{ type: 'manual' }],
-      filters: {},
-      options: {
-        conflictStrategy: 'newer-wins',
-        retryCount: 3,
-        retryDelayMs: 5000,
-        versionBackup: false,
-        deleteOrphans: false,
-      },
-      enabled: true,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    }),
+    fetchJob: mockFetchJob,
+    fetchWorkflow: mockFetchWorkflow,
     createJob: mockCreateJob,
     updateJob: mockUpdateJob,
-    runJob: vi.fn().mockResolvedValue({ runId: 'run-1' }),
+    runJob: mockRunJob,
+    runWorkflow: mockRunWorkflow,
+    createWorkflow: mockCreateWorkflow,
+    updateWorkflow: mockUpdateWorkflow,
+    deleteJob: mockDeleteJob,
   }),
 }));
+
+// `requiresWorkflowApi` is a pass-through to the real compiler unless a test
+// overrides it — the job→workflow conversion test needs a JOB graph that
+// the editor must save through the workflow API (APP-19) without driving
+// React Flow's drag-and-drop in jsdom.
+const requiresWorkflowApiOverride: { value: boolean | null } = { value: null };
+vi.mock('../pipeline/compiler.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../pipeline/compiler.js')>();
+  return {
+    ...actual,
+    requiresWorkflowApi: (...args: Parameters<typeof actual.requiresWorkflowApi>) =>
+      requiresWorkflowApiOverride.value ?? actual.requiresWorkflowApi(...args),
+  };
+});
+
+beforeEach(() => {
+  requiresWorkflowApiOverride.value = null;
+  mockFetchJob.mockReset().mockResolvedValue(JOB_FIXTURE);
+  mockFetchWorkflow.mockReset();
+  mockRunJob.mockReset().mockResolvedValue({ runId: 'run-1' });
+  mockRunWorkflow.mockReset().mockResolvedValue({ runId: 'run-1' });
+  mockCreateWorkflow.mockReset().mockResolvedValue({ id: 'wf-new' });
+  mockUpdateWorkflow.mockReset().mockResolvedValue({ id: 'wf-1' });
+  mockDeleteJob.mockReset().mockResolvedValue(undefined);
+  mockUpdateJob.mockClear();
+});
 
 // Mock ResizeObserver for React Flow
 beforeEach(() => {
@@ -154,5 +192,162 @@ describe('PipelineEditorPage', () => {
       // name error span is gone
       expect(document.getElementById('sv-toolbar-name-error')).not.toBeInTheDocument();
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review-round fixes
+// ---------------------------------------------------------------------------
+
+/** Render with a captured `navigate` so params can change WITHOUT a remount. */
+function renderWithNavigator(params: Record<string, string>): {
+  navigate: ReturnType<typeof useNavigation>['navigate'];
+  currentPage: () => string;
+} {
+  let navigateFn: ReturnType<typeof useNavigation>['navigate'] = () => {
+    throw new Error('navigate captured before mount');
+  };
+  let page = '';
+  function NavTrigger(): null {
+    const { navigate, currentPage } = useNavigation();
+    useEffect(() => {
+      navigateFn = navigate;
+      page = currentPage;
+    });
+    return null;
+  }
+  render(
+    <I18nextProvider i18n={i18n}>
+      <NavigationProvider initialPage="job-editor" initialParams={params}>
+        <PipelineEditorPage />
+        <NavTrigger />
+      </NavigationProvider>
+    </I18nextProvider>,
+  );
+  return { navigate: (p, prm) => navigateFn(p, prm), currentPage: () => page };
+}
+
+describe('PipelineEditorPage — failed load (APP-11)', () => {
+  it('shows an error with a retry instead of an editable (empty or stale) graph', async () => {
+    mockFetchJob.mockRejectedValueOnce(new Error('service down'));
+    renderWithProviders('job-editor', { jobId: 'job-1' });
+
+    expect(await screen.findByTestId('pipeline-load-error')).toBeInTheDocument();
+    // No toolbar → no Save button that could overwrite the entity.
+    expect(screen.queryByRole('toolbar')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Speichern/i })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Erneut versuchen/i }));
+    expect(await screen.findByRole('toolbar')).toBeInTheDocument();
+    expect(mockFetchJob).toHaveBeenCalledTimes(2);
+  });
+
+  it('never shows the previous entity under a new id while the new one loads', async () => {
+    const { navigate } = renderWithNavigator({ jobId: 'job-1' });
+    const nameInput = await screen.findByDisplayValue('Test Job');
+    expect(nameInput).toBeInTheDocument();
+
+    // job-2 never resolves: the editor must sit in its loading state, not
+    // keep job-1's graph + name on screen with a Save wired to job-2.
+    mockFetchJob.mockReturnValueOnce(new Promise(() => {}));
+    act(() => navigate('job-editor', { jobId: 'job-2', advanced: '1' }));
+
+    await waitFor(() => {
+      expect(screen.queryByDisplayValue('Test Job')).not.toBeInTheDocument();
+    });
+    expect(screen.queryByRole('toolbar')).not.toBeInTheDocument();
+    expect(mockFetchJob).toHaveBeenLastCalledWith('job-2');
+  });
+});
+
+describe('PipelineEditorPage — run now (APP-7)', () => {
+  it('announces a failed start instead of swallowing it', async () => {
+    mockRunJob.mockRejectedValueOnce(new Error('503'));
+    renderWithProviders('job-editor', { jobId: 'job-1' });
+    const runBtn = await screen.findByRole('button', { name: /Ausführen|Jetzt starten|Starten/i });
+    fireEvent.click(runBtn);
+    expect(await screen.findByTestId('pipeline-run-error')).toHaveTextContent(
+      /Lauf konnte nicht gestartet werden/i,
+    );
+  });
+
+  it('disables the run button while the start request is in flight', async () => {
+    let resolveRun: (v: { runId: string }) => void = () => {};
+    mockRunJob.mockReturnValueOnce(
+      new Promise((r) => {
+        resolveRun = r;
+      }),
+    );
+    renderWithProviders('job-editor', { jobId: 'job-1' });
+    const runBtn = await screen.findByRole('button', { name: /Ausführen|Jetzt starten|Starten/i });
+    fireEvent.click(runBtn);
+    await waitFor(() => expect(runBtn).toBeDisabled());
+    fireEvent.click(runBtn);
+    expect(mockRunJob).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolveRun({ runId: 'r' });
+    });
+    await waitFor(() => expect(runBtn).not.toBeDisabled());
+  });
+});
+
+describe('PipelineEditorPage — undo shortcut (APP-26)', () => {
+  it('leaves Ctrl+Z to the text field while the user is typing', async () => {
+    renderWithProviders();
+    const input = screen.getByRole('textbox');
+    // fireEvent returns false when the handler called preventDefault().
+    const notPrevented = fireEvent.keyDown(input, { key: 'z', ctrlKey: true });
+    expect(notPrevented).toBe(true);
+    expect(fireEvent.keyDown(input, { key: 'y', ctrlKey: true })).toBe(true);
+  });
+
+  it('still handles Ctrl+Z on the canvas', () => {
+    renderWithProviders();
+    const notPrevented = fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true });
+    expect(notPrevented).toBe(false);
+  });
+});
+
+describe('PipelineEditorPage — workflow-only nodes on a job (APP-19)', () => {
+  async function editJobAndSave(): Promise<void> {
+    requiresWorkflowApiOverride.value = true;
+    renderWithProviders('job-editor', { jobId: 'job-1' });
+    const input = await screen.findByDisplayValue('Test Job');
+    fireEvent.change(input, { target: { value: 'Test Job 2' } });
+    fireEvent.click(await screen.findByRole('button', { name: /Speichern/i }));
+  }
+
+  it('converts: creates a workflow, then deletes the job — never PATCHes /workflows/<jobId>', async () => {
+    // The conversion deletes the job (and its Undo copies): confirmed.
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await editJobAndSave();
+    await waitFor(() => expect(mockDeleteJob).toHaveBeenCalledWith('job-1'));
+    expect(mockCreateWorkflow).toHaveBeenCalledTimes(1);
+    expect(mockUpdateWorkflow).not.toHaveBeenCalled();
+    // order: create BEFORE delete — a failed create must never lose the job
+    expect(mockCreateWorkflow.mock.invocationCallOrder[0]).toBeLessThan(
+      mockDeleteJob.mock.invocationCallOrder[0] ?? 0,
+    );
+  });
+
+  it('converts nothing when the user declines losing the job and its restore copies', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(false);
+    await editJobAndSave();
+    expect(window.confirm).toHaveBeenCalled();
+    expect(mockCreateWorkflow).not.toHaveBeenCalled();
+    expect(mockDeleteJob).not.toHaveBeenCalled();
+  });
+
+  it('on a failed delete reports partial success, and the retry ONLY deletes (no duplicate workflow)', async () => {
+    // The conversion deletes the job (and its Undo copies): confirmed.
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    mockDeleteJob.mockRejectedValueOnce(new Error('500'));
+    await editJobAndSave();
+    expect(await screen.findByText(/alte Job konnte nicht entfernt werden/i)).toBeInTheDocument();
+    expect(mockCreateWorkflow).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: /Speichern/i }));
+    await waitFor(() => expect(mockDeleteJob).toHaveBeenCalledTimes(2));
+    expect(mockCreateWorkflow).toHaveBeenCalledTimes(1);
   });
 });

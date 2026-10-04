@@ -5,46 +5,40 @@
 import { createServer } from './server.js';
 import type { FastifyInstance } from 'fastify';
 import { tmpdir } from 'node:os';
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { ConflictStrategy, JobType } from '@syncvault/core';
 
 /**
- * FILE-POLICY-H1 (v0.2.2): the sync engine now defaults to
- * `getDefaultAllowedRoots()` (~/Documents, ~/Pictures, …) when no
- * allowlist is stored in settings. Tests that create tmp dirs under
- * `os.tmpdir()` would fail the runtime allowlist check.
+ * FILE-POLICY-H1 (v0.2.2): the sync engine defaults to
+ * `getDefaultAllowedRoots()` (~/Documents, ~/Pictures, …) when no allowlist
+ * is stored, so specs that work in `os.tmpdir()` need an allowlist of their
+ * own.
  *
- * Every test server pre-populates an allowlist that covers the OS
- * temp dir + the drive root of the current working directory +
- * (on Windows) `C:\`. Tests that want to exercise the restriction
- * explicitly can overwrite the `file_path_allowed_roots` settings
- * entry after server creation.
+ * TST-5 (review 2026-10-03): this used to push `/` on POSIX and the drive
+ * root on Windows, which turned the path policy OFF in every service spec — a
+ * route that forgot its allowlist check passed all of them. The default is
+ * now only what the fixtures really use:
  *
- * Why `path.parse(process.cwd()).root` — on Windows `path.resolve`
- * treats POSIX-style literals like `/tmp/src` as "absolute from the
- * current drive", so they become `E:\tmp\src` when the repo lives
- * on E:. If the helper only pushes `C:\\`, those synthetic paths fall
- * outside the allowlist and the runtime check rejects them — which
- * then causes `executeSync` to clean up `runningJobs` synchronously
- * in its catch block, breaking every dedup/cancel/resume test that
- * depends on the map still having the entry after `runJob` returns.
- * Pushing the drive root of `process.cwd()` makes the tests work
- * regardless of which drive the repo is checked out on.
+ *   - the temp directory, both as reported and dereferenced (macOS reports
+ *     `/var/folders/…`, which resolves to `/private/var/folders/…`);
+ *   - `path.resolve('/tmp')` for the synthetic `/tmp/src`-style literals.
+ *     On Windows `path.resolve` maps those to `<cwd drive>:\tmp\…`, so
+ *     resolving here keeps the CLAUDE.md requirement: they pass on whatever
+ *     drive the repo is checked out on, without allowing the whole drive.
+ *     (Before v0.3.0 a literal `C:\\` broke dedup/cancel/resume tests on any
+ *     host with the repo outside C: — `executeSync` then deleted the
+ *     `runningJobs` entry synchronously.)
+ *
+ * Specs that need more pass `extraRoots`; specs that exercise the
+ * restriction overwrite the `file_path_allowed_roots` setting.
  */
-export function applyTestAllowlist(app: FastifyInstance): void {
-  const roots = new Set<string>([tmpdir()]);
-  if (process.platform === 'win32') {
-    // Cover the drive root of the current repo (E:\ when the repo lives
-    // on E:) so POSIX-style literals like `/tmp/src` — which path.resolve
-    // translates to `<drive>:\tmp\src` on Windows — pass the allowlist.
-    roots.add(path.parse(process.cwd()).root);
-    // Also keep C:\ for legacy Windows-hardcoded specs.
-    roots.add('C:\\');
-  } else {
-    // Also include `/` so specs that use `/tmp/...` without dereferencing
-    // the canonical tmpdir path (e.g. macOS `/var/folders/...` vs `/tmp`)
-    // still resolve. POSIX denylist still catches /etc, /proc etc.
-    roots.add('/');
+export function applyTestAllowlist(app: FastifyInstance, extraRoots: string[] = []): void {
+  const roots = new Set<string>([tmpdir(), path.resolve('/tmp'), ...extraRoots]);
+  try {
+    roots.add(realpathSync(tmpdir()));
+  } catch {
+    // tmpdir always exists; nothing to add if it somehow does not resolve.
   }
   app.repos.settings.set('file_path_allowed_roots', JSON.stringify([...roots]));
 }
@@ -58,9 +52,12 @@ export function applyTestAllowlist(app: FastifyInstance): void {
  * want to assert "not mounted when flag is off" should call
  * `createTestServerWithoutOptionalRoutes()` instead.
  */
-export async function createTestServer(): Promise<FastifyInstance> {
+export async function createTestServer(
+  options: { undoDir?: string } = {},
+): Promise<FastifyInstance> {
   const app = await createServer({
     dbPath: ':memory:',
+    undoDir: options.undoDir,
     logger: false,
     enableAuth: false,
     enableCompanion: true,
@@ -128,9 +125,6 @@ export function makeJobPayload(overrides?: Record<string, unknown>): Record<stri
     filters: {},
     options: {
       conflictStrategy: ConflictStrategy.NewerWins,
-      retryCount: 3,
-      retryDelayMs: 1000,
-      versionBackup: false,
       deleteOrphans: false,
     },
     enabled: true,

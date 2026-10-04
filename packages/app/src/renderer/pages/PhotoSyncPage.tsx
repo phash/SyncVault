@@ -9,7 +9,7 @@ import { useServiceApi } from '../hooks/useServiceApi.js';
 import { Tabs } from '../components/ui/Tabs.js';
 import type { TabItem } from '../components/ui/Tabs.js';
 
-type ResultTab = 'moves' | 'duplicates' | 'noExif';
+type ResultTab = 'moves' | 'duplicates' | 'noExif' | 'failed';
 
 // UI-08: cap the number of rows rendered at once per result table. A photo
 // scan can return thousands of moves; rendering them all up-front blocks the
@@ -138,6 +138,17 @@ export function PhotoSyncPage(): React.JSX.Element {
           badge: plan.noExif.length,
           badgeLabel: `${plan.noExif.length} ${t('photoSync.tab.noExif')}`,
         },
+        // CORE-23: unreadable photos are listed, never silently dropped.
+        ...(plan.failed.length > 0
+          ? [
+              {
+                key: 'failed',
+                label: t('photoSync.tab.failed'),
+                badge: plan.failed.length,
+                badgeLabel: `${plan.failed.length} ${t('photoSync.tab.failed')}`,
+              },
+            ]
+          : []),
       ]
     : [];
 
@@ -285,11 +296,25 @@ export function PhotoSyncPage(): React.JSX.Element {
             <h3 className="sv-section-card__title">{t('photoSync.results')}</h3>
             <div className="sv-btn-group">
               <span className="sv-badge sv-badge--info">
-                {plan.moves.length + plan.duplicates.length + plan.noExif.length}{' '}
+                {plan.moves.length +
+                  plan.duplicates.length +
+                  plan.noExif.length +
+                  plan.failed.length}{' '}
                 {t('photoSync.totalFiles')}
               </span>
             </div>
           </div>
+
+          {plan.failed.length > 0 && (
+            <p
+              className="sv-status-message sv-status-message--warning"
+              role="status"
+              data-testid="photo-failed-notice"
+            >
+              <span aria-hidden="true">⚠ </span>
+              {t('photoSync.failedNotice', { count: plan.failed.length })}
+            </p>
+          )}
 
           {/* FS2 (audit v0.4.2): Execute controls */}
           {plan.moves.length > 0 && (
@@ -480,6 +505,43 @@ export function PhotoSyncPage(): React.JSX.Element {
                     )}
                   </div>
                 )}
+              </div>
+            )}
+            {/* Unreadable photos (CORE-23) */}
+            {activeTab === 'failed' && (
+              <div data-testid="tab-panel-failed">
+                <div className="sv-table-wrapper">
+                  <table className="sv-table" aria-label={t('photoSync.tab.failed')}>
+                    <thead>
+                      <tr>
+                        <th className="sv-table__th">{t('photoSync.file')}</th>
+                        <th className="sv-table__th">{t('photoSync.failedReason')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {plan.failed.slice(0, visibleRows).map((f, i) => (
+                        <tr key={i} className="sv-table__row">
+                          <td className="sv-table__td sv-table__td--path">{f.file}</td>
+                          <td className="sv-table__td">{f.error}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {plan.failed.length > visibleRows && (
+                    <div className="sv-btn-group" style={{ marginTop: 'var(--sv-space-2)' }}>
+                      <button
+                        type="button"
+                        className="sv-btn sv-btn--ghost sv-btn--sm"
+                        onClick={() => setVisibleRows((c) => c + ROW_WINDOW_SIZE)}
+                      >
+                        {t('photoSync.showMore', {
+                          shown: Math.min(visibleRows, plan.failed.length),
+                          total: plan.failed.length,
+                        })}
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </Tabs>

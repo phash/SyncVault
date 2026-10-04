@@ -17,6 +17,8 @@ declare module 'node-windows' {
     nodeOptions?: string[];
     env?: Array<{ name: string; value: string }>;
     stopparentfirst?: boolean;
+    /** winsw `<logpath>`; defaults to winsw's own folder. */
+    logpath?: string;
     /** winsw `<workingdirectory>`; defaults to the installing process's cwd. */
     workingdirectory?: string;
     wait?: number;

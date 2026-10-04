@@ -5,42 +5,15 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { RATE_LIMIT_TEST_CONNECTION_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
+import { isForbiddenForGenericPut, redactSettings } from '../settings-keys.js';
 
 // ---------------------------------------------------------------------------
 // Schemas
 // ---------------------------------------------------------------------------
 
-const SENSITIVE_KEYS = new Set([
-  'auth_token',
-  'smtp_pass',
-  'ai_anthropic_key',
-  'ai_openai_key',
-  'ai_mistral_key',
-  'ai_gemini_key',
-  'ai_custom_key',
-  // The AI Bot licence. It is credential-shaped — it is what `/api/ai/status`
-  // reports `licensed` from — and it was the one such value outside this set:
-  // `GET /api/settings` returned it verbatim, and the generic PUT could write
-  // it around `POST /api/ai/license`, the endpoint that validates the
-  // checksum. The same shape as the H2 finding below.
-  'ai_license_key',
-]);
-
-// Keys that must be set via their dedicated endpoint. The generic PUT /settings
-// cannot be used for these because the dedicated routes apply strict validation
-// (e.g. path normalization, keytar storage, SMTP verification) that the
-// generic handler skips.
-//
-// H2 (audit v0.4.2): derive from SENSITIVE_KEYS so that adding a new sensitive
-// key automatically closes the generic back-door. The previous hand-maintained
-// list forgot `smtp_pass` and `ai_mistral_key`, allowing a caller to
-// `PUT /api/settings { ai_mistral_key: "sk-..." }` which bypassed the keytar
-// migration and left the raw key in SQLite while `PATCH /api/ai/settings`
-// still reported the provider as unconfigured.
-const FORBIDDEN_GENERIC_SETTINGS_KEYS = new Set<string>([
-  ...SENSITIVE_KEYS,
-  'file_path_allowed_roots', // PUT /api/settings/allowed-roots (path-policy-routes)
-]);
+// Which keys are secrets, and which the generic PUT may write, is decided in
+// one place — see settings-keys.ts (H2 audit finding: a second hand-written
+// list drifts, and the key it forgets is a back door).
 
 const UpdateSettingsBodySchema = z.record(z.string(), z.string());
 
@@ -64,20 +37,7 @@ export default function settingsRoutes(app: FastifyInstance): void {
 
   // ── GET /settings ─────────────────────────────────────────────────────
   app.get('/settings', async (_request: FastifyRequest, reply: FastifyReply) => {
-    const settings = repos.settings.getAll();
-
-    // Redact sensitive values
-    const redacted: Record<string, string> = {};
-    for (const key of Object.keys(settings)) {
-      const value = settings[key];
-      if (SENSITIVE_KEYS.has(key)) {
-        redacted[key] = '***';
-      } else if (value !== undefined) {
-        redacted[key] = value;
-      }
-    }
-
-    return reply.send({ data: redacted });
+    return reply.send({ data: redactSettings(repos.settings.getAll()) });
   });
 
   // ── PUT /settings ─────────────────────────────────────────────────────
@@ -95,7 +55,7 @@ export default function settingsRoutes(app: FastifyInstance): void {
       // Prevent overwriting keys that must go through dedicated endpoints.
       const entries = parsed.data;
       for (const key of Object.keys(entries)) {
-        if (FORBIDDEN_GENERIC_SETTINGS_KEYS.has(key)) {
+        if (isForbiddenForGenericPut(key)) {
           return reply.status(400).send({
             error: `Key "${key}" cannot be set via the generic endpoint; use its dedicated route.`,
           });
@@ -106,20 +66,7 @@ export default function settingsRoutes(app: FastifyInstance): void {
         repos.settings.set(key, value);
       }
 
-      const settings = repos.settings.getAll();
-
-      // Redact sensitive values in response
-      const redacted: Record<string, string> = {};
-      for (const key of Object.keys(settings)) {
-        const value = settings[key];
-        if (SENSITIVE_KEYS.has(key)) {
-          redacted[key] = '***';
-        } else if (value !== undefined) {
-          redacted[key] = value;
-        }
-      }
-
-      return reply.send({ data: redacted });
+      return reply.send({ data: redactSettings(repos.settings.getAll()) });
     },
   );
 
@@ -156,8 +103,13 @@ export default function settingsRoutes(app: FastifyInstance): void {
 
         return reply.send({ data: { success: true } });
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-        return reply.status(422).send({ data: { success: false, error: message } });
+        // SVC-24: the adapter's message names host:port and can echo the
+        // server's banner. Log it, return a fixed message and the errno code.
+        app.log.warn({ err }, 'FTP connection test failed');
+        const code = (err as NodeJS.ErrnoException).code ?? 'CONNECTION_FAILED';
+        return reply
+          .status(422)
+          .send({ data: { success: false, error: 'Connection failed', code } });
       }
     },
   );

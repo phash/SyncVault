@@ -2,9 +2,9 @@
 // SyncVault — SyncConfigManager tests
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { SyncConfigManager, SyncConfigError } from './sync-config.js';
-import { JobType, ConflictStrategy } from '../models/types.js';
+import { JobType, ConflictStrategy, TriggerType } from '../models/types.js';
 import type { Job } from '../models/types.js';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
@@ -25,13 +25,10 @@ function makeJob(overrides: Partial<Job> = {}): Job {
       type: 'local' as const,
       path: 'D:/backups/projects',
     },
-    triggers: [{ type: 'manual' as const }],
+    triggers: [{ type: TriggerType.Manual }],
     filters: { exclude: ['node_modules'] },
     options: {
       conflictStrategy: ConflictStrategy.NewerWins,
-      retryCount: 3,
-      retryDelayMs: 1000,
-      versionBackup: true,
       deleteOrphans: false,
     },
     enabled: true,

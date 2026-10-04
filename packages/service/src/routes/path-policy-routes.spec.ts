@@ -4,9 +4,12 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import path from 'node:path';
+import fs from 'node:fs';
+import os from 'node:os';
 import type { FastifyInstance } from 'fastify';
 import { JobType, TriggerType, ConflictStrategy } from '@syncvault/core';
 import { createTestServer } from '../test-helpers.js';
+import { probeAccess } from './path-policy-routes.js';
 
 // Use platform-appropriate absolute paths. On Windows `path.isAbsolute`
 // only accepts drive-letter prefixes; on Linux / macOS it only accepts
@@ -334,7 +337,7 @@ describe('Path Policy Routes', () => {
         destination: { type: 'local', path: path.join(ROOT, 'daily') },
         triggers: [{ type: TriggerType.Manual }],
         filters: {},
-        options: { conflictStrategy: ConflictStrategy.SourceWins },
+        options: { conflictStrategy: ConflictStrategy.SourceWins, deleteOrphans: false },
         enabled: true,
       });
 
@@ -394,7 +397,7 @@ describe('Path Policy Routes', () => {
         },
         triggers: [{ type: TriggerType.Manual }],
         filters: {},
-        options: { conflictStrategy: ConflictStrategy.SourceWins },
+        options: { conflictStrategy: ConflictStrategy.SourceWins, deleteOrphans: false },
         enabled: true,
       });
 
@@ -402,5 +405,61 @@ describe('Path Policy Routes', () => {
 
       expect(usageFor(res.json())).toEqual([]);
     });
+  });
+});
+
+// SEC-6: the policy can say `allowed` while the OS refuses THIS process — in
+// service mode the virtual account reaches only folders it was granted.
+describe('probeAccess (what the service itself can reach)', () => {
+  const itPosix = process.platform !== 'win32' && process.getuid?.() !== 0 ? it : it.skip;
+
+  it('reports a readable, writable folder as ok', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-access-'));
+    try {
+      expect(await probeAccess(dir)).toBe('ok');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a missing folder as missing — a destination may come later', async () => {
+    expect(await probeAccess(path.join(os.tmpdir(), 'sv-does-not-exist-9f3'))).toBe('missing');
+  });
+
+  itPosix('reports a folder this process may not touch as no-access', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-access-'));
+    fs.chmodSync(dir, 0o000);
+    try {
+      expect(await probeAccess(dir)).toBe('no-access');
+    } finally {
+      fs.chmodSync(dir, 0o700);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('probeAccess asks the filesystem, not the attribute bits', () => {
+  it('leaves no probe file behind', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-probe-'));
+    try {
+      expect(await probeAccess(dir)).toBe('ok');
+      expect(fs.readdirSync(dir)).toEqual([]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  const itPosixUser = process.platform !== 'win32' && process.getuid?.() !== 0 ? it : it.skip;
+  // A folder that can be listed but not written — what a read-only grant or
+  // an admin-owned folder looks like to the service account.
+  itPosixUser('reports a readable but unwritable folder as no-access', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-probe-'));
+    fs.chmodSync(dir, 0o500);
+    try {
+      expect(await probeAccess(dir)).toBe('no-access');
+    } finally {
+      fs.chmodSync(dir, 0o700);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

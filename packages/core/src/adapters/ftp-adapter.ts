@@ -5,6 +5,7 @@
 import { Client } from 'basic-ftp';
 import { Readable, Writable } from 'node:stream';
 import { posix } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import type { FileSystemAdapter, FileEntry, FileStat } from './file-system-adapter.js';
 
 export interface FtpConfig {
@@ -60,7 +61,11 @@ export class FtpAdapter implements FileSystemAdapter {
     const chunks: Buffer[] = [];
 
     const writable = new Writable({
-      write(chunk: Buffer, _encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
+      write(
+        chunk: Buffer,
+        _encoding: BufferEncoding,
+        callback: (error?: Error | null) => void,
+      ): void {
         chunks.push(chunk);
         callback();
       },
@@ -79,8 +84,17 @@ export class FtpAdapter implements FileSystemAdapter {
       await this.client.cd('/');
     }
 
-    const readable = Readable.from(content);
-    await this.client.uploadFrom(readable, filePath);
+    // CORE-29: upload under a temp name and rename over the target, so a
+    // dropped connection leaves a stray temp file — never a truncated file
+    // under the real name that the next comparison takes for a good copy.
+    const tmpPath = `${filePath}.svtmp-${randomBytes(6).toString('hex')}`;
+    try {
+      await this.client.uploadFrom(Readable.from(content), tmpPath);
+      await this.client.rename(tmpPath, filePath);
+    } catch (err) {
+      await this.client.remove(tmpPath).catch(() => undefined);
+      throw err;
+    }
   }
 
   async delete(filePath: string): Promise<void> {
@@ -101,8 +115,13 @@ export class FtpAdapter implements FileSystemAdapter {
         mtime: match.modifiedAt ? match.modifiedAt.getTime() : 0,
         isDirectory: match.isDirectory,
       };
-    } catch {
-      return null;
+    } catch (err) {
+      // CORE-29: only "550 no such directory" means absent. A dropped
+      // connection, a timeout or a TLS failure used to come back as `null`
+      // too — "the file does not exist" — which is the one answer a sync
+      // must never infer from an error.
+      if (isFtpNotFound(err)) return null;
+      throw err;
     }
   }
 
@@ -116,4 +135,9 @@ export class FtpAdapter implements FileSystemAdapter {
     const result = await this.stat(filePath);
     return result !== null;
   }
+}
+
+/** FTP reply 550: "Requested action not taken. File unavailable". */
+function isFtpNotFound(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && 'code' in err && err.code === 550;
 }

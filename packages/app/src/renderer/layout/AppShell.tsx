@@ -3,6 +3,10 @@ import { useTranslation } from 'react-i18next';
 import { Titlebar } from './Titlebar.js';
 import { Sidebar } from './Sidebar.js';
 import type { Page } from '../context/NavigationContext.js';
+import { useUpdateNotifications } from '../hooks/useUpdateNotifications.js';
+import { Toast } from '../components/ui/Toast.js';
+import { ServicePairingNotice } from '../components/ServicePairingNotice.js';
+import { ServiceHardeningPanel } from '../components/ServiceHardeningPanel.js';
 
 export interface AppShellProps {
   children: React.ReactNode;
@@ -17,6 +21,7 @@ export function AppShell({
 }: AppShellProps): React.JSX.Element {
   const { t } = useTranslation();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const updates = useUpdateNotifications();
 
   return (
     <div className="sv-app-shell" data-testid="app-shell">
@@ -33,6 +38,7 @@ export function AppShell({
           onToggle={() => setSidebarCollapsed(!sidebarCollapsed)}
           activePage={activePage}
           onNavigate={onNavigate}
+          updateAvailableVersion={updates.availableVersion}
         />
         <main
           id="sv-main-content"
@@ -40,6 +46,20 @@ export function AppShell({
           role="main"
           aria-label={t('common.pageContent')}
         >
+          <ServicePairingNotice />
+          <ServiceHardeningPanel />
+          {updates.backupFailed !== null && (
+            <div className="sv-app-content__notice" data-testid="update-backup-failed">
+              <Toast
+                type="warning"
+                message={t('update.backupFailedNotice', {
+                  message: updates.backupFailed.message ?? t('update.unknownError'),
+                })}
+                onClose={updates.dismissBackupFailed}
+                closeLabel={t('common.close')}
+              />
+            </div>
+          )}
           {children}
         </main>
       </div>

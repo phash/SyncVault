@@ -33,6 +33,15 @@ describe('RunSummary', () => {
     expect(screen.getByText('liveLog.failed')).toBeInTheDocument();
   });
 
+  // CORE-19: a successful run with a partial step skipped files — it is a
+  // WARNING, never a clean green "success".
+  it('renders a partial success as a warning, with icon and text', () => {
+    const { container } = render(<RunSummary summary={{ ...baseSummary, partial: true }} />);
+    expect(screen.getByText(/liveLog\.partial/)).toBeInTheDocument();
+    expect(screen.queryByText('liveLog.success')).toBeNull();
+    expect(container.querySelector('.sv-run-summary--warning')).not.toBeNull();
+  });
+
   it('formats bytes correctly', () => {
     render(<RunSummary summary={baseSummary} />);
     expect(screen.getByText('50.0 MB')).toBeInTheDocument();

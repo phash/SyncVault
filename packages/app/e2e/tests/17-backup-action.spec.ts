@@ -269,13 +269,14 @@ test.describe('Sicherung — real backup runs against a real destination', () =>
 
   // ─────────────────────────────────────────────────────────────────────────
   test('a failed run leaves the destination exactly as it was', async () => {
-    // `chmod` on a directory does not restrict writes on Windows, and it does
-    // not restrict root anywhere. Neither case can inject the failure this
-    // test is about, so it is skipped rather than faked. Documented as the
-    // one platform gap in the Task 12 report.
-    test.skip(process.platform === 'win32', 'chmod does not block directory writes on Windows');
-    test.skip(process.getuid?.() === 0, 'root ignores the directory permission bits');
-
+    // The failure is injected portably — no `chmod`, which Windows ignores
+    // for directories and root ignores everywhere: before the second run the
+    // source folder is REMOVED (an unplugged drive). The source step fails,
+    // and the backup step refuses to write an artifact with a failed step in
+    // its upstream cone (R38, BACKUP_INCOMPLETE_SOURCES) — on every platform
+    // and for every user. (An EMPTY source would not do: that is deliberately
+    // a green run with a warning, see the BackupEmptyError branch in
+    // workflow-executor.ts.)
     writeFileRel(srcA, 'f.txt', 'x');
 
     const id = await createBackupWorkflowViaApi(page, {
@@ -293,14 +294,12 @@ test.describe('Sicherung — real backup runs against a real destination', () =>
     expect(before).toHaveLength(1);
     await new Promise((r) => setTimeout(r, 1100));
 
-    // Make the destination unwritable so the backup step fails. The retention
-    // step hangs off an on-success edge and must therefore not run at all.
-    fs.chmodSync(dirs.destDir, 0o500);
-    // `.finally` rather than try/finally so the permissions come back even if
-    // the run never reports at all — otherwise the teardown cannot clean up.
-    const failed = await runBackupWorkflowInUi(page, id).finally(() => {
-      fs.chmodSync(dirs.destDir, 0o700);
-    });
+    // Remove the source so the run fails. The retention step hangs off an
+    // on-success edge and must therefore not run at all — with keepCount 1 a
+    // retention pass would otherwise be entitled to prune.
+    fs.rmSync(srcA, { recursive: true, force: true });
+    expect(fs.existsSync(srcA)).toBe(false);
+    const failed = await runBackupWorkflowInUi(page, id);
 
     // The run really ran, and really failed — not "nothing happened".
     expect(failed.success, 'the blocked run reported failure').toBe(false);

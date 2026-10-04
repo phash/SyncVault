@@ -44,6 +44,65 @@ describe('Backup Routes', () => {
     expect(listBody.data).toHaveLength(1);
   });
 
+  // SEC-14 (review 2026-10-03): the snapshot is a full copy of the live DB —
+  // bearer token, SMTP password, licence — written to a folder of the user's
+  // choosing (and in service mode created by SYSTEM in a user location). A
+  // config backup carries configuration, not credentials: every sensitive row
+  // is removed from the COPY, the file is vacuumed so the old pages are gone
+  // too, and the manifest checksum describes the file actually written.
+  it('POST /api/backup strips every secret from the copy, not from the live DB', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { createHash } = await import('node:crypto');
+    const { default: Database } = await import('better-sqlite3');
+    const s = app.repos.settings;
+    s.set('auth_token', 'TOKEN-SECRET-0001');
+    s.set('smtp_pass', 'SMTP-SECRET-0002');
+    s.set('ai_license_key', 'LICENCE-SECRET-0003');
+    s.set('smtp_host', 'smtp.example.com');
+    const dest = mkdtempSync(join(tmpdir(), 'svault-backup-dest-'));
+    try {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/backup',
+        payload: { reason: 'manual', destDir: dest },
+      });
+      expect(res.statusCode).toBe(200);
+      const body = res.json<{ data: { backupDir: string; manifest: { sha256: string } } }>();
+      expect(body.data.backupDir.startsWith(dest)).toBe(true);
+
+      const dbFile = join(body.data.backupDir, 'syncvault.db');
+      const bytes = readFileSync(dbFile);
+      for (const secret of ['TOKEN-SECRET-0001', 'SMTP-SECRET-0002', 'LICENCE-SECRET-0003']) {
+        expect(bytes.includes(Buffer.from(secret))).toBe(false);
+      }
+      const copy = new Database(dbFile, { readonly: true });
+      try {
+        const keys = (copy.prepare('SELECT key FROM settings').all() as { key: string }[]).map(
+          (r) => r.key,
+        );
+        expect(keys).not.toContain('auth_token');
+        expect(keys).not.toContain('smtp_pass');
+        expect(keys).toContain('smtp_host');
+      } finally {
+        copy.close();
+      }
+      expect(createHash('sha256').update(bytes).digest('hex')).toBe(body.data.manifest.sha256);
+      const manifest = JSON.parse(
+        readFileSync(join(body.data.backupDir, 'manifest.json'), 'utf-8'),
+      ) as { sha256: string };
+      expect(manifest.sha256).toBe(body.data.manifest.sha256);
+
+      // The live service keeps its credentials.
+      expect(s.get('auth_token')).toBe('TOKEN-SECRET-0001');
+      expect(s.get('smtp_pass')).toBe('SMTP-SECRET-0002');
+      // No staging leftovers next to the live DB.
+      const { readdirSync } = await import('node:fs');
+      expect(readdirSync(tempDir).filter((n) => n.startsWith('.backup-staging'))).toEqual([]);
+    } finally {
+      rmSync(dest, { recursive: true, force: true });
+    }
+  });
+
   it('POST /api/backup rejects a destDir outside the allowed roots', async () => {
     // Platform-aware denied path. The test allowlist permits '/' on POSIX, so a
     // Windows literal like `C:\…` resolves cwd-relative under '/' and would pass;

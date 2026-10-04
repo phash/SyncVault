@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
-import { stat, readdir } from 'node:fs/promises';
-import { createReadStream } from 'node:fs';
+import { stat, lstat, readdir } from 'node:fs/promises';
+import { createReadStream, type Dirent, type Stats } from 'node:fs';
 import { join, relative } from 'node:path';
 import { minimatch } from 'minimatch';
 import type { FileInfo, FileTree } from '../models/types.js';
 import { createConsoleLogger, type StructuredLogger } from '../logging/structured-logger.js';
+import { isExecutorTempName } from './temp-files.js';
 
 export type { FileInfo, FileTree };
 
@@ -53,11 +54,93 @@ export interface ScanOptions {
 export interface ScanError {
   /** Filesystem path of the entry that could not be processed. */
   path: string;
-  /** Which scanner phase hit the error. */
-  kind: 'readdir' | 'stat' | 'hash';
+  /**
+   * CORE-1: the same entry relative to the scan root, forward slashes (`''`
+   * for the root itself). This is the key the diff matches against.
+   */
+  relativePath: string;
+  /**
+   * Which scanner phase hit the error. `unsupported` (ENG-3): an entry that is
+   * neither a regular file, a folder nor a link — a FIFO, socket or device —
+   * which the engine cannot copy. Reported, never dropped silently.
+   */
+  kind: 'readdir' | 'stat' | 'hash' | 'unsupported';
   /** Error message from the underlying `fs` call. */
   message: string;
 }
+
+/**
+ * CORE-1: a {@link FileTree} that remembers what the scan could NOT see.
+ *
+ * Before CORE-1 a readdir failure on a source subfolder was logged and the
+ * folder then looked empty; the service never passed `onError`, so a mirror
+ * sync planned a delete for every destination file under that folder and the
+ * run finished green. The errors now live on the tree itself, so they reach
+ * {@link DiffCalculator} without the caller wiring anything — the safety does
+ * not depend on someone remembering a callback.
+ *
+ * - `unscannedPaths` — relative paths (forward slashes, `''` = the root) of
+ *   every directory that could not be listed and every file that could not
+ *   be stat-ed. Nothing at or below them may be treated as absent.
+ * - `scanErrors` — the full error records, for the run log / Warning status.
+ */
+export class ScannedFileTree extends Map<string, FileInfo> {
+  readonly scanErrors: ScanError[] = [];
+  readonly unscannedPaths: string[] = [];
+  /**
+   * ENG-2: relative paths of files that EXIST but were left out by the size
+   * filter (`minSize` / `maxSize`). The size filter is the only one that can
+   * decide differently for the two copies of one path — patterns and the
+   * hidden rule look at the name, which both sides share. A file that grew
+   * past `maxSize` on one side must not look ABSENT there: that made a mirror
+   * delete the backup and a two-way sync copy the stale copy back over it.
+   */
+  readonly filteredPaths: string[] = [];
+  /**
+   * ENG-3: relative paths of symbolic links / junctions the scan did not
+   * follow (deliberate policy: a link can lead out of the tree or into a
+   * loop). Also recorded as unscanned, so nothing at or below them on the
+   * other side is treated as gone.
+   */
+  readonly skippedLinks: string[] = [];
+}
+
+/** What a scan could not see. Empty for a plain `Map` (e.g. a test fixture). */
+export interface ScanIssues {
+  scanErrors: ScanError[];
+  unscannedPaths: string[];
+}
+
+/** Read the scan issues a tree carries; a plain `FileTree` carries none. */
+export function getScanIssues(tree: FileTree): ScanIssues {
+  if (tree instanceof ScannedFileTree) {
+    return { scanErrors: [...tree.scanErrors], unscannedPaths: [...tree.unscannedPaths] };
+  }
+  return { scanErrors: [], unscannedPaths: [] };
+}
+
+/** ENG-2: paths a scan left out by size only. Empty for a plain `Map`. */
+export function getFilteredPaths(tree: FileTree): string[] {
+  return tree instanceof ScannedFileTree ? [...tree.filteredPaths] : [];
+}
+
+/**
+ * Filesystem seam for the scanner. Production uses `node:fs/promises`; tests
+ * inject a failing `readdir` / `stat` so the unreadable-folder path is covered
+ * on hosts where `chmod 000` denies nothing (Windows, root).
+ */
+export interface ScannerFsOps {
+  readdir(dir: string): Promise<Dirent[]>;
+  stat(path: string): Promise<Stats>;
+  /** ENG-3: asks what an entry that is neither file nor folder really is. */
+  lstat(path: string): Promise<Stats>;
+}
+
+const defaultScannerFs: ScannerFsOps = {
+  readdir: (dir) => readdir(dir, { withFileTypes: true }),
+  stat: (p) => stat(p),
+  lstat: (p) => lstat(p),
+};
 
 /**
  * Recursively scans a directory tree and produces a map of relative file paths
@@ -66,30 +149,41 @@ export interface ScanError {
  */
 export class FileScanner {
   private readonly logger: StructuredLogger;
+  private readonly fs: ScannerFsOps;
 
-  constructor(logger?: StructuredLogger) {
+  constructor(logger?: StructuredLogger, fsOps: Partial<ScannerFsOps> = {}) {
     this.logger = logger ?? createConsoleLogger('file-scanner');
+    this.fs = { ...defaultScannerFs, ...fsOps };
   }
 
   /**
    * Scan `rootPath` and return a `FileTree` (Map of relativePath -> FileInfo).
    *
    * Paths stored in the map always use forward slashes regardless of OS.
+   * The returned tree also carries the CORE-1 scan issues — read them with
+   * {@link getScanIssues}.
    */
-  async scan(rootPath: string, options: ScanOptions = {}): Promise<FileTree> {
+  async scan(rootPath: string, options: ScanOptions = {}): Promise<ScannedFileTree> {
     // Verify the root exists and is a directory.
     let rootStat;
     try {
-      rootStat = await stat(rootPath);
-    } catch {
-      throw new Error(`Root path does not exist: ${rootPath}`);
+      rootStat = await this.fs.stat(rootPath);
+    } catch (err) {
+      // Say WHICH: a missing folder and a folder the (service) account may
+      // not read need different fixes — with the virtual service account the
+      // second one means "grant access", not "check the path".
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'EACCES' || code === 'EPERM') {
+        throw new Error(`Access denied to root path: ${rootPath}`, { cause: err });
+      }
+      throw new Error(`Root path does not exist: ${rootPath}`, { cause: err });
     }
 
     if (!rootStat.isDirectory()) {
       throw new Error(`Root path is not a directory: ${rootPath}`);
     }
 
-    const result: FileTree = new Map();
+    const result = new ScannedFileTree();
     const limiter = new Semaphore(Math.max(1, options.concurrency ?? DEFAULT_SCAN_CONCURRENCY));
     await this.walkDirectory(rootPath, rootPath, options, result, limiter);
     return result;
@@ -103,7 +197,7 @@ export class FileScanner {
     dir: string,
     rootPath: string,
     options: ScanOptions,
-    result: FileTree,
+    result: ScannedFileTree,
     limiter: Semaphore,
   ): Promise<void> {
     let entries;
@@ -112,7 +206,7 @@ export class FileScanner {
       // permit is released as soon as the readdir resolves (before we
       // recurse into children), so a permit is never held across the
       // recursive await — that would dead-lock the semaphore.
-      entries = await limiter.run(() => readdir(dir, { withFileTypes: true }));
+      entries = await limiter.run(() => this.fs.readdir(dir));
     } catch (err) {
       // STABILITY-C1: permission denied or other read error. Must NOT be
       // silently swallowed. Route through the structured logger and surface
@@ -124,7 +218,7 @@ export class FileScanner {
         kind: 'readdir',
         error: message,
       });
-      options.onError?.({ path: dir, kind: 'readdir', message });
+      this.recordError(result, rootPath, { path: dir, kind: 'readdir', message }, options);
       return;
     }
 
@@ -138,17 +232,78 @@ export class FileScanner {
         continue;
       }
 
+      // CORE-22: the executor's own staging files are not user data.
+      if (isExecutorTempName(name)) {
+        continue;
+      }
+
       const fullPath = join(dir, name);
 
       if (entry.isDirectory()) {
         tasks.push(this.walkDirectory(fullPath, rootPath, options, result, limiter));
       } else if (entry.isFile()) {
         tasks.push(this.processFile(fullPath, rootPath, options, result, limiter));
+      } else {
+        tasks.push(this.processOtherEntry(fullPath, rootPath, options, result, limiter));
       }
-      // Symlinks and other entry types are intentionally ignored.
     }
 
     await Promise.all(tasks);
+  }
+
+  /**
+   * ENG-3: an entry readdir reported as neither file nor folder. These used
+   * to be dropped without a word — but on Windows libuv types EVERY reparse
+   * point as a link in readdir, including OneDrive placeholders and dedup
+   * files, which are ordinary files to everything else (lstat says so). So:
+   *
+   * - lstat says file   → scanned like any other file;
+   * - lstat says folder → walked (a non-link reparse folder, e.g. OneDrive);
+   * - a real link / junction → NOT followed (it may lead out of the tree or
+   *   into a loop — the long-standing policy), but recorded: as unscanned, so
+   *   the other side's copy below it is never deleted or overwritten, and in
+   *   `skippedLinks`, so the run log can name it;
+   * - anything else (FIFO, socket, device) → a scan error, so the run ends as
+   *   a Warning instead of a quiet Success.
+   */
+  private async processOtherEntry(
+    fullPath: string,
+    rootPath: string,
+    options: ScanOptions,
+    result: ScannedFileTree,
+    limiter: Semaphore,
+  ): Promise<void> {
+    let st: Stats;
+    try {
+      st = await limiter.run(() => this.fs.lstat(fullPath));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn('Skipping entry — cannot lstat', {
+        path: fullPath,
+        kind: 'stat',
+        error: message,
+      });
+      this.recordError(result, rootPath, { path: fullPath, kind: 'stat', message }, options);
+      return;
+    }
+    if (st.isFile()) {
+      await this.processFile(fullPath, rootPath, options, result, limiter);
+      return;
+    }
+    if (st.isDirectory()) {
+      await this.walkDirectory(fullPath, rootPath, options, result, limiter);
+      return;
+    }
+    if (st.isSymbolicLink()) {
+      const relativePath = relative(rootPath, fullPath).split('\\').join('/');
+      result.skippedLinks.push(relativePath);
+      result.unscannedPaths.push(relativePath);
+      this.logger.info('Not following link', { path: fullPath });
+      return;
+    }
+    const message = 'not a regular file, folder or link (FIFO, socket or device) — not copied';
+    this.logger.warn('Skipping entry — unsupported type', { path: fullPath, kind: 'unsupported' });
+    this.recordError(result, rootPath, { path: fullPath, kind: 'unsupported', message }, options);
   }
 
   /**
@@ -159,12 +314,12 @@ export class FileScanner {
     filePath: string,
     rootPath: string,
     options: ScanOptions,
-    result: FileTree,
+    result: ScannedFileTree,
     limiter: Semaphore,
   ): Promise<void> {
     let fileStat;
     try {
-      fileStat = await limiter.run(() => stat(filePath));
+      fileStat = await limiter.run(() => this.fs.stat(filePath));
     } catch (err) {
       // STABILITY-C1: file exists in readdir() but we can't stat it —
       // likely permission-denied or the file was removed between the
@@ -175,14 +330,19 @@ export class FileScanner {
         kind: 'stat',
         error: message,
       });
-      options.onError?.({ path: filePath, kind: 'stat', message });
+      this.recordError(result, rootPath, { path: filePath, kind: 'stat', message }, options);
       return;
     }
 
     // Build a forward-slash normalised relative path.
     const relPath = relative(rootPath, filePath).split('\\').join('/');
 
-    if (!this.matchesFilters(relPath, fileStat.size, options)) {
+    if (!this.matchesPatterns(relPath, options)) {
+      return;
+    }
+    if (!this.matchesSize(fileStat.size, options)) {
+      // ENG-2: remembered, so the diff leaves this path alone on BOTH sides.
+      result.filteredPaths.push(relPath);
       return;
     }
 
@@ -205,7 +365,11 @@ export class FileScanner {
           kind: 'hash',
           error: message,
         });
-        options.onError?.({ path: filePath, kind: 'hash', message });
+        // A hash failure does not hide the file (it is in the tree), so it
+        // is an error to report but NOT an unscanned path.
+        const error: ScanError = { path: filePath, relativePath: relPath, kind: 'hash', message };
+        result.scanErrors.push(error);
+        options.onError?.(error);
       }
     }
 
@@ -213,12 +377,29 @@ export class FileScanner {
   }
 
   /**
-   * Return `true` when a file passes all configured filters.
+   * CORE-1: record a readdir / stat failure on the tree (so the diff can see
+   * it) and forward it to the optional callback.
+   */
+  private recordError(
+    result: ScannedFileTree,
+    rootPath: string,
+    raw: { path: string; kind: 'readdir' | 'stat' | 'unsupported'; message: string },
+    options: ScanOptions,
+  ): void {
+    const relativePath = relative(rootPath, raw.path).split('\\').join('/');
+    const error: ScanError = { ...raw, relativePath };
+    result.scanErrors.push(error);
+    result.unscannedPaths.push(relativePath);
+    options.onError?.(error);
+  }
+
+  /**
+   * Return `true` when a file passes the include / exclude patterns.
    *
    * - Include patterns: if any are specified, the file must match **at least
    *   one**.
    * - Exclude patterns: if **any** match, the file is excluded.
-   * - Size: must be within [minSize, maxSize] when specified.
+   * - Size is checked separately ({@link matchesSize}), see ENG-2.
    *
    * KNOWN DIVERGENCE from the workflow `filter` step (W2-7), stated rather
    * than quietly carried: that step also matches a pattern against each
@@ -238,7 +419,7 @@ export class FileScanner {
    * each run and never prunes by file — which is why it was safe to fix
    * there first.
    */
-  private matchesFilters(relativePath: string, size: number, options: ScanOptions): boolean {
+  private matchesPatterns(relativePath: string, options: ScanOptions): boolean {
     // Include patterns — file must match at least one.
     if (options.includePatterns && options.includePatterns.length > 0) {
       const matched = options.includePatterns.some((pattern) =>
@@ -255,10 +436,13 @@ export class FileScanner {
       if (excluded) return false;
     }
 
-    // Size filters.
+    return true;
+  }
+
+  /** Size window [minSize, maxSize]; split from the patterns for ENG-2. */
+  private matchesSize(size: number, options: ScanOptions): boolean {
     if (options.minSize !== undefined && size < options.minSize) return false;
     if (options.maxSize !== undefined && size > options.maxSize) return false;
-
     return true;
   }
 

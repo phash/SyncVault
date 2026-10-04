@@ -1,11 +1,32 @@
 import { ipcMain, app, dialog, shell, BrowserWindow } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
+import { isTrustedSender } from './renderer-trust.js';
+import type { RendererTrust } from './renderer-trust.js';
+import { JobsRunningError } from './shutdown-drain.js';
+import { mt } from './main-i18n.js';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readFileSync, existsSync } from 'node:fs';
 import type { ServiceManager } from './service-manager.js';
-import { getEmbeddedAuthToken } from './auth-state.js';
+import {
+  getServiceLinkState,
+  getUnreachableJobFolders,
+  setServiceLinkState,
+  setUnreachableJobFolders,
+} from './auth-state.js';
+import { pairWithService, PairingFailedError } from './service-pairing.js';
+import { setPairedClient } from './service-identity.js';
+import {
+  createPairingDeps,
+  currentHardeningStatus,
+  currentServiceToken,
+  runElevatedCli,
+  findUnreachableAfterConnect,
+  grantServiceAccess,
+  UnsafeElevatedArgumentError,
+} from './service-pairing-deps.js';
 import { waitForService } from './service-state.js';
+import { SERVICE_BASE_URL } from '../shared/service-endpoint.js';
 import {
   getUpdateStatus,
   triggerUpdateCheck,
@@ -19,7 +40,7 @@ import {
 // scrutiny. Removed by default: a compromised renderer that calls
 // `ipcRenderer.invoke('shell:openExternal', 'http://attacker/x.exe')`
 // could ask the default browser to open arbitrary content. The renderer
-// fetches its own API over `http://localhost:7432` but that never goes
+// fetches its own API over `http://127.0.0.1:7432` but that never goes
 // through this IPC channel (it uses plain `fetch`). Real-world outbound
 // links from the UI are https (GitHub docs, update server, ollama.com,
 // etc.) + mailto — those stay.
@@ -40,6 +61,12 @@ const CHANNELS = [
   'window:isMaximized',
   'service:status',
   'service:authToken',
+  'service:link',
+  'service:pair',
+  'service:grant',
+  'service:unreachableFolders',
+  'service:hardening',
+  'service:harden',
   'service:waitReady',
   'service:restart',
   'app:version',
@@ -56,19 +83,54 @@ const CHANNELS = [
   'backup:restore',
 ] as const;
 
+type Channel = (typeof CHANNELS)[number];
+
+export interface IpcHooks {
+  restoreConfig: (source: string) => Promise<void>;
+  /** SEC-16: which document may invoke the bridge (see renderer-trust.ts). */
+  trust: RendererTrust;
+  /**
+   * APP-30: asked before `update:install` quits the app. Resolves false when
+   * the user declined (e.g. syncs are running and they chose Cancel).
+   */
+  confirmInstall?: () => Promise<boolean>;
+}
+
 export function registerIpcHandlers(
   mainWindow: BrowserWindow,
   serviceManager: ServiceManager,
-  hooks: { restoreConfig: (source: string) => Promise<void> },
+  hooks: IpcHooks,
 ): void {
   // Remove any stale handlers first so re-registration never throws.
   for (const ch of CHANNELS) ipcMain.removeHandler(ch);
 
-  ipcMain.handle('window:minimize', () => {
+  // SEC-16: every channel is registered through this wrapper, which refuses
+  // an invocation whose frame is not the app's own renderer document (a
+  // navigated-away top frame, an injected iframe). Throwing makes the
+  // renderer's `invoke()` reject.
+  const ipcMainHandle = <A extends unknown[], R>(
+    channel: Channel,
+    listener: (event: IpcMainInvokeEvent, ...args: A) => R,
+  ): void => {
+    ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
+      if (!isTrustedSender(event, hooks.trust)) {
+        console.warn(
+          `Blocked IPC "${channel}" from untrusted frame: ${event.senderFrame?.url ?? '<none>'}`,
+        );
+        throw new Error(`Untrusted IPC sender for "${channel}"`);
+      }
+      // Electron never runtime-types invoke() arguments; each listener
+      // declares (and where it matters validates) the shape it expects —
+      // unchanged from the direct `ipcMain.handle` registrations before.
+      return listener(event, ...(args as A));
+    });
+  };
+
+  ipcMainHandle('window:minimize', () => {
     mainWindow.minimize();
   });
 
-  ipcMain.handle('window:maximize', () => {
+  ipcMainHandle('window:maximize', () => {
     if (mainWindow.isMaximized()) {
       mainWindow.unmaximize();
     } else {
@@ -76,22 +138,23 @@ export function registerIpcHandlers(
     }
   });
 
-  ipcMain.handle('window:close', () => {
+  ipcMainHandle('window:close', () => {
     mainWindow.close();
   });
 
-  ipcMain.handle('window:isMaximized', () => {
+  ipcMainHandle('window:isMaximized', () => {
     return mainWindow.isMaximized();
   });
 
-  ipcMain.handle('service:status', () => {
+  ipcMainHandle('service:status', () => {
     return serviceManager.checkStatus();
   });
 
-  ipcMain.handle('service:authToken', () => {
-    // Production: embedded server
-    const embedded = getEmbeddedAuthToken();
-    if (embedded) return embedded;
+  ipcMainHandle('service:authToken', async () => {
+    // Production: embedded server, or a paired Windows Service — the latter
+    // only while its identity is verified (SEC-10).
+    const current = await currentServiceToken(SERVICE_BASE_URL);
+    if (current) return current;
 
     // Development: read sidecar file written by the external dev service
     if (process.env['NODE_ENV'] === 'development') {
@@ -105,7 +168,95 @@ export function registerIpcHandlers(
     return null;
   });
 
-  ipcMain.handle('service:waitReady', async () => {
+  // SVC-6: how this app is connected to port 7432, so the renderer can offer
+  // the one-time, administrator-approved pairing with the Windows Service.
+  // F4: answered only after the startup adoption finished — before that the
+  // state is the default 'embedded', and the renderer asks on mount, while
+  // main is still adopting. Later changes arrive as `service:link-changed`.
+  ipcMainHandle('service:link', async () => {
+    await waitForService();
+    return getServiceLinkState();
+  });
+
+  ipcMainHandle('service:pair', async () => {
+    try {
+      const link = await pairWithService(SERVICE_BASE_URL, await createPairingDeps());
+      // The client first: a renderer reacting to `service:link-changed`
+      // ('paired') must already get the token.
+      if (link.state === 'paired') {
+        setPairedClient({ clientId: link.clientId, token: link.token });
+        void findUnreachableAfterConnect(SERVICE_BASE_URL, link.token)
+          .then(setUnreachableJobFolders)
+          .catch(() => undefined);
+      }
+      setServiceLinkState(link.state);
+      return { state: link.state };
+    } catch (err) {
+      return {
+        state: getServiceLinkState(),
+        error: err instanceof PairingFailedError ? 'cancelled' : 'failed',
+      };
+    }
+  });
+
+  // SEC-6: let the service account reach a folder the user picked (UAC).
+  ipcMainHandle('service:grant', async (_event, folders: unknown) => {
+    if (
+      !Array.isArray(folders) ||
+      folders.length === 0 ||
+      folders.length > 32 ||
+      !folders.every((f) => typeof f === 'string' && /^[A-Za-z]:[\\/]/.test(f))
+    ) {
+      return { ok: false, error: 'invalid' };
+    }
+    try {
+      const code = await grantServiceAccess(folders as string[]);
+      if (code === 0) {
+        const granted = new Set((folders as string[]).map((f) => f.toLowerCase()));
+        setUnreachableJobFolders(
+          getUnreachableJobFolders().filter((f) => !granted.has(f.toLowerCase())),
+        );
+        return { ok: true };
+      }
+      return { ok: false, error: 'cancelled' };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof UnsafeElevatedArgumentError ? 'unsupported-name' : 'failed',
+      };
+    }
+  });
+
+  ipcMainHandle('service:unreachableFolders', async () => {
+    await waitForService();
+    return getUnreachableJobFolders();
+  });
+
+  // "Dienst härten" (owner decision 2026-10-03): status, then the elevated
+  // switch — which itself refuses (exit 3) while a folder is not ready.
+  //
+  // F10: only for a PAIRED app. The folder list needs the jobs, i.e. a client
+  // token; unpaired, the offer came from the public /health alone and showed
+  // an empty list. (The embedded server has no service account to harden.)
+  ipcMainHandle('service:hardening', async () => {
+    await waitForService();
+    if (getServiceLinkState() !== 'paired') return { offer: false, folders: [] };
+    return currentHardeningStatus(SERVICE_BASE_URL);
+  });
+
+  ipcMainHandle('service:harden', async () => {
+    try {
+      const code = await runElevatedCli(['service', 'reconfigure']);
+      if (code === 0) return { result: 'done' };
+      if (code === 3) return { result: 'not-ready' };
+      if (code === 1223) return { result: 'cancelled' };
+      return { result: 'failed' };
+    } catch {
+      return { result: 'failed' };
+    }
+  });
+
+  ipcMainHandle('service:waitReady', async () => {
     return waitForService();
   });
 
@@ -114,40 +265,50 @@ export function registerIpcHandlers(
   // closing the window is a no-op. Relaunching the app is the honest
   // implementation: it re-triggers startEmbeddedService on the fresh
   // process, which also recovers from a failed initial start.
-  ipcMain.handle('service:restart', () => {
+  //
+  // APP-3: `app.quit()`, never `app.exit(0)`. exit() skips `before-quit`, so
+  // the drain (shutdown jobs, engine stop at a file boundary, Fastify close)
+  // never ran and a running sync was killed mid-file. relaunch() only
+  // schedules the new instance; it starts once this one has really quit.
+  ipcMainHandle('service:restart', () => {
     app.relaunch();
-    app.exit(0);
+    app.quit();
   });
 
-  ipcMain.handle('app:version', () => {
+  ipcMainHandle('app:version', () => {
     return app.getVersion();
   });
 
-  ipcMain.handle('update:getStatus', () => {
+  ipcMainHandle('update:getStatus', () => {
     return getUpdateStatus();
   });
 
-  ipcMain.handle('update:check', async () => {
+  ipcMainHandle('update:check', async () => {
     await triggerUpdateCheck();
   });
 
-  ipcMain.handle('update:download', async () => {
+  ipcMainHandle('update:download', async () => {
     await triggerUpdateDownload();
   });
 
-  ipcMain.handle('update:install', () => {
+  ipcMainHandle('update:install', async () => {
+    // APP-30: installing quits the app — ask first while syncs run.
+    if (hooks.confirmInstall && !(await hooks.confirmInstall())) {
+      return { installed: false };
+    }
     triggerInstall();
+    return { installed: true };
   });
 
-  ipcMain.handle('app:setAutostart', (_event, enabled: boolean) => {
+  ipcMainHandle('app:setAutostart', (_event, enabled: boolean) => {
     app.setLoginItemSettings({ openAtLogin: enabled });
   });
 
-  ipcMain.handle('app:getAutostart', () => {
+  ipcMainHandle('app:getAutostart', () => {
     return app.getLoginItemSettings().openAtLogin;
   });
 
-  ipcMain.handle('shell:openExternal', async (_event, url: string) => {
+  ipcMainHandle('shell:openExternal', async (_event, url: string) => {
     let parsed: URL;
     try {
       parsed = new URL(url);
@@ -172,7 +333,7 @@ export function registerIpcHandlers(
     return path.join(base, 'docs', 'manual', 'index.html');
   }
 
-  ipcMain.handle('app:getDocsPath', () => {
+  ipcMainHandle('app:getDocsPath', () => {
     // Return a file:// URL for display / export purposes.
     return pathToFileURL(resolveManualPath()).toString();
   });
@@ -182,7 +343,7 @@ export function registerIpcHandlers(
   // shell.openExternal (which allowlists only https/http/mailto schemes for
   // security — SEC-H2). This lets Task 2.5's strict allowlist stay strict
   // while keeping the Help → "Benutzerhandbuch öffnen" button functional.
-  ipcMain.handle('app:openDocs', async () => {
+  ipcMainHandle('app:openDocs', async () => {
     const manualPath = resolveManualPath();
     // FUNC-S-60: verify the manual exists before claiming success. If
     // asarUnpack drift moved the file, shell.openPath returns '' on some
@@ -200,7 +361,7 @@ export function registerIpcHandlers(
     return { success: true };
   });
 
-  ipcMain.handle('dialog:openDirectory', async (event: IpcMainInvokeEvent) => {
+  ipcMainHandle('dialog:openDirectory', async (event: IpcMainInvokeEvent) => {
     if (process.env['SYNCVAULT_SKIP_DIALOGS'] === '1') return null;
     const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
     const result = await dialog.showOpenDialog(win, {
@@ -209,14 +370,32 @@ export function registerIpcHandlers(
     return result.canceled ? null : (result.filePaths[0] ?? null);
   });
 
-  ipcMain.handle('backup:restore', async (_event, source: unknown) => {
+  ipcMainHandle('backup:restore', async (_event, source: unknown) => {
     if (typeof source !== 'string' || source.length === 0) {
       return { success: false, error: 'Invalid backup source' };
+    }
+    // F3: restore swaps the APP's own database. Linked to the Windows Service
+    // that database is not the one in use: the restore changed nothing the
+    // service runs and still reported success. Refuse, and say why — after
+    // the startup adoption, so the state is not the 'embedded' default.
+    await waitForService();
+    if (getServiceLinkState() !== 'embedded') {
+      return { success: false, code: 'service-mode', error: mt('restore.serviceMode') };
     }
     try {
       await hooks.restoreConfig(source);
       return { success: true };
     } catch (err) {
+      // APP-22: syncs still running at the deadline → stable code so the
+      // renderer can explain it instead of showing a raw message.
+      if (err instanceof JobsRunningError) {
+        return {
+          success: false,
+          code: err.code,
+          count: err.count,
+          error: mt('restore.jobsRunning', { count: err.count }),
+        };
+      }
       return { success: false, error: err instanceof Error ? err.message : String(err) };
     }
   });

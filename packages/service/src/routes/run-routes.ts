@@ -5,7 +5,12 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import { resolveAllowedRootsForSync, resolveSafePath } from '@syncvault/core';
+import {
+  PathNotAllowedError,
+  PathTraversalError,
+  resolveAllowedRootsForSync,
+  resolveSafePath,
+} from '@syncvault/core';
 import { MAX_PAGE_LIMIT } from '../constants.js';
 import {
   parsePaginationQuery,
@@ -19,6 +24,61 @@ import {
 
 interface IdParams {
   id: string;
+}
+
+/** Case-folded on Windows, where `C:\\Data` and `c:\\data` are one path. */
+function samePathKey(p: string): string {
+  return process.platform === 'win32' ? p.toLowerCase() : p;
+}
+
+function isInside(child: string, root: string): boolean {
+  const c = samePathKey(child);
+  const r = samePathKey(root.endsWith(path.sep) ? root : root + path.sep);
+  return c.startsWith(r);
+}
+
+/**
+ * Locate an undo backup, or say why it cannot be used.
+ *
+ * SVC-4 (review 2026-10-03): backups are written by the executor into the
+ * undo-trash (`<data dir>/undo-trash`), which is never on the user's path
+ * allowlist — ProgramData is even on the denylist — so validating the backup
+ * against that allowlist refused every restore in production. The authority
+ * for a backup is the undo-trash itself: the path must lie inside it both
+ * lexically and after resolving every link, and the file itself must not be a
+ * link. A DB row pointing anywhere else is refused, never followed.
+ */
+async function locateUndoBackup(
+  undoDir: string,
+  backupPath: string,
+): Promise<{ kind: 'ok'; path: string } | { kind: 'missing' } | { kind: 'refused' }> {
+  if (!undoDir) return { kind: 'refused' };
+  const root = path.resolve(undoDir);
+  const candidate = path.resolve(backupPath);
+  if (!isInside(candidate, root)) return { kind: 'refused' };
+
+  let stat;
+  try {
+    stat = await fs.lstat(candidate);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT'
+      ? { kind: 'missing' }
+      : { kind: 'refused' };
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) return { kind: 'refused' };
+
+  // A linked directory on the way in (junction, symlink) would pass the
+  // lexical check above; the resolved path has to stay inside too.
+  try {
+    const [realRoot, realCandidate] = await Promise.all([
+      fs.realpath(root),
+      fs.realpath(candidate),
+    ]);
+    if (!isInside(realCandidate, realRoot)) return { kind: 'refused' };
+    return { kind: 'ok', path: realCandidate };
+  } catch {
+    return { kind: 'refused' };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -194,38 +254,42 @@ export default function runRoutes(app: FastifyInstance): void {
         return reply.status(410).send({ error: 'Undo item has expired' });
       }
 
-      // SEC (review B1): validate both paths against the path policy before
-      // touching the filesystem. An attacker who edits the DB directly
-      // (or a corrupted undo row) should not be able to trick the restore
-      // path into writing outside the allowlist.
+      // SEC (review B1): validate both paths before touching the filesystem.
+      // An attacker who edits the DB directly (or a corrupted undo row) must
+      // not be able to turn a restore into a read or a write elsewhere.
+      //
+      // The ORIGINAL is where the file goes back to — a user location, so it
+      // answers to the user's allowlist. Audit A-1: capture the CANONICAL
+      // (symlink-dereferenced) path and use it for every downstream fs op.
+      // A-3: neither the policy message nor the paths go into the response.
       const allowedRoots = resolveAllowedRootsForSync(
         repos.settings.get('file_path_allowed_roots'),
       );
-      // Audit A-1: capture the CANONICAL (symlink-dereferenced) paths and use
-      // them for every downstream fs op. Using the raw DB values after
-      // validation would re-open the SEC-M4 symlink race — an attacker with
-      // local FS write could plant a symlink between this check and the
-      // rename/copy and redirect the restore outside the allowlist.
       let safeOriginal: string;
-      let safeBackup: string;
       try {
         safeOriginal = resolveSafePath(item.originalPath, { allowedRoots });
-        safeBackup = resolveSafePath(item.backupPath, { allowedRoots });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Path not allowed';
-        app.log.error({ err, item }, 'Undo restore path policy violation');
-        return reply.status(403).send({ error: msg });
+        app.log.error({ err, undoId: item.id }, 'Undo restore: original path violates policy');
+        return reply.status(403).send({ error: 'Path not allowed', code: 'PATH_POLICY' });
       }
 
-      // Verify the backup file still exists. If it was manually deleted (or
-      // retention cleanup already reclaimed it) there is nothing to restore —
-      // drop the stale DB row so the UI is consistent and return 410.
-      try {
-        await fs.access(safeBackup);
-      } catch {
+      // The BACKUP answers to the undo-trash, not to the allowlist (SVC-4).
+      const backup = await locateUndoBackup(app.undoDir, item.backupPath);
+      if (backup.kind === 'refused') {
+        app.log.error({ undoId: item.id }, 'Undo restore: backup path is not in the undo-trash');
+        return reply.status(403).send({
+          error: 'Backup is not inside the undo directory',
+          code: 'BACKUP_OUTSIDE_UNDO_DIR',
+        });
+      }
+      // The backup file is gone (manually deleted, or retention already
+      // reclaimed it): nothing to restore — drop the stale row so the UI is
+      // consistent and return 410.
+      if (backup.kind === 'missing') {
         repos.undo.delete(item.id);
         return reply.status(410).send({ error: 'Backup file no longer exists' });
       }
+      const safeBackup = backup.path;
 
       // A-2/N1 (audit v0.4.2 re-review): for action='delete' undos, if the
       // user recreated a file at originalPath (e.g. re-downloaded Report.pdf
@@ -259,7 +323,18 @@ export default function runRoutes(app: FastifyInstance): void {
       // file may have been inside a directory that was itself deleted since.
       try {
         await fs.mkdir(path.dirname(safeOriginal), { recursive: true });
+        // SEC-18 / A-1: `mkdir -p` resolves through whatever links exist at
+        // that moment — one planted between the check above and here would
+        // carry the write out of the allowlist. Validate again and write to
+        // the path as it resolves NOW.
+        safeOriginal = resolveSafePath(safeOriginal, { allowedRoots });
       } catch (err) {
+        // A policy refusal carries its own `code` (PATH_NOT_ALLOWED), so the
+        // old `code === undefined` test never matched and this was a 500.
+        if (err instanceof PathNotAllowedError || err instanceof PathTraversalError) {
+          app.log.error({ err, undoId: item.id }, 'Undo restore: target moved out of policy');
+          return reply.status(403).send({ error: 'Path not allowed', code: 'PATH_POLICY' });
+        }
         const code = (err as NodeJS.ErrnoException).code;
         app.log.error({ err, item }, 'Undo restore: mkdir parent failed');
         // A-3 (re-review): return only the error code, not the raw message.

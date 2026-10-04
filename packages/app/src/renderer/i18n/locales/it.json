@@ -86,6 +86,7 @@
       "nameTemplateInvalid": "Lo schema del nome contiene un carattere non consentito nei nomi dei file.",
       "keepCount": "Il numero di backup da conservare deve essere compreso tra 0 e 999.",
       "destInsideSource": "La destinazione non può trovarsi all'interno di una cartella di origine, altrimenti l'esecuzione successiva includerebbe nel backup anche il backup precedente.",
+      "sourceInsideDest": "La cartella di origine si trova all’interno della cartella di destinazione: una sincronizzazione considererebbe i file di origine come file in eccesso nella destinazione e potrebbe eliminarli. Scegli una destinazione esterna all’origine.",
       "packFormat": "Il formato salvato non è più supportato qui. Scegli un formato attuale.",
       "allFilesUnreadable": "Sono stati trovati dei file, ma nessuno di essi è risultato leggibile: non è stato eseguito alcun backup. Controlla i permessi di accesso alla cartella di origine.",
       "sourceUnavailable": "La cartella di origine non è disponibile o non è leggibile — non è stato eseguito alcun backup. Verificare che l’unità sia collegata, che la cartella esista ancora e che i permessi siano corretti.",
@@ -101,17 +102,32 @@
       "configIncomplete": "A questo backup mancano la cartella di destinazione o lo schema di nome. Apri il job, compila entrambi e salva di nuovo.",
       "partialLeftBehind": "Non è stato possibile rimuovere una cartella di backup incompleta, che si trova ancora nella cartella di destinazione. NON è un backup valido: eliminala manualmente.",
       "pathNotAllowed": "SyncVault non ha accesso a questa cartella. Puoi autorizzarla in Impostazioni › Cartelle e accessi.",
-      "pathChanged": "La cartella di destinazione è cambiata mentre veniva preparata: non è stato scritto nulla. Verifica se il percorso punta a un collegamento e riavvia l’esecuzione."
+      "pathChanged": "La cartella di destinazione è cambiata mentre veniva preparata: non è stato scritto nulla. Verifica se il percorso punta a un collegamento e riavvia l’esecuzione.",
+      "multiSourceBackupOnly": "Più cartelle sono possibili solo per un backup. Rimuovi le cartelle aggiuntive oppure scegli «esegui il backup».",
+      "copyFailed": "Alcuni file non sono stati copiati (vedi la riga sopra). Verificare spazio libero e permessi di scrittura nella destinazione e riavviare.",
+      "deleteFailed": "Alcuni file non sono stati eliminati (vedi la riga sopra): potrebbero essere aperti o di sola lettura.",
+      "copyTargetOutside": "Un file sarebbe finito fuori dalla cartella di destinazione (ad es. tramite un collegamento): per sicurezza non è stato scritto nulla. Verificare i collegamenti nella cartella di destinazione.",
+      "copyDestInsideSource": "La destinazione si trova all’interno della cartella di origine: ogni esecuzione copierebbe di nuovo la copia precedente finché il disco non è pieno. Non è stato scritto nulla. Scegliere una destinazione esterna all’origine.",
+      "workflowAborted": "L’esecuzione è stata annullata prima che tutti i passaggi fossero completati.",
+      "workflowCycle": "Questo passaggio attende se stesso (i collegamenti formano un ciclo) e non è mai stato eseguito. Rimuovere il ciclo nell’editor e salvare di nuovo.",
+      "tooManyEntries": "Troppi file per il formato ZIP (massimo 65.535). Scegliere 7z o eseguire il backup di meno file alla volta."
     },
-    "formatZipLimitHint": "Lo ZIP viene creato interamente in memoria ed è limitato a 1,0 GB complessivi. Per backup più grandi scegliere 7z — non ha questo limite.",
+    "formatZipLimitHint": "ZIP (formato classico) consente al massimo 4 GB per file e per archivio e 65.535 file. Per backup più grandi scegli 7z, che non ha questi limiti.",
     "backupFilterHint": "Un backup contiene sempre tutti i file — anche quelli nascosti — tranne quelli esclusi qui. Non c’è alcun comportamento di sovrascrittura da impostare: ogni backup scrive una nuova cartella o un nuovo archivio con la data.",
     "access": {
       "notAllowed": "SyncVault non ha ancora accesso a questa cartella.",
       "grant": "Autorizza cartella",
       "granting": "Autorizzazione…",
       "denied": "Questa cartella è protetta dal sistema e non può essere usata.",
-      "grantError": "Non è stato possibile autorizzare la cartella."
-    }
+      "grantError": "Non è stato possibile autorizzare la cartella.",
+      "serviceNoAccess": "Il servizio SyncVault non può accedere a questa cartella. Senza accesso, i backup non riusciranno.",
+      "serviceGrant": "Concedi l'accesso al servizio",
+      "serviceGrantCancelled": "L'autorizzazione è stata annullata. Il servizio continua a non poter accedere alla cartella.",
+      "noPermission": "SyncVault non ha l'autorizzazione per questa cartella. Controlla i permessi della cartella."
+    },
+    "partialSaveOldJob": "Il nuovo backup è stato salvato, ma non è stato possibile rimuovere il vecchio job. «Rimuovi la vecchia voce» riprova senza creare duplicati.",
+    "partialSaveOldWorkflow": "Il nuovo job è stato salvato, ma non è stato possibile rimuovere il vecchio backup. «Rimuovi la vecchia voce» riprova senza creare duplicati.",
+    "retryDeleteOld": "Rimuovi la vecchia voce"
   },
   "nav": {
     "dashboard": "Dashboard",
@@ -150,7 +166,9 @@
     "runningFiles": "file",
     "runningSpeed": "Velocità (media 3 s)",
     "jobSkipped": "Saltato: ancora in esecuzione",
-    "runFailed": "Impossibile avviare l'esecuzione. Verifica che il servizio sia raggiungibile e riprova."
+    "runFailed": "Impossibile avviare l'esecuzione. Verifica che il servizio sia raggiungibile e riprova.",
+    "jobFinishedShort": "\"{{name}}\" completato",
+    "jobEnded": "\"{{name}}\": {{status}}"
   },
   "jobs": {
     "title": "Job",
@@ -170,7 +188,8 @@
     "run": "Esegui",
     "edit": "Modifica",
     "delete": "Elimina",
-    "confirmDelete": "Eliminare davvero il job \"{{name}}\"?",
+    "confirmDelete": "Eliminare davvero il job \"{{name}}\"? Anche le sue copie di ripristino (pagina Annulla / Ripristina) verranno eliminate e non potranno più essere recuperate. I file nell’origine e nella destinazione restano invariati.",
+    "confirmDeleteWorkflow": "Eliminare davvero il job \"{{name}}\"?",
     "deleteFailed": "Impossibile eliminare il job \"{{name}}\": {{error}}",
     "deleteSuccess": "Job eliminato.",
     "runStarted": "Job avviato.",
@@ -208,101 +227,16 @@
     "cardDuration": "Durata",
     "cardFiles": "File",
     "noJobs": "Nessun job trovato",
-    "noJobsHint": "Creare il primo job usando il pulsante qui sopra."
+    "noJobsHint": "Creare il primo job usando il pulsante qui sopra.",
+    "sort": "Ordina",
+    "cardPreview": "Anteprima (cosa verrebbe sincronizzato?)",
+    "convertConfirm": "Questa modifica trasforma il job in un workflow. Il job viene eliminato, insieme alle sue copie di ripristino (Annulla). I file di origine e di destinazione restano invariati. Continuare?"
   },
   "jobEditor": {
-    "legacyAdapterWarning": "Questo job usa un adapter (FTP/SFTP) non ancora collegato al motore di sincronizzazione. Il salvataggio fallirà. Cambia origine e destinazione in «Locale» oppure elimina il job.",
-    "title": "Crea job",
-    "titleEdit": "Modifica job",
-    "step": "Passaggio {{current}} di {{total}}",
-    "next": "Avanti",
-    "back": "Indietro",
-    "save": "Salva",
-    "cancel": "Annulla",
-    "step1": {
-      "title": "Tipo di job",
-      "description": "Scegliere il tipo di job.",
-      "jobName": "Nome del job",
-      "jobNamePlaceholder": "es. Backup giornaliero",
-      "jobDescription": "Descrizione (opzionale)",
-      "jobDescriptionPlaceholder": "Breve descrizione del job",
-      "backup": "Backup",
-      "backupDesc": "Copia file nuovi e modificati dall'origine alla destinazione.",
-      "syncOne": "Sincronizzazione unidirezionale",
-      "syncOneDesc": "Replica l'origine sulla destinazione. Le eliminazioni vengono propagate.",
-      "syncTwo": "Bidirezionale",
-      "syncTwoDesc": "Sincronizza entrambi i lati. I conflitti sono risolti tramite regola."
-    },
     "step2": {
-      "title": "Origine e destinazione",
-      "description": "Scegliere i percorsi di origine e destinazione.",
       "source": "Origine",
-      "destination": "Destinazione",
-      "local": "Cartella locale",
-      "ftp": "Server FTP",
-      "sftp": "Server SFTP",
-      "browse": "Sfoglia…",
-      "path": "Percorso",
-      "host": "Host",
-      "port": "Porta",
-      "username": "Nome utente",
-      "password": "Password",
-      "secure": "Usa TLS",
-      "privateKey": "Chiave privata"
-    },
-    "step3": {
-      "title": "Trigger",
-      "description": "Definire quando il job deve essere eseguito.",
-      "schedule": "Pianificazione",
-      "fileWatcher": "Rileva modifiche ai file",
-      "driveConnect": "Unità collegata",
-      "systemStart": "Avvio del sistema",
-      "manual": "Solo manuale",
-      "cronExpression": "Espressione cron",
-      "cronHelp": "es. 0 2 * * * (ogni giorno alle 02:00)",
-      "debounce": "Tempo di debounce (ms)",
-      "debounceHelp": "Attendere finché non si verificano più modifiche"
-    },
-    "step4": {
-      "title": "Filtri e opzioni",
-      "description": "Affinare le impostazioni del job.",
-      "includePatterns": "Pattern di inclusione",
-      "includePatternsPlaceholder": "es. *.docx, *.pdf",
-      "excludePatterns": "Pattern di esclusione",
-      "excludePatternsPlaceholder": "es. node_modules, .git",
-      "includeHidden": "Includi file nascosti",
-      "minSize": "Dimensione minima (byte)",
-      "maxSize": "Dimensione massima (byte)",
-      "conflictStrategy": "Strategia per i conflitti",
-      "newerWins": "Vince il file più recente",
-      "sourceWins": "Vince l'origine",
-      "manualResolve": "Risoluzione manuale",
-      "retryCount": "Numero di tentativi",
-      "retryDelay": "Ritardo tra tentativi (ms)",
-      "versionBackup": "Abilita versioning",
-      "deleteOrphans": "Elimina file orfani"
-    },
-    "step5": {
-      "title": "Riepilogo",
-      "description": "Rivedere le impostazioni prima del salvataggio.",
-      "jobName": "Nome",
-      "jobType": "Tipo",
-      "source": "Origine",
-      "destination": "Destinazione",
-      "triggers": "Trigger",
-      "filters": "Filtri",
-      "options": "Opzioni",
-      "confirmSave": "Salva job"
-    },
-    "validation": {
-      "nameRequired": "Il nome del job è obbligatorio.",
-      "typeRequired": "Selezionare un tipo di job.",
-      "sourceRequired": "Selezionare un'origine.",
-      "destinationRequired": "Selezionare una destinazione.",
-      "triggerRequired": "È richiesto almeno un trigger.",
-      "invalidCron": "Espressione cron non valida."
-    },
-    "saveFailed": "Salvataggio non riuscito — il processo NON è stato creato. Controlla i dati e riprova."
+      "destination": "Destinazione"
+    }
   },
   "logs": {
     "title": "Cronologia",
@@ -377,10 +311,12 @@
     "restartServiceHint": "Riavvia l'intera applicazione. È il modo più semplice per ripristinare un servizio di backup bloccato.",
     "autostart": "Esegui all'avvio del sistema",
     "autostartHint": "Avvia automaticamente SyncVault all'avvio di Windows",
-    "enableToast": "Notifiche desktop",
-    "enableToastHint": "Mostra notifiche desktop al completamento dei job",
     "enableEmail": "Notifiche email",
-    "enableEmailHint": "Invia report via email dopo ogni esecuzione",
+    "enableEmailHint": "Invia report via email sulle esecuzioni completate",
+    "emailMode": "Notifica per",
+    "emailModeFailures": "Solo problemi (errori e avvisi)",
+    "emailModeAll": "Ogni esecuzione, anche quelle riuscite",
+    "emailModeHint": "I job che monitorano una cartella spesso vengono eseguiti più volte all’ora: con «Solo problemi» la casella resta tranquilla e si viene comunque avvisati di ogni errore.",
     "smtpConfig": "Configurazione SMTP",
     "smtpHost": "Host SMTP",
     "smtpPort": "Porta SMTP",
@@ -421,7 +357,9 @@
       "restored": "Ripristinato. L'app verrà ricaricata.",
       "restoreError": "Ripristino non riuscito",
       "restoreConfirm": "Sostituire la configurazione attuale con questo backup? L'attuale DB viene rinominato per sicurezza.",
-      "keyringNote": "Nota: i segreti nel portachiavi del sistema operativo (es. chiavi API AI) NON fanno parte di questo backup."
+      "keyringNote": "Nota: i segreti nel portachiavi del sistema operativo (es. chiavi API AI) NON fanno parte di questo backup.",
+      "restoreBlockedRunning": "Il ripristino è bloccato mentre ci sono job in esecuzione.",
+      "restoreServiceMode": "SyncVault è in esecuzione come servizio Windows – qui non è possibile ripristinare. Un amministratore ripristina il backup con \"syncvault restore <backup> --service\" mentre il servizio è arrestato."
     },
     "paths": {
       "tab": "Cartelle e accessi",
@@ -439,7 +377,19 @@
       "errorDenied": "«{{path}}» è una cartella di sistema e non può essere autorizzata.",
       "errorSave": "Non è stato possibile autorizzare la cartella. Nulla è cambiato.",
       "errorLoad": "Impossibile caricare le cartelle consentite."
-    }
+    },
+    "loadError": "Impossibile caricare le impostazioni. Il salvataggio è bloccato per non sovrascrivere nulla.",
+    "emailLoadError": "Impossibile caricare le impostazioni e-mail.",
+    "emailIncomplete": "Per le notifiche e-mail compilare server, porta, utente, password e destinatario.",
+    "emailSaveError": "Impossibile salvare le impostazioni e-mail.",
+    "smtpPasswordRequired": "Inserire di nuovo la password SMTP per cambiare server, porta o account.",
+    "smtpPasswordStored": "Una password è memorizzata. Lasciare vuoto per mantenerla.",
+    "smtpPasswordStoredPlaceholder": "•••••• (memorizzata)",
+    "testEmailSending": "Invio in corso…",
+    "testEmailSent": "E-mail di prova inviata. Controllare la casella di posta.",
+    "testEmailFailed": "E-mail di prova non riuscita: {{error}}",
+    "restartWhileRunning": "Ci sono sincronizzazioni in corso. Il riavvio le interrompe (i job di arresto vengono comunque eseguiti). Riavviare comunque?",
+    "testEmailRateLimited": "Troppe e-mail di prova in poco tempo. Attendere un minuto e riprovare."
   },
   "compareView": {
     "title": "Vista confronto",
@@ -576,7 +526,8 @@
     "tab": {
       "moves": "Spostamenti",
       "duplicates": "Duplicati",
-      "noExif": "Senza data EXIF"
+      "noExif": "Senza data EXIF",
+      "failed": "Non leggibili"
     },
     "from": "Origine",
     "to": "Destinazione",
@@ -589,7 +540,9 @@
     "execute": "Organizza {{count}} file",
     "executing": "Organizzazione in corso…",
     "overwriteExisting": "Sovrascrivi i file di destinazione esistenti",
-    "executeResult": "{{copied}} copiati, {{skipped}} saltati, {{failed}} falliti su {{total}}"
+    "executeResult": "{{copied}} copiati, {{skipped}} saltati, {{failed}} falliti su {{total}}",
+    "failedReason": "Motivo",
+    "failedNotice": "{{count}} foto non sono leggibili (ad es. bloccate o senza autorizzazione) e non verranno organizzate."
   },
   "update": {
     "title": "Aggiornamenti",
@@ -627,7 +580,9 @@
     "errorNetwork": "Impossibile raggiungere il server degli aggiornamenti. Controlla la connessione a Internet e riprova.",
     "errorNotFound": "Nessun file corrispondente trovato sul server degli aggiornamenti. Scarica manualmente la nuova versione.",
     "manualDownload": "Download manuale dal sito web",
-    "manualDownloadHint": "Problemi con l'aggiornamento automatico?"
+    "manualDownloadHint": "Problemi con l'aggiornamento automatico?",
+    "availableBadge": "Aggiornamento {{version}} disponibile",
+    "backupFailedNotice": "Il backup della configurazione prima dell’aggiornamento non è riuscito: {{message}}. L’aggiornamento prosegue comunque: creare un backup manualmente in Impostazioni › Backup."
   },
   "pipeline": {
     "toolbar": "Barra degli strumenti pipeline",
@@ -666,8 +621,6 @@
       "filterDesc": "Filtra i file per pattern, dimensione o attributi.",
       "encrypt": "Cifra",
       "encryptDesc": "Cifra i file con AES-256-GCM.",
-      "versionBackup": "Backup con versioning",
-      "versionBackupDesc": "Conserva le versioni precedenti dei file modificati.",
       "localDest": "Cartella locale",
       "localDestDesc": "Scrive i file in una directory locale.",
       "ftpDest": "Server FTP",
@@ -779,7 +732,9 @@
       "noDestination": "La pipeline richiede almeno un nodo di destinazione o di azione terminale.",
       "unconfigured": "Alcuni nodi non sono configurati.",
       "disconnected": "Alcuni nodi non sono connessi.",
-      "isolatedGraph": "Alcuni nodi formano sottografi isolati non raggiungibili da alcuna origine."
+      "isolatedGraph": "Alcuni nodi formano sottografi isolati non raggiungibili da alcuna origine.",
+      "panelLabel": "Errori nella pipeline",
+      "focusNode": "Mostra nodo"
     },
     "errorNoName": "Inserire un nome per il job.",
     "errorInvalid": "La pipeline contiene errori. Correggerli prima di procedere.",
@@ -791,7 +746,15 @@
     "redo": "Ripeti",
     "node": {
       "endBadge": "Fine"
-    }
+    },
+    "edge": {
+      "delete": "Elimina collegamento",
+      "onSuccess": "In caso di successo",
+      "onFailure": "In caso di errore",
+      "trigger": "Attivatore: {{type}}"
+    },
+    "loadError": "Impossibile caricare il job. Non è stato modificato nulla.",
+    "errorConvertPartial": "Il nuovo backup è stato salvato, ma non è stato possibile rimuovere il vecchio job. Salvando di nuovo verrà rimosso solo il vecchio job."
   },
   "common": {
     "loading": "Caricamento…",
@@ -820,7 +783,9 @@
     "minimize": "Riduci a icona",
     "maximize": "Ingrandisci",
     "pageContent": "Contenuto della pagina",
-    "apply": "Applica"
+    "apply": "Applica",
+    "serviceUnreachable": "Servizio non raggiungibile",
+    "sections": "Sezioni"
   },
   "trigger": {
     "title": "Trigger",
@@ -834,7 +799,6 @@
     "file-watcher": "Monitor dei file",
     "file-added": "File aggiunto",
     "file-deleted": "File eliminato",
-    "drive-connect": "Unità collegata",
     "system-start": "Avvio del sistema"
   },
   "schedule": {
@@ -905,6 +869,90 @@
       "photoSync": "Sincronizzazione foto",
       "aiAssistant": "Assistente job AI",
       "keyboard": "Scorciatoie da tastiera"
+    },
+    "body": {
+      "intro": {
+        "p1": "SyncVault esegue il backup e la sincronizzazione dei file su Windows. Un servizio in background svolge il lavoro; questa finestra serve per configurarlo e controllarlo.",
+        "p2": "Un job definisce quali cartelle copiare, dove e quando. Un “Backup” comprime una o più cartelle in un archivio e, se richiesto, conserva solo le versioni più recenti."
+      },
+      "dashboard": {
+        "p1": "La Dashboard mostra a colpo d’occhio: job attivi, ultima esecuzione, errori di oggi, job in corso con avanzamento e attività recenti.",
+        "p2": "Con “Avvia” accanto a un job lo si esegue subito, senza passare alla pagina Job.",
+        "alt": "Dashboard con statistiche e attività recenti",
+        "caption": "Dashboard — panoramica di job e attività"
+      },
+      "jobs": {
+        "p1": "La pagina Job mostra ogni job come una scheda. Si può cercare, filtrare per attivo/disattivato e ordinare. Un clic sul nome mostra i dettagli e il log in tempo reale.",
+        "p2": "Azioni per job: Avvia, Ferma/Pausa durante l’esecuzione, Anteprima (mostra in anticipo cosa verrebbe copiato o eliminato), Modifica ed Elimina.",
+        "alt": "Pagina Job con schede e indicatori di stato",
+        "caption": "Job — gestire e avviare"
+      },
+      "createJob": {
+        "intro": "Per creare un nuovo job:",
+        "s1": "Fare clic su “Nuovo job” nella pagina Job.",
+        "s2": "Inserire un nome e scegliere le cartelle da proteggere.",
+        "s3": "Scegliere cosa deve succedere (es. Backup o Sincronizzazione) e la destinazione.",
+        "s4": "Stabilire quando eseguire il job: alle modifiche, secondo una pianificazione o solo manualmente.",
+        "s5": "Salvare. Una nota sotto ogni campo cartella indica subito se SyncVault può usare la cartella.",
+        "figEmpty": {
+          "alt": "Editor avanzato con area vuota",
+          "caption": "Editor avanzato — area vuota"
+        },
+        "figNode": {
+          "alt": "Editor avanzato con il pannello impostazioni di un nodo aperto",
+          "caption": "Editor avanzato — impostazioni del nodo"
+        },
+        "figSave": {
+          "alt": "Editor avanzato con un errore di convalida evidenziato",
+          "caption": "Editor avanzato — gli errori vengono segnalati prima del salvataggio"
+        }
+      },
+      "pipeline": {
+        "p1": "Per i casi particolari c’è l’editor avanzato: un’area in cui collegare come nodi sorgenti, azioni (es. filtro, compressione, copia) e destinazioni.",
+        "p2": "Prima del salvataggio viene verificato: almeno una sorgente, almeno una destinazione, tutti i nodi collegati e configurati."
+      },
+      "logs": {
+        "p1": "La cronologia elenca ogni esecuzione con stato, ora di inizio e fine e numero di file. Un clic su una riga mostra i dettagli, l’icona a destra il log completo.",
+        "p2": "Si può filtrare per job, stato e data ed esportare la vista in CSV.",
+        "alt": "Cronologia con esecuzioni e indicatori di stato",
+        "caption": "Cronologia — ogni esecuzione registrata"
+      },
+      "settings": {
+        "intro": "Le impostazioni sono suddivise in sezioni:",
+        "general": "Generale — lingua e aspetto (chiaro, scuro o come il sistema).",
+        "service": "Servizio — stato, riavvio e avvio con Windows.",
+        "notifications": "Notifiche — e-mail al termine o in caso di errore (SMTP), con e-mail di prova.",
+        "paths": "Cartelle e accesso — quali cartelle SyncVault può usare.",
+        "ai": "Assistente IA — fornitore e modello.",
+        "backup": "Backup — salvare e ripristinare la configurazione.",
+        "about": "Info — versione e licenza.",
+        "alt": "Impostazioni con la sezione Generale",
+        "caption": "Impostazioni"
+      },
+      "photoSync": {
+        "p1": "Sincronizzazione foto legge la data di scatto (EXIF) delle foto e le ordina in cartelle per data, ad es. con lo schema {{pattern}}.",
+        "p2": "“Scansiona” mostra prima tutti gli spostamenti previsti, i duplicati e le foto senza data EXIF: nulla viene spostato prima della conferma.",
+        "alt": "Sincronizzazione foto con impostazioni di scansione e anteprima",
+        "caption": "Sincronizzazione foto — ordinare le foto per data"
+      },
+      "ai": {
+        "p1": "L’assistente IA crea job da una descrizione in linguaggio naturale. Funziona in locale con Ollama o con un fornitore cloud a scelta.",
+        "p2": "Configurarlo in Impostazioni › Assistente IA e aprirlo dalla pagina Job. Esempio: “Esegui ogni notte alle 2 il backup della cartella Documenti in D:\\Backup”. La proposta viene mostrata prima del salvataggio.",
+        "alt": "Assistente IA con conversazione e job proposto",
+        "caption": "Assistente IA — creare job in linguaggio naturale"
+      },
+      "keyboard": {
+        "tableLabel": "Scorciatoie da tastiera",
+        "colShortcut": "Scorciatoia",
+        "colAction": "Azione",
+        "navigate": "Vai alla n-esima voce della barra laterale: 1 Dashboard, 2 Job, 3 Cronologia, 4 Sincronizzazione foto, 5 Ripristino, 6 Impostazioni, 7 Aggiornamenti, 8 Guida",
+        "escape": "Chiudere una finestra di dialogo o un pannello",
+        "undo": "Annullare l’ultima modifica (editor avanzato)",
+        "redo": "Ripetere (editor avanzato)",
+        "delete": "Eliminare il nodo selezionato (editor avanzato)",
+        "or": "oppure",
+        "deleteKey": "Canc"
+      }
     }
   },
   "ai": {
@@ -983,7 +1031,9 @@
     "customTesting": "Verifica in corso…",
     "customKeyValid": "Connessione riuscita",
     "customKeyInvalid": "Connessione non riuscita",
-    "customKeyStored": "API key memorizzata"
+    "customKeyStored": "API key memorizzata",
+    "pullStatusFailed": "Impossibile verificare l’avanzamento del download. Riprovare più tardi.",
+    "keyRequiredAgain": "L’endpoint è cambiato: inserire di nuovo la chiave API. La chiave memorizzata non viene mai inviata a un nuovo indirizzo."
   },
   "wizard": {
     "title": "Nuovo workflow",
@@ -1026,7 +1076,8 @@
     "errors": "Errori",
     "skipped": "Saltati",
     "success": "Riuscito",
-    "failed": "Non riuscito"
+    "failed": "Non riuscito",
+    "partial": "Con avvisi — non tutti i file sono stati salvati"
   },
   "pipelineSidebar": {
     "title": "Blocchi di costruzione",
@@ -1051,5 +1102,40 @@
     "willPruneFile": "Il file verrà eliminato alla prossima esecuzione",
     "limitationNote": "Questo elenco mostra solo i backup effettivamente creati. Un'esecuzione non riuscita non genera alcuna voce e non compare qui.",
     "loadFailed": "Non è stato possibile caricare l'elenco dei backup. Questo NON significa che non esistano backup: verifica che il servizio SyncVault sia in esecuzione e riprova."
+  },
+  "servicePairing": {
+    "title": "SyncVault è in esecuzione come servizio Windows",
+    "explain": "Per controllare il servizio da qui, un amministratore deve autorizzare questo computer una sola volta. Dopo l'app si connette automaticamente. Gli utenti associati possono controllare tutti i job e le autorizzazioni del servizio, non solo i propri. Un amministratore vede chi è connesso con 'syncvault service clients'.",
+    "action": "Connetti al servizio",
+    "cancelled": "L'autorizzazione è stata annullata. Senza la conferma di un amministratore l'app non può controllare il servizio.",
+    "failed": "Connessione al servizio non riuscita. Verifica che il servizio sia in esecuzione e riprova.",
+    "foreign": "La porta 7432 è occupata da un altro programma o da un'altra istanza di SyncVault. L'app non può avviare il suo servizio. Chiudi l'altro programma e riavvia SyncVault.",
+    "unreachableTitle": "Il servizio non raggiunge {{count}} cartelle dei tuoi backup",
+    "unreachableExplain": "Il servizio SyncVault usa un account con privilegi limitati e ha bisogno di un'autorizzazione per ogni cartella. Seleziona solo le cartelle che hai configurato tu per i tuoi backup.",
+    "grantAction": "Autorizza le cartelle selezionate ({{count}})",
+    "grantCancelled": "L'autorizzazione è stata annullata. I backup di queste cartelle continueranno a non riuscire.",
+    "grantUnsupportedName": "Almeno un nome di cartella contiene caratteri (%, virgolette, $ o `) che non possono essere autorizzati automaticamente. Chiedi a un amministratore di eseguire 'syncvault service grant'.",
+    "serviceDown": "Il servizio SyncVault è installato ma non risponde. Avvialo da Servizi (services.msc) o come amministratore con 'syncvault service start'. Fino ad allora nessun backup pianificato viene eseguito.",
+    "networkNotGrantable": "Condivisione di rete – non può essere autorizzata da qui. Un amministratore deve concedere l'accesso all'account del computer sul server."
+  },
+  "serviceHardening": {
+    "title": "Proteggi il servizio (consigliato)",
+    "explain": "Il servizio SyncVault usa ancora l'account di sistema (LocalSystem). Con un account di servizio limitato può usare solo le cartelle che hai autorizzato. Il passaggio avviene solo quando tutte le cartelle dei tuoi backup sono raggiungibili.",
+    "state": {
+      "granted": "autorizzata",
+      "needsGrant": "serve l'autorizzazione",
+      "missing": "non esiste",
+      "network": "unità di rete – dopo il passaggio accesso come account del computer"
+    },
+    "grant": "Autorizza le selezionate ({{count}})",
+    "harden": "Proteggi ora",
+    "later": "Più tardi",
+    "problem": {
+      "not-ready": "Non ancora possibile: almeno una cartella non è autorizzata, non esiste o si trova su un'unità di rete. L'elenco mostra cosa manca.",
+      "cancelled": "La conferma dell'amministratore è stata annullata. Il servizio continua invariato.",
+      "failed": "Il passaggio non è riuscito. Il servizio continua invariato con l'account di sistema.",
+      "grant-failed": "Non è stato possibile autorizzare almeno una cartella."
+    },
+    "done": "Fatto: il servizio ora usa l'account di servizio limitato e accede solo alle cartelle autorizzate."
   }
 }

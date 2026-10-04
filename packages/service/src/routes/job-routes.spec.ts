@@ -58,6 +58,36 @@ describe('Job Routes', () => {
   // ── POST /api/jobs ──────────────────────────────────────────────────
 
   describe('POST /api/jobs', () => {
+    // Older UIs, the CLI and scripts still send the removed job-level
+    // retryCount / retryDelayMs / versionBackup options. Such a request must
+    // not 400, and the dead keys must not be stored or echoed back.
+    it('accepts a request carrying the removed legacy options and drops them', async () => {
+      const legacyOptions = {
+        conflictStrategy: 'newer-wins',
+        retryCount: 3,
+        retryDelayMs: 5000,
+        versionBackup: true,
+        deleteOrphans: false,
+      };
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        payload: makeJobPayload({ options: legacyOptions }),
+      });
+
+      expect(res.statusCode).toBe(201);
+      const body = res.json<{ data: { id: string; options: Record<string, unknown> } }>();
+      expect(body.data.options).not.toHaveProperty('retryCount');
+      expect(body.data.options).not.toHaveProperty('retryDelayMs');
+      expect(body.data.options).not.toHaveProperty('versionBackup');
+      const stored = app.repos.jobs.findById(body.data.id);
+      expect(stored?.options).toEqual({
+        conflictStrategy: 'newer-wins',
+        deleteOrphans: false,
+        verifyIntegrity: false,
+      });
+    });
+
     it('should create a job and return 201', async () => {
       const payload = makeJobPayload();
       const res = await app.inject({
@@ -217,6 +247,40 @@ describe('Job Routes', () => {
       expect(getRes.statusCode).toBe(404);
     });
 
+    // SVC-10: deleting mid-run must stop the run first, not pull the rows out
+    // from under a still-copying executor.
+    it('cancels and waits for a running run before deleting (SVC-10)', async () => {
+      const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+      const { tmpdir } = await import('node:os');
+      const { join } = await import('node:path');
+      const src = mkdtempSync(join(tmpdir(), 'sv-jobdel-src-'));
+      const dst = mkdtempSync(join(tmpdir(), 'sv-jobdel-dst-'));
+      try {
+        for (let i = 0; i < 200; i++) writeFileSync(join(src, `f${i}.txt`), `${i}`);
+        const created = (
+          await app.inject({
+            method: 'POST',
+            url: '/api/jobs',
+            payload: makeJobPayload({
+              source: { type: 'local', path: src },
+              destination: { type: 'local', path: dst },
+            }),
+          })
+        ).json<{ data: { id: string } }>().data;
+        const run = await app.inject({ method: 'POST', url: `/api/jobs/${created.id}/run` });
+        expect(run.statusCode).toBe(202);
+
+        const res = await app.inject({ method: 'DELETE', url: `/api/jobs/${created.id}` });
+
+        expect(res.statusCode).toBe(204);
+        expect(app.syncEngine.getRunningJobs()).not.toContain(created.id);
+        expect(app.repos.jobs.findById(created.id)).toBeNull();
+      } finally {
+        rmSync(src, { recursive: true, force: true });
+        rmSync(dst, { recursive: true, force: true });
+      }
+    });
+
     it('should return 404 for non-existent job', async () => {
       const res = await app.inject({
         method: 'DELETE',
@@ -328,9 +392,6 @@ describe('Job Routes', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins' as never,
-          retryCount: 3,
-          retryDelayMs: 1000,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -418,9 +479,6 @@ describe('Job Routes', () => {
           filters: {},
           options: {
             conflictStrategy: 'newer-wins',
-            retryCount: 3,
-            retryDelayMs: 1000,
-            versionBackup: false,
             deleteOrphans: false,
           },
           enabled: true,
@@ -454,9 +512,6 @@ describe('Job Routes', () => {
           filters: {},
           options: {
             conflictStrategy: 'newer-wins',
-            retryCount: 3,
-            retryDelayMs: 1000,
-            versionBackup: false,
             deleteOrphans: false,
           },
           enabled: true,

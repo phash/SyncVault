@@ -2,10 +2,11 @@
 // SyncVault — WebSocket Routes Tests
 // ---------------------------------------------------------------------------
 
+import { createHash } from 'node:crypto';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import WebSocket from 'ws';
-import { createTestServer } from '../test-helpers.js';
+import { createAuthTestServer, createTestServer } from '../test-helpers.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -207,12 +208,12 @@ describe('WebSocket Routes', () => {
 
       const eventPromise = waitForMessage<{ type: string }>(ws, 'job:progress');
       app.syncEngine.emit('job:progress', {
-        jobId: 'j1',
         runId: 'r1',
-        filesProcessed: 5,
+        filesCopied: 5,
         filesTotal: 10,
-        bytesProcessed: 512,
+        bytesCopied: 512,
         bytesTotal: 1024,
+        bytesPerSecond: 0,
         currentFile: 'file.txt',
       });
       const event = await eventPromise;
@@ -358,6 +359,48 @@ describe('WebSocket Routes', () => {
       });
 
       expect(closeCode).toBe(4401);
+    });
+
+    // Service-mode review: a paired desktop app authenticates with its own
+    // CLIENT token — /ws compared only against the master token, so a paired
+    // app never received live progress and reconnected every 5 s forever.
+    it('accepts a paired client token, like the REST API does', async () => {
+      enableAuthToken(app);
+      const clientToken = 'paired-client-token-0123456789abcdef';
+      const hash = createHash('sha256').update(clientToken, 'utf8').digest('hex');
+      app.repos.settings.set(
+        'auth_clients',
+        JSON.stringify([{ id: 'c1', name: 'manuel', hash, createdAt: new Date().toISOString() }]),
+      );
+      const port = await startListening(app);
+
+      const ws = await connectWs(port, `/ws?token=${clientToken}`);
+      const status = await waitForMessage<{ type: string }>(ws, 'service:status');
+      expect(status.type).toBe('service:status');
+    });
+
+    it('cuts off a paired client the moment it is revoked', async () => {
+      // The client-management routes exist only with auth enabled.
+      await app.close();
+      app = await createAuthTestServer();
+      enableAuthToken(app);
+      const clientToken = 'paired-client-token-revoked-0123456789';
+      const hash = createHash('sha256').update(clientToken, 'utf8').digest('hex');
+      app.repos.settings.set(
+        'auth_clients',
+        JSON.stringify([{ id: 'c9', name: 'x', hash, createdAt: new Date().toISOString() }]),
+      );
+      const port = await startListening(app);
+      const ws = await connectWs(port, `/ws?token=${clientToken}`);
+      const closed = new Promise<number>((resolve) => ws.on('close', (code) => resolve(code)));
+
+      const res = await app.inject({
+        method: 'DELETE',
+        url: '/api/auth/clients/c9',
+        headers: { authorization: `Bearer ${TEST_TOKEN}` },
+      });
+      expect(res.statusCode).toBe(204);
+      expect(await closed).toBe(4401);
     });
 
     it('should close with 4401 when no token at all is provided', async () => {

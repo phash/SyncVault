@@ -2,7 +2,7 @@
 // SyncVault — Photo-Sync Routes
 // ---------------------------------------------------------------------------
 
-import { promises as fs } from 'node:fs';
+import { constants as fsConstants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
@@ -63,9 +63,14 @@ export default function photoRoutes(app: FastifyInstance): void {
     const allowedRoots = resolveAllowedRootsForSync(
       app.repos.settings.get('file_path_allowed_roots'),
     );
+    // A-1 / SVC-20: keep the CANONICAL paths and scan those. Validating the
+    // raw strings and then handing the raw strings to the organizer let a
+    // link swapped in between point the scan somewhere the policy never saw.
+    let safeSource: string;
+    let safeDest: string | undefined;
     try {
-      resolveSafePath(sourceDir, { allowedRoots });
-      if (destDir) resolveSafePath(destDir, { allowedRoots });
+      safeSource = resolveSafePath(sourceDir, { allowedRoots });
+      safeDest = destDir ? resolveSafePath(destDir, { allowedRoots }) : undefined;
     } catch (err) {
       // PHOTO-PLAN-PATH-LEAK: the policy message embeds the attempted path;
       // keep it server-side and return only a generic code, matching the
@@ -77,7 +82,7 @@ export default function photoRoutes(app: FastifyInstance): void {
     const organizer = new PhotoOrganizer();
 
     try {
-      const plan = await organizer.organize(sourceDir, pattern, destDir);
+      const plan = await organizer.organize(safeSource, pattern, safeDest);
       return reply.status(200).send({ data: plan });
     } catch (err: unknown) {
       // Don't interpolate err.message — the organizer scans the filesystem so
@@ -130,11 +135,10 @@ export default function photoRoutes(app: FastifyInstance): void {
           const safeTo = resolveSafePath(to, { allowedRoots });
           resolved.push({ from, to, safeFrom, safeTo });
         } catch (err) {
-          return reply.status(403).send({
-            error: err instanceof Error ? err.message : 'Path not allowed',
-            from,
-            to,
-          });
+          // SVC-20: the policy message and the attempted paths stay in the
+          // server log — same envelope as /plan (CLEAN-05).
+          app.log.warn({ err }, 'Photo execute path rejected by policy');
+          return reply.status(403).send({ error: 'Path not allowed', code: 'PATH_POLICY' });
         }
       }
 
@@ -144,37 +148,41 @@ export default function photoRoutes(app: FastifyInstance): void {
       let skipped = 0;
       let failed = 0;
 
-      for (const { from, to, safeFrom, safeTo } of resolved) {
+      for (const { from, to, safeFrom, safeTo: preflightTo } of resolved) {
+        // Rebound after the mkdir below; the catch logs whichever was last.
+        let safeTo = preflightTo;
         try {
-          // Refuse to clobber unless explicitly asked. Existing destination
-          // + overwrite=false is not a hard error — it is a skip with an
-          // explanatory reason so the UI can surface "already there".
-          if (!overwrite) {
-            try {
-              await fs.access(safeTo);
-              results.push({ from, to, ok: true, error: 'destination exists (skipped)' });
-              skipped++;
-              continue;
-            } catch {
-              // File does not exist → safe to write
-            }
-          }
           await fs.mkdir(path.dirname(safeTo), { recursive: true });
           // A-1: re-validate destination parent AFTER mkdir — `recursive:true`
           // may have resolved through a symlink newly planted by an attacker
           // between pre-flight and this line. Throwing here surfaces as a
           // per-file failure rather than a silent cross-allowlist write.
-          try {
-            resolveSafePath(safeTo, { allowedRoots });
-          } catch (err) {
-            throw err instanceof Error ? err : new Error('post-mkdir path rejected');
-          }
+          // L-3: and the copy goes to the path as it resolves NOW (like the
+          // undo restore in run-routes.ts), not to the pre-flight answer.
+          safeTo = resolveSafePath(safeTo, { allowedRoots });
+          // Refuse to clobber unless explicitly asked — and let the COPY do
+          // the refusing (SVC-20). A separate `access()` check followed by a
+          // plain copy overwrote any file that appeared in between.
+          // Existing destination + overwrite=false is not a hard error: it is
+          // a skip with a reason, so the UI can say "already there".
+          //
           // `fs.copyFile` in Node currently follows symlinks on both source
           // and destination. The realpath check above + the parent-dir
           // realpath resolution in resolveSafePath close the window; a
           // true O_NOFOLLOW would require the lower-level fs.open dance
           // (platform-specific on Windows).
-          await fs.copyFile(safeFrom, safeTo);
+          if (overwrite) {
+            await fs.copyFile(safeFrom, safeTo);
+          } else {
+            try {
+              await fs.copyFile(safeFrom, safeTo, fsConstants.COPYFILE_EXCL);
+            } catch (err) {
+              if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+              results.push({ from, to, ok: true, error: 'destination exists (skipped)' });
+              skipped++;
+              continue;
+            }
+          }
           results.push({ from, to, ok: true });
           copied++;
         } catch (err) {

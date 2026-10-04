@@ -15,7 +15,6 @@ export type {
   FileWatcherTrigger,
   FileAddedTrigger,
   FileDeletedTrigger,
-  DriveConnectTrigger,
   SystemStartTrigger,
   Trigger,
   FileFilter,
@@ -52,7 +51,6 @@ export {
   FileWatcherTriggerSchema,
   FileAddedTriggerSchema,
   FileDeletedTriggerSchema,
-  DriveConnectTriggerSchema,
   SystemStartTriggerSchema,
   TriggerSchema,
   FileFilterSchema,
@@ -84,11 +82,15 @@ export {
   VerificationError,
   RegistryError,
   ConfigBackupError,
+  WorkflowAbortedError,
 } from './errors.js';
 
 // File path policy (SEC-C2, FILE-POLICY-H1, SEC-M4)
 export {
   resolveSafePath,
+  resolveSafeWritePath,
+  createPathPolicy,
+  nodePathPolicyHost,
   getDefaultAllowedRoots,
   parseAllowedRootsFromSettings,
   resolveAllowedRootsForSync,
@@ -96,10 +98,19 @@ export {
   PathTraversalError,
   PathNotAllowedError,
 } from './file-path-policy.js';
-export type { PathPolicyOptions } from './file-path-policy.js';
+export type {
+  PathPolicyOptions,
+  WritePathPolicyOptions,
+  PathPolicyHost,
+  PathPolicy,
+} from './file-path-policy.js';
 
 // Workflow step schemas (SEC-C6)
-export { WorkflowStepSchema, VALID_WORKFLOW_STEP_TYPES } from './workflow-schemas.js';
+export {
+  WorkflowStepSchema,
+  VALID_WORKFLOW_STEP_TYPES,
+  findWorkflowCycle,
+} from './workflow-schemas.js';
 
 // Local path collection (allowed-roots UI)
 export {

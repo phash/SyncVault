@@ -8,9 +8,7 @@ export function setupDeepLinks(): void {
     if (process.argv.length >= 2) {
       const scriptPath = process.argv[1];
       if (scriptPath) {
-        app.setAsDefaultProtocolClient(PROTOCOL, process.execPath, [
-          path.resolve(scriptPath),
-        ]);
+        app.setAsDefaultProtocolClient(PROTOCOL, process.execPath, [path.resolve(scriptPath)]);
       }
     }
   } else {

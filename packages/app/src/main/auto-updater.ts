@@ -190,11 +190,13 @@ export function setupAutoUpdater(
           await onBeforeInstall(info.version);
         } catch (err) {
           // Backup must NOT block the update — log loudly, surface to UI, continue.
-          logger.warn('Pre-update backup failed', {
-            error: err instanceof Error ? err.message : String(err),
-          });
+          const message = err instanceof Error ? err.message : String(err);
+          logger.warn('Pre-update backup failed', { error: message });
           if (!mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('update:backup-failed');
+            mainWindow.webContents.send('update:backup-failed', {
+              version: info.version,
+              message,
+            });
           }
         }
       }

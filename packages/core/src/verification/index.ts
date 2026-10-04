@@ -5,6 +5,7 @@ export type {
   VerificationReport,
   VerificationProgress,
   BackupVerifierEvents,
+  VerifyRunOptions,
 } from './backup-verifier.js';
 
 export { VerificationError } from './verification-error.js';

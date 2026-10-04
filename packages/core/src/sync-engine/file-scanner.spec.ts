@@ -1,9 +1,9 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm, mkdir, writeFile, chmod } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { FileScanner, type ScanError } from './file-scanner.js';
+import { FileScanner, getScanIssues, type ScanError } from './file-scanner.js';
 import type { StructuredLogger } from '../logging/structured-logger.js';
 
 describe('FileScanner', () => {
@@ -310,9 +310,6 @@ describe('FileScanner', () => {
       const calls: Array<[string, unknown]> = [];
       return {
         calls,
-        debug(msg, ctx) {
-          calls.push(['debug', { msg, ctx }]);
-        },
         info(msg, ctx) {
           calls.push(['info', { msg, ctx }]);
         },
@@ -441,6 +438,88 @@ describe('FileScanner', () => {
       } finally {
         await chmod(denied, 0o755).catch(() => undefined);
       }
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // CORE-1: an unreadable folder must travel WITH the tree. Before this, the
+  // scanner logged the readdir failure and returned the tree as if the folder
+  // were empty; the service never passed onError, so a mirror sync planned a
+  // delete for every destination file under that folder and finished green.
+  // The tree now carries `scanErrors` + `unscannedPaths` (relative,
+  // forward-slash) so DiffCalculator can refuse to delete under them without
+  // the caller having to remember anything.
+  // ---------------------------------------------------------------------------
+  describe('CORE-1 — scan errors travel with the tree', () => {
+    it('records an injected readdir failure as an unscanned relative path', async () => {
+      await createFile('ok/a.txt', 'a');
+      await createFile('broken/b.txt', 'b');
+      const { readdir: realReaddir } = await import('node:fs/promises');
+      const s = new FileScanner(undefined, {
+        readdir: (dir) => {
+          if (dir.endsWith('broken')) {
+            return Promise.reject(Object.assign(new Error('EACCES: denied'), { code: 'EACCES' }));
+          }
+          return realReaddir(dir, { withFileTypes: true });
+        },
+      });
+
+      const tree = await s.scan(tempDir);
+      const issues = getScanIssues(tree);
+
+      expect(tree.has('ok/a.txt')).toBe(true);
+      expect(tree.has('broken/b.txt')).toBe(false);
+      expect(issues.unscannedPaths).toEqual(['broken']);
+      expect(issues.scanErrors).toHaveLength(1);
+      expect(issues.scanErrors[0]).toMatchObject({ kind: 'readdir', relativePath: 'broken' });
+    });
+
+    it('records a file that cannot be stat-ed as unscanned (so it is never treated as gone)', async () => {
+      await createFile('a.txt', 'a');
+      await createFile('locked.txt', 'b');
+      const { stat: realStat } = await import('node:fs/promises');
+      const s = new FileScanner(undefined, {
+        stat: (p) =>
+          p.endsWith('locked.txt') ? Promise.reject(new Error('EBUSY: locked')) : realStat(p),
+      });
+
+      const tree = await s.scan(tempDir);
+      expect(getScanIssues(tree).unscannedPaths).toEqual(['locked.txt']);
+      expect(tree.has('a.txt')).toBe(true);
+    });
+
+    it('records the real unreadable directory (chmod 000)', async () => {
+      if (process.platform === 'win32' || process.getuid?.() === 0) return;
+      const denied = join(tempDir, 'deep', 'denied');
+      await mkdir(denied, { recursive: true });
+      await createFile('deep/denied/x.txt', 'x');
+      await chmod(denied, 0o000);
+      try {
+        const tree = await scanner.scan(tempDir);
+        expect(getScanIssues(tree).unscannedPaths).toEqual(['deep/denied']);
+      } finally {
+        await chmod(denied, 0o755).catch(() => undefined);
+      }
+    });
+
+    it('reports a clean scan with no issues, and plain Maps as issue-free', async () => {
+      await createFile('a.txt', 'a');
+      const tree = await scanner.scan(tempDir);
+      expect(getScanIssues(tree)).toEqual({ scanErrors: [], unscannedPaths: [] });
+      expect(getScanIssues(new Map())).toEqual({ scanErrors: [], unscannedPaths: [] });
+    });
+  });
+
+  // CORE-22: the executor stages every write as `<file>.svtmp-<runId>`. A crash
+  // leaves those behind; if the scanner lists them they get synced to the other
+  // side (SyncTwo) or reported as orphans and deleted, i.e. engine debris turns
+  // into user data.
+  describe('CORE-22 — executor temp files are invisible to the scanner', () => {
+    it('skips *.svtmp-<runId> files', async () => {
+      await createFile('a.txt', 'a');
+      await createFile('sub/a.txt.svtmp-3f2c9a1e-0000-4000-8000-000000000000', 'partial');
+      const tree = await scanner.scan(tempDir);
+      expect([...tree.keys()]).toEqual(['a.txt']);
     });
   });
 });

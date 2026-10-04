@@ -15,10 +15,10 @@ import {
   launchRealApp,
   createJobViaApi,
   clickStartInUi,
-  waitForDest,
   writeFileRel,
   collectRelativePaths,
   existsRel,
+  waitForTerminalRuns,
   type RealSyncDirs,
 } from '../helpers/real-sync-helper.js';
 
@@ -53,10 +53,9 @@ test.describe('Filter flows — include / exclude / size / hidden', () => {
       });
       await clickStartInUi(page, jobId);
 
-      await waitForDest(
-        dirs.destDir,
-        (paths) => paths.includes('doc.txt') && paths.includes('notes.txt'),
-      );
+      // Run must have ended before the negative assertions below mean anything.
+      const runs = await waitForTerminalRuns(page, jobId);
+      expect(runs.map((r) => r.status)).toEqual(['success']);
 
       const final = collectRelativePaths(dirs.destDir).sort();
       expect(final).toEqual(['doc.txt', 'notes.txt']);
@@ -86,7 +85,8 @@ test.describe('Filter flows — include / exclude / size / hidden', () => {
       });
       await clickStartInUi(page, jobId);
 
-      await waitForDest(dirs.destDir, (paths) => paths.includes('src/app.ts'));
+      const runs = await waitForTerminalRuns(page, jobId);
+      expect(runs.map((r) => r.status)).toEqual(['success']);
 
       const final = collectRelativePaths(dirs.destDir).sort();
       expect(final).toEqual(['package.json', 'src/app.ts', 'src/util.ts']);
@@ -116,9 +116,10 @@ test.describe('Filter flows — include / exclude / size / hidden', () => {
       });
       await clickStartInUi(page, jobId);
 
-      await waitForDest(dirs.destDir, (paths) => paths.includes('medium.txt'));
-      // Give the scanner a moment in case tiny/big are about to also land
-      await new Promise((r) => setTimeout(r, 500));
+      // Negative assertions only mean something once the run has ENDED — a
+      // fixed sleep would pass while tiny/big were still on their way.
+      const runs = await waitForTerminalRuns(page, jobId);
+      expect(runs.map((r) => r.status)).toEqual(['success']);
 
       const final = collectRelativePaths(dirs.destDir).sort();
       expect(final).toEqual(['medium.txt']);
@@ -145,9 +146,9 @@ test.describe('Filter flows — include / exclude / size / hidden', () => {
       });
       await clickStartInUi(page, jobId);
 
-      await waitForDest(dirs.destDir, (paths) => paths.includes('visible.txt'));
-      // Give the scanner a moment in case dotfiles would have been about to land
-      await new Promise((r) => setTimeout(r, 500));
+      // Wait for the run to end before asserting the dotfiles are absent.
+      const runs = await waitForTerminalRuns(page, jobId);
+      expect(runs.map((r) => r.status)).toEqual(['success']);
 
       const final = collectRelativePaths(dirs.destDir).sort();
       expect(final).toEqual(['visible.txt']);
@@ -175,7 +176,8 @@ test.describe('Filter flows — include / exclude / size / hidden', () => {
       });
       await clickStartInUi(page, jobId);
 
-      await waitForDest(dirs.destDir, (paths) => paths.includes('.env'));
+      const runs = await waitForTerminalRuns(page, jobId);
+      expect(runs.map((r) => r.status)).toEqual(['success']);
 
       const final = collectRelativePaths(dirs.destDir).sort();
       expect(final).toContain('visible.txt');

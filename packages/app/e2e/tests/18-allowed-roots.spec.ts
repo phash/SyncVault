@@ -32,7 +32,7 @@ import {
 async function allowedRootsViaApi(page: import('@playwright/test').Page): Promise<string[]> {
   return page.evaluate(async () => {
     const token = await window.syncvault.service.getAuthToken();
-    const res = await fetch('http://localhost:7432/api/settings/allowed-roots', {
+    const res = await fetch('http://127.0.0.1:7432/api/settings/allowed-roots', {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     return ((await res.json()) as { data: string[] }).data;
@@ -95,7 +95,7 @@ test.describe('Folder access — granting a folder from the UI', () => {
 
       const jobId = await page.evaluate(async (name) => {
         const token = await window.syncvault.service.getAuthToken();
-        const res = await fetch('http://localhost:7432/api/jobs', {
+        const res = await fetch('http://127.0.0.1:7432/api/jobs', {
           headers: token ? { Authorization: `Bearer ${token}` } : {},
         });
         const json = (await res.json()) as { data: Array<{ id: string; name: string }> };
@@ -125,10 +125,22 @@ test.describe('Folder access — granting a folder from the UI', () => {
       await page.getByTestId('jobs-new-btn').click();
       await page.waitForSelector('[data-testid="simple-template-picker"]', { timeout: 10_000 });
       await page.getByTestId('simple-template-custom').click();
+      // Wait for the service's verdict on THIS path instead of a fixed sleep:
+      // "no notice" is only meaningful once the check has actually answered.
+      const checked = page.waitForResponse((res) => {
+        if (!res.url().endsWith('/api/settings/allowed-roots/check')) return false;
+        if (res.request().method() !== 'POST') return false;
+        const sent = res.request().postData();
+        if (sent === null) return false;
+        try {
+          return (JSON.parse(sent) as { path?: unknown }).path === dirs.sourceDir;
+        } catch {
+          return false;
+        }
+      });
       await page.getByTestId('simple-source-0').fill(dirs.sourceDir);
-
-      // Give the check a chance to come back before concluding it stayed quiet.
-      await page.waitForTimeout(1_000);
+      const verdict = (await (await checked).json()) as { data: { status: string } };
+      expect(verdict.data.status).toBe('allowed');
       await expect(page.getByTestId('folder-access-notice')).toHaveCount(0);
     } finally {
       await app.close();

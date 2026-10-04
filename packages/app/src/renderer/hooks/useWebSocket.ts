@@ -5,7 +5,7 @@
 // Parses incoming events and exposes connection state + latest data.
 // ---------------------------------------------------------------------------
 
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   SyncProgress,
   StepStartedEvent,
@@ -15,6 +15,9 @@ import type {
   RunSummaryEvent,
 } from '@syncvault/core';
 import { WebSocketSharedContext } from './websocket-shared-context.js';
+import { SERVICE_WS_BASE_URL } from '../../shared/service-endpoint.js';
+import { markRunsDisconnected, reduceWorkflowEvent } from './useWorkflowProgress.js';
+import type { WorkflowRunProgress } from './useWorkflowProgress.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -23,9 +26,23 @@ import { WebSocketSharedContext } from './websocket-shared-context.js';
 /** Discriminated union for all events the service may push over WS. */
 export type ServiceEvent =
   | { type: 'job:progress'; payload: SyncProgress }
-  | { type: 'job:finished'; payload: { runId: string; jobId: string; status: string } }
+  | {
+      type: 'job:finished';
+      payload: {
+        runId: string;
+        jobId: string;
+        status: string;
+        /** The engine's `SyncResult` — absent for a cancelled workflow. */
+        result?: { filesCopied: number; startedAt: number; finishedAt: number };
+      };
+    }
   | { type: 'job:started'; payload: { runId: string; jobId: string } }
-  | { type: 'job:error'; payload: { runId: string; jobId: string; message: string } }
+  // The service sends `error` (SyncEngineService); `message` is accepted for
+  // older/companion payloads. Read it via `jobErrorText()`.
+  | {
+      type: 'job:error';
+      payload: { runId: string; jobId: string; error?: string; message?: string };
+    }
   | { type: 'service:status'; payload: { running: boolean; activeJobs: string[] } }
   | { type: 'step:started'; payload: StepStartedEvent }
   | { type: 'step:progress'; payload: StepProgressEvent }
@@ -36,20 +53,40 @@ export type ServiceEvent =
   | { type: 'job:paused'; payload: { jobId: string; runId: string } }
   | { type: 'job:resumed'; payload: { jobId: string; runId: string } };
 
+export type ServiceEventListener = (event: ServiceEvent) => void;
+
 export interface UseWebSocketReturn {
-  /** Most recently received event (null until first message). */
-  lastEvent: ServiceEvent | null;
   /** Whether the WebSocket is currently connected. */
   isConnected: boolean;
   /** Progress state for currently running jobs, keyed by runId. */
   jobProgress: Map<string, SyncProgress>;
+  /**
+   * Workflow (Sicherung) step progress keyed by runId. Tracked here — in the
+   * single connection — so leaving and re-entering a page keeps it (APP-18).
+   */
+  workflowRuns: Map<string, WorkflowRunProgress>;
+  /**
+   * APP-12: register a listener that is called SYNCHRONOUSLY for every
+   * incoming event, in arrival order. Returns the unsubscribe function.
+   *
+   * Replaces the old single-slot `lastEvent` state: two messages arriving in
+   * one React batch overwrote each other, so e.g. a `job:started` immediately
+   * followed by `job:finished` was never seen by the page refreshing on it.
+   */
+  subscribe: (listener: ServiceEventListener) => () => void;
+}
+
+/** Human-readable text of a `job:error` payload, whichever field carries it. */
+export function jobErrorText(payload: { error?: string; message?: string }): string {
+  return payload.error ?? payload.message ?? '';
 }
 
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 
-const WS_URL = 'ws://localhost:7432/ws';
+// H-1: the bind address, never `localhost` (::1 first on Windows).
+const WS_URL = `${SERVICE_WS_BASE_URL}/ws`;
 const RECONNECT_DELAY_MS = 5_000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
 
@@ -64,9 +101,22 @@ const MAX_RECONNECT_DELAY_MS = 30_000;
  * when present, owns the single live connection instead.
  */
 export function useWebSocketConnection(enabled = true): UseWebSocketReturn {
-  const [lastEvent, setLastEvent] = useState<ServiceEvent | null>(null);
   const [isConnected, setIsConnected] = useState(false);
   const [jobProgress, setJobProgress] = useState<Map<string, SyncProgress>>(new Map());
+  const [workflowRuns, setWorkflowRuns] = useState<Map<string, WorkflowRunProgress>>(new Map());
+  const listenersRef = useRef<Set<ServiceEventListener>>(new Set());
+
+  const subscribe = useCallback((listener: ServiceEventListener) => {
+    listenersRef.current.add(listener);
+    return () => {
+      listenersRef.current.delete(listener);
+    };
+  }, []);
+
+  // F7: what the stream says beyond the run map, so a workflow run joined
+  // mid-step can be attributed to its workflow (see reduceWorkflowEvent).
+  const activeIdsRef = useRef<string[]>([]);
+  const plainJobIdsRef = useRef<Set<string>>(new Set());
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -82,7 +132,26 @@ export function useWebSocketConnection(enabled = true): UseWebSocketReturn {
       if (!parsed || typeof parsed['type'] !== 'string') return;
 
       const event = parsed as unknown as ServiceEvent;
-      setLastEvent(event);
+
+      // F7: keep the attribution context current before reducing.
+      if (event.type === 'service:status') {
+        activeIdsRef.current = Array.isArray(event.payload.activeJobs)
+          ? [...event.payload.activeJobs]
+          : [];
+      } else if (
+        event.type === 'job:started' ||
+        event.type === 'job:finished' ||
+        event.type === 'job:error' ||
+        event.type === 'job:paused' ||
+        event.type === 'job:resumed'
+      ) {
+        plainJobIdsRef.current.add(event.payload.jobId);
+        if (event.type !== 'job:started' && event.type !== 'job:resumed') {
+          activeIdsRef.current = activeIdsRef.current.filter((id) => id !== event.payload.jobId);
+        }
+      } else if (event.type === 'run:summary') {
+        activeIdsRef.current = activeIdsRef.current.filter((id) => id !== event.payload.workflowId);
+      }
 
       if (event.type === 'job:progress') {
         setJobProgress((prev) => {
@@ -90,12 +159,43 @@ export function useWebSocketConnection(enabled = true): UseWebSocketReturn {
           next.set(event.payload.runId, event.payload);
           return next;
         });
-      } else if (event.type === 'job:finished') {
+      } else if (
+        // APP-5: every terminal-or-suspended state ends the live bar, not
+        // just `job:finished` — an errored or paused run otherwise left its
+        // last progress frame on screen forever.
+        event.type === 'job:finished' ||
+        event.type === 'job:error' ||
+        event.type === 'job:paused'
+      ) {
+        const { runId } = event.payload;
         setJobProgress((prev) => {
+          if (!prev.has(runId)) return prev;
           const next = new Map(prev);
-          next.delete(event.payload.runId);
+          next.delete(runId);
           return next;
         });
+      } else if (
+        event.type.startsWith('step:') ||
+        event.type === 'run:summary' ||
+        // Sent on every connect: settles workflow runs whose summary we
+        // missed while disconnected (see `reduceWorkflowEvent`).
+        event.type === 'service:status'
+      ) {
+        const ctx = {
+          activeIds: activeIdsRef.current,
+          nonWorkflowIds: new Set(plainJobIdsRef.current),
+        };
+        setWorkflowRuns((prev) => reduceWorkflowEvent(prev, event, ctx));
+      }
+
+      // Snapshot so a listener that unsubscribes mid-dispatch can't skip
+      // its neighbour; one throwing listener must not starve the others.
+      for (const listener of [...listenersRef.current]) {
+        try {
+          listener(event);
+        } catch (err) {
+          console.error('[useWebSocket] event listener failed', err);
+        }
       }
     } catch {
       // Ignore malformed messages
@@ -139,6 +239,14 @@ export function useWebSocketConnection(enabled = true): UseWebSocketReturn {
           if (!mountedRef.current) return;
           wsRef.current = null;
           setIsConnected(false);
+          // APP-5: whatever finished while we were away never sends us its
+          // job:finished. Drop the live bars; the next job:progress after
+          // the reconnect re-creates the ones that are really still running.
+          setJobProgress((prev) => (prev.size === 0 ? prev : new Map()));
+          // Same for workflow runs: a lost run:summary must not leave a card
+          // "running" with a Stop button forever. The connect snapshot
+          // (`service:status`) and the next step event restore the live ones.
+          setWorkflowRuns(markRunsDisconnected);
           scheduleReconnect();
         });
 
@@ -201,7 +309,10 @@ export function useWebSocketConnection(enabled = true): UseWebSocketReturn {
     };
   }, [connect, enabled]);
 
-  return { lastEvent, isConnected, jobProgress };
+  return useMemo(
+    () => ({ isConnected, jobProgress, workflowRuns, subscribe }),
+    [isConnected, jobProgress, workflowRuns, subscribe],
+  );
 }
 
 /**
@@ -216,4 +327,18 @@ export function useWebSocket(): UseWebSocketReturn {
   // disable it when a provider already owns the live connection.
   const local = useWebSocketConnection(shared === null);
   return shared ?? local;
+}
+
+/**
+ * Subscribe `listener` to every service event for the lifetime of the
+ * calling component. The latest `listener` closure is always used, so callers
+ * don't need to memoise it.
+ */
+export function useServiceEvents(listener: ServiceEventListener): void {
+  const { subscribe } = useWebSocket();
+  const listenerRef = useRef(listener);
+  useEffect(() => {
+    listenerRef.current = listener;
+  });
+  useEffect(() => subscribe((event) => listenerRef.current(event)), [subscribe]);
 }

@@ -7,6 +7,8 @@
 // ---------------------------------------------------------------------------
 
 import path from 'node:path';
+import fs from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import {
@@ -87,6 +89,42 @@ export function classifyPath(input: string, allowedRoots: string[]): PathCheckSt
   }
 }
 
+/**
+ * Whether THIS process can read and write `input` (SEC-6). The policy may say
+ * `allowed` while the filesystem says no — in service mode the service runs
+ * as NT SERVICE\syncvault.exe, which reaches only folders it was granted. The
+ * UI then offers "grant access" instead of letting a job fail at 3 a.m.
+ *
+ * - `ok`        — this process can list it and create a file in it.
+ * - `no-access` — exists, but the OS refuses one of the two.
+ * - `missing`   — does not exist (yet); a destination may be created later.
+ */
+export type PathAccess = 'ok' | 'no-access' | 'missing';
+
+export async function probeAccess(input: string): Promise<PathAccess> {
+  // `fs.access` cannot answer this on Windows: libuv reads file ATTRIBUTES
+  // there, never the ACL, so a folder always looks writable (service-mode
+  // review 2026-10-03). Ask the filesystem for real: list it, then create
+  // and remove a probe file — exactly what a job will do.
+  let dir: Awaited<ReturnType<typeof fs.opendir>>;
+  try {
+    dir = await fs.opendir(input);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'no-access';
+  }
+  await dir.close().catch(() => undefined);
+  const probe = path.join(input, `.syncvault-access-probe-${randomUUID()}`);
+  try {
+    const handle = await fs.open(probe, 'wx');
+    await handle.close();
+  } catch {
+    return 'no-access';
+  }
+  await fs.unlink(probe).catch(() => undefined);
+  return 'ok';
+}
+
 // ---------------------------------------------------------------------------
 // Plugin
 // ---------------------------------------------------------------------------
@@ -164,7 +202,10 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
         });
       }
 
-      return reply.send({ data: { status: classifyPath(parsed.data.path, storedRoots()) } });
+      const status = classifyPath(parsed.data.path, storedRoots());
+      // Only probe what the policy lets through — never touch a denied path.
+      const access = status === 'denied' ? undefined : await probeAccess(parsed.data.path);
+      return reply.send({ data: { status, ...(access === undefined ? {} : { access }) } });
     },
   );
 

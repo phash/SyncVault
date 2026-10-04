@@ -9,19 +9,22 @@
 // drift risk the v0.1.9 audit flagged (CLEAN-04 / CLEAN-08 / CLEAN-10).
 // ---------------------------------------------------------------------------
 
-// ── Service port + derived localhost URLs ──────────────────────────────────
-// The embedded service binds to 127.0.0.1:7432; the renderer reaches it via
-// http://localhost:7432 (the `localhost` vs `127.0.0.1` distinction is
-// load-bearing for the renderer CSP — see CLAUDE.md). Anything in the service
-// package that needs the port or these URLs should import them from here.
+// ── Service port + derived loopback URLs ───────────────────────────────────
+// The service and the embedded server bind to 127.0.0.1:7432, and every
+// client connects to that SAME literal address (H-1, review 2026-10-04):
+// `localhost` resolves to ::1 first on Windows, a port any unprivileged
+// process can bind, relay the identity challenge through, and then collect
+// the bearer token on. Anything in the service package that needs the port or
+// these URLs should import them from here.
 //
-// NOTE: the renderer-side BASE_URL / WS_URL and the static CSP string in the
-// app package are intentionally owned there and not derived from this const
-// (a CSP header is a static string and cannot import a TS value).
+// NOTE: the app package mirrors these in packages/app/src/shared/
+// service-endpoint.ts (the renderer cannot import this package, and a CSP
+// header is a static string); `service-endpoint.spec.ts` there fails when the
+// two drift apart.
 export const SERVICE_PORT = 7432;
 export const SERVICE_HOST = '127.0.0.1';
-export const SERVICE_BASE_URL = `http://localhost:${SERVICE_PORT}`;
-export const SERVICE_WS_URL = `ws://localhost:${SERVICE_PORT}`;
+export const SERVICE_BASE_URL = `http://${SERVICE_HOST}:${SERVICE_PORT}`;
+export const SERVICE_WS_URL = `ws://${SERVICE_HOST}:${SERVICE_PORT}`;
 
 // ── Rate limiting (security controls) ───────────────────────────────────────
 // The window applies to every limit below. The per-route caps are deliberately
@@ -40,6 +43,8 @@ export const RATE_LIMIT_TEST_CONNECTION_MAX = 5;
 export const RATE_LIMIT_RUN_MAX = 20;
 /** photo-sync /execute: a batch copy that can churn the disk. */
 export const RATE_LIMIT_PHOTO_EXECUTE_MAX = 10;
+/** POST /jobs/:id/verify: hashes every file on both sides of a job (SVC-23). */
+export const RATE_LIMIT_VERIFY_MAX = 5;
 /** config-backup POST /backup: triggers a DB hot-snapshot + fs writes. */
 export const RATE_LIMIT_BACKUP_MAX = 10;
 

@@ -30,14 +30,34 @@ interface JobCardProps {
    *  live strip above the header with percentage, files, bytes, and
    *  rolling-window speed. */
   liveProgress?: SyncProgress;
-  onStart: (id: string, isWorkflow: boolean) => void;
+  onStart: (id: string, isWorkflow: boolean) => void | Promise<void>;
   onEdit: (id: string, isWorkflow: boolean) => void;
   onDelete: (id: string, isWorkflow: boolean) => void;
   /** FUNC-S-54: cancel a running job/workflow from the Jobs grid. */
   onStop?: (id: string, isWorkflow: boolean) => void | Promise<void>;
   onPause?: (jobId: string) => void | Promise<void>;
   onResume?: (jobId: string) => void | Promise<void>;
+  /**
+   * APP-27: open the Compare (preview) view for this job — what a run WOULD
+   * copy/delete, before running it. Jobs only: the compare plan is computed
+   * per job, a workflow has no single source/destination pair.
+   */
+  onPreview?: (jobId: string) => void;
+  /** APP-7: a start request is in flight — the start button is disabled. */
+  starting?: boolean;
 }
+
+/**
+ * APP-24: a glyph per status so the state is not conveyed by colour alone.
+ * Hidden from assistive tech — the status is also spelled out as text.
+ */
+const STATUS_ICONS: Record<string, string> = {
+  running: '\u25CF',
+  success: '\u2713',
+  error: '\u2717',
+  paused: '\u23F8',
+  idle: '\u25CB',
+};
 
 function getStatusClass(lastRun: Run | undefined, isRunning: boolean): string {
   if (isRunning) return 'running';
@@ -89,6 +109,8 @@ function JobCardImpl({
   onStop,
   onPause,
   onResume,
+  onPreview,
+  starting = false,
 }: JobCardProps): React.JSX.Element {
   const { t } = useTranslation();
   const isWorkflow = job.type === 'workflow';
@@ -145,29 +167,30 @@ function JobCardImpl({
       role="listitem"
       aria-label={job.name}
     >
-      {/* Header */}
-      <div
-        className="sv-job-card__header"
-        onClick={() => setExpanded(!expanded)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            setExpanded(!expanded);
-          }
-        }}
-        tabIndex={0}
-        role="button"
-        aria-expanded={showExpanded}
-      >
-        <span
-          className={`sv-job-card__status sv-job-card__status--${statusClass}`}
-          aria-label={t(getStatusKey(lastRun, isRunning ?? false))}
-        />
-        <span className="sv-job-card__name">{job.name}</span>
+      {/* Header — APP-24: the expand toggle is a real <button> that holds
+          only the status and the name; the action buttons are its siblings,
+          not nested interactive content inside a role="button". */}
+      <div className="sv-job-card__header">
+        <button
+          type="button"
+          className="sv-job-card__toggle"
+          onClick={() => setExpanded(!expanded)}
+          aria-expanded={showExpanded}
+        >
+          <span
+            className={`sv-job-card__status sv-job-card__status-icon sv-job-card__status--${statusClass}`}
+            aria-hidden="true"
+          >
+            {STATUS_ICONS[statusClass] ?? STATUS_ICONS['idle']}
+          </span>
+          <span className="sv-job-card__name">{job.name}</span>
+          <span className="sv-job-card__status-text sv-sr-only">
+            {t(getStatusKey(lastRun, isRunning ?? false))}
+          </span>
+        </button>
 
         {/* Quick actions */}
-        {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions, jsx-a11y/click-events-have-key-events */}
-        <div className="sv-job-card__actions" onClick={(e) => e.stopPropagation()}>
+        <div className="sv-job-card__actions">
           {isRunning ? (
             <button
               type="button"
@@ -184,8 +207,11 @@ function JobCardImpl({
             </button>
           ) : isPaused ? null : (
             <button
+              type="button"
               className="sv-btn sv-btn--ghost sv-btn--sm"
-              onClick={() => onStart(job.id, isWorkflow)}
+              onClick={() => void onStart(job.id, isWorkflow)}
+              disabled={starting}
+              aria-busy={starting || undefined}
               aria-label={t('jobs.cardStart')}
               title={t('jobs.cardStart')}
               data-testid={`job-start-${job.id}`}
@@ -221,7 +247,20 @@ function JobCardImpl({
               &#x25B6;
             </button>
           )}
+          {!isWorkflow && onPreview && (
+            <button
+              type="button"
+              className="sv-btn sv-btn--ghost sv-btn--sm"
+              onClick={() => onPreview(job.id)}
+              aria-label={t('jobs.cardPreview')}
+              title={t('jobs.cardPreview')}
+              data-testid={`job-preview-${job.id}`}
+            >
+              &#x1F441;
+            </button>
+          )}
           <button
+            type="button"
             className="sv-btn sv-btn--ghost sv-btn--sm"
             onClick={() => onEdit(job.id, isWorkflow)}
             aria-label={t('jobs.cardEdit')}
@@ -230,6 +269,7 @@ function JobCardImpl({
             &#x270E;
           </button>
           <button
+            type="button"
             className="sv-btn sv-btn--ghost sv-btn--sm"
             onClick={() => onDelete(job.id, isWorkflow)}
             aria-label={t('jobs.cardDelete')}

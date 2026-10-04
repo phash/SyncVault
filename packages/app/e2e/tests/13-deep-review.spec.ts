@@ -19,6 +19,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
+import { assertServicePortFree } from '../helpers/real-sync-helper.js';
 
 // Launch via app root so app.getVersion() reads the real SyncVault
 // version — see PR #73 deep-review finding.
@@ -75,6 +76,8 @@ test.describe('Deep review exploration', () => {
     );
     mkdirSync(userDataDir, { recursive: true });
 
+    // Real embedded service → it must be able to bind 7432.
+    await assertServicePortFree();
     const app = await electron.launch({
       args: [APP_ROOT, `--user-data-dir=${userDataDir}`],
       env: {
@@ -259,7 +262,7 @@ test.describe('Deep review exploration', () => {
     const jobId = await page.evaluate(
       async (payload: { src: string; dst: string }) => {
         const token = await window.syncvault.service.getAuthToken();
-        const res = await fetch('http://localhost:7432/api/jobs', {
+        const res = await fetch('http://127.0.0.1:7432/api/jobs', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -275,9 +278,6 @@ test.describe('Deep review exploration', () => {
             filters: {},
             options: {
               conflictStrategy: 'newer-wins',
-              retryCount: 0,
-              retryDelayMs: 0,
-              versionBackup: false,
               deleteOrphans: false,
             },
             enabled: true,
@@ -316,7 +316,7 @@ test.describe('Deep review exploration', () => {
     // engine hasn't refreshed the JobsPage state)
     await page.evaluate(async (id: string) => {
       const token = await window.syncvault.service.getAuthToken();
-      await fetch(`http://localhost:7432/api/jobs/${id}/run`, {
+      await fetch(`http://127.0.0.1:7432/api/jobs/${id}/run`, {
         method: 'POST',
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });

@@ -5,6 +5,22 @@ export type { ServerOptions, Repositories } from './server.js';
 export { SyncEngineService } from './services/sync-engine-service.js';
 export type { SyncEngineEvents } from './services/sync-engine-service.js';
 export { initFileLogger, getFileLogger } from './logger.js';
-export { RegistryHelper } from './shell-extension/index.js';
-export { clearPeers } from './routes/peer-routes.js';
-export type { Peer } from './routes/peer-routes.js';
+export {
+  isUserSid,
+  pairingFilePath,
+  parsePairingRecord,
+  verifyServiceIdentity,
+} from './pairing.js';
+export type { IdentityVerdict, PairingRecord } from './pairing.js';
+export {
+  ACL_TARGET_ENV,
+  aclReportScript,
+  grantServiceAccessArgs,
+  grantsModify,
+  ownedFileReadScript,
+  parseOwnedFileRead,
+  parseAclReport,
+  psSingleQuoted,
+  serviceSid,
+} from './windows-acl.js';
+export { collectConfiguredFolders } from './service-account.js';

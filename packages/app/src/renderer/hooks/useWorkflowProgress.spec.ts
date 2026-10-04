@@ -1,8 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { currentRunForWorkflow, useWorkflowProgress } from './useWorkflowProgress.js';
+import {
+  currentRunForWorkflow,
+  markRunsDisconnected,
+  reduceWorkflowEvent,
+  useWorkflowProgress,
+  MAX_FINISHED_RUNS,
+} from './useWorkflowProgress.js';
 import type { WorkflowRunProgress } from './useWorkflowProgress.js';
-import type { ServiceEvent } from './useWebSocket.js';
 
 describe('useWorkflowProgress', () => {
   it('tracks step:started events', () => {
@@ -223,23 +228,102 @@ describe('useWorkflowProgress', () => {
     expect(step.currentFile).toBe('docs/report.pdf');
   });
 
-  it('ignores a step:progress event for an unknown run', () => {
+  it('creates the run entry on a step:progress event for an unknown run (APP-18)', () => {
+    // The tracker may first hear of a run mid-flight (renderer reload, the
+    // step:started event arrived before the socket reconnected). Dropping
+    // every later event left the card with no running state for the rest of
+    // the run.
     const { result } = renderHook(() => useWorkflowProgress());
 
     act(() => {
       result.current.handleEvent({
         type: 'step:progress',
         payload: {
-          runId: 'nope',
+          runId: 'late',
           stepId: 's1',
           filesCopied: 1,
-          filesTotal: 1,
+          filesTotal: 4,
           currentFile: 'x',
         },
       });
     });
 
-    expect(result.current.runs.size).toBe(0);
+    const run = result.current.runs.get('late');
+    expect(run?.isRunning).toBe(true);
+    expect(run?.steps.get('s1')?.filesTotal).toBe(4);
+  });
+
+  it('creates the run on a step:log for an unknown run and learns the workflowId from run:summary', () => {
+    const { result } = renderHook(() => useWorkflowProgress());
+    act(() => {
+      result.current.handleEvent({
+        type: 'step:log',
+        payload: { runId: 'late', stepId: 's1', timestamp: 1, message: 'm', level: 'warn' },
+      });
+    });
+    expect(result.current.runs.get('late')?.steps.get('s1')?.logs).toHaveLength(1);
+
+    act(() => {
+      result.current.handleEvent({
+        type: 'run:summary',
+        payload: {
+          runId: 'late',
+          workflowId: 'wf-9',
+          success: true,
+          durationMs: 1,
+          filesScanned: 0,
+          filesCopied: 0,
+          bytesTransferred: 0,
+          errors: 0,
+          skipped: 0,
+          stepResults: [],
+        },
+      });
+    });
+    const run = result.current.runs.get('late')!;
+    expect(run.workflowId).toBe('wf-9');
+    expect(run.isRunning).toBe(false);
+  });
+
+  it('keeps the LAST 200 log lines, not the first 200 (APP-18)', () => {
+    const { result } = renderHook(() => useWorkflowProgress());
+    act(() => {
+      for (let i = 0; i < 250; i++) {
+        result.current.handleEvent({
+          type: 'step:log',
+          payload: { runId: 'r', stepId: 's1', timestamp: i, message: `line ${i}`, level: 'info' },
+        });
+      }
+    });
+    const logs = result.current.runs.get('r')!.steps.get('s1')!.logs;
+    expect(logs).toHaveLength(200);
+    expect(logs[0]?.message).toBe('line 50');
+    expect(logs[199]?.message).toBe('line 249');
+  });
+
+  it('never evicts warn/error lines to make room for info lines (APP-18)', () => {
+    const { result } = renderHook(() => useWorkflowProgress());
+    act(() => {
+      result.current.handleEvent({
+        type: 'step:log',
+        payload: { runId: 'r', stepId: 's1', timestamp: 0, message: 'disk full', level: 'error' },
+      });
+      result.current.handleEvent({
+        type: 'step:log',
+        payload: { runId: 'r', stepId: 's1', timestamp: 1, message: 'slow', level: 'warn' },
+      });
+      for (let i = 0; i < 400; i++) {
+        result.current.handleEvent({
+          type: 'step:log',
+          payload: { runId: 'r', stepId: 's1', timestamp: i + 2, message: `i${i}`, level: 'info' },
+        });
+      }
+    });
+    const logs = result.current.runs.get('r')!.steps.get('s1')!.logs;
+    expect(logs).toHaveLength(200);
+    expect(logs.map((l) => l.message)).toContain('disk full');
+    expect(logs.map((l) => l.message)).toContain('slow');
+    expect(logs[199]?.message).toBe('i399');
   });
 
   it('ignores non-step events', () => {
@@ -294,5 +378,183 @@ describe('currentRunForWorkflow', () => {
     ]);
     expect(currentRunForWorkflow(runs, 'wf-1')?.runId).toBe('wf-run-2');
     expect(currentRunForWorkflow(runs, 'wf-missing')).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A run whose run:summary was lost (socket dropped while it ended) must not
+// stay "running" forever — card with a Stop button, Settings thinking a job
+// is active — and the per-session map must not grow without bound.
+// ---------------------------------------------------------------------------
+
+describe('stale and unbounded workflow runs', () => {
+  function started(runId: string, workflowId: string): Parameters<typeof reduceWorkflowEvent>[1] {
+    return {
+      type: 'step:started',
+      payload: { runId, workflowId, stepId: 's1', stepType: 'source', stepIndex: 0, totalSteps: 1 },
+    };
+  }
+  function status(activeJobs: string[]): Parameters<typeof reduceWorkflowEvent>[1] {
+    return { type: 'service:status', payload: { running: true, activeJobs } };
+  }
+  function summary(runId: string, workflowId: string): Parameters<typeof reduceWorkflowEvent>[1] {
+    return {
+      type: 'run:summary',
+      payload: {
+        runId,
+        workflowId,
+        success: true,
+        durationMs: 1,
+        filesScanned: 0,
+        filesCopied: 0,
+        bytesTransferred: 0,
+        errors: 0,
+        skipped: 0,
+        stepResults: [],
+      },
+    };
+  }
+
+  it('markRunsDisconnected stops every running run from counting as running', () => {
+    let runs = reduceWorkflowEvent(new Map(), started('r1', 'wf-1'));
+    runs = markRunsDisconnected(runs);
+    expect(runs.get('r1')?.isRunning).toBe(false);
+    // Nothing running → same reference, no needless re-render.
+    expect(markRunsDisconnected(runs)).toBe(runs);
+  });
+
+  it('a step event after the reconnect brings a really-running run back', () => {
+    let runs = markRunsDisconnected(reduceWorkflowEvent(new Map(), started('r1', 'wf-1')));
+    runs = reduceWorkflowEvent(runs, {
+      type: 'step:progress',
+      payload: { runId: 'r1', stepId: 's1', filesCopied: 1, filesTotal: 2, currentFile: 'a' },
+    });
+    expect(runs.get('r1')?.isRunning).toBe(true);
+  });
+
+  it('service:status (sent on every connect) settles runs the service no longer runs', () => {
+    let runs = reduceWorkflowEvent(new Map(), started('r1', 'wf-1'));
+    runs = reduceWorkflowEvent(runs, started('r2', 'wf-2'));
+    runs = reduceWorkflowEvent(runs, status(['wf-2']));
+    expect(runs.get('r1')?.isRunning).toBe(false);
+    expect(runs.get('r2')?.isRunning).toBe(true);
+    expect(currentRunForWorkflow(runs, 'wf-1')?.isRunning).toBe(false);
+  });
+
+  it('service:status revives only the NEWEST summary-less run of an active workflow', () => {
+    let runs = reduceWorkflowEvent(new Map(), started('old', 'wf-1'));
+    runs = reduceWorkflowEvent(runs, started('new', 'wf-1'));
+    runs = markRunsDisconnected(runs);
+    runs = reduceWorkflowEvent(runs, status(['wf-1']));
+    expect(runs.get('old')?.isRunning).toBe(false);
+    expect(runs.get('new')?.isRunning).toBe(true);
+  });
+
+  it('service:status never revives a run that has its summary', () => {
+    let runs = reduceWorkflowEvent(new Map(), started('r1', 'wf-1'));
+    runs = reduceWorkflowEvent(runs, summary('r1', 'wf-1'));
+    runs = reduceWorkflowEvent(runs, status(['wf-1']));
+    expect(runs.get('r1')?.isRunning).toBe(false);
+  });
+
+  it(`keeps only the newest ${MAX_FINISHED_RUNS} finished runs, and every running one`, () => {
+    let runs = reduceWorkflowEvent(new Map(), started('live', 'wf-live'));
+    for (let i = 0; i < MAX_FINISHED_RUNS + 10; i++) {
+      runs = reduceWorkflowEvent(runs, started(`r${i}`, 'wf-1'));
+      runs = reduceWorkflowEvent(runs, summary(`r${i}`, 'wf-1'));
+    }
+    expect(runs.size).toBe(MAX_FINISHED_RUNS + 1);
+    expect(runs.get('live')?.isRunning).toBe(true);
+    expect(runs.has('r0')).toBe(false);
+    expect(runs.has(`r${MAX_FINISHED_RUNS + 9}`)).toBe(true);
+  });
+});
+
+// F7: only `step:started` and `run:summary` carry the workflow id. A tracker
+// that joins a run mid-step (renderer reload during a long copy) created the
+// run with workflowId '' — no running card, no Stop button until the next
+// step started. The connect-time `service:status` snapshot names what runs;
+// when exactly one unclaimed workflow can own exactly one such orphan run, it
+// does.
+describe('reduceWorkflowEvent — attributing a run joined mid-step (F7)', () => {
+  const progress = (runId: string) =>
+    ({
+      type: 'step:progress',
+      payload: { runId, stepId: 'copy', filesCopied: 3, filesTotal: 10, currentFile: 'a.txt' },
+    }) as const;
+  const ctx = (activeIds: string[], nonWorkflowIds: string[] = []) => ({
+    activeIds,
+    nonWorkflowIds: new Set(nonWorkflowIds),
+  });
+
+  it('gives the orphan run the one active workflow from the connect snapshot', () => {
+    const runs = reduceWorkflowEvent(new Map(), progress('r1'), ctx(['wf-1']));
+    expect(runs.get('r1')?.workflowId).toBe('wf-1');
+    expect(currentRunForWorkflow(runs, 'wf-1')?.isRunning).toBe(true);
+  });
+
+  it('attributes on the status snapshot too, when the orphan came first', () => {
+    let runs = reduceWorkflowEvent(new Map(), progress('r1'), ctx([]));
+    expect(runs.get('r1')?.workflowId).toBe('');
+    runs = reduceWorkflowEvent(
+      runs,
+      { type: 'service:status', payload: { running: true, activeJobs: ['wf-1'] } },
+      ctx(['wf-1']),
+    );
+    expect(runs.get('r1')?.workflowId).toBe('wf-1');
+    expect(runs.get('r1')?.isRunning).toBe(true);
+  });
+
+  it('ignores ids known to be plain sync jobs', () => {
+    const runs = reduceWorkflowEvent(new Map(), progress('r1'), ctx(['job-1', 'wf-1'], ['job-1']));
+    expect(runs.get('r1')?.workflowId).toBe('wf-1');
+  });
+
+  it('never guesses between two candidates', () => {
+    const runs = reduceWorkflowEvent(new Map(), progress('r1'), ctx(['job-x', 'wf-1']));
+    expect(runs.get('r1')?.workflowId).toBe('');
+  });
+
+  it('never guesses with two orphan runs', () => {
+    let runs = reduceWorkflowEvent(new Map(), progress('r1'), ctx([]));
+    runs = reduceWorkflowEvent(runs, progress('r2'), ctx(['wf-1']));
+    expect(runs.get('r1')?.workflowId).toBe('');
+    expect(runs.get('r2')?.workflowId).toBe('');
+  });
+
+  it('skips a workflow already claimed by a running run it knows', () => {
+    let runs = reduceWorkflowEvent(
+      new Map(),
+      {
+        type: 'step:started',
+        payload: {
+          runId: 'r0',
+          workflowId: 'wf-0',
+          stepId: 's',
+          stepType: 'source',
+          stepIndex: 0,
+          totalSteps: 2,
+        },
+      },
+      ctx(['wf-0', 'wf-1']),
+    );
+    runs = reduceWorkflowEvent(runs, progress('r1'), ctx(['wf-0', 'wf-1']));
+    expect(runs.get('r1')?.workflowId).toBe('wf-1');
+  });
+
+  it('a later step:started still fills in the id (no context needed)', () => {
+    let runs = reduceWorkflowEvent(new Map(), progress('r1'));
+    runs = reduceWorkflowEvent(runs, {
+      type: 'step:started',
+      payload: {
+        runId: 'r1',
+        workflowId: 'wf-9',
+        stepId: 'next',
+        stepType: 'backup',
+        stepIndex: 1,
+        totalSteps: 2,
+      },
+    });
+    expect(runs.get('r1')?.workflowId).toBe('wf-9');
   });
 });

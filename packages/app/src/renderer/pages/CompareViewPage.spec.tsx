@@ -53,7 +53,7 @@ const samplePlan: SyncPlan = {
   ],
   toSkip: [
     {
-      type: 'copy',
+      type: 'skip',
       sourcePath: 'readme.md',
       destPath: 'readme.md',
       fileInfo: { relativePath: 'readme.md', size: 512, mtime: 1699500000000 },
@@ -102,9 +102,7 @@ describe('buildTree', () => {
   });
 
   it('should handle deeply nested paths', () => {
-    const entries = [
-      { path: 'a/b/c/file.txt', status: 'new' as const, size: 100, mtime: 1000 },
-    ];
+    const entries = [{ path: 'a/b/c/file.txt', status: 'new' as const, size: 100, mtime: 1000 }];
 
     const tree = buildTree(entries);
     expect(tree.length).toBe(1);
@@ -198,10 +196,7 @@ describe('CompareViewPage', () => {
   });
 
   it('should render error state when service is unavailable', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockRejectedValue(new Error('ECONNREFUSED')),
-    );
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('ECONNREFUSED')));
 
     render(<CompareViewPage />, { wrapper: Wrapper });
 
@@ -464,10 +459,7 @@ describe('CompareViewPage', () => {
   });
 
   it('should have retry button on error', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockRejectedValue(new Error('Network error')),
-    );
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Network error')));
 
     render(<CompareViewPage />, { wrapper: Wrapper });
 

@@ -25,6 +25,17 @@ function makeSyncvaultMock(
   statusResult: Record<string, unknown> = { kind: 'idle' },
   extraProps: Record<string, unknown> = {},
 ) {
+  // APP-21: `update:available` / `update:downloaded` arrive through the
+  // per-listener subscriptions; they are routed into `on` so tests can grab
+  // the callback the same way for every channel.
+  type OnMock = ReturnType<typeof vi.fn<(channel: string, cb: (info: unknown) => void) => void>>;
+  const on: OnMock = (extraProps['on'] as OnMock | undefined) ?? vi.fn();
+  const subscribe =
+    (channel: string) =>
+    (cb: (info: unknown) => void): (() => void) => {
+      on(channel, cb);
+      return (extraProps['unsubscribe'] as (() => void) | undefined) ?? vi.fn();
+    };
   return {
     window: { minimize: vi.fn(), maximize: vi.fn(), close: vi.fn(), isMaximized: vi.fn() },
     service: { getStatus: vi.fn(), getAuthToken: vi.fn() },
@@ -32,7 +43,9 @@ function makeSyncvaultMock(
       getStatus: vi.fn().mockResolvedValue(statusResult),
       checkForUpdates: vi.fn().mockResolvedValue(undefined),
       downloadUpdate: vi.fn().mockResolvedValue(undefined),
-      installAndRestart: vi.fn().mockResolvedValue(undefined),
+      installAndRestart: vi.fn().mockResolvedValue({ installed: true }),
+      onAvailable: subscribe('update:available'),
+      onDownloaded: subscribe('update:downloaded'),
       ...((extraProps['update'] as Record<string, unknown> | undefined) ?? {}),
     },
     app: {
@@ -41,9 +54,9 @@ function makeSyncvaultMock(
     shell: {
       openExternal: vi.fn().mockResolvedValue(undefined),
     },
-    on: vi.fn(),
     removeAllListeners: vi.fn(),
     ...extraProps,
+    on,
   };
 }
 
@@ -313,9 +326,7 @@ describe('UpdatePage', () => {
     render(<UpdatePage />, { wrapper: Wrapper });
     await screen.findByRole('button', { name: /Jetzt prüfen/i });
 
-    const callback = syncvaultMock.on.mock.calls.find((c) => c[0] === 'update:available')?.[1] as
-      | ((...args: unknown[]) => void)
-      | undefined;
+    const callback = syncvaultMock.on.mock.calls.find((c) => c[0] === 'update:available')?.[1];
     act(() => callback?.({ version: '3.0.0', releaseDate: '2026-01-01' }));
 
     expect(await screen.findByText(/3\.0\.0/)).toBeInTheDocument();
@@ -331,7 +342,7 @@ describe('UpdatePage', () => {
 
     const callback = syncvaultMock.on.mock.calls.find(
       (c) => c[0] === 'update:download-progress',
-    )?.[1] as ((...args: unknown[]) => void) | undefined;
+    )?.[1];
     act(() =>
       callback?.({ percent: 75, transferred: 750_000, total: 1_000_000, bytesPerSecond: 100_000 }),
     );
@@ -346,9 +357,7 @@ describe('UpdatePage', () => {
     render(<UpdatePage />, { wrapper: Wrapper });
     await screen.findByRole('button', { name: /Jetzt prüfen/i });
 
-    const callback = syncvaultMock.on.mock.calls.find((c) => c[0] === 'update:downloaded')?.[1] as
-      | ((...args: unknown[]) => void)
-      | undefined;
+    const callback = syncvaultMock.on.mock.calls.find((c) => c[0] === 'update:downloaded')?.[1];
     act(() => callback?.({ version: '4.0.0' }));
 
     expect(
@@ -362,9 +371,7 @@ describe('UpdatePage', () => {
     render(<UpdatePage />, { wrapper: Wrapper });
     await screen.findByRole('button', { name: /Jetzt prüfen/i });
 
-    const callback = syncvaultMock.on.mock.calls.find((c) => c[0] === 'update:error')?.[1] as
-      | ((...args: unknown[]) => void)
-      | undefined;
+    const callback = syncvaultMock.on.mock.calls.find((c) => c[0] === 'update:error')?.[1];
     act(() => callback?.({ message: 'Connection refused', category: 'unknown' }));
 
     expect(await screen.findByText('Update fehlgeschlagen')).toBeInTheDocument();
@@ -377,9 +384,7 @@ describe('UpdatePage', () => {
     render(<UpdatePage />, { wrapper: Wrapper });
     await screen.findByRole('button', { name: /Jetzt prüfen/i });
 
-    const callback = syncvaultMock.on.mock.calls.find((c) => c[0] === 'update:error')?.[1] as
-      | ((...args: unknown[]) => void)
-      | undefined;
+    const callback = syncvaultMock.on.mock.calls.find((c) => c[0] === 'update:error')?.[1];
     act(() =>
       callback?.({
         message: 'New version 0.8.0 is not signed by the application owner',
@@ -423,9 +428,7 @@ describe('UpdatePage', () => {
     render(<UpdatePage />, { wrapper: Wrapper });
 
     const downloadBtn = await screen.findByRole('button', { name: /^Herunterladen$/i });
-    errorRef.fire = syncvaultMock.on.mock.calls.find((c) => c[0] === 'update:error')?.[1] as (
-      payload: unknown,
-    ) => void;
+    errorRef.fire = syncvaultMock.on.mock.calls.find((c) => c[0] === 'update:error')?.[1];
     fireEvent.click(downloadBtn);
 
     await waitFor(() => {
@@ -469,15 +472,22 @@ describe('UpdatePage', () => {
 
   it('should remove event listeners on unmount', () => {
     const removeAllListeners = vi.fn();
-    vi.stubGlobal('syncvault', makeSyncvaultMock({ kind: 'idle' }, { removeAllListeners }));
+    const unsubscribe = vi.fn();
+    vi.stubGlobal(
+      'syncvault',
+      makeSyncvaultMock({ kind: 'idle' }, { removeAllListeners, unsubscribe }),
+    );
 
     const { unmount } = render(<UpdatePage />, { wrapper: Wrapper });
     unmount();
 
     expect(removeAllListeners).toHaveBeenCalledWith('update:not-available');
-    expect(removeAllListeners).toHaveBeenCalledWith('update:available');
     expect(removeAllListeners).toHaveBeenCalledWith('update:download-progress');
-    expect(removeAllListeners).toHaveBeenCalledWith('update:downloaded');
     expect(removeAllListeners).toHaveBeenCalledWith('update:error');
+    // APP-21: the shared channels are left alone — removing ALL their
+    // listeners would kill the app shell's update badge.
+    expect(removeAllListeners).not.toHaveBeenCalledWith('update:available');
+    expect(removeAllListeners).not.toHaveBeenCalledWith('update:downloaded');
+    expect(unsubscribe).toHaveBeenCalledTimes(2);
   });
 });

@@ -5,7 +5,7 @@ import { UndoRepository } from './undo-repository.js';
 import { RunRepository } from './run-repository.js';
 import { JobRepository } from './job-repository.js';
 import { JobType, ConflictStrategy, TriggerType } from '../../models/types.js';
-import type { Job, Location, Trigger, FileFilter, JobOptions } from '../../models/types.js';
+import type { Job, Trigger } from '../../models/types.js';
 
 function makeJobInput(): Omit<Job, 'id' | 'createdAt' | 'updatedAt'> {
   return {
@@ -18,9 +18,6 @@ function makeJobInput(): Omit<Job, 'id' | 'createdAt' | 'updatedAt'> {
     filters: { include: ['*'], exclude: [] },
     options: {
       conflictStrategy: ConflictStrategy.NewerWins,
-      retryCount: 3,
-      retryDelayMs: 1000,
-      versionBackup: false,
       deleteOrphans: false,
     },
     enabled: true,

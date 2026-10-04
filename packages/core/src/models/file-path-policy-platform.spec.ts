@@ -1,0 +1,384 @@
+// ---------------------------------------------------------------------------
+// SyncVault — FilePathPolicy platform matrix (SEC-7, SEC-8, TST-2, TST-3,
+// CORE-16, CORE-27)
+// ---------------------------------------------------------------------------
+// The default `resolveSafePath` export reads the real process platform, env
+// and filesystem, so its Windows branches never ran on the Linux dev host —
+// which is how a Windows-on-D: install, a LocalSystem service profile and a
+// `\/server/share` UNC spelling all slipped past review. `createPathPolicy`
+// takes the host as data, so every Windows rule below is exercised with
+// `path.win32` semantics and a fake realpath on any OS.
+// ---------------------------------------------------------------------------
+
+import { describe, it, expect, afterEach } from 'vitest';
+import path from 'node:path';
+import fs from 'node:fs';
+import os from 'node:os';
+import {
+  createPathPolicy,
+  resolveSafeWritePath,
+  PathTraversalError,
+  PathNotAllowedError,
+  type PathPolicyHost,
+} from './file-path-policy.js';
+
+/**
+ * Fake Windows filesystem. `existing` lists canonical (on-disk case) paths;
+ * every ancestor of an entry exists implicitly. `links` maps an alias (a
+ * junction, a symlink or an 8.3 short name) to its canonical target.
+ */
+function winHost(opts: {
+  env?: Record<string, string | undefined>;
+  existing?: string[];
+  links?: Record<string, string>;
+}): PathPolicyHost {
+  const canonical = new Map<string, string>();
+  for (const entry of opts.existing ?? []) {
+    let cur = entry;
+    for (;;) {
+      canonical.set(cur.toLowerCase(), cur);
+      const parent = path.win32.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+  }
+  const links = Object.entries(opts.links ?? {}).map(
+    ([from, to]) => [from.toLowerCase(), to] as const,
+  );
+  const follow = (p: string): string => {
+    const lower = p.toLowerCase();
+    for (const [from, to] of links) {
+      if (lower === from) return to;
+      if (lower.startsWith(from + '\\')) return to + p.slice(from.length);
+    }
+    return p;
+  };
+  return {
+    platform: 'win32',
+    env: {
+      SystemDrive: 'C:',
+      SystemRoot: 'C:\\Windows',
+      ProgramFiles: 'C:\\Program Files',
+      'ProgramFiles(x86)': 'C:\\Program Files (x86)',
+      ProgramData: 'C:\\ProgramData',
+      PUBLIC: 'C:\\Users\\Public',
+      USERPROFILE: 'C:\\Users\\alice',
+      APPDATA: 'C:\\Users\\alice\\AppData\\Roaming',
+      LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local',
+      ...opts.env,
+    },
+    homedir: () => opts.env?.['USERPROFILE'] ?? 'C:\\Users\\alice',
+    realpath: (p) => {
+      const hit = canonical.get(follow(p).toLowerCase());
+      if (hit === undefined) {
+        throw Object.assign(new Error(`ENOENT: ${p}`), { code: 'ENOENT' });
+      }
+      return hit;
+    },
+    isSymbolicLink: (p) => links.some(([from]) => from === p.toLowerCase()),
+  };
+}
+
+function posixHost(opts: {
+  env?: Record<string, string | undefined>;
+  existing?: string[];
+  links?: Record<string, string>;
+}): PathPolicyHost {
+  const existing = new Set<string>();
+  for (const entry of opts.existing ?? []) {
+    let cur = entry;
+    for (;;) {
+      existing.add(cur);
+      const parent = path.posix.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+  }
+  const links = opts.links ?? {};
+  return {
+    platform: 'linux',
+    env: { ...opts.env },
+    homedir: () => '/home/alice',
+    realpath: (p) => {
+      for (const [from, to] of Object.entries(links)) {
+        if (p === from) return to;
+        if (p.startsWith(from + '/')) return to + p.slice(from.length);
+      }
+      if (!existing.has(p)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return p;
+    },
+    isSymbolicLink: (p) => Object.prototype.hasOwnProperty.call(links, p),
+  };
+}
+
+const ALICE_DOCS = 'C:\\Users\\alice\\Documents';
+
+describe('createPathPolicy — Windows UNC / device spellings (SEC-7)', () => {
+  const policy = createPathPolicy(winHost({ existing: [ALICE_DOCS] }));
+
+  it.each([
+    ['backslash-slash UNC', '\\/srv/share/file.txt'],
+    ['slash-backslash device pipe', '/\\.\\pipe\\x'],
+    ['mixed UNC', '/\\server\\share'],
+    ['NT object namespace', '\\??\\C:\\Users\\alice\\Documents\\x'],
+    ['Win32 file namespace', '\\\\?\\C:\\Users\\alice\\Documents\\x'],
+    ['Win32 device namespace', '\\\\.\\PHYSICALDRIVE0'],
+    ['GLOBALROOT', '//?/GLOBALROOT/Device/HarddiskVolume1/x'],
+    ['plain UNC', '\\\\server\\share\\x'],
+  ])('rejects %s before anything touches the filesystem', (_label, input) => {
+    expect(() => policy.resolveSafePath(input)).toThrow(PathTraversalError);
+  });
+});
+
+describe('createPathPolicy — Windows aliases (TST-3)', () => {
+  const policy = createPathPolicy(
+    winHost({
+      existing: [ALICE_DOCS, 'C:\\Windows\\System32', 'C:\\Program Files\\App'],
+      links: {
+        // NTFS junction inside an allowed root pointing at the OS
+        'C:\\Users\\alice\\Documents\\junction': 'C:\\Windows',
+        // 8.3 short name resolved by GetFinalPathNameByHandle
+        'C:\\PROGRA~1': 'C:\\Program Files',
+      },
+    }),
+  );
+
+  it.each([
+    ['trailing dot', 'C:\\Windows.\\System32\\evil.dll'],
+    ['trailing space', 'C:\\Windows \\System32\\evil.dll'],
+    ['trailing dot on the leaf', 'C:\\Users\\alice\\Documents\\file.txt.'],
+  ])('rejects a %s segment that Win32 would silently strip', (_label, input) => {
+    expect(() => policy.resolveSafePath(input, { allowedRoots: ['C:\\'] })).toThrow(
+      PathTraversalError,
+    );
+  });
+
+  it.each([
+    ['::$DATA', 'C:\\Users\\alice\\Documents\\file.txt::$DATA'],
+    ['named stream', 'C:\\Users\\alice\\Documents\\file.txt:hidden'],
+  ])('rejects an alternate data stream (%s)', (_label, input) => {
+    expect(() => policy.resolveSafePath(input, { allowedRoots: [ALICE_DOCS] })).toThrow(
+      PathTraversalError,
+    );
+  });
+
+  it('denies a junction inside an allowed root that points at C:\\Windows', () => {
+    expect(() =>
+      policy.resolveSafePath('C:\\Users\\alice\\Documents\\junction\\System32', {
+        allowedRoots: [ALICE_DOCS],
+      }),
+    ).toThrow(PathNotAllowedError);
+  });
+
+  it('denies an 8.3 short name for Program Files', () => {
+    expect(() => policy.resolveSafePath('C:\\PROGRA~1\\App\\x.exe')).toThrow(PathNotAllowedError);
+  });
+
+  it('folds drive-letter and segment case on Windows', () => {
+    expect(() => policy.resolveSafePath('c:\\WINDOWS\\system32\\x')).toThrow(PathNotAllowedError);
+    expect(
+      policy.resolveSafePath('c:\\users\\ALICE\\documents\\x.txt', { allowedRoots: [ALICE_DOCS] }),
+    ).toBe('C:\\Users\\alice\\Documents\\x.txt');
+  });
+
+  it('accepts an ordinary file inside the allowed root', () => {
+    expect(
+      policy.resolveSafePath('C:\\Users\\alice\\Documents\\sub\\a.txt', {
+        allowedRoots: [ALICE_DOCS],
+      }),
+    ).toBe('C:\\Users\\alice\\Documents\\sub\\a.txt');
+  });
+});
+
+describe('createPathPolicy — Windows system locations from env (SEC-8)', () => {
+  it('denies Windows, Program Files and ProgramData on the drive the OS lives on', () => {
+    const policy = createPathPolicy(
+      winHost({
+        env: {
+          SystemDrive: 'D:',
+          SystemRoot: 'D:\\Windows',
+          ProgramFiles: 'D:\\Program Files',
+          'ProgramFiles(x86)': 'D:\\Program Files (x86)',
+          ProgramData: 'D:\\ProgramData',
+          PUBLIC: 'D:\\Users\\Public',
+          USERPROFILE: 'D:\\Users\\alice',
+          APPDATA: 'D:\\Users\\alice\\AppData\\Roaming',
+        },
+      }),
+    );
+    for (const p of [
+      'D:\\Windows\\System32\\drivers\\etc\\hosts',
+      'd:\\program files\\SyncVault\\SyncVault.exe',
+      'D:\\Program Files (x86)\\x',
+      'D:\\ProgramData\\SyncVault\\syncvault.db',
+      'D:\\Users\\bob\\.ssh\\id_ed25519',
+    ]) {
+      expect(() => policy.resolveSafePath(p), p).toThrow(PathNotAllowedError);
+    }
+  });
+
+  it('falls back to C:\\ defaults when the env is empty', () => {
+    const policy = createPathPolicy(
+      winHost({
+        env: {
+          SystemDrive: undefined,
+          SystemRoot: undefined,
+          ProgramFiles: undefined,
+          'ProgramFiles(x86)': undefined,
+          ProgramData: undefined,
+          PUBLIC: undefined,
+        },
+      }),
+    );
+    expect(() => policy.resolveSafePath('C:\\Windows\\x')).toThrow(PathNotAllowedError);
+    expect(() => policy.resolveSafePath('C:\\ProgramData\\SyncVault\\x')).toThrow(
+      PathNotAllowedError,
+    );
+    expect(() => policy.resolveSafePath('C:\\Users\\bob\\.ssh\\x')).toThrow(PathNotAllowedError);
+  });
+
+  // The service runs as LocalSystem / a virtual account: its USERPROFILE is
+  // `C:\Windows\system32\config\systemprofile`, so a denylist derived from the
+  // process's own profile protected nobody's real profile.
+  describe('per-profile secrets for EVERY profile, even under LocalSystem', () => {
+    const policy = createPathPolicy(
+      winHost({
+        env: {
+          USERPROFILE: 'C:\\Windows\\system32\\config\\systemprofile',
+          APPDATA: 'C:\\Windows\\system32\\config\\systemprofile\\AppData\\Roaming',
+          LOCALAPPDATA: 'C:\\Windows\\system32\\config\\systemprofile\\AppData\\Local',
+        },
+      }),
+    );
+
+    it.each([
+      'C:\\Users\\bob\\.ssh\\authorized_keys',
+      'C:\\Users\\bob\\.gnupg\\x',
+      'C:\\Users\\bob\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\evil.bat',
+      'C:\\Users\\bob\\AppData\\Roaming\\Microsoft\\Crypto\\RSA\\x',
+      'C:\\Users\\bob\\AppData\\Roaming\\Microsoft\\Protect\\x',
+      'C:\\Users\\bob\\AppData\\Roaming\\SyncVault\\syncvault.db',
+      'C:\\Users\\bob\\AppData\\Roaming\\@syncvault\\app\\x',
+      'C:\\Users\\bob\\AppData\\Local\\syncvault-updater\\installer.exe',
+      'c:\\users\\BOB\\appdata\\roaming\\syncvault',
+    ])('denies %s even when C:\\Users is allowlisted', (p) => {
+      expect(() => policy.resolveSafePath(p, { allowedRoots: ['C:\\Users'] })).toThrow(
+        PathNotAllowedError,
+      );
+    });
+
+    it('still allows an ordinary folder in another profile when allowlisted', () => {
+      expect(
+        policy.resolveSafePath('C:\\Users\\bob\\Documents\\a.txt', {
+          allowedRoots: ['C:\\Users'],
+        }),
+      ).toBe('C:\\Users\\bob\\Documents\\a.txt');
+    });
+  });
+
+  it('derives the profiles root from %PUBLIC%', () => {
+    const policy = createPathPolicy(winHost({ env: { PUBLIC: 'E:\\Profiles\\Public' } }));
+    expect(() => policy.resolveSafePath('E:\\Profiles\\bob\\.ssh\\x')).toThrow(PathNotAllowedError);
+  });
+});
+
+describe('createPathPolicy — POSIX case sensitivity and data dirs (CORE-27)', () => {
+  it('does NOT fold case on Linux — /home/a/docs is a different folder from /home/a/Docs', () => {
+    const policy = createPathPolicy(
+      posixHost({ existing: ['/home/alice/Docs', '/home/alice/docs'] }),
+    );
+    expect(
+      policy.resolveSafePath('/home/alice/Docs/a', { allowedRoots: ['/home/alice/Docs'] }),
+    ).toBe('/home/alice/Docs/a');
+    expect(() =>
+      policy.resolveSafePath('/home/alice/docs/a', { allowedRoots: ['/home/alice/Docs'] }),
+    ).toThrow(PathNotAllowedError);
+  });
+
+  it.each([
+    [
+      'XDG state dir',
+      { XDG_STATE_HOME: '/home/alice/.st' },
+      '/home/alice/.st/syncvault/syncvault.db',
+    ],
+    ['default state dir', {}, '/home/alice/.local/state/syncvault/syncvault.db'],
+    ['data dir override', { SYNCVAULT_DATA_DIR: '/srv/sv' }, '/srv/sv/syncvault.db'],
+  ])('denies the service %s', (_label, env, p) => {
+    const policy = createPathPolicy(posixHost({ env }));
+    expect(() => policy.resolveSafePath(p, { allowedRoots: ['/'] })).toThrow(PathNotAllowedError);
+  });
+});
+
+describe('resolveSafeWritePath (CORE-16)', () => {
+  it('refuses a destination leaf that is a symlink, even when its target is allowed', () => {
+    const policy = createPathPolicy(
+      posixHost({
+        existing: ['/home/alice/Documents/dest', '/home/alice/Documents/other.txt'],
+        links: { '/home/alice/Documents/dest/link.txt': '/home/alice/Documents/other.txt' },
+      }),
+    );
+    expect(() =>
+      policy.resolveSafeWritePath('/home/alice/Documents/dest/link.txt', {
+        allowedRoots: ['/home/alice/Documents'],
+      }),
+    ).toThrow(PathNotAllowedError);
+  });
+
+  it('refuses a path whose canonical parent leaves the given root', () => {
+    const policy = createPathPolicy(
+      posixHost({
+        existing: ['/home/alice/Documents/dest', '/home/alice/Documents/elsewhere'],
+        links: { '/home/alice/Documents/dest/sub': '/home/alice/Documents/elsewhere' },
+      }),
+    );
+    expect(() =>
+      policy.resolveSafeWritePath('/home/alice/Documents/dest/sub/a.txt', {
+        allowedRoots: ['/home/alice/Documents'],
+        root: '/home/alice/Documents/dest',
+      }),
+    ).toThrow(PathNotAllowedError);
+  });
+
+  it('returns canonical parent + leaf for an ordinary, not-yet-existing file', () => {
+    const policy = createPathPolicy(posixHost({ existing: ['/home/alice/Documents/dest'] }));
+    expect(
+      policy.resolveSafeWritePath('/home/alice/Documents/dest/new/a.txt', {
+        allowedRoots: ['/home/alice/Documents'],
+        root: '/home/alice/Documents/dest',
+      }),
+    ).toBe('/home/alice/Documents/dest/new/a.txt');
+  });
+
+  it('still applies the denylist to the leaf name', () => {
+    const policy = createPathPolicy(posixHost({ existing: ['/home/alice'] }));
+    expect(() =>
+      policy.resolveSafeWritePath('/home/alice/.ssh', { allowedRoots: ['/home/alice'] }),
+    ).toThrow(PathNotAllowedError);
+  });
+
+  describe('against the real filesystem', () => {
+    let tmp: string | undefined;
+    afterEach(() => {
+      if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
+      tmp = undefined;
+    });
+
+    it('refuses to write through a real symlink planted in the destination', () => {
+      const base = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-write-'));
+      tmp = base;
+      const dest = path.join(base, 'dest');
+      const outside = path.join(base, 'outside.txt');
+      fs.mkdirSync(dest);
+      fs.writeFileSync(outside, 'precious');
+      try {
+        fs.symlinkSync(outside, path.join(dest, 'a.txt'));
+      } catch {
+        return; // no symlink privilege (Windows without developer mode)
+      }
+      expect(() =>
+        resolveSafeWritePath(path.join(dest, 'a.txt'), { allowedRoots: [base], root: dest }),
+      ).toThrow(PathNotAllowedError);
+      expect(fs.readFileSync(outside, 'utf8')).toBe('precious');
+    });
+  });
+});

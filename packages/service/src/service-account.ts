@@ -1,0 +1,468 @@
+// ---------------------------------------------------------------------------
+// SyncVault — run the Windows Service as a virtual account (SEC-6)
+// ---------------------------------------------------------------------------
+// Owner decision 2026-10-03: the service runs as `NT SERVICE\syncvault.exe`
+// instead of LocalSystem. A local user who redirects one of its file
+// operations (oplock + junction between check and use) then gets the rights
+// of an account that can touch only the folders it was GRANTED — not every
+// file on the machine.
+//
+// The account can grant itself nothing, so everything it needs is set up by
+// the elevated CLI (`service install`, `service reconfigure`, `service
+// grant`). This module only PLANS those commands — pure, so a Linux test can
+// assert exactly what an administrator's prompt will run.
+// ---------------------------------------------------------------------------
+
+import path from 'node:path';
+import {
+  grantsModify,
+  grantsReplace,
+  grantServiceAccessArgs,
+  protectedDirectoryAclScript,
+  SERVICE_ACCOUNT,
+  SERVICE_KEY,
+  serviceSid,
+  SID_ADMINISTRATORS,
+  type AclReport,
+} from './windows-acl.js';
+
+/** One process to spawn: absolute executable + arguments (+ extra env). */
+export type PlannedCommand = {
+  file: string;
+  args: string[];
+  label: string;
+  env?: Record<string, string>;
+};
+
+export interface ReconfigurePlanInput {
+  dataDir: string;
+  /** Existing job/workflow/allowlist folders the service must keep reaching. */
+  folders: readonly string[];
+  /** Whether the data dir already has entries (the icacls glob needs one). */
+  dataDirHasChildren: boolean;
+  sc: string;
+  icacls: string;
+  powershell: string;
+}
+
+/**
+ * The full move to the virtual account, in order:
+ *   1. the SCM runs the service as NT SERVICE\syncvault.exe;
+ *   2. the data dir gets owner + a protected DACL of SYSTEM, Administrators
+ *      and the service SID (one atomic Set-Acl), and everything below is
+ *      re-owned and made to inherit it — which also repairs a 0.10.0 tree;
+ *   3. every folder an existing job or the allowlist uses is granted, so an
+ *      update does not turn every scheduled backup into "access denied".
+ */
+export function planReconfigure(input: ReconfigurePlanInput): PlannedCommand[] {
+  const sid = serviceSid();
+  const plan: PlannedCommand[] = [
+    {
+      label: `lock down ${input.dataDir}`,
+      file: input.powershell,
+      args: [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        protectedDirectoryAclScript(input.dataDir, [sid]),
+      ],
+    },
+  ];
+  if (input.dataDirHasChildren) {
+    const glob = `${input.dataDir}\\*`;
+    plan.push(
+      {
+        label: 'take ownership of the data dir contents',
+        file: input.icacls,
+        args: [glob, '/setowner', SID_ADMINISTRATORS, '/T', '/C', '/L', '/Q'],
+      },
+      {
+        label: 'data dir contents inherit the new permissions',
+        file: input.icacls,
+        args: [glob, '/reset', '/T', '/C', '/L', '/Q'],
+      },
+    );
+  }
+  for (const folder of uniqueFolders(input.folders)) {
+    plan.push({
+      label: `access to ${folder}`,
+      file: input.icacls,
+      args: grantServiceAccessArgs(folder, sid),
+    });
+  }
+  return plan;
+}
+
+/**
+ * The account switch itself — LAST, once the data dir and every folder are
+ * ready, so a refusal leaves the service exactly as it was. `toVirtual:
+ * false` is the rollback when the service does not start under it.
+ */
+export function planAccountSwitch(sc: string, toVirtual: boolean): PlannedCommand {
+  return toVirtual
+    ? {
+        label: `service account → ${SERVICE_ACCOUNT}`,
+        file: sc,
+        // `obj=` / `password=` are separate tokens for sc.exe; a virtual
+        // account has no password.
+        args: ['config', SERVICE_KEY, 'obj=', SERVICE_ACCOUNT, 'password=', ''],
+      }
+    : {
+        label: 'service account → LocalSystem (rollback)',
+        file: sc,
+        args: ['config', SERVICE_KEY, 'obj=', 'LocalSystem'],
+      };
+}
+
+/**
+ * What the service runs as, from `Win32_Service.StartName` (empty output: the
+ * filter matched no service). Read BEFORE any change, so a rollback can go
+ * back to it instead of always to LocalSystem (F5/F6).
+ */
+export type ServiceAccountKind = 'localsystem' | 'virtual' | 'other' | 'not-installed' | 'unknown';
+
+export function classifyServiceAccount(startName: string): ServiceAccountKind {
+  const name = startName.trim().toLowerCase();
+  if (name === '') return 'not-installed';
+  if (name === 'localsystem' || name === 'nt authority\\system' || name === '.\\localsystem') {
+    return 'localsystem';
+  }
+  if (name === SERVICE_ACCOUNT.toLowerCase()) return 'virtual';
+  return 'other';
+}
+
+/**
+ * `sc config <key> start= demand` — after a failed switch on a FRESH install,
+ * so the LocalSystem registration left behind does not start by itself at
+ * the next boot (owner decision: a fresh install never runs as LocalSystem
+ * because something failed).
+ */
+export function planDemandStart(sc: string): PlannedCommand {
+  return {
+    label: 'service start type → manual',
+    file: sc,
+    args: ['config', SERVICE_KEY, 'start=', 'demand'],
+  };
+}
+
+/** Where each configured folder stands before the switch. */
+export interface FolderReadiness {
+  /** Already reachable for the service account (it holds an ACE). */
+  granted: string[];
+  /** Grantable by this administrator (vetted, admin-owned chain). */
+  grantable: string[];
+  /** Owned by a standard user: that user must grant it from the app. */
+  needsUserGrant: string[];
+  /** UNC paths: reached as the computer account after the switch. */
+  network: string[];
+  /**
+   * Do not exist (yet). A destination the service must CREATE needs write
+   * access to its parent — often a user's folder — so it blocks the switch
+   * too rather than failing at the next run.
+   */
+  missing: string[];
+}
+
+export function classifyFolders(
+  folders: readonly string[],
+  deps: GrantVetDeps,
+  sid: string = serviceSid(),
+): FolderReadiness {
+  const out: FolderReadiness = {
+    granted: [],
+    grantable: [],
+    needsUserGrant: [],
+    network: [],
+    missing: [],
+  };
+  for (const folder of uniqueFolders(folders.filter(isAbsoluteWindowsPath))) {
+    const security = deps.securityOf(folder);
+    // F10: only a grant that really lets the account write — Modify (or
+    // more), inherited by files and subfolders — counts; a read-only ACE
+    // would let the switch break every backup INTO the folder.
+    if (security?.aces.some((ace) => ace.sid === sid && grantsModify(ace))) {
+      out.granted.push(folder);
+      continue;
+    }
+    const refusal = vetFolderForGrant(folder, deps);
+    if (refusal === null) out.grantable.push(folder);
+    else if (refusal === 'missing') out.missing.push(folder);
+    else out.needsUserGrant.push(folder);
+  }
+  for (const folder of folders) {
+    if (/^(\\\\|\/\/)/.test(folder)) out.network.push(folder);
+  }
+  return out;
+}
+
+/** Case-insensitive de-duplication (Windows paths), first spelling kept. */
+function uniqueFolders(folders: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const folder of folders) {
+    const key = path.win32.resolve(folder).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(folder);
+  }
+  return out;
+}
+
+/** Config keys of jobs/workflow steps that name a local folder. */
+const PATH_KEYS = new Set(['path', 'localPath', 'destPath', 'destDir', 'destination']);
+
+/**
+ * Every local folder named anywhere in stored job/workflow JSON or the
+ * allowlist setting. Over-collecting is harmless (a grant on a folder no job
+ * uses any more); missing one turns a scheduled backup into a failure.
+ */
+export function collectConfiguredFolders(sources: {
+  jobs: readonly string[];
+  workflows: readonly string[];
+  allowedRoots: string | null;
+}): string[] {
+  const found: string[] = [];
+  const visit = (value: unknown, key?: string): void => {
+    if (typeof value === 'string') {
+      if (
+        key !== undefined &&
+        PATH_KEYS.has(key) &&
+        (isAbsoluteWindowsPath(value) || isUncPath(value))
+      )
+        found.push(value);
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (value !== null && typeof value === 'object') {
+      for (const [k, v] of Object.entries(value)) visit(v, k);
+    }
+  };
+  for (const raw of [...sources.jobs, ...sources.workflows]) {
+    try {
+      visit(JSON.parse(raw) as unknown);
+    } catch {
+      // A row that is not JSON names no folder.
+    }
+  }
+  if (sources.allowedRoots !== null) {
+    try {
+      const roots: unknown = JSON.parse(sources.allowedRoots);
+      if (Array.isArray(roots)) {
+        for (const r of roots) if (typeof r === 'string' && isAbsoluteWindowsPath(r)) found.push(r);
+      }
+    } catch {
+      // Unparseable allowlist: nothing to grant from it.
+    }
+  }
+  return found;
+}
+
+/** `\\server\share…` (either slash). */
+export function isUncPath(p: string): boolean {
+  return /^(\\\\|\/\/)[^\\/]/.test(p);
+}
+
+/** `C:\…` only — no UNC (the machine account reaches shares), no relative. */
+export function isAbsoluteWindowsPath(p: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(p);
+}
+
+/** Why a folder was not granted — printed, never silently skipped. */
+export type GrantRefusal =
+  | 'not-absolute'
+  | 'protected'
+  | 'missing'
+  | 'not-a-folder'
+  | 'link'
+  | 'link-in-path'
+  /**
+   * A standard user owns the folder or an ancestor: an elevated grant is
+   * refused. The user's own app grants it, with the user's own rights.
+   */
+  | 'user-owned';
+
+export interface GrantVetDeps {
+  /** Structural checks + OS denylist (`resolveSafePath` without allowlist). */
+  policyAllows: (p: string) => boolean;
+  lstat: (p: string) => { isSymbolicLink(): boolean; isDirectory(): boolean } | null;
+  realpath: (p: string) => string | null;
+  /** Owner and ACEs of `p`, or null when they cannot be read. */
+  securityOf: (p: string) => AclReport | null;
+}
+
+/**
+ * Owners under whom no standard user can rename, delete or replace an entry:
+ * SYSTEM, Administrators, TrustedInstaller.
+ */
+const PRIVILEGED_OWNERS: ReadonlySet<string> = new Set([
+  'S-1-5-18',
+  'S-1-5-32-544',
+  'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464',
+]);
+
+/**
+ * Whether an ELEVATED caller may grant the service account access to
+ * `folder`. Every grant runs as an administrator, so a folder that is — or
+ * passes through — a junction a standard user planted would hand the
+ * service account (which that user controls through the API) write access to
+ * the junction's target: `C:\Windows\System32`, another user's profile. The
+ * folder must be a real directory whose canonical path IS its path, and
+ * outside the OS denylist. Folders read from the service database are vetted
+ * the same way: the database is written through the API. Folders a standard
+ * user owns (or sits below) are refused with `user-owned` — see the loop.
+ */
+export function vetFolderForGrant(folder: string, deps: GrantVetDeps): GrantRefusal | null {
+  if (!isAbsoluteWindowsPath(folder)) return 'not-absolute';
+  if (!deps.policyAllows(folder)) return 'protected';
+  const stat = deps.lstat(folder);
+  if (stat === null) return 'missing';
+  if (stat.isSymbolicLink()) return 'link';
+  if (!stat.isDirectory()) return 'not-a-folder';
+  const real = deps.realpath(folder);
+  if (real === null) return 'missing';
+  if (path.win32.resolve(real).toLowerCase() !== path.win32.resolve(folder).toLowerCase()) {
+    return 'link-in-path';
+  }
+  // Vetting and icacls are two steps; `/L` protects only the LAST component.
+  // Whoever owns an ancestor can swap it for a junction in between and steer
+  // an administrator's grant into any directory. So an elevated grant needs
+  // the whole chain owned by principals no standard user can act as.
+  //
+  // Owner alone is not enough: an Administrators-owned `D:\Data` with an
+  // inherited `Authenticated Users: Modify` can be renamed and replaced by
+  // any user. So no ancestor may give anyone but the privileged principals
+  // the right to delete, re-own or re-permission it. The folder itself may
+  // already carry the service account's own grant (a repeated grant).
+  const target = path.win32.resolve(folder);
+  for (let current = target; ; ) {
+    const security = deps.securityOf(current);
+    if (security === null || !PRIVILEGED_OWNERS.has(security.owner)) return 'user-owned';
+    const exposed = security.aces.some(
+      (ace) =>
+        grantsReplace(ace) &&
+        !PRIVILEGED_OWNERS.has(ace.sid) &&
+        !(current === target && ace.sid === serviceSid()),
+    );
+    if (exposed) return 'user-owned';
+    const parent = path.win32.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return null;
+}
+
+/**
+ * Where winsw writes its own logs: inside the data dir, which the account
+ * may write anyway. NOT winsw's folder under Program Files — the account
+ * must never be able to modify the wrapper or its XML, which an
+ * administrator executes again on the next `service install` (security
+ * review 2026-10-03).
+ */
+export function winswLogDir(dataDir: string): string {
+  return pathFlavor(dataDir).join(dataDir, 'logs', 'winsw');
+}
+
+/**
+ * `path.win32` for a Windows path (always, in production); the host's own
+ * `path` for a POSIX one — only the Linux specs hand these helpers POSIX temp
+ * dirs, and `path.win32` would turn `/tmp/x` into a relative `\tmp\x`.
+ */
+function pathFlavor(p: string): typeof path.win32 {
+  return p.startsWith('/') ? path.posix : path.win32;
+}
+
+/** `xml` with its `<logpath>` set to `dir` (replaced, or added before `</service>`). */
+export function withWinswLogpath(xml: string, dir: string): string {
+  const escaped = dir.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const element = `<logpath>${escaped}</logpath>`;
+  if (/<logpath>[\s\S]*?<\/logpath>/.test(xml)) {
+    return xml.replace(/<logpath>[\s\S]*?<\/logpath>/, element);
+  }
+  return xml.replace(/<\/service>\s*$/, `  ${element}\n</service>\n`);
+}
+
+/** What `ensureWinswLogDir` needs from the filesystem. */
+export interface WinswLogDirFs {
+  exists: (p: string) => boolean;
+  isLink: (p: string) => boolean;
+  /** One level, NOT recursive: a recursive mkdir follows a planted junction. */
+  mkdir: (p: string) => void;
+  securityOf: (p: string) => AclReport | null;
+}
+
+export interface WinswLogFs extends WinswLogDirFs {
+  read: (p: string) => string;
+  write: (p: string, content: string) => void;
+}
+
+const SYSTEM_OR_ADMINS: ReadonlySet<string> = new Set(['S-1-5-18', 'S-1-5-32-544']);
+
+/**
+ * Create `<data>\logs\winsw` — winsw does not create its `<logpath>` and
+ * refuses to start without it (F2: a service installed on the not-ready path
+ * died with DirectoryNotFoundException). The data dir itself was vetted by
+ * the caller. Below it, every level is created on its own and checked BEFORE
+ * the next one is created inside it: the service account may write the data
+ * dir, so `logs` could be a junction. Run while nothing runs as that account.
+ */
+export function ensureWinswLogDir(opts: { logDir: string; fs: WinswLogDirFs }): void {
+  const { logDir, fs } = opts;
+  const p = pathFlavor(logDir);
+  const dataDir = p.dirname(p.dirname(logDir));
+  for (const level of [p.join(dataDir, 'logs'), logDir]) {
+    if (!fs.exists(level)) fs.mkdir(level);
+    if (fs.isLink(level)) throw new Error(`${level} is a symbolic link`);
+    const security = fs.securityOf(level);
+    if (security === null || !SYSTEM_OR_ADMINS.has(security.owner)) {
+      throw new Error(`${level} is not owned by SYSTEM or Administrators`);
+    }
+  }
+}
+
+/**
+ * Point winsw's `<logpath>` at `logDir`, creating that folder first — winsw
+ * does not create it and refuses to start without it (found in the Windows
+ * 11 VM: `DirectoryNotFoundException ... syncvault.wrapper.log`). Returns a
+ * `restore()` that puts the original XML back, for the rollback: without it
+ * a failed switch left the service unable to start even as LocalSystem.
+ * Null when there is no winsw XML to rewrite.
+ */
+export function pointWinswLogs(opts: {
+  daemonDir: string;
+  logDir: string;
+  fs: WinswLogFs;
+}): { restore: () => void } | null {
+  const { daemonDir, logDir, fs } = opts;
+  const xmlPath = pathFlavor(daemonDir).join(daemonDir, `${SERVICE_KEY.replace(/\.exe$/, '')}.xml`);
+  if (!fs.exists(xmlPath)) return null;
+  // A link here would make this administrator write elsewhere.
+  if (fs.isLink(xmlPath)) throw new Error(`${xmlPath} is a symbolic link`);
+  // If the service account could ever write here, the XML's content is not
+  // ours any more (it names the executable the SCM starts): an administrator
+  // must not read it back and re-save it. Refuse and ask for a reinstall.
+  const sid = serviceSid();
+  for (const target of [daemonDir, xmlPath]) {
+    const security = fs.securityOf(target);
+    if (security === null || !SYSTEM_OR_ADMINS.has(security.owner)) {
+      throw new Error(`${target} is not owned by SYSTEM or Administrators`);
+    }
+    if (security.aces.some((ace) => ace.sid === sid)) {
+      throw new Error(
+        `${target} grants the service account access, so its content cannot be trusted. ` +
+          'Run "syncvault service uninstall" and "syncvault service install".',
+      );
+    }
+  }
+  ensureWinswLogDir({ logDir, fs });
+  const original = fs.read(xmlPath);
+  const next = withWinswLogpath(original, logDir);
+  if (next !== original) fs.write(xmlPath, next);
+  return {
+    restore: (): void => {
+      if (next !== original) fs.write(xmlPath, original);
+    },
+  };
+}

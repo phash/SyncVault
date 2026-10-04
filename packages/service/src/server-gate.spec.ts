@@ -76,3 +76,29 @@ describe('Companion + Relay default gating (C1/C2)', () => {
     expect(closeCode).not.toBe(1000); // not a clean close
   });
 });
+
+// SEC-17 (review 2026-10-03): the peer-sync feature was dead on arrival — a
+// peer's `/api/peers/self/export` needs that peer's bearer token, so every
+// proxied fetch answered 401; the service binds 127.0.0.1, so no peer could
+// reach it anyway; and the `.local` host allowance turned the proxy into an
+// SSRF primitive. Removed, not gated: nothing may answer on these paths, with
+// or without the optional-route flags.
+describe('peer routes are removed (SEC-17)', () => {
+  it.each([
+    ['GET', '/api/peers'],
+    ['POST', '/api/peers'],
+    ['GET', '/api/peers/self'],
+    ['GET', '/api/peers/self/export'],
+    ['GET', '/api/peers/abc/jobs'],
+    ['DELETE', '/api/peers/abc'],
+  ] as const)('%s %s answers 404', async (method, url) => {
+    const { createTestServer } = await import('./test-helpers.js');
+    const app = await createTestServer();
+    try {
+      const res = await app.inject({ method, url, payload: method === 'POST' ? {} : undefined });
+      expect(res.statusCode).toBe(404);
+    } finally {
+      await app.close();
+    }
+  });
+});

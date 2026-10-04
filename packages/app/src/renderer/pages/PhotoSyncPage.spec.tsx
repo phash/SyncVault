@@ -34,12 +34,14 @@ const samplePlan: OrganizePlan = {
   ],
   duplicates: [{ file: 'C:\\Photos\\copy.jpg', existingFile: 'C:\\Photos\\original.jpg' }],
   noExif: ['C:\\Photos\\screenshot.png'],
+  failed: [],
 };
 
 const emptyPlan: OrganizePlan = {
   moves: [],
   duplicates: [],
   noExif: [],
+  failed: [],
 };
 
 // ---------------------------------------------------------------------------
@@ -182,7 +184,7 @@ describe('PhotoSyncPage', () => {
 
     await waitFor(() => {
       expect(mockFetch).toHaveBeenCalledWith(
-        'http://localhost:7432/api/photo-sync/plan',
+        'http://127.0.0.1:7432/api/photo-sync/plan',
         expect.objectContaining({ method: 'POST' }),
       );
     });
@@ -256,6 +258,43 @@ describe('PhotoSyncPage', () => {
     fireEvent.click(screen.getByTestId('tab-noExif'));
     expect(screen.getByTestId('tab-panel-noExif')).toBeInTheDocument();
     expect(screen.getByText('C:\\Photos\\screenshot.png')).toBeInTheDocument();
+  });
+
+  // CORE-23: unreadable photos used to fail the whole scan; now they are
+  // listed in the plan and must be SHOWN — silently dropping them would let
+  // the user believe every photo was organised.
+  it('shows photos that could not be read, with the reason', async () => {
+    vi.stubGlobal(
+      'fetch',
+      createPlanFetch({
+        ...samplePlan,
+        failed: [{ file: 'C:\\Photos\\locked.jpg', error: 'EBUSY' }],
+      }),
+    );
+
+    render(<PhotoSyncPage />, { wrapper: Wrapper });
+    fireEvent.change(screen.getByTestId('photo-source-input'), {
+      target: { value: 'C:\\Photos' },
+    });
+    fireEvent.click(screen.getByTestId('scan-button'));
+
+    expect(await screen.findByTestId('photo-failed-notice')).toHaveTextContent('1');
+    fireEvent.click(screen.getByTestId('tab-failed'));
+    const panel = screen.getByTestId('tab-panel-failed');
+    expect(panel).toHaveTextContent('C:\\Photos\\locked.jpg');
+    expect(panel).toHaveTextContent('EBUSY');
+  });
+
+  it('hides the failed tab when every photo could be read', async () => {
+    vi.stubGlobal('fetch', createPlanFetch());
+    render(<PhotoSyncPage />, { wrapper: Wrapper });
+    fireEvent.change(screen.getByTestId('photo-source-input'), {
+      target: { value: 'C:\\Photos' },
+    });
+    fireEvent.click(screen.getByTestId('scan-button'));
+    await screen.findByTestId('tab-noExif');
+    expect(screen.queryByTestId('tab-failed')).toBeNull();
+    expect(screen.queryByTestId('photo-failed-notice')).toBeNull();
   });
 
   it('should show empty messages when plan has no entries', async () => {

@@ -68,7 +68,7 @@ installStoragePolyfill();
 // ---------------------------------------------------------------------------
 // WebSocket stub — keep unit tests off the network
 // ---------------------------------------------------------------------------
-// Renderer hooks (useWebSocket) open `ws://localhost:7432` on mount. Under
+// Renderer hooks (useWebSocket) open `ws://127.0.0.1:7432` on mount. Under
 // jsdom the global `WebSocket` resolves to Node's undici implementation, which
 // makes a REAL connection. When a SyncVault service is listening on :7432
 // (e.g. the installed app running during local dev), the connection succeeds

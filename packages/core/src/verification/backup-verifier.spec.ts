@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { BackupVerifier } from './backup-verifier.js';
 import type { FileVerificationResult, VerificationProgress } from './backup-verifier.js';
+import { JobType } from '../models/types.js';
 
 describe('BackupVerifier', () => {
   let tempDir: string;
@@ -218,6 +219,72 @@ describe('BackupVerifier', () => {
 
       expect(fileEvents).toHaveLength(1);
       expect(fileEvents[0]!.status).toBe('match');
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // CORE-24 — verify what the job actually syncs, and stop on cancel
+  // ---------------------------------------------------------------------------
+  describe('CORE-24 — job filters, SyncTwo and cancellation', () => {
+    it('does not report files the job filters exclude as missing', async () => {
+      await createFile(sourceDir, 'keep.txt', 'k');
+      await createFile(destDir, 'keep.txt', 'k');
+      await createFile(sourceDir, 'cache/big.tmp', 'never synced');
+      await createFile(sourceDir, '.hidden', 'never synced');
+
+      const report = await verifier.verifyRun('run-f', sourceDir, destDir, {
+        filters: { excludePatterns: ['*.tmp'], includeHidden: false },
+      });
+
+      expect(report.files.map((f) => f.path)).toEqual(['keep.txt']);
+      expect(report.missing).toBe(0);
+      expect(report.verified).toBe(1);
+    });
+
+    it('SyncTwo: a destination-only file is reported missing on the source side', async () => {
+      await createFile(sourceDir, 'a.txt', 'a');
+      await createFile(destDir, 'a.txt', 'a');
+      await createFile(destDir, 'only-dest.txt', 'd');
+
+      const report = await verifier.verifyRun('run-two', sourceDir, destDir, {
+        jobType: JobType.SyncTwo,
+      });
+
+      expect(report.totalFiles).toBe(2);
+      expect(report.missing).toBe(1);
+      expect(report.files.find((f) => f.path === 'only-dest.txt')?.status).toBe('missing');
+    });
+
+    it('stops at the next file when the signal is aborted and flags the report', async () => {
+      for (let i = 0; i < 5; i++) {
+        await createFile(sourceDir, `f${i}.txt`, `${i}`);
+        await createFile(destDir, `f${i}.txt`, `${i}`);
+      }
+      const controller = new AbortController();
+      verifier.on('file-verified', () => controller.abort());
+
+      const report = await verifier.verifyRun('run-cancel', sourceDir, destDir, {
+        signal: controller.signal,
+      });
+
+      expect(report.cancelled).toBe(true);
+      expect(report.files).toHaveLength(1);
+    });
+
+    it('reports an unreadable source folder as an error instead of a clean pass', async () => {
+      if (process.platform === 'win32' || process.getuid?.() === 0) return;
+      const { chmod } = await import('node:fs/promises');
+      await createFile(sourceDir, 'ok.txt', 'ok');
+      await createFile(destDir, 'ok.txt', 'ok');
+      await createFile(sourceDir, 'locked/x.txt', 'x');
+      await chmod(join(sourceDir, 'locked'), 0o000);
+      try {
+        const report = await verifier.verifyRun('run-err', sourceDir, destDir);
+        expect(report.errors).toBe(1);
+        expect(report.files.find((f) => f.path === 'locked')?.status).toBe('error');
+      } finally {
+        await chmod(join(sourceDir, 'locked'), 0o755);
+      }
     });
   });
 });

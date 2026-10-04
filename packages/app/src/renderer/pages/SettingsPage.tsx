@@ -2,10 +2,17 @@
 // SyncVault — Settings Page (Redesigned with Tabs)
 // ---------------------------------------------------------------------------
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useServiceApi } from '../hooks/useServiceApi.js';
-import type { BackupListItem } from '../hooks/useServiceApi.js';
+import type {
+  BackupListItem,
+  EmailConfigInput,
+  EmailNotificationMode,
+} from '../hooks/useServiceApi.js';
+import { useWebSocket } from '../hooks/useWebSocket.js';
+import { useServiceLink } from '../hooks/useServiceLink.js';
+import { applyTheme } from '../utils/theme.js';
 import { usePipelineSettings } from '../hooks/usePipelineSettings.js';
 import { Tabs } from '../components/ui/Tabs.js';
 import type { TabItem } from '../components/ui/Tabs.js';
@@ -28,6 +35,28 @@ type SettingsSection =
 type Theme = 'light' | 'dark' | 'system';
 type ServiceStatus = 'running' | 'stopped' | 'error' | 'unknown';
 
+/** APP-13: Ollama pull progress poll — the global API limit is 100/min. */
+const PULL_POLL_INTERVAL_MS = 2_000;
+
+/** True when a service error says a stored secret must be re-entered. */
+function isSecretRequired(err: unknown): boolean {
+  return err instanceof Error && err.message.includes('SECRET_REQUIRED');
+}
+
+/** HTTP status carried by a `ServiceApiError`, if any. */
+function httpStatus(err: unknown): number | undefined {
+  if (err && typeof err === 'object' && 'status' in err && typeof err.status === 'number') {
+    return err.status;
+  }
+  return undefined;
+}
+
+type EmailTestState =
+  | { state: 'idle' }
+  | { state: 'sending' }
+  | { state: 'ok' }
+  | { state: 'failed'; error: string };
+
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
@@ -36,9 +65,29 @@ export function SettingsPage(): React.JSX.Element {
   const { t, i18n } = useTranslation();
   const api = useServiceApi();
   const pipelineSettings = usePipelineSettings();
+  const { jobProgress, workflowRuns } = useWebSocket();
+  /**
+   * F3 / F6: linked to the Windows Service. The app's own database is then
+   * not the one in use (restore would change nothing real), and relaunching
+   * the app stops no sync (no "syncs will end" confirmation).
+   */
+  const serviceLink = useServiceLink();
+  const serviceMode = serviceLink !== null && serviceLink !== 'embedded';
+  /** True while any sync job or Sicherung is running (APP-3, APP-22). */
+  const jobsRunning = useMemo(
+    () => jobProgress.size > 0 || [...workflowRuns.values()].some((r) => r.isRunning),
+    [jobProgress, workflowRuns],
+  );
 
   const [activeSection, setActiveSection] = useState<SettingsSection>('general');
   const [loading, setLoading] = useState(true);
+  /**
+   * APP-16: Save stays disabled until the settings were really loaded. A
+   * failed load used to fall through to the defaults, and Save then wrote
+   * them back — including `setAutostart(false)` on the OS login item.
+   */
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveError, setSaveError] = useState(false);
@@ -49,13 +98,29 @@ export function SettingsPage(): React.JSX.Element {
   const [theme, setTheme] = useState<Theme>('system');
   const [serviceStatus, setServiceStatus] = useState<ServiceStatus>('unknown');
   const [autostart, setAutostart] = useState(false);
-  const [enableToast, setEnableToast] = useState(true);
+  // APP-9: e-mail notifications go through `GET/PUT /api/settings/email`.
+  // The password field is write-only: the stored secret is never sent to the
+  // renderer, the field only says whether one is stored.
   const [enableEmail, setEnableEmail] = useState(false);
+  /** Which runs are mailed; `failures` is the service default. */
+  const [emailMode, setEmailMode] = useState<EmailNotificationMode>('failures');
   const [smtpHost, setSmtpHost] = useState('');
   const [smtpPort, setSmtpPort] = useState('587');
   const [smtpUser, setSmtpUser] = useState('');
   const [smtpPassword, setSmtpPassword] = useState('');
+  const [smtpPassStored, setSmtpPassStored] = useState(false);
   const [emailRecipient, setEmailRecipient] = useState('');
+  /** Fields the PUT must send back unchanged (the route clears an omitted `smtp_from`). */
+  const [emailExtra, setEmailExtra] = useState<{ smtp_from?: string; smtp_secure?: boolean }>({});
+  const [emailDirty, setEmailDirty] = useState(false);
+  const [emailLoadFailed, setEmailLoadFailed] = useState(false);
+  const [emailTest, setEmailTest] = useState<EmailTestState>({ state: 'idle' });
+  const [restartConfirm, setRestartConfirm] = useState(false);
+  const pullTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  /** SECRET_REQUIRED → focus the secret the user has to type again. */
+  const [focusRequest, setFocusRequest] = useState<{ id: string; n: number } | null>(null);
+  const [aiSaveError, setAiSaveError] = useState<string | null>(null);
 
   // AI settings
   type AiBackend = 'ollama' | 'anthropic' | 'openai' | 'mistral' | 'gemini' | 'custom';
@@ -115,6 +180,7 @@ export function SettingsPage(): React.JSX.Element {
 
   const loadSettings = useCallback(async () => {
     setLoading(true);
+    setLoadError(false);
     try {
       const settings = await api.fetchSettings();
       if (settings['language']) {
@@ -132,13 +198,29 @@ export function SettingsPage(): React.JSX.Element {
       } else if (settings['autostart']) {
         setAutostart(settings['autostart'] === 'true');
       }
-      if (settings['enableToast']) setEnableToast(settings['enableToast'] !== 'false');
-      if (settings['enableEmail']) setEnableEmail(settings['enableEmail'] === 'true');
-      if (settings['smtpHost']) setSmtpHost(settings['smtpHost']);
-      if (settings['smtpPort']) setSmtpPort(settings['smtpPort']);
-      if (settings['smtpUser']) setSmtpUser(settings['smtpUser']);
-      if (settings['smtpPassword']) setSmtpPassword(settings['smtpPassword']);
-      if (settings['emailRecipient']) setEmailRecipient(settings['emailRecipient']);
+      // APP-9: dedicated route; a failure here must not block the rest of
+      // the page — the e-mail form is simply locked.
+      try {
+        const email = await api.fetchEmailConfig();
+        setEmailLoadFailed(false);
+        if (email && typeof email === 'object') {
+          setEnableEmail(email.enabled === true);
+          setEmailMode(email.mode === 'all' ? 'all' : 'failures');
+          setSmtpHost(email.smtp_host ?? '');
+          if (typeof email.smtp_port === 'number') setSmtpPort(String(email.smtp_port));
+          setSmtpUser(email.smtp_user ?? '');
+          setSmtpPassStored(typeof email.smtp_pass === 'string' && email.smtp_pass.length > 0);
+          setEmailRecipient(email.notification_email ?? '');
+          setEmailExtra({
+            ...(email.smtp_from ? { smtp_from: email.smtp_from } : {}),
+            ...(typeof email.smtp_secure === 'boolean' ? { smtp_secure: email.smtp_secure } : {}),
+          });
+        }
+        setSmtpPassword('');
+        setEmailDirty(false);
+      } catch {
+        setEmailLoadFailed(true);
+      }
       // AI settings
       const ollamaStatus = await api.fetchOllamaStatus().catch(() => null);
       if (ollamaStatus) {
@@ -159,12 +241,27 @@ export function SettingsPage(): React.JSX.Element {
         setCustomKeySet(ollamaStatus.customKeySet ?? false);
         setCustomModel(ollamaStatus.customModel ?? '');
       }
+      setLoaded(true);
     } catch {
-      // Service unavailable — use defaults
+      // APP-16: NOT "use defaults" — saving those would overwrite the real
+      // settings. Show the error, keep Save disabled, offer a retry.
+      setLoadError(true);
     } finally {
       setLoading(false);
     }
   }, [api]);
+
+  useEffect(() => {
+    if (focusRequest) document.getElementById(focusRequest.id)?.focus();
+  }, [focusRequest]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (pullTimerRef.current !== null) clearTimeout(pullTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     void loadSettings();
@@ -195,22 +292,92 @@ export function SettingsPage(): React.JSX.Element {
 
   // -- Save -----------------------------------------------------------------
 
+  /** Mark the e-mail form edited (it is only PUT when something changed). */
+  const editEmail =
+    <T,>(setter: (v: T) => void) =>
+    (v: T): void => {
+      setter(v);
+      setEmailDirty(true);
+      setEmailTest({ state: 'idle' });
+    };
+
+  /**
+   * APP-9: save the e-mail config through its own route. Returns an error
+   * message for the user, or null on success / nothing to do.
+   */
+  const saveEmail = useCallback(async (): Promise<string | null> => {
+    if (!emailDirty) return null;
+    const host = smtpHost.trim();
+    const user = smtpUser.trim();
+    const recipient = emailRecipient.trim();
+    const port = Number(smtpPort);
+    // Nothing configured and the switch is off → nothing to store.
+    if (!enableEmail && !host && !user && !recipient && !smtpPassStored) {
+      setEmailDirty(false);
+      return null;
+    }
+    if (
+      !host ||
+      !user ||
+      !recipient ||
+      !Number.isInteger(port) ||
+      port < 1 ||
+      port > 65535 ||
+      (!smtpPassStored && !smtpPassword)
+    ) {
+      return t('settings.emailIncomplete');
+    }
+    const body: EmailConfigInput = {
+      smtp_host: host,
+      smtp_port: port,
+      smtp_user: user,
+      notification_email: recipient,
+      enabled: enableEmail,
+      mode: emailMode,
+      ...emailExtra,
+      ...(smtpPassword ? { smtp_pass: smtpPassword } : {}),
+    };
+    try {
+      await api.saveEmailConfig(body);
+    } catch (err) {
+      const text = err instanceof Error ? err.message : '';
+      if (text.includes('SECRET_REQUIRED')) {
+        setActiveSection('notifications');
+        setFocusRequest((prev) => ({ id: 'smtp-password', n: (prev?.n ?? 0) + 1 }));
+        return t('settings.smtpPasswordRequired');
+      }
+      return t('settings.emailSaveError');
+    }
+    if (smtpPassword) setSmtpPassStored(true);
+    setSmtpPassword('');
+    setEmailDirty(false);
+    return null;
+  }, [
+    api,
+    emailDirty,
+    enableEmail,
+    emailMode,
+    smtpHost,
+    smtpPort,
+    smtpUser,
+    smtpPassword,
+    smtpPassStored,
+    emailRecipient,
+    emailExtra,
+    t,
+  ]);
+
   const handleSave = useCallback(async () => {
+    if (!loaded) return;
     setSaving(true);
     setSaveMessage(null);
     setSaveError(false);
     try {
+      // Mail settings are deliberately NOT part of this generic PUT (APP-9).
       await api.updateSettings({
         language,
         theme,
         autostart: String(autostart),
-        enableToast: String(enableToast),
-        enableEmail: String(enableEmail),
-        smtpHost,
-        smtpPort,
-        smtpUser,
-        smtpPassword,
-        emailRecipient,
       });
       // Set the OS login item so the app actually starts at boot.
       if (window.syncvault?.app?.setAutostart) {
@@ -219,29 +386,58 @@ export function SettingsPage(): React.JSX.Element {
       if (language !== i18n.language) {
         await i18n.changeLanguage(language);
       }
-      setSaveMessage(t('settings.saved'));
-      setSaveError(false);
+      // APP-17: the theme setting is applied, not just stored.
+      applyTheme(theme);
+      const emailError = await saveEmail();
+      if (emailError) {
+        setSaveMessage(emailError);
+        setSaveError(true);
+      } else {
+        setSaveMessage(t('settings.saved'));
+        setSaveError(false);
+      }
     } catch {
       setSaveMessage(t('settings.saveError'));
       setSaveError(true);
     } finally {
       setSaving(false);
     }
-  }, [
-    api,
-    language,
-    theme,
-    autostart,
-    enableToast,
-    enableEmail,
-    smtpHost,
-    smtpPort,
-    smtpUser,
-    smtpPassword,
-    emailRecipient,
-    i18n,
-    t,
-  ]);
+  }, [api, loaded, language, theme, autostart, saveEmail, i18n, t]);
+
+  const handleTestEmail = useCallback(async () => {
+    setEmailTest({ state: 'sending' });
+    // Test what the user sees: unsaved edits are saved first.
+    const saveErr = await saveEmail();
+    if (saveErr) {
+      setEmailTest({ state: 'failed', error: saveErr });
+      return;
+    }
+    try {
+      const res = await api.testEmail();
+      setEmailTest(
+        res.success
+          ? { state: 'ok' }
+          : { state: 'failed', error: res.error ?? t('common.unknown') },
+      );
+    } catch (err) {
+      // The route allows 5 test mails per minute (each opens a real SMTP
+      // connection) — say so instead of showing "Too Many Requests".
+      setEmailTest({
+        state: 'failed',
+        error:
+          httpStatus(err) === 429
+            ? t('settings.testEmailRateLimited')
+            : t('common.serviceUnavailable'),
+      });
+    }
+  }, [api, saveEmail, t]);
+
+  // APP-3: a restart drains like a normal quit, but it still ends the
+  // running syncs — ask first.
+  const doRestart = useCallback(() => {
+    setRestartConfirm(false);
+    if (window.syncvault?.service?.restart) void window.syncvault.service.restart();
+  }, []);
 
   // -- Backup ---------------------------------------------------------------
 
@@ -285,7 +481,14 @@ export function SettingsPage(): React.JSX.Element {
         setBackupMsg(t('settings.backup.restored'));
         setTimeout(() => window.location.reload(), 1500);
       } else {
-        setBackupMsg(t('settings.backup.restoreError'));
+        // APP-22: the main process refuses while jobs run, with a localized
+        // message — show it instead of the generic failure.
+        // F3: likewise the refusal in Windows Service mode.
+        setBackupMsg(
+          (res?.code === 'jobs-running' || res?.code === 'service-mode') && res.error
+            ? res.error
+            : t('settings.backup.restoreError'),
+        );
         setBackupBusy(false);
       }
     },
@@ -309,6 +512,7 @@ export function SettingsPage(): React.JSX.Element {
 
   const handleSaveAiSettings = async (): Promise<void> => {
     setAiSaving(true);
+    setAiSaveError(null);
     try {
       await api.updateAiSettings({
         backend: aiBackend,
@@ -325,6 +529,15 @@ export function SettingsPage(): React.JSX.Element {
         ...(customKey ? { customKey } : {}),
         customModel,
       });
+    } catch (err) {
+      // A changed endpoint with a stored key must get the key again — the
+      // service refuses to send the old key to a new URL (SECRET_REQUIRED).
+      if (isSecretRequired(err)) {
+        setAiSaveError(t('ai.keyRequiredAgain'));
+        setFocusRequest((prev) => ({ id: 'custom-key', n: (prev?.n ?? 0) + 1 }));
+      } else {
+        setAiSaveError(t('settings.saveError'));
+      }
     } finally {
       setAiSaving(false);
     }
@@ -386,10 +599,20 @@ export function SettingsPage(): React.JSX.Element {
     try {
       const { pullId: newId } = await api.startOllamaPull(ollamaModel);
       setPullId(newId);
-      // Polling loop
+      // Polling loop. APP-13: every 2 s (500 ms blew the global 100/min API
+      // limit), cancelled on unmount, and a failed poll is reported instead
+      // of silently freezing the progress bar.
       const poll = async (): Promise<void> => {
+        pullTimerRef.current = null;
+        if (!mountedRef.current) return;
         const prog = await api.getPullStatus(newId).catch(() => null);
-        if (!prog) return;
+        if (!mountedRef.current) return;
+        if (!prog) {
+          setPullError(t('ai.pullStatusFailed'));
+          setPullId(null);
+          setOllamaPulling(false);
+          return;
+        }
         setPullPercent(prog.percent);
         setPullStatus(prog.status);
         if (prog.error) {
@@ -406,7 +629,7 @@ export function SettingsPage(): React.JSX.Element {
           if (status) setOllamaModels(status.models);
           return;
         }
-        setTimeout(() => void poll(), 500);
+        pullTimerRef.current = setTimeout(() => void poll(), PULL_POLL_INTERVAL_MS);
       };
       void poll();
     } catch (err) {
@@ -436,12 +659,33 @@ export function SettingsPage(): React.JSX.Element {
         </div>
       </div>
 
+      {/* APP-16: a failed load is shown, never silently replaced by defaults. */}
+      {loadError && (
+        <div
+          className="sv-status-message sv-status-message--error"
+          role="alert"
+          data-testid="settings-load-error"
+          style={{ marginBottom: 'var(--sv-space-4)' }}
+        >
+          <span aria-hidden="true">✗ </span>
+          {t('settings.loadError')}{' '}
+          <button
+            type="button"
+            className="sv-btn sv-btn--secondary sv-btn--sm"
+            onClick={() => void loadSettings()}
+          >
+            {t('common.retry')}
+          </button>
+        </div>
+      )}
+
       {/* Tabs */}
       <Tabs
         tabs={tabs}
         activeTab={activeSection}
         onTabChange={(key) => setActiveSection(key as SettingsSection)}
         idPrefix="settings"
+        label={t('settings.title')}
       >
         {/* ── General ──────────────────────────────────────────── */}
         {activeSection === 'general' && (
@@ -529,9 +773,8 @@ export function SettingsPage(): React.JSX.Element {
                   className="sv-btn sv-btn--secondary"
                   aria-label={t('settings.restartService')}
                   onClick={() => {
-                    if (window.syncvault?.service?.restart) {
-                      void window.syncvault.service.restart();
-                    }
+                    if (jobsRunning && !serviceMode) setRestartConfirm(true);
+                    else doRestart();
                   }}
                 >
                   {t('settings.restartService')}
@@ -559,29 +802,49 @@ export function SettingsPage(): React.JSX.Element {
           <div className="sv-section-card">
             <h3 className="sv-section-card__title">{t('settings.notifications')}</h3>
 
-            <div className="sv-form-group">
-              <label className="sv-checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={enableToast}
-                  onChange={(e) => setEnableToast(e.target.checked)}
-                />
-                <span>{t('settings.enableToast')}</span>
-              </label>
-              <p className="sv-help-text">{t('settings.enableToastHint')}</p>
-            </div>
+            {emailLoadFailed && (
+              <p className="sv-status-message sv-status-message--warning" role="alert">
+                <span aria-hidden="true">⚠ </span>
+                {t('settings.emailLoadError')}
+              </p>
+            )}
 
             <div className="sv-form-group">
               <label className="sv-checkbox-label">
                 <input
                   type="checkbox"
                   checked={enableEmail}
-                  onChange={(e) => setEnableEmail(e.target.checked)}
+                  disabled={emailLoadFailed}
+                  onChange={(e) => editEmail(setEnableEmail)(e.target.checked)}
                 />
                 <span>{t('settings.enableEmail')}</span>
               </label>
               <p className="sv-help-text">{t('settings.enableEmailHint')}</p>
             </div>
+
+            {enableEmail && (
+              <div className="sv-form-group">
+                <label htmlFor="email-mode" className="sv-label">
+                  {t('settings.emailMode')}
+                </label>
+                <select
+                  id="email-mode"
+                  className="sv-select"
+                  style={{ maxWidth: 360 }}
+                  value={emailMode}
+                  aria-describedby="email-mode-hint"
+                  onChange={(e) =>
+                    editEmail(setEmailMode)(e.target.value === 'all' ? 'all' : 'failures')
+                  }
+                >
+                  <option value="failures">{t('settings.emailModeFailures')}</option>
+                  <option value="all">{t('settings.emailModeAll')}</option>
+                </select>
+                <p id="email-mode-hint" className="sv-help-text">
+                  {t('settings.emailModeHint')}
+                </p>
+              </div>
+            )}
 
             {enableEmail && (
               <fieldset className="sv-email-config">
@@ -602,7 +865,7 @@ export function SettingsPage(): React.JSX.Element {
                       type="text"
                       className="sv-input"
                       value={smtpHost}
-                      onChange={(e) => setSmtpHost(e.target.value)}
+                      onChange={(e) => editEmail(setSmtpHost)(e.target.value)}
                       placeholder="mail.example.com"
                     />
                   </div>
@@ -613,9 +876,10 @@ export function SettingsPage(): React.JSX.Element {
                     <input
                       id="smtp-port"
                       type="text"
+                      inputMode="numeric"
                       className="sv-input sv-input--narrow"
                       value={smtpPort}
-                      onChange={(e) => setSmtpPort(e.target.value)}
+                      onChange={(e) => editEmail(setSmtpPort)(e.target.value)}
                     />
                   </div>
                 </div>
@@ -630,7 +894,7 @@ export function SettingsPage(): React.JSX.Element {
                       type="text"
                       className="sv-input"
                       value={smtpUser}
-                      onChange={(e) => setSmtpUser(e.target.value)}
+                      onChange={(e) => editEmail(setSmtpUser)(e.target.value)}
                       autoComplete="username"
                     />
                   </div>
@@ -638,14 +902,29 @@ export function SettingsPage(): React.JSX.Element {
                     <label htmlFor="smtp-password" className="sv-label">
                       {t('settings.smtpPassword')}
                     </label>
+                    {/* APP-9: write-only. The stored secret never reaches the
+                        renderer; the field only says that one is stored. */}
                     <input
                       id="smtp-password"
                       type="password"
                       className="sv-input"
                       value={smtpPassword}
-                      onChange={(e) => setSmtpPassword(e.target.value)}
-                      autoComplete="current-password"
+                      onChange={(e) => editEmail(setSmtpPassword)(e.target.value)}
+                      autoComplete="new-password"
+                      placeholder={
+                        smtpPassStored ? t('settings.smtpPasswordStoredPlaceholder') : ''
+                      }
+                      aria-describedby={smtpPassStored ? 'smtp-password-stored' : undefined}
                     />
+                    {smtpPassStored && (
+                      <p
+                        id="smtp-password-stored"
+                        className="sv-help-text"
+                        data-testid="smtp-password-stored"
+                      >
+                        {t('settings.smtpPasswordStored')}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -659,14 +938,34 @@ export function SettingsPage(): React.JSX.Element {
                     className="sv-input"
                     style={{ maxWidth: 320 }}
                     value={emailRecipient}
-                    onChange={(e) => setEmailRecipient(e.target.value)}
+                    onChange={(e) => editEmail(setEmailRecipient)(e.target.value)}
                     placeholder="you@example.com"
                   />
                 </div>
 
-                <button type="button" className="sv-btn sv-btn--secondary">
-                  {t('settings.testEmail')}
+                <button
+                  type="button"
+                  className="sv-btn sv-btn--secondary"
+                  onClick={() => void handleTestEmail()}
+                  disabled={emailTest.state === 'sending' || !loaded}
+                  aria-busy={emailTest.state === 'sending'}
+                >
+                  {emailTest.state === 'sending'
+                    ? t('settings.testEmailSending')
+                    : t('settings.testEmail')}
                 </button>
+                {(emailTest.state === 'ok' || emailTest.state === 'failed') && (
+                  <p
+                    className={`sv-status-message ${emailTest.state === 'ok' ? 'sv-status-message--success' : 'sv-status-message--error'}`}
+                    role="status"
+                    data-testid="email-test-result"
+                  >
+                    <span aria-hidden="true">{emailTest.state === 'ok' ? '✓ ' : '✗ '}</span>
+                    {emailTest.state === 'ok'
+                      ? t('settings.testEmailSent')
+                      : t('settings.testEmailFailed', { error: emailTest.error })}
+                  </p>
+                )}
               </fieldset>
             )}
           </div>
@@ -760,6 +1059,7 @@ export function SettingsPage(): React.JSX.Element {
                     <button
                       type="button"
                       className="sv-btn sv-btn--secondary"
+                      data-testid="ollama-pull-btn"
                       onClick={() => void handlePullModel()}
                       disabled={ollamaPulling || !ollamaRunning}
                       title={!ollamaRunning ? t('ai.ollamaNotRunning') : undefined}
@@ -794,7 +1094,12 @@ export function SettingsPage(): React.JSX.Element {
                     </div>
                   )}
                   {pullError && (
-                    <p className="sv-help-text" style={{ color: 'var(--sv-status-error)' }}>
+                    <p
+                      className="sv-help-text"
+                      role="alert"
+                      data-testid="ollama-pull-error"
+                      style={{ color: 'var(--sv-status-error)' }}
+                    >
                       {pullError}
                     </p>
                   )}
@@ -1183,6 +1488,16 @@ export function SettingsPage(): React.JSX.Element {
               >
                 {aiSaving ? t('common.saving') : t('common.save')}
               </button>
+              {aiSaveError && (
+                <p
+                  className="sv-status-message sv-status-message--error"
+                  role="alert"
+                  data-testid="ai-save-error"
+                >
+                  <span aria-hidden="true">✗ </span>
+                  {aiSaveError}
+                </p>
+              )}
             </div>
           </div>
         )}
@@ -1265,7 +1580,14 @@ export function SettingsPage(): React.JSX.Element {
                     <button
                       type="button"
                       className="sv-btn sv-btn--secondary"
-                      disabled={backupBusy}
+                      disabled={backupBusy || jobsRunning || serviceMode}
+                      aria-describedby={
+                        serviceMode
+                          ? 'backup-restore-service-mode'
+                          : jobsRunning
+                            ? 'backup-restore-blocked'
+                            : undefined
+                      }
                       data-testid="backup-restore-btn"
                       onClick={() => setRestoreConfirm({ source: b.backupDir })}
                     >
@@ -1274,6 +1596,23 @@ export function SettingsPage(): React.JSX.Element {
                   </li>
                 ))}
               </ul>
+            )}
+            {/* F3: in service mode the app's own DB is not the one in use. */}
+            {serviceMode && backups.length > 0 && (
+              <p
+                className="sv-help-text"
+                id="backup-restore-service-mode"
+                role="status"
+                data-testid="backup-restore-service-mode"
+              >
+                ⚠ {t('settings.backup.restoreServiceMode')}
+              </p>
+            )}
+            {/* APP-22: restoring replaces the config DB under a running job. */}
+            {jobsRunning && !serviceMode && backups.length > 0 && (
+              <p className="sv-help-text" id="backup-restore-blocked" role="status">
+                ⚠ {t('settings.backup.restoreBlockedRunning')}
+              </p>
             )}
 
             {backupMsg && (
@@ -1364,12 +1703,24 @@ export function SettingsPage(): React.JSX.Element {
             type="button"
             className="sv-btn sv-btn--primary"
             onClick={() => void handleSave()}
-            disabled={saving}
+            disabled={saving || !loaded}
             aria-busy={saving}
           >
             {saving ? t('common.loading') : t('settings.save')}
           </button>
         </div>
+      )}
+      {/* ── Restart confirm (APP-3) ──────────────────────────── */}
+      {restartConfirm && (
+        <ConfirmDialog
+          title={t('settings.restartService')}
+          message={t('settings.restartWhileRunning')}
+          confirmLabel={t('settings.restartService')}
+          cancelLabel={t('common.cancel')}
+          variant="danger"
+          onConfirm={doRestart}
+          onCancel={() => setRestartConfirm(false)}
+        />
       )}
       {/* ── Restore confirm dialog ───────────────────────────── */}
       {restoreConfirm && (

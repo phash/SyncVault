@@ -3,7 +3,13 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from 'vitest';
-import { JobType, TriggerType, ConflictStrategy, WorkflowStepSchema } from '@syncvault/core';
+import {
+  JobType,
+  TriggerType,
+  ConflictStrategy,
+  WorkflowStepSchema,
+  JobSchema,
+} from '@syncvault/core';
 import type { Job, Workflow } from '@syncvault/core';
 import {
   buildJobPayload,
@@ -108,14 +114,40 @@ describe('buildJobPayload — when / events', () => {
 });
 
 describe('buildJobPayload — sources / filters', () => {
-  it('multiple sources → createWorkflow with one source step each', () => {
-    const r = buildJobPayload(form({ sources: ['C:\\a', 'C:\\b'] }));
-    expect(r.kind).toBe('workflow');
-    if (r.kind !== 'workflow') return;
-    expect(r.payload.steps.filter((s) => s.type === 'source')).toHaveLength(2);
-    expect(r.payload.steps.some((s) => s.type === 'copy')).toBe(true);
-    expect(r.payload.steps.some((s) => s.type === 'destination')).toBe(true);
-    expect(r.payload.edges).toHaveLength(3);
+  // CORE-7: the multi-source SYNC branch used to emit a `copy` step carrying
+  // conflictStrategy/deleteOrphans/filters and a `destination` step carrying
+  // `type` — both configs are `.strict()`, so every such workflow was a 400
+  // on save. Multiple folders are a Sicherung feature; a sync job has
+  // exactly one source.
+  it.each(['copy', 'mirror', 'two-way'] as const)(
+    'refuses multiple sources for mode=%s in validation',
+    (mode) => {
+      const e = validateSimpleForm(form({ mode, sources: ['C:\\a', 'C:\\b'] }));
+      expect(e.sources).toBe('simpleJob.error.multiSourceBackupOnly');
+    },
+  );
+
+  it.each(['copy', 'mirror', 'two-way'] as const)(
+    'buildJobPayload throws instead of producing an unsavable workflow for mode=%s',
+    (mode) => {
+      expect(() => buildJobPayload(form({ mode, sources: ['C:\\a', 'C:\\b'] }))).toThrow();
+    },
+  );
+
+  it('still allows several folders for a Sicherung', () => {
+    const e = validateSimpleForm(
+      form({
+        mode: 'backup',
+        sources: ['C:\\a', 'C:\\b'],
+        nameTemplate: 'x_%YYYY%MM%DD',
+      }),
+    );
+    expect(e.sources).toBeUndefined();
+  });
+
+  it('blank extra source rows do not count as a second folder', () => {
+    const e = validateSimpleForm(form({ mode: 'copy', sources: ['C:\\a', '  '] }));
+    expect(e.sources).toBeUndefined();
   });
 
   it('include/exclude/hidden map into filters', () => {
@@ -180,9 +212,6 @@ describe('jobToSimpleForm', () => {
       filters: {},
       options: {
         conflictStrategy: ConflictStrategy.NewerWins,
-        retryCount: 3,
-        retryDelayMs: 5000,
-        versionBackup: false,
         deleteOrphans: false,
       },
       enabled: true,
@@ -208,9 +237,6 @@ describe('jobToSimpleForm', () => {
       filters: {},
       options: {
         conflictStrategy: ConflictStrategy.NewerWins,
-        retryCount: 3,
-        retryDelayMs: 5000,
-        versionBackup: false,
         deleteOrphans: true,
       },
       enabled: true,
@@ -611,12 +637,9 @@ describe('workflowToSimpleForm', () => {
 // assertion cannot replace this, because the failure mode is an extra key
 // that every shape assertion is happy to ignore.
 //
-// Scope note: only the Sicherung (`mode: 'backup'`) workflow is asserted
-// here. The multi-source COPY workflow has the same class of defect in its
-// `copy` and `destination` step configs and is still rejected — fixing it
-// means deciding where the builder's include/exclude filters go, since the
-// workflow `copy` step reads none of them. Tracked in
-// `planung/status-and-backlog.md`.
+// The multi-source COPY workflow that used to have the same class of defect
+// is no longer produced at all (CORE-7: several folders are Sicherung-only);
+// the job branch is covered by the "every job branch" block at the end.
 describe('buildJobPayload — the Sicherung workflow passes the real service schema', () => {
   const cases: Array<[string, Partial<SimpleJobForm>]> = [
     ['one source, packed 7z', { sources: ['C:\\a'] }],
@@ -772,5 +795,64 @@ describe('workflowToSimpleForm — automatic triggers survive a round trip', () 
     // Not blanked: switching the form to "automatisch" must not land on a
     // state that immediately fails its own validation.
     expect(back?.events).toEqual(defaultSimpleForm().events);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// CORE-7 — EVERY branch the mapper can produce passes the real service schema
+// ---------------------------------------------------------------------------
+// The job branch is checked against `JobSchema` minus the server-assigned
+// fields — the same building blocks the service's `CreateJobBodySchema` is
+// made of (LocationSchema, TriggerSchema, FileFilterSchema, JobOptionsSchema).
+
+describe('buildJobPayload — every job branch passes the real service schema', () => {
+  const CreateJobLike = JobSchema.omit({ id: true, createdAt: true, updatedAt: true });
+  const modes = ['copy', 'mirror', 'two-way'] as const;
+  const whens: Array<Partial<SimpleJobForm>> = [
+    { when: 'manual' },
+    { when: 'schedule', cron: '0 3 * * *' },
+    { when: 'auto', events: { changed: true, added: true, deleted: true } },
+    { when: 'auto', events: { changed: true, added: false, deleted: false } },
+  ];
+  for (const mode of modes) {
+    for (const w of whens) {
+      for (const filters of [
+        {},
+        { include: ['*.txt'], exclude: ['*.tmp'], includeHidden: true },
+      ] as Array<Partial<SimpleJobForm>>) {
+        it(`mode=${mode} when=${String(w.when)} filters=${Object.keys(filters).length > 0}`, () => {
+          const built = buildJobPayload(form({ mode, ...w, ...filters }));
+          expect(built.kind).toBe('job');
+          if (built.kind !== 'job') return;
+          const parsed = CreateJobLike.safeParse(built.payload);
+          expect(parsed.success, parsed.success ? '' : JSON.stringify(parsed.error.issues)).toBe(
+            true,
+          );
+        });
+      }
+    }
+  }
+
+  it('every Sicherung variant (filters × sources × format) passes the step schema', () => {
+    for (const sources of [['C:\\a'], ['C:\\a', 'C:\\b']]) {
+      for (const pats of [{}, { include: ['*.docx'] }, { exclude: ['~$*'] }]) {
+        for (const fmt of [
+          { packed: true, packFormat: '7z' as const },
+          { packed: true, packFormat: 'zip' as const },
+          { packed: true, packFormat: 'tar.gz' as const },
+          { packed: false },
+        ]) {
+          const built = buildJobPayload(
+            form({ mode: 'backup', nameTemplate: 'n_%YYYY%MM%DD', sources, ...pats, ...fmt }),
+          );
+          expect(built.kind).toBe('workflow');
+          if (built.kind !== 'workflow') continue;
+          for (const step of built.payload.steps) {
+            const parsed = WorkflowStepSchema.safeParse(step);
+            expect(parsed.success, `${step.id} rejected`).toBe(true);
+          }
+        }
+      }
+    }
   });
 });

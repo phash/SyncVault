@@ -2,7 +2,10 @@
 // SyncVault — ipc-handlers tests
 // ---------------------------------------------------------------------------
 
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { rendererTrustFor } from './renderer-trust.js';
 
 vi.mock('electron', () => ({
   ipcMain: {
@@ -10,6 +13,9 @@ vi.mock('electron', () => ({
     removeHandler: vi.fn(),
   },
   app: {
+    relaunch: vi.fn(),
+    quit: vi.fn(),
+    exit: vi.fn(),
     getVersion: vi.fn().mockReturnValue('1.0.0'),
     getAppPath: vi.fn().mockReturnValue('/mock/app/path'),
     setLoginItemSettings: vi.fn(),
@@ -33,6 +39,27 @@ vi.mock('./auto-updater.js', () => ({
 
 vi.mock('./auth-state.js', () => ({
   getEmbeddedAuthToken: vi.fn().mockReturnValue('test-token'),
+  setEmbeddedAuthToken: vi.fn(),
+  getServiceLinkState: vi.fn().mockReturnValue('needs-pairing'),
+  setServiceLinkState: vi.fn(),
+  getUnreachableJobFolders: vi.fn().mockReturnValue([]),
+  setUnreachableJobFolders: vi.fn(),
+}));
+
+const pairing = vi.hoisted(() => ({ pairWithService: vi.fn() }));
+vi.mock('./service-pairing.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./service-pairing.js')>()),
+  pairWithService: pairing.pairWithService,
+}));
+vi.mock('./service-identity.js', () => ({ setPairedClient: vi.fn() }));
+vi.mock('./service-pairing-deps.js', () => ({
+  currentServiceToken: vi.fn().mockResolvedValue('test-token'),
+  currentHardeningStatus: vi.fn().mockResolvedValue({ offer: false, folders: [] }),
+  runElevatedCli: vi.fn().mockResolvedValue(0),
+  createPairingDeps: vi.fn().mockResolvedValue({}),
+  grantServiceAccess: vi.fn().mockResolvedValue(0),
+  findUnreachableAfterConnect: vi.fn().mockResolvedValue([]),
+  UnsafeElevatedArgumentError: class extends Error {},
 }));
 
 vi.mock('./service-state.js', () => ({
@@ -69,16 +96,27 @@ const mockServiceManager = {
   checkStatus: vi.fn(),
 };
 
+// SEC-16: every handler checks `event.senderFrame.url` against the app's own
+// renderer document. Tests run as that document unless they say otherwise.
+const RENDERER_INDEX = path.resolve('/opt/SyncVault/dist/renderer/index.html');
+const TRUSTED_EVENT = { senderFrame: { url: pathToFileURL(RENDERER_INDEX).href } };
+
 const stubHooks = {
   restoreConfig: vi.fn<(source: string) => Promise<void>>().mockResolvedValue(undefined),
+  trust: rendererTrustFor(false, RENDERER_INDEX),
+  confirmInstall: vi.fn<() => Promise<boolean>>().mockResolvedValue(true),
 };
 
-/** Return the callback registered for the given IPC channel. */
+/**
+ * Return the callback registered for the given IPC channel. A call without
+ * an event (or with `undefined`) is made as the trusted renderer.
+ */
 async function getHandler(channel: string): Promise<(...args: unknown[]) => unknown> {
   const { ipcMain } = await import('electron');
   const call = vi.mocked(ipcMain.handle).mock.calls.find((c) => c[0] === channel);
   if (!call) throw new Error(`No handler registered for channel: ${channel}`);
-  return call[1] as (...args: unknown[]) => unknown;
+  const handler = call[1] as (...args: unknown[]) => unknown;
+  return (...args: unknown[]) => handler(args[0] ?? TRUSTED_EVENT, ...args.slice(1));
 }
 
 // ---------------------------------------------------------------------------
@@ -91,14 +129,184 @@ describe('registerIpcHandlers', () => {
     mockWindow.isMaximized.mockReturnValue(false);
     mockServiceManager.checkStatus.mockResolvedValue('running');
     stubHooks.restoreConfig.mockResolvedValue(undefined);
+    stubHooks.confirmInstall.mockResolvedValue(true);
+  });
+
+  // APP-3: app.exit(0) skipped the before-quit drain (running syncs killed
+  // mid-file, shutdown jobs never ran, Fastify never closed).
+  it('service:restart relaunches through app.quit(), never app.exit()', async () => {
+    const { app } = await import('electron');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    await (
+      await getHandler('service:restart')
+    )();
+    expect(app.relaunch).toHaveBeenCalled();
+    expect(app.quit).toHaveBeenCalled();
+    expect(app.exit).not.toHaveBeenCalled();
+  });
+
+  // SEC-16: a frame that is not the app's own renderer document gets nothing.
+  describe('sender validation (SEC-16)', () => {
+    it.each(['service:authToken', 'backup:restore', 'shell:openExternal', 'service:restart'])(
+      '%s rejects an untrusted senderFrame',
+      async (channel) => {
+        const { registerIpcHandlers } = await import('./ipc-handlers.js');
+        registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+        const handler = await getHandler(channel);
+        await expect(
+          Promise.resolve().then(() =>
+            handler({ senderFrame: { url: 'https://evil.example/' } }, '/x'),
+          ),
+        ).rejects.toThrow(/untrusted/i);
+        expect(stubHooks.restoreConfig).not.toHaveBeenCalled();
+      },
+    );
+
+    it('rejects an event without a senderFrame', async () => {
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const handler = await getHandler('app:version');
+      await expect(Promise.resolve().then(() => handler({ senderFrame: null }))).rejects.toThrow(
+        /untrusted/i,
+      );
+    });
+  });
+
+  // APP-30: installing an update quits the app — ask first while jobs run.
+  it('update:install does not install when the confirmation is declined', async () => {
+    const { triggerInstall } = await import('./auto-updater.js');
+    stubHooks.confirmInstall.mockResolvedValue(false);
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const result = await (await getHandler('update:install'))();
+    expect(triggerInstall).not.toHaveBeenCalled();
+    expect(result).toEqual({ installed: false });
   });
 
   it('registers all IPC channels', async () => {
     const { ipcMain } = await import('electron');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
     registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
-    // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore' — update count when channels change.
-    expect(ipcMain.handle).toHaveBeenCalledTimes(20);
+    // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore';
+    // SVC-6 added service:link + service:pair, SEC-6 service:grant — update count when channels change.
+    expect(ipcMain.handle).toHaveBeenCalledTimes(26);
+  });
+
+  // SVC-6: the renderer asks how it is connected and can request pairing.
+  it('service:link reports the pairing state', async () => {
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    expect(await (await getHandler('service:link'))()).toBe('needs-pairing');
+  });
+
+  // F4: the renderer mounts while main is still adopting the service — the
+  // answer before that finished was the default 'embedded', for the session.
+  it('service:link answers only after the startup adoption finished', async () => {
+    const auth = await import('./auth-state.js');
+    const state = await import('./service-state.js');
+    let ready!: (v: { success: boolean }) => void;
+    vi.mocked(state.waitForService).mockReturnValueOnce(
+      new Promise((r) => {
+        ready = r;
+      }),
+    );
+    vi.mocked(auth.getServiceLinkState).mockReturnValue('embedded');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const answer = Promise.resolve((await getHandler('service:link'))());
+    // Adoption completes: the link is now known.
+    vi.mocked(auth.getServiceLinkState).mockReturnValue('paired');
+    ready({ success: true });
+    expect(await answer).toBe('paired');
+    vi.mocked(auth.getServiceLinkState).mockReturnValue('needs-pairing');
+  });
+
+  it('service:unreachableFolders waits for the startup adoption too', async () => {
+    const state = await import('./service-state.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    await (
+      await getHandler('service:unreachableFolders')
+    )();
+    expect(state.waitForService).toHaveBeenCalled();
+  });
+
+  // F10: hardening needs the job list, i.e. a client token — only a paired
+  // app has one in service mode. Unpaired, the offer came from the public
+  // /health and showed an empty folder list.
+  it('service:hardening offers nothing unless paired', async () => {
+    const deps = await import('./service-pairing-deps.js');
+    const auth = await import('./auth-state.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const hardening = await getHandler('service:hardening');
+    for (const link of ['embedded', 'needs-pairing', 'unreachable', 'foreign'] as const) {
+      vi.mocked(auth.getServiceLinkState).mockReturnValue(link);
+      expect(await hardening()).toEqual({ offer: false, folders: [] });
+    }
+    expect(deps.currentHardeningStatus).not.toHaveBeenCalled();
+    vi.mocked(auth.getServiceLinkState).mockReturnValue('paired');
+    vi.mocked(deps.currentHardeningStatus).mockResolvedValueOnce({
+      offer: true,
+      folders: [{ path: 'D:\\X', state: 'granted' }],
+    });
+    expect(await hardening()).toEqual({
+      offer: true,
+      folders: [{ path: 'D:\\X', state: 'granted' }],
+    });
+    vi.mocked(auth.getServiceLinkState).mockReturnValue('needs-pairing');
+  });
+
+  it('service:pair adopts the client token once paired', async () => {
+    const identity = await import('./service-identity.js');
+    pairing.pairWithService.mockResolvedValueOnce({
+      state: 'paired',
+      clientId: 'c1',
+      token: 'client-tok',
+    });
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    expect(await (await getHandler('service:pair'))()).toEqual({ state: 'paired' });
+    expect(identity.setPairedClient).toHaveBeenCalledWith({ clientId: 'c1', token: 'client-tok' });
+  });
+
+  it('service:pair says "cancelled" when the UAC prompt was declined', async () => {
+    const { PairingFailedError } = await import('./service-pairing.js');
+    pairing.pairWithService.mockRejectedValueOnce(new PairingFailedError(1223));
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    expect(await (await getHandler('service:pair'))()).toMatchObject({ error: 'cancelled' });
+  });
+
+  // SEC-6: folder paths cross into an elevated process — validate first.
+  it('service:grant refuses anything but absolute local folder paths', async () => {
+    const deps = await import('./service-pairing-deps.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const grant = await getHandler('service:grant');
+    for (const bad of [undefined, [], ['relative'], ['\\\\nas\\share'], [42]]) {
+      // First argument is the event slot (undefined = trusted sender).
+      expect(await grant(undefined, bad)).toEqual({ ok: false, error: 'invalid' });
+    }
+    expect(deps.grantServiceAccess).not.toHaveBeenCalled();
+    expect(await grant(undefined, ['C:\\Users\\m\\Fotos'])).toEqual({ ok: true });
+    expect(deps.grantServiceAccess).toHaveBeenCalledWith(['C:\\Users\\m\\Fotos']);
+  });
+
+  // "Dienst härten": exit 3 = folders not ready — told apart from a failure.
+  it('service:harden maps the reconfigure exit code', async () => {
+    const deps = await import('./service-pairing-deps.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const harden = await getHandler('service:harden');
+    vi.mocked(deps.runElevatedCli).mockResolvedValueOnce(0);
+    expect(await harden()).toEqual({ result: 'done' });
+    vi.mocked(deps.runElevatedCli).mockResolvedValueOnce(3);
+    expect(await harden()).toEqual({ result: 'not-ready' });
+    vi.mocked(deps.runElevatedCli).mockResolvedValueOnce(1223);
+    expect(await harden()).toEqual({ result: 'cancelled' });
+    expect(deps.runElevatedCli).toHaveBeenCalledWith(['service', 'reconfigure']);
   });
 
   it('window:minimize calls mainWindow.minimize', async () => {
@@ -300,6 +508,9 @@ describe('registerIpcHandlers', () => {
       wasOpenedAtLogin: false,
       wasOpenedAsHidden: false,
       restoreState: false,
+      status: 'enabled',
+      executableWillLaunchAtLogin: true,
+      launchItems: [],
     });
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
     registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
@@ -350,6 +561,30 @@ describe('registerIpcHandlers', () => {
   });
 
   describe('backup:restore', () => {
+    beforeEach(async () => {
+      const auth = await import('./auth-state.js');
+      vi.mocked(auth.getServiceLinkState).mockReturnValue('embedded');
+    });
+    afterEach(async () => {
+      const auth = await import('./auth-state.js');
+      vi.mocked(auth.getServiceLinkState).mockReturnValue('needs-pairing');
+    });
+
+    // F3: with the Windows Service the app's own %APPDATA% database is not
+    // the one in use — "restoring" it changed nothing and reported success.
+    it.each(['paired', 'needs-pairing', 'unreachable', 'foreign'] as const)(
+      'refuses with code "service-mode" while linked to the Windows Service (%s)',
+      async (link) => {
+        const auth = await import('./auth-state.js');
+        vi.mocked(auth.getServiceLinkState).mockReturnValue(link);
+        const { registerIpcHandlers } = await import('./ipc-handlers.js');
+        registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+        const result = await (await getHandler('backup:restore'))(undefined, '/path/to/backup');
+        expect(result).toEqual({ success: false, code: 'service-mode', error: expect.any(String) });
+        expect(stubHooks.restoreConfig).not.toHaveBeenCalled();
+      },
+    );
+
     it('calls hooks.restoreConfig and returns { success: true } on success', async () => {
       const { registerIpcHandlers } = await import('./ipc-handlers.js');
       stubHooks.restoreConfig.mockResolvedValue(undefined);
@@ -357,6 +592,21 @@ describe('registerIpcHandlers', () => {
       const result = await (await getHandler('backup:restore'))(undefined, '/path/to/backup');
       expect(stubHooks.restoreConfig).toHaveBeenCalledWith('/path/to/backup');
       expect(result).toEqual({ success: true });
+    });
+
+    // APP-22: a restore while jobs run is refused with a stable code.
+    it('returns { success: false, code: "jobs-running", count } when jobs are still running', async () => {
+      const { JobsRunningError } = await import('./shutdown-drain.js');
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      stubHooks.restoreConfig.mockRejectedValue(new JobsRunningError(3));
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const result = await (await getHandler('backup:restore'))(undefined, '/path/to/backup');
+      expect(result).toEqual({
+        success: false,
+        code: 'jobs-running',
+        count: 3,
+        error: expect.any(String),
+      });
     });
 
     it('returns { success: false, error } when restoreConfig throws', async () => {
@@ -479,7 +729,7 @@ describe('removeIpcHandlers', () => {
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore' — update count when channels change.
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(20);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(26);
   });
 
   it('removes each expected channel', async () => {

@@ -388,8 +388,12 @@ describe('isPathWithinRoot', () => {
   // Keeping the two consistent matters more than POSIX case-sensitivity here:
   // a mismatch would mean the allowlist accepts a path the usage scan claims
   // nothing uses.
-  it('compares case-insensitively, like the allowlist check does', () => {
-    expect(isPathWithinRoot(inside('FILE.TXT').toUpperCase(), ROOT)).toBe(true);
+  // CORE-27: case folds only where the filesystem does (NTFS, default APFS).
+  // On ext4 `/TMP/X` is not inside `/tmp` — folding there let an allowlist
+  // root admit an unrelated sibling folder.
+  it('compares with the same case rule as the allowlist check', () => {
+    const folds = process.platform === 'win32' || process.platform === 'darwin';
+    expect(isPathWithinRoot(inside('FILE.TXT').toUpperCase(), ROOT)).toBe(folds);
   });
 
   it('resolves a relative child against the working directory before comparing', () => {

@@ -9,15 +9,24 @@ import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
 import { NavigationProvider } from '../context/NavigationContext.js';
 import { JobsPage } from './JobsPage.js';
+import {
+  createFakeWebSocket,
+  FakeWebSocketProvider,
+  type FakeWebSocket,
+} from '../test-utils/fake-web-socket.js';
 
 // ---------------------------------------------------------------------------
 // Test wrapper
 // ---------------------------------------------------------------------------
 
+let socket: FakeWebSocket = createFakeWebSocket();
+
 function Wrapper({ children }: { children: ReactNode }) {
   return (
     <I18nextProvider i18n={i18n}>
-      <NavigationProvider>{children}</NavigationProvider>
+      <FakeWebSocketProvider socket={socket}>
+        <NavigationProvider>{children}</NavigationProvider>
+      </FakeWebSocketProvider>
     </I18nextProvider>
   );
 }
@@ -38,9 +47,6 @@ const sampleJobs = [
     filters: {},
     options: {
       conflictStrategy: 'newer-wins',
-      retryCount: 3,
-      retryDelayMs: 5000,
-      versionBackup: false,
       deleteOrphans: false,
     },
     enabled: true,
@@ -58,9 +64,6 @@ const sampleJobs = [
     filters: { include: ['*.jpg', '*.png'] },
     options: {
       conflictStrategy: 'source-wins',
-      retryCount: 1,
-      retryDelayMs: 3000,
-      versionBackup: true,
       deleteOrphans: false,
     },
     enabled: false,
@@ -86,7 +89,7 @@ const sampleRuns = [
 ];
 
 /** Helper to mock fetch for jobs + runs. */
-function stubFetchJobsAndRuns(): ReturnType<typeof vi.fn> {
+function stubFetchJobsAndRuns(workflows: unknown[] = []): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
     if (url.includes('/api/jobs/') && init?.method === 'POST') {
       return Promise.resolve({
@@ -112,6 +115,13 @@ function stubFetchJobsAndRuns(): ReturnType<typeof vi.fn> {
         json: () => Promise.resolve(sampleRuns),
       });
     }
+    if (url.includes('/api/workflows')) {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ data: workflows }),
+      });
+    }
     return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
   });
   vi.stubGlobal('fetch', fetchMock);
@@ -125,6 +135,7 @@ function stubFetchJobsAndRuns(): ReturnType<typeof vi.fn> {
 describe('JobsPage', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    socket = createFakeWebSocket();
   });
 
   afterEach(() => {
@@ -351,6 +362,9 @@ describe('JobsPage', () => {
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog).toBeInTheDocument();
     expect(screen.getByText(/Job "Daily Backup" wirklich löschen/)).toBeInTheDocument();
+    // Deleting a job also deletes its restore copies (the Undo page's
+    // entries) — the confirmation must say so before the user agrees.
+    expect(dialog).toHaveTextContent(/Wiederherstellungskopien/);
 
     // Click confirm button in dialog (the danger-styled one)
     const confirmBtn = within(dialog).getByRole('button', { name: 'Löschen' });
@@ -362,6 +376,31 @@ describe('JobsPage', () => {
         expect.objectContaining({ method: 'DELETE' }),
       );
     });
+  });
+
+  it('a workflow delete confirmation does not claim to delete restore copies', async () => {
+    const workflow = {
+      id: 'wf-1',
+      name: 'Fotos sichern',
+      description: '',
+      steps: [],
+      edges: [],
+      triggers: [],
+      enabled: true,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    stubFetchJobsAndRuns([workflow]);
+
+    render(<JobsPage />, { wrapper: Wrapper });
+    const card = await screen.findByRole('listitem', { name: 'Fotos sichern' });
+    fireEvent.click(within(card).getByRole('button', { name: /Löschen/i }));
+
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent(/Fotos sichern/);
+    // Workflows write no undo copies; promising their deletion would be as
+    // dishonest as hiding it for a job.
+    expect(dialog).not.toHaveTextContent(/Wiederherstellungskopien/);
   });
 
   it('should not delete a job when confirmation is cancelled', async () => {
@@ -494,5 +533,106 @@ describe('JobsPage', () => {
     await screen.findByText(/Täglich/);
     expect(screen.queryByText(/Minütlich/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Wöchentlich/)).not.toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// APP-6 / APP-7 — live run state and loud start failures
+// ---------------------------------------------------------------------------
+
+describe('JobsPage — live run state (APP-6)', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function runsFetches(fetchMock: ReturnType<typeof vi.fn>): number {
+    return fetchMock.mock.calls.filter(([u]) => String(u).includes('/api/runs')).length;
+  }
+
+  it('refetches runs on job:started / job:error and never shows the full-page spinner again', async () => {
+    socket = createFakeWebSocket();
+    const fetchMock = stubFetchJobsAndRuns();
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    const before = runsFetches(fetchMock);
+
+    socket.emit({ type: 'job:started', payload: { runId: 'run-9', jobId: 'job-1' } });
+    expect(screen.queryByText(/Lade Jobs|Jobs werden geladen/i)).not.toBeInTheDocument();
+    await waitFor(() => expect(runsFetches(fetchMock)).toBe(before + 1));
+
+    socket.emit({ type: 'job:error', payload: { runId: 'run-9', jobId: 'job-1', error: 'x' } });
+    await waitFor(() => expect(runsFetches(fetchMock)).toBe(before + 2));
+    expect(screen.getByText('Daily Backup')).toBeInTheDocument();
+  });
+
+  it('shows live progress for a run announced by job:started even before the run list has it', async () => {
+    socket = createFakeWebSocket({
+      jobProgress: new Map([
+        [
+          'run-9',
+          {
+            runId: 'run-9',
+            currentFile: 'a.txt',
+            filesTotal: 4,
+            filesCopied: 1,
+            bytesTotal: 100,
+            bytesCopied: 25,
+            bytesPerSecond: 0,
+          },
+        ],
+      ]),
+    });
+    stubFetchJobsAndRuns();
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    const card = screen.getByRole('listitem', { name: 'Daily Backup' });
+    expect(within(card).queryByRole('progressbar')).toBeNull();
+
+    socket.emit({ type: 'job:started', payload: { runId: 'run-9', jobId: 'job-1' } });
+
+    expect(await within(card).findByRole('progressbar')).toBeInTheDocument();
+  });
+});
+
+describe('JobsPage — a failed start is announced (APP-7)', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    socket = createFakeWebSocket();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('shows an error toast when starting fails, and disables the button while in flight', async () => {
+    let rejectRun: (e: Error) => void = () => {};
+    const base = stubFetchJobsAndRuns();
+    const impl = base.getMockImplementation() as (url: string, init?: RequestInit) => unknown;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        if (init?.method === 'POST' && /\/run$/.test(String(url))) {
+          return new Promise((_resolve, reject) => {
+            rejectRun = reject;
+          });
+        }
+        return impl(url, init);
+      }),
+    );
+
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    const card = screen.getByRole('listitem', { name: 'Daily Backup' });
+    const runBtn = within(card).getByRole('button', { name: /Starten/i });
+    fireEvent.click(runBtn);
+
+    await waitFor(() => expect(runBtn).toBeDisabled());
+    rejectRun(new Error('ECONNREFUSED'));
+
+    const alert = await screen.findByTestId('jobs-run-error');
+    expect(alert.textContent).toMatch(/nicht gestartet/i);
+    await waitFor(() => expect(runBtn).not.toBeDisabled());
   });
 });

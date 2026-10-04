@@ -86,6 +86,7 @@
       "nameTemplateInvalid": "Das Namensmuster enthält ein in Dateinamen nicht erlaubtes Zeichen.",
       "keepCount": "Die Aufbewahrungsanzahl muss zwischen 0 und 999 liegen.",
       "destInsideSource": "Das Ziel darf nicht innerhalb eines Quellordners liegen — sonst sichert der nächste Lauf die vorherige Sicherung mit.",
+      "sourceInsideDest": "Der Quellordner liegt innerhalb des Zielordners — ein Abgleich würde die Quelldateien für überzählige Dateien im Ziel halten und könnte sie löschen. Bitte ein Ziel außerhalb der Quelle wählen.",
       "packFormat": "Das gespeicherte Format wird hier nicht mehr unterstützt. Bitte ein aktuelles Format wählen.",
       "allFilesUnreadable": "Es wurden Dateien gefunden, aber keine davon konnte gelesen werden — es wurde nichts gesichert. Bitte die Zugriffsrechte auf den Quellordner prüfen.",
       "sourceUnavailable": "Der Quellordner ist nicht verfügbar oder nicht lesbar — es wurde nichts gesichert. Bitte prüfen, ob das Laufwerk verbunden ist, der Ordner noch existiert und die Zugriffsrechte stimmen.",
@@ -101,17 +102,32 @@
       "configIncomplete": "Dieser Sicherung fehlen Zielordner oder Namensmuster. Bitte den Job öffnen, beides ausfüllen und erneut speichern.",
       "partialLeftBehind": "Ein unvollständiger Sicherungsordner konnte nicht entfernt werden und liegt noch im Zielordner. Er ist KEINE gültige Sicherung — bitte von Hand löschen.",
       "pathNotAllowed": "Dieser Ordner ist für SyncVault nicht freigegeben. Freigeben können Sie ihn unter Einstellungen › Ordner & Zugriff.",
-      "pathChanged": "Der Zielordner hat sich geändert, während er vorbereitet wurde — es wurde nichts geschrieben. Bitte prüfen, ob der Pfad auf eine Verknüpfung zeigt, und den Lauf erneut starten."
+      "pathChanged": "Der Zielordner hat sich geändert, während er vorbereitet wurde — es wurde nichts geschrieben. Bitte prüfen, ob der Pfad auf eine Verknüpfung zeigt, und den Lauf erneut starten.",
+      "multiSourceBackupOnly": "Mehrere Ordner sind nur bei einer Sicherung möglich. Entferne die zusätzlichen Ordner oder wähle „sichern“.",
+      "copyFailed": "Einige Dateien konnten nicht kopiert werden (siehe Zeile darüber). Bitte Speicherplatz und Schreibrechte am Ziel prüfen und den Lauf erneut starten.",
+      "deleteFailed": "Einige Dateien konnten nicht gelöscht werden (siehe Zeile darüber) — sie sind evtl. geöffnet oder schreibgeschützt.",
+      "copyTargetOutside": "Eine Datei wäre außerhalb des Zielordners gelandet (z. B. über eine Verknüpfung im Ziel) — aus Sicherheitsgründen wurde nichts geschrieben. Bitte Verknüpfungen im Zielordner prüfen.",
+      "copyDestInsideSource": "Das Ziel liegt innerhalb des Quellordners — jeder Lauf würde die vorherige Kopie erneut hineinkopieren, bis das Laufwerk voll ist. Es wurde nichts geschrieben. Bitte ein Ziel außerhalb der Quelle wählen.",
+      "workflowAborted": "Der Lauf wurde abgebrochen, bevor alle Schritte fertig waren.",
+      "workflowCycle": "Dieser Schritt wartet auf sich selbst (die Verbindungen bilden eine Schleife) und wurde nie ausgeführt. Bitte die Schleife im Editor entfernen und erneut speichern.",
+      "tooManyEntries": "Zu viele Dateien für das ZIP-Format (höchstens 65.535). Bitte 7z als Format wählen oder weniger auf einmal sichern."
     },
-    "formatZipLimitHint": "ZIP wird komplett im Arbeitsspeicher erstellt und ist auf 1,0 GB Gesamtgröße begrenzt. Für größere Sicherungen 7z wählen — dort gibt es kein Limit.",
+    "formatZipLimitHint": "ZIP (klassisches Format) erlaubt höchstens 4 GB pro Datei und Archiv sowie 65.535 Dateien. Für größere Sicherungen 7z wählen — dort gibt es diese Grenzen nicht.",
     "backupFilterHint": "Eine Sicherung enthält immer alle Dateien — auch versteckte — außer den hier ausgeschlossenen. Beim Überschreiben-Verhalten gibt es nichts einzustellen: jede Sicherung schreibt einen neuen, datierten Ordner bzw. ein neues Archiv.",
     "access": {
       "notAllowed": "Dieser Ordner ist für SyncVault noch nicht freigegeben.",
       "grant": "Ordner freigeben",
       "granting": "Wird freigegeben …",
       "denied": "Dieser Ordner ist vom System geschützt und kann nicht verwendet werden.",
-      "grantError": "Der Ordner konnte nicht freigegeben werden."
-    }
+      "grantError": "Der Ordner konnte nicht freigegeben werden.",
+      "serviceNoAccess": "Der SyncVault-Dienst hat keinen Zugriff auf diesen Ordner. Ohne Freigabe schlagen Sicherungen hier fehl.",
+      "serviceGrant": "Dem Dienst Zugriff geben",
+      "serviceGrantCancelled": "Die Freigabe wurde abgebrochen. Der Dienst hat weiterhin keinen Zugriff auf diesen Ordner.",
+      "noPermission": "SyncVault hat keine Berechtigung für diesen Ordner. Prüfe die Ordnerrechte."
+    },
+    "partialSaveOldJob": "Die neue Sicherung wurde gespeichert, aber der alte Job konnte nicht entfernt werden. „Alten Eintrag entfernen“ versucht es erneut, ohne etwas doppelt anzulegen.",
+    "partialSaveOldWorkflow": "Der neue Job wurde gespeichert, aber die alte Sicherung konnte nicht entfernt werden. „Alten Eintrag entfernen“ versucht es erneut, ohne etwas doppelt anzulegen.",
+    "retryDeleteOld": "Alten Eintrag entfernen"
   },
   "nav": {
     "dashboard": "Dashboard",
@@ -150,7 +166,9 @@
     "runningFiles": "Dateien",
     "runningSpeed": "Geschwindigkeit (Ø 3 s)",
     "jobSkipped": "Übersprungen: läuft noch",
-    "runFailed": "Der Lauf konnte nicht gestartet werden. Bitte prüfen, ob der Dienst erreichbar ist, und erneut versuchen."
+    "runFailed": "Der Lauf konnte nicht gestartet werden. Bitte prüfen, ob der Dienst erreichbar ist, und erneut versuchen.",
+    "jobFinishedShort": "\"{{name}}\" abgeschlossen",
+    "jobEnded": "\"{{name}}\": {{status}}"
   },
   "jobs": {
     "title": "Jobs",
@@ -170,7 +188,8 @@
     "run": "Ausführen",
     "edit": "Bearbeiten",
     "delete": "Löschen",
-    "confirmDelete": "Job \"{{name}}\" wirklich löschen?",
+    "confirmDelete": "Job \"{{name}}\" wirklich löschen? Seine Wiederherstellungskopien (Seite „Wiederherstellen“) werden ebenfalls gelöscht und lassen sich danach nicht mehr zurückholen. Die Dateien in Quelle und Ziel bleiben unverändert.",
+    "confirmDeleteWorkflow": "Job \"{{name}}\" wirklich löschen?",
     "deleteFailed": "Job \"{{name}}\" konnte nicht gelöscht werden: {{error}}",
     "deleteSuccess": "Job gelöscht.",
     "runStarted": "Job gestartet.",
@@ -208,101 +227,16 @@
     "cardDuration": "Dauer",
     "cardFiles": "Dateien",
     "noJobs": "Keine Jobs vorhanden",
-    "noJobsHint": "Erstelle deinen ersten Job mit dem Button oben."
+    "noJobsHint": "Erstelle deinen ersten Job mit dem Button oben.",
+    "sort": "Sortieren",
+    "cardPreview": "Vorschau (was würde synchronisiert?)",
+    "convertConfirm": "Diese Änderung macht aus dem Job einen Workflow. Dabei wird der Job gelöscht – mit ihm seine Wiederherstellungskopien (Rückgängig). Quell- und Zieldateien bleiben unverändert. Fortfahren?"
   },
   "jobEditor": {
-    "title": "Job erstellen",
-    "titleEdit": "Job bearbeiten",
-    "legacyAdapterWarning": "Dieser Job verwendet einen Adapter (FTP/SFTP), der aktuell nicht mit der Sync-Engine verbunden ist. Speichern schlägt fehl. Ändere Quelle und Ziel auf „Lokal“ oder lösche den Job.",
-    "step": "Schritt {{current}} von {{total}}",
-    "next": "Weiter",
-    "back": "Zurück",
-    "save": "Speichern",
-    "cancel": "Abbrechen",
-    "step1": {
-      "title": "Job-Typ",
-      "description": "Wählen Sie den Typ des Jobs.",
-      "jobName": "Job-Name",
-      "jobNamePlaceholder": "z. B. Tägliches Backup",
-      "jobDescription": "Beschreibung (optional)",
-      "jobDescriptionPlaceholder": "Kurze Beschreibung des Jobs",
-      "backup": "Backup",
-      "backupDesc": "Kopiert neue und geänderte Dateien von der Quelle zum Ziel.",
-      "syncOne": "Einweg-Sync",
-      "syncOneDesc": "Spiegelt die Quelle zum Ziel. Löschungen werden übertragen.",
-      "syncTwo": "Bidirektional",
-      "syncTwoDesc": "Synchronisiert beide Seiten. Konflikte werden nach Regel aufgelöst."
-    },
     "step2": {
-      "title": "Quelle & Ziel",
-      "description": "Wählen Sie Quell- und Zielpfade.",
       "source": "Quelle",
-      "destination": "Ziel",
-      "local": "Lokaler Ordner",
-      "ftp": "FTP-Server",
-      "sftp": "SFTP-Server",
-      "browse": "Durchsuchen…",
-      "path": "Pfad",
-      "host": "Host",
-      "port": "Port",
-      "username": "Benutzername",
-      "password": "Passwort",
-      "secure": "TLS verwenden",
-      "privateKey": "Privater Schlüssel"
-    },
-    "step3": {
-      "title": "Auslöser",
-      "description": "Legen Sie fest, wann der Job ausgeführt werden soll.",
-      "schedule": "Zeitplan",
-      "fileWatcher": "Dateiänderungen überwachen",
-      "driveConnect": "Laufwerk verbunden",
-      "systemStart": "Systemstart",
-      "manual": "Nur manuell",
-      "cronExpression": "Cron-Ausdruck",
-      "cronHelp": "z. B. 0 2 * * * (täglich um 02:00)",
-      "debounce": "Ruhezeit (ms)",
-      "debounceHelp": "Warten, bis keine Änderungen mehr auftreten"
-    },
-    "step4": {
-      "title": "Filter & Optionen",
-      "description": "Feineinstellungen für den Job.",
-      "includePatterns": "Einschlussmuster",
-      "includePatternsPlaceholder": "z. B. *.docx, *.pdf",
-      "excludePatterns": "Ausschlussmuster",
-      "excludePatternsPlaceholder": "z. B. node_modules, .git",
-      "includeHidden": "Versteckte Dateien einschließen",
-      "minSize": "Mindestgröße (Bytes)",
-      "maxSize": "Maximalgröße (Bytes)",
-      "conflictStrategy": "Konfliktstrategie",
-      "newerWins": "Neuere Datei gewinnt",
-      "sourceWins": "Quelle gewinnt",
-      "manualResolve": "Manuell entscheiden",
-      "retryCount": "Wiederholungsversuche",
-      "retryDelay": "Wartezeit zwischen Versuchen (ms)",
-      "versionBackup": "Versionierung aktivieren",
-      "deleteOrphans": "Verwaiste Dateien löschen"
-    },
-    "step5": {
-      "title": "Zusammenfassung",
-      "description": "Überprüfen Sie die Einstellungen vor dem Speichern.",
-      "jobName": "Name",
-      "jobType": "Typ",
-      "source": "Quelle",
-      "destination": "Ziel",
-      "triggers": "Auslöser",
-      "filters": "Filter",
-      "options": "Optionen",
-      "confirmSave": "Job speichern"
-    },
-    "validation": {
-      "nameRequired": "Ein Job-Name ist erforderlich.",
-      "typeRequired": "Bitte wählen Sie einen Job-Typ.",
-      "sourceRequired": "Bitte wählen Sie eine Quelle.",
-      "destinationRequired": "Bitte wählen Sie ein Ziel.",
-      "triggerRequired": "Mindestens ein Auslöser ist erforderlich.",
-      "invalidCron": "Ungültiger Cron-Ausdruck."
-    },
-    "saveFailed": "Speichern fehlgeschlagen — der Job wurde NICHT angelegt. Bitte die Eingaben prüfen und erneut versuchen."
+      "destination": "Ziel"
+    }
   },
   "logs": {
     "title": "Verlauf",
@@ -358,8 +292,11 @@
     "about": "Info",
     "serviceActions": "Dienst-Aktionen",
     "autostartHint": "SyncVault automatisch beim Windows-Start ausführen",
-    "enableToastHint": "Desktop-Benachrichtigungen bei Job-Abschluss anzeigen",
-    "enableEmailHint": "E-Mail-Berichte nach jedem Lauf versenden",
+    "enableEmailHint": "E-Mail-Berichte über abgeschlossene Läufe versenden",
+    "emailMode": "Benachrichtigen bei",
+    "emailModeFailures": "Nur Problemen (Fehler und Warnungen)",
+    "emailModeAll": "Jedem Lauf, auch erfolgreichen",
+    "emailModeHint": "Ordnerüberwachte Jobs laufen oft mehrmals pro Stunde — mit „Nur Problemen“ bleibt das Postfach ruhig, und Sie erfahren trotzdem von jedem Fehler.",
     "smtpConfig": "SMTP-Konfiguration",
     "language": "Sprache",
     "languageDe": "Deutsch",
@@ -380,7 +317,6 @@
     "restartService": "Dienst neustarten",
     "restartServiceHint": "Startet die gesamte Anwendung neu. Das ist der einfachste Weg, einen hängenden Backup-Dienst zurückzusetzen.",
     "autostart": "Beim Systemstart ausführen",
-    "enableToast": "Desktop-Benachrichtigungen",
     "enableEmail": "E-Mail-Benachrichtigungen",
     "smtpHost": "SMTP-Host",
     "smtpPort": "SMTP-Port",
@@ -421,7 +357,9 @@
       "restored": "Wiederhergestellt. Die App lädt neu.",
       "restoreError": "Wiederherstellung fehlgeschlagen",
       "restoreConfirm": "Aktuelle Konfiguration durch dieses Backup ersetzen? Die bisherige DB wird zur Sicherheit umbenannt.",
-      "keyringNote": "Hinweis: Im OS-Schlüsselbund gespeicherte Geheimnisse (z. B. KI-API-Schlüssel) sind NICHT Teil dieses Backups."
+      "keyringNote": "Hinweis: Im OS-Schlüsselbund gespeicherte Geheimnisse (z. B. KI-API-Schlüssel) sind NICHT Teil dieses Backups.",
+      "restoreBlockedRunning": "Wiederherstellen ist gesperrt, solange Jobs laufen.",
+      "restoreServiceMode": "SyncVault läuft als Windows-Dienst – Wiederherstellen ist hier nicht möglich. Ein Administrator stellt die Sicherung mit „syncvault restore <Sicherung> --service“ wieder her, während der Dienst gestoppt ist."
     },
     "paths": {
       "tab": "Ordner & Zugriff",
@@ -439,7 +377,19 @@
       "errorDenied": "„{{path}}“ ist ein Systemordner und kann nicht freigegeben werden.",
       "errorSave": "Der Ordner konnte nicht freigegeben werden. Es hat sich nichts geändert.",
       "errorLoad": "Die freigegebenen Ordner konnten nicht geladen werden."
-    }
+    },
+    "loadError": "Die Einstellungen konnten nicht geladen werden. Speichern ist gesperrt, damit nichts überschrieben wird.",
+    "emailLoadError": "Die E-Mail-Einstellungen konnten nicht geladen werden.",
+    "emailIncomplete": "Für E-Mail-Benachrichtigungen bitte Server, Port, Benutzer, Passwort und Empfänger ausfüllen.",
+    "emailSaveError": "Die E-Mail-Einstellungen konnten nicht gespeichert werden.",
+    "smtpPasswordRequired": "Bitte das SMTP-Passwort erneut eingeben, um Server, Port oder Konto zu ändern.",
+    "smtpPasswordStored": "Ein Passwort ist gespeichert. Leer lassen, um es beizubehalten.",
+    "smtpPasswordStoredPlaceholder": "•••••• (gespeichert)",
+    "testEmailSending": "Wird gesendet…",
+    "testEmailSent": "Test-E-Mail gesendet. Bitte das Postfach prüfen.",
+    "testEmailFailed": "Test-E-Mail fehlgeschlagen: {{error}}",
+    "restartWhileRunning": "Gerade laufen Synchronisierungen. Ein Neustart beendet sie (Herunterfahren-Jobs laufen noch). Trotzdem neu starten?",
+    "testEmailRateLimited": "Zu viele Test-E-Mails in kurzer Zeit. Bitte eine Minute warten und erneut versuchen."
   },
   "compareView": {
     "title": "Vergleichsansicht",
@@ -576,7 +526,8 @@
     "tab": {
       "moves": "Verschiebungen",
       "duplicates": "Duplikate",
-      "noExif": "Kein EXIF-Datum"
+      "noExif": "Kein EXIF-Datum",
+      "failed": "Nicht lesbar"
     },
     "from": "Quelle",
     "to": "Ziel",
@@ -589,7 +540,9 @@
     "execute": "{{count}} Datei(en) organisieren",
     "executing": "Wird organisiert…",
     "overwriteExisting": "Vorhandene Zieldateien überschreiben",
-    "executeResult": "{{copied}} kopiert, {{skipped}} übersprungen, {{failed}} fehlgeschlagen von {{total}}"
+    "executeResult": "{{copied}} kopiert, {{skipped}} übersprungen, {{failed}} fehlgeschlagen von {{total}}",
+    "failedReason": "Grund",
+    "failedNotice": "{{count}} Foto(s) konnten nicht gelesen werden (z. B. gesperrt oder keine Berechtigung) und werden nicht organisiert."
   },
   "update": {
     "title": "Updates",
@@ -627,7 +580,9 @@
     "errorNetwork": "Der Update-Server ist nicht erreichbar. Prüfen Sie Ihre Internetverbindung und versuchen Sie es erneut.",
     "errorNotFound": "Auf dem Update-Server wurden keine passenden Dateien gefunden. Bitte laden Sie die neue Version manuell herunter.",
     "manualDownload": "Manueller Download von der Webseite",
-    "manualDownloadHint": "Probleme mit dem automatischen Update?"
+    "manualDownloadHint": "Probleme mit dem automatischen Update?",
+    "availableBadge": "Update {{version}} verfügbar",
+    "backupFailedNotice": "Die Sicherung der Konfiguration vor dem Update ist fehlgeschlagen: {{message}}. Das Update läuft trotzdem weiter — bitte unter Einstellungen › Sicherung manuell ein Backup erstellen."
   },
   "pipeline": {
     "toolbar": "Pipeline-Werkzeugleiste",
@@ -666,8 +621,6 @@
       "filterDesc": "Dateien nach Muster, Größe oder Attributen filtern.",
       "encrypt": "Verschlüsseln",
       "encryptDesc": "Dateien mit AES-256-GCM verschlüsseln.",
-      "versionBackup": "Versionssicherung",
-      "versionBackupDesc": "Vorherige Versionen geänderter Dateien aufbewahren.",
       "localDest": "Lokaler Ordner",
       "localDestDesc": "Dateien in ein lokales Verzeichnis schreiben.",
       "ftpDest": "FTP-Server",
@@ -779,7 +732,9 @@
       "noDestination": "Die Pipeline benötigt mindestens einen Ziel- oder terminalen Aktionsknoten.",
       "unconfigured": "Einige Knoten sind nicht konfiguriert.",
       "disconnected": "Einige Knoten sind nicht verbunden.",
-      "isolatedGraph": "Einige Knoten bilden isolierte Teilgraphen, die von keiner Quelle erreichbar sind."
+      "isolatedGraph": "Einige Knoten bilden isolierte Teilgraphen, die von keiner Quelle erreichbar sind.",
+      "panelLabel": "Fehler in der Pipeline",
+      "focusNode": "Knoten anzeigen"
     },
     "errorNoName": "Bitte einen Job-Namen eingeben.",
     "errorInvalid": "Die Pipeline enthält Fehler. Bitte zuerst beheben.",
@@ -791,7 +746,15 @@
     "redo": "Wiederholen",
     "node": {
       "endBadge": "Ende"
-    }
+    },
+    "edge": {
+      "delete": "Verbindung löschen",
+      "onSuccess": "Bei Erfolg",
+      "onFailure": "Bei Fehler",
+      "trigger": "Auslöser: {{type}}"
+    },
+    "loadError": "Der Job konnte nicht geladen werden. Es wurde nichts geändert.",
+    "errorConvertPartial": "Die neue Sicherung wurde gespeichert, aber der alte Job konnte nicht entfernt werden. Erneut speichern entfernt nur den alten Job."
   },
   "common": {
     "loading": "Laden…",
@@ -820,7 +783,9 @@
     "minimize": "Minimieren",
     "maximize": "Maximieren",
     "pageContent": "Seiteninhalt",
-    "apply": "Übernehmen"
+    "apply": "Übernehmen",
+    "serviceUnreachable": "Dienst nicht erreichbar",
+    "sections": "Bereiche"
   },
   "trigger": {
     "title": "Trigger",
@@ -834,7 +799,6 @@
     "file-watcher": "Dateiüberwachung",
     "file-added": "Datei hinzugefügt",
     "file-deleted": "Datei gelöscht",
-    "drive-connect": "Laufwerk verbunden",
     "system-start": "Systemstart"
   },
   "schedule": {
@@ -905,6 +869,90 @@
       "photoSync": "Foto-Synchronisierung",
       "aiAssistant": "KI-Job-Assistent",
       "keyboard": "Tastaturkürzel"
+    },
+    "body": {
+      "intro": {
+        "p1": "SyncVault sichert und synchronisiert Ihre Dateien unter Windows. Ein Hintergrunddienst erledigt die eigentliche Arbeit; diese Oberfläche dient zum Einrichten und Überwachen.",
+        "p2": "Ein Job legt fest, welche Ordner wohin kopiert werden und wann. Eine „Sicherung“ packt einen oder mehrere Ordner in ein Archiv und hält auf Wunsch nur die letzten Versionen."
+      },
+      "dashboard": {
+        "p1": "Das Dashboard zeigt auf einen Blick: aktive Jobs, den letzten Lauf, die Fehler von heute, laufende Jobs mit Fortschritt und die letzten Aktivitäten.",
+        "p2": "Mit „Starten“ neben einem Job starten Sie ihn sofort, ohne zur Job-Seite zu wechseln.",
+        "alt": "Dashboard mit Statistiken und letzten Aktivitäten",
+        "caption": "Dashboard — Überblick über Jobs und Aktivitäten"
+      },
+      "jobs": {
+        "p1": "Die Job-Seite zeigt alle Jobs als Karten. Sie können suchen, nach aktiv/deaktiviert filtern und sortieren. Ein Klick auf den Namen klappt Details und das Live-Protokoll auf.",
+        "p2": "Aktionen pro Job: Starten, Stoppen/Pausieren während eines Laufs, Vorschau (zeigt vorab, was ein Lauf kopieren oder löschen würde), Bearbeiten und Löschen.",
+        "alt": "Job-Seite mit Job-Karten und Statusanzeigen",
+        "caption": "Jobs — verwalten und starten"
+      },
+      "createJob": {
+        "intro": "So legen Sie einen neuen Job an:",
+        "s1": "Klicken Sie auf der Job-Seite auf „Neuer Job“.",
+        "s2": "Geben Sie einen Namen ein und wählen Sie die Ordner, die gesichert werden sollen.",
+        "s3": "Wählen Sie, was passieren soll (z. B. Sicherung oder Synchronisieren), und das Ziel.",
+        "s4": "Legen Sie fest, wann der Job läuft — bei Änderungen, nach Zeitplan oder nur manuell.",
+        "s5": "Speichern. Ein Hinweis unter jedem Ordnerfeld sagt sofort, ob SyncVault auf den Ordner zugreifen darf.",
+        "figEmpty": {
+          "alt": "Erweiterter Editor mit leerer Arbeitsfläche",
+          "caption": "Erweiterter Editor — leere Arbeitsfläche"
+        },
+        "figNode": {
+          "alt": "Erweiterter Editor mit geöffnetem Einstellungsbereich eines Knotens",
+          "caption": "Erweiterter Editor — Einstellungen eines Knotens"
+        },
+        "figSave": {
+          "alt": "Erweiterter Editor mit hervorgehobenem Prüffehler",
+          "caption": "Erweiterter Editor — Fehler werden vor dem Speichern markiert"
+        }
+      },
+      "pipeline": {
+        "p1": "Für Sonderfälle gibt es den erweiterten Editor: eine Arbeitsfläche, auf der Sie Quellen, Aktionen (z. B. Filtern, Packen, Kopieren) und Ziele als Knoten verbinden.",
+        "p2": "Vor dem Speichern wird geprüft: mindestens eine Quelle, mindestens ein Ziel, alle Knoten verbunden und vollständig eingestellt."
+      },
+      "logs": {
+        "p1": "Der Verlauf listet jeden Lauf mit Status, Start- und Endzeit und Dateizahlen. Ein Klick auf eine Zeile zeigt Details, das Symbol rechts das vollständige Protokoll.",
+        "p2": "Sie können nach Job, Status und Datum filtern und die Ansicht als CSV exportieren.",
+        "alt": "Verlauf mit Läufen und Statusanzeigen",
+        "caption": "Verlauf — jeder Lauf nachvollziehbar"
+      },
+      "settings": {
+        "intro": "Die Einstellungen sind in Bereiche gegliedert:",
+        "general": "Allgemein — Sprache und Erscheinungsbild (hell, dunkel oder wie das System).",
+        "service": "Dienst — Status, Neustart und Start mit Windows.",
+        "notifications": "Benachrichtigungen — E-Mail bei Abschluss oder Fehler (SMTP), mit Test-E-Mail.",
+        "paths": "Ordner & Zugriff — welche Ordner SyncVault verwenden darf.",
+        "ai": "KI-Assistent — Anbieter und Modell.",
+        "backup": "Sicherung — Konfiguration sichern und wiederherstellen.",
+        "about": "Info — Version und Lizenz.",
+        "alt": "Einstellungen mit dem Bereich Allgemein",
+        "caption": "Einstellungen"
+      },
+      "photoSync": {
+        "p1": "Foto-Sync liest das Aufnahmedatum (EXIF) Ihrer Fotos und sortiert sie in Datumsordner, z. B. nach dem Muster {{pattern}}.",
+        "p2": "„Scannen“ zeigt vorab alle geplanten Verschiebungen, Duplikate und Fotos ohne EXIF-Datum — erst danach wird etwas verschoben.",
+        "alt": "Foto-Sync mit Scan-Einstellungen und Vorschau",
+        "caption": "Foto-Sync — Fotos nach Datum ordnen"
+      },
+      "ai": {
+        "p1": "Der KI-Assistent legt Jobs aus einer Beschreibung in normaler Sprache an. Er arbeitet lokal mit Ollama oder mit einem Cloud-Anbieter Ihrer Wahl.",
+        "p2": "Richten Sie ihn unter Einstellungen › KI-Assistent ein und öffnen Sie ihn auf der Job-Seite. Beispiel: „Sichere jede Nacht um 2 Uhr meinen Dokumente-Ordner nach D:\\Backup“. Der Vorschlag wird vor dem Speichern angezeigt.",
+        "alt": "KI-Assistent mit Unterhaltung und Job-Vorschlag",
+        "caption": "KI-Assistent — Jobs in normaler Sprache anlegen"
+      },
+      "keyboard": {
+        "tableLabel": "Tastenkürzel",
+        "colShortcut": "Kürzel",
+        "colAction": "Aktion",
+        "navigate": "Zum n-ten Eintrag der Seitenleiste: 1 Dashboard, 2 Jobs, 3 Verlauf, 4 Foto-Sync, 5 Wiederherstellen, 6 Einstellungen, 7 Updates, 8 Hilfe",
+        "escape": "Dialog oder Bereich schließen",
+        "undo": "Letzte Änderung rückgängig (erweiterter Editor)",
+        "redo": "Wiederholen (erweiterter Editor)",
+        "delete": "Ausgewählten Knoten löschen (erweiterter Editor)",
+        "or": "oder",
+        "deleteKey": "Entf"
+      }
     }
   },
   "ai": {
@@ -983,7 +1031,9 @@
     "customTesting": "Teste…",
     "customKeyValid": "Verbindung erfolgreich",
     "customKeyInvalid": "Verbindung fehlgeschlagen",
-    "customKeyStored": "API-Schlüssel gespeichert"
+    "customKeyStored": "API-Schlüssel gespeichert",
+    "pullStatusFailed": "Der Download-Fortschritt konnte nicht abgefragt werden. Bitte später erneut versuchen.",
+    "keyRequiredAgain": "Der Endpunkt hat sich geändert — bitte den API-Schlüssel erneut eingeben. Der gespeicherte Schlüssel wird nicht an eine neue Adresse gesendet."
   },
   "wizard": {
     "title": "Neuer Workflow",
@@ -1026,7 +1076,8 @@
     "errors": "Fehler",
     "skipped": "Übersprungen",
     "success": "Erfolgreich",
-    "failed": "Fehlgeschlagen"
+    "failed": "Fehlgeschlagen",
+    "partial": "Mit Warnungen — nicht alle Dateien wurden gesichert"
   },
   "pipelineSidebar": {
     "title": "Bausteine",
@@ -1051,5 +1102,40 @@
     "willPruneFile": "Datei wird beim nächsten Lauf gelöscht",
     "limitationNote": "Diese Liste zeigt nur erfolgreich erstellte Sicherungen. Ein fehlgeschlagener Lauf legt keinen Eintrag an und erscheint hier nicht.",
     "loadFailed": "Die Liste der Sicherungen konnte nicht geladen werden. Das heißt NICHT, dass keine Sicherungen vorhanden sind — bitte prüfen, ob der SyncVault-Dienst läuft, und es erneut versuchen."
+  },
+  "servicePairing": {
+    "title": "SyncVault läuft als Windows-Dienst",
+    "explain": "Damit du den Dienst von hier aus steuern kannst, muss ein Administrator diesen Computer einmalig freigeben. Danach verbindet sich die App automatisch. Gepaarte Nutzer können alle Jobs und Freigaben des Dienstes steuern – nicht nur ihre eigenen. Ein Administrator sieht mit 'syncvault service clients', wer verbunden ist.",
+    "action": "Mit Dienst verbinden",
+    "cancelled": "Die Freigabe wurde abgebrochen. Ohne Administrator-Bestätigung kann die App den Dienst nicht steuern.",
+    "failed": "Die Verbindung mit dem Dienst ist fehlgeschlagen. Prüfe, ob der Dienst läuft, und versuche es erneut.",
+    "foreign": "Port 7432 wird von einem anderen Programm oder einer anderen SyncVault-Instanz belegt. Die App kann ihren Dienst nicht starten. Beende das andere Programm und starte SyncVault neu.",
+    "unreachableTitle": "Der Dienst erreicht {{count}} Ordner deiner Sicherungen nicht",
+    "unreachableExplain": "Der SyncVault-Dienst läuft mit einem eingeschränkten Konto und braucht für jeden Ordner eine Freigabe. Wähle nur Ordner aus, die du selbst für deine Sicherungen eingerichtet hast.",
+    "grantAction": "Ausgewählte Ordner freigeben ({{count}})",
+    "grantCancelled": "Die Freigabe wurde abgebrochen. Sicherungen dieser Ordner schlagen weiter fehl.",
+    "grantUnsupportedName": "Mindestens ein Ordnername enthält Zeichen (%, Anführungszeichen, $ oder `), die nicht automatisch freigegeben werden können. Bitte einen Administrator, 'syncvault service grant' auszuführen.",
+    "serviceDown": "Der SyncVault-Dienst ist installiert, antwortet aber nicht. Starte ihn in der Dienste-Verwaltung (services.msc) oder als Administrator mit 'syncvault service start'. Bis dahin laufen keine geplanten Sicherungen.",
+    "networkNotGrantable": "Netzwerkfreigabe – kann hier nicht freigegeben werden. Ein Administrator muss dem Computerkonto auf dem Server Zugriff geben."
+  },
+  "serviceHardening": {
+    "title": "Dienst härten (empfohlen)",
+    "explain": "Der SyncVault-Dienst läuft noch mit dem Systemkonto (LocalSystem). Mit einem eingeschränkten Dienstkonto darf er nur Ordner verwenden, die du freigegeben hast. Erst wenn alle Ordner deiner Sicherungen erreichbar sind, wird umgestellt.",
+    "state": {
+      "granted": "freigegeben",
+      "needsGrant": "Freigabe nötig",
+      "missing": "existiert nicht",
+      "network": "Netzlaufwerk – nach der Umstellung Zugriff als Computerkonto"
+    },
+    "grant": "Ausgewählte freigeben ({{count}})",
+    "harden": "Jetzt härten",
+    "later": "Später",
+    "problem": {
+      "not-ready": "Noch nicht möglich: Mindestens ein Ordner ist nicht freigegeben, existiert nicht oder liegt auf einem Netzlaufwerk. Die Liste zeigt, was fehlt.",
+      "cancelled": "Die Administrator-Bestätigung wurde abgebrochen. Der Dienst läuft unverändert weiter.",
+      "failed": "Die Umstellung ist fehlgeschlagen. Der Dienst läuft unverändert mit dem Systemkonto weiter.",
+      "grant-failed": "Mindestens ein Ordner konnte nicht freigegeben werden."
+    },
+    "done": "Geschafft: Der Dienst läuft jetzt mit dem eingeschränkten Dienstkonto und verwendet nur noch die freigegebenen Ordner."
   }
 }

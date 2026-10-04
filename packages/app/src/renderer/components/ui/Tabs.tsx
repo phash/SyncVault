@@ -6,6 +6,7 @@
  */
 
 import React, { useCallback, useId, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
 
 export interface TabItem {
   key: string;
@@ -28,6 +29,8 @@ export interface TabsProps {
   idPrefix?: string;
   /** Extra class name for the root element */
   className?: string;
+  /** Accessible name of the tab list (APP-29: never a hard-coded English "Tabs"). */
+  label?: string;
 }
 
 export function Tabs({
@@ -37,7 +40,9 @@ export function Tabs({
   children,
   idPrefix,
   className,
+  label,
 }: TabsProps): React.JSX.Element {
+  const { t } = useTranslation();
   const autoId = useId();
   const prefix = idPrefix ?? `tabs-${autoId.replace(/:/g, '')}`;
   const tablistRef = useRef<HTMLDivElement>(null);
@@ -87,7 +92,12 @@ export function Tabs({
   return (
     <div className={`sv-tabs${className ? ` ${className}` : ''}`}>
       {/* Tab bar */}
-      <div ref={tablistRef} role="tablist" className="sv-tabs__bar" aria-label="Tabs">
+      <div
+        ref={tablistRef}
+        role="tablist"
+        className="sv-tabs__bar"
+        aria-label={label ?? t('common.sections')}
+      >
         {tabs.map((tab) => {
           const isActive = tab.key === activeTab;
           return (

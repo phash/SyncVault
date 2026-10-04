@@ -25,7 +25,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, cleanup } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
-import i18n, { SUPPORTED_LANGUAGES, type SupportedLanguage } from './index.js';
+import i18n, { SUPPORTED_LANGUAGES } from './index.js';
 import { NavigationProvider } from '../context/NavigationContext.js';
 
 // Pages to render under each locale. Not every page in the repo — only

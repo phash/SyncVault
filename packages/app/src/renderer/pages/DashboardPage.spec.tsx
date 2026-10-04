@@ -10,18 +10,17 @@ import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
 import { NavigationProvider } from '../context/NavigationContext.js';
 import { DashboardPage } from './DashboardPage.js';
+import {
+  createFakeWebSocket,
+  FakeWebSocketProvider,
+  type FakeWebSocket,
+} from '../test-utils/fake-web-socket.js';
 
 // ---------------------------------------------------------------------------
-// Mock useWebSocket (avoid real WebSocket in tests)
+// Fake WebSocket — events go through the real useWebSocket/useServiceEvents
 // ---------------------------------------------------------------------------
 
-vi.mock('../hooks/useWebSocket.js', () => ({
-  useWebSocket: () => ({
-    lastEvent: null,
-    isConnected: false,
-    jobProgress: new Map(),
-  }),
-}));
+let socket: FakeWebSocket = createFakeWebSocket({ isConnected: false });
 
 // ---------------------------------------------------------------------------
 // Test wrapper
@@ -30,7 +29,9 @@ vi.mock('../hooks/useWebSocket.js', () => ({
 function Wrapper({ children }: { children: ReactNode }) {
   return (
     <I18nextProvider i18n={i18n}>
-      <NavigationProvider>{children}</NavigationProvider>
+      <FakeWebSocketProvider socket={socket}>
+        <NavigationProvider>{children}</NavigationProvider>
+      </FakeWebSocketProvider>
     </I18nextProvider>
   );
 }
@@ -42,6 +43,7 @@ function Wrapper({ children }: { children: ReactNode }) {
 describe('DashboardPage', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    socket = createFakeWebSocket({ isConnected: false });
   });
 
   afterEach(() => {
@@ -70,9 +72,6 @@ describe('DashboardPage', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins',
-          retryCount: 3,
-          retryDelayMs: 5000,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -195,9 +194,6 @@ describe('DashboardPage', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins',
-          retryCount: 3,
-          retryDelayMs: 5000,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -259,9 +255,6 @@ describe('DashboardPage', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins',
-          retryCount: 3,
-          retryDelayMs: 5000,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -303,9 +296,6 @@ describe('DashboardPage', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins',
-          retryCount: 3,
-          retryDelayMs: 5000,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -347,9 +337,6 @@ describe('DashboardPage', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins',
-          retryCount: 3,
-          retryDelayMs: 5000,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: false,
@@ -390,9 +377,6 @@ describe('DashboardPage', () => {
       filters: {},
       options: {
         conflictStrategy: 'newer-wins',
-        retryCount: 3,
-        retryDelayMs: 5000,
-        versionBackup: false,
         deleteOrphans: false,
       },
       enabled: true,
@@ -452,9 +436,6 @@ describe('DashboardPage — a failed quick run is announced', () => {
         filters: {},
         options: {
           conflictStrategy: 'newer-wins',
-          retryCount: 3,
-          retryDelayMs: 5000,
-          versionBackup: false,
           deleteOrphans: false,
         },
         enabled: true,
@@ -488,5 +469,113 @@ describe('DashboardPage — a failed quick run is announced', () => {
     // Dismissible — an alert that cannot be cleared becomes furniture.
     await user.click(screen.getByRole('button', { name: /Schließen/i }));
     expect(screen.queryByTestId('dashboard-run-error')).not.toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// APP-5 / APP-14 / APP-15 — live refresh behaviour
+// ---------------------------------------------------------------------------
+
+describe('DashboardPage — live refresh', () => {
+  const job = {
+    id: 'job-1',
+    name: 'Nightly',
+    type: 'backup',
+    source: { type: 'local', path: '/src' },
+    destination: { type: 'local', path: '/dst' },
+    triggers: [{ type: 'manual' }],
+    filters: {},
+    options: { conflictStrategy: 'newer-wins', deleteOrphans: false },
+    enabled: true,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const workflow = {
+    id: 'wf-1',
+    name: 'Fotos sichern',
+    description: '',
+    steps: [],
+    edges: [],
+    triggers: [],
+    enabled: true,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const wfRun = {
+    id: 'run-wf',
+    jobId: 'wf-1',
+    status: 'success',
+    startedAt: Date.now() - 1000,
+    finishedAt: Date.now(),
+    filesScanned: 1,
+    filesCopied: 1,
+    filesDeleted: 0,
+    filesSkipped: 0,
+    bytesTotal: 1,
+    errorMessage: null,
+  };
+
+  function stubApi(): ReturnType<typeof vi.fn> {
+    const fetchMock = vi.fn((url: string) => {
+      const u = String(url);
+      const payload = u.includes('/api/workflows')
+        ? [workflow]
+        : u.includes('/api/runs')
+          ? [wfRun]
+          : u.includes('/api/jobs')
+            ? [job]
+            : [];
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  function runsFetches(fetchMock: ReturnType<typeof vi.fn>): number {
+    return fetchMock.mock.calls.filter(([u]) => String(u).includes('/api/runs')).length;
+  }
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    socket = createFakeWebSocket({ isConnected: true });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('refreshes on job:error, not only on job:finished (APP-5)', async () => {
+    const fetchMock = stubApi();
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    const before = runsFetches(fetchMock);
+
+    socket.emit({ type: 'job:error', payload: { runId: 'r', jobId: 'job-1', error: 'x' } });
+
+    await vi.waitFor(() => expect(runsFetches(fetchMock)).toBe(before + 1));
+  });
+
+  it('a background refresh keeps the page (and the live log) mounted (APP-14)', async () => {
+    const fetchMock = stubApi();
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    const before = runsFetches(fetchMock);
+
+    socket.emit({ type: 'job:started', payload: { runId: 'r', jobId: 'job-1' } });
+
+    // The full-page spinner replaced everything — the LogConsole unmounted
+    // and lost the very line the event had just added.
+    expect(screen.queryByText(/Lade Dashboard/i)).not.toBeInTheDocument();
+    expect(screen.getAllByTestId('log-line')).toHaveLength(1);
+    await vi.waitFor(() => expect(runsFetches(fetchMock)).toBe(before + 1));
+    expect(screen.getAllByTestId('log-line')).toHaveLength(1);
+  });
+
+  it('names Sicherung (workflow) runs in the activity feed (APP-15)', async () => {
+    stubApi();
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    const feed = screen.getByRole('list', { name: /Aktivität|Letzte/i });
+    expect(feed.textContent).toContain('Fotos sichern');
+    expect(feed.textContent).not.toContain('Unbekannt');
   });
 });

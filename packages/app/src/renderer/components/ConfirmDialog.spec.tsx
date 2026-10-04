@@ -7,7 +7,6 @@
 // by default is caught in CI.
 // ---------------------------------------------------------------------------
 
-import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -117,5 +116,54 @@ describe('ConfirmDialog', () => {
     const evt = new KeyboardEvent('keydown', { key: 'Escape' });
     document.dispatchEvent(evt);
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  // APP-23: a modal alertdialog must keep keyboard focus inside and give it
+  // back to where it came from.
+  describe('focus management (APP-23)', () => {
+    function renderDialog(onCancel = noop) {
+      return render(
+        <ConfirmDialog
+          title="T"
+          message="M"
+          confirmLabel="OK"
+          cancelLabel="Cancel"
+          onConfirm={noop}
+          onCancel={onCancel}
+        />,
+      );
+    }
+
+    it('traps Tab inside the dialog (wraps last → first and first → last)', async () => {
+      const user = userEvent.setup();
+      renderDialog();
+      const ok = screen.getByRole('button', { name: 'OK' });
+      const cancel = screen.getByRole('button', { name: 'Cancel' });
+      ok.focus();
+      await user.tab();
+      expect(cancel).toHaveFocus();
+      await user.tab({ shift: true });
+      expect(ok).toHaveFocus();
+    });
+
+    it('returns focus to the previously focused element on close', () => {
+      const trigger = document.createElement('button');
+      trigger.textContent = 'trigger';
+      document.body.appendChild(trigger);
+      trigger.focus();
+      const { unmount } = renderDialog();
+      expect(trigger).not.toHaveFocus();
+      unmount();
+      expect(trigger).toHaveFocus();
+      trigger.remove();
+    });
+
+    it('still closes on Escape', async () => {
+      const user = userEvent.setup();
+      const onCancel = vi.fn();
+      renderDialog(onCancel);
+      await user.keyboard('{Escape}');
+      expect(onCancel).toHaveBeenCalledTimes(1);
+    });
   });
 });

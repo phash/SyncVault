@@ -115,7 +115,11 @@ export function App(): React.JSX.Element {
         <SimpleJobBuilderPage key={params['jobId'] ?? params['workflowId'] ?? 'new'} />
       )}
       <Suspense fallback={<PageSkeleton />}>
-        {currentPage === 'job-editor' && useAdvancedEditor && <PipelineEditorPage />}
+        {/* APP-11: keyed by entity id like the simple builder, so a new id
+            always mounts a fresh editor (the editor also keys itself). */}
+        {currentPage === 'job-editor' && useAdvancedEditor && (
+          <PipelineEditorPage key={params['jobId'] ?? params['workflowId'] ?? 'new'} />
+        )}
       </Suspense>
     </AppShell>
   );

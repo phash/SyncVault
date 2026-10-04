@@ -7,6 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.1] — 2026-10-04
+
+Fixes the update that could not be installed while SyncVault ran as a Windows
+Service, and everything a full review of the service mode, the sync engine
+and the app turned up afterwards. Tested by updating a running 0.10.0 service
+in a Windows 11 VM: update, hardening, real syncs before and after, restarts,
+uninstall.
+
+### Fixed
+
+- **"SyncVault kann nicht geschlossen werden" — the update over a running
+  service failed.** The installer now stops the service itself, keeps its
+  files across the old uninstaller, and starts it again — also when the
+  update is cancelled or fails.
+- **The service died on every start after the first** (its database was left
+  with no permissions). Folder permissions are now set without that trap.
+- **A sync could delete your source folder.** With the source inside the
+  destination folder, a mirror took the source files for leftovers in the
+  destination and deleted them — and reported success. Such jobs are now
+  refused when saved and when run, and the form says why.
+- **A size filter could delete a backup** or copy an old small copy over a
+  newer file. A file the filter leaves out is now left alone on both sides.
+- **An empty source no longer empties the destination** (an unplugged drive
+  whose folder still exists). The deletions are held back and the run ends
+  with a warning.
+- A two-way sync no longer overwrites a file that was edited while the sync
+  ran; undo entries survive a crash; files are flushed to disk before they
+  replace the old version.
+- The service could be left running unnoticed by Windows after a restart,
+  blocking every new start. It now ends itself when Windows' service wrapper
+  goes away.
+- `syncvault service status` no longer reports a running service as not
+  answering.
+
+### Security
+
+- The app and the command line talk to the service only through
+  `127.0.0.1`. Through `localhost` another program on the same PC could
+  answer first and obtain the access key.
+- New installs run the service under its own restricted account
+  (`NT SERVICE\syncvault.exe`) instead of SYSTEM. Existing installs keep
+  their account; the app offers **Dienst härten** once every job folder is
+  reachable for the restricted account.
+- Standard users connect their app to the service once, with an
+  administrator's approval (pairing); every paired user can be listed and
+  revoked.
+- Backup copies of the service database are kept in a folder only
+  administrators can read, no longer on the Desktop.
+
+### Changed
+
+- The app keeps reconnecting to the service instead of giving up when it
+  started first, and no longer warns that quitting stops running syncs when
+  the service runs them.
+- Removed the unused SFTP, S3 and OneDrive adapters, the volume shadow copy
+  provider and the encryption provider; no sync path used them.
+
 ## [0.10.0] — 2026-09-22
 
 Makes the folder allowlist reachable. SyncVault has only ever been allowed to

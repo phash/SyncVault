@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import fsp from 'node:fs/promises';
 import { mkdtempSync, rmSync, existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -121,6 +122,29 @@ describe('ConfigBackupService.listBackups + pruneBackups', () => {
     await svc.createBackup({ destDir, reason: 'b', appVersion: '0.6.0' });
     expect(svc.pruneBackups(destDir, 10)).toEqual([]);
     expect(svc.listBackups(destDir)).toHaveLength(2);
+  });
+
+  // SEC-13: the backup folder is user-chosen. Before v0.10 pruneBackups
+  // recursively deleted ANY subfolder that happened to contain a file called
+  // syncvault.db — a stranger's project folder, another SyncVault install's
+  // data. Only folders with our generated name AND our manifest qualify.
+  it('pruneBackups never deletes a stranger folder that merely contains syncvault.db', async () => {
+    const destDir = join(tempDir, 'backups');
+    await svc.createBackup({ destDir, reason: 'a', appVersion: '0.6.0' });
+    const stranger = join(destDir, 'my-other-app');
+    mkdirSync(stranger, { recursive: true });
+    writeFileSync(join(stranger, 'syncvault.db'), 'theirs');
+    writeFileSync(join(stranger, 'precious.txt'), 'do not delete');
+    // Right name shape, but no manifest of ours.
+    const lookalike = join(destDir, 'manual-0.6.0-20200101-000000');
+    mkdirSync(lookalike, { recursive: true });
+    writeFileSync(join(lookalike, 'syncvault.db'), 'theirs');
+
+    const removed = svc.pruneBackups(destDir, 0);
+
+    expect(removed).toHaveLength(1);
+    expect(readFileSync(join(stranger, 'precious.txt'), 'utf-8')).toBe('do not delete');
+    expect(existsSync(join(lookalike, 'syncvault.db'))).toBe(true);
   });
 
   it('pruneBackups with keep=0 removes all backups', async () => {
@@ -249,5 +273,72 @@ describe('ConfigBackupService.restoreBackup', () => {
     };
     db.close();
     expect(row.value).toBe('STALE');
+  });
+
+  // CORE-25: a WAL holds committed transactions not yet checkpointed into the
+  // main file. Deleting it when its rename failed silently lost them; the
+  // rollback also never moved the sidecars back.
+  it('aborts and rolls back — WAL intact — when the WAL cannot be moved aside', async () => {
+    const backupDir = join(tempDir, 'backup');
+    mkdirSync(backupDir, { recursive: true });
+    seedDb(join(backupDir, 'syncvault.db'), 'FROM-BACKUP');
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'LIVE');
+    writeFileSync(`${dbPath}-wal`, 'uncheckpointed-transactions');
+    writeFileSync(`${dbPath}-shm`, 'shm');
+
+    const realRename = fsp.rename.bind(fsp);
+    const spy = vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (String(from).endsWith('-wal') && !String(to).endsWith('syncvault.db-wal')) {
+        throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+      }
+      return realRename(from, to);
+    });
+    try {
+      await expect(
+        ConfigBackupService.restoreBackup({
+          source: backupDir,
+          dbPath,
+          logger: createConsoleLogger('test-restore'),
+        }),
+      ).rejects.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(readFileSync(`${dbPath}-wal`, 'utf-8')).toBe('uncheckpointed-transactions');
+    expect(readFileSync(`${dbPath}-shm`, 'utf-8')).toBe('shm');
+    const db = new Database(dbPath, { readonly: true });
+    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get('theme') as {
+      value: string;
+    };
+    db.close();
+    expect(row.value).toBe('LIVE');
+  });
+
+  it('moves the sidecars back too when the copy fails after they were moved aside', async () => {
+    const backupDir = join(tempDir, 'backup');
+    mkdirSync(backupDir, { recursive: true });
+    seedDb(join(backupDir, 'syncvault.db'), 'FROM-BACKUP');
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'LIVE');
+    writeFileSync(`${dbPath}-wal`, 'uncheckpointed-transactions');
+
+    const spy = vi
+      .spyOn(fsp, 'copyFile')
+      .mockRejectedValue(Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }));
+    try {
+      await expect(
+        ConfigBackupService.restoreBackup({
+          source: backupDir,
+          dbPath,
+          logger: createConsoleLogger('test-restore'),
+        }),
+      ).rejects.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(readFileSync(`${dbPath}-wal`, 'utf-8')).toBe('uncheckpointed-transactions');
+    expect(existsSync(dbPath)).toBe(true);
   });
 });

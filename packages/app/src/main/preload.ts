@@ -13,12 +13,39 @@ const VALID_CHANNELS = [
   'update:backup-failed',
   // FUNC-S-57: main → renderer deep-link navigation (syncvault:// URLs).
   'deep-link:navigate',
+  // H-2 / F4: the link to port 7432 changed after startup (service came up,
+  // pairing appeared) — the renderer asked once on mount.
+  'service:link-changed',
+  // F8: a background scan for unreachable job folders finished.
+  'service:unreachable-folders-changed',
 ] as const;
 
 type ValidChannel = (typeof VALID_CHANNELS)[number];
 
 function isValidChannel(channel: string): channel is ValidChannel {
   return (VALID_CHANNELS as readonly string[]).includes(channel);
+}
+
+/**
+ * APP-21: subscribe to ONE main → renderer channel and get back an
+ * unsubscribe that removes only this listener. The generic
+ * `removeAllListeners(channel)` would also tear down the Update page's own
+ * listener when an app-level (sidebar badge / toast) subscriber unmounts.
+ */
+function subscribe<T>(
+  channel: ValidChannel,
+  callback: (payload: T) => void,
+  fallback: unknown = {},
+): () => void {
+  const listener = (_event: unknown, payload?: unknown): void => {
+    // Payload shapes are produced by our own main process (auto-updater.ts);
+    // an older sender may emit no payload at all → `fallback`.
+    callback((payload ?? fallback) as T);
+  };
+  ipcRenderer.on(channel, listener);
+  return () => {
+    ipcRenderer.removeListener(channel, listener);
+  };
 }
 
 contextBridge.exposeInMainWorld('syncvault', {
@@ -34,6 +61,28 @@ contextBridge.exposeInMainWorld('syncvault', {
   service: {
     getStatus: (): Promise<'running' | 'stopped' | 'error'> => ipcRenderer.invoke('service:status'),
     getAuthToken: (): Promise<string | null> => ipcRenderer.invoke('service:authToken'),
+    /** SVC-6: 'embedded' | 'paired' | 'needs-pairing' | 'foreign' | 'unreachable'. */
+    getLink: (): Promise<'embedded' | 'paired' | 'needs-pairing' | 'foreign' | 'unreachable'> =>
+      ipcRenderer.invoke('service:link'),
+    /** Ask an administrator (UAC) to pair this user with the Windows Service. */
+    pair: (): Promise<{ state: string; error?: 'cancelled' | 'failed' }> =>
+      ipcRenderer.invoke('service:pair'),
+    /** SEC-6: let the service account reach these folders (UAC). */
+    grant: (
+      folders: string[],
+    ): Promise<{ ok: boolean; error?: 'invalid' | 'cancelled' | 'failed' | 'unsupported-name' }> =>
+      ipcRenderer.invoke('service:grant', folders),
+    /** SEC-6: job folders the service cannot reach (found after connecting). */
+    getUnreachableFolders: (): Promise<string[]> =>
+      ipcRenderer.invoke('service:unreachableFolders'),
+    /** "Dienst härten": status of every job folder for the virtual account. */
+    getHardening: (): Promise<{
+      offer: boolean;
+      folders: Array<{ path: string; state: 'granted' | 'needs-grant' | 'missing' | 'network' }>;
+    }> => ipcRenderer.invoke('service:hardening'),
+    /** Switch the service to its virtual account (UAC). */
+    harden: (): Promise<{ result: 'done' | 'not-ready' | 'cancelled' | 'failed' }> =>
+      ipcRenderer.invoke('service:harden'),
     waitReady: (): Promise<{ success: boolean; error?: string }> =>
       ipcRenderer.invoke('service:waitReady'),
     /**
@@ -41,6 +90,15 @@ contextBridge.exposeInMainWorld('syncvault', {
      * service startup path. The Settings page exposes this as "Restart service".
      */
     restart: (): Promise<void> => ipcRenderer.invoke('service:restart'),
+    /** H-2 / F4: the link changed after startup. Returns the unsubscribe. */
+    onLinkChanged: (
+      callback: (
+        state: 'embedded' | 'paired' | 'needs-pairing' | 'foreign' | 'unreachable',
+      ) => void,
+    ): (() => void) => subscribe('service:link-changed', callback),
+    /** F8: a background unreachable-folder scan finished. Returns the unsubscribe. */
+    onUnreachableFoldersChanged: (callback: (folders: string[]) => void): (() => void) =>
+      subscribe('service:unreachable-folders-changed', callback, []),
   },
 
   // Update management
@@ -48,7 +106,20 @@ contextBridge.exposeInMainWorld('syncvault', {
     getStatus: () => ipcRenderer.invoke('update:getStatus'),
     checkForUpdates: (): Promise<void> => ipcRenderer.invoke('update:check'),
     downloadUpdate: (): Promise<void> => ipcRenderer.invoke('update:download'),
-    installAndRestart: (): Promise<void> => ipcRenderer.invoke('update:install'),
+    /**
+     * APP-30: resolves `{ installed: false }` when the user declined the
+     * "syncs are running" confirmation shown by the main process.
+     */
+    installAndRestart: (): Promise<{ installed: boolean }> => ipcRenderer.invoke('update:install'),
+    /** APP-21: app-level "update available" subscription. */
+    onAvailable: (callback: (info: { version: string; releaseDate?: string }) => void) =>
+      subscribe('update:available', callback),
+    /** APP-21: the pre-update config backup failed (the update still proceeds). */
+    onBackupFailed: (callback: (info: { version?: string; message?: string }) => void) =>
+      subscribe('update:backup-failed', callback),
+    /** Subscribe to "update downloaded and ready to install". */
+    onDownloaded: (callback: (info: { version: string }) => void) =>
+      subscribe('update:downloaded', callback),
   },
 
   // App info
@@ -77,8 +148,19 @@ contextBridge.exposeInMainWorld('syncvault', {
 
   // Backup & restore
   backup: {
-    restore: (source: string): Promise<{ success: boolean; error?: string }> =>
-      ipcRenderer.invoke('backup:restore', source),
+    /**
+     * APP-22: `{ success:false, code:'jobs-running', count, error }` when syncs
+     * were still running after the wait deadline — nothing was changed.
+     * F3: `code:'service-mode'` while linked to the Windows Service.
+     */
+    restore: (
+      source: string,
+    ): Promise<{
+      success: boolean;
+      error?: string;
+      code?: 'jobs-running' | 'service-mode';
+      count?: number;
+    }> => ipcRenderer.invoke('backup:restore', source),
   },
 
   // Event listeners — only allow whitelisted channels

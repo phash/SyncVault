@@ -7,6 +7,23 @@
 import { describe, it, expect } from 'vitest';
 import pino from 'pino';
 
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/** Parses one pino JSON line and returns the object at `<side>.<key>`. */
+function logSection(
+  raw: string | undefined,
+  side: 'req' | 'res',
+  key: string,
+): Record<string, unknown> {
+  const line: unknown = JSON.parse(raw ?? 'null');
+  const sideObj = isRecord(line) ? line[side] : undefined;
+  const section = isRecord(sideObj) ? sideObj[key] : undefined;
+  if (!isRecord(section)) throw new Error(`log line has no object at ${side}.${key}`);
+  return section;
+}
+
 describe('Pino redact config (SEC-H8)', () => {
   it('redacts authorization header and cookie', () => {
     const messages: string[] = [];
@@ -40,8 +57,7 @@ describe('Pino redact config (SEC-H8)', () => {
       'request',
     );
 
-    const parsed = JSON.parse(messages[0] as string) as Record<string, unknown>;
-    const headers = (parsed.req as Record<string, Record<string, unknown>>).headers;
+    const headers = logSection(messages[0], 'req', 'headers');
     expect(headers['authorization']).toBe('[REDACTED]');
     expect(headers['cookie']).toBe('[REDACTED]');
     // Non-sensitive header is preserved
@@ -103,8 +119,7 @@ describe('Pino redact config (SEC-H8)', () => {
       'request',
     );
 
-    const parsed = JSON.parse(messages[0] as string) as Record<string, unknown>;
-    const body = (parsed.req as Record<string, Record<string, unknown>>).body;
+    const body = logSection(messages[0], 'req', 'body');
 
     expect(body['password']).toBe('[REDACTED]');
     expect(body['smtp_pass']).toBe('[REDACTED]');
@@ -149,9 +164,8 @@ describe('Pino redact config (SEC-H8)', () => {
       'response',
     );
 
-    const parsed = JSON.parse(messages[0] as string) as Record<string, unknown>;
-    const query = (parsed.req as Record<string, Record<string, unknown>>).query;
-    const resBody = (parsed.res as Record<string, Record<string, unknown>>).body;
+    const query = logSection(messages[0], 'req', 'query');
+    const resBody = logSection(messages[0], 'res', 'body');
 
     expect(query['token']).toBe('[REDACTED]');
     expect(query['page']).toBe('1'); // non-sensitive preserved
@@ -177,8 +191,7 @@ describe('Pino redact config (SEC-H8)', () => {
 
     logger.info({ req: { body: { password: 'secret' } } }, 'request');
 
-    const parsed = JSON.parse(messages[0] as string) as Record<string, unknown>;
-    const body = (parsed.req as Record<string, Record<string, unknown>>).body;
+    const body = logSection(messages[0], 'req', 'body');
     // Key must exist, value must be censor string
     expect(Object.prototype.hasOwnProperty.call(body, 'password')).toBe(true);
     expect(body['password']).toBe('[REDACTED]');

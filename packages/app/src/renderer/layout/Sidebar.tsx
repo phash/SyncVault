@@ -1,6 +1,7 @@
 import React, { useEffect, useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Page } from '../context/NavigationContext.js';
+import { useWebSocket } from '../hooks/useWebSocket.js';
 
 /** @deprecated Use Page from NavigationContext instead */
 export type PageId = Page;
@@ -10,6 +11,8 @@ export interface SidebarProps {
   onToggle: () => void;
   activePage?: Page;
   onNavigate?: (page: Page, params?: Record<string, string>) => void;
+  /** APP-21: version of an available update — badges the Update nav item. */
+  updateAvailableVersion?: string | null;
 }
 
 /** Breakpoint below which the sidebar auto-collapses. */
@@ -292,8 +295,10 @@ export function Sidebar({
   onToggle,
   activePage = 'dashboard',
   onNavigate,
+  updateAvailableVersion = null,
 }: SidebarProps): React.JSX.Element {
   const { t } = useTranslation();
+  const { isConnected } = useWebSocket();
   const [autoCollapsed, setAutoCollapsed] = useState(false);
   const [version, setVersion] = useState<string | null>(null);
 
@@ -364,6 +369,7 @@ export function Sidebar({
         {NAV_ITEMS.map((item) => {
           const isActive = activePage === item.id;
           const label = t(item.labelKey);
+          const showUpdateBadge = item.id === 'update' && updateAvailableVersion !== null;
           return (
             <button
               key={item.id}
@@ -379,6 +385,20 @@ export function Sidebar({
               <NavIcon name={item.icon} className="sv-sidebar__nav-icon" />
               {!isCollapsed && <span className="sv-sidebar__nav-label">{label}</span>}
               {isCollapsed && <span className="sv-sr-only">{label}</span>}
+              {showUpdateBadge && (
+                <>
+                  <span
+                    className="sv-sidebar__nav-badge"
+                    aria-hidden="true"
+                    data-testid="nav-update-badge"
+                  >
+                    1
+                  </span>
+                  <span className="sv-sr-only">
+                    {t('update.availableBadge', { version: updateAvailableVersion })}
+                  </span>
+                </>
+              )}
             </button>
           );
         })}
@@ -387,16 +407,19 @@ export function Sidebar({
       {/* Spacer */}
       <div className="sv-sidebar__spacer" />
 
-      {/* Service status indicator — icon + text (WCAG: never color alone) */}
+      {/* Service status — APP-8: driven by the live WebSocket connection
+          (it used to say "running" unconditionally). Glyph + text per state;
+          WCAG: never colour alone. */}
       <div className="sv-sidebar__status" role="status" aria-label={t('common.serviceStatus')}>
         <span
-          className="sv-sidebar__status-dot sv-sidebar__status-dot--running"
+          className={`sv-sidebar__status-dot ${isConnected ? 'sv-sidebar__status-dot--running' : 'sv-sidebar__status-dot--stopped'}`}
           aria-hidden="true"
-        />
-        {!isCollapsed && (
-          <span className="sv-sidebar__status-text">{t('common.serviceRunning')}</span>
-        )}
-        {isCollapsed && <span className="sv-sr-only">{t('common.serviceRunning')}</span>}
+        >
+          {isConnected ? '' : '!'}
+        </span>
+        <span className={isCollapsed ? 'sv-sr-only' : 'sv-sidebar__status-text'}>
+          {isConnected ? t('common.serviceRunning') : t('common.serviceUnreachable')}
+        </span>
       </div>
 
       {/* Version */}

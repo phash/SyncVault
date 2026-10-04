@@ -25,6 +25,11 @@ export const JobStateErrorCode = {
    * "this thing cannot be paused" call for different UI. → HTTP 409
    */
   NotPausable: 'JOB_NOT_PAUSABLE',
+  /**
+   * run/resume: the engine has been stopped (service shutting down). Nothing
+   * would ever finish a run started now. → HTTP 409
+   */
+  EngineStopped: 'ENGINE_STOPPED',
 } as const;
 
 export type JobStateErrorCode = (typeof JobStateErrorCode)[keyof typeof JobStateErrorCode];

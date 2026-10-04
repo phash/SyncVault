@@ -2,9 +2,9 @@
 // SyncVault — WebSocket Routes
 // ---------------------------------------------------------------------------
 
-import { timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { WebSocket } from 'ws';
+import { authenticateToken, onClientRevoked } from '../auth.js';
 
 // ---------------------------------------------------------------------------
 // WebSocket message types
@@ -22,6 +22,19 @@ interface WsMessage {
 export default function wsRoutes(app: FastifyInstance): void {
   const syncEngine = app.syncEngine;
   const clients = new Set<WebSocket>();
+  /** Which paired client opened a socket — to cut it off when revoked. */
+  const socketClients = new Map<WebSocket, string>();
+  const stopListening = onClientRevoked((clientId) => {
+    for (const [socket, owner] of socketClients) {
+      if (owner !== clientId) continue;
+      socketClients.delete(socket);
+      clients.delete(socket);
+      socket.close(4401, 'Revoked');
+    }
+  });
+  app.addHook('onClose', () => {
+    stopListening();
+  });
 
   /**
    * Broadcast a JSON message to all connected WebSocket clients.
@@ -106,12 +119,13 @@ export default function wsRoutes(app: FastifyInstance): void {
       return;
     }
 
-    const provided = Buffer.from(token ?? '', 'utf8');
-    const actual = Buffer.from(currentToken, 'utf8');
-    if (provided.length !== actual.length || !timingSafeEqual(provided, actual)) {
+    // Same decision as the REST hook — master OR a paired client token.
+    const identity = authenticateToken(app.repos, token ?? '');
+    if (identity === null) {
       socket.close(4401, 'Unauthorized');
       return;
     }
+    if (identity.kind === 'client') socketClients.set(socket, identity.clientId);
 
     clients.add(socket);
 
@@ -142,12 +156,14 @@ export default function wsRoutes(app: FastifyInstance): void {
 
     socket.on('close', () => {
       clients.delete(socket);
+      socketClients.delete(socket);
       app.log.info(`WebSocket client disconnected (total: ${clients.size})`);
     });
 
     socket.on('error', (err: Error) => {
       app.log.error({ err }, 'WebSocket error');
       clients.delete(socket);
+      socketClients.delete(socket);
     });
   });
 }

@@ -3,6 +3,9 @@
 // ---------------------------------------------------------------------------
 
 import path from 'node:path';
+import os from 'node:os';
+import { createHash } from 'node:crypto';
+import { promises as fs } from 'node:fs';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import {
@@ -11,7 +14,9 @@ import {
   resolveAllowedRootsForSync,
   resolveSafePath,
 } from '@syncvault/core';
+import type { BackupManifest, BackupResult } from '@syncvault/core';
 import { RATE_LIMIT_BACKUP_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
+import { SENSITIVE_KEYS } from '../settings-keys.js';
 
 // ---------------------------------------------------------------------------
 // Schemas
@@ -23,6 +28,46 @@ const CreateBackupBody = z.object({
 });
 
 const DEFAULT_KEEP = 10;
+
+/** What the manifest tells a reader about the credentials that are missing. */
+const SECRETS_NOTE =
+  'Credentials (service token, SMTP password, licence and API-key markers) are removed from ' +
+  'this copy. After a restore the service issues a new token; re-enter the SMTP password.';
+
+/**
+ * Remove every sensitive settings row from a snapshot copy and rewrite the
+ * file so the old pages are gone too.
+ *
+ * `DELETE` alone leaves the values readable in the freelist; `VACUUM`
+ * rebuilds the file from live rows only. `journal_mode = DELETE` first, so
+ * the copy is one self-contained file with no `-wal` beside it to carry the
+ * old pages along.
+ */
+async function scrubSnapshot(dbFile: string): Promise<void> {
+  const { default: Database } = await import('better-sqlite3');
+  const db = new Database(dbFile);
+  try {
+    db.pragma('journal_mode = DELETE');
+    const del = db.prepare('DELETE FROM settings WHERE key = ?');
+    db.transaction(() => {
+      for (const key of SENSITIVE_KEYS) del.run(key);
+    })();
+    db.exec('VACUUM');
+  } finally {
+    db.close();
+  }
+}
+
+/** Move a directory, falling back to copy + remove across volumes. */
+async function moveDir(from: string, to: string): Promise<void> {
+  try {
+    await fs.rename(from, to);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err;
+    await fs.cp(from, to, { recursive: true, errorOnExist: true, force: false });
+    await fs.rm(from, { recursive: true, force: true });
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Plugin
@@ -65,20 +110,63 @@ export default function backupRoutes(app: FastifyInstance): void {
         }
       }
 
+      // SEC-14 (review 2026-10-03): the snapshot used to be written straight
+      // into the target — a full copy of the live DB, bearer token and SMTP
+      // password included, in a folder the user (or, in service mode, SYSTEM
+      // on the user's behalf) chose. Snapshot into a private staging folder
+      // next to the live DB instead (in service mode that directory is
+      // locked to SYSTEM + Administrators), strip the credentials there, and
+      // only then move the result to where it was asked for.
+      let staging: string | undefined;
+      let result: BackupResult;
       try {
+        staging = await fs.mkdtemp(path.join(app.dataDir || os.tmpdir(), '.backup-staging-'));
         const svc = new ConfigBackupService(app.db, logger);
-        const result = await svc.createBackup({
-          destDir: targetDir,
+        const staged = await svc.createBackup({
+          destDir: staging,
           reason,
           appVersion: app.appVersion,
         });
+
+        const stagedDb = path.join(staged.backupDir, staged.manifest.dbFileName);
+        await scrubSnapshot(stagedDb);
+        const bytes = await fs.readFile(stagedDb);
+        const manifest: BackupManifest & { secretsNote: string } = {
+          ...staged.manifest,
+          sha256: createHash('sha256').update(bytes).digest('hex'),
+          secretsNote: SECRETS_NOTE,
+        };
+        await fs.writeFile(
+          path.join(staged.backupDir, 'manifest.json'),
+          JSON.stringify(manifest, null, 2),
+          'utf-8',
+        );
+
+        await fs.mkdir(targetDir, { recursive: true });
+        if (destDir) {
+          // A-1: `mkdir -p` may have walked through a freshly planted link.
+          const allowedRoots = resolveAllowedRootsForSync(
+            app.repos.settings.get('file_path_allowed_roots'),
+          );
+          targetDir = resolveSafePath(targetDir, { allowedRoots });
+        }
+        const finalDir = path.join(targetDir, path.basename(staged.backupDir));
+        await moveDir(staged.backupDir, finalDir);
+
         svc.pruneBackups(targetDir, DEFAULT_KEEP);
-        return reply.status(200).send({ data: result });
+        result = { backupDir: finalDir, manifest, sizeBytes: bytes.length };
       } catch (err: unknown) {
         app.log.error({ err }, 'Backup creation failed');
         const code = (err as { code?: string }).code ?? 'BACKUP_FAILED';
         return reply.status(500).send({ error: 'Backup failed', code });
+      } finally {
+        // Before the response: nothing of the unscrubbed snapshot may outlive
+        // the request, even on a failure path.
+        if (staging !== undefined) {
+          await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined);
+        }
       }
+      return reply.status(200).send({ data: result });
     },
   );
 

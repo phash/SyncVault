@@ -23,47 +23,44 @@
 // ---------------------------------------------------------------------------
 
 import path from 'node:path';
-import os from 'node:os';
-import { chmodSync, existsSync, mkdirSync, statSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { findBundledSevenZip, findSevenZip, SyncVaultError } from '@syncvault/core';
 import { createServer } from './server.js';
+import { system32Binary, windowsPowerShell } from './windows-binaries.js';
+import {
+  ACL_TARGET_ENV,
+  aclReportScript,
+  grantsRepermission,
+  isLockedDown,
+  parseAclReport,
+  protectedDirectoryAclScript,
+  psSingleQuoted,
+  SERVICE_ACCOUNT,
+  serviceSid,
+  SID_ADMINISTRATORS,
+  SID_LOCAL_SYSTEM,
+  type AclReport,
+} from './windows-acl.js';
 import { getFileLogger, initFileLogger } from './logger.js';
 import { SERVICE_BASE_URL, SERVICE_HOST, SERVICE_PORT } from './constants.js';
+import { resolveDataDir } from './paths.js';
 
 // ── Paths ────────────────────────────────────────────────────────────────
 
-/**
- * Resolve the service's persistent data directory.
- *
- * Windows: `%ProgramData%\SyncVault` — per-machine, survives user changes,
- *          doesn't require a logged-in user to exist.
- * Linux:   `$XDG_STATE_HOME/syncvault` or `~/.local/state/syncvault`.
- * macOS:   `~/Library/Application Support/SyncVault`.
- *
- * The service process writes the DB, logs, and undo-trash under here.
- * `SYNCVAULT_DATA_DIR` environment override takes precedence if set
- * (useful for testing + for users who want to relocate the data dir).
- */
-function resolveDataDir(): string {
-  const override = process.env['SYNCVAULT_DATA_DIR'];
-  if (override) return path.resolve(override);
-
-  if (process.platform === 'win32') {
-    const programData = process.env['ProgramData'] ?? 'C:\\ProgramData';
-    return path.join(programData, 'SyncVault');
-  }
-
-  if (process.platform === 'darwin') {
-    return path.join(os.homedir(), 'Library', 'Application Support', 'SyncVault');
-  }
-
-  // POSIX / Linux
-  const xdgState = process.env['XDG_STATE_HOME'];
-  const base =
-    xdgState && path.isAbsolute(xdgState) ? xdgState : path.join(os.homedir(), '.local', 'state');
-  return path.join(base, 'syncvault');
-}
+// SVC-25: `resolveDataDir` lives in paths.ts, the single source the CLI uses
+// too — two copies of the same platform switch had already been kept in sync
+// by a comment asking for it. Re-exported below for existing importers.
 
 // ── Data-directory trust (S4) ────────────────────────────────────────────
 
@@ -87,7 +84,9 @@ export class UntrustedDataDirError extends SyncVaultError {
         'decides what this service - running with full privileges - copies, overwrites and ' +
         'deletes, so adopting one that a standard user could have written is not something a ' +
         'backup tool may do quietly. Fix it by taking ownership of the directory (on Windows: ' +
-        `icacls "${dir}" /setowner Administrators /T), by deleting it if it is not yours, or ` +
+        // By SID: icacls resolves `Administrators` through the language pack
+        // (`Administratoren` on a German Windows) and the command would fail.
+        `icacls "${dir}" /setowner *S-1-5-32-544 /T), by deleting it if it is not yours, or ` +
         'by pointing SYNCVAULT_DATA_DIR somewhere you control. Set SYNCVAULT_TRUST_DATA_DIR=1 ' +
         'only if you are certain the directory and the database in it are yours.',
       'DATA_DIR_UNTRUSTED',
@@ -96,6 +95,88 @@ export class UntrustedDataDirError extends SyncVaultError {
     this.name = 'UntrustedDataDirError';
   }
 }
+
+/**
+ * Thrown when the data directory is, sits below, or contains a symlink or
+ * junction. Code: `DATA_DIR_IS_LINK`. ASCII only, like the error above.
+ */
+export class DataDirIsLinkError extends SyncVaultError {
+  constructor(dir: string, linkPath: string) {
+    super(
+      `Refusing to start: "${linkPath}" in the data directory "${dir}" is a symbolic link or ` +
+        'junction. The service runs with full privileges and restricts its data directory ' +
+        'without following links, so a link here could make it protect the wrong place or ' +
+        'write its files somewhere else entirely. Nothing creates links in this directory on ' +
+        'its own: remove the link (or point SYNCVAULT_DATA_DIR at a real directory) and start ' +
+        'the service again.',
+      'DATA_DIR_IS_LINK',
+      { dir, linkPath },
+    );
+    this.name = 'DataDirIsLinkError';
+  }
+}
+
+/** `existsSync` follows links, so a link to nothing reads as absent. */
+function isDanglingLink(p: string): boolean {
+  try {
+    return lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Refuse a data directory that is, or sits below, a symlink or junction.
+ * Cheap (no walk): `main()` runs it BEFORE any privileged icacls call, so
+ * the hardening never acts through a link, and again as part of
+ * `assertNoLinksInDataDir` afterwards.
+ */
+export function assertDataDirIsNotALink(dir: string): void {
+  const resolved = path.resolve(dir);
+  const real = realpathSync.native(resolved);
+  const same =
+    process.platform === 'win32'
+      ? real.toLowerCase() === resolved.toLowerCase()
+      : real === resolved;
+  if (lstatSync(resolved).isSymbolicLink() || !same) {
+    throw new DataDirIsLinkError(dir, resolved);
+  }
+}
+
+/**
+ * Refuse a data directory that is a link, sits below one, or contains one.
+ *
+ * `windowsHardeningCommands` passes `/L` so its recursive walks never follow a
+ * junction OUT of the directory. That leaves two ways a link still hurts:
+ * applied to a directory that IS a junction, `/L` protects the junction object
+ * and not its target; and a junction left inside (say `logs`) would have the
+ * SYSTEM logger write wherever it points. Both can be planted while the
+ * directory still carries ProgramData's inherited `Users:(CI)(AD)` — or at any
+ * time by a user who created the directory before the first start.
+ *
+ * So this runs AFTER `secureDataDir`: from then on a standard user can no
+ * longer create, rename or delete anything in the tree, and what this walk
+ * sees is what the service will use. Nothing legitimate puts a link here.
+ */
+export function assertNoLinksInDataDir(dir: string): void {
+  assertDataDirIsNotALink(dir);
+  const pending = [path.resolve(dir)];
+  for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      // Dirent reports junctions and symlinks alike as symbolic links, and
+      // never follows them — so a linked directory is not walked into.
+      if (entry.isSymbolicLink()) throw new DataDirIsLinkError(dir, full);
+      if (entry.isDirectory()) pending.push(full);
+    }
+  }
+}
+
+/**
+ * Written into the data directory once the recursive icacls walk succeeded,
+ * so later starts touch only the directory itself.
+ */
+export const TREE_HARDENED_MARKER = '.syncvault-acl-v2';
 
 /** Owner SIDs a pre-existing data directory may legitimately have on Windows. */
 const TRUSTED_OWNER_SIDS = new Set([
@@ -135,12 +216,11 @@ export interface DataDirTrustDeps {
  * `-LiteralPath` keeps `[`, `]` and `*` from being read as wildcards.
  */
 export function ownerSidCommand(dir: string): string[] {
-  const literal = dir.replace(/'/g, "''");
   return [
     '-NoProfile',
     '-NonInteractive',
     '-Command',
-    `(Get-Acl -LiteralPath '${literal}').GetOwner([System.Security.Principal.SecurityIdentifier]).Value`,
+    `(Get-Acl -LiteralPath ${psSingleQuoted(dir)}).GetOwner([System.Security.Principal.SecurityIdentifier]).Value`,
   ];
 }
 
@@ -159,7 +239,7 @@ export function parseOwnerSid(out: string): string | null {
 function readWindowsOwnerSid(dir: string): string | null {
   try {
     return parseOwnerSid(
-      execFileSync('powershell.exe', ownerSidCommand(dir), {
+      execFileSync(windowsPowerShell(), ownerSidCommand(dir), {
         encoding: 'utf8',
         windowsHide: true,
         timeout: 15_000,
@@ -193,10 +273,15 @@ function readWindowsOwnerSid(dir: string): string | null {
  * is visible immediately (the SCM reports a failed start, the UI cannot
  * reach the service), and names its own remedy above.
  *
- * SCOPED TO ADOPTION, so a first install cannot trip it. The check only runs
- * when the database ALREADY EXISTS: with no database there is nothing to
- * adopt, and hardening the directory — which happens either way — is the
- * whole answer.
+ * ON WINDOWS ANY EXISTING DIRECTORY IS CHECKED, database or not. A directory
+ * a standard user created and owns can be swapped for a junction, or carry
+ * an open handle with WRITE_DAC, at any moment before the hardening takes it
+ * away — "no database yet" does not make it safe. A first install is not
+ * affected: the directory does not exist, and the service creates it (owner
+ * SYSTEM or Administrators). `main()` calls this again right after
+ * `mkdirSync`, so a directory raced in between the two is caught as well.
+ * On POSIX the check stays scoped to adoption (database present): the
+ * directory lives in the user's own state dir.
  *
  * `SYNCVAULT_TRUST_DATA_DIR=1` is the escape hatch, for the developer running
  * `node service-main.js` unelevated on Windows (where `secureDataDir`'s
@@ -205,8 +290,8 @@ function readWindowsOwnerSid(dir: string): string | null {
  */
 export function assertTrustedDataDir(dir: string, dbPath: string, deps: DataDirTrustDeps): void {
   if (deps.env['SYNCVAULT_TRUST_DATA_DIR'] === '1') return;
-  // Nothing on disk yet, or nothing to adopt: `secureDataDir` owns the rest.
-  if (!deps.exists(dir) || !deps.exists(dbPath)) return;
+  // Nothing on disk yet: the service will create it.
+  if (!deps.exists(dir)) return;
 
   if (deps.platform === 'win32') {
     const sid = deps.ownerSid(dir);
@@ -217,6 +302,9 @@ export function assertTrustedDataDir(dir: string, dbPath: string, deps: DataDirT
     if (!TRUSTED_OWNER_SIDS.has(sid)) throw new UntrustedDataDirError(dir, sid);
     return;
   }
+
+  // Nothing to adopt: `secureDataDir`'s chmod is the whole answer on POSIX.
+  if (!deps.exists(dbPath)) return;
 
   // POSIX equivalent. The directory lives under the user's own state dir, so
   // "owned by me or by root" is the norm; anything else means another local
@@ -255,40 +343,55 @@ function dataDirTrustDeps(): DataDirTrustDeps {
 // ── Data-directory hardening (L2) ────────────────────────────────────────
 
 /**
- * Well-known SIDs, used instead of account names.
+ * The commands that lock down `dir`, in the order they must run.
  *
- * `icacls` resolves names through the local language pack — `Users` is
- * `Benutzer` on a German install and `Utilisateurs` on a French one — so a
- * name-based ACE silently fails to apply on most of the world's machines.
- * SIDs are the same everywhere; `*` is how icacls is told the string is one.
+ * `directory` touches the directory alone and runs on every start. `tree`
+ * walks everything below it and only has to run until it has succeeded once
+ * (see `SecureDataDirDeps.treeHardened`): from then on nobody but SYSTEM and
+ * the administrators can create anything in the tree, and what the service
+ * creates inherits the directory's DACL by itself.
+ *
+ * Every icacls walk carries `/L` — act on a symlink/junction ITSELF, never on
+ * its target — so no walk can be led out of the directory.
+ * (`assertNoLinksInDataDir` then refuses a tree that contains a link at all.)
  */
-const SID_LOCAL_SYSTEM = '*S-1-5-18';
-const SID_ADMINISTRATORS = '*S-1-5-32-544';
-const SID_USERS = '*S-1-5-32-545';
-
-/** The `icacls` invocations that lock down `dir`, in the order they must run. */
-export function windowsHardeningCommands(dir: string): string[][] {
-  return [
-    // Ownership FIRST. An owner always holds WRITE_DAC implicitly, so a
-    // directory a standard user created (and therefore owns) can have its
-    // permissions rewritten by that user no matter what DACL we set below.
-    ['icacls', dir, '/setowner', SID_ADMINISTRATORS, '/T', '/C', '/Q'],
-    // Then the DACL: drop every inherited ACE and grant exactly three.
-    // `/inheritance:r` is the load-bearing switch — what is inherited from
-    // `C:\ProgramData` is precisely the problem (see `secureDataDir`).
-    [
-      'icacls',
-      dir,
-      '/inheritance:r',
-      '/grant:r',
-      `${SID_LOCAL_SYSTEM}:(OI)(CI)F`,
-      `${SID_ADMINISTRATORS}:(OI)(CI)F`,
-      `${SID_USERS}:(OI)(CI)RX`,
-      '/T',
-      '/C',
-      '/Q',
+export function windowsHardeningCommands(
+  dir: string,
+  env: NodeJS.ProcessEnv = process.env,
+): {
+  directory: string[][];
+  tree: string[][];
+} {
+  return {
+    directory: [
+      [
+        // Absolute paths (SEC-21): a bare name is resolved through the
+        // current directory first.
+        windowsPowerShell(env),
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        protectedDirectoryAclScript(dir),
+      ],
     ],
-  ];
+    tree: [
+      [
+        system32Binary('icacls.exe', env),
+        `${dir}\\*`,
+        '/setowner',
+        SID_ADMINISTRATORS,
+        '/T',
+        '/C',
+        '/L',
+        '/Q',
+      ],
+      // Everything below inherits from the directory and nothing else. Also
+      // heals a tree 0.10.0 left with empty DACLs: the owner (set just above;
+      // the SYSTEM token holds Administrators) may always rewrite a DACL.
+      // icacls expands the `*` itself; there is no shell.
+      [system32Binary('icacls.exe', env), `${dir}\\*`, '/reset', '/T', '/C', '/L', '/Q'],
+    ],
+  };
 }
 
 export interface SecureDataDirDeps {
@@ -296,6 +399,132 @@ export interface SecureDataDirDeps {
   chmod: (p: string, mode: number) => void;
   run: (file: string, args: string[]) => void;
   warn: (message: string, meta: Record<string, unknown>) => void;
+  /**
+   * Whether `dir` has any entries. The tree commands glob `<dir>\\*`, which
+   * matches nothing — and makes icacls exit non-zero — in an empty directory.
+   * Defaults to "yes".
+   */
+  hasChildren?: (dir: string) => boolean;
+  /**
+   * Whether the tree walk already succeeded on an earlier start. Walking
+   * 100k undo-trash files on every boot delays the service for no gain.
+   * Defaults to "no".
+   */
+  treeHardened?: (dir: string) => boolean;
+  /** Record that the tree walk succeeded. */
+  markTreeHardened?: (dir: string) => void;
+  /**
+   * Windows only: carry on with a warning when icacls fails, instead of
+   * refusing to start. For the developer running `node service-main.js`
+   * unelevated (`SYNCVAULT_TRUST_DATA_DIR=1`), never for the real service.
+   */
+  failOpen?: boolean;
+}
+
+/**
+ * Thrown when the service runs as its virtual account and finds its data
+ * directory missing or not locked down. Code: `DATA_DIR_NOT_PREPARED`.
+ */
+export class DataDirNotPreparedError extends SyncVaultError {
+  constructor(dir: string, reason: string) {
+    super(
+      `Refusing to start: the data directory "${dir}" is not prepared for the SyncVault service ` +
+        `account (${reason}). The service runs as ${SERVICE_ACCOUNT}, which may use but never ` +
+        'change the permissions of its own directory. Run "syncvault service install" (or ' +
+        '"syncvault service reconfigure") from an administrator prompt.',
+      'DATA_DIR_NOT_PREPARED',
+      { dir, reason },
+    );
+    this.name = 'DataDirNotPreparedError';
+  }
+}
+
+export interface PreparedDataDirDeps {
+  exists: (p: string) => boolean;
+  readAclReport: (dir: string) => AclReport | null;
+}
+
+/**
+ * The virtual account's side of the data-directory contract (SEC-6).
+ *
+ * As `NT SERVICE\syncvault.exe` the service holds no SeRestorePrivilege and
+ * no ownership: it cannot set an owner or a protected DACL, and it must not
+ * create the directory itself (ProgramData would lend it `Users:(CI)(AD)`).
+ * The elevated `syncvault service install`/`reconfigure` prepares the
+ * directory; at runtime the service only VERIFIES and refuses anything else.
+ */
+export function verifyPreparedDataDir(dir: string, deps: PreparedDataDirDeps): string[] {
+  if (!deps.exists(dir)) throw new DataDirNotPreparedError(dir, 'it does not exist');
+  const report = deps.readAclReport(dir);
+  if (report === null) throw new DataDirNotPreparedError(dir, 'its permissions cannot be read');
+  const sid = serviceSid();
+  const allowed = [SID_LOCAL_SYSTEM.slice(1), SID_ADMINISTRATORS.slice(1), sid];
+  if (!isLockedDown(report, allowed)) {
+    throw new DataDirNotPreparedError(dir, 'its permissions are not the expected ones');
+  }
+  // F9: the service SID needs Modify only. Installs prepared before that
+  // grant it FullControl — WRITE_DAC / WRITE_OWNER on its own directory. The
+  // account cannot reduce its own rights, and refusing would brick every one
+  // of those installs, so it starts and SAYS so; the elevated reconfigure
+  // rewrites the DACL with Modify.
+  const warnings: string[] = [];
+  if (report.aces.some((ace) => ace.sid === sid && grantsRepermission(ace))) {
+    warnings.push(
+      `The service account may change the permissions of its data directory "${dir}" (it was ` +
+        'prepared by an older version). Run "syncvault service reconfigure" from an ' +
+        'administrator prompt to reduce that to read/write access.',
+    );
+  }
+  return warnings;
+}
+
+function readProcessSid(): string | null {
+  try {
+    const out = execFileSync(system32Binary('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 15_000,
+    });
+    return /"(S-1-[\d-]+)"/.exec(out)?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function readAclReport(dir: string): AclReport | null {
+  try {
+    return parseAclReport(
+      execFileSync(
+        windowsPowerShell(),
+        ['-NoProfile', '-NonInteractive', '-Command', aclReportScript()],
+        {
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 15_000,
+          env: { ...process.env, [ACL_TARGET_ENV]: dir },
+        },
+      ),
+    );
+  } catch {
+    return null;
+  }
+}
+
+/** Thrown when the data directory could not be locked down. Code: `DATA_DIR_NOT_HARDENED`. */
+export class DataDirHardeningError extends SyncVaultError {
+  constructor(dir: string, command: string, cause: string) {
+    super(
+      `Refusing to start: could not restrict the permissions of the data directory "${dir}" ` +
+        `(${command}: ${cause}). Without that, standard users could read or rewrite the ` +
+        'SyncVault database this service runs with full privileges. Run "syncvault service ' +
+        'reconfigure" from an administrator prompt (it prepares the directory and moves the ' +
+        'service to its own account), or fix the permissions by hand so that only SYSTEM and ' +
+        'Administrators have access.',
+      'DATA_DIR_NOT_HARDENED',
+      { dir, command, cause },
+    );
+    this.name = 'DataDirHardeningError';
+  }
 }
 
 /**
@@ -311,22 +540,15 @@ export interface SecureDataDirDeps {
  *   BUILTIN\Users:(CI)(AD)        create folders / append data
  *   CREATOR OWNER:(OI)(CI)(IO)(F) full control, to whoever created it
  *
- * A standard user can therefore create `C:\ProgramData\SyncVault` BEFORE the
- * service ever starts, become its CREATOR OWNER with full control, and plant
- * or later rewrite `syncvault.db`. A crafted row then reaches `fs.rm(...,
- * { recursive: true })` running as SYSTEM — and the workflows table in the
- * same file is worse still, since a `delete` step is arbitrary by design. The
- * database file is the trust boundary for the whole service, so the directory
- * holding it has to be one too.
+ * A standard user could otherwise plant or rewrite `syncvault.db`, and a
+ * crafted row then reaches `fs.rm(..., { recursive: true })` running as
+ * SYSTEM. The database file is the trust boundary for the whole service, so
+ * the directory holding it has to be one too.
  *
- * The remedy is ownership plus an explicit DACL, both of which need
- * administrative rights — which the service has and a developer running
- * `node service-main.js` by hand does not. A failure is therefore LOUD but
- * not fatal: refusing to start would break every unprivileged invocation, and
- * a service that will not start is not more secure than one that warns.
- *
- * POSIX gets the equivalent: `0700`, so the data directory is not readable by
- * other local accounts.
+ * FAIL CLOSED on Windows: a SYSTEM service on an unprotected database is the
+ * exact exposure this exists to prevent, and a refusal is loud. POSIX gets the
+ * equivalent `0700` with a warning on failure — the directory sits in the
+ * user's own state dir there.
  */
 export function secureDataDir(dir: string, deps: SecureDataDirDeps): void {
   if (deps.platform !== 'win32') {
@@ -341,26 +563,29 @@ export function secureDataDir(dir: string, deps: SecureDataDirDeps): void {
     return;
   }
 
-  for (const [file, ...args] of windowsHardeningCommands(dir)) {
+  const { directory, tree } = windowsHardeningCommands(dir);
+  const walkTree = !(deps.treeHardened?.(dir) ?? false) && (deps.hasChildren?.(dir) ?? true);
+  for (const [file, ...args] of walkTree ? [...directory, ...tree] : directory) {
     try {
-      // `file` is always 'icacls' — the array shape is what keeps the command
-      // and its arguments together for the test to assert on.
+      // The array shape keeps each command and its arguments together for
+      // the test to assert on.
       deps.run(file as string, args);
     } catch (err) {
+      const command = [file, ...args].join(' ');
+      const cause = err instanceof Error ? err.message : String(err);
+      if (deps.failOpen !== true) throw new DataDirHardeningError(dir, command, cause);
       deps.warn(
-        'Could not take ownership of / restrict the data directory. It may be writable by ' +
-          'standard users, which would let them rewrite the SyncVault database this service ' +
-          'runs as SYSTEM. Re-run the service install elevated, or set the permissions by hand.',
-        {
-          dir,
-          command: [file, ...args].join(' '),
-          error: err instanceof Error ? err.message : String(err),
-        },
+        'Could not take ownership of / restrict the data directory. It may be readable or ' +
+          'writable by standard users. Continuing only because SYNCVAULT_TRUST_DATA_DIR=1.',
+        { dir, command, error: cause },
       );
       return;
     }
   }
+  if (walkTree) deps.markTreeHardened?.(dir);
 }
+
+export { protectedDirectoryAclScript } from './windows-acl.js';
 
 // ── Port conflict ──────────────────────────────────────────
 
@@ -419,28 +644,91 @@ export async function main(): Promise<void> {
   const undoDir = path.join(dataDir, 'undo-trash');
 
   // S4: BEFORE anything is created, opened or written. If the directory is
-  // already there and holds a database this service cannot prove is its own,
-  // it is not adopted — and no log file is written into it either.
-  assertTrustedDataDir(dataDir, dbPath, dataDirTrustDeps());
+  // already there and this service cannot prove it is its own, it is not
+  // adopted — and no log file is written into it either.
+  const trustDeps = dataDirTrustDeps();
+  assertTrustedDataDir(dataDir, dbPath, trustDeps);
+  const dbExisted = existsSync(dbPath);
+  const isWindows = process.platform === 'win32';
+  const trustEscape = process.env['SYNCVAULT_TRUST_DATA_DIR'] === '1';
 
-  // Ensure the data dir exists before Fastify tries to open the DB.
-  mkdirSync(dataDir, { recursive: true });
+  // As LocalSystem (installs from before the virtual account, or a service
+  // not yet reconfigured) the service hardens its own directory. As
+  // NT SERVICE\syncvault.exe it cannot, and only verifies what the elevated
+  // install prepared. An unreadable identity counts as unprivileged.
+  const hardeningWarnings: Array<[string, Record<string, unknown>]> = [];
+  const runsAsSystem = !isWindows || readProcessSid() === SID_LOCAL_SYSTEM.slice(1);
+  if (isWindows && !trustEscape && !runsAsSystem) {
+    for (const warning of verifyPreparedDataDir(dataDir, { exists: existsSync, readAclReport })) {
+      hardeningWarnings.push([warning, { dataDir }]);
+    }
+    assertNoLinksInDataDir(dataDir);
+  } else {
+    // Ensure the data dir exists before Fastify tries to open the DB.
+    mkdirSync(dataDir, { recursive: true });
+
+    if (isWindows) {
+      // Again, now that it exists: `mkdirSync` happily accepts a directory a
+      // standard user raced in after the first check. And never let the
+      // privileged icacls calls below act through a link.
+      assertTrustedDataDir(dataDir, dbPath, trustDeps);
+      assertDataDirIsNotALink(dataDir);
+    }
+
+    // L2: harden the directory BEFORE anything is created inside it. The logger
+    // does not exist yet — warnings are held and written once it does.
+    const treeMarker = path.join(dataDir, TREE_HARDENED_MARKER);
+    secureDataDir(dataDir, {
+      platform: process.platform,
+      chmod: chmodSync,
+      run: (file, args) => {
+        execFileSync(file, args, { stdio: 'ignore', windowsHide: true, timeout: 120_000 });
+      },
+      hasChildren: (dir) => readdirSync(dir).length > 0,
+      // Trusted only when the marker is ours: a marker planted while the fresh
+      // directory still carried ProgramData's ACL would skip the walk that
+      // re-owns and resets whatever was planted alongside it.
+      treeHardened: () => {
+        if (!existsSync(treeMarker)) return false;
+        const sid = trustDeps.ownerSid(treeMarker);
+        return sid !== null && TRUSTED_OWNER_SIDS.has(sid);
+      },
+      // Runs right after the walk, so nobody but the service can write here any
+      // more — and still never through an existing entry: a link is refused, a
+      // stale (untrusted) marker replaced, the new one created exclusively.
+      markTreeHardened: () => {
+        if (existsSync(treeMarker) || isDanglingLink(treeMarker)) {
+          if (lstatSync(treeMarker).isSymbolicLink()) {
+            throw new DataDirIsLinkError(dataDir, treeMarker);
+          }
+          unlinkSync(treeMarker);
+        }
+        writeFileSync(treeMarker, `${new Date().toISOString()}\n`, { flag: 'wx' });
+      },
+      failOpen: trustEscape,
+      warn: (message, meta) => hardeningWarnings.push([message, meta]),
+    });
+
+    if (isWindows && !trustEscape) {
+      // AFTER hardening: from here a standard user can no longer plant or swap
+      // anything in the tree, so what these see is what the service will use.
+      assertNoLinksInDataDir(dataDir);
+      // A database that was not there at the trust check was planted while the
+      // directory was still open — never adopt it.
+      if (!dbExisted && existsSync(dbPath)) {
+        throw new UntrustedDataDirError(dataDir, 'database appeared during startup');
+      }
+    }
+  }
+
+  // Created by the service into the hardened directory, so they inherit its
+  // DACL.
   mkdirSync(logDir, { recursive: true });
   mkdirSync(undoDir, { recursive: true });
 
   initFileLogger(logDir);
   const log = getFileLogger();
-
-  // L2: before anything writes into it. `/T` applies the change to the log
-  // and undo-trash directories created just above as well.
-  secureDataDir(dataDir, {
-    platform: process.platform,
-    chmod: chmodSync,
-    run: (file, args) => {
-      execFileSync(file, args, { stdio: 'ignore', windowsHide: true });
-    },
-    warn: (message, meta) => log.warn(message, meta),
-  });
+  for (const [message, meta] of hardeningWarnings) log.warn(message, meta);
   // Distinct from `server.ts`'s own start line: in service mode BOTH fire, and
   // two identical entries 70 ms apart made a real log ambiguous about which
   // component was starting.
@@ -471,6 +759,8 @@ export async function main(): Promise<void> {
 
   const app = await createServer({
     dbPath,
+    mode: 'service',
+    ...(isWindows ? { serviceAccount: runsAsSystem ? 'localsystem' : 'virtual' } : {}),
     logger: { level: 'info' },
     logDir,
     undoDir,
@@ -483,7 +773,12 @@ export async function main(): Promise<void> {
   // `portConflictMessage` for why adopting the other instance is not an
   // option here even though Electron adopting US is correct.
   try {
-    await app.listen({ port: SERVICE_PORT, host: SERVICE_HOST });
+    // A predecessor still shutting down — or an orphan about to notice its
+    // wrapper is gone (see installShutdownHandlers) — holds the port for a few
+    // seconds. Failing at once used up node-windows' restarts.
+    await listenWithRetry(() =>
+      app.listen({ port: SERVICE_PORT, host: SERVICE_HOST }).then(() => undefined),
+    );
   } catch (err) {
     if (!isAddressInUse(err)) throw err;
     const conflict = new PortInUseError(SERVICE_PORT, dataDir);
@@ -498,9 +793,8 @@ export async function main(): Promise<void> {
   log.info(`SyncVault service ready on ${SERVICE_BASE_URL}`);
 
   // ── Graceful shutdown ──────────────────────────────────────────────────
-  // node-windows stops the service by sending SIGTERM. `net stop SyncVault`
-  // on Windows translates to SCM_CONTROL_STOP which node-windows's wrapper
-  // translates to process.exit() after giving us a brief grace window.
+  // `net stop SyncVault` reaches node-windows's wrapper, which forwards it to
+  // this process as the IPC message 'shutdown' (see installShutdownHandlers).
   // systemd sends SIGTERM with a 90s default timeout before SIGKILL.
   //
   // The shutdown flow mirrors STABILITY-H2 in Electron:
@@ -514,12 +808,17 @@ export async function main(): Promise<void> {
     shuttingDown = true;
     log.info(`Received ${signal}, starting graceful shutdown`);
 
-    try {
-      await app.syncEngine.runShutdownJobsWithDeadline(13_000);
-    } catch (err) {
-      log.warn('runShutdownJobsWithDeadline threw', {
-        error: err instanceof Error ? err.message : String(err),
-      });
+    // An orphan (its wrapper is gone) must free the port quickly: the
+    // replacement instance is already trying to bind it. SystemShutdown jobs
+    // are for a machine shutdown, not for this.
+    if (signal !== 'parent-lost') {
+      try {
+        await app.syncEngine.runShutdownJobsWithDeadline(13_000);
+      } catch (err) {
+        log.warn('runShutdownJobsWithDeadline threw', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
 
     try {
@@ -538,10 +837,75 @@ export async function main(): Promise<void> {
     process.exit(0);
   }
 
-  process.on('SIGTERM', () => void shutdown('SIGTERM'));
-  process.on('SIGINT', () => void shutdown('SIGINT'));
+  installShutdownHandlers(process, (signal) => void shutdown(signal));
+}
+
+/** The slice of `process` the shutdown wiring needs — injectable for tests. */
+export interface ShutdownSignalSource {
+  /** True when forked with an IPC channel (node-windows' wrapper.js). */
+  connected?: boolean;
+  on(event: 'SIGTERM' | 'SIGINT' | 'SIGBREAK' | 'disconnect', listener: () => void): unknown;
+  on(event: 'message', listener: (message: unknown) => void): unknown;
+}
+
+/**
+ * Route every way the service can be told to stop into one `shutdown`.
+ *
+ * SVC-3 (review 2026-10-03): under node-windows the service is NOT signalled.
+ * Its wrapper (`node-windows/lib/wrapper.js`) forks this script and, with
+ * `stopparentfirst` (see `windowsServiceOptions`), stops it on `net stop` with
+ * `child.send('shutdown')` — an IPC message. Only SIGTERM/SIGINT/SIGBREAK
+ * were handled, so the message was ignored and the wrapper's exit took the
+ * process down mid-copy: no SystemShutdown jobs, no engine stop, no clean
+ * DB close. The signals stay for systemd and a console Ctrl+C.
+ */
+export function installShutdownHandlers(
+  proc: ShutdownSignalSource,
+  shutdown: (reason: string) => void,
+): void {
+  proc.on('SIGTERM', () => shutdown('SIGTERM'));
+  proc.on('SIGINT', () => shutdown('SIGINT'));
   // Windows Service Control Manager sends SIGBREAK on Ctrl+Break / stop
-  process.on('SIGBREAK', () => void shutdown('SIGBREAK'));
+  proc.on('SIGBREAK', () => shutdown('SIGBREAK'));
+  proc.on('message', function onServiceIpcMessage(message: unknown) {
+    if (message === 'shutdown') shutdown('ipc');
+  });
+  // Orphan guard (found in the Windows 11 VM): winsw killed wrapper.js, then
+  // aborted its stop ("Access is denied" on a PID-reused csrss it took for a
+  // child) before it reached this process. The orphan kept the port, and
+  // every later start failed while /health still answered. The IPC channel
+  // closes whenever the parent dies, however it dies.
+  if (proc.connected === true) {
+    proc.on('disconnect', () => shutdown('parent-lost'));
+  }
+}
+
+/**
+ * `listen`, retried while the port is taken (EADDRINUSE), for up to
+ * `timeoutMs`. Any other error, and the last address-in-use error after the
+ * timeout, is thrown unchanged.
+ */
+export async function listenWithRetry(
+  listen: () => Promise<void>,
+  options: {
+    timeoutMs?: number;
+    intervalMs?: number;
+    sleep?: (ms: number) => Promise<void>;
+  } = {},
+): Promise<void> {
+  const timeoutMs = options.timeoutMs ?? 20_000;
+  const intervalMs = options.intervalMs ?? 1_000;
+  const sleep =
+    options.sleep ?? ((ms: number): Promise<void> => new Promise<void>((r) => setTimeout(r, ms)));
+  for (let waited = 0; ; waited += intervalMs) {
+    try {
+      await listen();
+      return;
+    } catch (err) {
+      if (!isAddressInUse(err) || waited >= timeoutMs) throw err;
+    }
+    await sleep(intervalMs);
+  }
 }
 
 // Only auto-run when invoked directly (not when imported by tests).

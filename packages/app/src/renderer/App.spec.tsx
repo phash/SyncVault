@@ -28,10 +28,13 @@ const { mockFetchWorkflow, mockDeleteWorkflow, mockDeleteJob } = vi.hoisted(() =
 
 vi.mock('./hooks/useWebSocket.js', () => ({
   useWebSocket: () => ({
-    lastEvent: null,
     isConnected: false,
     jobProgress: new Map(),
+    workflowRuns: new Map(),
+    subscribe: () => () => undefined,
   }),
+  useServiceEvents: () => undefined,
+  jobErrorText: (p: { error?: string; message?: string }) => p.error ?? p.message ?? '',
 }));
 
 vi.mock('./hooks/useServiceApi.js', () => ({
