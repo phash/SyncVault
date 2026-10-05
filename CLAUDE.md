@@ -143,13 +143,28 @@ Windows machine, use the `.win-build/` dockur harness (real Windows 11
 VM, KVM) — see [`.win-build/README.md`](./.win-build/README.md). It is
 distinct from `.win-test/`, which only _verifies_ a prebuilt installer.
 
+**Release gate on Windows: `.win-test/upgrade-test.bat`** (0.10.0 base in
+`.win-test/share/base/`; installs it with a running service, updates
+silently, hardens, real-syncs, uninstalls). Run: copy the setup into
+`.win-test/share/`, `sed 's/$/\r/' .win-test/upgrade-test.bat >
+.win-test/share/run-test.bat`, copy `upgrade-checks.ps1` + `run-step.ps1`,
+`docker start syncvault-windows`, wait for `UPGRADE_VERDICT=` in
+`share/upgrade-result.txt`; restore the original `run-test.bat` afterwards.
+`.win-build/stage.sh` packs `git archive HEAD` — commit first, or the build
+runs the previous code. One VM at a time (host RAM): a VM that hangs with no
+progress is usually host swap — stop it and rerun; give every wait loop a
+`timeout`.
+
 **`website/site/` in this repo is NOT what is deployed.** The public site is
 maintained directly on the VPS (`/opt/syncvault/site`, `rsync` target); the
 repo copy lags several releases (0.6.2 in-repo while 0.10.0 was live). Never
 rsync `website/site/` to prod — edit the server copy in place, backing it up
 first. `download.html` hard-codes, per artifact: the link, the filename in
 prose, the SHA-256 and the size in MB. A version-string `sed` leaves the
-hashes pointing at the previous release.
+hashes pointing at the previous release. Deploy order: back up
+`/opt/syncvault/site` → binaries + `SHA256SUMS.txt` → `sha256sum -c` on the
+server → pages (links, prose, hashes, sizes, version badges on all five) →
+`latest*.yml` LAST (they trigger auto-update).
 
 Full runbook, verification commands, `gh release upload` gotchas:
 **see [`docs/release-build.md`](./docs/release-build.md)** and
@@ -206,6 +221,10 @@ config is repo-local (does not modify global git state). Do NOT
 use `--no-verify` to bypass; that also skips prettier/eslint and
 leaves formatting drift in the commit.
 
+**Never commit while subagents edit the working tree:** lint-staged stashes
+and restores unstaged changes and can clobber their in-progress edits. Let
+them finish (or isolate them), then commit per area.
+
 **Background Bash tasks — do not pipe through `tail`.** When running
 `npm run ci:local` (or any long command) in the background, write to
 a plain log file and poll it, or use the `Monitor` tool. Running
@@ -258,6 +277,9 @@ the user first. The re-enable commands are documented in
   asserting that a prop change clears stale state passes even when the
   component never clears anything. When the test is about a prop change,
   render the provider tree inline and rerender that same tree.
+- **Component specs that stub `window.syncvault` never see a missing preload
+  method.** `preload.spec.ts` checks every `service.*` method against its IPC
+  channel and against `types/preload.d.ts`; extend it with any new bridge.
 
 ### TypeScript
 
@@ -520,6 +542,13 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   restores the winsw XML; every rollback failure is printed. winsw does not
   create its `<logpath>` — the folder is created (one level at a time,
   link + owner checked) before every start.
+- **NSIS `nsExec::ExecToStack` mixes stderr into the output**, where Windows
+  PowerShell writes `#< CLIXML` progress records — never parse a value from
+  it. Pass inputs via env vars, judge by exit code (`nsExec::Exec`).
+- **In service mode the default allowlist is empty** (it resolves against the
+  service profile): every job folder must be granted
+  (`PUT /api/settings/allowed-roots`) before a sync runs — a VM job "doing
+  nothing" is this.
 - **service-main ends itself when its wrapper dies** (`'disconnect'` on the
   IPC channel → `parent-lost`, quick shutdown without SystemShutdown jobs),
   and retries a taken port for 20 s (`listenWithRetry`). winsw's own stop is
