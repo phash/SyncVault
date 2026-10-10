@@ -634,8 +634,11 @@ describe('build/installer.nsh service-mode update', () => {
   it('parks the daemon folder somewhere only administrators can write (SEC-9)', () => {
     // $PLUGINSDIR is in the elevating user's own %TEMP%: any unelevated
     // process of that user could swap the wrapper before `net start` runs it
-    // as the service account.
-    expect(code).not.toMatch(/\$PLUGINSDIR/);
+    // as the service account. The one use allowed is the display-only list of
+    // blocking processes (svListBlockers): text for a dialog, never executed
+    // and never used as a path.
+    const outsideBlockerList = code.replace(/!macro svListBlockers\b[\s\S]*?!macroend/, '');
+    expect(outsideBlockerList).not.toMatch(/\$PLUGINSDIR/);
     expect(code).toMatch(/!define SYNCVAULT_DAEMON_STASH "\$INSTDIR\.daemon-update"/);
     // Same location on both sides, or the restore silently finds nothing.
     expect(macroBody('customCheckAppRunning')).toMatch(
@@ -825,6 +828,177 @@ describe('build/installer.nsh service-mode update', () => {
     // A backup service that silently stays down after an update is exactly
     // the silent misbehaviour CLAUDE.md forbids.
     expect(macroBody('svRestoreDaemonAndService')).toMatch(/MessageBox[^\n]*\/SD IDOK/);
+  });
+
+  // A real user hit "SyncVault kann nicht geschlossen werden" on a 0.10.0 →
+  // 0.10.1 update, and nobody could tell WHICH process blocked it. The dialog
+  // now names them (at most five), found with the very rule FIND_PROCESS uses.
+  // The list is display-only: when it cannot be built, the dialog is exactly
+  // what it was before — this must never make the installer worse.
+  describe('blocking processes named in the "cannot be closed" dialog', () => {
+    const list = (): string => macroBody('svListBlockers');
+    const encoded = (): string => {
+      const m = /!define SV_BLOCKERS_PS "([A-Za-z0-9+/=]+)"/.exec(code);
+      expect(m, 'no SV_BLOCKERS_PS define').not.toBeNull();
+      return Buffer.from(m?.[1] ?? '', 'base64').toString('utf16le');
+    };
+
+    it('documents the encoded script verbatim next to it', () => {
+      const doc = /; SV_BLOCKERS_PS source:\n((?:; {2}.*\n)+)/.exec(nsh);
+      expect(doc, 'no "; SV_BLOCKERS_PS source:" comment block').not.toBeNull();
+      const source = (doc?.[1] ?? '')
+        .split('\n')
+        .filter((l) => l !== '')
+        .map((l) => l.slice(3))
+        .join('\n');
+      expect(encoded()).toBe(source);
+    });
+
+    it('takes its inputs only from SV_INSTDIR and SV_BLOCKERS_OUT', () => {
+      const ps = encoded();
+      expect([...new Set(ps.match(/\$env:\w+/g) ?? [])].sort()).toEqual([
+        '$env:SV_BLOCKERS_OUT',
+        '$env:SV_INSTDIR',
+      ]);
+      expect(ps).not.toMatch(/\$args|param\s*\(/i);
+      // Nothing is spliced into the script text: the define goes in as is.
+      expect(list()).toMatch(/-EncodedCommand \$\{SV_BLOCKERS_PS\}`/);
+    });
+
+    it('selects with the FIND_PROCESS rule, at most five processes', () => {
+      const ps = encoded();
+      expect(ps).toContain('Get-CimInstance -ClassName Win32_Process');
+      expect(ps).toContain("$_.Path -and $_.Path.StartsWith($dir, 'CurrentCultureIgnoreCase')");
+      expect(ps).toContain('Select-Object -First 5');
+      // Drift guard: the rule mirrored here is electron-builder's.
+      const builder = readFileSync(
+        path.join(
+          REPO_ROOT,
+          'node_modules',
+          'app-builder-lib',
+          'templates',
+          'nsis',
+          'include',
+          'allowOnlyOneInstallerInstance.nsh',
+        ),
+        'utf8',
+      );
+      expect(builder).toContain(
+        "$$_.Path -and $$_.Path.StartsWith('$INSTDIR', 'CurrentCultureIgnoreCase')",
+      );
+      // Only where FIND_PROCESS itself used that rule (not its tasklist
+      // fallback) — otherwise the list could name other processes.
+      expect(list()).toMatch(/\$\{If\} \$IsPowerShellAvailable == 0/);
+    });
+
+    it('writes one line per process, UTF-16LE without BOM, never through an existing name', () => {
+      const ps = encoded();
+      expect(ps).toContain("$ErrorActionPreference = 'Stop'");
+      expect(ps).toContain("$ProgressPreference = 'SilentlyContinue'");
+      expect(ps).toContain("'{0} (PID {1}, {2}) - {3}' -f $p.Name, $p.ProcessId, $who, $p.Path");
+      // The owner lookup may fail (process gone, access denied) without
+      // failing the list.
+      expect(ps).toMatch(/try \{[^\n]*Invoke-CimMethod -InputObject \$p -MethodName GetOwner/);
+      expect(ps).toContain('New-Object System.Text.UnicodeEncoding($false, $false)');
+      expect(ps).toContain('-join "`r`n"');
+      // The file sits in the elevating user's %TEMP%: a name planted there
+      // beforehand (file, hard link, symlink) fails the script instead of
+      // being written through by an elevated process.
+      expect(ps).toContain('[System.IO.FileMode]::CreateNew');
+      expect(ps).not.toMatch(/Out-File|Set-Content|WriteAllText|Console\]::Out|Write-Output/);
+      expect(ps.trimEnd().endsWith('exit 0')).toBe(true);
+    });
+
+    it('passes its inputs as environment variables and clears them after the call', () => {
+      const body = list();
+      const exec = body.indexOf('-EncodedCommand ${SV_BLOCKERS_PS}');
+      expect(exec, 'no -EncodedCommand ${SV_BLOCKERS_PS}').toBeGreaterThan(-1);
+      for (const name of ['SV_INSTDIR', 'SV_BLOCKERS_OUT']) {
+        const set = body.search(new RegExp(`SetEnvironmentVariable\\(t "${name}", t [^)]+\\)`));
+        const clear = body.indexOf(`SetEnvironmentVariable(t "${name}", p 0)`);
+        expect(set, `${name} is never set`).toBeGreaterThan(-1);
+        expect(set).toBeLessThan(exec);
+        expect(clear, `${name} is never cleared`).toBeGreaterThan(exec);
+      }
+      expect(body).toMatch(
+        /nsExec::Exec `"\$SYSDIR\\WindowsPowerShell\\v1\.0\\powershell\.exe" -NoProfile -NonInteractive -EncodedCommand \$\{SV_BLOCKERS_PS\}`/,
+      );
+    });
+
+    it('judges the script by exit code, then reads at most five lines and deletes the file', () => {
+      const body = list();
+      // Never parse nsExec output: stderr carries `#< CLIXML` records.
+      expect(body).not.toMatch(/ExecToStack/);
+      const pop = /nsExec::Exec[^\n]*\n\s*Pop (\$\w+)/.exec(body);
+      expect(pop, 'exit code not popped right after nsExec::Exec').not.toBeNull();
+      const gate = body.indexOf(`\${If} ${pop?.[1] ?? '?'} == 0`);
+      const open = body.indexOf('FileOpen');
+      expect(gate).toBeGreaterThan(body.indexOf('nsExec::Exec'));
+      expect(open).toBeGreaterThan(gate);
+      // $PLUGINSDIR exists in the uninstaller only after InitPluginsDir.
+      expect(body.indexOf('InitPluginsDir')).toBeGreaterThan(-1);
+      expect(body.indexOf('InitPluginsDir')).toBeLessThan(body.indexOf('$PLUGINSDIR'));
+      expect(body).toMatch(/FileReadUTF16LE/);
+      expect(body).toMatch(/\$\{LoopUntil\} \$\w+ >= 5/);
+      expect(body).toMatch(/DetailPrint/);
+      expect(body.lastIndexOf('Delete')).toBeGreaterThan(body.indexOf('FileClose'));
+      // A failed script leaves nothing from an earlier retry in the list.
+      // (macroBody starts with the parameter list: ` OUT`.)
+      expect(body).toMatch(/^\s*OUT\s*\n\s*StrCpy \$\{OUT\} ""/);
+      // Display-only: the content is never executed, copied or used as a path.
+      expect(body).not.toMatch(/CopyFiles|ExecWait|ExecShell|Rename/);
+    });
+
+    it('clears the line buffer before every read and stops on an empty one', () => {
+      // A read that returns nothing must never repeat a stale value. Found by
+      // running this macro under wine: built with the Linux makensis from
+      // electron-builder's cache (a newer snapshot than its 3.04 stubs),
+      // FileReadUTF16LE neither read nor set the error flag, and the dialog
+      // listed the register's old content five times — on Windows that is
+      // the installer's own process name, from GetProcessInfo.
+      const body = list();
+      const read = /FileReadUTF16LE \$\w+ (\$\w+)/.exec(body);
+      expect(read, 'no FileReadUTF16LE').not.toBeNull();
+      const line = (read?.[1] ?? '').replace('$', '\\$');
+      const at = read?.index ?? -1;
+      const clear = body.lastIndexOf(`StrCpy ${read?.[1] ?? '?'} ""`, at);
+      expect(clear, 'line buffer not cleared before the read').toBeGreaterThan(
+        body.lastIndexOf('${Do}', at),
+      );
+      expect(body.slice(at)).toMatch(
+        new RegExp(
+          `\\$\\{If\\} \\$\\{Errors\\}\\s*\\n\\s*\\$\\{OrIf\\} ${line} == ""\\s*\\n\\s*\\$\\{Break\\}`,
+        ),
+      );
+    });
+
+    it('leaves the retry loop registers alone and restores what it borrows', () => {
+      const body = list();
+      // $R0 is FIND_PROCESS's result, $R1 the retry counter.
+      expect(body).not.toMatch(/\$R\d/);
+      const pushed = [...body.matchAll(/^\s*Push (\$\d)\s*$/gm)].map((m) => m[1]);
+      expect(pushed.length).toBeGreaterThan(0);
+      const pops = [...body.matchAll(/^\s*Pop (\$\d)\s*$/gm)].map((m) => m[1]);
+      expect(pops.slice(-pushed.length)).toEqual([...pushed].reverse());
+    });
+
+    it('adds the list to the appCannotBeClosed dialog only when there is one, Retry/Cancel unchanged', () => {
+      const body = macroBody('customCheckAppRunning');
+      expect(code).toMatch(/^Var SvBlockers$/m);
+      const retry = body.indexOf('${If} $R1 > 3');
+      const collect = body.indexOf('!insertmacro svListBlockers $SvBlockers');
+      const box = body.indexOf(
+        'MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)$SvBlockers" /SD IDCANCEL IDRETRY svWaitApp',
+      );
+      expect(retry).toBeGreaterThan(-1);
+      expect(collect).toBeGreaterThan(retry);
+      expect(box).toBeGreaterThan(collect);
+      expect(body).toMatch(
+        /\$\{If\} \$SvBlockers != ""\s*\n\s*StrCpy \$SvBlockers "\$\\r\$\\n\$\\r\$\\nNoch aktiv \/ Still running:\$SvBlockers"/,
+      );
+      expect(body.match(/\$\(appCannotBeClosed\)/g)?.length).toBe(1);
+      expect(body.indexOf('!insertmacro svRestoreAndQuit', box)).toBeGreaterThan(box);
+    });
   });
 });
 

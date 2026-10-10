@@ -69,6 +69,8 @@
 !define SYNCVAULT_DAEMON_STASH "$INSTDIR.daemon-update"
 ; "1" when this run stopped a running service and has to start it again.
 Var SvServiceWasRunning
+; The processes named in the "cannot be closed" dialog (svListBlockers).
+Var SvBlockers
 
 ; Defining customCheckAppRunning makes allowOnlyOneInstallerInstance.nsh skip
 ; the declarations its own check needs (getProcessInfo, $pid). The process
@@ -125,6 +127,110 @@ Var pid
   Quit
 !macroend
 
+; Names what still runs from $INSTDIR, for the "cannot be closed" dialog: a
+; user hit that dialog on a 0.10.0 -> 0.10.1 update and nobody could tell
+; WHICH process blocked it. Same rule as FIND_PROCESS (path starts with
+; $INSTDIR, case-insensitive) and only when FIND_PROCESS itself used it, not
+; its tasklist fallback; at most five. A macro of its own so the retry loop
+; only ever sees the finished text: $R0 (FIND_PROCESS's result) and $R1 (the
+; retry counter) are never touched, $0-$4 are borrowed and restored — so
+; ${OUT} must not be one of them.
+; Sets ${OUT} to "" or to one "$\r$\n<line>" per process. Anything that fails
+; leaves "" and the dialog exactly as before: this must never make the
+; installer worse.
+; - Inputs travel as environment variables, never spliced into the script,
+;   and the script is judged by its exit code only (nsExec output carries
+;   stderr, where Windows PowerShell writes `#< CLIXML` records).
+; - The file lives in $PLUGINSDIR, i.e. the elevating user's %TEMP%. Its
+;   content is display-only text: shown and logged, never executed and never
+;   used as a path. The script opens it with CreateNew, so a name planted
+;   there beforehand (file, hard link, symlink) fails the script instead of
+;   being written through by an elevated process.
+;
+; SV_BLOCKERS_PS source:
+;  $ErrorActionPreference = 'Stop'
+;  $ProgressPreference = 'SilentlyContinue'
+;  $dir = $env:SV_INSTDIR
+;  $out = $env:SV_BLOCKERS_OUT
+;  if ([string]::IsNullOrEmpty($dir) -or [string]::IsNullOrEmpty($out)) { exit 3 }
+;  $lines = @()
+;  foreach ($p in @(Get-CimInstance -ClassName Win32_Process | Where-Object { $_.Path -and $_.Path.StartsWith($dir, 'CurrentCultureIgnoreCase') } | Select-Object -First 5)) {
+;    $who = '?'
+;    try { $o = Invoke-CimMethod -InputObject $p -MethodName GetOwner; if ($o.ReturnValue -eq 0 -and $o.User) { $who = '{0}\{1}' -f $o.Domain, $o.User } } catch { }
+;    $lines += '{0} (PID {1}, {2}) - {3}' -f $p.Name, $p.ProcessId, $who, $p.Path
+;  }
+;  $fs = [System.IO.File]::Open($out, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+;  $w = New-Object System.IO.StreamWriter($fs, (New-Object System.Text.UnicodeEncoding($false, $false)))
+;  try { $w.Write($lines -join "`r`n") } finally { $w.Dispose() }
+;  exit 0
+!define SV_BLOCKERS_PS "JABFAHIAcgBvAHIAQQBjAHQAaQBvAG4AUAByAGUAZgBlAHIAZQBuAGMAZQAgAD0AIAAnAFMAdABvAHAAJwAKACQAUAByAG8AZwByAGUAcwBzAFAAcgBlAGYAZQByAGUAbgBjAGUAIAA9ACAAJwBTAGkAbABlAG4AdABsAHkAQwBvAG4AdABpAG4AdQBlACcACgAkAGQAaQByACAAPQAgACQAZQBuAHYAOgBTAFYAXwBJAE4AUwBUAEQASQBSAAoAJABvAHUAdAAgAD0AIAAkAGUAbgB2ADoAUwBWAF8AQgBMAE8AQwBLAEUAUgBTAF8ATwBVAFQACgBpAGYAIAAoAFsAcwB0AHIAaQBuAGcAXQA6ADoASQBzAE4AdQBsAGwATwByAEUAbQBwAHQAeQAoACQAZABpAHIAKQAgAC0AbwByACAAWwBzAHQAcgBpAG4AZwBdADoAOgBJAHMATgB1AGwAbABPAHIARQBtAHAAdAB5ACgAJABvAHUAdAApACkAIAB7ACAAZQB4AGkAdAAgADMAIAB9AAoAJABsAGkAbgBlAHMAIAA9ACAAQAAoACkACgBmAG8AcgBlAGEAYwBoACAAKAAkAHAAIABpAG4AIABAACgARwBlAHQALQBDAGkAbQBJAG4AcwB0AGEAbgBjAGUAIAAtAEMAbABhAHMAcwBOAGEAbQBlACAAVwBpAG4AMwAyAF8AUAByAG8AYwBlAHMAcwAgAHwAIABXAGgAZQByAGUALQBPAGIAagBlAGMAdAAgAHsAIAAkAF8ALgBQAGEAdABoACAALQBhAG4AZAAgACQAXwAuAFAAYQB0AGgALgBTAHQAYQByAHQAcwBXAGkAdABoACgAJABkAGkAcgAsACAAJwBDAHUAcgByAGUAbgB0AEMAdQBsAHQAdQByAGUASQBnAG4AbwByAGUAQwBhAHMAZQAnACkAIAB9ACAAfAAgAFMAZQBsAGUAYwB0AC0ATwBiAGoAZQBjAHQAIAAtAEYAaQByAHMAdAAgADUAKQApACAAewAKACAAIAAkAHcAaABvACAAPQAgACcAPwAnAAoAIAAgAHQAcgB5ACAAewAgACQAbwAgAD0AIABJAG4AdgBvAGsAZQAtAEMAaQBtAE0AZQB0AGgAbwBkACAALQBJAG4AcAB1AHQATwBiAGoAZQBjAHQAIAAkAHAAIAAtAE0AZQB0AGgAbwBkAE4AYQBtAGUAIABHAGUAdABPAHcAbgBlAHIAOwAgAGkAZgAgACgAJABvAC4AUgBlAHQAdQByAG4AVgBhAGwAdQBlACAALQBlAHEAIAAwACAALQBhAG4AZAAgACQAbwAuAFUAcwBlAHIAKQAgAHsAIAAkAHcAaABvACAAPQAgACcAewAwAH0AXAB7ADEAfQAnACAALQBmACAAJABvAC4ARABvAG0AYQBpAG4ALAAgACQAbwAuAFUAcwBlAHIAIAB9ACAAfQAgAGMAYQB0AGMAaAAgAHsAIAB9AAoAIAAgACQAbABpAG4AZQBzACAAKwA9ACAAJwB7ADAAfQAgACgAUABJAEQAIAB7ADEAfQAsACAAewAyAH0AKQAgAC0AIAB7ADMAfQAnACAALQBmACAAJABwAC4ATgBhAG0AZQAsACAAJABwAC4AUAByAG8AYwBlAHMAcwBJAGQALAAgACQAdwBoAG8ALAAgACQAcAAuAFAAYQB0AGgACgB9AAoAJABmAHMAIAA9ACAAWwBTAHkAcwB0AGUAbQAuAEkATwAuAEYAaQBsAGUAXQA6ADoATwBwAGUAbgAoACQAbwB1AHQALAAgAFsAUwB5AHMAdABlAG0ALgBJAE8ALgBGAGkAbABlAE0AbwBkAGUAXQA6ADoAQwByAGUAYQB0AGUATgBlAHcALAAgAFsAUwB5AHMAdABlAG0ALgBJAE8ALgBGAGkAbABlAEEAYwBjAGUAcwBzAF0AOgA6AFcAcgBpAHQAZQAsACAAWwBTAHkAcwB0AGUAbQAuAEkATwAuAEYAaQBsAGUAUwBoAGEAcgBlAF0AOgA6AE4AbwBuAGUAKQAKACQAdwAgAD0AIABOAGUAdwAtAE8AYgBqAGUAYwB0ACAAUwB5AHMAdABlAG0ALgBJAE8ALgBTAHQAcgBlAGEAbQBXAHIAaQB0AGUAcgAoACQAZgBzACwAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABTAHkAcwB0AGUAbQAuAFQAZQB4AHQALgBVAG4AaQBjAG8AZABlAEUAbgBjAG8AZABpAG4AZwAoACQAZgBhAGwAcwBlACwAIAAkAGYAYQBsAHMAZQApACkAKQAKAHQAcgB5ACAAewAgACQAdwAuAFcAcgBpAHQAZQAoACQAbABpAG4AZQBzACAALQBqAG8AaQBuACAAIgBgAHIAYABuACIAKQAgAH0AIABmAGkAbgBhAGwAbAB5ACAAewAgACQAdwAuAEQAaQBzAHAAbwBzAGUAKAApACAAfQAKAGUAeABpAHQAIAAwAA=="
+
+!macro svListBlockers OUT
+  StrCpy ${OUT} ""
+  ${If} $IsPowerShellAvailable == 0
+    Push $0
+    Push $1
+    Push $2
+    Push $3
+    Push $4
+    ; In the uninstaller $PLUGINSDIR exists only after this.
+    InitPluginsDir
+    StrCpy $1 "$PLUGINSDIR\sv-blockers.txt"
+    ; Handed to System::Call in registers, not as quoted text, so no
+    ; character in a path can reach its parameter parser.
+    StrCpy $2 "$INSTDIR"
+    Delete $1
+    System::Call 'kernel32::SetEnvironmentVariable(t "SV_INSTDIR", t r2)i'
+    System::Call 'kernel32::SetEnvironmentVariable(t "SV_BLOCKERS_OUT", t r1)i'
+    nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -EncodedCommand ${SV_BLOCKERS_PS}`
+    Pop $0
+    System::Call 'kernel32::SetEnvironmentVariable(t "SV_INSTDIR", p 0)i'
+    System::Call 'kernel32::SetEnvironmentVariable(t "SV_BLOCKERS_OUT", p 0)i'
+    ${If} $0 == 0
+      ClearErrors
+      FileOpen $0 $1 r
+      ${IfNot} ${Errors}
+        StrCpy $2 0
+        ${Do}
+          ; Cleared first: a read that returns nothing must never repeat a
+          ; stale value. Built with the Linux makensis from electron-builder's
+          ; cache (newer than its 3.04 stubs) FileReadUTF16LE neither reads
+          ; nor sets the error flag; the Windows makensis.exe is fine.
+          StrCpy $3 ""
+          ClearErrors
+          FileReadUTF16LE $0 $3
+          ${If} ${Errors}
+          ${OrIf} $3 == ""
+            ${Break}
+          ${EndIf}
+          ; FileRead keeps the line break.
+          ${Do}
+            StrCpy $4 $3 1 -1
+            ${If} $4 == "$\r"
+            ${OrIf} $4 == "$\n"
+              StrCpy $3 $3 -1
+            ${Else}
+              ${Break}
+            ${EndIf}
+          ${Loop}
+          ${If} $3 != ""
+            DetailPrint "Still running: $3"
+            StrCpy ${OUT} "${OUT}$\r$\n$3"
+          ${EndIf}
+          IntOp $2 $2 + 1
+        ${LoopUntil} $2 >= 5
+        FileClose $0
+      ${EndIf}
+    ${EndIf}
+    Delete $1
+    Pop $4
+    Pop $3
+    Pop $2
+    Pop $1
+    Pop $0
+  ${EndIf}
+!macroend
+
 !macro customCheckAppRunning
   StrCpy $SvServiceWasRunning "0"
   ; Exit code 0 = registered (any state), 1060 = no such service.
@@ -175,7 +281,12 @@ Var pid
         !insertmacro KILL_PROCESS "${APP_EXECUTABLE_FILENAME}" 1
         Sleep 2000
         ${If} $R1 > 3
-          MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY svWaitApp
+          ; Name what blocks, or the user cannot tell what to close.
+          !insertmacro svListBlockers $SvBlockers
+          ${If} $SvBlockers != ""
+            StrCpy $SvBlockers "$\r$\n$\r$\nNoch aktiv / Still running:$SvBlockers"
+          ${EndIf}
+          MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)$SvBlockers" /SD IDCANCEL IDRETRY svWaitApp
           !insertmacro svRestoreAndQuit
         ${EndIf}
         Goto svWaitApp
