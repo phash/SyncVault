@@ -463,7 +463,9 @@ the user first. The re-enable commands are documented in
   the `PUT` rejects such a root with 400 for the same reason. Regression
   guards: `path-policy-routes.spec.ts`, `AllowedRootsSettings.spec.tsx`,
   `FolderAccessNotice.spec.tsx` and `18-allowed-roots.spec.ts` (grants from
-  the UI, then asserts the file really lands in the destination).
+  the UI, then asserts the file really lands in the destination). A folder
+  picked in the folder dialog is granted on the spot (`autoGrant` — the pick
+  is the consent); a typed path never is, and keeps the grant button.
 
 ### Windows Service mode — hard rules (review 2026-10-03)
 
@@ -571,6 +573,17 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   - `SyncEngineService.executeSync()` and `executeSyncResume()` at runtime
   - Workflow executor `source`/`copy`/`move`/`delete`/`pack`/`destination` steps
   - `WorkflowStepSchema` path fields (via `workflow-schemas.ts`)
+
+  **The policy must accept its own output.** Every destination is validated
+  twice (`mkdirAndReverify`), so a canonical form the structural checks
+  refuse fails every run. `realpathSync.native` answers a mapped network
+  drive (`net use M: \\nas\backup`) in UNC form; `keepDriveForm` gives such
+  a result back as `M:\…`. Before that, every backup to a network drive
+  failed with "UNC/device paths are not allowed" (verified in the VM). A UNC
+  input stays refused, and so does a local link whose target is a share.
+  Regression guard: `file-path-policy-platform.spec.ts` "mapped network
+  drives".
+
 - **The SFTP, S3 and OneDrive adapters, VSS and CryptoProvider were removed
   (2026-10-03)** — no sync path used them. `KnownHostsRepository` and its
   routes remain (fingerprints are OpenSSH `SHA256:<base64-nopad>`). Re-adding a
