@@ -113,6 +113,77 @@ test.describe('Folder access — granting a folder from the UI', () => {
     }
   });
 
+  // Picking a folder in the dialog IS the consent. A user who picked both
+  // folders, saved and went home had no backup that night: the grant was a
+  // second click nobody told them they still owed.
+  test('a folder picked in the dialog needs no grant click, and the job then really copies', async () => {
+    const JOB_NAME = 'Gewählt im Dialog';
+    const REL = 'praxis/gewaehlt.txt';
+    const CONTENT = 'picked in the folder dialog\n';
+    writeFileRel(dirs.sourceDir, REL, CONTENT);
+
+    // No SYNCVAULT_SKIP_DIALOGS: the real IPC handler runs, only the native
+    // dialog is replaced — it answers source first, then destination.
+    const { app, page } = await launchRealApp(dirs.userDataDir);
+
+    try {
+      await app.evaluate(
+        ({ dialog }, picks) => {
+          const queue = [...picks];
+          Object.assign(dialog, {
+            showOpenDialog: async () => ({ canceled: false, filePaths: [queue.shift() ?? ''] }),
+          });
+        },
+        [dirs.sourceDir, dirs.destDir],
+      );
+
+      await page.getByTestId('nav-jobs').click();
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+      await page.getByTestId('jobs-new-btn').click();
+      await page.waitForSelector('[data-testid="simple-template-picker"]', { timeout: 10_000 });
+      await page.getByTestId('simple-template-custom').click();
+      await page.waitForSelector('[data-testid="simple-name"]', { timeout: 10_000 });
+      await page.getByTestId('simple-name').fill(JOB_NAME);
+
+      await page.getByTestId('simple-browse-source-0').click();
+      await expect(page.getByTestId('simple-source-0')).toHaveValue(dirs.sourceDir);
+      await expect
+        .poll(() => allowedRootsViaApi(page), { timeout: 10_000 })
+        .toContain(dirs.sourceDir);
+
+      await page.getByTestId('simple-browse-destination').click();
+      await expect(page.getByTestId('simple-destination')).toHaveValue(dirs.destDir);
+      await expect
+        .poll(() => allowedRootsViaApi(page), { timeout: 10_000 })
+        .toContain(dirs.destDir);
+
+      // Nothing left to click, nothing left to warn about.
+      await expect(page.getByTestId('folder-access-notice')).toHaveCount(0, { timeout: 10_000 });
+      await expect(page.getByTestId('folder-access-grant')).toHaveCount(0);
+
+      await page.getByTestId('simple-when-manual').check();
+      await page.getByTestId('simple-save').click();
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+
+      const jobId = await page.evaluate(async (name) => {
+        const token = await window.syncvault.service.getAuthToken();
+        const res = await fetch('http://127.0.0.1:7432/api/jobs', {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        const json = (await res.json()) as { data: Array<{ id: string; name: string }> };
+        return json.data.find((j) => j.name === name)?.id ?? '';
+      }, JOB_NAME);
+      expect(jobId, 'created job id resolved from /api/jobs').toBeTruthy();
+
+      await clickStartInUi(page, jobId);
+      const finalPaths = await waitForDest(dirs.destDir, (paths) => paths.includes(REL));
+      expect(finalPaths).toContain(REL);
+      expect(readRel(dirs.destDir, REL)).toBe(CONTENT);
+    } finally {
+      await app.close();
+    }
+  });
+
   test('says nothing about a folder that is already allowed', async () => {
     const { app, page } = await launchRealApp(dirs.userDataDir, {
       SYNCVAULT_SKIP_DIALOGS: '1',

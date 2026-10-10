@@ -127,6 +127,13 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
 
   const [step, setStep] = useState<'template' | 'form'>(isEditing ? 'form' : 'template');
   const [form, setForm] = useState<SimpleJobForm>(() => applyTemplate('custom'));
+  // Folders the user picked in the folder dialog. Their FolderAccessNotice
+  // grants them on the spot (the pick is the consent); a typed path is never
+  // in here, so it keeps the explicit grant button.
+  const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
+  const rememberPick = useCallback((dir: string) => {
+    setPicked((prev) => (prev.has(dir) ? prev : new Set(prev).add(dir)));
+  }, []);
   const [errors, setErrors] = useState<Partial<Record<keyof SimpleJobForm, string>>>({});
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -370,15 +377,19 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   const browseSource = useCallback(
     async (idx: number) => {
       const dir = await pickFolder();
-      if (dir) setSource(idx, dir);
+      if (!dir) return;
+      rememberPick(dir);
+      setSource(idx, dir);
     },
-    [setSource],
+    [rememberPick, setSource],
   );
 
   const browseDestination = useCallback(async () => {
     const dir = await pickFolder();
-    if (dir) patch('destination', dir);
-  }, [patch]);
+    if (!dir) return;
+    rememberPick(dir);
+    patch('destination', dir);
+  }, [patch, rememberPick]);
 
   const csvToList = (s: string): string[] =>
     s
@@ -558,6 +569,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                   type="button"
                   className="sv-btn sv-btn--ghost"
                   onClick={() => void browseSource(idx)}
+                  data-testid={`simple-browse-source-${idx}`}
                 >
                   {t('simpleJob.browse')}
                 </button>
@@ -571,7 +583,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                     ×
                   </button>
                 )}
-                <FolderAccessNotice path={src} />
+                <FolderAccessNotice path={src} autoGrant={picked.has(src)} />
               </li>
             ))}
           </ul>
@@ -645,11 +657,12 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
               type="button"
               className="sv-btn sv-btn--ghost"
               onClick={() => void browseDestination()}
+              data-testid="simple-browse-destination"
             >
               {t('simpleJob.browse')}
             </button>
           </div>
-          <FolderAccessNotice path={form.destination} />
+          <FolderAccessNotice path={form.destination} autoGrant={picked.has(form.destination)} />
           {errors.destination && (
             <p className="sv-error-text" role="alert">
               {t(errors.destination)}

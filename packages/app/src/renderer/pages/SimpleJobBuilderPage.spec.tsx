@@ -331,6 +331,72 @@ describe('SimpleJobBuilderPage', () => {
       });
     });
 
+    // Picking the folder in the dialog IS the consent: a second "grant" click
+    // was the step the user did not know they still owed, and the backup then
+    // failed at night with PATH_NOT_ALLOWED.
+    it('grants a destination picked in the folder dialog without a further click', async () => {
+      const fetchMock = fetchRouter(ALLOWLIST_ROUTES);
+      vi.stubGlobal('fetch', fetchMock);
+      vi.stubGlobal('syncvault', {
+        dialog: { openDirectory: vi.fn().mockResolvedValue('E:\\T2medBackup') },
+      });
+      const user = userEvent.setup();
+      renderBuilder();
+      await gotoForm(user, 'custom');
+
+      fireEvent.click(screen.getByTestId('simple-browse-destination'));
+
+      await waitFor(() => {
+        const put = fetchMock.mock.calls.find(
+          (call) => (call[1] as RequestInit | undefined)?.method === 'PUT',
+        );
+        expect(put).toBeDefined();
+        expect(JSON.parse((put![1] as RequestInit).body as string)).toEqual({
+          roots: ['C:\\Docs', 'E:\\T2medBackup'],
+        });
+      });
+    });
+
+    it('grants a source picked in the folder dialog without a further click', async () => {
+      const fetchMock = fetchRouter(ALLOWLIST_ROUTES);
+      vi.stubGlobal('fetch', fetchMock);
+      vi.stubGlobal('syncvault', {
+        dialog: { openDirectory: vi.fn().mockResolvedValue('D:\\Praxisdaten') },
+      });
+      const user = userEvent.setup();
+      renderBuilder();
+      await gotoForm(user, 'custom');
+
+      fireEvent.click(screen.getByTestId('simple-browse-source-0'));
+
+      await waitFor(() => {
+        const put = fetchMock.mock.calls.find(
+          (call) => (call[1] as RequestInit | undefined)?.method === 'PUT',
+        );
+        expect(put).toBeDefined();
+        expect(JSON.parse((put![1] as RequestInit).body as string)).toEqual({
+          roots: ['C:\\Docs', 'D:\\Praxisdaten'],
+        });
+      });
+    });
+
+    it('never grants a typed folder on its own', async () => {
+      const fetchMock = fetchRouter(ALLOWLIST_ROUTES);
+      vi.stubGlobal('fetch', fetchMock);
+      const user = userEvent.setup();
+      renderBuilder();
+      await gotoForm(user, 'custom');
+
+      fireEvent.change(screen.getByTestId('simple-destination'), {
+        target: { value: 'E:\\T2medBackup' },
+      });
+
+      expect(await screen.findByTestId('folder-access-grant')).toBeInTheDocument();
+      expect(
+        fetchMock.mock.calls.some((call) => (call[1] as RequestInit | undefined)?.method === 'PUT'),
+      ).toBe(false);
+    });
+
     it('says nothing while no folder has been chosen', async () => {
       vi.stubGlobal('fetch', fetchRouter(ALLOWLIST_ROUTES));
       const user = userEvent.setup();
