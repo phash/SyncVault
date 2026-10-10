@@ -382,9 +382,25 @@ describe('createPathPolicy — mapped network drives', () => {
     ).toBe('M:\\vaultBackup\\a.7z');
   });
 
-  it('answers containment in the drive form', () => {
+  it('answers containment on the mapped drive', () => {
     expect(policy.isPathWithinRoot('M:\\vaultBackup\\old.7z', 'M:\\vaultBackup')).toBe(true);
     expect(policy.isPathWithinRoot('M:\\other', 'M:\\vaultBackup')).toBe(false);
+  });
+
+  // Containment is a question about WHERE the files are, and two drive
+  // letters can name one share. Compared in the drive form, a mirror from
+  // N:\docs into M:\data (both on \\srv\share) passed the overlap guard
+  // (ENG-1) and deleted its own source as destination orphans.
+  it('sees two drive letters on one share as nested (overlap guard)', () => {
+    const shared = createPathPolicy(
+      winHost({
+        existing: ['\\\\srv\\share\\data\\docs\\a.txt', '\\\\srv\\share\\other'],
+        links: { 'M:': '\\\\srv\\share', 'N:': '\\\\srv\\share\\data' },
+      }),
+    );
+    expect(shared.isPathWithinRoot('N:\\docs', 'M:\\data')).toBe(true);
+    expect(shared.isPathWithinRoot('M:\\data\\docs', 'N:\\')).toBe(true);
+    expect(shared.isPathWithinRoot('N:\\docs', 'M:\\other')).toBe(false);
   });
 
   it('still enforces the allowlist on the mapped drive', () => {

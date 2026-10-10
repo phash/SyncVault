@@ -581,8 +581,15 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   a result back as `M:\…`. Before that, every backup to a network drive
   failed with "UNC/device paths are not allowed" (verified in the VM). A UNC
   input stays refused, and so does a local link whose target is a share.
-  Regression guard: `file-path-policy-platform.spec.ts` "mapped network
-  drives".
+  Two forms, two jobs: the drive form is what the policy RETURNS (and what
+  every fs op and every comparison against a returned path uses — the
+  empty-folder cleanup takes its root from `resolveSafePath`, never from
+  `fs.realpath`); containment (`isPathWithinRoot`, the overlap guards)
+  compares the dereferenced UNC form, because two drive letters can name one
+  share, and in the drive form a mirror from `N:\docs` into `M:\data` on the
+  same share deleted its own source. Regression guards:
+  `file-path-policy-platform.spec.ts` "mapped network drives",
+  `sync-executor-root-form.spec.ts`.
 
 - **The SFTP, S3 and OneDrive adapters, VSS and CryptoProvider were removed
   (2026-10-03)** — no sync path used them. `KnownHostsRepository` and its

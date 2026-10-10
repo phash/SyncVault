@@ -23,7 +23,6 @@ import type {
   RunSummaryEvent,
 } from './workflow-types.js';
 import { copyFiles, CopyFailedError, CopyDestInsideSourceError } from './operations/copy.js';
-import { findNestedBackupPaths } from './operations/backup-paths-pure.js';
 import type { CopyOptions } from './operations/copy.js';
 import { moveFiles } from './operations/move.js';
 import { deleteFilesConditionally, DeleteFailedError } from './operations/delete-condition.js';
@@ -34,7 +33,11 @@ import { createBackup, sweepOrphanTempArtifacts, BackupEmptyError } from './oper
 import type { BackupArtifactResult } from './operations/backup.js';
 import { assertValidNameTemplate, nameTemplatePrefix } from './operations/backup-name.js';
 import { planRetention } from './operations/retention.js';
-import { resolveSafePath, resolveSafeWritePath } from '../models/file-path-policy.js';
+import {
+  isPathWithinRoot,
+  resolveSafePath,
+  resolveSafeWritePath,
+} from '../models/file-path-policy.js';
 import { assertPathUnchanged, mkdirAndReverify } from './operations/safe-fs.js';
 import { SyncVaultError, WorkflowAbortedError } from '../models/errors.js';
 import type { BackupArtifactRepository } from '../db/repositories/backup-artifact-repository.js';
@@ -859,9 +862,12 @@ export class WorkflowExecutor extends EventEmitter {
         // Not ours to judge — the source step reports the policy violation.
       }
     }
-    const conflict = findNestedBackupPaths(sources, dest)[0];
+    // `isPathWithinRoot`, not the lexical `findNestedBackupPaths` on the
+    // canonical paths: the policy keeps a mapped drive's letter, and two
+    // letters on one share only meet in the dereferenced form.
+    const conflict = sources.find((source) => isPathWithinRoot(dest, source));
     if (conflict !== undefined) {
-      throw new CopyDestInsideSourceError(step.type, dest, conflict.sourceRoot);
+      throw new CopyDestInsideSourceError(step.type, dest, conflict);
     }
   }
 

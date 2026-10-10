@@ -514,9 +514,13 @@ export function createPathPolicy(host: PathPolicyHost): PathPolicy {
       return target;
     },
 
+    // WHERE the files are, not how the path is spelt: the dereferenced form,
+    // UNC for a mapped drive. Two drive letters can name one share, and
+    // compared in the drive form a mirror from N:\docs into M:\data (both on
+    // \\nas\share) passed the overlap guard and deleted its own source.
     isPathWithinRoot(child, root): boolean {
-      const childKey = fold(canonicalOf(p.resolve(child)));
-      const rootKey = fold(canonicalOf(p.resolve(root)));
+      const childKey = fold(dereferenceSymlinks(host, p.resolve(child)));
+      const rootKey = fold(dereferenceSymlinks(host, p.resolve(root)));
       return isWithinOrEqual(p, childKey, rootKey);
     },
   };
