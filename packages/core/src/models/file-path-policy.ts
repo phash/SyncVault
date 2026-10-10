@@ -364,6 +364,44 @@ export function createPathPolicy(host: PathPolicyHost): PathPolicy {
   const p = pathFor(host);
   const fold = foldFor(host);
 
+  /**
+   * Mapped network drives (`net use M: \\nas\backup`). `realpathSync.native`
+   * answers a path on such a drive in its UNC form, so the canonical result
+   * of `M:\vaultBackup` used to be `\\nas\backup\vaultBackup` — and the next
+   * validation of that result, which every destination gets
+   * (`mkdirAndReverify`), refused it as a UNC input. Every backup to a
+   * network drive failed, however it was granted.
+   *
+   * A UNC result that lies below the share the drive letter itself maps to is
+   * given back in the drive-letter form, so the policy accepts its own
+   * output. Anything else is returned unchanged: a UNC result that is NOT
+   * below the drive's own mapping came through a link, and `canonicalise`
+   * refuses it.
+   */
+  function keepDriveForm(lexical: string, real: string): string {
+    if (host.platform !== 'win32' || !real.startsWith('\\\\')) return real;
+    if (!/^[A-Za-z]:\\/.test(lexical)) return real;
+    const drive = `${lexical.charAt(0).toUpperCase()}:\\`;
+    let share: string;
+    try {
+      share = host.realpath(drive);
+    } catch {
+      return real;
+    }
+    const shareRoot = share.replace(/\\+$/, '');
+    if (!shareRoot.startsWith('\\\\')) return real;
+    const key = fold(real);
+    const shareKey = fold(shareRoot);
+    if (key === shareKey) return drive;
+    if (key.startsWith(shareKey + '\\')) return drive + real.slice(shareRoot.length + 1);
+    return real;
+  }
+
+  /** Symlink dereference (SEC-M4) in the form every comparison here uses. */
+  function canonicalOf(lexical: string): string {
+    return keepDriveForm(lexical, dereferenceSymlinks(host, lexical));
+  }
+
   /** Steps 1–3: structural checks, then lexical resolve + symlink deref. */
   function canonicalise(input: string): string {
     // ── 1. Structural: empty & null bytes ───────────────────────────────────
@@ -389,7 +427,17 @@ export function createPathPolicy(host: PathPolicyHost): PathPolicy {
     // pointing at `C:\Windows` passed the lexical resolve AND the allowlist
     // check, then the scanner read the contents of the target. Realpath on
     // the longest existing ancestor also expands 8.3 short names.
-    return dereferenceSymlinks(host, lexical);
+    const resolved = canonicalOf(lexical);
+    // A local path whose link leads onto a network share: the UNC rule of
+    // step 2 applies to where a path goes, not only to how it is spelt.
+    // Refused here, up front, rather than by the next validation of the
+    // result in the middle of a run.
+    if (host.platform === 'win32' && resolved.startsWith('\\\\')) {
+      throw new PathTraversalError(
+        `Path resolves to a network share (UNC), which is not allowed: ${input} -> ${resolved}`,
+      );
+    }
+    return resolved;
   }
 
   /** Steps 4–5: denylist and allowlist on an already canonical path. */
@@ -428,9 +476,7 @@ export function createPathPolicy(host: PathPolicyHost): PathPolicy {
     if (allowedRoots !== undefined) {
       const allowed =
         allowedRoots.length > 0 &&
-        allowedRoots.some((root) =>
-          isWithinOrEqual(p, key, fold(dereferenceSymlinks(host, p.resolve(root)))),
-        );
+        allowedRoots.some((root) => isWithinOrEqual(p, key, fold(canonicalOf(p.resolve(root)))));
       if (!allowed) {
         throw new PathNotAllowedError(`Path is not within any allowed root: ${resolved}`);
       }
@@ -454,13 +500,13 @@ export function createPathPolicy(host: PathPolicyHost): PathPolicy {
       // follows a symlink planted at the leaf and validates its target — the
       // write then lands wherever the link points. Here the leaf is taken
       // literally and refused outright if it is a link.
-      const target = p.join(dereferenceSymlinks(host, p.dirname(lexical)), leaf);
+      const target = p.join(canonicalOf(p.dirname(lexical)), leaf);
       assertAllowed(target, options);
       if (host.isSymbolicLink(target)) {
         throw new PathNotAllowedError(`Refusing to write through a symbolic link: ${target}`);
       }
       if (options.root !== undefined) {
-        const rootKey = fold(dereferenceSymlinks(host, p.resolve(options.root)));
+        const rootKey = fold(canonicalOf(p.resolve(options.root)));
         if (!isWithinOrEqual(p, fold(target), rootKey)) {
           throw new PathNotAllowedError(`Path escapes the destination root: ${target}`);
         }
@@ -469,8 +515,8 @@ export function createPathPolicy(host: PathPolicyHost): PathPolicy {
     },
 
     isPathWithinRoot(child, root): boolean {
-      const childKey = fold(dereferenceSymlinks(host, p.resolve(child)));
-      const rootKey = fold(dereferenceSymlinks(host, p.resolve(root)));
+      const childKey = fold(canonicalOf(p.resolve(child)));
+      const rootKey = fold(canonicalOf(p.resolve(root)));
       return isWithinOrEqual(p, childKey, rootKey);
     },
   };
