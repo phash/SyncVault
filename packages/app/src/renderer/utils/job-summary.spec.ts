@@ -95,6 +95,18 @@ function backupWorkflow(
   };
 }
 
+/** The pre-v0.9 "Zip-Backup" shape: source → pack (fixed name) → destination. */
+function legacyPackWorkflow(): Workflow {
+  return pipelineWorkflow(
+    [
+      step('s', 'source', { path: 'E:\\a' }),
+      step('p', 'pack', { format: 'zip', outputName: 'backup' }),
+      step('d', 'destination', { path: 'D:\\bak' }),
+    ],
+    [{ type: TriggerType.Schedule, cron: '0 3 * * *' }],
+  );
+}
+
 function pipelineWorkflow(steps: WorkflowStep[], triggers: Trigger[]): Workflow {
   return {
     id: 'w2',
@@ -129,6 +141,17 @@ describe('describeJob (de)', () => {
       [JobType.SyncTwo, 'Abgleichen zwischen E:\\backup und D:\\backup'],
     ])('job type %s gets its own full sentence', (type, expected) => {
       expect(describeJob(job({ type }), undefined, t)?.what).toBe(expected);
+    });
+
+    // A one-way job that never deletes is no mirror: the destination keeps
+    // what the source dropped. Older wizards and the REST API write it.
+    it('a one-way job without orphan deletion reads as copying, not mirroring', () => {
+      const summary = describeJob(
+        job({ options: { conflictStrategy: ConflictStrategy.NewerWins, deleteOrphans: false } }),
+        undefined,
+        t,
+      );
+      expect(summary?.what).toBe('Kopieren von E:\\backup nach D:\\backup');
     });
 
     it('a backup workflow lists every source, comma-joined', () => {
@@ -288,6 +311,18 @@ describe('describeJob (de)', () => {
       expect(summary?.details).toBe('tar.gz, die letzten 3 behalten');
     });
 
+    // The pre-v0.9 "Zip-Backup" shape (and the pipeline editor's pack step)
+    // writes one fixed file name and replaces it on every run. There is no
+    // history to keep, so the card must not promise "alle behalten".
+    it('a legacy pack workflow says the archive is replaced on every run', () => {
+      const summary = describeJob(undefined, legacyPackWorkflow(), t);
+      expect(summary).toEqual({
+        what: 'Sichern von E:\\a nach D:\\bak',
+        when: 'Täglich um 03:00',
+        details: 'ZIP (.zip), wird bei jedem Lauf überschrieben',
+      });
+    });
+
     it('a sync job has no details line', () => {
       expect(describeJob(job(), undefined, t)?.details).toBeUndefined();
     });
@@ -337,6 +372,12 @@ describe('describeJob (en)', () => {
     });
   });
 
+  it('says a legacy pack archive is replaced on every run', () => {
+    expect(describeJob(undefined, legacyPackWorkflow(), t)?.details).toBe(
+      'ZIP (.zip), replaced on every run',
+    );
+  });
+
   it('pluralises the retention count', () => {
     expect(describeJob(undefined, backupWorkflow({ keepCount: 1 }), t)?.details).toBe(
       '7-Zip (.7z), keep only the latest',
@@ -364,6 +405,12 @@ describe('describeJob — every locale resolves every line', () => {
       describeJob(undefined, backupWorkflow({ keepCount: 1 }), t),
       describeJob(undefined, backupWorkflow({ keepCount: 7 }), t),
       describeJob(undefined, backupWorkflow({ packed: false, keepCount: 0 }), t),
+      describeJob(undefined, legacyPackWorkflow(), t),
+      describeJob(
+        job({ options: { conflictStrategy: ConflictStrategy.NewerWins, deleteOrphans: false } }),
+        undefined,
+        t,
+      ),
     ];
     for (const s of samples) {
       for (const line of [s?.what, s?.when, s?.details]) {

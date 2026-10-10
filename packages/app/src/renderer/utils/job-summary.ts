@@ -18,7 +18,7 @@
 
 import type { TFunction } from 'i18next';
 import type { Job, Trigger, Workflow } from '@syncvault/core';
-import { TriggerType } from '@syncvault/core';
+import { JobType, TriggerType } from '@syncvault/core';
 import {
   jobToSimpleForm,
   workflowToSimpleForm,
@@ -108,7 +108,24 @@ function describeWhen(triggers: readonly Trigger[], t: TFunction): string {
   return opensWithContinuation ? line.charAt(0).toUpperCase() + line.slice(1) : line;
 }
 
-function describeDetails(form: SimpleJobForm | null, t: TFunction): string | undefined {
+/**
+ * A `pack` step without a `backup` step: the pre-v0.9 "Zip-Backup" shape, or
+ * a pipeline-editor workflow. It writes one fixed file name and replaces it
+ * on every run. The builder reads it back as a backup that keeps everything
+ * (`keepCount: 0`), but there is no history, and the card must not say so.
+ */
+function replacesEachRun(workflow: Workflow): boolean {
+  return (
+    workflow.steps.some((s) => s.type === 'pack') &&
+    !workflow.steps.some((s) => s.type === 'backup')
+  );
+}
+
+function describeDetails(
+  form: SimpleJobForm | null,
+  replaced: boolean,
+  t: TFunction,
+): string | undefined {
   if (form?.mode !== 'backup') return undefined;
   let format: string;
   if (form.packed) {
@@ -117,8 +134,9 @@ function describeDetails(form: SimpleJobForm | null, t: TFunction): string | und
   } else {
     format = t('simpleJob.formatUnpacked');
   }
-  const keep =
-    form.keepCount > 0
+  const keep = replaced
+    ? t('jobs.summary.replaced')
+    : form.keepCount > 0
       ? t('jobs.summary.keep', { count: form.keepCount })
       : t('jobs.summary.keepAll');
   return `${format}, ${keep}`;
@@ -141,6 +159,20 @@ function readBack(read: () => SimpleJobForm | null, id: string): SimpleJobForm |
 }
 
 /**
+ * The builder reads every one-way sync job back as a mirror. One that never
+ * deletes (older wizards and the REST API write it) leaves the destination's
+ * extra files alone: the card calls that copying, which is what the engine
+ * does.
+ */
+function jobForm(job: Job): SimpleJobForm | null {
+  const form = jobToSimpleForm(job);
+  if (form && job.type === JobType.SyncOne && job.options.deleteOrphans === false) {
+    return { ...form, mode: 'copy' };
+  }
+  return form;
+}
+
+/**
  * Plain-language summary of a job or workflow for its card.
  * Returns `null` only when there is nothing to describe.
  */
@@ -151,18 +183,20 @@ export function describeJob(
 ): JobSummary | null {
   let form: SimpleJobForm | null;
   let triggers: readonly Trigger[];
+  let replaced = false;
   if (workflow) {
     form = readBack(() => workflowToSimpleForm(workflow), workflow.id);
     triggers = workflow.triggers;
+    replaced = replacesEachRun(workflow);
   } else if (job) {
-    form = readBack(() => jobToSimpleForm(job), job.id);
+    form = readBack(() => jobForm(job), job.id);
     triggers = job.triggers;
   } else {
     return null;
   }
 
   const what = describeWhat(form, t);
-  const details = describeDetails(form, t);
+  const details = describeDetails(form, replaced, t);
   return {
     ...(what !== undefined ? { what } : {}),
     when: describeWhen(triggers, t),

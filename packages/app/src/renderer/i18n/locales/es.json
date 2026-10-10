@@ -241,7 +241,8 @@
       "onShutdown": "al apagar",
       "keep_one": "conservar solo la última",
       "keep_other": "conservar las últimas {{count}}",
-      "keepAll": "conservar todas"
+      "keepAll": "conservar todas",
+      "replaced": "se sobrescribe en cada ejecución"
     }
   },
   "jobEditor": {

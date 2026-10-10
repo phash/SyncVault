@@ -241,7 +241,8 @@
       "onShutdown": "at shutdown",
       "keep_one": "keep only the latest",
       "keep_other": "keep the last {{count}}",
-      "keepAll": "keep all"
+      "keepAll": "keep all",
+      "replaced": "replaced on every run"
     }
   },
   "jobEditor": {
