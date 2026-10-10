@@ -230,7 +230,20 @@
     "noJobsHint": "Cree su primer trabajo usando el botón de arriba.",
     "sort": "Ordenar",
     "cardPreview": "Vista previa (¿qué se sincronizaría?)",
-    "convertConfirm": "Este cambio convierte el trabajo en un flujo de trabajo. El trabajo se elimina, junto con sus copias de restauración (Deshacer). Los archivos de origen y destino no cambian. ¿Continuar?"
+    "convertConfirm": "Este cambio convierte el trabajo en un flujo de trabajo. El trabajo se elimina, junto con sus copias de restauración (Deshacer). Los archivos de origen y destino no cambian. ¿Continuar?",
+    "summary": {
+      "copy": "Copiar {{from}} en {{to}}",
+      "mirror": "Reflejar {{from}} en {{to}}",
+      "twoWay": "Sincronizar entre {{from}} y {{to}}",
+      "backup": "Copia de seguridad de {{from}} en {{to}}",
+      "manual": "Solo manual",
+      "onStart": "al iniciar el sistema",
+      "onShutdown": "al apagar",
+      "keep_one": "conservar solo la última",
+      "keep_other": "conservar las últimas {{count}}",
+      "keepAll": "conservar todas",
+      "replaced": "se sobrescribe en cada ejecución"
+    }
   },
   "jobEditor": {
     "step2": {

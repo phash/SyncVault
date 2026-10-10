@@ -4415,6 +4415,26 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   flex-wrap: wrap;
 }
 
+/* Plain-language summary under the header ("Spiegeln von … nach …",
+   "Täglich um 03:00"). Secondary rather than muted text: this is the card's
+   main information at 0.75rem, and --sv-text-muted on the dark card surface
+   is ~3.2:1, below the 4.5:1 AA minimum for small text (secondary: ~5.5:1).
+   One line each, ellipsised; the full text is in the element's `title`. */
+.sv-job-card__summary {
+  margin-top: var(--sv-space-1);
+  min-width: 0;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--sv-text-secondary);
+}
+
+.sv-job-card__summary-line {
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .sv-job-card__actions {
   display: flex;
   gap: var(--sv-space-1);

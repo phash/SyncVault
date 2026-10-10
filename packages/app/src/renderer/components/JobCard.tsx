@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { Run, SyncProgress, Workflow } from '@syncvault/core';
+import type { Job, Run, SyncProgress, Workflow } from '@syncvault/core';
 import { RunStatus } from '@syncvault/core';
 import { LivePipelineGraph } from './LivePipelineGraph.js';
 import { LiveLog } from './LiveLog.js';
@@ -9,6 +9,7 @@ import type { StepStatus, WorkflowRunProgress } from '../hooks/useWorkflowProgre
 // UI-03: shared singleton formatters (formatBytes/formatDate) — previously
 // duplicated locally in this component.
 import { formatBytes, formatDate } from '../utils/format.js';
+import { describeJob } from '../utils/job-summary.js';
 
 export interface DisplayJob {
   id: string;
@@ -16,7 +17,7 @@ export interface DisplayJob {
   description: string;
   type: string;
   enabled: boolean;
-  _job?: unknown;
+  _job?: Job;
   _workflow?: Workflow;
 }
 
@@ -58,6 +59,9 @@ const STATUS_ICONS: Record<string, string> = {
   paused: '\u23F8',
   idle: '\u25CB',
 };
+
+/** Summary lines in display order (see `describeJob`). */
+const SUMMARY_LINES = ['what', 'when', 'details'] as const;
 
 function getStatusClass(lastRun: Run | undefined, isRunning: boolean): string {
   if (isRunning) return 'running';
@@ -120,6 +124,25 @@ function JobCardImpl({
     liveProgress !== undefined || (runProgress?.isRunning ?? lastRun?.status === RunStatus.Running);
   const isPaused = lastRun?.status === RunStatus.Paused;
   const [expanded, setExpanded] = useState(false);
+
+  // Plain-language "what / when / details" lines. Memoized on the underlying
+  // job/workflow objects (stable across WS progress events) and on `t`, whose
+  // identity react-i18next changes when the language changes — so the lines
+  // re-translate on a language switch and are not rebuilt on every render.
+  const jobData = job._job;
+  const workflowData = job._workflow;
+  const { summaryLines, showTypeLabel } = useMemo(() => {
+    const summary = describeJob(jobData, workflowData, t);
+    return {
+      summaryLines: summary
+        ? SUMMARY_LINES.flatMap((kind) => {
+            const text = summary[kind];
+            return text === undefined ? [] : [{ kind, text }];
+          })
+        : [],
+      showTypeLabel: summary?.what === undefined,
+    };
+  }, [jobData, workflowData, t]);
 
   const showExpanded = expanded || isRunning;
   const statusClass = getStatusClass(lastRun, isRunning ?? false);
@@ -280,16 +303,35 @@ function JobCardImpl({
         </div>
       </div>
 
-      {/* Meta row */}
-      <div className="sv-job-card__meta">
-        <span>{t(`jobs.${job.type}`, job.type)}</span>
-        {lastRun && (
-          <span>
-            {t('jobs.cardLastRun')}: {formatDate(lastRun.startedAt)}
-          </span>
-        )}
-        {!job.enabled && <span>{t('jobs.cardDisabled')}</span>}
-      </div>
+      {/* Summary — what the job does and when, in plain words. Each line is
+          single-line with an ellipsis; `title` carries the full text. */}
+      {summaryLines.length > 0 && (
+        <div className="sv-job-card__summary" data-testid={`job-summary-${job.id}`}>
+          {summaryLines.map(({ kind, text }) => (
+            <p
+              key={kind}
+              className={`sv-job-card__summary-line sv-job-card__summary-line--${kind}`}
+              title={text}
+            >
+              {text}
+            </p>
+          ))}
+        </div>
+      )}
+
+      {/* Meta row — the technical type label ("Workflow", "Einweg-Sync") is
+          only shown while no What line says what the job does. */}
+      {(showTypeLabel || lastRun || !job.enabled) && (
+        <div className="sv-job-card__meta">
+          {showTypeLabel && <span>{t(`jobs.${job.type}`, job.type)}</span>}
+          {lastRun && (
+            <span>
+              {t('jobs.cardLastRun')}: {formatDate(lastRun.startedAt)}
+            </span>
+          )}
+          {!job.enabled && <span>{t('jobs.cardDisabled')}</span>}
+        </div>
+      )}
 
       {/* v0.3.0: compact live progress strip — renders only when the job
           is currently running and the WebSocket has delivered a progress

@@ -252,6 +252,86 @@ describe('FolderAccessNotice', () => {
 // SEC-6: in service mode the service runs as NT SERVICE\syncvault.exe and
 // reaches only folders it was granted. The policy can say `allowed` while
 // the service itself cannot read the folder — say so before the job runs.
+// `autoGrant`: the user picked this folder in the folder dialog. That pick is
+// the consent, so the notice grants it on the spot — through the same
+// append-to-the-full-list path as the button — instead of asking for a second
+// click the user did not know they still owed.
+describe('FolderAccessNotice — a folder picked in the dialog', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function putCount(fetchMock: ReturnType<typeof vi.fn>): number {
+    return fetchMock.mock.calls.filter(
+      (call) => (call[1] as RequestInit | undefined)?.method === 'PUT',
+    ).length;
+  }
+
+  it('is granted without a click, appended to the existing roots', async () => {
+    const fetchMock = createMockFetch({
+      status: 'not-allowed',
+      statusAfterGrant: 'allowed',
+      roots: [DOCS],
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<FolderAccessNotice path={BACKUP} autoGrant />, { wrapper: Wrapper });
+
+    await waitFor(() => expect(lastPutRoots(fetchMock)).toEqual([DOCS, BACKUP]));
+    await waitFor(() =>
+      expect(screen.queryByTestId('folder-access-notice')).not.toBeInTheDocument(),
+    );
+  });
+
+  it('is never granted when it is system-protected', async () => {
+    const fetchMock = createMockFetch({ status: 'denied' });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<FolderAccessNotice path="C:\\Windows" autoGrant />, { wrapper: Wrapper });
+
+    expect(await screen.findByTestId('folder-access-notice')).toBeInTheDocument();
+    expect(putCount(fetchMock)).toBe(0);
+  });
+
+  it('leaves the list alone when it is already allowed', async () => {
+    const fetchMock = createMockFetch({ status: 'allowed' });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<FolderAccessNotice path={DOCS} autoGrant />, { wrapper: Wrapper });
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some((call) => String(call[0]).includes('/allowed-roots/check')),
+      ).toBe(true),
+    );
+    expect(putCount(fetchMock)).toBe(0);
+  });
+
+  it('tries once: a rejected grant shows the error and the button, and does not retry', async () => {
+    const fetchMock = createMockFetch({ status: 'not-allowed', putStatus: 400 });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<FolderAccessNotice path={BACKUP} autoGrant />, { wrapper: Wrapper });
+
+    expect(await screen.findByTestId('folder-access-error')).toBeInTheDocument();
+    expect(screen.getByTestId('folder-access-grant')).toBeInTheDocument();
+    // Long enough for a retry loop to show up as a second PUT.
+    await act(() => new Promise((r) => setTimeout(r, 900)));
+    expect(putCount(fetchMock)).toBe(1);
+  });
+
+  it('without autoGrant still waits for the click', async () => {
+    const fetchMock = createMockFetch({ status: 'not-allowed' });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<FolderAccessNotice path={BACKUP} />, { wrapper: Wrapper });
+
+    expect(await screen.findByTestId('folder-access-grant')).toBeInTheDocument();
+    expect(putCount(fetchMock)).toBe(0);
+  });
+});
+
 describe('FolderAccessNotice — what the service itself can reach', () => {
   afterEach(() => {
     vi.unstubAllGlobals();

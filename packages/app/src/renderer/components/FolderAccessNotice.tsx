@@ -23,6 +23,15 @@ import { useServiceLink } from '../hooks/useServiceLink.js';
 export interface FolderAccessNoticeProps {
   /** The folder to check. Empty / undefined means "nothing chosen yet". */
   path: string | null | undefined;
+  /**
+   * The user picked `path` in the folder dialog. That pick is the consent, so
+   * a folder outside the allowlist is granted on the spot instead of waiting
+   * for a second click the user did not know they still owed — the backup
+   * then failed at night with PATH_NOT_ALLOWED. Never set for a typed path.
+   * A protected (`denied`) folder is never granted; a failed grant is tried
+   * once and then leaves the button and the error, as a manual one does.
+   */
+  autoGrant?: boolean;
 }
 
 /** Delay between the last change of `path` and the allowlist check. */
@@ -36,7 +45,10 @@ interface Verdict {
   access?: PathAccess;
 }
 
-export function FolderAccessNotice({ path }: FolderAccessNoticeProps): React.JSX.Element | null {
+export function FolderAccessNotice({
+  path,
+  autoGrant = false,
+}: FolderAccessNoticeProps): React.JSX.Element | null {
   const { t } = useTranslation();
   const api = useServiceApi();
 
@@ -57,6 +69,18 @@ export function FolderAccessNotice({ path }: FolderAccessNoticeProps): React.JSX
     [api],
   );
 
+  /**
+   * Append `p` to the allowlist. `PUT` replaces the whole list, so sending
+   * just this folder would revoke every root the user already had.
+   */
+  const grant = useCallback(
+    async (p: string): Promise<void> => {
+      const current = await api.fetchAllowedRoots();
+      await api.saveAllowedRoots(current.includes(p) ? current : [...current, p]);
+    },
+    [api],
+  );
+
   useEffect(() => {
     if (!path) return;
     let cancelled = false;
@@ -65,18 +89,34 @@ export function FolderAccessNotice({ path }: FolderAccessNoticeProps): React.JSX
     // check per keystroke flooded the service with checks for half-typed
     // folders. A pick from the dialog waits the same short moment.
     const timer = setTimeout(() => {
-      void check(path).then((next) => {
+      void (async (): Promise<void> => {
+        let next = await check(path);
         // The user can pick another folder while this is in flight; a late
         // answer about the previous one would contradict the field.
-        if (!cancelled) setVerdict(next);
-      });
+        if (cancelled) return;
+        // Once per check: a failed grant does not re-run this effect, so it
+        // cannot turn into a retry loop.
+        if (autoGrant && next.status === 'not-allowed') {
+          setGranting(true);
+          try {
+            await grant(path);
+            next = await check(path);
+          } catch {
+            if (!cancelled) setFailure({ path, message: t('simpleJob.access.grantError') });
+          } finally {
+            setGranting(false);
+          }
+          if (cancelled) return;
+        }
+        setVerdict(next);
+      })();
     }, CHECK_DEBOUNCE_MS);
 
     return (): void => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [check, path]);
+  }, [autoGrant, check, grant, path, t]);
 
   // SEC-6: grant the SERVICE ACCOUNT access through an administrator's
   // consent (UAC) — `syncvault service grant <folder>`.
@@ -109,17 +149,14 @@ export function FolderAccessNotice({ path }: FolderAccessNoticeProps): React.JSX
     setGranting(true);
     setFailure(null);
     try {
-      const current = await api.fetchAllowedRoots();
-      // Append. `PUT` replaces the whole list, so sending just this folder
-      // would revoke every root the user already had.
-      await api.saveAllowedRoots(current.includes(path) ? current : [...current, path]);
+      await grant(path);
       setVerdict(await check(path));
     } catch {
       setFailure({ path, message: t('simpleJob.access.grantError') });
     } finally {
       setGranting(false);
     }
-  }, [api, check, path, t]);
+  }, [check, grant, path, t]);
 
   // Both pieces of state are keyed by the folder they describe, and anything
   // about a different folder is ignored rather than cleared in an effect. The

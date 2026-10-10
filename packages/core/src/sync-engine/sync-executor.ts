@@ -4,7 +4,6 @@ import {
   lstat,
   mkdir,
   open,
-  realpath,
   rm,
   rmdir,
   stat,
@@ -21,7 +20,7 @@ import type {
   SyncCopyAction,
   SyncDeleteAction,
 } from '../models/types.js';
-import { resolveSafeWritePath } from '../models/file-path-policy.js';
+import { resolveSafePath, resolveSafeWritePath } from '../models/file-path-policy.js';
 import type { PauseController } from './pause-controller.js';
 import { EXECUTOR_TEMP_INFIX } from './temp-files.js';
 
@@ -838,11 +837,16 @@ export class SyncExecutor extends EventEmitter {
     // link's (`dst` → `dst-real`) a raw prefix test took the real root for a
     // subfolder and climbed right past it. Compare against the canonical root,
     // case-folded on Windows where NTFS spells one folder several ways.
+    //
+    // Canonical in the POLICY's form, the one `assertWritable` gave the dirs:
+    // `fs.realpath` answers a mapped network drive in UNC form while the
+    // policy keeps `M:\…`, and a root in one form contains no dir in the
+    // other — nothing was ever cleaned on a network drive.
     let root: string;
     try {
-      root = await realpath(resolve(destRoot));
+      root = resolveSafePath(resolve(destRoot));
     } catch {
-      return; // The root itself is gone — nothing of ours to tidy.
+      return; // Refused now — nothing here is ours to touch.
     }
     const fold = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
     const rootKey = fold(root);

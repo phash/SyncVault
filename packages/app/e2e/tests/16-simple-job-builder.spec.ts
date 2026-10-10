@@ -97,6 +97,54 @@ test.describe('SimpleJobBuilder — sentence-style job creation round-trip', () 
     }
   });
 
+  test('the job card says in plain words what the saved job does and when', async () => {
+    // The card used to show only the name and "Einweg-Sync"/"Workflow". It
+    // now reads back the saved job — real paths, real schedule — as
+    // "Spiegeln von <src> nach <dest>" + "Täglich um 03:00", never as cron.
+    const JOB_NAME = 'Builder Mirror Summary';
+    const { app, page } = await launchRealApp(dirs.userDataDir, {
+      SYNCVAULT_SKIP_DIALOGS: '1',
+    });
+
+    try {
+      await setAllowedRootsViaApi(page, [dirs.sourceDir, dirs.destDir]);
+
+      await page.keyboard.press('Control+2');
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+      await page.getByTestId('jobs-new-btn').click();
+      await page.waitForSelector('[data-testid="simple-template-picker"]', { timeout: 10_000 });
+      await page.getByTestId('simple-template-custom').click();
+      await page.waitForSelector('[data-testid="simple-name"]', { timeout: 10_000 });
+
+      await page.getByTestId('simple-name').fill(JOB_NAME);
+      await page.getByTestId('simple-source-0').fill(dirs.sourceDir);
+      await page.getByTestId('simple-mode-mirror').check();
+      await page.getByTestId('simple-destination').fill(dirs.destDir);
+      await page.getByTestId('simple-when-schedule').check();
+      await page.getByTestId('schedule-time').fill('03:00');
+
+      await page.getByTestId('simple-save').click();
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+
+      const card = page.getByRole('listitem', { name: JOB_NAME });
+      await expect(card).toBeVisible({ timeout: 10_000 });
+
+      const what = card.locator('.sv-job-card__summary-line--what');
+      const expectedWhat = `Spiegeln von ${dirs.sourceDir} nach ${dirs.destDir}`;
+      await expect(what).toHaveText(expectedWhat);
+      // Ellipsised on a narrow card — the full sentence stays in the tooltip.
+      await expect(what).toHaveAttribute('title', expectedWhat);
+      await expect(card.locator('.sv-job-card__summary-line--when')).toHaveText('Täglich um 03:00');
+
+      // No technical type label once the card says what the job does, and
+      // no cron syntax anywhere on the card.
+      await expect(card).not.toContainText('Einweg-Sync');
+      await expect(card).not.toContainText('0 3 * * *');
+    } finally {
+      await app.close();
+    }
+  });
+
   test('the advanced pipeline editor still mounts from the builder link', async () => {
     const { app, page } = await launchRealApp(dirs.userDataDir, {
       SYNCVAULT_SKIP_DIALOGS: '1',

@@ -59,7 +59,7 @@ packages/
 npm install --legacy-peer-deps   # Install all deps (flag required — see below)
 npm run dev              # Start dev mode for all packages
 npm run build            # Build all packages
-npm test                 # Run all tests (vitest) — 3578 tests
+npm test                 # Run all tests (vitest) — 3650 tests
 npm run test:core        # Run core package tests only
 npm run test:service     # Run service package tests only
 npm run test:app         # Run app package tests only
@@ -76,11 +76,11 @@ npm run ci:local           # Full suite: ci + security + e2e (~5 min)
 npm run ci:local:fast      # Skip build + e2e, inner loop (~1 min)
 npm run ci:local:ci        # typecheck + lint + vitest + build + bundle-size
 npm run ci:local:security  # npm audit + (optional) semgrep + eslint-security
-npm run ci:local:e2e       # Playwright e2e (72 Electron tests)
+npm run ci:local:e2e       # Playwright e2e (74 Electron tests)
 
 # Playwright e2e (from packages/app)
 cd packages/app
-npm run e2e              # Run all 72 Electron e2e tests
+npm run e2e              # Run all 74 Electron e2e tests
 npm run e2e:ui           # Playwright UI mode (interactive)
 npm run e2e:debug        # Step-through debug mode
 
@@ -463,7 +463,9 @@ the user first. The re-enable commands are documented in
   the `PUT` rejects such a root with 400 for the same reason. Regression
   guards: `path-policy-routes.spec.ts`, `AllowedRootsSettings.spec.tsx`,
   `FolderAccessNotice.spec.tsx` and `18-allowed-roots.spec.ts` (grants from
-  the UI, then asserts the file really lands in the destination).
+  the UI, then asserts the file really lands in the destination). A folder
+  picked in the folder dialog is granted on the spot (`autoGrant` — the pick
+  is the consent); a typed path never is, and keeps the grant button.
 
 ### Windows Service mode — hard rules (review 2026-10-03)
 
@@ -571,6 +573,24 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   - `SyncEngineService.executeSync()` and `executeSyncResume()` at runtime
   - Workflow executor `source`/`copy`/`move`/`delete`/`pack`/`destination` steps
   - `WorkflowStepSchema` path fields (via `workflow-schemas.ts`)
+
+  **The policy must accept its own output.** Every destination is validated
+  twice (`mkdirAndReverify`), so a canonical form the structural checks
+  refuse fails every run. `realpathSync.native` answers a mapped network
+  drive (`net use M: \\nas\backup`) in UNC form; `keepDriveForm` gives such
+  a result back as `M:\…`. Before that, every backup to a network drive
+  failed with "UNC/device paths are not allowed" (verified in the VM). A UNC
+  input stays refused, and so does a local link whose target is a share.
+  Two forms, two jobs: the drive form is what the policy RETURNS (and what
+  every fs op and every comparison against a returned path uses — the
+  empty-folder cleanup takes its root from `resolveSafePath`, never from
+  `fs.realpath`); containment (`isPathWithinRoot`, the overlap guards)
+  compares the dereferenced UNC form, because two drive letters can name one
+  share, and in the drive form a mirror from `N:\docs` into `M:\data` on the
+  same share deleted its own source. Regression guards:
+  `file-path-policy-platform.spec.ts` "mapped network drives",
+  `sync-executor-root-form.spec.ts`.
+
 - **The SFTP, S3 and OneDrive adapters, VSS and CryptoProvider were removed
   (2026-10-03)** — no sync path used them. `KnownHostsRepository` and its
   routes remain (fingerprints are OpenSSH `SHA256:<base64-nopad>`). Re-adding a
@@ -715,8 +735,8 @@ ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 
 ## Current state & backlog
 
-Current release: **v0.10.1** on `master`. **3578 vitest tests** +
-**72 Playwright e2e tests**, all green locally. Path-policy tests
+Current release: **v0.10.2** on `master`. **3650 vitest tests** +
+**74 Playwright e2e tests**, all green locally. Path-policy tests
 platform-aware (`itWin` + `ABS()`).
 
 Full version history, audit headlines, completed highlights, and the

@@ -21,6 +21,7 @@ import {
   PathNotAllowedError,
   type PathPolicyHost,
 } from './file-path-policy.js';
+import { mkdirAndReverify } from '../workflow/operations/safe-fs.js';
 
 /**
  * Fake Windows filesystem. `existing` lists canonical (on-disk case) paths;
@@ -69,7 +70,13 @@ function winHost(opts: {
     },
     homedir: () => opts.env?.['USERPROFILE'] ?? 'C:\\Users\\alice',
     realpath: (p) => {
-      const hit = canonical.get(follow(p).toLowerCase());
+      // Like Win32, a trailing separator on a non-root folder names the
+      // folder itself (`N:\` mapped to `\\srv\share\sub` → `\\srv\share\sub\`).
+      let target = follow(p);
+      if (target.endsWith('\\') && path.win32.parse(target).root !== target) {
+        target = target.slice(0, -1);
+      }
+      const hit = canonical.get(target.toLowerCase());
       if (hit === undefined) {
         throw Object.assign(new Error(`ENOENT: ${p}`), { code: 'ENOENT' });
       }
@@ -306,6 +313,110 @@ describe('createPathPolicy — POSIX case sensitivity and data dirs (CORE-27)', 
   ])('denies the service %s', (_label, env, p) => {
     const policy = createPathPolicy(posixHost({ env }));
     expect(() => policy.resolveSafePath(p, { allowedRoots: ['/'] })).toThrow(PathNotAllowedError);
+  });
+});
+
+// A user backed up to `M:\vaultBackup` with `M:` mapped (`net use`) to
+// `\\192.168.178.44\backup`. `realpathSync.native` answers a mapped drive in
+// its UNC form, so the policy's own canonical result was UNC — and the second
+// validation every destination gets (`mkdirAndReverify`) refused it as a UNC
+// input: "UNC/device paths are not allowed: \\192.168.178.44\backup\
+// vaultBackup". Every backup to a network drive failed, granted or not.
+describe('createPathPolicy — mapped network drives', () => {
+  const NAS = '\\\\192.168.178.44\\backup';
+  const policy = createPathPolicy(
+    winHost({
+      existing: [
+        `${NAS}\\vaultBackup\\old.7z`,
+        `${NAS}\\other`,
+        '\\\\srv\\share\\sub\\x',
+        '\\\\evil\\share\\loot',
+        ALICE_DOCS,
+      ],
+      links: {
+        'M:': NAS,
+        // `net use N: \\srv\share\sub` — a drive mapped to a share subfolder
+        'N:': '\\\\srv\\share\\sub',
+        // a junction on a local drive that leads onto a network share
+        'C:\\Users\\alice\\Documents\\nas': '\\\\evil\\share',
+      },
+    }),
+  );
+  const ROOTS = { allowedRoots: ['M:\\vaultBackup'] };
+
+  it('keeps the drive-letter form as the canonical path', () => {
+    expect(policy.resolveSafePath('M:\\vaultBackup', ROOTS)).toBe('M:\\vaultBackup');
+  });
+
+  it('accepts its own result again (the re-validation that used to fail)', () => {
+    const canonical = policy.resolveSafePath('M:\\vaultBackup', ROOTS);
+    expect(policy.resolveSafePath(canonical, ROOTS)).toBe(canonical);
+  });
+
+  it('passes mkdirAndReverify, the exact step that failed in the field', async () => {
+    await expect(
+      mkdirAndReverify('M:\\vaultBackup', {
+        resolve: (p) => policy.resolveSafePath(p, ROOTS),
+        mkdir: async () => {},
+      }),
+    ).resolves.toBe('M:\\vaultBackup');
+  });
+
+  it('re-appends a not-yet-existing tail to the drive form', () => {
+    expect(policy.resolveSafePath('M:\\vaultBackup\\2026\\new', ROOTS)).toBe(
+      'M:\\vaultBackup\\2026\\new',
+    );
+  });
+
+  it('takes the drive letter upper-case and the folder case from the share', () => {
+    expect(policy.resolveSafePath('m:\\VAULTBACKUP', ROOTS)).toBe('M:\\vaultBackup');
+  });
+
+  it('works for a drive mapped to a share subfolder', () => {
+    expect(policy.resolveSafePath('N:\\x', { allowedRoots: ['N:\\'] })).toBe('N:\\x');
+  });
+
+  it('resolves a write path inside the destination root to the drive form', () => {
+    expect(
+      policy.resolveSafeWritePath('M:\\vaultBackup\\a.7z', { ...ROOTS, root: 'M:\\vaultBackup' }),
+    ).toBe('M:\\vaultBackup\\a.7z');
+  });
+
+  it('answers containment on the mapped drive', () => {
+    expect(policy.isPathWithinRoot('M:\\vaultBackup\\old.7z', 'M:\\vaultBackup')).toBe(true);
+    expect(policy.isPathWithinRoot('M:\\other', 'M:\\vaultBackup')).toBe(false);
+  });
+
+  // Containment is a question about WHERE the files are, and two drive
+  // letters can name one share. Compared in the drive form, a mirror from
+  // N:\docs into M:\data (both on \\srv\share) passed the overlap guard
+  // (ENG-1) and deleted its own source as destination orphans.
+  it('sees two drive letters on one share as nested (overlap guard)', () => {
+    const shared = createPathPolicy(
+      winHost({
+        existing: ['\\\\srv\\share\\data\\docs\\a.txt', '\\\\srv\\share\\other'],
+        links: { 'M:': '\\\\srv\\share', 'N:': '\\\\srv\\share\\data' },
+      }),
+    );
+    expect(shared.isPathWithinRoot('N:\\docs', 'M:\\data')).toBe(true);
+    expect(shared.isPathWithinRoot('M:\\data\\docs', 'N:\\')).toBe(true);
+    expect(shared.isPathWithinRoot('N:\\docs', 'M:\\other')).toBe(false);
+  });
+
+  it('still enforces the allowlist on the mapped drive', () => {
+    expect(() => policy.resolveSafePath('M:\\other', ROOTS)).toThrow(PathNotAllowedError);
+  });
+
+  it('refuses a local folder whose link leads onto a network share', () => {
+    expect(() =>
+      policy.resolveSafePath('C:\\Users\\alice\\Documents\\nas\\loot', {
+        allowedRoots: [ALICE_DOCS],
+      }),
+    ).toThrow(PathTraversalError);
+  });
+
+  it('still refuses the UNC spelling itself (SEC-7 unchanged)', () => {
+    expect(() => policy.resolveSafePath(`${NAS}\\vaultBackup`, ROOTS)).toThrow(PathTraversalError);
   });
 });
 
