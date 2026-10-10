@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.2] — 2026-10-10
+
+Backups to a network drive work again, a folder picked in the dialog is
+ready to use, and every job card says in plain words what the job does.
+
+### Fixed
+
+- **Every backup to a network drive failed** with "UNC/device paths are not
+  allowed" — even with the folder granted. Windows reports a path on a mapped
+  drive (`net use M: \\nas\backup`) in its network form, and SyncVault
+  refused its own answer when it checked the destination a second time
+  before writing. The drive letter is now kept. A network path typed as
+  `\\server\share` stays refused, and so does a local link that points to a
+  network share. Tested in a Windows 11 VM with a share mapped to `M:`.
+- **A folder picked with "Durchsuchen" still had to be granted** with a
+  second click nobody mentioned, or the job failed at night. Picking a folder
+  in the dialog now grants it; a typed path keeps the grant button.
+
+### Changed
+
+- The job cards on the Jobs page show a short summary in small print, for
+  example "Spiegeln von D:\daten nach M:\backup" and "Täglich um 03:00".
+- When the installer cannot close SyncVault ("SyncVault kann nicht
+  geschlossen werden"), the message now names up to five programs that are
+  still running from the SyncVault folder.
+
+### Security
+
+- `simple-git` is pinned to 4.0.2, and `concurrently` and `source-map-js` are
+  updated, for new `npm audit` advisories.
+
 ## [0.10.1] — 2026-10-04
 
 Fixes the update that could not be installed while SyncVault ran as a Windows

@@ -257,6 +257,20 @@ Headline numbers:
   Fixed in v0.2.3: M3 mtime tolerance, M4 doc, M6 chokidar atomic,
   L3 LocalFsAdapter warn, L5 awaited AI migration. Full list in
   [`audit-v0.2.1/review-findings.md`](audit-v0.2.1/review-findings.md).
+- **Saving a legacy one-way job from the simple builder switches deletion
+  on** (found in the 0.10.2 pre-release review, older than 0.10.2).
+  `jobToSimpleForm` reads every `SyncOne` job back as `mirror`, and the
+  builder saves `mirror` with `deleteOrphans: true`. A job with
+  `deleteOrphans: false` (older wizards, the REST API) that is opened and
+  saved therefore starts deleting the destination's extra files on its next
+  run. Since 0.10.2 the job card already says "Kopieren" for such a job; the
+  fix is to read it back as `copy` and to check what `copy` saves (it writes
+  `JobType.Backup`, which changes the job type), with a round-trip test.
+- **Workflows never fire `SystemStart` / `SystemShutdown` triggers**
+  (0.10.2 pre-release review, older than 0.10.2). The engine only runs those
+  triggers for classic jobs, while the pipeline editor's TriggerEditor offers
+  them for workflows, and the job card repeats the saved trigger ("beim
+  Systemstart"). Either wire them up for workflows or stop offering them.
 - Phase 3 backlog items for v0.3.0+ (see `phase-3-backlog.md`) —
   SEC-M1 sandbox retest, SEC-M3 Argon2id, SEC-L09 ed25519 peer
   identity, TEST-T2 fuzzing, PERF-A1/A2 HTTP / IPC refactor
