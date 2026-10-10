@@ -519,9 +519,11 @@ describe('JobsPage', () => {
     await screen.findByText('Daily Backup');
     const sortBtn = screen.getByRole('button', { name: /Nach Zeit/i });
     fireEvent.click(sortBtn);
-    expect(await screen.findByText(/Täglich/)).toBeInTheDocument();
-    expect(screen.getByText(/Stündlich/)).toBeInTheDocument();
-    expect(screen.getByText(/Manuell/)).toBeInTheDocument();
+    // Queried as headings: each card's plain-language When line
+    // ("Täglich um 02:00") contains the same words as the group title.
+    expect(await screen.findByRole('heading', { name: 'Täglich' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Stündlich/ })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Manuell/ })).toBeInTheDocument();
   });
 
   it('should not show empty schedule groups', async () => {
@@ -530,9 +532,9 @@ describe('JobsPage', () => {
     await screen.findByText('Daily Backup');
     const sortBtn = screen.getByRole('button', { name: /Nach Zeit/i });
     fireEvent.click(sortBtn);
-    await screen.findByText(/Täglich/);
-    expect(screen.queryByText(/Minütlich/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Wöchentlich/)).not.toBeInTheDocument();
+    await screen.findByRole('heading', { name: 'Täglich' });
+    expect(screen.queryByRole('heading', { name: /Minütlich/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /Wöchentlich/ })).not.toBeInTheDocument();
   });
 });
 

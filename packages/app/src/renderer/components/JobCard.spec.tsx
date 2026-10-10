@@ -3,11 +3,21 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { JobCard } from './JobCard.js';
 import type { DisplayJob } from './JobCard.js';
-import type { Run } from '@syncvault/core';
-import { RunStatus } from '@syncvault/core';
+import type { Job, Run, Workflow, WorkflowStep } from '@syncvault/core';
+import { ConflictStrategy, JobType, RunStatus, TriggerType } from '@syncvault/core';
 
+// Returns the key; interpolation values are appended as `key(a|b)` so a test
+// can see that the job's real paths reach the DOM. A string second argument
+// (a defaultValue, e.g. `t('jobs.backup', 'backup')`) is ignored, as before.
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (k: string) => k }),
+  useTranslation: () => ({
+    t: (k: string, opts?: unknown) =>
+      opts !== null && typeof opts === 'object'
+        ? `${k}(${Object.values(opts as Record<string, unknown>)
+            .map(String)
+            .join('|')})`
+        : k,
+  }),
 }));
 
 const baseJob: DisplayJob = {
@@ -335,5 +345,153 @@ describe('JobCard — start and preview', () => {
       />,
     );
     expect(screen.queryByLabelText('jobs.cardPreview')).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Plain-language summary — "what does this job do, and when?"
+// ---------------------------------------------------------------------------
+
+describe('JobCard — plain-language summary', () => {
+  const mirrorJob: Job = {
+    id: 'j1',
+    name: 'Test Backup',
+    description: '',
+    type: JobType.SyncOne,
+    source: { type: 'local', path: 'E:\\data' },
+    destination: { type: 'local', path: 'D:\\backup' },
+    triggers: [{ type: TriggerType.Schedule, cron: '0 3 * * *' }],
+    filters: {},
+    options: { conflictStrategy: ConflictStrategy.NewerWins, deleteOrphans: true },
+    enabled: true,
+    createdAt: 0,
+    updatedAt: 0,
+  };
+  const mirrorDisplay: DisplayJob = { ...baseJob, type: JobType.SyncOne, _job: mirrorJob };
+
+  const step = (id: string, type: WorkflowStep['type'], config: Record<string, unknown>) => ({
+    id,
+    type,
+    config,
+    retryCount: 0,
+    retryDelayMs: 5000,
+  });
+  const backupWorkflow: Workflow = {
+    id: 'w1',
+    name: 'Sicherung',
+    description: '',
+    steps: [
+      step('source-1', 'source', { path: 'E:\\a' }),
+      step('source-2', 'source', { path: 'E:\\b' }),
+      step('backup-1', 'backup', {
+        destDir: 'D:\\backup',
+        nameTemplate: 'backup',
+        packed: true,
+        format: '7z',
+      }),
+      step('retention-1', 'retention', { destDir: 'D:\\backup', keepCount: 7 }),
+    ],
+    edges: [],
+    triggers: [{ type: TriggerType.FileWatcher }],
+    enabled: true,
+    createdAt: 0,
+    updatedAt: 0,
+  };
+
+  it('renders the What and When lines, each with its full text in `title`', () => {
+    render(<JobCard job={mirrorDisplay} onStart={noop} onEdit={noop} onDelete={noop} />);
+    const what = screen.getByText('jobs.summary.mirror(E:\\data|D:\\backup)');
+    expect(what).toHaveAttribute('title', 'jobs.summary.mirror(E:\\data|D:\\backup)');
+    const when = screen.getByText('schedule.descDaily(03:00)');
+    expect(when).toHaveAttribute('title', 'schedule.descDaily(03:00)');
+  });
+
+  it('renders the details line for a Sicherung workflow', () => {
+    render(
+      <JobCard
+        job={{ ...baseJob, id: 'w1', type: 'workflow', _workflow: backupWorkflow }}
+        workflow={backupWorkflow}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.getByText('jobs.summary.backup(E:\\a, E:\\b|D:\\backup)')).toBeInTheDocument();
+    expect(screen.getByText('simpleJob.whenAuto')).toBeInTheDocument();
+    const details = screen.getByText('simpleJob.format7z, jobs.summary.keep(7)');
+    expect(details).toHaveAttribute('title', 'simpleJob.format7z, jobs.summary.keep(7)');
+  });
+
+  it('drops the technical type label once a What line says what the job does', () => {
+    render(
+      <JobCard
+        job={{ ...mirrorDisplay, enabled: false }}
+        lastRun={lastRun}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.queryByText('jobs.sync-one')).toBeNull();
+    // Last run and "Deaktiviert" stay in the meta row.
+    expect(screen.getByText(/jobs\.cardLastRun/)).toBeInTheDocument();
+    expect(screen.getByText('jobs.cardDisabled')).toBeInTheDocument();
+  });
+
+  it('drops the "Workflow" label for a Sicherung', () => {
+    render(
+      <JobCard
+        job={{ ...baseJob, id: 'w1', type: 'workflow', _workflow: backupWorkflow }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.queryByText('jobs.workflow')).toBeNull();
+  });
+
+  it('keeps the type label when there is no summary data at all', () => {
+    const { container } = render(
+      <JobCard job={baseJob} onStart={noop} onEdit={noop} onDelete={noop} />,
+    );
+    expect(screen.getByText('jobs.backup')).toBeInTheDocument();
+    expect(container.querySelector('.sv-job-card__summary')).toBeNull();
+  });
+
+  it('keeps the type label when only a When line exists (non-local job)', () => {
+    const remote: Job = {
+      ...mirrorJob,
+      source: {
+        type: 'ftp',
+        host: 'nas',
+        port: 21,
+        username: 'u',
+        password: 'p',
+        path: '/share',
+        secure: true,
+      },
+    };
+    render(
+      <JobCard
+        job={{ ...mirrorDisplay, _job: remote }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.getByText('jobs.sync-one')).toBeInTheDocument();
+    expect(screen.getByText('schedule.descDaily(03:00)')).toBeInTheDocument();
+    expect(screen.queryByText(/jobs\.summary\.mirror/)).toBeNull();
+  });
+
+  it('is plain text outside the expand button — no extra interactive elements', () => {
+    const { container } = render(
+      <JobCard job={mirrorDisplay} onStart={noop} onEdit={noop} onDelete={noop} />,
+    );
+    const summary = container.querySelector('.sv-job-card__summary');
+    expect(summary).not.toBeNull();
+    expect(summary?.querySelector('button, a, input, [role]')).toBeNull();
+    const toggle = screen.getByRole('button', { name: /Test Backup/i });
+    expect(toggle.contains(summary)).toBe(false);
   });
 });

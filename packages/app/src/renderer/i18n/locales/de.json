@@ -230,7 +230,19 @@
     "noJobsHint": "Erstelle deinen ersten Job mit dem Button oben.",
     "sort": "Sortieren",
     "cardPreview": "Vorschau (was würde synchronisiert?)",
-    "convertConfirm": "Diese Änderung macht aus dem Job einen Workflow. Dabei wird der Job gelöscht – mit ihm seine Wiederherstellungskopien (Rückgängig). Quell- und Zieldateien bleiben unverändert. Fortfahren?"
+    "convertConfirm": "Diese Änderung macht aus dem Job einen Workflow. Dabei wird der Job gelöscht – mit ihm seine Wiederherstellungskopien (Rückgängig). Quell- und Zieldateien bleiben unverändert. Fortfahren?",
+    "summary": {
+      "copy": "Kopieren von {{from}} nach {{to}}",
+      "mirror": "Spiegeln von {{from}} nach {{to}}",
+      "twoWay": "Abgleichen zwischen {{from}} und {{to}}",
+      "backup": "Sichern von {{from}} nach {{to}}",
+      "manual": "Nur manuell",
+      "onStart": "beim Systemstart",
+      "onShutdown": "beim Herunterfahren",
+      "keep_one": "nur die letzte behalten",
+      "keep_other": "die letzten {{count}} behalten",
+      "keepAll": "alle behalten"
+    }
   },
   "jobEditor": {
     "step2": {

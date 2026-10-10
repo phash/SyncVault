@@ -230,7 +230,19 @@
     "noJobsHint": "Créez votre première tâche en utilisant le bouton ci-dessus.",
     "sort": "Trier",
     "cardPreview": "Aperçu (qu’est-ce qui serait synchronisé ?)",
-    "convertConfirm": "Cette modification transforme la tâche en workflow. La tâche est supprimée, avec ses copies de restauration (Annuler). Les fichiers source et de destination restent inchangés. Continuer ?"
+    "convertConfirm": "Cette modification transforme la tâche en workflow. La tâche est supprimée, avec ses copies de restauration (Annuler). Les fichiers source et de destination restent inchangés. Continuer ?",
+    "summary": {
+      "copy": "Copier {{from}} vers {{to}}",
+      "mirror": "Mettre en miroir {{from}} vers {{to}}",
+      "twoWay": "Synchroniser {{from}} et {{to}}",
+      "backup": "Sauvegarder {{from}} vers {{to}}",
+      "manual": "Manuel uniquement",
+      "onStart": "au démarrage du système",
+      "onShutdown": "à l'arrêt",
+      "keep_one": "conserver uniquement la dernière",
+      "keep_other": "conserver les {{count}} dernières",
+      "keepAll": "tout conserver"
+    }
   },
   "jobEditor": {
     "step2": {

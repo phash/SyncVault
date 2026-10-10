@@ -230,7 +230,19 @@
     "noJobsHint": "Creare il primo job usando il pulsante qui sopra.",
     "sort": "Ordina",
     "cardPreview": "Anteprima (cosa verrebbe sincronizzato?)",
-    "convertConfirm": "Questa modifica trasforma il job in un workflow. Il job viene eliminato, insieme alle sue copie di ripristino (Annulla). I file di origine e di destinazione restano invariati. Continuare?"
+    "convertConfirm": "Questa modifica trasforma il job in un workflow. Il job viene eliminato, insieme alle sue copie di ripristino (Annulla). I file di origine e di destinazione restano invariati. Continuare?",
+    "summary": {
+      "copy": "Copia da {{from}} a {{to}}",
+      "mirror": "Rispecchia {{from}} su {{to}}",
+      "twoWay": "Sincronizza tra {{from}} e {{to}}",
+      "backup": "Backup di {{from}} in {{to}}",
+      "manual": "Solo manuale",
+      "onStart": "all'avvio del sistema",
+      "onShutdown": "allo spegnimento",
+      "keep_one": "conserva solo l'ultimo",
+      "keep_other": "conserva gli ultimi {{count}}",
+      "keepAll": "conserva tutti"
+    }
   },
   "jobEditor": {
     "step2": {

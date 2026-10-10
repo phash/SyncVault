@@ -110,7 +110,7 @@ function getScheduleGroupLabel(group: ScheduleGroup, t: TFunction): string {
 
 function getTriggersFromDisplay(dj: DisplayJob): Job['triggers'] {
   if (dj._workflow) return dj._workflow.triggers;
-  if (dj._job) return (dj._job as Job).triggers;
+  if (dj._job) return dj._job.triggers;
   return [];
 }
 
