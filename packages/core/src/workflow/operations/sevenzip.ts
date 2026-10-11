@@ -13,20 +13,25 @@
 // the command line: tens of thousands of paths would blow past the Windows
 // 32 767-character command-line limit.
 //
-// The binary is always spawned via `execFile` with an argument ARRAY — never
-// through a shell. A source path containing `&` or `"` must never become a
-// second command.
+// The binary is always started via `spawn` with an argument ARRAY and
+// `shell: false` — never through a shell. A source path containing `&` or `"`
+// must never become a second command. Its output is STREAMED (0.10.4 §B.3):
+// with `-bsp1` stdout is a progress stream that can run for hours, so only
+// bounded tails are kept for the skip / error evaluation.
 // ---------------------------------------------------------------------------
 
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { SyncVaultError } from '../../models/errors.js';
-
-const execFileAsync = promisify(execFile);
+import {
+  parseSevenZipProgress,
+  stripSevenZipProgress,
+  takeCompleteFrames,
+} from './sevenzip-progress.js';
+import type { SevenZipProgress } from './sevenzip-progress.js';
 
 /** One 7-Zip invocation: a working directory plus paths relative to it. */
 export interface SevenZipGroup {
@@ -52,39 +57,44 @@ export interface SevenZipGroup {
 export const SEVENZIP_TIMEOUT_MS = 6 * 60 * 60 * 1000;
 
 /**
- * Ceiling on the output ONE 7-Zip invocation may produce, per stream.
+ * Ceiling on the 7-Zip STDERR kept per invocation (characters, after UTF-8
+ * decoding) — every `WARNING:` line naming a skipped path lands there.
  *
- * L5. This was 8 MB, on a child whose output is never read. 7-Zip writes a
- * `WARNING:` line per unreadable path to stderr and repeats the whole list in
- * a summary on stdout — measured at ~163 bytes per entry on each stream — so
- * roughly 50 000 unreadable files crosses 8 MB. Past the ceiling Node kills
- * the child and rejects with "stdout maxBuffer length exceeded"; because that
- * error carries `killed: true`, the backup then failed as SEVENZIP_KILLED,
- * i.e. reported as a cancellation, for a reason nothing in the product
- * explains.
- *
- * Why not `stdio: 'ignore'`: `execFile` does not forward a `stdio` option —
- * it sets up its own pipes so it can collect output for the callback
- * (verified empirically on this Node). Discarding stdout would mean dropping
- * `execFile` for a hand-rolled `spawn`, which would also mean re-implementing
- * the timeout / abort / `killed` classification that the failure path below
- * depends on and that the audit signed off on.
- *
- * Why not `-bso0`: it does not remove the output, it MOVES the summary from
- * stdout to stderr (verified against 7-Zip 26.02), so the same volume arrives
- * on the stream we actually read for the error message.
- *
- * 64 MB covers ~400 000 unreadable paths and is only ever reached on a run
- * that is already failing.
+ * L5 history: this was `execFile`'s `maxBuffer`, and crossing it KILLED the
+ * child — at the old 8 MB, ~50 000 unreadable files made a Sicherung fail as
+ * SEVENZIP_KILLED, i.e. reported as a cancellation. Since 0.10.4 §B.3 the
+ * output is streamed and nothing is killed for its volume: past this ceiling
+ * the OLDEST text is dropped, and `appendGroupToArchive` then reports the
+ * group as a whole instead of a partial list of skips. 64 MB still names
+ * ~400 000 unreadable paths and is only ever reached on a failing run.
  */
 export const SEVENZIP_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 
-/** Per-invocation controls. Both optional; both default to "as before". */
+/**
+ * How much of STDOUT is kept. With `-bsp1` stdout is almost entirely progress
+ * frames — dozens of bytes several times a second, for hours. Only its end
+ * matters (the summary 7-Zip prints after packing), and every skipped path it
+ * repeats there is on stderr as well, which is kept in full.
+ */
+export const SEVENZIP_STDOUT_TAIL_CHARS = 1024 * 1024;
+
+/** How much of 7-Zip's output a SEVENZIP_FAILED message carries. */
+const SEVENZIP_ERROR_DETAIL_CHARS = 4000;
+
+/** Per-invocation controls. All optional; all default to "as before". */
 export interface SevenZipRunOptions {
   /** Kills the child as soon as it aborts. Same contract as BackupIoContext. */
   signal?: AbortSignal;
   /** Override for {@link SEVENZIP_TIMEOUT_MS}. 0 disables the ceiling. */
   timeoutMs?: number;
+  /**
+   * 0.10.4 §B.3: every `-bsp1` progress frame, in order, while 7-Zip runs.
+   * `percent` is 7-Zip's own for THIS invocation; for an append it already
+   * counts the data the archive holds (see `overallSevenZipPercent`). A
+   * throwing callback stops 7-Zip and fails the call with that error — the
+   * same contract as `onFile` throwing inside `createBackup`.
+   */
+  onProgress?: (progress: SevenZipProgress) => void;
 }
 
 /**
@@ -143,18 +153,6 @@ export function parseSevenZipSkipped(output: string, relativePaths: readonly str
   }
   // List order, not output order: deterministic for the caller and the log.
   return relativePaths.filter((rel) => hits.has(rel));
-}
-
-/** The `stdout` / `stderr` an `execFile` rejection carries, as one string. */
-function childOutput(err: unknown): string {
-  if (typeof err !== 'object' || err === null) return '';
-  const parts: string[] = [];
-  for (const key of ['stderr', 'stdout'] as const) {
-    const value: unknown = key in err ? Reflect.get(err, key) : undefined;
-    if (typeof value === 'string') parts.push(value);
-    else if (Buffer.isBuffer(value)) parts.push(value.toString('utf8'));
-  }
-  return parts.join('\n');
 }
 
 /**
@@ -308,6 +306,139 @@ export function findSevenZip(env: NodeJS.ProcessEnv = process.env): string | nul
   return null;
 }
 
+/** The last `limit` characters of a stream; remembers whether anything was dropped. */
+class OutputTail {
+  private value = '';
+  private dropped = false;
+  private readonly limit: number;
+
+  constructor(limit: number) {
+    this.limit = limit;
+  }
+
+  push(chunk: string): void {
+    this.value += chunk;
+    if (this.value.length > this.limit) {
+      this.value = this.value.slice(this.value.length - this.limit);
+      this.dropped = true;
+    }
+  }
+
+  get text(): string {
+    return this.value;
+  }
+
+  get truncated(): boolean {
+    return this.dropped;
+  }
+}
+
+/** Everything one `7za a` run left behind that the evaluation needs. */
+interface SevenZipExit {
+  /** Exit code; `null` when a signal ended the child. */
+  code: number | null;
+  /** WE ended it: the timeout fired or the signal aborted. */
+  killed: boolean;
+  /** `spawn` itself failed (ENOENT, EACCES) — the child never ran. */
+  spawnError: Error | null;
+  /** A progress callback threw; the child was stopped and this is rethrown. */
+  callbackFailure: { error: unknown } | null;
+  stdout: OutputTail;
+  stderr: OutputTail;
+}
+
+/**
+ * Run 7-Zip with streamed output.
+ *
+ * Replaces `execFile`, which buffered all output until exit. What `execFile`
+ * did for us is done here by hand, each thing exactly once: the timeout
+ * (`setTimeout` → SIGTERM), the abort (signal listener → SIGTERM) and the
+ * output collection (bounded tails instead of a buffer). Resolves on `close`
+ * in every case and never rejects, so the classification stays in one place —
+ * `appendGroupToArchive`.
+ */
+function runSevenZip(
+  binary: string,
+  args: string[],
+  cwd: string,
+  options: SevenZipRunOptions,
+): Promise<SevenZipExit> {
+  return new Promise((resolve) => {
+    const stdout = new OutputTail(SEVENZIP_STDOUT_TAIL_CHARS);
+    const stderr = new OutputTail(SEVENZIP_MAX_BUFFER_BYTES);
+    let killed = false;
+    let spawnError: Error | null = null;
+    let callbackFailure: { error: unknown } | null = null;
+    let pending = '';
+
+    // `shell: false` is the default; spelled out because it is the point.
+    const child = spawn(binary, args, {
+      cwd,
+      shell: false,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const stop = (): void => {
+      if (killed) return;
+      killed = true;
+      // SIGTERM is what 7-Zip handles cleanly; a killed invocation leaves at
+      // most a partial archive under `<target>.tmp`, which `createBackup` removes.
+      child.kill('SIGTERM');
+    };
+    const timeoutMs = options.timeoutMs ?? SEVENZIP_TIMEOUT_MS;
+    const timer = timeoutMs > 0 ? setTimeout(stop, timeoutMs) : undefined;
+    options.signal?.addEventListener('abort', stop, { once: true });
+    // The early check ran before the list file was written; an abort in
+    // between fired no listener (EventTarget does not replay).
+    if (options.signal?.aborted === true) stop();
+
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      stdout.push(chunk);
+      const onProgress = options.onProgress;
+      if (onProgress === undefined || callbackFailure !== null) return;
+      const { complete, rest } = takeCompleteFrames(pending + chunk);
+      pending = rest;
+      try {
+        for (const progress of parseSevenZipProgress(complete)) onProgress(progress);
+      } catch (error) {
+        // An exception escaping a stream listener is an UNCAUGHT exception —
+        // it would take the whole service down. Stop 7-Zip and hand the
+        // error back instead.
+        callbackFailure = { error };
+        stop();
+      }
+    });
+    child.stderr.on('data', (chunk: string) => stderr.push(chunk));
+    child.on('error', (err) => {
+      spawnError = err;
+    });
+    child.on('close', (code) => {
+      if (timer !== undefined) clearTimeout(timer);
+      options.signal?.removeEventListener('abort', stop);
+      resolve({ code, killed, spawnError, callbackFailure, stdout, stderr });
+    });
+  });
+}
+
+function killedError(
+  detail: string,
+  options: SevenZipRunOptions,
+  archivePath: string,
+): SyncVaultError {
+  const minutes = Math.round((options.timeoutMs ?? SEVENZIP_TIMEOUT_MS) / 60000);
+  return new SyncVaultError(
+    `7-Zip was stopped before it finished (cancelled, or past the ${minutes} minute limit): ${detail}`,
+    'SEVENZIP_KILLED',
+    { archivePath },
+  );
+}
+
+function tailOf(text: string, limit: number): string {
+  return text.length <= limit ? text : `…${text.slice(text.length - limit)}`;
+}
+
 /**
  * Add one group of files to `archivePath`, creating it if absent.
  *
@@ -380,79 +511,85 @@ export async function appendGroupToArchive(
     }
   }
 
+  // An abort that lands BEFORE the spawn. `execFile` refused to start the
+  // child in that case and the call failed as SEVENZIP_KILLED; `spawn` would
+  // start it and kill it a tick later. Decided here, before anything is
+  // written, so the outcome stays the same and nothing runs at all.
+  if (options.signal?.aborted === true) {
+    throw killedError('aborted before 7-Zip started', options, archivePath);
+  }
+
   const listFile = path.join(await fsp.mkdtemp(path.join(os.tmpdir(), 'sv-7zlist-')), 'list.txt');
   try {
     await fsp.writeFile(listFile, group.relativePaths.join('\n'), 'utf8');
-    await execFileAsync(
+    const exit = await runSevenZip(
       binary,
       [
         'a', // add (creates or appends)
         '-t7z',
         '-mx=5', // normal compression — the speed/ratio knee
         '-scsUTF-8', // the list file is UTF-8
-        '-bd', // no progress indicator, we are not a TTY
+        '-sccUTF-8', // console output UTF-8 (Windows default is the OEM code page)
+        // 0.10.4 §B.3: progress frames on stdout (`\b`-erased, also into a
+        // pipe), read by `parseSevenZipProgress`. Was `-bd`, which printed
+        // none: a Sicherung packing for an hour showed a frozen card.
+        '-bsp1',
         '-y', // never prompt
         archivePath,
         `@${listFile}`,
       ],
-      {
-        cwd: group.cwd,
-        maxBuffer: SEVENZIP_MAX_BUFFER_BYTES,
-        // `timeout: 0` is Node's own "no ceiling", so an explicit 0 disables it.
-        timeout: options.timeoutMs ?? SEVENZIP_TIMEOUT_MS,
-        // SIGTERM is what `timeout` sends by default and what 7-Zip handles
-        // cleanly; a killed invocation leaves at most a partial archive under
-        // `<target>.tmp`, which `createBackup` removes.
-        killSignal: 'SIGTERM',
-        ...(options.signal === undefined ? {} : { signal: options.signal }),
-      },
+      group.cwd,
+      options,
     );
-    return { skipped: [], warning: null };
-  } catch (err) {
-    // Deliberately NO cleanup of `archivePath` here, and none may be added.
-    // A mixed group — one readable file plus one unreadable path — exits 1,
-    // yet 7-Zip has already written a real, listable archive holding the file
-    // it could read (that exit is now returned as skips, below). Even on a
-    // fatal exit an EARLIER group's data may already be in the archive.
-    // Deleting on a non-zero exit would throw that away, turning one bad input
-    // into the loss of every other file (CLAUDE.md: per-file errors must not
-    // abort the whole job; Sicherung §9: log the file, continue the backup).
-    //
-    // Artifact lifetime is owned one layer up: `createBackup` packs to
-    // `<target>.tmp` and renames into place only on success, removing the
-    // `.tmp` in its catch. One owner, and it is not this module. The loud
-    // throw below is this module's entire contribution to the failure path.
-    const detail = err instanceof Error ? err.message : String(err);
-    // Three shapes reach here for "we stopped it", and the raw message
-    // ("Command failed") says nothing a user could act on in any of them:
-    //   • `killed: true`   — the timeout, or an abort after the spawn
-    //   • `AbortError`     — an abort BEFORE the spawn (the child never ran)
-    //   • signal.aborted   — belt and braces for either
-    const killed =
-      (typeof err === 'object' && err !== null && 'killed' in err && err.killed === true) ||
-      (err instanceof Error && err.name === 'AbortError') ||
-      options.signal?.aborted === true;
-    if (killed) {
-      throw new SyncVaultError(
-        `7-Zip was stopped before it finished (cancelled, or past the ${Math.round((options.timeoutMs ?? SEVENZIP_TIMEOUT_MS) / 60000)} minute limit): ${detail}`,
-        'SEVENZIP_KILLED',
-        { archivePath },
+
+    // Deliberately NO cleanup of `archivePath` anywhere below, and none may be
+    // added. A mixed group — one readable file plus one unreadable path —
+    // exits 1, yet 7-Zip has already written a real, listable archive holding
+    // the file it could read. Even on a fatal exit an EARLIER group's data may
+    // already be in the archive. Artifact lifetime is owned one layer up:
+    // `createBackup` packs to `<target>.tmp` and renames into place only on
+    // success, removing the `.tmp` in its `finally`.
+
+    // A progress callback threw: rethrown as-is (see `runSevenZip`).
+    if (exit.callbackFailure !== null) throw exit.callbackFailure.error;
+    // "We stopped it": the timeout, or the signal. The raw outcome (exit null,
+    // SIGTERM) says nothing a user could act on.
+    if (exit.killed || options.signal?.aborted === true) {
+      throw killedError(
+        `7-Zip ended by ${exit.killed ? 'SIGTERM' : 'an abort'}`,
+        options,
+        archivePath,
       );
     }
+    if (exit.spawnError !== null) {
+      throw new SyncVaultError(`7-Zip failed: ${exit.spawnError.message}`, 'SEVENZIP_FAILED', {
+        archivePath,
+      });
+    }
+    if (exit.code === 0) return { skipped: [], warning: null };
+
+    const output = [exit.stderr.text, stripSevenZipProgress(exit.stdout.text)].join('\n').trim();
     // CORE-6: exit 1 is 7-Zip's WARNING — it skipped what it could not open
     // and archived the rest. Hand the skips back for per-file reporting.
     // Exit 2 and up (fatal error, bad command line, out of memory, user
     // break) stay hard failures below: those are not about one input.
-    const exitCode: unknown =
-      typeof err === 'object' && err !== null && 'code' in err ? err.code : undefined;
-    if (exitCode === SEVENZIP_EXIT_WARNING) {
-      const output = childOutput(err);
+    if (exit.code === SEVENZIP_EXIT_WARNING) {
       return {
-        skipped: parseSevenZipSkipped(output, group.relativePaths),
-        warning: output.trim() === '' ? detail : output.trim(),
+        // A TRUNCATED stderr names only the newest skips. Reporting those as
+        // "the" skipped files would silently drop the rest; naming none makes
+        // `reportSevenZipSkips` flag the whole group instead — loud.
+        skipped: exit.stderr.truncated ? [] : parseSevenZipSkipped(output, group.relativePaths),
+        warning:
+          output === ''
+            ? '7-Zip finished with warnings (exit code 1) and printed no detail'
+            : output,
       };
     }
-    throw new SyncVaultError(`7-Zip failed: ${detail}`, 'SEVENZIP_FAILED', { archivePath });
+    throw new SyncVaultError(
+      `7-Zip failed (exit code ${String(exit.code)}): ${tailOf(output, SEVENZIP_ERROR_DETAIL_CHARS)}`,
+      'SEVENZIP_FAILED',
+      { archivePath },
+    );
   } finally {
     await fsp.rm(path.dirname(listFile), { recursive: true, force: true });
   }
