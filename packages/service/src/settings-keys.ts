@@ -47,6 +47,7 @@ export const SENSITIVE_KEYS: ReadonlySet<string> = new Set([
  */
 const DEDICATED_ROUTE_KEYS: ReadonlySet<string> = new Set([
   'file_path_allowed_roots', // PUT /api/settings/allowed-roots (path-policy-routes)
+  'backup_staging_dir', // PUT /api/settings/backup-staging (backup-staging-routes, 0.10.4 §C.1)
   'ai_backend', // PATCH /api/ai/settings
   'ai_custom_url', // PATCH /api/ai/settings
 ]);
