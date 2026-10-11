@@ -473,6 +473,23 @@ the user first. The re-enable commands are documented in
   `SevenZipNotFoundError` when no binary is found. Before v0.9 a `.7z`
   request silently produced a ZIP. Never restore a fallback to "fix"
   a missing binary.
+- **A packed Sicherung is written only when the destination's bytes hash
+  right (0.10.4 §C).** The archive is built in a private per-run folder
+  (`SyncVault-*` below the work folder `backup_staging_dir`; default
+  `C:\temp` / `/tmp`, service mode `<data dir>\staging`), copied into
+  `<dest>/<name>.tmp/` by `copyVerified` (hash while writing, `datasync`,
+  re-open + re-hash), and only then `moveIntoPlace`d; the ledger row carries
+  that `sha256`. A mismatch is `BACKUP_VERIFY_MISMATCH`: nothing recorded,
+  retention not run. The free-space reservation (7-Zip's per-append rewrite
+  and concurrent builds included) runs before ANY write. The private
+  folder is locked down before anything is written into it (Windows: grant
+  by SID, THEN `/inheritance:r`, both `/L`, never `/T`; owner checked before
+  and after; POSIX `0700`) and is swept only by its `private-staging` marker.
+  The stored folder goes only through `PUT /api/settings/backup-staging`
+  (UNC, denylist and job folders refused) and is re-validated on every run.
+  Regression guards: `backup-staging.spec.ts`, `backup-staging-dir.spec.ts`,
+  `backup-private-staging.spec.ts`, `workflow-executor.staging.spec.ts`,
+  `backup-staging-routes.spec.ts`, `22-backup-staging.spec.ts`.
 - **Every workflow step `config` schema is `.strict()`.** An extra key
   is not stripped — it is a 400 for the whole workflow. Any code that
   BUILDS a step config (today: `simple-job-mapping.ts`) needs a test

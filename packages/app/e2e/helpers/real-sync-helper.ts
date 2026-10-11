@@ -722,6 +722,8 @@ export async function runBackupWorkflowInUi(
 export interface BackupHistoryEntry {
   path: string;
   kind: 'archive' | 'directory';
+  /** 0.10.4 §C: SHA-256 of the archive as read back from the destination; null for older rows. */
+  sha256: string | null;
   size: number;
   createdAt: number;
   exists: boolean;
