@@ -130,6 +130,39 @@
   --sv-min-window-width: 900px;
   --sv-content-max-width: 1280px;
   --sv-page-padding: var(--sv-space-6);
+
+  /* === ALIASES (0.10.4 §B.1) ===
+     Names components.css used without any definition — a `var()` on an
+     undefined property is invalid at computed-value time, so these silently
+     fell back to transparent / 0 / the inherited value. Defined once here:
+     `:root` and `[data-theme='light']` both match <html>, so an alias
+     resolves against whichever theme is active. */
+  --sv-bg-inset: var(--sv-surface-sunken);
+  --sv-text: var(--sv-text-primary);
+  --sv-radius: var(--sv-radius-sm);
+  --sv-color-accent: var(--sv-accent);
+  --sv-color-success: var(--sv-status-success);
+  --sv-color-error: var(--sv-status-error);
+  --sv-font-sans: var(--sv-font-family);
+  --sv-font-sm: var(--sv-font-size-sm);
+  /* Not aliases: a neutral overlay that reads on every surface (progress
+     tracks, hover fills) and the accent's glow. Light values below. */
+  --sv-surface-hover: rgba(255, 255, 255, 0.08);
+  --sv-color-accent-alpha: rgba(124, 58, 237, 0.4);
+
+  /* === CONSOLE (live log, run summary) ===
+     A dark console in BOTH themes (owner decision 2026-10-11) with its own
+     FIXED colours — deliberately not overridden under [data-theme='light'].
+     Every text colour is >= 4.5:1 on --sv-console-bg;
+     styles/console-contrast.spec.ts computes it. */
+  --sv-console-bg: #0d1117;
+  --sv-console-border: #30363d;
+  --sv-console-text: #e6edf3;
+  --sv-console-muted: #9aa4b2;
+  --sv-console-explain: #c9d1d9;
+  --sv-console-warn: #e3b341;
+  --sv-console-error: #ff7b72;
+  --sv-console-success: #56d364;
 }
 
 /* ── Light Mode Override ── */
@@ -194,6 +227,9 @@
 
   --sv-canvas-dot: rgba(0, 0, 0, 0.06);
   --sv-node-shadow: 0 4px 20px rgba(0, 0, 0, 0.12);
+
+  --sv-surface-hover: rgba(0, 0, 0, 0.08);
+  --sv-color-accent-alpha: rgba(124, 58, 237, 0.3);
 }
 
 /* ── Windows High Contrast ── */
@@ -223,6 +259,14 @@
     --sv-status-error: ButtonText;
     --sv-status-warning: ButtonText;
     --sv-status-info: ButtonText;
+    --sv-console-bg: Canvas;
+    --sv-console-border: CanvasText;
+    --sv-console-text: CanvasText;
+    --sv-console-muted: GrayText;
+    --sv-console-explain: CanvasText;
+    --sv-console-warn: CanvasText;
+    --sv-console-error: CanvasText;
+    --sv-console-success: CanvasText;
   }
 
   * {

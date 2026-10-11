@@ -4151,13 +4151,18 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 /* ==========================================================================
    LIVE LOG
-   ========================================================================== */
+   ==========================================================================
+   0.10.4 §B.1: a dark console in BOTH themes on fixed --sv-console-* colours.
+   It used to take the page's text colours, and in the light theme that put
+   #111827 on #0d1117 — 1.07:1. styles/console-contrast.spec.ts computes every
+   text/background pair below in both themes and fails under 4.5:1. */
 
 .sv-live-log {
   overflow-y: auto;
-  border: 1px solid var(--sv-border-default);
+  border: 1px solid var(--sv-console-border);
   border-radius: var(--sv-radius);
-  background: var(--sv-bg-inset, #0d1117);
+  background: var(--sv-console-bg);
+  color: var(--sv-console-text);
   font-family: var(--sv-font-mono, monospace);
   font-size: 0.8125rem;
   line-height: 1.5;
@@ -4169,7 +4174,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   text-align: center;
 }
 .sv-live-log__empty {
-  color: var(--sv-text-muted);
+  color: var(--sv-console-muted);
 }
 
 .sv-live-log__entry {
@@ -4179,18 +4184,19 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 .sv-live-log__time {
-  color: var(--sv-text-muted);
+  color: var(--sv-console-muted);
   flex-shrink: 0;
 }
 
 .sv-live-log__msg {
+  color: var(--sv-console-text);
   word-break: break-all;
 }
 .sv-live-log__entry--error .sv-live-log__msg {
-  color: var(--sv-color-error, #ef4444);
+  color: var(--sv-console-error);
 }
 .sv-live-log__entry--warn .sv-live-log__msg {
-  color: var(--sv-status-warning);
+  color: var(--sv-console-warn);
 }
 
 /* Translated explanation under a coded failure. Its own block so it reads as
@@ -4199,8 +4205,8 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 .sv-live-log__explain {
   display: block;
   margin-top: 2px;
-  font-family: var(--sv-font-sans, system-ui, sans-serif);
-  color: var(--sv-text);
+  font-family: var(--sv-font-sans);
+  color: var(--sv-console-explain);
 }
 
 /* ==========================================================================
@@ -4208,9 +4214,10 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
    ========================================================================== */
 
 .sv-run-summary {
-  border: 1px solid var(--sv-border-default);
+  border: 1px solid var(--sv-console-border);
   border-radius: var(--sv-radius);
-  background: var(--sv-bg-inset, #0d1117);
+  background: var(--sv-console-bg);
+  color: var(--sv-console-text);
   padding: var(--sv-space-3);
 }
 
@@ -4218,7 +4225,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   font-size: 0.875rem;
   font-weight: 600;
   margin: 0 0 var(--sv-space-2);
-  color: var(--sv-text-primary);
+  color: var(--sv-console-text);
 }
 
 .sv-run-summary__grid {
@@ -4230,25 +4237,27 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 .sv-run-summary__grid dt {
-  color: var(--sv-text-muted);
+  color: var(--sv-console-muted);
 }
 
 .sv-run-summary__grid dd {
   margin: 0;
-  color: var(--sv-text-primary);
+  color: var(--sv-console-text);
 }
 
-.sv-run-summary--success {
-  color: var(--sv-color-success, #22c55e);
+/* Two classes, so these outrank `.sv-run-summary__grid dd` (0,1,1). As single
+   classes (0,1,0) they never applied and the result line was plain text. */
+.sv-run-summary__grid .sv-run-summary--success {
+  color: var(--sv-console-success);
   font-weight: 600;
 }
 
-.sv-run-summary--warning {
-  color: var(--sv-status-warning);
+.sv-run-summary__grid .sv-run-summary--warning {
+  color: var(--sv-console-warn);
 }
 
-.sv-run-summary--error {
-  color: var(--sv-color-error, #ef4444);
+.sv-run-summary__grid .sv-run-summary--error {
+  color: var(--sv-console-error);
   font-weight: 600;
 }
 
