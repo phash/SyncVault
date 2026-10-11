@@ -1708,6 +1708,68 @@ describe('SyncEngineService', () => {
       }
     });
   });
+  // 0.10.4: deleting a running Sicherung used to delete its rows under a
+  // live run — the archive kept being written for a workflow that was gone.
+  describe('deleteWorkflow (0.10.4)', () => {
+    function slow(name: string) {
+      const wait = (id: string): WorkflowStep => ({
+        id,
+        type: 'wait',
+        config: { waitMinutes: 0.004 },
+        retryCount: 0,
+        retryDelayMs: 0,
+      });
+      return repos.workflows.create({
+        name,
+        description: '',
+        steps: [wait('wait-1'), wait('wait-2')],
+        edges: [{ id: 'e1', from: 'wait-1', to: 'wait-2', condition: 'always' }],
+        triggers: [],
+        enabled: true,
+      });
+    }
+
+    it('cancels the run, waits for it, then deletes runs and logs but not the ledger', async () => {
+      const workflow = slow('Weg damit');
+      repos.backupArtifacts.insert({
+        id: 'ba-1',
+        workflowId: workflow.id,
+        runId: 'old',
+        path: join(tmpdir(), 'sv-nowhere.7z'),
+        kind: 'archive',
+        namePrefix: 'sv-',
+        destDir: tmpdir(),
+        size: 1,
+        createdAt: 1,
+      });
+      const runId = await syncEngine.runWorkflow(workflow.id);
+
+      expect(await syncEngine.deleteWorkflow(workflow.id)).toBe('deleted');
+
+      expect(syncEngine.getRunningWorkflows()).not.toContain(workflow.id);
+      expect(repos.workflows.findById(workflow.id)).toBeNull();
+      expect(repos.runs.findById(runId)).toBeNull();
+      expect(repos.logs.countByRunId(runId)).toBe(0);
+      expect(repos.backupArtifacts.listByWorkflow(workflow.id)).toHaveLength(1);
+    });
+
+    it('answers not-found for an unknown workflow', async () => {
+      expect(await syncEngine.deleteWorkflow('nope')).toBe('not-found');
+    });
+
+    it('deletes nothing when the run does not let go before the deadline', async () => {
+      const workflow = slow('Zäh');
+      const runId = await syncEngine.runWorkflow(workflow.id);
+
+      // A deadline that has already passed.
+      expect(await syncEngine.deleteWorkflow(workflow.id, -1)).toBe('still-running');
+
+      expect(repos.workflows.findById(workflow.id)).not.toBeNull();
+      expect(repos.runs.findById(runId)).not.toBeNull();
+      await vi.waitFor(() => expect(syncEngine.getRunningWorkflows()).not.toContain(workflow.id));
+    });
+  });
+
   // Engine review 2026-10-04. Each case was a run that destroyed or skipped
   // user data and still reported success; each asserts on the disk.
   describe('engine review 2026-10-04', () => {

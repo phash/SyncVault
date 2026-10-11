@@ -97,6 +97,11 @@ export default function wsRoutes(app: FastifyInstance): void {
   syncEngine.on('run:summary', (event) => {
     broadcast({ type: 'run:summary', payload: event });
   });
+  // 0.10.4: a Sicherung's terminal event; its `runs` row is final by now.
+  // Workflows send no job:* events, so the tray and the pages need this one.
+  syncEngine.on('workflow:finished', (event) => {
+    broadcast({ type: 'workflow:finished', payload: event });
+  });
 
   // Register WebSocket endpoint
   // Auth: WebSocket connections cannot pass custom headers easily, so we

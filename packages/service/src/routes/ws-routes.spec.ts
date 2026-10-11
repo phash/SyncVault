@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import WebSocket from 'ws';
 import { createAuthTestServer, createTestServer } from '../test-helpers.js';
+import { RunStatus } from '@syncvault/core';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -248,6 +249,39 @@ describe('WebSocket Routes', () => {
       const event = await eventPromise;
       expect(event.type).toBe('job:error');
       expect(event.payload.error).toBe('Something failed');
+    }, 10000);
+
+    // 0.10.4: a Sicherung sends no job:* events — this is its terminal one.
+    it('should broadcast workflow:finished to connected clients', async () => {
+      enableAuthToken(app);
+      const port = await startListening(app);
+      const ws = await connectWs(port);
+      await waitForMessage(ws, 'service:status');
+
+      const eventPromise = waitForMessage<{
+        type: string;
+        payload: { workflowId: string; runId: string; status: string };
+      }>(ws, 'workflow:finished');
+      app.syncEngine.emit('workflow:finished', {
+        workflowId: 'wf-1',
+        runId: 'run-1',
+        status: RunStatus.Error,
+        cancelled: false,
+        summary: {
+          runId: 'run-1',
+          workflowId: 'wf-1',
+          success: false,
+          durationMs: 5,
+          filesScanned: 1,
+          filesCopied: 0,
+          bytesTransferred: 0,
+          errors: 1,
+          skipped: 0,
+          stepResults: [],
+        },
+      });
+      const event = await eventPromise;
+      expect(event.payload).toMatchObject({ workflowId: 'wf-1', runId: 'run-1', status: 'error' });
     }, 10000);
 
     it('should broadcast service:status event via syncEngine', async () => {

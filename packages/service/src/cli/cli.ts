@@ -379,7 +379,12 @@ async function showLogs(opts: { job?: string; limit?: string }): Promise<void> {
 
   if (opts.job) {
     // Get runs for the specific job, then logs for the latest run
-    const runsRes = await apiFetch<RunData[]>(`/api/jobs/${opts.job}/runs?limit=1`);
+    let runsRes = await apiFetch<RunData[]>(`/api/jobs/${opts.job}/runs?limit=1`);
+    if (runsRes.error) {
+      // 0.10.4: a Sicherung's id is a workflow id — the job route answers 404.
+      const wfRes = await apiFetch<RunData[]>(`/api/workflows/${opts.job}/runs?limit=1`);
+      if (!wfRes.error) runsRes = wfRes;
+    }
     if (runsRes.error) {
       console.error(chalk.red(`Error: ${runsRes.error}`));
       process.exit(EXIT_ERROR);

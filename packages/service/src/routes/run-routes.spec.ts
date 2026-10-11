@@ -269,6 +269,91 @@ describe('Run Routes', () => {
     });
   });
 
+  // ── GET /api/workflows/:id/runs (0.10.4) ────────────────────────────
+  describe('GET /api/workflows/:id/runs', () => {
+    function makeWorkflow(name: string): string {
+      return app.repos.workflows.create({
+        name,
+        description: '',
+        steps: [],
+        edges: [],
+        triggers: [],
+        enabled: true,
+      }).id;
+    }
+
+    it('returns 404 for an unknown workflow', async () => {
+      const res = await app.inject({ method: 'GET', url: '/api/workflows/nope/runs' });
+      expect(res.statusCode).toBe(404);
+    });
+
+    it("lists only that workflow's runs, newest first, with the total", async () => {
+      const id = makeWorkflow('Fotos');
+      const other = makeWorkflow('Dokumente');
+      const first = app.repos.runs.create({ workflowId: id });
+      const second = app.repos.runs.create({ workflowId: id });
+      app.repos.runs.create({ workflowId: other });
+      app.db.prepare('UPDATE runs SET started_at = ? WHERE id = ?').run(1000, first.id);
+      app.db.prepare('UPDATE runs SET started_at = ? WHERE id = ?').run(2000, second.id);
+
+      const res = await app.inject({ method: 'GET', url: `/api/workflows/${id}/runs?limit=1` });
+
+      expect(res.statusCode).toBe(200);
+      const body = res.json<{
+        data: Array<{ id: string; kind: string; jobId: string }>;
+        pagination: { limit: number; offset: number; total: number };
+      }>();
+      expect(body.data).toEqual([
+        expect.objectContaining({ id: second.id, kind: 'workflow', jobId: id }),
+      ]);
+      expect(body.pagination).toEqual({ limit: 1, offset: 0, total: 2 });
+    });
+
+    it('returns 400 for invalid pagination', async () => {
+      const id = makeWorkflow('Fotos');
+      const res = await app.inject({ method: 'GET', url: `/api/workflows/${id}/runs?limit=abc` });
+      expect(res.statusCode).toBe(400);
+    });
+
+    // Guard for A2: the overall history carries both kinds.
+    it('GET /api/runs lists job and workflow runs together', async () => {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        payload: makeJobPayload(),
+      });
+      const job = created.json<{ data: { id: string } }>().data;
+      app.repos.runs.create({ jobId: job.id });
+      app.repos.runs.create({ workflowId: makeWorkflow('Fotos') });
+
+      const res = await app.inject({ method: 'GET', url: '/api/runs' });
+      const kinds = res
+        .json<{ data: Array<{ kind: string }> }>()
+        .data.map((r) => r.kind)
+        .sort();
+      expect(kinds).toEqual(['job', 'workflow']);
+    });
+
+    it('GET /api/runs/latest returns the newest run of every job and Sicherung, however old', async () => {
+      const wf = makeWorkflow('Fotos');
+      const old = app.repos.runs.create({ workflowId: wf });
+      app.db.prepare('UPDATE runs SET started_at = 1 WHERE id = ?').run(old.id);
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        payload: makeJobPayload(),
+      });
+      const jobId = created.json<{ data: { id: string } }>().data.id;
+      for (let i = 0; i < 250; i++) app.repos.runs.create({ jobId });
+
+      const res = await app.inject({ method: 'GET', url: '/api/runs/latest' });
+
+      const data = res.json<{ data: Array<{ id: string; jobId: string; kind: string }> }>().data;
+      expect(data.find((r) => r.jobId === wf)).toMatchObject({ id: old.id, kind: 'workflow' });
+      expect(data.filter((r) => r.jobId === jobId)).toHaveLength(1);
+    });
+  });
+
   // ── GET /api/undo ──────────────────────────────────────────────────
 
   describe('GET /api/undo', () => {

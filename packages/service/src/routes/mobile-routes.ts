@@ -30,7 +30,8 @@ interface MobileJobSummary {
 
 interface MobileNotification {
   id: string;
-  type: 'job:started' | 'job:finished' | 'job:error';
+  type: 'job:started' | 'job:finished' | 'job:error' | 'workflow:finished';
+  /** The job's id, or the workflow's for `workflow:finished`. */
   jobId: string;
   runId: string;
   message: string;
@@ -99,6 +100,19 @@ export default function mobileRoutes(app: FastifyInstance): void {
       jobId,
       runId,
       message: `Job "${job?.name ?? jobId}" failed: ${error}`,
+      timestamp: Date.now(),
+    });
+  });
+
+  // 0.10.4: a Sicherung sends no job:* events — this is its one notification.
+  syncEngine.on('workflow:finished', ({ workflowId, runId, status }) => {
+    const workflow = repos.workflows.findById(workflowId);
+    addMobileNotification({
+      id: randomUUID(),
+      type: 'workflow:finished',
+      jobId: workflowId,
+      runId,
+      message: `Sicherung "${workflow?.name ?? workflowId}" finished with status: ${status}`,
       timestamp: Date.now(),
     });
   });

@@ -287,5 +287,31 @@ describe('Mobile Routes', () => {
       expect(body.count).toBe(1);
       expect(body.data[0]!.id).toBe('notif-new');
     });
+
+    // 0.10.4: a Sicherung shows up on the phone once, as itself.
+    it('notifies a finished Sicherung once, as workflow:finished', async () => {
+      const wf = app.repos.workflows.create({
+        name: 'Fotos sichern',
+        description: '',
+        steps: [
+          { id: 'w', type: 'wait', config: { waitMinutes: 0 }, retryCount: 0, retryDelayMs: 0 },
+        ],
+        edges: [],
+        triggers: [],
+        enabled: true,
+      });
+      const done = new Promise<void>((resolve) => {
+        app.syncEngine.once('workflow:finished', () => resolve());
+      });
+      await app.syncEngine.runWorkflow(wf.id);
+      await done;
+
+      const res = await app.inject({ method: 'GET', url: '/api/mobile/notifications' });
+      const body = res.json<{ data: Array<{ type: string; jobId: string; message: string }> }>();
+      expect(body.data).toEqual([
+        expect.objectContaining({ type: 'workflow:finished', jobId: wf.id }),
+      ]);
+      expect(body.data[0]?.message).toContain('Fotos sichern');
+    });
   });
 });

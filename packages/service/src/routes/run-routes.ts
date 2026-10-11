@@ -5,6 +5,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import type { Run } from '@syncvault/core';
 import {
   PathNotAllowedError,
   PathTraversalError,
@@ -160,6 +161,23 @@ export default function runRoutes(app: FastifyInstance): void {
     },
   );
 
+  // ── GET /runs/latest ──────────────────────────────────────────────────
+  // 0.10.4: the newest run of EVERY job and Sicherung, however old — `/runs`
+  // is only the newest N overall, and a watcher job pushes a nightly
+  // Sicherung's failed run out of it within hours. Index seeks per owner.
+  app.get('/runs/latest', async (_request, reply) => {
+    const latest: Run[] = [];
+    for (const job of repos.jobs.findAll()) {
+      const run = repos.runs.findByJobId(job.id, { limit: 1 })[0];
+      if (run) latest.push(run);
+    }
+    for (const wf of repos.workflows.findAll()) {
+      const run = repos.runs.findByWorkflowId(wf.id, { limit: 1 })[0];
+      if (run) latest.push(run);
+    }
+    return reply.send({ data: latest });
+  });
+
   // ── GET /jobs/:id/runs ────────────────────────────────────────────────
   app.get<{ Params: IdParams; Querystring: PaginationQuery }>(
     '/jobs/:id/runs',
@@ -195,6 +213,39 @@ export default function runRoutes(app: FastifyInstance): void {
 
       const runs = repos.runs.findByJobId(request.params.id, { limit, offset });
       const total = repos.runs.countByJobId(request.params.id);
+      return reply.send({ data: runs, pagination: { limit, offset, total } });
+    },
+  );
+
+  // ── GET /workflows/:id/runs ───────────────────────────────────────────
+  // 0.10.4: a Sicherung's run history — the mirror of /jobs/:id/runs.
+  // Answers "did last night's run fail, and why", which the backup ledger
+  // (`/workflows/:id/backups`) cannot: a failed run writes no artifact.
+  app.get<{ Params: IdParams; Querystring: PaginationQuery }>(
+    '/workflows/:id/runs',
+    {
+      schema: {
+        params: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+        querystring: {
+          type: 'object',
+          properties: { limit: { type: 'string' }, offset: { type: 'string' } },
+        },
+      },
+    },
+    async (request, reply) => {
+      const workflow = repos.workflows.findById(request.params.id);
+      if (!workflow) {
+        return reply.status(404).send({ error: 'Workflow not found' });
+      }
+
+      const page = parsePaginationQuery(request.query, 20);
+      if (!page.ok) {
+        return reply.status(400).send({ error: INVALID_PAGINATION_MESSAGE });
+      }
+      const { limit, offset } = page;
+
+      const runs = repos.runs.findByWorkflowId(request.params.id, { limit, offset });
+      const total = repos.runs.countByWorkflowId(request.params.id);
       return reply.send({ data: runs, pagination: { limit, offset, total } });
     },
   );

@@ -1844,6 +1844,44 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   }
 
   /**
+   * Delete a workflow and its run history (0.10.4 A5).
+   *
+   * The mirror of {@link deleteJob} (SVC-10). A running Sicherung is
+   * cancelled first and its executor is given time to let go: deleting the
+   * rows under a live run left it writing an archive for a workflow that no
+   * longer existed. Then the workflow, its `runs` rows and (by cascade) their
+   * `logs` go in ONE transaction (`WorkflowRepository.delete`). The backup
+   * ledger stays: it describes archives that are still in the destination.
+   *
+   * `'still-running'` means the run did not stop within the deadline.
+   * Nothing is deleted, the triggers are restored, the caller asks for a retry.
+   */
+  async deleteWorkflow(
+    workflowId: string,
+    deadlineMs = 10_000,
+  ): Promise<'deleted' | 'not-found' | 'still-running'> {
+    this.removeWorkflowFromScheduler(workflowId);
+    if (this.runningJobs.has(workflowId)) {
+      try {
+        this.cancelJob(workflowId);
+      } catch {
+        // Finished between the check and the cancel — fine.
+      }
+      const startedAt = Date.now();
+      while (this.runningJobs.has(workflowId)) {
+        if (Date.now() - startedAt > deadlineMs) {
+          // Nothing is deleted, so nothing may stay unscheduled either.
+          const workflow = this.repos.workflows.findById(workflowId);
+          if (workflow) this.addWorkflowToScheduler(workflow);
+          return 'still-running';
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+    }
+    return this.repos.workflows.delete(workflowId) ? 'deleted' : 'not-found';
+  }
+
+  /**
    * Unlink the undo backups of every run of `jobId` (only files inside the
    * configured undo-trash) and prune the per-run directories. Best effort:
    * a file that cannot be removed is logged; the rows go with the cascade.
