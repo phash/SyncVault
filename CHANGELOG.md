@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.3] — 2026-10-11
+
+The installer recognises a single program still running from the SyncVault
+folder, and its "cannot be closed" message names exactly what blocked it.
+
+### Fixed
+
+- **A single program left running in the SyncVault folder was overlooked.**
+  The update check counted the programs with a method that, in Windows
+  PowerShell 5.1, reports nothing for exactly one program. The installer
+  then carried on into files that were still in use. Tested in a Windows 11
+  VM with one and with two blocking programs.
+- **"SyncVault kann nicht geschlossen werden" named no program**, although
+  0.10.2 was meant to list them. The list came from a second, later search
+  that could fail or come up empty. The search that decides now also
+  writes the list, and the message appears only right after a search that
+  still found something.
+- **A Linux package could be built without its database module.** When
+  compiling it for Electron failed, the build logged the error and carried
+  on. A failed compile now stops the build, and every package is checked
+  for its native modules (present, built for the right system and for
+  Electron) before it is finished. The 0.10.2 packages on the website were
+  checked by hand and are complete.
+
 ## [0.10.2] — 2026-10-10
 
 Backups to a network drive work again, a folder picked in the dialog is
