@@ -111,8 +111,9 @@ export function attachEmailNotifications(
     );
   });
 
-  // Workflows (a Sicherung is one) have no `runs` row; the engine reports
-  // their end with the executor's run summary plus whether it was cancelled.
+  // Workflows (a Sicherung is one) send no `job:*` events, so no run is ever
+  // mailed twice. The engine reports their end once their `runs` row is
+  // final (0.10.4): status, statistics and the first error.
   engine.on('workflow:finished', ({ workflowId, runId, summary, cancelled, status }) => {
     if (cancelled || status === RunStatus.Cancelled) return;
     const workflow = repos.workflows.findById(workflowId);
@@ -137,6 +138,9 @@ export function attachEmailNotifications(
         status === RunStatus.Warning,
       );
     } else {
+      // The cause from the run row — the words the Verlauf shows — plus the
+      // pointer to the full run log, which since 0.10.4 really exists.
+      const cause = repos.runs.findById(runId)?.errorMessage ?? `${summary.errors} error(s)`;
       dispatch(
         'workflow-failed',
         context,
@@ -145,7 +149,7 @@ export function attachEmailNotifications(
             jobId: workflowId,
             jobName: name,
             runId,
-            error: `${summary.errors} error(s) - see the run log in SyncVault`,
+            error: `${cause} - see the run log in SyncVault`,
             timestamp: new Date().toISOString(),
           }),
         true,

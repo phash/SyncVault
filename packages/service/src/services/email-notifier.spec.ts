@@ -185,6 +185,41 @@ describe('attachEmailNotifications (SVC-5)', () => {
     expect(mockSendMail).not.toHaveBeenCalled();
   });
 
+  // 0.10.4: a failed Sicherung has a run row now, so the mail can say WHY —
+  // and it is still exactly ONE mail: workflows send no job:* events.
+  it('mails a failed workflow once, with its first error', async () => {
+    new EmailService(app.repos.settings).setEnabled(true);
+    const workflow = app.repos.workflows.create({
+      name: 'Sicherung Fotos',
+      description: '',
+      steps: [
+        {
+          id: 'source-1',
+          type: 'source',
+          config: { path: join(src, 'unplugged') },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [],
+      triggers: [],
+      enabled: true,
+    });
+    const finished = new Promise<void>((resolve) => {
+      app.syncEngine.once('workflow:finished', () => resolve());
+    });
+
+    await app.syncEngine.runWorkflow(workflow.id);
+    await finished;
+    await notifier.pending();
+
+    expect(mockSendMail).toHaveBeenCalledOnce();
+    const mail = mockSendMail.mock.calls[0]?.[0] as { subject: string; html: string };
+    expect(mail.subject).toBe('[SyncVault] Job Failed: Sicherung Fotos');
+    expect(mail.html).toContain('Source folder is not available');
+    expect(mail.html).toContain('see the run log in SyncVault');
+  });
+
   // A file-watcher job finishes every few minutes. Mailing every success
   // floods the inbox until the user turns notifications off altogether — and
   // then misses the one failure mail that mattered. Default: problems only.
