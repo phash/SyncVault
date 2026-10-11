@@ -22,7 +22,7 @@ export declare function rebuildAll(args: {
 export declare function packedExecutable(context: {
   appOutDir: string;
   electronPlatformName: string;
-  packager: { executableName: string };
+  packager: { executableName?: string; appInfo: { productFilename: string } };
 }): string;
 
 export declare function verifyPackagedNatives(args: {
@@ -35,7 +35,7 @@ export declare function afterPack(
   context: {
     appOutDir: string;
     electronPlatformName: string;
-    packager?: { executableName: string };
+    packager?: { executableName?: string; appInfo: { productFilename: string } };
   },
   options?: { abi?: string },
 ): Promise<void>;

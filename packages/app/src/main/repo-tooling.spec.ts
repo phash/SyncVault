@@ -237,18 +237,25 @@ describe('native modules: rebuild and packaged check', () => {
     );
   });
 
-  it('takes the reference ABI from the Electron it packed, not from node_modules', async () => {
+  it('takes the reference ABI from the Electron it packed, named as electron-builder names it', async () => {
     const { packedExecutable } = await load();
-    const packager = { executableName: 'SyncVault' };
+    // electron-builder's own rule (platformPackager.js): only the Linux
+    // packager has an executableName; Windows uses appInfo.productFilename.
+    // The 0.10.3 VM build died on `win-unpacked\\undefined.exe`.
+    const appInfo = { productFilename: 'SyncVault' };
     expect(
       packedExecutable({
         appOutDir: '/out/linux-unpacked',
         electronPlatformName: 'linux',
-        packager,
+        packager: { executableName: 'syncvault', appInfo },
       }),
-    ).toBe(path.join('/out/linux-unpacked', 'SyncVault'));
+    ).toBe(path.join('/out/linux-unpacked', 'syncvault'));
     expect(
-      packedExecutable({ appOutDir: '/out/win-unpacked', electronPlatformName: 'win32', packager }),
+      packedExecutable({
+        appOutDir: '/out/win-unpacked',
+        electronPlatformName: 'win32',
+        packager: { appInfo },
+      }),
     ).toBe(path.join('/out/win-unpacked', 'SyncVault.exe'));
   });
 

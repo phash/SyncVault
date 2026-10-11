@@ -139,10 +139,14 @@ export function verifyPackagedNatives({ appOutDir, platform, abi }) {
  * The Electron binary electron-builder just packed: the version pinned in
  * electron-builder.yml, which need not be the npm `electron` package the
  * modules were compiled against — that mismatch is what this check is for.
+ * Named by electron-builder's own rule (platformPackager.js): only the Linux
+ * packager has an `executableName`; elsewhere it is `appInfo.productFilename`.
  */
 export function packedExecutable(context) {
-  const ext = context.electronPlatformName === 'win32' ? '.exe' : '';
-  return join(context.appOutDir, `${context.packager.executableName}${ext}`);
+  const { electronPlatformName: platform, packager } = context;
+  const name = platform === 'linux' ? packager.executableName : packager.appInfo.productFilename;
+  const ext = platform === 'win32' ? '.exe' : '';
+  return join(context.appOutDir, `${name}${ext}`);
 }
 
 /** NODE_MODULE_VERSION of the packed Electron (RunAsNode is not fused off). */
