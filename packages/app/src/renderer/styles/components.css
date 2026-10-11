@@ -4567,6 +4567,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
     width: 100%;
     opacity: 0.35;
     transform: none;
+    animation: none;
   }
 }
 
