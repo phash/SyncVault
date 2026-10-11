@@ -19,6 +19,7 @@
 
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
@@ -438,12 +439,23 @@ export interface StagingDirDeps {
   run: (file: string, args: readonly string[]) => Promise<void>;
   /** Windows only: owner, current account and ACEs of `dir`. */
   probeAcl: (dir: string) => Promise<StagingAclProbe>;
+  /**
+   * POSIX only: read a local account database file (`/etc/group`,
+   * `/etc/passwd`) — see {@link isPrivateGroup}. Throws when it cannot.
+   */
+  readFile: ReadTextFile;
 }
+
+/** `fs.readFileSync(file, 'utf8')`; throws when the file cannot be read. */
+export type ReadTextFile = (file: string, encoding: 'utf8') => string;
+
+const readTextFileSync: ReadTextFile = (file, encoding) => fs.readFileSync(file, encoding);
 
 export function defaultStagingDirDeps(): StagingDirDeps {
   return {
     platform: process.platform,
     env: process.env,
+    readFile: readTextFileSync,
     run: async (file, args) => {
       await execFileAsync(file, [...args], { windowsHide: true, timeout: 30_000 });
     },
@@ -558,24 +570,92 @@ async function mkdirChecked(target: string, deps: StagingDirDeps): Promise<void>
  * `mode` and `gid`? A sticky folder (`/tmp`) is safe whoever may write into
  * it. Without the sticky bit a world-writable folder is refused, and so is a
  * group-writable one (S-2) — unless the group is `ownGid`, this account's own
- * primary group: under user-private groups (Ubuntu, Fedora; umask `0002`)
- * every folder the user makes is `0775` with a group that holds only them.
+ * primary group, AND `groupIsPrivate`: nobody else is in it (see
+ * {@link isPrivateGroup}). Under user-private groups (Ubuntu, Fedora; umask
+ * `0002`) every folder the user makes is `0775` with such a group.
  *
- * Residual risk, stated: where the primary group is shared (macOS `staff`,
- * a site-wide `users` group) its members could rename entries in such a
- * folder. Those systems default to umask `0022`; a user who made the folder
- * group-writable there chose that. Every identity check (`assertIntact`)
- * still catches a swapped folder before the archive leaves it.
+ * A SHARED primary group (SUSE `users` 100, macOS `staff` 20) is refused: its
+ * other members could rename entries in the folder. `groupIsPrivate` is
+ * ignored for any other group.
  */
 export function isTrustedPosixRootMode(
   mode: number,
   gid: number,
   ownGid: number | undefined,
+  groupIsPrivate: boolean,
 ): boolean {
   if ((mode & 0o1000) !== 0) return true;
   if ((mode & 0o002) !== 0) return false;
-  if ((mode & 0o020) !== 0) return ownGid !== undefined && gid === ownGid;
+  if ((mode & 0o020) !== 0) return ownGid !== undefined && gid === ownGid && groupIsPrivate;
   return true;
+}
+
+/** Non-empty, non-comment lines of an account database file, split at `:`. */
+function accountRecords(text: string): string[][] {
+  return text
+    .split('\n')
+    .map((line) => line.replace(/\r$/, ''))
+    .filter((line) => line.trim() !== '' && !line.startsWith('#'))
+    .map((line) => line.split(':'));
+}
+
+/** A decimal id field, or `null` when the field is anything else. */
+function idField(field: string | undefined): number | null {
+  return field !== undefined && /^\d+$/.test(field) ? Number(field) : null;
+}
+
+/**
+ * POSIX: does group `gid` hold this account (`uid`) and nobody else, by the
+ * LOCAL account files? Private means: `/etc/group` lists the group and no
+ * supplementary member for it (on any line with that gid — a member list
+ * naming only this account counts as a member, too), and no OTHER
+ * `/etc/passwd` entry has it as its primary group.
+ *
+ * Fails closed — `false` — whenever that cannot be told from these two files:
+ * either is unreadable, this account or the group is not in them (LDAP / NSS
+ * accounts), a line is malformed, or an NIS compat include (`+` / `-`) pulls
+ * in entries from elsewhere.
+ */
+export function isPrivateGroup(
+  gid: number,
+  uid: number,
+  readFile: ReadTextFile = readTextFileSync,
+): boolean {
+  let groups: string[][];
+  let users: string[][];
+  try {
+    groups = accountRecords(readFile('/etc/group', 'utf8'));
+    users = accountRecords(readFile('/etc/passwd', 'utf8'));
+  } catch {
+    return false;
+  }
+  const compat = (record: string[]): boolean => /^[+-]/.test(record[0] ?? '');
+  if (groups.some(compat) || users.some(compat)) return false;
+
+  let groupListed = false;
+  for (const record of groups) {
+    // name:password:gid:members
+    const recordGid = idField(record[2]);
+    if (record.length !== 4 || recordGid === null) return false;
+    if (recordGid !== gid) continue;
+    groupListed = true;
+    if ((record[3] ?? '').trim() !== '') return false;
+  }
+  if (!groupListed) return false;
+
+  let accountListed = false;
+  for (const record of users) {
+    // name:password:uid:gid:gecos:home:shell
+    const recordUid = idField(record[2]);
+    const recordGid = idField(record[3]);
+    if (record.length < 7 || recordUid === null || recordGid === null) return false;
+    if (recordUid === uid) {
+      accountListed = true;
+      continue;
+    }
+    if (recordGid === gid) return false;
+  }
+  return accountListed;
 }
 
 /**
@@ -613,14 +693,31 @@ async function assertTrustedRoot(root: string, deps: StagingDirDeps): Promise<vo
   if (foreignOwner) {
     throw new StagingNotPrivateError(root, `the work folder belongs to uid ${st.uid}`);
   }
-  if (!isTrustedPosixRootMode(st.mode, st.gid, process.getgid?.())) {
-    const who =
-      (st.mode & 0o002) !== 0
-        ? 'world-writable'
-        : `writable by group ${st.gid}, not this account's own group`;
+  const ownGid = process.getgid?.();
+  // Read the account files only when the answer matters: a group-writable
+  // folder of the own primary group, neither sticky nor world-writable.
+  const groupIsPrivate =
+    (st.mode & 0o020) !== 0 &&
+    (st.mode & 0o1002) === 0 &&
+    ownGid !== undefined &&
+    st.gid === ownGid &&
+    uid !== undefined &&
+    isPrivateGroup(st.gid, uid, deps.readFile);
+  if (!isTrustedPosixRootMode(st.mode, st.gid, ownGid, groupIsPrivate)) {
+    if ((st.mode & 0o002) !== 0) {
+      throw new StagingNotPrivateError(
+        root,
+        'other accounts may rename entries in the work folder (world-writable, no sticky bit)',
+      );
+    }
+    const which =
+      ownGid !== undefined && st.gid === ownGid
+        ? `this account's primary group ${st.gid}, which /etc/group and /etc/passwd do not show as private to it`
+        : `group ${st.gid}, not this account's own group`;
     throw new StagingNotPrivateError(
       root,
-      `other accounts may rename entries in the work folder (${who}, no sticky bit)`,
+      `other accounts may rename entries in the work folder (writable by ${which}, no sticky bit); ` +
+        `remove group write: chmod g-w "${root}"`,
     );
   }
 }

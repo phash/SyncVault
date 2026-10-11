@@ -19,6 +19,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   createPrivateStagingDir,
+  defaultStagingDirDeps,
+  isPrivateGroup,
   isTrustedPosixRootMode,
   parseStagingAclProbe,
   prepareStagingWorkRoot,
@@ -92,27 +94,149 @@ describe('isTrustedPosixRootMode', () => {
   const OTHER = 100;
 
   it.each([
-    ['private 0700', 0o700, OTHER, OWN],
-    ['0755', 0o755, OTHER, OWN],
-    ['0775 of the own primary group (user-private groups)', 0o775, OWN, OWN],
-    ['0770 of the own primary group', 0o770, OWN, OWN],
-    ['world-writable WITH the sticky bit, like /tmp', 0o1777, OTHER, OWN],
-    ['group-writable of another group WITH the sticky bit', 0o1775, OTHER, OWN],
-  ])('trusts %s', (_label, mode, gid, ownGid) => {
-    expect(isTrustedPosixRootMode(DIR | mode, gid, ownGid)).toBe(true);
+    ['private 0700', 0o700, OTHER, OWN, false],
+    ['0755', 0o755, OTHER, OWN, false],
+    ['0775 of the own PRIVATE primary group (user-private groups)', 0o775, OWN, OWN, true],
+    ['0770 of the own PRIVATE primary group', 0o770, OWN, OWN, true],
+    ['world-writable WITH the sticky bit, like /tmp', 0o1777, OTHER, OWN, false],
+    ['group-writable of another group WITH the sticky bit', 0o1775, OTHER, OWN, false],
+  ])('trusts %s', (_label, mode, gid, ownGid, groupIsPrivate) => {
+    expect(isTrustedPosixRootMode(DIR | mode, gid, ownGid, groupIsPrivate)).toBe(true);
   });
 
   it.each([
-    ['0775 of another group', 0o775, OTHER, OWN],
-    ['0770 of another group', 0o770, OTHER, OWN],
-    ['0775 when the own group is unknown', 0o775, OWN, undefined],
-    ['world-writable 0777 even of the own group', 0o777, OWN, OWN],
-    ['world-writable 0707 (world bit alone)', 0o707, OWN, OWN],
-    ['world-writable 0757 of the own group', 0o757, OWN, OWN],
-  ])('refuses %s', (_label, mode, gid, ownGid) => {
-    expect(isTrustedPosixRootMode(DIR | mode, gid, ownGid)).toBe(false);
+    // F-B: a SHARED primary group (SUSE `users` 100, macOS `staff` 20) lets
+    // its other members rename entries in a group-writable folder.
+    ['0775 of the own primary group when it is shared', 0o775, OWN, OWN, false],
+    ['0770 of the own primary group when it is shared', 0o770, OWN, OWN, false],
+    ['0775 of another group', 0o775, OTHER, OWN, false],
+    ['0775 of another group, whatever is claimed about it', 0o775, OTHER, OWN, true],
+    ['0770 of another group', 0o770, OTHER, OWN, false],
+    ['0775 when the own group is unknown', 0o775, OWN, undefined, true],
+    ['world-writable 0777 even of the own private group', 0o777, OWN, OWN, true],
+    ['world-writable 0707 (world bit alone)', 0o707, OWN, OWN, true],
+    ['world-writable 0757 of the own private group', 0o757, OWN, OWN, true],
+  ])('refuses %s', (_label, mode, gid, ownGid, groupIsPrivate) => {
+    expect(isTrustedPosixRootMode(DIR | mode, gid, ownGid, groupIsPrivate)).toBe(false);
   });
 });
+
+describe('isPrivateGroup', () => {
+  const PASSWD = '/etc/passwd';
+  const GROUP = '/etc/group';
+  const ME = 1000;
+
+  /** A `readFile` over synthetic files; a missing one throws like fs does. */
+  function files(content: Record<string, string>): (file: string, enc: 'utf8') => string {
+    return (file) => {
+      const text = content[file];
+      if (text === undefined) {
+        throw Object.assign(new Error(`ENOENT: no such file, open '${file}'`), { code: 'ENOENT' });
+      }
+      return text;
+    };
+  }
+  const passwd = [
+    'root:x:0:0:root:/root:/bin/bash',
+    'manuel:x:1000:1000:Manuel:/home/manuel:/bin/bash',
+    'anna:x:1001:1001:Anna:/home/anna:/bin/bash',
+    '',
+  ].join('\n');
+  const group = ['root:x:0:', 'wheel:x:10:manuel', 'manuel:x:1000:', 'anna:x:1001:', ''].join('\n');
+
+  it.each<[string, number, Record<string, string>, boolean]>([
+    ['the user-private group of this account', 1000, { [PASSWD]: passwd, [GROUP]: group }, true],
+    [
+      'a group with a supplementary member',
+      1000,
+      { [PASSWD]: passwd, [GROUP]: group.replace('manuel:x:1000:', 'manuel:x:1000:anna') },
+      false,
+    ],
+    [
+      'a group that lists this account itself as a member (literal: no members at all)',
+      1000,
+      { [PASSWD]: passwd, [GROUP]: group.replace('manuel:x:1000:', 'manuel:x:1000:manuel') },
+      false,
+    ],
+    [
+      'a second /etc/group line for the same gid that lists a member',
+      1000,
+      { [PASSWD]: passwd, [GROUP]: `${group}alias:x:1000:anna\n` },
+      false,
+    ],
+    [
+      'a shared primary group (SUSE users 100): another account has it as its primary group',
+      100,
+      {
+        [PASSWD]: 'manuel:x:1000:100::/home/manuel:/bin/sh\nanna:x:1001:100::/home/anna:/bin/sh\n',
+        [GROUP]: 'users:x:100:\n',
+      },
+      false,
+    ],
+    ['/etc/group missing', 1000, { [PASSWD]: passwd }, false],
+    ['/etc/passwd missing', 1000, { [GROUP]: group }, false],
+    ['both files missing', 1000, {}, false],
+    [
+      'this account not in /etc/passwd (LDAP / NSS)',
+      1000,
+      { [PASSWD]: passwd.replace(/^manuel:.*$/m, ''), [GROUP]: group },
+      false,
+    ],
+    [
+      'the group not in /etc/group (LDAP / NSS)',
+      1000,
+      { [PASSWD]: passwd, [GROUP]: group.replace('manuel:x:1000:', '') },
+      false,
+    ],
+    [
+      'an NIS compat include in /etc/passwd',
+      1000,
+      { [PASSWD]: `${passwd}+::::::\n`, [GROUP]: group },
+      false,
+    ],
+    [
+      'an NIS compat include in /etc/group',
+      1000,
+      { [PASSWD]: passwd, [GROUP]: `${group}+:::\n` },
+      false,
+    ],
+    [
+      'a malformed /etc/group line',
+      1000,
+      { [PASSWD]: passwd, [GROUP]: `${group}broken-line\n` },
+      false,
+    ],
+  ])('%s', (_label, gid, content, expected) => {
+    expect(isPrivateGroup(gid, ME, files(content))).toBe(expected);
+  });
+
+  it('reads /etc/group and /etc/passwd and nothing else', () => {
+    const read: string[] = [];
+    const reader = files({ [PASSWD]: passwd, [GROUP]: group });
+    isPrivateGroup(1000, ME, (file, enc) => {
+      read.push(file);
+      return reader(file, enc);
+    });
+    expect([...new Set(read)].sort()).toEqual([GROUP, PASSWD]);
+  });
+});
+
+/** POSIX deps whose /etc/group and /etc/passwd make `gid` private, or shared. */
+function posixDeps(gid: number, shared: boolean | 'unreadable'): StagingDirDeps {
+  const me = `me:x:${OWN_UID}:${gid}::/home/me:/bin/sh`;
+  const content: Record<string, string> = {
+    '/etc/passwd': `root:x:0:0::/root:/bin/sh\n${me}\n`,
+    '/etc/group': `root:x:0:\nme:x:${gid}:${shared === true ? 'colleague' : ''}\n`,
+  };
+  return {
+    ...defaultStagingDirDeps(),
+    readFile: (file) => {
+      const text = shared === 'unreadable' ? undefined : content[file];
+      if (text === undefined) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      return text;
+    },
+  };
+}
 
 describe('createPrivateStagingDir — POSIX', () => {
   itPosix(
@@ -186,7 +310,7 @@ describe('createPrivateStagingDir — POSIX', () => {
   );
 
   itPosix(
-    'accepts an existing 0775 work folder whose group is the account’s own primary group',
+    'accepts an existing 0775 work folder whose group is the account’s own PRIVATE primary group',
     async () => {
       // Ubuntu / Fedora user-private groups: umask 0002, so the user's own
       // folders are 0775 with a group that holds only the user.
@@ -194,7 +318,7 @@ describe('createPrivateStagingDir — POSIX', () => {
       await fsp.chown(root, OWN_UID, OWN_GID);
       await fsp.chmod(root, 0o775);
       expect(fs.lstatSync(root).gid).toBe(OWN_GID);
-      const staging = await createPrivateStagingDir(root);
+      const staging = await createPrivateStagingDir(root, posixDeps(OWN_GID, false));
       try {
         expect(fs.lstatSync(workDir()).mode & 0o777).toBe(0o700);
         expect(fs.lstatSync(staging.dir).mode & 0o777).toBe(0o700);
@@ -203,6 +327,22 @@ describe('createPrivateStagingDir — POSIX', () => {
       }
       // The user's own folder is left as it was found.
       expect(fs.lstatSync(root).mode & 0o777).toBe(0o775);
+    },
+  );
+
+  itPosix.each([
+    ['other accounts share it (SUSE users, macOS staff)', true],
+    ['/etc/group and /etc/passwd cannot be read (LDAP / NSS): fail closed', 'unreadable'],
+  ] as const)(
+    'refuses a 0775 work folder of the own primary group when %s, and says chmod g-w',
+    async (_label, shared) => {
+      await fsp.mkdir(root);
+      await fsp.chown(root, OWN_UID, OWN_GID);
+      await fsp.chmod(root, 0o775);
+      const failure = createPrivateStagingDir(root, posixDeps(OWN_GID, shared));
+      await expect(failure).rejects.toMatchObject({ code: 'BACKUP_STAGING_NOT_PRIVATE' });
+      await expect(failure).rejects.toThrow(`chmod g-w "${fs.realpathSync(root)}"`);
+      expect(fs.readdirSync(root)).toEqual([]);
     },
   );
 
@@ -504,6 +644,9 @@ function fakeWindows(
       if (next === undefined) throw new Error(`unexpected probe of ${dir}`);
       return next;
     },
+    readFile: (file) => {
+      throw new Error(`Windows never reads ${file}`);
+    },
   };
 }
 
@@ -721,12 +864,22 @@ describe('sweepOrphanPrivateStagingDirs', () => {
     expect(fs.existsSync(path.join(orphan, 'half.7z'))).toBe(true);
   });
 
-  itPosix('sweeps in a 0775 work folder of the account’s own primary group', async () => {
+  itPosix('sweeps in a 0775 work folder of the account’s own PRIVATE primary group', async () => {
     const orphan = await plant(`${PRIVATE_STAGING_PREFIX}killed`, ours(DEAD_PID, new Date(0)));
     await fsp.chown(root, OWN_UID, OWN_GID);
     await fsp.chmod(root, 0o775);
-    await sweepOrphanPrivateStagingDirs(root);
+    await sweepOrphanPrivateStagingDirs(root, { deps: posixDeps(OWN_GID, false) });
     expect(fs.existsSync(orphan)).toBe(false);
+  });
+
+  itPosix('sweeps nothing in a 0775 work folder whose own primary group is shared', async () => {
+    const orphan = await plant(`${PRIVATE_STAGING_PREFIX}killed`, ours(DEAD_PID, new Date(0)));
+    await fsp.chown(root, OWN_UID, OWN_GID);
+    await fsp.chmod(root, 0o775);
+    expect(await sweepOrphanPrivateStagingDirs(root, { deps: posixDeps(OWN_GID, true) })).toEqual(
+      [],
+    );
+    expect(fs.existsSync(path.join(orphan, 'half.7z'))).toBe(true);
   });
 
   itPosix('sweeps nothing in a SyncVault folder that is not private to this account', async () => {
@@ -830,6 +983,9 @@ describe('sweepOrphanPrivateStagingDirs', () => {
         const probe = byDir.get(dir);
         if (probe === undefined) throw new Error(`unexpected probe of ${dir}`);
         return probe;
+      },
+      readFile: (file) => {
+        throw new Error(`Windows never reads ${file}`);
       },
     };
     const removed = await sweepOrphanPrivateStagingDirs(winRoot, { deps });
