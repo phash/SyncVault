@@ -257,9 +257,10 @@ export default function workflowRoutes(app: FastifyInstance): void {
   });
 
   // ── GET /workflows/:id/backups ──────────────────────────────────────────
-  // The backup history. Workflow runs write no `runs` row, so the ledger is
-  // where "which backups do I have?" gets answered — see the Sicherung
-  // design spec. `exists` is resolved per request so a backup someone
+  // The backup history. Workflow runs do write a `runs` row (see
+  // `finishWorkflowRun`), but that row describes a RUN; the ledger
+  // (`backup_artifacts`) is where "which backups do I have?" gets answered —
+  // an artifact outlives the run that made it. See the Sicherung design spec. `exists` is resolved per request so a backup someone
   // deleted by hand shows as gone instead of as a phantom entry.
   //
   // Fix round 1: a Sicherung's `destDir` is plausibly a NAS/UNC share — the
