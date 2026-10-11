@@ -17,6 +17,7 @@ import { WorkflowExecutor } from './workflow-executor.js';
 import { createDatabase } from '../db/database.js';
 import { BackupArtifactRepository } from '../db/repositories/backup-artifact-repository.js';
 import type { StepLogEvent, Workflow, WorkflowStep } from './workflow-types.js';
+import { stagingWorkDirName } from './operations/backup-staging.js';
 
 function makeWorkflow(overrides: Partial<Workflow> = {}): Workflow {
   return {
@@ -98,7 +99,9 @@ describe('Sicherung with a work folder (0.10.4 §C)', () => {
       .digest('hex');
     expect(row?.sha256).toBe(onDisk);
     expect(readdirSync(dest)).toEqual([basename(row?.path ?? '')]);
-    expect(readdirSync(staging)).toEqual([]);
+    // Only SyncVault's own locked folder remains in the work folder, empty.
+    expect(readdirSync(staging)).toEqual([stagingWorkDirName()]);
+    expect(readdirSync(join(staging, stagingWorkDirName()))).toEqual([]);
     db.close();
   });
 
@@ -148,7 +151,7 @@ describe('Sicherung with a work folder (0.10.4 §C)', () => {
     // Retention hangs off on-success and never ran.
     expect(result.stepResults.find((r) => r.stepId === 'retention-1')).toBeUndefined();
     expect(logs.some((l) => l.stepId === 'retention-1')).toBe(false);
-    expect(readdirSync(staging).filter((n) => n.startsWith('SyncVault-'))).toEqual([]);
+    expect(readdirSync(join(staging, stagingWorkDirName()))).toEqual([]);
     db.close();
   });
 
@@ -168,10 +171,14 @@ describe('Sicherung with a work folder (0.10.4 §C)', () => {
     const verifyAt = msgs.findIndex((m) =>
       m.startsWith('Verifying the archive on the destination'),
     );
+    const confirmAt = msgs.findIndex((m) =>
+      m.startsWith('Checking the archive under its final name'),
+    );
     const createdAt = msgs.findIndex((m) => m.startsWith('Created backup:'));
     expect(copyAt).toBeGreaterThanOrEqual(0);
     expect(verifyAt).toBeGreaterThan(copyAt);
-    expect(createdAt).toBeGreaterThan(verifyAt);
+    expect(confirmAt).toBeGreaterThan(verifyAt);
+    expect(createdAt).toBeGreaterThan(confirmAt);
     db.close();
   });
 });

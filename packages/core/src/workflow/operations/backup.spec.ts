@@ -16,6 +16,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import type { PathLike } from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -1493,14 +1494,19 @@ describe('createBackup — packed', () => {
 });
 
 describe('sweepOrphanTempArtifacts', () => {
-  /** A staging directory exactly as `createBackup` marks it. */
+  /**
+   * A staging directory exactly as `createBackup` marks and fills it: the
+   * half-built archive under its own name and 7-Zip's `<archive>.tmp`.
+   */
   async function markedArtifactStaging(
     name: string,
     marker: Partial<{ pid: number; createdAt: string }> = {},
   ): Promise<string> {
     const dir = path.join(dest, name);
+    const archive = name.slice(0, -'.tmp'.length);
     await fsp.mkdir(dir, { recursive: true });
-    await fsp.writeFile(path.join(dir, 'half.7z'), 'partial archive bytes');
+    await fsp.writeFile(path.join(dir, archive), 'partial archive bytes');
+    await fsp.writeFile(path.join(dir, `${archive}.tmp`), '7-Zip rewrite in progress');
     await fsp.writeFile(
       path.join(dir, STAGING_MARKER_NAME),
       JSON.stringify({
@@ -1543,6 +1549,26 @@ describe('sweepOrphanTempArtifacts', () => {
     expect(fs.readFileSync(strangerFile, 'utf8')).toBe('user data');
   });
 
+  // Security review B-2: by name only, never `rm -r` — this runs as
+  // LocalSystem against shared destinations, with a predictable name and a
+  // forgeable marker.
+  it('leaves a marked staging dir that holds anything it did not write, and reports it', async () => {
+    const odd = await markedArtifactStaging('meinesicherung_20260904.7z.tmp');
+    await fsp.writeFile(path.join(odd, 'urlaub.jpg'), 'user data');
+    const warnings: string[] = [];
+    const rm = vi.spyOn(fsp, 'rm');
+
+    const report = await sweepOrphanTempArtifacts(dest, 'meinesicherung_', {
+      onWarning: (p) => warnings.push(p),
+    });
+
+    expect(fs.readFileSync(path.join(odd, 'urlaub.jpg'), 'utf8')).toBe('user data');
+    expect(fs.existsSync(path.join(odd, 'meinesicherung_20260904.7z'))).toBe(true);
+    expect(warnings).toEqual([odd]);
+    expect(report.failed[0]?.error).toMatchObject({ code: 'BACKUP_STAGING_LEFTOVER' });
+    expect(rm).not.toHaveBeenCalled();
+  });
+
   it('still collects an unmarked EMPTY directory (a run killed before its marker landed)', async () => {
     await fsp.mkdir(path.join(dest, 'meinesicherung_20260904.7z.tmp'), { recursive: true });
     await sweepOrphanTempArtifacts(dest, 'meinesicherung_');
@@ -1577,7 +1603,7 @@ describe('sweepOrphanTempArtifacts', () => {
     expect(fs.existsSync(result.path)).toBe(true);
   });
 
-  it('marks a parked failed run folder, so the next sweep can collect it', async () => {
+  it('parks a failed run folder under a marker — and the sweep reports it instead of deleting a tree', async () => {
     const target = path.join(dest, 'meinesicherung_20260905');
     const realRm = fsp.rm.bind(fsp);
     let blockRm = true;
@@ -1599,18 +1625,24 @@ describe('sweepOrphanTempArtifacts', () => {
     expect(fs.readdirSync(dest)).toEqual(['meinesicherung_20260905.tmp']);
 
     blockRm = false;
-    await sweepOrphanTempArtifacts(dest, 'meinesicherung_');
-    expect(fs.readdirSync(dest)).toEqual([]);
+    const warnings: string[] = [];
+    await sweepOrphanTempArtifacts(dest, 'meinesicherung_', {
+      onWarning: (p) => warnings.push(p),
+    });
+    // B-2: a whole tree is never deleted in the destination. The user is told
+    // every run until it is removed by hand.
+    expect(fs.readdirSync(dest)).toEqual(['meinesicherung_20260905.tmp']);
+    expect(warnings).toEqual([path.join(dest, 'meinesicherung_20260905.tmp')]);
   });
 
   it('reports a staging dir it could not remove instead of failing', async () => {
     const orphan = await markedArtifactStaging('meinesicherung_20260904.7z.tmp');
-    const realRm = fsp.rm.bind(fsp);
-    vi.spyOn(fsp, 'rm').mockImplementation(async (p, o) => {
-      if (String(p) === orphan) {
+    const realRmdir = fsp.rmdir.bind(fsp);
+    vi.spyOn(fsp, 'rmdir').mockImplementation(async (p: PathLike) => {
+      if (p === orphan) {
         throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
       }
-      return realRm(p, o);
+      return realRmdir(p);
     });
     const warnings: string[] = [];
 

@@ -4,7 +4,7 @@
 // Real-sync, per the ENGINE-B1 rule: a Sicherung started by a UI click, with
 // the work folder chosen in the UI, and every assertion against the disk —
 // the archive at the destination, the ledger's SHA-256 against the hash of
-// that file, and the work folder empty again afterwards.
+// that file, and SyncVault's folder in the work folder empty again afterwards.
 // ---------------------------------------------------------------------------
 
 import { test, expect } from '@playwright/test';
@@ -122,9 +122,13 @@ test.describe('Arbeitsordner für Archive — real Sicherung through a local wor
     expect(history).toHaveLength(1);
     expect(history[0]?.sha256).toBe(onDisk);
 
-    // The work folder was really used (created on demand) and is empty again.
+    // The work folder was really used (created on demand). Only SyncVault's
+    // own locked folder stays in it (security review S-1/S-2: `SyncVault` on
+    // Windows, `syncvault-<uid>` elsewhere), and that is empty again.
+    const own = process.platform === 'win32' ? 'SyncVault' : `syncvault-${process.getuid?.()}`;
     expect(fs.existsSync(staging)).toBe(true);
-    expect(fs.readdirSync(staging)).toEqual([]);
+    expect(fs.readdirSync(staging)).toEqual([own]);
+    expect(fs.readdirSync(path.join(staging, own))).toEqual([]);
   });
 
   test('refuses a work folder inside a backup destination and names the backup', async () => {

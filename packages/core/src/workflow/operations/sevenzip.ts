@@ -26,6 +26,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { SyncVaultError } from '../../models/errors.js';
+import { SEVENZIP_LIST_FILE_NAME } from './backup-staging.js';
 import {
   parseSevenZipProgress,
   stripSevenZipProgress,
@@ -95,6 +96,14 @@ export interface SevenZipRunOptions {
    * same contract as `onFile` throwing inside `createBackup`.
    */
   onProgress?: (progress: SevenZipProgress) => void;
+  /**
+   * Security review S-3: where the list file (every source path of the group)
+   * is written — the run's private, locked work folder. It is created there
+   * under {@link SEVENZIP_LIST_FILE_NAME} (`wx`: never over an existing file)
+   * and removed by name. Unset: a fresh `mkdtemp` folder in the OS temp folder
+   * (the legacy build-in-destination path).
+   */
+  listDir?: string;
 }
 
 /**
@@ -523,9 +532,14 @@ export async function appendGroupToArchive(
     throw killedError('aborted before 7-Zip started', options, archivePath);
   }
 
-  const listFile = path.join(await fsp.mkdtemp(path.join(os.tmpdir(), 'sv-7zlist-')), 'list.txt');
+  const ownTempDir =
+    options.listDir === undefined ? await fsp.mkdtemp(path.join(os.tmpdir(), 'sv-7zlist-')) : null;
+  const listFile =
+    ownTempDir === null
+      ? path.join(options.listDir ?? '', SEVENZIP_LIST_FILE_NAME)
+      : path.join(ownTempDir, 'list.txt');
   try {
-    await fsp.writeFile(listFile, group.relativePaths.join('\n'), 'utf8');
+    await fsp.writeFile(listFile, group.relativePaths.join('\n'), { encoding: 'utf8', flag: 'wx' });
     const exit = await runSevenZip(
       binary,
       [
@@ -597,6 +611,8 @@ export async function appendGroupToArchive(
       { archivePath },
     );
   } finally {
-    await fsp.rm(path.dirname(listFile), { recursive: true, force: true });
+    // By name, then the folder only if WE created it: never a recursive delete.
+    await fsp.unlink(listFile).catch(() => undefined);
+    if (ownTempDir !== null) await fsp.rmdir(ownTempDir).catch(() => undefined);
   }
 }

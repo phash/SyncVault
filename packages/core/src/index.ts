@@ -187,6 +187,7 @@ export type {
   BackupArtifactResult,
   BackupKind,
   BackupSourceGroup,
+  TransferPhase,
 } from './workflow/operations/backup.js';
 export { system32Binary, windowsPowerShell } from './platform/windows-binaries.js';
 export {
@@ -195,13 +196,20 @@ export {
   copyVerified,
   createPrivateStagingDir,
   hashFile,
+  prepareStagingWorkRoot,
   PRIVATE_STAGING_PREFIX,
   reserveStagingSpace,
+  StagingLeftoverError,
   StagingNotPrivateError,
   StagingSpaceError,
+  stagingWorkDirName,
   sweepOrphanPrivateStagingDirs,
 } from './workflow/operations/backup-staging.js';
-export type { PrivateStagingDir, StagingDirDeps } from './workflow/operations/backup-staging.js';
+export type {
+  PrivateStagingDir,
+  StagingDirDeps,
+  StagingWorkRoot,
+} from './workflow/operations/backup-staging.js';
 export type { WorkflowExecutorOptions } from './workflow/workflow-executor.js';
 
 export {

@@ -16,7 +16,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { TriggerType } from '@syncvault/core';
+import { stagingWorkDirName, TriggerType } from '@syncvault/core';
 import { createServer } from '../server.js';
 import { createTestServer } from '../test-helpers.js';
 import { BACKUP_STAGING_SETTING } from '../backup-staging-root.js';
@@ -92,9 +92,11 @@ describe('Sicherung through the work folder (0.10.4 §C)', () => {
       .update(readFileSync(row?.path ?? ''))
       .digest('hex');
     expect(row?.sha256).toBe(onDisk);
-    // The configured folder was really used (created on demand) and is empty again.
+    // The configured folder was really used (created on demand); only
+    // SyncVault's own locked folder stays in it, and that is empty again.
     expect(existsSync(staging)).toBe(true);
-    expect(readdirSync(staging)).toEqual([]);
+    expect(readdirSync(staging)).toEqual([stagingWorkDirName()]);
+    expect(readdirSync(path.join(staging, stagingWorkDirName()))).toEqual([]);
   });
 
   it('uses the embedded default while nothing is stored', () => {

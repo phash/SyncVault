@@ -76,7 +76,12 @@ export class StagingSpaceError extends SyncVaultError {
   }
 }
 
-async function hashOpenFile(
+/**
+ * SHA-256 (hex) of everything behind an OPEN handle, read from offset 0 with
+ * explicit positions — so the same handle can be hashed and then copied
+ * (`copyVerified`) without a second open by path. `onChunk` may throw to abort.
+ */
+export async function hashOpenFile(
   handle: FileHandle,
   onChunk?: (bytesDone: number) => void,
 ): Promise<string> {
@@ -84,7 +89,7 @@ async function hashOpenFile(
   const buffer = Buffer.allocUnsafe(CHUNK_BYTES);
   let done = 0;
   for (;;) {
-    const { bytesRead } = await handle.read(buffer, 0, CHUNK_BYTES, null);
+    const { bytesRead } = await handle.read(buffer, 0, CHUNK_BYTES, done);
     if (bytesRead === 0) break;
     hash.update(buffer.subarray(0, bytesRead));
     done += bytesRead;
@@ -121,12 +126,17 @@ export async function hashFile(
  * Hooks report progress (`onVerify(0)` = read-back starts); a throwing hook
  * aborts the transfer.
  *
+ * `src` may be an OPEN handle (security review S-2): the caller hashes the
+ * built archive and copies it through that one handle, so the bytes it hashed
+ * are the bytes that were sent — a second open by path could meet another
+ * file. A handle is read from offset 0 and left open for the caller.
+ *
  * Honest limit: an SMB client may answer the read-back from its own cache.
  * The flush in step 2 is what makes the comparison meaningful anyway — it
  * catches a short write, a torn write and a share that dropped mid-copy.
  */
 export async function copyVerified(
-  src: string,
+  src: string | FileHandle,
   destPath: string,
   hooks: {
     onCopy?: (bytesDone: number) => void;
@@ -135,13 +145,13 @@ export async function copyVerified(
 ): Promise<{ sha256: string }> {
   const sent = createHash('sha256');
   let copied = 0;
-  const input = await fsp.open(src, 'r');
+  const input = typeof src === 'string' ? await fsp.open(src, 'r') : src;
   try {
     const output = await fsp.open(destPath, 'wx');
     try {
       const buffer = Buffer.allocUnsafe(CHUNK_BYTES);
       for (;;) {
-        const { bytesRead } = await input.read(buffer, 0, CHUNK_BYTES, null);
+        const { bytesRead } = await input.read(buffer, 0, CHUNK_BYTES, copied);
         if (bytesRead === 0) break;
         sent.update(buffer.subarray(0, bytesRead));
         let offset = 0;
@@ -157,7 +167,7 @@ export async function copyVerified(
       await output.close();
     }
   } finally {
-    await input.close();
+    if (typeof src === 'string') await input.close();
   }
   const sha256 = sent.digest('hex');
   hooks.onVerify?.(0);
@@ -170,15 +180,19 @@ export async function copyVerified(
 const reservedBytes = new Map<string, number>();
 
 /**
- * §C.2 step 2: reserve `requiredBytes` in `root` (created on demand) or throw
+ * §C.2 step 2: reserve `requiredBytes` in `root` or throw
  * BACKUP_STAGING_NO_SPACE before anything is written. Concurrent Sicherungen in
  * one process see each other's reservation. Returns the release function.
+ *
+ * `root` must exist: it is SyncVault's own folder from
+ * {@link prepareStagingWorkRoot}, which creates every level with an owner
+ * check. This function creates nothing (CLAUDE.md: owner checked after every
+ * `mkdir`).
  */
 export async function reserveStagingSpace(
   root: string,
   requiredBytes: number,
 ): Promise<() => void> {
-  await fsp.mkdir(root, { recursive: true });
   const key = await fsp.realpath(root);
   const info = await fsp.statfs(key);
   const reserved = reservedBytes.get(key) ?? 0;
@@ -199,7 +213,7 @@ export async function reserveStagingSpace(
 
 // ── Private per-run folder (§C.2 steps 1 and 9) ───────────────────────────
 
-/** Name prefix of the per-run folders below the work folder. */
+/** Name prefix of the per-run folders below SyncVault's own work folder. */
 export const PRIVATE_STAGING_PREFIX = 'SyncVault-';
 
 /**
@@ -208,6 +222,13 @@ export const PRIVATE_STAGING_PREFIX = 'SyncVault-';
  * other's trees.
  */
 export const PRIVATE_STAGING_MARKER = '.syncvault-staging.json';
+
+/**
+ * Security review S-3: the 7-Zip list file (every source path of a group) is
+ * written INSIDE the per-run private folder under this name — never into the
+ * OS temp folder other accounts can read — and removed by name.
+ */
+export const SEVENZIP_LIST_FILE_NAME = '.syncvault-7z-list.txt';
 
 /**
  * Carries the folder into the CONSTANT probe script — a path is never
@@ -220,8 +241,30 @@ const SID_SYSTEM = 'S-1-5-18';
 const SID_ADMINISTRATORS = 'S-1-5-32-544';
 const SID_PATTERN = /^S-1-\d+(-\d+)+$/;
 
-/** How long another LIVE process's private folder is protected from the sweep. */
+/** How old an UNMARKED empty run folder must be before the sweep `rmdir`s it. */
 const PRIVATE_STAGING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** The archive names `backup.ts` builds — the only ones a marker may name. */
+const ARCHIVE_NAME = /^[^\\/\0]+\.(?:7z|zip|tar\.gz)$/;
+
+/**
+ * The folder SyncVault creates and locks below the configured work folder
+ * (security review S-1 / S-2): `SyncVault` on Windows, `syncvault-<uid>`
+ * elsewhere, so two accounts sharing `/tmp` never meet in one folder.
+ *
+ * Why a folder of our own: the owner's default work folder is `C:\temp`, which
+ * inherits `Authenticated Users:M` from `C:\` — every local user may create,
+ * rename and delete entries in it. Modify on `C:\temp` grants neither DELETE
+ * on our locked child nor FILE_DELETE_CHILD on `C:\temp`, so once
+ * `C:\temp\SyncVault` carries only this account, SYSTEM and Administrators,
+ * nobody else can rename or swap anything below it.
+ */
+export function stagingWorkDirName(
+  platform: NodeJS.Platform = process.platform,
+  uid: number | undefined = process.getuid?.(),
+): string {
+  return platform === 'win32' || uid === undefined ? 'SyncVault' : `syncvault-${uid}`;
+}
 
 /**
  * The private folder (or the work folder above it) cannot be restricted to
@@ -239,6 +282,75 @@ export class StagingNotPrivateError extends SyncVaultError {
     );
     this.name = 'StagingNotPrivateError';
   }
+}
+
+/**
+ * A staging folder still holds something other than the files SyncVault
+ * names (a stranger's file, a failed run folder parked as `<target>.tmp`), so
+ * it was left in place — nothing is ever deleted recursively or by listing a
+ * folder. Costs disk, never data; reported so the user can remove it by hand.
+ */
+export class StagingLeftoverError extends SyncVaultError {
+  constructor(dir: string, foreign: readonly string[]) {
+    const shown = foreign.slice(0, 3).join(', ');
+    const more = foreign.length > 3 ? ` and ${foreign.length - 3} more` : '';
+    super(
+      `"${dir}" holds ${foreign.length} item(s) SyncVault does not delete by itself ` +
+        `(${shown}${more}): staging folders lose only the files SyncVault names, never a ` +
+        'whole tree, so it was left in place. It is not a backup — delete it by hand once no ' +
+        'backup is running.',
+      'BACKUP_STAGING_LEFTOVER',
+      { dir, foreign: foreign.slice(0, 20) },
+    );
+    this.name = 'StagingLeftoverError';
+  }
+}
+
+function errnoCode(err: unknown): string | undefined {
+  return err instanceof Error && 'code' in err && typeof err.code === 'string'
+    ? err.code
+    : undefined;
+}
+
+/**
+ * Remove `dir` by deleting ONLY the files SyncVault put there — `names`, each
+ * by its exact name — and then the empty folder with a NON-recursive `rmdir`
+ * (security review S-1 / B-2).
+ *
+ * The folder is listed only to decide whether to touch it at all: if it holds
+ * anything not in `names`, nothing is deleted and `BACKUP_STAGING_LEFTOVER`
+ * is thrown. Never a recursive delete, never "everything a listing returned":
+ * a folder swapped for a link between a check and the delete can then cost at
+ * most a file bearing one of OUR names, never a stranger's tree. A folder that
+ * is already gone is not an error.
+ */
+export async function removeOwnFilesAndDir(dir: string, names: readonly string[]): Promise<void> {
+  let entries: string[];
+  try {
+    entries = await fsp.readdir(dir);
+  } catch (err) {
+    if (errnoCode(err) === 'ENOENT') return;
+    throw err;
+  }
+  const own = new Set(names);
+  const foreign = entries.filter((name) => !own.has(name));
+  if (foreign.length > 0) throw new StagingLeftoverError(dir, foreign);
+  for (const name of own) {
+    try {
+      await fsp.unlink(path.join(dir, name));
+    } catch (err) {
+      if (errnoCode(err) !== 'ENOENT') throw err;
+    }
+  }
+  await fsp.rmdir(dir);
+}
+
+/** The names a per-run private folder can hold — every one of them written by SyncVault. */
+function privateFolderNames(artifactName: string | null): string[] {
+  const names = [PRIVATE_STAGING_MARKER, SEVENZIP_LIST_FILE_NAME];
+  // 7-Zip rewrites an archive on every append into `<archive>.tmp` beside it.
+  if (artifactName !== null) names.push(artifactName, `${artifactName}.tmp`);
+  return names;
 }
 
 /** What the Windows probe reports about one folder. */
@@ -288,8 +400,9 @@ export function parseStagingAclProbe(out: string): StagingAclProbe | null {
  *   - GRANT FIRST, strip inheritance SECOND, in two commands: the folder is
  *     never without an ACE for this account, not even for a moment (an empty
  *     DACL is what killed 0.10.0).
- *   - Never `/T`: the folder is brand new and empty, and a `/T` walk with an
- *     `(OI)(CI)` grant fails on files after the strip already happened.
+ *   - Never `/T`: the folder is brand new (or SyncVault's own) and a `/T`
+ *     walk with an `(OI)(CI)` grant fails on files after the strip already
+ *     happened.
  *   - `/L` everywhere: a link swapped in gets the ACE on the link itself,
  *     never on its target.
  *   - SIDs (`*S-1-…`), never names — `Administratoren` on a German Windows.
@@ -317,7 +430,7 @@ export function privateStagingAclCommands(
   ];
 }
 
-/** What `createPrivateStagingDir` needs from the machine. Injected by specs. */
+/** What the staging functions need from the machine. Injected by specs. */
 export interface StagingDirDeps {
   platform: NodeJS.Platform;
   env: NodeJS.ProcessEnv;
@@ -350,23 +463,6 @@ export function defaultStagingDirDeps(): StagingDirDeps {
   };
 }
 
-/** One run's private folder. */
-export interface PrivateStagingDir {
-  /** Canonical absolute path of `<work folder>/SyncVault-<random>`. */
-  dir: string;
-  /**
-   * Throws `BACKUP_STAGING_NOT_PRIVATE` when the work folder or the private
-   * folder is no longer the directory created at the start (renamed away,
-   * replaced by a link). Called before anything leaves the folder.
-   */
-  assertIntact: () => Promise<void>;
-  /** Remove the folder and everything in it. */
-  cleanup: () => Promise<void>;
-}
-
-/** Private folders of runs in THIS process — never swept, whatever their marker says. */
-const livePrivateStaging = new Set<string>();
-
 interface DirIdentity {
   dev: bigint;
   ino: bigint;
@@ -392,23 +488,90 @@ async function assertSameDirectory(dir: string, expected: DirIdentity): Promise<
   }
 }
 
+function trustedOwners(probe: StagingAclProbe): ReadonlySet<string> {
+  return new Set([probe.user, SID_SYSTEM, SID_ADMINISTRATORS]);
+}
+
+function onlyAllowedAces(probe: StagingAclProbe, allowed: ReadonlySet<string>): boolean {
+  return probe.aces.every((ace) => ace.type !== 'Allow' || allowed.has(ace.sid));
+}
+
 /**
- * The work folder must belong to this account, SYSTEM / Administrators
- * (Windows) or root (POSIX). Its owner could otherwise rename the private
- * folder away and put a link in its place. POSIX additionally refuses a
- * world-writable folder without the sticky bit, for the same reason; `/tmp`
- * (root-owned, sticky) passes.
+ * `dir` is a plain directory owned by this account (POSIX), or by this
+ * account, SYSTEM or Administrators (Windows) — the check that follows EVERY
+ * `mkdir` (CLAUDE.md: owner checked after every `mkdir`).
+ */
+async function assertOwnedPlainDirectory(dir: string, deps: StagingDirDeps): Promise<void> {
+  const st = await fsp.lstat(dir);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new StagingNotPrivateError(dir, 'it is not a plain directory');
+  }
+  if (deps.platform === 'win32') {
+    const probe = await deps.probeAcl(dir);
+    if (!trustedOwners(probe).has(probe.owner)) {
+      throw new StagingNotPrivateError(dir, `it belongs to another account (${probe.owner})`);
+    }
+    return;
+  }
+  const uid = process.getuid?.();
+  if (uid !== undefined && st.uid !== uid) {
+    throw new StagingNotPrivateError(dir, `it belongs to uid ${st.uid}`);
+  }
+}
+
+/**
+ * Create the missing levels of `target` ONE AT A TIME, checking the owner of
+ * each right after its `mkdir` — never `mkdir({ recursive: true })`, which
+ * creates a chain nobody looked at.
+ */
+async function mkdirChecked(target: string, deps: StagingDirDeps): Promise<void> {
+  const missing: string[] = [];
+  let level = path.resolve(target);
+  for (;;) {
+    try {
+      await fsp.lstat(level);
+      break;
+    } catch (err) {
+      if (errnoCode(err) !== 'ENOENT') throw err;
+    }
+    missing.unshift(level);
+    const parent = path.dirname(level);
+    if (parent === level) break;
+    level = parent;
+  }
+  for (const dir of missing) {
+    try {
+      await fsp.mkdir(dir);
+    } catch (err) {
+      // Created concurrently: checked below exactly like our own.
+      if (errnoCode(err) !== 'EEXIST') throw err;
+    }
+    await assertOwnedPlainDirectory(dir, deps);
+  }
+}
+
+/**
+ * The configured work folder must belong to this account, SYSTEM /
+ * Administrators (Windows) or root (POSIX): its owner could otherwise
+ * re-permission it and rename SyncVault's folder away. POSIX additionally
+ * refuses a folder others may write into — world- OR group-writable (S-2) —
+ * without the sticky bit, for the same reason; `/tmp` (root-owned, sticky)
+ * passes.
  *
- * Residual risk, stated: on Windows a work folder that INHERITS
- * `Authenticated Users:M` from `C:\` (the usual `C:\temp`) can be renamed by
- * any user. `assertIntact` catches a swap before the archive leaves the
- * folder, but 7-Zip writes by path while it runs.
+ * On Windows its DACL is deliberately NOT judged: the owner's default
+ * `C:\temp` inherits `Authenticated Users:M`, and SyncVault's own locked
+ * folder below it is what makes that harmless (see {@link stagingWorkDirName}).
+ *
+ * Residual risk, stated: Modify on `C:\temp` includes DELETE on `C:\temp`
+ * ITSELF, so another user may rename the whole work folder away and put a
+ * look-alike in its place. Every identity check (`assertIntact`) catches that
+ * before the archive leaves the folder, but 7-Zip writes by path while it
+ * runs. The R1 VM gate checks `icacls` on a field-like `C:\temp`.
  */
 async function assertTrustedRoot(root: string, deps: StagingDirDeps): Promise<void> {
   if (deps.platform === 'win32') {
     const probe = await deps.probeAcl(root);
-    const trusted = new Set([probe.user, SID_SYSTEM, SID_ADMINISTRATORS]);
-    if (!trusted.has(probe.owner)) {
+    if (!trustedOwners(probe).has(probe.owner)) {
       throw new StagingNotPrivateError(
         root,
         `the work folder belongs to another account (${probe.owner})`,
@@ -419,23 +582,27 @@ async function assertTrustedRoot(root: string, deps: StagingDirDeps): Promise<vo
   const st = await fsp.lstat(root);
   const uid = process.getuid?.();
   const foreignOwner = uid !== undefined && st.uid !== uid && st.uid !== 0;
-  const anyoneMayRename = (st.mode & 0o002) !== 0 && (st.mode & 0o1000) === 0;
+  const othersMayRename = (st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0;
   if (foreignOwner) {
     throw new StagingNotPrivateError(root, `the work folder belongs to uid ${st.uid}`);
   }
-  if (anyoneMayRename) {
+  if (othersMayRename) {
     throw new StagingNotPrivateError(
       root,
-      'anyone may rename entries in the work folder (no sticky bit)',
+      'other accounts may rename entries in the work folder (group- or world-writable, no sticky bit)',
     );
   }
 }
 
-/** POSIX: `mkdtemp` already creates 0700 — enforced and verified anyway. */
+/** POSIX: `dir` is ours and becomes 0700 — refused if another account owns it. */
 async function restrictPosixMode(dir: string): Promise<void> {
+  const uid = process.getuid?.();
+  const before = await fsp.lstat(dir);
+  if (uid !== undefined && before.uid !== uid) {
+    throw new StagingNotPrivateError(dir, `owner uid ${before.uid}`);
+  }
   await fsp.chmod(dir, 0o700);
   const st = await fsp.lstat(dir);
-  const uid = process.getuid?.();
   if ((st.mode & 0o077) !== 0 || (uid !== undefined && st.uid !== uid)) {
     throw new StagingNotPrivateError(
       dir,
@@ -444,19 +611,16 @@ async function restrictPosixMode(dir: string): Promise<void> {
   }
 }
 
-function onlyAllowedAces(probe: StagingAclProbe, allowed: ReadonlySet<string>): boolean {
-  return probe.aces.every((ace) => ace.type !== 'Allow' || allowed.has(ace.sid));
-}
-
 /**
- * Windows: owner checked right after the mkdir and again after the ACL
- * change; nothing is re-permissioned when the folder is private already —
- * the service's default below its locked-down data directory inherits
- * exactly SYSTEM, Administrators and the service SID.
+ * Windows: owner checked first, and again after the ACL change; nothing is
+ * re-permissioned when the folder is private already — the service's default
+ * below its locked-down data directory inherits exactly SYSTEM,
+ * Administrators and the service SID, and every run folder inherits
+ * SyncVault's locked folder.
  */
 async function restrictWindowsAcl(dir: string, deps: StagingDirDeps): Promise<void> {
   const before = await deps.probeAcl(dir);
-  const allowed: ReadonlySet<string> = new Set([before.user, SID_SYSTEM, SID_ADMINISTRATORS]);
+  const allowed = trustedOwners(before);
   if (!allowed.has(before.owner)) {
     throw new StagingNotPrivateError(dir, `it is owned by ${before.owner}`);
   }
@@ -477,13 +641,144 @@ async function restrictWindowsAcl(dir: string, deps: StagingDirDeps): Promise<vo
   }
 }
 
-async function writePrivateMarker(dir: string): Promise<void> {
+/** Read-only twin of the lockdown: is `dir` (already) private to this account? */
+async function assertAlreadyPrivate(dir: string, deps: StagingDirDeps): Promise<void> {
+  if (deps.platform === 'win32') {
+    const probe = await deps.probeAcl(dir);
+    const allowed = trustedOwners(probe);
+    if (!allowed.has(probe.owner) || !onlyAllowedAces(probe, allowed)) {
+      throw new StagingNotPrivateError(dir, 'it is not private to this account');
+    }
+    return;
+  }
+  const st = await fsp.lstat(dir);
+  const uid = process.getuid?.();
+  if ((uid !== undefined && st.uid !== uid) || (st.mode & 0o077) !== 0) {
+    throw new StagingNotPrivateError(dir, 'it is not private to this account');
+  }
+}
+
+/**
+ * SyncVault's own locked folder below the configured work folder — the only
+ * place per-run folders are created in and the only place the orphan sweep
+ * looks (security review S-1 / S-2).
+ */
+export interface StagingWorkRoot {
+  /** Canonical path of the configured work folder. */
+  root: string;
+  /** Canonical path of `<root>/SyncVault` (Windows) or `<root>/syncvault-<uid>`. */
+  dir: string;
+  deps: StagingDirDeps;
+  /** Throws BACKUP_STAGING_NOT_PRIVATE when either folder is no longer the one verified. */
+  assertIntact: () => Promise<void>;
+}
+
+function workRoot(
+  root: string,
+  rootIdentity: DirIdentity,
+  dir: string,
+  identity: DirIdentity,
+  deps: StagingDirDeps,
+): StagingWorkRoot {
+  return {
+    root,
+    dir,
+    deps,
+    assertIntact: async (): Promise<void> => {
+      await assertSameDirectory(root, rootIdentity);
+      await assertSameDirectory(dir, identity);
+    },
+  };
+}
+
+/**
+ * Create (owner-checked, level by level) and verify the configured work
+ * folder, then create or reuse SyncVault's own folder inside it and lock it:
+ * Windows — this account, SYSTEM and Administrators, inheritance removed;
+ * POSIX — 0700. A pre-existing folder of that name that is a link or belongs
+ * to another account is REFUSED, never re-permissioned.
+ */
+export async function prepareStagingWorkRoot(
+  configured: string,
+  deps: StagingDirDeps = defaultStagingDirDeps(),
+): Promise<StagingWorkRoot> {
+  await mkdirChecked(configured, deps);
+  const root = await fsp.realpath(configured);
+  await assertTrustedRoot(root, deps);
+  const rootIdentity = await plainDirectoryIdentity(root);
+
+  const dir = path.join(root, stagingWorkDirName(deps.platform));
+  try {
+    await fsp.mkdir(dir, { mode: 0o700 });
+  } catch (err) {
+    if (errnoCode(err) !== 'EEXIST') throw err;
+  }
+  const identity = await plainDirectoryIdentity(dir);
+  if (deps.platform === 'win32') await restrictWindowsAcl(dir, deps);
+  else await restrictPosixMode(dir);
+  // The lockdown worked on the PATH: it must still be the folder identified.
+  await assertSameDirectory(dir, identity);
+  return workRoot(root, rootIdentity, dir, identity, deps);
+}
+
+/**
+ * The work root as it already exists — created nothing, changed nothing.
+ * Null when the configured folder or SyncVault's folder in it does not exist;
+ * throws when either fails the checks {@link prepareStagingWorkRoot} applies.
+ */
+async function existingStagingWorkRoot(
+  configured: string,
+  deps: StagingDirDeps,
+): Promise<StagingWorkRoot | null> {
+  let root: string;
+  try {
+    root = await fsp.realpath(configured);
+  } catch (err) {
+    if (errnoCode(err) === 'ENOENT') return null;
+    throw err;
+  }
+  await assertTrustedRoot(root, deps);
+  const rootIdentity = await plainDirectoryIdentity(root);
+  const dir = path.join(root, stagingWorkDirName(deps.platform));
+  let identity: DirIdentity;
+  try {
+    identity = await plainDirectoryIdentity(dir);
+  } catch (err) {
+    if (errnoCode(err) === 'ENOENT') return null;
+    throw err;
+  }
+  await assertAlreadyPrivate(dir, deps);
+  return workRoot(root, rootIdentity, dir, identity, deps);
+}
+
+/** One run's private folder. */
+export interface PrivateStagingDir {
+  /** Canonical absolute path of `<SyncVault's work folder>/SyncVault-<random>`. */
+  dir: string;
+  /**
+   * Throws `BACKUP_STAGING_NOT_PRIVATE` when the work folder, SyncVault's
+   * folder in it or the private folder is no longer the directory created at
+   * the start (renamed away, replaced by a link).
+   */
+  assertIntact: () => Promise<void>;
+  /**
+   * Delete the files this run wrote, by name, then the empty folder. Throws
+   * `BACKUP_STAGING_LEFTOVER` (and deletes nothing) when it holds anything else.
+   */
+  cleanup: () => Promise<void>;
+}
+
+/** Private folders of runs in THIS process — never swept, whatever their marker says. */
+const livePrivateStaging = new Set<string>();
+
+async function writePrivateMarker(dir: string, artifactName: string | null): Promise<void> {
   const marker = {
     tool: 'SyncVault',
     purpose: 'private-staging',
     version: 1,
     pid: process.pid,
     createdAt: new Date().toISOString(),
+    ...(artifactName === null ? {} : { artifact: artifactName }),
   };
   await fsp.writeFile(path.join(dir, PRIVATE_STAGING_MARKER), JSON.stringify(marker), {
     encoding: 'utf8',
@@ -491,10 +786,15 @@ async function writePrivateMarker(dir: string): Promise<void> {
   });
 }
 
-/** The marker when THIS tool wrote it for a private folder, else null. Content is checked, not the name. */
+/**
+ * The marker when THIS tool wrote it for a private folder, else null. Content
+ * is checked, not the name. A marker naming an artifact that is not a plain
+ * archive name (`..\..\x.7z`, a path) is refused as a whole — it was not
+ * written by SyncVault, and its names must never reach an `unlink`.
+ */
 async function readPrivateMarker(
   dir: string,
-): Promise<{ pid: number | null; createdAtMs: number | null } | null> {
+): Promise<{ pid: number | null; artifact: string | null } | null> {
   try {
     const raw = await fsp.readFile(path.join(dir, PRIVATE_STAGING_MARKER), 'utf8');
     const parsed: unknown = JSON.parse(raw);
@@ -502,11 +802,13 @@ async function readPrivateMarker(
     const record: Record<string, unknown> = { ...parsed };
     if (record['tool'] !== 'SyncVault' || record['purpose'] !== 'private-staging') return null;
     const pid = record['pid'];
-    const createdAt = record['createdAt'];
-    const createdAtMs = typeof createdAt === 'string' ? Date.parse(createdAt) : NaN;
+    const artifact = record['artifact'];
+    if (artifact !== undefined && (typeof artifact !== 'string' || !ARCHIVE_NAME.test(artifact))) {
+      return null;
+    }
     return {
-      pid: typeof pid === 'number' && Number.isInteger(pid) ? pid : null,
-      createdAtMs: Number.isNaN(createdAtMs) ? null : createdAtMs,
+      pid: typeof pid === 'number' && Number.isInteger(pid) && pid > 0 ? pid : null,
+      artifact: typeof artifact === 'string' ? artifact : null,
     };
   } catch {
     return null;
@@ -514,38 +816,44 @@ async function readPrivateMarker(
 }
 
 /**
- * §C.2 step 1: `<root>/SyncVault-<random>`, private to this account (plus
- * SYSTEM and Administrators on Windows), marked as ours.
+ * §C.2 step 1: `<work folder>/<SyncVault's folder>/SyncVault-<random>`,
+ * private to this account (plus SYSTEM and Administrators on Windows), marked
+ * as ours. `work` is a configured folder (prepared here) or a work root a
+ * caller already prepared — `backup.ts` prepares once per run.
  *
- * `root` is created on demand and canonicalised once (`/tmp` is
- * `/private/tmp` on macOS). The private folder itself may never be a link.
- * Any failure removes the folder again before the error propagates.
+ * `options.artifactName` is the archive this run builds; the marker records
+ * it so that a later sweep can delete exactly that file by name. The private
+ * folder itself may never be a link. Any failure removes the folder again
+ * before the error propagates.
  */
 export async function createPrivateStagingDir(
-  root: string,
+  work: StagingWorkRoot | string,
   deps: StagingDirDeps = defaultStagingDirDeps(),
+  options: { artifactName?: string } = {},
 ): Promise<PrivateStagingDir> {
-  await fsp.mkdir(root, { recursive: true });
-  const canonicalRoot = await fsp.realpath(root);
-  await assertTrustedRoot(canonicalRoot, deps);
-  const rootIdentity = await plainDirectoryIdentity(canonicalRoot);
+  const root = typeof work === 'string' ? await prepareStagingWorkRoot(work, deps) : work;
+  const artifactName = options.artifactName ?? null;
+  if (artifactName !== null && !ARCHIVE_NAME.test(artifactName)) {
+    throw new StagingNotPrivateError(root.dir, `"${artifactName}" is not an archive name`);
+  }
+  const names = privateFolderNames(artifactName);
 
-  const dir = await fsp.mkdtemp(path.join(canonicalRoot, PRIVATE_STAGING_PREFIX));
+  const dir = await fsp.mkdtemp(path.join(root.dir, PRIVATE_STAGING_PREFIX));
   livePrivateStaging.add(dir);
   const discard = async (): Promise<void> => {
     livePrivateStaging.delete(dir);
-    await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    await removeOwnFilesAndDir(dir, names).catch(() => undefined);
   };
   const identity = await plainDirectoryIdentity(dir).catch(async (err: unknown) => {
     await discard();
     throw err;
   });
   try {
-    if (deps.platform === 'win32') await restrictWindowsAcl(dir, deps);
+    if (root.deps.platform === 'win32') await restrictWindowsAcl(dir, root.deps);
     else await restrictPosixMode(dir);
     // LAST: the marker inherits the restricted permissions, and a folder
     // carrying it is one whose lockdown succeeded.
-    await writePrivateMarker(dir);
+    await writePrivateMarker(dir, artifactName);
     await assertSameDirectory(dir, identity);
   } catch (err) {
     await discard();
@@ -554,12 +862,12 @@ export async function createPrivateStagingDir(
   return {
     dir,
     assertIntact: async () => {
-      await assertSameDirectory(canonicalRoot, rootIdentity);
+      await root.assertIntact();
       await assertSameDirectory(dir, identity);
     },
     cleanup: async () => {
       try {
-        await fsp.rm(dir, { recursive: true, force: true });
+        await removeOwnFilesAndDir(dir, names);
       } finally {
         livePrivateStaging.delete(dir);
       }
@@ -573,51 +881,77 @@ function isProcessAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    return err instanceof Error && 'code' in err && err.code === 'EPERM';
+    return errnoCode(err) === 'EPERM';
   }
+}
+
+/** Whether `full` (already `lstat`-ed as `st`) belongs to this account — or SYSTEM / Administrators. */
+async function ownedByThisAccount(
+  full: string,
+  st: { uid: number },
+  deps: StagingDirDeps,
+): Promise<boolean> {
+  if (deps.platform === 'win32') {
+    const probe = await deps.probeAcl(full);
+    return trustedOwners(probe).has(probe.owner);
+  }
+  const uid = process.getuid?.();
+  return uid === undefined || st.uid === uid;
 }
 
 /**
  * §C.2 step 9: remove private folders a killed earlier run left behind.
  *
- * Same rules as `sweepOrphanTempArtifacts` on the destination side: only a
- * real directory (`lstat`, never a link) named `SyncVault-*` that carries OUR
- * `private-staging` marker is removed recursively; never one of a run in this
- * process, never a fresh one of another live process. An UNMARKED one is
- * only `rmdir`-ed once stale — `rmdir` cannot take content with it, so a
- * user's own `SyncVault-Rechnungen` folder survives. Best effort: returns
- * what was removed, never throws.
+ * Security review S-1 — the rules, every one load-bearing:
+ *   - Only inside SyncVault's OWN locked folder, and only after it and the
+ *     work folder above it passed the same checks a run applies. A work
+ *     folder or own folder that fails them is not swept at all.
+ *   - Only a real directory (`lstat`, never a link) named `SyncVault-*`,
+ *     OWNED by this account (Windows: or SYSTEM / Administrators), carrying
+ *     OUR `private-staging` marker with a pid.
+ *   - Never one of a run in this process; never one whose process is ALIVE,
+ *     however old (a >24 h backup to a NAS keeps its folder).
+ *   - Deleted by name only — the marker, the list file, the archive the
+ *     marker names and 7-Zip's `<archive>.tmp` — then a non-recursive
+ *     `rmdir`. Anything else inside keeps the folder.
+ *   - An UNMARKED one is only `rmdir`-ed once stale — `rmdir` cannot take
+ *     content with it.
+ *
+ * Best effort: returns what was removed, never throws.
  */
 export async function sweepOrphanPrivateStagingDirs(
-  root: string,
-  options: { now?: number; maxAgeMs?: number } = {},
+  work: StagingWorkRoot | string,
+  options: { now?: number; maxAgeMs?: number; deps?: StagingDirDeps } = {},
 ): Promise<string[]> {
   const now = options.now ?? Date.now();
   const maxAgeMs = options.maxAgeMs ?? PRIVATE_STAGING_MAX_AGE_MS;
   const removed: string[] = [];
-  const canonicalRoot = await fsp.realpath(root).catch(() => null);
-  if (canonicalRoot === null) return removed;
-  const entries = await fsp.readdir(canonicalRoot, { withFileTypes: true }).catch(() => null);
+  const root =
+    typeof work === 'string'
+      ? await existingStagingWorkRoot(work, options.deps ?? defaultStagingDirDeps()).catch(
+          () => null,
+        )
+      : work;
+  if (root === null) return removed;
+  const entries = await fsp.readdir(root.dir, { withFileTypes: true }).catch(() => null);
   if (entries === null) return removed;
   for (const entry of entries) {
     if (!entry.name.startsWith(PRIVATE_STAGING_PREFIX)) continue;
-    const full = path.join(canonicalRoot, entry.name);
+    const full = path.join(root.dir, entry.name);
     if (livePrivateStaging.has(full)) continue;
     try {
       const st = await fsp.lstat(full);
-      if (!st.isDirectory()) continue;
+      if (st.isSymbolicLink() || !st.isDirectory()) continue;
+      if (!(await ownedByThisAccount(full, st, root.deps))) continue;
       const marker = await readPrivateMarker(full);
-      if (marker === null) {
+      if (marker === null || marker.pid === null) {
         if (now - st.mtimeMs < maxAgeMs) continue;
         await fsp.rmdir(full);
         removed.push(full);
         continue;
       }
-      const fresh = marker.createdAtMs !== null && now - marker.createdAtMs < maxAgeMs;
-      const otherLiveProcess =
-        marker.pid !== null && marker.pid !== process.pid && isProcessAlive(marker.pid);
-      if (fresh && otherLiveProcess) continue;
-      await fsp.rm(full, { recursive: true, force: true });
+      if (marker.pid !== process.pid && isProcessAlive(marker.pid)) continue;
+      await removeOwnFilesAndDir(full, privateFolderNames(marker.artifact));
       removed.push(full);
     } catch {
       // A leftover costs local disk; failing a backup over it would be the wrong trade.

@@ -22,6 +22,7 @@ import {
   SEVENZIP_MAX_BUFFER_BYTES,
 } from './sevenzip.js';
 import type { SevenZipProgress } from './sevenzip-progress.js';
+import { SEVENZIP_LIST_FILE_NAME } from './backup-staging.js';
 
 let tmp: string;
 
@@ -264,6 +265,33 @@ describe('appendGroupToArchive', () => {
     const listing = execFileSync(binary, ['l', '-ba', archive], { encoding: 'utf8' });
     expect(listing).toContain(path.join('a', 'sub', 'f.txt'));
     expect(listing).not.toContain(tmp);
+  });
+
+  it('writes the list file into listDir under its fixed name and removes it by name (S-3)', async () => {
+    const binary = findSevenZip();
+    if (!binary) return; // No 7-Zip on this host — covered by the e2e run instead.
+    await fsp.mkdir(path.join(tmp, 'src'), { recursive: true });
+    await fsp.writeFile(path.join(tmp, 'src', 'f.txt'), 'hello');
+    const listDir = path.join(tmp, 'private');
+    await fsp.mkdir(listDir, { mode: 0o700 });
+    const written: string[] = [];
+    const realWrite = fsp.writeFile.bind(fsp);
+    vi.spyOn(fsp, 'writeFile').mockImplementation(async (file, data, opts) => {
+      if (typeof file === 'string') written.push(file);
+      return realWrite(file, data, opts);
+    });
+    const mkdtemp = vi.spyOn(fsp, 'mkdtemp');
+
+    await appendGroupToArchive(
+      binary,
+      path.join(tmp, 'out.7z'),
+      { cwd: path.join(tmp, 'src'), relativePaths: ['f.txt'] },
+      { listDir },
+    );
+
+    expect(written).toEqual([path.join(listDir, SEVENZIP_LIST_FILE_NAME)]);
+    expect(mkdtemp).not.toHaveBeenCalled();
+    expect(fs.readdirSync(listDir)).toEqual([]);
   });
 
   it('appends a second group to the same archive', async () => {

@@ -1550,12 +1550,24 @@ export class WorkflowExecutor extends EventEmitter {
                     step.id,
                     phase === 'copy'
                       ? `Copying the archive to the destination (${bytesTotal} bytes)`
-                      : 'Verifying the archive on the destination (reading it back)',
+                      : phase === 'verify'
+                        ? 'Verifying the archive on the destination (reading it back)'
+                        : 'Checking the archive under its final name on the destination',
                   );
                 }
                 progressSample.currentFile = safeDest;
                 emitBackupProgress(false);
               },
+              // Nothing is deleted recursively any more (security review
+              // B-2), so a staging folder holding something else stays —
+              // said, not swallowed.
+              onStagingLeftover: (p, err) =>
+                this.emitStepLog(
+                  runId,
+                  step.id,
+                  `Left a staging folder of this run in place: ${p} (${err instanceof Error ? err.message : String(err)})`,
+                  'warn',
+                ),
               // CRITICAL 3: without this every `throwIfAborted` in backup.ts
               // was dead code in production — `BackupAbortedError` could only
               // ever be raised by a unit test, and a cancelled Sicherung ran

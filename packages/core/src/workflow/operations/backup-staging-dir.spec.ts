@@ -5,6 +5,11 @@
 // The Windows ACL path runs on any host through injected deps: what matters
 // there is WHICH commands run in WHICH order and what is checked between
 // them. The POSIX path runs for real.
+//
+// Security review S-1 / S-2: per-run folders live in SyncVault's OWN locked
+// folder below the configured work folder (`SyncVault` on Windows,
+// `syncvault-<uid>` elsewhere). Nothing is ever deleted recursively: only the
+// files SyncVault wrote, by name, then a non-recursive `rmdir`.
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -15,10 +20,14 @@ import path from 'node:path';
 import {
   createPrivateStagingDir,
   parseStagingAclProbe,
+  prepareStagingWorkRoot,
   PRIVATE_STAGING_MARKER,
   PRIVATE_STAGING_PREFIX,
   privateStagingAclCommands,
+  removeOwnFilesAndDir,
+  SEVENZIP_LIST_FILE_NAME,
   StagingNotPrivateError,
+  stagingWorkDirName,
   sweepOrphanPrivateStagingDirs,
   type StagingAclProbe,
   type StagingDirDeps,
@@ -34,6 +43,8 @@ const USERS = 'S-1-5-32-545';
 const ICACLS = 'C:\\Windows\\System32\\icacls.exe';
 const WIN_ENV = { SystemRoot: 'C:\\Windows' };
 const DAY = 24 * 60 * 60 * 1000;
+/** Far above any default pid_max: a process that is certainly not running. */
+const DEAD_PID = 2 ** 22 + 12345;
 
 let tmp: string;
 let root: string;
@@ -44,30 +55,51 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await fsp.chmod(root, 0o755).catch(() => undefined);
+  vi.restoreAllMocks();
+  for (const dir of [root, path.join(root, stagingWorkDirName())]) {
+    await fsp.chmod(dir, 0o755).catch(() => undefined);
+  }
   await fsp.rm(tmp, { recursive: true, force: true });
 });
 
-function ownEntries(): string[] {
-  return fs.existsSync(root)
-    ? fs.readdirSync(root).filter((n) => n.startsWith(PRIVATE_STAGING_PREFIX))
+/** SyncVault's own folder below the work folder, as this host names it. */
+function workDir(): string {
+  return path.join(root, stagingWorkDirName());
+}
+
+function ownEntries(dir = workDir()): string[] {
+  return fs.existsSync(dir)
+    ? fs.readdirSync(dir).filter((n) => n.startsWith(PRIVATE_STAGING_PREFIX))
     : [];
 }
 
 // ── POSIX ──────────────────────────────────────────────────────────────────
 
+describe('stagingWorkDirName', () => {
+  it('is SyncVault on Windows and per account elsewhere', () => {
+    expect(stagingWorkDirName('win32')).toBe('SyncVault');
+    expect(stagingWorkDirName('linux', 1000)).toBe('syncvault-1000');
+    expect(stagingWorkDirName('darwin', 501)).toBe('syncvault-501');
+  });
+});
+
 describe('createPrivateStagingDir — POSIX', () => {
   itPosix(
-    'creates SyncVault-<random> below the work folder, mode 0700, with an owner marker',
+    'creates SyncVault-<random> inside the locked syncvault-<uid> folder, both 0700, with an owner marker',
     async () => {
-      const staging = await createPrivateStagingDir(root);
+      const staging = await createPrivateStagingDir(root, undefined, {
+        artifactName: 'sicherung_20261011.7z',
+      });
       try {
-        expect(path.dirname(staging.dir)).toBe(fs.realpathSync(root));
+        const own = path.join(fs.realpathSync(root), stagingWorkDirName());
+        expect(path.dirname(staging.dir)).toBe(own);
         expect(path.basename(staging.dir).startsWith(PRIVATE_STAGING_PREFIX)).toBe(true);
-        const st = fs.lstatSync(staging.dir);
-        expect(st.isSymbolicLink()).toBe(false);
-        expect(st.isDirectory()).toBe(true);
-        expect(st.mode & 0o777).toBe(0o700);
+        for (const dir of [own, staging.dir]) {
+          const st = fs.lstatSync(dir);
+          expect(st.isSymbolicLink()).toBe(false);
+          expect(st.isDirectory()).toBe(true);
+          expect(st.mode & 0o777).toBe(0o700);
+        }
         const marker: unknown = JSON.parse(
           fs.readFileSync(path.join(staging.dir, PRIVATE_STAGING_MARKER), 'utf8'),
         );
@@ -75,12 +107,14 @@ describe('createPrivateStagingDir — POSIX', () => {
           tool: 'SyncVault',
           purpose: 'private-staging',
           pid: process.pid,
+          artifact: 'sicherung_20261011.7z',
         });
       } finally {
         await staging.cleanup();
       }
       expect(ownEntries()).toEqual([]);
-      expect(fs.existsSync(root)).toBe(true);
+      // SyncVault's own folder stays for the next run; the work folder holds nothing else.
+      expect(fs.readdirSync(root)).toEqual([stagingWorkDirName()]);
     },
   );
 
@@ -90,7 +124,16 @@ describe('createPrivateStagingDir — POSIX', () => {
     await expect(createPrivateStagingDir(root)).rejects.toMatchObject({
       code: 'BACKUP_STAGING_NOT_PRIVATE',
     });
-    expect(ownEntries()).toEqual([]);
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+
+  itPosix('refuses a GROUP-writable work folder without the sticky bit (S-2)', async () => {
+    await fsp.mkdir(root);
+    await fsp.chmod(root, 0o770);
+    await expect(createPrivateStagingDir(root)).rejects.toMatchObject({
+      code: 'BACKUP_STAGING_NOT_PRIVATE',
+    });
+    expect(fs.readdirSync(root)).toEqual([]);
   });
 
   itPosix('accepts a shared work folder with the sticky bit, like /tmp', async () => {
@@ -99,6 +142,65 @@ describe('createPrivateStagingDir — POSIX', () => {
     const staging = await createPrivateStagingDir(root);
     await staging.cleanup();
     expect(ownEntries()).toEqual([]);
+  });
+
+  itPosix('tightens its own folder when it was left readable by others', async () => {
+    await fsp.mkdir(workDir(), { recursive: true });
+    await fsp.chmod(workDir(), 0o755);
+    const staging = await createPrivateStagingDir(root);
+    await staging.cleanup();
+    expect(fs.lstatSync(workDir()).mode & 0o777).toBe(0o700);
+  });
+
+  itPosix(
+    'refuses its own folder name when it is a link — and writes nothing through it',
+    async () => {
+      const elsewhere = path.join(tmp, 'elsewhere');
+      await fsp.mkdir(elsewhere);
+      await fsp.mkdir(root);
+      fs.symlinkSync(elsewhere, workDir());
+      await expect(createPrivateStagingDir(root)).rejects.toMatchObject({
+        code: 'BACKUP_STAGING_NOT_PRIVATE',
+      });
+      expect(fs.readdirSync(elsewhere)).toEqual([]);
+    },
+  );
+
+  itPosix('refuses its own folder name when another account owns it', async () => {
+    await fsp.mkdir(workDir(), { recursive: true, mode: 0o700 });
+    const real = fsp.lstat.bind(fsp);
+    const foreign = workDir();
+    vi.spyOn(fsp, 'lstat').mockImplementation((async (p: string, opts?: unknown) => {
+      const st = await real(p, opts as never);
+      if (path.resolve(String(p)) !== fs.realpathSync(foreign)) return st;
+      const wide = (opts as { bigint?: boolean } | undefined)?.bigint === true;
+      const uid = (process.getuid?.() ?? 0) + 1;
+      return Object.create(st, { uid: { value: wide ? BigInt(uid) : uid } });
+    }) as never);
+    await expect(createPrivateStagingDir(root)).rejects.toMatchObject({
+      code: 'BACKUP_STAGING_NOT_PRIVATE',
+    });
+    vi.restoreAllMocks();
+    expect(ownEntries()).toEqual([]);
+  });
+
+  itPosix('checks the owner of every folder level it creates', async () => {
+    const deep = path.join(root, 'a', 'b');
+    const real = fsp.lstat.bind(fsp);
+    const intermediate = path.join(root, 'a');
+    vi.spyOn(fsp, 'lstat').mockImplementation((async (p: string, opts?: unknown) => {
+      const st = await real(p, opts as never);
+      if (path.resolve(String(p)) !== intermediate) return st;
+      const wide = (opts as { bigint?: boolean } | undefined)?.bigint === true;
+      const uid = (process.getuid?.() ?? 0) + 1;
+      return Object.create(st, { uid: { value: wide ? BigInt(uid) : uid } });
+    }) as never);
+    await expect(createPrivateStagingDir(deep)).rejects.toMatchObject({
+      code: 'BACKUP_STAGING_NOT_PRIVATE',
+    });
+    vi.restoreAllMocks();
+    // Stopped at the level that failed the check: nothing was created below it.
+    expect(fs.existsSync(deep)).toBe(false);
   });
 
   it('notices when the private folder was replaced while the backup used it', async () => {
@@ -111,13 +213,25 @@ describe('createPrivateStagingDir — POSIX', () => {
     await staging.cleanup();
   });
 
+  it('notices when its own folder below the work folder was replaced', async () => {
+    const staging = await createPrivateStagingDir(root);
+    const own = path.dirname(staging.dir);
+    await fsp.rename(own, `${own}-moved`);
+    await fsp.mkdir(own);
+    await expect(staging.assertIntact()).rejects.toMatchObject({
+      code: 'BACKUP_STAGING_NOT_PRIVATE',
+    });
+  });
+
   it('tells apart folders whose 64-bit file ids differ only beyond 2^53 (NTFS)', async () => {
     const real = fsp.lstat.bind(fsp);
     let calls = 0;
     let target = '';
     const spy = vi.spyOn(fsp, 'lstat').mockImplementation((async (p: string, opts?: unknown) => {
       const st = await real(p, opts as never);
-      if (!p.includes(PRIVATE_STAGING_PREFIX) || (target && p !== target)) return st;
+      if (!path.basename(p).startsWith(PRIVATE_STAGING_PREFIX) || (target && p !== target)) {
+        return st;
+      }
       target = p;
       const wide = (opts as { bigint?: boolean } | undefined)?.bigint === true;
       // Two ids 2^53 and 2^53+1: identical as doubles, distinct as bigint.
@@ -139,12 +253,63 @@ describe('createPrivateStagingDir — POSIX', () => {
     }
     await staging?.cleanup();
   });
+
+  it('cleanup deletes only the files SyncVault wrote — a foreign file keeps the folder', async () => {
+    const staging = await createPrivateStagingDir(root, undefined, { artifactName: 'a.7z' });
+    await fsp.writeFile(path.join(staging.dir, 'a.7z'), 'archive');
+    await fsp.writeFile(path.join(staging.dir, 'a.7z.tmp'), '7-Zip rewrite');
+    await fsp.writeFile(path.join(staging.dir, SEVENZIP_LIST_FILE_NAME), 'list');
+    await fsp.writeFile(path.join(staging.dir, 'fremd.txt'), 'not ours');
+
+    await expect(staging.cleanup()).rejects.toMatchObject({ code: 'BACKUP_STAGING_LEFTOVER' });
+    expect(fs.readFileSync(path.join(staging.dir, 'fremd.txt'), 'utf8')).toBe('not ours');
+
+    await fsp.unlink(path.join(staging.dir, 'fremd.txt'));
+    await staging.cleanup();
+    expect(ownEntries()).toEqual([]);
+  });
+
+  it('never deletes recursively', async () => {
+    const rm = vi.spyOn(fsp, 'rm');
+    const staging = await createPrivateStagingDir(root, undefined, { artifactName: 'a.zip' });
+    await fsp.writeFile(path.join(staging.dir, 'a.zip'), 'archive');
+    await staging.cleanup();
+    expect(rm).not.toHaveBeenCalled();
+    expect(ownEntries()).toEqual([]);
+  });
+});
+
+// ── removeOwnFilesAndDir ───────────────────────────────────────────────────
+
+describe('removeOwnFilesAndDir', () => {
+  it('deletes the named files and then the empty folder', async () => {
+    const dir = path.join(tmp, 'x.7z.tmp');
+    await fsp.mkdir(dir);
+    await fsp.writeFile(path.join(dir, 'x.7z'), 'a');
+    await removeOwnFilesAndDir(dir, ['x.7z', 'x.7z.tmp', PRIVATE_STAGING_MARKER]);
+    expect(fs.existsSync(dir)).toBe(false);
+  });
+
+  it('deletes nothing when the folder holds anything it was not told about', async () => {
+    const dir = path.join(tmp, 'x.7z.tmp');
+    await fsp.mkdir(path.join(dir, 'sub'), { recursive: true });
+    await fsp.writeFile(path.join(dir, 'x.7z'), 'a');
+    await expect(removeOwnFilesAndDir(dir, ['x.7z'])).rejects.toMatchObject({
+      code: 'BACKUP_STAGING_LEFTOVER',
+    });
+    expect(fs.readFileSync(path.join(dir, 'x.7z'), 'utf8')).toBe('a');
+    expect(fs.existsSync(path.join(dir, 'sub'))).toBe(true);
+  });
+
+  it('is a no-op for a folder that is already gone', async () => {
+    await expect(removeOwnFilesAndDir(path.join(tmp, 'gone'), ['x'])).resolves.toBeUndefined();
+  });
 });
 
 // ── Windows ACL commands (CLAUDE.md icacls rules) ──────────────────────────
 
 describe('privateStagingAclCommands', () => {
-  const DIR = 'C:\\temp\\SyncVault-abc123';
+  const DIR = 'C:\\temp\\SyncVault';
 
   it('grants by SID, then strips inheritance', () => {
     expect(privateStagingAclCommands(DIR, USER, WIN_ENV)).toEqual([
@@ -250,7 +415,16 @@ function fakeWindows(
   };
 }
 
-const ROOT_OK: StagingAclProbe = { user: USER, owner: ADMINS, aces: [] };
+/** `C:\temp` as Windows creates it: owned by Administrators, Authenticated Users may modify. */
+const ROOT_OK: StagingAclProbe = {
+  user: USER,
+  owner: ADMINS,
+  aces: [
+    { sid: SYSTEM, type: 'Allow' },
+    { sid: ADMINS, type: 'Allow' },
+    { sid: 'S-1-5-11', type: 'Allow' },
+  ],
+};
 const INHERITED: StagingAclProbe = {
   user: USER,
   owner: USER,
@@ -272,12 +446,19 @@ const LOCKED: StagingAclProbe = {
 };
 
 describe('createPrivateStagingDir — Windows ACL', () => {
-  it('checks the work folder, then grants, strips inheritance and checks again', async () => {
-    const deps = fakeWindows([ROOT_OK, INHERITED, LOCKED]);
+  beforeEach(async () => {
+    await fsp.mkdir(root);
+  });
+
+  const winOwn = (): string => path.join(fs.realpathSync(root), 'SyncVault');
+
+  it('checks the work folder, locks SyncVault below it (grant, strip, check) and creates the run folder there', async () => {
+    const deps = fakeWindows([ROOT_OK, INHERITED, LOCKED, LOCKED]);
     const staging = await createPrivateStagingDir(root, deps);
     try {
-      expect(deps.commands).toEqual(privateStagingAclCommands(staging.dir, USER, WIN_ENV));
-      expect(deps.probed).toEqual([fs.realpathSync(root), staging.dir, staging.dir]);
+      expect(path.dirname(staging.dir)).toBe(winOwn());
+      expect(deps.commands).toEqual(privateStagingAclCommands(winOwn(), USER, WIN_ENV));
+      expect(deps.probed).toEqual([fs.realpathSync(root), winOwn(), winOwn(), staging.dir]);
       // The marker is written AFTER the lockdown, so it inherits it.
       expect(fs.existsSync(path.join(staging.dir, PRIVATE_STAGING_MARKER))).toBe(true);
     } finally {
@@ -285,8 +466,8 @@ describe('createPrivateStagingDir — Windows ACL', () => {
     }
   });
 
-  it('leaves an already private folder alone (the service default below its data dir)', async () => {
-    const deps = fakeWindows([ROOT_OK, LOCKED]);
+  it('accepts the usual C:\\temp (Authenticated Users may modify) because SyncVault locks its OWN folder', async () => {
+    const deps = fakeWindows([ROOT_OK, LOCKED, LOCKED]);
     const staging = await createPrivateStagingDir(root, deps);
     expect(deps.commands).toEqual([]);
     await staging.cleanup();
@@ -297,101 +478,205 @@ describe('createPrivateStagingDir — Windows ACL', () => {
     await expect(createPrivateStagingDir(root, deps)).rejects.toBeInstanceOf(
       StagingNotPrivateError,
     );
-    expect(ownEntries()).toEqual([]);
+    expect(fs.readdirSync(root)).toEqual([]);
     expect(deps.commands).toEqual([]);
   });
 
-  it('refuses and removes a private folder owned by another account', async () => {
+  it('refuses a SyncVault folder another account owns — never re-permissions it', async () => {
+    await fsp.mkdir(path.join(root, 'SyncVault'));
     const deps = fakeWindows([ROOT_OK, { ...INHERITED, owner: STRANGER }]);
     await expect(createPrivateStagingDir(root, deps)).rejects.toMatchObject({
       code: 'BACKUP_STAGING_NOT_PRIVATE',
     });
     expect(deps.commands).toEqual([]);
-    expect(ownEntries()).toEqual([]);
+    expect(ownEntries(path.join(root, 'SyncVault'))).toEqual([]);
   });
 
-  it('refuses and removes the folder when others still have access afterwards', async () => {
+  it('refuses when others still have access to the SyncVault folder afterwards', async () => {
     const deps = fakeWindows([ROOT_OK, INHERITED, INHERITED]);
     await expect(createPrivateStagingDir(root, deps)).rejects.toMatchObject({
       code: 'BACKUP_STAGING_NOT_PRIVATE',
     });
-    expect(ownEntries()).toEqual([]);
+    expect(ownEntries(path.join(root, 'SyncVault'))).toEqual([]);
   });
 
-  it('refuses and removes the folder when icacls fails', async () => {
+  it('refuses when icacls fails', async () => {
     const deps = fakeWindows([ROOT_OK, INHERITED], true);
     await expect(createPrivateStagingDir(root, deps)).rejects.toMatchObject({
       code: 'BACKUP_STAGING_NOT_PRIVATE',
     });
     expect(deps.commands).toHaveLength(1);
-    expect(ownEntries()).toEqual([]);
+    expect(ownEntries(path.join(root, 'SyncVault'))).toEqual([]);
+  });
+
+  it('refuses and removes a run folder another account owns', async () => {
+    const deps = fakeWindows([ROOT_OK, LOCKED, { ...LOCKED, owner: STRANGER }]);
+    await expect(createPrivateStagingDir(root, deps)).rejects.toMatchObject({
+      code: 'BACKUP_STAGING_NOT_PRIVATE',
+    });
+    expect(ownEntries(path.join(root, 'SyncVault'))).toEqual([]);
+  });
+
+  it('checks the owner of the work folder right after creating it', async () => {
+    const missing = path.join(root, 'neu');
+    const deps = fakeWindows([{ user: USER, owner: STRANGER, aces: [] }]);
+    await expect(createPrivateStagingDir(missing, deps)).rejects.toMatchObject({
+      code: 'BACKUP_STAGING_NOT_PRIVATE',
+    });
+    expect(deps.probed).toEqual([missing]);
   });
 });
 
 // ── Orphan sweep (§C.2 step 9) ─────────────────────────────────────────────
 
 describe('sweepOrphanPrivateStagingDirs', () => {
-  async function plant(
-    name: string,
-    marker: Record<string, unknown> | null,
-    withContent = true,
-  ): Promise<string> {
-    const dir = path.join(root, name);
-    await fsp.mkdir(dir, { recursive: true });
-    if (marker !== null) {
-      await fsp.writeFile(path.join(dir, PRIVATE_STAGING_MARKER), JSON.stringify(marker));
-    }
-    if (withContent) await fsp.writeFile(path.join(dir, 'half.7z'), 'partial');
-    return dir;
-  }
-  const ours = (pid: number, createdAt: Date): Record<string, unknown> => ({
+  const ours = (pid: number, createdAt: Date, artifact = 'half.7z'): Record<string, unknown> => ({
     tool: 'SyncVault',
     purpose: 'private-staging',
     version: 1,
     pid,
     createdAt: createdAt.toISOString(),
+    artifact,
   });
 
-  it('removes a marked folder whose run is gone', async () => {
-    const orphan = await plant(`${PRIVATE_STAGING_PREFIX}killed`, ours(process.pid, new Date()));
+  /** A run folder inside SyncVault's own folder, as a killed run leaves it. */
+  async function plant(
+    name: string,
+    marker: Record<string, unknown> | null,
+    files: string[] = ['half.7z'],
+  ): Promise<string> {
+    const dir = path.join(workDir(), name);
+    await fsp.mkdir(dir, { recursive: true });
+    if (marker !== null) {
+      await fsp.writeFile(path.join(dir, PRIVATE_STAGING_MARKER), JSON.stringify(marker));
+    }
+    for (const file of files) await fsp.writeFile(path.join(dir, file), 'partial');
+    return dir;
+  }
+
+  beforeEach(async () => {
+    if (process.platform === 'win32') return;
+    // SyncVault's own folder, created and locked the way a run does it.
+    await prepareStagingWorkRoot(root);
+  });
+
+  itPosix('removes a marked folder whose process is gone — its own files, by name', async () => {
+    const orphan = await plant(`${PRIVATE_STAGING_PREFIX}killed`, ours(DEAD_PID, new Date()), [
+      'half.7z',
+      'half.7z.tmp',
+      SEVENZIP_LIST_FILE_NAME,
+    ]);
     expect(await sweepOrphanPrivateStagingDirs(root)).toEqual([
-      path.join(fs.realpathSync(root), path.basename(orphan)),
+      path.join(fs.realpathSync(workDir()), path.basename(orphan)),
     ]);
     expect(fs.existsSync(orphan)).toBe(false);
   });
 
-  it('keeps a fresh folder of another live process, and removes it once stale', async () => {
-    const other = await plant(`${PRIVATE_STAGING_PREFIX}other`, ours(process.ppid, new Date()));
+  itPosix('removes a leftover of THIS process that is not a live run', async () => {
+    const orphan = await plant(`${PRIVATE_STAGING_PREFIX}mine`, ours(process.pid, new Date()));
     await sweepOrphanPrivateStagingDirs(root);
-    expect(fs.existsSync(other)).toBe(true);
-    await sweepOrphanPrivateStagingDirs(root, { now: Date.now() + 2 * DAY });
-    expect(fs.existsSync(other)).toBe(false);
+    expect(fs.existsSync(orphan)).toBe(false);
   });
 
-  it('never deletes an unmarked folder that has content — it is not ours', async () => {
+  itPosix('keeps the folder of another LIVE process however old it is', async () => {
+    // `process.ppid` is alive while this test runs. A >24 h backup to a NAS
+    // must not lose its work folder to a concurrent run's sweep.
+    const other = await plant(`${PRIVATE_STAGING_PREFIX}other`, ours(process.ppid, new Date(0)));
+    await sweepOrphanPrivateStagingDirs(root, { now: Date.now() + 30 * DAY });
+    expect(fs.existsSync(path.join(other, 'half.7z'))).toBe(true);
+  });
+
+  itPosix('leaves a marked folder that holds a file SyncVault did not write', async () => {
+    const odd = await plant(`${PRIVATE_STAGING_PREFIX}odd`, ours(DEAD_PID, new Date(0)), [
+      'half.7z',
+      'fremd.txt',
+    ]);
+    expect(await sweepOrphanPrivateStagingDirs(root)).toEqual([]);
+    expect(fs.existsSync(path.join(odd, 'half.7z'))).toBe(true);
+    expect(fs.existsSync(path.join(odd, 'fremd.txt'))).toBe(true);
+  });
+
+  itPosix('refuses an artifact name in the marker that is not a plain archive name', async () => {
+    const victim = path.join(tmp, 'victim.7z');
+    await fsp.writeFile(victim, 'not ours');
+    const forged = await plant(
+      `${PRIVATE_STAGING_PREFIX}forged`,
+      ours(DEAD_PID, new Date(0), `..${path.sep}..${path.sep}..${path.sep}victim.7z`),
+      [],
+    );
+    await sweepOrphanPrivateStagingDirs(root);
+    expect(fs.readFileSync(victim, 'utf8')).toBe('not ours');
+    expect(fs.existsSync(forged)).toBe(true);
+  });
+
+  itPosix('skips a folder owned by another account', async () => {
+    const foreign = await plant(`${PRIVATE_STAGING_PREFIX}foreign`, ours(DEAD_PID, new Date(0)));
+    const real = fsp.lstat.bind(fsp);
+    vi.spyOn(fsp, 'lstat').mockImplementation((async (p: string, opts?: unknown) => {
+      const st = await real(p, opts as never);
+      if (path.basename(String(p)) !== path.basename(foreign)) return st;
+      return Object.create(st, { uid: { value: (process.getuid?.() ?? 0) + 1 } });
+    }) as never);
+    expect(await sweepOrphanPrivateStagingDirs(root)).toEqual([]);
+    vi.restoreAllMocks();
+    expect(fs.existsSync(path.join(foreign, 'half.7z'))).toBe(true);
+  });
+
+  itPosix('sweeps nothing in a work folder others may write into (S-1)', async () => {
+    const orphan = await plant(`${PRIVATE_STAGING_PREFIX}killed`, ours(DEAD_PID, new Date(0)));
+    await fsp.chmod(root, 0o777);
+    expect(await sweepOrphanPrivateStagingDirs(root)).toEqual([]);
+    expect(fs.existsSync(path.join(orphan, 'half.7z'))).toBe(true);
+  });
+
+  itPosix('sweeps nothing in a SyncVault folder that is not private to this account', async () => {
+    const orphan = await plant(`${PRIVATE_STAGING_PREFIX}killed`, ours(DEAD_PID, new Date(0)));
+    await fsp.chmod(workDir(), 0o777);
+    expect(await sweepOrphanPrivateStagingDirs(root)).toEqual([]);
+    expect(fs.existsSync(path.join(orphan, 'half.7z'))).toBe(true);
+  });
+
+  itPosix('never sweeps the work folder itself, only SyncVault’s own folder below it', async () => {
+    const outside = path.join(root, `${PRIVATE_STAGING_PREFIX}outside`);
+    await fsp.mkdir(outside);
+    await fsp.writeFile(
+      path.join(outside, PRIVATE_STAGING_MARKER),
+      JSON.stringify(ours(DEAD_PID, new Date(0))),
+    );
+    await fsp.writeFile(path.join(outside, 'half.7z'), 'user data');
+    await sweepOrphanPrivateStagingDirs(root, { now: Date.now() + 2 * DAY });
+    expect(fs.existsSync(path.join(outside, 'half.7z'))).toBe(true);
+  });
+
+  itPosix('never deletes an unmarked folder that has content — it is not ours', async () => {
     const mine = await plant(`${PRIVATE_STAGING_PREFIX}Rechnungen`, null);
     await sweepOrphanPrivateStagingDirs(root, { now: Date.now() + 2 * DAY });
     expect(fs.existsSync(path.join(mine, 'half.7z'))).toBe(true);
   });
 
-  it('treats a marker of another purpose as unmarked', async () => {
+  itPosix('treats a marker of another purpose, or without a pid, as unmarked', async () => {
     const foreign = await plant(`${PRIVATE_STAGING_PREFIX}artifact`, {
-      ...ours(process.pid, new Date(0)),
+      ...ours(DEAD_PID, new Date(0)),
       purpose: 'artifact-staging',
     });
+    const nopid = await plant(`${PRIVATE_STAGING_PREFIX}nopid`, {
+      ...ours(DEAD_PID, new Date(0)),
+      pid: 'x',
+    });
     await sweepOrphanPrivateStagingDirs(root, { now: Date.now() + 2 * DAY });
-    expect(fs.existsSync(foreign)).toBe(true);
+    expect(fs.existsSync(path.join(foreign, 'half.7z'))).toBe(true);
+    expect(fs.existsSync(path.join(nopid, 'half.7z'))).toBe(true);
   });
 
-  it('removes an unmarked EMPTY folder only once it is stale', async () => {
-    const shell = await plant(`${PRIVATE_STAGING_PREFIX}shell`, null, false);
+  itPosix('removes an unmarked EMPTY folder only once it is stale', async () => {
+    const shell = await plant(`${PRIVATE_STAGING_PREFIX}shell`, null, []);
     await sweepOrphanPrivateStagingDirs(root);
     expect(fs.existsSync(shell)).toBe(true);
     await sweepOrphanPrivateStagingDirs(root, { now: Date.now() + 2 * DAY });
     expect(fs.existsSync(shell)).toBe(false);
   });
 
-  it('keeps the folder of a run in progress in this process', async () => {
+  itPosix('keeps the folder of a run in progress in this process', async () => {
     const live = await createPrivateStagingDir(root);
     await sweepOrphanPrivateStagingDirs(root, { now: Date.now() + 2 * DAY });
     expect(fs.existsSync(live.dir)).toBe(true);
@@ -399,13 +684,56 @@ describe('sweepOrphanPrivateStagingDirs', () => {
   });
 
   itPosix('does not follow a link that carries the prefix', async () => {
-    const target = await plant('elsewhere', ours(process.pid, new Date(0)));
-    fs.symlinkSync(target, path.join(root, `${PRIVATE_STAGING_PREFIX}link`));
+    const target = path.join(tmp, 'elsewhere');
+    await fsp.mkdir(target);
+    await fsp.writeFile(
+      path.join(target, PRIVATE_STAGING_MARKER),
+      JSON.stringify(ours(DEAD_PID, new Date(0))),
+    );
+    await fsp.writeFile(path.join(target, 'half.7z'), 'partial');
+    fs.symlinkSync(target, path.join(workDir(), `${PRIVATE_STAGING_PREFIX}link`));
     await sweepOrphanPrivateStagingDirs(root, { now: Date.now() + 2 * DAY });
     expect(fs.existsSync(path.join(target, 'half.7z'))).toBe(true);
   });
 
   it('does nothing when the work folder does not exist yet', async () => {
     expect(await sweepOrphanPrivateStagingDirs(path.join(tmp, 'missing'))).toEqual([]);
+  });
+
+  it('Windows: sweeps only entries whose owner is this account, SYSTEM or Administrators', async () => {
+    const winRoot = path.join(tmp, 'winroot');
+    const own = path.join(winRoot, 'SyncVault');
+    await fsp.mkdir(own, { recursive: true });
+    const mine = path.join(own, `${PRIVATE_STAGING_PREFIX}mine`);
+    const theirs = path.join(own, `${PRIVATE_STAGING_PREFIX}theirs`);
+    for (const dir of [mine, theirs]) {
+      await fsp.mkdir(dir);
+      await fsp.writeFile(
+        path.join(dir, PRIVATE_STAGING_MARKER),
+        JSON.stringify(ours(DEAD_PID, new Date(0))),
+      );
+      await fsp.writeFile(path.join(dir, 'half.7z'), 'partial');
+    }
+    const byDir = new Map<string, StagingAclProbe>([
+      [fs.realpathSync(winRoot), ROOT_OK],
+      [fs.realpathSync(own), LOCKED],
+      [fs.realpathSync(mine), LOCKED],
+      [fs.realpathSync(theirs), { ...LOCKED, owner: STRANGER }],
+    ]);
+    const deps: StagingDirDeps = {
+      platform: 'win32',
+      env: WIN_ENV,
+      run: async () => {
+        throw new Error('the sweep never re-permissions anything');
+      },
+      probeAcl: async (dir) => {
+        const probe = byDir.get(dir);
+        if (probe === undefined) throw new Error(`unexpected probe of ${dir}`);
+        return probe;
+      },
+    };
+    const removed = await sweepOrphanPrivateStagingDirs(winRoot, { deps });
+    expect(removed).toEqual([fs.realpathSync(own) + path.sep + path.basename(mine)]);
+    expect(fs.existsSync(path.join(theirs, 'half.7z'))).toBe(true);
   });
 });

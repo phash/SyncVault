@@ -19,6 +19,7 @@ import {
   BackupVerifyMismatchError,
   copyVerified,
   hashFile,
+  hashOpenFile,
   reserveStagingSpace,
   StagingSpaceError,
 } from './backup-staging.js';
@@ -96,6 +97,26 @@ describe('copyVerified', () => {
     expect(verify.at(-1)).toBe(1536 * 1024);
   });
 
+  it('copies through the open handle the caller hashed — one open, the bytes hashed are the bytes sent (S-2)', async () => {
+    const content = Buffer.alloc(1536 * 1024, 9);
+    content[content.length - 1] = 1;
+    const src = path.join(tmp, 'archive.7z');
+    const dest = path.join(tmp, 'dest.7z');
+    await fsp.writeFile(src, content);
+    const open = vi.spyOn(fsp, 'open');
+    const handle = await fsp.open(src, 'r');
+    try {
+      const local = await hashOpenFile(handle);
+      const { sha256 } = await copyVerified(handle, dest);
+      expect(sha256).toBe(local);
+      expect(sha256Of(await fsp.readFile(dest))).toBe(local);
+      // The source was opened exactly once — by the caller.
+      expect(open.mock.calls.filter(([p]) => String(p) === src)).toHaveLength(1);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('refuses to write over a file that is already there', async () => {
     const src = path.join(tmp, 'archive.7z');
     const dest = path.join(tmp, 'dest.7z');
@@ -149,10 +170,18 @@ describe('reserveStagingSpace', () => {
     ffree: 0,
   });
 
-  it('creates a missing work folder on demand and passes when the sources fit', async () => {
-    const root = path.join(tmp, 'staging', 'nested');
-    (await reserveStagingSpace(root, 10))();
-    expect(fs.statSync(root).isDirectory()).toBe(true);
+  beforeEach(async () => {
+    await fsp.mkdir(path.join(tmp, 'staging'));
+  });
+
+  it('passes when the sources fit', async () => {
+    (await reserveStagingSpace(path.join(tmp, 'staging'), 10))();
+  });
+
+  it('creates nothing — the folder comes owner-checked from prepareStagingWorkRoot', async () => {
+    const missing = path.join(tmp, 'staging', 'nested');
+    await expect(reserveStagingSpace(missing, 10)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(fs.existsSync(missing)).toBe(false);
   });
 
   it('accepts exactly the required amount', async () => {
