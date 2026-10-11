@@ -182,6 +182,61 @@ const V9_MIGRATIONS: string[] = [
 ];
 
 /**
+ * V11 (0.10.4 §A.1): a run belongs to a job OR to a workflow (a Sicherung) —
+ * exactly one of the two. Until 0.10.3 a workflow run had no row at all, so a
+ * Sicherung that failed every night was visible nowhere.
+ *
+ * `workflow_id` deliberately has NO foreign key, like
+ * `backup_artifacts.workflow_id`: deleting a workflow removes its runs on an
+ * explicit path (`WorkflowRepository.delete`), so nothing cascades that the
+ * code did not ask for. A V4/V5-style rebuild (explicit column list, DROP,
+ * RENAME): SQLite cannot drop NOT NULL-ness or add a table CHECK in place.
+ * DROP TABLE takes the V7/V8 indexes with it; `V11_RUNS_INDEXES` recreates
+ * them.
+ */
+const V11_RUNS_REBUILD: string[] = [
+  // A run whose job is gone has no owner the CHECK could accept. The app
+  // cannot produce one (deleting a job cascades), only a hand-edited database
+  // can — so it is dropped explicitly, WITH its log and undo rows. Copying it
+  // would fail the CHECK; leaving its dependents would be a dangling
+  // reference, which the foreign_key_check in `migrateInTransaction` answers
+  // with a rollback and a service that refuses to start.
+  `DELETE FROM logs WHERE run_id IN (SELECT id FROM runs WHERE job_id IS NULL)`,
+  `DELETE FROM undo_items WHERE run_id IN (SELECT id FROM runs WHERE job_id IS NULL)`,
+  `DELETE FROM runs WHERE job_id IS NULL`,
+  `CREATE TABLE runs_new (
+    id TEXT PRIMARY KEY,
+    job_id TEXT REFERENCES jobs(id) ON DELETE CASCADE,
+    workflow_id TEXT,
+    status TEXT CHECK(status IN ('running','success','warning','error','cancelled','skipped','paused')),
+    started_at INTEGER NOT NULL,
+    finished_at INTEGER,
+    files_scanned INTEGER DEFAULT 0,
+    files_copied INTEGER DEFAULT 0,
+    files_deleted INTEGER DEFAULT 0,
+    files_skipped INTEGER DEFAULT 0,
+    bytes_total INTEGER DEFAULT 0,
+    error_message TEXT,
+    remaining_plan TEXT,
+    CHECK ((job_id IS NULL) <> (workflow_id IS NULL))
+  )`,
+  `INSERT INTO runs_new (id,job_id,workflow_id,status,started_at,finished_at,files_scanned,files_copied,files_deleted,files_skipped,bytes_total,error_message,remaining_plan)
+   SELECT id,job_id,NULL,status,started_at,finished_at,files_scanned,files_copied,files_deleted,files_skipped,bytes_total,error_message,remaining_plan FROM runs`,
+  `DROP TABLE runs`,
+  `ALTER TABLE runs_new RENAME TO runs`,
+];
+
+/** Every index on `runs`: the V7/V8 ones the rebuild dropped, plus the workflow history's. */
+const V11_RUNS_INDEXES: string[] = [
+  `CREATE INDEX IF NOT EXISTS idx_runs_job_started ON runs(job_id, started_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status)`,
+  `CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_runs_job_status_started ON runs(job_id, status, started_at DESC)`,
+  // `GET /api/workflows/:id/runs` and "last run" per Sicherung.
+  `CREATE INDEX IF NOT EXISTS idx_runs_workflow_started ON runs(workflow_id, started_at DESC)`,
+];
+
+/**
  * V10 (CORE-18): the `drive-connect` trigger was accepted by the schema but
  * never wired to anything — a job the user believed ran on USB plug-in never
  * ran. The trigger type is removed; strip it from stored jobs and workflows
@@ -211,11 +266,33 @@ function stripRemovedTriggers(db: Database.Database, table: string, column: stri
   }
 }
 
+function hasColumn(db: Database.Database, table: string, column: string): boolean {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  return columns.some((c) => c.name === column);
+}
+
+/**
+ * V11, idempotent on purpose: a database that lost its `schema_version` row
+ * (or the CORE-18 spec, which re-runs V10 and up) already has the new
+ * columns, and `ALTER TABLE … ADD COLUMN` fails on a second pass.
+ */
+function migrateV11(db: Database.Database): void {
+  if (!hasColumn(db, 'runs', 'workflow_id')) {
+    for (const sql of V11_RUNS_REBUILD) db.exec(sql);
+  }
+  for (const sql of V11_RUNS_INDEXES) db.exec(sql);
+  // §C: the archive's SHA-256 as read back from the destination. NULL for
+  // every row written before, and for unpacked backups.
+  if (!hasColumn(db, 'backup_artifacts', 'sha256')) {
+    db.exec('ALTER TABLE backup_artifacts ADD COLUMN sha256 TEXT');
+  }
+}
+
 /** The schema version the newest migration below produces. */
-const LATEST_SCHEMA_VERSION = 10;
+const LATEST_SCHEMA_VERSION = 11;
 
 function runMigrations(db: Database.Database): void {
-  // CORE-8: V3–V5 rebuild tables via DROP TABLE + RENAME. With foreign keys
+  // CORE-8: V3–V5 and V11 rebuild tables via DROP TABLE + RENAME. With foreign keys
   // enforced, `DROP TABLE runs` is an implicit `DELETE FROM runs` that fires
   // ON DELETE CASCADE into logs and undo_items — upgrading a v3 install wiped
   // every run log and undo record. This is the procedure from SQLite's own
@@ -335,6 +412,13 @@ function migrateInTransaction(db: Database.Database): void {
       stripRemovedTriggers(db, 'jobs', 'triggers');
       stripRemovedTriggers(db, 'workflows', 'triggers_json');
       db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(10);
+    }
+
+    // Version 11: a run belongs to a job OR a workflow (0.10.4 §A.1); the
+    // backup ledger gets the archive hash (§C)
+    if (currentVersion < 11) {
+      migrateV11(db);
+      db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(11);
     }
 
     // A rebuild that left a dangling reference must roll back, not commit a
