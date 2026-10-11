@@ -15,6 +15,8 @@ import { ErrorState } from '../components/ui/ErrorState.js';
 import { Toast } from '../components/ui/Toast.js';
 import { LogConsole } from '../components/LogConsole.js';
 import { MiniPipelineView } from '../components/MiniPipelineView.js';
+import { WorkflowLiveStatus } from '../components/WorkflowLiveStatus.js';
+import { currentRunForWorkflow } from '../hooks/useWorkflowProgress.js';
 import { RunLogModal } from '../components/RunLogModal.js';
 import {
   parseCron,
@@ -23,6 +25,7 @@ import {
   getMedianDuration,
   formatEstimatedDuration,
 } from '../utils/cron-utils.js';
+import { findLastRun, lastRunOf } from '../utils/run-utils.js';
 import { findScheduleTrigger } from '../utils/trigger-utils.js';
 // UI-03: shared singleton formatters (formatBytes/formatDate).
 import { formatBytes, formatDate } from '../utils/format.js';
@@ -76,8 +79,9 @@ function statusDotClass(status: RunStatus): string {
 
 /**
  * Events after which the run list is stale. `job:error` was missing, so a
- * failed run kept showing as running until the next unrelated refresh (APP-5);
- * `run:summary` is how a Sicherung (workflow) run reports its end.
+ * failed run kept showing as running until the next unrelated refresh (APP-5).
+ * A Sicherung (workflow) run reports its end with `run:summary`, and its
+ * `runs` row is final at `workflow:finished` (0.10.4).
  */
 const REFRESH_EVENTS: ReadonlySet<ServiceEvent['type']> = new Set([
   'job:started',
@@ -87,6 +91,7 @@ const REFRESH_EVENTS: ReadonlySet<ServiceEvent['type']> = new Set([
   'job:paused',
   'job:resumed',
   'run:summary',
+  'workflow:finished',
 ]);
 
 // ---------------------------------------------------------------------------
@@ -96,7 +101,7 @@ const REFRESH_EVENTS: ReadonlySet<ServiceEvent['type']> = new Set([
 export function DashboardPage(): React.JSX.Element {
   const { t } = useTranslation();
   const api = useServiceApi();
-  const { isConnected, jobProgress } = useWebSocket();
+  const { isConnected, jobProgress, workflowRuns } = useWebSocket();
   const { navigate } = useNavigation();
 
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -106,6 +111,9 @@ export function DashboardPage(): React.JSX.Element {
   const [error, setError] = useState<string | null>(null);
   const [logModalRunId, setLogModalRunId] = useState<string | null>(null);
   const [logModalJobName, setLogModalJobName] = useState('');
+
+  /** Newest run per job / Sicherung, however old (0.10.4). */
+  const [latestByOwner, setLatestByOwner] = useState<Map<string, Run>>(new Map());
 
   /** True once a load succeeded — later loads are silent background refreshes. */
   const loadedRef = useRef(false);
@@ -120,14 +128,16 @@ export function DashboardPage(): React.JSX.Element {
     // run.
     if (!loadedRef.current) setLoading(true);
     try {
-      const [fetchedJobs, fetchedRuns, fetchedWorkflows] = await Promise.all([
+      const [fetchedJobs, fetchedRuns, fetchedWorkflows, fetchedLatest] = await Promise.all([
         api.fetchJobs(),
         api.fetchRuns({ limit: 200 }),
         api.fetchWorkflows(),
+        api.fetchLatestRuns(),
       ]);
       if (seq !== loadSeqRef.current) return;
       setJobs(fetchedJobs);
       setRuns(fetchedRuns);
+      setLatestByOwner(new Map(fetchedLatest.map((r) => [r.jobId, r])));
       setWorkflows(fetchedWorkflows);
       setError(null);
       loadedRef.current = true;
@@ -171,6 +181,18 @@ export function DashboardPage(): React.JSX.Element {
     }
     return ids;
   }, [jobProgress, runs]);
+
+  // 0.10.4: a running Sicherung was invisible here — the section below was
+  // built from plain-job `job:progress` only.
+  const runningWorkflows = useMemo(
+    () =>
+      workflows.flatMap((wf) => {
+        const run = currentRunForWorkflow(workflowRuns, wf.id);
+        return run?.isRunning === true ? [{ wf, run }] : [];
+      }),
+    [workflows, workflowRuns],
+  );
+  const runningCount = jobProgress.size + runningWorkflows.length;
 
   // UI-10: derived stats are memoized so they don't recompute on every
   // WS-triggered re-render, and the today-midnight timestamp is hoisted out
@@ -261,13 +283,13 @@ export function DashboardPage(): React.JSX.Element {
 
   const openLogForJob = useCallback(
     (jobId: string): void => {
-      const lastRun = runs.find((r) => r.jobId === jobId);
+      const lastRun = lastRunOf(findLastRun(runs, jobId), latestByOwner.get(jobId));
       if (lastRun) {
         setLogModalRunId(lastRun.id);
         setLogModalJobName(nameMap.get(jobId) ?? '');
       }
     },
-    [runs, nameMap],
+    [runs, latestByOwner, nameMap],
   );
 
   const openLogForRun = useCallback(
@@ -341,8 +363,12 @@ export function DashboardPage(): React.JSX.Element {
       </div>
 
       {/* ── Running Jobs ──────────────────────────────────────── */}
-      {jobProgress.size > 0 && (
-        <div className="sv-section-card sv-section-card--running" aria-live="polite">
+      {(jobProgress.size > 0 || runningWorkflows.length > 0) && (
+        <div
+          id="sv-running-section"
+          className="sv-section-card sv-section-card--running"
+          aria-live="polite"
+        >
           <div className="sv-section-card__header">
             <h3 className="sv-section-card__title">
               <span
@@ -410,6 +436,20 @@ export function DashboardPage(): React.JSX.Element {
                 </li>
               );
             })}
+            {runningWorkflows.map(({ wf, run }) => (
+              <li key={run.runId} className="sv-running-job sv-running-job--workflow">
+                <div className="sv-running-job__header">
+                  <span className="sv-running-job__name">{wf.name}</span>
+                </div>
+                <WorkflowLiveStatus
+                  jobId={wf.id}
+                  jobName={wf.name}
+                  run={run}
+                  workflow={wf}
+                  startedAt={run.startedAt}
+                />
+              </li>
+            ))}
           </ul>
         </div>
       )}
@@ -417,9 +457,10 @@ export function DashboardPage(): React.JSX.Element {
       {/* ── Stats Cards ────────────────────────────────────────── */}
       <div className="sv-stats-grid" role="list" aria-label={t('dashboard.stats')}>
         <StatsCard
-          label={t('dashboard.activeJobs')}
+          label={t('dashboard.enabledJobs')}
           value={String(activeJobs)}
           iconColor="blue"
+          onClick={() => navigate('jobs', { filter: 'active' })}
           icon={
             <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
               <rect
@@ -458,6 +499,26 @@ export function DashboardPage(): React.JSX.Element {
                 stroke="currentColor"
                 strokeWidth="1.5"
               />
+            </svg>
+          }
+        />
+        <StatsCard
+          label={t('dashboard.runningNow')}
+          value={String(runningCount)}
+          iconColor="purple"
+          onClick={() => {
+            if (runningCount > 0) {
+              document
+                .getElementById('sv-running-section')
+                ?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+            } else {
+              navigate('jobs');
+            }
+          }}
+          icon={
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <circle cx="10" cy="10" r="7.25" stroke="currentColor" strokeWidth="1.5" />
+              <path d="M8.5 7v6l4.5-3-4.5-3z" fill="currentColor" />
             </svg>
           }
         />
@@ -689,7 +750,7 @@ export function DashboardPage(): React.JSX.Element {
         ) : (
           <ul className="sv-dashboard-jobs" aria-label={t('dashboard.jobs')}>
             {jobs.map((job) => {
-              const lastJobRun = runs.find((r) => r.jobId === job.id);
+              const lastJobRun = lastRunOf(findLastRun(runs, job.id), latestByOwner.get(job.id));
               const lastStatus = lastJobRun?.status;
               const dotClass = lastStatus ? statusDotClass(lastStatus) : 'sv-status-dot--idle';
               const isRunning = runningJobIds.has(job.id);
@@ -762,6 +823,17 @@ export function DashboardPage(): React.JSX.Element {
               );
             })}
             {workflows.map((wf) => {
+              // 0.10.4: a Sicherung has run rows now — `run.jobId` is its id.
+              // Before, this row was hard-wired to "idle" and "—", whatever
+              // its last run had done. The per-owner latest run backs up the
+              // 200-run window a busy watcher job can push it out of. A
+              // skipped row a trigger wrote mid-run never stands in for the
+              // run (I-5), so a failure stays red and `wfRunning` stays true
+              // until the run really ends.
+              const lastWfRun = lastRunOf(findLastRun(runs, wf.id), latestByOwner.get(wf.id));
+              const dotClass = lastWfRun ? statusDotClass(lastWfRun.status) : 'sv-status-dot--idle';
+              const wfRunning = lastWfRun?.status === RunStatus.Running;
+
               // Schedule label from first schedule trigger
               const scheduleTrigger = findScheduleTrigger(wf.triggers);
               const cronStr = scheduleTrigger?.cron;
@@ -773,7 +845,7 @@ export function DashboardPage(): React.JSX.Element {
               return (
                 <li key={wf.id} className="sv-dashboard-job">
                   <span
-                    className="sv-status-dot__indicator sv-status-dot--idle"
+                    className={`sv-status-dot__indicator ${dotClass}`}
                     aria-hidden="true"
                     style={{
                       width: 8,
@@ -788,16 +860,47 @@ export function DashboardPage(): React.JSX.Element {
                     <span className="sv-dashboard-job__badge">{t('jobs.workflow')}</span>
                   </span>
                   <span className="sv-dashboard-job__schedule">{scheduleLabel}</span>
-                  <span className="sv-dashboard-job__last-run">{'\u2014'}</span>
+                  <span className="sv-dashboard-job__last-run">
+                    {formatDate(lastWfRun?.startedAt ?? null)}
+                  </span>
                   <button
                     type="button"
                     className="sv-btn sv-btn--primary sv-btn--sm"
                     aria-label={`${t('dashboard.runNow')}: ${wf.name}`}
                     onClick={() => void handleQuickRun(wf.id, true)}
-                    disabled={!wf.enabled}
+                    disabled={wfRunning || !wf.enabled}
                   >
                     {t('dashboard.runNow')}
                   </button>
+                  {lastWfRun && (
+                    <button
+                      type="button"
+                      className="sv-log-icon-btn"
+                      onClick={() => openLogForJob(wf.id)}
+                      aria-label={t('runLog.title')}
+                      title={t('runLog.title')}
+                    >
+                      <svg
+                        width="16"
+                        height="16"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M3 2h7l3 3v9a1 1 0 01-1 1H3a1 1 0 01-1-1V3a1 1 0 011-1z"
+                          stroke="currentColor"
+                          strokeWidth="1.2"
+                        />
+                        <path
+                          d="M5 7h6M5 9.5h6M5 12h4"
+                          stroke="currentColor"
+                          strokeWidth="1"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    </button>
+                  )}
                 </li>
               );
             })}
@@ -840,11 +943,13 @@ interface StatsCardProps {
   value: string;
   icon: React.ReactNode;
   iconColor: 'blue' | 'green' | 'amber' | 'purple';
+  /** 0.10.4: a card that leads somewhere is a real button (keyboard, focus ring). */
+  onClick?: () => void;
 }
 
-function StatsCard({ label, value, icon, iconColor }: StatsCardProps): React.JSX.Element {
-  return (
-    <div className="sv-stats-card" role="listitem">
+function StatsCard({ label, value, icon, iconColor, onClick }: StatsCardProps): React.JSX.Element {
+  const body = (
+    <>
       <div
         className={`sv-stats-card__icon-wrap sv-stats-card__icon-wrap--${iconColor}`}
         aria-hidden="true"
@@ -855,6 +960,17 @@ function StatsCard({ label, value, icon, iconColor }: StatsCardProps): React.JSX
         <span className="sv-stats-card__value">{value}</span>
         <span className="sv-stats-card__label">{label}</span>
       </div>
+    </>
+  );
+  return (
+    <div className="sv-stats-card" role="listitem">
+      {onClick ? (
+        <button type="button" className="sv-stats-card__button" onClick={onClick}>
+          {body}
+        </button>
+      ) : (
+        body
+      )}
     </div>
   );
 }

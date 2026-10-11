@@ -82,14 +82,20 @@ function statusColorClass(status: RunStatus): string {
   }
 }
 
-/** Events after which the run history is stale. */
+/**
+ * Events after which the run history is stale. `job:started` puts a new run
+ * row in the list; `workflow:finished` is when a Sicherung's row is final
+ * (0.10.4) — `run:summary` arrives while it still says "running".
+ */
 const REFRESH_EVENTS: ReadonlySet<ServiceEvent['type']> = new Set([
+  'job:started',
   'job:finished',
   'job:error',
   'job:skipped',
   'job:paused',
   'job:resumed',
   'run:summary',
+  'workflow:finished',
 ]);
 
 export function LogsPage(): React.JSX.Element {

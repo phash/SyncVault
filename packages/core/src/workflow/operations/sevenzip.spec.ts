@@ -8,6 +8,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -20,6 +21,8 @@ import {
   SevenZipNotFoundError,
   SEVENZIP_MAX_BUFFER_BYTES,
 } from './sevenzip.js';
+import type { SevenZipProgress } from './sevenzip-progress.js';
+import { SEVENZIP_LIST_FILE_NAME } from './backup-staging.js';
 
 let tmp: string;
 
@@ -155,7 +158,9 @@ describe('appendGroupToArchive', () => {
   // `killed: true`, so the backup failed as SEVENZIP_KILLED — reported to the
   // user as a cancellation, for a reason nothing explains.
   //
-  // Reverting `maxBuffer` to 8 MB makes this fail with SEVENZIP_KILLED.
+  // Since B.3 the output is streamed: nothing is killed for its volume, and
+  // stderr (where every skipped path is named) is kept up to
+  // SEVENZIP_MAX_BUFFER_BYTES, so all 60 000 skips are still reported.
   it('survives a 7-Zip run whose output exceeds the old 8 MB ceiling', async () => {
     const binary = findSevenZip();
     if (!binary) return;
@@ -260,6 +265,33 @@ describe('appendGroupToArchive', () => {
     const listing = execFileSync(binary, ['l', '-ba', archive], { encoding: 'utf8' });
     expect(listing).toContain(path.join('a', 'sub', 'f.txt'));
     expect(listing).not.toContain(tmp);
+  });
+
+  it('writes the list file into listDir under its fixed name and removes it by name (S-3)', async () => {
+    const binary = findSevenZip();
+    if (!binary) return; // No 7-Zip on this host — covered by the e2e run instead.
+    await fsp.mkdir(path.join(tmp, 'src'), { recursive: true });
+    await fsp.writeFile(path.join(tmp, 'src', 'f.txt'), 'hello');
+    const listDir = path.join(tmp, 'private');
+    await fsp.mkdir(listDir, { mode: 0o700 });
+    const written: string[] = [];
+    const realWrite = fsp.writeFile.bind(fsp);
+    vi.spyOn(fsp, 'writeFile').mockImplementation(async (file, data, opts) => {
+      if (typeof file === 'string') written.push(file);
+      return realWrite(file, data, opts);
+    });
+    const mkdtemp = vi.spyOn(fsp, 'mkdtemp');
+
+    await appendGroupToArchive(
+      binary,
+      path.join(tmp, 'out.7z'),
+      { cwd: path.join(tmp, 'src'), relativePaths: ['f.txt'] },
+      { listDir },
+    );
+
+    expect(written).toEqual([path.join(listDir, SEVENZIP_LIST_FILE_NAME)]);
+    expect(mkdtemp).not.toHaveBeenCalled();
+    expect(fs.readdirSync(listDir)).toEqual([]);
   });
 
   it('appends a second group to the same archive', async () => {
@@ -479,4 +511,100 @@ describe('appendGroupToArchive', () => {
     const { execFileSync } = await import('node:child_process');
     expect(execFileSync(binary, ['l', '-ba', archive], { encoding: 'utf8' })).toContain('one.txt');
   });
+});
+
+// ── 0.10.4 §B.3: -bsp1 progress, streamed ──────────────────────────────────
+// `-bd` printed no progress at all, so a Sicherung packing for an hour showed a
+// card frozen at its last file count. The run is now streamed: frames go to
+// `onProgress`, and only bounded tails of the output are kept.
+describe('appendGroupToArchive — streamed progress (B.3)', () => {
+  /** Random bytes, so 7-Zip cannot compress them away and prints several frames. */
+  async function randomGroup(dir: string, count: number, bytes: number): Promise<string[]> {
+    await fsp.mkdir(path.join(tmp, dir), { recursive: true });
+    const relativePaths: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const rel = `${dir}/f${i}.bin`;
+      await fsp.writeFile(path.join(tmp, rel), crypto.randomBytes(bytes));
+      relativePaths.push(rel);
+    }
+    return relativePaths;
+  }
+
+  it('reports -bsp1 frames while packing, naming only listed entries', async () => {
+    const binary = findSevenZip();
+    if (!binary) return;
+    const relativePaths = await randomGroup('p', 8, 2_000_000);
+    const frames: SevenZipProgress[] = [];
+    const archive = path.join(tmp, 'progress.7z');
+
+    const result = await appendGroupToArchive(
+      binary,
+      archive,
+      { cwd: tmp, relativePaths },
+      { onProgress: (p) => frames.push(p) },
+    );
+
+    expect(result).toEqual({ skipped: [], warning: null });
+    const { execFileSync } = await import('node:child_process');
+    expect(execFileSync(binary, ['l', '-ba', archive], { encoding: 'utf8' })).toContain(
+      path.join('p', 'f7.bin'),
+    );
+    expect(frames.length).toBeGreaterThan(0);
+    const percents = frames.map((f) => f.percent);
+    expect([...percents].sort((a, b) => a - b)).toEqual(percents);
+    expect(percents.every((p) => p >= 0 && p <= 100)).toBe(true);
+    for (const f of frames) {
+      if (f.current !== undefined) expect(relativePaths).toContain(f.current.replace(/\\/g, '/'));
+    }
+  }, 60_000);
+
+  it('keeps the progress frames out of the warning text', async () => {
+    const binary = findSevenZip();
+    if (!binary) return;
+    const relativePaths = await randomGroup('w', 3, 2_000_000);
+
+    const result = await appendGroupToArchive(binary, path.join(tmp, 'warn.7z'), {
+      cwd: tmp,
+      relativePaths: [...relativePaths, 'w/missing.txt'],
+    });
+
+    expect(result.skipped).toEqual(['w/missing.txt']);
+    expect(result.warning).toMatch(/missing\.txt/);
+    expect(result.warning).not.toContain('\b');
+  }, 60_000);
+
+  it('kills 7-Zip when the signal aborts while it is packing', async () => {
+    const binary = findSevenZip();
+    if (!binary) return;
+    const relativePaths = await randomGroup('k', 8, 3_000_000);
+    const controller = new AbortController();
+
+    await expect(
+      appendGroupToArchive(
+        binary,
+        path.join(tmp, 'killed.7z'),
+        { cwd: tmp, relativePaths },
+        { signal: controller.signal, onProgress: () => controller.abort() },
+      ),
+    ).rejects.toMatchObject({ code: 'SEVENZIP_KILLED' });
+  }, 60_000);
+
+  it('stops 7-Zip and fails the call when the progress callback throws', async () => {
+    const binary = findSevenZip();
+    if (!binary) return;
+    const relativePaths = await randomGroup('t', 8, 3_000_000);
+
+    await expect(
+      appendGroupToArchive(
+        binary,
+        path.join(tmp, 'thrown.7z'),
+        { cwd: tmp, relativePaths },
+        {
+          onProgress: () => {
+            throw new Error('progress sink broke');
+          },
+        },
+      ),
+    ).rejects.toThrow('progress sink broke');
+  }, 60_000);
 });

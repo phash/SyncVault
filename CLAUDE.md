@@ -59,7 +59,7 @@ packages/
 npm install --legacy-peer-deps   # Install all deps (flag required — see below)
 npm run dev              # Start dev mode for all packages
 npm run build            # Build all packages
-npm test                 # Run all tests (vitest) — 3686 tests
+npm test                 # Run all tests (vitest) — 4061 tests
 npm run test:core        # Run core package tests only
 npm run test:service     # Run service package tests only
 npm run test:app         # Run app package tests only
@@ -76,11 +76,11 @@ npm run ci:local           # Full suite: ci + security + e2e (~5 min)
 npm run ci:local:fast      # Skip build + e2e, inner loop (~1 min)
 npm run ci:local:ci        # typecheck + lint + vitest + build + bundle-size
 npm run ci:local:security  # npm audit + (optional) semgrep + eslint-security
-npm run ci:local:e2e       # Playwright e2e (74 Electron tests)
+npm run ci:local:e2e       # Playwright e2e (81 Electron tests)
 
 # Playwright e2e (from packages/app)
 cd packages/app
-npm run e2e              # Run all 74 Electron e2e tests
+npm run e2e              # Run all 81 Electron e2e tests
 npm run e2e:ui           # Playwright UI mode (interactive)
 npm run e2e:debug        # Step-through debug mode
 
@@ -112,7 +112,7 @@ the full gate never exposes this.
 ## Native modules & Node ABI
 
 Node 24.14.0+ required (engines floor; dev host currently runs Node 26 /
-ABI 147). Electron 42.4.1 bundles its own Node at a different ABI (146).
+ABI 147). Electron 42.11.10 bundles its own Node at a different ABI (146).
 Native modules compiled for one won't load in the other — `npm run
 rebuild:electron` switches to Electron ABI, `npm rebuild better-sqlite3
 keytar` switches back to host. The rebuild scripts derive the Electron
@@ -166,6 +166,18 @@ UI Automation sees no buttons there.
 runs the previous code. One VM at a time (host RAM): a VM that hangs with no
 progress is usually host swap — stop it and rerun; give every wait loop a
 `timeout`.
+Build and VM-gate the release BRANCH before merge + tag (same tree): 0.10.3's
+first VM build failed in afterPack, before anything was tagged or pushed.
+A VM "hang" that ends as `Exited (137)` with `OOMKilled=false` was
+systemd-oomd (`journalctl | grep oomd`). See the VM screen with
+`docker exec syncvault-windows sh -c '(echo "screendump /tmp/s.ppm"; sleep 2) | nc -q 1 localhost 7100'`
+and `docker cp` it out. Stage artifacts in git-ignored `release/<ver>/`,
+never the scratchpad (`/tmp` is a tmpfs, so it costs RAM).
+Field installer failures: InstallLocation is `HKLM:\SOFTWARE\9374afa5*`
+(the electron-builder app GUID), not the Uninstall key. List processes with
+`Get-CimInstance Win32_Process` (`ExecutablePath`, all sessions), not
+`Get-Process … Path`. Files held open from outside:
+`foreach($f in Get-ChildItem $dir -Recurse -File){ try{ ([IO.File]::Open($f.FullName,'Open','Read','None')).Close() } catch { "BUSY: $($f.FullName)" } }`.
 
 **`website/site/` in this repo is NOT what is deployed.** The public site is
 maintained directly on the VPS (`/opt/syncvault/site`, `rsync` target); the
@@ -326,6 +338,11 @@ the user first. The re-enable commands are documented in
 
 ### Stability hard rules (ENGINE-B1 lesson)
 
+- **A workflow run has a `runs` row (0.10.4).** It carries `workflow_id`
+  (no FK; deleted only via `WorkflowRepository.delete`). Workflows send no
+  `job:*` events and end with `workflow:finished`, emitted after the row is
+  final. Regression guards: `workflow runs in the run history (0.10.4)` and
+  `20-backup-run-history.spec.ts`.
 - **Mirror safety (review 2026-10-04, all reproduced as green runs that
   lost data).** A job whose source and destination are equal or nested is
   refused at save time (400 `nested-sync-roots`) AND at run time
@@ -444,11 +461,35 @@ the user first. The re-enable commands are documented in
   deletion would report a _successful backup_ as a failed run. Guard
   violations and delete errors go out as `step:log` warnings/errors and
   the step still returns success.
+- **Reduced motion stops animations; it never shortens endless loops.**
+  Under `prefers-reduced-motion: reduce`, `tokens.css` sets
+  `animation: none !important`. Shortening to `animation-duration: 0.01ms`
+  while `iteration-count` stays `infinite` restarts the loop every frame — a
+  strobe (the "nervous" purple running dot, RDP reports reduced motion). The
+  running dot has exactly one animation (`sv-status-breathe`, opacity only).
+  Regression guards: `styles/motion.spec.ts`, `21-live-card.spec.ts`.
 - **No silent archive-format fallback.** `packFiles` rejects `'7z'`
   outright (`PACK_FORMAT_UNSUPPORTED`) and `createBackup` throws
   `SevenZipNotFoundError` when no binary is found. Before v0.9 a `.7z`
   request silently produced a ZIP. Never restore a fallback to "fix"
   a missing binary.
+- **A packed Sicherung is written only when the destination's bytes hash
+  right (0.10.4 §C).** The archive is built in a private per-run folder
+  (`SyncVault-*` below the work folder `backup_staging_dir`; default
+  `C:\temp` / `/tmp`, service mode `<data dir>\staging`), copied into
+  `<dest>/<name>.tmp/` by `copyVerified` (hash while writing, `datasync`,
+  re-open + re-hash), and only then `moveIntoPlace`d; the ledger row carries
+  that `sha256`. A mismatch is `BACKUP_VERIFY_MISMATCH`: nothing recorded,
+  retention not run. The free-space reservation (7-Zip's per-append rewrite
+  and concurrent builds included) runs before ANY write. The private
+  folder is locked down before anything is written into it (Windows: grant
+  by SID, THEN `/inheritance:r`, both `/L`, never `/T`; owner checked before
+  and after; POSIX `0700`) and is swept only by its `private-staging` marker.
+  The stored folder goes only through `PUT /api/settings/backup-staging`
+  (UNC, denylist and job folders refused) and is re-validated on every run.
+  Regression guards: `backup-staging.spec.ts`, `backup-staging-dir.spec.ts`,
+  `backup-private-staging.spec.ts`, `workflow-executor.staging.spec.ts`,
+  `backup-staging-routes.spec.ts`, `22-backup-staging.spec.ts`.
 - **Every workflow step `config` schema is `.strict()`.** An extra key
   is not stripped — it is a 400 for the whole workflow. Any code that
   BUILDS a step config (today: `simple-job-mapping.ts`) needs a test
@@ -749,7 +790,7 @@ reaching for `--no-verify`, which also skips prettier and eslint.
 
 ## Tech stack
 
-Runtime Node 24+ · TS 6 strict · Electron 42.4.1 · React 19 · Fastify 5 ·
+Runtime Node 24+ · TS 6 strict · Electron 42.11.10 · React 19 · Fastify 5 ·
 SQLite (better-sqlite3) · Zod 4 · Vitest 4 + Playwright + jest-axe ·
 ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 
@@ -758,8 +799,8 @@ ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 
 ## Current state & backlog
 
-Current release: **v0.10.3** on `master`. **3686 vitest tests** +
-**74 Playwright e2e tests**, all green locally. Path-policy tests
+Current release: **v0.10.4** on `master`. **4061 vitest tests** +
+**81 Playwright e2e tests**, all green locally. Path-policy tests
 platform-aware (`itWin` + `ABS()`).
 
 Full version history, audit headlines, completed highlights, and the
@@ -773,3 +814,8 @@ locale smoke, performance reports, bundle-size guard, i18n startup
 flow, `StructuredLogger` interface, external-script recipe,
 `@syncvault/core` mock sync, workflow-step add/remove 7-file
 checklist: **see [`docs/patterns.md`](./docs/patterns.md)**.
+
+- Specs test build scripts (`packages/app/scripts/*.mjs`) via
+  `await import('../../scripts/x.mjs')` plus a typed `x.d.mts` beside it;
+  exercise an electron-builder hook for real with
+  `npx electron-builder --linux dir -c.directories.output=release/x`.

@@ -134,6 +134,13 @@ export interface StepProgressEvent {
   filesCopied: number;
   filesTotal: number;
   currentFile: string;
+  /**
+   * 0.10.4 §B.3: whole-step percent, 0-100, for a step that can measure it,
+   * a packed 7z backup (7-Zip's own progress, weighted by bytes across source
+   * groups). Absent where nothing measures it; the UI then shows files x/y or
+   * an indeterminate bar. Never decreases within one step attempt.
+   */
+  percent?: number;
 }
 
 /** Emitted when a step finishes (success or final failure). */
@@ -156,11 +163,11 @@ export interface StepLogEvent {
    * `SyncVaultError.code` for the small set of failures the UI can explain in
    * the user's own language.
    *
-   * Workflow runs have no `runs` row (see `SyncEngineService.runWorkflow`), so
-   * a step failure reaches a human ONLY through this event — the live log in
-   * `JobCard`, and the daily file log for warn/error. `message` stays English
-   * and diagnostic; `code` is what lets the renderer add a translated line
-   * next to it without threading an error code through the DB and the API.
+   * A step failure reaches a human through this event — live in `JobCard` —
+   * and, since 0.10.4, through the run's own log rows (the Verlauf) and the
+   * daily file log for warn/error. `message` stays English and diagnostic;
+   * `code` is what lets the live log add a translated line next to it
+   * without threading an error code through the DB and the API.
    * Optional and additive on purpose: every existing emitter keeps working and
    * an unknown code renders nothing extra.
    */
@@ -176,7 +183,9 @@ export interface RunSummaryEvent {
   partial?: boolean;
   durationMs: number;
   filesScanned: number;
+  /** Files written by copy/destination steps plus files packed by backup steps. */
   filesCopied: number;
+  /** Summed size of the artifacts the run's backup steps wrote (0.10.4). */
   bytesTransferred: number;
   errors: number;
   skipped: number;

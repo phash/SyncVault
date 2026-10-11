@@ -82,12 +82,12 @@ describe('createDatabase', () => {
     expect(table?.name).toBe('schema_version');
   });
 
-  it('should set schema version to 10', () => {
+  it('should set schema version to 11', () => {
     const db = makeDb();
     const row = db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as {
       ver: number;
     };
-    expect(row.ver).toBe(10);
+    expect(row.ver).toBe(11);
   });
 
   it('V8 migration — creates the composite (job_id, status, started_at) runs index (DB-01)', () => {
@@ -405,6 +405,285 @@ describe('V10 migration strips the removed drive-connect trigger (CORE-18)', () 
       };
       expect(JSON.parse(job.triggers)).toEqual([{ type: 'schedule', cron: '0 * * * *' }]);
       expect(JSON.parse(wf.triggers_json)).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+// 0.10.4 §A.1: V11 rebuilds `runs` so a run belongs to a job OR a workflow (a
+// Sicherung) — exactly one of the two — and gives the backup ledger the
+// archive hash the staging step (§C) records. Until 0.10.3 a workflow run had
+// no row at all: a Sicherung that failed every night was visible nowhere.
+describe('V11 migration — run owners and the archive hash (0.10.4)', () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  /** A database exactly as 0.10.3 (schema version 10) left it. */
+  function seedV10(dbPath: string, extraSql = ''): void {
+    const raw = new Database(dbPath);
+    raw.pragma('foreign_keys = ON');
+    raw.exec(`
+      CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
+      INSERT INTO schema_version (version) VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10);
+      CREATE TABLE jobs (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT,
+        type TEXT NOT NULL CHECK(type IN ('backup','sync-one','sync-two')),
+        source JSON NOT NULL, destination JSON NOT NULL, triggers JSON NOT NULL,
+        filters JSON NOT NULL, options JSON NOT NULL, enabled INTEGER DEFAULT 1,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE runs (id TEXT PRIMARY KEY,
+        job_id TEXT REFERENCES jobs(id) ON DELETE CASCADE,
+        status TEXT CHECK(status IN ('running','success','warning','error','cancelled','skipped','paused')),
+        started_at INTEGER NOT NULL, finished_at INTEGER, files_scanned INTEGER DEFAULT 0,
+        files_copied INTEGER DEFAULT 0, files_deleted INTEGER DEFAULT 0,
+        files_skipped INTEGER DEFAULT 0, bytes_total INTEGER DEFAULT 0, error_message TEXT,
+        remaining_plan TEXT);
+      CREATE TABLE logs (id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT REFERENCES runs(id) ON DELETE CASCADE,
+        level TEXT CHECK(level IN ('debug','info','warn','error')),
+        message TEXT NOT NULL, file_path TEXT, timestamp INTEGER NOT NULL);
+      CREATE TABLE undo_items (id TEXT PRIMARY KEY,
+        run_id TEXT REFERENCES runs(id) ON DELETE CASCADE,
+        original_path TEXT NOT NULL, backup_path TEXT NOT NULL,
+        action TEXT CHECK(action IN ('overwrite','delete')), size INTEGER,
+        expires_at INTEGER NOT NULL);
+      CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL,
+        description TEXT DEFAULT '', steps_json TEXT NOT NULL, edges_json TEXT NOT NULL,
+        triggers_json TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE known_hosts (id INTEGER PRIMARY KEY AUTOINCREMENT, host TEXT NOT NULL,
+        port INTEGER NOT NULL, fingerprint TEXT NOT NULL, key_type TEXT NOT NULL,
+        approved_at INTEGER NOT NULL, UNIQUE(host, port));
+      CREATE TABLE backup_artifacts (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL,
+        run_id TEXT NOT NULL, path TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('archive','directory')),
+        name_prefix TEXT NOT NULL, dest_dir TEXT NOT NULL, size INTEGER NOT NULL,
+        created_at INTEGER NOT NULL);
+      CREATE INDEX idx_logs_run_id_ts ON logs(run_id, timestamp, id);
+      CREATE INDEX idx_runs_job_started ON runs(job_id, started_at DESC);
+      CREATE INDEX idx_runs_status ON runs(status);
+      CREATE INDEX idx_runs_started ON runs(started_at DESC);
+      CREATE INDEX idx_undo_run_id ON undo_items(run_id);
+      CREATE INDEX idx_undo_expires ON undo_items(expires_at);
+      CREATE INDEX idx_runs_job_status_started ON runs(job_id, status, started_at DESC);
+      CREATE INDEX idx_backup_artifacts_wf_created ON backup_artifacts(workflow_id, created_at DESC);
+      CREATE UNIQUE INDEX idx_backup_artifacts_path ON backup_artifacts(path);
+      INSERT INTO jobs VALUES ('j1','Job',NULL,'backup','{}','{}','[]','{}','{}',1,1,1);
+      INSERT INTO workflows (id,name,steps_json,edges_json,triggers_json,created_at,updated_at)
+        VALUES ('w1','Sicherung','[]','[]','[]',1,1);
+      INSERT INTO runs (id,job_id,status,started_at,finished_at,files_scanned,files_copied,bytes_total,error_message)
+        VALUES ('r1','j1','warning',10,20,5,4,4096,'1 file(s) had errors');
+      INSERT INTO runs (id,job_id,status,started_at,remaining_plan)
+        VALUES ('r2','j1','paused',30,'{"toCopy":[]}');
+      INSERT INTO logs (run_id,level,message,timestamp) VALUES ('r1','info','hello',11);
+      INSERT INTO undo_items VALUES ('u1','r1','/a','/b','overwrite',3,9999999999);
+      INSERT INTO backup_artifacts VALUES ('a1','w1','old-run','/d/x.7z','archive','x_','/d',7,40);
+      ${extraSql}
+    `);
+    raw.close();
+  }
+
+  function openV10(extraSql = ''): Database.Database {
+    dir = mkdtempSync(join(tmpdir(), 'sv-db-v11-'));
+    const dbPath = join(dir, 'v10.db');
+    seedV10(dbPath, extraSql);
+    return createDatabase(dbPath);
+  }
+
+  function countOf(db: Database.Database, table: string): number {
+    return (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
+  }
+
+  function versionOf(db: Database.Database): number {
+    return (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number })
+      .ver;
+  }
+
+  it('keeps every run, log, undo item and ledger row, with no dangling reference', () => {
+    const db = openV10();
+    try {
+      expect(versionOf(db)).toBe(11);
+      expect(countOf(db, 'runs')).toBe(2);
+      expect(countOf(db, 'logs')).toBe(1);
+      expect(countOf(db, 'undo_items')).toBe(1);
+      expect(countOf(db, 'backup_artifacts')).toBe(1);
+      expect(db.pragma('foreign_key_check')).toEqual([]);
+      const fk = db.pragma('foreign_keys') as Array<{ foreign_keys: number }>;
+      expect(fk[0]?.foreign_keys).toBe(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("keeps every column of an existing run, a paused run's remaining plan included", () => {
+    const db = openV10();
+    try {
+      expect(db.prepare("SELECT * FROM runs WHERE id = 'r1'").get()).toEqual({
+        id: 'r1',
+        job_id: 'j1',
+        workflow_id: null,
+        status: 'warning',
+        started_at: 10,
+        finished_at: 20,
+        files_scanned: 5,
+        files_copied: 4,
+        files_deleted: 0,
+        files_skipped: 0,
+        bytes_total: 4096,
+        error_message: '1 file(s) had errors',
+        remaining_plan: null,
+      });
+      expect(db.prepare("SELECT remaining_plan FROM runs WHERE id = 'r2'").get()).toEqual({
+        remaining_plan: '{"toCopy":[]}',
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('lets a run belong to a workflow — and to exactly one owner', () => {
+    const db = openV10();
+    try {
+      // No foreign key on workflow_id (like backup_artifacts.workflow_id):
+      // the delete path is explicit, see WorkflowRepository.delete.
+      db.prepare(
+        "INSERT INTO runs (id, workflow_id, status, started_at) VALUES ('w-run', 'w1', 'running', 50)",
+      ).run();
+      expect(() =>
+        db
+          .prepare("INSERT INTO runs (id, status, started_at) VALUES ('orphan', 'running', 60)")
+          .run(),
+      ).toThrow(/CHECK constraint failed/);
+      expect(() =>
+        db
+          .prepare(
+            "INSERT INTO runs (id, job_id, workflow_id, status, started_at) VALUES ('both', 'j1', 'w1', 'running', 70)",
+          )
+          .run(),
+      ).toThrow(/CHECK constraint failed/);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('recreates the V7/V8 run indexes the rebuild dropped and adds the workflow index', () => {
+    const db = openV10();
+    try {
+      const names = (
+        db
+          .prepare("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='runs'")
+          .all() as Array<{ name: string }>
+      ).map((r) => r.name);
+      expect(names).toEqual(
+        expect.arrayContaining([
+          'idx_runs_job_started',
+          'idx_runs_status',
+          'idx_runs_started',
+          'idx_runs_job_status_started',
+          'idx_runs_workflow_started',
+        ]),
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  it('serves runs-by-workflow from the new index without a temp sort', () => {
+    const db = createDatabase(':memory:');
+    try {
+      const plan = (
+        db
+          .prepare(
+            'EXPLAIN QUERY PLAN SELECT * FROM runs WHERE workflow_id = ? ORDER BY started_at DESC LIMIT ? OFFSET ?',
+          )
+          .all('w1', 20, 0) as Array<{ detail: string }>
+      )
+        .map((r) => r.detail)
+        .join(' | ');
+      expect(plan).toContain('idx_runs_workflow_started');
+      expect(plan).not.toContain('TEMP B-TREE');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('still cascades a job delete into its runs, logs and undo items — and leaves workflow runs alone', () => {
+    const db = openV10();
+    try {
+      db.prepare(
+        "INSERT INTO runs (id, workflow_id, status, started_at) VALUES ('w-run', 'w1', 'success', 50)",
+      ).run();
+      db.prepare("DELETE FROM jobs WHERE id = 'j1'").run();
+      expect(countOf(db, 'logs')).toBe(0);
+      expect(countOf(db, 'undo_items')).toBe(0);
+      expect(db.prepare('SELECT id FROM runs').all()).toEqual([{ id: 'w-run' }]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('adds a nullable sha256 column to the backup ledger', () => {
+    const db = openV10();
+    try {
+      expect(db.prepare("SELECT sha256 FROM backup_artifacts WHERE id = 'a1'").get()).toEqual({
+        sha256: null,
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('is idempotent: re-running V11 keeps workflow runs and recorded hashes', () => {
+    dir = mkdtempSync(join(tmpdir(), 'sv-db-v11-'));
+    const dbPath = join(dir, 'twice.db');
+    const first = createDatabase(dbPath);
+    first
+      .prepare(
+        "INSERT INTO workflows (id,name,steps_json,edges_json,triggers_json,created_at,updated_at) VALUES ('w1','S','[]','[]','[]',1,1)",
+      )
+      .run();
+    first
+      .prepare(
+        "INSERT INTO runs (id, workflow_id, status, started_at) VALUES ('w-run', 'w1', 'success', 1)",
+      )
+      .run();
+    first
+      .prepare(
+        "INSERT INTO backup_artifacts (id,workflow_id,run_id,path,kind,name_prefix,dest_dir,size,created_at,sha256) VALUES ('a1','w1','w-run','/d/x.7z','archive','x_','/d',1,1,'abc')",
+      )
+      .run();
+    first.prepare('DELETE FROM schema_version WHERE version >= 11').run();
+    first.close();
+
+    const again = createDatabase(dbPath);
+    try {
+      expect(versionOf(again)).toBe(11);
+      expect(again.prepare("SELECT workflow_id FROM runs WHERE id = 'w-run'").get()).toEqual({
+        workflow_id: 'w1',
+      });
+      expect(again.prepare("SELECT sha256 FROM backup_artifacts WHERE id = 'a1'").get()).toEqual({
+        sha256: 'abc',
+      });
+    } finally {
+      again.close();
+    }
+  });
+
+  it('drops a run without an owner together with its log and undo rows instead of refusing to start', () => {
+    const db = openV10(`
+      INSERT INTO runs (id, job_id, status, started_at) VALUES ('r-none', NULL, 'error', 5);
+      INSERT INTO logs (run_id, level, message, timestamp) VALUES ('r-none', 'error', 'lost', 6);
+      INSERT INTO undo_items VALUES ('u-none','r-none','/c','/d','delete',1,9999999999);
+    `);
+    try {
+      expect(db.prepare("SELECT id FROM runs WHERE id = 'r-none'").get()).toBeUndefined();
+      expect(countOf(db, 'logs')).toBe(1);
+      expect(countOf(db, 'undo_items')).toBe(1);
+      expect(db.pragma('foreign_key_check')).toEqual([]);
     } finally {
       db.close();
     }

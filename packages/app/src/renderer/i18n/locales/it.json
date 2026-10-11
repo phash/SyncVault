@@ -110,6 +110,10 @@
       "copyDestInsideSource": "La destinazione si trova all’interno della cartella di origine: ogni esecuzione copierebbe di nuovo la copia precedente finché il disco non è pieno. Non è stato scritto nulla. Scegliere una destinazione esterna all’origine.",
       "workflowAborted": "L’esecuzione è stata annullata prima che tutti i passaggi fossero completati.",
       "workflowCycle": "Questo passaggio attende se stesso (i collegamenti formano un ciclo) e non è mai stato eseguito. Rimuovere il ciclo nell’editor e salvare di nuovo.",
+      "verifyMismatch": "Il backup non è arrivato integro nella destinazione: il checksum del file nella destinazione non corrisponde all’archivio creato. Non è stato registrato nulla e i backup precedenti sono intatti. Controlla l’unità di destinazione o la condivisione di rete, poi riavvia l’esecuzione.",
+      "transferFailed": "L’archivio è stato creato in locale ma non è stato possibile copiarlo nella destinazione, nemmeno dopo diversi tentativi. Non è stato registrato nulla e i backup precedenti sono intatti. Controlla la connessione all’unità di destinazione o alla condivisione di rete.",
+      "stagingNoSpace": "Non c’è abbastanza spazio libero nella cartella di lavoro per gli archivi. Non è stato scritto nulla. Libera spazio o scegli un’altra cartella di lavoro in Impostazioni › Cartelle e accessi.",
+      "stagingNotPrivate": "Non è stato possibile limitare la cartella di lavoro di questo archivio a te e agli amministratori. Non è stato scritto nulla. Scegli un’altra cartella di lavoro in Impostazioni › Cartelle e accessi.",
       "tooManyEntries": "Troppi file per il formato ZIP (massimo 65.535). Scegliere 7z o eseguire il backup di meno file alla volta."
     },
     "formatZipLimitHint": "ZIP (formato classico) consente al massimo 4 GB per file e per archivio e 65.535 file. Per backup più grandi scegli 7z, che non ha questi limiti.",
@@ -145,6 +149,8 @@
     "subtitle": "Panoramica dei job di sincronizzazione e dell'attività",
     "stats": "Statistiche",
     "activeJobs": "Job attivi",
+    "enabledJobs": "Job abilitati",
+    "runningNow": "In esecuzione ora",
     "lastRun": "Ultima esecuzione",
     "errorsToday": "Errori oggi",
     "totalFilesSynced": "File sincronizzati",
@@ -243,6 +249,34 @@
       "keep_other": "conserva gli ultimi {{count}}",
       "keepAll": "conserva tutti",
       "replaced": "sovrascritto a ogni esecuzione"
+    }
+  },
+  "liveCard": {
+    "elapsed": "In esecuzione da {{elapsed}}",
+    "elapsedStep": "In esecuzione da {{elapsed}} · Passo {{index}} di {{total}}: {{step}}",
+    "percent": "{{percent}}%",
+    "files": "{{done}} di {{total}} file",
+    "working": "In corso…",
+    "progressLabel": "Avanzamento di {{name}}",
+    "lastActivity": "Ultima attività {{seconds}} s fa",
+    "quiet": "Nessun aggiornamento da {{minutes}} min — il passo sta probabilmente elaborando un file grande",
+    "quietSevenZip": "Nessun aggiornamento da {{minutes}} min — 7-Zip sta probabilmente elaborando un file grande",
+    "announce": "Passo {{index}} di {{total}}: {{step}}",
+    "announcePercent": "Passo {{index}} di {{total}}: {{step}} — {{percent}}%",
+    "step": {
+      "source": "Lettura della cartella di origine",
+      "copy": "Copia dei file",
+      "move": "Spostamento dei file",
+      "delete": "Eliminazione dei file",
+      "deleteCondition": "Eliminazione dei file per condizione",
+      "pack": "Creazione dell'archivio",
+      "filter": "Filtraggio dei file",
+      "wait": "Attesa",
+      "destination": "Preparazione della destinazione",
+      "backup": "Scrittura del backup",
+      "backupPacked": "Creazione dell'archivio ({{format}})",
+      "backupUnpacked": "Copia dei file nella cartella di backup",
+      "retention": "Rimozione dei backup vecchi"
     }
   },
   "jobEditor": {
@@ -390,6 +424,18 @@
       "errorDenied": "«{{path}}» è una cartella di sistema e non può essere autorizzata.",
       "errorSave": "Non è stato possibile autorizzare la cartella. Nulla è cambiato.",
       "errorLoad": "Impossibile caricare le cartelle consentite."
+    },
+    "staging": {
+      "title": "Cartella di lavoro per gli archivi",
+      "intro": "I backup compressi (7z, ZIP, tar.gz) vengono creati prima qui e poi copiati in un unico passaggio nella destinazione, dove il file viene riletto e confrontato con l’originale tramite checksum. La cartella deve avere tanto spazio libero quanto occupano i file salvati.",
+      "defaultBadge": "Predefinita",
+      "pick": "Scegli cartella …",
+      "reset": "Usa predefinita",
+      "errorLoad": "Impossibile caricare la cartella di lavoro.",
+      "errorSave": "Impossibile salvare la cartella di lavoro. Nulla è cambiato.",
+      "errorNotUsable": "«{{path}}» non può essere usata come cartella di lavoro (percorso di rete, percorso di dispositivo o cartella di sistema protetta).",
+      "errorInsideJob": "«{{path}}» si trova in una cartella che questi processi leggono o scrivono: {{jobs}}. Scegli una cartella al di fuori.",
+      "errorNoAccess": "SyncVault non può creare file in «{{path}}». Scegli una cartella in cui il servizio può scrivere."
     },
     "loadError": "Impossibile caricare le impostazioni. Il salvataggio è bloccato per non sovrascrivere nulla.",
     "emailLoadError": "Impossibile caricare le impostazioni e-mail.",
@@ -1113,7 +1159,6 @@
     "unknownHint": "La posizione di archiviazione non ha risposto in tempo. Il backup probabilmente esiste, ma non è stato verificato.",
     "willPruneEntry": "La voce verrà rimossa alla prossima esecuzione",
     "willPruneFile": "Il file verrà eliminato alla prossima esecuzione",
-    "limitationNote": "Questo elenco mostra solo i backup effettivamente creati. Un'esecuzione non riuscita non genera alcuna voce e non compare qui.",
     "loadFailed": "Non è stato possibile caricare l'elenco dei backup. Questo NON significa che non esistano backup: verifica che il servizio SyncVault sia in esecuzione e riprova."
   },
   "servicePairing": {

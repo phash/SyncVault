@@ -42,6 +42,7 @@ import aiRoutes, { migrateAiKeysToKeytar } from './routes/ai-routes.js';
 import pathPolicyRoutes from './routes/path-policy-routes.js';
 import knownHostsRoutes from './routes/known-hosts-routes.js';
 import backupRoutes from './routes/backup-routes.js';
+import backupStagingRoutes from './routes/backup-staging-routes.js';
 
 // ---------------------------------------------------------------------------
 // Repositories type
@@ -358,7 +359,11 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   // Create sync engine service
   // STABILITY-H3 (v0.2.3): pass undoDir through so the executor actually
   // writes undo backups AND the UndoRepository gets populated.
-  const syncEngine = new SyncEngineService(repos, app, { undoDir: options?.undoDir });
+  const syncEngine = new SyncEngineService(repos, app, {
+    undoDir: options?.undoDir,
+    // 0.10.4 §C.1: decides the default work folder for archives.
+    serviceMode: options?.mode === 'service',
+  });
   app.decorate('syncEngine', syncEngine);
   // SVC-5: completion / failure mails. Reads the enable flag per event.
   attachEmailNotifications(syncEngine, repos);
@@ -392,6 +397,7 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     app.register(pathPolicyRoutes, { prefix: '/api' }),
     app.register(knownHostsRoutes, { prefix: '/api' }),
     app.register(backupRoutes, { prefix: '/api' }),
+    app.register(backupStagingRoutes, { prefix: '/api' }),
   ];
   if (enableCompanion) {
     registrations.push(

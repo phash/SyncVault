@@ -64,6 +64,26 @@ export interface AllowedRootUsage {
   entities: AllowedRootEntity[];
 }
 
+/** 0.10.4 §C.1: the work folder packed backups are built in. */
+export interface BackupStagingInfo {
+  /** The folder the user chose, or `null` while the default applies. */
+  stored: string | null;
+  /** Where the next packed backup is built. */
+  effective: string;
+  /** This mode's default (embedded `C:\temp` / `/tmp`, service `<data dir>\staging`). */
+  defaultPath: string;
+}
+
+function isBackupStagingInfo(value: unknown): value is BackupStagingInfo {
+  if (typeof value !== 'object' || value === null) return false;
+  const v: Record<string, unknown> = { ...value };
+  return (
+    (v['stored'] === null || typeof v['stored'] === 'string') &&
+    typeof v['effective'] === 'string' &&
+    typeof v['defaultPath'] === 'string'
+  );
+}
+
 export interface CreateWorkflowPayload {
   name: string;
   description?: string;
@@ -246,6 +266,8 @@ export interface ServiceApi {
   resumeJob: (id: string) => Promise<{ runId: string }>;
   /** Fetch run history with optional filters. */
   fetchRuns: (options?: FetchRunsOptions) => Promise<Run[]>;
+  /** The newest run of every job and Sicherung, however old (0.10.4). */
+  fetchLatestRuns: () => Promise<Run[]>;
   /** Fetch a single run with a page of its log entries (H3: paginated). */
   fetchRunDetails: (
     runId: string,
@@ -276,6 +298,13 @@ export interface ServiceApi {
   checkPathAccess: (path: string) => Promise<PathAccess>;
   /** Per allowed root, the jobs and workflows that reference a path inside it. */
   fetchAllowedRootsUsage: () => Promise<AllowedRootUsage[]>;
+  /** 0.10.4 §C.1: the work folder for archives (stored, effective, default). */
+  fetchBackupStaging: () => Promise<BackupStagingInfo>;
+  /**
+   * Set the work folder; `null` returns to the default. The service validates
+   * and throws `ServiceApiError` with a `code` on refusal.
+   */
+  saveBackupStaging: (path: string | null) => Promise<void>;
   /** Fetch the compare/diff plan for a job. */
   fetchComparePlan: (jobId: string) => Promise<SyncPlan>;
   /** Fetch undo/restore items, optionally paginated (UI-01). */
@@ -316,10 +345,10 @@ export interface ServiceApi {
   runWorkflow: (id: string) => Promise<{ runId: string }>;
   /**
    * Fetch a Sicherung workflow's backup history (the `backup_artifacts`
-   * ledger), newest first. This is the ONLY place "which backups do I
-   * have?" gets answered — workflow runs write no `runs` row, so the run
-   * history never shows a Sicherung. NOT an answer to "did last night's
-   * run fail" — a failed run creates no artifact and leaves no row here.
+   * ledger), newest first — the answer to "which backups do I have?". NOT
+   * the answer to "did last night's run fail": a failed run creates no
+   * artifact and leaves no row here. That is the run history's job, where
+   * every Sicherung run has a row since 0.10.4 (`fetchRuns`).
    */
   fetchWorkflowBackups: (workflowId: string) => Promise<WorkflowBackupEntry[]>;
   /** Get AI bot feature status (license, model). */
@@ -486,6 +515,10 @@ export function useServiceApi(): ServiceApi {
     return request<Run[]>(`/api/runs${qs ? `?${qs}` : ''}`);
   }, []);
 
+  const fetchLatestRuns = useCallback((): Promise<Run[]> => {
+    return request<Run[]>('/api/runs/latest');
+  }, []);
+
   const fetchRunDetails = useCallback(
     (
       runId: string,
@@ -593,6 +626,23 @@ export function useServiceApi(): ServiceApi {
 
   const fetchAllowedRootsUsage = useCallback((): Promise<AllowedRootUsage[]> => {
     return request<AllowedRootUsage[]>('/api/settings/allowed-roots/usage');
+  }, []);
+
+  // -- Work folder for archives (0.10.4 §C.1) --------------------------------
+
+  const fetchBackupStaging = useCallback(async (): Promise<BackupStagingInfo> => {
+    const data = await request<unknown>('/api/settings/backup-staging');
+    if (!isBackupStagingInfo(data)) {
+      throw new Error('Unexpected response from /api/settings/backup-staging');
+    }
+    return data;
+  }, []);
+
+  const saveBackupStaging = useCallback((p: string | null): Promise<void> => {
+    return request<void>('/api/settings/backup-staging', {
+      method: 'PUT',
+      body: JSON.stringify({ path: p }),
+    });
   }, []);
 
   // -- Compare / Diff -------------------------------------------------------
@@ -894,6 +944,7 @@ export function useServiceApi(): ServiceApi {
       pauseJob,
       resumeJob,
       fetchRuns,
+      fetchLatestRuns,
       fetchRunDetails,
       fetchSettings,
       updateSettings,
@@ -905,6 +956,8 @@ export function useServiceApi(): ServiceApi {
       checkPathAllowed,
       checkPathAccess,
       fetchAllowedRootsUsage,
+      fetchBackupStaging,
+      saveBackupStaging,
       fetchComparePlan,
       fetchUndoItems,
       restoreUndoItem,
@@ -944,6 +997,7 @@ export function useServiceApi(): ServiceApi {
       pauseJob,
       resumeJob,
       fetchRuns,
+      fetchLatestRuns,
       fetchRunDetails,
       fetchSettings,
       updateSettings,
@@ -955,6 +1009,8 @@ export function useServiceApi(): ServiceApi {
       checkPathAllowed,
       checkPathAccess,
       fetchAllowedRootsUsage,
+      fetchBackupStaging,
+      saveBackupStaging,
       fetchComparePlan,
       fetchUndoItems,
       restoreUndoItem,

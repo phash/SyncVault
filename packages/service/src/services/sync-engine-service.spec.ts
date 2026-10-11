@@ -13,6 +13,7 @@ import {
   writeFileSync,
   existsSync,
   readFileSync,
+  statSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -499,8 +500,8 @@ describe('SyncEngineService', () => {
       });
 
       const runId = await syncEngine.runWorkflow(workflow.id);
-      expect(typeof runId).toBe('string');
-      expect(runId).toMatch(/^wf-run-/);
+      // 0.10.4: the run id is the id of the workflow's row in `runs`.
+      expect(repos.runs.findById(runId)).toMatchObject({ kind: 'workflow', jobId: workflow.id });
     });
 
     // ── CRITICAL 3: workflow runs were never registered in `runningJobs` ────
@@ -607,7 +608,7 @@ describe('SyncEngineService', () => {
       syncEngine.start();
 
       const second = await syncEngine.runWorkflow(workflow.id);
-      expect(second).toMatch(/^wf-run-/);
+      expect(repos.runs.findById(second)?.kind).toBe('workflow');
 
       // Past the point where the FIRST run's `.finally` fires (it observes the
       // abort only after its current `wait` step ends) and before the second
@@ -639,6 +640,11 @@ describe('SyncEngineService', () => {
 
       await expect(syncEngine.runWorkflow(workflow.id)).rejects.toThrow('database is locked');
       expect(syncEngine.getRunningWorkflows()).not.toContain(workflow.id);
+      // ...and the row it had already written is closed with the reason, not
+      // left `running` until the next start's sweep (0.10.4).
+      expect(repos.runs.findByWorkflowId(workflow.id)).toMatchObject([
+        { status: RunStatus.Error, errorMessage: 'database is locked' },
+      ]);
 
       settingsGet.mockRestore();
 
@@ -649,7 +655,7 @@ describe('SyncEngineService', () => {
         syncEngine.once('run:summary', () => resolve());
       });
       const runId = await syncEngine.runWorkflow(workflow.id);
-      expect(runId).toMatch(/^wf-run-/);
+      expect(repos.runs.findById(runId)?.status).toBe(RunStatus.Running);
       expect(skipped).toEqual([]);
 
       syncEngine.cancelJob(workflow.id);
@@ -712,7 +718,7 @@ describe('SyncEngineService', () => {
       repos.runs.markAsPaused(pausedRun.id, remainingPlan);
 
       // Simulate #55: a cron trigger fires while job is paused → inserts a skipped run
-      const skippedRun = repos.runs.createSkipped({ jobId: job.id, reason: 'Job läuft bereits' });
+      const skippedRun = repos.runs.createSkipped({ jobId: job.id }, 'Job läuft bereits');
 
       // Deterministically patch started_at so the skipped run is definitively more-recent
       // than the paused run. Without this, both runs share Date.now() to the same ms and
@@ -758,7 +764,7 @@ describe('SyncEngineService', () => {
       });
 
       // Only a skipped run — no paused run
-      repos.runs.createSkipped({ jobId: job.id, reason: 'nothing running' });
+      repos.runs.createSkipped({ jobId: job.id }, 'nothing running');
 
       expect(() => syncEngine.resumeJob(job.id)).toThrow('No paused run found');
     });
@@ -1069,6 +1075,247 @@ describe('SyncEngineService', () => {
       expect(
         persisted.some(([message]) => String(message).includes('Scanning source directory')),
       ).toBe(false);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 0.10.4 §A.3 — a Sicherung run is a row in `runs`, with a log and an end
+  // ---------------------------------------------------------------------------
+  // Before 0.10.4 a workflow run left nothing in `runs` / `logs`: a Sicherung
+  // that failed every night for weeks was visible nowhere — the field report
+  // behind this release. Every case reads the ROW, and the success case
+  // compares its numbers with the archive on disk.
+  describe('workflow runs in the run history (0.10.4)', () => {
+    let src: string;
+    let dest: string;
+
+    beforeEach(() => {
+      src = mkdtempSync(join(tmpdir(), 'sv-wfrun-src-'));
+      dest = mkdtempSync(join(tmpdir(), 'sv-wfrun-dest-'));
+      writeFileSync(join(src, 'a.txt'), 'alpha');
+      writeFileSync(join(src, 'b.txt'), 'beta');
+    });
+
+    afterEach(() => {
+      rmSync(src, { recursive: true, force: true });
+      rmSync(dest, { recursive: true, force: true });
+    });
+
+    function backupWorkflow(name: string, destDir = dest, sourcePath = src) {
+      return repos.workflows.create({
+        name,
+        description: '',
+        steps: [
+          {
+            id: 'source-1',
+            type: 'source',
+            config: { path: sourcePath },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+          {
+            id: 'backup-1',
+            type: 'backup',
+            config: {
+              destDir,
+              nameTemplate: 'sich_%YYYY%MM%DD_%HH%mm%ss',
+              packed: true,
+              format: 'zip',
+            },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+        ],
+        edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+        triggers: [],
+        enabled: true,
+      });
+    }
+
+    function slowWorkflow(name: string) {
+      const wait = (id: string): WorkflowStep => ({
+        id,
+        type: 'wait',
+        config: { waitMinutes: 0.004 },
+        retryCount: 0,
+        retryDelayMs: 0,
+      });
+      return repos.workflows.create({
+        name,
+        description: '',
+        steps: [wait('wait-1'), wait('wait-2')],
+        edges: [{ id: 'e1', from: 'wait-1', to: 'wait-2', condition: 'always' }],
+        triggers: [],
+        enabled: true,
+      });
+    }
+
+    function finished(workflowId: string): Promise<{ runId: string; status: RunStatus }> {
+      return new Promise((resolve) => {
+        const onFinished = (e: { workflowId: string; runId: string; status: RunStatus }): void => {
+          if (e.workflowId !== workflowId) return;
+          syncEngine.off('workflow:finished', onFinished);
+          resolve({ runId: e.runId, status: e.status });
+        };
+        syncEngine.on('workflow:finished', onFinished);
+      });
+    }
+
+    it("records a successful Sicherung with the archive's real numbers", async () => {
+      const workflow = backupWorkflow('Fotos');
+      const done = finished(workflow.id);
+      const runId = await syncEngine.runWorkflow(workflow.id);
+      expect(repos.runs.findById(runId)).toMatchObject({
+        kind: 'workflow',
+        jobId: workflow.id,
+        status: RunStatus.Running,
+      });
+
+      expect(await done).toEqual({ runId, status: RunStatus.Success });
+
+      const archives = readdirSync(dest);
+      expect(archives).toHaveLength(1);
+      const size = statSync(join(dest, archives[0] ?? '')).size;
+      const row = repos.runs.findById(runId);
+      expect(row).toMatchObject({
+        status: RunStatus.Success,
+        filesScanned: 2,
+        filesCopied: 2,
+        bytesTotal: size,
+        errorMessage: null,
+      });
+      expect(row?.finishedAt).not.toBeNull();
+      // The ledger row and the history name the same run.
+      expect(repos.backupArtifacts.listByWorkflow(workflow.id)[0]?.runId).toBe(runId);
+
+      const messages = repos.logs
+        .findByRunId(runId, { limit: 200, offset: 0 })
+        .map((l) => l.message);
+      expect(messages).toContain('Starting workflow "Fotos"');
+      expect(messages).toContain('Step 1/2 started: source');
+      expect(messages).toContain('Step 2/2 started: backup (zip)');
+      expect(messages.some((m) => m.startsWith('Step 2/2 finished: backup (zip)'))).toBe(true);
+      expect(messages.some((m) => m.startsWith('Created backup:'))).toBe(true);
+    });
+
+    it('records a failed Sicherung as Error, naming the first cause', async () => {
+      const workflow = backupWorkflow('Fehlt', dest, join(src, 'unplugged'));
+      const done = finished(workflow.id);
+      const runId = await syncEngine.runWorkflow(workflow.id);
+      expect(await done).toEqual({ runId, status: RunStatus.Error });
+
+      const row = repos.runs.findById(runId);
+      // The ROOT cause — the missing source — not the backup step's refusal
+      // that followed from it.
+      expect(row?.errorMessage).toMatch(/Source folder is not available/);
+      const errors = repos.logs
+        .findByRunId(runId, { limit: 200, offset: 0 })
+        .filter((l) => l.level === LogLevel.Error);
+      expect(errors.some((l) => l.message.startsWith('Step 1/2 failed: source'))).toBe(true);
+      expect(readdirSync(dest)).toEqual([]);
+    });
+
+    it('records a failure that only step:completed carries (a plain errno error)', async () => {
+      // A FILE where the destination's parent folder should be: `mkdir`
+      // fails with ENOTDIR — no SyncVaultError, so no `step:log` line.
+      const blocker = join(dest, 'blocker');
+      writeFileSync(blocker, 'not a folder');
+      const workflow = backupWorkflow('Blockiert', join(blocker, 'archive'));
+      const done = finished(workflow.id);
+      const runId = await syncEngine.runWorkflow(workflow.id);
+      expect((await done).status).toBe(RunStatus.Error);
+
+      expect(repos.runs.findById(runId)?.errorMessage).toContain('blocker');
+      const logs = repos.logs.findByRunId(runId, { limit: 200, offset: 0 });
+      expect(
+        logs.some(
+          (l) =>
+            l.level === LogLevel.Error &&
+            l.message.startsWith('Step 2/2 failed: backup (zip)') &&
+            l.message.includes('blocker'),
+        ),
+      ).toBe(true);
+      expect(readFileSync(blocker, 'utf8')).toBe('not a folder');
+    });
+
+    it('records a partial Sicherung as Warning with its first warning (CORE-19)', async () => {
+      if (process.platform === 'win32' || process.getuid?.() === 0) return;
+      mkdirSync(join(src, 'locked'));
+      writeFileSync(join(src, 'locked', 'secret.txt'), 'x');
+      chmodSync(join(src, 'locked'), 0o000);
+      try {
+        const workflow = backupWorkflow('Teilweise');
+        const done = finished(workflow.id);
+        const runId = await syncEngine.runWorkflow(workflow.id);
+        expect((await done).status).toBe(RunStatus.Warning);
+        expect(repos.runs.findById(runId)?.errorMessage).toMatch(/could not be read/);
+      } finally {
+        chmodSync(join(src, 'locked'), 0o700);
+      }
+    });
+
+    it('closes a cancelled run at once, and sends no job:* event for it', async () => {
+      const workflow = slowWorkflow('Abbruch');
+      const jobEvents: string[] = [];
+      syncEngine.on('job:finished', () => jobEvents.push('job:finished'));
+      syncEngine.on('job:error', () => jobEvents.push('job:error'));
+      const done = finished(workflow.id);
+      const runId = await syncEngine.runWorkflow(workflow.id);
+
+      syncEngine.cancelJob(workflow.id);
+      // Final now — the Verlauf does not wait for the step to notice.
+      expect(repos.runs.findById(runId)).toMatchObject({
+        status: RunStatus.Cancelled,
+        errorMessage: 'Cancelled by user',
+      });
+
+      expect(await done).toEqual({ runId, status: RunStatus.Cancelled });
+      expect(repos.runs.findById(runId)?.status).toBe(RunStatus.Cancelled);
+      expect(jobEvents).toEqual([]);
+    });
+
+    it('closes a running Sicherung on stop()', async () => {
+      const workflow = slowWorkflow('Stop');
+      const done = finished(workflow.id);
+      const runId = await syncEngine.runWorkflow(workflow.id);
+
+      syncEngine.stop();
+
+      expect(repos.runs.findById(runId)).toMatchObject({
+        status: RunStatus.Cancelled,
+        errorMessage: 'Service stopped',
+      });
+      await done;
+      expect(repos.runs.findById(runId)?.status).toBe(RunStatus.Cancelled);
+    });
+
+    it('records a duplicate trigger as a skipped run of the workflow', async () => {
+      const workflow = slowWorkflow('Doppelt');
+      const done = finished(workflow.id);
+      await syncEngine.runWorkflow(workflow.id);
+
+      expect(await syncEngine.runWorkflow(workflow.id)).toBe('');
+
+      const skipped = repos.runs
+        .findByWorkflowId(workflow.id)
+        .filter((r) => r.status === RunStatus.Skipped);
+      expect(skipped).toHaveLength(1);
+      expect(skipped[0]).toMatchObject({
+        kind: 'workflow',
+        jobId: workflow.id,
+        errorMessage: 'Sicherung läuft bereits',
+      });
+      syncEngine.cancelJob(workflow.id);
+      await done;
+    });
+
+    it('emits workflow:finished only once the row is final', async () => {
+      const workflow = backupWorkflow('Reihenfolge');
+      const seen = new Promise<RunStatus | undefined>((resolve) => {
+        syncEngine.once('workflow:finished', (e) => resolve(repos.runs.findById(e.runId)?.status));
+      });
+      await syncEngine.runWorkflow(workflow.id);
+      expect(await seen).toBe(RunStatus.Success);
     });
   });
 
@@ -1461,6 +1708,68 @@ describe('SyncEngineService', () => {
       }
     });
   });
+  // 0.10.4: deleting a running Sicherung used to delete its rows under a
+  // live run — the archive kept being written for a workflow that was gone.
+  describe('deleteWorkflow (0.10.4)', () => {
+    function slow(name: string) {
+      const wait = (id: string): WorkflowStep => ({
+        id,
+        type: 'wait',
+        config: { waitMinutes: 0.004 },
+        retryCount: 0,
+        retryDelayMs: 0,
+      });
+      return repos.workflows.create({
+        name,
+        description: '',
+        steps: [wait('wait-1'), wait('wait-2')],
+        edges: [{ id: 'e1', from: 'wait-1', to: 'wait-2', condition: 'always' }],
+        triggers: [],
+        enabled: true,
+      });
+    }
+
+    it('cancels the run, waits for it, then deletes runs and logs but not the ledger', async () => {
+      const workflow = slow('Weg damit');
+      repos.backupArtifacts.insert({
+        id: 'ba-1',
+        workflowId: workflow.id,
+        runId: 'old',
+        path: join(tmpdir(), 'sv-nowhere.7z'),
+        kind: 'archive',
+        namePrefix: 'sv-',
+        destDir: tmpdir(),
+        size: 1,
+        createdAt: 1,
+      });
+      const runId = await syncEngine.runWorkflow(workflow.id);
+
+      expect(await syncEngine.deleteWorkflow(workflow.id)).toBe('deleted');
+
+      expect(syncEngine.getRunningWorkflows()).not.toContain(workflow.id);
+      expect(repos.workflows.findById(workflow.id)).toBeNull();
+      expect(repos.runs.findById(runId)).toBeNull();
+      expect(repos.logs.countByRunId(runId)).toBe(0);
+      expect(repos.backupArtifacts.listByWorkflow(workflow.id)).toHaveLength(1);
+    });
+
+    it('answers not-found for an unknown workflow', async () => {
+      expect(await syncEngine.deleteWorkflow('nope')).toBe('not-found');
+    });
+
+    it('deletes nothing when the run does not let go before the deadline', async () => {
+      const workflow = slow('Zäh');
+      const runId = await syncEngine.runWorkflow(workflow.id);
+
+      // A deadline that has already passed.
+      expect(await syncEngine.deleteWorkflow(workflow.id, -1)).toBe('still-running');
+
+      expect(repos.workflows.findById(workflow.id)).not.toBeNull();
+      expect(repos.runs.findById(runId)).not.toBeNull();
+      await vi.waitFor(() => expect(syncEngine.getRunningWorkflows()).not.toContain(workflow.id));
+    });
+  });
+
   // Engine review 2026-10-04. Each case was a run that destroyed or skipped
   // user data and still reported success; each asserts on the disk.
   describe('engine review 2026-10-04', () => {

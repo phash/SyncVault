@@ -4,7 +4,6 @@
 // ---------------------------------------------------------------------------
 
 import { EventEmitter } from 'node:events';
-import { randomUUID } from 'node:crypto';
 import { stat, rm, rmdir } from 'node:fs/promises';
 import { dirname, join, resolve as resolvePath, sep } from 'node:path';
 import type { FastifyInstance } from 'fastify';
@@ -45,8 +44,15 @@ import type {
 } from '@syncvault/core';
 import type { Repositories } from '../server.js';
 import { getFileLogger } from '../logger.js';
+import {
+  BACKUP_STAGING_SETTING,
+  defaultStagingRoot as defaultStagingRootFor,
+  findStagingConflicts,
+  resolveStagingRoot,
+} from '../backup-staging-root.js';
 import { ProgressThrottle } from '../progress-throttle.js';
 import { JobStateError, JobStateErrorCode } from './job-state-error.js';
+import { WorkflowRunLog } from './workflow-run-log.js';
 
 // Perf audit (2026-05) C1: coalesce the per-file `job:progress` stream to at
 // most one emit per this interval before it fans out to WebSocket clients.
@@ -115,6 +121,34 @@ async function pathExists(p: string): Promise<boolean> {
   }
 }
 
+/**
+ * The `errorMessage` a finished workflow run is recorded with (0.10.4 §A.3).
+ * For a failed run the FIRST cause: when a missing source makes the backup
+ * step refuse to write, the history names the source, not the refusal.
+ */
+function workflowRunReason(
+  status: RunStatus,
+  runLog: WorkflowRunLog,
+  summary: RunSummaryEvent | undefined,
+  executionError: string | undefined,
+): string | undefined {
+  switch (status) {
+    case RunStatus.Success:
+      return undefined;
+    case RunStatus.Warning:
+      return runLog.firstWarning ?? 'Some files were not backed up';
+    case RunStatus.Cancelled:
+      return 'Cancelled by user';
+    default:
+      return (
+        runLog.firstStepFailure ??
+        runLog.firstErrorLine ??
+        executionError ??
+        `${summary?.errors ?? 1} step(s) failed`
+      );
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Event types
 // ---------------------------------------------------------------------------
@@ -134,10 +168,11 @@ export interface SyncEngineEvents {
   'step:log': [StepLogEvent];
   'run:summary': [RunSummaryEvent];
   /**
-   * A workflow run has ended. Workflows have no `runs` row, so this is their
-   * only terminal event that says whether the user cancelled it — the email
-   * notifier must not report a cancelled Sicherung as a failure. `status`
-   * maps CORE-19: a successful run with a partial step is a Warning.
+   * A workflow run has ended and its `runs` row is final — status,
+   * statistics, first error (0.10.4). Workflows send no `job:*` events, so
+   * this is their only terminal event; `cancelled` keeps the email notifier
+   * quiet about a run the user stopped. `status` maps CORE-19: a successful
+   * run with a partial step is a Warning.
    */
   'workflow:finished': [
     {
@@ -169,10 +204,12 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   /**
    * Everything currently executing, keyed by job id OR workflow id.
    *
-   * `kind` is load-bearing, not decoration. Workflow runs have NO row in the
-   * `runs` table (their `runId` is a synthetic `wf-run-<ts>`), so every branch
-   * that writes to `runs` / `logs` has to skip them — and `pauseController` is
-   * only meaningful for the legacy Job path, whose executor polls it per file.
+   * `kind` is load-bearing, not decoration. Both kinds have a `runs` row
+   * since 0.10.4 (`runId` is its id) and are closed alike by cancel, stop and
+   * the start sweep — but `pauseController` is only meaningful for the
+   * legacy Job path, whose executor polls it per file, and workflows send no
+   * `job:*` events (the email notifier and the renderer's F7 attribution read
+   * those as plain jobs).
    *
    * Before v0.9 workflows were never registered here at all: the dedup guard
    * in `runWorkflow` was dead code, `cancelJob` threw "is not running" for
@@ -185,6 +222,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   private repos: Repositories;
   private stopped: boolean = false;
   private undoDir: string | undefined;
+  /** 0.10.4 §C.1: the service-mode default work folder lives in the data dir. */
+  private readonly serviceMode: boolean;
   private undoCleanupTimer: NodeJS.Timeout | undefined;
   /**
    * SVC-7: pending file-watcher debounce timers per workflow. Kept so that
@@ -197,11 +236,12 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   constructor(
     repos: Repositories,
     private app: FastifyInstance,
-    options: { undoDir?: string } = {},
+    options: { undoDir?: string; serviceMode?: boolean } = {},
   ) {
     super();
     this.repos = repos;
     this.undoDir = options.undoDir;
+    this.serviceMode = options.serviceMode === true;
     this.scheduler = new JobScheduler();
     this.scanner = new FileScanner();
     this.diffCalc = new DiffCalculator();
@@ -241,7 +281,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // Prevent duplicate runs of the same job — silent skip instead of exception
     if (this.runningJobs.has(jobId)) {
       getFileLogger().info(`Job "${job.name}" (${jobId}) skipped: already running`);
-      this.repos.runs.createSkipped({ jobId, reason: 'Job läuft bereits' });
+      this.repos.runs.createSkipped({ jobId }, 'Job läuft bereits');
       this.emit('job:skipped', { jobId, reason: 'already-running' });
       return '';
     }
@@ -315,20 +355,32 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // cancelled status or fail to clean up.
     entry.abortController.abort();
 
-    // A workflow run has no `runs` row and no `logs` rows to close out — the
-    // two calls below would silently update nothing. The abort above is the
-    // whole cancellation: the executor stops at the next step boundary, and
-    // inside a Sicherung at the next file boundary.
+    // A workflow run is closed here like a job run (0.10.4): it has a `runs`
+    // row, and the Verlauf must say "Abgebrochen" at once, not when the step
+    // it is in gets round to noticing the abort. The run's own finish later
+    // records its statistics; the status is idempotent (REL-04). NO
+    // `job:finished`: workflows send no job:* events — the email notifier and
+    // the renderer's F7 attribution read those as plain jobs. Their end is
+    // `workflow:finished`, once the executor has really let go.
     if (entry.kind === 'workflow') {
       getFileLogger().info(`Workflow "${jobId}" cancelled by user (run: ${entry.runId})`, {
         jobId,
         runId: entry.runId,
       });
-      this.emit('job:finished', {
-        jobId,
-        runId: entry.runId,
-        status: RunStatus.Cancelled,
-      });
+      try {
+        this.repos.runs.markAsFinished(entry.runId, RunStatus.Cancelled, 'Cancelled by user');
+        this.repos.logs.create({
+          runId: entry.runId,
+          level: LogLevel.Info,
+          message: 'Workflow cancelled by user',
+          filePath: null,
+          timestamp: Date.now(),
+        });
+      } catch (err) {
+        // The abort above IS the cancellation; the run's own finish closes the
+        // row as Cancelled once the database takes writes again.
+        this.app.log.warn({ jobId, runId: entry.runId, err }, 'Could not record a workflow cancel');
+      }
       return;
     }
 
@@ -677,8 +729,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   }
 
   /**
-   * Run a workflow by ID using WorkflowExecutor. Returns a run ID string.
-   * Note: Workflow runs are tracked via logs only (no FK to jobs table).
+   * Run a workflow by ID using WorkflowExecutor. Resolves with the run id —
+   * the id of the workflow's row in `runs` (0.10.4 §A.3) — or with `''` when
+   * the workflow was already running and this trigger was recorded as a
+   * skipped run instead.
    */
   runWorkflow(workflowId: string): Promise<string> {
     // SVC-7 / SVC-16: a cron tick or a debounced watcher trigger that lands
@@ -693,29 +747,43 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       return Promise.reject(new Error(`Workflow not found: ${workflowId}`));
     }
 
-    // Prevent duplicate concurrent runs of the same workflow — silent skip
+    // Prevent duplicate concurrent runs of the same workflow — a silent skip,
+    // recorded like a job's (0.10.4): a nightly Sicherung that did not run
+    // because the previous one was still going belongs in the history. The
+    // `job:skipped` event stays: it only asks the pages to refresh, and
+    // neither the mails nor the renderer's job attribution (F7) read it.
     if (this.runningJobs.has(workflowId)) {
       getFileLogger().info(`Workflow "${workflow.name}" (${workflowId}) skipped: already running`);
-      // No run record for workflows (no FK to jobs table)
+      try {
+        this.repos.runs.createSkipped({ workflowId }, 'Sicherung läuft bereits');
+      } catch (err) {
+        this.app.log.warn({ workflowId, err }, 'Could not record a skipped workflow run');
+      }
       this.emit('job:skipped', { jobId: workflowId, reason: 'already-running' });
       return Promise.resolve('');
     }
 
-    // SVC-25: unique, not `wf-run-<Date.now()>` — two runs of different
-    // workflows in the same millisecond shared an id in every log line and
-    // WebSocket event that is keyed by it.
-    const runId = `wf-run-${randomUUID()}`;
+    // The run row first: its id IS the run id (it replaced the synthetic
+    // `wf-run-<uuid>` of SVC-25), so the ledger rows, every step event and the
+    // history name one and the same run. A database that cannot take the row
+    // refuses the run before anything is registered.
+    let run: Run;
+    try {
+      run = this.repos.runs.create({ workflowId });
+    } catch (err) {
+      return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+    }
+
     // Register BEFORE anything async can interleave: the dedup guard above is
     // only real if a second caller (cron, file watcher, POST /run) finds the
     // entry already there. Two concurrent runs of one Sicherung resolve the
     // same target name, compute the same `<target>.tmp`, and
     // `writePackedArtifact` unconditionally removes that directory at start —
     // wiping the sibling run's half-written archive.
-    const abortController = new AbortController();
-    const entry = {
-      kind: 'workflow' as const,
-      runId,
-      abortController,
+    const entry: RunningEntry = {
+      kind: 'workflow',
+      runId: run.id,
+      abortController: new AbortController(),
       pauseController: new PauseController(),
     };
     this.runningJobs.set(workflowId, entry);
@@ -731,13 +799,51 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // outage than the race the registration exists to prevent, so the
     // registration is undone on the way out. Rejected rather than thrown so
     // the cron / watcher callers' `.catch(...)` sees it — a synchronous throw
-    // out of this method would escape them entirely.
+    // out of this method would escape them entirely. The run row is closed
+    // as an Error with the reason (0.10.4), instead of sitting in `running`
+    // until the next start's orphan sweep.
     try {
       return this.startWorkflowRun(workflow, entry);
     } catch (err) {
       this.runningJobs.delete(workflowId);
-      return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+      const error = err instanceof Error ? err : new Error(String(err));
+      try {
+        this.repos.runs.markAsFinished(run.id, RunStatus.Error, error.message);
+      } catch {
+        // The database is most likely what failed; the orphan sweep at the
+        // next start closes the row.
+      }
+      return Promise.reject(error);
     }
+  }
+
+  /**
+   * 0.10.4 §C.1: this mode's default work folder for archives — `C:\temp` /
+   * `/tmp` embedded, `<data dir>\staging` as the service.
+   */
+  defaultStagingRoot(): string {
+    return defaultStagingRootFor({ serviceMode: this.serviceMode });
+  }
+
+  /**
+   * 0.10.4 §C.1: where the next packed Sicherung is built — the stored
+   * setting while the path policy accepts it and no job or Sicherung
+   * contains it, else the default. A refused stored value is logged and
+   * never used.
+   */
+  effectiveStagingRoot(): string {
+    const stored = this.repos.settings.get(BACKUP_STAGING_SETTING);
+    return resolveStagingRoot({
+      stored: stored ?? undefined,
+      serviceMode: this.serviceMode,
+      isInUse: (c) => findStagingConflicts(this.repos, c).length > 0,
+      onIgnored: (value, err) => {
+        getFileLogger().warn(
+          'Ignoring the configured work folder for archives; using the default instead',
+          { stored: value, error: err instanceof Error ? err.message : String(err) },
+        );
+      },
+    });
   }
 
   /**
@@ -758,9 +864,31 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       this.repos.settings.get('file_path_allowed_roots'),
     );
 
+    // 0.10.4 §A.3: the run's own log rows, buffered like a job's per-file
+    // log. Its methods never throw — they run inside the executor's emit.
+    const runLog = new WorkflowRunLog({
+      runId,
+      workflow,
+      persist: (rows) => this.repos.logs.createMany(rows),
+      onPersistError: (err, count) => {
+        if (this.stopped) return; // DB closed during shutdown
+        this.app.log.warn({ err, workflowId, runId }, 'Failed to persist workflow log rows');
+        getFileLogger().warn(`Could not persist ${count} workflow log row(s)`, {
+          workflowId,
+          runId,
+          err,
+        });
+      },
+    });
+    runLog.info(`Starting workflow "${workflow.name}"`);
+
     // The ledger is injected here and nowhere else: without it the
     // `retention` step refuses every deletion (see WorkflowExecutor).
-    const executor = new WorkflowExecutor(allowedRoots, this.repos.backupArtifacts);
+    const executor = new WorkflowExecutor(allowedRoots, this.repos.backupArtifacts, {
+      // §C: packed archives are built in the effective work folder and verified
+      // at the destination by hash before they take their name.
+      stagingRoot: this.effectiveStagingRoot(),
+    });
     executor.onProgress((event) => {
       this.app.log.info(
         { workflowId, runId, event },
@@ -774,30 +902,28 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       );
     });
 
-    // Forward step-level events to WebSocket clients
+    // Forward step-level events to WebSocket clients — after recording them,
+    // so a throwing listener cannot cost the run its log line.
     executor.on('step:started', (event: StepStartedEvent) => {
+      runLog.stepStarted(event);
       this.emit('step:started', event);
     });
     executor.on('step:progress', (event: StepProgressEvent) => {
       this.emit('step:progress', event);
     });
     executor.on('step:completed', (event: StepCompletedEvent) => {
+      runLog.stepCompleted(event);
       this.emit('step:completed', event);
     });
     executor.on('step:log', (event: StepLogEvent) => {
+      runLog.stepLog(event);
       this.emit('step:log', event);
-      // `step:log` is otherwise live-only: it reaches WebSocket clients and
-      // nowhere else. A scheduled overnight workflow has no client attached,
-      // so every warning it emitted would be gone by morning — including the
-      // two the Sicherung step types lean on to justify NOT failing a run
-      // ("no files were backed up", "could not remove an old backup"). A
-      // decision that rests on "the user sees a warning" is only as good as
-      // the warning surviving the night.
-      //
-      // Narrow on purpose: warn + error only, to the file logger that already
-      // carries every other unattended event in this service. Full workflow
-      // log persistence needs a `runs` row that workflows do not have, and is
-      // tracked separately.
+      // Every level reaches the run's log rows above (0.10.4). Warn + error
+      // ALSO go to the daily file log, which carries every other unattended
+      // event of this service: the Sicherung step types decide to warn
+      // instead of fail ("no files were backed up", "could not remove an old
+      // backup") on the strength of somebody seeing the warning, and the file
+      // log is the trace that survives a database that could not take a row.
       if (event.level === 'warn' || event.level === 'error') {
         const context = { workflowId, runId, stepId: event.stepId };
         if (event.level === 'error') {
@@ -813,7 +939,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       this.emit('run:summary', event);
     });
     const startedAt = Date.now();
-    const emitFinished = (): void => {
+    const emitFinished = (status: RunStatus): void => {
       this.emit('workflow:finished', {
         workflowId,
         runId,
@@ -832,7 +958,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           stepResults: [],
         },
         cancelled: abortController.signal.aborted,
-        status: workflowStatus(),
+        status,
       });
     };
     // CORE-19: `success && partial` (a source with unreadable folders, a
@@ -844,15 +970,22 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     };
 
     let partial = false;
+    let executionError: string | undefined;
     void executor
       .execute(workflow, runId, abortController.signal)
       .then((result) => {
         partial = result.partial === true;
       })
       .catch((err: unknown) => {
+        executionError = err instanceof Error ? err.message : String(err);
         this.app.log.error({ workflowId, runId, err }, 'Workflow execution error');
       })
       .finally(() => {
+        const status = workflowStatus();
+        // The row first, while the id is still registered: `deleteWorkflow`
+        // waits for the id to be released and must find the row final then.
+        // Guarded inside — nothing here may reject this detached promise.
+        this.finishWorkflowRun(runId, runLog, status, summary, executionError);
         // Frees the id for the next scheduled run — but ONLY if the map still
         // holds THIS run. `stop()` clears the whole map while this promise is
         // still settling, so a shutdown immediately followed by a restart (the
@@ -860,8 +993,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         // could otherwise have the stale `.finally` of the old run delete the
         // fresh entry of the new one — leaving a live Sicherung unregistered
         // again, with no dedup, no cancel and no shutdown abort. Identity, not
-        // the id: `runId` is `wf-run-<Date.now()>` and two runs a millisecond
-        // apart share it.
+        // the key: a restarted run of the same workflow registers under the
+        // same workflow id.
         if (this.runningJobs.get(workflowId) === entry) {
           this.runningJobs.delete(workflowId);
         }
@@ -869,13 +1002,55 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         // skipped as a duplicate — and guarded, so a throwing listener cannot
         // turn into an unhandled rejection of this detached promise.
         try {
-          emitFinished();
+          emitFinished(status);
         } catch (err) {
           this.app.log.error({ workflowId, runId, err }, 'workflow:finished listener threw');
         }
       });
 
     return Promise.resolve(runId);
+  }
+
+  /**
+   * Close a workflow run's row (0.10.4 §A.3).
+   *
+   * The statistics come from the run summary: files found at the source,
+   * files that went into the artifact, and the artifact's size. The row also
+   * gets the status and the first cause. Idempotent: a row that `cancelJob`
+   * or `stop()` already closed keeps its status and reason (REL-04), and its
+   * statistics are still recorded (REL-05). Never throws.
+   */
+  private finishWorkflowRun(
+    runId: string,
+    runLog: WorkflowRunLog,
+    status: RunStatus,
+    summary: RunSummaryEvent | undefined,
+    executionError: string | undefined,
+  ): void {
+    runLog.info(
+      `Workflow finished: ${status} — ${summary?.filesScanned ?? 0} file(s) found, ` +
+        `${summary?.filesCopied ?? 0} written, ${summary?.bytesTransferred ?? 0} byte(s)`,
+    );
+    runLog.flush();
+    try {
+      if (summary) {
+        this.repos.runs.updateStats(runId, {
+          filesScanned: summary.filesScanned,
+          filesCopied: summary.filesCopied,
+          filesSkipped: summary.skipped,
+          bytesTotal: summary.bytesTransferred,
+        });
+      }
+      this.repos.runs.markAsFinished(
+        runId,
+        status,
+        workflowRunReason(status, runLog, summary, executionError),
+      );
+    } catch (err) {
+      if (this.stopped) return; // DB closed during shutdown
+      this.app.log.error({ runId, err }, 'Could not close the workflow run row');
+      getFileLogger().error('Could not close a workflow run row', { runId, err });
+    }
   }
 
   /**
@@ -999,15 +1174,14 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
     // Cancel all running jobs AND workflows. Without the workflow half, a
     // Sicherung kept writing its archive through `before-quit` and the run
-    // outlived the process that was supposed to own it.
+    // outlived the process that was supposed to own it. Both kinds have a
+    // `runs` row (0.10.4), and both are closed here.
     for (const [jobId, entry] of this.runningJobs) {
       entry.abortController.abort();
-      if (entry.kind === 'job') {
-        try {
-          this.repos.runs.markAsFinished(entry.runId, RunStatus.Cancelled, 'Service stopped');
-        } catch {
-          // DB may already be closed during shutdown
-        }
+      try {
+        this.repos.runs.markAsFinished(entry.runId, RunStatus.Cancelled, 'Service stopped');
+      } catch {
+        // DB may already be closed during shutdown
       }
       this.app.log.info(
         { jobId, runId: entry.runId, kind: entry.kind },
@@ -1709,6 +1883,44 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     await this.removeUndoFilesOfJob(jobId);
     this.repos.jobs.delete(jobId);
     return 'deleted';
+  }
+
+  /**
+   * Delete a workflow and its run history (0.10.4 A5).
+   *
+   * The mirror of {@link deleteJob} (SVC-10). A running Sicherung is
+   * cancelled first and its executor is given time to let go: deleting the
+   * rows under a live run left it writing an archive for a workflow that no
+   * longer existed. Then the workflow, its `runs` rows and (by cascade) their
+   * `logs` go in ONE transaction (`WorkflowRepository.delete`). The backup
+   * ledger stays: it describes archives that are still in the destination.
+   *
+   * `'still-running'` means the run did not stop within the deadline.
+   * Nothing is deleted, the triggers are restored, the caller asks for a retry.
+   */
+  async deleteWorkflow(
+    workflowId: string,
+    deadlineMs = 10_000,
+  ): Promise<'deleted' | 'not-found' | 'still-running'> {
+    this.removeWorkflowFromScheduler(workflowId);
+    if (this.runningJobs.has(workflowId)) {
+      try {
+        this.cancelJob(workflowId);
+      } catch {
+        // Finished between the check and the cancel — fine.
+      }
+      const startedAt = Date.now();
+      while (this.runningJobs.has(workflowId)) {
+        if (Date.now() - startedAt > deadlineMs) {
+          // Nothing is deleted, so nothing may stay unscheduled either.
+          const workflow = this.repos.workflows.findById(workflowId);
+          if (workflow) this.addWorkflowToScheduler(workflow);
+          return 'still-running';
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+    }
+    return this.repos.workflows.delete(workflowId) ? 'deleted' : 'not-found';
   }
 
   /**

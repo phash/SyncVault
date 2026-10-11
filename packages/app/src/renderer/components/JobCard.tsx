@@ -5,6 +5,7 @@ import { RunStatus } from '@syncvault/core';
 import { LivePipelineGraph } from './LivePipelineGraph.js';
 import { LiveLog } from './LiveLog.js';
 import { RunSummary } from './RunSummary.js';
+import { WorkflowLiveStatus } from './WorkflowLiveStatus.js';
 import type { StepStatus, WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
 // UI-03: shared singleton formatters (formatBytes/formatDate) — previously
 // duplicated locally in this component.
@@ -55,7 +56,10 @@ interface JobCardProps {
 const STATUS_ICONS: Record<string, string> = {
   running: '\u25CF',
   success: '\u2713',
+  warning: '\u25B2',
   error: '\u2717',
+  cancelled: '\u2298',
+  skipped: '\u21B7',
   paused: '\u23F8',
   idle: '\u25CB',
 };
@@ -63,14 +67,25 @@ const STATUS_ICONS: Record<string, string> = {
 /** Summary lines in display order (see `describeJob`). */
 const SUMMARY_LINES = ['what', 'when', 'details'] as const;
 
+/**
+ * 0.10.4 §A.4: every run status has its own class. Warning, cancelled and
+ * skipped used to fall through to "idle" — a Sicherung that had just failed
+ * half-way or was refused as a duplicate looked as if it had never run.
+ */
 function getStatusClass(lastRun: Run | undefined, isRunning: boolean): string {
   if (isRunning) return 'running';
   if (!lastRun) return 'idle';
   switch (lastRun.status) {
     case RunStatus.Success:
       return 'success';
+    case RunStatus.Warning:
+      return 'warning';
     case RunStatus.Error:
       return 'error';
+    case RunStatus.Cancelled:
+      return 'cancelled';
+    case RunStatus.Skipped:
+      return 'skipped';
     case RunStatus.Running:
       return 'running';
     case RunStatus.Paused:
@@ -86,8 +101,14 @@ function getStatusKey(lastRun: Run | undefined, isRunning: boolean): string {
   switch (lastRun.status) {
     case RunStatus.Success:
       return 'jobs.cardSuccess';
+    case RunStatus.Warning:
+      return 'jobs.warning';
     case RunStatus.Error:
       return 'jobs.cardError';
+    case RunStatus.Cancelled:
+      return 'jobs.cancelled';
+    case RunStatus.Skipped:
+      return 'jobs.skipped';
     case RunStatus.Running:
       return 'jobs.cardRunning';
     case RunStatus.Paused:
@@ -242,7 +263,8 @@ function JobCardImpl({
               &#x25B6;
             </button>
           )}
-          {isRunning && onPause && (
+          {/* 0.10.4 §B.2: only where pausing exists — a Sicherung is NotPausable. */}
+          {isRunning && !isWorkflow && onPause && (
             <button
               type="button"
               className="sv-btn sv-btn--ghost sv-btn--sm"
@@ -371,6 +393,17 @@ function JobCardImpl({
             </div>
           )}
         </div>
+      )}
+
+      {/* 0.10.4 §B.2: what a running Sicherung is doing right now. */}
+      {isWorkflow && runProgress?.isRunning === true && (
+        <WorkflowLiveStatus
+          jobId={job.id}
+          jobName={job.name}
+          run={runProgress}
+          workflow={workflow}
+          startedAt={lastRun?.id === runProgress.runId ? lastRun.startedAt : runProgress.startedAt}
+        />
       )}
 
       {/* Expanded body */}

@@ -31,6 +31,7 @@ import {
   type PaginationQuery,
 } from '../pagination.js';
 import { createGate } from '../concurrency.js';
+import { JobStateErrorCode } from '../services/job-state-error.js';
 
 /**
  * M4: the backup-history `exists` probes, bounded across the WHOLE process.
@@ -256,9 +257,10 @@ export default function workflowRoutes(app: FastifyInstance): void {
   });
 
   // ── GET /workflows/:id/backups ──────────────────────────────────────────
-  // The backup history. Workflow runs write no `runs` row, so the ledger is
-  // where "which backups do I have?" gets answered — see the Sicherung
-  // design spec. `exists` is resolved per request so a backup someone
+  // The backup history. Workflow runs do write a `runs` row (see
+  // `finishWorkflowRun`), but that row describes a RUN; the ledger
+  // (`backup_artifacts`) is where "which backups do I have?" gets answered —
+  // an artifact outlives the run that made it. See the Sicherung design spec. `exists` is resolved per request so a backup someone
   // deleted by hand shows as gone instead of as a phantom entry.
   //
   // Fix round 1: a Sicherung's `destDir` is plausibly a NAS/UNC share — the
@@ -346,13 +348,21 @@ export default function workflowRoutes(app: FastifyInstance): void {
   });
 
   // ── DELETE /workflows/:id ───────────────────────────────────────────────
+  // 0.10.4: a running Sicherung is stopped first (like SVC-10 for jobs), then
+  // the workflow goes with its run history in one transaction. The backup
+  // ledger stays — it describes archives that are still on disk.
   app.delete('/workflows/:id', async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = request.params as IdParams;
-    const deleted = app.repos.workflows.delete(id);
-    if (!deleted) {
+    const outcome = await app.syncEngine.deleteWorkflow(id);
+    if (outcome === 'not-found') {
       return reply.status(404).send({ error: 'Workflow not found' });
     }
-    app.syncEngine.removeWorkflowFromScheduler(id);
+    if (outcome === 'still-running') {
+      return reply.status(409).send({
+        error: 'The workflow is still stopping — try again in a moment',
+        code: JobStateErrorCode.AlreadyRunning,
+      });
+    }
     return reply.status(204).send();
   });
 

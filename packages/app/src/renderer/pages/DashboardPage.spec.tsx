@@ -3,13 +3,14 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
-import { NavigationProvider } from '../context/NavigationContext.js';
+import { NavigationProvider, useNavigation } from '../context/NavigationContext.js';
 import { DashboardPage } from './DashboardPage.js';
+import { reduceWorkflowEvent } from '../hooks/useWorkflowProgress.js';
 import {
   createFakeWebSocket,
   FakeWebSocketProvider,
@@ -129,7 +130,7 @@ describe('DashboardPage', () => {
     expect(await screen.findByText('Dashboard')).toBeInTheDocument();
 
     // Stats cards should show
-    expect(screen.getByText('Aktive Jobs')).toBeInTheDocument();
+    expect(screen.getByText('Aktivierte Jobs')).toBeInTheDocument();
     expect(screen.getByText('Fehler heute')).toBeInTheDocument();
     expect(screen.getByText('Dateien synchronisiert')).toBeInTheDocument();
 
@@ -532,7 +533,7 @@ describe('DashboardPage — live refresh', () => {
   }
 
   function runsFetches(fetchMock: ReturnType<typeof vi.fn>): number {
-    return fetchMock.mock.calls.filter(([u]) => String(u).includes('/api/runs')).length;
+    return fetchMock.mock.calls.filter(([u]) => /\/api\/runs(\?|$)/.test(String(u))).length;
   }
 
   beforeEach(() => {
@@ -570,6 +571,33 @@ describe('DashboardPage — live refresh', () => {
     expect(screen.getAllByTestId('log-line')).toHaveLength(1);
   });
 
+  it('the live log listens from the commit that shows the dashboard (APP-14)', async () => {
+    const fetchMock = stubApi();
+    // Continue in the microtask right after the commit that puts the page on
+    // screen. `findByText` resumes only after a trailing timer, which fires
+    // either side of React's passive-effect flush depending on host load —
+    // so the test above lost its log line in the loaded full gate while the
+    // log was on screen but not yet subscribed.
+    const onScreen = new Promise<void>((resolve) => {
+      const observer = new MutationObserver(() => {
+        if (document.querySelector('[data-testid="page-dashboard"]')) {
+          observer.disconnect();
+          resolve();
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await onScreen;
+    const before = runsFetches(fetchMock);
+
+    socket.emit({ type: 'job:started', payload: { runId: 'r', jobId: 'job-1' } });
+
+    expect(screen.getAllByTestId('log-line')).toHaveLength(1);
+    await vi.waitFor(() => expect(runsFetches(fetchMock)).toBe(before + 1));
+    expect(screen.getAllByTestId('log-line')).toHaveLength(1);
+  });
+
   it('names Sicherung (workflow) runs in the activity feed (APP-15)', async () => {
     stubApi();
     render(<DashboardPage />, { wrapper: Wrapper });
@@ -577,5 +605,301 @@ describe('DashboardPage — live refresh', () => {
     const feed = screen.getByRole('list', { name: /Aktivität|Letzte/i });
     expect(feed.textContent).toContain('Fotos sichern');
     expect(feed.textContent).not.toContain('Unbekannt');
+  });
+});
+
+// 0.10.4 §A.4 — the Sicherung rows were hard-wired to "idle" and "—"
+// ---------------------------------------------------------------------------
+
+describe('DashboardPage — Sicherung rows use their real last run (0.10.4)', () => {
+  const workflow = {
+    id: 'wf-1',
+    name: 'Fotos sichern',
+    description: '',
+    steps: [],
+    edges: [],
+    triggers: [],
+    enabled: true,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const failedRun = {
+    id: 'run-wf',
+    jobId: 'wf-1',
+    kind: 'workflow',
+    status: 'error',
+    startedAt: Date.now() - 1000,
+    finishedAt: Date.now(),
+    filesScanned: 2,
+    filesCopied: 0,
+    filesDeleted: 0,
+    filesSkipped: 0,
+    bytesTotal: 0,
+    errorMessage: 'Source folder is not available',
+    remainingPlan: null,
+  };
+
+  function stub(): ReturnType<typeof vi.fn> {
+    const fetchMock = vi.fn((url: string) => {
+      const u = String(url);
+      const payload = u.includes('/api/workflows')
+        ? [workflow]
+        : u.includes('/api/runs')
+          ? [failedRun]
+          : [];
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    socket = createFakeWebSocket({ isConnected: true });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('shows the status, the date and the log of the last Sicherung run', async () => {
+    stub();
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+
+    const list = screen.getByRole('list', { name: 'Jobs' });
+    const row = within(list).getByText('Fotos sichern').closest('li');
+    if (!row) throw new Error('Sicherung row missing');
+    expect(row.querySelector('.sv-status-dot--error')).not.toBeNull();
+    expect(row.querySelector('.sv-dashboard-job__last-run')?.textContent).not.toBe('—');
+    expect(within(row).getByRole('button', { name: 'Ausführungslog' })).toBeInTheDocument();
+
+    // …and the failed Sicherung counts on the "Fehler heute" card.
+    const errorsCard = screen.getByText('Fehler heute').closest('.sv-stats-card');
+    expect(errorsCard?.querySelector('.sv-stats-card__value')?.textContent).toBe('1');
+  });
+
+  it('keeps a failed Sicherung visible when 200 newer job runs fill /api/runs', async () => {
+    const newer = Array.from({ length: 200 }, (_, i) => ({
+      ...failedRun,
+      id: `job-run-${i}`,
+      jobId: 'job-x',
+      kind: 'job',
+      status: 'success',
+      errorMessage: null,
+      startedAt: Date.now() - i,
+    }));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        const u = String(url);
+        const payload = u.includes('/api/workflows')
+          ? [workflow]
+          : u.includes('/api/runs/latest')
+            ? [failedRun]
+            : u.includes('/api/runs')
+              ? newer
+              : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    const row = within(screen.getByRole('list', { name: 'Jobs' }))
+      .getByText('Fotos sichern')
+      .closest('li');
+    await vi.waitFor(() => expect(row?.querySelector('.sv-status-dot--error')).not.toBeNull());
+  });
+
+  // Final review I-5: a trigger that lands during a long run writes a skipped
+  // row with a NEWER startedAt. It must never stand in for the run itself.
+  function stubRuns(list: unknown[], latest: unknown[]): void {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        const u = String(url);
+        const payload = u.includes('/api/workflows')
+          ? [workflow]
+          : u.includes('/api/runs/latest')
+            ? latest
+            : u.includes('/api/runs')
+              ? list
+              : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+  }
+  const skippedRun = {
+    ...failedRun,
+    id: 'run-skipped',
+    status: 'skipped',
+    startedAt: Date.now() - 10,
+    finishedAt: Date.now() - 10,
+    errorMessage: 'Sicherung läuft bereits',
+  };
+
+  it('keeps a failed Sicherung red when a later skipped row heads the run list', async () => {
+    // Worst case: even /api/runs/latest names the skipped row.
+    stubRuns([skippedRun, failedRun], [skippedRun]);
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    const row = within(screen.getByRole('list', { name: 'Jobs' }))
+      .getByText('Fotos sichern')
+      .closest('li');
+    await vi.waitFor(() => expect(row?.querySelector('.sv-status-dot--error')).not.toBeNull());
+    expect(row?.querySelector('.sv-status-dot--skipped')).toBeNull();
+  });
+
+  it('keeps "Starten" disabled for a running Sicherung while triggers are skipped', async () => {
+    const running = {
+      ...failedRun,
+      id: 'run-running',
+      status: 'running',
+      finishedAt: null,
+      errorMessage: null,
+    };
+    stubRuns([skippedRun, running], [skippedRun]);
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    const button = await screen.findByRole('button', { name: 'Starten: Fotos sichern' });
+    await vi.waitFor(() => expect(button).toBeDisabled());
+  });
+
+  it('refreshes when a Sicherung finishes', async () => {
+    const fetchMock = stub();
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    const runsFetches = (): number =>
+      fetchMock.mock.calls.filter(([u]) => /\/api\/runs(\?|$)/.test(String(u))).length;
+    const before = runsFetches();
+
+    socket.emit({
+      type: 'workflow:finished',
+      payload: {
+        workflowId: 'wf-1',
+        runId: 'run-wf',
+        status: 'error',
+        cancelled: false,
+        summary: {
+          runId: 'run-wf',
+          workflowId: 'wf-1',
+          success: false,
+          durationMs: 5,
+          filesScanned: 2,
+          filesCopied: 0,
+          bytesTransferred: 0,
+          errors: 1,
+          skipped: 0,
+          stepResults: [],
+        },
+      },
+    });
+
+    await vi.waitFor(() => expect(runsFetches()).toBe(before + 1));
+  });
+});
+
+/** Shows where the dashboard navigated to. */
+function NavProbe(): React.JSX.Element {
+  const { currentPage, params } = useNavigation();
+  return <div data-testid="nav">{`${currentPage}:${params['filter'] ?? ''}`}</div>;
+}
+
+describe('Dashboard 0.10.4 — running Sicherungen and clickable stat cards', () => {
+  const workflow = {
+    id: 'wf-1',
+    name: 'Fotos sichern',
+    description: '',
+    steps: [
+      { id: 's1', type: 'source', config: { path: '/src' }, position: { x: 0, y: 0 } },
+      { id: 'b1', type: 'backup', config: { format: '7z' }, position: { x: 0, y: 0 } },
+    ],
+    edges: [{ id: 'e1', source: 's1', target: 'b1' }],
+    triggers: [],
+    enabled: true,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  beforeEach(() => {
+    socket = createFakeWebSocket({ isConnected: false });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function stubApi(): void {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        const u = String(url);
+        const payload = u.includes('/api/workflows') ? [workflow] : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+  }
+
+  it('calls the enabled-jobs card "Aktivierte Jobs" and opens the Jobs page filtered to them', async () => {
+    stubApi();
+    render(
+      <>
+        <DashboardPage />
+        <NavProbe />
+      </>,
+      { wrapper: Wrapper },
+    );
+    const card = await screen.findByRole('button', { name: /Aktivierte Jobs/ });
+    expect(card).toHaveTextContent('1');
+    fireEvent.click(card);
+    expect(screen.getByTestId('nav')).toHaveTextContent('jobs:active');
+  });
+
+  it('counts a running Sicherung under "Läuft gerade" and shows it in the running section', async () => {
+    stubApi();
+    // The fake socket serves a static workflowRuns map, so the run is built
+    // with the real reducer from the real event.
+    const workflowRuns = reduceWorkflowEvent(new Map(), {
+      type: 'step:started',
+      payload: {
+        runId: 'run-1',
+        workflowId: 'wf-1',
+        stepId: 'b1',
+        stepType: 'backup',
+        stepIndex: 1,
+        totalSteps: 2,
+      },
+    });
+    socket = createFakeWebSocket({ isConnected: true, workflowRuns });
+    render(<DashboardPage />, { wrapper: Wrapper });
+
+    const runningCard = await screen.findByRole('button', { name: /Läuft gerade/ });
+    expect(runningCard).toHaveTextContent('1');
+    const section = document.getElementById('sv-running-section');
+    expect(section).not.toBeNull();
+    expect(within(section as HTMLElement).getByText('Fotos sichern')).toBeInTheDocument();
+    expect(
+      within(section as HTMLElement).getByTestId('workflow-live-step-wf-1'),
+    ).toBeInTheDocument();
+  });
+
+  it('shows 0 under "Läuft gerade" while nothing runs', async () => {
+    stubApi();
+    render(<DashboardPage />, { wrapper: Wrapper });
+    const runningCard = await screen.findByRole('button', { name: /Läuft gerade/ });
+    expect(runningCard).toHaveTextContent('0');
+    expect(document.getElementById('sv-running-section')).toBeNull();
+  });
+
+  it('opens the Jobs page from "Läuft gerade" when nothing runs', async () => {
+    stubApi();
+    render(
+      <>
+        <DashboardPage />
+        <NavProbe />
+      </>,
+      { wrapper: Wrapper },
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /Läuft gerade/ }));
+    expect(screen.getByTestId('nav')).toHaveTextContent('jobs:');
   });
 });

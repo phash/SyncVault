@@ -19,6 +19,8 @@ export interface StepProgress {
     code?: string;
   }>;
   durationMs: number;
+  /** 0.10.4 B.3: whole-step percent (0-100) when the step measures one (7z backup). */
+  percent?: number;
 }
 
 export interface WorkflowRunProgress {
@@ -27,6 +29,16 @@ export interface WorkflowRunProgress {
   steps: Map<string, StepProgress>;
   summary: RunSummaryEvent | null;
   isRunning: boolean;
+  /** B.2: when this tracker first heard of the run (renderer clock). */
+  startedAt: number;
+  /** B.2: when the last step event arrived. */
+  lastEventAt: number;
+  /** B.2: the step started last - the one the card names. */
+  currentStepId: string | null;
+  /** 0-based position of `currentStepId` in the workflow. */
+  currentStepIndex: number | null;
+  /** Number of steps in the workflow. */
+  totalSteps: number | null;
 }
 
 export interface UseWorkflowProgressReturn {
@@ -92,13 +104,26 @@ function appendLog(logs: StepLogEntry[], entry: StepLogEntry): StepLogEntry[] {
 function ensureRun(
   runs: Map<string, WorkflowRunProgress>,
   runId: string,
+  now: number,
   workflowId?: string,
 ): WorkflowRunProgress {
   const existing = runs.get(runId);
   if (existing) {
     return workflowId && !existing.workflowId ? { ...existing, workflowId } : { ...existing };
   }
-  return { runId, workflowId: workflowId ?? '', steps: new Map(), summary: null, isRunning: true };
+  return {
+    runId,
+    workflowId: workflowId ?? '',
+    steps: new Map(),
+    summary: null,
+    isRunning: true,
+    // A tracker joining mid-run starts its clock here.
+    startedAt: now,
+    lastEventAt: now,
+    currentStepId: null,
+    currentStepIndex: null,
+    totalSteps: null,
+  };
 }
 
 /** Drop the oldest non-running runs beyond {@link MAX_FINISHED_RUNS}. */
@@ -219,29 +244,36 @@ export function reduceWorkflowEvent(
   prev: Map<string, WorkflowRunProgress>,
   event: ServiceEvent,
   ctx?: WorkflowAttributionContext,
+  /** Arrival time of `event` (B.2 heartbeat); injectable for specs. */
+  now = Date.now(),
 ): Map<string, WorkflowRunProgress> {
-  if (ctx === undefined) return reduceEvent(prev, event);
+  if (ctx === undefined) return reduceEvent(prev, event, now);
   if (event.type === 'service:status') {
     // Attribute BEFORE settling: settling decides "running" by workflow id.
     const attributed = attributeOrphanRun(prev, ctx);
     return settleFromStatus(attributed, event.payload.activeJobs);
   }
-  const next = reduceEvent(prev, event);
+  const next = reduceEvent(prev, event, now);
   return next === prev ? prev : attributeOrphanRun(next, ctx);
 }
 
 function reduceEvent(
   prev: Map<string, WorkflowRunProgress>,
   event: ServiceEvent,
+  now: number,
 ): Map<string, WorkflowRunProgress> {
   switch (event.type) {
     case 'step:started': {
       const e = event.payload;
       const next = new Map(prev);
-      const run = ensureRun(next, e.runId, e.workflowId);
+      const run = ensureRun(next, e.runId, now, e.workflowId);
       run.steps = new Map(run.steps);
       run.steps.set(e.stepId, blankStep(e.stepId, e.stepType));
       run.isRunning = true;
+      run.currentStepId = e.stepId;
+      run.currentStepIndex = e.stepIndex;
+      run.totalSteps = e.totalSteps;
+      run.lastEventAt = now;
       next.set(e.runId, run);
       return next;
     }
@@ -252,7 +284,7 @@ function reduceEvent(
     case 'step:progress': {
       const e = event.payload;
       const next = new Map(prev);
-      const run = ensureRun(next, e.runId);
+      const run = ensureRun(next, e.runId, now);
       const step = run.steps.get(e.stepId) ?? blankStep(e.stepId);
       run.steps = new Map(run.steps);
       run.steps.set(e.stepId, {
@@ -260,9 +292,12 @@ function reduceEvent(
         filesCopied: e.filesCopied,
         filesTotal: e.filesTotal,
         currentFile: e.currentFile,
+        // A sample without a percent keeps the last one; a retried step starts blank.
+        ...(e.percent === undefined ? {} : { percent: e.percent }),
       });
       // Any step event is proof of life — revives a run settled as stale.
       run.isRunning = run.summary === null;
+      run.lastEventAt = now;
       next.set(e.runId, run);
       return next;
     }
@@ -270,12 +305,13 @@ function reduceEvent(
     case 'step:completed': {
       const e = event.payload;
       const next = new Map(prev);
-      const run = ensureRun(next, e.runId);
+      const run = ensureRun(next, e.runId, now);
       const step = run.steps.get(e.stepId) ?? blankStep(e.stepId);
       run.steps = new Map(run.steps);
       run.steps.set(e.stepId, { ...step, status: e.status, durationMs: e.durationMs });
       // Any step event is proof of life — revives a run settled as stale.
       run.isRunning = run.summary === null;
+      run.lastEventAt = now;
       next.set(e.runId, run);
       return next;
     }
@@ -283,7 +319,7 @@ function reduceEvent(
     case 'step:log': {
       const e = event.payload;
       const next = new Map(prev);
-      const run = ensureRun(next, e.runId);
+      const run = ensureRun(next, e.runId, now);
       const step = run.steps.get(e.stepId) ?? blankStep(e.stepId);
       run.steps = new Map(run.steps);
       run.steps.set(e.stepId, {
@@ -299,6 +335,7 @@ function reduceEvent(
       });
       // Any step event is proof of life — revives a run settled as stale.
       run.isRunning = run.summary === null;
+      run.lastEventAt = now;
       next.set(e.runId, run);
       return next;
     }
@@ -306,8 +343,8 @@ function reduceEvent(
     case 'run:summary': {
       const e = event.payload;
       const next = new Map(prev);
-      const run = ensureRun(next, e.runId, e.workflowId);
-      next.set(e.runId, { ...run, summary: e, isRunning: false });
+      const run = ensureRun(next, e.runId, now, e.workflowId);
+      next.set(e.runId, { ...run, summary: e, isRunning: false, lastEventAt: now });
       return pruneFinished(next);
     }
 

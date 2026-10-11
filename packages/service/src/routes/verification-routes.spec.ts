@@ -178,7 +178,7 @@ describe('Verification Routes', () => {
       const db = (app.repos.runs as unknown as { db: import('better-sqlite3').Database }).db;
       db.prepare('UPDATE runs SET started_at = ? WHERE id = ?').run(1000, ok.id);
       for (let i = 0; i < 60; i++) {
-        app.repos.runs.createSkipped({ jobId, reason: 'Job läuft bereits' });
+        app.repos.runs.createSkipped({ jobId }, 'Job läuft bereits');
       }
 
       const res = await app.inject({ method: 'POST', url: `/api/jobs/${jobId}/verify` });

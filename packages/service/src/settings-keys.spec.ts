@@ -23,6 +23,10 @@ describe('settings key classification', () => {
       expect(isForbiddenForGenericPut(key)).toBe(false);
     }
   });
+
+  it('routes the work folder for archives through its own endpoint (0.10.4 §C.1)', () => {
+    expect(isForbiddenForGenericPut('backup_staging_dir')).toBe(true);
+  });
 });
 
 // The settings page used to save SMTP config as camelCase keys through the

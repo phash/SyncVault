@@ -503,6 +503,47 @@ describe('Workflow Routes', () => {
       });
       expect(res.statusCode).toBe(404);
     });
+
+    // 0.10.4: like SVC-10 for jobs — a running Sicherung is stopped
+    // first, then the workflow goes WITH its run history. The ledger stays.
+    it('stops a running Sicherung before deleting it and takes its run history along', async () => {
+      const wait = (id: string) => ({
+        id,
+        type: 'wait' as const,
+        config: { waitMinutes: 0.004 },
+        retryCount: 0,
+        retryDelayMs: 0,
+      });
+      const wf = app.repos.workflows.create({
+        name: 'Läuft noch',
+        description: '',
+        steps: [wait('wait-1'), wait('wait-2')],
+        edges: [{ id: 'e1', from: 'wait-1', to: 'wait-2', condition: 'always' }],
+        triggers: [],
+        enabled: true,
+      });
+      app.repos.backupArtifacts.insert({
+        id: 'ba-keep',
+        workflowId: wf.id,
+        runId: 'earlier',
+        path: path.join(os.tmpdir(), 'sv-keep.7z'),
+        kind: 'archive',
+        namePrefix: 'sv-',
+        destDir: os.tmpdir(),
+        size: 1,
+        createdAt: 1,
+      });
+      const runId = await app.syncEngine.runWorkflow(wf.id);
+      expect(app.syncEngine.getRunningWorkflows()).toContain(wf.id);
+
+      const res = await app.inject({ method: 'DELETE', url: `/api/workflows/${wf.id}` });
+
+      expect(res.statusCode).toBe(204);
+      expect(app.syncEngine.getRunningWorkflows()).not.toContain(wf.id);
+      expect(app.repos.runs.findById(runId)).toBeNull();
+      expect(app.repos.logs.countByRunId(runId)).toBe(0);
+      expect(app.repos.backupArtifacts.listByWorkflow(wf.id)).toHaveLength(1);
+    });
   });
 
   // ── CORE-10 / CORE-20 graph validation ─────────────────────────────────

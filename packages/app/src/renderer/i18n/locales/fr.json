@@ -110,6 +110,10 @@
       "copyDestInsideSource": "La cible se trouve à l’intérieur du dossier source — chaque exécution y recopierait la copie précédente jusqu’à saturer le disque. Rien n’a été écrit. Choisissez une cible en dehors de la source.",
       "workflowAborted": "L’exécution a été annulée avant la fin de toutes les étapes.",
       "workflowCycle": "Cette étape s’attend elle-même (les liaisons forment une boucle) et ne s’est jamais exécutée. Supprimez la boucle dans l’éditeur et enregistrez à nouveau.",
+      "verifyMismatch": "La sauvegarde n’est pas arrivée intacte à destination : la somme de contrôle du fichier sur la destination ne correspond pas à l’archive créée. Rien n’a été enregistré et les sauvegardes précédentes sont intactes. Vérifiez le disque de destination ou le partage réseau, puis relancez l’exécution.",
+      "transferFailed": "L’archive a été créée localement mais n’a pas pu être copiée vers la destination, même après plusieurs tentatives. Rien n’a été enregistré et les sauvegardes précédentes sont intactes. Vérifiez la connexion au disque de destination ou au partage réseau.",
+      "stagingNoSpace": "Il n’y a pas assez d’espace libre dans le dossier de travail pour les archives. Rien n’a été écrit. Libérez de l’espace ou choisissez un autre dossier de travail dans Paramètres › Dossiers et accès.",
+      "stagingNotPrivate": "Le dossier de travail de cette archive n’a pas pu être réservé à vous et aux administrateurs. Rien n’a été écrit. Choisissez un autre dossier de travail dans Paramètres › Dossiers et accès.",
       "tooManyEntries": "Trop de fichiers pour le format ZIP (65 535 au maximum). Choisissez 7z ou sauvegardez moins de fichiers à la fois."
     },
     "formatZipLimitHint": "Le ZIP (format classique) autorise au maximum 4 Go par fichier et par archive, et 65 535 fichiers. Pour des sauvegardes plus volumineuses, choisissez 7z — il n’a pas ces limites.",
@@ -145,6 +149,8 @@
     "subtitle": "Aperçu de vos tâches de synchronisation et de votre activité",
     "stats": "Statistiques",
     "activeJobs": "Tâches actives",
+    "enabledJobs": "Tâches activées",
+    "runningNow": "En cours",
     "lastRun": "Dernière exécution",
     "errorsToday": "Erreurs aujourd’hui",
     "totalFilesSynced": "Fichiers synchronisés",
@@ -243,6 +249,34 @@
       "keep_other": "conserver les {{count}} dernières",
       "keepAll": "tout conserver",
       "replaced": "remplacé à chaque exécution"
+    }
+  },
+  "liveCard": {
+    "elapsed": "En cours depuis {{elapsed}}",
+    "elapsedStep": "En cours depuis {{elapsed}} · Étape {{index}} sur {{total}} : {{step}}",
+    "percent": "{{percent}} %",
+    "files": "{{done}} fichiers sur {{total}}",
+    "working": "En cours…",
+    "progressLabel": "Progression de {{name}}",
+    "lastActivity": "Dernière activité il y a {{seconds}} s",
+    "quiet": "Aucune nouvelle depuis {{minutes}} min — l'étape traite probablement un gros fichier",
+    "quietSevenZip": "Aucune nouvelle depuis {{minutes}} min — 7-Zip traite probablement un gros fichier",
+    "announce": "Étape {{index}} sur {{total}} : {{step}}",
+    "announcePercent": "Étape {{index}} sur {{total}} : {{step}} — {{percent}} %",
+    "step": {
+      "source": "Lecture du dossier source",
+      "copy": "Copie des fichiers",
+      "move": "Déplacement des fichiers",
+      "delete": "Suppression des fichiers",
+      "deleteCondition": "Suppression des fichiers selon une condition",
+      "pack": "Création de l'archive",
+      "filter": "Filtrage des fichiers",
+      "wait": "Attente",
+      "destination": "Préparation de la destination",
+      "backup": "Écriture de la sauvegarde",
+      "backupPacked": "Création de l'archive ({{format}})",
+      "backupUnpacked": "Copie des fichiers dans le dossier de sauvegarde",
+      "retention": "Suppression des anciennes sauvegardes"
     }
   },
   "jobEditor": {
@@ -390,6 +424,18 @@
       "errorDenied": "« {{path}} » est un dossier système et ne peut pas être autorisé.",
       "errorSave": "Le dossier n’a pas pu être autorisé. Rien n’a été modifié.",
       "errorLoad": "Impossible de charger les dossiers autorisés."
+    },
+    "staging": {
+      "title": "Dossier de travail pour les archives",
+      "intro": "Les sauvegardes compressées (7z, ZIP, tar.gz) sont d’abord créées ici, puis copiées d’un seul tenant vers la destination, où le fichier est relu et comparé à l’original par somme de contrôle. Le dossier doit disposer d’autant d’espace libre que la taille des fichiers sauvegardés.",
+      "defaultBadge": "Par défaut",
+      "pick": "Choisir un dossier …",
+      "reset": "Utiliser la valeur par défaut",
+      "errorLoad": "Impossible de charger le dossier de travail.",
+      "errorSave": "Le dossier de travail n’a pas pu être enregistré. Rien n’a été modifié.",
+      "errorNotUsable": "« {{path}} » ne peut pas servir de dossier de travail (chemin réseau, chemin de périphérique ou dossier système protégé).",
+      "errorInsideJob": "« {{path}} » se trouve dans un dossier que ces tâches lisent ou écrivent : {{jobs}}. Choisissez un dossier en dehors.",
+      "errorNoAccess": "SyncVault ne peut pas créer de fichiers dans « {{path}} ». Choisissez un dossier dans lequel le service peut écrire."
     },
     "loadError": "Impossible de charger les paramètres. L’enregistrement est bloqué pour ne rien écraser.",
     "emailLoadError": "Impossible de charger les paramètres e-mail.",
@@ -1113,7 +1159,6 @@
     "unknownHint": "L’emplacement de stockage n’a pas répondu à temps. La sauvegarde existe probablement, mais elle n’a pas été vérifiée.",
     "willPruneEntry": "L’entrée sera nettoyée à la prochaine exécution",
     "willPruneFile": "Le fichier sera supprimé à la prochaine exécution",
-    "limitationNote": "Cette liste n’affiche que les sauvegardes réellement créées. Une exécution en échec ne crée aucune entrée et n’apparaîtra pas ici.",
     "loadFailed": "La liste des sauvegardes n'a pas pu être chargée. Cela ne signifie PAS qu'il n'existe aucune sauvegarde — vérifiez que le service SyncVault est démarré, puis réessayez."
   },
   "servicePairing": {

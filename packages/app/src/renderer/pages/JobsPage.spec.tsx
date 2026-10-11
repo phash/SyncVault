@@ -551,7 +551,7 @@ describe('JobsPage — live run state (APP-6)', () => {
   });
 
   function runsFetches(fetchMock: ReturnType<typeof vi.fn>): number {
-    return fetchMock.mock.calls.filter(([u]) => String(u).includes('/api/runs')).length;
+    return fetchMock.mock.calls.filter(([u]) => /\/api\/runs(\?|$)/.test(String(u))).length;
   }
 
   it('refetches runs on job:started / job:error and never shows the full-page spinner again', async () => {
@@ -568,6 +568,38 @@ describe('JobsPage — live run state (APP-6)', () => {
     socket.emit({ type: 'job:error', payload: { runId: 'run-9', jobId: 'job-1', error: 'x' } });
     await waitFor(() => expect(runsFetches(fetchMock)).toBe(before + 2));
     expect(screen.getByText('Daily Backup')).toBeInTheDocument();
+  });
+
+  it('refetches runs when a Sicherung finishes (0.10.4)', async () => {
+    socket = createFakeWebSocket();
+    const fetchMock = stubFetchJobsAndRuns();
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    const before = runsFetches(fetchMock);
+
+    socket.emit({
+      type: 'workflow:finished',
+      payload: {
+        workflowId: 'wf-1',
+        runId: 'run-wf',
+        status: 'success',
+        cancelled: false,
+        summary: {
+          runId: 'run-wf',
+          workflowId: 'wf-1',
+          success: true,
+          durationMs: 5,
+          filesScanned: 1,
+          filesCopied: 1,
+          bytesTransferred: 10,
+          errors: 0,
+          skipped: 0,
+          stepResults: [],
+        },
+      },
+    });
+
+    await waitFor(() => expect(runsFetches(fetchMock)).toBe(before + 1));
   });
 
   it('shows live progress for a run announced by job:started even before the run list has it', async () => {
@@ -636,5 +668,130 @@ describe('JobsPage — a failed start is announced (APP-7)', () => {
     const alert = await screen.findByTestId('jobs-run-error');
     expect(alert.textContent).toMatch(/nicht gestartet/i);
     await waitFor(() => expect(runBtn).not.toBeDisabled());
+  });
+});
+
+describe('JobsPage — opened from the dashboard (0.10.4)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('starts on the "Aktiv" filter when navigated with filter=active', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) })),
+    );
+    render(
+      <I18nextProvider i18n={i18n}>
+        <FakeWebSocketProvider socket={createFakeWebSocket({ isConnected: true })}>
+          <NavigationProvider initialPage="jobs" initialParams={{ filter: 'active' }}>
+            <JobsPage />
+          </NavigationProvider>
+        </FakeWebSocketProvider>
+      </I18nextProvider>,
+    );
+    const active = await screen.findByRole('radio', { name: 'Aktiv' });
+    expect(active).toHaveAttribute('aria-checked', 'true');
+  });
+});
+
+// Final review I-5 (and the A6 follow-up: the list/latest merge had no spec).
+// A trigger that lands during a long run writes a skipped row with a NEWER
+// startedAt; the card must still show the run's own outcome.
+describe('JobsPage — the card shows the last real run (I-5)', () => {
+  const workflow = {
+    id: 'wf-1',
+    name: 'Fotos sichern',
+    description: '',
+    steps: [],
+    edges: [],
+    triggers: [],
+    enabled: true,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const runOf = (
+    id: string,
+    jobId: string,
+    status: string,
+    startedAt: number,
+  ): Record<string, unknown> => ({
+    id,
+    jobId,
+    kind: jobId === 'wf-1' ? 'workflow' : 'job',
+    status,
+    startedAt,
+    finishedAt: startedAt,
+    filesScanned: 0,
+    filesCopied: 0,
+    filesDeleted: 0,
+    filesSkipped: 0,
+    bytesTotal: 0,
+    errorMessage: status === 'skipped' ? 'läuft bereits' : 'NAS weg',
+    remainingPlan: null,
+  });
+
+  function stub(list: unknown[], latest: unknown[]): void {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        const u = String(url);
+        const payload = u.includes('/api/runs/latest')
+          ? latest
+          : u.includes('/api/runs')
+            ? list
+            : u.includes('/api/workflows')
+              ? { data: [workflow] }
+              : u.includes('/api/jobs')
+                ? [sampleJobs[0]]
+                : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+  }
+
+  beforeEach(() => {
+    socket = createFakeWebSocket();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('a failed job and Sicherung stay "Fehlgeschlagen" behind a newer skipped row', async () => {
+    const now = Date.now();
+    const skippedJob = runOf('s-job', 'job-1', 'skipped', now - 10);
+    const skippedWf = runOf('s-wf', 'wf-1', 'skipped', now - 10);
+    // Worst case: even /api/runs/latest names the skipped rows.
+    stub(
+      [
+        skippedJob,
+        skippedWf,
+        runOf('f-job', 'job-1', 'error', now - 1000),
+        runOf('f-wf', 'wf-1', 'error', now - 1000),
+      ],
+      [skippedJob, skippedWf],
+    );
+
+    render(<JobsPage />, { wrapper: Wrapper });
+
+    for (const name of ['Daily Backup', 'Fotos sichern']) {
+      const card = await screen.findByRole('listitem', { name });
+      await waitFor(() => expect(card).toHaveTextContent('Fehlgeschlagen'));
+      expect(card).not.toHaveTextContent('Übersprungen');
+    }
+  });
+
+  it('merges the run list with /api/runs/latest: a newer failure outside the list wins', async () => {
+    const now = Date.now();
+    stub(
+      [runOf('old-ok', 'wf-1', 'success', now - 5000)],
+      [runOf('new-fail', 'wf-1', 'error', now - 10)],
+    );
+
+    render(<JobsPage />, { wrapper: Wrapper });
+
+    const card = await screen.findByRole('listitem', { name: 'Fotos sichern' });
+    await waitFor(() => expect(card).toHaveTextContent('Fehlgeschlagen'));
   });
 });

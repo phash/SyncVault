@@ -1,22 +1,15 @@
 // ---------------------------------------------------------------------------
 // SyncVault — Backup history ("Letzte Sicherungen")
 // ---------------------------------------------------------------------------
-// Workflow runs write no `runs` row (see `sync-engine-service.ts`: "Workflow
-// runs are tracked via logs only"), so the Dashboard's run history never
-// shows a Sicherung — a scheduled 03:00 backup leaves no trace anywhere in
-// the product. This list answers the question that actually matters —
-// "which backups do I have, and which one goes next?" — straight from the
-// `backup_artifacts` ledger (`GET /api/workflows/:id/backups`).
+// Answers "which backups do I have, and which one goes next?" straight from
+// the `backup_artifacts` ledger (`GET /api/workflows/:id/backups`).
 //
-// This is deliberately NOT an answer to "did last night's run fail": a
-// failed run creates no artifact and therefore leaves no row here either.
-// Fix round 1 (IMPORTANT 3): that limitation used to live only in this
-// comment — invisible to the person actually using the feature, for whom an
-// empty OR an unchanged list could read as reassurance ("nothing to worry
-// about") when it might mean the opposite. `limitationNote` below is
-// rendered as persistent, always-visible text near the list (every state:
-// loading, empty, and populated) — not a tooltip, not something the user
-// has to go looking for.
+// It is NOT the answer to "did last night's run fail" — that is the run
+// history (Verlauf), where every Sicherung run has a row since 0.10.4,
+// failed ones included. A failed run creates no artifact, so it leaves no
+// row HERE. The note that used to say so (`limitationNote`, fix round 1)
+// was removed together with the reason it existed: failed runs were
+// invisible everywhere else.
 // ---------------------------------------------------------------------------
 
 import React, { useEffect, useState } from 'react';
@@ -220,13 +213,6 @@ export function BackupHistoryList({
   return (
     <div className="sv-backup-history-wrap" data-testid="backup-history">
       {content}
-      {/* Persistent, always-visible — not a tooltip. Renders in every state
-          (loading/empty/populated) so it can't be missed by only looking at
-          the table, and so a non-empty list never reads as "everything is
-          fine" by itself. */}
-      <p className="sv-backup-history__limitation" data-testid="backup-history-limitation">
-        {t('backupHistory.limitationNote')}
-      </p>
     </div>
   );
 }

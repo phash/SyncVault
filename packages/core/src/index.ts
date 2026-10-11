@@ -18,7 +18,7 @@ export {
 } from './db/index.js';
 export type { CreateWorkflowData, UpdateWorkflowData, KnownHost } from './db/index.js';
 export { BackupArtifactRepository } from './db/repositories/index.js';
-export type { BackupArtifact } from './db/repositories/index.js';
+export type { BackupArtifact, NewBackupArtifact } from './db/repositories/index.js';
 
 export {
   FileScanner,
@@ -175,6 +175,7 @@ export {
   BackupTargetExistsError,
   BackupWriteFailedError,
   BackupSourceSkippedError,
+  stagingBytesNeeded,
   findNestedBackupPaths,
 } from './workflow/operations/backup.js';
 export type {
@@ -186,7 +187,30 @@ export type {
   BackupArtifactResult,
   BackupKind,
   BackupSourceGroup,
+  TransferPhase,
 } from './workflow/operations/backup.js';
+export { system32Binary, windowsPowerShell } from './platform/windows-binaries.js';
+export {
+  BackupTransferFailedError,
+  BackupVerifyMismatchError,
+  copyVerified,
+  createPrivateStagingDir,
+  hashFile,
+  prepareStagingWorkRoot,
+  PRIVATE_STAGING_PREFIX,
+  reserveStagingSpace,
+  StagingLeftoverError,
+  StagingNotPrivateError,
+  StagingSpaceError,
+  stagingWorkDirName,
+  sweepOrphanPrivateStagingDirs,
+} from './workflow/operations/backup-staging.js';
+export type {
+  PrivateStagingDir,
+  StagingDirDeps,
+  StagingWorkRoot,
+} from './workflow/operations/backup-staging.js';
+export type { WorkflowExecutorOptions } from './workflow/workflow-executor.js';
 
 export {
   findSevenZip,
@@ -196,6 +220,8 @@ export {
   parseSevenZipSkipped,
 } from './workflow/operations/sevenzip.js';
 export type { SevenZipGroup, SevenZipAppendResult } from './workflow/operations/sevenzip.js';
+export { parseSevenZipProgress } from './workflow/operations/sevenzip-progress.js';
+export type { SevenZipProgress } from './workflow/operations/sevenzip-progress.js';
 export {
   planEntryNames,
   sanitiseComponent,

@@ -1699,3 +1699,33 @@ describe('build/installer.nsh compiles with makensis', () => {
     });
   }
 });
+
+// `npm run ci:local` is THE pre-merge / pre-release gate (CLAUDE.md), and it
+// reported "all jobs green" over a failed typecheck: `run_step_fatal` read
+// `$?` inside `if ! "$@"; then`, where it is the status of the NEGATION — 0 —
+// so the job exited 0 and `all.sh` counted it as passed. The same helper runs
+// both builds in `e2e.sh`.
+describe('scripts/ci/lib.sh run_step_fatal', () => {
+  const runFatal = (command: string): ReturnType<typeof spawnSync> =>
+    spawnSync(
+      'bash',
+      ['-c', `source scripts/ci/lib.sh; run_step_fatal "probe" ${command}; echo reached`],
+      { encoding: 'utf8', cwd: REPO_ROOT, env: { ...process.env, NO_COLOR: '1' } },
+    );
+
+  it.skipIf(process.platform === 'win32')(
+    'exits with the failing command’s own status and stops the job',
+    () => {
+      const failed = runFatal('bash -c "exit 3"');
+      expect(failed.status).toBe(3);
+      expect(`${String(failed.stdout)}${String(failed.stderr)}`).toContain('exit 3');
+      expect(String(failed.stdout)).not.toContain('reached');
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')('passes a succeeding command through', () => {
+    const passed = runFatal('true');
+    expect(passed.status).toBe(0);
+    expect(String(passed.stdout)).toContain('reached');
+  });
+});

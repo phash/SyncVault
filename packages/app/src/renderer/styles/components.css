@@ -1057,6 +1057,28 @@
   transform: translateY(-1px);
 }
 
+/* 0.10.4: clickable stat cards. The button fills the card and keeps its
+   layout; the focus ring is never removed (focus-visible). */
+.sv-stats-card__button {
+  display: flex;
+  align-items: center;
+  gap: var(--sv-space-4);
+  width: 100%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sv-stats-card__button:focus-visible {
+  outline: 2px solid var(--sv-accent);
+  outline-offset: 6px;
+  border-radius: var(--sv-radius-sm);
+}
+
 .sv-stats-card__icon-wrap {
   display: flex;
   align-items: center;
@@ -4151,13 +4173,18 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 /* ==========================================================================
    LIVE LOG
-   ========================================================================== */
+   ==========================================================================
+   0.10.4 §B.1: a dark console in BOTH themes on fixed --sv-console-* colours.
+   It used to take the page's text colours, and in the light theme that put
+   #111827 on #0d1117 — 1.07:1. styles/console-contrast.spec.ts computes every
+   text/background pair below in both themes and fails under 4.5:1. */
 
 .sv-live-log {
   overflow-y: auto;
-  border: 1px solid var(--sv-border-default);
+  border: 1px solid var(--sv-console-border);
   border-radius: var(--sv-radius);
-  background: var(--sv-bg-inset, #0d1117);
+  background: var(--sv-console-bg);
+  color: var(--sv-console-text);
   font-family: var(--sv-font-mono, monospace);
   font-size: 0.8125rem;
   line-height: 1.5;
@@ -4169,7 +4196,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   text-align: center;
 }
 .sv-live-log__empty {
-  color: var(--sv-text-muted);
+  color: var(--sv-console-muted);
 }
 
 .sv-live-log__entry {
@@ -4179,18 +4206,19 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 .sv-live-log__time {
-  color: var(--sv-text-muted);
+  color: var(--sv-console-muted);
   flex-shrink: 0;
 }
 
 .sv-live-log__msg {
+  color: var(--sv-console-text);
   word-break: break-all;
 }
 .sv-live-log__entry--error .sv-live-log__msg {
-  color: var(--sv-color-error, #ef4444);
+  color: var(--sv-console-error);
 }
 .sv-live-log__entry--warn .sv-live-log__msg {
-  color: var(--sv-status-warning);
+  color: var(--sv-console-warn);
 }
 
 /* Translated explanation under a coded failure. Its own block so it reads as
@@ -4199,8 +4227,8 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 .sv-live-log__explain {
   display: block;
   margin-top: 2px;
-  font-family: var(--sv-font-sans, system-ui, sans-serif);
-  color: var(--sv-text);
+  font-family: var(--sv-font-sans);
+  color: var(--sv-console-explain);
 }
 
 /* ==========================================================================
@@ -4208,9 +4236,10 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
    ========================================================================== */
 
 .sv-run-summary {
-  border: 1px solid var(--sv-border-default);
+  border: 1px solid var(--sv-console-border);
   border-radius: var(--sv-radius);
-  background: var(--sv-bg-inset, #0d1117);
+  background: var(--sv-console-bg);
+  color: var(--sv-console-text);
   padding: var(--sv-space-3);
 }
 
@@ -4218,7 +4247,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   font-size: 0.875rem;
   font-weight: 600;
   margin: 0 0 var(--sv-space-2);
-  color: var(--sv-text-primary);
+  color: var(--sv-console-text);
 }
 
 .sv-run-summary__grid {
@@ -4230,25 +4259,27 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 .sv-run-summary__grid dt {
-  color: var(--sv-text-muted);
+  color: var(--sv-console-muted);
 }
 
 .sv-run-summary__grid dd {
   margin: 0;
-  color: var(--sv-text-primary);
+  color: var(--sv-console-text);
 }
 
-.sv-run-summary--success {
-  color: var(--sv-color-success, #22c55e);
+/* Two classes, so these outrank `.sv-run-summary__grid dd` (0,1,1). As single
+   classes (0,1,0) they never applied and the result line was plain text. */
+.sv-run-summary__grid .sv-run-summary--success {
+  color: var(--sv-console-success);
   font-weight: 600;
 }
 
-.sv-run-summary--warning {
-  color: var(--sv-status-warning);
+.sv-run-summary__grid .sv-run-summary--warning {
+  color: var(--sv-console-warn);
 }
 
-.sv-run-summary--error {
-  color: var(--sv-color-error, #ef4444);
+.sv-run-summary__grid .sv-run-summary--error {
+  color: var(--sv-console-error);
   font-weight: 600;
 }
 
@@ -4384,7 +4415,20 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 .sv-job-card__status--running {
   color: var(--sv-color-accent, #7c3aed);
-  animation: sv-pulse 1.5s ease-in-out infinite;
+  animation: sv-status-breathe 2s ease-in-out infinite;
+}
+
+/* 0.10.4 §B.4: the ONE animation of the running dot — opacity only, 2 s.
+   `sv-pulse` also animated a box-shadow ring, which on this 1em-wide glyph
+   box drew a SQUARE ring around the round dot. */
+@keyframes sv-status-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
 }
 .sv-job-card__status--success {
   color: var(--sv-color-success, #22c55e);
@@ -4394,6 +4438,14 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 .sv-job-card__status--paused {
   color: var(--sv-status-warning);
+}
+/* 0.10.4: shape + colour, never colour alone (APP-24). */
+.sv-job-card__status--warning {
+  color: var(--sv-status-warning);
+}
+.sv-job-card__status--cancelled,
+.sv-job-card__status--skipped {
+  color: var(--sv-text-muted);
 }
 
 .sv-job-card__name {
@@ -4478,11 +4530,94 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   flex-wrap: wrap;
 }
 
-/* The live-card's status dot also pulses (stronger than the static
-   running state color) so you can tell at a glance which card is the
-   active one even on a busy grid. */
-.sv-job-card--live .sv-job-card__status--running {
-  animation: sv-pulse-bar 1.6s ease-in-out infinite;
+/* 0.10.4 §B.2: live status of a running Sicherung (WorkflowLiveStatus).
+   Secondary text, not muted — 0.75rem on the card surface needs 4.5:1, and
+   styles/console-contrast.spec.ts checks these lines in both themes. */
+.sv-wf-live {
+  margin-top: var(--sv-space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sv-space-1);
+  font-size: 0.75rem;
+  color: var(--sv-text-secondary);
+}
+
+.sv-wf-live__line {
+  margin: 0;
+  color: var(--sv-text-secondary);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.sv-wf-live__bar {
+  position: relative;
+  height: 6px;
+  border-radius: var(--sv-radius-pill);
+  background: var(--sv-surface-hover);
+  overflow: hidden;
+}
+
+.sv-wf-live__fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--sv-accent);
+  transition: width var(--sv-duration-slow) var(--sv-ease-standard);
+}
+
+/* Neither a percent nor a file count: a calm sweep, moved with `transform`
+   (composited, no layout), never blinking. */
+.sv-wf-live__indeterminate {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 40%;
+  border-radius: inherit;
+  background: var(--sv-accent);
+  opacity: 0.7;
+  animation: sv-indeterminate-sweep 2.4s ease-in-out infinite;
+}
+
+@keyframes sv-indeterminate-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* Still says "working", without movement: a full, quiet track. */
+  .sv-wf-live__indeterminate {
+    width: 100%;
+    opacity: 0.35;
+    transform: none;
+    animation: none;
+  }
+}
+
+.sv-wf-live__stats {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sv-space-2);
+  min-width: 0;
+  color: var(--sv-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.sv-wf-live__current {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.sv-wf-live__heartbeat {
+  margin: 0;
+  color: var(--sv-text-secondary);
 }
 
 /* ==========================================================================

@@ -14,7 +14,9 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import type { PathLike } from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -1492,14 +1494,19 @@ describe('createBackup — packed', () => {
 });
 
 describe('sweepOrphanTempArtifacts', () => {
-  /** A staging directory exactly as `createBackup` marks it. */
+  /**
+   * A staging directory exactly as `createBackup` marks and fills it: the
+   * half-built archive under its own name and 7-Zip's `<archive>.tmp`.
+   */
   async function markedArtifactStaging(
     name: string,
     marker: Partial<{ pid: number; createdAt: string }> = {},
   ): Promise<string> {
     const dir = path.join(dest, name);
+    const archive = name.slice(0, -'.tmp'.length);
     await fsp.mkdir(dir, { recursive: true });
-    await fsp.writeFile(path.join(dir, 'half.7z'), 'partial archive bytes');
+    await fsp.writeFile(path.join(dir, archive), 'partial archive bytes');
+    await fsp.writeFile(path.join(dir, `${archive}.tmp`), '7-Zip rewrite in progress');
     await fsp.writeFile(
       path.join(dir, STAGING_MARKER_NAME),
       JSON.stringify({
@@ -1542,6 +1549,26 @@ describe('sweepOrphanTempArtifacts', () => {
     expect(fs.readFileSync(strangerFile, 'utf8')).toBe('user data');
   });
 
+  // Security review B-2: by name only, never `rm -r` — this runs as
+  // LocalSystem against shared destinations, with a predictable name and a
+  // forgeable marker.
+  it('leaves a marked staging dir that holds anything it did not write, and reports it', async () => {
+    const odd = await markedArtifactStaging('meinesicherung_20260904.7z.tmp');
+    await fsp.writeFile(path.join(odd, 'urlaub.jpg'), 'user data');
+    const warnings: string[] = [];
+    const rm = vi.spyOn(fsp, 'rm');
+
+    const report = await sweepOrphanTempArtifacts(dest, 'meinesicherung_', {
+      onWarning: (p) => warnings.push(p),
+    });
+
+    expect(fs.readFileSync(path.join(odd, 'urlaub.jpg'), 'utf8')).toBe('user data');
+    expect(fs.existsSync(path.join(odd, 'meinesicherung_20260904.7z'))).toBe(true);
+    expect(warnings).toEqual([odd]);
+    expect(report.failed[0]?.error).toMatchObject({ code: 'BACKUP_STAGING_LEFTOVER' });
+    expect(rm).not.toHaveBeenCalled();
+  });
+
   it('still collects an unmarked EMPTY directory (a run killed before its marker landed)', async () => {
     await fsp.mkdir(path.join(dest, 'meinesicherung_20260904.7z.tmp'), { recursive: true });
     await sweepOrphanTempArtifacts(dest, 'meinesicherung_');
@@ -1576,7 +1603,7 @@ describe('sweepOrphanTempArtifacts', () => {
     expect(fs.existsSync(result.path)).toBe(true);
   });
 
-  it('marks a parked failed run folder, so the next sweep can collect it', async () => {
+  it('parks a failed run folder under a marker — and the sweep reports it instead of deleting a tree', async () => {
     const target = path.join(dest, 'meinesicherung_20260905');
     const realRm = fsp.rm.bind(fsp);
     let blockRm = true;
@@ -1598,18 +1625,24 @@ describe('sweepOrphanTempArtifacts', () => {
     expect(fs.readdirSync(dest)).toEqual(['meinesicherung_20260905.tmp']);
 
     blockRm = false;
-    await sweepOrphanTempArtifacts(dest, 'meinesicherung_');
-    expect(fs.readdirSync(dest)).toEqual([]);
+    const warnings: string[] = [];
+    await sweepOrphanTempArtifacts(dest, 'meinesicherung_', {
+      onWarning: (p) => warnings.push(p),
+    });
+    // B-2: a whole tree is never deleted in the destination. The user is told
+    // every run until it is removed by hand.
+    expect(fs.readdirSync(dest)).toEqual(['meinesicherung_20260905.tmp']);
+    expect(warnings).toEqual([path.join(dest, 'meinesicherung_20260905.tmp')]);
   });
 
   it('reports a staging dir it could not remove instead of failing', async () => {
     const orphan = await markedArtifactStaging('meinesicherung_20260904.7z.tmp');
-    const realRm = fsp.rm.bind(fsp);
-    vi.spyOn(fsp, 'rm').mockImplementation(async (p, o) => {
-      if (String(p) === orphan) {
+    const realRmdir = fsp.rmdir.bind(fsp);
+    vi.spyOn(fsp, 'rmdir').mockImplementation(async (p: PathLike) => {
+      if (p === orphan) {
         throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
       }
-      return realRm(p, o);
+      return realRmdir(p);
     });
     const warnings: string[] = [];
 
@@ -1705,5 +1738,99 @@ describe('findNestedBackupPaths (CORE-20 validator)', () => {
 
   it('resolves dot segments before comparing', () => {
     expect(findNestedBackupPaths(['/data/src'], '/data/other/../src/bak')).toHaveLength(1);
+  });
+});
+
+// 0.10.4 §A.3: the run row of a Sicherung says how many files went INTO the
+// artifact. Counting the inputs would overstate it whenever a file was
+// skipped, which is exactly the run a user needs the true number for.
+describe('createBackup — files written (0.10.4)', () => {
+  it('counts the files that went into a zip', async () => {
+    const result = await createBackup(inputs(), options({ packed: true, format: 'zip' }), ctx);
+    expect(result.files).toBe(2);
+  });
+
+  it('counts the files that went into a run folder', async () => {
+    const result = await createBackup(inputs(), options(), ctx);
+    expect(result.files).toBe(2);
+  });
+
+  it('counts the files that went into a .7z', async () => {
+    const { findSevenZip } = await import('./sevenzip.js');
+    if (!findSevenZip()) return; // no 7-Zip here — the e2e run covers it
+    const result = await createBackup(inputs(), options({ packed: true, format: '7z' }), ctx);
+    expect(result.files).toBe(2);
+  });
+
+  it('does not count an input that never reached the artifact', async () => {
+    const missing = path.join(src, 'a', 'gone.txt');
+    const result = await createBackup(
+      [...inputs(), missing],
+      options({ packed: true, format: 'zip' }),
+      ctx,
+    );
+    expect(result.files).toBe(2);
+  });
+});
+
+// ── 0.10.4 §B.3: a 7z backup reports a real, byte-weighted percent ─────────
+describe('createBackup — 7z percent (B.3)', () => {
+  async function randomFiles(dir: string, prefix: string, count: number): Promise<string[]> {
+    await fsp.mkdir(dir, { recursive: true });
+    const files: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const file = path.join(dir, `${prefix}${i}.bin`);
+      await fsp.writeFile(file, crypto.randomBytes(2_000_000));
+      files.push(file);
+    }
+    return files;
+  }
+
+  it('reports a rising percent, weighted by bytes per source, ending at 100', async () => {
+    const { findSevenZip } = await import('./sevenzip.js');
+    if (!findSevenZip()) return;
+    // a: 12 MB, b: 36 MB; group `a` is a quarter of the bytes.
+    const a = await randomFiles(path.join(src, 'a'), 'a', 6);
+    const b = await randomFiles(path.join(src, 'b'), 'b', 18);
+    const seen: Array<{ percent: number; current: string | undefined }> = [];
+
+    const result = await createBackup(
+      [...inputs(), ...a, ...b],
+      options({
+        packed: true,
+        format: '7z',
+        onPercent: (percent, current) => seen.push({ percent, current }),
+      }),
+      ctx,
+    );
+
+    // On the disk, complete, not just in the callback.
+    const entries = await sevenZipEntryNames(result.path);
+    expect(entries).toContain(path.join('a', 'a0.bin'));
+    expect(entries).toContain(path.join('b', 'b17.bin'));
+
+    const percents = seen.map((s) => s.percent);
+    expect(percents.length).toBeGreaterThan(2);
+    expect([...percents].sort((x, y) => x - y)).toEqual(percents);
+    expect(percents.at(-1)).toBe(100);
+    expect(percents.some((p) => p > 0 && p < 100)).toBe(true);
+    // Weighted: while group `a` is packed the WHOLE backup is at most a
+    // quarter done. Unweighted, 7-Zip's own 0-99 % for that group shows here.
+    const duringA = seen.filter(
+      (s) => s.current?.replace(/\\/g, '/').startsWith('a/') === true && s.percent < 100,
+    );
+    expect(duringA.length).toBeGreaterThan(0);
+    for (const s of duringA) expect(s.percent).toBeLessThanOrEqual(25);
+  }, 60_000);
+
+  it('reports no percent for zip, nothing measures one', async () => {
+    const seen: number[] = [];
+    const result = await createBackup(
+      inputs(),
+      options({ packed: true, format: 'zip', onPercent: (percent) => seen.push(percent) }),
+      ctx,
+    );
+    expect(fs.existsSync(result.path)).toBe(true);
+    expect(seen).toEqual([]);
   });
 });

@@ -428,6 +428,58 @@ describe('useServiceApi', () => {
       expect(data).toEqual(usage);
     });
   });
+
+  describe('work folder for archives (0.10.4 §C)', () => {
+    it('should GET /api/settings/backup-staging', async () => {
+      const info = { stored: null, effective: 'C:\\temp', defaultPath: 'C:\\temp' };
+      const fetchMock = mockFetch({ json: () => Promise.resolve({ data: info }) });
+      const { result } = renderHook(() => useServiceApi());
+
+      let data: unknown;
+      await act(async () => {
+        data = await result.current.fetchBackupStaging();
+      });
+
+      expect(data).toEqual(info);
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://127.0.0.1:7432/api/settings/backup-staging',
+        expect.anything(),
+      );
+    });
+
+    it('should refuse a response that is not a work-folder description', async () => {
+      mockFetch({ json: () => Promise.resolve({ data: ['C:\\temp'] }) });
+      const { result } = renderHook(() => useServiceApi());
+
+      await act(async () => {
+        await expect(result.current.fetchBackupStaging()).rejects.toThrow();
+      });
+    });
+
+    it('should PUT the chosen folder, and null to reset', async () => {
+      const fetchMock = mockFetch({ status: 204, json: undefined });
+      const { result } = renderHook(() => useServiceApi());
+
+      await act(async () => {
+        await result.current.saveBackupStaging('D:\\Arbeitsordner');
+        await result.current.saveBackupStaging(null);
+      });
+
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        1,
+        'http://127.0.0.1:7432/api/settings/backup-staging',
+        expect.objectContaining({
+          method: 'PUT',
+          body: JSON.stringify({ path: 'D:\\Arbeitsordner' }),
+        }),
+      );
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        2,
+        'http://127.0.0.1:7432/api/settings/backup-staging',
+        expect.objectContaining({ method: 'PUT', body: JSON.stringify({ path: null }) }),
+      );
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------

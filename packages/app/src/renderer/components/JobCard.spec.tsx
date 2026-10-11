@@ -1,4 +1,5 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import type { WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { JobCard } from './JobCard.js';
@@ -31,6 +32,7 @@ const baseJob: DisplayJob = {
 const lastRun: Run = {
   id: 'r1',
   jobId: 'j1',
+  kind: 'job',
   status: RunStatus.Success,
   startedAt: 1709300000000,
   finishedAt: 1709300060000,
@@ -493,5 +495,119 @@ describe('JobCard — plain-language summary', () => {
     expect(summary?.querySelector('button, a, input, [role]')).toBeNull();
     const toggle = screen.getByRole('button', { name: /Test Backup/i });
     expect(toggle.contains(summary)).toBe(false);
+  });
+});
+
+// 0.10.4 §A.4: getStatusClass knew success / error / running / paused only —
+// a Sicherung whose last run ended in a Warning, a cancel or a skip showed
+// the neutral "idle" glyph, as though nothing had ever happened.
+describe('last-run status glyphs (0.10.4)', () => {
+  const workflowJob: DisplayJob = { ...baseJob, id: 'wf-1', type: 'workflow' };
+  const wfRun: Run = { ...lastRun, jobId: 'wf-1', kind: 'workflow' };
+  const cases: Array<{ status: RunStatus; cls: string; key: string }> = [
+    { status: RunStatus.Warning, cls: 'warning', key: 'jobs.warning' },
+    { status: RunStatus.Cancelled, cls: 'cancelled', key: 'jobs.cancelled' },
+    { status: RunStatus.Skipped, cls: 'skipped', key: 'jobs.skipped' },
+  ];
+
+  for (const { status, cls, key } of cases) {
+    it(`shows a ${status} Sicherung run as ${cls}, not as idle`, () => {
+      const { container } = render(
+        <JobCard
+          job={workflowJob}
+          lastRun={{ ...wfRun, status }}
+          onStart={noop}
+          onEdit={noop}
+          onDelete={noop}
+        />,
+      );
+      expect(container.querySelector(`.sv-job-card__status--${cls}`)).toBeInTheDocument();
+      expect(container.querySelector('.sv-job-card__status--idle')).toBeNull();
+      expect(screen.getByText(key)).toBeInTheDocument();
+    });
+  }
+});
+
+describe('JobCard — running Sicherung (0.10.4 §B.2)', () => {
+  const T0 = 1_760_000_000_000;
+  const workflowJob: DisplayJob = { ...baseJob, type: 'workflow' };
+  const progress = (over: Partial<WorkflowRunProgress> = {}): WorkflowRunProgress => ({
+    runId: 'r1',
+    workflowId: 'j1',
+    steps: new Map(),
+    summary: null,
+    isRunning: true,
+    startedAt: T0,
+    lastEventAt: T0,
+    currentStepId: null,
+    currentStepIndex: null,
+    totalSteps: null,
+    ...over,
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('offers no Pause for a running Sicherung — it cannot pause', () => {
+    render(
+      <JobCard
+        job={workflowJob}
+        runProgress={progress()}
+        onPause={vi.fn()}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.queryByLabelText('jobs.cardPause')).not.toBeInTheDocument();
+    expect(screen.getByTestId('job-stop-j1')).toBeInTheDocument();
+  });
+
+  it('shows the live status while the Sicherung runs, and not after', () => {
+    const { rerender } = render(
+      <JobCard
+        job={workflowJob}
+        runProgress={progress()}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.getByTestId('workflow-live-j1')).toBeInTheDocument();
+    rerender(
+      <JobCard
+        job={workflowJob}
+        runProgress={progress({ isRunning: false })}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.queryByTestId('workflow-live-j1')).not.toBeInTheDocument();
+  });
+
+  it('counts the elapsed time from the run row when it is this run', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    render(
+      <JobCard
+        job={workflowJob}
+        lastRun={{
+          ...lastRun,
+          id: 'r1',
+          kind: 'workflow',
+          status: RunStatus.Running,
+          startedAt: T0 - 75_000,
+        }}
+        runProgress={progress()}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.getByTestId('workflow-live-step-j1')).toHaveTextContent(
+      'liveCard.elapsed(01:15)',
+    );
   });
 });

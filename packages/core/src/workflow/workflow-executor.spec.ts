@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { randomBytes } from 'node:crypto';
 import fsp, { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
-import { chmodSync, existsSync, mkdirSync, readdirSync, symlinkSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { WorkflowExecutor, escapeForLog, validatePathsYielding } from './workflow-executor.js';
@@ -838,6 +839,89 @@ describe('backup + retention steps (Sicherung)', () => {
     };
   }
 
+  // 0.10.4 §A.3: a backup step's single output is the artifact path, so the
+  // summary used to report "0 copied, 0 bytes" for every Sicherung. The run
+  // row needs what went INTO the archive and how big it is — measured on
+  // disk here, not taken from the ledger's word for it.
+  it('run:summary reports packed files and archive bytes (0.10.4 stats)', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+    const summaries: RunSummaryEvent[] = [];
+    executor.on('run:summary', (e: RunSummaryEvent) => summaries.push(e));
+
+    await executor.execute(
+      makeWorkflow({
+        id: 'wf-stats',
+        steps: [
+          {
+            id: 'source-1',
+            type: 'source',
+            config: { path: srcA },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+          {
+            id: 'backup-1',
+            type: 'backup',
+            config: {
+              destDir: dest,
+              nameTemplate: 'sich_%YYYY%MM%DD',
+              packed: true,
+              format: 'zip',
+            },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+        ],
+        edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+      }),
+      'run-stats',
+    );
+
+    const archive = ledger.listByWorkflow('wf-stats')[0];
+    if (!archive) throw new Error('expected one ledger row');
+    const summary = summaries[0];
+    expect(summary?.success).toBe(true);
+    expect(summary?.filesScanned).toBe(2);
+    expect(summary?.filesCopied).toBe(2);
+    expect(summary?.bytesTransferred).toBe((await fsp.stat(archive.path)).size);
+    db.close();
+  });
+
+  it('run:summary reports an unpacked backup by its files and bytes (0.10.4 stats)', async () => {
+    const executor = new WorkflowExecutor();
+    const summaries: RunSummaryEvent[] = [];
+    executor.on('run:summary', (e: RunSummaryEvent) => summaries.push(e));
+
+    await executor.execute(
+      makeWorkflow({
+        id: 'wf-stats-dir',
+        steps: [
+          {
+            id: 'source-1',
+            type: 'source',
+            config: { path: srcA },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+          {
+            id: 'backup-1',
+            type: 'backup',
+            config: { destDir: dest, nameTemplate: 'sich_%YYYY%MM%DD', packed: false },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+        ],
+        edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+      }),
+      'run-stats-dir',
+    );
+
+    // 'one' + 'two' — the bytes of the run folder.
+    expect(summaries[0]).toMatchObject({ filesCopied: 2, bytesTransferred: 6 });
+  });
+
   // ── L13: a filename cannot forge log lines ───────────────────────────────
 
   const itPosixNames = process.platform !== 'win32' ? it : it.skip;
@@ -1393,6 +1477,79 @@ describe('backup + retention steps (Sicherung)', () => {
     expect(last.filesTotal).toBe(2);
     expect(last.filesCopied).toBe(2);
     expect(last.currentFile).toContain('two.txt');
+    db.close();
+  });
+
+  // ── 0.10.4 §B.3: the 7z percent reaches the UI through step:progress ────
+  it('forwards the 7z percent on every step:progress sample, ending at 100', async () => {
+    const { findSevenZip } = await import('./operations/sevenzip.js');
+    if (!findSevenZip()) return;
+    for (let i = 0; i < 8; i++) await writeFile(join(srcA, `r${i}.bin`), randomBytes(2_000_000));
+    const db = createDatabase(':memory:');
+    const executor = new WorkflowExecutor(undefined, new BackupArtifactRepository(db));
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      name: 'meinesicherung',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: srcA }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: { destDir: dest, nameTemplate: 'sich_%YYYY%MM%DD', packed: true, format: '7z' },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+    });
+    const progress: StepProgressEvent[] = [];
+    executor.on('step:progress', (e: StepProgressEvent) => progress.push(e));
+
+    const result = await executor.execute(workflow, 'run-7z');
+
+    expect(result.success).toBe(true);
+    expect(readdirSync(dest).filter((n) => n.endsWith('.7z'))).toHaveLength(1);
+    expect(progress.length).toBeGreaterThan(1);
+    // A 7z step measures its progress, so EVERY sample carries the percent.
+    expect(progress.every((e) => typeof e.percent === 'number')).toBe(true);
+    const percents = progress.map((e) => e.percent ?? -1);
+    expect([...percents].sort((a, b) => a - b)).toEqual(percents);
+    const last = progress[progress.length - 1]!;
+    expect(last.percent).toBe(100);
+    expect(last.filesTotal).toBe(10);
+    expect(last.filesCopied).toBe(10);
+    db.close();
+  }, 60_000);
+
+  it('sends no percent for an unpacked backup, nothing measures one', async () => {
+    const db = createDatabase(':memory:');
+    const executor = new WorkflowExecutor(undefined, new BackupArtifactRepository(db));
+    const workflow = makeWorkflow({
+      id: 'wf1',
+      name: 'meinesicherung',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: srcA }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: { destDir: dest, nameTemplate: 'sich_%YYYY%MM%DD', packed: false, format: '7z' },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+    });
+    const progress: StepProgressEvent[] = [];
+    executor.on('step:progress', (e: StepProgressEvent) => progress.push(e));
+
+    const result = await executor.execute(workflow, 'run-unpacked');
+
+    expect(result.success).toBe(true);
+    expect(readFileSync(join(dest, readdirSync(dest)[0] ?? '', 'srcA', 'one.txt'), 'utf8')).toBe(
+      'one',
+    );
+    expect(progress.length).toBeGreaterThan(0);
+    expect(progress.every((e) => e.percent === undefined)).toBe(true);
     db.close();
   });
 
@@ -1975,9 +2132,9 @@ describe('backup + retention steps (Sicherung)', () => {
     const sourceResult = result.stepResults.find((r) => r.stepId === 'source-1');
     expect(sourceResult?.success).toBe(false);
     expect(sourceResult?.error).toMatch(/not available/i);
-    // The failure reaches a human: workflow runs have no `runs` row, so the
-    // error-level step log IS the surface (live in JobCard, persisted to the
-    // daily file log by SyncEngineService).
+    // The failure reaches a human through the error-level step log: live in
+    // JobCard, and recorded by SyncEngineService in the run's log rows (the
+    // Verlauf, 0.10.4) and the daily file log.
     expect(
       logs.some(
         (l) => l.stepId === 'source-1' && l.level === 'error' && l.code === 'SOURCE_NOT_FOUND',

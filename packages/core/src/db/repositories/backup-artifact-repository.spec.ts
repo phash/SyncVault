@@ -1,7 +1,11 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import type Database from 'better-sqlite3';
 import { createDatabase } from '../database.js';
-import { BackupArtifactRepository, type BackupArtifact } from './backup-artifact-repository.js';
+import {
+  BackupArtifactRepository,
+  type BackupArtifact,
+  type NewBackupArtifact,
+} from './backup-artifact-repository.js';
 
 function artifact(over: Partial<BackupArtifact> = {}): BackupArtifact {
   return {
@@ -14,6 +18,7 @@ function artifact(over: Partial<BackupArtifact> = {}): BackupArtifact {
     destDir: 'd:\\sicherung',
     size: 1024,
     createdAt: 1000,
+    sha256: null,
     ...over,
   };
 }
@@ -37,6 +42,24 @@ describe('BackupArtifactRepository', () => {
   it('round-trips an artifact', () => {
     repo.insert(artifact());
     expect(repo.listByWorkflow('wf1')).toEqual([artifact()]);
+  });
+
+  it('round-trips the archive hash, and stores NULL when none is given (V11)', () => {
+    repo.insert(artifact({ id: 'h', path: 'ph', sha256: 'ab'.repeat(32) }));
+    const noHash: NewBackupArtifact = {
+      id: 'n',
+      workflowId: 'wf1',
+      runId: 'r',
+      path: 'pn',
+      kind: 'archive',
+      namePrefix: 'x_',
+      destDir: 'd',
+      size: 1,
+      createdAt: 2,
+    };
+    repo.insert(noHash);
+    expect(repo.findByPath('ph')?.sha256).toBe('ab'.repeat(32));
+    expect(repo.findByPath('pn')?.sha256).toBeNull();
   });
 
   it('lists newest first', () => {

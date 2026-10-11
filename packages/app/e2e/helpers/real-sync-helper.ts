@@ -393,11 +393,16 @@ export async function waitForDest(
 /** One row of `GET /api/runs` (the subset the specs assert on). */
 export interface RunRow {
   id: string;
+  /** The owner's id — a job's, or (`kind: 'workflow'`) a Sicherung's. */
   jobId: string;
+  /** 'job', or since 0.10.4 'workflow' (a Sicherung). */
+  kind: 'job' | 'workflow';
   status: string;
   startedAt: number;
   finishedAt: number | null;
+  filesScanned: number;
   filesCopied: number;
+  bytesTotal: number;
   errorMessage: string | null;
 }
 
@@ -576,21 +581,24 @@ export async function createBackupWorkflowViaApi(
 }
 
 /**
- * A finished workflow run, as reported by the service's `run:summary` event.
+ * A finished Sicherung run, as its row in `GET /api/runs` records it.
  *
- * Workflow runs write NO `runs` row (see the backlog entry in
- * `planung/status-and-backlog.md`), so there is no REST endpoint that can
- * answer "has this run finished, and did it succeed?". Polling the artifact
- * ledger answers it for a run that SUCCEEDED and says nothing at all about
- * one that failed — which is precisely the case the "a failed run deletes
- * nothing" scenario has to observe. The service already broadcasts the
- * answer over its WebSocket; the recorder below just listens.
+ * Since 0.10.4 a workflow run has a `runs` row (its `jobId` is the workflow
+ * id), so "has this run finished, and how?" is answered by the same history
+ * the user reads — for a FAILED run too, which the artifact ledger can say
+ * nothing about. The WebSocket recorder below remains for the live-only
+ * `step:log` lines.
  */
-export interface RecordedRun {
+export interface FinishedBackupRun {
   runId: string;
   workflowId: string;
+  status: string;
+  /** Only `success` — a Warning is not a clean run (CORE-19). */
   success: boolean;
-  errors: number;
+  errorMessage: string | null;
+  filesScanned: number;
+  filesCopied: number;
+  bytesTotal: number;
 }
 
 export interface RecordedStepLog {
@@ -602,14 +610,14 @@ export interface RecordedStepLog {
 
 /** Shape the recorder parks on `window`. Test-only, hence not in preload.d.ts. */
 interface RecorderWindow {
-  __svRuns?: RecordedRun[];
   __svStepLogs?: RecordedStepLog[];
   __svRecorderOpen?: boolean;
 }
 
 /**
- * Open a SECOND WebSocket from the renderer and record every `run:summary`
- * and `step:log` the service broadcasts.
+ * Open a SECOND WebSocket from the renderer and record every `step:log` the
+ * service broadcasts. The run log rows say what happened; this says it the
+ * way the live log streamed it — which is what "retention never spoke" needs.
  *
  * A second socket rather than a hook into the app's own: the renderer's
  * `useWebSocket` connects during mount, long before a test gets the page, so
@@ -626,7 +634,6 @@ export async function startRunRecorder(page: Page): Promise<void> {
     // it back without polluting the app's real preload typings.
     const w = window as unknown as RecorderWindow;
     if (w.__svRecorderOpen === true) return;
-    w.__svRuns = [];
     w.__svStepLogs = [];
 
     const token = await window.syncvault.service.getAuthToken();
@@ -644,23 +651,14 @@ export async function startRunRecorder(page: Page): Promise<void> {
         return;
       }
       const payload = msg.payload;
-      if (payload === undefined) return;
-      if (msg.type === 'run:summary') {
-        w.__svRuns?.push({
-          runId: String(payload['runId'] ?? ''),
-          workflowId: String(payload['workflowId'] ?? ''),
-          success: payload['success'] === true,
-          errors: typeof payload['errors'] === 'number' ? payload['errors'] : 0,
-        });
-      } else if (msg.type === 'step:log') {
-        const level = payload['level'];
-        w.__svStepLogs?.push({
-          runId: String(payload['runId'] ?? ''),
-          stepId: String(payload['stepId'] ?? ''),
-          level: level === 'warn' || level === 'error' ? level : 'info',
-          message: String(payload['message'] ?? ''),
-        });
-      }
+      if (payload === undefined || msg.type !== 'step:log') return;
+      const level = payload['level'];
+      w.__svStepLogs?.push({
+        runId: String(payload['runId'] ?? ''),
+        stepId: String(payload['stepId'] ?? ''),
+        level: level === 'warn' || level === 'error' ? level : 'info',
+        message: String(payload['message'] ?? ''),
+      });
     });
 
     await new Promise<void>((resolve, reject) => {
@@ -673,14 +671,6 @@ export async function startRunRecorder(page: Page): Promise<void> {
   });
 }
 
-/** Every run the recorder has seen for `workflowId`, oldest first. */
-export async function recordedRuns(page: Page, workflowId: string): Promise<RecordedRun[]> {
-  return page.evaluate((id) => {
-    const w = window as unknown as RecorderWindow;
-    return (w.__svRuns ?? []).filter((r) => r.workflowId === id);
-  }, workflowId);
-}
-
 /** Every step log the recorder has seen for `runId`. */
 export async function recordedStepLogs(page: Page, runId: string): Promise<RecordedStepLog[]> {
   return page.evaluate((id) => {
@@ -690,33 +680,50 @@ export async function recordedStepLogs(page: Page, runId: string): Promise<Recor
 }
 
 /**
- * Click the real UI Start control and wait for THIS run's `run:summary`.
+ * Click the real UI Start control and wait until THIS run's row in
+ * `GET /api/runs` is terminal.
  *
- * Waiting matters beyond convenience: workflow ids are never entered into the
- * service's `runningJobs` map, so nothing stops a second click from starting
- * a concurrent run — and two concurrent Sicherung runs race for the same
- * artifact name. Every multi-run test below depends on this serialising them.
+ * Waiting matters beyond convenience: two concurrent runs of one Sicherung
+ * race for the same artifact name. The service refuses the second (recorded
+ * as a `skipped` row), and every multi-run test depends on this serialising
+ * them.
  */
 export async function runBackupWorkflowInUi(
   page: Page,
   workflowId: string,
   timeoutMs = 60_000,
-): Promise<RecordedRun> {
-  const before = (await recordedRuns(page, workflowId)).length;
+): Promise<FinishedBackupRun> {
+  const executedBefore = (await listRunsForJobViaApi(page, workflowId)).filter(
+    (r) => r.status !== 'skipped',
+  ).length;
   await clickStartInUi(page, workflowId);
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const runs = await recordedRuns(page, workflowId);
-    const latest = runs[before];
-    if (latest !== undefined) return latest;
-    await new Promise((r) => setTimeout(r, 150));
+  const rows = await waitForTerminalRuns(page, workflowId, {
+    minRuns: executedBefore + 1,
+    timeoutMs,
+  });
+  // Newest first (the service's order), skipped rows left out.
+  const latest = rows.find((r) => r.status !== 'skipped');
+  if (latest === undefined) {
+    throw new Error(`workflow ${workflowId} has no executed run after the Start click`);
   }
-  throw new Error(`workflow ${workflowId} produced no run:summary within ${timeoutMs} ms`);
+  expect(latest.kind, 'a Sicherung run is recorded as a workflow run').toBe('workflow');
+  return {
+    runId: latest.id,
+    workflowId,
+    status: latest.status,
+    success: latest.status === 'success',
+    errorMessage: latest.errorMessage,
+    filesScanned: latest.filesScanned,
+    filesCopied: latest.filesCopied,
+    bytesTotal: latest.bytesTotal,
+  };
 }
 
 export interface BackupHistoryEntry {
   path: string;
   kind: 'archive' | 'directory';
+  /** 0.10.4 §C: SHA-256 of the archive as read back from the destination; null for older rows. */
+  sha256: string | null;
   size: number;
   createdAt: number;
   exists: boolean;

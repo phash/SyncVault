@@ -30,7 +30,8 @@ interface MobileJobSummary {
 
 interface MobileNotification {
   id: string;
-  type: 'job:started' | 'job:finished' | 'job:error';
+  type: 'job:started' | 'job:finished' | 'job:error' | 'workflow:finished';
+  /** The job's id, or the workflow's for `workflow:finished`. */
   jobId: string;
   runId: string;
   message: string;
@@ -103,6 +104,19 @@ export default function mobileRoutes(app: FastifyInstance): void {
     });
   });
 
+  // 0.10.4: a Sicherung sends no job:* events — this is its one notification.
+  syncEngine.on('workflow:finished', ({ workflowId, runId, status }) => {
+    const workflow = repos.workflows.findById(workflowId);
+    addMobileNotification({
+      id: randomUUID(),
+      type: 'workflow:finished',
+      jobId: workflowId,
+      runId,
+      message: `Sicherung "${workflow?.name ?? workflowId}" finished with status: ${status}`,
+      timestamp: Date.now(),
+    });
+  });
+
   // ── GET /mobile/status ────────────────────────────────────────────────
   // Returns lightweight service status + active jobs.
   app.get('/mobile/status', async (_request: FastifyRequest, reply: FastifyReply) => {
@@ -132,9 +146,9 @@ export default function mobileRoutes(app: FastifyInstance): void {
     const jobs = repos.jobs.findAll();
 
     const summaries: MobileJobSummary[] = jobs.map((job) => {
-      // Get the latest run for this job
-      const runs = repos.runs.findByJobId(job.id, { limit: 1, offset: 0 });
-      const lastRun: Run | undefined = runs[0];
+      // The job's last REAL run: a newer skipped row (a trigger that found it
+      // busy) is not when the job last ran (final review I-5).
+      const lastRun: Run | null = repos.runs.findLatestByOwner({ jobId: job.id });
 
       return {
         id: job.id,

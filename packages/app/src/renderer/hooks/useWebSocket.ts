@@ -5,7 +5,15 @@
 // Parses incoming events and exposes connection state + latest data.
 // ---------------------------------------------------------------------------
 
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type {
   SyncProgress,
   StepStartedEvent,
@@ -49,6 +57,20 @@ export type ServiceEvent =
   | { type: 'step:completed'; payload: StepCompletedEvent }
   | { type: 'step:log'; payload: StepLogEvent }
   | { type: 'run:summary'; payload: RunSummaryEvent }
+  | {
+      /**
+       * A workflow (Sicherung) run ended and its `runs` row is final
+       * (0.10.4). Workflows send no `job:*` events; this is their end.
+       */
+      type: 'workflow:finished';
+      payload: {
+        workflowId: string;
+        runId: string;
+        status: string;
+        cancelled: boolean;
+        summary: RunSummaryEvent;
+      };
+    }
   | { type: 'job:skipped'; payload: { jobId: string; reason: string } }
   | { type: 'job:paused'; payload: { jobId: string; runId: string } }
   | { type: 'job:resumed'; payload: { jobId: string; runId: string } };
@@ -333,12 +355,18 @@ export function useWebSocket(): UseWebSocketReturn {
  * Subscribe `listener` to every service event for the lifetime of the
  * calling component. The latest `listener` closure is always used, so callers
  * don't need to memoise it.
+ *
+ * Both effects are LAYOUT effects (APP-14): the component listens from the
+ * commit that puts it on screen. As passive effects, the subscription ran in a
+ * later Scheduler task, and an event delivered in between — the dashboard's
+ * live log was already visible — never reached it. The same holds for the ref:
+ * an event in that window must see the listener of the render on screen.
  */
 export function useServiceEvents(listener: ServiceEventListener): void {
   const { subscribe } = useWebSocket();
   const listenerRef = useRef(listener);
-  useEffect(() => {
+  useLayoutEffect(() => {
     listenerRef.current = listener;
   });
-  useEffect(() => subscribe((event) => listenerRef.current(event)), [subscribe]);
+  useLayoutEffect(() => subscribe((event) => listenerRef.current(event)), [subscribe]);
 }

@@ -22,6 +22,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import { PageSkeleton } from '../components/PageSkeleton.js';
 import { parseCron, getNextCronDate } from '../utils/cron-utils.js';
 import type { Frequency } from '../utils/cron-utils.js';
+import { lastRunOf } from '../utils/run-utils.js';
 import { getScheduleCron, findScheduleTrigger } from '../utils/trigger-utils.js';
 import type { TFunction } from 'i18next';
 
@@ -123,6 +124,8 @@ const REFRESH_EVENTS: ReadonlySet<ServiceEvent['type']> = new Set([
   'job:paused',
   'job:resumed',
   'run:summary',
+  // 0.10.4: a Sicherung's `runs` row is final only now.
+  'workflow:finished',
 ]);
 
 // ---------------------------------------------------------------------------
@@ -134,7 +137,7 @@ type FilterMode = 'all' | 'active' | 'disabled';
 export function JobsPage(): React.JSX.Element {
   const { t } = useTranslation();
   const api = useServiceApi();
-  const { navigate } = useNavigation();
+  const { navigate, params } = useNavigation();
   // v0.3.0: pull jobProgress from the WebSocket hook so every JobCard
   // gets live byte / speed / current-file updates, not just the
   // Dashboard card. Key is runId — we resolve to job via `runs` (or the
@@ -155,11 +158,15 @@ export function JobsPage(): React.JSX.Element {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
+  const [latestRuns, setLatestRuns] = useState<Run[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [filter, setFilter] = useState<FilterMode>('all');
+  // 0.10.4: the dashboard's "Aktivierte Jobs" card opens this page filtered.
+  const [filter, setFilter] = useState<FilterMode>(
+    params['filter'] === 'active' ? 'active' : 'all',
+  );
   const [sortKey, setSortKey] = useState<SortKey>('name');
   const [sortDir, setSortDir] = useState<SortDir>('asc');
   const [showAiChat, setShowAiChat] = useState(false);
@@ -195,15 +202,17 @@ export function JobsPage(): React.JSX.Element {
     // event-driven refresh must not unmount the grid (focus, expanded cards).
     if (!loadedRef.current) setLoading(true);
     try {
-      const [fetchedJobs, fetchedRuns, fetchedWorkflows] = await Promise.all([
+      const [fetchedJobs, fetchedRuns, fetchedWorkflows, fetchedLatest] = await Promise.all([
         api.fetchJobs(),
         api.fetchRuns({ limit: 100 }),
         api.fetchWorkflows(),
+        api.fetchLatestRuns(),
       ]);
       if (seq !== loadSeqRef.current) return;
       setJobs(fetchedJobs);
       setWorkflows(fetchedWorkflows);
       setRuns(fetchedRuns);
+      setLatestRuns(fetchedLatest);
       setError(null);
       loadedRef.current = true;
     } catch {
@@ -241,14 +250,15 @@ export function JobsPage(): React.JSX.Element {
 
   const lastRunByJob = useMemo(() => {
     const map = new Map<string, Run>();
-    for (const run of runs) {
-      const existing = map.get(run.jobId);
-      if (!existing || run.startedAt > existing.startedAt) {
-        map.set(run.jobId, run);
-      }
+    // The per-owner latest run backs up the newest-100 window, which a busy
+    // watcher job can push a nightly Sicherung's failed run out of (0.10.4).
+    // `lastRunOf`: a newer skipped row never hides the real run (I-5).
+    for (const run of [...runs, ...latestRuns]) {
+      const last = lastRunOf(map.get(run.jobId), run);
+      if (last) map.set(run.jobId, last);
     }
     return map;
-  }, [runs]);
+  }, [runs, latestRuns]);
 
   // v0.3.0: jobId → live SyncProgress map, built from the WebSocket
   // jobProgress stream. jobProgress is keyed by runId; we resolve each

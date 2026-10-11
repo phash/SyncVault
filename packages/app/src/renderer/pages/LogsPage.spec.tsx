@@ -408,6 +408,49 @@ describe('LogsPage — live refresh and Sicherung runs', () => {
     expect(pageInfo()).toBe(onPage2);
   });
 
+  // 0.10.4: a job's start and a Sicherung's end both change the history —
+  // and a Sicherung sends no job:* events at all.
+  it('refreshes on job:started and on workflow:finished', async () => {
+    const socket = createFakeWebSocket();
+    const fetchMock = stub(makeRuns(1));
+    render(
+      <FakeWebSocketProvider socket={socket}>
+        <LogsPage />
+      </FakeWebSocketProvider>,
+      { wrapper: Wrapper },
+    );
+    await screen.findByRole('table');
+    const runsCalls = (): number =>
+      fetchMock.mock.calls.filter(([u]) => String(u).includes('/api/runs')).length;
+    const before = runsCalls();
+
+    socket.emit({ type: 'job:started', payload: { runId: 'r', jobId: 'job-1' } });
+    await waitFor(() => expect(runsCalls()).toBe(before + 1));
+
+    socket.emit({
+      type: 'workflow:finished',
+      payload: {
+        workflowId: 'wf-1',
+        runId: 'run-wf',
+        status: 'error',
+        cancelled: false,
+        summary: {
+          runId: 'run-wf',
+          workflowId: 'wf-1',
+          success: false,
+          durationMs: 5,
+          filesScanned: 1,
+          filesCopied: 0,
+          bytesTransferred: 0,
+          errors: 1,
+          skipped: 0,
+          stepResults: [],
+        },
+      },
+    });
+    await waitFor(() => expect(runsCalls()).toBe(before + 2));
+  });
+
   it('names Sicherung (workflow) runs and lets the filter select them (APP-15)', async () => {
     const socket = createFakeWebSocket();
     stub([

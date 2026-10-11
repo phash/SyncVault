@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { Workflow, WorkflowStep, WorkflowEdge } from '../workflow/workflow-types.js';
 import type { Trigger } from '../models/types.js';
+import { RunRepository } from './repositories/run-repository.js';
 
 interface WorkflowRow {
   id: string;
@@ -39,7 +40,11 @@ export type CreateWorkflowData = Omit<Workflow, 'id' | 'createdAt' | 'updatedAt'
 export type UpdateWorkflowData = Partial<CreateWorkflowData>;
 
 export class WorkflowRepository {
-  constructor(private db: Database.Database) {}
+  private readonly runs: RunRepository;
+
+  constructor(private db: Database.Database) {
+    this.runs = new RunRepository(db);
+  }
 
   findAll(): Workflow[] {
     const rows = this.db
@@ -121,8 +126,18 @@ export class WorkflowRepository {
     return this.findById(id)!;
   }
 
+  /**
+   * Delete a workflow AND its run history in one transaction (0.10.4 §A.5),
+   * the way a job's runs go with the job (ON DELETE CASCADE). The runs' log
+   * rows follow through `logs.run_id ON DELETE CASCADE`. `runs.workflow_id`
+   * has no foreign key on purpose — like `backup_artifacts.workflow_id` — so
+   * this is the only path that removes workflow runs. The artifact ledger is
+   * deliberately NOT touched: it describes archives still on disk.
+   */
   delete(id: string): boolean {
-    const result = this.db.prepare('DELETE FROM workflows WHERE id = ?').run(id);
-    return result.changes > 0;
+    return this.db.transaction(() => {
+      this.runs.deleteByWorkflowId(id);
+      return this.db.prepare('DELETE FROM workflows WHERE id = ?').run(id).changes > 0;
+    })();
   }
 }

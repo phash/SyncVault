@@ -113,6 +113,16 @@ const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   // repair the database — it writes ANOTHER complete archive under the next
   // free `_2`, `_3`, … name and fails to record that one too.
   'BACKUP_LEDGER_WRITE_FAILED',
+  // 0.10.4 §C: the work folder cannot hold this backup. Free space does not
+  // appear between two attempts of one run.
+  'BACKUP_STAGING_NO_SPACE',
+  // The private work folder cannot be locked down to this account — a
+  // permissions property of the machine, identical on attempt 3.
+  'BACKUP_STAGING_NOT_PRIVATE',
+  // 0.10.4 §C: the copy was already retried from the intact LOCAL archive
+  // (transferVerified); a step retry would rebuild it from the sources.
+  'BACKUP_VERIFY_MISMATCH',
+  'BACKUP_TRANSFER_FAILED',
   // DELIBERATELY ABSENT: 'BACKUP_TARGET_EXISTS'. It looks configuration-shaped
   // — something already occupies the artifact's name — but it is the one
   // collision this feature has a mechanism for. `resolveArtifactName` consults
@@ -233,6 +243,12 @@ function buildJoinState(workflow: Workflow): JoinState {
 interface RunContext {
   scanErrors: Map<string, string[]>;
   partial: Set<string>;
+  /**
+   * 0.10.4 §A.3: what each `backup` step wrote — the files that reached the
+   * artifact and its size on disk. The run summary reports them, and the
+   * service records them on the run's row (files copied, bytes).
+   */
+  written: Map<string, { files: number; bytes: number }>;
 }
 
 // ── Executor ──────────────────────────────────────────────────────────────
@@ -298,6 +314,16 @@ export function escapeForLog(message: string): string {
   });
 }
 
+/** Construction-time settings that are not per run. */
+export interface WorkflowExecutorOptions {
+  /**
+   * 0.10.4 §C: the work folder packed Sicherung archives are built in (see
+   * `BackupOptions.stagingRoot`). The service always passes the effective
+   * folder; unset keeps the legacy build-in-destination path.
+   */
+  stagingRoot?: string;
+}
+
 export class WorkflowExecutor extends EventEmitter {
   /** Internal tracking for step durations (stepId -> { start, end }) */
   private stepTimings: Map<string, { start: number; end: number }> = new Map();
@@ -320,10 +346,12 @@ export class WorkflowExecutor extends EventEmitter {
    * @param backupArtifacts Ledger for Sicherung steps. WITHOUT it the
    *   `retention` step refuses every deletion and warns — deleting without
    *   bookkeeping is the one failure mode a backup tool must not have.
+   * @param executorOptions See {@link WorkflowExecutorOptions}.
    */
   constructor(
     private readonly allowedRoots?: string[],
     private readonly backupArtifacts?: BackupArtifactRepository,
+    private readonly executorOptions: WorkflowExecutorOptions = {},
   ) {
     super();
   }
@@ -367,7 +395,7 @@ export class WorkflowExecutor extends EventEmitter {
     const rootSteps = workflow.steps.filter((s) => (join.remaining.get(s.id) ?? 0) === 0);
     for (const root of rootSteps) join.settled.add(root.id);
 
-    const ctx: RunContext = { scanErrors: new Map(), partial: new Set() };
+    const ctx: RunContext = { scanErrors: new Map(), partial: new Set(), written: new Map() };
 
     // Execute all roots and propagate through the DAG
     await this.executeSteps(
@@ -408,6 +436,7 @@ export class WorkflowExecutor extends EventEmitter {
       // Gather aggregate stats from step outputs
       let filesScanned = 0;
       let filesCopied = 0;
+      let bytesTransferred = 0;
       let skipped = 0;
       const errorCount = results.filter((r) => !r.success).length;
 
@@ -419,6 +448,15 @@ export class WorkflowExecutor extends EventEmitter {
           filesScanned += outputCount;
         } else if (step.type === 'copy' || step.type === 'destination') {
           filesCopied += outputCount;
+        } else if (step.type === 'backup') {
+          // 0.10.4 §A.3: a backup step's single output is the artifact path —
+          // counting outputs would report "1 file". What counts is how many
+          // files went INTO the artifact, and how big it is.
+          const written = ctx.written.get(step.id);
+          if (written) {
+            filesCopied += written.files;
+            bytesTransferred += written.bytes;
+          }
         } else if (step.type === 'filter') {
           // Files removed by filtering are "skipped"
           const inEdges = workflow.edges.filter((e) => e.to === step.id);
@@ -454,7 +492,7 @@ export class WorkflowExecutor extends EventEmitter {
         durationMs: finishedAt - startedAt,
         filesScanned,
         filesCopied,
-        bytesTransferred: 0, // Not tracked at this level
+        bytesTransferred,
         errors: errorCount,
         skipped,
         stepResults: summaryStepResults,
@@ -563,6 +601,7 @@ export class WorkflowExecutor extends EventEmitter {
       // Findings of a failed earlier attempt must not leak into this one.
       ctx.partial.delete(step.id);
       ctx.scanErrors.delete(step.id);
+      ctx.written.delete(step.id);
       this.emitProgress({
         workflowId: workflow.id,
         stepId: step.id,
@@ -1408,14 +1447,57 @@ export class WorkflowExecutor extends EventEmitter {
         const renamedEntries: string[] = [];
         /** Inputs skipped because they are our own output inside the destination. */
         let excludedOwnOutput = 0;
-        /** Coalescing clock for the `step:progress` stream — see `onFile`. */
+        /** Coalescing clock for the `step:progress` stream. */
         let lastProgressAt = 0;
+        /**
+         * B.3: the last progress sample, re-sent whole on every event, so a
+         * percent update never resets the file counters and vice versa.
+         * `percent` exists only where the archiver measures one (7-Zip): a
+         * bar claiming 0 % for a zip nobody can measure would be a lie.
+         */
+        const progressSample: Omit<StepProgressEvent, 'runId' | 'stepId'> = {
+          filesCopied: 0,
+          filesTotal: safeInputs.length,
+          currentFile: '',
+          ...(packed && format === '7z' ? { percent: 0 } : {}),
+        };
+        const emitBackupProgress = (force: boolean): void => {
+          if (!runId) return;
+          const now = Date.now();
+          // Coalesced: a 100 000-file backup must not put 100 000 messages on
+          // the WebSocket. `force` for the last file and for 100 %, so the bar
+          // always reaches its end.
+          if (!force && now - lastProgressAt < BACKUP_PROGRESS_INTERVAL_MS) return;
+          lastProgressAt = now;
+          this.emit('step:progress', {
+            runId,
+            stepId: step.id,
+            ...progressSample,
+          } satisfies StepProgressEvent);
+        };
 
         let result: BackupArtifactResult;
         try {
           result = await createBackup(
             safeInputs,
-            { destDir: safeDest, nameTemplate, packed, format, sourceRoots, now: new Date() },
+            {
+              destDir: safeDest,
+              nameTemplate,
+              packed,
+              format,
+              sourceRoots,
+              now: new Date(),
+              // B.3: 7-Zip's percent, already byte-weighted by createBackup.
+              onPercent: (percent, current) => {
+                progressSample.percent = Math.max(progressSample.percent ?? 0, percent);
+                if (current !== undefined) progressSample.currentFile = current;
+                emitBackupProgress(percent >= 100);
+              },
+              // §C: build packed archives locally, verify the copy by hash.
+              ...(this.executorOptions.stagingRoot === undefined
+                ? {}
+                : { stagingRoot: this.executorOptions.stagingRoot }),
+            },
             {
               onFileError: (file, err) => {
                 // Per-file errors must not abort the whole job.
@@ -1453,23 +1535,56 @@ export class WorkflowExecutor extends EventEmitter {
               // 0/0 for however long the backup took. This is the only step
               // type that can report per-file progress at all.
               onFile: (file, index, total) => {
-                if (!runId) return;
-                const now = Date.now();
-                // Coalesced: a 100 000-file backup must not put 100 000
-                // messages on the WebSocket. The LAST file always reports, so
-                // the bar always reaches its total.
-                if (now - lastProgressAt < BACKUP_PROGRESS_INTERVAL_MS && index + 1 < total) {
-                  return;
-                }
-                lastProgressAt = now;
-                this.emit('step:progress', {
-                  runId,
-                  stepId: step.id,
-                  filesCopied: index + 1,
-                  filesTotal: total,
-                  currentFile: file,
-                } satisfies StepProgressEvent);
+                progressSample.filesCopied = index + 1;
+                progressSample.filesTotal = total;
+                progressSample.currentFile = file;
+                // The LAST file always reports, so the bar reaches its total.
+                emitBackupProgress(index + 1 >= total);
               },
+              // §C: copy + read-back can take minutes over a network share —
+              // said once per phase in the run log, kept alive on the card.
+              onTransfer: (phase, bytesDone, bytesTotal) => {
+                if (bytesDone === 0) {
+                  this.emitStepLog(
+                    runId,
+                    step.id,
+                    phase === 'copy'
+                      ? `Copying the archive to the destination (${bytesTotal} bytes)`
+                      : phase === 'verify'
+                        ? 'Verifying the archive on the destination (reading it back)'
+                        : 'Checking the archive under its final name on the destination',
+                  );
+                }
+                progressSample.currentFile = safeDest;
+                emitBackupProgress(false);
+              },
+              // Final review I-6: a failed copy that is retried is never
+              // swallowed. `warn` — so the service persists it to the run log
+              // and the daily log file, and a recovered mismatch (below) can
+              // be traced to the attempt that came back wrong.
+              onTransferRetry: (attempt, maxAttempts, err) => {
+                const detail = err instanceof Error ? err.message : String(err);
+                const mismatch =
+                  err instanceof SyncVaultError && err.code === 'BACKUP_VERIFY_MISMATCH';
+                this.emitStepLog(
+                  runId,
+                  step.id,
+                  mismatch
+                    ? `The copy on the destination did not match the archive (attempt ${attempt} of ${maxAttempts}) — copying it again from the local archive: ${detail}`
+                    : `Copying the archive to the destination failed (attempt ${attempt} of ${maxAttempts}) — copying it again from the local archive: ${detail}`,
+                  'warn',
+                );
+              },
+              // Nothing is deleted recursively any more (security review
+              // B-2), so a staging folder holding something else stays —
+              // said, not swallowed.
+              onStagingLeftover: (p, err) =>
+                this.emitStepLog(
+                  runId,
+                  step.id,
+                  `Left a staging folder of this run in place: ${p} (${err instanceof Error ? err.message : String(err)})`,
+                  'warn',
+                ),
               // CRITICAL 3: without this every `throwIfAborted` in backup.ts
               // was dead code in production — `BackupAbortedError` could only
               // ever be raised by a unit test, and a cancelled Sicherung ran
@@ -1546,6 +1661,23 @@ export class WorkflowExecutor extends EventEmitter {
           );
         }
 
+        // Final review I-6: the archive is complete and verified, but a copy
+        // came back from the destination with other bytes first. Copy and
+        // mirror jobs to the same destination have no read-back, so this is
+        // the only place the user can learn the path corrupts data. Partial,
+        // so the run ends as Warning — and retention keeps the older backups
+        // instead of pruning in favour of a run on suspect storage.
+        if (result.recoveredMismatches !== undefined && result.recoveredMismatches > 0) {
+          this.emitStepLog(
+            runId,
+            step.id,
+            `The backup is complete and verified, but ${result.recoveredMismatches} copy attempt(s) came back from the destination with different bytes. ` +
+              'The drive, share or network to the destination is corrupting data — check it; copies made without a read-back may be damaged.',
+            'warn',
+          );
+          ctx.partial.add(step.id);
+        }
+
         if (renamedEntries.length > 0) {
           const sample = renamedEntries.slice(0, 3).join('; ');
           const more = renamedEntries.length > 3 ? ` (and ${renamedEntries.length - 3} more)` : '';
@@ -1568,6 +1700,8 @@ export class WorkflowExecutor extends EventEmitter {
               namePrefix: result.namePrefix,
               destDir: safeDest,
               size: result.size,
+              // §C: the hash of the file AS IT IS ON THE DESTINATION.
+              ...(result.sha256 === undefined ? {} : { sha256: result.sha256 }),
               createdAt: Date.now(),
             });
           } catch (err) {
@@ -1602,6 +1736,7 @@ export class WorkflowExecutor extends EventEmitter {
           );
         }
 
+        ctx.written.set(step.id, { files: result.files, bytes: result.size });
         this.emitStepLog(runId, step.id, `Created backup: ${result.path}`);
         return [result.path];
       }
@@ -1641,7 +1776,7 @@ export class WorkflowExecutor extends EventEmitter {
           this.emitStepLog(
             runId,
             step.id,
-            `Retention skipped: this run's backup is partial (${partialUpstream.join(', ')} skipped files), so no older backup is removed in its favour.`,
+            `Retention skipped: this run's backup is partial (${partialUpstream.join(', ')}: skipped files or a copy that had to be repeated after a mismatch), so no older backup is removed in its favour.`,
             'warn',
           );
           return inputPaths;

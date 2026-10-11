@@ -28,6 +28,7 @@ function artifact(
     destDir: DEST_DIR,
     size: 10,
     createdAt,
+    sha256: null,
     ...over,
   };
 }

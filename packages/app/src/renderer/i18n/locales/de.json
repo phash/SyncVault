@@ -110,6 +110,10 @@
       "copyDestInsideSource": "Das Ziel liegt innerhalb des Quellordners — jeder Lauf würde die vorherige Kopie erneut hineinkopieren, bis das Laufwerk voll ist. Es wurde nichts geschrieben. Bitte ein Ziel außerhalb der Quelle wählen.",
       "workflowAborted": "Der Lauf wurde abgebrochen, bevor alle Schritte fertig waren.",
       "workflowCycle": "Dieser Schritt wartet auf sich selbst (die Verbindungen bilden eine Schleife) und wurde nie ausgeführt. Bitte die Schleife im Editor entfernen und erneut speichern.",
+      "verifyMismatch": "Die Sicherung ist am Ziel nicht unverändert angekommen: Die Prüfsumme der Datei auf dem Ziel stimmt nicht mit dem gebauten Archiv überein. Es wurde nichts eingetragen, ältere Sicherungen sind unverändert. Bitte das Ziellaufwerk bzw. die Netzwerkfreigabe prüfen und den Lauf erneut starten.",
+      "transferFailed": "Das Archiv wurde lokal erstellt, ließ sich aber auch nach mehreren Versuchen nicht vollständig zum Ziel übertragen. Es wurde nichts eingetragen, ältere Sicherungen sind unverändert. Bitte die Verbindung zum Ziellaufwerk bzw. zur Netzwerkfreigabe prüfen.",
+      "stagingNoSpace": "Im Arbeitsordner für Archive ist nicht genug Platz frei. Es wurde nichts geschrieben. Bitte Platz schaffen oder unter Einstellungen › Ordner & Zugriff einen anderen Arbeitsordner wählen.",
+      "stagingNotPrivate": "Der Arbeitsordner für dieses Archiv ließ sich nicht so schützen, dass nur Sie und Administratoren darauf zugreifen. Es wurde nichts geschrieben. Bitte unter Einstellungen › Ordner & Zugriff einen anderen Arbeitsordner wählen.",
       "tooManyEntries": "Zu viele Dateien für das ZIP-Format (höchstens 65.535). Bitte 7z als Format wählen oder weniger auf einmal sichern."
     },
     "formatZipLimitHint": "ZIP (klassisches Format) erlaubt höchstens 4 GB pro Datei und Archiv sowie 65.535 Dateien. Für größere Sicherungen 7z wählen — dort gibt es diese Grenzen nicht.",
@@ -145,6 +149,8 @@
     "subtitle": "Übersicht Ihrer Sync-Jobs und Aktivitäten",
     "stats": "Statistiken",
     "activeJobs": "Aktive Jobs",
+    "enabledJobs": "Aktivierte Jobs",
+    "runningNow": "Läuft gerade",
     "lastRun": "Letzter Lauf",
     "errorsToday": "Fehler heute",
     "totalFilesSynced": "Dateien synchronisiert",
@@ -243,6 +249,34 @@
       "keep_other": "die letzten {{count}} behalten",
       "keepAll": "alle behalten",
       "replaced": "wird bei jedem Lauf überschrieben"
+    }
+  },
+  "liveCard": {
+    "elapsed": "Läuft seit {{elapsed}}",
+    "elapsedStep": "Läuft seit {{elapsed}} · Schritt {{index}} von {{total}}: {{step}}",
+    "percent": "{{percent}} %",
+    "files": "{{done}} von {{total}} Dateien",
+    "working": "Arbeitet …",
+    "progressLabel": "Fortschritt von {{name}}",
+    "lastActivity": "Letzte Aktivität vor {{seconds}} s",
+    "quiet": "Seit {{minutes}} min keine Meldung — der Schritt arbeitet vermutlich an einer großen Datei",
+    "quietSevenZip": "Seit {{minutes}} min keine Meldung — 7-Zip arbeitet vermutlich an einer großen Datei",
+    "announce": "Schritt {{index}} von {{total}}: {{step}}",
+    "announcePercent": "Schritt {{index}} von {{total}}: {{step}} — {{percent}} %",
+    "step": {
+      "source": "Quellordner lesen",
+      "copy": "Dateien kopieren",
+      "move": "Dateien verschieben",
+      "delete": "Dateien löschen",
+      "deleteCondition": "Dateien nach Bedingung löschen",
+      "pack": "Archiv packen",
+      "filter": "Dateien filtern",
+      "wait": "Warten",
+      "destination": "Ziel vorbereiten",
+      "backup": "Sicherung schreiben",
+      "backupPacked": "Archiv packen ({{format}})",
+      "backupUnpacked": "Dateien in den Sicherungsordner kopieren",
+      "retention": "Alte Sicherungen aufräumen"
     }
   },
   "jobEditor": {
@@ -390,6 +424,18 @@
       "errorDenied": "„{{path}}“ ist ein Systemordner und kann nicht freigegeben werden.",
       "errorSave": "Der Ordner konnte nicht freigegeben werden. Es hat sich nichts geändert.",
       "errorLoad": "Die freigegebenen Ordner konnten nicht geladen werden."
+    },
+    "staging": {
+      "title": "Arbeitsordner für Archive",
+      "intro": "Gepackte Sicherungen (7z, ZIP, tar.gz) entstehen zuerst hier und gehen dann am Stück zum Ziel. Dort wird die Datei zurückgelesen und per Prüfsumme mit dem Original verglichen. Der Ordner braucht so viel freien Platz, wie die gesicherten Dateien groß sind.",
+      "defaultBadge": "Standard",
+      "pick": "Ordner wählen …",
+      "reset": "Standard verwenden",
+      "errorLoad": "Der Arbeitsordner konnte nicht geladen werden.",
+      "errorSave": "Der Arbeitsordner konnte nicht gespeichert werden. Es hat sich nichts geändert.",
+      "errorNotUsable": "„{{path}}“ kann nicht als Arbeitsordner dienen (Netzwerkpfad, Gerätepfad oder geschützter Systemordner).",
+      "errorInsideJob": "„{{path}}“ liegt in einem Ordner, den diese Jobs lesen oder beschreiben: {{jobs}}. Bitte einen Ordner außerhalb wählen.",
+      "errorNoAccess": "In „{{path}}“ kann SyncVault keine Dateien anlegen. Bitte einen Ordner wählen, in den der Dienst schreiben darf."
     },
     "loadError": "Die Einstellungen konnten nicht geladen werden. Speichern ist gesperrt, damit nichts überschrieben wird.",
     "emailLoadError": "Die E-Mail-Einstellungen konnten nicht geladen werden.",
@@ -1113,7 +1159,6 @@
     "unknownHint": "Der Speicherort hat nicht rechtzeitig geantwortet. Die Sicherung ist wahrscheinlich vorhanden — geprüft wurde sie nicht.",
     "willPruneEntry": "Eintrag wird beim nächsten Lauf entfernt",
     "willPruneFile": "Datei wird beim nächsten Lauf gelöscht",
-    "limitationNote": "Diese Liste zeigt nur erfolgreich erstellte Sicherungen. Ein fehlgeschlagener Lauf legt keinen Eintrag an und erscheint hier nicht.",
     "loadFailed": "Die Liste der Sicherungen konnte nicht geladen werden. Das heißt NICHT, dass keine Sicherungen vorhanden sind — bitte prüfen, ob der SyncVault-Dienst läuft, und es erneut versuchen."
   },
   "servicePairing": {
