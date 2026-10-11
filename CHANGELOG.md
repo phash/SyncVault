@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.4] — 2026-10-11
+
+A failed Sicherung can no longer go unnoticed, a running job shows what it is
+doing, and packed backups are built locally and only count once the copy on
+the destination matches by SHA-256.
+
+### Fixed
+
+- **Runs of a Sicherung did not appear anywhere** — not in the history
+  (Verlauf), not on the Dashboard, not in the tray. A Sicherung that failed
+  every night was invisible in the app; that is how the network-drive failure
+  fixed in 0.10.2 went unnoticed for weeks. Every Sicherung run now has its
+  own entry with status (success, warning, error, cancelled, skipped),
+  duration, files, archive size, the cause of an error and the full run log.
+  The job card and the Dashboard show the latest run of every job and
+  Sicherung, however old it is, and a run that was merely skipped never hides
+  a failed one. Deleting a Sicherung removes its runs; the list of archives on
+  the destination stays.
+- **The live log of a running job was nearly unreadable in the light theme**
+  (contrast 1.07:1). The log and the run summary are now a dark console with
+  readable colours in both themes; every text colour is checked against
+  4.5:1 by a test.
+- **The status dot of a running Sicherung flickered.** With "reduce motion"
+  (common in remote-desktop sessions) every animation was shortened to almost
+  nothing but kept repeating, which turned it into a strobe. Under reduced
+  motion animations now stop; otherwise the dot pulses calmly.
+- **"Aktive Jobs" on the Dashboard counted enabled jobs and led nowhere.** It
+  is now "Aktivierte Jobs" and opens the job list filtered to them.
+
+### Added
+
+- **A running Sicherung shows what it is doing:** "Läuft seit 02:14 · Schritt
+  2 von 3: Archiv packen (7z)", a progress bar with real percent and the file
+  being packed (from 7-Zip), and "Letzte Aktivität vor n s" so it is clear it
+  is alive. The Dashboard has a "Läuft gerade" card and lists running
+  Sicherungen with the same live view.
+- **Work folder for archives** (Einstellungen › Ordner & Zugriff). A packed
+  Sicherung (7z, zip, tar.gz) is built locally — by default in `C:\temp`
+  (Windows) or `/tmp`, in service mode in `%ProgramData%\SyncVault\staging` —
+  then copied to the destination in one piece, read back there and compared by
+  SHA-256 before it counts. The hash is stored with the backup. A copy that
+  fails or does not match is retried from the local archive (never packed
+  again); if it still fails, the run ends as an error and older backups stay
+  untouched. Free space is reserved before anything is written. SyncVault
+  works in its own locked subfolder (only the account, SYSTEM and
+  Administrators; `0700` on Linux) and never deletes anything it did not
+  create.
+
 ## [0.10.3] — 2026-10-11
 
 Updates that stopped with "SyncVault kann nicht geschlossen werden" now say
