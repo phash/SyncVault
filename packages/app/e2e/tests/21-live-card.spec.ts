@@ -117,4 +117,28 @@ test.describe('live job card — running 7z Sicherung', () => {
 
     await expectArchiveOnDisk(id);
   });
+
+  test('the running dot breathes calmly, and stands still under reduced motion', async () => {
+    const id = await startSevenZipBackup();
+    const dot = runningCard(id).locator('.sv-job-card__status--running');
+    await expect(dot).toBeVisible({ timeout: 30_000 });
+
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const calm = await dot.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return {
+        name: style.animationName,
+        duration: style.animationDuration,
+        iterations: style.animationIterationCount,
+      };
+    });
+    // ONE animation: a second one stacked on top would read "a, b".
+    expect(calm).toEqual({ name: 'sv-status-breathe', duration: '2s', iterations: 'infinite' });
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect.poll(() => dot.evaluate((el) => getComputedStyle(el).animationName)).toBe('none');
+
+    await page.emulateMedia({ reducedMotion: null });
+    await expectArchiveOnDisk(id);
+  });
 });

@@ -4393,7 +4393,20 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 .sv-job-card__status--running {
   color: var(--sv-color-accent, #7c3aed);
-  animation: sv-pulse 1.5s ease-in-out infinite;
+  animation: sv-status-breathe 2s ease-in-out infinite;
+}
+
+/* 0.10.4 §B.4: the ONE animation of the running dot — opacity only, 2 s.
+   `sv-pulse` also animated a box-shadow ring, which on this 1em-wide glyph
+   box drew a SQUARE ring around the round dot. */
+@keyframes sv-status-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
 }
 .sv-job-card__status--success {
   color: var(--sv-color-success, #22c55e);
@@ -4493,13 +4506,6 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   font-size: var(--sv-font-size-xs);
   color: var(--sv-text-muted);
   flex-wrap: wrap;
-}
-
-/* The live-card's status dot also pulses (stronger than the static
-   running state color) so you can tell at a glance which card is the
-   active one even on a busy grid. */
-.sv-job-card--live .sv-job-card__status--running {
-  animation: sv-pulse-bar 1.6s ease-in-out infinite;
 }
 
 /* 0.10.4 §B.2: live status of a running Sicherung (WorkflowLiveStatus).

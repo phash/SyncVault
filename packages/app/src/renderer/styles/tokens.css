@@ -405,11 +405,18 @@
   }
 }
 
+/* 0.10.4 §B.4: under "reduce motion" nothing loops. This used to shorten
+   every animation to 0.01ms and leave `animation-iteration-count: infinite`
+   in place — an endless animation then restarts every frame and each frame
+   shows a random phase: the running status dot became a strobe (reported as
+   "sehr nervös"; RDP sessions often report reduced motion). `animation: none`
+   stops them outright; one-shot entry animations simply do not run, which is
+   what the setting asks for. styles/motion.spec.ts pins it. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
-    animation-duration: 0.01ms !important;
+    animation: none !important;
     transition-duration: 0.01ms !important;
   }
 }

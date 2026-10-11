@@ -461,6 +461,13 @@ the user first. The re-enable commands are documented in
   deletion would report a _successful backup_ as a failed run. Guard
   violations and delete errors go out as `step:log` warnings/errors and
   the step still returns success.
+- **Reduced motion stops animations; it never shortens endless loops.**
+  Under `prefers-reduced-motion: reduce`, `tokens.css` sets
+  `animation: none !important`. Shortening to `animation-duration: 0.01ms`
+  while `iteration-count` stays `infinite` restarts the loop every frame — a
+  strobe (the "nervous" purple running dot, RDP reports reduced motion). The
+  running dot has exactly one animation (`sv-status-breathe`, opacity only).
+  Regression guards: `styles/motion.spec.ts`, `21-live-card.spec.ts`.
 - **No silent archive-format fallback.** `packFiles` rejects `'7z'`
   outright (`PACK_FORMAT_UNSUPPORTED`) and `createBackup` throws
   `SevenZipNotFoundError` when no binary is found. Before v0.9 a `.7z`
