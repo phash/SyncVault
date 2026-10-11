@@ -59,7 +59,7 @@ packages/
 npm install --legacy-peer-deps   # Install all deps (flag required — see below)
 npm run dev              # Start dev mode for all packages
 npm run build            # Build all packages
-npm test                 # Run all tests (vitest) — 3680 tests
+npm test                 # Run all tests (vitest) — 3686 tests
 npm run test:core        # Run core package tests only
 npm run test:service     # Run service package tests only
 npm run test:app         # Run app package tests only
@@ -499,7 +499,13 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   `(…).Count -gt 0`, and in Windows PowerShell 5.1 a SINGLE CimInstance has no
   Count, so one leftover process read as "not running". The same query writes
   the list the "cannot be closed" dialog shows, and the dialog follows a check,
-  never a kill (0.10.2 in the field: the dialog with an empty list).
+  never a kill. Before the old uninstaller runs, `svFindLockedFiles` names files
+  in `$INSTDIR` that a program OUTSIDE it holds open without delete sharing:
+  electron-builder's own uninstall loop otherwise shows the SAME "cannot be
+  closed" text with no list and then fails with "Failed to uninstall old
+  application files: 2" (0.10.2 in the field, probe run C). No `Add-Type` /
+  Restart Manager in the installer: it would compile and load code in the
+  elevating user's `%TEMP%` (SEC-9).
 - **Service account: `NT SERVICE\syncvault.exe` for new installs, opt-in for
   existing ones.** `service install` switches a fresh service; an update
   leaves an existing one on LocalSystem (owner decision 2026-10-03), and the
@@ -752,7 +758,7 @@ ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 
 ## Current state & backlog
 
-Current release: **v0.10.3** on `master`. **3680 vitest tests** +
+Current release: **v0.10.3** on `master`. **3686 vitest tests** +
 **74 Playwright e2e tests**, all green locally. Path-policy tests
 platform-aware (`itWin` + `ABS()`).
 

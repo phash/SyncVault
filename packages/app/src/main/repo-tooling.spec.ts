@@ -1064,6 +1064,119 @@ describe('build/installer.nsh service-mode update', () => {
     });
   });
 
+  // 0.10.2 in the field, reproduced in the VM (probe run C): a program
+  // OUTSIDE $INSTDIR held a file in it open without delete sharing. The old
+  // uninstaller could not move it, electron-builder retried five times, showed
+  // its own "cannot be closed" (no list, no hint) and then "Failed to
+  // uninstall old application files: 2". The installer now checks for such
+  // files BEFORE the old uninstaller runs and names them.
+  describe('files held open from outside (svFindLockedFiles)', () => {
+    const locked = (): string => macroBody('svFindLockedFiles');
+    const script = (): string => {
+      const m = /!define SV_LOCKED_PS "([A-Za-z0-9+/=]+)"/.exec(code);
+      expect(m, 'no SV_LOCKED_PS define').not.toBeNull();
+      return Buffer.from(m?.[1] ?? '', 'base64').toString('utf16le');
+    };
+
+    it('documents the encoded script verbatim next to it', () => {
+      const doc = /; SV_LOCKED_PS source:\n((?:; {2}.*\n)+)/.exec(nsh);
+      expect(doc, 'no "; SV_LOCKED_PS source:" comment block').not.toBeNull();
+      const source = (doc?.[1] ?? '')
+        .split('\n')
+        .filter((l) => l !== '')
+        .map((l) => l.slice(3))
+        .join('\n');
+      expect(script()).toBe(source);
+    });
+
+    it('asks exactly what the uninstaller needs: can each file be opened for DELETE', () => {
+      const ps = script();
+      expect(ps).toContain(
+        'Get-ChildItem -LiteralPath $dir -Recurse -File -Force -ErrorAction SilentlyContinue',
+      );
+      // A rename needs DELETE access, granted only when every open handle
+      // shares delete. Opening for DELETE with full sharing fails exactly then
+      // (a sharing violation), and changes nothing in the folder.
+      expect(ps).toContain(
+        "New-Object System.IO.FileStream($f.FullName, [System.IO.FileMode]::Open, [System.Security.AccessControl.FileSystemRights]::Delete, [System.IO.FileShare]'ReadWrite, Delete', 4096, [System.IO.FileOptions]::None)",
+      );
+      expect(ps).toMatch(/\} catch \[System\.IO\.IOException\] \{ \$busy \+= /);
+      expect(ps).not.toMatch(/Move-Item|Rename-Item|Remove-Item|\]::Move\(|\]::Delete\(/);
+      // No compiled helper (Add-Type would build and load code in the
+      // elevating user's %TEMP% - SEC-9).
+      expect(ps).not.toMatch(/Add-Type/);
+    });
+
+    it('names at most five files, relative to the install folder, written like the process list', () => {
+      const ps = script();
+      expect(ps).toContain('if ($busy.Count -ge 5) { break }');
+      expect(ps).toContain('$f.FullName.Substring($prefix.Length)');
+      expect(ps).toContain('[System.IO.FileMode]::CreateNew');
+      expect(ps).toContain('New-Object System.Text.UnicodeEncoding($false, $false)');
+      expect(ps).toContain('if ($busy.Count -eq 0) { exit 1 }');
+      expect(ps).toMatch(/\} catch \{ exit 2 \}\s*\nexit 0\s*$/);
+      expect(ps).toContain(
+        'if ([string]::IsNullOrEmpty($dir) -or [string]::IsNullOrEmpty($out)) { exit 3 }',
+      );
+    });
+
+    it('runs the script with its inputs as environment variables, judged by exit code', () => {
+      const body = locked();
+      const exec = body.indexOf('nsExec::Exec');
+      expect(body).toContain(
+        'nsExec::Exec `"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -EncodedCommand ${SV_LOCKED_PS}`',
+      );
+      for (const name of ['SV_INSTDIR', 'SV_BLOCKERS_OUT']) {
+        const set = body.search(new RegExp(`SetEnvironmentVariable\\(t "${name}", t r\\d\\)`));
+        expect(set, `${name} is never set`).toBeGreaterThan(-1);
+        expect(set).toBeLessThan(exec);
+        expect(body.indexOf(`SetEnvironmentVariable(t "${name}", p 0)`)).toBeGreaterThan(exec);
+      }
+      expect(body).toMatch(/nsExec::Exec[^\n]*\n\s*Pop \$SvFindExit/);
+      // Unknown result (no PowerShell, blocked): no dialog - the stock
+      // uninstall loop still guards the update.
+      expect(body).toMatch(
+        /\$\{If\} \$SvFindExit == 0\s*\n\s*\$\{OrIf\} \$SvFindExit == 2\s*\n\s*StrCpy \$\{_RETURN\} 0\s*\n\s*\$\{Else\}\s*\n\s*StrCpy \$\{_RETURN\} 1/,
+      );
+      expect(body.indexOf('InitPluginsDir')).toBeLessThan(body.indexOf('$PLUGINSDIR'));
+      expect(body.indexOf('Delete $1')).toBeLessThan(exec);
+      expect(body).not.toMatch(/\$R\d/);
+    });
+
+    it('runs after every process is gone and before the stash, in the installer only', () => {
+      const body = macroBody('customCheckAppRunning');
+      const guard = body.indexOf('!ifndef BUILD_UNINSTALLER');
+      const check = body.indexOf('!insertmacro svFindLockedFiles $R0');
+      const stash = body.indexOf('CopyFiles /SILENT "$INSTDIR\\resources\\daemon');
+      expect(check).toBeGreaterThan(body.lastIndexOf('svWaitApp'));
+      expect(check).toBeGreaterThan(guard);
+      expect(stash).toBeGreaterThan(check);
+    });
+
+    it('retries quietly first, then names the files and how to find who holds them', () => {
+      const body = macroBody('customCheckAppRunning');
+      const loop = body.slice(body.indexOf('svLockedWait:'));
+      expect(loop).toMatch(/\$\{If\} \$R1 > 3/);
+      expect(loop.indexOf('!insertmacro svListBlockers $SvBlockers')).toBeGreaterThan(
+        loop.indexOf('!insertmacro svFindLockedFiles $R0'),
+      );
+      const box =
+        /MessageBox MB_RETRYCANCEL\|MB_ICONEXCLAMATION "([^"]*)" \/SD IDCANCEL IDRETRY svLockedRetry/.exec(
+          loop,
+        );
+      expect(box, 'no Retry/Cancel box for locked files').not.toBeNull();
+      const text = box?.[1] ?? '';
+      expect(text).toContain('$SvBlockers');
+      expect(text).toContain('resmon');
+      expect(text).toMatch(/anderen Programm/);
+      expect(text).toMatch(/another program/);
+      expect(loop.indexOf('!insertmacro svRestoreAndQuit')).toBeGreaterThan(
+        loop.indexOf(box?.[0] ?? '#'),
+      );
+      expect(loop).toMatch(/svLockedRetry:\s*\n\s*Sleep 2000\s*\n\s*Goto svLockedWait/);
+    });
+  });
+
   it('declares what the stock check needs once customCheckAppRunning exists', () => {
     // allowOnlyOneInstallerInstance.nsh wraps `!include "getProcessInfo.nsh"`
     // and `Var pid` in `!ifmacrondef customCheckAppRunning`. We still insert
@@ -1097,11 +1210,13 @@ describe('build/installer.nsh service-mode update', () => {
     // $PLUGINSDIR is in the elevating user's own %TEMP%: any unelevated
     // process of that user could swap the wrapper before `net start` runs it
     // as the service account. The one use allowed is the display-only list of
-    // blocking processes (written by svFindProcess, read by svListBlockers):
-    // text for a dialog, never executed and never used as a path.
+    // blocking processes or held files (written by svFindProcess /
+    // svFindLockedFiles, read by svListBlockers): text for a dialog, never
+    // executed and never used as a path.
     const outsideBlockerList = code
       .replace(/!macro svListBlockers\b[\s\S]*?!macroend/, '')
-      .replace(/!macro svFindProcess\b[\s\S]*?!macroend/, '');
+      .replace(/!macro svFindProcess\b[\s\S]*?!macroend/, '')
+      .replace(/!macro svFindLockedFiles\b[\s\S]*?!macroend/, '');
     expect(outsideBlockerList).not.toMatch(/\$PLUGINSDIR/);
     expect(code).toMatch(/!define SYNCVAULT_DAEMON_STASH "\$INSTDIR\.daemon-update"/);
     // Same location on both sides, or the restore silently finds nothing.

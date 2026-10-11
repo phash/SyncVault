@@ -195,6 +195,38 @@ Var pid
 ;  exit 0
 !define SV_KILL_PS "JABFAHIAcgBvAHIAQQBjAHQAaQBvAG4AUAByAGUAZgBlAHIAZQBuAGMAZQAgAD0AIAAnAFMAdABvAHAAJwAKACQAUAByAG8AZwByAGUAcwBzAFAAcgBlAGYAZQByAGUAbgBjAGUAIAA9ACAAJwBTAGkAbABlAG4AdABsAHkAQwBvAG4AdABpAG4AdQBlACcACgAkAGQAaQByACAAPQAgACQAZQBuAHYAOgBTAFYAXwBJAE4AUwBUAEQASQBSAAoAaQBmACAAKABbAHMAdAByAGkAbgBnAF0AOgA6AEkAcwBOAHUAbABsAE8AcgBFAG0AcAB0AHkAKAAkAGQAaQByACkAKQAgAHsAIABlAHgAaQB0ACAAMwAgAH0ACgAkAHAAcgBlAGYAaQB4ACAAPQAgACQAZABpAHIALgBUAHIAaQBtAEUAbgBkACgAJwBcACcAKQAgACsAIAAnAFwAJwAKACQAcwBlAGwAZgAgAD0AIAAwAAoAWwB2AG8AaQBkAF0AWwBpAG4AdABdADoAOgBUAHIAeQBQAGEAcgBzAGUAKAAkAGUAbgB2ADoAUwBWAF8AUwBFAEwARgBfAFAASQBEACwAIABbAHIAZQBmAF0AJABzAGUAbABmACkACgBmAG8AcgBlAGEAYwBoACAAKAAkAHAAIABpAG4AIABAACgARwBlAHQALQBDAGkAbQBJAG4AcwB0AGEAbgBjAGUAIAAtAEMAbABhAHMAcwBOAGEAbQBlACAAVwBpAG4AMwAyAF8AUAByAG8AYwBlAHMAcwAgAC0ARQByAHIAbwByAEEAYwB0AGkAbwBuACAAUwBpAGwAZQBuAHQAbAB5AEMAbwBuAHQAaQBuAHUAZQAgAHwAIABXAGgAZQByAGUALQBPAGIAagBlAGMAdAAgAHsAIAAkAF8ALgBQAGEAdABoACAALQBhAG4AZAAgACQAXwAuAFAAYQB0AGgALgBTAHQAYQByAHQAcwBXAGkAdABoACgAJABwAHIAZQBmAGkAeAAsACAAJwBPAHIAZABpAG4AYQBsAEkAZwBuAG8AcgBlAEMAYQBzAGUAJwApACAALQBhAG4AZAAgACQAXwAuAFAAcgBvAGMAZQBzAHMASQBkACAALQBuAGUAIAAkAHMAZQBsAGYAIAB9ACkAKQAgAHsACgAgACAAUwB0AG8AcAAtAFAAcgBvAGMAZQBzAHMAIAAtAEkAZAAgACQAcAAuAFAAcgBvAGMAZQBzAHMASQBkACAALQBGAG8AcgBjAGUAIAAtAEUAcgByAG8AcgBBAGMAdABpAG8AbgAgAFMAaQBsAGUAbgB0AGwAeQBDAG8AbgB0AGkAbgB1AGUACgB9AAoAZQB4AGkAdAAgADAA"
 
+; SV_LOCKED_PS names files in $INSTDIR that a program OUTSIDE it holds open
+; without delete sharing - the old uninstaller cannot move those, and
+; electron-builder then shows its own "cannot be closed" box with no list
+; (0.10.2 in the field; probe run C). Opening a file for DELETE with full
+; sharing fails with a sharing violation exactly then, and changes nothing.
+; No Add-Type / Restart Manager: that would compile and load code in the
+; elevating user's %TEMP% (SEC-9) - the dialog points to resmon instead.
+; Exit: 0 found + list written, 2 found but no list, 1 none, 3 no input.
+; SV_LOCKED_PS source:
+;  $ErrorActionPreference = 'Stop'
+;  $ProgressPreference = 'SilentlyContinue'
+;  $dir = $env:SV_INSTDIR
+;  $out = $env:SV_BLOCKERS_OUT
+;  if ([string]::IsNullOrEmpty($dir) -or [string]::IsNullOrEmpty($out)) { exit 3 }
+;  $prefix = $dir.TrimEnd('\') + '\'
+;  $busy = @()
+;  foreach ($f in @(Get-ChildItem -LiteralPath $dir -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+;    try {
+;      $s = New-Object System.IO.FileStream($f.FullName, [System.IO.FileMode]::Open, [System.Security.AccessControl.FileSystemRights]::Delete, [System.IO.FileShare]'ReadWrite, Delete', 4096, [System.IO.FileOptions]::None)
+;      $s.Dispose()
+;    } catch [System.IO.IOException] { $busy += $f.FullName.Substring($prefix.Length) } catch { }
+;    if ($busy.Count -ge 5) { break }
+;  }
+;  if ($busy.Count -eq 0) { exit 1 }
+;  try {
+;    $fs = [System.IO.File]::Open($out, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+;    $w = New-Object System.IO.StreamWriter($fs, (New-Object System.Text.UnicodeEncoding($false, $false)))
+;    try { $w.Write($busy -join "`r`n") } finally { $w.Dispose() }
+;  } catch { exit 2 }
+;  exit 0
+!define SV_LOCKED_PS "JABFAHIAcgBvAHIAQQBjAHQAaQBvAG4AUAByAGUAZgBlAHIAZQBuAGMAZQAgAD0AIAAnAFMAdABvAHAAJwAKACQAUAByAG8AZwByAGUAcwBzAFAAcgBlAGYAZQByAGUAbgBjAGUAIAA9ACAAJwBTAGkAbABlAG4AdABsAHkAQwBvAG4AdABpAG4AdQBlACcACgAkAGQAaQByACAAPQAgACQAZQBuAHYAOgBTAFYAXwBJAE4AUwBUAEQASQBSAAoAJABvAHUAdAAgAD0AIAAkAGUAbgB2ADoAUwBWAF8AQgBMAE8AQwBLAEUAUgBTAF8ATwBVAFQACgBpAGYAIAAoAFsAcwB0AHIAaQBuAGcAXQA6ADoASQBzAE4AdQBsAGwATwByAEUAbQBwAHQAeQAoACQAZABpAHIAKQAgAC0AbwByACAAWwBzAHQAcgBpAG4AZwBdADoAOgBJAHMATgB1AGwAbABPAHIARQBtAHAAdAB5ACgAJABvAHUAdAApACkAIAB7ACAAZQB4AGkAdAAgADMAIAB9AAoAJABwAHIAZQBmAGkAeAAgAD0AIAAkAGQAaQByAC4AVAByAGkAbQBFAG4AZAAoACcAXAAnACkAIAArACAAJwBcACcACgAkAGIAdQBzAHkAIAA9ACAAQAAoACkACgBmAG8AcgBlAGEAYwBoACAAKAAkAGYAIABpAG4AIABAACgARwBlAHQALQBDAGgAaQBsAGQASQB0AGUAbQAgAC0ATABpAHQAZQByAGEAbABQAGEAdABoACAAJABkAGkAcgAgAC0AUgBlAGMAdQByAHMAZQAgAC0ARgBpAGwAZQAgAC0ARgBvAHIAYwBlACAALQBFAHIAcgBvAHIAQQBjAHQAaQBvAG4AIABTAGkAbABlAG4AdABsAHkAQwBvAG4AdABpAG4AdQBlACkAKQAgAHsACgAgACAAdAByAHkAIAB7AAoAIAAgACAAIAAkAHMAIAA9ACAATgBlAHcALQBPAGIAagBlAGMAdAAgAFMAeQBzAHQAZQBtAC4ASQBPAC4ARgBpAGwAZQBTAHQAcgBlAGEAbQAoACQAZgAuAEYAdQBsAGwATgBhAG0AZQAsACAAWwBTAHkAcwB0AGUAbQAuAEkATwAuAEYAaQBsAGUATQBvAGQAZQBdADoAOgBPAHAAZQBuACwAIABbAFMAeQBzAHQAZQBtAC4AUwBlAGMAdQByAGkAdAB5AC4AQQBjAGMAZQBzAHMAQwBvAG4AdAByAG8AbAAuAEYAaQBsAGUAUwB5AHMAdABlAG0AUgBpAGcAaAB0AHMAXQA6ADoARABlAGwAZQB0AGUALAAgAFsAUwB5AHMAdABlAG0ALgBJAE8ALgBGAGkAbABlAFMAaABhAHIAZQBdACcAUgBlAGEAZABXAHIAaQB0AGUALAAgAEQAZQBsAGUAdABlACcALAAgADQAMAA5ADYALAAgAFsAUwB5AHMAdABlAG0ALgBJAE8ALgBGAGkAbABlAE8AcAB0AGkAbwBuAHMAXQA6ADoATgBvAG4AZQApAAoAIAAgACAAIAAkAHMALgBEAGkAcwBwAG8AcwBlACgAKQAKACAAIAB9ACAAYwBhAHQAYwBoACAAWwBTAHkAcwB0AGUAbQAuAEkATwAuAEkATwBFAHgAYwBlAHAAdABpAG8AbgBdACAAewAgACQAYgB1AHMAeQAgACsAPQAgACQAZgAuAEYAdQBsAGwATgBhAG0AZQAuAFMAdQBiAHMAdAByAGkAbgBnACgAJABwAHIAZQBmAGkAeAAuAEwAZQBuAGcAdABoACkAIAB9ACAAYwBhAHQAYwBoACAAewAgAH0ACgAgACAAaQBmACAAKAAkAGIAdQBzAHkALgBDAG8AdQBuAHQAIAAtAGcAZQAgADUAKQAgAHsAIABiAHIAZQBhAGsAIAB9AAoAfQAKAGkAZgAgACgAJABiAHUAcwB5AC4AQwBvAHUAbgB0ACAALQBlAHEAIAAwACkAIAB7ACAAZQB4AGkAdAAgADEAIAB9AAoAdAByAHkAIAB7AAoAIAAgACQAZgBzACAAPQAgAFsAUwB5AHMAdABlAG0ALgBJAE8ALgBGAGkAbABlAF0AOgA6AE8AcABlAG4AKAAkAG8AdQB0ACwAIABbAFMAeQBzAHQAZQBtAC4ASQBPAC4ARgBpAGwAZQBNAG8AZABlAF0AOgA6AEMAcgBlAGEAdABlAE4AZQB3ACwAIABbAFMAeQBzAHQAZQBtAC4ASQBPAC4ARgBpAGwAZQBBAGMAYwBlAHMAcwBdADoAOgBXAHIAaQB0AGUALAAgAFsAUwB5AHMAdABlAG0ALgBJAE8ALgBGAGkAbABlAFMAaABhAHIAZQBdADoAOgBOAG8AbgBlACkACgAgACAAJAB3ACAAPQAgAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABTAHkAcwB0AGUAbQAuAEkATwAuAFMAdAByAGUAYQBtAFcAcgBpAHQAZQByACgAJABmAHMALAAgACgATgBlAHcALQBPAGIAagBlAGMAdAAgAFMAeQBzAHQAZQBtAC4AVABlAHgAdAAuAFUAbgBpAGMAbwBkAGUARQBuAGMAbwBkAGkAbgBnACgAJABmAGEAbABzAGUALAAgACQAZgBhAGwAcwBlACkAKQApAAoAIAAgAHQAcgB5ACAAewAgACQAdwAuAFcAcgBpAHQAZQAoACQAYgB1AHMAeQAgAC0AagBvAGkAbgAgACIAYAByAGAAbgAiACkAIAB9ACAAZgBpAG4AYQBsAGwAeQAgAHsAIAAkAHcALgBEAGkAcwBwAG8AcwBlACgAKQAgAH0ACgB9ACAAYwBhAHQAYwBoACAAewAgAGUAeABpAHQAIAAyACAAfQAKAGUAeABpAHQAIAAwAA=="
+
 !macro svListBlockers OUT
   StrCpy ${OUT} ""
   ; Only the list the last svFindProcess wrote (exit 0) - never a file it
@@ -326,6 +358,32 @@ Var pid
   Pop $0
 !macroend
 
+; Sets ${_RETURN} to 0 when SV_LOCKED_PS found held files (list written for
+; svListBlockers), 1 otherwise - also when the script could not run: then the
+; stock uninstall loop still guards the update. Borrows and restores $0/$1.
+!macro svFindLockedFiles _RETURN
+  Push $0
+  Push $1
+  InitPluginsDir
+  StrCpy $0 "$INSTDIR"
+  StrCpy $1 "$PLUGINSDIR\sv-blockers.txt"
+  Delete $1
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_INSTDIR", t r0)i'
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_BLOCKERS_OUT", t r1)i'
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -EncodedCommand ${SV_LOCKED_PS}`
+  Pop $SvFindExit
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_INSTDIR", p 0)i'
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_BLOCKERS_OUT", p 0)i'
+  Pop $1
+  Pop $0
+  ${If} $SvFindExit == 0
+  ${OrIf} $SvFindExit == 2
+    StrCpy ${_RETURN} 0
+  ${Else}
+    StrCpy ${_RETURN} 1
+  ${EndIf}
+!macroend
+
 !macro customCheckAppRunning
   StrCpy $SvServiceWasRunning "0"
   ; Exit code 0 = registered (any state), 1060 = no such service.
@@ -397,6 +455,26 @@ Var pid
   ${EndIf}
 
   !ifndef BUILD_UNINSTALLER
+    ; Every process from $INSTDIR is gone; a program OUTSIDE it may still
+    ; hold a file in it open (virus scanner, backup tool, Explorer). The old
+    ; uninstaller cannot move such a file and electron-builder's own loop then
+    ; shows "cannot be closed" with no hint (0.10.2 in the field). Quiet
+    ; retries first - a scanner lets go within seconds - then name the files.
+    StrCpy $R1 0
+    svLockedWait:
+      IntOp $R1 $R1 + 1
+      !insertmacro svFindLockedFiles $R0
+      ${If} $R0 == 0
+        ${If} $R1 > 3
+          !insertmacro svListBlockers $SvBlockers
+          MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Einige Dateien von SyncVault sind noch in einem anderen Programm geöffnet, zum Beispiel einem Virenscanner oder Sicherungsprogramm:$SvBlockers$\r$\n$\r$\nDas Programm schließen und auf »Wiederholen« klicken. Welches Programm es ist, zeigt der Ressourcenmonitor (resmon): CPU › Zugeordnete Handles › nach SyncVault suchen.$\r$\n$\r$\nSome SyncVault files are still open in another program, for example a virus scanner or backup tool. Close it and click Retry; resmon (CPU › Associated Handles) shows which program it is." /SD IDCANCEL IDRETRY svLockedRetry
+          !insertmacro svRestoreAndQuit
+        ${EndIf}
+        svLockedRetry:
+        Sleep 2000
+        Goto svLockedWait
+      ${EndIf}
+
     ; Only now, with every process gone: keep the winsw wrapper + its XML
     ; alive across the old uninstaller.
     ; F4: a stash that could not be written completely would be all that is

@@ -8,11 +8,11 @@
 #             missed a single process (PS 5.1: one CimInstance has no Count).
 #             The dialog must name it; blocker stopped; Retry -> installs.
 #      run B: TWO blockers; dialog; Cancel -> installer quits, install intact
-#      run C (observed, not judged): a process OUTSIDE $INSTDIR holds
-#             resources\app.asar open without delete sharing. The old
-#             uninstaller cannot move it; electron-builder retries five times
-#             and shows its own "cannot be closed" box - without our
-#             "Keine Prozessliste / no process list" marker.
+#      run C: a process OUTSIDE $INSTDIR holds resources\app.asar open
+#             without delete sharing (0.10.2 in the field: electron-builder's
+#             own "cannot be closed", no list, then "Failed to uninstall old
+#             application files: 2"). Our dialog must name the file and point
+#             to resmon; holder stopped; Retry -> installs.
 # Run: copy the setup into .win-test/share/, copy this file there, and use
 #   @echo off
 #   powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "\\host.lan\Data\probe-blockers.ps1" <nul
@@ -271,7 +271,8 @@ Check (-not $b.finished) 'B-CancelQuits' "setup quit without finishing (exit $($
 Check ((Test-Path -LiteralPath $app) -and (Test-Path -LiteralPath $markB)) 'B-InstallIntact' 'SyncVault.exe and the marker still there after Cancel'
 Remove-Item -LiteralPath $markB -Force -ErrorAction SilentlyContinue
 
-Log '[C] observed: a process outside the install folder holds resources\app.asar'
+Log '[C] a process outside the install folder holds resources\app.asar; Retry after releasing it'
+$markC = Set-Marker 'sv-probe-marker-C.txt'
 $asar = Join-Path $appDir 'resources\app.asar'
 $holdPs = Join-Path $env:TEMP 'sv-probe-hold.ps1'
 @"
@@ -280,9 +281,15 @@ Start-Sleep -Seconds 900
 "@ | Set-Content -LiteralPath $holdPs -Encoding ASCII
 $hold = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $holdPs -PassThru
 Start-Sleep 5
-$c = Invoke-Setup 'C' 'cancel' $null
+$c = Invoke-Setup 'C' 'retry' $hold
 Stop-Process -Id $hold.Id -Force -ErrorAction SilentlyContinue
-Log "  C-INFO: dialog with Retry=$($c.blocker) finished=$($c.finished) exit=$($c.exit) text: $($c.text)"
+Get-Process SyncVault -ErrorAction SilentlyContinue | Stop-Process -Force
+Check $c.blocker 'C-DialogShown' 'a Retry/Cancel dialog appeared for the held file'
+Check ($c.text -match 'resources\\app\.asar') 'C-NamesFile' "text: $($c.text)"
+Check ($c.text -match 'resmon') 'C-PointsToResmon' 'tells how to find the holder'
+Check (-not ($c.text -match 'cannot be closed')) 'C-NotTheStockBox' 'our dialog, not electron-builder''s uninstall loop'
+Check $c.finished 'C-RetryCompletes' 'after Retry the setup reached its finish page'
+Check ((Test-Path -LiteralPath $app) -and -not (Test-Path -LiteralPath $markC)) 'C-Installed' "reinstalled after retry (marker gone=$(-not (Test-Path -LiteralPath $markC)))"
 
 # --- cleanup ----------------------------------------------------------------
 Remove-Item -LiteralPath $blk -Force -ErrorAction SilentlyContinue
