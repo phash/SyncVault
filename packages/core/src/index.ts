@@ -196,6 +196,8 @@ export {
   parseSevenZipSkipped,
 } from './workflow/operations/sevenzip.js';
 export type { SevenZipGroup, SevenZipAppendResult } from './workflow/operations/sevenzip.js';
+export { parseSevenZipProgress } from './workflow/operations/sevenzip-progress.js';
+export type { SevenZipProgress } from './workflow/operations/sevenzip-progress.js';
 export {
   planEntryNames,
   sanitiseComponent,
