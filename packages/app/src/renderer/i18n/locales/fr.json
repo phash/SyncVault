@@ -110,6 +110,10 @@
       "copyDestInsideSource": "La cible se trouve à l’intérieur du dossier source — chaque exécution y recopierait la copie précédente jusqu’à saturer le disque. Rien n’a été écrit. Choisissez une cible en dehors de la source.",
       "workflowAborted": "L’exécution a été annulée avant la fin de toutes les étapes.",
       "workflowCycle": "Cette étape s’attend elle-même (les liaisons forment une boucle) et ne s’est jamais exécutée. Supprimez la boucle dans l’éditeur et enregistrez à nouveau.",
+      "verifyMismatch": "La sauvegarde n’est pas arrivée intacte à destination : la somme de contrôle du fichier sur la destination ne correspond pas à l’archive créée. Rien n’a été enregistré et les sauvegardes précédentes sont intactes. Vérifiez le disque de destination ou le partage réseau, puis relancez l’exécution.",
+      "transferFailed": "L’archive a été créée localement mais n’a pas pu être copiée vers la destination, même après plusieurs tentatives. Rien n’a été enregistré et les sauvegardes précédentes sont intactes. Vérifiez la connexion au disque de destination ou au partage réseau.",
+      "stagingNoSpace": "Il n’y a pas assez d’espace libre dans le dossier de travail pour les archives. Rien n’a été écrit. Libérez de l’espace ou choisissez un autre dossier de travail dans Paramètres › Dossiers et accès.",
+      "stagingNotPrivate": "Le dossier de travail de cette archive n’a pas pu être réservé à vous et aux administrateurs. Rien n’a été écrit. Choisissez un autre dossier de travail dans Paramètres › Dossiers et accès.",
       "tooManyEntries": "Trop de fichiers pour le format ZIP (65 535 au maximum). Choisissez 7z ou sauvegardez moins de fichiers à la fois."
     },
     "formatZipLimitHint": "Le ZIP (format classique) autorise au maximum 4 Go par fichier et par archive, et 65 535 fichiers. Pour des sauvegardes plus volumineuses, choisissez 7z — il n’a pas ces limites.",
@@ -420,6 +424,18 @@
       "errorDenied": "« {{path}} » est un dossier système et ne peut pas être autorisé.",
       "errorSave": "Le dossier n’a pas pu être autorisé. Rien n’a été modifié.",
       "errorLoad": "Impossible de charger les dossiers autorisés."
+    },
+    "staging": {
+      "title": "Dossier de travail pour les archives",
+      "intro": "Les sauvegardes compressées (7z, ZIP, tar.gz) sont d’abord créées ici, puis copiées d’un seul tenant vers la destination, où le fichier est relu et comparé à l’original par somme de contrôle. Le dossier doit disposer d’autant d’espace libre que la taille des fichiers sauvegardés.",
+      "defaultBadge": "Par défaut",
+      "pick": "Choisir un dossier …",
+      "reset": "Utiliser la valeur par défaut",
+      "errorLoad": "Impossible de charger le dossier de travail.",
+      "errorSave": "Le dossier de travail n’a pas pu être enregistré. Rien n’a été modifié.",
+      "errorNotUsable": "« {{path}} » ne peut pas servir de dossier de travail (chemin réseau, chemin de périphérique ou dossier système protégé).",
+      "errorInsideJob": "« {{path}} » se trouve dans un dossier que ces tâches lisent ou écrivent : {{jobs}}. Choisissez un dossier en dehors.",
+      "errorNoAccess": "SyncVault ne peut pas créer de fichiers dans « {{path}} ». Choisissez un dossier dans lequel le service peut écrire."
     },
     "loadError": "Impossible de charger les paramètres. L’enregistrement est bloqué pour ne rien écraser.",
     "emailLoadError": "Impossible de charger les paramètres e-mail.",

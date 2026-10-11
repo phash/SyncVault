@@ -103,6 +103,17 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   // More than 65,535 files for the classic ZIP format.
   PACK_TOO_MANY_ENTRIES: 'simpleJob.error.tooManyEntries',
 
+  // ── 0.10.4 §C: archives are built in a local work folder first ──────────
+  // The copy on the destination read back other bytes than were built.
+  // Nothing was recorded, older backups were not touched.
+  BACKUP_VERIFY_MISMATCH: 'simpleJob.error.verifyMismatch',
+  // The archive was built locally but could not be copied (after retries).
+  BACKUP_TRANSFER_FAILED: 'simpleJob.error.transferFailed',
+  // The work folder has less free space than the files to be packed.
+  BACKUP_STAGING_NO_SPACE: 'simpleJob.error.stagingNoSpace',
+  // The private per-run folder could not be restricted to this account.
+  BACKUP_STAGING_NOT_PRIVATE: 'simpleJob.error.stagingNotPrivate',
+
   // DELIBERATELY ABSENT, because these can never reach a step log:
   //   BACKUP_NO_FILES         — caught in the backup step and turned into a
   //                             warning; it never fails the step.

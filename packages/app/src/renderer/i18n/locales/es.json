@@ -110,6 +110,10 @@
       "copyDestInsideSource": "El destino está dentro de la carpeta de origen: cada ejecución volvería a copiar en él la copia anterior hasta llenar el disco. No se escribió nada. Elija un destino fuera del origen.",
       "workflowAborted": "La ejecución se canceló antes de que terminaran todos los pasos.",
       "workflowCycle": "Este paso se espera a sí mismo (las conexiones forman un bucle) y nunca se ejecutó. Elimine el bucle en el editor y vuelva a guardar.",
+      "verifyMismatch": "La copia de seguridad no llegó intacta al destino: la suma de comprobación del archivo en el destino no coincide con el archivo creado. No se registró nada y las copias anteriores están intactas. Comprueba la unidad de destino o el recurso compartido de red y vuelve a iniciar la ejecución.",
+      "transferFailed": "El archivo se creó localmente pero no se pudo copiar al destino, ni siquiera tras varios intentos. No se registró nada y las copias anteriores están intactas. Comprueba la conexión con la unidad de destino o el recurso compartido de red.",
+      "stagingNoSpace": "No hay suficiente espacio libre en la carpeta de trabajo para archivos. No se escribió nada. Libera espacio o elige otra carpeta de trabajo en Configuración › Carpetas y acceso.",
+      "stagingNotPrivate": "No se pudo restringir la carpeta de trabajo de este archivo a ti y a los administradores. No se escribió nada. Elige otra carpeta de trabajo en Configuración › Carpetas y acceso.",
       "tooManyEntries": "Demasiados archivos para el formato ZIP (máximo 65.535). Elija 7z o haga la copia de menos archivos a la vez."
     },
     "formatZipLimitHint": "ZIP (formato clásico) permite como máximo 4 GB por archivo y por archivo comprimido, y 65.535 archivos. Para copias más grandes elige 7z, que no tiene estos límites.",
@@ -420,6 +424,18 @@
       "errorDenied": "«{{path}}» es una carpeta del sistema y no se puede autorizar.",
       "errorSave": "No se pudo autorizar la carpeta. No se ha cambiado nada.",
       "errorLoad": "No se pudieron cargar las carpetas permitidas."
+    },
+    "staging": {
+      "title": "Carpeta de trabajo para archivos",
+      "intro": "Las copias de seguridad comprimidas (7z, ZIP, tar.gz) se crean primero aquí y después se copian de una sola vez al destino, donde el archivo se vuelve a leer y se compara con el original mediante una suma de comprobación. La carpeta necesita tanto espacio libre como ocupan los archivos guardados.",
+      "defaultBadge": "Predeterminada",
+      "pick": "Elegir carpeta …",
+      "reset": "Usar predeterminada",
+      "errorLoad": "No se pudo cargar la carpeta de trabajo.",
+      "errorSave": "No se pudo guardar la carpeta de trabajo. No se ha cambiado nada.",
+      "errorNotUsable": "«{{path}}» no se puede usar como carpeta de trabajo (ruta de red, ruta de dispositivo o carpeta del sistema protegida).",
+      "errorInsideJob": "«{{path}}» está dentro de una carpeta que estas tareas leen o escriben: {{jobs}}. Elija una carpeta fuera de ella.",
+      "errorNoAccess": "SyncVault no puede crear archivos en «{{path}}». Elige una carpeta en la que el servicio pueda escribir."
     },
     "loadError": "No se pudo cargar la configuración. Guardar está bloqueado para no sobrescribir nada.",
     "emailLoadError": "No se pudo cargar la configuración de correo.",

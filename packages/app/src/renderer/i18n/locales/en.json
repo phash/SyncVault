@@ -110,6 +110,10 @@
       "copyDestInsideSource": "The target lies inside the source folder — every run would copy the previous copy into it again until the drive is full. Nothing was written. Please choose a target outside the source.",
       "workflowAborted": "The run was cancelled before all steps had finished.",
       "workflowCycle": "This step waits for itself (the connections form a loop) and never ran. Please remove the loop in the editor and save again.",
+      "verifyMismatch": "The backup did not arrive at the destination unchanged: the checksum of the file on the destination does not match the archive that was built. Nothing was recorded and older backups are untouched. Please check the destination drive or network share, then start the run again.",
+      "transferFailed": "The archive was built locally but could not be copied to the destination, even after several attempts. Nothing was recorded and older backups are untouched. Please check the connection to the destination drive or network share.",
+      "stagingNoSpace": "There is not enough free space in the work folder for archives. Nothing was written. Please free up space or choose another work folder under Settings › Folders & access.",
+      "stagingNotPrivate": "The work folder for this archive could not be restricted to you and administrators. Nothing was written. Please choose another work folder under Settings › Folders & access.",
       "tooManyEntries": "Too many files for the ZIP format (at most 65,535). Please choose 7z or back up less at a time."
     },
     "formatZipLimitHint": "ZIP (classic format) allows at most 4 GB per file and per archive, and 65,535 files. Choose 7z for larger backups — it has no such limits.",
@@ -420,6 +424,18 @@
       "errorDenied": "“{{path}}” is a system folder and cannot be granted.",
       "errorSave": "The folder could not be granted. Nothing was changed.",
       "errorLoad": "The allowed folders could not be loaded."
+    },
+    "staging": {
+      "title": "Work folder for archives",
+      "intro": "Packed backups (7z, ZIP, tar.gz) are built here first and then copied to the destination in one piece. There the file is read back and compared with the original by checksum. The folder needs as much free space as the backed-up files take up.",
+      "defaultBadge": "Default",
+      "pick": "Choose folder …",
+      "reset": "Use default",
+      "errorLoad": "The work folder could not be loaded.",
+      "errorSave": "The work folder could not be saved. Nothing was changed.",
+      "errorNotUsable": "“{{path}}” cannot be used as the work folder (network path, device path or protected system folder).",
+      "errorInsideJob": "“{{path}}” lies inside a folder these jobs read from or write to: {{jobs}}. Please choose a folder outside of it.",
+      "errorNoAccess": "SyncVault cannot create files in “{{path}}”. Please choose a folder the service can write to."
     },
     "loadError": "The settings could not be loaded. Saving is locked so nothing gets overwritten.",
     "emailLoadError": "The e-mail settings could not be loaded.",

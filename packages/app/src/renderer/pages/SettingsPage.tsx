@@ -18,6 +18,7 @@ import { Tabs } from '../components/ui/Tabs.js';
 import type { TabItem } from '../components/ui/Tabs.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import { AllowedRootsSettings } from '../components/AllowedRootsSettings.js';
+import { BackupStagingSettings } from '../components/BackupStagingSettings.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -1504,7 +1505,12 @@ export function SettingsPage(): React.JSX.Element {
 
         {/* ── Pipeline ──────────────────────────────────────────── */}
         {/* ── Folders & access ─────────────────────────────────── */}
-        {activeSection === 'paths' && <AllowedRootsSettings />}
+        {activeSection === 'paths' && (
+          <>
+            <AllowedRootsSettings />
+            <BackupStagingSettings />
+          </>
+        )}
 
         {activeSection === 'pipeline' && (
           <div className="sv-settings__section" data-testid="settings-pipeline">

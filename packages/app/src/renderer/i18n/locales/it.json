@@ -110,6 +110,10 @@
       "copyDestInsideSource": "La destinazione si trova all’interno della cartella di origine: ogni esecuzione copierebbe di nuovo la copia precedente finché il disco non è pieno. Non è stato scritto nulla. Scegliere una destinazione esterna all’origine.",
       "workflowAborted": "L’esecuzione è stata annullata prima che tutti i passaggi fossero completati.",
       "workflowCycle": "Questo passaggio attende se stesso (i collegamenti formano un ciclo) e non è mai stato eseguito. Rimuovere il ciclo nell’editor e salvare di nuovo.",
+      "verifyMismatch": "Il backup non è arrivato integro nella destinazione: il checksum del file nella destinazione non corrisponde all’archivio creato. Non è stato registrato nulla e i backup precedenti sono intatti. Controlla l’unità di destinazione o la condivisione di rete, poi riavvia l’esecuzione.",
+      "transferFailed": "L’archivio è stato creato in locale ma non è stato possibile copiarlo nella destinazione, nemmeno dopo diversi tentativi. Non è stato registrato nulla e i backup precedenti sono intatti. Controlla la connessione all’unità di destinazione o alla condivisione di rete.",
+      "stagingNoSpace": "Non c’è abbastanza spazio libero nella cartella di lavoro per gli archivi. Non è stato scritto nulla. Libera spazio o scegli un’altra cartella di lavoro in Impostazioni › Cartelle e accessi.",
+      "stagingNotPrivate": "Non è stato possibile limitare la cartella di lavoro di questo archivio a te e agli amministratori. Non è stato scritto nulla. Scegli un’altra cartella di lavoro in Impostazioni › Cartelle e accessi.",
       "tooManyEntries": "Troppi file per il formato ZIP (massimo 65.535). Scegliere 7z o eseguire il backup di meno file alla volta."
     },
     "formatZipLimitHint": "ZIP (formato classico) consente al massimo 4 GB per file e per archivio e 65.535 file. Per backup più grandi scegli 7z, che non ha questi limiti.",
@@ -420,6 +424,18 @@
       "errorDenied": "«{{path}}» è una cartella di sistema e non può essere autorizzata.",
       "errorSave": "Non è stato possibile autorizzare la cartella. Nulla è cambiato.",
       "errorLoad": "Impossibile caricare le cartelle consentite."
+    },
+    "staging": {
+      "title": "Cartella di lavoro per gli archivi",
+      "intro": "I backup compressi (7z, ZIP, tar.gz) vengono creati prima qui e poi copiati in un unico passaggio nella destinazione, dove il file viene riletto e confrontato con l’originale tramite checksum. La cartella deve avere tanto spazio libero quanto occupano i file salvati.",
+      "defaultBadge": "Predefinita",
+      "pick": "Scegli cartella …",
+      "reset": "Usa predefinita",
+      "errorLoad": "Impossibile caricare la cartella di lavoro.",
+      "errorSave": "Impossibile salvare la cartella di lavoro. Nulla è cambiato.",
+      "errorNotUsable": "«{{path}}» non può essere usata come cartella di lavoro (percorso di rete, percorso di dispositivo o cartella di sistema protetta).",
+      "errorInsideJob": "«{{path}}» si trova in una cartella che questi processi leggono o scrivono: {{jobs}}. Scegli una cartella al di fuori.",
+      "errorNoAccess": "SyncVault non può creare file in «{{path}}». Scegli una cartella in cui il servizio può scrivere."
     },
     "loadError": "Impossibile caricare le impostazioni. Il salvataggio è bloccato per non sovrascrivere nulla.",
     "emailLoadError": "Impossibile caricare le impostazioni e-mail.",

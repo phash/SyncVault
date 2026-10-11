@@ -64,6 +64,26 @@ export interface AllowedRootUsage {
   entities: AllowedRootEntity[];
 }
 
+/** 0.10.4 §C.1: the work folder packed backups are built in. */
+export interface BackupStagingInfo {
+  /** The folder the user chose, or `null` while the default applies. */
+  stored: string | null;
+  /** Where the next packed backup is built. */
+  effective: string;
+  /** This mode's default (embedded `C:\temp` / `/tmp`, service `<data dir>\staging`). */
+  defaultPath: string;
+}
+
+function isBackupStagingInfo(value: unknown): value is BackupStagingInfo {
+  if (typeof value !== 'object' || value === null) return false;
+  const v: Record<string, unknown> = { ...value };
+  return (
+    (v['stored'] === null || typeof v['stored'] === 'string') &&
+    typeof v['effective'] === 'string' &&
+    typeof v['defaultPath'] === 'string'
+  );
+}
+
 export interface CreateWorkflowPayload {
   name: string;
   description?: string;
@@ -278,6 +298,13 @@ export interface ServiceApi {
   checkPathAccess: (path: string) => Promise<PathAccess>;
   /** Per allowed root, the jobs and workflows that reference a path inside it. */
   fetchAllowedRootsUsage: () => Promise<AllowedRootUsage[]>;
+  /** 0.10.4 §C.1: the work folder for archives (stored, effective, default). */
+  fetchBackupStaging: () => Promise<BackupStagingInfo>;
+  /**
+   * Set the work folder; `null` returns to the default. The service validates
+   * and throws `ServiceApiError` with a `code` on refusal.
+   */
+  saveBackupStaging: (path: string | null) => Promise<void>;
   /** Fetch the compare/diff plan for a job. */
   fetchComparePlan: (jobId: string) => Promise<SyncPlan>;
   /** Fetch undo/restore items, optionally paginated (UI-01). */
@@ -601,6 +628,23 @@ export function useServiceApi(): ServiceApi {
     return request<AllowedRootUsage[]>('/api/settings/allowed-roots/usage');
   }, []);
 
+  // -- Work folder for archives (0.10.4 §C.1) --------------------------------
+
+  const fetchBackupStaging = useCallback(async (): Promise<BackupStagingInfo> => {
+    const data = await request<unknown>('/api/settings/backup-staging');
+    if (!isBackupStagingInfo(data)) {
+      throw new Error('Unexpected response from /api/settings/backup-staging');
+    }
+    return data;
+  }, []);
+
+  const saveBackupStaging = useCallback((p: string | null): Promise<void> => {
+    return request<void>('/api/settings/backup-staging', {
+      method: 'PUT',
+      body: JSON.stringify({ path: p }),
+    });
+  }, []);
+
   // -- Compare / Diff -------------------------------------------------------
 
   const fetchComparePlan = useCallback((jobId: string): Promise<SyncPlan> => {
@@ -912,6 +956,8 @@ export function useServiceApi(): ServiceApi {
       checkPathAllowed,
       checkPathAccess,
       fetchAllowedRootsUsage,
+      fetchBackupStaging,
+      saveBackupStaging,
       fetchComparePlan,
       fetchUndoItems,
       restoreUndoItem,
@@ -963,6 +1009,8 @@ export function useServiceApi(): ServiceApi {
       checkPathAllowed,
       checkPathAccess,
       fetchAllowedRootsUsage,
+      fetchBackupStaging,
+      saveBackupStaging,
       fetchComparePlan,
       fetchUndoItems,
       restoreUndoItem,
