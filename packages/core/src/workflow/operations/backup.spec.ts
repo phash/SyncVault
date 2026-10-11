@@ -1707,3 +1707,35 @@ describe('findNestedBackupPaths (CORE-20 validator)', () => {
     expect(findNestedBackupPaths(['/data/src'], '/data/other/../src/bak')).toHaveLength(1);
   });
 });
+
+// 0.10.4 §A.3: the run row of a Sicherung says how many files went INTO the
+// artifact. Counting the inputs would overstate it whenever a file was
+// skipped, which is exactly the run a user needs the true number for.
+describe('createBackup — files written (0.10.4)', () => {
+  it('counts the files that went into a zip', async () => {
+    const result = await createBackup(inputs(), options({ packed: true, format: 'zip' }), ctx);
+    expect(result.files).toBe(2);
+  });
+
+  it('counts the files that went into a run folder', async () => {
+    const result = await createBackup(inputs(), options(), ctx);
+    expect(result.files).toBe(2);
+  });
+
+  it('counts the files that went into a .7z', async () => {
+    const { findSevenZip } = await import('./sevenzip.js');
+    if (!findSevenZip()) return; // no 7-Zip here — the e2e run covers it
+    const result = await createBackup(inputs(), options({ packed: true, format: '7z' }), ctx);
+    expect(result.files).toBe(2);
+  });
+
+  it('does not count an input that never reached the artifact', async () => {
+    const missing = path.join(src, 'a', 'gone.txt');
+    const result = await createBackup(
+      [...inputs(), missing],
+      options({ packed: true, format: 'zip' }),
+      ctx,
+    );
+    expect(result.files).toBe(2);
+  });
+});

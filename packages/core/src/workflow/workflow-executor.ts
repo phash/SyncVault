@@ -233,6 +233,12 @@ function buildJoinState(workflow: Workflow): JoinState {
 interface RunContext {
   scanErrors: Map<string, string[]>;
   partial: Set<string>;
+  /**
+   * 0.10.4 §A.3: what each `backup` step wrote — the files that reached the
+   * artifact and its size on disk. The run summary reports them, and the
+   * service records them on the run's row (files copied, bytes).
+   */
+  written: Map<string, { files: number; bytes: number }>;
 }
 
 // ── Executor ──────────────────────────────────────────────────────────────
@@ -367,7 +373,7 @@ export class WorkflowExecutor extends EventEmitter {
     const rootSteps = workflow.steps.filter((s) => (join.remaining.get(s.id) ?? 0) === 0);
     for (const root of rootSteps) join.settled.add(root.id);
 
-    const ctx: RunContext = { scanErrors: new Map(), partial: new Set() };
+    const ctx: RunContext = { scanErrors: new Map(), partial: new Set(), written: new Map() };
 
     // Execute all roots and propagate through the DAG
     await this.executeSteps(
@@ -408,6 +414,7 @@ export class WorkflowExecutor extends EventEmitter {
       // Gather aggregate stats from step outputs
       let filesScanned = 0;
       let filesCopied = 0;
+      let bytesTransferred = 0;
       let skipped = 0;
       const errorCount = results.filter((r) => !r.success).length;
 
@@ -419,6 +426,15 @@ export class WorkflowExecutor extends EventEmitter {
           filesScanned += outputCount;
         } else if (step.type === 'copy' || step.type === 'destination') {
           filesCopied += outputCount;
+        } else if (step.type === 'backup') {
+          // 0.10.4 §A.3: a backup step's single output is the artifact path —
+          // counting outputs would report "1 file". What counts is how many
+          // files went INTO the artifact, and how big it is.
+          const written = ctx.written.get(step.id);
+          if (written) {
+            filesCopied += written.files;
+            bytesTransferred += written.bytes;
+          }
         } else if (step.type === 'filter') {
           // Files removed by filtering are "skipped"
           const inEdges = workflow.edges.filter((e) => e.to === step.id);
@@ -454,7 +470,7 @@ export class WorkflowExecutor extends EventEmitter {
         durationMs: finishedAt - startedAt,
         filesScanned,
         filesCopied,
-        bytesTransferred: 0, // Not tracked at this level
+        bytesTransferred,
         errors: errorCount,
         skipped,
         stepResults: summaryStepResults,
@@ -563,6 +579,7 @@ export class WorkflowExecutor extends EventEmitter {
       // Findings of a failed earlier attempt must not leak into this one.
       ctx.partial.delete(step.id);
       ctx.scanErrors.delete(step.id);
+      ctx.written.delete(step.id);
       this.emitProgress({
         workflowId: workflow.id,
         stepId: step.id,
@@ -1602,6 +1619,7 @@ export class WorkflowExecutor extends EventEmitter {
           );
         }
 
+        ctx.written.set(step.id, { files: result.files, bytes: result.size });
         this.emitStepLog(runId, step.id, `Created backup: ${result.path}`);
         return [result.path];
       }

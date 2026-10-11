@@ -97,6 +97,11 @@ export interface BackupArtifactResult {
   kind: BackupKind;
   namePrefix: string;
   size: number;
+  /**
+   * Files that actually reached the artifact (0.10.4 §A.3) — the inputs
+   * minus every tolerated per-file failure. The run's "files copied".
+   */
+  files: number;
 }
 
 /** One source root and the input files that live under it. */
@@ -788,13 +793,11 @@ export async function createBackup(
   const plans = planGroupEntries(groups, ctx);
   const kind: BackupKind = options.packed ? 'archive' : 'directory';
 
-  if (options.packed) {
-    await writePackedArtifact(target, groups, plans, options, ctx, files.length);
-  } else {
-    await writeRunFolder(target, groups, plans, ctx, files.length);
-  }
+  const written = options.packed
+    ? await writePackedArtifact(target, groups, plans, options, ctx, files.length)
+    : await writeRunFolder(target, groups, plans, ctx, files.length);
 
-  return { path: target, kind, namePrefix, size: await sizeOf(target, kind) };
+  return { path: target, kind, namePrefix, size: await sizeOf(target, kind), files: written };
 }
 
 /**
@@ -823,7 +826,7 @@ async function writePackedArtifact(
   options: BackupOptions,
   ctx: BackupIoContext,
   total: number,
-): Promise<void> {
+): Promise<number> {
   const tmpDir = stagingPathFor(target);
   // L6: NOT `rm -rf` followed by a recursive mkdir. `resolveArtifactName`
   // proved `<name><ext>` free but said nothing about `<name><ext>.tmp`, so a
@@ -931,6 +934,8 @@ async function writePackedArtifact(
     }
     if (packed === 0) throw new BackupEmptyError(path.dirname(target));
     await moveIntoPlace(staged, target);
+    // How many files reached the archive — the run's "files copied" (§A.3).
+    return packed;
   } finally {
     // The ONLY place a failed packed artifact is deleted (see the header):
     // on failure this discards whatever 7-Zip managed to write, on success it
@@ -1180,7 +1185,7 @@ async function writeRunFolder(
   plans: Map<string, PlannedEntry[]>,
   ctx: BackupIoContext,
   total: number,
-): Promise<void> {
+): Promise<number> {
   // Non-recursive on purpose: `resolveArtifactName` already proved the name is
   // free, so an EEXIST here means something appeared in between and we must
   // NOT write into it. It also stays outside the try — the cleanup below must
@@ -1226,6 +1231,7 @@ async function writeRunFolder(
     // means the grouping produced no files at all. Refuse it for the same
     // reason — an empty artifact would occupy a retention slot.
     if (copied === 0) throw new BackupEmptyError(path.dirname(target));
+    return copied;
   } catch (err) {
     // Unlike the packed path, a failing cleanup here is NOT swallowed. A
     // leftover run folder carries the artifact's real name — nothing about it

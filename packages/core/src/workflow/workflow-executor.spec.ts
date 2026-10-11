@@ -838,6 +838,89 @@ describe('backup + retention steps (Sicherung)', () => {
     };
   }
 
+  // 0.10.4 §A.3: a backup step's single output is the artifact path, so the
+  // summary used to report "0 copied, 0 bytes" for every Sicherung. The run
+  // row needs what went INTO the archive and how big it is — measured on
+  // disk here, not taken from the ledger's word for it.
+  it('run:summary reports packed files and archive bytes (0.10.4 stats)', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const executor = new WorkflowExecutor(undefined, ledger);
+    const summaries: RunSummaryEvent[] = [];
+    executor.on('run:summary', (e: RunSummaryEvent) => summaries.push(e));
+
+    await executor.execute(
+      makeWorkflow({
+        id: 'wf-stats',
+        steps: [
+          {
+            id: 'source-1',
+            type: 'source',
+            config: { path: srcA },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+          {
+            id: 'backup-1',
+            type: 'backup',
+            config: {
+              destDir: dest,
+              nameTemplate: 'sich_%YYYY%MM%DD',
+              packed: true,
+              format: 'zip',
+            },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+        ],
+        edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+      }),
+      'run-stats',
+    );
+
+    const archive = ledger.listByWorkflow('wf-stats')[0];
+    if (!archive) throw new Error('expected one ledger row');
+    const summary = summaries[0];
+    expect(summary?.success).toBe(true);
+    expect(summary?.filesScanned).toBe(2);
+    expect(summary?.filesCopied).toBe(2);
+    expect(summary?.bytesTransferred).toBe((await fsp.stat(archive.path)).size);
+    db.close();
+  });
+
+  it('run:summary reports an unpacked backup by its files and bytes (0.10.4 stats)', async () => {
+    const executor = new WorkflowExecutor();
+    const summaries: RunSummaryEvent[] = [];
+    executor.on('run:summary', (e: RunSummaryEvent) => summaries.push(e));
+
+    await executor.execute(
+      makeWorkflow({
+        id: 'wf-stats-dir',
+        steps: [
+          {
+            id: 'source-1',
+            type: 'source',
+            config: { path: srcA },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+          {
+            id: 'backup-1',
+            type: 'backup',
+            config: { destDir: dest, nameTemplate: 'sich_%YYYY%MM%DD', packed: false },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+        ],
+        edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+      }),
+      'run-stats-dir',
+    );
+
+    // 'one' + 'two' — the bytes of the run folder.
+    expect(summaries[0]).toMatchObject({ filesCopied: 2, bytesTransferred: 6 });
+  });
+
   // ── L13: a filename cannot forge log lines ───────────────────────────────
 
   const itPosixNames = process.platform !== 'win32' ? it : it.skip;
@@ -1975,9 +2058,9 @@ describe('backup + retention steps (Sicherung)', () => {
     const sourceResult = result.stepResults.find((r) => r.stepId === 'source-1');
     expect(sourceResult?.success).toBe(false);
     expect(sourceResult?.error).toMatch(/not available/i);
-    // The failure reaches a human: workflow runs have no `runs` row, so the
-    // error-level step log IS the surface (live in JobCard, persisted to the
-    // daily file log by SyncEngineService).
+    // The failure reaches a human through the error-level step log: live in
+    // JobCard, and recorded by SyncEngineService in the run's log rows (the
+    // Verlauf, 0.10.4) and the daily file log.
     expect(
       logs.some(
         (l) => l.stepId === 'source-1' && l.level === 'error' && l.code === 'SOURCE_NOT_FOUND',
