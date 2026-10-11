@@ -112,7 +112,7 @@ the full gate never exposes this.
 ## Native modules & Node ABI
 
 Node 24.14.0+ required (engines floor; dev host currently runs Node 26 /
-ABI 147). Electron 42.4.1 bundles its own Node at a different ABI (146).
+ABI 147). Electron 42.11.10 bundles its own Node at a different ABI (146).
 Native modules compiled for one won't load in the other — `npm run
 rebuild:electron` switches to Electron ABI, `npm rebuild better-sqlite3
 keytar` switches back to host. The rebuild scripts derive the Electron
@@ -166,6 +166,18 @@ UI Automation sees no buttons there.
 runs the previous code. One VM at a time (host RAM): a VM that hangs with no
 progress is usually host swap — stop it and rerun; give every wait loop a
 `timeout`.
+Build and VM-gate the release BRANCH before merge + tag (same tree): 0.10.3's
+first VM build failed in afterPack, before anything was tagged or pushed.
+A VM "hang" that ends as `Exited (137)` with `OOMKilled=false` was
+systemd-oomd (`journalctl | grep oomd`). See the VM screen with
+`docker exec syncvault-windows sh -c '(echo "screendump /tmp/s.ppm"; sleep 2) | nc -q 1 localhost 7100'`
+and `docker cp` it out. Stage artifacts in git-ignored `release/<ver>/`,
+never the scratchpad (`/tmp` is a tmpfs, so it costs RAM).
+Field installer failures: InstallLocation is `HKLM:\SOFTWARE\9374afa5*`
+(the electron-builder app GUID), not the Uninstall key. List processes with
+`Get-CimInstance Win32_Process` (`ExecutablePath`, all sessions), not
+`Get-Process … Path`. Files held open from outside:
+`foreach($f in Get-ChildItem $dir -Recurse -File){ try{ ([IO.File]::Open($f.FullName,'Open','Read','None')).Close() } catch { "BUSY: $($f.FullName)" } }`.
 
 **`website/site/` in this repo is NOT what is deployed.** The public site is
 maintained directly on the VPS (`/opt/syncvault/site`, `rsync` target); the
@@ -749,7 +761,7 @@ reaching for `--no-verify`, which also skips prettier and eslint.
 
 ## Tech stack
 
-Runtime Node 24+ · TS 6 strict · Electron 42.4.1 · React 19 · Fastify 5 ·
+Runtime Node 24+ · TS 6 strict · Electron 42.11.10 · React 19 · Fastify 5 ·
 SQLite (better-sqlite3) · Zod 4 · Vitest 4 + Playwright + jest-axe ·
 ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 
@@ -773,3 +785,8 @@ locale smoke, performance reports, bundle-size guard, i18n startup
 flow, `StructuredLogger` interface, external-script recipe,
 `@syncvault/core` mock sync, workflow-step add/remove 7-file
 checklist: **see [`docs/patterns.md`](./docs/patterns.md)**.
+
+- Specs test build scripts (`packages/app/scripts/*.mjs`) via
+  `await import('../../scripts/x.mjs')` plus a typed `x.d.mts` beside it;
+  exercise an electron-builder hook for real with
+  `npx electron-builder --linux dir -c.directories.output=release/x`.

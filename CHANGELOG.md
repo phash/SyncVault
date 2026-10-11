@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Updates that stopped with "SyncVault kann nicht geschlossen werden" now say
 what is in the way, and in one case found in the field they no longer stop
-at all without saying why.
+at all without saying why. Background (German):
+<https://syncvault.mr-development.de/blog.html>.
 
 ### Fixed
 
@@ -45,6 +46,15 @@ at all without saying why.
   Electron) before it is finished. The 0.10.2 packages on the website were
   checked by hand and are complete.
 
+### Known issues
+
+- **Runs of a Sicherung do not appear in the history (Verlauf), failed ones
+  included.** Workflows have no `runs` row; the backup list shows only
+  archives that were written. A Sicherung that fails every night is
+  therefore invisible in the app — check the destination folder after an
+  update. This is how the network-drive failure fixed in 0.10.2 went
+  unnoticed.
+
 ## [0.10.2] — 2026-10-10
 
 Backups to a network drive work again, a folder picked in the dialog is
@@ -53,7 +63,9 @@ ready to use, and every job card says in plain words what the job does.
 ### Fixed
 
 - **Every backup to a network drive failed** with "UNC/device paths are not
-  allowed" — even with the folder granted. Windows reports a path on a mapped
+  allowed" — even with the folder granted. Affected: every Sicherung to a
+  mapped drive since 0.9.0, which re-checks the destination before writing;
+  copy and mirror jobs there ended as Warning with an error per file. Windows reports a path on a mapped
   drive (`net use M: \\nas\backup`) in its network form, and SyncVault
   refused its own answer when it checked the destination a second time
   before writing. The drive letter is now kept. A network path typed as
