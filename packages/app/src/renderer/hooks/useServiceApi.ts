@@ -246,6 +246,8 @@ export interface ServiceApi {
   resumeJob: (id: string) => Promise<{ runId: string }>;
   /** Fetch run history with optional filters. */
   fetchRuns: (options?: FetchRunsOptions) => Promise<Run[]>;
+  /** The newest run of every job and Sicherung, however old (0.10.4). */
+  fetchLatestRuns: () => Promise<Run[]>;
   /** Fetch a single run with a page of its log entries (H3: paginated). */
   fetchRunDetails: (
     runId: string,
@@ -316,10 +318,10 @@ export interface ServiceApi {
   runWorkflow: (id: string) => Promise<{ runId: string }>;
   /**
    * Fetch a Sicherung workflow's backup history (the `backup_artifacts`
-   * ledger), newest first. This is the ONLY place "which backups do I
-   * have?" gets answered — workflow runs write no `runs` row, so the run
-   * history never shows a Sicherung. NOT an answer to "did last night's
-   * run fail" — a failed run creates no artifact and leaves no row here.
+   * ledger), newest first — the answer to "which backups do I have?". NOT
+   * the answer to "did last night's run fail": a failed run creates no
+   * artifact and leaves no row here. That is the run history's job, where
+   * every Sicherung run has a row since 0.10.4 (`fetchRuns`).
    */
   fetchWorkflowBackups: (workflowId: string) => Promise<WorkflowBackupEntry[]>;
   /** Get AI bot feature status (license, model). */
@@ -484,6 +486,10 @@ export function useServiceApi(): ServiceApi {
 
     const qs = params.toString();
     return request<Run[]>(`/api/runs${qs ? `?${qs}` : ''}`);
+  }, []);
+
+  const fetchLatestRuns = useCallback((): Promise<Run[]> => {
+    return request<Run[]>('/api/runs/latest');
   }, []);
 
   const fetchRunDetails = useCallback(
@@ -894,6 +900,7 @@ export function useServiceApi(): ServiceApi {
       pauseJob,
       resumeJob,
       fetchRuns,
+      fetchLatestRuns,
       fetchRunDetails,
       fetchSettings,
       updateSettings,
@@ -944,6 +951,7 @@ export function useServiceApi(): ServiceApi {
       pauseJob,
       resumeJob,
       fetchRuns,
+      fetchLatestRuns,
       fetchRunDetails,
       fetchSettings,
       updateSettings,

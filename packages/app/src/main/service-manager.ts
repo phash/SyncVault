@@ -189,6 +189,21 @@ export class ServiceManager {
         case 'job:skipped':
           // Nothing started; re-report so the tray reflects the real state.
           break;
+        case 'step:started':
+          // 0.10.4: a Sicherung sends no job:* events. Its steps carry the
+          // run id (its `runs` row) — the first one makes the tray busy.
+          if (runId) this.activeRuns.add(runId);
+          this.lastRunFailed = false;
+          break;
+        case 'workflow:finished': {
+          if (runId) this.activeRuns.delete(runId);
+          // As for jobs: a user cancel is not a failure, anything else that
+          // is not a clean success turns the tray red.
+          const status = fields['status'];
+          this.lastRunFailed =
+            status !== undefined && status !== 'success' && status !== 'cancelled';
+          break;
+        }
         default:
           return;
       }

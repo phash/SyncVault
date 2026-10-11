@@ -405,6 +405,63 @@ describe('ServiceManager', () => {
       });
       expect(activity).toHaveBeenCalledWith('error');
     });
+    // 0.10.4: a Sicherung sends no job:* events. Its steps carry the run id —
+    // the first one makes the tray busy, `workflow:finished` ends it.
+    it('drives the activity listener from a Sicherung run (step:started → workflow:finished)', () => {
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'step:started',
+          payload: {
+            runId: 'wr1',
+            workflowId: 'wf1',
+            stepId: 's1',
+            stepType: 'source',
+            stepIndex: 0,
+            totalSteps: 2,
+          },
+        }),
+      });
+      expect(activity).toHaveBeenLastCalledWith('running');
+      expect(tokenManager.getActiveRunCount()).toBe(1);
+
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'workflow:finished',
+          payload: { workflowId: 'wf1', runId: 'wr1', status: 'error', cancelled: false },
+        }),
+      });
+      expect(activity).toHaveBeenLastCalledWith('error');
+      expect(tokenManager.getActiveRunCount()).toBe(0);
+    });
+
+    it('a cancelled Sicherung leaves the tray idle', () => {
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'step:started',
+          payload: {
+            runId: 'wr2',
+            workflowId: 'wf1',
+            stepId: 's1',
+            stepType: 'wait',
+            stepIndex: 0,
+            totalSteps: 1,
+          },
+        }),
+      });
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'workflow:finished',
+          payload: { workflowId: 'wf1', runId: 'wr2', status: 'cancelled', cancelled: true },
+        }),
+      });
+      expect(activity).toHaveBeenLastCalledWith('idle');
+    });
     // APP-30: paused / skipped were ignored — a paused run left the tray on
     // "running" until the next unrelated event.
     it('returns to "idle" when the only running job is paused', () => {

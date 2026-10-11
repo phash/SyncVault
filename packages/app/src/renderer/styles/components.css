@@ -4395,6 +4395,14 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 .sv-job-card__status--paused {
   color: var(--sv-status-warning);
 }
+/* 0.10.4: shape + colour, never colour alone (APP-24). */
+.sv-job-card__status--warning {
+  color: var(--sv-status-warning);
+}
+.sv-job-card__status--cancelled,
+.sv-job-card__status--skipped {
+  color: var(--sv-text-muted);
+}
 
 .sv-job-card__name {
   font-weight: 600;

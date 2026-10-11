@@ -53,10 +53,10 @@ describe('LiveLog', () => {
 
   // ── D18: a coded failure gets a translated explanation ───────────────────
   //
-  // Workflow runs have no `runs` row, so this live log is the only place a
-  // step failure reaches the user. `BACKUP_ALL_FILES_UNREADABLE` had a locale
-  // string in all five languages from the day it was introduced and nothing
-  // ever rendered it.
+  // This live log is where a watching user first sees a step failure (the
+  // run's log rows in the Verlauf carry it too, since 0.10.4).
+  // `BACKUP_ALL_FILES_UNREADABLE` had a locale string in all five languages
+  // from the day it was introduced and nothing ever rendered it.
 
   it('adds the translated explanation next to a coded failure', () => {
     const logs = [

@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
@@ -532,7 +532,7 @@ describe('DashboardPage — live refresh', () => {
   }
 
   function runsFetches(fetchMock: ReturnType<typeof vi.fn>): number {
-    return fetchMock.mock.calls.filter(([u]) => String(u).includes('/api/runs')).length;
+    return fetchMock.mock.calls.filter(([u]) => /\/api\/runs(\?|$)/.test(String(u))).length;
   }
 
   beforeEach(() => {
@@ -577,5 +577,141 @@ describe('DashboardPage — live refresh', () => {
     const feed = screen.getByRole('list', { name: /Aktivität|Letzte/i });
     expect(feed.textContent).toContain('Fotos sichern');
     expect(feed.textContent).not.toContain('Unbekannt');
+  });
+});
+
+// 0.10.4 §A.4 — the Sicherung rows were hard-wired to "idle" and "—"
+// ---------------------------------------------------------------------------
+
+describe('DashboardPage — Sicherung rows use their real last run (0.10.4)', () => {
+  const workflow = {
+    id: 'wf-1',
+    name: 'Fotos sichern',
+    description: '',
+    steps: [],
+    edges: [],
+    triggers: [],
+    enabled: true,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const failedRun = {
+    id: 'run-wf',
+    jobId: 'wf-1',
+    kind: 'workflow',
+    status: 'error',
+    startedAt: Date.now() - 1000,
+    finishedAt: Date.now(),
+    filesScanned: 2,
+    filesCopied: 0,
+    filesDeleted: 0,
+    filesSkipped: 0,
+    bytesTotal: 0,
+    errorMessage: 'Source folder is not available',
+    remainingPlan: null,
+  };
+
+  function stub(): ReturnType<typeof vi.fn> {
+    const fetchMock = vi.fn((url: string) => {
+      const u = String(url);
+      const payload = u.includes('/api/workflows')
+        ? [workflow]
+        : u.includes('/api/runs')
+          ? [failedRun]
+          : [];
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    socket = createFakeWebSocket({ isConnected: true });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('shows the status, the date and the log of the last Sicherung run', async () => {
+    stub();
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+
+    const list = screen.getByRole('list', { name: 'Jobs' });
+    const row = within(list).getByText('Fotos sichern').closest('li');
+    if (!row) throw new Error('Sicherung row missing');
+    expect(row.querySelector('.sv-status-dot--error')).not.toBeNull();
+    expect(row.querySelector('.sv-dashboard-job__last-run')?.textContent).not.toBe('—');
+    expect(within(row).getByRole('button', { name: 'Ausführungslog' })).toBeInTheDocument();
+
+    // …and the failed Sicherung counts on the "Fehler heute" card.
+    const errorsCard = screen.getByText('Fehler heute').closest('.sv-stats-card');
+    expect(errorsCard?.querySelector('.sv-stats-card__value')?.textContent).toBe('1');
+  });
+
+  it('keeps a failed Sicherung visible when 200 newer job runs fill /api/runs', async () => {
+    const newer = Array.from({ length: 200 }, (_, i) => ({
+      ...failedRun,
+      id: `job-run-${i}`,
+      jobId: 'job-x',
+      kind: 'job',
+      status: 'success',
+      errorMessage: null,
+      startedAt: Date.now() - i,
+    }));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        const u = String(url);
+        const payload = u.includes('/api/workflows')
+          ? [workflow]
+          : u.includes('/api/runs/latest')
+            ? [failedRun]
+            : u.includes('/api/runs')
+              ? newer
+              : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    const row = within(screen.getByRole('list', { name: 'Jobs' }))
+      .getByText('Fotos sichern')
+      .closest('li');
+    await vi.waitFor(() => expect(row?.querySelector('.sv-status-dot--error')).not.toBeNull());
+  });
+
+  it('refreshes when a Sicherung finishes', async () => {
+    const fetchMock = stub();
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    const runsFetches = (): number =>
+      fetchMock.mock.calls.filter(([u]) => /\/api\/runs(\?|$)/.test(String(u))).length;
+    const before = runsFetches();
+
+    socket.emit({
+      type: 'workflow:finished',
+      payload: {
+        workflowId: 'wf-1',
+        runId: 'run-wf',
+        status: 'error',
+        cancelled: false,
+        summary: {
+          runId: 'run-wf',
+          workflowId: 'wf-1',
+          success: false,
+          durationMs: 5,
+          filesScanned: 2,
+          filesCopied: 0,
+          bytesTransferred: 0,
+          errors: 1,
+          skipped: 0,
+          stepResults: [],
+        },
+      },
+    });
+
+    await vi.waitFor(() => expect(runsFetches()).toBe(before + 1));
   });
 });

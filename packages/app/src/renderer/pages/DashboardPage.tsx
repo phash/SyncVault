@@ -23,6 +23,7 @@ import {
   getMedianDuration,
   formatEstimatedDuration,
 } from '../utils/cron-utils.js';
+import { newerRun } from '../utils/run-utils.js';
 import { findScheduleTrigger } from '../utils/trigger-utils.js';
 // UI-03: shared singleton formatters (formatBytes/formatDate).
 import { formatBytes, formatDate } from '../utils/format.js';
@@ -76,8 +77,9 @@ function statusDotClass(status: RunStatus): string {
 
 /**
  * Events after which the run list is stale. `job:error` was missing, so a
- * failed run kept showing as running until the next unrelated refresh (APP-5);
- * `run:summary` is how a Sicherung (workflow) run reports its end.
+ * failed run kept showing as running until the next unrelated refresh (APP-5).
+ * A Sicherung (workflow) run reports its end with `run:summary`, and its
+ * `runs` row is final at `workflow:finished` (0.10.4).
  */
 const REFRESH_EVENTS: ReadonlySet<ServiceEvent['type']> = new Set([
   'job:started',
@@ -87,6 +89,7 @@ const REFRESH_EVENTS: ReadonlySet<ServiceEvent['type']> = new Set([
   'job:paused',
   'job:resumed',
   'run:summary',
+  'workflow:finished',
 ]);
 
 // ---------------------------------------------------------------------------
@@ -107,6 +110,9 @@ export function DashboardPage(): React.JSX.Element {
   const [logModalRunId, setLogModalRunId] = useState<string | null>(null);
   const [logModalJobName, setLogModalJobName] = useState('');
 
+  /** Newest run per job / Sicherung, however old (0.10.4). */
+  const [latestByOwner, setLatestByOwner] = useState<Map<string, Run>>(new Map());
+
   /** True once a load succeeded — later loads are silent background refreshes. */
   const loadedRef = useRef(false);
   /** Monotonic request id: only the newest response may land (overlapping refreshes). */
@@ -120,14 +126,16 @@ export function DashboardPage(): React.JSX.Element {
     // run.
     if (!loadedRef.current) setLoading(true);
     try {
-      const [fetchedJobs, fetchedRuns, fetchedWorkflows] = await Promise.all([
+      const [fetchedJobs, fetchedRuns, fetchedWorkflows, fetchedLatest] = await Promise.all([
         api.fetchJobs(),
         api.fetchRuns({ limit: 200 }),
         api.fetchWorkflows(),
+        api.fetchLatestRuns(),
       ]);
       if (seq !== loadSeqRef.current) return;
       setJobs(fetchedJobs);
       setRuns(fetchedRuns);
+      setLatestByOwner(new Map(fetchedLatest.map((r) => [r.jobId, r])));
       setWorkflows(fetchedWorkflows);
       setError(null);
       loadedRef.current = true;
@@ -261,13 +269,16 @@ export function DashboardPage(): React.JSX.Element {
 
   const openLogForJob = useCallback(
     (jobId: string): void => {
-      const lastRun = runs.find((r) => r.jobId === jobId);
+      const lastRun = newerRun(
+        runs.find((r) => r.jobId === jobId),
+        latestByOwner.get(jobId),
+      );
       if (lastRun) {
         setLogModalRunId(lastRun.id);
         setLogModalJobName(nameMap.get(jobId) ?? '');
       }
     },
-    [runs, nameMap],
+    [runs, latestByOwner, nameMap],
   );
 
   const openLogForRun = useCallback(
@@ -689,7 +700,10 @@ export function DashboardPage(): React.JSX.Element {
         ) : (
           <ul className="sv-dashboard-jobs" aria-label={t('dashboard.jobs')}>
             {jobs.map((job) => {
-              const lastJobRun = runs.find((r) => r.jobId === job.id);
+              const lastJobRun = newerRun(
+                runs.find((r) => r.jobId === job.id),
+                latestByOwner.get(job.id),
+              );
               const lastStatus = lastJobRun?.status;
               const dotClass = lastStatus ? statusDotClass(lastStatus) : 'sv-status-dot--idle';
               const isRunning = runningJobIds.has(job.id);
@@ -762,6 +776,17 @@ export function DashboardPage(): React.JSX.Element {
               );
             })}
             {workflows.map((wf) => {
+              // 0.10.4: a Sicherung has run rows now — `run.jobId` is its id.
+              // Before, this row was hard-wired to "idle" and "—", whatever
+              // its last run had done. The per-owner latest run backs up the
+              // 200-run window a busy watcher job can push it out of.
+              const lastWfRun = newerRun(
+                runs.find((r) => r.jobId === wf.id),
+                latestByOwner.get(wf.id),
+              );
+              const dotClass = lastWfRun ? statusDotClass(lastWfRun.status) : 'sv-status-dot--idle';
+              const wfRunning = lastWfRun?.status === RunStatus.Running;
+
               // Schedule label from first schedule trigger
               const scheduleTrigger = findScheduleTrigger(wf.triggers);
               const cronStr = scheduleTrigger?.cron;
@@ -773,7 +798,7 @@ export function DashboardPage(): React.JSX.Element {
               return (
                 <li key={wf.id} className="sv-dashboard-job">
                   <span
-                    className="sv-status-dot__indicator sv-status-dot--idle"
+                    className={`sv-status-dot__indicator ${dotClass}`}
                     aria-hidden="true"
                     style={{
                       width: 8,
@@ -788,16 +813,47 @@ export function DashboardPage(): React.JSX.Element {
                     <span className="sv-dashboard-job__badge">{t('jobs.workflow')}</span>
                   </span>
                   <span className="sv-dashboard-job__schedule">{scheduleLabel}</span>
-                  <span className="sv-dashboard-job__last-run">{'\u2014'}</span>
+                  <span className="sv-dashboard-job__last-run">
+                    {formatDate(lastWfRun?.startedAt ?? null)}
+                  </span>
                   <button
                     type="button"
                     className="sv-btn sv-btn--primary sv-btn--sm"
                     aria-label={`${t('dashboard.runNow')}: ${wf.name}`}
                     onClick={() => void handleQuickRun(wf.id, true)}
-                    disabled={!wf.enabled}
+                    disabled={wfRunning || !wf.enabled}
                   >
                     {t('dashboard.runNow')}
                   </button>
+                  {lastWfRun && (
+                    <button
+                      type="button"
+                      className="sv-log-icon-btn"
+                      onClick={() => openLogForJob(wf.id)}
+                      aria-label={t('runLog.title')}
+                      title={t('runLog.title')}
+                    >
+                      <svg
+                        width="16"
+                        height="16"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M3 2h7l3 3v9a1 1 0 01-1 1H3a1 1 0 01-1-1V3a1 1 0 011-1z"
+                          stroke="currentColor"
+                          strokeWidth="1.2"
+                        />
+                        <path
+                          d="M5 7h6M5 9.5h6M5 12h4"
+                          stroke="currentColor"
+                          strokeWidth="1"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    </button>
+                  )}
                 </li>
               );
             })}

@@ -2,10 +2,10 @@
 // SyncVault — BackupHistoryList tests
 // ---------------------------------------------------------------------------
 // The backup history list answers "which backups do I have, and which one
-// goes next?" from the `backup_artifacts` ledger — see the component's own
-// header comment for why this exists at all (workflow runs write no `runs`
-// row). These tests cover: newest-first ordering, the `exists: false`
-// "gone" marker, the retention preview (`keepCount`), and the empty state.
+// goes next?" from the `backup_artifacts` ledger (whether a run FAILED is
+// the run history's job since 0.10.4). These tests cover: newest-first
+// ordering, the `exists: false` "gone" marker, the retention preview
+// (`keepCount`), and the empty state.
 // `useTranslation` falls back to the global i18next singleton initialised
 // by `test-setup.ts` (see `JobCard.spec.tsx` for the same pattern), so no
 // `I18nextProvider` wrapper is needed here.
@@ -14,6 +14,11 @@
 import { describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { BackupHistoryList } from './BackupHistoryList.js';
+import de from '../i18n/locales/de.json';
+import en from '../i18n/locales/en.json';
+import es from '../i18n/locales/es.json';
+import fr from '../i18n/locales/fr.json';
+import itLocale from '../i18n/locales/it.json';
 // Fix round 2: pin the date column to the SAME shared helper the component
 // is supposed to call, rather than a hard-coded locale-dependent string —
 // see `format.spec.ts`'s own tests for why (host locale/timezone vary
@@ -176,16 +181,21 @@ describe('BackupHistoryList', () => {
     expect(await screen.findByText(/noch keine Sicherung/i)).toBeInTheDocument();
   });
 
-  // Fix round 1 (IMPORTANT 3): the whole reason this list exists is that a
-  // failed run leaves no trace anywhere — including here. That limitation
-  // must be visible text near the list, in every state, not something only
-  // documented in a source comment.
-  it('always shows a persistent note that a failed run leaves no entry here', async () => {
+  // 0.10.4 §A.4: the note "a failed run leaves no entry here" existed because
+  // a failed Sicherung was visible NOWHERE (fix round 1, IMPORTANT 3). The
+  // run history shows it now, so the note — a warning about a gap that no
+  // longer exists — is gone, in every state and every language.
+  it('no longer carries the "failed runs are invisible" note', async () => {
     render(<BackupHistoryList workflowId="wf1" keepCount={2} api={mockApi()} />);
     await screen.findByTestId('row-a');
-    expect(screen.getByTestId('backup-history-limitation')).toHaveTextContent(
-      /fehlgeschlagener Lauf/i,
-    );
+    expect(screen.queryByTestId('backup-history-limitation')).not.toBeInTheDocument();
+    expect(screen.queryByText(/fehlgeschlagener Lauf/i)).not.toBeInTheDocument();
+  });
+
+  it('dropped backupHistory.limitationNote from all five locales', () => {
+    for (const locale of [de, en, es, fr, itLocale]) {
+      expect(Object.keys(locale.backupHistory)).not.toContain('limitationNote');
+    }
   });
 
   // ── W2-9: a failed fetch is not "no backups yet" ────────────────────────
@@ -220,14 +230,6 @@ describe('BackupHistoryList', () => {
     expect(await screen.findByTestId('row-c')).toBeInTheDocument();
     expect(screen.queryByTestId('error-state')).not.toBeInTheDocument();
     expect(api.listBackups).toHaveBeenCalledTimes(2);
-  });
-
-  it('shows the persistent note in the empty state too, not only once backups exist', async () => {
-    render(<BackupHistoryList workflowId="wf1" keepCount={3} api={mockApi([])} />);
-    await screen.findByTestId('backup-history-empty');
-    expect(screen.getByTestId('backup-history-limitation')).toHaveTextContent(
-      /fehlgeschlagener Lauf/i,
-    );
   });
 
   // ── M4: `exists: null` — the destination did not answer in time ─────────

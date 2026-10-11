@@ -551,7 +551,7 @@ describe('JobsPage — live run state (APP-6)', () => {
   });
 
   function runsFetches(fetchMock: ReturnType<typeof vi.fn>): number {
-    return fetchMock.mock.calls.filter(([u]) => String(u).includes('/api/runs')).length;
+    return fetchMock.mock.calls.filter(([u]) => /\/api\/runs(\?|$)/.test(String(u))).length;
   }
 
   it('refetches runs on job:started / job:error and never shows the full-page spinner again', async () => {
@@ -568,6 +568,38 @@ describe('JobsPage — live run state (APP-6)', () => {
     socket.emit({ type: 'job:error', payload: { runId: 'run-9', jobId: 'job-1', error: 'x' } });
     await waitFor(() => expect(runsFetches(fetchMock)).toBe(before + 2));
     expect(screen.getByText('Daily Backup')).toBeInTheDocument();
+  });
+
+  it('refetches runs when a Sicherung finishes (0.10.4)', async () => {
+    socket = createFakeWebSocket();
+    const fetchMock = stubFetchJobsAndRuns();
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    const before = runsFetches(fetchMock);
+
+    socket.emit({
+      type: 'workflow:finished',
+      payload: {
+        workflowId: 'wf-1',
+        runId: 'run-wf',
+        status: 'success',
+        cancelled: false,
+        summary: {
+          runId: 'run-wf',
+          workflowId: 'wf-1',
+          success: true,
+          durationMs: 5,
+          filesScanned: 1,
+          filesCopied: 1,
+          bytesTransferred: 10,
+          errors: 0,
+          skipped: 0,
+          stepResults: [],
+        },
+      },
+    });
+
+    await waitFor(() => expect(runsFetches(fetchMock)).toBe(before + 1));
   });
 
   it('shows live progress for a run announced by job:started even before the run list has it', async () => {

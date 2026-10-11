@@ -22,6 +22,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import { PageSkeleton } from '../components/PageSkeleton.js';
 import { parseCron, getNextCronDate } from '../utils/cron-utils.js';
 import type { Frequency } from '../utils/cron-utils.js';
+import { newerRun } from '../utils/run-utils.js';
 import { getScheduleCron, findScheduleTrigger } from '../utils/trigger-utils.js';
 import type { TFunction } from 'i18next';
 
@@ -123,6 +124,8 @@ const REFRESH_EVENTS: ReadonlySet<ServiceEvent['type']> = new Set([
   'job:paused',
   'job:resumed',
   'run:summary',
+  // 0.10.4: a Sicherung's `runs` row is final only now.
+  'workflow:finished',
 ]);
 
 // ---------------------------------------------------------------------------
@@ -155,6 +158,7 @@ export function JobsPage(): React.JSX.Element {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
+  const [latestRuns, setLatestRuns] = useState<Run[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -195,15 +199,17 @@ export function JobsPage(): React.JSX.Element {
     // event-driven refresh must not unmount the grid (focus, expanded cards).
     if (!loadedRef.current) setLoading(true);
     try {
-      const [fetchedJobs, fetchedRuns, fetchedWorkflows] = await Promise.all([
+      const [fetchedJobs, fetchedRuns, fetchedWorkflows, fetchedLatest] = await Promise.all([
         api.fetchJobs(),
         api.fetchRuns({ limit: 100 }),
         api.fetchWorkflows(),
+        api.fetchLatestRuns(),
       ]);
       if (seq !== loadSeqRef.current) return;
       setJobs(fetchedJobs);
       setWorkflows(fetchedWorkflows);
       setRuns(fetchedRuns);
+      setLatestRuns(fetchedLatest);
       setError(null);
       loadedRef.current = true;
     } catch {
@@ -241,14 +247,14 @@ export function JobsPage(): React.JSX.Element {
 
   const lastRunByJob = useMemo(() => {
     const map = new Map<string, Run>();
-    for (const run of runs) {
-      const existing = map.get(run.jobId);
-      if (!existing || run.startedAt > existing.startedAt) {
-        map.set(run.jobId, run);
-      }
+    // The per-owner latest run backs up the newest-100 window, which a busy
+    // watcher job can push a nightly Sicherung's failed run out of (0.10.4).
+    for (const run of [...runs, ...latestRuns]) {
+      const newest = newerRun(map.get(run.jobId), run);
+      if (newest) map.set(run.jobId, newest);
     }
     return map;
-  }, [runs]);
+  }, [runs, latestRuns]);
 
   // v0.3.0: jobId → live SyncProgress map, built from the WebSocket
   // jobProgress stream. jobProgress is keyed by runId; we resolve each

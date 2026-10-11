@@ -496,3 +496,33 @@ describe('JobCard — plain-language summary', () => {
     expect(toggle.contains(summary)).toBe(false);
   });
 });
+
+// 0.10.4 §A.4: getStatusClass knew success / error / running / paused only —
+// a Sicherung whose last run ended in a Warning, a cancel or a skip showed
+// the neutral "idle" glyph, as though nothing had ever happened.
+describe('last-run status glyphs (0.10.4)', () => {
+  const workflowJob: DisplayJob = { ...baseJob, id: 'wf-1', type: 'workflow' };
+  const wfRun: Run = { ...lastRun, jobId: 'wf-1', kind: 'workflow' };
+  const cases: Array<{ status: RunStatus; cls: string; key: string }> = [
+    { status: RunStatus.Warning, cls: 'warning', key: 'jobs.warning' },
+    { status: RunStatus.Cancelled, cls: 'cancelled', key: 'jobs.cancelled' },
+    { status: RunStatus.Skipped, cls: 'skipped', key: 'jobs.skipped' },
+  ];
+
+  for (const { status, cls, key } of cases) {
+    it(`shows a ${status} Sicherung run as ${cls}, not as idle`, () => {
+      const { container } = render(
+        <JobCard
+          job={workflowJob}
+          lastRun={{ ...wfRun, status }}
+          onStart={noop}
+          onEdit={noop}
+          onDelete={noop}
+        />,
+      );
+      expect(container.querySelector(`.sv-job-card__status--${cls}`)).toBeInTheDocument();
+      expect(container.querySelector('.sv-job-card__status--idle')).toBeNull();
+      expect(screen.getByText(key)).toBeInTheDocument();
+    });
+  }
+});

@@ -49,6 +49,20 @@ export type ServiceEvent =
   | { type: 'step:completed'; payload: StepCompletedEvent }
   | { type: 'step:log'; payload: StepLogEvent }
   | { type: 'run:summary'; payload: RunSummaryEvent }
+  | {
+      /**
+       * A workflow (Sicherung) run ended and its `runs` row is final
+       * (0.10.4). Workflows send no `job:*` events; this is their end.
+       */
+      type: 'workflow:finished';
+      payload: {
+        workflowId: string;
+        runId: string;
+        status: string;
+        cancelled: boolean;
+        summary: RunSummaryEvent;
+      };
+    }
   | { type: 'job:skipped'; payload: { jobId: string; reason: string } }
   | { type: 'job:paused'; payload: { jobId: string; runId: string } }
   | { type: 'job:resumed'; payload: { jobId: string; runId: string } };
