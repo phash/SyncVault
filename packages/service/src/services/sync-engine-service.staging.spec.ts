@@ -2,8 +2,9 @@
 // SyncVault — Sicherung through the work folder, end to end in the service
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHash } from 'node:crypto';
+import fsp from 'node:fs/promises';
 import {
   existsSync,
   mkdirSync,
@@ -16,7 +17,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { stagingWorkDirName, TriggerType } from '@syncvault/core';
+import { RunStatus, stagingWorkDirName, TriggerType } from '@syncvault/core';
 import { createServer } from '../server.js';
 import { createTestServer } from '../test-helpers.js';
 import { BACKUP_STAGING_SETTING } from '../backup-staging-root.js';
@@ -41,6 +42,7 @@ describe('Sicherung through the work folder (0.10.4 §C)', () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await app.close();
     rmSync(tmp, { recursive: true, force: true });
   });
@@ -97,6 +99,33 @@ describe('Sicherung through the work folder (0.10.4 §C)', () => {
     expect(existsSync(staging)).toBe(true);
     expect(readdirSync(staging)).toEqual([stagingWorkDirName()]);
     expect(readdirSync(path.join(staging, stagingWorkDirName()))).toEqual([]);
+  });
+
+  // Final review I-6: the retry must reach the run's persisted log, and the
+  // run must not be a plain green one.
+  it('a mismatch that recovers on the next copy ends the run as Warning, with the retry in its log', async () => {
+    app.repos.settings.set(BACKUP_STAGING_SETTING, staging);
+    const id = sicherung();
+    let corrupted = false;
+    const realOpen = fsp.open.bind(fsp);
+    vi.spyOn(fsp, 'open').mockImplementation(async (file, flags, mode) => {
+      const p = String(file);
+      if (flags === 'r' && p.includes(`.zip.tmp${path.sep}`) && !corrupted) {
+        corrupted = true;
+        const bytes = await fsp.readFile(p);
+        bytes[0] = (bytes[0] ?? 0) ^ 0xff;
+        await fsp.writeFile(p, bytes);
+      }
+      return realOpen(file, flags, mode);
+    });
+
+    await runToEnd(id);
+
+    const run = app.repos.runs.findByWorkflowId(id, { limit: 1 })[0];
+    expect(run?.status).toBe(RunStatus.Warning);
+    const messages = app.repos.logs.findByRunId(run?.id ?? '').map((l) => l.message);
+    expect(messages.some((m) => /did not match the archive \(attempt 1 of 3\)/.test(m))).toBe(true);
+    expect(app.repos.backupArtifacts.listByWorkflow(id)).toHaveLength(1);
   });
 
   it('uses the embedded default while nothing is stored', () => {

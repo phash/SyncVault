@@ -155,6 +155,90 @@ describe('Sicherung with a work folder (0.10.4 §C)', () => {
     db.close();
   });
 
+  // Final review I-6: a copy that came back with other bytes and then matched
+  // on the next attempt is evidence that the path to the destination corrupts
+  // data. It must leave a trace and must not end as a plain green run.
+  it('a mismatch that recovers on the next copy leaves a warn line and ends the run partial', async () => {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const old = join(dest, 'sich_20200101_000000.zip');
+    await writeFile(old, 'complete');
+    ledger.insert({
+      id: 'old',
+      workflowId: 'wf1',
+      runId: 'older-run',
+      path: old,
+      kind: 'archive',
+      namePrefix: 'sich_',
+      destDir: dest,
+      size: 8,
+      createdAt: 1,
+    });
+    let corrupted = false;
+    const realOpen = fsp.open.bind(fsp);
+    vi.spyOn(fsp, 'open').mockImplementation(async (file, flags, mode) => {
+      const p = String(file);
+      if (flags === 'r' && p.includes(`.zip.tmp${sep}`) && !corrupted) {
+        corrupted = true;
+        const bytes = await fsp.readFile(p);
+        bytes[0] = (bytes[0] ?? 0) ^ 0xff;
+        await fsp.writeFile(p, bytes);
+      }
+      return realOpen(file, flags, mode);
+    });
+
+    const executor = new WorkflowExecutor(undefined, ledger, { stagingRoot: staging });
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+    const summaries: Array<{ success: boolean; partial?: boolean }> = [];
+    executor.on('run:summary', (e: { success: boolean; partial?: boolean }) => summaries.push(e));
+    const result = await executor.execute(sicherung(1), 'run-staging-recovered');
+
+    expect(result.success).toBe(true);
+    expect(result.partial).toBe(true);
+    expect(summaries[0]).toMatchObject({ success: true, partial: true });
+    const warns = logs.filter((l) => l.stepId === 'backup-1' && l.level === 'warn');
+    expect(warns.some((l) => /did not match.*attempt 1 of 3/.test(l.message))).toBe(true);
+    // The archive itself is complete and verified: recorded with the hash on disk.
+    const rows = ledger.listByWorkflow('wf1').filter((r) => r.id !== 'old');
+    expect(rows).toHaveLength(1);
+    const onDisk = createHash('sha256')
+      .update(readFileSync(rows[0]?.path ?? ''))
+      .digest('hex');
+    expect(rows[0]?.sha256).toBe(onDisk);
+    // Partial: retention keeps the older backup instead of pruning it.
+    expect(readFileSync(old, 'utf8')).toBe('complete');
+    db.close();
+  });
+
+  it('a copy that failed once and then succeeded is a warn line, not a partial run', async () => {
+    const db = createDatabase(':memory:');
+    let failed = false;
+    const realOpen = fsp.open.bind(fsp);
+    vi.spyOn(fsp, 'open').mockImplementation(async (file, flags, mode) => {
+      if (flags === 'wx' && String(file).includes(`.zip.tmp${sep}`) && !failed) {
+        failed = true;
+        throw Object.assign(new Error('EIO: i/o error, the share dropped'), { code: 'EIO' });
+      }
+      return realOpen(file, flags, mode);
+    });
+    const executor = new WorkflowExecutor(undefined, new BackupArtifactRepository(db), {
+      stagingRoot: staging,
+    });
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+
+    const result = await executor.execute(sicherung(0), 'run-staging-retry');
+
+    expect(result.success).toBe(true);
+    expect(result.partial).toBe(false);
+    const warns = logs.filter((l) => l.stepId === 'backup-1' && l.level === 'warn');
+    expect(
+      warns.some((l) => /attempt 1 of 3/.test(l.message) && l.message.includes('share dropped')),
+    ).toBe(true);
+    db.close();
+  });
+
   it('says in the run log that it copies and verifies — no silent minutes after packing', async () => {
     const db = createDatabase(':memory:');
     const executor = new WorkflowExecutor(undefined, new BackupArtifactRepository(db), {

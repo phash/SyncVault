@@ -1558,6 +1558,23 @@ export class WorkflowExecutor extends EventEmitter {
                 progressSample.currentFile = safeDest;
                 emitBackupProgress(false);
               },
+              // Final review I-6: a failed copy that is retried is never
+              // swallowed. `warn` — so the service persists it to the run log
+              // and the daily log file, and a recovered mismatch (below) can
+              // be traced to the attempt that came back wrong.
+              onTransferRetry: (attempt, maxAttempts, err) => {
+                const detail = err instanceof Error ? err.message : String(err);
+                const mismatch =
+                  err instanceof SyncVaultError && err.code === 'BACKUP_VERIFY_MISMATCH';
+                this.emitStepLog(
+                  runId,
+                  step.id,
+                  mismatch
+                    ? `The copy on the destination did not match the archive (attempt ${attempt} of ${maxAttempts}) — copying it again from the local archive: ${detail}`
+                    : `Copying the archive to the destination failed (attempt ${attempt} of ${maxAttempts}) — copying it again from the local archive: ${detail}`,
+                  'warn',
+                );
+              },
               // Nothing is deleted recursively any more (security review
               // B-2), so a staging folder holding something else stays —
               // said, not swallowed.
@@ -1642,6 +1659,23 @@ export class WorkflowExecutor extends EventEmitter {
             `${excludedOwnOutput} file(s) inside the backup destination were not packed into the backup ` +
               '(earlier backups and this run’s own output).',
           );
+        }
+
+        // Final review I-6: the archive is complete and verified, but a copy
+        // came back from the destination with other bytes first. Copy and
+        // mirror jobs to the same destination have no read-back, so this is
+        // the only place the user can learn the path corrupts data. Partial,
+        // so the run ends as Warning — and retention keeps the older backups
+        // instead of pruning in favour of a run on suspect storage.
+        if (result.recoveredMismatches !== undefined && result.recoveredMismatches > 0) {
+          this.emitStepLog(
+            runId,
+            step.id,
+            `The backup is complete and verified, but ${result.recoveredMismatches} copy attempt(s) came back from the destination with different bytes. ` +
+              'The drive, share or network to the destination is corrupting data — check it; copies made without a read-back may be damaged.',
+            'warn',
+          );
+          ctx.partial.add(step.id);
         }
 
         if (renamedEntries.length > 0) {
@@ -1742,7 +1776,7 @@ export class WorkflowExecutor extends EventEmitter {
           this.emitStepLog(
             runId,
             step.id,
-            `Retention skipped: this run's backup is partial (${partialUpstream.join(', ')} skipped files), so no older backup is removed in its favour.`,
+            `Retention skipped: this run's backup is partial (${partialUpstream.join(', ')}: skipped files or a copy that had to be repeated after a mismatch), so no older backup is removed in its favour.`,
             'warn',
           );
           return inputPaths;
