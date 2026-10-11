@@ -145,6 +145,8 @@
     "subtitle": "Panoramica dei job di sincronizzazione e dell'attività",
     "stats": "Statistiche",
     "activeJobs": "Job attivi",
+    "enabledJobs": "Job abilitati",
+    "runningNow": "In esecuzione ora",
     "lastRun": "Ultima esecuzione",
     "errorsToday": "Errori oggi",
     "totalFilesSynced": "File sincronizzati",

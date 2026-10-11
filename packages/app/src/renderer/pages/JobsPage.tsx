@@ -137,7 +137,7 @@ type FilterMode = 'all' | 'active' | 'disabled';
 export function JobsPage(): React.JSX.Element {
   const { t } = useTranslation();
   const api = useServiceApi();
-  const { navigate } = useNavigation();
+  const { navigate, params } = useNavigation();
   // v0.3.0: pull jobProgress from the WebSocket hook so every JobCard
   // gets live byte / speed / current-file updates, not just the
   // Dashboard card. Key is runId — we resolve to job via `runs` (or the
@@ -163,7 +163,10 @@ export function JobsPage(): React.JSX.Element {
   const [error, setError] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [filter, setFilter] = useState<FilterMode>('all');
+  // 0.10.4: the dashboard's "Aktivierte Jobs" card opens this page filtered.
+  const [filter, setFilter] = useState<FilterMode>(
+    params['filter'] === 'active' ? 'active' : 'all',
+  );
   const [sortKey, setSortKey] = useState<SortKey>('name');
   const [sortDir, setSortDir] = useState<SortDir>('asc');
   const [showAiChat, setShowAiChat] = useState(false);

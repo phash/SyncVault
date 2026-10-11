@@ -145,6 +145,8 @@
     "subtitle": "Overview of your sync jobs and activity",
     "stats": "Statistics",
     "activeJobs": "Active Jobs",
+    "enabledJobs": "Enabled jobs",
+    "runningNow": "Running now",
     "lastRun": "Last Run",
     "errorsToday": "Errors Today",
     "totalFilesSynced": "Files Synced",

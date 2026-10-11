@@ -3,13 +3,14 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
-import { NavigationProvider } from '../context/NavigationContext.js';
+import { NavigationProvider, useNavigation } from '../context/NavigationContext.js';
 import { DashboardPage } from './DashboardPage.js';
+import { reduceWorkflowEvent } from '../hooks/useWorkflowProgress.js';
 import {
   createFakeWebSocket,
   FakeWebSocketProvider,
@@ -129,7 +130,7 @@ describe('DashboardPage', () => {
     expect(await screen.findByText('Dashboard')).toBeInTheDocument();
 
     // Stats cards should show
-    expect(screen.getByText('Aktive Jobs')).toBeInTheDocument();
+    expect(screen.getByText('Aktivierte Jobs')).toBeInTheDocument();
     expect(screen.getByText('Fehler heute')).toBeInTheDocument();
     expect(screen.getByText('Dateien synchronisiert')).toBeInTheDocument();
 
@@ -713,5 +714,111 @@ describe('DashboardPage — Sicherung rows use their real last run (0.10.4)', ()
     });
 
     await vi.waitFor(() => expect(runsFetches()).toBe(before + 1));
+  });
+});
+
+/** Shows where the dashboard navigated to. */
+function NavProbe(): React.JSX.Element {
+  const { currentPage, params } = useNavigation();
+  return <div data-testid="nav">{`${currentPage}:${params['filter'] ?? ''}`}</div>;
+}
+
+describe('Dashboard 0.10.4 — running Sicherungen and clickable stat cards', () => {
+  const workflow = {
+    id: 'wf-1',
+    name: 'Fotos sichern',
+    description: '',
+    steps: [
+      { id: 's1', type: 'source', config: { path: '/src' }, position: { x: 0, y: 0 } },
+      { id: 'b1', type: 'backup', config: { format: '7z' }, position: { x: 0, y: 0 } },
+    ],
+    edges: [{ id: 'e1', source: 's1', target: 'b1' }],
+    triggers: [],
+    enabled: true,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  beforeEach(() => {
+    socket = createFakeWebSocket({ isConnected: false });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function stubApi(): void {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        const u = String(url);
+        const payload = u.includes('/api/workflows') ? [workflow] : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+  }
+
+  it('calls the enabled-jobs card "Aktivierte Jobs" and opens the Jobs page filtered to them', async () => {
+    stubApi();
+    render(
+      <>
+        <DashboardPage />
+        <NavProbe />
+      </>,
+      { wrapper: Wrapper },
+    );
+    const card = await screen.findByRole('button', { name: /Aktivierte Jobs/ });
+    expect(card).toHaveTextContent('1');
+    fireEvent.click(card);
+    expect(screen.getByTestId('nav')).toHaveTextContent('jobs:active');
+  });
+
+  it('counts a running Sicherung under "Läuft gerade" and shows it in the running section', async () => {
+    stubApi();
+    // The fake socket serves a static workflowRuns map, so the run is built
+    // with the real reducer from the real event.
+    const workflowRuns = reduceWorkflowEvent(new Map(), {
+      type: 'step:started',
+      payload: {
+        runId: 'run-1',
+        workflowId: 'wf-1',
+        stepId: 'b1',
+        stepType: 'backup',
+        stepIndex: 1,
+        totalSteps: 2,
+      },
+    });
+    socket = createFakeWebSocket({ isConnected: true, workflowRuns });
+    render(<DashboardPage />, { wrapper: Wrapper });
+
+    const runningCard = await screen.findByRole('button', { name: /Läuft gerade/ });
+    expect(runningCard).toHaveTextContent('1');
+    const section = document.getElementById('sv-running-section');
+    expect(section).not.toBeNull();
+    expect(within(section as HTMLElement).getByText('Fotos sichern')).toBeInTheDocument();
+    expect(
+      within(section as HTMLElement).getByTestId('workflow-live-step-wf-1'),
+    ).toBeInTheDocument();
+  });
+
+  it('shows 0 under "Läuft gerade" while nothing runs', async () => {
+    stubApi();
+    render(<DashboardPage />, { wrapper: Wrapper });
+    const runningCard = await screen.findByRole('button', { name: /Läuft gerade/ });
+    expect(runningCard).toHaveTextContent('0');
+    expect(document.getElementById('sv-running-section')).toBeNull();
+  });
+
+  it('opens the Jobs page from "Läuft gerade" when nothing runs', async () => {
+    stubApi();
+    render(
+      <>
+        <DashboardPage />
+        <NavProbe />
+      </>,
+      { wrapper: Wrapper },
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /Läuft gerade/ }));
+    expect(screen.getByTestId('nav')).toHaveTextContent('jobs:');
   });
 });

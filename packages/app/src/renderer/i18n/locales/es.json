@@ -145,6 +145,8 @@
     "subtitle": "Resumen de sus trabajos de sincronización y actividad",
     "stats": "Estadísticas",
     "activeJobs": "Trabajos activos",
+    "enabledJobs": "Tareas activadas",
+    "runningNow": "En ejecución",
     "lastRun": "Última ejecución",
     "errorsToday": "Errores hoy",
     "totalFilesSynced": "Archivos sincronizados",

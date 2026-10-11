@@ -145,6 +145,8 @@
     "subtitle": "Aperçu de vos tâches de synchronisation et de votre activité",
     "stats": "Statistiques",
     "activeJobs": "Tâches actives",
+    "enabledJobs": "Tâches activées",
+    "runningNow": "En cours",
     "lastRun": "Dernière exécution",
     "errorsToday": "Erreurs aujourd’hui",
     "totalFilesSynced": "Fichiers synchronisés",

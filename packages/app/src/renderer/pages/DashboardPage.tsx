@@ -15,6 +15,8 @@ import { ErrorState } from '../components/ui/ErrorState.js';
 import { Toast } from '../components/ui/Toast.js';
 import { LogConsole } from '../components/LogConsole.js';
 import { MiniPipelineView } from '../components/MiniPipelineView.js';
+import { WorkflowLiveStatus } from '../components/WorkflowLiveStatus.js';
+import { currentRunForWorkflow } from '../hooks/useWorkflowProgress.js';
 import { RunLogModal } from '../components/RunLogModal.js';
 import {
   parseCron,
@@ -99,7 +101,7 @@ const REFRESH_EVENTS: ReadonlySet<ServiceEvent['type']> = new Set([
 export function DashboardPage(): React.JSX.Element {
   const { t } = useTranslation();
   const api = useServiceApi();
-  const { isConnected, jobProgress } = useWebSocket();
+  const { isConnected, jobProgress, workflowRuns } = useWebSocket();
   const { navigate } = useNavigation();
 
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -179,6 +181,18 @@ export function DashboardPage(): React.JSX.Element {
     }
     return ids;
   }, [jobProgress, runs]);
+
+  // 0.10.4: a running Sicherung was invisible here — the section below was
+  // built from plain-job `job:progress` only.
+  const runningWorkflows = useMemo(
+    () =>
+      workflows.flatMap((wf) => {
+        const run = currentRunForWorkflow(workflowRuns, wf.id);
+        return run?.isRunning === true ? [{ wf, run }] : [];
+      }),
+    [workflows, workflowRuns],
+  );
+  const runningCount = jobProgress.size + runningWorkflows.length;
 
   // UI-10: derived stats are memoized so they don't recompute on every
   // WS-triggered re-render, and the today-midnight timestamp is hoisted out
@@ -352,8 +366,12 @@ export function DashboardPage(): React.JSX.Element {
       </div>
 
       {/* ── Running Jobs ──────────────────────────────────────── */}
-      {jobProgress.size > 0 && (
-        <div className="sv-section-card sv-section-card--running" aria-live="polite">
+      {(jobProgress.size > 0 || runningWorkflows.length > 0) && (
+        <div
+          id="sv-running-section"
+          className="sv-section-card sv-section-card--running"
+          aria-live="polite"
+        >
           <div className="sv-section-card__header">
             <h3 className="sv-section-card__title">
               <span
@@ -421,6 +439,20 @@ export function DashboardPage(): React.JSX.Element {
                 </li>
               );
             })}
+            {runningWorkflows.map(({ wf, run }) => (
+              <li key={run.runId} className="sv-running-job sv-running-job--workflow">
+                <div className="sv-running-job__header">
+                  <span className="sv-running-job__name">{wf.name}</span>
+                </div>
+                <WorkflowLiveStatus
+                  jobId={wf.id}
+                  jobName={wf.name}
+                  run={run}
+                  workflow={wf}
+                  startedAt={run.startedAt}
+                />
+              </li>
+            ))}
           </ul>
         </div>
       )}
@@ -428,9 +460,10 @@ export function DashboardPage(): React.JSX.Element {
       {/* ── Stats Cards ────────────────────────────────────────── */}
       <div className="sv-stats-grid" role="list" aria-label={t('dashboard.stats')}>
         <StatsCard
-          label={t('dashboard.activeJobs')}
+          label={t('dashboard.enabledJobs')}
           value={String(activeJobs)}
           iconColor="blue"
+          onClick={() => navigate('jobs', { filter: 'active' })}
           icon={
             <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
               <rect
@@ -469,6 +502,26 @@ export function DashboardPage(): React.JSX.Element {
                 stroke="currentColor"
                 strokeWidth="1.5"
               />
+            </svg>
+          }
+        />
+        <StatsCard
+          label={t('dashboard.runningNow')}
+          value={String(runningCount)}
+          iconColor="purple"
+          onClick={() => {
+            if (runningCount > 0) {
+              document
+                .getElementById('sv-running-section')
+                ?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+            } else {
+              navigate('jobs');
+            }
+          }}
+          icon={
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <circle cx="10" cy="10" r="7.25" stroke="currentColor" strokeWidth="1.5" />
+              <path d="M8.5 7v6l4.5-3-4.5-3z" fill="currentColor" />
             </svg>
           }
         />
@@ -896,11 +949,13 @@ interface StatsCardProps {
   value: string;
   icon: React.ReactNode;
   iconColor: 'blue' | 'green' | 'amber' | 'purple';
+  /** 0.10.4: a card that leads somewhere is a real button (keyboard, focus ring). */
+  onClick?: () => void;
 }
 
-function StatsCard({ label, value, icon, iconColor }: StatsCardProps): React.JSX.Element {
-  return (
-    <div className="sv-stats-card" role="listitem">
+function StatsCard({ label, value, icon, iconColor, onClick }: StatsCardProps): React.JSX.Element {
+  const body = (
+    <>
       <div
         className={`sv-stats-card__icon-wrap sv-stats-card__icon-wrap--${iconColor}`}
         aria-hidden="true"
@@ -911,6 +966,17 @@ function StatsCard({ label, value, icon, iconColor }: StatsCardProps): React.JSX
         <span className="sv-stats-card__value">{value}</span>
         <span className="sv-stats-card__label">{label}</span>
       </div>
+    </>
+  );
+  return (
+    <div className="sv-stats-card" role="listitem">
+      {onClick ? (
+        <button type="button" className="sv-stats-card__button" onClick={onClick}>
+          {body}
+        </button>
+      ) : (
+        body
+      )}
     </div>
   );
 }

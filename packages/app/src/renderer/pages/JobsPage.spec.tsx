@@ -670,3 +670,27 @@ describe('JobsPage — a failed start is announced (APP-7)', () => {
     await waitFor(() => expect(runBtn).not.toBeDisabled());
   });
 });
+
+describe('JobsPage — opened from the dashboard (0.10.4)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('starts on the "Aktiv" filter when navigated with filter=active', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) })),
+    );
+    render(
+      <I18nextProvider i18n={i18n}>
+        <FakeWebSocketProvider socket={createFakeWebSocket({ isConnected: true })}>
+          <NavigationProvider initialPage="jobs" initialParams={{ filter: 'active' }}>
+            <JobsPage />
+          </NavigationProvider>
+        </FakeWebSocketProvider>
+      </I18nextProvider>,
+    );
+    const active = await screen.findByRole('radio', { name: 'Aktiv' });
+    expect(active).toHaveAttribute('aria-checked', 'true');
+  });
+});
