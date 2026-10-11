@@ -5,6 +5,7 @@ import { RunStatus } from '@syncvault/core';
 import { LivePipelineGraph } from './LivePipelineGraph.js';
 import { LiveLog } from './LiveLog.js';
 import { RunSummary } from './RunSummary.js';
+import { WorkflowLiveStatus } from './WorkflowLiveStatus.js';
 import type { StepStatus, WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
 // UI-03: shared singleton formatters (formatBytes/formatDate) — previously
 // duplicated locally in this component.
@@ -262,7 +263,8 @@ function JobCardImpl({
               &#x25B6;
             </button>
           )}
-          {isRunning && onPause && (
+          {/* 0.10.4 §B.2: only where pausing exists — a Sicherung is NotPausable. */}
+          {isRunning && !isWorkflow && onPause && (
             <button
               type="button"
               className="sv-btn sv-btn--ghost sv-btn--sm"
@@ -391,6 +393,17 @@ function JobCardImpl({
             </div>
           )}
         </div>
+      )}
+
+      {/* 0.10.4 §B.2: what a running Sicherung is doing right now. */}
+      {isWorkflow && runProgress?.isRunning === true && (
+        <WorkflowLiveStatus
+          jobId={job.id}
+          jobName={job.name}
+          run={runProgress}
+          workflow={workflow}
+          startedAt={lastRun?.id === runProgress.runId ? lastRun.startedAt : runProgress.startedAt}
+        />
       )}
 
       {/* Expanded body */}

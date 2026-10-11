@@ -245,6 +245,34 @@
       "replaced": "wird bei jedem Lauf überschrieben"
     }
   },
+  "liveCard": {
+    "elapsed": "Läuft seit {{elapsed}}",
+    "elapsedStep": "Läuft seit {{elapsed}} · Schritt {{index}} von {{total}}: {{step}}",
+    "percent": "{{percent}} %",
+    "files": "{{done}} von {{total}} Dateien",
+    "working": "Arbeitet …",
+    "progressLabel": "Fortschritt von {{name}}",
+    "lastActivity": "Letzte Aktivität vor {{seconds}} s",
+    "quiet": "Seit {{minutes}} min keine Meldung — der Schritt arbeitet vermutlich an einer großen Datei",
+    "quietSevenZip": "Seit {{minutes}} min keine Meldung — 7-Zip arbeitet vermutlich an einer großen Datei",
+    "announce": "Schritt {{index}} von {{total}}: {{step}}",
+    "announcePercent": "Schritt {{index}} von {{total}}: {{step}} — {{percent}} %",
+    "step": {
+      "source": "Quellordner lesen",
+      "copy": "Dateien kopieren",
+      "move": "Dateien verschieben",
+      "delete": "Dateien löschen",
+      "deleteCondition": "Dateien nach Bedingung löschen",
+      "pack": "Archiv packen",
+      "filter": "Dateien filtern",
+      "wait": "Warten",
+      "destination": "Ziel vorbereiten",
+      "backup": "Sicherung schreiben",
+      "backupPacked": "Archiv packen ({{format}})",
+      "backupUnpacked": "Dateien in den Sicherungsordner kopieren",
+      "retention": "Alte Sicherungen aufräumen"
+    }
+  },
   "jobEditor": {
     "step2": {
       "source": "Quelle",

@@ -1,4 +1,5 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import type { WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { JobCard } from './JobCard.js';
@@ -525,4 +526,88 @@ describe('last-run status glyphs (0.10.4)', () => {
       expect(screen.getByText(key)).toBeInTheDocument();
     });
   }
+});
+
+describe('JobCard — running Sicherung (0.10.4 §B.2)', () => {
+  const T0 = 1_760_000_000_000;
+  const workflowJob: DisplayJob = { ...baseJob, type: 'workflow' };
+  const progress = (over: Partial<WorkflowRunProgress> = {}): WorkflowRunProgress => ({
+    runId: 'r1',
+    workflowId: 'j1',
+    steps: new Map(),
+    summary: null,
+    isRunning: true,
+    startedAt: T0,
+    lastEventAt: T0,
+    currentStepId: null,
+    currentStepIndex: null,
+    totalSteps: null,
+    ...over,
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('offers no Pause for a running Sicherung — it cannot pause', () => {
+    render(
+      <JobCard
+        job={workflowJob}
+        runProgress={progress()}
+        onPause={vi.fn()}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.queryByLabelText('jobs.cardPause')).not.toBeInTheDocument();
+    expect(screen.getByTestId('job-stop-j1')).toBeInTheDocument();
+  });
+
+  it('shows the live status while the Sicherung runs, and not after', () => {
+    const { rerender } = render(
+      <JobCard
+        job={workflowJob}
+        runProgress={progress()}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.getByTestId('workflow-live-j1')).toBeInTheDocument();
+    rerender(
+      <JobCard
+        job={workflowJob}
+        runProgress={progress({ isRunning: false })}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.queryByTestId('workflow-live-j1')).not.toBeInTheDocument();
+  });
+
+  it('counts the elapsed time from the run row when it is this run', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    render(
+      <JobCard
+        job={workflowJob}
+        lastRun={{
+          ...lastRun,
+          id: 'r1',
+          kind: 'workflow',
+          status: RunStatus.Running,
+          startedAt: T0 - 75_000,
+        }}
+        runProgress={progress()}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.getByTestId('workflow-live-step-j1')).toHaveTextContent(
+      'liveCard.elapsed(01:15)',
+    );
+  });
 });

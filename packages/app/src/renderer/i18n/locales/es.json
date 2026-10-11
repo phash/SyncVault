@@ -245,6 +245,34 @@
       "replaced": "se sobrescribe en cada ejecución"
     }
   },
+  "liveCard": {
+    "elapsed": "En ejecución desde hace {{elapsed}}",
+    "elapsedStep": "En ejecución desde hace {{elapsed}} · Paso {{index}} de {{total}}: {{step}}",
+    "percent": "{{percent}} %",
+    "files": "{{done}} de {{total}} archivos",
+    "working": "Trabajando…",
+    "progressLabel": "Progreso de {{name}}",
+    "lastActivity": "Última actividad hace {{seconds}} s",
+    "quiet": "Sin novedades desde hace {{minutes}} min — el paso probablemente está procesando un archivo grande",
+    "quietSevenZip": "Sin novedades desde hace {{minutes}} min — 7-Zip probablemente está procesando un archivo grande",
+    "announce": "Paso {{index}} de {{total}}: {{step}}",
+    "announcePercent": "Paso {{index}} de {{total}}: {{step}} — {{percent}} %",
+    "step": {
+      "source": "Leyendo la carpeta de origen",
+      "copy": "Copiando archivos",
+      "move": "Moviendo archivos",
+      "delete": "Eliminando archivos",
+      "deleteCondition": "Eliminando archivos según una condición",
+      "pack": "Creando el archivo comprimido",
+      "filter": "Filtrando archivos",
+      "wait": "Esperando",
+      "destination": "Preparando el destino",
+      "backup": "Escribiendo la copia de seguridad",
+      "backupPacked": "Creando el archivo comprimido ({{format}})",
+      "backupUnpacked": "Copiando archivos a la carpeta de la copia de seguridad",
+      "retention": "Eliminando copias de seguridad antiguas"
+    }
+  },
   "jobEditor": {
     "step2": {
       "source": "Origen",
