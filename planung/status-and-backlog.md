@@ -150,20 +150,10 @@ Headline numbers:
 ### Open items
 
 - Issue #56: AI ChatBot comprehensive testing
-- **Workflow run history.** `runs` has no `workflow_id` column, so
-  workflow runs (including every Sicherung) leave no row and never
-  appear in the Dashboard or `GET /api/runs`. v0.9 works around this
-  with the ledger-backed backup history
-  (`GET /api/workflows/:id/backups`), which cannot show _failed_ runs.
-  A full fix is a table-rebuild migration in the V3/V4/V5 style plus
-  `RunRepository`, `run-routes`, Dashboard and Logs changes.
-  Side effects of the gap that are worth fixing together:
-  `SyncEngineService.runWorkflow` never enters the workflow id into
-  `runningJobs`, so nothing prevents two concurrent runs of the same
-  Sicherung racing for one artifact name; and
-  `17-backup-action.spec.ts` has to serialise its runs by listening
-  to `run:summary` on the WebSocket because no REST endpoint can say
-  whether a workflow run finished.
+- ~~**Workflow run history.**~~ CLOSED in 0.10.4: every workflow run
+  (Sicherung) is a `runs` row (`workflow_id`), shown in Verlauf,
+  Dashboard, job card and tray; `17-backup-action.spec.ts` waits via
+  `GET /api/runs` (`20-backup-run-history.spec.ts` guards the Verlauf).
 - **`JobsPage.getRunProgress` returns the OLDEST run of a workflow,
   not the newest.** It iterates the `useWorkflowProgress` map and
   returns the first entry whose `workflowId` matches; the map is

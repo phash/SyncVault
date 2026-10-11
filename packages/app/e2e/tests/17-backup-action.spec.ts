@@ -87,8 +87,9 @@ test.describe('Sicherung — real backup runs against a real destination', () =>
     fs.mkdirSync(srcA, { recursive: true });
     fs.mkdirSync(srcB, { recursive: true });
     ({ app, page } = await launchRealApp(dirs.userDataDir));
-    // Must be open before the first Start click — it is the only signal that
-    // says whether a run finished, and whether it succeeded.
+    // Open before the first Start click: `step:log` is live-only, and the
+    // failed-run case reads it. Whether a run finished, and how, comes from
+    // its row in `GET /api/runs` (runBackupWorkflowInUi, 0.10.4).
     await startRunRecorder(page);
   });
 
@@ -301,9 +302,10 @@ test.describe('Sicherung — real backup runs against a real destination', () =>
     expect(fs.existsSync(srcA)).toBe(false);
     const failed = await runBackupWorkflowInUi(page, id);
 
-    // The run really ran, and really failed — not "nothing happened".
-    expect(failed.success, 'the blocked run reported failure').toBe(false);
-    expect(failed.errors).toBeGreaterThan(0);
+    // The run really ran, and really failed — not "nothing happened" — and
+    // its row in the history says why (0.10.4).
+    expect(failed.status, 'the blocked run is recorded as failed').toBe('error');
+    expect(failed.errorMessage ?? '').toMatch(/Source folder is not available/);
 
     // Nothing written, nothing deleted, and no partial `.tmp` left behind.
     expect(destEntries(dirs.destDir)).toEqual(before);

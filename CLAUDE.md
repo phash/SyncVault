@@ -76,11 +76,11 @@ npm run ci:local           # Full suite: ci + security + e2e (~5 min)
 npm run ci:local:fast      # Skip build + e2e, inner loop (~1 min)
 npm run ci:local:ci        # typecheck + lint + vitest + build + bundle-size
 npm run ci:local:security  # npm audit + (optional) semgrep + eslint-security
-npm run ci:local:e2e       # Playwright e2e (74 Electron tests)
+npm run ci:local:e2e       # Playwright e2e (76 Electron tests)
 
 # Playwright e2e (from packages/app)
 cd packages/app
-npm run e2e              # Run all 74 Electron e2e tests
+npm run e2e              # Run all 76 Electron e2e tests
 npm run e2e:ui           # Playwright UI mode (interactive)
 npm run e2e:debug        # Step-through debug mode
 
@@ -338,6 +338,11 @@ the user first. The re-enable commands are documented in
 
 ### Stability hard rules (ENGINE-B1 lesson)
 
+- **A workflow run has a `runs` row (0.10.4).** It carries `workflow_id`
+  (no FK; deleted only via `WorkflowRepository.delete`). Workflows send no
+  `job:*` events and end with `workflow:finished`, emitted after the row is
+  final. Regression guards: `workflow runs in the run history (0.10.4)` and
+  `20-backup-run-history.spec.ts`.
 - **Mirror safety (review 2026-10-04, all reproduced as green runs that
   lost data).** A job whose source and destination are equal or nested is
   refused at save time (400 `nested-sync-roots`) AND at run time
@@ -771,7 +776,7 @@ ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 ## Current state & backlog
 
 Current release: **v0.10.3** on `master`. **3686 vitest tests** +
-**74 Playwright e2e tests**, all green locally. Path-policy tests
+**76 Playwright e2e tests**, all green locally. Path-policy tests
 platform-aware (`itWin` + `ABS()`).
 
 Full version history, audit headlines, completed highlights, and the
