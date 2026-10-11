@@ -8,7 +8,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { createTestServer, makeJobPayload } from '../test-helpers.js';
-import { LogLevel } from '@syncvault/core';
+import { LogLevel, RunStatus } from '@syncvault/core';
 
 async function mkTmpDir(label: string): Promise<string> {
   const dir = path.join(
@@ -351,6 +351,47 @@ describe('Run Routes', () => {
       const data = res.json<{ data: Array<{ id: string; jobId: string; kind: string }> }>().data;
       expect(data.find((r) => r.jobId === wf)).toMatchObject({ id: old.id, kind: 'workflow' });
       expect(data.filter((r) => r.jobId === jobId)).toHaveLength(1);
+    });
+
+    // Final review I-5: a trigger that lands during a long run records a
+    // skipped row with a NEWER started_at. The card must still show the
+    // run's own outcome — here the failure.
+    it('GET /api/runs/latest returns a failed run, not the newer skipped row behind it (Sicherung and job)', async () => {
+      const wf = makeWorkflow('Praxis');
+      const failedWf = app.repos.runs.create({ workflowId: wf });
+      app.repos.runs.markAsFinished(failedWf.id, RunStatus.Error, 'NAS nicht erreichbar');
+      app.db.prepare('UPDATE runs SET started_at = 1000 WHERE id = ?').run(failedWf.id);
+      const skippedWf = app.repos.runs.createSkipped({ workflowId: wf }, 'Sicherung läuft bereits');
+      app.db.prepare('UPDATE runs SET started_at = 2000 WHERE id = ?').run(skippedWf.id);
+
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        payload: makeJobPayload(),
+      });
+      const jobId = created.json<{ data: { id: string } }>().data.id;
+      const failedJob = app.repos.runs.create({ jobId });
+      app.repos.runs.markAsFinished(failedJob.id, RunStatus.Error, 'x');
+      app.db.prepare('UPDATE runs SET started_at = 1000 WHERE id = ?').run(failedJob.id);
+      const skippedJob = app.repos.runs.createSkipped({ jobId }, 'Job läuft bereits');
+      app.db.prepare('UPDATE runs SET started_at = 2000 WHERE id = ?').run(skippedJob.id);
+
+      const res = await app.inject({ method: 'GET', url: '/api/runs/latest' });
+
+      const data = res.json<{ data: Array<{ id: string; jobId: string; status: string }> }>().data;
+      expect(data.find((r) => r.jobId === wf)).toMatchObject({ id: failedWf.id, status: 'error' });
+      expect(data.find((r) => r.jobId === jobId)).toMatchObject({
+        id: failedJob.id,
+        status: 'error',
+      });
+    });
+
+    it('GET /api/runs/latest still returns a skipped row when the owner has nothing else', async () => {
+      const wf = makeWorkflow('Nur übersprungen');
+      const skipped = app.repos.runs.createSkipped({ workflowId: wf }, 'busy');
+      const res = await app.inject({ method: 'GET', url: '/api/runs/latest' });
+      const data = res.json<{ data: Array<{ id: string; jobId: string }> }>().data;
+      expect(data.find((r) => r.jobId === wf)?.id).toBe(skipped.id);
     });
   });
 

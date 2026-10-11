@@ -368,6 +368,67 @@ describe('RunRepository', () => {
     });
   });
 
+  // Final review I-5: a skipped row is written WHILE a run is still going (a
+  // trigger that found it busy) and carries a newer started_at. Picked by date
+  // alone it showed "Übersprungen" for a Sicherung whose run then failed.
+  describe('findLatestByOwner', () => {
+    const WF = 'wf-sicherung';
+    const at = (id: string, startedAt: number): void => {
+      db.prepare('UPDATE runs SET started_at = ? WHERE id = ?').run(startedAt, id);
+    };
+
+    it('a failed workflow run followed by a later skipped one is still the last run', () => {
+      const failed = runRepo.create({ workflowId: WF });
+      runRepo.markAsFinished(failed.id, RunStatus.Error, 'NAS weg');
+      at(failed.id, 1000);
+      const skipped = runRepo.createSkipped({ workflowId: WF }, 'Sicherung läuft bereits');
+      at(skipped.id, 2000);
+
+      expect(runRepo.findLatestByOwner({ workflowId: WF })).toMatchObject({
+        id: failed.id,
+        status: RunStatus.Error,
+      });
+    });
+
+    it('a running run stays the last run while triggers are skipped', () => {
+      const running = runRepo.create({ workflowId: WF });
+      at(running.id, 1000);
+      at(runRepo.createSkipped({ workflowId: WF }, 'busy').id, 2000);
+      at(runRepo.createSkipped({ workflowId: WF }, 'busy').id, 3000);
+      expect(runRepo.findLatestByOwner({ workflowId: WF })?.status).toBe(RunStatus.Running);
+    });
+
+    it('the same rule holds for a job', () => {
+      const failed = runRepo.create({ jobId: testJobId });
+      runRepo.markAsFinished(failed.id, RunStatus.Error, 'x');
+      at(failed.id, 1000);
+      at(runRepo.createSkipped({ jobId: testJobId }, 'Job läuft bereits').id, 2000);
+      expect(runRepo.findLatestByOwner({ jobId: testJobId })?.id).toBe(failed.id);
+    });
+
+    it('a newer real run beats an older one, skipped rows aside', () => {
+      const old = runRepo.create({ workflowId: WF });
+      at(old.id, 1000);
+      const newer = runRepo.create({ workflowId: WF });
+      at(newer.id, 3000);
+      at(runRepo.createSkipped({ workflowId: WF }, 'busy').id, 2000);
+      expect(runRepo.findLatestByOwner({ workflowId: WF })?.id).toBe(newer.id);
+    });
+
+    it('falls back to the newest skipped row only when nothing else exists', () => {
+      const a = runRepo.createSkipped({ workflowId: WF }, 'busy');
+      at(a.id, 1000);
+      const b = runRepo.createSkipped({ workflowId: WF }, 'busy');
+      at(b.id, 2000);
+      expect(runRepo.findLatestByOwner({ workflowId: WF })?.id).toBe(b.id);
+    });
+
+    it('is null for an owner without runs', () => {
+      expect(runRepo.findLatestByOwner({ workflowId: 'none' })).toBeNull();
+      expect(runRepo.findLatestByOwner({ jobId: 'none' })).toBeNull();
+    });
+  });
+
   // 0.10.4 §A.2: a run belongs to a job OR a workflow (Sicherung). `jobId`
   // stays the OWNER id — the renderer matches it against jobs and workflows.
   describe('run owners (0.10.4)', () => {

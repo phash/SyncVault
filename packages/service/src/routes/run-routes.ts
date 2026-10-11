@@ -162,17 +162,19 @@ export default function runRoutes(app: FastifyInstance): void {
   );
 
   // ── GET /runs/latest ──────────────────────────────────────────────────
-  // 0.10.4: the newest run of EVERY job and Sicherung, however old — `/runs`
+  // 0.10.4: the LAST RUN of every job and Sicherung, however old — `/runs`
   // is only the newest N overall, and a watcher job pushes a nightly
   // Sicherung's failed run out of it within hours. Index seeks per owner.
+  // I-5: a newer `skipped` row (a trigger that found the run busy) never
+  // stands in for the run itself — `findLatestByOwner`.
   app.get('/runs/latest', async (_request, reply) => {
     const latest: Run[] = [];
     for (const job of repos.jobs.findAll()) {
-      const run = repos.runs.findByJobId(job.id, { limit: 1 })[0];
+      const run = repos.runs.findLatestByOwner({ jobId: job.id });
       if (run) latest.push(run);
     }
     for (const wf of repos.workflows.findAll()) {
-      const run = repos.runs.findByWorkflowId(wf.id, { limit: 1 })[0];
+      const run = repos.runs.findLatestByOwner({ workflowId: wf.id });
       if (run) latest.push(run);
     }
     return reply.send({ data: latest });

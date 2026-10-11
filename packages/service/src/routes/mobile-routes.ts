@@ -146,9 +146,9 @@ export default function mobileRoutes(app: FastifyInstance): void {
     const jobs = repos.jobs.findAll();
 
     const summaries: MobileJobSummary[] = jobs.map((job) => {
-      // Get the latest run for this job
-      const runs = repos.runs.findByJobId(job.id, { limit: 1, offset: 0 });
-      const lastRun: Run | undefined = runs[0];
+      // The job's last REAL run: a newer skipped row (a trigger that found it
+      // busy) is not when the job last ran (final review I-5).
+      const lastRun: Run | null = repos.runs.findLatestByOwner({ jobId: job.id });
 
       return {
         id: job.id,

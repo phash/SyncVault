@@ -112,6 +112,36 @@ export class RunRepository {
     return rows.map(rowToRun);
   }
 
+  /**
+   * The run that stands for an owner's LAST RUN — on the job card, the
+   * dashboard row and the mobile list (final review I-5): the newest run that
+   * is not `skipped`, and the newest skipped one only when there is nothing
+   * else.
+   *
+   * A skipped row is written WHILE a run is still going (a cron tick, a
+   * watcher or an API start that found it busy) and carries a newer
+   * `started_at`. Picked by date alone it hid the real run: a Sicherung whose
+   * first multi-hour NAS backup failed showed "Übersprungen" instead of
+   * "Fehler", and "Jetzt ausführen" was offered again mid-run.
+   *
+   * Two index seeks (`idx_runs_job_started` / `idx_runs_workflow_started`);
+   * the column comes from a fixed pair, never from input.
+   */
+  findLatestByOwner(owner: RunOwner): Run | null {
+    const [column, id] =
+      'workflowId' in owner ? ['workflow_id', owner.workflowId] : ['job_id', owner.jobId];
+    const real = this.db
+      .prepare(
+        `SELECT * FROM runs WHERE ${column} = ? AND status <> ? ORDER BY started_at DESC LIMIT 1`,
+      )
+      .get(id, RunStatus.Skipped) as RunRow | undefined;
+    if (real) return rowToRun(real);
+    const skipped = this.db
+      .prepare(`SELECT * FROM runs WHERE ${column} = ? ORDER BY started_at DESC LIMIT 1`)
+      .get(id) as RunRow | undefined;
+    return skipped ? rowToRun(skipped) : null;
+  }
+
   findLatestByJobIdAndStatus(jobId: string, status: RunStatus): Run | null {
     const row = this.db
       .prepare(
