@@ -683,6 +683,60 @@ describe('DashboardPage — Sicherung rows use their real last run (0.10.4)', ()
     await vi.waitFor(() => expect(row?.querySelector('.sv-status-dot--error')).not.toBeNull());
   });
 
+  // Final review I-5: a trigger that lands during a long run writes a skipped
+  // row with a NEWER startedAt. It must never stand in for the run itself.
+  function stubRuns(list: unknown[], latest: unknown[]): void {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        const u = String(url);
+        const payload = u.includes('/api/workflows')
+          ? [workflow]
+          : u.includes('/api/runs/latest')
+            ? latest
+            : u.includes('/api/runs')
+              ? list
+              : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+  }
+  const skippedRun = {
+    ...failedRun,
+    id: 'run-skipped',
+    status: 'skipped',
+    startedAt: Date.now() - 10,
+    finishedAt: Date.now() - 10,
+    errorMessage: 'Sicherung läuft bereits',
+  };
+
+  it('keeps a failed Sicherung red when a later skipped row heads the run list', async () => {
+    // Worst case: even /api/runs/latest names the skipped row.
+    stubRuns([skippedRun, failedRun], [skippedRun]);
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    const row = within(screen.getByRole('list', { name: 'Jobs' }))
+      .getByText('Fotos sichern')
+      .closest('li');
+    await vi.waitFor(() => expect(row?.querySelector('.sv-status-dot--error')).not.toBeNull());
+    expect(row?.querySelector('.sv-status-dot--skipped')).toBeNull();
+  });
+
+  it('keeps "Starten" disabled for a running Sicherung while triggers are skipped', async () => {
+    const running = {
+      ...failedRun,
+      id: 'run-running',
+      status: 'running',
+      finishedAt: null,
+      errorMessage: null,
+    };
+    stubRuns([skippedRun, running], [skippedRun]);
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    const button = await screen.findByRole('button', { name: 'Starten: Fotos sichern' });
+    await vi.waitFor(() => expect(button).toBeDisabled());
+  });
+
   it('refreshes when a Sicherung finishes', async () => {
     const fetchMock = stub();
     render(<DashboardPage />, { wrapper: Wrapper });

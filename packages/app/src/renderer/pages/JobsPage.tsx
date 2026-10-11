@@ -22,7 +22,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import { PageSkeleton } from '../components/PageSkeleton.js';
 import { parseCron, getNextCronDate } from '../utils/cron-utils.js';
 import type { Frequency } from '../utils/cron-utils.js';
-import { newerRun } from '../utils/run-utils.js';
+import { lastRunOf } from '../utils/run-utils.js';
 import { getScheduleCron, findScheduleTrigger } from '../utils/trigger-utils.js';
 import type { TFunction } from 'i18next';
 
@@ -252,9 +252,10 @@ export function JobsPage(): React.JSX.Element {
     const map = new Map<string, Run>();
     // The per-owner latest run backs up the newest-100 window, which a busy
     // watcher job can push a nightly Sicherung's failed run out of (0.10.4).
+    // `lastRunOf`: a newer skipped row never hides the real run (I-5).
     for (const run of [...runs, ...latestRuns]) {
-      const newest = newerRun(map.get(run.jobId), run);
-      if (newest) map.set(run.jobId, newest);
+      const last = lastRunOf(map.get(run.jobId), run);
+      if (last) map.set(run.jobId, last);
     }
     return map;
   }, [runs, latestRuns]);

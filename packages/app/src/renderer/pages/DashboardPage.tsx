@@ -25,7 +25,7 @@ import {
   getMedianDuration,
   formatEstimatedDuration,
 } from '../utils/cron-utils.js';
-import { newerRun } from '../utils/run-utils.js';
+import { findLastRun, lastRunOf } from '../utils/run-utils.js';
 import { findScheduleTrigger } from '../utils/trigger-utils.js';
 // UI-03: shared singleton formatters (formatBytes/formatDate).
 import { formatBytes, formatDate } from '../utils/format.js';
@@ -283,10 +283,7 @@ export function DashboardPage(): React.JSX.Element {
 
   const openLogForJob = useCallback(
     (jobId: string): void => {
-      const lastRun = newerRun(
-        runs.find((r) => r.jobId === jobId),
-        latestByOwner.get(jobId),
-      );
+      const lastRun = lastRunOf(findLastRun(runs, jobId), latestByOwner.get(jobId));
       if (lastRun) {
         setLogModalRunId(lastRun.id);
         setLogModalJobName(nameMap.get(jobId) ?? '');
@@ -753,10 +750,7 @@ export function DashboardPage(): React.JSX.Element {
         ) : (
           <ul className="sv-dashboard-jobs" aria-label={t('dashboard.jobs')}>
             {jobs.map((job) => {
-              const lastJobRun = newerRun(
-                runs.find((r) => r.jobId === job.id),
-                latestByOwner.get(job.id),
-              );
+              const lastJobRun = lastRunOf(findLastRun(runs, job.id), latestByOwner.get(job.id));
               const lastStatus = lastJobRun?.status;
               const dotClass = lastStatus ? statusDotClass(lastStatus) : 'sv-status-dot--idle';
               const isRunning = runningJobIds.has(job.id);
@@ -832,11 +826,11 @@ export function DashboardPage(): React.JSX.Element {
               // 0.10.4: a Sicherung has run rows now — `run.jobId` is its id.
               // Before, this row was hard-wired to "idle" and "—", whatever
               // its last run had done. The per-owner latest run backs up the
-              // 200-run window a busy watcher job can push it out of.
-              const lastWfRun = newerRun(
-                runs.find((r) => r.jobId === wf.id),
-                latestByOwner.get(wf.id),
-              );
+              // 200-run window a busy watcher job can push it out of. A
+              // skipped row a trigger wrote mid-run never stands in for the
+              // run (I-5), so a failure stays red and `wfRunning` stays true
+              // until the run really ends.
+              const lastWfRun = lastRunOf(findLastRun(runs, wf.id), latestByOwner.get(wf.id));
               const dotClass = lastWfRun ? statusDotClass(lastWfRun.status) : 'sv-status-dot--idle';
               const wfRunning = lastWfRun?.status === RunStatus.Running;
 
