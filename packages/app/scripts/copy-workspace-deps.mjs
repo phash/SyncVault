@@ -10,9 +10,10 @@
 // versions (e.g. minimatch v10 vs hoisted v3).
 // ---------------------------------------------------------------------------
 
-import { cpSync, mkdirSync, rmSync, lstatSync, existsSync, readFileSync, writeFileSync } from 'fs';
+import { cpSync, mkdirSync, rmSync, lstatSync, existsSync, readFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { rebuildAll } from './native-modules.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP_DIR = join(__dirname, '..');
@@ -87,7 +88,9 @@ for (const dep of OVERRIDE_DEPS) {
         rmSync(localDest, { recursive: true, force: true });
       }
       cpSync(src, localDest, { recursive: true });
-      console.log(`  ✓ ${dep.name}@${srcPkg.version} → app/node_modules/${dep.name}/ (override v${major})`);
+      console.log(
+        `  ✓ ${dep.name}@${srcPkg.version} → app/node_modules/${dep.name}/ (override v${major})`,
+      );
       found = true;
       break;
     }
@@ -124,8 +127,9 @@ for (const mod of NATIVE_MODULES) {
 
 // --- Rebuild native modules against Electron's Node ABI ---
 // @electron/rebuild doesn't reliably rebuild hoisted workspace native modules.
-// We use node-gyp directly with Electron headers.
-import { execSync } from 'child_process';
+// We use node-gyp directly with Electron headers (native-modules.mjs). A
+// failed rebuild stops the build: before 0.10.3 it was logged and skipped, and
+// the 0.10.2 AppImage was packed without better_sqlite3.node.
 
 // electron may be hoisted to root node_modules
 const electronPkgPath = existsSync(join(LOCAL_NM, 'electron', 'package.json'))
@@ -135,32 +139,10 @@ const electronPkg = JSON.parse(readFileSync(electronPkgPath, 'utf8'));
 const electronVersion = electronPkg.version;
 console.log(`\nRebuilding native modules for Electron ${electronVersion}...`);
 
-for (const mod of NATIVE_MODULES) {
-  const modDir = join(LOCAL_NM, mod);
-  if (!existsSync(join(modDir, 'binding.gyp'))) {
-    console.log(`  ⏭ ${mod} — no binding.gyp, skipping rebuild`);
-    continue;
-  }
-
-  // Sentinel file: presence means this module was already rebuilt against this
-  // exact Electron version. Skip the expensive node-gyp invocation if present.
-  const abiSentinel = join(modDir, `.electron-abi-${electronVersion}`);
-  if (existsSync(abiSentinel)) {
-    console.log(`  ⏭ ${mod} — already rebuilt for Electron ${electronVersion}, skipping`);
-    continue;
-  }
-
-  try {
-    execSync(
-      `npx node-gyp rebuild --target=${electronVersion} --arch=x64 --dist-url=https://electronjs.org/headers --runtime=electron --build-from-source`,
-      { cwd: modDir, stdio: 'pipe', timeout: 120_000 },
-    );
-    // Write sentinel so the next build can skip this rebuild
-    writeFileSync(abiSentinel, new Date().toISOString());
-    console.log(`  ✓ ${mod} — rebuilt for Electron ${electronVersion}`);
-  } catch (err) {
-    console.error(`  ✗ ${mod} — rebuild failed:`, err.stderr?.toString().slice(-200) || err.message);
-  }
+const failed = rebuildAll({ mods: NATIVE_MODULES, modsDir: LOCAL_NM, electronVersion });
+if (failed.length > 0) {
+  console.error(`\nNative rebuild failed for ${failed.join(', ')} — stopping the build.`);
+  process.exit(1);
 }
 
 console.log('\nWorkspace deps physically copied for electron-builder.');

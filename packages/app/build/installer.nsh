@@ -71,10 +71,13 @@
 Var SvServiceWasRunning
 ; The processes named in the "cannot be closed" dialog (svListBlockers).
 Var SvBlockers
+; Exit code of the last svFindProcess script ("" without PowerShell).
+Var SvFindExit
 
 ; Defining customCheckAppRunning makes allowOnlyOneInstallerInstance.nsh skip
 ; the declarations its own check needs (getProcessInfo, $pid). The process
-; macros below (FIND_PROCESS / KILL_PROCESS) still use them.
+; macros below (FIND_PROCESS's tasklist fallback) still use them, and $pid
+; is this process, which svFindProcess / svKillProcess must spare.
 !include "getProcessInfo.nsh"
 Var pid
 
@@ -129,12 +132,13 @@ Var pid
 
 ; Names what still runs from $INSTDIR, for the "cannot be closed" dialog: a
 ; user hit that dialog on a 0.10.0 -> 0.10.1 update and nobody could tell
-; WHICH process blocked it. Same rule as FIND_PROCESS (path starts with
-; $INSTDIR, case-insensitive) and only when FIND_PROCESS itself used it, not
-; its tasklist fallback; at most five. A macro of its own so the retry loop
-; only ever sees the finished text: $R0 (FIND_PROCESS's result) and $R1 (the
-; retry counter) are never touched, $0-$4 are borrowed and restored — so
-; ${OUT} must not be one of them.
+; WHICH process blocked it. The list is what the LAST svFindProcess found and
+; wrote, in the same query that decided "still running" - never a second
+; query (0.10.2 showed the dialog with an empty list). At most five; nothing
+; without PowerShell. A macro of its own so the retry loop only ever sees the
+; finished text: $R0 (svFindProcess's result) and $R1 (the retry counter) are
+; never touched, $0-$4 are borrowed and restored - so ${OUT} must not be one
+; of them.
 ; Sets ${OUT} to "" or to one "$\r$\n<line>" per process. Anything that fails
 ; leaves "" and the dialog exactly as before: this must never make the
 ; installer worse.
@@ -144,8 +148,8 @@ Var pid
 ; - The file lives in $PLUGINSDIR, i.e. the elevating user's %TEMP%. Its
 ;   content is display-only text: shown and logged, never executed and never
 ;   used as a path. The script opens it with CreateNew, so a name planted
-;   there beforehand (file, hard link, symlink) fails the script instead of
-;   being written through by an elevated process.
+;   there beforehand (file, hard link, symlink) is never written through by
+;   an elevated process: the script exits 2 and the file is not read.
 ;
 ; SV_BLOCKERS_PS source:
 ;  $ErrorActionPreference = 'Stop'
@@ -153,74 +157,88 @@ Var pid
 ;  $dir = $env:SV_INSTDIR
 ;  $out = $env:SV_BLOCKERS_OUT
 ;  if ([string]::IsNullOrEmpty($dir) -or [string]::IsNullOrEmpty($out)) { exit 3 }
-;  $lines = @()
-;  foreach ($p in @(Get-CimInstance -ClassName Win32_Process | Where-Object { $_.Path -and $_.Path.StartsWith($dir, 'CurrentCultureIgnoreCase') } | Select-Object -First 5)) {
-;    $who = '?'
-;    try { $o = Invoke-CimMethod -InputObject $p -MethodName GetOwner; if ($o.ReturnValue -eq 0 -and $o.User) { $who = '{0}\{1}' -f $o.Domain, $o.User } } catch { }
-;    $lines += '{0} (PID {1}, {2}) - {3}' -f $p.Name, $p.ProcessId, $who, $p.Path
-;  }
-;  $fs = [System.IO.File]::Open($out, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
-;  $w = New-Object System.IO.StreamWriter($fs, (New-Object System.Text.UnicodeEncoding($false, $false)))
-;  try { $w.Write($lines -join "`r`n") } finally { $w.Dispose() }
+;  $prefix = $dir.TrimEnd('\') + '\'
+;  $self = 0
+;  [void][int]::TryParse($env:SV_SELF_PID, [ref]$self)
+;  $found = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($prefix, 'OrdinalIgnoreCase') -and $_.ProcessId -ne $self })
+;  if ($found.Count -eq 0) { exit 1 }
+;  try {
+;    $lines = @()
+;    foreach ($p in @($found | Select-Object -First 5)) {
+;      $who = '?'
+;      try { $o = Invoke-CimMethod -InputObject $p -MethodName GetOwner; if ($o.ReturnValue -eq 0 -and $o.User) { $who = '{0}\{1}' -f $o.Domain, $o.User } } catch { }
+;      $lines += '{0} (PID {1}, {2}) - {3}' -f $p.Name, $p.ProcessId, $who, $p.Path
+;    }
+;    $fs = [System.IO.File]::Open($out, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+;    $w = New-Object System.IO.StreamWriter($fs, (New-Object System.Text.UnicodeEncoding($false, $false)))
+;    try { $w.Write($lines -join "`r`n") } finally { $w.Dispose() }
+;  } catch { exit 2 }
 ;  exit 0
-!define SV_BLOCKERS_PS "JABFAHIAcgBvAHIAQQBjAHQAaQBvAG4AUAByAGUAZgBlAHIAZQBuAGMAZQAgAD0AIAAnAFMAdABvAHAAJwAKACQAUAByAG8AZwByAGUAcwBzAFAAcgBlAGYAZQByAGUAbgBjAGUAIAA9ACAAJwBTAGkAbABlAG4AdABsAHkAQwBvAG4AdABpAG4AdQBlACcACgAkAGQAaQByACAAPQAgACQAZQBuAHYAOgBTAFYAXwBJAE4AUwBUAEQASQBSAAoAJABvAHUAdAAgAD0AIAAkAGUAbgB2ADoAUwBWAF8AQgBMAE8AQwBLAEUAUgBTAF8ATwBVAFQACgBpAGYAIAAoAFsAcwB0AHIAaQBuAGcAXQA6ADoASQBzAE4AdQBsAGwATwByAEUAbQBwAHQAeQAoACQAZABpAHIAKQAgAC0AbwByACAAWwBzAHQAcgBpAG4AZwBdADoAOgBJAHMATgB1AGwAbABPAHIARQBtAHAAdAB5ACgAJABvAHUAdAApACkAIAB7ACAAZQB4AGkAdAAgADMAIAB9AAoAJABsAGkAbgBlAHMAIAA9ACAAQAAoACkACgBmAG8AcgBlAGEAYwBoACAAKAAkAHAAIABpAG4AIABAACgARwBlAHQALQBDAGkAbQBJAG4AcwB0AGEAbgBjAGUAIAAtAEMAbABhAHMAcwBOAGEAbQBlACAAVwBpAG4AMwAyAF8AUAByAG8AYwBlAHMAcwAgAHwAIABXAGgAZQByAGUALQBPAGIAagBlAGMAdAAgAHsAIAAkAF8ALgBQAGEAdABoACAALQBhAG4AZAAgACQAXwAuAFAAYQB0AGgALgBTAHQAYQByAHQAcwBXAGkAdABoACgAJABkAGkAcgAsACAAJwBDAHUAcgByAGUAbgB0AEMAdQBsAHQAdQByAGUASQBnAG4AbwByAGUAQwBhAHMAZQAnACkAIAB9ACAAfAAgAFMAZQBsAGUAYwB0AC0ATwBiAGoAZQBjAHQAIAAtAEYAaQByAHMAdAAgADUAKQApACAAewAKACAAIAAkAHcAaABvACAAPQAgACcAPwAnAAoAIAAgAHQAcgB5ACAAewAgACQAbwAgAD0AIABJAG4AdgBvAGsAZQAtAEMAaQBtAE0AZQB0AGgAbwBkACAALQBJAG4AcAB1AHQATwBiAGoAZQBjAHQAIAAkAHAAIAAtAE0AZQB0AGgAbwBkAE4AYQBtAGUAIABHAGUAdABPAHcAbgBlAHIAOwAgAGkAZgAgACgAJABvAC4AUgBlAHQAdQByAG4AVgBhAGwAdQBlACAALQBlAHEAIAAwACAALQBhAG4AZAAgACQAbwAuAFUAcwBlAHIAKQAgAHsAIAAkAHcAaABvACAAPQAgACcAewAwAH0AXAB7ADEAfQAnACAALQBmACAAJABvAC4ARABvAG0AYQBpAG4ALAAgACQAbwAuAFUAcwBlAHIAIAB9ACAAfQAgAGMAYQB0AGMAaAAgAHsAIAB9AAoAIAAgACQAbABpAG4AZQBzACAAKwA9ACAAJwB7ADAAfQAgACgAUABJAEQAIAB7ADEAfQAsACAAewAyAH0AKQAgAC0AIAB7ADMAfQAnACAALQBmACAAJABwAC4ATgBhAG0AZQAsACAAJABwAC4AUAByAG8AYwBlAHMAcwBJAGQALAAgACQAdwBoAG8ALAAgACQAcAAuAFAAYQB0AGgACgB9AAoAJABmAHMAIAA9ACAAWwBTAHkAcwB0AGUAbQAuAEkATwAuAEYAaQBsAGUAXQA6ADoATwBwAGUAbgAoACQAbwB1AHQALAAgAFsAUwB5AHMAdABlAG0ALgBJAE8ALgBGAGkAbABlAE0AbwBkAGUAXQA6ADoAQwByAGUAYQB0AGUATgBlAHcALAAgAFsAUwB5AHMAdABlAG0ALgBJAE8ALgBGAGkAbABlAEEAYwBjAGUAcwBzAF0AOgA6AFcAcgBpAHQAZQAsACAAWwBTAHkAcwB0AGUAbQAuAEkATwAuAEYAaQBsAGUAUwBoAGEAcgBlAF0AOgA6AE4AbwBuAGUAKQAKACQAdwAgAD0AIABOAGUAdwAtAE8AYgBqAGUAYwB0ACAAUwB5AHMAdABlAG0ALgBJAE8ALgBTAHQAcgBlAGEAbQBXAHIAaQB0AGUAcgAoACQAZgBzACwAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABTAHkAcwB0AGUAbQAuAFQAZQB4AHQALgBVAG4AaQBjAG8AZABlAEUAbgBjAG8AZABpAG4AZwAoACQAZgBhAGwAcwBlACwAIAAkAGYAYQBsAHMAZQApACkAKQAKAHQAcgB5ACAAewAgACQAdwAuAFcAcgBpAHQAZQAoACQAbABpAG4AZQBzACAALQBqAG8AaQBuACAAIgBgAHIAYABuACIAKQAgAH0AIABmAGkAbgBhAGwAbAB5ACAAewAgACQAdwAuAEQAaQBzAHAAbwBzAGUAKAApACAAfQAKAGUAeABpAHQAIAAwAA=="
+!define SV_BLOCKERS_PS "JABFAHIAcgBvAHIAQQBjAHQAaQBvAG4AUAByAGUAZgBlAHIAZQBuAGMAZQAgAD0AIAAnAFMAdABvAHAAJwAKACQAUAByAG8AZwByAGUAcwBzAFAAcgBlAGYAZQByAGUAbgBjAGUAIAA9ACAAJwBTAGkAbABlAG4AdABsAHkAQwBvAG4AdABpAG4AdQBlACcACgAkAGQAaQByACAAPQAgACQAZQBuAHYAOgBTAFYAXwBJAE4AUwBUAEQASQBSAAoAJABvAHUAdAAgAD0AIAAkAGUAbgB2ADoAUwBWAF8AQgBMAE8AQwBLAEUAUgBTAF8ATwBVAFQACgBpAGYAIAAoAFsAcwB0AHIAaQBuAGcAXQA6ADoASQBzAE4AdQBsAGwATwByAEUAbQBwAHQAeQAoACQAZABpAHIAKQAgAC0AbwByACAAWwBzAHQAcgBpAG4AZwBdADoAOgBJAHMATgB1AGwAbABPAHIARQBtAHAAdAB5ACgAJABvAHUAdAApACkAIAB7ACAAZQB4AGkAdAAgADMAIAB9AAoAJABwAHIAZQBmAGkAeAAgAD0AIAAkAGQAaQByAC4AVAByAGkAbQBFAG4AZAAoACcAXAAnACkAIAArACAAJwBcACcACgAkAHMAZQBsAGYAIAA9ACAAMAAKAFsAdgBvAGkAZABdAFsAaQBuAHQAXQA6ADoAVAByAHkAUABhAHIAcwBlACgAJABlAG4AdgA6AFMAVgBfAFMARQBMAEYAXwBQAEkARAAsACAAWwByAGUAZgBdACQAcwBlAGwAZgApAAoAJABmAG8AdQBuAGQAIAA9ACAAQAAoAEcAZQB0AC0AQwBpAG0ASQBuAHMAdABhAG4AYwBlACAALQBDAGwAYQBzAHMATgBhAG0AZQAgAFcAaQBuADMAMgBfAFAAcgBvAGMAZQBzAHMAIAAtAEUAcgByAG8AcgBBAGMAdABpAG8AbgAgAFMAaQBsAGUAbgB0AGwAeQBDAG8AbgB0AGkAbgB1AGUAIAB8ACAAVwBoAGUAcgBlAC0ATwBiAGoAZQBjAHQAIAB7ACAAJABfAC4AUABhAHQAaAAgAC0AYQBuAGQAIAAkAF8ALgBQAGEAdABoAC4AUwB0AGEAcgB0AHMAVwBpAHQAaAAoACQAcAByAGUAZgBpAHgALAAgACcATwByAGQAaQBuAGEAbABJAGcAbgBvAHIAZQBDAGEAcwBlACcAKQAgAC0AYQBuAGQAIAAkAF8ALgBQAHIAbwBjAGUAcwBzAEkAZAAgAC0AbgBlACAAJABzAGUAbABmACAAfQApAAoAaQBmACAAKAAkAGYAbwB1AG4AZAAuAEMAbwB1AG4AdAAgAC0AZQBxACAAMAApACAAewAgAGUAeABpAHQAIAAxACAAfQAKAHQAcgB5ACAAewAKACAAIAAkAGwAaQBuAGUAcwAgAD0AIABAACgAKQAKACAAIABmAG8AcgBlAGEAYwBoACAAKAAkAHAAIABpAG4AIABAACgAJABmAG8AdQBuAGQAIAB8ACAAUwBlAGwAZQBjAHQALQBPAGIAagBlAGMAdAAgAC0ARgBpAHIAcwB0ACAANQApACkAIAB7AAoAIAAgACAAIAAkAHcAaABvACAAPQAgACcAPwAnAAoAIAAgACAAIAB0AHIAeQAgAHsAIAAkAG8AIAA9ACAASQBuAHYAbwBrAGUALQBDAGkAbQBNAGUAdABoAG8AZAAgAC0ASQBuAHAAdQB0AE8AYgBqAGUAYwB0ACAAJABwACAALQBNAGUAdABoAG8AZABOAGEAbQBlACAARwBlAHQATwB3AG4AZQByADsAIABpAGYAIAAoACQAbwAuAFIAZQB0AHUAcgBuAFYAYQBsAHUAZQAgAC0AZQBxACAAMAAgAC0AYQBuAGQAIAAkAG8ALgBVAHMAZQByACkAIAB7ACAAJAB3AGgAbwAgAD0AIAAnAHsAMAB9AFwAewAxAH0AJwAgAC0AZgAgACQAbwAuAEQAbwBtAGEAaQBuACwAIAAkAG8ALgBVAHMAZQByACAAfQAgAH0AIABjAGEAdABjAGgAIAB7ACAAfQAKACAAIAAgACAAJABsAGkAbgBlAHMAIAArAD0AIAAnAHsAMAB9ACAAKABQAEkARAAgAHsAMQB9ACwAIAB7ADIAfQApACAALQAgAHsAMwB9ACcAIAAtAGYAIAAkAHAALgBOAGEAbQBlACwAIAAkAHAALgBQAHIAbwBjAGUAcwBzAEkAZAAsACAAJAB3AGgAbwAsACAAJABwAC4AUABhAHQAaAAKACAAIAB9AAoAIAAgACQAZgBzACAAPQAgAFsAUwB5AHMAdABlAG0ALgBJAE8ALgBGAGkAbABlAF0AOgA6AE8AcABlAG4AKAAkAG8AdQB0ACwAIABbAFMAeQBzAHQAZQBtAC4ASQBPAC4ARgBpAGwAZQBNAG8AZABlAF0AOgA6AEMAcgBlAGEAdABlAE4AZQB3ACwAIABbAFMAeQBzAHQAZQBtAC4ASQBPAC4ARgBpAGwAZQBBAGMAYwBlAHMAcwBdADoAOgBXAHIAaQB0AGUALAAgAFsAUwB5AHMAdABlAG0ALgBJAE8ALgBGAGkAbABlAFMAaABhAHIAZQBdADoAOgBOAG8AbgBlACkACgAgACAAJAB3ACAAPQAgAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABTAHkAcwB0AGUAbQAuAEkATwAuAFMAdAByAGUAYQBtAFcAcgBpAHQAZQByACgAJABmAHMALAAgACgATgBlAHcALQBPAGIAagBlAGMAdAAgAFMAeQBzAHQAZQBtAC4AVABlAHgAdAAuAFUAbgBpAGMAbwBkAGUARQBuAGMAbwBkAGkAbgBnACgAJABmAGEAbABzAGUALAAgACQAZgBhAGwAcwBlACkAKQApAAoAIAAgAHQAcgB5ACAAewAgACQAdwAuAFcAcgBpAHQAZQAoACQAbABpAG4AZQBzACAALQBqAG8AaQBuACAAIgBgAHIAYABuACIAKQAgAH0AIABmAGkAbgBhAGwAbAB5ACAAewAgACQAdwAuAEQAaQBzAHAAbwBzAGUAKAApACAAfQAKAH0AIABjAGEAdABjAGgAIAB7ACAAZQB4AGkAdAAgADIAIAB9AAoAZQB4AGkAdAAgADAA"
+
+; SV_KILL_PS ends every process svFindProcess would find - same rule, same
+; exclusion of the installer's own PID - with Stop-Process -Force. The stock
+; KILL_PROCESS ran its first kill without -Force: for another account's
+; process Stop-Process then asks for confirmation, and with nsExec nobody can
+; answer, so the installer hung.
+; SV_KILL_PS source:
+;  $ErrorActionPreference = 'Stop'
+;  $ProgressPreference = 'SilentlyContinue'
+;  $dir = $env:SV_INSTDIR
+;  if ([string]::IsNullOrEmpty($dir)) { exit 3 }
+;  $prefix = $dir.TrimEnd('\') + '\'
+;  $self = 0
+;  [void][int]::TryParse($env:SV_SELF_PID, [ref]$self)
+;  foreach ($p in @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($prefix, 'OrdinalIgnoreCase') -and $_.ProcessId -ne $self })) {
+;    Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+;  }
+;  exit 0
+!define SV_KILL_PS "JABFAHIAcgBvAHIAQQBjAHQAaQBvAG4AUAByAGUAZgBlAHIAZQBuAGMAZQAgAD0AIAAnAFMAdABvAHAAJwAKACQAUAByAG8AZwByAGUAcwBzAFAAcgBlAGYAZQByAGUAbgBjAGUAIAA9ACAAJwBTAGkAbABlAG4AdABsAHkAQwBvAG4AdABpAG4AdQBlACcACgAkAGQAaQByACAAPQAgACQAZQBuAHYAOgBTAFYAXwBJAE4AUwBUAEQASQBSAAoAaQBmACAAKABbAHMAdAByAGkAbgBnAF0AOgA6AEkAcwBOAHUAbABsAE8AcgBFAG0AcAB0AHkAKAAkAGQAaQByACkAKQAgAHsAIABlAHgAaQB0ACAAMwAgAH0ACgAkAHAAcgBlAGYAaQB4ACAAPQAgACQAZABpAHIALgBUAHIAaQBtAEUAbgBkACgAJwBcACcAKQAgACsAIAAnAFwAJwAKACQAcwBlAGwAZgAgAD0AIAAwAAoAWwB2AG8AaQBkAF0AWwBpAG4AdABdADoAOgBUAHIAeQBQAGEAcgBzAGUAKAAkAGUAbgB2ADoAUwBWAF8AUwBFAEwARgBfAFAASQBEACwAIABbAHIAZQBmAF0AJABzAGUAbABmACkACgBmAG8AcgBlAGEAYwBoACAAKAAkAHAAIABpAG4AIABAACgARwBlAHQALQBDAGkAbQBJAG4AcwB0AGEAbgBjAGUAIAAtAEMAbABhAHMAcwBOAGEAbQBlACAAVwBpAG4AMwAyAF8AUAByAG8AYwBlAHMAcwAgAC0ARQByAHIAbwByAEEAYwB0AGkAbwBuACAAUwBpAGwAZQBuAHQAbAB5AEMAbwBuAHQAaQBuAHUAZQAgAHwAIABXAGgAZQByAGUALQBPAGIAagBlAGMAdAAgAHsAIAAkAF8ALgBQAGEAdABoACAALQBhAG4AZAAgACQAXwAuAFAAYQB0AGgALgBTAHQAYQByAHQAcwBXAGkAdABoACgAJABwAHIAZQBmAGkAeAAsACAAJwBPAHIAZABpAG4AYQBsAEkAZwBuAG8AcgBlAEMAYQBzAGUAJwApACAALQBhAG4AZAAgACQAXwAuAFAAcgBvAGMAZQBzAHMASQBkACAALQBuAGUAIAAkAHMAZQBsAGYAIAB9ACkAKQAgAHsACgAgACAAUwB0AG8AcAAtAFAAcgBvAGMAZQBzAHMAIAAtAEkAZAAgACQAcAAuAFAAcgBvAGMAZQBzAHMASQBkACAALQBGAG8AcgBjAGUAIAAtAEUAcgByAG8AcgBBAGMAdABpAG8AbgAgAFMAaQBsAGUAbgB0AGwAeQBDAG8AbgB0AGkAbgB1AGUACgB9AAoAZQB4AGkAdAAgADAA"
 
 !macro svListBlockers OUT
   StrCpy ${OUT} ""
-  ${If} $IsPowerShellAvailable == 0
+  ; Only the list the last svFindProcess wrote (exit 0) - never a file it
+  ; could not write, which may be a name planted in %TEMP%.
+  ${If} $SvFindExit == 0
     Push $0
     Push $1
     Push $2
     Push $3
     Push $4
-    ; In the uninstaller $PLUGINSDIR exists only after this.
-    InitPluginsDir
     StrCpy $1 "$PLUGINSDIR\sv-blockers.txt"
-    ; Handed to System::Call in registers, not as quoted text, so no
-    ; character in a path can reach its parameter parser.
-    StrCpy $2 "$INSTDIR"
-    Delete $1
-    System::Call 'kernel32::SetEnvironmentVariable(t "SV_INSTDIR", t r2)i'
-    System::Call 'kernel32::SetEnvironmentVariable(t "SV_BLOCKERS_OUT", t r1)i'
-    nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -EncodedCommand ${SV_BLOCKERS_PS}`
-    Pop $0
-    System::Call 'kernel32::SetEnvironmentVariable(t "SV_INSTDIR", p 0)i'
-    System::Call 'kernel32::SetEnvironmentVariable(t "SV_BLOCKERS_OUT", p 0)i'
-    ${If} $0 == 0
-      ClearErrors
-      FileOpen $0 $1 r
-      ${IfNot} ${Errors}
-        StrCpy $2 0
+    ClearErrors
+    FileOpen $0 $1 r
+    ${IfNot} ${Errors}
+      StrCpy $2 0
+      ${Do}
+        ; Cleared first: a read that returns nothing must never repeat a
+        ; stale value. Built with the Linux makensis from electron-builder's
+        ; cache (newer than its 3.04 stubs) FileReadUTF16LE neither reads
+        ; nor sets the error flag; the Windows makensis.exe is fine.
+        StrCpy $3 ""
+        ClearErrors
+        FileReadUTF16LE $0 $3
+        ${If} ${Errors}
+        ${OrIf} $3 == ""
+          ${Break}
+        ${EndIf}
+        ; FileRead keeps the line break.
         ${Do}
-          ; Cleared first: a read that returns nothing must never repeat a
-          ; stale value. Built with the Linux makensis from electron-builder's
-          ; cache (newer than its 3.04 stubs) FileReadUTF16LE neither reads
-          ; nor sets the error flag; the Windows makensis.exe is fine.
-          StrCpy $3 ""
-          ClearErrors
-          FileReadUTF16LE $0 $3
-          ${If} ${Errors}
-          ${OrIf} $3 == ""
+          StrCpy $4 $3 1 -1
+          ${If} $4 == "$\r"
+          ${OrIf} $4 == "$\n"
+            StrCpy $3 $3 -1
+          ${Else}
             ${Break}
           ${EndIf}
-          ; FileRead keeps the line break.
-          ${Do}
-            StrCpy $4 $3 1 -1
-            ${If} $4 == "$\r"
-            ${OrIf} $4 == "$\n"
-              StrCpy $3 $3 -1
-            ${Else}
-              ${Break}
-            ${EndIf}
-          ${Loop}
-          ${If} $3 != ""
-            DetailPrint "Still running: $3"
-            StrCpy ${OUT} "${OUT}$\r$\n$3"
-          ${EndIf}
-          IntOp $2 $2 + 1
-        ${LoopUntil} $2 >= 5
-        FileClose $0
-      ${EndIf}
+        ${Loop}
+        ${If} $3 != ""
+          DetailPrint "Still running: $3"
+          StrCpy ${OUT} "${OUT}$\r$\n$3"
+        ${EndIf}
+        IntOp $2 $2 + 1
+      ${LoopUntil} $2 >= 5
+      FileClose $0
     ${EndIf}
     Delete $1
     Pop $4
@@ -229,6 +247,83 @@ Var pid
     Pop $1
     Pop $0
   ${EndIf}
+!macroend
+
+; Is anything running from $INSTDIR? Sets ${_RETURN} to 0 when it is, and
+; writes the processes it found for svListBlockers IN THE SAME QUERY.
+; - electron-builder's FIND_PROCESS asks `(Get-CimInstance ... | ? {...}).Count
+;   -gt 0`; in Windows PowerShell 5.1 a single CimInstance has no Count, so ONE
+;   process under $INSTDIR read as "not running" (0.10.2 VM gate) and the
+;   installer went on into locked files. SV_BLOCKERS_PS counts an array.
+; - 0.10.2 in the field showed "cannot be closed" with an EMPTY list: the list
+;   came from a second, later query, under ErrorActionPreference Stop. Now the
+;   dialog names exactly what blocked, and one unreadable process no longer
+;   fails the enumeration.
+; - Never this process: an old uninstaller run in place (electron-builder's
+;   TryInPlace) lives in $INSTDIR and would find and kill itself.
+; - The folder itself, not siblings: 'C:\Program Files\SyncVault\', so
+;   SyncVault.daemon-update (our stash) never matches.
+; Script exit: 0 found + list written, 2 found but no list, 1 nothing found,
+; 3 no input. Inputs go in as environment variables, never spliced into
+; command text; an empty folder must not match every process. Any other
+; result (powershell.exe blocked, crashed): FIND_PROCESS's tasklist fallback,
+; marked in $SvFindExit for the dialog. ${_RETURN} must not be $0-$2
+; (borrowed and restored); the retry loop passes $R0.
+!macro svFindProcess _RETURN
+  Push $0
+  Push $1
+  Push $2
+  ; In the uninstaller $PLUGINSDIR exists only after this.
+  InitPluginsDir
+  ; Handed to System::Call in registers, not as quoted text, so no
+  ; character in a path can reach its parameter parser.
+  StrCpy $0 "$INSTDIR"
+  StrCpy $1 "$PLUGINSDIR\sv-blockers.txt"
+  StrCpy $2 $pid
+  Delete $1
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_INSTDIR", t r0)i'
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_BLOCKERS_OUT", t r1)i'
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_SELF_PID", t r2)i'
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -EncodedCommand ${SV_BLOCKERS_PS}`
+  Pop $SvFindExit
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_INSTDIR", p 0)i'
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_BLOCKERS_OUT", p 0)i'
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_SELF_PID", p 0)i'
+  Pop $2
+  Pop $1
+  Pop $0
+  ${If} $SvFindExit == 0
+  ${OrIf} $SvFindExit == 2
+    StrCpy ${_RETURN} 0
+  ${ElseIf} $SvFindExit == 1
+    StrCpy ${_RETURN} 1
+  ${Else}
+    StrCpy $SvFindExit "tasklist $SvFindExit"
+    !insertmacro FIND_PROCESS "${APP_EXECUTABLE_FILENAME}" ${_RETURN}
+  ${EndIf}
+!macroend
+
+; Ends what svFindProcess finds (SV_KILL_PS). Without a usable PowerShell:
+; taskkill /F by image name, sparing this process - not the stock
+; KILL_PROCESS, whose per-machine branch drops the force flag (SyncVault
+; answers a plain close by hiding to the tray, so it never ended).
+!macro svKillProcess
+  Push $0
+  Push $1
+  StrCpy $0 "$INSTDIR"
+  StrCpy $1 $pid
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_INSTDIR", t r0)i'
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_SELF_PID", t r1)i'
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -EncodedCommand ${SV_KILL_PS}`
+  Pop $0
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_INSTDIR", p 0)i'
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_SELF_PID", p 0)i'
+  ${If} $0 != 0
+    nsExec::Exec `"$SYSDIR\taskkill.exe" /F /IM "${APP_EXECUTABLE_FILENAME}" /FI "PID ne $pid"`
+    Pop $0
+  ${EndIf}
+  Pop $1
+  Pop $0
 !macroend
 
 !macro customCheckAppRunning
@@ -263,7 +358,7 @@ Var pid
   ; `Quit` left a stopped service behind on Cancel.
   ${GetProcessInfo} 0 $pid $1 $2 $3 $4
   !insertmacro IS_POWERSHELL_AVAILABLE
-  !insertmacro FIND_PROCESS "${APP_EXECUTABLE_FILENAME}" $R0
+  !insertmacro svFindProcess $R0
   ${If} $R0 == 0
     ${IfNot} ${isUpdated}
       MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "$(appRunning)" /SD IDOK IDOK svStopApp
@@ -271,24 +366,32 @@ Var pid
     ${EndIf}
     svStopApp:
     DetailPrint "$(appClosing)"
-    !insertmacro KILL_PROCESS "${APP_EXECUTABLE_FILENAME}" 0
+    !insertmacro svKillProcess
     Sleep 1000
     StrCpy $R1 0
     svWaitApp:
       IntOp $R1 $R1 + 1
-      !insertmacro FIND_PROCESS "${APP_EXECUTABLE_FILENAME}" $R0
+      !insertmacro svFindProcess $R0
       ${If} $R0 == 0
-        !insertmacro KILL_PROCESS "${APP_EXECUTABLE_FILENAME}" 1
-        Sleep 2000
         ${If} $R1 > 3
-          ; Name what blocks, or the user cannot tell what to close.
+          ; Name what this very check found, or the user cannot tell what to
+          ; close. Nothing runs between the check and the dialog: before
+          ; 0.10.3 it followed a kill that may well have worked.
           !insertmacro svListBlockers $SvBlockers
           ${If} $SvBlockers != ""
             StrCpy $SvBlockers "$\r$\n$\r$\nNoch aktiv / Still running:$SvBlockers"
+          ${Else}
+            ; Always marked: electron-builder shows the same text, without a
+            ; list, when the OLD uninstaller fails five times or extraction
+            ; fails. A screenshot must tell which one fired.
+            StrCpy $SvBlockers "$\r$\n$\r$\nKeine Prozessliste / no process list (Code $SvFindExit)"
           ${EndIf}
-          MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)$SvBlockers" /SD IDCANCEL IDRETRY svWaitApp
+          MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)$SvBlockers" /SD IDCANCEL IDRETRY svRetryApp
           !insertmacro svRestoreAndQuit
         ${EndIf}
+        svRetryApp:
+        !insertmacro svKillProcess
+        Sleep 2000
         Goto svWaitApp
       ${EndIf}
   ${EndIf}
