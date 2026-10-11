@@ -7,7 +7,7 @@
 // them. The POSIX path runs for real.
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -109,6 +109,35 @@ describe('createPrivateStagingDir — POSIX', () => {
       code: 'BACKUP_STAGING_NOT_PRIVATE',
     });
     await staging.cleanup();
+  });
+
+  it('tells apart folders whose 64-bit file ids differ only beyond 2^53 (NTFS)', async () => {
+    const real = fsp.lstat.bind(fsp);
+    let calls = 0;
+    let target = '';
+    const spy = vi.spyOn(fsp, 'lstat').mockImplementation((async (p: string, opts?: unknown) => {
+      const st = await real(p, opts as never);
+      if (!p.includes(PRIVATE_STAGING_PREFIX) || (target && p !== target)) return st;
+      target = p;
+      const wide = (opts as { bigint?: boolean } | undefined)?.bigint === true;
+      // Two ids 2^53 and 2^53+1: identical as doubles, distinct as bigint.
+      const ino = calls === 0 ? 2n ** 53n : 2n ** 53n + 1n;
+      return Object.create(st, {
+        ino: { value: wide ? ino : Number(ino) },
+        dev: { value: wide ? 1n : 1 },
+      });
+    }) as never);
+    let staging: Awaited<ReturnType<typeof createPrivateStagingDir>> | undefined;
+    try {
+      staging = await createPrivateStagingDir(root);
+      calls = 1; // from here on the folder reports the neighbouring id
+      await expect(staging.assertIntact()).rejects.toMatchObject({
+        code: 'BACKUP_STAGING_NOT_PRIVATE',
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    await staging?.cleanup();
   });
 });
 

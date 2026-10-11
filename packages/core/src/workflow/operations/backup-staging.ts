@@ -368,13 +368,17 @@ export interface PrivateStagingDir {
 const livePrivateStaging = new Set<string>();
 
 interface DirIdentity {
-  dev: number;
-  ino: number;
+  dev: bigint;
+  ino: bigint;
 }
 
-/** `lstat` identity of a real directory; a link or a file is refused. */
+/**
+ * `lstat` identity of a real directory; a link or a file is refused. BigInt:
+ * NTFS file ids are 64 bit, and as doubles two different folders can collapse
+ * to one value.
+ */
 async function plainDirectoryIdentity(dir: string): Promise<DirIdentity> {
-  const st = await fsp.lstat(dir);
+  const st = await fsp.lstat(dir, { bigint: true });
   if (st.isSymbolicLink() || !st.isDirectory()) {
     throw new StagingNotPrivateError(dir, 'it is not a plain directory');
   }
