@@ -20,6 +20,12 @@ REM   cp .win-test/run-step.ps1 .win-test/upgrade-checks.ps1 .win-test/share/
 REM   docker compose -f .win-test/docker-compose.yml restart
 REM Put the real run-test.bat back afterwards.
 REM
+REM Both service phases (LocalSystem right after the update, the virtual
+REM account after 'service reconfigure') end with RunJob (a job's real sync)
+REM and RunSicherung (0.10.4: a packed 7z Sicherung created and started through
+REM the REST API - runs row of kind workflow, private per-run work folder,
+REM SHA-256-verified copy in the ledger, an umlaut file name in the archive).
+REM
 REM Verdict: every assertion writes one "  PASS <check>: ..." or
 REM "  FAIL <check>: ..." line; UPGRADE_VERDICT=PASS|FAIL before the control
 REM section summarises them. The control section (7/7) shows the BASE
@@ -158,6 +164,9 @@ REM profile, so the job folder must be granted, as the app does it.
 %CHECK% AllowFolder -Cli "%CLI%" -Folder "%JOBDIR%" >> "%RES%" 2>&1 <nul
 REM Real sync still LocalSystem, right after the update.
 %CHECK% RunJob -Cli "%CLI%" -JobName "%JOBNAME%" -JobSrc "%JOBDIR%\src" -JobDst "%JOBDIR%\dst" >> "%RES%" 2>&1 <nul
+REM Its folders exist when 'service reconfigure' runs below, so the hardening
+REM has to accept (and grant) a Sicherung's folders too, not only a job's.
+call :sicherung LocalSystem
 
 >> "%RES%" echo [5b/6] Opt-in hardening: service reconfigure ^(virtual account^) ...
 REM The job's folders are admin-owned and admin-only, so reconfigure may grant
@@ -186,6 +195,7 @@ if "!HC!"=="200" ( >> "%RES%" echo   PASS VirtualHealth: /health 200 ) else ( >>
 findstr /C:"%JOBNAME%" "%TEMP%\sv-list.txt" >nul
 if errorlevel 1 ( >> "%RES%" echo   FAIL JobAfterHardening: %JOBNAME% missing ) else ( >> "%RES%" echo   PASS JobAfterHardening: %JOBNAME% listed )
 %CHECK% RunJob -Cli "%CLI%" -JobName "%JOBNAME%" -JobSrc "%JOBDIR%\src" -JobDst "%JOBDIR%\dst" >> "%RES%" 2>&1 <nul
+call :sicherung Virtual
 
 >> "%RES%" echo [6/6] Real uninstall removes the registration ...
 REM A GUI left running would keep a per-user DB alive; BeforeUninstall then
@@ -263,6 +273,18 @@ if not "!HC!"=="200" (
   powershell -NoProfile -Command "$p='%DATADIR%'; if(-not (Test-Path $p)){ '  DATADIR MISSING'; exit }; $a=Get-Acl $p; '  DATADIR ownerSid=' + $a.GetOwner([System.Security.Principal.SecurityIdentifier]).Value + ' protected=' + $a.AreAccessRulesProtected; foreach($r in $a.Access){ '    ace: ' + $r.IdentityReference + ' = ' + $r.FileSystemRights + ' inh=' + $r.IsInherited }; Get-ChildItem $p -Force | ForEach-Object { $fa=Get-Acl $_.FullName; '    child: ' + $_.Name + ' ' + $_.Length + ' owner=' + $fa.Owner + ' attr=' + $_.Attributes }" >> "%RES%" 2>&1
   powershell -NoProfile -Command "$d=Join-Path '%DATADIR%' 'logs'; Get-ChildItem $d -Filter '*.log' -ErrorAction SilentlyContinue | ForEach-Object { '  == ' + $_.Name; Get-Content $_.FullName -Encoding UTF8 -Tail 6 }" >> "%RES%" 2>&1
 )
+goto :eof
+
+:sicherung
+REM %1 = LocalSystem or Virtual: the account the service runs as right now.
+REM The check ends with RUNSICHERUNG_DONE=<account>; without it (the script
+REM did not parse, PowerShell died) the check never judged anything, and that
+REM must not leave the verdict at PASS.
+>> "%RES%" echo   . Sicherung through the REST API ^(%~1^)
+%CHECK% RunSicherung -Cli "%CLI%" -Folder "%JOBDIR%" -Expect %~1 > "%TEMP%\sv-sicherung.txt" 2>&1 <nul
+type "%TEMP%\sv-sicherung.txt" >> "%RES%"
+findstr /C:"RUNSICHERUNG_DONE=%~1 " "%TEMP%\sv-sicherung.txt" >nul
+if errorlevel 1 ( >> "%RES%" echo   FAIL RunSicherung: no RUNSICHERUNG_DONE line, the check did not finish - %~1 )
 goto :eof
 
 :done

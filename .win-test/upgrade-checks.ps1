@@ -10,13 +10,14 @@
 # Systeme, ...), SIDs are the same on every install.
 param(
   [Parameter(Mandatory)]
-  [ValidateSet('CleanSlate', 'ServiceAccount', 'DataDirAcl', 'DaemonDirAcl', 'BeforeUninstall', 'UninstallBackup', 'RunJob', 'AllowFolder', 'ServiceDiag')]
+  [ValidateSet('CleanSlate', 'ServiceAccount', 'DataDirAcl', 'DaemonDirAcl', 'BeforeUninstall', 'UninstallBackup', 'RunJob', 'AllowFolder', 'ServiceDiag', 'RunSicherung')]
   [string] $Check,
   [string] $ServiceKey = 'syncvault.exe',
   [string] $DataDir = (Join-Path $env:ProgramData 'SyncVault'),
   [string] $DaemonDir = 'C:\Program Files\SyncVault\resources\daemon',
   # ServiceAccount: which account is expected. An update keeps LocalSystem
   # (owner decision 2026-10-03); 'service reconfigure' switches to Virtual.
+  # RunSicherung: the account the service runs as in this phase.
   [ValidateSet('LocalSystem', 'Virtual')]
   [string] $Expect = 'Virtual',
   # RunJob: the syncvault.cmd shim, the job's name and its source/dest.
@@ -25,7 +26,10 @@ param(
   [string] $JobSrc = '',
   [string] $JobDst = '',
   # AllowFolder: the folder added to the service's allowlist.
-  [string] $Folder = ''
+  # RunSicherung: the allowlisted root its source + destination live below.
+  [string] $Folder = '',
+  # RunSicherung: the 7-Zip the installer ships (lists the archive).
+  [string] $SevenZip = 'C:\Program Files\SyncVault\resources\7za.exe'
 )
 $ErrorActionPreference = 'Stop'
 
@@ -81,6 +85,329 @@ function Test-OnlySids($facts, [string[]] $allowed) {
     if ($a.Type -ne 'Allow') { $problems += "non-Allow ACE $($a.Sid) $($a.Type)" }
   }
   $problems
+}
+
+# --- RunSicherung (0.10.4) --------------------------------------------------
+# A packed Sicherung (source -> backup 7z -> retention) created and started
+# through the REST API, the way the app does it. Every assertion is one
+# PASS/FAIL line; nothing in here may abort the gate, so each REST call has
+# its own try/catch and the whole check ends with a RUNSICHERUNG_DONE line
+# that upgrade-test.bat looks for (no line = the check never finished = FAIL).
+
+# 127.0.0.1, never localhost (CLAUDE.md H-1): Windows resolves localhost to
+# ::1 first, where any unprivileged process may listen.
+$SvBase = 'http://127.0.0.1:7432'
+$script:SvHeaders = $null
+$script:sicPass = 0
+$script:sicFail = 0
+
+function SicPass([string] $msg) { $script:sicPass++; Pass "[$Expect] $msg" }
+function SicFail([string] $msg) { $script:sicFail++; Fail "[$Expect] $msg" }
+
+# Message of a failed Invoke-RestMethod, plus the response body the service
+# sent (error + code), cut short.
+function Get-HttpError($err) {
+  $msg = [string]$err.Exception.Message
+  if ($null -ne $err.ErrorDetails -and $err.ErrorDetails.Message) {
+    $detail = [string]$err.ErrorDetails.Message
+    if ($detail.Length -gt 300) { $detail = $detail.Substring(0, 300) }
+    $msg = "$msg $detail"
+  }
+  $msg
+}
+
+function Invoke-Sv([string] $Method, [string] $Path, $Body = $null) {
+  $params = @{
+    Method          = $Method
+    Uri             = $SvBase + $Path
+    Headers         = $script:SvHeaders
+    TimeoutSec      = 30
+    UseBasicParsing = $true
+  }
+  if ($null -ne $Body) {
+    $params.ContentType = 'application/json'
+    $params.Body = $Body
+  }
+  Invoke-RestMethod @params
+}
+
+# Reuse the client token AllowFolder got from `service pair` while its
+# hand-over file is still there and the service accepts it; otherwise pair
+# again exactly like AllowFolder does. Sets $script:SvHeaders.
+function Connect-SvClient {
+  $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $pairFile = Join-Path $env:ProgramData "SyncVault-pairing\$sid.json"
+  if (Test-Path -LiteralPath $pairFile) {
+    try {
+      $headers = @{ Authorization = 'Bearer ' + (Get-Content -LiteralPath $pairFile -Raw | ConvertFrom-Json).token }
+      Invoke-RestMethod -Uri ($SvBase + '/api/settings/allowed-roots') -Headers $headers -TimeoutSec 20 -UseBasicParsing | Out-Null
+      $script:SvHeaders = $headers
+      '    client token: reused from the pairing hand-over file'
+      return
+    } catch { "    stored client token not usable ($($_.Exception.Message)) - pairing again" }
+  }
+  # Native stderr under 2>&1 is a terminating error with 'Stop' in 5.1.
+  $eap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try { & $Cli service pair --user-sid $sid 2>&1 | ForEach-Object { "    | $_" } }
+  finally { $ErrorActionPreference = $eap }
+  if (-not (Test-Path -LiteralPath $pairFile)) { return }
+  $script:SvHeaders = @{ Authorization = 'Bearer ' + (Get-Content -LiteralPath $pairFile -Raw | ConvertFrom-Json).token }
+  '    client token: freshly paired'
+}
+
+# Non-ASCII characters as \uXXXX, so the result file stays ASCII.
+function ConvertTo-AsciiSafe([string] $s) {
+  ($s.ToCharArray() | ForEach-Object { if ([int]$_ -lt 128) { [string]$_ } else { '\u{0:X4}' -f [int]$_ } }) -join ''
+}
+
+# `7za l` with -sccUTF-8, read back as UTF-8: the console default is the OEM
+# code page, which would mangle the umlauts this check is looking for.
+function Get-SevenZipListing([string] $archivePath) {
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $SevenZip
+  $psi.Arguments = 'l -sccUTF-8 "' + $archivePath + '"'
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+  $p = [System.Diagnostics.Process]::Start($psi)
+  $text = $p.StandardOutput.ReadToEnd()
+  if (-not $p.WaitForExit(60000)) {
+    try { $p.Kill() } catch { }
+    return [pscustomobject]@{ Exit = -1; Text = $text }
+  }
+  [pscustomobject]@{ Exit = $p.ExitCode; Text = $text }
+}
+
+# The nearest ancestor of $path whose DACL is protected, with its facts.
+function Get-ProtectedAncestor([string] $path) {
+  $p = Split-Path -Parent $path
+  while ($p) {
+    $facts = Get-AclFacts $p
+    if ($null -ne $facts -and $facts.Protected) { return [pscustomobject]@{ Path = $p; Facts = $facts } }
+    $parent = Split-Path -Parent $p
+    if ($parent -eq $p) { break }
+    $p = $parent
+  }
+  $null
+}
+
+function Invoke-RunSicherungSteps {
+  # -- client token + allowlist (the same pattern as AllowFolder) ----------
+  Connect-SvClient
+  if ($null -eq $script:SvHeaders) { SicFail 'no client token: service pair wrote no hand-over file'; return }
+  try {
+    $roots = @((Invoke-Sv 'Get' '/api/settings/allowed-roots').data)
+    if ($roots -notcontains $Folder) {
+      # PUT replaces the whole list: send the full list plus the folder.
+      $body = @{ roots = @($roots + $Folder) } | ConvertTo-Json -Compress
+      Invoke-Sv 'Put' '/api/settings/allowed-roots' $body | Out-Null
+      $roots = @((Invoke-Sv 'Get' '/api/settings/allowed-roots').data)
+    }
+    "    allowlist: $($roots -join ', ')"
+    if ($roots -notcontains $Folder) { SicFail "$Folder is not on the service allowlist"; return }
+  } catch { SicFail "allowlist API: $(Get-HttpError $_)"; return }
+
+  # -- source (umlaut name + ~5 MB random) and destination below $Folder ---
+  # Below the allowlisted, admin-only $Folder: in the virtual-account phase
+  # the folders inherit the grant 'service reconfigure' put on it.
+  # [string]: plain strings, so ConvertTo-Json writes them as JSON strings.
+  $base = [string](Join-Path $Folder ('sicherung-' + $Expect.ToLowerInvariant()))
+  $src = [string](Join-Path $base 'src')
+  $dst = [string](Join-Path $base 'dst')
+  if (Test-Path -LiteralPath $base) { Remove-Item -LiteralPath $base -Recurse -Force }
+  [void][System.IO.Directory]::CreateDirectory((Join-Path $src 'sub'))
+  [void][System.IO.Directory]::CreateDirectory($dst)
+  # "Groesse-Uebersicht.txt" with real umlauts, built from code points: this
+  # file stays ASCII (Windows PowerShell 5.1 reads a BOM-less .ps1 as ANSI).
+  $umlaut = 'Gr' + [char]0x00F6 + [char]0x00DF + 'e-' + [char]0x00DC + 'bersicht.txt'
+  $ascii = [System.Text.Encoding]::ASCII
+  [System.IO.File]::WriteAllText((Join-Path $src $umlaut), 'umlaut file name', $ascii)
+  [System.IO.File]::WriteAllText((Join-Path $src 'readme.txt'), 'SyncVault upgrade gate', $ascii)
+  [System.IO.File]::WriteAllText((Join-Path $src 'sub\nested.txt'), 'nested', $ascii)
+  # Incompressible, so 7-Zip runs long enough to emit -bsp1 progress frames.
+  $bytes = New-Object byte[] (5MB)
+  (New-Object System.Random).NextBytes($bytes)
+  [System.IO.File]::WriteAllBytes((Join-Path $src 'random-5mb.bin'), $bytes)
+  "    source ${src} holds $(@(Get-ChildItem -LiteralPath $src -Recurse -File).Count) files, destination ${dst}"
+
+  # -- the Sicherung: source -> backup (7z) -> retention (keep 2) -----------
+  # Same shape as createBackupWorkflowViaApi (e2e real-sync-helper.ts). Step
+  # configs are .strict(): no extra keys, or the POST is a 400.
+  $wfName = 'SvUpgradeSicherung-' + $Expect
+  $workflow = @{
+    name        = $wfName
+    description = ''
+    steps       = @(
+      @{ id = 'source-1'; type = 'source'; config = @{ path = $src }; retryCount = 0; retryDelayMs = 5000 },
+      @{ id = 'backup-1'; type = 'backup'; config = @{ destDir = $dst; nameTemplate = 'svupgrade_%YYYY%MM%DD_%HH%mm%ss'; packed = $true; format = '7z' }; retryCount = 0; retryDelayMs = 0 },
+      @{ id = 'retention-1'; type = 'retention'; config = @{ destDir = $dst; keepCount = 2 }; retryCount = 0; retryDelayMs = 0 }
+    )
+    edges       = @(
+      @{ id = 'e-s1'; from = 'source-1'; to = 'backup-1'; condition = 'always' },
+      @{ id = 'e-backup'; from = 'backup-1'; to = 'retention-1'; condition = 'on-success' }
+    )
+    triggers    = @(@{ type = 'manual' })
+    enabled     = $true
+  }
+  # -Depth: the 5.1 default of 2 would flatten every step config to a string.
+  try { $wfId = [string](Invoke-Sv 'Post' '/api/workflows' ($workflow | ConvertTo-Json -Depth 10 -Compress)).data.id }
+  catch { SicFail "POST /api/workflows: $(Get-HttpError $_)"; return }
+  "    workflow $wfName = $wfId"
+  try { $runId = [string](Invoke-Sv 'Post' ('/api/workflows/' + $wfId + '/run') '{}').data.runId }
+  catch { SicFail "POST /api/workflows/:id/run: $(Get-HttpError $_)"; return }
+  "    run started: $runId"
+
+  # -- wait for the run to end (GET /api/workflows/:id/runs) ----------------
+  $terminal = @('success', 'warning', 'error', 'cancelled', 'skipped')
+  $deadline = (Get-Date).AddSeconds(180)
+  $row = $null
+  $pollError = ''
+  while ((Get-Date) -lt $deadline) {
+    Start-Sleep -Seconds 3
+    try {
+      $rows = @((Invoke-Sv 'Get' ('/api/workflows/' + $wfId + '/runs?limit=20')).data)
+      $row = @($rows | Where-Object { $_.id -eq $runId }) | Select-Object -First 1
+      # No id match: the newest row (the service lists newest first).
+      if ($null -eq $row) { $row = $rows | Select-Object -First 1 }
+    } catch { $pollError = Get-HttpError $_ }
+    if ($null -ne $row -and $terminal -contains [string]$row.status) { break }
+  }
+  if ($null -ne $row) {
+    "    run row: id=$($row.id) kind=$($row.kind) status=$($row.status) filesCopied=$($row.filesCopied) bytesTotal=$($row.bytesTotal)"
+  }
+  if ($null -eq $row) { SicFail "no run row for the Sicherung within 180 s $pollError" }
+  elseif ($terminal -notcontains [string]$row.status) { SicFail "run $($row.id) still '$($row.status)' after 180 s" }
+  elseif ([string]$row.status -eq 'success') { SicPass "run $($row.id) ended 'success'" }
+  else { SicFail "run $($row.id) ended '$($row.status)': $(ConvertTo-AsciiSafe ([string]$row.errorMessage))" }
+
+  # -- a workflow run has a runs row: kind 'workflow', owner = workflow id --
+  try {
+    $listed = @((Invoke-Sv 'Get' '/api/runs?limit=50').data) | Where-Object { $_.id -eq $runId } | Select-Object -First 1
+    $kindHere = if ($null -ne $row) { [string]$row.kind } else { 'no row' }
+    $kindAll = if ($null -ne $listed) { [string]$listed.kind } else { 'not listed' }
+    $owner = if ($null -ne $listed) { [string]$listed.jobId } else { '' }
+    if ($kindHere -eq 'workflow' -and $kindAll -eq 'workflow' -and $owner -eq $wfId) {
+      SicPass 'run listed as kind workflow by GET /api/runs and GET /api/workflows/:id/runs'
+    } else {
+      SicFail "run kind '$kindHere' in /api/workflows/:id/runs, '$kindAll' in /api/runs, owner '$owner' (expected workflow, workflow, $wfId)"
+    }
+  } catch { SicFail "GET /api/runs: $(Get-HttpError $_)" }
+
+  # -- exactly one .7z at the destination ------------------------------------
+  "    --- destination $dst ---"
+  $entries = @(Get-ChildItem -LiteralPath $dst -Force -ErrorAction SilentlyContinue)
+  foreach ($e in $entries) { "    | $(ConvertTo-AsciiSafe $e.Name) $($e.Length)" }
+  $archives = @($entries | Where-Object { -not $_.PSIsContainer -and $_.Name -like '*.7z' })
+  $archive = $null
+  if ($archives.Count -eq 1) {
+    $archive = $archives[0]
+    SicPass "exactly one .7z in the destination ($($archive.Name), $($archive.Length) bytes)"
+  } else {
+    SicFail "$($archives.Count) .7z files in the destination, expected exactly 1"
+    if ($archives.Count -gt 0) { $archive = $archives | Sort-Object LastWriteTime -Descending | Select-Object -First 1 }
+  }
+
+  # -- the ledger's sha256 is the hash of the file on disk ---------------------
+  try {
+    $ledger = @((Invoke-Sv 'Get' ('/api/workflows/' + $wfId + '/backups')).data)
+    $newest = $ledger | Select-Object -First 1
+    if ($null -eq $newest) { SicFail 'GET /api/workflows/:id/backups lists no backup' }
+    elseif ($null -eq $archive) { SicFail "ledger sha256 $($newest.sha256) but no archive on disk to hash" }
+    else {
+      $diskHash = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash
+      "    ledger: path=$($newest.path) runId=$($newest.runId) sha256=$($newest.sha256)"
+      "    disk:   $($archive.FullName) sha256=$diskHash"
+      if ([string]::IsNullOrEmpty([string]$newest.sha256)) { SicFail 'the newest ledger entry carries no sha256' }
+      elseif ([string]$newest.sha256 -ieq $diskHash) { SicPass 'ledger sha256 of the newest backup equals Get-FileHash of the archive' }
+      else { SicFail "ledger sha256 $($newest.sha256) differs from Get-FileHash $diskHash" }
+    }
+  } catch { SicFail "GET /api/workflows/:id/backups: $(Get-HttpError $_)" }
+
+  # -- the umlaut name survived (7-Zip list file is UTF-8, -scsUTF-8) --------
+  $umlautShown = ConvertTo-AsciiSafe $umlaut
+  if ($null -eq $archive) { SicFail "no archive to list for $umlautShown" }
+  elseif (-not (Test-Path -LiteralPath $SevenZip)) { SicFail "the bundled 7-Zip is missing at $SevenZip" }
+  else {
+    try {
+      $listing = Get-SevenZipListing $archive.FullName
+      if ($listing.Exit -ne 0) { SicFail "7za l exited $($listing.Exit)" }
+      elseif ($listing.Text.Contains($umlaut)) { SicPass "the archive lists $umlautShown" }
+      else {
+        ($listing.Text -split "`r?`n") | Where-Object { $_ -match '\.(txt|bin)\s*$' } | ForEach-Object { "    7za | $(ConvertTo-AsciiSafe $_)" }
+        SicFail "$umlautShown is missing from the 7za listing (or its name is mangled)"
+      }
+    } catch { SicFail "7za l: $($_.Exception.Message)" }
+  }
+
+  # -- the work folder: no per-run leftover, SyncVault's own folder locked ---
+  # Layout (packages/core/src/workflow/operations/backup-staging.ts):
+  # <effective work folder>\SyncVault\SyncVault-<random> per run.
+  $staging = $null
+  try { $staging = (Invoke-Sv 'Get' '/api/settings/backup-staging').data }
+  catch { "    GET /api/settings/backup-staging failed: $(Get-HttpError $_)" }
+  $workRoot = if ($null -ne $staging -and $staging.effective) { [string]$staging.effective } else { Join-Path $DataDir 'staging' }
+  if ($null -ne $staging) { "    work folder: effective=$($staging.effective) default=$($staging.defaultPath) stored=$($staging.stored)" }
+  $own = Join-Path $workRoot 'SyncVault'
+  $leftovers = @(Get-ChildItem -LiteralPath $own -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'SyncVault-*' })
+  if ($leftovers.Count -eq 0) { SicPass "no private per-run folder left in $own" }
+  else { SicFail "$($leftovers.Count) per-run folder(s) left in ${own}: $(($leftovers | ForEach-Object { $_.Name }) -join ', ')" }
+
+  $allowed = @($SYSTEM, $ADMINS)
+  if ($Expect -eq 'Virtual') { $allowed += $svcSid }
+  $facts = Get-AclFacts $own
+  if ($null -eq $facts) { SicFail "SyncVault's own work folder $own does not exist" }
+  else {
+    "    --- icacls $own ---"
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { & icacls.exe $own 2>&1 | ForEach-Object { "    | $_" } } finally { $ErrorActionPreference = $eap }
+    Write-AclFacts $own $facts
+    # Judged by SID (names are localized). Users, Authenticated Users and
+    # Everyone are all "foreign" here.
+    $problems = @(Test-OnlySids $facts $allowed)
+    if ($allowed -notcontains $facts.Owner) { $problems += "owner $($facts.Owner) is not the service account, SYSTEM or Administrators" }
+    if ($Expect -eq 'Virtual' -and -not ($facts.Aces | Where-Object { $_.Sid -eq $svcSid })) { $problems += 'service SID has no ACE (the virtual account could not use it)' }
+    # restrictWindowsAcl re-permissions nothing that is private already: below
+    # the locked data dir the folder INHERITS exactly SYSTEM, Administrators
+    # (+ the service SID) and keeps inheritance on. Then the protection must
+    # sit on an ancestor that itself carries only those SIDs.
+    if ($facts.Protected) { $inherit = 'inheritance disabled' }
+    else {
+      $anc = Get-ProtectedAncestor $own
+      if ($null -eq $anc) { $problems += 'inheritance enabled and no protected ancestor'; $inherit = '' }
+      else {
+        Write-AclFacts "protected ancestor $($anc.Path)" $anc.Facts
+        $problems += @(Test-OnlySids $anc.Facts $allowed | ForEach-Object { "ancestor $($anc.Path): $_" })
+        if (@($SYSTEM, $ADMINS) -notcontains $anc.Facts.Owner) { $problems += "ancestor $($anc.Path) is owned by $($anc.Facts.Owner)" }
+        $inherit = "inheritance enabled, inherited only from the protected $($anc.Path)"
+      }
+    }
+    if ($problems.Count -eq 0) { SicPass "$own carries only $($allowed -join ', '); $inherit" }
+    else { SicFail ($problems -join '; ') }
+  }
+
+  # -- the run log says the archive was copied and read back -----------------
+  try {
+    $detail = (Invoke-Sv 'Get' ('/api/runs/' + $runId + '?limit=200')).data
+    $logs = @($detail.logs)
+    $copyLines = @($logs | Where-Object { [string]$_.message -like '*Copying the archive to the destination*' })
+    $verifyLines = @($logs | Where-Object { [string]$_.message -like '*Verifying the archive on the destination*' })
+    foreach ($l in @($copyLines + $verifyLines)) { "    log [$($l.level)] $(ConvertTo-AsciiSafe ([string]$l.message))" }
+    if ($copyLines.Count -gt 0 -and $verifyLines.Count -gt 0) {
+      SicPass 'run log names the copy to the destination and its read-back verification'
+    } else {
+      $logs | Select-Object -Last 15 | ForEach-Object { "    log [$($_.level)] $(ConvertTo-AsciiSafe ([string]$_.message))" }
+      SicFail "run log has $($copyLines.Count) copy and $($verifyLines.Count) verify line(s), expected both"
+    }
+  } catch { SicFail "GET /api/runs/:id: $(Get-HttpError $_)" }
+}
+
+function Invoke-RunSicherung {
+  try { Invoke-RunSicherungSteps }
+  catch { SicFail "unexpected error: $(ConvertTo-AsciiSafe ([string]$_.Exception.Message))" }
+  finally { "    RUNSICHERUNG_DONE=$Expect pass=$($script:sicPass) fail=$($script:sicFail)" }
 }
 
 $svcSid = Get-ServiceSid $ServiceKey
@@ -176,6 +503,14 @@ switch ($Check) {
       & $Cli logs --job $job.id 2>&1 | Select-Object -Last 15 | ForEach-Object { "    | $_" }
       Fail "$marker did not arrive in $JobDst within 60 s"
     }
+  }
+
+  'RunSicherung' {
+    # 0.10.4: every Sicherung run has a runs row (kind workflow); a packed
+    # backup is built in a private per-run folder below the work folder,
+    # copied to the destination and verified by SHA-256 (ledger sha256);
+    # 7-Zip gets a UTF-8 list file and reports progress (-bsp1).
+    Invoke-RunSicherung
   }
 
   'DataDirAcl' {
