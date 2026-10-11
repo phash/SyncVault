@@ -187,6 +187,7 @@ export type {
   BackupKind,
   BackupSourceGroup,
 } from './workflow/operations/backup.js';
+export { system32Binary, windowsPowerShell } from './platform/windows-binaries.js';
 
 export {
   findSevenZip,
