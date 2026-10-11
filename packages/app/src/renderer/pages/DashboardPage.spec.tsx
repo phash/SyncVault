@@ -571,6 +571,33 @@ describe('DashboardPage — live refresh', () => {
     expect(screen.getAllByTestId('log-line')).toHaveLength(1);
   });
 
+  it('the live log listens from the commit that shows the dashboard (APP-14)', async () => {
+    const fetchMock = stubApi();
+    // Continue in the microtask right after the commit that puts the page on
+    // screen. `findByText` resumes only after a trailing timer, which fires
+    // either side of React's passive-effect flush depending on host load —
+    // so the test above lost its log line in the loaded full gate while the
+    // log was on screen but not yet subscribed.
+    const onScreen = new Promise<void>((resolve) => {
+      const observer = new MutationObserver(() => {
+        if (document.querySelector('[data-testid="page-dashboard"]')) {
+          observer.disconnect();
+          resolve();
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await onScreen;
+    const before = runsFetches(fetchMock);
+
+    socket.emit({ type: 'job:started', payload: { runId: 'r', jobId: 'job-1' } });
+
+    expect(screen.getAllByTestId('log-line')).toHaveLength(1);
+    await vi.waitFor(() => expect(runsFetches(fetchMock)).toBe(before + 1));
+    expect(screen.getAllByTestId('log-line')).toHaveLength(1);
+  });
+
   it('names Sicherung (workflow) runs in the activity feed (APP-15)', async () => {
     stubApi();
     render(<DashboardPage />, { wrapper: Wrapper });
