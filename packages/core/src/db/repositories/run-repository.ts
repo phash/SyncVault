@@ -1,11 +1,14 @@
 import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { RunStatus } from '../../models/types.js';
-import type { Run } from '../../models/types.js';
+import type { Run, RunKind, RunOwner } from '../../models/types.js';
 
 interface RunRow {
   id: string;
-  job_id: string;
+  /** NULL for a workflow run (V11). */
+  job_id: string | null;
+  /** NULL for a job run (V11). The table CHECK keeps exactly one of the two set. */
+  workflow_id: string | null;
   status: string;
   started_at: number;
   finished_at: number | null;
@@ -19,9 +22,14 @@ interface RunRow {
 }
 
 function rowToRun(row: RunRow): Run {
+  const kind: RunKind = row.workflow_id !== null ? 'workflow' : 'job';
   return {
     id: row.id,
-    jobId: row.job_id,
+    // The owner's id, whichever kind (0.10.4 §A.2). The V11 CHECK makes
+    // exactly one column non-NULL, so the '' fallback is unreachable for any
+    // row the schema accepted.
+    jobId: row.workflow_id ?? row.job_id ?? '',
+    kind,
     status: row.status as RunStatus,
     startedAt: row.started_at,
     finishedAt: row.finished_at,
@@ -33,6 +41,13 @@ function rowToRun(row: RunRow): Run {
     errorMessage: row.error_message,
     remainingPlan: row.remaining_plan,
   };
+}
+
+/** The owner columns of an INSERT — exactly one of them is set. */
+function ownerColumns(owner: RunOwner): { jobId: string | null; workflowId: string | null } {
+  return 'workflowId' in owner
+    ? { jobId: null, workflowId: owner.workflowId }
+    : { jobId: owner.jobId, workflowId: null };
 }
 
 export class RunRepository {
@@ -66,12 +81,34 @@ export class RunRepository {
     return row.c;
   }
 
+  /** Run count for one workflow — `pagination.total` on `GET /workflows/:id/runs`. */
+  countByWorkflowId(workflowId: string): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) AS c FROM runs WHERE workflow_id = ?')
+      .get(workflowId) as { c: number };
+    return row.c;
+  }
+
+  /** Runs of a JOB, newest first. A workflow's runs: {@link findByWorkflowId}. */
   findByJobId(jobId: string, options?: { limit?: number; offset?: number }): Run[] {
     const limit = options?.limit ?? 100;
     const offset = options?.offset ?? 0;
     const rows = this.db
       .prepare('SELECT * FROM runs WHERE job_id = ? ORDER BY started_at DESC LIMIT ? OFFSET ?')
       .all(jobId, limit, offset) as RunRow[];
+    return rows.map(rowToRun);
+  }
+
+  /**
+   * Runs of one workflow (a Sicherung), newest first — served by
+   * `idx_runs_workflow_started` (V11).
+   */
+  findByWorkflowId(workflowId: string, options?: { limit?: number; offset?: number }): Run[] {
+    const limit = options?.limit ?? 100;
+    const offset = options?.offset ?? 0;
+    const rows = this.db
+      .prepare('SELECT * FROM runs WHERE workflow_id = ? ORDER BY started_at DESC LIMIT ? OFFSET ?')
+      .all(workflowId, limit, offset) as RunRow[];
     return rows.map(rowToRun);
   }
 
@@ -86,10 +123,11 @@ export class RunRepository {
 
   /**
    * S4 (audit v0.4.2 re-review): mark every `status='running'` row as
-   * cancelled at service startup. Without this sweep, a process crash
+   * error at service startup. Without this sweep, a process crash
    * (OOM, power loss, taskkill) leaves rows stuck in 'running' forever,
    * and the UI shows a ghost active job on the Dashboard + `GET /api/runs`
-   * returns a run that never finishes.
+   * returns a run that never finishes. Covers job AND workflow runs —
+   * a Sicherung killed mid-archive is closed the same way (0.10.4).
    *
    * Returns the number of rows that were swept.
    */
@@ -102,34 +140,35 @@ export class RunRepository {
     return result.changes;
   }
 
-  create(data: { jobId: string }): Run {
+  /**
+   * Start a run for a job or (0.10.4) a workflow. The owner decides which
+   * column is written; the V11 CHECK refuses a row with both or neither.
+   */
+  create(owner: RunOwner): Run {
     const id = crypto.randomUUID();
-    const now = Date.now();
+    const { jobId, workflowId } = ownerColumns(owner);
 
     this.db
       .prepare(
-        `
-      INSERT INTO runs (id, job_id, status, started_at)
-      VALUES (?, ?, ?, ?)
-    `,
+        'INSERT INTO runs (id, job_id, workflow_id, status, started_at) VALUES (?, ?, ?, ?, ?)',
       )
-      .run(id, data.jobId, RunStatus.Running, now);
+      .run(id, jobId, workflowId, RunStatus.Running, Date.now());
 
     return this.findById(id)!;
   }
 
-  createSkipped(data: { jobId: string; reason: string }): Run {
+  /** A run that did not happen (already running) — recorded with its reason. */
+  createSkipped(owner: RunOwner, reason: string): Run {
     const id = crypto.randomUUID();
     const now = Date.now();
+    const { jobId, workflowId } = ownerColumns(owner);
 
     this.db
       .prepare(
-        `
-      INSERT INTO runs (id, job_id, status, started_at, finished_at, error_message)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `,
+        `INSERT INTO runs (id, job_id, workflow_id, status, started_at, finished_at, error_message)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, data.jobId, RunStatus.Skipped, now, now, data.reason);
+      .run(id, jobId, workflowId, RunStatus.Skipped, now, now, reason);
 
     return this.findById(id)!;
   }
@@ -216,5 +255,15 @@ export class RunRepository {
 
   clearRemainingPlan(id: string): void {
     this.db.prepare('UPDATE runs SET remaining_plan = NULL WHERE id = ?').run(id);
+  }
+
+  /**
+   * Delete every run of a workflow; their `logs` rows follow by cascade.
+   * Called by `WorkflowRepository.delete` inside its transaction (0.10.4
+   * §A.5) — `workflow_id` has no foreign key, so this is the only path that
+   * removes workflow runs. Returns the number of runs deleted.
+   */
+  deleteByWorkflowId(workflowId: string): number {
+    return this.db.prepare('DELETE FROM runs WHERE workflow_id = ?').run(workflowId).changes;
   }
 }

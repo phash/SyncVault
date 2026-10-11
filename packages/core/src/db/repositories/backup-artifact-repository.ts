@@ -21,7 +21,15 @@ export interface BackupArtifact {
   destDir: string;
   size: number;
   createdAt: number;
+  /**
+   * SHA-256 (hex) of the archive as read back from the destination (V11,
+   * 0.10.4 §C). NULL for rows written before V11 and for unpacked backups.
+   */
+  sha256: string | null;
 }
+
+/** What `insert` takes: the hash is optional, everything else required. */
+export type NewBackupArtifact = Omit<BackupArtifact, 'sha256'> & { sha256?: string | null };
 
 interface BackupArtifactRow {
   id: string;
@@ -33,6 +41,7 @@ interface BackupArtifactRow {
   dest_dir: string;
   size: number;
   created_at: number;
+  sha256: string | null;
 }
 
 function rowToArtifact(row: BackupArtifactRow): BackupArtifact {
@@ -48,18 +57,19 @@ function rowToArtifact(row: BackupArtifactRow): BackupArtifact {
     destDir: row.dest_dir,
     size: row.size,
     createdAt: row.created_at,
+    sha256: row.sha256,
   };
 }
 
 export class BackupArtifactRepository {
   constructor(private readonly db: Database.Database) {}
 
-  insert(a: BackupArtifact): void {
+  insert(a: NewBackupArtifact): void {
     this.db
       .prepare(
         `INSERT INTO backup_artifacts
-           (id, workflow_id, run_id, path, kind, name_prefix, dest_dir, size, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, workflow_id, run_id, path, kind, name_prefix, dest_dir, size, created_at, sha256)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         a.id,
@@ -71,6 +81,7 @@ export class BackupArtifactRepository {
         a.destDir,
         a.size,
         a.createdAt,
+        a.sha256 ?? null,
       );
   }
 

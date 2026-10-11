@@ -18,7 +18,7 @@ export {
 } from './db/index.js';
 export type { CreateWorkflowData, UpdateWorkflowData, KnownHost } from './db/index.js';
 export { BackupArtifactRepository } from './db/repositories/index.js';
-export type { BackupArtifact } from './db/repositories/index.js';
+export type { BackupArtifact, NewBackupArtifact } from './db/repositories/index.js';
 
 export {
   FileScanner,

@@ -173,9 +173,21 @@ export interface Job {
 
 // ── Run ────────────────────────────────────────────────────────────────────
 
+/** Who a run belongs to (0.10.4 §A.2). */
+export type RunKind = 'job' | 'workflow';
+
+/** The owner a run is created for — exactly one of the two. */
+export type RunOwner = { jobId: string } | { workflowId: string };
+
 export interface Run {
   id: string;
+  /**
+   * The OWNER's id: a job's, or — when `kind === 'workflow'` — a workflow's
+   * (a Sicherung). One field for both on purpose: the renderer matches
+   * `run.jobId` against jobs AND workflows (Dashboard, Verlauf, Job-Karte).
+   */
   jobId: string;
+  kind: RunKind;
   status: RunStatus;
   startedAt: number;
   finishedAt: number | null;

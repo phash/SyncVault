@@ -712,7 +712,7 @@ describe('SyncEngineService', () => {
       repos.runs.markAsPaused(pausedRun.id, remainingPlan);
 
       // Simulate #55: a cron trigger fires while job is paused → inserts a skipped run
-      const skippedRun = repos.runs.createSkipped({ jobId: job.id, reason: 'Job läuft bereits' });
+      const skippedRun = repos.runs.createSkipped({ jobId: job.id }, 'Job läuft bereits');
 
       // Deterministically patch started_at so the skipped run is definitively more-recent
       // than the paused run. Without this, both runs share Date.now() to the same ms and
@@ -758,7 +758,7 @@ describe('SyncEngineService', () => {
       });
 
       // Only a skipped run — no paused run
-      repos.runs.createSkipped({ jobId: job.id, reason: 'nothing running' });
+      repos.runs.createSkipped({ jobId: job.id }, 'nothing running');
 
       expect(() => syncEngine.resumeJob(job.id)).toThrow('No paused run found');
     });

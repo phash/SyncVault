@@ -21,6 +21,8 @@ export type {
   JobOptions,
   Job,
   Run,
+  RunKind,
+  RunOwner,
   LogEntry,
   UndoItem,
   FileInfo,

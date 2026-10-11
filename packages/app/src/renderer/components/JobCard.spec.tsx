@@ -31,6 +31,7 @@ const baseJob: DisplayJob = {
 const lastRun: Run = {
   id: 'r1',
   jobId: 'j1',
+  kind: 'job',
   status: RunStatus.Success,
   startedAt: 1709300000000,
   finishedAt: 1709300060000,

@@ -298,6 +298,7 @@ describe('getMedianDuration', () => {
     return {
       id: `run-${startedAt}`,
       jobId: 'j1',
+      kind: 'job',
       status: 'success' as Run['status'],
       startedAt,
       finishedAt,

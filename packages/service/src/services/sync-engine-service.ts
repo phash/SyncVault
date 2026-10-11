@@ -241,7 +241,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // Prevent duplicate runs of the same job — silent skip instead of exception
     if (this.runningJobs.has(jobId)) {
       getFileLogger().info(`Job "${job.name}" (${jobId}) skipped: already running`);
-      this.repos.runs.createSkipped({ jobId, reason: 'Job läuft bereits' });
+      this.repos.runs.createSkipped({ jobId }, 'Job läuft bereits');
       this.emit('job:skipped', { jobId, reason: 'already-running' });
       return '';
     }

@@ -3,7 +3,8 @@ import type Database from 'better-sqlite3';
 import { createDatabase } from '../database.js';
 import { RunRepository } from './run-repository.js';
 import { JobRepository } from './job-repository.js';
-import { RunStatus, JobType, ConflictStrategy, TriggerType } from '../../models/types.js';
+import { LogRepository } from './log-repository.js';
+import { RunStatus, JobType, ConflictStrategy, TriggerType, LogLevel } from '../../models/types.js';
 import type { Job, Trigger } from '../../models/types.js';
 
 function makeJobInput(): Omit<Job, 'id' | 'createdAt' | 'updatedAt'> {
@@ -235,7 +236,8 @@ describe('RunRepository', () => {
 
   describe('createSkipped', () => {
     it('should create a run with skipped status and reason', () => {
-      const run = runRepo.createSkipped({ jobId: testJobId, reason: 'Job läuft bereits' });
+      const run = runRepo.createSkipped({ jobId: testJobId }, 'Job läuft bereits');
+      expect(run.kind).toBe('job');
 
       expect(run.id).toBeDefined();
       expect(run.jobId).toBe(testJobId);
@@ -320,7 +322,7 @@ describe('RunRepository', () => {
         JSON.stringify({ toCopy: [], toDelete: [], toSkip: [], conflicts: [] }),
       );
 
-      const run2 = runRepo.createSkipped({ jobId: testJobId, reason: 'already running' });
+      const run2 = runRepo.createSkipped({ jobId: testJobId }, 'already running');
       db.prepare('UPDATE runs SET started_at = 2000, finished_at = 2000 WHERE id = ?').run(run2.id);
 
       // findByJobId({ limit: 1 }) would return run2 (most recent) — the old bug
@@ -363,6 +365,104 @@ describe('RunRepository', () => {
       const latest = runRepo.findLatestByJobIdAndStatus(job2.id, RunStatus.Paused);
       expect(latest?.id).toBe(run2.id);
       expect(latest?.startedAt).toBe(2000);
+    });
+  });
+
+  // 0.10.4 §A.2: a run belongs to a job OR a workflow (Sicherung). `jobId`
+  // stays the OWNER id — the renderer matches it against jobs and workflows.
+  describe('run owners (0.10.4)', () => {
+    const WF = 'wf-sicherung';
+
+    it('creates a workflow run with kind "workflow" and the workflow as owner', () => {
+      const run = runRepo.create({ workflowId: WF });
+      expect(run).toMatchObject({ kind: 'workflow', jobId: WF, status: RunStatus.Running });
+      expect(db.prepare('SELECT job_id, workflow_id FROM runs WHERE id = ?').get(run.id)).toEqual({
+        job_id: null,
+        workflow_id: WF,
+      });
+    });
+
+    it('still creates a job run with kind "job"', () => {
+      expect(runRepo.create({ jobId: testJobId })).toMatchObject({ kind: 'job', jobId: testJobId });
+    });
+
+    it('records a skipped workflow run with its reason', () => {
+      const run = runRepo.createSkipped({ workflowId: WF }, 'Sicherung läuft bereits');
+      expect(run).toMatchObject({
+        kind: 'workflow',
+        jobId: WF,
+        status: RunStatus.Skipped,
+        errorMessage: 'Sicherung läuft bereits',
+      });
+      expect(run.finishedAt).toBe(run.startedAt);
+    });
+
+    it("lists a workflow's runs newest first, paginated, and counts them", () => {
+      const a = runRepo.create({ workflowId: WF });
+      const b = runRepo.create({ workflowId: WF });
+      runRepo.create({ workflowId: 'another-workflow' });
+      runRepo.create({ jobId: testJobId });
+      db.prepare('UPDATE runs SET started_at = 1000 WHERE id = ?').run(a.id);
+      db.prepare('UPDATE runs SET started_at = 2000 WHERE id = ?').run(b.id);
+
+      expect(runRepo.findByWorkflowId(WF).map((r) => r.id)).toEqual([b.id, a.id]);
+      expect(runRepo.findByWorkflowId(WF, { limit: 1, offset: 1 }).map((r) => r.id)).toEqual([
+        a.id,
+      ]);
+      expect(runRepo.countByWorkflowId(WF)).toBe(2);
+    });
+
+    it('keeps job and workflow histories apart', () => {
+      runRepo.create({ workflowId: WF });
+      expect(runRepo.findByJobId(WF)).toEqual([]);
+      expect(runRepo.countByJobId(WF)).toBe(0);
+      expect(runRepo.findAll().map((r) => r.kind)).toEqual(['workflow']);
+    });
+
+    it("deletes a workflow's runs and, by cascade, their log rows", () => {
+      const logRepo = new LogRepository(db);
+      const run = runRepo.create({ workflowId: WF });
+      const jobRun = runRepo.create({ jobId: testJobId });
+      logRepo.create({
+        runId: run.id,
+        level: LogLevel.Info,
+        message: 'x',
+        filePath: null,
+        timestamp: 1,
+      });
+
+      expect(runRepo.deleteByWorkflowId(WF)).toBe(1);
+      expect(runRepo.findById(run.id)).toBeNull();
+      expect(logRepo.countByRunId(run.id)).toBe(0);
+      expect(runRepo.findById(jobRun.id)).not.toBeNull();
+    });
+
+    it('refuses a row with no owner or with two (CHECK)', () => {
+      expect(() =>
+        db.prepare("INSERT INTO runs (id, status, started_at) VALUES ('x', 'running', 1)").run(),
+      ).toThrow(/CHECK constraint failed/);
+      expect(() =>
+        db
+          .prepare(
+            'INSERT INTO runs (id, job_id, workflow_id, status, started_at) VALUES (?, ?, ?, ?, ?)',
+          )
+          .run('y', testJobId, WF, 'running', 1),
+      ).toThrow(/CHECK constraint failed/);
+    });
+
+    it('sweeps an orphaned running workflow run like a job run', () => {
+      const run = runRepo.create({ workflowId: WF });
+      expect(runRepo.sweepOrphanRunningRuns('Service restarted mid-run')).toBe(1);
+      expect(runRepo.findById(run.id)).toMatchObject({
+        status: RunStatus.Error,
+        errorMessage: 'Service restarted mid-run',
+      });
+    });
+
+    it('does not take a workflow run along when a job is deleted', () => {
+      const run = runRepo.create({ workflowId: WF });
+      jobRepo.delete(testJobId);
+      expect(runRepo.findById(run.id)).not.toBeNull();
     });
   });
 });
