@@ -46,6 +46,16 @@ import { packEntries } from './pack.js';
 import { copyFileTo } from './copy.js';
 import { planEntryNames, sanitiseComponent } from './entry-name.js';
 import type { EntryRewriteReason, PlannedEntry } from './entry-name.js';
+import {
+  BackupTransferFailedError,
+  BackupVerifyMismatchError,
+  copyVerified,
+  createPrivateStagingDir,
+  hashFile,
+  reserveStagingSpace,
+  sweepOrphanPrivateStagingDirs,
+} from './backup-staging.js';
+import type { PrivateStagingDir } from './backup-staging.js';
 
 // CORE-20: the save-time half of the destination-inside-source guard. Lives
 // in a node-free module so the renderer can run the same check.
@@ -71,6 +81,14 @@ export interface BackupOptions {
    * number is worse than none.
    */
   onPercent?: (percent: number, current?: string) => void;
+  /**
+   * 0.10.4 §C: the work folder packed archives are BUILT in. When set, the
+   * archive is written into a private per-run folder below it, hashed,
+   * copied in one piece to `<target>.tmp/` at the destination, read back and
+   * compared, and only then moved into place. Unset: built in the
+   * destination's own `<target>.tmp/` as before. Ignored for a run folder.
+   */
+  stagingRoot?: string;
 }
 
 export interface BackupIoContext {
@@ -96,6 +114,8 @@ export interface BackupIoContext {
    * error, the file is our own output — so a caller can log it once.
    */
   onInputExcluded?: (absolutePath: string, reason: 'inside-destination') => void;
+  /** 0.10.4 §C: copy (`copy`) and read-back (`verify`) of a finished archive; bytesDone 0 = phase start. Throwing aborts. */
+  onTransfer?: (phase: 'copy' | 'verify', bytesDone: number, bytesTotal: number) => void;
 }
 
 /**
@@ -105,6 +125,11 @@ export interface BackupIoContext {
 export interface BackupArtifactResult {
   path: string;
   kind: BackupKind;
+  /**
+   * 0.10.4 §C: SHA-256 (hex) of the archive as read back FROM THE
+   * DESTINATION. Set only for a packed backup built through `stagingRoot`.
+   */
+  sha256?: string;
   namePrefix: string;
   size: number;
   /**
@@ -830,12 +855,21 @@ export async function createBackup(
   // two files could share one name in a zip but not in a run folder.
   const plans = planGroupEntries(groups, ctx);
   const kind: BackupKind = options.packed ? 'archive' : 'directory';
+  /** Filled by `writePackedArtifact` once the destination copy is verified. */
+  const verified: { sha256?: string } = {};
 
   const written = options.packed
-    ? await writePackedArtifact(target, groups, plans, options, ctx, files.length)
+    ? await writePackedArtifact(target, groups, plans, options, ctx, files.length, verified)
     : await writeRunFolder(target, groups, plans, ctx, files.length);
 
-  return { path: target, kind, namePrefix, size: await sizeOf(target, kind), files: written };
+  return {
+    path: target,
+    kind,
+    namePrefix,
+    size: await sizeOf(target, kind),
+    files: written,
+    ...(verified.sha256 === undefined ? {} : { sha256: verified.sha256 }),
+  };
 }
 
 /**
@@ -856,6 +890,17 @@ export async function createBackup(
  * the boundary before or after that call. Either way nothing incomplete
  * escapes: the half-written archive lives in the staging directory and is
  * discarded with it.
+ *
+ * 0.10.4 §C — WITH `options.stagingRoot`: the archive is BUILT in a private
+ * local folder (`createPrivateStagingDir`), and the `.tmp` directory at the
+ * destination only ever receives the finished archive, in one piece, through
+ * `transferVerified` (hash locally → copy while hashing → `datasync` → read
+ * back from the destination → compare). The free-space reservation (7-Zip's
+ * per-append rewrite and concurrent builds included) runs before ANY write —
+ * the destination `.tmp` included. A mismatch or a failed copy fails the run
+ * like every other error here: the `finally` removes both the destination
+ * `.tmp` and the private folder, nothing takes the artifact's name, nothing
+ * is recorded.
  */
 async function writePackedArtifact(
   target: string,
@@ -864,7 +909,26 @@ async function writePackedArtifact(
   options: BackupOptions,
   ctx: BackupIoContext,
   total: number,
+  verified: { sha256?: string } = {},
 ): Promise<number> {
+  // §C.2 steps 2 and 9: collect our own leftovers (they occupy the space being
+  // checked), then RESERVE the room this build needs before anything is written
+  // anywhere — 7-Zip's per-append rewrite and other builds in the folder included.
+  let releaseSpace = (): void => undefined;
+  let privateDir: PrivateStagingDir | null = null;
+  if (options.stagingRoot !== undefined) {
+    await sweepOrphanPrivateStagingDirs(options.stagingRoot);
+    releaseSpace = await reserveStagingSpace(
+      options.stagingRoot,
+      stagingBytesNeeded(groups, options.format),
+    );
+    try {
+      privateDir = await createPrivateStagingDir(options.stagingRoot);
+    } catch (err) {
+      releaseSpace();
+      throw err;
+    }
+  }
   const tmpDir = stagingPathFor(target);
   // L6: NOT `rm -rf` followed by a recursive mkdir. `resolveArtifactName`
   // proved `<name><ext>` free but said nothing about `<name><ext>.tmp`, so a
@@ -875,6 +939,8 @@ async function writePackedArtifact(
   try {
     await fsp.mkdir(tmpDir);
   } catch (err) {
+    await privateDir?.cleanup().catch(() => undefined);
+    releaseSpace();
     if (err instanceof Error && 'code' in err && err.code === 'EEXIST') {
       throw new BackupTargetExistsError(tmpDir);
     }
@@ -883,7 +949,13 @@ async function writePackedArtifact(
   // CORE-12: registered as live BEFORE anything can see it, so a concurrent
   // job's `sweepOrphanTempArtifacts` in the same destination leaves it alone.
   liveArtifactStaging.add(tmpDir);
-  const staged = path.join(tmpDir, path.basename(target));
+  // §C: where the archive is BUILT — the private local folder when a work
+  // folder is configured, else (legacy) the destination's own `.tmp`.
+  const buildDir = privateDir?.dir ?? tmpDir;
+  const staged = path.join(buildDir, path.basename(target));
+  // Where the finished archive waits INSIDE THE DESTINATION for
+  // `moveIntoPlace`. The same path as `staged` without a work folder.
+  const destStaged = path.join(tmpDir, path.basename(target));
   // How many files actually reached the archive. Tolerated per-file errors can
   // empty a backup out completely, and an empty artifact must never be handed
   // back: it would occupy exactly the retention slot `BackupEmptyError` exists
@@ -991,7 +1063,7 @@ async function writePackedArtifact(
       const written = await packEntries(entries, {
         format: options.format,
         outputName: path.basename(target).slice(0, -extension.length),
-        destDir: tmpDir,
+        destDir: buildDir,
         onSkip: (file, err) => {
           packed -= 1;
           if (!ctx.onFileError(file, err)) refusals.push(err);
@@ -1006,7 +1078,10 @@ async function writePackedArtifact(
       if (written !== staged) await fsp.rename(written, staged);
     }
     if (packed === 0) throw new BackupEmptyError(path.dirname(target));
-    await moveIntoPlace(staged, target);
+    if (privateDir !== null) {
+      verified.sha256 = await transferVerified(privateDir, staged, destStaged, ctx);
+    }
+    await moveIntoPlace(destStaged, target);
     // How many files reached the archive — the run's "files copied" (§A.3).
     return packed;
   } finally {
@@ -1017,6 +1092,77 @@ async function writePackedArtifact(
     // so it is left to `sweepOrphanTempArtifacts` on the next run.
     await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
     liveArtifactStaging.delete(tmpDir);
+    // §C: the private folder goes with every outcome. A failed removal costs
+    // local disk only; the next run's sweep collects it by its marker.
+    await privateDir?.cleanup().catch(() => undefined);
+    releaseSpace();
+  }
+}
+
+/**
+ * §C.2 step 2: what the work folder must hold — the pre-flight sizes (B.3).
+ * A multi-group 7z needs more: every append makes 7-Zip rewrite the archive
+ * into a temp file beside it, so at the last append the old archive and the
+ * new one exist side by side.
+ */
+export function stagingBytesNeeded(
+  groups: Map<string, BackupSourceGroup>,
+  format: BackupOptions['format'],
+): number {
+  const sizes = [...groups.values()].map((g) => g.bytes ?? 0);
+  const total = sizes.reduce((sum, b) => sum + b, 0);
+  if (format !== '7z' || sizes.length < 2) return total;
+  return total + (total - (sizes.at(-1) ?? 0));
+}
+
+/** Copies of one finished archive before the step gives up (§C.2 step 5). */
+const TRANSFER_ATTEMPTS = 3;
+const TRANSFER_RETRY_DELAY_MS = 1_000;
+
+/**
+ * §C.2 steps 4–6: hash the locally built archive, copy it into the
+ * destination's `.tmp` in ONE piece, read it back FROM THE DESTINATION and
+ * compare. A failed or mismatching copy is repeated from the intact LOCAL
+ * archive; only after the last attempt the run fails.
+ */
+async function transferVerified(
+  privateDir: PrivateStagingDir,
+  built: string,
+  destStaged: string,
+  ctx: BackupIoContext,
+): Promise<string> {
+  throwIfAborted(ctx.signal);
+  await privateDir.assertIntact();
+  const total = (await fsp.stat(built)).size;
+  const tick =
+    (phase: 'copy' | 'verify') =>
+    (done: number): void => {
+      throwIfAborted(ctx.signal);
+      ctx.onTransfer?.(phase, done, total);
+    };
+  const local = await hashFile(built, () => throwIfAborted(ctx.signal));
+  for (let attempt = 1; ; attempt++) {
+    tick('copy')(0);
+    try {
+      const { sha256 } = await copyVerified(built, destStaged, {
+        onCopy: tick('copy'),
+        onVerify: tick('verify'),
+      });
+      if (sha256 !== local) throw new BackupVerifyMismatchError(destStaged, local, sha256);
+      return local;
+    } catch (err) {
+      if (err instanceof BackupAbortedError) throw err;
+      // The local archive is intact: copy it AGAIN instead of letting the
+      // step's retry rebuild it from the sources (hours for a large backup).
+      await fsp.rm(destStaged, { force: true });
+      if (attempt >= TRANSFER_ATTEMPTS) {
+        throw err instanceof BackupVerifyMismatchError
+          ? err
+          : new BackupTransferFailedError(destStaged, err);
+      }
+      await new Promise((resolve) => setTimeout(resolve, TRANSFER_RETRY_DELAY_MS));
+      throwIfAborted(ctx.signal);
+    }
   }
 }
 

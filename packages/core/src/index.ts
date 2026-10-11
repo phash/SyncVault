@@ -175,6 +175,7 @@ export {
   BackupTargetExistsError,
   BackupWriteFailedError,
   BackupSourceSkippedError,
+  stagingBytesNeeded,
   findNestedBackupPaths,
 } from './workflow/operations/backup.js';
 export type {
@@ -188,6 +189,20 @@ export type {
   BackupSourceGroup,
 } from './workflow/operations/backup.js';
 export { system32Binary, windowsPowerShell } from './platform/windows-binaries.js';
+export {
+  BackupTransferFailedError,
+  BackupVerifyMismatchError,
+  copyVerified,
+  createPrivateStagingDir,
+  hashFile,
+  PRIVATE_STAGING_PREFIX,
+  reserveStagingSpace,
+  StagingNotPrivateError,
+  StagingSpaceError,
+  sweepOrphanPrivateStagingDirs,
+} from './workflow/operations/backup-staging.js';
+export type { PrivateStagingDir, StagingDirDeps } from './workflow/operations/backup-staging.js';
+export type { WorkflowExecutorOptions } from './workflow/workflow-executor.js';
 
 export {
   findSevenZip,

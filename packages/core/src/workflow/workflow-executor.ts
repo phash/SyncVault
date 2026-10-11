@@ -113,6 +113,16 @@ const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   // repair the database — it writes ANOTHER complete archive under the next
   // free `_2`, `_3`, … name and fails to record that one too.
   'BACKUP_LEDGER_WRITE_FAILED',
+  // 0.10.4 §C: the work folder cannot hold this backup. Free space does not
+  // appear between two attempts of one run.
+  'BACKUP_STAGING_NO_SPACE',
+  // The private work folder cannot be locked down to this account — a
+  // permissions property of the machine, identical on attempt 3.
+  'BACKUP_STAGING_NOT_PRIVATE',
+  // 0.10.4 §C: the copy was already retried from the intact LOCAL archive
+  // (transferVerified); a step retry would rebuild it from the sources.
+  'BACKUP_VERIFY_MISMATCH',
+  'BACKUP_TRANSFER_FAILED',
   // DELIBERATELY ABSENT: 'BACKUP_TARGET_EXISTS'. It looks configuration-shaped
   // — something already occupies the artifact's name — but it is the one
   // collision this feature has a mechanism for. `resolveArtifactName` consults
@@ -304,6 +314,16 @@ export function escapeForLog(message: string): string {
   });
 }
 
+/** Construction-time settings that are not per run. */
+export interface WorkflowExecutorOptions {
+  /**
+   * 0.10.4 §C: the work folder packed Sicherung archives are built in (see
+   * `BackupOptions.stagingRoot`). The service always passes the effective
+   * folder; unset keeps the legacy build-in-destination path.
+   */
+  stagingRoot?: string;
+}
+
 export class WorkflowExecutor extends EventEmitter {
   /** Internal tracking for step durations (stepId -> { start, end }) */
   private stepTimings: Map<string, { start: number; end: number }> = new Map();
@@ -326,10 +346,12 @@ export class WorkflowExecutor extends EventEmitter {
    * @param backupArtifacts Ledger for Sicherung steps. WITHOUT it the
    *   `retention` step refuses every deletion and warns — deleting without
    *   bookkeeping is the one failure mode a backup tool must not have.
+   * @param executorOptions See {@link WorkflowExecutorOptions}.
    */
   constructor(
     private readonly allowedRoots?: string[],
     private readonly backupArtifacts?: BackupArtifactRepository,
+    private readonly executorOptions: WorkflowExecutorOptions = {},
   ) {
     super();
   }
@@ -1471,6 +1493,10 @@ export class WorkflowExecutor extends EventEmitter {
                 if (current !== undefined) progressSample.currentFile = current;
                 emitBackupProgress(percent >= 100);
               },
+              // §C: build packed archives locally, verify the copy by hash.
+              ...(this.executorOptions.stagingRoot === undefined
+                ? {}
+                : { stagingRoot: this.executorOptions.stagingRoot }),
             },
             {
               onFileError: (file, err) => {
@@ -1514,6 +1540,21 @@ export class WorkflowExecutor extends EventEmitter {
                 progressSample.currentFile = file;
                 // The LAST file always reports, so the bar reaches its total.
                 emitBackupProgress(index + 1 >= total);
+              },
+              // §C: copy + read-back can take minutes over a network share —
+              // said once per phase in the run log, kept alive on the card.
+              onTransfer: (phase, bytesDone, bytesTotal) => {
+                if (bytesDone === 0) {
+                  this.emitStepLog(
+                    runId,
+                    step.id,
+                    phase === 'copy'
+                      ? `Copying the archive to the destination (${bytesTotal} bytes)`
+                      : 'Verifying the archive on the destination (reading it back)',
+                  );
+                }
+                progressSample.currentFile = safeDest;
+                emitBackupProgress(false);
               },
               // CRITICAL 3: without this every `throwIfAborted` in backup.ts
               // was dead code in production — `BackupAbortedError` could only
@@ -1613,6 +1654,8 @@ export class WorkflowExecutor extends EventEmitter {
               namePrefix: result.namePrefix,
               destDir: safeDest,
               size: result.size,
+              // §C: the hash of the file AS IT IS ON THE DESTINATION.
+              ...(result.sha256 === undefined ? {} : { sha256: result.sha256 }),
               createdAt: Date.now(),
             });
           } catch (err) {
