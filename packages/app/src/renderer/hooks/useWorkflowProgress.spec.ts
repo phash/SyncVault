@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import {
   currentRunForWorkflow,
@@ -352,7 +352,18 @@ describe('useWorkflowProgress', () => {
 
 describe('currentRunForWorkflow', () => {
   function run(id: string, workflowId: string, isRunning: boolean): WorkflowRunProgress {
-    return { runId: id, workflowId, steps: new Map(), summary: null, isRunning };
+    return {
+      runId: id,
+      workflowId,
+      steps: new Map(),
+      summary: null,
+      isRunning,
+      startedAt: 0,
+      lastEventAt: 0,
+      currentStepId: null,
+      currentStepIndex: null,
+      totalSteps: null,
+    };
   }
 
   it('returns the running run, not the finished earlier one', () => {
@@ -556,5 +567,100 @@ describe('reduceWorkflowEvent — attributing a run joined mid-step (F7)', () =>
       },
     });
     expect(runs.get('r1')?.workflowId).toBe('wf-9');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 0.10.4 B.2: what the live card needs - when the run started, when the
+// last event arrived, which step runs, and the step's real percent.
+// ---------------------------------------------------------------------------
+
+describe('live card data (B.2)', () => {
+  type Event = Parameters<typeof reduceWorkflowEvent>[1];
+  const startedEv = (stepId: string, stepIndex: number, stepType: 'source' | 'backup'): Event => ({
+    type: 'step:started',
+    payload: { runId: 'r1', workflowId: 'wf-1', stepId, stepType, stepIndex, totalSteps: 4 },
+  });
+  const progressEv = (over: { percent?: number; filesCopied?: number } = {}): Event => ({
+    type: 'step:progress',
+    payload: {
+      runId: 'r1',
+      stepId: 'backup-1',
+      filesCopied: over.filesCopied ?? 1,
+      filesTotal: 4,
+      currentFile: 'a/x.bin',
+      ...(over.percent === undefined ? {} : { percent: over.percent }),
+    },
+  });
+
+  it('remembers when the run was first heard of, and never moves it', () => {
+    let runs = reduceWorkflowEvent(new Map(), startedEv('source-1', 0, 'source'), undefined, 1_000);
+    runs = reduceWorkflowEvent(runs, startedEv('backup-1', 2, 'backup'), undefined, 5_000);
+    runs = reduceWorkflowEvent(runs, progressEv(), undefined, 9_000);
+    expect(runs.get('r1')?.startedAt).toBe(1_000);
+  });
+
+  it('stamps lastEventAt on every step event', () => {
+    let runs = reduceWorkflowEvent(new Map(), startedEv('backup-1', 2, 'backup'), undefined, 1_000);
+    expect(runs.get('r1')?.lastEventAt).toBe(1_000);
+    runs = reduceWorkflowEvent(runs, progressEv(), undefined, 2_000);
+    expect(runs.get('r1')?.lastEventAt).toBe(2_000);
+    runs = reduceWorkflowEvent(
+      runs,
+      {
+        type: 'step:log',
+        payload: { runId: 'r1', stepId: 'backup-1', timestamp: 0, message: 'x', level: 'info' },
+      },
+      undefined,
+      3_000,
+    );
+    expect(runs.get('r1')?.lastEventAt).toBe(3_000);
+    runs = reduceWorkflowEvent(
+      runs,
+      {
+        type: 'step:completed',
+        payload: { runId: 'r1', stepId: 'backup-1', status: 'success', durationMs: 5 },
+      },
+      undefined,
+      4_000,
+    );
+    expect(runs.get('r1')?.lastEventAt).toBe(4_000);
+  });
+
+  it('tracks the current step with its position', () => {
+    let runs = reduceWorkflowEvent(new Map(), startedEv('source-1', 0, 'source'), undefined, 1);
+    runs = reduceWorkflowEvent(runs, startedEv('backup-1', 2, 'backup'), undefined, 2);
+    const run = runs.get('r1');
+    expect(run?.currentStepId).toBe('backup-1');
+    expect(run?.currentStepIndex).toBe(2);
+    expect(run?.totalSteps).toBe(4);
+  });
+
+  it('stores the percent and keeps it when a later sample carries none', () => {
+    let runs = reduceWorkflowEvent(new Map(), startedEv('backup-1', 2, 'backup'), undefined, 1);
+    runs = reduceWorkflowEvent(runs, progressEv({ percent: 52 }), undefined, 2);
+    expect(runs.get('r1')?.steps.get('backup-1')?.percent).toBe(52);
+    runs = reduceWorkflowEvent(runs, progressEv({ filesCopied: 2 }), undefined, 3);
+    expect(runs.get('r1')?.steps.get('backup-1')?.percent).toBe(52);
+    expect(runs.get('r1')?.steps.get('backup-1')?.filesCopied).toBe(2);
+  });
+
+  it('a retried step starts without the old percent', () => {
+    let runs = reduceWorkflowEvent(new Map(), startedEv('backup-1', 2, 'backup'), undefined, 1);
+    runs = reduceWorkflowEvent(runs, progressEv({ percent: 80 }), undefined, 2);
+    runs = reduceWorkflowEvent(runs, startedEv('backup-1', 2, 'backup'), undefined, 3);
+    expect(runs.get('r1')?.steps.get('backup-1')?.percent).toBeUndefined();
+  });
+
+  it('uses Date.now() when no clock is passed', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(42_000);
+    try {
+      const runs = reduceWorkflowEvent(new Map(), startedEv('backup-1', 2, 'backup'));
+      expect(runs.get('r1')?.lastEventAt).toBe(42_000);
+      expect(runs.get('r1')?.startedAt).toBe(42_000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
