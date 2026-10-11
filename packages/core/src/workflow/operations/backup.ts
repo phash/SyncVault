@@ -40,6 +40,8 @@ import {
 } from './backup-name.js';
 import { appendGroupToArchive, findSevenZip, SevenZipNotFoundError } from './sevenzip.js';
 import type { SevenZipAppendResult } from './sevenzip.js';
+import { overallSevenZipPercent } from './sevenzip-progress.js';
+import type { SevenZipProgress } from './sevenzip-progress.js';
 import { packEntries } from './pack.js';
 import { copyFileTo } from './copy.js';
 import { planEntryNames, sanitiseComponent } from './entry-name.js';
@@ -61,6 +63,14 @@ export interface BackupOptions {
   sourceRoots: string[];
   /** Injected so specs are deterministic. */
   now: Date;
+  /**
+   * 0.10.4 §B.3: whole-backup percent while a 7z archive is packed, 0-100,
+   * never decreasing, byte-weighted across source groups; `current` is the
+   * entry 7-Zip is on. The last call is always 100. Not called for zip /
+   * tar.gz / unpacked: nothing there measures a percent, and a made-up
+   * number is worse than none.
+   */
+  onPercent?: (percent: number, current?: string) => void;
 }
 
 export interface BackupIoContext {
@@ -109,6 +119,18 @@ export interface BackupSourceGroup {
   /** Absolute source root, or `''` for the unassigned bucket. */
   root: string;
   files: string[];
+  /**
+   * 0.10.4 §B.3: the bytes of `files`, from the pre-flight `stat`, set by
+   * `createBackup`, used to weight the 7-Zip percent across groups.
+   */
+  bytes?: number;
+}
+
+/** What the pre-flight let through, with the size `stat` saw for each file. */
+interface ReadableInputs {
+  files: string[];
+  /** Keyed by the resolved path, exactly as in `files`. */
+  sizes: Map<string, number>;
 }
 
 const UNASSIGNED_GROUP = '_unzugeordnet';
@@ -667,8 +689,11 @@ async function collectReadableInputs(
   canonicalDestDir: string,
   /** Canonical source roots that lie INSIDE the destination. */
   sourcesInsideDest: readonly string[] = [],
-): Promise<string[]> {
+): Promise<ReadableInputs> {
   const usable: string[] = [];
+  // B.3: the size `stat` already saw, kept so the 7-Zip percent can be
+  // weighted by bytes without walking the sources a second time.
+  const sizes = new Map<string, number>();
   // S6: one marker read per candidate staging directory, not per file.
   const stagingVerdicts = new Map<string, boolean>();
   for (const file of inputPaths) {
@@ -706,9 +731,11 @@ async function collectReadableInputs(
       ctx.onInputExcluded?.(file, 'inside-destination');
       continue;
     }
+    let size = 0;
     try {
       const stat = await fsp.stat(file);
       if (!stat.isFile()) throw new BackupSourceNotAFileError(file);
+      size = stat.size;
       // CORE-6: OPEN it, do not just ask. `access(R_OK)` checks permission
       // bits and says yes to a file another process holds open without read
       // sharing (Outlook's .pst, an open database on Windows); the archiver
@@ -727,9 +754,11 @@ async function collectReadableInputs(
     // this is belt-and-braces rather than the single line holding containment
     // up — but it keeps that assumption stated in one obvious place instead
     // of depending on `path.relative` silently resolving both its arguments.
-    usable.push(path.resolve(file));
+    const resolved = path.resolve(file);
+    usable.push(resolved);
+    sizes.set(resolved, size);
   }
-  return usable;
+  return { files: usable, sizes };
 }
 
 export async function createBackup(
@@ -755,7 +784,12 @@ export async function createBackup(
       sourcesInsideDest.push(canonical);
     }
   }
-  const files = await collectReadableInputs(inputPaths, ctx, canonicalDestDir, sourcesInsideDest);
+  const { files, sizes } = await collectReadableInputs(
+    inputPaths,
+    ctx,
+    canonicalDestDir,
+    sourcesInsideDest,
+  );
   if (files.length === 0) throw new BackupEmptyError(destDir);
 
   const expanded = expandNameTemplate(options.nameTemplate, options.now);
@@ -771,6 +805,10 @@ export async function createBackup(
   });
 
   const groups = groupFilesByRoot(files, options.sourceRoots);
+  // B.3: each group's bytes, from the pre-flight sizes (see BackupSourceGroup).
+  for (const group of groups.values()) {
+    group.bytes = group.files.reduce((sum, file) => sum + (sizes.get(file) ?? 0), 0);
+  }
 
   // L9: collect the orphans a killed earlier run left inside the sources.
   // `sweepOrphanTempArtifacts` covers the destination; nothing covered this
@@ -862,22 +900,54 @@ async function writePackedArtifact(
       const binary = findSevenZip();
       if (!binary) throw new SevenZipNotFoundError();
       let index = 0;
+      // B.3: each group's share of the whole, by the bytes the pre-flight
+      // measured, by file count when every file is empty, so the bar still
+      // moves. See `overallSevenZipPercent` for why the share is CUMULATIVE.
+      const allGroups = [...groups.values()];
+      const byteTotal = allGroups.reduce((sum, g) => sum + (g.bytes ?? 0), 0);
+      const weightOf = (g: BackupSourceGroup): number =>
+        byteTotal > 0 ? (g.bytes ?? 0) : g.files.length;
+      const totalWeight = allGroups.reduce((sum, g) => sum + weightOf(g), 0);
+      let weightThroughGroup = 0;
+      let lastPercent = -1;
+      let lastCurrent: string | undefined;
+      const onPercent = options.onPercent;
       for (const [name, group] of groups) {
         throwIfAborted(ctx.signal);
-        // Progress for a packed backup is per group: 7-Zip reports nothing
-        // back per file, so the whole group is announced before it is spawned.
+        // Files are still announced per group, BEFORE the spawn: an abort
+        // raised from `onFile` must land before 7-Zip starts. What moves while
+        // 7-Zip runs is the percent from its own frames, below.
         for (const file of group.files) ctx.onFile?.(file, index++, total);
         const plan = await planGroupForSevenZip(name, group, plans.get(name) ?? []);
         packed += plan.relativePaths.length;
+        weightThroughGroup += weightOf(group);
+        const cumulative = weightThroughGroup;
         try {
           const outcome = await appendGroupToArchive(
             binary,
             staged,
             { cwd: plan.cwd, relativePaths: plan.relativePaths },
-            // Cancellation reaches INTO the child process, not just the loop
-            // around it: without this a Stop pressed during a multi-GB group
-            // waited out the whole invocation.
-            { ...(ctx.signal === undefined ? {} : { signal: ctx.signal }) },
+            {
+              // Cancellation reaches INTO the child process, not just the loop
+              // around it: without this a Stop pressed during a multi-GB group
+              // waited out the whole invocation.
+              ...(ctx.signal === undefined ? {} : { signal: ctx.signal }),
+              ...(onPercent === undefined
+                ? {}
+                : {
+                    onProgress: (p: SevenZipProgress) => {
+                      const overall = Math.max(
+                        lastPercent,
+                        overallSevenZipPercent(p.percent, cumulative, totalWeight),
+                      );
+                      const current = p.current ?? lastCurrent;
+                      if (overall === lastPercent && current === lastCurrent) return;
+                      lastPercent = overall;
+                      lastCurrent = current;
+                      onPercent(overall, current);
+                    },
+                  }),
+            },
           );
           packed -= reportSevenZipSkips(outcome, plan, group, ctx);
         } finally {
@@ -888,6 +958,9 @@ async function writePackedArtifact(
           }
         }
       }
+      // Every group is in the archive: the bar ends at its end even when
+      // 7-Zip's last frame said 99 %.
+      onPercent?.(100, lastCurrent);
     } else {
       // zip / tar.gz: ONE packEntries call for all groups. Calling it once per
       // group would have each call overwrite the previous archive.

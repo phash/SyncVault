@@ -347,6 +347,10 @@ interface SevenZipExit {
   stderr: OutputTail;
 }
 
+function signalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
 /**
  * Run 7-Zip with streamed output.
  *
@@ -554,7 +558,9 @@ export async function appendGroupToArchive(
     if (exit.callbackFailure !== null) throw exit.callbackFailure.error;
     // "We stopped it": the timeout, or the signal. The raw outcome (exit null,
     // SIGTERM) says nothing a user could act on.
-    if (exit.killed || options.signal?.aborted === true) {
+    // Re-read through a function: the abort check above narrowed `aborted` to
+    // false, but the signal can fire while 7-Zip runs.
+    if (exit.killed || signalAborted(options.signal)) {
       throw killedError(
         `7-Zip ended by ${exit.killed ? 'SIGTERM' : 'an abort'}`,
         options,

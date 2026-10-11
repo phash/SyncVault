@@ -134,6 +134,13 @@ export interface StepProgressEvent {
   filesCopied: number;
   filesTotal: number;
   currentFile: string;
+  /**
+   * 0.10.4 §B.3: whole-step percent, 0-100, for a step that can measure it,
+   * a packed 7z backup (7-Zip's own progress, weighted by bytes across source
+   * groups). Absent where nothing measures it; the UI then shows files x/y or
+   * an indeterminate bar. Never decreases within one step attempt.
+   */
+  percent?: number;
 }
 
 /** Emitted when a step finishes (success or final failure). */

@@ -14,6 +14,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -1737,5 +1738,67 @@ describe('createBackup — files written (0.10.4)', () => {
       ctx,
     );
     expect(result.files).toBe(2);
+  });
+});
+
+// ── 0.10.4 §B.3: a 7z backup reports a real, byte-weighted percent ─────────
+describe('createBackup — 7z percent (B.3)', () => {
+  async function randomFiles(dir: string, prefix: string, count: number): Promise<string[]> {
+    await fsp.mkdir(dir, { recursive: true });
+    const files: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const file = path.join(dir, `${prefix}${i}.bin`);
+      await fsp.writeFile(file, crypto.randomBytes(2_000_000));
+      files.push(file);
+    }
+    return files;
+  }
+
+  it('reports a rising percent, weighted by bytes per source, ending at 100', async () => {
+    const { findSevenZip } = await import('./sevenzip.js');
+    if (!findSevenZip()) return;
+    // a: 12 MB, b: 36 MB; group `a` is a quarter of the bytes.
+    const a = await randomFiles(path.join(src, 'a'), 'a', 6);
+    const b = await randomFiles(path.join(src, 'b'), 'b', 18);
+    const seen: Array<{ percent: number; current: string | undefined }> = [];
+
+    const result = await createBackup(
+      [...inputs(), ...a, ...b],
+      options({
+        packed: true,
+        format: '7z',
+        onPercent: (percent, current) => seen.push({ percent, current }),
+      }),
+      ctx,
+    );
+
+    // On the disk, complete, not just in the callback.
+    const entries = await sevenZipEntryNames(result.path);
+    expect(entries).toContain(path.join('a', 'a0.bin'));
+    expect(entries).toContain(path.join('b', 'b17.bin'));
+
+    const percents = seen.map((s) => s.percent);
+    expect(percents.length).toBeGreaterThan(2);
+    expect([...percents].sort((x, y) => x - y)).toEqual(percents);
+    expect(percents.at(-1)).toBe(100);
+    expect(percents.some((p) => p > 0 && p < 100)).toBe(true);
+    // Weighted: while group `a` is packed the WHOLE backup is at most a
+    // quarter done. Unweighted, 7-Zip's own 0-99 % for that group shows here.
+    const duringA = seen.filter(
+      (s) => s.current?.replace(/\\/g, '/').startsWith('a/') === true && s.percent < 100,
+    );
+    expect(duringA.length).toBeGreaterThan(0);
+    for (const s of duringA) expect(s.percent).toBeLessThanOrEqual(25);
+  }, 60_000);
+
+  it('reports no percent for zip, nothing measures one', async () => {
+    const seen: number[] = [];
+    const result = await createBackup(
+      inputs(),
+      options({ packed: true, format: 'zip', onPercent: (percent) => seen.push(percent) }),
+      ctx,
+    );
+    expect(fs.existsSync(result.path)).toBe(true);
+    expect(seen).toEqual([]);
   });
 });

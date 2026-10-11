@@ -1425,14 +1425,53 @@ export class WorkflowExecutor extends EventEmitter {
         const renamedEntries: string[] = [];
         /** Inputs skipped because they are our own output inside the destination. */
         let excludedOwnOutput = 0;
-        /** Coalescing clock for the `step:progress` stream — see `onFile`. */
+        /** Coalescing clock for the `step:progress` stream. */
         let lastProgressAt = 0;
+        /**
+         * B.3: the last progress sample, re-sent whole on every event, so a
+         * percent update never resets the file counters and vice versa.
+         * `percent` exists only where the archiver measures one (7-Zip): a
+         * bar claiming 0 % for a zip nobody can measure would be a lie.
+         */
+        const progressSample: Omit<StepProgressEvent, 'runId' | 'stepId'> = {
+          filesCopied: 0,
+          filesTotal: safeInputs.length,
+          currentFile: '',
+          ...(packed && format === '7z' ? { percent: 0 } : {}),
+        };
+        const emitBackupProgress = (force: boolean): void => {
+          if (!runId) return;
+          const now = Date.now();
+          // Coalesced: a 100 000-file backup must not put 100 000 messages on
+          // the WebSocket. `force` for the last file and for 100 %, so the bar
+          // always reaches its end.
+          if (!force && now - lastProgressAt < BACKUP_PROGRESS_INTERVAL_MS) return;
+          lastProgressAt = now;
+          this.emit('step:progress', {
+            runId,
+            stepId: step.id,
+            ...progressSample,
+          } satisfies StepProgressEvent);
+        };
 
         let result: BackupArtifactResult;
         try {
           result = await createBackup(
             safeInputs,
-            { destDir: safeDest, nameTemplate, packed, format, sourceRoots, now: new Date() },
+            {
+              destDir: safeDest,
+              nameTemplate,
+              packed,
+              format,
+              sourceRoots,
+              now: new Date(),
+              // B.3: 7-Zip's percent, already byte-weighted by createBackup.
+              onPercent: (percent, current) => {
+                progressSample.percent = Math.max(progressSample.percent ?? 0, percent);
+                if (current !== undefined) progressSample.currentFile = current;
+                emitBackupProgress(percent >= 100);
+              },
+            },
             {
               onFileError: (file, err) => {
                 // Per-file errors must not abort the whole job.
@@ -1470,22 +1509,11 @@ export class WorkflowExecutor extends EventEmitter {
               // 0/0 for however long the backup took. This is the only step
               // type that can report per-file progress at all.
               onFile: (file, index, total) => {
-                if (!runId) return;
-                const now = Date.now();
-                // Coalesced: a 100 000-file backup must not put 100 000
-                // messages on the WebSocket. The LAST file always reports, so
-                // the bar always reaches its total.
-                if (now - lastProgressAt < BACKUP_PROGRESS_INTERVAL_MS && index + 1 < total) {
-                  return;
-                }
-                lastProgressAt = now;
-                this.emit('step:progress', {
-                  runId,
-                  stepId: step.id,
-                  filesCopied: index + 1,
-                  filesTotal: total,
-                  currentFile: file,
-                } satisfies StepProgressEvent);
+                progressSample.filesCopied = index + 1;
+                progressSample.filesTotal = total;
+                progressSample.currentFile = file;
+                // The LAST file always reports, so the bar reaches its total.
+                emitBackupProgress(index + 1 >= total);
               },
               // CRITICAL 3: without this every `throwIfAborted` in backup.ts
               // was dead code in production — `BackupAbortedError` could only
