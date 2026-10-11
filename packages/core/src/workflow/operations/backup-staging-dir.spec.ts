@@ -19,6 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   createPrivateStagingDir,
+  isTrustedPosixRootMode,
   parseStagingAclProbe,
   prepareStagingWorkRoot,
   PRIVATE_STAGING_MARKER,
@@ -34,6 +35,8 @@ import {
 } from './backup-staging.js';
 
 const itPosix = process.platform === 'win32' ? it.skip : it;
+const OWN_UID = process.getuid?.() ?? 0;
+const OWN_GID = process.getgid?.() ?? 0;
 
 const USER = 'S-1-5-21-1111-2222-3333-1001';
 const STRANGER = 'S-1-5-21-1111-2222-3333-1002';
@@ -83,6 +86,34 @@ describe('stagingWorkDirName', () => {
   });
 });
 
+describe('isTrustedPosixRootMode', () => {
+  const DIR = 0o040000; // S_IFDIR: the mode as lstat reports it
+  const OWN = 1000;
+  const OTHER = 100;
+
+  it.each([
+    ['private 0700', 0o700, OTHER, OWN],
+    ['0755', 0o755, OTHER, OWN],
+    ['0775 of the own primary group (user-private groups)', 0o775, OWN, OWN],
+    ['0770 of the own primary group', 0o770, OWN, OWN],
+    ['world-writable WITH the sticky bit, like /tmp', 0o1777, OTHER, OWN],
+    ['group-writable of another group WITH the sticky bit', 0o1775, OTHER, OWN],
+  ])('trusts %s', (_label, mode, gid, ownGid) => {
+    expect(isTrustedPosixRootMode(DIR | mode, gid, ownGid)).toBe(true);
+  });
+
+  it.each([
+    ['0775 of another group', 0o775, OTHER, OWN],
+    ['0770 of another group', 0o770, OTHER, OWN],
+    ['0775 when the own group is unknown', 0o775, OWN, undefined],
+    ['world-writable 0777 even of the own group', 0o777, OWN, OWN],
+    ['world-writable 0707 (world bit alone)', 0o707, OWN, OWN],
+    ['world-writable 0757 of the own group', 0o757, OWN, OWN],
+  ])('refuses %s', (_label, mode, gid, ownGid) => {
+    expect(isTrustedPosixRootMode(DIR | mode, gid, ownGid)).toBe(false);
+  });
+});
+
 describe('createPrivateStagingDir — POSIX', () => {
   itPosix(
     'creates SyncVault-<random> inside the locked syncvault-<uid> folder, both 0700, with an owner marker',
@@ -120,21 +151,82 @@ describe('createPrivateStagingDir — POSIX', () => {
 
   itPosix('refuses a work folder anyone may write into without the sticky bit', async () => {
     await fsp.mkdir(root);
-    await fsp.chmod(root, 0o777);
-    await expect(createPrivateStagingDir(root)).rejects.toMatchObject({
-      code: 'BACKUP_STAGING_NOT_PRIVATE',
-    });
-    expect(fs.readdirSync(root)).toEqual([]);
+    // World-writable refuses even when the group is the account's own one,
+    // and the world bit alone is enough.
+    await fsp.chown(root, OWN_UID, OWN_GID);
+    for (const mode of [0o777, 0o707]) {
+      await fsp.chmod(root, mode);
+      await expect(createPrivateStagingDir(root)).rejects.toMatchObject({
+        code: 'BACKUP_STAGING_NOT_PRIVATE',
+      });
+      expect(fs.readdirSync(root)).toEqual([]);
+    }
   });
 
-  itPosix('refuses a GROUP-writable work folder without the sticky bit (S-2)', async () => {
-    await fsp.mkdir(root);
-    await fsp.chmod(root, 0o770);
-    await expect(createPrivateStagingDir(root)).rejects.toMatchObject({
-      code: 'BACKUP_STAGING_NOT_PRIVATE',
-    });
-    expect(fs.readdirSync(root)).toEqual([]);
-  });
+  itPosix(
+    'refuses a GROUP-writable work folder of another group without the sticky bit (S-2)',
+    async () => {
+      await fsp.mkdir(root);
+      await fsp.chmod(root, 0o775);
+      const real = fsp.lstat.bind(fsp);
+      const canonical = fs.realpathSync(root);
+      vi.spyOn(fsp, 'lstat').mockImplementation((async (p: string, opts?: unknown) => {
+        const st = await real(p, opts as never);
+        if (path.resolve(String(p)) !== canonical) return st;
+        const wide = (opts as { bigint?: boolean } | undefined)?.bigint === true;
+        const gid = OWN_GID + 1;
+        return Object.create(st, { gid: { value: wide ? BigInt(gid) : gid } });
+      }) as never);
+      await expect(createPrivateStagingDir(root)).rejects.toMatchObject({
+        code: 'BACKUP_STAGING_NOT_PRIVATE',
+      });
+      vi.restoreAllMocks();
+      expect(fs.readdirSync(root)).toEqual([]);
+    },
+  );
+
+  itPosix(
+    'accepts an existing 0775 work folder whose group is the account’s own primary group',
+    async () => {
+      // Ubuntu / Fedora user-private groups: umask 0002, so the user's own
+      // folders are 0775 with a group that holds only the user.
+      await fsp.mkdir(root);
+      await fsp.chown(root, OWN_UID, OWN_GID);
+      await fsp.chmod(root, 0o775);
+      expect(fs.lstatSync(root).gid).toBe(OWN_GID);
+      const staging = await createPrivateStagingDir(root);
+      try {
+        expect(fs.lstatSync(workDir()).mode & 0o777).toBe(0o700);
+        expect(fs.lstatSync(staging.dir).mode & 0o777).toBe(0o700);
+      } finally {
+        await staging.cleanup();
+      }
+      // The user's own folder is left as it was found.
+      expect(fs.lstatSync(root).mode & 0o777).toBe(0o775);
+    },
+  );
+
+  itPosix(
+    'creates every missing level 0700 under umask 0002, and the run folder stays 0700',
+    async () => {
+      const nested = path.join(root, 'ebene-1', 'ebene-2');
+      const previous = process.umask(0o002);
+      try {
+        const work = await prepareStagingWorkRoot(nested);
+        for (const dir of [root, path.join(root, 'ebene-1'), nested, work.dir]) {
+          expect({ dir, mode: fs.lstatSync(dir).mode & 0o777 }).toEqual({ dir, mode: 0o700 });
+        }
+        const staging = await createPrivateStagingDir(work);
+        try {
+          expect(fs.lstatSync(staging.dir).mode & 0o777).toBe(0o700);
+        } finally {
+          await staging.cleanup();
+        }
+      } finally {
+        process.umask(previous);
+      }
+    },
+  );
 
   itPosix('accepts a shared work folder with the sticky bit, like /tmp', async () => {
     await fsp.mkdir(root);
@@ -627,6 +719,14 @@ describe('sweepOrphanPrivateStagingDirs', () => {
     await fsp.chmod(root, 0o777);
     expect(await sweepOrphanPrivateStagingDirs(root)).toEqual([]);
     expect(fs.existsSync(path.join(orphan, 'half.7z'))).toBe(true);
+  });
+
+  itPosix('sweeps in a 0775 work folder of the account’s own primary group', async () => {
+    const orphan = await plant(`${PRIVATE_STAGING_PREFIX}killed`, ours(DEAD_PID, new Date(0)));
+    await fsp.chown(root, OWN_UID, OWN_GID);
+    await fsp.chmod(root, 0o775);
+    await sweepOrphanPrivateStagingDirs(root);
+    expect(fs.existsSync(orphan)).toBe(false);
   });
 
   itPosix('sweeps nothing in a SyncVault folder that is not private to this account', async () => {

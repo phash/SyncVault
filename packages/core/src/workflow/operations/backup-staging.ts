@@ -522,7 +522,10 @@ async function assertOwnedPlainDirectory(dir: string, deps: StagingDirDeps): Pro
 /**
  * Create the missing levels of `target` ONE AT A TIME, checking the owner of
  * each right after its `mkdir` — never `mkdir({ recursive: true })`, which
- * creates a chain nobody looked at.
+ * creates a chain nobody looked at. Every level is created `0700` (POSIX;
+ * ignored on Windows): a bare `mkdir` follows the umask, and under the
+ * user-private-groups umask `0002` (Ubuntu, Fedora) the work folder came out
+ * `0775` and every Sicherung failed {@link assertTrustedRoot}.
  */
 async function mkdirChecked(target: string, deps: StagingDirDeps): Promise<void> {
   const missing: string[] = [];
@@ -541,7 +544,7 @@ async function mkdirChecked(target: string, deps: StagingDirDeps): Promise<void>
   }
   for (const dir of missing) {
     try {
-      await fsp.mkdir(dir);
+      await fsp.mkdir(dir, { mode: 0o700 });
     } catch (err) {
       // Created concurrently: checked below exactly like our own.
       if (errnoCode(err) !== 'EEXIST') throw err;
@@ -551,11 +554,36 @@ async function mkdirChecked(target: string, deps: StagingDirDeps): Promise<void>
 }
 
 /**
+ * POSIX: may nobody but the owner rename entries in a work folder with this
+ * `mode` and `gid`? A sticky folder (`/tmp`) is safe whoever may write into
+ * it. Without the sticky bit a world-writable folder is refused, and so is a
+ * group-writable one (S-2) — unless the group is `ownGid`, this account's own
+ * primary group: under user-private groups (Ubuntu, Fedora; umask `0002`)
+ * every folder the user makes is `0775` with a group that holds only them.
+ *
+ * Residual risk, stated: where the primary group is shared (macOS `staff`,
+ * a site-wide `users` group) its members could rename entries in such a
+ * folder. Those systems default to umask `0022`; a user who made the folder
+ * group-writable there chose that. Every identity check (`assertIntact`)
+ * still catches a swapped folder before the archive leaves it.
+ */
+export function isTrustedPosixRootMode(
+  mode: number,
+  gid: number,
+  ownGid: number | undefined,
+): boolean {
+  if ((mode & 0o1000) !== 0) return true;
+  if ((mode & 0o002) !== 0) return false;
+  if ((mode & 0o020) !== 0) return ownGid !== undefined && gid === ownGid;
+  return true;
+}
+
+/**
  * The configured work folder must belong to this account, SYSTEM /
  * Administrators (Windows) or root (POSIX): its owner could otherwise
  * re-permission it and rename SyncVault's folder away. POSIX additionally
- * refuses a folder others may write into — world- OR group-writable (S-2) —
- * without the sticky bit, for the same reason; `/tmp` (root-owned, sticky)
+ * refuses a folder others may write into without the sticky bit, for the same
+ * reason — see {@link isTrustedPosixRootMode}; `/tmp` (root-owned, sticky)
  * passes.
  *
  * On Windows its DACL is deliberately NOT judged: the owner's default
@@ -582,14 +610,17 @@ async function assertTrustedRoot(root: string, deps: StagingDirDeps): Promise<vo
   const st = await fsp.lstat(root);
   const uid = process.getuid?.();
   const foreignOwner = uid !== undefined && st.uid !== uid && st.uid !== 0;
-  const othersMayRename = (st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0;
   if (foreignOwner) {
     throw new StagingNotPrivateError(root, `the work folder belongs to uid ${st.uid}`);
   }
-  if (othersMayRename) {
+  if (!isTrustedPosixRootMode(st.mode, st.gid, process.getgid?.())) {
+    const who =
+      (st.mode & 0o002) !== 0
+        ? 'world-writable'
+        : `writable by group ${st.gid}, not this account's own group`;
     throw new StagingNotPrivateError(
       root,
-      'other accounts may rename entries in the work folder (group- or world-writable, no sticky bit)',
+      `other accounts may rename entries in the work folder (${who}, no sticky bit)`,
     );
   }
 }
