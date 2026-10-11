@@ -44,6 +44,12 @@ import type {
 } from '@syncvault/core';
 import type { Repositories } from '../server.js';
 import { getFileLogger } from '../logger.js';
+import {
+  BACKUP_STAGING_SETTING,
+  defaultStagingRoot as defaultStagingRootFor,
+  findStagingConflicts,
+  resolveStagingRoot,
+} from '../backup-staging-root.js';
 import { ProgressThrottle } from '../progress-throttle.js';
 import { JobStateError, JobStateErrorCode } from './job-state-error.js';
 import { WorkflowRunLog } from './workflow-run-log.js';
@@ -216,6 +222,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   private repos: Repositories;
   private stopped: boolean = false;
   private undoDir: string | undefined;
+  /** 0.10.4 §C.1: the service-mode default work folder lives in the data dir. */
+  private readonly serviceMode: boolean;
   private undoCleanupTimer: NodeJS.Timeout | undefined;
   /**
    * SVC-7: pending file-watcher debounce timers per workflow. Kept so that
@@ -228,11 +236,12 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   constructor(
     repos: Repositories,
     private app: FastifyInstance,
-    options: { undoDir?: string } = {},
+    options: { undoDir?: string; serviceMode?: boolean } = {},
   ) {
     super();
     this.repos = repos;
     this.undoDir = options.undoDir;
+    this.serviceMode = options.serviceMode === true;
     this.scheduler = new JobScheduler();
     this.scanner = new FileScanner();
     this.diffCalc = new DiffCalculator();
@@ -809,6 +818,35 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   }
 
   /**
+   * 0.10.4 §C.1: this mode's default work folder for archives — `C:\temp` /
+   * `/tmp` embedded, `<data dir>\staging` as the service.
+   */
+  defaultStagingRoot(): string {
+    return defaultStagingRootFor({ serviceMode: this.serviceMode });
+  }
+
+  /**
+   * 0.10.4 §C.1: where the next packed Sicherung is built — the stored
+   * setting while the path policy accepts it and no job or Sicherung
+   * contains it, else the default. A refused stored value is logged and
+   * never used.
+   */
+  effectiveStagingRoot(): string {
+    const stored = this.repos.settings.get(BACKUP_STAGING_SETTING);
+    return resolveStagingRoot({
+      stored: stored ?? undefined,
+      serviceMode: this.serviceMode,
+      isInUse: (c) => findStagingConflicts(this.repos, c).length > 0,
+      onIgnored: (value, err) => {
+        getFileLogger().warn(
+          'Ignoring the configured work folder for archives; using the default instead',
+          { stored: value, error: err instanceof Error ? err.message : String(err) },
+        );
+      },
+    });
+  }
+
+  /**
    * The registered half of {@link runWorkflow}: builds the executor and hands
    * the run off. Split out so every failure between the registration and the
    * executor taking ownership lands in one `catch` that frees the id again.
@@ -846,7 +884,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
     // The ledger is injected here and nowhere else: without it the
     // `retention` step refuses every deletion (see WorkflowExecutor).
-    const executor = new WorkflowExecutor(allowedRoots, this.repos.backupArtifacts);
+    const executor = new WorkflowExecutor(allowedRoots, this.repos.backupArtifacts, {
+      // §C: packed archives are built in the effective work folder and verified
+      // at the destination by hash before they take their name.
+      stagingRoot: this.effectiveStagingRoot(),
+    });
     executor.onProgress((event) => {
       this.app.log.info(
         { workflowId, runId, event },

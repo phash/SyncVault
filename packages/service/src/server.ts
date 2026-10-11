@@ -358,7 +358,11 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
   // Create sync engine service
   // STABILITY-H3 (v0.2.3): pass undoDir through so the executor actually
   // writes undo backups AND the UndoRepository gets populated.
-  const syncEngine = new SyncEngineService(repos, app, { undoDir: options?.undoDir });
+  const syncEngine = new SyncEngineService(repos, app, {
+    undoDir: options?.undoDir,
+    // 0.10.4 §C.1: decides the default work folder for archives.
+    serviceMode: options?.mode === 'service',
+  });
   app.decorate('syncEngine', syncEngine);
   // SVC-5: completion / failure mails. Reads the enable flag per event.
   attachEmailNotifications(syncEngine, repos);
