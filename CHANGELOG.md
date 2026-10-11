@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.3] — 2026-10-11
+
+Updates that stopped with "SyncVault kann nicht geschlossen werden" now say
+what is in the way, and in one case found in the field they no longer stop
+at all without saying why.
+
+### Fixed
+
+- **An update stopped with "SyncVault kann nicht geschlossen werden" and then
+  "Failed to uninstall old application files: 2"** when another program —
+  a virus scanner, a backup or sync tool, Explorer — held a file in the
+  SyncVault folder open. SyncVault itself was not running at all. The
+  installer now checks for such files before it removes the old version,
+  tries again for a few seconds, and then names the files and explains how
+  to find the program (Resource Monitor). Reproduced and tested in a Windows
+  11 VM with a file held open from outside the folder.
+- **A single program left running in the SyncVault folder was overlooked.**
+  The update check counted the programs with a method that, in Windows
+  PowerShell 5.1, reports nothing for exactly one program. The installer
+  then carried on into files that were still in use. Tested in a Windows 11
+  VM with one and with two blocking programs.
+- **"SyncVault kann nicht geschlossen werden" named no program**, although
+  0.10.2 was meant to list them. The list came from a second, later search
+  that could fail or come up empty. The search that decides now also
+  writes the list, and the message appears only right after a search that
+  still found something. When there is no list, the message says so, with a
+  code — so a screenshot shows which check stopped the update.
+- **Closing SyncVault for an update could hang** when it ran under another
+  user account: the installer's first attempt asked for a confirmation that
+  nobody could give. It now ends the program without asking, never its own
+  process, and only programs in the SyncVault folder itself.
+- **A Linux package could be built without its database module.** When
+  compiling it for Electron failed, the build logged the error and carried
+  on. A failed compile now stops the build, and every package is checked
+  for its native modules (present, built for the right system and for
+  Electron) before it is finished. The 0.10.2 packages on the website were
+  checked by hand and are complete.
+
 ## [0.10.2] — 2026-10-10
 
 Backups to a network drive work again, a folder picked in the dialog is

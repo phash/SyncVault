@@ -38,6 +38,10 @@ asarUnpack:
   - 'node_modules/@syncvault/core/dist/**/*.node'
   - 'docs/manual/**/*'
 npmRebuild: false
+# Fails the build when a packed .node file is missing, built for the wrong OS
+# or for the build host's Node instead of Electron (the 0.10.2 AppImage was
+# packed without better_sqlite3.node). See scripts/native-modules.mjs.
+afterPack: ./scripts/native-modules.mjs
 
 # Output directory for built installers
 directories:

@@ -78,6 +78,283 @@ describe('dist scripts all run predist', () => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// Native modules: a failed rebuild must stop the build (0.10.2 Linux build)
+// ---------------------------------------------------------------------------
+// `copy-workspace-deps.mjs` gave `node-gyp rebuild` 120 s on a loaded host,
+// logged "rebuild failed" and went on; electron-builder then packed an
+// AppImage and a .deb WITHOUT better_sqlite3.node — an app that cannot open
+// its database. Caught by hand before the deploy. Now the rebuild throws, the
+// script exits non-zero (stopping `predist`), and an afterPack hook checks the
+// packed .node files themselves: present, built for the target OS, and for
+// Electron's ABI rather than the build host's Node.
+describe('native modules: rebuild and packaged check', () => {
+  const load = () => import('../../scripts/native-modules.mjs');
+  const ELF = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
+  const PE = Buffer.from('MZ');
+
+  /** A module folder as copy-workspace-deps leaves it, before the rebuild. */
+  function moduleDir(root: string, name: string): string {
+    const dir = path.join(root, name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'binding.gyp'), '{}');
+    return dir;
+  }
+
+  /** Writes what the packaged app would carry under app.asar.unpacked. */
+  function packaged(appOutDir: string, files: Record<string, Buffer>): void {
+    for (const [rel, body] of Object.entries(files)) {
+      const p = path.join(appOutDir, 'resources', 'app.asar.unpacked', 'node_modules', rel);
+      mkdirSync(path.dirname(p), { recursive: true });
+      writeFileSync(p, body);
+    }
+  }
+  const binary = (magic: Buffer, symbol: string): Buffer =>
+    Buffer.concat([magic, Buffer.from(`\0padding\0${symbol}\0`)]);
+  const SQLITE = 'better-sqlite3/build/Release/better_sqlite3.node';
+  const KEYTAR = 'keytar/build/Release/keytar.node';
+
+  it('throws when node-gyp is killed by the timeout, naming the reason, and writes no sentinel', async () => {
+    const { rebuildNativeModule } = await load();
+    const root = mkdtempSync(path.join(tmpdir(), 'sv-native-'));
+    try {
+      const dir = moduleDir(root, 'better-sqlite3');
+      const killed = Object.assign(new Error('spawnSync /bin/sh ETIMEDOUT'), {
+        signal: 'SIGTERM',
+        stderr: Buffer.from("gyp info spawn make\ngyp info spawn args [ 'BUILDTYPE=Release' ]"),
+      });
+      expect(() =>
+        rebuildNativeModule({
+          mod: 'better-sqlite3',
+          modDir: dir,
+          electronVersion: '42.11.10',
+          exec: () => {
+            throw killed;
+          },
+        }),
+      ).toThrow(/better-sqlite3.*(SIGTERM|timed out)/);
+      expect(existsSync(path.join(dir, '.electron-abi-42.11.10'))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('throws when node-gyp "succeeds" but the module binary is missing', async () => {
+    const { rebuildNativeModule } = await load();
+    const root = mkdtempSync(path.join(tmpdir(), 'sv-native-'));
+    try {
+      const dir = moduleDir(root, 'better-sqlite3');
+      // Only the side product: the generic "some .node exists" check would pass.
+      mkdirSync(path.join(dir, 'build', 'Release'), { recursive: true });
+      writeFileSync(path.join(dir, 'build', 'Release', 'test_extension.node'), ELF);
+      expect(() =>
+        rebuildNativeModule({
+          mod: 'better-sqlite3',
+          modDir: dir,
+          electronVersion: '42.11.10',
+          exec: () => Buffer.from(''),
+        }),
+      ).toThrow(/better_sqlite3\.node/);
+      expect(existsSync(path.join(dir, '.electron-abi-42.11.10'))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('writes the sentinel only after the binary is there, and skips on it next time', async () => {
+    const { rebuildNativeModule } = await load();
+    const root = mkdtempSync(path.join(tmpdir(), 'sv-native-'));
+    try {
+      const dir = moduleDir(root, 'keytar');
+      const calls: string[] = [];
+      const exec = (cmd: string): Buffer => {
+        calls.push(cmd);
+        mkdirSync(path.join(dir, 'build', 'Release'), { recursive: true });
+        writeFileSync(path.join(dir, 'build', 'Release', 'keytar.node'), ELF);
+        return Buffer.from('');
+      };
+      const args = { mod: 'keytar', modDir: dir, electronVersion: '42.11.10', exec };
+      expect(rebuildNativeModule(args)).toBe('rebuilt');
+      expect(calls[0]).toContain('--runtime=electron');
+      expect(calls[0]).toContain('--target=42.11.10');
+      expect(existsSync(path.join(dir, '.electron-abi-42.11.10'))).toBe(true);
+      expect(rebuildNativeModule(args)).toBe('up-to-date');
+      expect(calls).toHaveLength(1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('hands node-gyp far more than the 120 s that killed the 0.10.2 build', async () => {
+    const { rebuildNativeModule, REBUILD_TIMEOUT_MS } = await load();
+    expect(REBUILD_TIMEOUT_MS).toBeGreaterThanOrEqual(10 * 60_000);
+    const root = mkdtempSync(path.join(tmpdir(), 'sv-native-'));
+    try {
+      const dir = moduleDir(root, 'keytar');
+      const seen: object[] = [];
+      rebuildNativeModule({
+        mod: 'keytar',
+        modDir: dir,
+        electronVersion: '42.11.10',
+        exec: (_cmd: string, options: object) => {
+          seen.push(options);
+          mkdirSync(path.join(dir, 'build', 'Release'), { recursive: true });
+          writeFileSync(path.join(dir, 'build', 'Release', 'keytar.node'), ELF);
+          return Buffer.from('');
+        },
+      });
+      expect(seen).toEqual([expect.objectContaining({ timeout: REBUILD_TIMEOUT_MS })]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rebuildAll reports every module that failed and still tries the rest', async () => {
+    const { rebuildAll } = await load();
+    const tried: string[] = [];
+    const failed = rebuildAll({
+      mods: ['better-sqlite3', 'cpu-features', 'keytar'],
+      modsDir: '/nowhere',
+      electronVersion: '42.11.10',
+      rebuild: ({ mod }) => {
+        tried.push(mod);
+        if (mod === 'better-sqlite3') throw new Error('better-sqlite3: node-gyp rebuild failed');
+        return mod === 'cpu-features' ? 'no-binding' : 'rebuilt';
+      },
+      log: () => undefined,
+      logError: () => undefined,
+    });
+    expect(failed).toEqual(['better-sqlite3']);
+    expect(tried).toEqual(['better-sqlite3', 'cpu-features', 'keytar']);
+  });
+
+  it('copy-workspace-deps.mjs exits non-zero on the list rebuildAll returns', () => {
+    const src = readFileSync(path.join(APP_DIR, 'scripts', 'copy-workspace-deps.mjs'), 'utf8');
+    expect(src).toContain("from './native-modules.mjs'");
+    expect(src).not.toMatch(/execSync\(\s*`npx node-gyp/);
+    expect(src).toMatch(
+      /const failed = rebuildAll\(\{[^}]*\}\);\s*\nif \(failed\.length > 0\) \{\n[^\n]*\n\s*process\.exit\(1\);\n\}/,
+    );
+  });
+
+  it('takes the reference ABI from the Electron it packed, named as electron-builder names it', async () => {
+    const { packedExecutable } = await load();
+    // electron-builder's own rule (platformPackager.js): only the Linux
+    // packager has an executableName; Windows uses appInfo.productFilename.
+    // The 0.10.3 VM build died on `win-unpacked\\undefined.exe`.
+    const appInfo = { productFilename: 'SyncVault' };
+    expect(
+      packedExecutable({
+        appOutDir: '/out/linux-unpacked',
+        electronPlatformName: 'linux',
+        packager: { executableName: 'syncvault', appInfo },
+      }),
+    ).toBe(path.join('/out/linux-unpacked', 'syncvault'));
+    expect(
+      packedExecutable({
+        appOutDir: '/out/win-unpacked',
+        electronPlatformName: 'win32',
+        packager: { appInfo },
+      }),
+    ).toBe(path.join('/out/win-unpacked', 'SyncVault.exe'));
+  });
+
+  it('accepts a packed app whose modules are built for the target OS and ABI', async () => {
+    const { verifyPackagedNatives } = await load();
+    const out = mkdtempSync(path.join(tmpdir(), 'sv-packed-'));
+    try {
+      packaged(out, {
+        [SQLITE]: binary(ELF, 'node_register_module_v146'),
+        [KEYTAR]: binary(ELF, 'napi_register_module_v1'),
+      });
+      expect(verifyPackagedNatives({ appOutDir: out, platform: 'linux', abi: '146' })).toEqual([]);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  it('names a missing better_sqlite3.node (the 0.10.2 AppImage)', async () => {
+    const { verifyPackagedNatives } = await load();
+    const out = mkdtempSync(path.join(tmpdir(), 'sv-packed-'));
+    try {
+      packaged(out, { [KEYTAR]: binary(ELF, 'napi_register_module_v1') });
+      const problems = verifyPackagedNatives({ appOutDir: out, platform: 'linux', abi: '146' });
+      expect(problems.join('\n')).toMatch(/better_sqlite3\.node.*missing/);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a module built for the build host Node instead of Electron', async () => {
+    const { verifyPackagedNatives } = await load();
+    const out = mkdtempSync(path.join(tmpdir(), 'sv-packed-'));
+    try {
+      packaged(out, {
+        [SQLITE]: binary(ELF, 'node_register_module_v147'),
+        [KEYTAR]: binary(ELF, 'napi_register_module_v1'),
+      });
+      const problems = verifyPackagedNatives({ appOutDir: out, platform: 'linux', abi: '146' });
+      expect(problems.join('\n')).toMatch(/better_sqlite3\.node.*ABI 147.*146/);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a Linux binary in a Windows package (the cross-build trap) and vice versa', async () => {
+    const { verifyPackagedNatives } = await load();
+    const out = mkdtempSync(path.join(tmpdir(), 'sv-packed-'));
+    try {
+      packaged(out, {
+        [SQLITE]: binary(ELF, 'node_register_module_v146'),
+        [KEYTAR]: binary(PE, 'napi_register_module_v1'),
+      });
+      const win = verifyPackagedNatives({ appOutDir: out, platform: 'win32', abi: '146' });
+      expect(win.join('\n')).toMatch(/better_sqlite3\.node.*not a Windows/);
+      const linux = verifyPackagedNatives({ appOutDir: out, platform: 'linux', abi: '146' });
+      expect(linux.join('\n')).toMatch(/keytar\.node.*not a Linux/);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  it('runs as electron-builder afterPack hook, loaded the way electron-builder loads it', async () => {
+    const yml = readFileSync(path.join(APP_DIR, 'electron-builder.yml'), 'utf8');
+    expect(yml).toMatch(/^afterPack: \.\/scripts\/native-modules\.mjs$/m);
+    // Test-only cast: app-builder-lib ships no types for this internal module.
+    const { resolveFunction } = (await import('app-builder-lib/out/util/resolve.js')) as {
+      resolveFunction: (
+        type: string,
+        executor: string,
+        name: string,
+        root: string,
+      ) => Promise<unknown>;
+    };
+    const hook = await resolveFunction(
+      'module',
+      path.join(APP_DIR, 'scripts', 'native-modules.mjs'),
+      'afterPack',
+      REPO_ROOT,
+    );
+    // The named export, not the module namespace (vitest and electron-builder
+    // load separate module instances, so compare by name).
+    expect(typeof hook).toBe('function');
+    expect((hook as { name: string }).name).toBe('afterPack');
+  });
+
+  it('fails the build from afterPack when a module is missing', async () => {
+    const { afterPack } = await load();
+    const out = mkdtempSync(path.join(tmpdir(), 'sv-packed-'));
+    try {
+      packaged(out, { [KEYTAR]: binary(ELF, 'napi_register_module_v1') });
+      await expect(
+        afterPack({ appOutDir: out, electronPlatformName: 'linux' }, { abi: '146' }),
+      ).rejects.toThrow(/better_sqlite3\.node/);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('fetch-7zip.mjs build-host extractor', () => {
   it('names what to install and stops BEFORE downloading when no extractor exists', () => {
     // Run against a scratch copy: the script derives its output directory from
@@ -479,6 +756,30 @@ describe('.win-test/run-test.bat', () => {
 // The same mistake is in the shipped CLI (see `scmServiceName` in
 // packages/service/src/cli/cli.ts) where it is worse: it exits non-zero before
 // `svc.start()`, so a correctly registered service is never started.
+// The VM probe for the "cannot be closed" dialog. Two traps found the hard
+// way (0.10.2 gate): UI Automation saw no buttons in the NSIS windows, and a
+// single blocker process was invisible to electron-builder's FIND_PROCESS —
+// the very case run A must keep covering.
+describe('.win-test/probe-blockers.ps1', () => {
+  const probe = readFileSync(path.join(REPO_ROOT, '.win-test', 'probe-blockers.ps1'), 'utf8');
+
+  it('is ASCII (Windows PowerShell 5.1 reads a BOM-less script as ANSI)', () => {
+    expect([...probe].every((ch) => ch.charCodeAt(0) < 0x80)).toBe(true);
+  });
+
+  it('drives the dialogs with Win32 messages, not UI Automation', () => {
+    expect(probe).not.toMatch(/UIAutomation|System\.Windows\.Automation/);
+    expect(probe).toContain('EnumChildWindows');
+  });
+
+  it('runs A with ONE blocker and B with two, each ending in a verdict', () => {
+    expect(probe).toMatch(/\$loop = Start-Blocker 1\s*\n[\s\S]*?Invoke-Setup 'A' 'retry'/);
+    expect(probe).toMatch(/\$loop = Start-Blocker 2\s*\n[\s\S]*?Invoke-Setup 'B' 'cancel'/);
+    expect(probe).toContain("Log 'BLOCKERS_VERDICT=PASS'");
+    expect(probe.trimEnd().endsWith("Log 'TEST_COMPLETE'")).toBe(true);
+  });
+});
+
 describe('.win-test/run-test.bat service naming', () => {
   const runTest = readFileSync(path.join(REPO_ROOT, '.win-test', 'run-test.bat'), 'utf8');
   /** Comment lines document the trap deliberately — only real commands count. */
@@ -568,7 +869,7 @@ describe('build/installer.nsh service-mode update', () => {
   it('stops the service before closing the app, then stashes the daemon folder', () => {
     const body = macroBody('customCheckAppRunning');
     const stop = body.indexOf('net.exe" stop');
-    const find = body.indexOf('!insertmacro FIND_PROCESS');
+    const find = body.indexOf('!insertmacro svFindProcess');
     const stash = body.indexOf('CopyFiles /SILENT "$INSTDIR\\resources\\daemon');
     expect(stop, 'no service stop in customCheckAppRunning').toBeGreaterThan(-1);
     // A GUI instance must still be closed, or it holds files open.
@@ -600,6 +901,280 @@ describe('build/installer.nsh service-mode update', () => {
     // service on purpose must not find it running after an update.
     expect(restore).toMatch(/\$\{If\} \$SvServiceWasRunning == "1"/);
     expect(restore).toMatch(/net\.exe" start/);
+  });
+
+  // 0.10.2 VM gate: electron-builder's FIND_PROCESS asks
+  // `(Get-CimInstance … | ? {…}).Count -gt 0`. In Windows PowerShell 5.1 ONE
+  // CimInstance has no Count, so a single process under $INSTDIR read as "not
+  // running" (replayed in the VM: exit 1 with one process, exit 0 with two) —
+  // the installer went on into locked files without a word.
+  // 0.10.2 in the field: "SyncVault kann nicht geschlossen werden" with NO
+  // list, while nothing ran from the install folder minutes later. The list
+  // came from a second, later query (and a failure there left it empty), and
+  // the dialog followed a kill without checking again. Now one query decides
+  // AND writes the list the dialog shows.
+  describe('finding processes under $INSTDIR (svFindProcess)', () => {
+    const find = (): string => macroBody('svFindProcess');
+    const decode = (name: string): string => {
+      const m = new RegExp(`!define ${name} "([A-Za-z0-9+/=]+)"`).exec(code);
+      expect(m, `no ${name} define`).not.toBeNull();
+      return Buffer.from(m?.[1] ?? '', 'base64').toString('utf16le');
+    };
+    const script = (): string => decode('SV_BLOCKERS_PS');
+    const killScript = (): string => decode('SV_KILL_PS');
+    /** The selection both scripts must share, so the kill hits what was found. */
+    const RULE =
+      "Where-Object { $_.Path -and $_.Path.StartsWith($prefix, 'OrdinalIgnoreCase') -and $_.ProcessId -ne $self }";
+
+    it('is what customCheckAppRunning asks, before the first prompt and in the retry loop', () => {
+      const body = macroBody('customCheckAppRunning');
+      expect(body).not.toMatch(/!insertmacro FIND_PROCESS\b/);
+      expect(body.match(/!insertmacro svFindProcess \$R0/g)?.length).toBe(2);
+      expect(body.indexOf('!insertmacro svFindProcess $R0')).toBeLessThan(
+        body.indexOf('$(appRunning)'),
+      );
+      expect(body.lastIndexOf('!insertmacro svFindProcess $R0')).toBeGreaterThan(
+        body.indexOf('svWaitApp:'),
+      );
+    });
+
+    it('counts an array, so one process is found', () => {
+      const ps = script();
+      expect(ps).toContain('$found = @(Get-CimInstance -ClassName Win32_Process');
+      expect(ps).toContain('if ($found.Count -eq 0) { exit 1 }');
+      expect(ps).not.toMatch(/\)\.Count -gt 0/);
+    });
+
+    it('runs the encoded script, never a command with the folder spliced in', () => {
+      const cmd = /nsExec::Exec `[^`]*`/.exec(find())?.[0] ?? '';
+      expect(cmd).toBe(
+        'nsExec::Exec `"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -EncodedCommand ${SV_BLOCKERS_PS}`',
+      );
+      // An empty folder would match every process on the machine.
+      expect(script()).toContain(
+        'if ([string]::IsNullOrEmpty($dir) -or [string]::IsNullOrEmpty($out)) { exit 3 }',
+      );
+    });
+
+    it('enumerates without letting one unreadable process fail the whole check', () => {
+      expect(script()).toContain(
+        'Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object',
+      );
+    });
+
+    it('reports "found" also when the list could not be written (exit 2)', () => {
+      expect(script()).toMatch(/\} catch \{ exit 2 \}\s*\nexit 0\s*$/);
+      expect(find()).toMatch(
+        /\$\{If\} \$SvFindExit == 0\s*\n\s*\$\{OrIf\} \$SvFindExit == 2\s*\n\s*StrCpy \$\{_RETURN\} 0\s*\n\s*\$\{ElseIf\} \$SvFindExit == 1\s*\n\s*StrCpy \$\{_RETURN\} 1/,
+      );
+    });
+
+    it('judges by exit code and falls back to tasklist only when the script gave none', () => {
+      const body = find();
+      expect(code).toMatch(/^Var SvFindExit$/m);
+      expect(body).not.toMatch(/ExecToStack/);
+      expect(body).toMatch(/nsExec::Exec[^\n]*\n\s*Pop \$SvFindExit/);
+      // Not gated on IS_POWERSHELL_AVAILABLE: its Process-scope policy test
+      // says nothing about -EncodedCommand. A blocked powershell.exe gives no
+      // 0/1/2, and only then the tasklist fallback runs — marked for the dialog.
+      expect(body).not.toMatch(/IsPowerShellAvailable/);
+      expect(body).toMatch(
+        /\$\{ElseIf\} \$SvFindExit == 1\s*\n\s*StrCpy \$\{_RETURN\} 1\s*\n\s*\$\{Else\}\s*\n\s*StrCpy \$SvFindExit "tasklist \$SvFindExit"\s*\n\s*!insertmacro FIND_PROCESS "\$\{APP_EXECUTABLE_FILENAME\}" \$\{_RETURN\}/,
+      );
+    });
+
+    it('never finds or kills its own process (an in-place uninstaller lives in $INSTDIR)', () => {
+      expect(script()).toContain(RULE);
+      expect(killScript()).toContain(RULE);
+      for (const ps of [script(), killScript()]) {
+        expect(ps).toContain('$self = 0');
+        expect(ps).toContain('[void][int]::TryParse($env:SV_SELF_PID, [ref]$self)');
+      }
+      for (const body of [find(), macroBody('svKillProcess')]) {
+        const exec = body.indexOf('nsExec::Exec');
+        const set = body.search(
+          /StrCpy \$\d \$pid[\s\S]*SetEnvironmentVariable\(t "SV_SELF_PID", t r\d\)/,
+        );
+        expect(set).toBeGreaterThan(-1);
+        expect(set).toBeLessThan(exec);
+        expect(body.indexOf('SetEnvironmentVariable(t "SV_SELF_PID", p 0)')).toBeGreaterThan(exec);
+      }
+    });
+
+    it('matches the install folder itself, not siblings like SyncVault.daemon-update', () => {
+      for (const ps of [script(), killScript()]) {
+        expect(ps).toContain("$prefix = $dir.TrimEnd('\\') + '\\'");
+        expect(ps).not.toMatch(/CurrentCultureIgnoreCase/);
+      }
+    });
+
+    it("kills with -Force and never prompts (another account's process hung the stock kill)", () => {
+      const ps = killScript();
+      expect(ps).toContain('Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue');
+      const body = macroBody('svKillProcess');
+      expect(body).toContain(
+        'nsExec::Exec `"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -EncodedCommand ${SV_KILL_PS}`',
+      );
+      // Without a usable PowerShell: taskkill /F, never the stock kill, whose
+      // per-machine branch drops the force flag (a tray app only hides).
+      expect(body).toMatch(
+        /\$\{If\} \$0 != 0\s*\n\s*nsExec::Exec `"\$SYSDIR\\taskkill\.exe" \/F \/IM "\$\{APP_EXECUTABLE_FILENAME\}" \/FI "PID ne \$pid"`/,
+      );
+      const check = macroBody('customCheckAppRunning');
+      expect(check).not.toMatch(/!insertmacro KILL_PROCESS/);
+      expect(check.match(/!insertmacro svKillProcess/g)?.length).toBe(2);
+    });
+
+    it('svKillProcess leaves the retry registers alone and restores what it borrows', () => {
+      const body = macroBody('svKillProcess');
+      expect(body).not.toMatch(/\$R\d/);
+      const pushed = [...body.matchAll(/^\s*Push (\$\d)\s*$/gm)].map((m) => m[1]);
+      const pops = [...body.matchAll(/^\s*Pop (\$\d)\s*$/gm)].map((m) => m[1]);
+      // nsExec pushes its exit code: popped once into $0 right after each call.
+      expect(body.match(/nsExec::Exec[^\n]*\n\s*Pop \$0/g)?.length).toBe(
+        body.match(/nsExec::Exec/g)?.length,
+      );
+      const restored = pops.slice(-pushed.length);
+      expect(restored).toEqual([...pushed].reverse());
+    });
+
+    it('leaves the retry counter alone and restores the registers it borrows', () => {
+      const body = find();
+      expect(body).not.toMatch(/\$R\d/);
+      const pushed = [...body.matchAll(/^\s*Push (\$\d)\s*$/gm)].map((m) => m[1]);
+      const pops = [...body.matchAll(/^\s*Pop (\$\d)\s*$/gm)].map((m) => m[1]);
+      expect(pushed.length).toBeGreaterThan(0);
+      expect(pops).toEqual([...pushed].reverse());
+    });
+
+    it('shows the dialog only right after a check that still found something', () => {
+      const body = macroBody('customCheckAppRunning');
+      const loop = body.slice(body.indexOf('svWaitApp:'));
+      const check = loop.indexOf('!insertmacro svFindProcess $R0');
+      const box = loop.indexOf('$(appCannotBeClosed)');
+      const kill = loop.indexOf('!insertmacro svKillProcess');
+      expect(check).toBeGreaterThan(-1);
+      // Nothing between the check and the dialog may change what runs.
+      expect(box).toBeGreaterThan(check);
+      expect(kill).toBeGreaterThan(box);
+      // Retry kills again before it checks again.
+      expect(loop).toMatch(/IDRETRY svRetryApp/);
+      expect(loop.indexOf('svRetryApp:')).toBeLessThan(kill);
+      expect(loop.indexOf('svRetryApp:')).toBeGreaterThan(box);
+    });
+  });
+
+  // 0.10.2 in the field, reproduced in the VM (probe run C): a program
+  // OUTSIDE $INSTDIR held a file in it open without delete sharing. The old
+  // uninstaller could not move it, electron-builder retried five times, showed
+  // its own "cannot be closed" (no list, no hint) and then "Failed to
+  // uninstall old application files: 2". The installer now checks for such
+  // files BEFORE the old uninstaller runs and names them.
+  describe('files held open from outside (svFindLockedFiles)', () => {
+    const locked = (): string => macroBody('svFindLockedFiles');
+    const script = (): string => {
+      const m = /!define SV_LOCKED_PS "([A-Za-z0-9+/=]+)"/.exec(code);
+      expect(m, 'no SV_LOCKED_PS define').not.toBeNull();
+      return Buffer.from(m?.[1] ?? '', 'base64').toString('utf16le');
+    };
+
+    it('documents the encoded script verbatim next to it', () => {
+      const doc = /; SV_LOCKED_PS source:\n((?:; {2}.*\n)+)/.exec(nsh);
+      expect(doc, 'no "; SV_LOCKED_PS source:" comment block').not.toBeNull();
+      const source = (doc?.[1] ?? '')
+        .split('\n')
+        .filter((l) => l !== '')
+        .map((l) => l.slice(3))
+        .join('\n');
+      expect(script()).toBe(source);
+    });
+
+    it('asks exactly what the uninstaller needs: can each file be opened for DELETE', () => {
+      const ps = script();
+      expect(ps).toContain(
+        'Get-ChildItem -LiteralPath $dir -Recurse -File -Force -ErrorAction SilentlyContinue',
+      );
+      // A rename needs DELETE access, granted only when every open handle
+      // shares delete. Opening for DELETE with full sharing fails exactly then
+      // (a sharing violation), and changes nothing in the folder.
+      expect(ps).toContain(
+        "New-Object System.IO.FileStream($f.FullName, [System.IO.FileMode]::Open, [System.Security.AccessControl.FileSystemRights]::Delete, [System.IO.FileShare]'ReadWrite, Delete', 4096, [System.IO.FileOptions]::None)",
+      );
+      expect(ps).toMatch(/\} catch \[System\.IO\.IOException\] \{ \$busy \+= /);
+      expect(ps).not.toMatch(/Move-Item|Rename-Item|Remove-Item|\]::Move\(|\]::Delete\(/);
+      // No compiled helper (Add-Type would build and load code in the
+      // elevating user's %TEMP% - SEC-9).
+      expect(ps).not.toMatch(/Add-Type/);
+    });
+
+    it('names at most five files, relative to the install folder, written like the process list', () => {
+      const ps = script();
+      expect(ps).toContain('if ($busy.Count -ge 5) { break }');
+      expect(ps).toContain('$f.FullName.Substring($prefix.Length)');
+      expect(ps).toContain('[System.IO.FileMode]::CreateNew');
+      expect(ps).toContain('New-Object System.Text.UnicodeEncoding($false, $false)');
+      expect(ps).toContain('if ($busy.Count -eq 0) { exit 1 }');
+      expect(ps).toMatch(/\} catch \{ exit 2 \}\s*\nexit 0\s*$/);
+      expect(ps).toContain(
+        'if ([string]::IsNullOrEmpty($dir) -or [string]::IsNullOrEmpty($out)) { exit 3 }',
+      );
+    });
+
+    it('runs the script with its inputs as environment variables, judged by exit code', () => {
+      const body = locked();
+      const exec = body.indexOf('nsExec::Exec');
+      expect(body).toContain(
+        'nsExec::Exec `"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -EncodedCommand ${SV_LOCKED_PS}`',
+      );
+      for (const name of ['SV_INSTDIR', 'SV_BLOCKERS_OUT']) {
+        const set = body.search(new RegExp(`SetEnvironmentVariable\\(t "${name}", t r\\d\\)`));
+        expect(set, `${name} is never set`).toBeGreaterThan(-1);
+        expect(set).toBeLessThan(exec);
+        expect(body.indexOf(`SetEnvironmentVariable(t "${name}", p 0)`)).toBeGreaterThan(exec);
+      }
+      expect(body).toMatch(/nsExec::Exec[^\n]*\n\s*Pop \$SvFindExit/);
+      // Unknown result (no PowerShell, blocked): no dialog - the stock
+      // uninstall loop still guards the update.
+      expect(body).toMatch(
+        /\$\{If\} \$SvFindExit == 0\s*\n\s*\$\{OrIf\} \$SvFindExit == 2\s*\n\s*StrCpy \$\{_RETURN\} 0\s*\n\s*\$\{Else\}\s*\n\s*StrCpy \$\{_RETURN\} 1/,
+      );
+      expect(body.indexOf('InitPluginsDir')).toBeLessThan(body.indexOf('$PLUGINSDIR'));
+      expect(body.indexOf('Delete $1')).toBeLessThan(exec);
+      expect(body).not.toMatch(/\$R\d/);
+    });
+
+    it('runs after every process is gone and before the stash, in the installer only', () => {
+      const body = macroBody('customCheckAppRunning');
+      const guard = body.indexOf('!ifndef BUILD_UNINSTALLER');
+      const check = body.indexOf('!insertmacro svFindLockedFiles $R0');
+      const stash = body.indexOf('CopyFiles /SILENT "$INSTDIR\\resources\\daemon');
+      expect(check).toBeGreaterThan(body.lastIndexOf('svWaitApp'));
+      expect(check).toBeGreaterThan(guard);
+      expect(stash).toBeGreaterThan(check);
+    });
+
+    it('retries quietly first, then names the files and how to find who holds them', () => {
+      const body = macroBody('customCheckAppRunning');
+      const loop = body.slice(body.indexOf('svLockedWait:'));
+      expect(loop).toMatch(/\$\{If\} \$R1 > 3/);
+      expect(loop.indexOf('!insertmacro svListBlockers $SvBlockers')).toBeGreaterThan(
+        loop.indexOf('!insertmacro svFindLockedFiles $R0'),
+      );
+      const box =
+        /MessageBox MB_RETRYCANCEL\|MB_ICONEXCLAMATION "([^"]*)" \/SD IDCANCEL IDRETRY svLockedRetry/.exec(
+          loop,
+        );
+      expect(box, 'no Retry/Cancel box for locked files').not.toBeNull();
+      const text = box?.[1] ?? '';
+      expect(text).toContain('$SvBlockers');
+      expect(text).toContain('resmon');
+      expect(text).toMatch(/anderen Programm/);
+      expect(text).toMatch(/another program/);
+      expect(loop.indexOf('!insertmacro svRestoreAndQuit')).toBeGreaterThan(
+        loop.indexOf(box?.[0] ?? '#'),
+      );
+      expect(loop).toMatch(/svLockedRetry:\s*\n\s*Sleep 2000\s*\n\s*Goto svLockedWait/);
+    });
   });
 
   it('declares what the stock check needs once customCheckAppRunning exists', () => {
@@ -635,9 +1210,13 @@ describe('build/installer.nsh service-mode update', () => {
     // $PLUGINSDIR is in the elevating user's own %TEMP%: any unelevated
     // process of that user could swap the wrapper before `net start` runs it
     // as the service account. The one use allowed is the display-only list of
-    // blocking processes (svListBlockers): text for a dialog, never executed
-    // and never used as a path.
-    const outsideBlockerList = code.replace(/!macro svListBlockers\b[\s\S]*?!macroend/, '');
+    // blocking processes or held files (written by svFindProcess /
+    // svFindLockedFiles, read by svListBlockers): text for a dialog, never
+    // executed and never used as a path.
+    const outsideBlockerList = code
+      .replace(/!macro svListBlockers\b[\s\S]*?!macroend/, '')
+      .replace(/!macro svFindProcess\b[\s\S]*?!macroend/, '')
+      .replace(/!macro svFindLockedFiles\b[\s\S]*?!macroend/, '');
     expect(outsideBlockerList).not.toMatch(/\$PLUGINSDIR/);
     expect(code).toMatch(/!define SYNCVAULT_DAEMON_STASH "\$INSTDIR\.daemon-update"/);
     // Same location on both sides, or the restore silently finds nothing.
@@ -854,41 +1433,37 @@ describe('build/installer.nsh service-mode update', () => {
       expect(encoded()).toBe(source);
     });
 
-    it('takes its inputs only from SV_INSTDIR and SV_BLOCKERS_OUT', () => {
+    it('documents the encoded kill script verbatim next to it', () => {
+      const doc = /; SV_KILL_PS source:\n((?:; {2}.*\n)+)/.exec(nsh);
+      expect(doc, 'no "; SV_KILL_PS source:" comment block').not.toBeNull();
+      const source = (doc?.[1] ?? '')
+        .split('\n')
+        .filter((l) => l !== '')
+        .map((l) => l.slice(3))
+        .join('\n');
+      const m = /!define SV_KILL_PS "([A-Za-z0-9+/=]+)"/.exec(code);
+      expect(Buffer.from(m?.[1] ?? '', 'base64').toString('utf16le')).toBe(source);
+    });
+
+    it('takes its inputs only from SV_INSTDIR, SV_BLOCKERS_OUT and SV_SELF_PID', () => {
       const ps = encoded();
       expect([...new Set(ps.match(/\$env:\w+/g) ?? [])].sort()).toEqual([
         '$env:SV_BLOCKERS_OUT',
         '$env:SV_INSTDIR',
+        '$env:SV_SELF_PID',
       ]);
       expect(ps).not.toMatch(/\$args|param\s*\(/i);
       // Nothing is spliced into the script text: the define goes in as is.
-      expect(list()).toMatch(/-EncodedCommand \$\{SV_BLOCKERS_PS\}`/);
+      expect(macroBody('svFindProcess')).toMatch(/-EncodedCommand \$\{SV_BLOCKERS_PS\}`/);
     });
 
-    it('selects with the FIND_PROCESS rule, at most five processes', () => {
+    it('selects processes under the install folder, at most five', () => {
       const ps = encoded();
       expect(ps).toContain('Get-CimInstance -ClassName Win32_Process');
-      expect(ps).toContain("$_.Path -and $_.Path.StartsWith($dir, 'CurrentCultureIgnoreCase')");
+      expect(ps).toContain("$_.Path.StartsWith($prefix, 'OrdinalIgnoreCase')");
       expect(ps).toContain('Select-Object -First 5');
-      // Drift guard: the rule mirrored here is electron-builder's.
-      const builder = readFileSync(
-        path.join(
-          REPO_ROOT,
-          'node_modules',
-          'app-builder-lib',
-          'templates',
-          'nsis',
-          'include',
-          'allowOnlyOneInstallerInstance.nsh',
-        ),
-        'utf8',
-      );
-      expect(builder).toContain(
-        "$$_.Path -and $$_.Path.StartsWith('$INSTDIR', 'CurrentCultureIgnoreCase')",
-      );
-      // Only where FIND_PROCESS itself used that rule (not its tasklist
-      // fallback) — otherwise the list could name other processes.
-      expect(list()).toMatch(/\$\{If\} \$IsPowerShellAvailable == 0/);
+      // Only from the check that just ran: the list is its own output.
+      expect(list()).toMatch(/\$\{If\} \$SvFindExit == 0/);
     });
 
     it('writes one line per process, UTF-16LE without BOM, never through an existing name', () => {
@@ -902,18 +1477,18 @@ describe('build/installer.nsh service-mode update', () => {
       expect(ps).toContain('New-Object System.Text.UnicodeEncoding($false, $false)');
       expect(ps).toContain('-join "`r`n"');
       // The file sits in the elevating user's %TEMP%: a name planted there
-      // beforehand (file, hard link, symlink) fails the script instead of
-      // being written through by an elevated process.
+      // beforehand (file, hard link, symlink) is never written through by an
+      // elevated process — the list is skipped (exit 2) and not read.
       expect(ps).toContain('[System.IO.FileMode]::CreateNew');
       expect(ps).not.toMatch(/Out-File|Set-Content|WriteAllText|Console\]::Out|Write-Output/);
       expect(ps.trimEnd().endsWith('exit 0')).toBe(true);
     });
 
     it('passes its inputs as environment variables and clears them after the call', () => {
-      const body = list();
+      const body = macroBody('svFindProcess');
       const exec = body.indexOf('-EncodedCommand ${SV_BLOCKERS_PS}');
       expect(exec, 'no -EncodedCommand ${SV_BLOCKERS_PS}').toBeGreaterThan(-1);
-      for (const name of ['SV_INSTDIR', 'SV_BLOCKERS_OUT']) {
+      for (const name of ['SV_INSTDIR', 'SV_BLOCKERS_OUT', 'SV_SELF_PID']) {
         const set = body.search(new RegExp(`SetEnvironmentVariable\\(t "${name}", t [^)]+\\)`));
         const clear = body.indexOf(`SetEnvironmentVariable(t "${name}", p 0)`);
         expect(set, `${name} is never set`).toBeGreaterThan(-1);
@@ -925,28 +1500,34 @@ describe('build/installer.nsh service-mode update', () => {
       );
     });
 
-    it('judges the script by exit code, then reads at most five lines and deletes the file', () => {
-      const body = list();
+    it('is written fresh by every check and read only after one that wrote it', () => {
+      const find = macroBody('svFindProcess');
       // Never parse nsExec output: stderr carries `#< CLIXML` records.
-      expect(body).not.toMatch(/ExecToStack/);
-      const pop = /nsExec::Exec[^\n]*\n\s*Pop (\$\w+)/.exec(body);
-      expect(pop, 'exit code not popped right after nsExec::Exec').not.toBeNull();
-      const gate = body.indexOf(`\${If} ${pop?.[1] ?? '?'} == 0`);
-      const open = body.indexOf('FileOpen');
-      expect(gate).toBeGreaterThan(body.indexOf('nsExec::Exec'));
-      expect(open).toBeGreaterThan(gate);
+      expect(find).not.toMatch(/ExecToStack/);
       // $PLUGINSDIR exists in the uninstaller only after InitPluginsDir.
-      expect(body.indexOf('InitPluginsDir')).toBeGreaterThan(-1);
-      expect(body.indexOf('InitPluginsDir')).toBeLessThan(body.indexOf('$PLUGINSDIR'));
+      expect(find.indexOf('InitPluginsDir')).toBeGreaterThan(-1);
+      expect(find.indexOf('InitPluginsDir')).toBeLessThan(find.indexOf('$PLUGINSDIR'));
+      // Gone before the script runs: CreateNew must not meet an old list.
+      expect(find.indexOf('Delete $1')).toBeGreaterThan(-1);
+      expect(find.indexOf('Delete $1')).toBeLessThan(find.indexOf('nsExec::Exec'));
+    });
+
+    it('reads at most five lines of that list and deletes the file', () => {
+      const body = list();
+      // Reads, never runs anything: the check already did.
+      expect(body).not.toMatch(/nsExec|ExecWait|ExecShell/);
+      const gate = body.indexOf('${If} $SvFindExit == 0');
+      const open = body.indexOf('FileOpen');
+      expect(gate).toBeGreaterThan(-1);
+      expect(open).toBeGreaterThan(gate);
       expect(body).toMatch(/FileReadUTF16LE/);
       expect(body).toMatch(/\$\{LoopUntil\} \$\w+ >= 5/);
       expect(body).toMatch(/DetailPrint/);
       expect(body.lastIndexOf('Delete')).toBeGreaterThan(body.indexOf('FileClose'));
-      // A failed script leaves nothing from an earlier retry in the list.
       // (macroBody starts with the parameter list: ` OUT`.)
       expect(body).toMatch(/^\s*OUT\s*\n\s*StrCpy \$\{OUT\} ""/);
       // Display-only: the content is never executed, copied or used as a path.
-      expect(body).not.toMatch(/CopyFiles|ExecWait|ExecShell|Rename/);
+      expect(body).not.toMatch(/CopyFiles|Rename/);
     });
 
     it('clears the line buffer before every read and stops on an empty one', () => {
@@ -988,7 +1569,7 @@ describe('build/installer.nsh service-mode update', () => {
       const retry = body.indexOf('${If} $R1 > 3');
       const collect = body.indexOf('!insertmacro svListBlockers $SvBlockers');
       const box = body.indexOf(
-        'MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)$SvBlockers" /SD IDCANCEL IDRETRY svWaitApp',
+        'MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)$SvBlockers" /SD IDCANCEL IDRETRY svRetryApp',
       );
       expect(retry).toBeGreaterThan(-1);
       expect(collect).toBeGreaterThan(retry);
@@ -997,6 +1578,12 @@ describe('build/installer.nsh service-mode update', () => {
         /\$\{If\} \$SvBlockers != ""\s*\n\s*StrCpy \$SvBlockers "\$\\r\$\\n\$\\r\$\\nNoch aktiv \/ Still running:\$SvBlockers"/,
       );
       expect(body.match(/\$\(appCannotBeClosed\)/g)?.length).toBe(1);
+      // Always marked: electron-builder shows the same text, without a list,
+      // when the OLD uninstaller fails five times or extraction fails. A
+      // field screenshot must tell which one fired.
+      expect(body).toMatch(
+        /\$\{Else\}\s*\n\s*StrCpy \$SvBlockers "\$\\r\$\\n\$\\r\$\\nKeine Prozessliste \/ no process list \(Code \$SvFindExit\)"/,
+      );
       expect(body.indexOf('!insertmacro svRestoreAndQuit', box)).toBeGreaterThan(box);
     });
   });

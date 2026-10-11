@@ -59,7 +59,7 @@ packages/
 npm install --legacy-peer-deps   # Install all deps (flag required — see below)
 npm run dev              # Start dev mode for all packages
 npm run build            # Build all packages
-npm test                 # Run all tests (vitest) — 3650 tests
+npm test                 # Run all tests (vitest) — 3686 tests
 npm run test:core        # Run core package tests only
 npm run test:service     # Run service package tests only
 npm run test:app         # Run app package tests only
@@ -121,6 +121,13 @@ version from the installed package, so they never pin a stale version.
 Full details + failure modes + post-install / post-dist cleanup
 commands: **see [`docs/native-modules.md`](./docs/native-modules.md)**.
 
+**A broken native module stops the build** (`scripts/native-modules.mjs`). The
+0.10.2 Linux build logged "rebuild failed" for better-sqlite3 and packed an
+AppImage without `better_sqlite3.node`. Now a failed `node-gyp rebuild` exits
+`predist` non-zero, and the electron-builder `afterPack` hook refuses a package
+whose `.node` files are missing, built for the other OS, or registered for the
+build host's ABI instead of Electron's. Never turn either into a warning.
+
 `--legacy-peer-deps` on `npm install` is required (Storybook peer
 conflict). See `planung/audit-v0.1.9/INSTALL-NOTES.md`.
 
@@ -150,6 +157,11 @@ silently, hardens, real-syncs, uninstalls). Run: copy the setup into
 .win-test/share/run-test.bat`, copy `upgrade-checks.ps1` + `run-step.ps1`,
 `docker start syncvault-windows`, wait for `UPGRADE_VERDICT=` in
 `share/upgrade-result.txt`; restore the original `run-test.bat` afterwards.
+Second gate for installer changes: `.win-test/probe-blockers.ps1` (how to run
+it is in its header) drives the interactive setup against one and then two
+blocker processes and writes `BLOCKERS_VERDICT=` to
+`share/blockers-result.txt`. It drives the NSIS dialogs with Win32 messages —
+UI Automation sees no buttons there.
 `.win-build/stage.sh` packs `git archive HEAD` — commit first, or the build
 runs the previous code. One VM at a time (host RAM): a VM that hangs with no
 progress is usually host swap — stop it and rerun; give every wait loop a
@@ -482,7 +494,18 @@ review (`planung/review-2026-10-03/findings.md`). These hold it together:
   every abort path (Cancel, give-up, `.onInstFailed`). An update does NOT
   switch the service account (see next rule). `repo-tooling.spec.ts` compiles the real `installer.nsh`
   with the cached Linux `makensis -WX` — an NSIS error otherwise shows up only
-  in a Windows build.
+  in a Windows build. Processes under `$INSTDIR` are found by our own
+  `svFindProcess`, never electron-builder's `FIND_PROCESS`: that one asks
+  `(…).Count -gt 0`, and in Windows PowerShell 5.1 a SINGLE CimInstance has no
+  Count, so one leftover process read as "not running". The same query writes
+  the list the "cannot be closed" dialog shows, and the dialog follows a check,
+  never a kill. Before the old uninstaller runs, `svFindLockedFiles` names files
+  in `$INSTDIR` that a program OUTSIDE it holds open without delete sharing:
+  electron-builder's own uninstall loop otherwise shows the SAME "cannot be
+  closed" text with no list and then fails with "Failed to uninstall old
+  application files: 2" (0.10.2 in the field, probe run C). No `Add-Type` /
+  Restart Manager in the installer: it would compile and load code in the
+  elevating user's `%TEMP%` (SEC-9).
 - **Service account: `NT SERVICE\syncvault.exe` for new installs, opt-in for
   existing ones.** `service install` switches a fresh service; an update
   leaves an existing one on LocalSystem (owner decision 2026-10-03), and the
@@ -735,7 +758,7 @@ ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 
 ## Current state & backlog
 
-Current release: **v0.10.2** on `master`. **3650 vitest tests** +
+Current release: **v0.10.3** on `master`. **3686 vitest tests** +
 **74 Playwright e2e tests**, all green locally. Path-policy tests
 platform-aware (`itWin` + `ABS()`).
 
