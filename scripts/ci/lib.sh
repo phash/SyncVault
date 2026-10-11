@@ -110,10 +110,13 @@ run_step_fatal() {
   fi
 
   section "$label"
-  local start end elapsed
+  local start end elapsed status=0
   start=$(date +%s)
-  if ! "$@"; then
-    local status=$?
+  # NOT `if ! "$@"; then status=$?`: inside that branch `$?` is the status of
+  # the negation (0), so a failed typecheck or build exited this job with 0
+  # and `all.sh` reported the gate green.
+  "$@" || status=$?
+  if ((status != 0)); then
     end=$(date +%s)
     elapsed=$((end - start))
     fail "$label FAILED (${elapsed}s, exit $status) — aborting"
