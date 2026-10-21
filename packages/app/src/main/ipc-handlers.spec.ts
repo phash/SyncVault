@@ -2,9 +2,11 @@
 // SyncVault — ipc-handlers tests
 // ---------------------------------------------------------------------------
 
+import { mkdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll, beforeAll } from 'vitest';
 import { rendererTrustFor } from './renderer-trust.js';
 
 vi.mock('electron', () => ({
@@ -101,7 +103,14 @@ const mockServiceManager = {
 const RENDERER_INDEX = path.resolve('/opt/SyncVault/dist/renderer/index.html');
 const TRUSTED_EVENT = { senderFrame: { url: pathToFileURL(RENDERER_INDEX).href } };
 
+// node:fs is mocked above; node:fs/promises is not, so the prefs file is
+// handled through it.
+const startupPrefsDir = path.join(tmpdir(), `sv-ipc-startup-${process.pid}-${Date.now()}`);
+beforeAll(() => mkdir(startupPrefsDir, { recursive: true }));
+afterAll(() => rm(startupPrefsDir, { recursive: true, force: true }));
+
 const stubHooks = {
+  startupPrefsFile: path.join(startupPrefsDir, 'startup-prefs.json'),
   restoreConfig: vi.fn<(source: string) => Promise<void>>().mockResolvedValue(undefined),
   trust: rendererTrustFor(false, RENDERER_INDEX),
   confirmInstall: vi.fn<() => Promise<boolean>>().mockResolvedValue(true),
@@ -190,7 +199,7 @@ describe('registerIpcHandlers', () => {
     registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore';
     // SVC-6 added service:link + service:pair, SEC-6 service:grant — update count when channels change.
-    expect(ipcMain.handle).toHaveBeenCalledTimes(26);
+    expect(ipcMain.handle).toHaveBeenCalledTimes(28);
   });
 
   // SVC-6: the renderer asks how it is connected and can request pairing.
@@ -485,22 +494,50 @@ describe('registerIpcHandlers', () => {
     });
   });
 
-  it('app:setAutostart calls app.setLoginItemSettings with openAtLogin', async () => {
+  it('app:setAutostart registers the login item with the autostart marker', async () => {
     const { app: electronApp } = await import('electron');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
     registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     await (
       await getHandler('app:setAutostart')
     )(undefined, true);
-    expect(electronApp.setLoginItemSettings).toHaveBeenCalledWith({ openAtLogin: true });
+    expect(electronApp.setLoginItemSettings).toHaveBeenCalledWith({
+      openAtLogin: true,
+      args: ['--autostart'],
+    });
     vi.mocked(electronApp.setLoginItemSettings).mockClear();
     await (
       await getHandler('app:setAutostart')
     )(undefined, false);
-    expect(electronApp.setLoginItemSettings).toHaveBeenCalledWith({ openAtLogin: false });
+    expect(electronApp.setLoginItemSettings).toHaveBeenCalledWith({
+      openAtLogin: false,
+      args: ['--autostart'],
+    });
   });
 
-  it('app:getAutostart returns the current openAtLogin state', async () => {
+  it('app:getStartInTray defaults to true and app:setStartInTray persists the choice', async () => {
+    await rm(stubHooks.startupPrefsFile, { force: true });
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    expect(await (await getHandler('app:getStartInTray'))()).toBe(true);
+    await (
+      await getHandler('app:setStartInTray')
+    )(undefined, false);
+    expect(JSON.parse(await readFile(stubHooks.startupPrefsFile, 'utf8'))).toEqual({
+      startInTray: false,
+    });
+    expect(await (await getHandler('app:getStartInTray'))()).toBe(false);
+  });
+
+  it('app:setStartInTray refuses a non-boolean', async () => {
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    await expect(
+      (async () => (await getHandler('app:setStartInTray'))(undefined, 'yes'))(),
+    ).rejects.toThrow();
+  });
+
+  it('app:getAutostart reads the marked login item', async () => {
     const { app: electronApp } = await import('electron');
     vi.mocked(electronApp.getLoginItemSettings).mockReturnValue({
       openAtLogin: true,
@@ -516,6 +553,7 @@ describe('registerIpcHandlers', () => {
     registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     const result = await (await getHandler('app:getAutostart'))();
     expect(result).toBe(true);
+    expect(electronApp.getLoginItemSettings).toHaveBeenCalledWith({ args: ['--autostart'] });
   });
 
   it('update:getStatus calls getUpdateStatus', async () => {
@@ -729,7 +767,7 @@ describe('removeIpcHandlers', () => {
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore' — update count when channels change.
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(26);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(28);
   });
 
   it('removes each expected channel', async () => {
@@ -750,6 +788,8 @@ describe('removeIpcHandlers', () => {
       'app:openDocs',
       'app:setAutostart',
       'app:getAutostart',
+      'app:getStartInTray',
+      'app:setStartInTray',
       'shell:openExternal',
       'update:getStatus',
       'update:check',

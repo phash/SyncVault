@@ -357,6 +357,8 @@
     "restartService": "Restart Service",
     "restartServiceHint": "Relaunches the entire app. This is the simplest way to recover a hung backup service.",
     "autostart": "Run on system startup",
+    "startInTray": "Start in the tray at system startup",
+    "startInTrayHint": "At sign-in, SyncVault starts as an icon in the notification area only. Click the icon to open the window.",
     "autostartHint": "Automatically start SyncVault when Windows starts",
     "enableEmail": "Email notifications",
     "enableEmailHint": "Send email reports about finished runs",

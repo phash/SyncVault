@@ -1,0 +1,82 @@
+// "Start in tray": a launch at Windows login opens SyncVault in the tray
+// instead of popping the window up on every logon. A launch by the user
+// (shortcut, installer "run", second start) always shows the window — an app
+// that starts invisible after a double-click looks broken.
+//
+// The login item carries AUTOSTART_ARG so the app can tell the two apart
+// (`wasOpenedAtLogin` is macOS-only). The choice itself lives in a small JSON
+// file in userData, not in the settings DB: the main process needs it before
+// the window exists, and in service mode the DB belongs to the service.
+import { readFileSync, writeFileSync } from 'node:fs';
+
+export const AUTOSTART_ARG = '--autostart';
+
+export interface StartupPrefs {
+  startInTray: boolean;
+}
+
+const DEFAULT_PREFS: StartupPrefs = { startInTray: true };
+
+export function readStartupPrefs(file: string): StartupPrefs {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      'startInTray' in parsed &&
+      typeof parsed.startInTray === 'boolean'
+    ) {
+      return { startInTray: parsed.startInTray };
+    }
+  } catch {
+    /* missing or corrupt → default */
+  }
+  return { ...DEFAULT_PREFS };
+}
+
+export function writeStartupPrefs(file: string, prefs: StartupPrefs): void {
+  writeFileSync(file, JSON.stringify({ startInTray: prefs.startInTray }));
+}
+
+export function shouldStartHidden(argv: readonly string[], prefs: StartupPrefs): boolean {
+  return prefs.startInTray && argv.includes(AUTOSTART_ARG);
+}
+
+/** The subset of Electron's `app` the login-item helpers use. */
+export interface LoginItemApi {
+  getLoginItemSettings(options?: { args?: string[] }): {
+    openAtLogin: boolean;
+    executableWillLaunchAtLogin: boolean;
+  };
+  setLoginItemSettings(settings: {
+    openAtLogin: boolean;
+    args?: string[];
+    enabled?: boolean;
+  }): void;
+}
+
+export function loginItemSettingsFor(enabled: boolean): { openAtLogin: boolean; args: string[] } {
+  return { openAtLogin: enabled, args: [AUTOSTART_ARG] };
+}
+
+/** On Windows `openAtLogin` is true only when the registered args match. */
+export function isAutostartEnabled(api: LoginItemApi): boolean {
+  return api.getLoginItemSettings({ args: [AUTOSTART_ARG] }).openAtLogin;
+}
+
+/**
+ * Before 0.10.5 the login item was registered without AUTOSTART_ARG, so a
+ * login launch could not be recognised. Re-register it with the marker,
+ * keeping a Task-Manager "disabled" state as it is. Returns true when it
+ * rewrote the entry.
+ */
+export function migrateLegacyLoginItem(api: LoginItemApi, platform: NodeJS.Platform): boolean {
+  if (platform !== 'win32') return false;
+  const legacy = api.getLoginItemSettings();
+  if (!legacy.openAtLogin) return false;
+  api.setLoginItemSettings({
+    ...loginItemSettingsFor(true),
+    enabled: legacy.executableWillLaunchAtLogin,
+  });
+  return true;
+}

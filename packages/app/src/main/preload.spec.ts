@@ -164,3 +164,28 @@ describe('preload service subscriptions', () => {
     expect(ipc.listeners.get('service:unreachable-folders-changed')?.size).toBe(1);
   });
 });
+
+describe('preload app bridge: start in tray', () => {
+  beforeEach(async () => {
+    vi.resetModules();
+    ipc.invoke.mockReset();
+    await import('./preload.js');
+  });
+
+  it('getStartInTray / setStartInTray reach their channels', async () => {
+    const app = (ipc.exposed.value as { app: Record<string, (...a: unknown[]) => unknown> }).app;
+    await app['getStartInTray']?.();
+    expect(ipc.invoke).toHaveBeenCalledWith('app:getStartInTray');
+    await app['setStartInTray']?.(false);
+    expect(ipc.invoke).toHaveBeenCalledWith('app:setStartInTray', false);
+  });
+
+  it('preload.d.ts declares both methods', async () => {
+    const { readFileSync } = await import('node:fs');
+    const path = await import('node:path');
+    const dts = readFileSync(path.resolve(__dirname, '..', 'types', 'preload.d.ts'), 'utf8');
+    const block = /\n {2}app: \{([\s\S]*?)\n {2}\};/.exec(dts)?.[1] ?? '';
+    expect(block).toContain('getStartInTray: () => Promise<boolean>;');
+    expect(block).toContain('setStartInTray: (enabled: boolean) => Promise<void>;');
+  });
+});

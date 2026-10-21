@@ -357,6 +357,8 @@
     "restartService": "Redémarrer le service",
     "restartServiceHint": "Relance toute l'application. C'est le moyen le plus simple de rétablir un service de sauvegarde bloqué.",
     "autostart": "Exécuter au démarrage du système",
+    "startInTray": "Démarrer dans la zone de notification au démarrage du système",
+    "startInTrayHint": "À l'ouverture de session, SyncVault démarre uniquement sous forme d'icône dans la zone de notification. Cliquez sur l'icône pour ouvrir la fenêtre.",
     "autostartHint": "Démarrer automatiquement SyncVault au démarrage de Windows",
     "enableEmail": "Notifications par e-mail",
     "enableEmailHint": "Envoyer des rapports par e-mail sur les exécutions terminées",

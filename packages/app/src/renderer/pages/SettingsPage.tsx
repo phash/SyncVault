@@ -99,6 +99,7 @@ export function SettingsPage(): React.JSX.Element {
   const [theme, setTheme] = useState<Theme>('system');
   const [serviceStatus, setServiceStatus] = useState<ServiceStatus>('unknown');
   const [autostart, setAutostart] = useState(false);
+  const [startInTray, setStartInTray] = useState(true);
   // APP-9: e-mail notifications go through `GET/PUT /api/settings/email`.
   // The password field is write-only: the stored secret is never sent to the
   // renderer, the field only says whether one is stored.
@@ -198,6 +199,9 @@ export function SettingsPage(): React.JSX.Element {
         setAutostart(osAutostart);
       } else if (settings['autostart']) {
         setAutostart(settings['autostart'] === 'true');
+      }
+      if (window.syncvault?.app?.getStartInTray) {
+        setStartInTray(await window.syncvault.app.getStartInTray());
       }
       // APP-9: dedicated route; a failure here must not block the rest of
       // the page — the e-mail form is simply locked.
@@ -384,6 +388,9 @@ export function SettingsPage(): React.JSX.Element {
       if (window.syncvault?.app?.setAutostart) {
         await window.syncvault.app.setAutostart(autostart);
       }
+      if (window.syncvault?.app?.setStartInTray) {
+        await window.syncvault.app.setStartInTray(startInTray);
+      }
       if (language !== i18n.language) {
         await i18n.changeLanguage(language);
       }
@@ -403,7 +410,7 @@ export function SettingsPage(): React.JSX.Element {
     } finally {
       setSaving(false);
     }
-  }, [api, loaded, language, theme, autostart, saveEmail, i18n, t]);
+  }, [api, loaded, language, theme, autostart, startInTray, saveEmail, i18n, t]);
 
   const handleTestEmail = useCallback(async () => {
     setEmailTest({ state: 'sending' });
@@ -794,6 +801,22 @@ export function SettingsPage(): React.JSX.Element {
                 <span>{t('settings.autostart')}</span>
               </label>
               <p className="sv-help-text">{t('settings.autostartHint')}</p>
+            </div>
+
+            <div className="sv-form-group">
+              <label className="sv-checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={startInTray}
+                  disabled={!autostart}
+                  aria-describedby="settings-start-in-tray-hint"
+                  onChange={(e) => setStartInTray(e.target.checked)}
+                />
+                <span>{t('settings.startInTray')}</span>
+              </label>
+              <p id="settings-start-in-tray-hint" className="sv-help-text">
+                {t('settings.startInTrayHint')}
+              </p>
             </div>
           </div>
         )}

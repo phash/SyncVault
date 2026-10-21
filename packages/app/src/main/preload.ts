@@ -134,6 +134,10 @@ contextBridge.exposeInMainWorld('syncvault', {
       ipcRenderer.invoke('app:setAutostart', enabled),
     /** Read the current login-item state from the OS. */
     getAutostart: (): Promise<boolean> => ipcRenderer.invoke('app:getAutostart'),
+    /** Whether a launch at login opens in the tray instead of the window. */
+    getStartInTray: (): Promise<boolean> => ipcRenderer.invoke('app:getStartInTray'),
+    setStartInTray: (enabled: boolean): Promise<void> =>
+      ipcRenderer.invoke('app:setStartInTray', enabled),
   },
 
   // Shell integration

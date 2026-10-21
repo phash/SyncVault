@@ -357,6 +357,8 @@
     "restartService": "Reiniciar servicio",
     "restartServiceHint": "Reinicia toda la aplicación. Es la forma más sencilla de recuperar un servicio de copia de seguridad bloqueado.",
     "autostart": "Ejecutar al iniciar el sistema",
+    "startInTray": "Iniciar en la bandeja al arrancar el sistema",
+    "startInTrayHint": "Al iniciar sesión, SyncVault se inicia solo como icono en el área de notificación. Haz clic en el icono para abrir la ventana.",
     "autostartHint": "Iniciar SyncVault automáticamente cuando arranque Windows",
     "enableEmail": "Notificaciones por correo electrónico",
     "enableEmailHint": "Enviar informes por correo electrónico sobre las ejecuciones finalizadas",
