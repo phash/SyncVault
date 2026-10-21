@@ -424,9 +424,66 @@ describe('SettingsPage', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: /Dienst/i }));
 
-    const autostartCheckbox = screen.getByRole('checkbox');
+    const autostartCheckbox = screen.getByRole('checkbox', { name: 'Beim Systemstart ausführen' });
     fireEvent.click(autostartCheckbox);
     expect((autostartCheckbox as HTMLInputElement).checked).toBe(true);
+  });
+
+  describe('start in tray', () => {
+    function stubBridge(startInTray: boolean) {
+      const app = {
+        getVersion: vi.fn().mockResolvedValue('9.9.9'),
+        getAutostart: vi.fn().mockResolvedValue(true),
+        setAutostart: vi.fn().mockResolvedValue(undefined),
+        getStartInTray: vi.fn().mockResolvedValue(startInTray),
+        setStartInTray: vi.fn().mockResolvedValue(undefined),
+      };
+      Object.defineProperty(window, 'syncvault', {
+        value: {
+          service: { getStatus: vi.fn().mockResolvedValue('running') },
+          app,
+          on: vi.fn(),
+          removeAllListeners: vi.fn(),
+        },
+        writable: true,
+        configurable: true,
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve({}) }),
+      );
+      return app;
+    }
+
+    it('shows the stored choice and saves a change', async () => {
+      const app = stubBridge(true);
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Dienst/i }));
+
+      const tray = await screen.findByRole('checkbox', {
+        name: 'Beim Systemstart im Tray starten',
+      });
+      await waitFor(() => expect((tray as HTMLInputElement).checked).toBe(true));
+      fireEvent.click(tray);
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      await waitFor(() => expect(app.setStartInTray).toHaveBeenCalledWith(false));
+    });
+
+    it('is disabled while autostart is off', async () => {
+      const app = stubBridge(true);
+      app.getAutostart.mockResolvedValue(false);
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Dienst/i }));
+
+      const tray = await screen.findByRole('checkbox', {
+        name: 'Beim Systemstart im Tray starten',
+      });
+      await waitFor(() => expect(tray).toBeDisabled());
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Beim Systemstart ausführen' }));
+      expect(tray).not.toBeDisabled();
+    });
   });
 
   it('should toggle email notification checkbox in Notifications section', async () => {

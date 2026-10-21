@@ -26,6 +26,12 @@ import {
   UnsafeElevatedArgumentError,
 } from './service-pairing-deps.js';
 import { waitForService } from './service-state.js';
+import {
+  isAutostartEnabled,
+  loginItemSettingsFor,
+  readStartupPrefs,
+  writeStartupPrefs,
+} from './startup-mode.js';
 import { SERVICE_BASE_URL } from '../shared/service-endpoint.js';
 import {
   getUpdateStatus,
@@ -74,6 +80,8 @@ const CHANNELS = [
   'app:openDocs',
   'app:setAutostart',
   'app:getAutostart',
+  'app:getStartInTray',
+  'app:setStartInTray',
   'shell:openExternal',
   'update:getStatus',
   'update:check',
@@ -86,6 +94,8 @@ const CHANNELS = [
 type Channel = (typeof CHANNELS)[number];
 
 export interface IpcHooks {
+  /** Where the "start in tray" choice is stored (see startup-mode.ts). */
+  startupPrefsFile: string;
   restoreConfig: (source: string) => Promise<void>;
   /** SEC-16: which document may invoke the bridge (see renderer-trust.ts). */
   trust: RendererTrust;
@@ -301,11 +311,20 @@ export function registerIpcHandlers(
   });
 
   ipcMainHandle('app:setAutostart', (_event, enabled: boolean) => {
-    app.setLoginItemSettings({ openAtLogin: enabled });
+    app.setLoginItemSettings(loginItemSettingsFor(enabled));
   });
 
   ipcMainHandle('app:getAutostart', () => {
-    return app.getLoginItemSettings().openAtLogin;
+    return isAutostartEnabled(app);
+  });
+
+  ipcMainHandle('app:getStartInTray', () => {
+    return readStartupPrefs(hooks.startupPrefsFile).startInTray;
+  });
+
+  ipcMainHandle('app:setStartInTray', (_event, enabled: unknown) => {
+    if (typeof enabled !== 'boolean') throw new TypeError('startInTray must be a boolean');
+    writeStartupPrefs(hooks.startupPrefsFile, { startInTray: enabled });
   });
 
   ipcMainHandle('shell:openExternal', async (_event, url: string) => {

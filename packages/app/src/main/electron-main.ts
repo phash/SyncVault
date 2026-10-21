@@ -41,6 +41,7 @@ import {
   waitForIdle,
 } from './shutdown-drain.js';
 import { confirmWhileJobsRunning } from './confirm-running.js';
+import { migrateLegacyLoginItem, readStartupPrefs, shouldStartHidden } from './startup-mode.js';
 import type { RunningConfirmKind } from './confirm-running.js';
 import {
   SERVICE_BASE_URL as SERVICE_BASE,
@@ -278,8 +279,15 @@ function startEmbeddedServiceAsync(): Promise<{ success: boolean; error?: string
   return p;
 }
 
-function createWindow(): void {
+function startupPrefsFile(): string {
+  return path.join(app.getPath('userData'), 'startup-prefs.json');
+}
+
+function createWindow(startHidden = false): void {
   mainWindow = new BrowserWindow({
+    // Start in tray: a login launch stays in the tray; the tray or a second
+    // start shows the window.
+    show: !startHidden,
     width: 1200,
     height: 800,
     minWidth: 900,
@@ -373,6 +381,7 @@ function createWindow(): void {
 
   // Wire up IPC handlers
   registerIpcHandlers(mainWindow, serviceManager, {
+    startupPrefsFile: startupPrefsFile(),
     trust: rendererTrust,
     confirmInstall: () => confirmRunning('install'),
     restoreConfig: async (source: string) => {
@@ -569,9 +578,16 @@ if (!gotLock) {
         logServiceError('Unhandled error in service startup chain', err);
       });
 
+    // A login item registered before "start in tray" carries no marker.
+    try {
+      migrateLegacyLoginItem(app, process.platform);
+    } catch (err) {
+      logServiceError('Could not update the login item', err);
+    }
+
     // Open the window immediately — the splash screen is shown by inline HTML
     // and remains visible until the renderer's bootstrap() awaits service readiness.
-    createWindow();
+    createWindow(shouldStartHidden(process.argv, readStartupPrefs(startupPrefsFile())));
 
     // FUNC-S-57: cold start — a deep link that launched the app arrives in
     // process.argv. Wait for the renderer to finish loading (so the IPC

@@ -357,6 +357,8 @@
     "restartService": "Riavvia servizio",
     "restartServiceHint": "Riavvia l'intera applicazione. È il modo più semplice per ripristinare un servizio di backup bloccato.",
     "autostart": "Esegui all'avvio del sistema",
+    "startInTray": "All'avvio del sistema, avvia nella barra delle applicazioni",
+    "startInTrayHint": "All'accesso SyncVault si avvia solo come icona nell'area di notifica. Fai clic sull'icona per aprire la finestra.",
     "autostartHint": "Avvia automaticamente SyncVault all'avvio di Windows",
     "enableEmail": "Notifiche email",
     "enableEmailHint": "Invia report via email sulle esecuzioni completate",
