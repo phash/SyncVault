@@ -1,6 +1,6 @@
 {
   "name": "@syncvault/service",
-  "version": "0.10.4",
+  "version": "0.10.5",
   "private": true,
   "description": "SyncVault service — Fastify REST/WS API, Windows Service",
   "type": "module",
@@ -32,7 +32,7 @@
     "fastify-plugin": "^6.0.0",
     "keytar": "^7.9.0",
     "nodemailer": "^10.0.14",
-    "undici": "^8.11.2",
+    "undici": "^8.12.3",
     "winston": "^3.19.0",
     "winston-daily-rotate-file": "^5.0.0",
     "ws": "^8.19.0",

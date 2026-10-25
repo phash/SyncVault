@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.5] — 2026-10-25
+
+SyncVault no longer opens its window at every Windows login.
+
+### Added
+
+- **Start in the tray at system startup.** When SyncVault starts with
+  Windows, the window stays hidden and only the tray icon appears; the
+  service and scheduled jobs run as usual. The option is on by default and
+  lives in Einstellungen › Dienst next to "Beim Systemstart ausführen". A
+  start by the user (Start menu, desktop icon) always shows the window. A
+  startup entry registered by an older version is updated once, and a
+  startup entry disabled in Task Manager stays disabled.
+
+### Security
+
+- **Electron 42.11.18** (GHSA-jr5w-w6x2-84p9: compromised eMudhra
+  intermediate certificates are no longer trusted).
+- **Zod 4.6.7** (GHSA-mrhx-c7xc-m3w5: validating an oversized collection
+  could exhaust memory) and **undici 8.12.3** (GHSA-xjj6-f33q-929c: denial of
+  service via excessive content encodings), both shipped in the service.
+- Build and development tools: Vite 8.3.5, Storybook 10.6.3, undici in
+  node-gyp / jsdom / @electron/get. None of them are shipped.
+
 ## [0.10.4] — 2026-10-11
 
 A failed Sicherung can no longer go unnoticed, a running job shows what it is

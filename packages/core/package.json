@@ -1,6 +1,6 @@
 {
   "name": "@syncvault/core",
-  "version": "0.10.4",
+  "version": "0.10.5",
   "private": true,
   "description": "SyncVault core engine — sync logic, database, models",
   "type": "module",
@@ -26,7 +26,7 @@
     "node-cron": "^4.5.0",
     "safe-regex2": "^5.1.0",
     "ws": "^8.19.0",
-    "zod": "^4.3.6"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.13",
