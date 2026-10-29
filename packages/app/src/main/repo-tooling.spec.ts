@@ -38,6 +38,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
+import { createRequire } from 'node:module';
 
 const APP_DIR = path.resolve(__dirname, '..', '..');
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
@@ -352,6 +353,25 @@ describe('native modules: rebuild and packaged check', () => {
     } finally {
       rmSync(out, { recursive: true, force: true });
     }
+  });
+});
+
+// electron-builder packs the Electron named by `electronVersion`, not the
+// installed one. 0.10.5 bumped the electron package for a security fix
+// (42.11.10 → 42.11.18) and both builds still packed 42.11.10 — while the
+// native modules were rebuilt against the installed version.
+describe('electron-builder.yml electronVersion', () => {
+  it('equals the installed electron package', () => {
+    const yml = readFileSync(path.join(APP_DIR, 'electron-builder.yml'), 'utf8');
+    const pinned = /^electronVersion: '([^']+)'$/m.exec(yml)?.[1];
+    const requireFromApp = createRequire(path.join(APP_DIR, 'package.json'));
+    // Test-only cast: electron's own package.json, read from node_modules.
+    const installed = (
+      JSON.parse(readFileSync(requireFromApp.resolve('electron/package.json'), 'utf8')) as {
+        version: string;
+      }
+    ).version;
+    expect(pinned).toBe(installed);
   });
 });
 

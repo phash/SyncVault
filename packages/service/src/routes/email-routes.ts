@@ -12,6 +12,17 @@ import { RATE_LIMIT_TEST_CONNECTION_MAX, RATE_LIMIT_WINDOW_MS } from '../constan
 // Schemas
 // ---------------------------------------------------------------------------
 
+/** `user@host.tld` — no whitespace, brackets, quotes or list separators. */
+const SMTP_FROM_ADDR = String.raw`[^\s@<>()",;:\\\[\]]+@[^\s@<>()",;:\\\[\]]+\.[^\s@<>()",;:\\\[\]]+`;
+const SMTP_FROM_BARE = new RegExp(`^${SMTP_FROM_ADDR}$`);
+/**
+ * `Display Name <user@host.tld>` or `"Name, Org" <user@host.tld>` — the name
+ * carries no address syntax; only a quoted name may contain a comma.
+ */
+const SMTP_FROM_NAMED = new RegExp(
+  String.raw`^(?:[^\s<>()",;:\\@\[\]][^<>()",;:\\@\[\]]*|"[^"<>();:\\@\[\]]+") <${SMTP_FROM_ADDR}>$`,
+);
+
 const UpdateEmailConfigSchema = z.object({
   smtp_host: z.string().min(1),
   smtp_port: z.number().int().min(1).max(65535),
@@ -24,16 +35,16 @@ const UpdateEmailConfigSchema = z.object({
   // only on the next real job-completion email). Accept a bare address or the
   // "Display Name <addr@host>" form.
   // Optional: defaults to `smtp_user` (EmailService.getConfig).
+  // The WHOLE value is matched, display name included: it must name exactly
+  // one mailbox. A display name with "@", quotes, comments, "," or ";" is
+  // refused — nodemailer's addressparser read such text as extra addresses
+  // (GHSA-8c8m-p3m8-cjg8, GHSA-m943-m63m-w62w, GHSA-85x2-q946-cp5h).
   smtp_from: z
     .string()
     .min(1)
-    .refine(
-      (v) => {
-        const addr = v.includes('<') ? (v.match(/<([^>]+)>/)?.[1] ?? '') : v;
-        return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(addr.trim());
-      },
-      { message: 'smtp_from must be a valid email address (optionally "Name <email>")' },
-    )
+    .refine((v) => SMTP_FROM_BARE.test(v) || SMTP_FROM_NAMED.test(v), {
+      message: 'smtp_from must be a valid email address (optionally "Name <email>")',
+    })
     .optional(),
   notification_email: z.string().email(),
   smtp_secure: z.boolean().optional(),
