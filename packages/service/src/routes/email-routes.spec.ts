@@ -271,6 +271,47 @@ describe('Email Routes', () => {
       expect(res.statusCode).toBe(200);
       expect(res.json<{ data: { smtp_from: string } }>().data.smtp_from).toBe('user@example.com');
     });
+
+    // nodemailer's addressparser had several bugs (GHSA-8c8m-p3m8-cjg8,
+    // GHSA-m943-m63m-w62w, GHSA-85x2-q946-cp5h) where a display name with
+    // comments, quotes or ";" turned display text into an extra address. The
+    // From value is validated so that it can only ever name one mailbox,
+    // whatever the parser version does with it.
+    it.each([
+      'syncvault@example.com',
+      'SyncVault <syncvault@example.com>',
+      'SyncVault Backup <syncvault@example.com>',
+      '"Praxis, Dr. Müller" <syncvault@example.com>',
+    ])('accepts the From address %s', async (from) => {
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/email',
+        payload: { ...validEmailConfig, smtp_from: from },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(app.repos.settings.get('smtp_from')).toBe(from);
+    });
+
+    it.each([
+      'evil@attacker.test; <syncvault@example.com>',
+      '(evil@attacker.test) <syncvault@example.com>',
+      '"a;b" <syncvault@example.com>',
+      'evil@attacker.test <syncvault@example.com>',
+      'Name <syncvault@example.com> <evil@attacker.test>',
+      'Name <syncvault@example.com>evil@attacker.test',
+      'Name, Other <syncvault@example.com>',
+      'Name <syncvault@example.com',
+      '"evil@attacker.test" <syncvault@example.com>',
+      '"a" "b" <syncvault@example.com>',
+    ])('rejects the From address %s', async (from) => {
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/email',
+        payload: { ...validEmailConfig, smtp_from: from },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(app.repos.settings.get('smtp_from')).toBeNull();
+    });
   });
 
   // ── POST /api/settings/test-email ──────────────────────────────────
