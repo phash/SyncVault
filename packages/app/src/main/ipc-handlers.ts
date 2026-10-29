@@ -310,7 +310,8 @@ export function registerIpcHandlers(
     return { installed: true };
   });
 
-  ipcMainHandle('app:setAutostart', (_event, enabled: boolean) => {
+  ipcMainHandle('app:setAutostart', (_event, enabled: unknown) => {
+    if (typeof enabled !== 'boolean') throw new TypeError('autostart must be a boolean');
     app.setLoginItemSettings(loginItemSettingsFor(enabled));
   });
 

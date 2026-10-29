@@ -515,6 +515,17 @@ describe('registerIpcHandlers', () => {
     });
   });
 
+  it('app:setAutostart refuses a non-boolean and leaves the login item alone', async () => {
+    const { app: electronApp } = await import('electron');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    vi.mocked(electronApp.setLoginItemSettings).mockClear();
+    await expect(
+      (async () => (await getHandler('app:setAutostart'))(undefined, 'yes'))(),
+    ).rejects.toThrow();
+    expect(electronApp.setLoginItemSettings).not.toHaveBeenCalled();
+  });
+
   it('app:getStartInTray defaults to true and app:setStartInTray persists the choice', async () => {
     await rm(stubHooks.startupPrefsFile, { force: true });
     const { registerIpcHandlers } = await import('./ipc-handlers.js');
