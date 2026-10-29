@@ -28,7 +28,20 @@ SyncVault no longer opens its window at every Windows login.
 - **Zod 4.6.7** (GHSA-mrhx-c7xc-m3w5: validating an oversized collection
   could exhaust memory) and **undici 8.12.3** (GHSA-xjj6-f33q-929c: denial of
   service via excessive content encodings), both shipped in the service.
-- Build and development tools: Vite 8.3.5, Storybook 10.6.3, undici in
+- **nodemailer 10.2.1** (GHSA-8c8m-p3m8-cjg8, GHSA-m943-m63m-w62w,
+  GHSA-85x2-q946-cp5h: the address parser could read display text as an
+  extra recipient), **fastify 5.12.7** (GHSA-389g-gv7q-r4x8: header schema
+  bypass) and **fast-uri 3.1.9 / 4.2.3** (four URI parsing advisories),
+  all shipped in the service.
+- **The e-mail From address must name exactly one mailbox.** A display name
+  containing an address, a comment, a quote or a list separator is refused
+  when the e-mail settings are saved — independent of what the mail library
+  makes of it. A quoted name such as `"Praxis, Dr. Müller" <…>` stays
+  allowed.
+- The startup-entry switch in the settings accepts only a true/false value
+  from the window, like the "start in the tray" switch next to it.
+- Build and development tools: Vitest 4.1.12 (GHSA-qxg6-89mg-rqv8,
+  GHSA-xp26-3454-mjgp), Vite 8.3.5, Storybook 10.6.3, undici in
   node-gyp / jsdom / @electron/get. None of them are shipped.
 
 ## [0.10.4] — 2026-10-11
