@@ -462,7 +462,7 @@ describe('SettingsPage', () => {
       fireEvent.click(screen.getByRole('tab', { name: /Dienst/i }));
 
       const tray = await screen.findByRole('checkbox', {
-        name: 'Beim Systemstart im Tray starten',
+        name: 'Beim Systemstart im Infobereich starten',
       });
       await waitFor(() => expect((tray as HTMLInputElement).checked).toBe(true));
       fireEvent.click(tray);
@@ -478,7 +478,7 @@ describe('SettingsPage', () => {
       fireEvent.click(screen.getByRole('tab', { name: /Dienst/i }));
 
       const tray = await screen.findByRole('checkbox', {
-        name: 'Beim Systemstart im Tray starten',
+        name: 'Beim Systemstart im Infobereich starten',
       });
       await waitFor(() => expect(tray).toBeDisabled());
       fireEvent.click(screen.getByRole('checkbox', { name: 'Beim Systemstart ausführen' }));

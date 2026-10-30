@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A single click on the tray icon opens the window.** Until now only a
+  double-click did, although the hint under "Beim Systemstart im
+  Infobereich starten" promised a click. The double-click still works.
+- **A window minimized to the tray is restored.** Minimizing hides the
+  window but leaves it minimized, and showing it again did not restore it.
+  The tray icon, its "Anzeigen / Ausblenden" entry, a second start and a
+  `syncvault://` link now restore it before bringing it to the front.
+- The German label of the option says "Infobereich" like its hint, and the
+  Italian label no longer calls the notification area the taskbar.
+
 ## [0.10.5] — 2026-10-29
 
 SyncVault no longer opens its window at every Windows login.

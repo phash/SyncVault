@@ -32,6 +32,8 @@ vi.mock('electron', () => ({
 
 const mockWindow = {
   isVisible: vi.fn(),
+  isMinimized: vi.fn(),
+  restore: vi.fn(),
   hide: vi.fn(),
   show: vi.fn(),
   focus: vi.fn(),
@@ -46,6 +48,7 @@ describe('TrayManager', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockWindow.isVisible.mockReturnValue(true);
+    mockWindow.isMinimized.mockReturnValue(false);
     // APP-29: labels are localized; most tests assert the English table.
     setMainLocaleProvider(() => 'en');
   });
@@ -132,6 +135,65 @@ describe('TrayManager', () => {
     handler();
 
     expect(mockWindow.show).toHaveBeenCalled();
+    expect(mockWindow.focus).toHaveBeenCalled();
+  });
+
+  it('a single click opens the window, as the settings hint promises', async () => {
+    const { TrayManager } = await import('./tray-manager.js');
+    mockWindow.isVisible.mockReturnValue(false);
+    new TrayManager().create(mockWindow as never);
+
+    const call = mockTrayMethods.on.mock.calls.find((c) => c[0] === 'click');
+    expect(call).toBeDefined();
+    (call![1] as () => void)();
+
+    expect(mockWindow.show).toHaveBeenCalled();
+    expect(mockWindow.focus).toHaveBeenCalled();
+  });
+
+  it('a single click on a visible window never hides it', async () => {
+    const { TrayManager } = await import('./tray-manager.js');
+    mockWindow.isVisible.mockReturnValue(true);
+    new TrayManager().create(mockWindow as never);
+
+    const call = mockTrayMethods.on.mock.calls.find((c) => c[0] === 'click');
+    (call![1] as () => void)();
+
+    expect(mockWindow.hide).not.toHaveBeenCalled();
+    expect(mockWindow.focus).toHaveBeenCalled();
+  });
+
+  it.each(['click', 'double-click'])(
+    '%s restores a window that was minimized to the tray',
+    async (event) => {
+      const { TrayManager } = await import('./tray-manager.js');
+      // Minimize hides the window (electron-main) but it stays minimized:
+      // show() alone brings back a minimized window the user cannot see.
+      mockWindow.isVisible.mockReturnValue(false);
+      mockWindow.isMinimized.mockReturnValue(true);
+      new TrayManager().create(mockWindow as never);
+
+      const call = mockTrayMethods.on.mock.calls.find((c) => c[0] === event);
+      (call![1] as () => void)();
+
+      expect(mockWindow.restore).toHaveBeenCalled();
+      expect(mockWindow.focus).toHaveBeenCalled();
+    },
+  );
+
+  it('context menu Show/Hide restores a minimized window instead of hiding it', async () => {
+    const { Menu } = await import('electron');
+    const { TrayManager } = await import('./tray-manager.js');
+    mockWindow.isVisible.mockReturnValue(true);
+    mockWindow.isMinimized.mockReturnValue(true);
+    new TrayManager().create(mockWindow as never);
+
+    type MenuItem = { label?: string; click?: () => void };
+    const template = vi.mocked(Menu.buildFromTemplate).mock.calls[0]![0] as MenuItem[];
+    template.find((item) => item.label === 'Show / Hide')!.click!();
+
+    expect(mockWindow.hide).not.toHaveBeenCalled();
+    expect(mockWindow.restore).toHaveBeenCalled();
     expect(mockWindow.focus).toHaveBeenCalled();
   });
 
