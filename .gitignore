@@ -74,3 +74,4 @@ dev-auth-token
 # fetch-7zip.mjs fallback test scratch dir (repo-tooling.spec.ts cleans this
 # up itself; ignored as a safety net in case a crashed run leaves one behind)
 packages/app/.sv-fetch7z-fallback-*/
+.superpowers/
