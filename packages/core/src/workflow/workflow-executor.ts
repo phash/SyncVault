@@ -713,6 +713,10 @@ export class WorkflowExecutor extends EventEmitter {
             bytesTransferred += written.bytes;
             throughputBytes += written.sourceBytes;
           }
+        } else if (step.type === 'move') {
+          // Not counted in filesCopied (unchanged), but the bytes moved are
+          // part of the run's throughput.
+          throughputBytes += ctx.copied.get(step.id) ?? 0;
         } else if (step.type === 'filter') {
           // Files removed by filtering are "skipped"
           const inEdges = workflow.edges.filter((e) => e.to === step.id);

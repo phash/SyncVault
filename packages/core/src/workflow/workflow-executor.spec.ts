@@ -3113,4 +3113,19 @@ describe('transfer speed (copy steps)', () => {
       }
     });
   }
+
+  for (const type of ['copy', 'move', 'destination'] as const) {
+    it(`run:summary.throughputBytes of a ${type} run equals the bytes on disk`, async () => {
+      const executor = new WorkflowExecutor();
+      const summaries: RunSummaryEvent[] = [];
+      executor.on('run:summary', (e: RunSummaryEvent) => summaries.push(e));
+
+      await executor.execute(pipeline(type), `s-${type}`);
+
+      const onDisk = readdirSync(dest).reduce((n, f) => n + readFileSync(join(dest, f)).length, 0);
+      expect(onDisk).toBe(300);
+      expect(summaries[0]?.throughputBytes).toBe(onDisk);
+      expect(summaries[0]?.filesCopied).toBe(type === 'move' ? 0 : 3);
+    });
+  }
 });
