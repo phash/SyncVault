@@ -478,6 +478,7 @@ the user first. The re-enable commands are documented in
   strobe (the "nervous" purple running dot, RDP reports reduced motion). The
   running dot has exactly one animation (`sv-status-breathe`, opacity only).
   Regression guards: `styles/motion.spec.ts`, `21-live-card.spec.ts`.
+- **Speed is display-only; `throughput_bytes` is the only stored value; maths lives in `core/models/transfer-speed.ts`.**
 - **No silent archive-format fallback.** `packFiles` rejects `'7z'`
   outright (`PACK_FORMAT_UNSUPPORTED`) and `createBackup` throws
   `SevenZipNotFoundError` when no binary is found. Before v0.9 a `.7z`
@@ -809,8 +810,8 @@ ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 
 ## Current state & backlog
 
-Current release: **v0.10.6** on `master`. **4100 vitest tests** +
-**84 Playwright e2e tests**, all green locally. Path-policy tests
+Current release: **v0.10.6** on `master`. **4230 vitest tests** +
+**87 Playwright e2e tests**, all green locally. Path-policy tests
 platform-aware (`itWin` + `ABS()`).
 
 Full version history, audit headlines, completed highlights, and the
