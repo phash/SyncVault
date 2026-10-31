@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.6] — 2026-10-31
+
+The tray icon opens SyncVault with a single click, and an update that cannot
+replace the old version now says why.
+
+### Added
+
+- **Setup log.** Setup and uninstaller write what they do to
+  `C:\Program Files\SyncVault.setup-log\setup.log`: closing a running
+  SyncVault, files another program holds open, and the result of the old
+  version's uninstaller. Only administrators can write there, an update keeps
+  the file, and a real uninstall removes it.
+- **Diagnosis when the old version cannot be removed.** An update that stops
+  at "SyncVault kann nicht geschlossen werden" without naming a program means
+  the old version's uninstaller failed. After "Abbrechen" the setup now checks
+  why — programs still running from the install folder, files that cannot be
+  deleted and the reason, uninstall entries for all users and for the current
+  user — writes it to the setup log and names the log in its message. Nothing
+  is changed by the check.
+
+### Fixed
+
+- **A single click on the tray icon opens the window.** Until now only a
+  double-click did, although the hint under "Beim Systemstart im
+  Infobereich starten" promised a click. The double-click still works.
+- **A window minimized to the tray is restored.** Minimizing hides the
+  window but leaves it minimized, and showing it again did not restore it.
+  The tray icon, its "Anzeigen / Ausblenden" entry, a second start and a
+  `syncvault://` link now restore it before bringing it to the front.
+- The German label of the option says "Infobereich" like its hint, and the
+  Italian label no longer calls the notification area the taskbar.
+
 ## [0.10.5] — 2026-10-29
 
 SyncVault no longer opens its window at every Windows login.

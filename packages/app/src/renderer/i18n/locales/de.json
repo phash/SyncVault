@@ -364,7 +364,7 @@
     "restartService": "Dienst neustarten",
     "restartServiceHint": "Startet die gesamte Anwendung neu. Das ist der einfachste Weg, einen hängenden Backup-Dienst zurückzusetzen.",
     "autostart": "Beim Systemstart ausführen",
-    "startInTray": "Beim Systemstart im Tray starten",
+    "startInTray": "Beim Systemstart im Infobereich starten",
     "startInTrayHint": "Startet SyncVault bei der Anmeldung nur als Symbol im Infobereich. Ein Klick auf das Symbol öffnet das Fenster.",
     "enableEmail": "E-Mail-Benachrichtigungen",
     "smtpHost": "SMTP-Host",

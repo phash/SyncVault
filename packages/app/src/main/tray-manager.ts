@@ -35,6 +35,17 @@ function getTooltip(status: TrayStatus): string {
   return mt('tray.tooltip', { status: statusLabel(status) });
 }
 
+/**
+ * Bring the window to the front. Minimizing hides the window to the tray
+ * (electron-main), but it stays minimized: `show()` alone would leave it in
+ * that state, so the tray click seemed to do nothing.
+ */
+export function revealWindow(mainWindow: BrowserWindow): void {
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  if (!mainWindow.isVisible()) mainWindow.show();
+  mainWindow.focus();
+}
+
 export interface TrayManagerOptions {
   /**
    * APP-30: what "Quit" does. electron-main injects a handler that asks for
@@ -59,11 +70,10 @@ export class TrayManager {
       {
         label: mt('tray.showHide'),
         click: (): void => {
-          if (mainWindow.isVisible()) {
+          if (mainWindow.isVisible() && !mainWindow.isMinimized()) {
             mainWindow.hide();
           } else {
-            mainWindow.show();
-            mainWindow.focus();
+            revealWindow(mainWindow);
           }
         },
       },
@@ -93,14 +103,11 @@ export class TrayManager {
     this.tray.setToolTip(getTooltip(this.status));
     this.tray.setContextMenu(this.buildMenu(mainWindow));
 
-    this.tray.on('double-click', () => {
-      if (mainWindow.isVisible()) {
-        mainWindow.focus();
-      } else {
-        mainWindow.show();
-        mainWindow.focus();
-      }
-    });
+    // A single click opens the window (Windows convention, and what the
+    // "start in tray" hint promises); the double-click stays for habit.
+    // Both only reveal, never hide — a double-click also fires two clicks.
+    this.tray.on('click', () => revealWindow(mainWindow));
+    this.tray.on('double-click', () => revealWindow(mainWindow));
   }
 
   updateStatus(status: TrayStatus, mainWindow: BrowserWindow): void {

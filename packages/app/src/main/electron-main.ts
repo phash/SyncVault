@@ -5,7 +5,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Repositories } from '@syncvault/service';
 import type { SyncEngineService } from '@syncvault/service';
 import { ServiceManager } from './service-manager.js';
-import { TrayManager } from './tray-manager.js';
+import { TrayManager, revealWindow } from './tray-manager.js';
 import {
   registerIpcHandlers,
   removeIpcHandlers,
@@ -522,8 +522,7 @@ function dispatchDeepLink(url: string): void {
   const parsed = handleDeepLink(url);
   if (!parsed) return;
   if (mainWindow && !mainWindow.isDestroyed()) {
-    if (!mainWindow.isVisible()) mainWindow.show();
-    mainWindow.focus();
+    revealWindow(mainWindow);
     mainWindow.webContents.send('deep-link:navigate', {
       action: parsed.action,
       params: Object.fromEntries(parsed.params.entries()),
@@ -544,10 +543,7 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', (_event, argv) => {
-    if (mainWindow) {
-      if (!mainWindow.isVisible()) mainWindow.show();
-      mainWindow.focus();
-    }
+    if (mainWindow) revealWindow(mainWindow);
     // FUNC-S-57: Windows delivers the deep-link URL as an argv entry to the
     // already-running first instance. Parse it and route to the renderer.
     const deepLink = findDeepLinkArg(argv);

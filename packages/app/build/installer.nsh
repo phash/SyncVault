@@ -266,6 +266,7 @@ Var pid
         ${Loop}
         ${If} $3 != ""
           DetailPrint "Still running: $3"
+          !insertmacro svLog "named in dialog: $3"
           StrCpy ${OUT} "${OUT}$\r$\n$3"
         ${EndIf}
         IntOp $2 $2 + 1
@@ -384,11 +385,175 @@ Var pid
   ${EndIf}
 !macroend
 
+; ---------------------------------------------------------------------------
+; Setup log. 0.10.2 -> 0.10.5 in the field (a domain controller over RDP)
+; stopped at electron-builder's own "cannot be closed" box - no list, nothing
+; running, every file in place - and the VM never reproduced it. The old
+; uninstaller runs with /S, so why it failed was never visible. Setup AND
+; uninstaller now append to one log, and a failed old uninstaller is
+; diagnosed into it (SV_DIAG_PS).
+; - Next to $INSTDIR, like the daemon stash: under Program Files only
+;   administrators can create it, so an elevated append cannot be redirected
+;   through a link an unelevated process planted (SEC-9) - which rules out
+;   $PLUGINSDIR, %TEMP% and the Desktop. Not inside $INSTDIR: the old
+;   uninstaller empties that.
+; - Logging must never change the installer: svLog borrows $8/$9 and gives
+;   them back, and a log that cannot be opened is skipped. It clears the
+;   error flag, so callers read ${Errors} before logging.
+; - Rotated at 512 KB (one .old kept).
+; ---------------------------------------------------------------------------
+!define SV_LOG_DIR "$INSTDIR.setup-log"
+; "yes"/"no" once svLogInit ran. Functions in this file are compiled when it
+; is included - before electron-builder adds its plugin folder - so they
+; cannot use ${isUpdated} (StdUtils::TestParameter: "Plugin not found" in the
+; Windows build). They read this instead.
+Var SvUpdated
+!define SV_LOG_FILE "$INSTDIR.setup-log\setup.log"
+
+!macro svLog TEXT
+  Push $9
+  Push $8
+  System::Call 'kernel32::GetTickCount()i .r8'
+  ClearErrors
+  FileOpen $9 "${SV_LOG_FILE}" a
+  ${IfNot} ${Errors}
+    FileSeek $9 0 END
+    FileWrite $9 "[$8] ${TEXT}$\r$\n"
+    FileClose $9
+  ${EndIf}
+  Pop $8
+  Pop $9
+!macroend
+
+!macro svLogInit
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  CreateDirectory "${SV_LOG_DIR}"
+  ClearErrors
+  FileOpen $0 "${SV_LOG_FILE}" r
+  ${IfNot} ${Errors}
+    FileSeek $0 0 END $1
+    FileClose $0
+    ${If} $1 > 524288
+      Delete "${SV_LOG_FILE}.old"
+      Rename "${SV_LOG_FILE}" "${SV_LOG_FILE}.old"
+    ${EndIf}
+  ${EndIf}
+  ${GetTime} "" "L" $0 $1 $2 $3 $4 $5 $6
+  !ifdef BUILD_UNINSTALLER
+    !insertmacro svLog "===== SyncVault ${VERSION} uninstaller $2-$1-$0 $4:$5:$6"
+  !else
+    !insertmacro svLog "===== SyncVault ${VERSION} setup $2-$1-$0 $4:$5:$6"
+  !endif
+  ReadEnvStr $0 "USERNAME"
+  ReadEnvStr $1 "TEMP"
+  ReadEnvStr $2 "SESSIONNAME"
+  StrCpy $3 "no"
+  ${If} ${isUpdated}
+    StrCpy $3 "yes"
+  ${EndIf}
+  StrCpy $SvUpdated $3
+  StrCpy $4 "no"
+  ${If} ${Silent}
+    StrCpy $4 "yes"
+  ${EndIf}
+  !insertmacro svLog "user=$0 session=$2 updated=$3 silent=$4 TEMP=$1"
+  !insertmacro svLog "instdir=$INSTDIR exe=$EXEPATH cmdline=$CMDLINE"
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+!macroend
+
+; SV_DIAG_PS reads what can make the old uninstaller fail - processes in
+; $INSTDIR (any session), files it cannot open for DELETE (with the reason,
+; not only sharing violations), odd attributes, the longest path it moves to
+; %TEMP%, every SyncVault uninstall entry (HKLM and HKCU: electron-builder
+; runs the uninstaller of BOTH) and Defender's controlled folder access - and
+; appends it to the log. It changes nothing.
+; nsExec starts the 32-bit PowerShell (the setup is a 32-bit process, so
+; System32 is redirected): HKLM:\SOFTWARE there is the WOW6432Node view and
+; never shows electron-builder's 64-bit uninstall key. The registry is read
+; through RegistryKey.OpenBaseKey with both views (found in the VM).
+; Exit: 0 written, 2 log not writable, 3 no input.
+; SV_DIAG_PS source:
+;  $ErrorActionPreference = 'Continue'
+;  $ProgressPreference = 'SilentlyContinue'
+;  $dir = $env:SV_INSTDIR
+;  $log = $env:SV_LOG
+;  if ([string]::IsNullOrEmpty($dir) -or [string]::IsNullOrEmpty($log)) { exit 3 }
+;  $prefix = $dir.TrimEnd('\') + '\'
+;  $o = New-Object System.Collections.Generic.List[string]
+;  $o.Add('--- diagnosis ' + (Get-Date -Format o) + ' TEMP=' + $env:TEMP)
+;  foreach ($p in @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($prefix, 'OrdinalIgnoreCase') })) {
+;    $o.Add('process: {0} PID {1} session {2} - {3}' -f $p.Name, $p.ProcessId, $p.SessionId, $p.Path)
+;  }
+;  $items = @(Get-ChildItem -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue)
+;  $o.Add('entries: ' + $items.Count)
+;  $odd = [System.IO.FileAttributes]'ReparsePoint, ReadOnly, System'
+;  $max = ''
+;  $n = 0
+;  foreach ($f in $items) {
+;    $rel = $f.FullName.Substring($prefix.Length)
+;    if ($rel.Length -gt $max.Length) { $max = $rel }
+;    if ($n -ge 25) { continue }
+;    if (($f.Attributes -band $odd) -ne 0) { $o.Add('attributes: ' + $rel + ' = ' + $f.Attributes); $n++ }
+;    if (-not $f.PSIsContainer) {
+;      try {
+;        $s = New-Object System.IO.FileStream($f.FullName, [System.IO.FileMode]::Open, [System.Security.AccessControl.FileSystemRights]::Delete, [System.IO.FileShare]'ReadWrite, Delete', 4096, [System.IO.FileOptions]::None)
+;        $s.Dispose()
+;      } catch { $e = $_.Exception.GetBaseException(); $o.Add('cannot delete: ' + $rel + ' - ' + $e.GetType().Name + ': ' + $e.Message); $n++ }
+;    }
+;  }
+;  $o.Add('longest path: ' + $max.Length + ' ' + $max)
+;  foreach ($h in 'LocalMachine', 'CurrentUser') {
+;    foreach ($v in 'Registry64', 'Registry32') {
+;      $k = [Microsoft.Win32.RegistryKey]::OpenBaseKey($h, $v).OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall')
+;      if (-not $k) { continue }
+;      foreach ($u in @($k.GetSubKeyNames() | ForEach-Object { $k.OpenSubKey($_) } | Where-Object { $_ -and ([string]$_.GetValue('DisplayName')) -like 'SyncVault*' })) {
+;        $us = [string]$u.GetValue('UninstallString')
+;        $x = ''
+;        if ($us -match '^"([^"]+)"') { $x = ' exists=' + (Test-Path -LiteralPath $Matches[1]) }
+;        $o.Add('uninstall entry ' + $h + ' ' + $v + ' ' + $u.GetValue('DisplayVersion') + ': ' + $us + $x)
+;      }
+;    }
+;  }
+;  try { $o.Add('Defender ControlledFolderAccess=' + (Get-MpPreference -ErrorAction Stop).EnableControlledFolderAccess) } catch { }
+;  try { [System.IO.File]::AppendAllText($log, ($o -join "`r`n") + "`r`n") } catch { exit 2 }
+;  exit 0
+!define SV_DIAG_PS "JABFAHIAcgBvAHIAQQBjAHQAaQBvAG4AUAByAGUAZgBlAHIAZQBuAGMAZQAgAD0AIAAnAEMAbwBuAHQAaQBuAHUAZQAnAAoAJABQAHIAbwBnAHIAZQBzAHMAUAByAGUAZgBlAHIAZQBuAGMAZQAgAD0AIAAnAFMAaQBsAGUAbgB0AGwAeQBDAG8AbgB0AGkAbgB1AGUAJwAKACQAZABpAHIAIAA9ACAAJABlAG4AdgA6AFMAVgBfAEkATgBTAFQARABJAFIACgAkAGwAbwBnACAAPQAgACQAZQBuAHYAOgBTAFYAXwBMAE8ARwAKAGkAZgAgACgAWwBzAHQAcgBpAG4AZwBdADoAOgBJAHMATgB1AGwAbABPAHIARQBtAHAAdAB5ACgAJABkAGkAcgApACAALQBvAHIAIABbAHMAdAByAGkAbgBnAF0AOgA6AEkAcwBOAHUAbABsAE8AcgBFAG0AcAB0AHkAKAAkAGwAbwBnACkAKQAgAHsAIABlAHgAaQB0ACAAMwAgAH0ACgAkAHAAcgBlAGYAaQB4ACAAPQAgACQAZABpAHIALgBUAHIAaQBtAEUAbgBkACgAJwBcACcAKQAgACsAIAAnAFwAJwAKACQAbwAgAD0AIABOAGUAdwAtAE8AYgBqAGUAYwB0ACAAUwB5AHMAdABlAG0ALgBDAG8AbABsAGUAYwB0AGkAbwBuAHMALgBHAGUAbgBlAHIAaQBjAC4ATABpAHMAdABbAHMAdAByAGkAbgBnAF0ACgAkAG8ALgBBAGQAZAAoACcALQAtAC0AIABkAGkAYQBnAG4AbwBzAGkAcwAgACcAIAArACAAKABHAGUAdAAtAEQAYQB0AGUAIAAtAEYAbwByAG0AYQB0ACAAbwApACAAKwAgACcAIABUAEUATQBQAD0AJwAgACsAIAAkAGUAbgB2ADoAVABFAE0AUAApAAoAZgBvAHIAZQBhAGMAaAAgACgAJABwACAAaQBuACAAQAAoAEcAZQB0AC0AQwBpAG0ASQBuAHMAdABhAG4AYwBlACAALQBDAGwAYQBzAHMATgBhAG0AZQAgAFcAaQBuADMAMgBfAFAAcgBvAGMAZQBzAHMAIAAtAEUAcgByAG8AcgBBAGMAdABpAG8AbgAgAFMAaQBsAGUAbgB0AGwAeQBDAG8AbgB0AGkAbgB1AGUAIAB8ACAAVwBoAGUAcgBlAC0ATwBiAGoAZQBjAHQAIAB7ACAAJABfAC4AUABhAHQAaAAgAC0AYQBuAGQAIAAkAF8ALgBQAGEAdABoAC4AUwB0AGEAcgB0AHMAVwBpAHQAaAAoACQAcAByAGUAZgBpAHgALAAgACcATwByAGQAaQBuAGEAbABJAGcAbgBvAHIAZQBDAGEAcwBlACcAKQAgAH0AKQApACAAewAKACAAIAAkAG8ALgBBAGQAZAAoACcAcAByAG8AYwBlAHMAcwA6ACAAewAwAH0AIABQAEkARAAgAHsAMQB9ACAAcwBlAHMAcwBpAG8AbgAgAHsAMgB9ACAALQAgAHsAMwB9ACcAIAAtAGYAIAAkAHAALgBOAGEAbQBlACwAIAAkAHAALgBQAHIAbwBjAGUAcwBzAEkAZAAsACAAJABwAC4AUwBlAHMAcwBpAG8AbgBJAGQALAAgACQAcAAuAFAAYQB0AGgAKQAKAH0ACgAkAGkAdABlAG0AcwAgAD0AIABAACgARwBlAHQALQBDAGgAaQBsAGQASQB0AGUAbQAgAC0ATABpAHQAZQByAGEAbABQAGEAdABoACAAJABkAGkAcgAgAC0AUgBlAGMAdQByAHMAZQAgAC0ARgBvAHIAYwBlACAALQBFAHIAcgBvAHIAQQBjAHQAaQBvAG4AIABTAGkAbABlAG4AdABsAHkAQwBvAG4AdABpAG4AdQBlACkACgAkAG8ALgBBAGQAZAAoACcAZQBuAHQAcgBpAGUAcwA6ACAAJwAgACsAIAAkAGkAdABlAG0AcwAuAEMAbwB1AG4AdAApAAoAJABvAGQAZAAgAD0AIABbAFMAeQBzAHQAZQBtAC4ASQBPAC4ARgBpAGwAZQBBAHQAdAByAGkAYgB1AHQAZQBzAF0AJwBSAGUAcABhAHIAcwBlAFAAbwBpAG4AdAAsACAAUgBlAGEAZABPAG4AbAB5ACwAIABTAHkAcwB0AGUAbQAnAAoAJABtAGEAeAAgAD0AIAAnACcACgAkAG4AIAA9ACAAMAAKAGYAbwByAGUAYQBjAGgAIAAoACQAZgAgAGkAbgAgACQAaQB0AGUAbQBzACkAIAB7AAoAIAAgACQAcgBlAGwAIAA9ACAAJABmAC4ARgB1AGwAbABOAGEAbQBlAC4AUwB1AGIAcwB0AHIAaQBuAGcAKAAkAHAAcgBlAGYAaQB4AC4ATABlAG4AZwB0AGgAKQAKACAAIABpAGYAIAAoACQAcgBlAGwALgBMAGUAbgBnAHQAaAAgAC0AZwB0ACAAJABtAGEAeAAuAEwAZQBuAGcAdABoACkAIAB7ACAAJABtAGEAeAAgAD0AIAAkAHIAZQBsACAAfQAKACAAIABpAGYAIAAoACQAbgAgAC0AZwBlACAAMgA1ACkAIAB7ACAAYwBvAG4AdABpAG4AdQBlACAAfQAKACAAIABpAGYAIAAoACgAJABmAC4AQQB0AHQAcgBpAGIAdQB0AGUAcwAgAC0AYgBhAG4AZAAgACQAbwBkAGQAKQAgAC0AbgBlACAAMAApACAAewAgACQAbwAuAEEAZABkACgAJwBhAHQAdAByAGkAYgB1AHQAZQBzADoAIAAnACAAKwAgACQAcgBlAGwAIAArACAAJwAgAD0AIAAnACAAKwAgACQAZgAuAEEAdAB0AHIAaQBiAHUAdABlAHMAKQA7ACAAJABuACsAKwAgAH0ACgAgACAAaQBmACAAKAAtAG4AbwB0ACAAJABmAC4AUABTAEkAcwBDAG8AbgB0AGEAaQBuAGUAcgApACAAewAKACAAIAAgACAAdAByAHkAIAB7AAoAIAAgACAAIAAgACAAJABzACAAPQAgAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABTAHkAcwB0AGUAbQAuAEkATwAuAEYAaQBsAGUAUwB0AHIAZQBhAG0AKAAkAGYALgBGAHUAbABsAE4AYQBtAGUALAAgAFsAUwB5AHMAdABlAG0ALgBJAE8ALgBGAGkAbABlAE0AbwBkAGUAXQA6ADoATwBwAGUAbgAsACAAWwBTAHkAcwB0AGUAbQAuAFMAZQBjAHUAcgBpAHQAeQAuAEEAYwBjAGUAcwBzAEMAbwBuAHQAcgBvAGwALgBGAGkAbABlAFMAeQBzAHQAZQBtAFIAaQBnAGgAdABzAF0AOgA6AEQAZQBsAGUAdABlACwAIABbAFMAeQBzAHQAZQBtAC4ASQBPAC4ARgBpAGwAZQBTAGgAYQByAGUAXQAnAFIAZQBhAGQAVwByAGkAdABlACwAIABEAGUAbABlAHQAZQAnACwAIAA0ADAAOQA2ACwAIABbAFMAeQBzAHQAZQBtAC4ASQBPAC4ARgBpAGwAZQBPAHAAdABpAG8AbgBzAF0AOgA6AE4AbwBuAGUAKQAKACAAIAAgACAAIAAgACQAcwAuAEQAaQBzAHAAbwBzAGUAKAApAAoAIAAgACAAIAB9ACAAYwBhAHQAYwBoACAAewAgACQAZQAgAD0AIAAkAF8ALgBFAHgAYwBlAHAAdABpAG8AbgAuAEcAZQB0AEIAYQBzAGUARQB4AGMAZQBwAHQAaQBvAG4AKAApADsAIAAkAG8ALgBBAGQAZAAoACcAYwBhAG4AbgBvAHQAIABkAGUAbABlAHQAZQA6ACAAJwAgACsAIAAkAHIAZQBsACAAKwAgACcAIAAtACAAJwAgACsAIAAkAGUALgBHAGUAdABUAHkAcABlACgAKQAuAE4AYQBtAGUAIAArACAAJwA6ACAAJwAgACsAIAAkAGUALgBNAGUAcwBzAGEAZwBlACkAOwAgACQAbgArACsAIAB9AAoAIAAgAH0ACgB9AAoAJABvAC4AQQBkAGQAKAAnAGwAbwBuAGcAZQBzAHQAIABwAGEAdABoADoAIAAnACAAKwAgACQAbQBhAHgALgBMAGUAbgBnAHQAaAAgACsAIAAnACAAJwAgACsAIAAkAG0AYQB4ACkACgBmAG8AcgBlAGEAYwBoACAAKAAkAGgAIABpAG4AIAAnAEwAbwBjAGEAbABNAGEAYwBoAGkAbgBlACcALAAgACcAQwB1AHIAcgBlAG4AdABVAHMAZQByACcAKQAgAHsACgAgACAAZgBvAHIAZQBhAGMAaAAgACgAJAB2ACAAaQBuACAAJwBSAGUAZwBpAHMAdAByAHkANgA0ACcALAAgACcAUgBlAGcAaQBzAHQAcgB5ADMAMgAnACkAIAB7AAoAIAAgACAAIAAkAGsAIAA9ACAAWwBNAGkAYwByAG8AcwBvAGYAdAAuAFcAaQBuADMAMgAuAFIAZQBnAGkAcwB0AHIAeQBLAGUAeQBdADoAOgBPAHAAZQBuAEIAYQBzAGUASwBlAHkAKAAkAGgALAAgACQAdgApAC4ATwBwAGUAbgBTAHUAYgBLAGUAeQAoACcAUwBPAEYAVABXAEEAUgBFAFwATQBpAGMAcgBvAHMAbwBmAHQAXABXAGkAbgBkAG8AdwBzAFwAQwB1AHIAcgBlAG4AdABWAGUAcgBzAGkAbwBuAFwAVQBuAGkAbgBzAHQAYQBsAGwAJwApAAoAIAAgACAAIABpAGYAIAAoAC0AbgBvAHQAIAAkAGsAKQAgAHsAIABjAG8AbgB0AGkAbgB1AGUAIAB9AAoAIAAgACAAIABmAG8AcgBlAGEAYwBoACAAKAAkAHUAIABpAG4AIABAACgAJABrAC4ARwBlAHQAUwB1AGIASwBlAHkATgBhAG0AZQBzACgAKQAgAHwAIABGAG8AcgBFAGEAYwBoAC0ATwBiAGoAZQBjAHQAIAB7ACAAJABrAC4ATwBwAGUAbgBTAHUAYgBLAGUAeQAoACQAXwApACAAfQAgAHwAIABXAGgAZQByAGUALQBPAGIAagBlAGMAdAAgAHsAIAAkAF8AIAAtAGEAbgBkACAAKABbAHMAdAByAGkAbgBnAF0AJABfAC4ARwBlAHQAVgBhAGwAdQBlACgAJwBEAGkAcwBwAGwAYQB5AE4AYQBtAGUAJwApACkAIAAtAGwAaQBrAGUAIAAnAFMAeQBuAGMAVgBhAHUAbAB0ACoAJwAgAH0AKQApACAAewAKACAAIAAgACAAIAAgACQAdQBzACAAPQAgAFsAcwB0AHIAaQBuAGcAXQAkAHUALgBHAGUAdABWAGEAbAB1AGUAKAAnAFUAbgBpAG4AcwB0AGEAbABsAFMAdAByAGkAbgBnACcAKQAKACAAIAAgACAAIAAgACQAeAAgAD0AIAAnACcACgAgACAAIAAgACAAIABpAGYAIAAoACQAdQBzACAALQBtAGEAdABjAGgAIAAnAF4AIgAoAFsAXgAiAF0AKwApACIAJwApACAAewAgACQAeAAgAD0AIAAnACAAZQB4AGkAcwB0AHMAPQAnACAAKwAgACgAVABlAHMAdAAtAFAAYQB0AGgAIAAtAEwAaQB0AGUAcgBhAGwAUABhAHQAaAAgACQATQBhAHQAYwBoAGUAcwBbADEAXQApACAAfQAKACAAIAAgACAAIAAgACQAbwAuAEEAZABkACgAJwB1AG4AaQBuAHMAdABhAGwAbAAgAGUAbgB0AHIAeQAgACcAIAArACAAJABoACAAKwAgACcAIAAnACAAKwAgACQAdgAgACsAIAAnACAAJwAgACsAIAAkAHUALgBHAGUAdABWAGEAbAB1AGUAKAAnAEQAaQBzAHAAbABhAHkAVgBlAHIAcwBpAG8AbgAnACkAIAArACAAJwA6ACAAJwAgACsAIAAkAHUAcwAgACsAIAAkAHgAKQAKACAAIAAgACAAfQAKACAAIAB9AAoAfQAKAHQAcgB5ACAAewAgACQAbwAuAEEAZABkACgAJwBEAGUAZgBlAG4AZABlAHIAIABDAG8AbgB0AHIAbwBsAGwAZQBkAEYAbwBsAGQAZQByAEEAYwBjAGUAcwBzAD0AJwAgACsAIAAoAEcAZQB0AC0ATQBwAFAAcgBlAGYAZQByAGUAbgBjAGUAIAAtAEUAcgByAG8AcgBBAGMAdABpAG8AbgAgAFMAdABvAHAAKQAuAEUAbgBhAGIAbABlAEMAbwBuAHQAcgBvAGwAbABlAGQARgBvAGwAZABlAHIAQQBjAGMAZQBzAHMAKQAgAH0AIABjAGEAdABjAGgAIAB7ACAAfQAKAHQAcgB5ACAAewAgAFsAUwB5AHMAdABlAG0ALgBJAE8ALgBGAGkAbABlAF0AOgA6AEEAcABwAGUAbgBkAEEAbABsAFQAZQB4AHQAKAAkAGwAbwBnACwAIAAoACQAbwAgAC0AagBvAGkAbgAgACIAYAByAGAAbgAiACkAIAArACAAIgBgAHIAYABuACIAKQAgAH0AIABjAGEAdABjAGgAIAB7ACAAZQB4AGkAdAAgADIAIAB9AAoAZQB4AGkAdAAgADAA"
+
+!macro svDiagnose
+  Push $0
+  Push $1
+  StrCpy $0 "$INSTDIR"
+  StrCpy $1 "${SV_LOG_FILE}"
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_INSTDIR", t r0)i'
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_LOG", t r1)i'
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -EncodedCommand ${SV_DIAG_PS}`
+  Pop $0
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_INSTDIR", p 0)i'
+  System::Call 'kernel32::SetEnvironmentVariable(t "SV_LOG", p 0)i'
+  !insertmacro svLog "diagnosis exit $0"
+  Pop $1
+  Pop $0
+!macroend
+
 !macro customCheckAppRunning
+  !insertmacro svLogInit
   StrCpy $SvServiceWasRunning "0"
   ; Exit code 0 = registered (any state), 1060 = no such service.
   nsExec::Exec `"$SYSDIR\sc.exe" query ${SYNCVAULT_SERVICE_KEY}`
   Pop $0
+  !insertmacro svLog "service query exit $0 (0 registered, 1060 none)"
   ${If} $0 == 0
     ; Was it running? Asked BEFORE stopping, because `net stop` exits 2 both
     ; for "was not started" and for "could not be stopped" — reading that
@@ -408,6 +573,7 @@ Var pid
     ${If} $0 == 0
       StrCpy $SvServiceWasRunning "1"
     ${EndIf}
+    !insertmacro svLog "net stop exit $0, was running $SvServiceWasRunning"
   ${EndIf}
 
   ; Our own version of electron-builder's check (which kills every process
@@ -417,19 +583,23 @@ Var pid
   ${GetProcessInfo} 0 $pid $1 $2 $3 $4
   !insertmacro IS_POWERSHELL_AVAILABLE
   !insertmacro svFindProcess $R0
+  !insertmacro svLog "process search: running $R0 (0 yes), script exit $SvFindExit"
   ${If} $R0 == 0
     ${IfNot} ${isUpdated}
       MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "$(appRunning)" /SD IDOK IDOK svStopApp
+      !insertmacro svLog "user cancelled at the app-running prompt"
       !insertmacro svRestoreAndQuit
     ${EndIf}
     svStopApp:
     DetailPrint "$(appClosing)"
     !insertmacro svKillProcess
+    !insertmacro svLog "kill sent"
     Sleep 1000
     StrCpy $R1 0
     svWaitApp:
       IntOp $R1 $R1 + 1
       !insertmacro svFindProcess $R0
+      !insertmacro svLog "process search $R1 after kill: running $R0 (0 yes), script exit $SvFindExit"
       ${If} $R0 == 0
         ${If} $R1 > 3
           ; Name what this very check found, or the user cannot tell what to
@@ -445,10 +615,12 @@ Var pid
             StrCpy $SvBlockers "$\r$\n$\r$\nKeine Prozessliste / no process list (Code $SvFindExit)"
           ${EndIf}
           MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)$SvBlockers" /SD IDCANCEL IDRETRY svRetryApp
+          !insertmacro svLog "user cancelled at cannot-be-closed"
           !insertmacro svRestoreAndQuit
         ${EndIf}
         svRetryApp:
         !insertmacro svKillProcess
+        !insertmacro svLog "kill sent"
         Sleep 2000
         Goto svWaitApp
       ${EndIf}
@@ -464,10 +636,12 @@ Var pid
     svLockedWait:
       IntOp $R1 $R1 + 1
       !insertmacro svFindLockedFiles $R0
+      !insertmacro svLog "locked-file check $R1: held $R0 (0 yes), script exit $SvFindExit"
       ${If} $R0 == 0
         ${If} $R1 > 3
           !insertmacro svListBlockers $SvBlockers
           MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Einige Dateien von SyncVault sind noch in einem anderen Programm geöffnet, zum Beispiel einem Virenscanner oder Sicherungsprogramm:$SvBlockers$\r$\n$\r$\nDas Programm schließen und auf »Wiederholen« klicken. Welches Programm es ist, zeigt der Ressourcenmonitor (resmon): CPU › Zugeordnete Handles › nach SyncVault suchen.$\r$\n$\r$\nSome SyncVault files are still open in another program, for example a virus scanner or backup tool. Close it and click Retry; resmon (CPU › Associated Handles) shows which program it is." /SD IDCANCEL IDRETRY svLockedRetry
+          !insertmacro svLog "user cancelled at held files"
           !insertmacro svRestoreAndQuit
         ${EndIf}
         svLockedRetry:
@@ -487,11 +661,14 @@ Var pid
       CopyFiles /SILENT "$INSTDIR\resources\daemon\*.*" "${SYNCVAULT_DAEMON_STASH}"
       ${If} ${Errors}
         RMDir /r "${SYNCVAULT_DAEMON_STASH}"
+        !insertmacro svLog "daemon stash FAILED, update cancelled"
         MessageBox MB_OK|MB_ICONSTOP "Die Dateien des SyncVault-Dienstes konnten nicht gesichert werden; das Update wird abgebrochen.$\r$\n$\r$\nThe SyncVault service files could not be saved; the update is cancelled." /SD IDOK
         !insertmacro svRestoreAndQuit
       ${EndIf}
+      !insertmacro svLog "daemon folder stashed"
     ${EndIf}
   !endif
+  !insertmacro svLog "check done, nothing running from the install folder"
 !macroend
 
 ; F3: electron-builder's handleUninstallResult QUITS when the old uninstaller
@@ -500,31 +677,61 @@ Var pid
 ; replaces that check (installUtil.nsh `!ifmacrodef customUnInstallCheck`,
 ; the old uninstaller's exit code in $R0); electron-builder's own behaviour is
 ; kept, plus the restore.
-!macro svUninstallCheck
+; ${WHICH}: HKLM or HKCU - electron-builder runs the old uninstaller of each
+; registration it finds, and a stale per-user entry fails the same way.
+!macro svUninstallCheck WHICH
   ${If} ${Errors}
+    !insertmacro svLog "old uninstaller (${WHICH}) could not be launched"
     DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`
   ${ElseIf} $R0 != 0
-    MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0" /SD IDOK
+    !insertmacro svLog "old uninstaller (${WHICH}) FAILED with exit $R0 (1 cancelled, 2 aborted) after electron-builder's retries"
+    !insertmacro svDiagnose
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0$\r$\n$\r$\nProtokoll / log: ${SV_LOG_FILE}" /SD IDOK
     DetailPrint `Uninstall was not successful. Uninstaller error code: $R0.`
     !insertmacro svRestoreDaemonAndService
     SetErrorLevel 2
     Quit
+  ${Else}
+    !insertmacro svLog "old uninstaller (${WHICH}) exit 0"
   ${EndIf}
 !macroend
 
 !macro customUnInstallCheck
-  !insertmacro svUninstallCheck
+  !insertmacro svUninstallCheck HKLM
 !macroend
 
 !macro customUnInstallCheckCurrentUser
-  !insertmacro svUninstallCheck
+  !insertmacro svUninstallCheck HKCU
 !macroend
+
+!ifdef BUILD_UNINSTALLER
+Function un.onUninstFailed
+  ; In an update this is the OLD uninstaller run by the new setup with /S.
+  ; Where it stopped is in the log already (after "check done" = while
+  ; moving the files aside). The setup retries it up to eight times and then
+  ; diagnoses once itself; a diagnosis per attempt only cost ~3 s each (VM).
+  !insertmacro svLog "uninstaller FAILED (aborted)"
+  ${If} $SvUpdated != "yes"
+    !insertmacro svDiagnose
+  ${EndIf}
+FunctionEnd
+
+Function un.onUninstSuccess
+  ${If} $SvUpdated == "no"
+    ; A real uninstall leaves nothing behind in Program Files.
+    RMDir /r "${SV_LOG_DIR}"
+  ${Else}
+    !insertmacro svLog "uninstaller done"
+  ${EndIf}
+FunctionEnd
+!endif
 
 !ifndef BUILD_UNINSTALLER
 ; A failure after the service was stopped (the old uninstaller could not
 ; remove a busy file, a write error) must not leave it stopped either.
 Function .onInstFailed
   !insertmacro svRestoreDaemonAndService
+  !insertmacro svLog "setup FAILED"
 FunctionEnd
 !endif
 
