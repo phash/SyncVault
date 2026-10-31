@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { ProgressThrottle } from './progress-throttle.js';
+import { ProgressThrottle, bigFileUrgency } from './progress-throttle.js';
 
 describe('ProgressThrottle', () => {
   beforeEach(() => {
@@ -98,5 +98,55 @@ describe('ProgressThrottle', () => {
     vi.advanceTimersByTime(1000);
 
     expect(sink).not.toHaveBeenCalled();
+  });
+});
+
+describe('big-file samples bypass the throttle (R7)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  interface S {
+    currentFile: string;
+    currentFileBytes?: number;
+    n: number;
+  }
+
+  it('the announce sample and the big file clearing sample both reach the sink', () => {
+    const sink = vi.fn<(s: S) => void>();
+    const t = new ProgressThrottle<S>(100, sink, bigFileUrgency<S>());
+    t.push({ currentFile: 'a.txt', n: 1 }); // leading
+    t.push({ currentFile: 'b.txt', n: 2 }); // pending
+    t.push({ currentFile: 'big.iso', currentFileBytes: 4e9, n: 3 }); // announce: now
+    t.push({ currentFile: 'c.txt', n: 4 }); // pending
+    t.push({ currentFile: 'big.iso', n: 5 }); // clearing: now
+    t.push({ currentFile: 'd.txt', n: 6 }); // pending
+    const seen = sink.mock.calls.map(([s]) => s.n);
+    expect(seen).toContain(3);
+    expect(seen).toContain(5);
+    // Order is kept: the announce before the clearing sample.
+    expect(seen.indexOf(3)).toBeLessThan(seen.indexOf(5));
+    vi.advanceTimersByTime(100);
+    expect(sink).toHaveBeenLastCalledWith(expect.objectContaining({ n: 6 }));
+  });
+
+  it('an ordinary sample of another file stays throttled while the big file runs', () => {
+    const sink = vi.fn<(s: S) => void>();
+    const t = new ProgressThrottle<S>(100, sink, bigFileUrgency<S>());
+    t.push({ currentFile: 'big.iso', currentFileBytes: 4e9, n: 1 });
+    t.push({ currentFile: 'x.txt', n: 2 });
+    t.push({ currentFile: 'y.txt', n: 3 });
+    expect(sink).toHaveBeenCalledTimes(1);
+  });
+
+  it('only the first sample naming the big file afterwards is urgent', () => {
+    const urgent = bigFileUrgency<S>();
+    expect(urgent({ currentFile: 'big.iso', currentFileBytes: 1, n: 1 })).toBe(true);
+    expect(urgent({ currentFile: 'big.iso', n: 2 })).toBe(true);
+    expect(urgent({ currentFile: 'big.iso', n: 3 })).toBe(false);
   });
 });

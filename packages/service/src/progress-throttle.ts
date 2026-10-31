@@ -24,6 +24,13 @@ export class ProgressThrottle<T> {
   constructor(
     private readonly intervalMs: number,
     private readonly sink: (value: T) => void,
+    /**
+     * A value this predicate marks urgent is emitted at once instead of
+     * waiting as the latest-wins pending value, which a later value would
+     * overwrite. The window stays open, so ordinary values after it remain
+     * throttled.
+     */
+    private readonly urgent?: (value: T) => boolean,
   ) {}
 
   /**
@@ -32,6 +39,13 @@ export class ProgressThrottle<T> {
    * overwriting any previous pending value.
    */
   push(value: T): void {
+    if (this.urgent?.(value) === true) {
+      // Newer than any pending value, so that one is dropped, not reordered.
+      this.clearPending();
+      this.sink(value);
+      if (this.timer === null) this.openWindow();
+      return;
+    }
     if (this.timer === null) {
       this.sink(value);
       this.openWindow();
@@ -90,4 +104,25 @@ export class ProgressThrottle<T> {
       this.timer = null;
     }
   }
+}
+
+/**
+ * Urgency for sync progress (transfer speed R7): the sample announcing a large
+ * file (`currentFileBytes` set) and the next sample naming that file again
+ * (its post-copy sample) must both reach the UI — the card shows "kopiere
+ * <name>" between the two, and a dropped clearing sample left it there for the
+ * rest of the run. Stateful: one instance per throttle. Several large files
+ * can be in flight at once (copy concurrency).
+ */
+export function bigFileUrgency<T extends { currentFile: string; currentFileBytes?: number }>(): (
+  value: T,
+) => boolean {
+  const inFlight = new Set<string>();
+  return (value) => {
+    if (value.currentFileBytes !== undefined) {
+      inFlight.add(value.currentFile);
+      return true;
+    }
+    return inFlight.delete(value.currentFile);
+  };
 }

@@ -50,7 +50,7 @@ import {
   findStagingConflicts,
   resolveStagingRoot,
 } from '../backup-staging-root.js';
-import { ProgressThrottle } from '../progress-throttle.js';
+import { ProgressThrottle, bigFileUrgency } from '../progress-throttle.js';
 import { JobStateError, JobStateErrorCode } from './job-state-error.js';
 import { WorkflowRunLog } from './workflow-run-log.js';
 
@@ -1364,9 +1364,14 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * by executeSync + executeSyncResume so the two paths can't drift.
    */
   private createProgressThrottle(): ProgressThrottle<SyncProgress> {
-    return new ProgressThrottle<SyncProgress>(PROGRESS_THROTTLE_MS, (progress) => {
-      this.emit('job:progress', progress);
-    });
+    return new ProgressThrottle<SyncProgress>(
+      PROGRESS_THROTTLE_MS,
+      (progress) => {
+        this.emit('job:progress', progress);
+      },
+      // R7: a large file's announce and its post-copy sample are never coalesced away.
+      bigFileUrgency<SyncProgress>(),
+    );
   }
 
   /**
