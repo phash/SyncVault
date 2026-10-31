@@ -289,7 +289,7 @@ function migrateV11(db: Database.Database): void {
 }
 
 /** The schema version the newest migration below produces. */
-const LATEST_SCHEMA_VERSION = 11;
+const LATEST_SCHEMA_VERSION = 12;
 
 function runMigrations(db: Database.Database): void {
   // CORE-8: V3–V5 and V11 rebuild tables via DROP TABLE + RENAME. With foreign keys
@@ -419,6 +419,15 @@ function migrateInTransaction(db: Database.Database): void {
     if (currentVersion < 11) {
       migrateV11(db);
       db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(11);
+    }
+
+    // Version 12: the bytes behind a run's average speed. A plain ALTER —
+    // existing rows keep NULL (no figure was recorded for them).
+    if (currentVersion < 12) {
+      if (!hasColumn(db, 'runs', 'throughput_bytes')) {
+        db.exec('ALTER TABLE runs ADD COLUMN throughput_bytes INTEGER');
+      }
+      db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(12);
     }
 
     // A rebuild that left a dangling reference must roll back, not commit a

@@ -339,6 +339,7 @@ class CopyStepProgress {
   constructor(
     filesTotal: number,
     private readonly send: (sample: Omit<StepProgressEvent, 'runId' | 'stepId'>) => void,
+    private readonly onBytes?: (bytes: number) => void,
   ) {
     this.sample = {
       phase: 'files',
@@ -377,6 +378,7 @@ class CopyStepProgress {
     this.meter.sample(this.bytes, now);
     this.sample.bytesDone = this.bytes;
     this.sample.runBytes = this.bytes;
+    this.onBytes?.(this.bytes);
     this.sample.bytesPerSecond = this.meter.bytesPerSecond(now);
     // Coalesced like the backup step: one event per interval, the whole
     // sample each time, forced for the last file.
@@ -493,6 +495,8 @@ interface RunContext {
    * service records them on the run's row (files copied, bytes).
    */
   written: Map<string, { files: number; bytes: number; sourceBytes: number }>;
+  /** Bytes each copy / move / destination step has copied so far (display only). */
+  copied: Map<string, number>;
 }
 
 // ── Executor ──────────────────────────────────────────────────────────────
@@ -639,7 +643,12 @@ export class WorkflowExecutor extends EventEmitter {
     const rootSteps = workflow.steps.filter((s) => (join.remaining.get(s.id) ?? 0) === 0);
     for (const root of rootSteps) join.settled.add(root.id);
 
-    const ctx: RunContext = { scanErrors: new Map(), partial: new Set(), written: new Map() };
+    const ctx: RunContext = {
+      scanErrors: new Map(),
+      partial: new Set(),
+      written: new Map(),
+      copied: new Map(),
+    };
 
     // Execute all roots and propagate through the DAG
     await this.executeSteps(
@@ -681,6 +690,7 @@ export class WorkflowExecutor extends EventEmitter {
       let filesScanned = 0;
       let filesCopied = 0;
       let bytesTransferred = 0;
+      let throughputBytes = 0;
       let skipped = 0;
       const errorCount = results.filter((r) => !r.success).length;
 
@@ -692,6 +702,7 @@ export class WorkflowExecutor extends EventEmitter {
           filesScanned += outputCount;
         } else if (step.type === 'copy' || step.type === 'destination') {
           filesCopied += outputCount;
+          throughputBytes += ctx.copied.get(step.id) ?? 0;
         } else if (step.type === 'backup') {
           // 0.10.4 §A.3: a backup step's single output is the artifact path —
           // counting outputs would report "1 file". What counts is how many
@@ -700,6 +711,7 @@ export class WorkflowExecutor extends EventEmitter {
           if (written) {
             filesCopied += written.files;
             bytesTransferred += written.bytes;
+            throughputBytes += written.sourceBytes;
           }
         } else if (step.type === 'filter') {
           // Files removed by filtering are "skipped"
@@ -737,6 +749,7 @@ export class WorkflowExecutor extends EventEmitter {
         filesScanned,
         filesCopied,
         bytesTransferred,
+        throughputBytes,
         errors: errorCount,
         skipped,
         stepResults: summaryStepResults,
@@ -846,6 +859,7 @@ export class WorkflowExecutor extends EventEmitter {
       ctx.partial.delete(step.id);
       ctx.scanErrors.delete(step.id);
       ctx.written.delete(step.id);
+      ctx.copied.delete(step.id);
       this.emitProgress({
         workflowId: workflow.id,
         stepId: step.id,
@@ -1264,11 +1278,20 @@ export class WorkflowExecutor extends EventEmitter {
   }
 
   /** Progress reporter for a copy / move / destination step. */
-  private copyProgress(runId: string, stepId: string, filesTotal: number): CopyStepProgress {
-    return new CopyStepProgress(filesTotal, (sample) => {
-      if (!runId) return;
-      this.emit('step:progress', { runId, stepId, ...sample } satisfies StepProgressEvent);
-    });
+  private copyProgress(
+    runId: string,
+    stepId: string,
+    filesTotal: number,
+    ctx: RunContext,
+  ): CopyStepProgress {
+    return new CopyStepProgress(
+      filesTotal,
+      (sample) => {
+        if (!runId) return;
+        this.emit('step:progress', { runId, stepId, ...sample } satisfies StepProgressEvent);
+      },
+      (bytes) => ctx.copied.set(stepId, bytes),
+    );
   }
 
   /**
@@ -1466,7 +1489,7 @@ export class WorkflowExecutor extends EventEmitter {
         const safeDest = await this.safeDestDir(destPath);
         const safeInputs = await this.safeAllYielding(inputPaths);
         this.emitStepLog(runId, step.id, `Copying ${safeInputs.length} file(s) to ${safeDest}`);
-        const progress = this.copyProgress(runId, step.id, safeInputs.length);
+        const progress = this.copyProgress(runId, step.id, safeInputs.length, ctx);
         const result = await this.copyStepFiles(
           safeInputs,
           safeDest,
@@ -1489,7 +1512,7 @@ export class WorkflowExecutor extends EventEmitter {
         this.emitStepLog(runId, step.id, `Moving ${safeInputs.length} file(s) to ${safeDest}`);
         // No `onFileError` here: a move must fail BEFORE its unlink phase if
         // any copy did not happen, so it keeps `copyFiles`' throw-on-first.
-        const progress = this.copyProgress(runId, step.id, safeInputs.length);
+        const progress = this.copyProgress(runId, step.id, safeInputs.length, ctx);
         const result = await moveFiles(
           safeInputs,
           safeDest,
@@ -2384,7 +2407,7 @@ export class WorkflowExecutor extends EventEmitter {
           step.id,
           `Copying ${safeInputs.length} file(s) to destination: ${safeDest}`,
         );
-        const progress = this.copyProgress(runId, step.id, safeInputs.length);
+        const progress = this.copyProgress(runId, step.id, safeInputs.length, ctx);
         const result = await this.copyStepFiles(
           safeInputs,
           safeDest,

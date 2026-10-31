@@ -953,6 +953,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           filesScanned: 0,
           filesCopied: 0,
           bytesTransferred: 0,
+          throughputBytes: 0,
           errors: 1,
           skipped: 0,
           stepResults: [],
@@ -1039,6 +1040,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           filesCopied: summary.filesCopied,
           filesSkipped: summary.skipped,
           bytesTotal: summary.bytesTransferred,
+          throughputBytes: summary.throughputBytes,
         });
       }
       this.repos.runs.markAsFinished(
@@ -1672,6 +1674,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         filesDeleted: prev.deleted + result.filesDeleted,
         filesSkipped: result.filesSkipped,
         bytesTotal: prev.bytes + result.bytesTotal,
+        throughputBytes: prev.bytes + result.bytesTotal,
       };
       // REL-05: record the work actually done, also when cancelled — the disk
       // and the recorded counts must agree. The Cancelled status itself was

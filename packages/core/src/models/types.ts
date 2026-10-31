@@ -198,6 +198,11 @@ export interface Run {
   bytesTotal: number;
   errorMessage: string | null;
   remainingPlan: string | null;
+  /**
+   * Bytes behind the run average speed (display only); null for a run
+   * recorded before V12 or one that never reported it.
+   */
+  throughputBytes: number | null;
 }
 
 // ── Log Entry ──────────────────────────────────────────────────────────────

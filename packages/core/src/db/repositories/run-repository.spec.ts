@@ -163,6 +163,13 @@ describe('RunRepository', () => {
       expect(updated.filesSkipped).toBe(0);
     });
 
+    it('stores the bytes behind the run average, NULL until recorded', () => {
+      const run = runRepo.create({ jobId: testJobId });
+      expect(runRepo.findById(run.id)!.throughputBytes).toBeNull();
+      runRepo.updateStats(run.id, { throughputBytes: 42 });
+      expect(runRepo.findById(run.id)!.throughputBytes).toBe(42);
+    });
+
     it('should handle empty stats gracefully', () => {
       const run = runRepo.create({ jobId: testJobId });
       runRepo.updateStats(run.id, {});

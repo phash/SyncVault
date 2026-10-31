@@ -211,6 +211,8 @@ export interface RunSummaryEvent {
   filesCopied: number;
   /** Summed size of the artifacts the run's backup steps wrote (0.10.4). */
   bytesTransferred: number;
+  /** Source bytes read/copied by the run — the figure behind its average speed. */
+  throughputBytes: number;
   errors: number;
   skipped: number;
   stepResults: Array<{
