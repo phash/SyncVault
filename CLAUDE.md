@@ -162,6 +162,16 @@ it is in its header) drives the interactive setup against one and then two
 blocker processes and writes `BLOCKERS_VERDICT=` to
 `share/blockers-result.txt`. It drives the NSIS dialogs with Win32 messages —
 UI Automation sees no buttons there.
+Third: `.win-test/probe-update-running.ps1` (base setup in `share/upd-base/`,
+new in `share/upd-new/`) updates over a RUNNING app, then makes the old
+uninstaller fail (deny-DELETE ACE) and checks the setup log
+(`C:\Program Files\SyncVault.setup-log\setup.log`) and its diagnosis →
+`UPDATE_VERDICT=`. Field "cannot be closed" WITHOUT a list = the old
+uninstaller failed: ask for that log first.
+`installer.nsh` traps: a `Function` there is compiled before electron-builder
+adds its plugin folder — no `${isUpdated}`/StdUtils in it ("Plugin not found",
+only the Windows build sees it). nsExec runs the 32-bit PowerShell: `HKLM:\SOFTWARE`
+there is WOW6432Node — read the registry via `RegistryKey.OpenBaseKey(…, Registry64)`.
 `.win-build/stage.sh` packs `git archive HEAD` — commit first, or the build
 runs the previous code. One VM at a time (host RAM): a VM that hangs with no
 progress is usually host swap — stop it and rerun; give every wait loop a
