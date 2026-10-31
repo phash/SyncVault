@@ -1416,6 +1416,20 @@ describe('SyncEngineService', () => {
       expect(repos.runs.findById(runId)?.status).toBe(RunStatus.Cancelled);
     });
 
+    it('job:progress carries the run row start as runStartedAt (scan included)', async () => {
+      writeFileSync(join(src, 'one.txt'), 'x'.repeat(100));
+      const job = localJob(src, dst);
+      const done = settle(job.id);
+      const seen: Array<number | undefined> = [];
+      syncEngine.on('job:progress', (p: { runStartedAt?: number }) => seen.push(p.runStartedAt));
+      const runId = syncEngine.runJob(job.id);
+      await done;
+
+      const row = repos.runs.findById(runId);
+      expect(seen.length).toBeGreaterThan(0);
+      for (const s of seen) expect(s).toBe(row?.startedAt);
+    });
+
     it('a finished sync run stores the bytes it copied as throughputBytes', async () => {
       writeFileSync(join(src, 'five.txt'), 'x'.repeat(500));
       const job = localJob(src, dst);

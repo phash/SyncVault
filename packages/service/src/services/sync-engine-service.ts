@@ -1605,6 +1605,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         verifyAfterWrite: true,
         // PERF-01: overlap per-file syscall latency.
         concurrency: SYNC_FILE_CONCURRENCY,
+        // Transfer speed: the live run average divides by the run row's wall
+        // time (scan and plan included; the original start on a resume), the
+        // same as the stored one.
+        runStartedAt: run.startedAt,
       });
 
       executor.on('progress', (progress: SyncProgress) => {
