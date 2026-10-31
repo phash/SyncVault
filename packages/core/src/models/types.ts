@@ -385,6 +385,14 @@ export interface SyncProgress {
    * waiting on I/O).
    */
   bytesPerSecond: number;
+  /** Start of this executor pass (ms epoch); identical on every sample. */
+  runStartedAt?: number;
+  /**
+   * Size of the file being copied right now. Set only on the sample emitted
+   * BEFORE a large file's copy; later samples omit it, which tells the UI the
+   * large file is done.
+   */
+  currentFileBytes?: number;
 }
 
 // ── Sicherung name templates ────────────────────────────────────────────────

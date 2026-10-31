@@ -11,6 +11,7 @@ import {
   utimes,
   symlink,
   lstat,
+  truncate,
 } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -21,7 +22,7 @@ import type {
   FileInfo,
   SyncProgress,
 } from '../models/types.js';
-import { SyncExecutor } from './sync-executor.js';
+import { SyncExecutor, BIG_FILE_BYTES } from './sync-executor.js';
 
 describe('SyncExecutor', () => {
   let tempDir: string;
@@ -1665,6 +1666,67 @@ describe('SyncExecutor', () => {
       expect(await readFile(join(outside, 'target.txt'), 'utf-8')).toBe('OUTSIDE-UNTOUCHED');
       // Nothing of the link target was copied into the trash.
       expect(await fileExists(join(undoDir, 'run-xdev-link'))).toBe(false);
+    });
+  });
+
+  describe('transfer speed (sync)', () => {
+    async function run(plan: SyncPlan): Promise<SyncProgress[]> {
+      const executor = new SyncExecutor();
+      const events: SyncProgress[] = [];
+      executor.on('progress', (p: SyncProgress) => events.push(p));
+      await executor.execute(plan, sourceDir, destDir, 'run-speed');
+      return events;
+    }
+
+    it('emits before a large file', async () => {
+      await createSourceFile('big.bin');
+      await truncate(join(sourceDir, 'big.bin'), BIG_FILE_BYTES); // sparse
+      const plan: SyncPlan = {
+        toCopy: [makeCopyAction('big.bin', BIG_FILE_BYTES)],
+        toDelete: [],
+        toSkip: [],
+        conflicts: [],
+      };
+      const events = await run(plan);
+      expect(events).toHaveLength(2);
+      const pre = events[0]!;
+      expect(pre.currentFileBytes).toBe(BIG_FILE_BYTES);
+      expect(pre.currentFile).toBe('big.bin');
+      expect(pre.bytesCopied).toBe(0);
+      expect(events[1]!.currentFileBytes).toBeUndefined();
+      expect(events[1]!.bytesCopied).toBe(BIG_FILE_BYTES);
+    });
+
+    it('small files emit no pre-copy sample', async () => {
+      const names = ['a.txt', 'b.txt', 'c.txt'];
+      for (const n of names) await createSourceFile(n, '0123456789');
+      const plan: SyncPlan = {
+        toCopy: names.map((n) => makeCopyAction(n, 10)),
+        toDelete: [],
+        toSkip: [],
+        conflicts: [],
+      };
+      const events = await run(plan);
+      expect(events).toHaveLength(3);
+      for (const e of events) expect(e.currentFileBytes).toBeUndefined();
+    });
+
+    it('every sample carries the same runStartedAt', async () => {
+      await createSourceFile('a.txt', 'aaa');
+      await createSourceFile('b.txt', 'bbb');
+      await createDestFile('c.txt', 'ccc');
+      const plan: SyncPlan = {
+        toCopy: [makeCopyAction('a.txt', 3), makeCopyAction('b.txt', 3)],
+        toDelete: [makeDeleteAction('c.txt')],
+        toSkip: [],
+        conflicts: [],
+      };
+      const before = Date.now();
+      const events = await run(plan);
+      expect(events).toHaveLength(3);
+      const first = events[0]!.runStartedAt;
+      expect(first).toBeGreaterThanOrEqual(before);
+      for (const e of events) expect(e.runStartedAt).toBe(first);
     });
   });
 });

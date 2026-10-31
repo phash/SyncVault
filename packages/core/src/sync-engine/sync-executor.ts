@@ -183,6 +183,9 @@ export interface SyncExecutorOptions {
 // SyncExecutor
 // ---------------------------------------------------------------------------
 
+/** A file at least this large gets a progress sample before its copy starts. */
+export const BIG_FILE_BYTES = 64 * 1024 * 1024;
+
 /**
  * Executes a `SyncPlan` by physically copying and deleting files on disk.
  *
@@ -297,6 +300,21 @@ export class SyncExecutor extends EventEmitter {
       const inFlight = new Set<Promise<void>>();
       const runCopy = async (action: SyncCopyAction): Promise<void> => {
         const relPath = action.fileInfo.relativePath;
+        // Reporting only: tell listeners a large file is about to take a
+        // while, before its bytes count. Never alters the copy itself.
+        if (action.fileInfo.size >= BIG_FILE_BYTES) {
+          this.emitProgress(
+            runId,
+            relPath,
+            filesTotal,
+            filesCopied,
+            bytesCopied,
+            bytesPlanned,
+            speedSamples,
+            startedAt,
+            action.fileInfo.size,
+          );
+        }
         try {
           const { source, dest } = await this.copyOne(action, sourceRoot, destRoot, runId);
           filesCopied++;
@@ -315,6 +333,7 @@ export class SyncExecutor extends EventEmitter {
           bytesCopied,
           bytesPlanned,
           speedSamples,
+          startedAt,
         );
       };
 
@@ -371,6 +390,7 @@ export class SyncExecutor extends EventEmitter {
           bytesCopied,
           bytesPlanned,
           speedSamples,
+          startedAt,
         );
       };
 
@@ -886,6 +906,8 @@ export class SyncExecutor extends EventEmitter {
     bytesCopied: number,
     bytesTotal: number,
     speedSamples: Array<{ ts: number; bytes: number }>,
+    runStartedAt: number,
+    currentFileBytes?: number,
   ): void {
     const now = Date.now();
     speedSamples.push({ ts: now, bytes: bytesCopied });
@@ -918,6 +940,8 @@ export class SyncExecutor extends EventEmitter {
       bytesTotal,
       bytesCopied,
       bytesPerSecond,
+      runStartedAt,
+      ...(currentFileBytes !== undefined ? { currentFileBytes } : {}),
     };
     this.emit('progress', progress);
   }
