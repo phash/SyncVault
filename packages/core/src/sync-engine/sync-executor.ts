@@ -23,6 +23,7 @@ import type {
 import { resolveSafePath, resolveSafeWritePath } from '../models/file-path-policy.js';
 import type { PauseController } from './pause-controller.js';
 import { EXECUTOR_TEMP_INFIX } from './temp-files.js';
+import { SPEED_WINDOW_MS } from '../models/transfer-speed.js';
 
 /**
  * Filesystem seam for the executor's commit path. Production uses
@@ -921,9 +922,3 @@ export class SyncExecutor extends EventEmitter {
     this.emit('progress', progress);
   }
 }
-
-/** Rolling-window size for the `bytesPerSecond` calculation. 3 seconds
- *  — matches what the UI shows, small enough to react to slowdowns
- *  (e.g. a large file starting) but large enough to smooth out a single
- *  fast file's spike. */
-const SPEED_WINDOW_MS = 3000;

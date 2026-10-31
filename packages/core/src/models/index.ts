@@ -120,3 +120,14 @@ export {
   collectJobLocalPaths,
   STEP_PATH_FIELDS,
 } from './local-paths.js';
+
+// Transfer speed maths (browser-safe — no node:* imports)
+export {
+  SPEED_WINDOW_MS,
+  SpeedMeter,
+  CoarseSpeedMeter,
+  averageBytesPerSecond,
+  formatPhaseSummary,
+  BYTE_MOVING_PHASES,
+} from './transfer-speed.js';
+export type { TransferPhaseLabel } from './transfer-speed.js';
