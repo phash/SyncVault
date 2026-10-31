@@ -2970,6 +2970,50 @@ describe('transfer speed (backup)', () => {
     expect(pack.at(-1)?.runBytes).toBe(5000);
   });
 
+  it('a throwing step:progress listener does not fail a backup step (display only)', async () => {
+    for (let i = 0; i < 3; i++) await writeFile(join(src, `f${i}.bin`), randomBytes(1000));
+    const executor = new WorkflowExecutor(undefined, undefined, { stagingRoot: staging });
+    executor.on('step:progress', () => {
+      throw new Error('listener broke (test)');
+    });
+
+    const result = await executor.execute(sicherung({ packed: true, format: 'zip' }), 'r-bthrow');
+
+    expect(result.success).toBe(true);
+    expect(readdirSync(dest).some((n) => n.endsWith('.zip'))).toBe(true);
+  });
+
+  it('zip pack counts no run bytes while packing, the source total once it ends (R10)', async () => {
+    for (let i = 0; i < 5; i++) await writeFile(join(src, `f${i}.bin`), randomBytes(1000));
+    const executor = new WorkflowExecutor();
+    const { progress } = record(executor);
+
+    const result = await executor.execute(sicherung({ packed: true, format: 'zip' }), 'r-zrun');
+
+    expect(result.success).toBe(true);
+    const pack = progress.filter((e) => e.phase === 'pack');
+    // Every file is announced before the one archive call: announcing is not
+    // packing, so the run average must not count those bytes yet.
+    expect(pack.slice(0, -1).every((e) => (e.runBytes ?? 0) === 0)).toBe(true);
+    // Step end (no staging): the pack is done, its source bytes count.
+    expect(progress.at(-1)?.runBytes).toBe(5000);
+  });
+
+  it('staged zip pack adds its source bytes when the hash phase starts (R10)', async () => {
+    for (let i = 0; i < 5; i++) await writeFile(join(src, `f${i}.bin`), randomBytes(1000));
+    const executor = new WorkflowExecutor(undefined, undefined, { stagingRoot: staging });
+    const { progress } = record(executor);
+
+    const result = await executor.execute(sicherung({ packed: true, format: 'zip' }), 'r-zrun2');
+
+    expect(result.success).toBe(true);
+    const pack = progress.filter((e) => e.phase === 'pack');
+    expect(pack.length).toBeGreaterThan(0);
+    expect(pack.every((e) => (e.runBytes ?? 0) === 0)).toBe(true);
+    const firstAfter = progress.find((e) => e.phase === 'hash' || e.phase === 'copy');
+    expect(firstAfter?.runBytes).toBe(5000);
+  });
+
   it('unpacked files count their bytes once the file is done', async () => {
     await writeFile(join(src, 'a.bin'), randomBytes(1000));
     await writeFile(join(src, 'b.bin'), randomBytes(2000));
@@ -3113,6 +3157,24 @@ describe('transfer speed (copy steps)', () => {
       }
     });
   }
+
+  it('a throwing step:progress listener does not fail a copy step (display only)', async () => {
+    const executor = new WorkflowExecutor();
+    executor.on('step:progress', () => {
+      throw new Error('listener broke (test)');
+    });
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+
+    const result = await executor.execute(pipeline('copy'), 'r-throw');
+
+    expect(result.success).toBe(true);
+    expect(readdirSync(dest).sort()).toEqual(['a.bin', 'b.bin', 'c.bin']);
+    // Said, not swallowed — once per step, not once per file.
+    const said = logs.filter((l) => /progress listener failed/.test(l.message));
+    expect(said).toHaveLength(1);
+    expect(said[0]?.level).toBe('warn');
+  });
 
   for (const type of ['copy', 'move', 'destination'] as const) {
     it(`run:summary.throughputBytes of a ${type} run equals the bytes on disk`, async () => {

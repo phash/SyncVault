@@ -193,6 +193,13 @@ class BackupSpeedTracker {
    * speed reflect completed copies, not announcements.
    */
   private pendingFileBytes = 0;
+  /**
+   * zip / tar.gz: source bytes announced to the archiver. Every file is
+   * announced before the single archive call, so announcing is not packing:
+   * these reach `runBytes` only when the pack phase ends (R10) — at the move
+   * to hash / copy, or at step end without staging.
+   */
+  private pendingPackBytes = 0;
 
   constructor(
     private readonly sample: Omit<StepProgressEvent, 'runId' | 'stepId'>,
@@ -201,27 +208,38 @@ class BackupSpeedTracker {
   ) {}
 
   /**
-   * zip / tar.gz / unpacked: a file reached its writer. zip / tar.gz count it
-   * at once (every file is announced before the one archive call); unpacked
-   * counts the PREVIOUS file, which is done once the next one starts.
+   * zip / tar.gz / unpacked: a file reached its writer. zip / tar.gz hold its
+   * bytes until the pack ends (every file is announced before the one archive
+   * call); unpacked counts the PREVIOUS file, which is done once the next one
+   * starts.
    */
   file(phase: TransferPhaseLabel, sizeBytes: number | undefined, now: number): boolean {
     if (phase === 'files') {
       this.runBytes += this.pendingFileBytes;
       this.pendingFileBytes = sizeBytes ?? 0;
-    } else {
-      this.runBytes += sizeBytes ?? 0;
+      return this.update(phase, this.runBytes, undefined, now);
     }
-    return this.update(phase, this.runBytes, undefined, now);
+    this.pendingPackBytes += sizeBytes ?? 0;
+    return this.update(phase, this.pendingPackBytes, undefined, now);
   }
 
-  /** Unpacked, at step end: the last file is done. True when a sample changed. */
-  completeLastFile(now: number): boolean {
-    if (this.phase !== 'files') return false;
-    this.runBytes += this.pendingFileBytes;
-    this.pendingFileBytes = 0;
-    this.update('files', this.runBytes, undefined, now);
-    return true;
+  /**
+   * Step end: an unpacked backup's last file is done, a zip / tar.gz pack that
+   * ran without staging is done. True when a sample changed.
+   */
+  completeStep(now: number): boolean {
+    if (this.phase === 'files') {
+      this.runBytes += this.pendingFileBytes;
+      this.pendingFileBytes = 0;
+      this.update('files', this.runBytes, undefined, now);
+      return true;
+    }
+    if (this.phase === 'pack' && this.pendingPackBytes > 0) {
+      this.flushPackBytes();
+      this.update('pack', this.phaseBytes, undefined, now);
+      return true;
+    }
+    return false;
   }
 
   /** 7z: the byte-weighted percent, turned into approximate source bytes. */
@@ -249,6 +267,7 @@ class BackupSpeedTracker {
   ): boolean {
     let force = false;
     if (phase !== this.phase) {
+      if (this.phase === 'pack') this.flushPackBytes();
       this.summarise(now);
       this.phase = phase;
       this.startAttempt(phase, now);
@@ -295,6 +314,12 @@ class BackupSpeedTracker {
   finish(now: number): void {
     this.summarise(now);
     this.phase = null;
+  }
+
+  /** zip / tar.gz: the pack ended, its announced source bytes now count. */
+  private flushPackBytes(): void {
+    this.runBytes += this.pendingPackBytes;
+    this.pendingPackBytes = 0;
   }
 
   private startAttempt(phase: TransferPhaseLabel, now: number): void {
@@ -1292,7 +1317,7 @@ export class WorkflowExecutor extends EventEmitter {
       filesTotal,
       (sample) => {
         if (!runId) return;
-        this.emit('step:progress', { runId, stepId, ...sample } satisfies StepProgressEvent);
+        this.emitStepProgress({ runId, stepId, ...sample } satisfies StepProgressEvent);
       },
       (bytes) => ctx.copied.set(stepId, bytes),
     );
@@ -1379,6 +1404,37 @@ export class WorkflowExecutor extends EventEmitter {
    * attacker chose. `escapeForLog` folds every control character to a visible
    * escape, so one event is always exactly one line.
    */
+  /** Steps whose progress listener already failed once (warned once). */
+  private readonly progressListenerFailed = new Set<string>();
+
+  /**
+   * `step:progress` is display-only, and it fires from inside the copy hooks
+   * (`onFileCopied` runs after the rename): a throwing listener must never
+   * mark a file that landed as failed, nor fail the step. Logged once per
+   * step, never rethrown.
+   */
+  private emitStepProgress(event: StepProgressEvent): void {
+    try {
+      this.emit('step:progress', event);
+    } catch (err) {
+      const key = `${event.runId}\u0000${event.stepId}`;
+      if (this.progressListenerFailed.has(key)) return;
+      this.progressListenerFailed.add(key);
+      const detail = err instanceof Error ? err.message : String(err);
+      try {
+        this.emitStepLog(
+          event.runId,
+          event.stepId,
+          `A progress listener failed (display only, the step goes on): ${detail}`,
+          'warn',
+        );
+      } catch {
+        // A step:log listener that throws too has nowhere left to report to;
+        // the copy itself must still go on.
+      }
+    }
+  }
+
   private emitStepLog(
     runId: string,
     stepId: string,
@@ -1761,7 +1817,7 @@ export class WorkflowExecutor extends EventEmitter {
           // always reaches its end.
           if (!force && now - lastProgressAt < BACKUP_PROGRESS_INTERVAL_MS) return;
           lastProgressAt = now;
-          this.emit('step:progress', {
+          this.emitStepProgress({
             runId,
             stepId: step.id,
             ...progressSample,
@@ -1940,9 +1996,9 @@ export class WorkflowExecutor extends EventEmitter {
           }
           throw err;
         }
-        // Step end: an unpacked backup's last file is done, then the last
+        // Step end: an unpacked backup's last file / a zip pack is done, then the last
         // phase's summary line (finished phases only).
-        if (speed.completeLastFile(Date.now())) emitBackupProgress(true);
+        if (speed.completeStep(Date.now())) emitBackupProgress(true);
         speed.finish(Date.now());
 
         // O(1) evidence that files were skipped, for an unattended run whose

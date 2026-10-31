@@ -1728,5 +1728,23 @@ describe('SyncExecutor', () => {
       expect(first).toBeGreaterThanOrEqual(before);
       for (const e of events) expect(e.runStartedAt).toBe(first);
     });
+
+    it('runStartedAt is the run row start when the caller passes one (scan included)', async () => {
+      await createSourceFile('a.txt', 'aaa');
+      const runRowStart = Date.now() - 60_000; // the run row, before the scan
+      const executor = new SyncExecutor({ runStartedAt: runRowStart });
+      const events: SyncProgress[] = [];
+      executor.on('progress', (p: SyncProgress) => events.push(p));
+
+      await executor.execute(
+        { toCopy: [makeCopyAction('a.txt', 3)], toDelete: [], toSkip: [], conflicts: [] },
+        sourceDir,
+        destDir,
+        'run-rowstart',
+      );
+
+      expect(events.length).toBeGreaterThan(0);
+      for (const e of events) expect(e.runStartedAt).toBe(runRowStart);
+    });
   });
 });

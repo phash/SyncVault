@@ -390,7 +390,7 @@ export interface SyncProgress {
    * waiting on I/O).
    */
   bytesPerSecond: number;
-  /** Start of this executor pass (ms epoch); identical on every sample. */
+  /** Start of the run (the run row's start, scan included; ms epoch); identical on every sample. */
   runStartedAt?: number;
   /**
    * Size of the file being copied right now. Set only on the sample emitted

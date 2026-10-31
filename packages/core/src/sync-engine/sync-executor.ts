@@ -175,6 +175,14 @@ export interface SyncExecutorOptions {
    * to `process.platform`.
    */
   platform?: NodeJS.Platform;
+  /**
+   * Start of the RUN (the `runs` row's `started_at`, ms epoch) — before the
+   * scan and the plan, and the original start on a resumed run. Carried on
+   * every progress sample as `runStartedAt`, so the live run average divides
+   * by the same wall time as the stored one. Defaults to the start of this
+   * `execute()` pass. Display-only.
+   */
+  runStartedAt?: number;
   /** Test seam — see {@link SyncExecutorFsOps}. */
   fsOps?: Partial<SyncExecutorFsOps>;
 }
@@ -254,6 +262,8 @@ export class SyncExecutor extends EventEmitter {
     signal?: AbortSignal,
   ): Promise<SyncExecutorResult> {
     const startedAt = Date.now();
+    /** Display-only: the run's start for the live average (see options). */
+    const runStartedAt = this.options.runStartedAt ?? startedAt;
     const errors: Array<{ path: string; error: string }> = [];
 
     const filesTotal = plan.toCopy.length + plan.toDelete.length;
@@ -311,7 +321,7 @@ export class SyncExecutor extends EventEmitter {
             bytesCopied,
             bytesPlanned,
             speedSamples,
-            startedAt,
+            runStartedAt,
             action.fileInfo.size,
           );
         }
@@ -333,7 +343,7 @@ export class SyncExecutor extends EventEmitter {
           bytesCopied,
           bytesPlanned,
           speedSamples,
-          startedAt,
+          runStartedAt,
         );
       };
 
@@ -390,7 +400,7 @@ export class SyncExecutor extends EventEmitter {
           bytesCopied,
           bytesPlanned,
           speedSamples,
-          startedAt,
+          runStartedAt,
         );
       };
 
