@@ -40,6 +40,13 @@ import {
 } from '../models/file-path-policy.js';
 import { assertPathUnchanged, mkdirAndReverify } from './operations/safe-fs.js';
 import { SyncVaultError, WorkflowAbortedError } from '../models/errors.js';
+import {
+  BYTE_MOVING_PHASES,
+  CoarseSpeedMeter,
+  SpeedMeter,
+  formatPhaseSummary,
+} from '../models/transfer-speed.js';
+import type { TransferPhaseLabel } from '../models/transfer-speed.js';
 import type { BackupArtifactRepository } from '../db/repositories/backup-artifact-repository.js';
 
 // ── Event types ────────────────────────────────────────────────────────────
@@ -141,6 +148,149 @@ const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
  * step never leaves the bar short of its total.
  */
 const BACKUP_PROGRESS_INTERVAL_MS = 100;
+
+/** Bytes for an English run-log line, in the renderer's units (1024-based). */
+function formatLogBytes(bytes: number): string {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let value = bytes;
+  let i = 0;
+  while (value >= 1024 && i < units.length - 1) {
+    value /= 1024;
+    i++;
+  }
+  return `${value.toFixed(i === 0 ? 0 : 1)} ${units[i] ?? 'B'}`;
+}
+
+/** `m:ss`, or `h:mm:ss` from one hour on. */
+function formatLogDuration(ms: number): string {
+  const totalSeconds = Math.max(0, Math.round(ms / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = String(totalSeconds % 60).padStart(2, '0');
+  return hours > 0
+    ? `${hours}:${String(minutes).padStart(2, '0')}:${seconds}`
+    : `${minutes}:${seconds}`;
+}
+
+/**
+ * Transfer speed for one backup step: keeps the phase, bytes and speed
+ * fields of the step's single progress sample current, and writes one
+ * summary line per finished byte-moving phase. Display-only — nothing here
+ * can change what is written, verified or recorded.
+ */
+class BackupSpeedTracker {
+  private phase: TransferPhaseLabel | null = null;
+  private phaseStartedAt = 0;
+  private phaseBytes = 0;
+  /** One rolling meter per byte phase; 7-Zip's coarse percent gets its own. */
+  private readonly meters = new Map<TransferPhaseLabel, SpeedMeter>();
+  private readonly coarse = new CoarseSpeedMeter();
+  /** Source bytes packed / copied so far — monotonic within the step. */
+  private runBytes = 0;
+
+  constructor(
+    private readonly sample: Omit<StepProgressEvent, 'runId' | 'stepId'>,
+    private readonly sevenZipPack: boolean,
+    private readonly log: (message: string) => void,
+  ) {}
+
+  /** zip / tar.gz / unpacked: a file reached its writer. */
+  file(phase: TransferPhaseLabel, sizeBytes: number | undefined, now: number): boolean {
+    this.runBytes += sizeBytes ?? 0;
+    return this.update(phase, this.runBytes, undefined, now);
+  }
+
+  /** 7z: the byte-weighted percent, turned into approximate source bytes. */
+  percent(percent: number, sourceBytesTotal: number | undefined, now: number): boolean {
+    if (sourceBytesTotal !== undefined) {
+      this.runBytes = Math.max(this.runBytes, Math.floor((percent / 100) * sourceBytesTotal));
+    }
+    return this.update('pack', this.runBytes, sourceBytesTotal ?? this.sample.bytesTotal, now);
+  }
+
+  /** 7z: files are announced before 7-Zip starts; the bytes come from the percent. */
+  announce(now: number): boolean {
+    return this.update('pack', this.runBytes, this.sample.bytesTotal, now);
+  }
+
+  /**
+   * Returns true when this sample must pass the coalescing (a phase or an
+   * attempt starts, or a phase reaches its total), so a bar never stops short.
+   */
+  update(
+    phase: TransferPhaseLabel,
+    bytesDone: number,
+    bytesTotal: number | undefined,
+    now: number,
+  ): boolean {
+    let force = false;
+    if (phase !== this.phase) {
+      this.summarise(now);
+      this.phase = phase;
+      this.startAttempt(phase, now);
+      force = true;
+    } else if (bytesDone === 0 && this.phaseBytes > 0) {
+      // A new attempt of the same phase (a retried copy): its bytes and its
+      // speed start again; the failed attempt's bytes do not count.
+      this.startAttempt(phase, now);
+      force = true;
+    }
+    this.phaseBytes = bytesDone;
+    const s = this.sample;
+    s.phase = phase;
+    s.bytesDone = bytesDone;
+    if (bytesTotal === undefined) delete s.bytesTotal;
+    else s.bytesTotal = bytesTotal;
+    if (!BYTE_MOVING_PHASES.has(phase)) {
+      delete s.bytesPerSecond;
+      delete s.approximate;
+    } else if (phase === 'pack' && this.sevenZipPack) {
+      this.coarse.sample(bytesDone, now);
+      s.bytesPerSecond = this.coarse.bytesPerSecond();
+      s.approximate = true;
+    } else {
+      const meter = this.meterFor(phase);
+      meter.sample(bytesDone, now);
+      s.bytesPerSecond = meter.bytesPerSecond(now);
+      delete s.approximate;
+    }
+    s.runBytes = this.runBytes;
+    if (bytesTotal !== undefined && bytesDone >= bytesTotal) force = true;
+    return force;
+  }
+
+  /** Step end: the last phase's summary line. */
+  finish(now: number): void {
+    this.summarise(now);
+    this.phase = null;
+  }
+
+  private startAttempt(phase: TransferPhaseLabel, now: number): void {
+    this.phaseStartedAt = now;
+    this.phaseBytes = 0;
+    if (phase === 'pack' && this.sevenZipPack) this.coarse.reset();
+    else this.meterFor(phase).reset();
+  }
+
+  private meterFor(phase: TransferPhaseLabel): SpeedMeter {
+    let meter = this.meters.get(phase);
+    if (meter === undefined) {
+      meter = new SpeedMeter();
+      this.meters.set(phase, meter);
+    }
+    return meter;
+  }
+
+  private summarise(now: number): void {
+    if (this.phase === null || !BYTE_MOVING_PHASES.has(this.phase)) return;
+    const summary = formatPhaseSummary(this.phaseBytes, now - this.phaseStartedAt);
+    const average =
+      summary.bytesPerSecond === null ? '– B' : formatLogBytes(summary.bytesPerSecond);
+    this.log(
+      `Phase ${this.phase}: ${formatLogBytes(summary.bytes)} in ${formatLogDuration(summary.durationMs)}, avg ${average}/s`,
+    );
+  }
+}
 
 /** Archive formats a Sicherung artifact can be written as. */
 const BACKUP_FORMATS = ['7z', 'zip', 'tar.gz'] as const;
@@ -248,7 +398,7 @@ interface RunContext {
    * artifact and its size on disk. The run summary reports them, and the
    * service records them on the run's row (files copied, bytes).
    */
-  written: Map<string, { files: number; bytes: number }>;
+  written: Map<string, { files: number; bytes: number; sourceBytes: number }>;
 }
 
 // ── Executor ──────────────────────────────────────────────────────────────
@@ -1476,6 +1626,13 @@ export class WorkflowExecutor extends EventEmitter {
           } satisfies StepProgressEvent);
         };
 
+        /** Transfer speed: phase, bytes and speed on the same sample. */
+        const speed = new BackupSpeedTracker(progressSample, packed && format === '7z', (line) =>
+          this.emitStepLog(runId, step.id, line),
+        );
+        /** The phase a file-by-file writer reports under. */
+        const filePhase: TransferPhaseLabel = packed ? 'pack' : 'files';
+
         let result: BackupArtifactResult;
         try {
           result = await createBackup(
@@ -1488,10 +1645,11 @@ export class WorkflowExecutor extends EventEmitter {
               sourceRoots,
               now: new Date(),
               // B.3: 7-Zip's percent, already byte-weighted by createBackup.
-              onPercent: (percent, current) => {
+              onPercent: (percent, current, sourceBytesTotal) => {
                 progressSample.percent = Math.max(progressSample.percent ?? 0, percent);
                 if (current !== undefined) progressSample.currentFile = current;
-                emitBackupProgress(percent >= 100);
+                const force = speed.percent(progressSample.percent, sourceBytesTotal, Date.now());
+                emitBackupProgress(percent >= 100 || force);
               },
               // §C: build packed archives locally, verify the copy by hash.
               ...(this.executorOptions.stagingRoot === undefined
@@ -1534,12 +1692,17 @@ export class WorkflowExecutor extends EventEmitter {
               // by nothing, so a Sicherung showed a running card with a frozen
               // 0/0 for however long the backup took. This is the only step
               // type that can report per-file progress at all.
-              onFile: (file, index, total) => {
+              onFile: (file, index, total, sizeBytes) => {
                 progressSample.filesCopied = index + 1;
                 progressSample.filesTotal = total;
                 progressSample.currentFile = file;
+                const now = Date.now();
+                const force =
+                  packed && format === '7z'
+                    ? speed.announce(now)
+                    : speed.file(filePhase, sizeBytes, now);
                 // The LAST file always reports, so the bar reaches its total.
-                emitBackupProgress(index + 1 >= total);
+                emitBackupProgress(index + 1 >= total || force);
               },
               // §C: copy + read-back can take minutes over a network share —
               // said once per phase in the run log, kept alive on the card.
@@ -1548,15 +1711,18 @@ export class WorkflowExecutor extends EventEmitter {
                   this.emitStepLog(
                     runId,
                     step.id,
-                    phase === 'copy'
-                      ? `Copying the archive to the destination (${bytesTotal} bytes)`
-                      : phase === 'verify'
-                        ? 'Verifying the archive on the destination (reading it back)'
-                        : 'Checking the archive under its final name on the destination',
+                    phase === 'hash'
+                      ? 'Hashing the archive in the work folder'
+                      : phase === 'copy'
+                        ? `Copying the archive to the destination (${bytesTotal} bytes)`
+                        : phase === 'verify'
+                          ? 'Verifying the archive on the destination (reading it back)'
+                          : 'Checking the archive under its final name on the destination',
                   );
                 }
                 progressSample.currentFile = safeDest;
-                emitBackupProgress(false);
+                const force = speed.update(phase, bytesDone, bytesTotal, Date.now());
+                emitBackupProgress(force);
               },
               // Final review I-6: a failed copy that is retried is never
               // swallowed. `warn` — so the service persists it to the run log
@@ -1632,6 +1798,8 @@ export class WorkflowExecutor extends EventEmitter {
           }
           throw err;
         }
+        // Step end: the last phase's summary line (finished phases only).
+        speed.finish(Date.now());
 
         // O(1) evidence that files were skipped, for an unattended run whose
         // live log nobody was watching. Sampled rather than complete: the full
@@ -1736,7 +1904,11 @@ export class WorkflowExecutor extends EventEmitter {
           );
         }
 
-        ctx.written.set(step.id, { files: result.files, bytes: result.size });
+        ctx.written.set(step.id, {
+          files: result.files,
+          bytes: result.size,
+          sourceBytes: result.sourceBytes,
+        });
         this.emitStepLog(runId, step.id, `Created backup: ${result.path}`);
         return [result.path];
       }

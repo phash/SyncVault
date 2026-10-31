@@ -7,6 +7,7 @@
 // ---------------------------------------------------------------------------
 
 import type { Trigger } from '../models/types.js';
+import type { TransferPhaseLabel } from '../models/transfer-speed.js';
 
 /**
  * Step types available in a workflow DAG.
@@ -141,6 +142,25 @@ export interface StepProgressEvent {
    * an indeterminate bar. Never decreases within one step attempt.
    */
   percent?: number;
+  /** Transfer speed: what the step is doing right now. */
+  phase?: TransferPhaseLabel;
+  /** Bytes done within the current phase attempt (a retry starts again at 0). */
+  bytesDone?: number;
+  /** The current phase's total, when known. */
+  bytesTotal?: number;
+  /**
+   * Current speed of this phase ("Jetzt"). Absent for phases that move no
+   * bytes (`hash`, `confirm`): a hash rate is not a transfer rate.
+   */
+  bytesPerSecond?: number;
+  /** True while `phase === 'pack'` via 7-Zip: bytes derived from its whole percents. */
+  approximate?: boolean;
+  /**
+   * This step's contribution to the run average so far: source bytes packed
+   * or copied. Monotonic within the step; unchanged while the archive is
+   * hashed, copied, verified or confirmed.
+   */
+  runBytes?: number;
 }
 
 /** Emitted when a step finishes (success or final failure). */

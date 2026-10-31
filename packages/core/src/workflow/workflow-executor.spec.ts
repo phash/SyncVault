@@ -2741,3 +2741,225 @@ describe('filter step — pattern semantics', () => {
     expect(kept.sort()).toEqual(['src/app.js', 'src/notes.txt']);
   });
 });
+
+// ── Transfer speed: a running Sicherung reports bytes, phase and speed ─────
+//
+// Display-only. Every test here also checks that the archive still lands, so
+// the reporting can never be mistaken for a change of the data path.
+describe('transfer speed (backup)', () => {
+  let tempDir: string;
+  let src: string;
+  let dest: string;
+  let staging: string;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(join(tmpdir(), 'syncvault-wfexec-speed-'));
+    src = join(tempDir, 'src');
+    dest = join(tempDir, 'dest');
+    staging = join(tempDir, 'arbeitsordner');
+    await mkdir(src, { recursive: true });
+    await mkdir(dest, { recursive: true });
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  function sicherung(config: Record<string, unknown>): Workflow {
+    return makeWorkflow({
+      id: 'wf-speed',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: src }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: { destDir: dest, nameTemplate: 'sich_%YYYY%MM%DD_%HH%mm%ss', ...config },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+    });
+  }
+
+  function record(executor: WorkflowExecutor): {
+    progress: StepProgressEvent[];
+    logs: StepLogEvent[];
+  } {
+    const progress: StepProgressEvent[] = [];
+    const logs: StepLogEvent[] = [];
+    executor.on('step:progress', (e: StepProgressEvent) => progress.push(e));
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+    return { progress, logs };
+  }
+
+  it.skipIf(process.platform === 'win32')(
+    '7z pack reports approximate bytes from the percent',
+    async () => {
+      await writeFile(join(src, 'a.bin'), randomBytes(1001));
+      await writeFile(join(src, 'b.bin'), randomBytes(6));
+      const totalWeight = 1007;
+      // A fake 7-Zip: waits past the coalescing interval, says 50 %, writes
+      // an "archive" and exits 0.
+      const fake = join(tempDir, 'fake7za');
+      await writeFile(
+        fake,
+        [
+          '#!/bin/sh',
+          'for a; do case "$a" in *.7z) out="$a";; esac; done',
+          'sleep 0.3',
+          "printf ' 50%% 1 + a.bin\\r\\n'",
+          'sleep 0.3',
+          'printf fake > "$out"',
+          'exit 0',
+          '',
+        ].join('\n'),
+      );
+      chmodSync(fake, 0o755);
+      vi.stubEnv('SYNCVAULT_SEVENZIP_PATH', fake);
+      vi.stubEnv('SYNCVAULT_RESOURCES_DIR', join(tempDir, 'no-resources'));
+      const executor = new WorkflowExecutor();
+      const { progress } = record(executor);
+
+      const result = await executor.execute(sicherung({ packed: true, format: '7z' }), 'r-7z');
+
+      expect(result.success).toBe(true);
+      expect(readdirSync(dest).filter((n) => n.endsWith('.7z'))).toHaveLength(1);
+      const half = progress.find((e) => e.percent === 50);
+      expect(half).toMatchObject({
+        phase: 'pack',
+        approximate: true,
+        runBytes: Math.floor(0.5 * totalWeight),
+        bytesDone: Math.floor(0.5 * totalWeight),
+        bytesTotal: totalWeight,
+      });
+      const last = progress.at(-1);
+      expect(last).toMatchObject({ phase: 'pack', approximate: true, runBytes: totalWeight });
+    },
+    20_000,
+  );
+
+  it('copy phase reports bytes and a speed', async () => {
+    await writeFile(join(src, 'a.bin'), randomBytes(300_000));
+    const executor = new WorkflowExecutor(undefined, undefined, { stagingRoot: staging });
+    const { progress } = record(executor);
+
+    const result = await executor.execute(sicherung({ packed: true, format: 'zip' }), 'r-copy');
+
+    expect(result.success).toBe(true);
+    const archive = readdirSync(dest).find((n) => n.endsWith('.zip'));
+    expect(archive).toBeDefined();
+    const size = (await fsp.stat(join(dest, archive ?? ''))).size;
+    const copy = progress.filter((e) => e.phase === 'copy');
+    expect(copy.length).toBeGreaterThan(0);
+    const lastCopy = copy.at(-1);
+    expect(lastCopy?.bytesDone).toBe(size);
+    expect(lastCopy?.bytesTotal).toBe(size);
+    expect(lastCopy?.bytesPerSecond).toBeGreaterThanOrEqual(0);
+    expect(lastCopy?.approximate).toBeUndefined();
+  });
+
+  it('hash phase carries no speed', async () => {
+    await writeFile(join(src, 'a.bin'), randomBytes(300_000));
+    const executor = new WorkflowExecutor(undefined, undefined, { stagingRoot: staging });
+    const { progress } = record(executor);
+
+    const result = await executor.execute(sicherung({ packed: true, format: 'zip' }), 'r-hash');
+
+    expect(result.success).toBe(true);
+    const hash = progress.filter((e) => e.phase === 'hash');
+    expect(hash.length).toBeGreaterThan(0);
+    expect(hash.every((e) => e.bytesPerSecond === undefined)).toBe(true);
+    const confirm = progress.filter((e) => e.phase === 'confirm');
+    expect(confirm.every((e) => e.bytesPerSecond === undefined)).toBe(true);
+  });
+
+  it('retry resets the copy phase', async () => {
+    await writeFile(join(src, 'a.bin'), randomBytes(300_000));
+    // Final review I-6 hook: the first read-back meets corrupted bytes.
+    let corrupted = false;
+    const realOpen = fsp.open.bind(fsp);
+    vi.spyOn(fsp, 'open').mockImplementation(async (file, flags, mode) => {
+      const p = String(file);
+      if (flags === 'r' && p.includes(`.zip.tmp${sep}`) && !corrupted) {
+        corrupted = true;
+        const bytes = await fsp.readFile(p);
+        bytes[0] = (bytes[0] ?? 0) ^ 0xff;
+        await fsp.writeFile(p, bytes);
+      }
+      return realOpen(file, flags, mode);
+    });
+    const executor = new WorkflowExecutor(undefined, undefined, { stagingRoot: staging });
+    const { progress } = record(executor);
+
+    const result = await executor.execute(sicherung({ packed: true, format: 'zip' }), 'r-retry');
+
+    expect(result.success).toBe(true);
+    expect(corrupted).toBe(true);
+    const firstVerify = progress.findIndex((e) => e.phase === 'verify');
+    expect(firstVerify).toBeGreaterThan(-1);
+    const retryCopy = progress.slice(firstVerify).find((e) => e.phase === 'copy');
+    expect(retryCopy).toBeDefined();
+    expect(retryCopy?.bytesDone).toBeLessThanOrEqual(1024 * 1024);
+  });
+
+  it('phase summary lines land in the run log', async () => {
+    await writeFile(join(src, 'a.bin'), randomBytes(300_000));
+    const executor = new WorkflowExecutor(undefined, undefined, { stagingRoot: staging });
+    const { logs } = record(executor);
+
+    const result = await executor.execute(sicherung({ packed: true, format: 'zip' }), 'r-log');
+
+    expect(result.success).toBe(true);
+    const lines = logs.filter((l) => l.stepId === 'backup-1' && l.level === 'info');
+    expect(lines.some((l) => /^Phase pack: .* avg .*\/s$/.test(l.message))).toBe(true);
+    expect(lines.some((l) => /^Phase copy: /.test(l.message))).toBe(true);
+    // Phases that move no bytes get no summary.
+    expect(lines.some((l) => /^Phase (hash|confirm):/.test(l.message))).toBe(false);
+  });
+
+  it('unpacked backup counts source bytes', async () => {
+    await writeFile(join(src, 'a.bin'), randomBytes(1000));
+    await writeFile(join(src, 'b.bin'), randomBytes(2000));
+    const executor = new WorkflowExecutor();
+    const { progress } = record(executor);
+
+    const result = await executor.execute(sicherung({ packed: false, format: 'zip' }), 'r-dir');
+
+    expect(result.success).toBe(true);
+    const last = progress.at(-1);
+    expect(last).toMatchObject({ phase: 'files', runBytes: 3000, bytesDone: 3000 });
+
+    // `ctx.written` is internal to a run; its `sourceBytes` is the artifact
+    // result's, asserted here at the source.
+    const { createBackup } = await import('./operations/backup.js');
+    const dest2 = join(tempDir, 'dest2');
+    await mkdir(dest2);
+    const artifact = await createBackup(
+      [join(src, 'a.bin'), join(src, 'b.bin')],
+      {
+        destDir: dest2,
+        nameTemplate: 'sich_%YYYY',
+        packed: false,
+        format: 'zip',
+        sourceRoots: [src],
+        now: new Date(),
+      },
+      { onFileError: () => true, existsInLedger: () => false },
+    );
+    expect(artifact.sourceBytes).toBe(3000);
+  });
+
+  it('progress stays coalesced', async () => {
+    for (let i = 0; i < 2000; i++) await writeFile(join(src, `f${i}.txt`), `file ${i}`);
+    const executor = new WorkflowExecutor(undefined, undefined, { stagingRoot: staging });
+    const { progress } = record(executor);
+
+    const result = await executor.execute(sicherung({ packed: true, format: 'zip' }), 'r-many');
+
+    expect(result.success).toBe(true);
+    expect(progress.length).toBeLessThan(200);
+  }, 60_000);
+});
