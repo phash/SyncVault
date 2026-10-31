@@ -59,6 +59,18 @@ export interface CopyOptions {
    * may be unlinked after a copy that did not happen.
    */
   onFileError?: (file: string, err: unknown) => void;
+  /**
+   * Reporting only: a file is about to be copied. Not called for a copy onto
+   * itself. May fire for a file `skipIdentical` then leaves alone.
+   */
+  onFileStart?: (src: string) => void;
+  /**
+   * Reporting only: bytes were actually written for `src` — never for a copy
+   * onto itself or a `skipIdentical` skip. `sizeBytes` is the source size
+   * `preserveTimes` already read (0 when that best-effort stat failed), so
+   * reporting costs no extra filesystem call.
+   */
+  onFileCopied?: (src: string, sizeBytes: number) => void;
 }
 
 /**
@@ -284,6 +296,7 @@ export async function copyFileTo(
   // wanted; `copyFile` would either EEXIST (EXCL) or truncate it.
   if (path.resolve(src) === path.resolve(dest)) return dest;
 
+  options.onFileStart?.(src);
   await fs.mkdir(path.dirname(dest), { recursive: true });
 
   if (options.skipIdentical === true && !options.overwrite && (await isSameFile(src, dest))) {
@@ -297,14 +310,16 @@ export async function copyFileTo(
     // The temp name has the executor's staging shape, so the scanner never
     // lists it and the startup sweep collects it after a crash.
     const tmp = `${dest}${EXECUTOR_TEMP_INFIX}${randomUUID()}`;
+    let copiedSize: number | null = null;
     try {
       await fs.copyFile(src, tmp, fsConstants.COPYFILE_EXCL);
-      await preserveTimes(src, tmp);
+      copiedSize = await preserveTimes(src, tmp);
       await fs.rename(tmp, dest);
     } catch (err) {
       await fs.rm(tmp, { force: true }).catch(() => undefined);
       throw err;
     }
+    options.onFileCopied?.(src, copiedSize ?? 0);
     return dest;
   }
 
@@ -331,18 +346,30 @@ export async function copyFileTo(
     throw err;
   }
 
-  await preserveTimes(src, dest);
+  const size = await preserveTimes(src, dest);
+  options.onFileCopied?.(src, size ?? 0);
   return dest;
 }
 
-/** Preserve the source mtime (and atime) on `dest`. */
-async function preserveTimes(src: string, dest: string): Promise<void> {
+/**
+ * Preserve the source mtime (and atime) on `dest`. Returns the source size
+ * from the stat it already makes, or null when that stat failed.
+ */
+async function preserveTimes(src: string, dest: string): Promise<number | null> {
+  let srcStat;
   try {
-    const srcStat = await fs.stat(src);
+    srcStat = await fs.stat(src);
+  } catch {
+    // Best-effort; the copy itself already succeeded.
+    return null;
+  }
+  try {
     await fs.utimes(dest, srcStat.atime, srcStat.mtime);
   } catch {
-    // mtime preservation is best-effort; the copy itself already succeeded.
+    // mtime preservation is best-effort (some shares refuse it); the size
+    // was still read, so the copy is still counted in full.
   }
+  return srcStat.size;
 }
 
 /** True when `dest` already holds a file with `src`'s size and mtime. */

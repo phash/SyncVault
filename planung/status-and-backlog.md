@@ -4,6 +4,18 @@ History, audit headlines, completed work, and the open backlog. Extracted
 from CLAUDE.md so that file can focus on rules and patterns that guide
 daily development. Linked from CLAUDE.md under "Current state & backlog".
 
+## 2026-10-31 — Transfer speed (Jetzt / Ø)
+
+Job card, dashboard and run history show the current speed and the run
+average (`runs.throughput_bytes`, schema V12; Sicherung = source bytes divided
+by run time, sync = bytes copied divided by run time). Speed is display-only:
+the only stored value is `throughput_bytes`, the maths lives in
+`core/models/transfer-speed.ts`. Real-sync guard: `23-transfer-speed.spec.ts`.
+Deferred:
+
+- CSV export of the run history lacks the Ø column.
+- Phase averages ("Packen: fertig in …, Ø …") live only in the run log.
+
 ## 2026-06-22 — Simple "sentence" Job Builder (UX)
 
 The node-based pipeline editor was too complex for the core "back up a

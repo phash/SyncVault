@@ -45,6 +45,10 @@ const PAIRS: Array<[string, string, string]> = [
   ['live step line', '.sv-wf-live__line', '.sv-job-card'],
   ['live stats', '.sv-wf-live__stats', '.sv-job-card'],
   ['live heartbeat', '.sv-wf-live__heartbeat', '.sv-job-card'],
+  ['live speed', '.sv-transfer', '.sv-job-card'],
+  ['live stall', '.sv-transfer--stalled', '.sv-job-card'],
+  ['live phase', '.sv-wf-live__phase', '.sv-job-card'],
+  ['finished phases', '.sv-wf-live__phases', '.sv-job-card'],
 ];
 
 /** The ten names components.css used without any definition before 0.10.4. */

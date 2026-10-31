@@ -19,6 +19,8 @@ interface RunRow {
   bytes_total: number;
   error_message: string | null;
   remaining_plan: string | null;
+  /** NULL for a run recorded before V12. */
+  throughput_bytes: number | null;
 }
 
 function rowToRun(row: RunRow): Run {
@@ -40,6 +42,7 @@ function rowToRun(row: RunRow): Run {
     bytesTotal: row.bytes_total,
     errorMessage: row.error_message,
     remainingPlan: row.remaining_plan,
+    throughputBytes: row.throughput_bytes ?? null,
   };
 }
 
@@ -221,6 +224,7 @@ export class RunRepository {
       filesDeleted?: number;
       filesSkipped?: number;
       bytesTotal?: number;
+      throughputBytes?: number;
     },
   ): void {
     const setClauses: string[] = [];
@@ -241,6 +245,10 @@ export class RunRepository {
     if (stats.filesSkipped !== undefined) {
       setClauses.push('files_skipped = ?');
       params.push(stats.filesSkipped);
+    }
+    if (stats.throughputBytes !== undefined) {
+      setClauses.push('throughput_bytes = ?');
+      params.push(stats.throughputBytes);
     }
     if (stats.bytesTotal !== undefined) {
       setClauses.push('bytes_total = ?');

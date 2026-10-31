@@ -4,7 +4,8 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { JobCard } from './JobCard.js';
 import type { DisplayJob } from './JobCard.js';
-import type { Job, Run, Workflow, WorkflowStep } from '@syncvault/core';
+import type { Job, Run, SyncProgress, Workflow, WorkflowStep } from '@syncvault/core';
+import { formatBytes } from '../utils/format.js';
 import { ConflictStrategy, JobType, RunStatus, TriggerType } from '@syncvault/core';
 
 // Returns the key; interpolation values are appended as `key(a|b)` so a test
@@ -43,6 +44,7 @@ const lastRun: Run = {
   bytesTotal: 1024,
   errorMessage: null,
   remainingPlan: null,
+  throughputBytes: null,
 };
 
 const noop = () => {};
@@ -609,5 +611,157 @@ describe('JobCard — running Sicherung (0.10.4 §B.2)', () => {
     expect(screen.getByTestId('workflow-live-step-j1')).toHaveTextContent(
       'liveCard.elapsed(01:15)',
     );
+  });
+});
+
+describe('JobCard — transfer speed (task 6)', () => {
+  const running: Run = { ...lastRun, status: RunStatus.Running, throughputBytes: null };
+  const progress: SyncProgress = {
+    runId: 'r1',
+    currentFile: 'a.iso',
+    filesTotal: 3,
+    filesCopied: 0,
+    bytesTotal: 5e9,
+    bytesCopied: 0,
+    bytesPerSecond: 0,
+    runStartedAt: Date.now(),
+    currentFileBytes: 4e9,
+  };
+
+  it('big file in flight', () => {
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={running}
+        liveProgress={progress}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.getByTestId('transfer-stats')).toHaveTextContent(
+      `liveCard.bigFile(a.iso|${formatBytes(4e9)})`,
+    );
+  });
+
+  it('the curve plots no frozen speed while a big file is in flight', async () => {
+    vi.useFakeTimers();
+    const { act } = await import('@testing-library/react');
+    const { container } = render(
+      <JobCard
+        job={baseJob}
+        lastRun={running}
+        liveProgress={{ ...progress, runId: 'r-curve-big', bytesPerSecond: 2e6 }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+    const points = container.querySelector('.sv-speed-curve__line')?.getAttribute('points') ?? '';
+    const ys = points
+      .split(' ')
+      .filter((p) => p !== '')
+      .map((p) => Number(p.split(',')[1]));
+    expect(ys.length).toBeGreaterThan(0);
+    // Every sample at the bottom (0 B/s plotted): the engine's last speed is
+    // not drawn as if it were still being measured.
+    expect(ys.every((y) => y === 44)).toBe(true);
+    vi.useRealTimers();
+  });
+
+  it('a running sync shows Jetzt, Ø and a curve', () => {
+    const { container } = render(
+      <JobCard
+        job={baseJob}
+        lastRun={running}
+        liveProgress={{ ...progress, currentFileBytes: undefined, bytesPerSecond: 2e6 }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.getByTestId('transfer-stats')).toHaveTextContent(
+      `liveCard.speedNow(${formatBytes(2e6)}/s)`,
+    );
+    expect(container.querySelector('.sv-job-card__live svg[aria-hidden="true"]')).not.toBeNull();
+  });
+
+  it('last run average', () => {
+    const run: Run = {
+      ...lastRun,
+      startedAt: 1_000_000,
+      finishedAt: 1_000_000 + 20 * 60_000,
+      throughputBytes: 30e9,
+    };
+    const { container } = render(
+      <JobCard job={baseJob} lastRun={run} onStart={noop} onEdit={noop} onDelete={noop} />,
+    );
+    const meta = container.querySelector('.sv-job-card__meta');
+    expect(meta).toHaveTextContent(`jobs.cardLastRunAvg(${formatBytes(25e6)}/s)`);
+  });
+
+  it('a last run that moved no bytes reads "—", not "0 B/s"', () => {
+    const { container } = render(
+      <JobCard
+        job={baseJob}
+        lastRun={{
+          ...lastRun,
+          startedAt: 1_000_000,
+          finishedAt: 1_000_000 + 60_000,
+          throughputBytes: 0,
+        }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    const meta = container.querySelector('.sv-job-card__meta');
+    expect(meta).toHaveTextContent('jobs.cardLastRunAvg(—)');
+    expect(meta?.textContent).not.toContain('0 B/s');
+  });
+
+  it('no average for a run without throughput bytes', () => {
+    const { container } = render(
+      <JobCard
+        job={baseJob}
+        lastRun={{ ...lastRun, throughputBytes: null }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(container.querySelector('.sv-job-card__meta')?.textContent).not.toContain(
+      'cardLastRunAvg',
+    );
+  });
+});
+
+describe('JobCard — sync strip announcement', () => {
+  it('announces progress through one polite line, not the ticking strip', () => {
+    const { container } = render(
+      <JobCard
+        job={baseJob}
+        lastRun={{ ...lastRun, status: RunStatus.Running, throughputBytes: null }}
+        liveProgress={{
+          runId: 'r1',
+          currentFile: 'x',
+          filesTotal: 4,
+          filesCopied: 1,
+          bytesTotal: 100,
+          bytesCopied: 47,
+          bytesPerSecond: 10,
+        }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    const strip = container.querySelector('.sv-job-card__live');
+    expect(strip?.getAttribute('aria-live')).toBeNull();
+    const live = strip?.querySelectorAll('[aria-live="polite"]');
+    expect(live).toHaveLength(1);
   });
 });

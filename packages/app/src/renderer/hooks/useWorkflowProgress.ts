@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react';
-import type { RunSummaryEvent } from '@syncvault/core';
+import { BYTE_MOVING_PHASES } from '@syncvault/core';
+import type { RunSummaryEvent, StepProgressEvent, TransferPhaseLabel } from '@syncvault/core';
 import type { ServiceEvent } from './useWebSocket.js';
 
 export type StepStatus = 'pending' | 'running' | 'success' | 'error';
@@ -21,6 +22,31 @@ export interface StepProgress {
   durationMs: number;
   /** 0.10.4 B.3: whole-step percent (0-100) when the step measures one (7z backup). */
   percent?: number;
+  /** Transfer speed: what the step is doing right now (see StepProgressEvent). */
+  phase?: TransferPhaseLabel;
+  /** Bytes done within the current phase attempt. */
+  bytesDone?: number;
+  /** The current phase's total, when the engine knows it. */
+  bytesTotal?: number;
+  /** The engine's current speed of this phase; absent where none is measured. */
+  bytesPerSecond?: number;
+  /** True while the bytes are an estimate (pack): no stall warning then. */
+  approximate?: boolean;
+  /** This step's contribution to the run average so far (monotonic). */
+  runBytes?: number;
+  /** Renderer clock when `bytesDone` last changed (or the phase/attempt began). */
+  lastBytesAt?: number;
+  /** Renderer clock when the current phase attempt began. */
+  phaseStartedAt?: number;
+  /** Byte-moving phases this step has finished, in order. */
+  finishedPhases?: FinishedPhase[];
+}
+
+/** A phase the step is done with: its bytes and wall time (renderer clock). */
+export interface FinishedPhase {
+  phase: TransferPhaseLabel;
+  bytes: number;
+  durationMs: number;
 }
 
 export interface WorkflowRunProgress {
@@ -66,6 +92,48 @@ const MAX_PROBLEM_LOGS_PER_STEP = 1_000;
 export const MAX_FINISHED_RUNS = 50;
 
 type StepLogEntry = StepProgress['logs'][number];
+
+/** The step's current phase as a finished one, when it moved bytes. */
+function closePhase(step: StepProgress, now: number): FinishedPhase[] | undefined {
+  const previous = step.finishedPhases;
+  if (step.phase === undefined || !BYTE_MOVING_PHASES.has(step.phase)) return previous;
+  const startedAt = step.phaseStartedAt ?? now;
+  return [
+    ...(previous ?? []),
+    { phase: step.phase, bytes: step.bytesDone ?? 0, durationMs: Math.max(0, now - startedAt) },
+  ];
+}
+
+/**
+ * The transfer fields of a `step:progress` sample applied to `step`. A phase
+ * change closes the previous phase; a drop of `bytesDone` within the same
+ * phase is a retry, a fresh attempt — never a finished phase. Display only.
+ */
+function applyTransfer(step: StepProgress, e: StepProgressEvent, now: number): StepProgress {
+  if (e.phase === undefined) return step;
+  const phaseChanged = e.phase !== step.phase;
+  const retried =
+    !phaseChanged &&
+    e.bytesDone !== undefined &&
+    step.bytesDone !== undefined &&
+    e.bytesDone < step.bytesDone;
+  const freshAttempt = phaseChanged || retried;
+  const bytesMoved = e.bytesDone !== undefined && e.bytesDone !== step.bytesDone;
+  const finishedPhases =
+    phaseChanged && step.phase !== undefined ? closePhase(step, now) : step.finishedPhases;
+  return {
+    ...step,
+    phase: e.phase,
+    bytesDone: e.bytesDone ?? (freshAttempt ? undefined : step.bytesDone),
+    bytesTotal: e.bytesTotal,
+    bytesPerSecond: e.bytesPerSecond,
+    approximate: e.approximate === true,
+    runBytes: e.runBytes ?? step.runBytes,
+    lastBytesAt: freshAttempt || bytesMoved ? now : (step.lastBytesAt ?? now),
+    phaseStartedAt: freshAttempt ? now : (step.phaseStartedAt ?? now),
+    finishedPhases,
+  };
+}
 
 function blankStep(stepId: string, stepType = ''): StepProgress {
   return {
@@ -287,14 +355,21 @@ function reduceEvent(
       const run = ensureRun(next, e.runId, now);
       const step = run.steps.get(e.stepId) ?? blankStep(e.stepId);
       run.steps = new Map(run.steps);
-      run.steps.set(e.stepId, {
-        ...step,
-        filesCopied: e.filesCopied,
-        filesTotal: e.filesTotal,
-        currentFile: e.currentFile,
-        // A sample without a percent keeps the last one; a retried step starts blank.
-        ...(e.percent === undefined ? {} : { percent: e.percent }),
-      });
+      run.steps.set(
+        e.stepId,
+        applyTransfer(
+          {
+            ...step,
+            filesCopied: e.filesCopied,
+            filesTotal: e.filesTotal,
+            currentFile: e.currentFile,
+            // A sample without a percent keeps the last one; a retried step starts blank.
+            ...(e.percent === undefined ? {} : { percent: e.percent }),
+          },
+          e,
+          now,
+        ),
+      );
       // Any step event is proof of life — revives a run settled as stale.
       run.isRunning = run.summary === null;
       run.lastEventAt = now;
@@ -308,7 +383,16 @@ function reduceEvent(
       const run = ensureRun(next, e.runId, now);
       const step = run.steps.get(e.stepId) ?? blankStep(e.stepId);
       run.steps = new Map(run.steps);
-      run.steps.set(e.stepId, { ...step, status: e.status, durationMs: e.durationMs });
+      run.steps.set(e.stepId, {
+        ...step,
+        status: e.status,
+        durationMs: e.durationMs,
+        // A step that ends well finished its last phase too.
+        finishedPhases:
+          e.status === 'success' && step.status === 'running'
+            ? closePhase(step, now)
+            : step.finishedPhases,
+      });
       // Any step event is proof of life — revives a run settled as stale.
       run.isRunning = run.summary === null;
       run.lastEventAt = now;

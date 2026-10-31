@@ -50,7 +50,7 @@ import {
   findStagingConflicts,
   resolveStagingRoot,
 } from '../backup-staging-root.js';
-import { ProgressThrottle } from '../progress-throttle.js';
+import { ProgressThrottle, bigFileUrgency } from '../progress-throttle.js';
 import { JobStateError, JobStateErrorCode } from './job-state-error.js';
 import { WorkflowRunLog } from './workflow-run-log.js';
 
@@ -953,6 +953,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           filesScanned: 0,
           filesCopied: 0,
           bytesTransferred: 0,
+          throughputBytes: 0,
           errors: 1,
           skipped: 0,
           stepResults: [],
@@ -1039,6 +1040,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           filesCopied: summary.filesCopied,
           filesSkipped: summary.skipped,
           bytesTotal: summary.bytesTransferred,
+          throughputBytes: summary.throughputBytes,
         });
       }
       this.repos.runs.markAsFinished(
@@ -1362,9 +1364,14 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * by executeSync + executeSyncResume so the two paths can't drift.
    */
   private createProgressThrottle(): ProgressThrottle<SyncProgress> {
-    return new ProgressThrottle<SyncProgress>(PROGRESS_THROTTLE_MS, (progress) => {
-      this.emit('job:progress', progress);
-    });
+    return new ProgressThrottle<SyncProgress>(
+      PROGRESS_THROTTLE_MS,
+      (progress) => {
+        this.emit('job:progress', progress);
+      },
+      // R7: a large file's announce and its post-copy sample are never coalesced away.
+      bigFileUrgency<SyncProgress>(),
+    );
   }
 
   /**
@@ -1598,6 +1605,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         verifyAfterWrite: true,
         // PERF-01: overlap per-file syscall latency.
         concurrency: SYNC_FILE_CONCURRENCY,
+        // Transfer speed: the live run average divides by the run row's wall
+        // time (scan and plan included; the original start on a resume), the
+        // same as the stored one.
+        runStartedAt: run.startedAt,
       });
 
       executor.on('progress', (progress: SyncProgress) => {
@@ -1672,6 +1683,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         filesDeleted: prev.deleted + result.filesDeleted,
         filesSkipped: result.filesSkipped,
         bytesTotal: prev.bytes + result.bytesTotal,
+        throughputBytes: prev.bytes + result.bytesTotal,
       };
       // REL-05: record the work actually done, also when cancelled — the disk
       // and the recorded counts must agree. The Cancelled status itself was

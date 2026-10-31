@@ -276,6 +276,7 @@ describe('WebSocket Routes', () => {
           filesCopied: 0,
           bytesTransferred: 0,
           errors: 1,
+          throughputBytes: 0,
           skipped: 0,
           stepResults: [],
         },

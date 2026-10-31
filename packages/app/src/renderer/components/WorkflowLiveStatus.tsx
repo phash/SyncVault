@@ -4,6 +4,9 @@
 //   Läuft seit 02:14 · Schritt 3 von 4: Archiv packen (7z)
 //   [████████████░░░░░░░░░░░]  52 %   daten/rechnung.pdf
 //   Letzte Aktivität vor 1 s
+//   ~~~~ speed curve ~~~~  Jetzt 48.2 MB/s · Ø 41.7 MB/s
+//   Kopieren aufs Ziel · 18.6 GB von 30.0 GB
+//   Packen: fertig in 08:12, Ø 61.0 MB/s
 //
 // The bar is determinate from the step's percent (7-Zip), else from files x
 // of y, else a calm indeterminate sweep (transform only, never blinking). The
@@ -14,12 +17,19 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
+import { formatPhaseSummary } from '@syncvault/core';
 import type { Workflow } from '@syncvault/core';
-import type { WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
+import type { FinishedPhase, WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
+import { useSpeedHistory } from '../hooks/useSpeedHistory.js';
+import { formatBytes } from '../utils/format.js';
+import { QUIET_AFTER_MS, curveSpeed, deriveWorkflowLive, useNow } from '../utils/live-transfer.js';
 import { isSevenZipStep, stepLabel } from '../utils/step-label.js';
+import { SpeedCurve } from './SpeedCurve.js';
+import { TransferStats } from './TransferStats.js';
 
 /** No event for this long and the heartbeat turns into a calm "no news" note — never an error. */
-export const QUIET_AFTER_MS = 60_000;
+export { QUIET_AFTER_MS };
 /** Minimum gap between two screen-reader announcements. */
 export const ANNOUNCE_INTERVAL_MS = 10_000;
 
@@ -29,15 +39,6 @@ export function formatElapsed(ms: number): string {
   const minutes = String(Math.floor((total % 3600) / 60)).padStart(2, '0');
   const seconds = String(total % 60).padStart(2, '0');
   return hours > 0 ? `${hours}:${minutes}:${seconds}` : `${minutes}:${seconds}`;
-}
-
-function useNow(intervalMs: number): number {
-  const [now, setNow] = useState<number>(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), intervalMs);
-    return () => clearInterval(timer);
-  }, [intervalMs]);
-  return now;
 }
 
 /** `text`, but changed at most once per `intervalMs` — the latest value wins. */
@@ -55,6 +56,15 @@ export function useThrottledText(text: string, intervalMs: number): string {
     return () => clearTimeout(timer);
   }, [text, shown, intervalMs]);
   return shown;
+}
+
+function phaseDoneText(t: TFunction, phase: FinishedPhase): string {
+  const { bytesPerSecond } = formatPhaseSummary(phase.bytes, phase.durationMs);
+  return t('liveCard.phaseDone', {
+    phase: t(`liveCard.phase.${phase.phase}`),
+    duration: formatElapsed(phase.durationMs),
+    speed: bytesPerSecond === null ? '—' : `${formatBytes(bytesPerSecond)}/s`,
+  });
 }
 
 interface WorkflowLiveStatusProps {
@@ -91,13 +101,22 @@ export function WorkflowLiveStatus({
       ? t('liveCard.elapsed', { elapsed })
       : t('liveCard.elapsedStep', { elapsed, ...position });
 
-  const percent = step?.percent === undefined ? undefined : Math.round(step.percent);
+  const live = deriveWorkflowLive(run, startedAt, now);
+  const samples = useSpeedHistory(run.runId, curveSpeed(live));
+  const hasTransfer = [...run.steps.values()].some((s) => s.phase !== undefined);
+  const finishedPhases: FinishedPhase[] = [...run.steps.values()].flatMap(
+    (s) => s.finishedPhases ?? [],
+  );
+
+  const percent =
+    step?.percent !== undefined || live.bytesTotal !== null
+      ? (live.percent ?? undefined)
+      : undefined;
   const files =
     step !== undefined && step.filesTotal > 0
       ? { done: step.filesCopied, total: step.filesTotal }
       : null;
-  const barValue =
-    percent ?? (files === null ? null : Math.round((files.done / files.total) * 100));
+  const barValue = live.percent;
 
   const quietMs = Math.max(0, now - run.lastEventAt);
   const heartbeat =
@@ -160,6 +179,43 @@ export function WorkflowLiveStatus({
           </span>
         )}
       </div>
+      {hasTransfer && (
+        <>
+          <SpeedCurve samples={samples} averageBytesPerSecond={live.average} />
+          {live.showSpeed && (
+            <TransferStats
+              current={live.current}
+              average={live.average}
+              approximate={live.approximate}
+              stalledForMs={live.stalledForMs}
+              bigFile={live.bigFile}
+              inFlight={live.inFlight}
+              noFileDoneForMs={live.noFileDoneForMs}
+            />
+          )}
+          {live.phaseLabel !== null && (
+            <p className="sv-wf-live__phase" data-testid={`workflow-live-phase-${jobId}`}>
+              {t(`liveCard.phase.${live.phaseLabel}`)}
+              {live.bytesDone !== null && live.bytesTotal !== null && (
+                <>
+                  {' · '}
+                  {t('liveCard.bytesOf', {
+                    done: formatBytes(live.bytesDone),
+                    total: formatBytes(live.bytesTotal),
+                  })}
+                </>
+              )}
+            </p>
+          )}
+          {finishedPhases.length > 0 && (
+            <ul className="sv-wf-live__phases" data-testid={`workflow-live-phases-${jobId}`}>
+              {finishedPhases.map((p, i) => (
+                <li key={`${p.phase}-${i}`}>{phaseDoneText(t, p)}</li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
       <p className="sv-wf-live__heartbeat" data-testid={`workflow-live-heartbeat-${jobId}`}>
         {heartbeat}
       </p>

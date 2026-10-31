@@ -19,6 +19,7 @@ describe('RunSummary', () => {
     errors: 0,
     skipped: 20,
     stepResults: [],
+    throughputBytes: 0,
   };
 
   it('renders summary data', () => {

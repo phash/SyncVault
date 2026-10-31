@@ -198,6 +198,11 @@ export interface Run {
   bytesTotal: number;
   errorMessage: string | null;
   remainingPlan: string | null;
+  /**
+   * Bytes behind the run average speed (display only); null for a run
+   * recorded before V12 or one that never reported it.
+   */
+  throughputBytes: number | null;
 }
 
 // ── Log Entry ──────────────────────────────────────────────────────────────
@@ -385,6 +390,14 @@ export interface SyncProgress {
    * waiting on I/O).
    */
   bytesPerSecond: number;
+  /** Start of the run (the run row's start, scan included; ms epoch); identical on every sample. */
+  runStartedAt?: number;
+  /**
+   * Size of the file being copied right now. Set only on the sample emitted
+   * BEFORE a large file's copy; later samples omit it, which tells the UI the
+   * large file is done.
+   */
+  currentFileBytes?: number;
 }
 
 // ── Sicherung name templates ────────────────────────────────────────────────
@@ -400,3 +413,16 @@ export {
   assertValidNameTemplate,
   expandNameTemplate,
 } from '../workflow/operations/backup-name-pure.js';
+
+// ── Transfer speed ──────────────────────────────────────────────────────────
+// Re-exported here because the renderer bundle aliases `@syncvault/core` to
+// this file (vite.config.ts): the job card and dashboard compute "Jetzt", "Ø"
+// and the stall from the same maths. `transfer-speed.ts` has no `node:*`
+// imports by construction.
+export {
+  SPEED_WINDOW_MS,
+  averageBytesPerSecond,
+  formatPhaseSummary,
+  BYTE_MOVING_PHASES,
+} from './transfer-speed.js';
+export type { TransferPhaseLabel } from './transfer-speed.js';

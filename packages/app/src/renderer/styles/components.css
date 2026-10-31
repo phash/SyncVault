@@ -1497,33 +1497,6 @@
   }
 }
 
-.sv-running-jobs {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--sv-space-4);
-}
-
-.sv-running-job {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sv-space-1);
-}
-
-.sv-running-job__header {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-}
-
-.sv-running-job__name {
-  font-weight: 500;
-  font-size: var(--sv-font-size-sm);
-  color: var(--sv-text-primary);
-}
-
 .sv-running-job__pct {
   font-size: var(--sv-font-size-xs);
   color: var(--sv-text-secondary);
@@ -1554,13 +1527,6 @@
   }
 }
 
-.sv-running-job__stats {
-  display: flex;
-  justify-content: space-between;
-  font-size: var(--sv-font-size-xs);
-  color: var(--sv-text-muted);
-}
-
 .sv-running-job__files {
   color: var(--sv-text-secondary);
   font-size: var(--sv-font-sm);
@@ -1568,13 +1534,6 @@
 
 .sv-running-job__bytes {
   color: var(--sv-text-secondary);
-  font-size: var(--sv-font-sm);
-  font-variant-numeric: tabular-nums;
-}
-
-.sv-running-job__speed {
-  color: var(--sv-accent);
-  font-weight: 500;
   font-size: var(--sv-font-sm);
   font-variant-numeric: tabular-nums;
 }
@@ -4145,33 +4104,6 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 /* ==========================================================================
-   Mini Pipeline (#40)
-   ========================================================================== */
-
-.sv-mini-pipeline {
-  height: 60px;
-  border-radius: var(--sv-radius-md);
-  overflow: hidden;
-  margin-top: var(--sv-space-2);
-}
-
-.sv-mini-pipeline__node--active {
-  animation: sv-pulse-border 2s ease-in-out infinite;
-}
-
-@keyframes sv-pulse-border {
-  0%,
-  100% {
-    stroke-width: 2;
-    filter: none;
-  }
-  50% {
-    stroke-width: 3;
-    filter: drop-shadow(0 0 4px rgba(74, 158, 255, 0.4));
-  }
-}
-
-/* ==========================================================================
    LIVE LOG
    ==========================================================================
    0.10.4 §B.1: a dark console in BOTH themes on fixed --sv-console-* colours.
@@ -4618,6 +4550,59 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 .sv-wf-live__heartbeat {
   margin: 0;
   color: var(--sv-text-secondary);
+}
+
+/* Transfer speed (card variant B): curve, "Jetzt · Ø", phase, finished phases.
+   The curve is inline SVG drawn by React and never animates — it redraws. */
+.sv-speed-curve {
+  display: block;
+  width: 100%;
+  height: 44px;
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-surface-hover);
+}
+
+.sv-speed-curve__line {
+  stroke: var(--sv-accent);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.sv-speed-curve__avg {
+  stroke: var(--sv-text-secondary);
+  stroke-width: 1;
+}
+
+.sv-transfer {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--sv-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A stall: the text says it; the colour only adds to it. The text stays in
+   the primary colour (the warning hue is below 4.5:1 on the light card). */
+.sv-transfer--stalled {
+  color: var(--sv-text-primary);
+  font-weight: 600;
+}
+
+.sv-transfer__icon {
+  color: var(--sv-status-warning);
+}
+
+.sv-wf-live__phase {
+  margin: 0;
+  color: var(--sv-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.sv-wf-live__phases {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--sv-text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
 /* ==========================================================================
@@ -5490,4 +5475,46 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 .sv-folder-access .sv-error-text {
   margin: 0;
+}
+
+/* Dashboard running-jobs table: Job · Phase · Jetzt · Ø gesamt · Fortschritt */
+.sv-running-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--sv-font-size-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.sv-running-table th {
+  text-align: left;
+  font-weight: 600;
+  color: var(--sv-text-secondary);
+  padding: var(--sv-space-1) var(--sv-space-2);
+  border-bottom: 1px solid var(--sv-border-default);
+}
+
+.sv-running-table td {
+  padding: var(--sv-space-2);
+  border-bottom: 1px solid var(--sv-border-default);
+  vertical-align: middle;
+}
+
+.sv-running-row__name {
+  font-weight: 500;
+  color: var(--sv-text-primary);
+}
+
+.sv-running-row__now {
+  font-weight: 600;
+}
+
+.sv-running-row__progress {
+  display: flex;
+  align-items: center;
+  gap: var(--sv-space-2);
+  min-width: 8rem;
+}
+
+.sv-running-row__progress .sv-running-job__bar {
+  flex: 1;
 }

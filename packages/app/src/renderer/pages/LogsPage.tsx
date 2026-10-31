@@ -5,7 +5,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Job, Run, Workflow } from '@syncvault/core';
-import { RunStatus } from '@syncvault/core';
+import { RunStatus, averageBytesPerSecond } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useServiceEvents } from '../hooks/useWebSocket.js';
 import type { ServiceEvent } from '../hooks/useWebSocket.js';
@@ -80,6 +80,16 @@ function statusColorClass(status: RunStatus): string {
     default:
       return '';
   }
+}
+
+/** Average speed of a finished run; a running run and old rows show a dash. */
+function renderAvgSpeed(run: Run): string {
+  if (run.finishedAt === null || run.finishedAt === undefined) return '\u2014';
+  // A run that moved no bytes measured no speed: "0 B/s" would read as a
+  // crawl. A dash, like a run without bytes.
+  if (run.throughputBytes === 0) return '\u2014';
+  const avg = averageBytesPerSecond(run.throughputBytes ?? null, run.startedAt, run.finishedAt);
+  return avg === null ? '\u2014' : `${formatBytes(avg)}/s`;
 }
 
 /**
@@ -427,6 +437,7 @@ export function LogsPage(): React.JSX.Element {
                   <th className="sv-table__th">{t('logs.finishedAt')}</th>
                   <th className="sv-table__th">{t('logs.filesCopied')}</th>
                   <th className="sv-table__th">{t('logs.bytesTotal')}</th>
+                  <th className="sv-table__th">{t('logs.colAvgSpeed')}</th>
                   <th className="sv-table__th" style={{ width: 48 }}>
                     {/* Log */}
                   </th>
@@ -487,6 +498,13 @@ export function LogsPage(): React.JSX.Element {
                       </td>
                       <td className="sv-table__td" style={{ fontVariantNumeric: 'tabular-nums' }}>
                         {formatBytes(run.bytesTotal)}
+                      </td>
+                      <td
+                        className="sv-table__td"
+                        style={{ fontVariantNumeric: 'tabular-nums' }}
+                        data-testid={`run-avg-${run.id}`}
+                      >
+                        {renderAvgSpeed(run)}
                       </td>
                       <td className="sv-table__td">
                         <button

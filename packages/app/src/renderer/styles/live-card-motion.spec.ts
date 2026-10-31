@@ -18,3 +18,16 @@ describe('live card indeterminate bar under reduced motion', () => {
     expect(rule?.declarations.get('animation')).toBe('none');
   });
 });
+
+describe('speed curve motion', () => {
+  it('declares no animation or transition — the curve simply redraws', () => {
+    const curveRules = rules.filter((r) =>
+      selectorsOf(r).some((sel) => sel.includes('.sv-speed-curve')),
+    );
+    expect(curveRules.length).toBeGreaterThan(0);
+    for (const rule of curveRules) {
+      expect(rule.declarations.has('animation')).toBe(false);
+      expect(rule.declarations.has('transition')).toBe(false);
+    }
+  });
+});

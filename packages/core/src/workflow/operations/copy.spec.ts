@@ -2,11 +2,12 @@
 // SyncVault — copyFiles tests (FUNC-M-10 overwrite policy + mtime preservation)
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import fsp from 'node:fs/promises';
 import { mkdtemp, rm, writeFile, readFile, stat, utimes, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { copyFiles, relativeToDeepestRoot } from './copy.js';
+import { copyFiles, copyFileTo, relativeToDeepestRoot } from './copy.js';
 
 describe('copyFiles', () => {
   let dir: string;
@@ -220,5 +221,86 @@ describe('copyFiles — write-target confinement (CORE-7 security follow-up)', (
       code: 'COPY_TARGET_OUTSIDE_DEST',
     });
     await expect(stat(join(outside, 'f.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+});
+
+describe('copyFileTo transfer reporting', () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'syncvault-copy-report-'));
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('copyFileTo reports the copied size without an extra stat', async () => {
+    const src = join(dir, 'a.bin');
+    await writeFile(src, Buffer.alloc(1234, 1));
+    const statSpy = vi.spyOn(fsp, 'stat');
+    const sizes: number[] = [];
+    const started: string[] = [];
+
+    await copyFileTo(src, join(dir, 'out', 'a.bin'), {
+      onFileStart: (s) => started.push(s),
+      onFileCopied: (_s, size) => sizes.push(size),
+    });
+
+    expect(sizes).toEqual([1234]);
+    expect(started).toEqual([src]);
+    expect(statSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports the size on the overwrite path too', async () => {
+    const src = join(dir, 'a.bin');
+    const dest = join(dir, 'b.bin');
+    await writeFile(src, Buffer.alloc(77, 1));
+    await writeFile(dest, 'old');
+    const sizes: number[] = [];
+
+    await copyFileTo(src, dest, { overwrite: true, onFileCopied: (_s, size) => sizes.push(size) });
+
+    expect(sizes).toEqual([77]);
+    expect((await stat(dest)).size).toBe(77);
+  });
+
+  it('still reports the real size when preserving the mtime fails', async () => {
+    const src = join(dir, 'a.bin');
+    const dest = join(dir, 'b.bin');
+    await writeFile(src, Buffer.alloc(321, 1));
+    vi.spyOn(fsp, 'utimes').mockRejectedValue(new Error('EPERM'));
+    const sizes: number[] = [];
+
+    await copyFileTo(src, dest, { onFileCopied: (_s, size) => sizes.push(size) });
+
+    expect(sizes).toEqual([321]);
+    expect((await stat(dest)).size).toBe(321);
+  });
+
+  it('skipIdentical reports no bytes', async () => {
+    const src = join(dir, 'a.bin');
+    const dest = join(dir, 'b.bin');
+    await writeFile(src, Buffer.alloc(50, 1));
+    await copyFileTo(src, dest);
+    const sizes: number[] = [];
+
+    await copyFileTo(src, dest, {
+      skipIdentical: true,
+      onFileCopied: (_s, size) => sizes.push(size),
+    });
+
+    expect(sizes).toEqual([]);
+  });
+
+  it('a copy onto itself reports no bytes', async () => {
+    const src = join(dir, 'a.bin');
+    await writeFile(src, Buffer.alloc(50, 1));
+    const sizes: number[] = [];
+
+    await copyFileTo(src, src, { onFileCopied: (_s, size) => sizes.push(size) });
+
+    expect(sizes).toEqual([]);
   });
 });

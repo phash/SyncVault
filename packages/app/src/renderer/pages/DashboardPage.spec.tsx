@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
@@ -790,6 +790,7 @@ describe('DashboardPage — Sicherung rows use their real last run (0.10.4)', ()
           errors: 1,
           skipped: 0,
           stepResults: [],
+          throughputBytes: 0,
         },
       },
     });
@@ -877,9 +878,115 @@ describe('Dashboard 0.10.4 — running Sicherungen and clickable stat cards', ()
     const section = document.getElementById('sv-running-section');
     expect(section).not.toBeNull();
     expect(within(section as HTMLElement).getByText('Fotos sichern')).toBeInTheDocument();
-    expect(
-      within(section as HTMLElement).getByTestId('workflow-live-step-wf-1'),
-    ).toBeInTheDocument();
+    expect(within(section as HTMLElement).getByTestId('running-job-row-wf-1')).toBeInTheDocument();
+    expect(within(section as HTMLElement).queryByTestId(/^workflow-live-/)).toBeNull();
+  });
+
+  it('lists a running sync job and a running Sicherung as two rows in one list', async () => {
+    stubApi();
+    const workflowRuns = reduceWorkflowEvent(new Map(), {
+      type: 'step:started',
+      payload: {
+        runId: 'run-1',
+        workflowId: 'wf-1',
+        stepId: 'b1',
+        stepType: 'backup',
+        stepIndex: 1,
+        totalSteps: 2,
+      },
+    });
+    const jobProgress = new Map([
+      [
+        'run-sync',
+        {
+          runId: 'run-sync',
+          jobId: 'job-1',
+          filesCopied: 1,
+          filesTotal: 4,
+          bytesCopied: 100,
+          bytesTotal: 400,
+          currentFile: 'a.txt',
+          bytesPerSecond: 50,
+        },
+      ],
+    ]);
+    socket = createFakeWebSocket({ isConnected: true, workflowRuns, jobProgress });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    const section = await waitFor(() => {
+      const el = document.getElementById('sv-running-section');
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    expect(within(section).getAllByTestId(/^running-job-row-/)).toHaveLength(2);
+    expect(within(section).getByTestId('running-announce')).toHaveTextContent('Laufende Jobs: 2');
+    expect(within(section).getByTestId('running-job-row-wf-1')).toBeInTheDocument();
+    expect(within(section).getByTestId('running-job-row-run-sync')).toBeInTheDocument();
+    expect(within(section).queryByTestId(/^workflow-live-/)).toBeNull();
+    expect(await screen.findByRole('button', { name: /Läuft gerade/ })).toHaveTextContent('2');
+  });
+
+  it("times a running Sicherung's Ø from its run row, not from when the renderer first heard it", async () => {
+    const runRow = {
+      id: 'run-1',
+      jobId: 'wf-1',
+      kind: 'workflow',
+      status: 'running',
+      startedAt: Date.now() - 600_000, // the run started 10 min ago
+      finishedAt: null,
+      filesScanned: 0,
+      filesCopied: 0,
+      filesDeleted: 0,
+      filesSkipped: 0,
+      bytesTotal: 0,
+      errorMessage: null,
+      remainingPlan: null,
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        const u = String(url);
+        const payload = u.includes('/api/workflows')
+          ? [workflow]
+          : u.includes('/api/runs')
+            ? [runRow]
+            : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+    // The renderer hears the run only now: its tracker clock starts now.
+    const started = reduceWorkflowEvent(new Map(), {
+      type: 'step:started',
+      payload: {
+        runId: 'run-1',
+        workflowId: 'wf-1',
+        stepId: 'b1',
+        stepType: 'backup',
+        stepIndex: 1,
+        totalSteps: 2,
+      },
+    });
+    const workflowRuns = reduceWorkflowEvent(started, {
+      type: 'step:progress',
+      payload: {
+        runId: 'run-1',
+        stepId: 'b1',
+        filesCopied: 1,
+        filesTotal: 1,
+        currentFile: '',
+        phase: 'copy',
+        bytesDone: 1,
+        bytesTotal: 2,
+        runBytes: 610 * 1024 * 1024,
+      },
+    });
+    socket = createFakeWebSocket({ isConnected: true, workflowRuns });
+    render(<DashboardPage />, { wrapper: Wrapper });
+
+    // 610 MiB over the run's ~10 minutes: 1.0 MB/s. Timed from first-heard it
+    // would read hundreds of MB/s — or nothing.
+    await waitFor(() =>
+      expect(screen.getByTestId('running-job-avg-wf-1')).toHaveTextContent('1.0 MB/s'),
+    );
   });
 
   it('shows 0 under "Läuft gerade" while nothing runs', async () => {

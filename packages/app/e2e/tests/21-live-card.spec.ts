@@ -150,7 +150,7 @@ test.describe('live job card — running 7z Sicherung', () => {
       .click();
     const section = page.locator('#sv-running-section');
     await expect(section).toContainText('livecard', { timeout: 30_000 });
-    await expect(section.getByTestId(`workflow-live-step-${id}`)).toBeVisible();
+    await expect(section.getByTestId(`running-job-row-${id}`)).toBeVisible();
     await expect(page.getByRole('button', { name: /Läuft gerade/ })).toContainText('1');
     // The Start button lives on the Jobs page: go back to wait for the run's end.
     await page.getByTestId('nav-jobs').click();

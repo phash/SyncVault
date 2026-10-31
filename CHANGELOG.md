@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Transfer speed on the job card.** A running Sicherung or sync shows the
+  current speed and the run average ("Jetzt 48.2 MB/s · Ø 41.7 MB/s") with a
+  small speed curve. While 7-Zip packs, the current speed is an estimate and is
+  marked with "≈"; a large file in flight and a stall are named in words.
+- **Transfer speed on the dashboard.** "Läuft gerade" lists every running job
+  with its phase, current speed, average and progress.
+- **Average speed in the history.** Each finished run stores its byte count;
+  the job card ("Letzter Lauf") and the Verlauf table show the run's average.
+  Older runs show "—".
+
 ## [0.10.6] — 2026-10-31
 
 The tray icon opens SyncVault with a single click, and an update that cannot

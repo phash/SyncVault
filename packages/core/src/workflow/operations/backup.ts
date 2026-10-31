@@ -83,8 +83,12 @@ export interface BackupOptions {
    * entry 7-Zip is on. The last call is always 100. Not called for zip /
    * tar.gz / unpacked: nothing there measures a percent, and a made-up
    * number is worse than none.
+   *
+   * `sourceBytesTotal`: the source bytes the percent is a share of (the
+   * pre-flight sizes), so a caller can turn the percent into approximate
+   * source bytes packed. 0 when every input is empty.
    */
-  onPercent?: (percent: number, current?: string) => void;
+  onPercent?: (percent: number, current?: string, sourceBytesTotal?: number) => void;
   /**
    * 0.10.4 §C: the work folder packed archives are BUILT in. When set, the
    * archive is written into a private per-run folder below it, hashed,
@@ -100,7 +104,12 @@ export interface BackupIoContext {
   onFileError: (absolutePath: string, err: unknown) => boolean;
   /** Lets the name counter reserve paths that only exist in the ledger. */
   existsInLedger: (absolutePath: string) => boolean;
-  onFile?: (absolutePath: string, index: number, total: number) => void;
+  /**
+   * Announces each input as its writer reaches it. `sizeBytes` is the size
+   * the pre-flight `stat` saw, passed by the zip / tar.gz / unpacked writers
+   * (a 7z backup reports its bytes through `onPercent` instead).
+   */
+  onFile?: (absolutePath: string, index: number, total: number, sizeBytes?: number) => void;
   /**
    * M2/L7: a file whose name inside the artifact is NOT its name on disk.
    *
@@ -119,9 +128,10 @@ export interface BackupIoContext {
    */
   onInputExcluded?: (absolutePath: string, reason: 'inside-destination') => void;
   /**
-   * 0.10.4 §C: copy (`copy`) and read-back (`verify`) of a finished archive,
-   * then the re-check of the archive under its FINAL name (`confirm`,
-   * security review B-1); bytesDone 0 = phase start. Throwing aborts.
+   * 0.10.4 §C: the local hash of the built archive (`hash`), copy (`copy`)
+   * and read-back (`verify`) of a finished archive, then the re-check of the
+   * archive under its FINAL name (`confirm`, security review B-1); bytesDone
+   * 0 = phase start (`hash` reports chunks only). Throwing aborts.
    */
   onTransfer?: (phase: TransferPhase, bytesDone: number, bytesTotal: number) => void;
   /**
@@ -142,7 +152,7 @@ export interface BackupIoContext {
 }
 
 /** Phases of moving a finished archive to the destination (§C, B-1). */
-export type TransferPhase = 'copy' | 'verify' | 'confirm';
+export type TransferPhase = 'hash' | 'copy' | 'verify' | 'confirm';
 
 /**
  * Named `BackupArtifactResult`, not `BackupResult`: the latter is already
@@ -171,6 +181,12 @@ export interface BackupArtifactResult {
    * minus every tolerated per-file failure. The run's "files copied".
    */
   files: number;
+  /**
+   * Source bytes that went into the artifact: the pre-flight sizes of the
+   * inputs minus those of files reported skipped while writing. The bytes a
+   * run average is measured in, not the (compressed) artifact size.
+   */
+  sourceBytes: number;
 }
 
 /** One source root and the input files that live under it. */
@@ -892,9 +908,34 @@ export async function createBackup(
   /** Filled by `writePackedArtifact` once the destination copy is verified. */
   const verified: PackedVerification = {};
 
+  // Reporting only: the writers see the caller's hooks unchanged, plus the
+  // pre-flight size on `onFile` (not for 7z, which reports through the
+  // percent), and every file skipped while writing is remembered so the
+  // source bytes that really went in can be told apart from the inputs.
+  const skippedWhileWriting = new Set<string>();
+  const sevenZip = options.packed && options.format === '7z';
+  const onFile = ctx.onFile;
+  const writerCtx: BackupIoContext = {
+    ...ctx,
+    onFileError: (file, err) => {
+      skippedWhileWriting.add(file);
+      return ctx.onFileError(file, err);
+    },
+    ...(onFile === undefined
+      ? {}
+      : {
+          onFile: (file: string, index: number, total: number) =>
+            sevenZip ? onFile(file, index, total) : onFile(file, index, total, sizes.get(file)),
+        }),
+  };
+
   const written = options.packed
-    ? await writePackedArtifact(target, groups, plans, options, ctx, files.length, verified)
-    : await writeRunFolder(target, groups, plans, ctx, files.length);
+    ? await writePackedArtifact(target, groups, plans, options, writerCtx, files.length, verified)
+    : await writeRunFolder(target, groups, plans, writerCtx, files.length);
+
+  let sourceBytes = 0;
+  for (const file of files) sourceBytes += sizes.get(file) ?? 0;
+  for (const file of skippedWhileWriting) sourceBytes -= sizes.get(file) ?? 0;
 
   return {
     path: target,
@@ -902,6 +943,7 @@ export async function createBackup(
     namePrefix,
     size: await sizeOf(target, kind),
     files: written,
+    sourceBytes: Math.max(0, sourceBytes),
     ...(verified.sha256 === undefined ? {} : { sha256: verified.sha256 }),
     ...(verified.recoveredMismatches === undefined || verified.recoveredMismatches === 0
       ? {}
@@ -1076,7 +1118,7 @@ async function writePackedArtifact(
                       if (overall === lastPercent && current === lastCurrent) return;
                       lastPercent = overall;
                       lastCurrent = current;
-                      onPercent(overall, current);
+                      onPercent(overall, current, byteTotal);
                     },
                   }),
             },
@@ -1092,7 +1134,7 @@ async function writePackedArtifact(
       }
       // Every group is in the archive: the bar ends at its end even when
       // 7-Zip's last frame said 99 %.
-      onPercent?.(100, lastCurrent);
+      onPercent?.(100, lastCurrent, byteTotal);
     } else {
       // zip / tar.gz: ONE packEntries call for all groups. Calling it once per
       // group would have each call overwrite the previous archive.
@@ -1237,7 +1279,7 @@ async function transferVerified(
         throwIfAborted(ctx.signal);
         ctx.onTransfer?.(phase, done, total);
       };
-    const local = await hashOpenFile(source, () => throwIfAborted(ctx.signal));
+    const local = await hashOpenFile(source, tick('hash'));
     let mismatches = 0;
     for (let attempt = 1; ; attempt++) {
       tick('copy')(0);

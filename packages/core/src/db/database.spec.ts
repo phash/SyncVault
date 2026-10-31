@@ -82,12 +82,12 @@ describe('createDatabase', () => {
     expect(table?.name).toBe('schema_version');
   });
 
-  it('should set schema version to 11', () => {
+  it('should set schema version to 12', () => {
     const db = makeDb();
     const row = db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as {
       ver: number;
     };
-    expect(row.ver).toBe(11);
+    expect(row.ver).toBe(12);
   });
 
   it('V8 migration — creates the composite (job_id, status, started_at) runs index (DB-01)', () => {
@@ -506,7 +506,7 @@ describe('V11 migration — run owners and the archive hash (0.10.4)', () => {
   it('keeps every run, log, undo item and ledger row, with no dangling reference', () => {
     const db = openV10();
     try {
-      expect(versionOf(db)).toBe(11);
+      expect(versionOf(db)).toBe(12);
       expect(countOf(db, 'runs')).toBe(2);
       expect(countOf(db, 'logs')).toBe(1);
       expect(countOf(db, 'undo_items')).toBe(1);
@@ -536,6 +536,7 @@ describe('V11 migration — run owners and the archive hash (0.10.4)', () => {
         bytes_total: 4096,
         error_message: '1 file(s) had errors',
         remaining_plan: null,
+        throughput_bytes: null,
       });
       expect(db.prepare("SELECT remaining_plan FROM runs WHERE id = 'r2'").get()).toEqual({
         remaining_plan: '{"toCopy":[]}',
@@ -661,7 +662,7 @@ describe('V11 migration — run owners and the archive hash (0.10.4)', () => {
 
     const again = createDatabase(dbPath);
     try {
-      expect(versionOf(again)).toBe(11);
+      expect(versionOf(again)).toBe(12);
       expect(again.prepare("SELECT workflow_id FROM runs WHERE id = 'w-run'").get()).toEqual({
         workflow_id: 'w1',
       });
@@ -686,6 +687,99 @@ describe('V11 migration — run owners and the archive hash (0.10.4)', () => {
       expect(db.pragma('foreign_key_check')).toEqual([]);
     } finally {
       db.close();
+    }
+  });
+});
+
+// V12: runs.throughput_bytes — the bytes behind the run average (transfer
+// speed). Added by a plain ALTER: existing rows must come through unchanged,
+// with NULL (no figure was recorded for them).
+describe('V12 migration — runs.throughput_bytes', () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  function seedV11(dbPath: string): void {
+    const raw = new Database(dbPath);
+    raw.pragma('foreign_keys = ON');
+    raw.exec(`
+      CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
+      INSERT INTO schema_version (version) VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11);
+      CREATE TABLE jobs (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT,
+        type TEXT NOT NULL CHECK(type IN ('backup','sync-one','sync-two')),
+        source JSON NOT NULL, destination JSON NOT NULL, triggers JSON NOT NULL,
+        filters JSON NOT NULL, options JSON NOT NULL, enabled INTEGER DEFAULT 1,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL,
+        description TEXT DEFAULT '', steps_json TEXT NOT NULL, edges_json TEXT NOT NULL,
+        triggers_json TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE runs (id TEXT PRIMARY KEY,
+        job_id TEXT REFERENCES jobs(id) ON DELETE CASCADE,
+        workflow_id TEXT REFERENCES workflows(id),
+        status TEXT CHECK(status IN ('running','success','warning','error','cancelled','skipped','paused')),
+        started_at INTEGER NOT NULL, finished_at INTEGER, files_scanned INTEGER DEFAULT 0,
+        files_copied INTEGER DEFAULT 0, files_deleted INTEGER DEFAULT 0,
+        files_skipped INTEGER DEFAULT 0, bytes_total INTEGER DEFAULT 0, error_message TEXT,
+        remaining_plan TEXT,
+        CHECK ((job_id IS NULL) <> (workflow_id IS NULL)));
+      INSERT INTO jobs VALUES ('j1','Job',NULL,'backup','{}','{}','[]','{}','{}',1,1,1);
+      INSERT INTO runs (id,job_id,status,started_at,finished_at,files_scanned,files_copied,bytes_total,error_message)
+        VALUES ('r1','j1','warning',10,20,5,4,4096,'1 file(s) had errors');
+    `);
+    raw.close();
+  }
+
+  it('adds throughput_bytes and keeps existing runs, with NULL for the new column', () => {
+    dir = mkdtempSync(join(tmpdir(), 'sv-db-v12-'));
+    const dbPath = join(dir, 'v11.db');
+    seedV11(dbPath);
+    const db = createDatabase(dbPath);
+    try {
+      expect(
+        (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
+      ).toBe(12);
+      expect(db.prepare("SELECT * FROM runs WHERE id = 'r1'").get()).toEqual({
+        id: 'r1',
+        job_id: 'j1',
+        workflow_id: null,
+        status: 'warning',
+        started_at: 10,
+        finished_at: 20,
+        files_scanned: 5,
+        files_copied: 4,
+        files_deleted: 0,
+        files_skipped: 0,
+        bytes_total: 4096,
+        error_message: '1 file(s) had errors',
+        remaining_plan: null,
+        throughput_bytes: null,
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('is idempotent: running the migration again does not fail or touch values', () => {
+    dir = mkdtempSync(join(tmpdir(), 'sv-db-v12-'));
+    const dbPath = join(dir, 'twice.db');
+    seedV11(dbPath);
+    const first = createDatabase(dbPath);
+    first.prepare("UPDATE runs SET throughput_bytes = 77 WHERE id = 'r1'").run();
+    first.prepare('DELETE FROM schema_version WHERE version >= 12').run();
+    first.close();
+
+    const again = createDatabase(dbPath);
+    try {
+      expect(again.prepare("SELECT throughput_bytes AS t FROM runs WHERE id = 'r1'").get()).toEqual(
+        {
+          t: 77,
+        },
+      );
+    } finally {
+      again.close();
     }
   });
 });

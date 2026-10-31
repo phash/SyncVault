@@ -23,6 +23,7 @@ import type {
 import { resolveSafePath, resolveSafeWritePath } from '../models/file-path-policy.js';
 import type { PauseController } from './pause-controller.js';
 import { EXECUTOR_TEMP_INFIX } from './temp-files.js';
+import { SPEED_WINDOW_MS } from '../models/transfer-speed.js';
 
 /**
  * Filesystem seam for the executor's commit path. Production uses
@@ -174,6 +175,14 @@ export interface SyncExecutorOptions {
    * to `process.platform`.
    */
   platform?: NodeJS.Platform;
+  /**
+   * Start of the RUN (the `runs` row's `started_at`, ms epoch) — before the
+   * scan and the plan, and the original start on a resumed run. Carried on
+   * every progress sample as `runStartedAt`, so the live run average divides
+   * by the same wall time as the stored one. Defaults to the start of this
+   * `execute()` pass. Display-only.
+   */
+  runStartedAt?: number;
   /** Test seam — see {@link SyncExecutorFsOps}. */
   fsOps?: Partial<SyncExecutorFsOps>;
 }
@@ -181,6 +190,9 @@ export interface SyncExecutorOptions {
 // ---------------------------------------------------------------------------
 // SyncExecutor
 // ---------------------------------------------------------------------------
+
+/** A file at least this large gets a progress sample before its copy starts. */
+export const BIG_FILE_BYTES = 64 * 1024 * 1024;
 
 /**
  * Executes a `SyncPlan` by physically copying and deleting files on disk.
@@ -250,6 +262,8 @@ export class SyncExecutor extends EventEmitter {
     signal?: AbortSignal,
   ): Promise<SyncExecutorResult> {
     const startedAt = Date.now();
+    /** Display-only: the run's start for the live average (see options). */
+    const runStartedAt = this.options.runStartedAt ?? startedAt;
     const errors: Array<{ path: string; error: string }> = [];
 
     const filesTotal = plan.toCopy.length + plan.toDelete.length;
@@ -296,6 +310,21 @@ export class SyncExecutor extends EventEmitter {
       const inFlight = new Set<Promise<void>>();
       const runCopy = async (action: SyncCopyAction): Promise<void> => {
         const relPath = action.fileInfo.relativePath;
+        // Reporting only: tell listeners a large file is about to take a
+        // while, before its bytes count. Never alters the copy itself.
+        if (action.fileInfo.size >= BIG_FILE_BYTES) {
+          this.emitProgress(
+            runId,
+            relPath,
+            filesTotal,
+            filesCopied,
+            bytesCopied,
+            bytesPlanned,
+            speedSamples,
+            runStartedAt,
+            action.fileInfo.size,
+          );
+        }
         try {
           const { source, dest } = await this.copyOne(action, sourceRoot, destRoot, runId);
           filesCopied++;
@@ -314,6 +343,7 @@ export class SyncExecutor extends EventEmitter {
           bytesCopied,
           bytesPlanned,
           speedSamples,
+          runStartedAt,
         );
       };
 
@@ -370,6 +400,7 @@ export class SyncExecutor extends EventEmitter {
           bytesCopied,
           bytesPlanned,
           speedSamples,
+          runStartedAt,
         );
       };
 
@@ -885,6 +916,8 @@ export class SyncExecutor extends EventEmitter {
     bytesCopied: number,
     bytesTotal: number,
     speedSamples: Array<{ ts: number; bytes: number }>,
+    runStartedAt: number,
+    currentFileBytes?: number,
   ): void {
     const now = Date.now();
     speedSamples.push({ ts: now, bytes: bytesCopied });
@@ -917,13 +950,9 @@ export class SyncExecutor extends EventEmitter {
       bytesTotal,
       bytesCopied,
       bytesPerSecond,
+      runStartedAt,
+      ...(currentFileBytes !== undefined ? { currentFileBytes } : {}),
     };
     this.emit('progress', progress);
   }
 }
-
-/** Rolling-window size for the `bytesPerSecond` calculation. 3 seconds
- *  — matches what the UI shows, small enough to react to slowdowns
- *  (e.g. a large file starting) but large enough to smooth out a single
- *  fast file's spike. */
-const SPEED_WINDOW_MS = 3000;

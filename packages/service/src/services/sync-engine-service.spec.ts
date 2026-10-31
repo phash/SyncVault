@@ -1198,6 +1198,16 @@ describe('SyncEngineService', () => {
       expect(messages.some((m) => m.startsWith('Created backup:'))).toBe(true);
     });
 
+    it('stores the source bytes the Sicherung packed as throughputBytes', async () => {
+      writeFileSync(join(src, 'a.txt'), 'x'.repeat(1000));
+      writeFileSync(join(src, 'b.txt'), 'y'.repeat(2000));
+      const workflow = backupWorkflow('Bytes');
+      const done = finished(workflow.id);
+      const runId = await syncEngine.runWorkflow(workflow.id);
+      await done;
+      expect(repos.runs.findById(runId)?.throughputBytes).toBe(3000);
+    });
+
     it('records a failed Sicherung as Error, naming the first cause', async () => {
       const workflow = backupWorkflow('Fehlt', dest, join(src, 'unplugged'));
       const done = finished(workflow.id);
@@ -1404,6 +1414,58 @@ describe('SyncEngineService', () => {
       expect(names.length).toBeLessThan(total);
       expect(names.some((n) => n.includes('.svtmp-'))).toBe(false);
       expect(repos.runs.findById(runId)?.status).toBe(RunStatus.Cancelled);
+    });
+
+    it('job:progress carries the run row start as runStartedAt (scan included)', async () => {
+      writeFileSync(join(src, 'one.txt'), 'x'.repeat(100));
+      const job = localJob(src, dst);
+      const done = settle(job.id);
+      const seen: Array<number | undefined> = [];
+      syncEngine.on('job:progress', (p: { runStartedAt?: number }) => seen.push(p.runStartedAt));
+      const runId = syncEngine.runJob(job.id);
+      await done;
+
+      const row = repos.runs.findById(runId);
+      expect(seen.length).toBeGreaterThan(0);
+      for (const s of seen) expect(s).toBe(row?.startedAt);
+    });
+
+    it('a finished sync run stores the bytes it copied as throughputBytes', async () => {
+      writeFileSync(join(src, 'five.txt'), 'x'.repeat(500));
+      const job = localJob(src, dst);
+      const done = settle(job.id);
+      const runId = syncEngine.runJob(job.id);
+      await done;
+      expect(repos.runs.findById(runId)).toMatchObject({
+        status: RunStatus.Success,
+        throughputBytes: 500,
+      });
+    });
+
+    it('a cancelled sync run keeps the throughput of the bytes already copied', async () => {
+      const total = 500;
+      for (let i = 0; i < total; i++) writeFileSync(join(src, `f${i}.txt`), `content ${i}`);
+      const job = localJob(src, dst);
+      const done = settle(job.id);
+      let cancelled = false;
+      syncEngine.on('job:progress', () => {
+        if (!cancelled) {
+          cancelled = true;
+          syncEngine.cancelJob(job.id);
+        }
+      });
+      const runId = syncEngine.runJob(job.id);
+      await done;
+
+      // cancelJob closes the row and emits at once; the executor records its
+      // totals when it reaches the next file boundary.
+      await vi.waitFor(() => expect(repos.runs.findById(runId)?.throughputBytes).not.toBeNull());
+
+      const { readdirSync, statSync } = await import('node:fs');
+      const copied = readdirSync(dst).reduce((n, f) => n + statSync(join(dst, f)).size, 0);
+      const row = repos.runs.findById(runId);
+      expect(row?.status).toBe(RunStatus.Cancelled);
+      expect(row?.throughputBytes).toBe(copied);
     });
 
     // SVC-11: a paused run used to be a dead end — cancel said "not running".
