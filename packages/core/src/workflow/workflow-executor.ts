@@ -324,6 +324,68 @@ class BackupSpeedTracker {
   }
 }
 
+/**
+ * Progress of one copy / move / destination step. Bytes are counted when a
+ * file has been written (`onFileCopied`), so they are what really landed.
+ * Display-only: nothing here can change what is copied.
+ */
+class CopyStepProgress {
+  private readonly meter = new SpeedMeter();
+  private readonly sample: Omit<StepProgressEvent, 'runId' | 'stepId'>;
+  private started = 0;
+  private bytes = 0;
+  private lastEmitAt = 0;
+
+  constructor(
+    filesTotal: number,
+    private readonly send: (sample: Omit<StepProgressEvent, 'runId' | 'stepId'>) => void,
+  ) {
+    this.sample = {
+      phase: 'files',
+      filesCopied: 0,
+      filesTotal,
+      currentFile: '',
+      bytesDone: 0,
+      runBytes: 0,
+    };
+  }
+
+  /** The hooks `copyFiles` / `moveFiles` call. */
+  hooks(): Pick<CopyOptions, 'onFileStart' | 'onFileCopied'> {
+    return {
+      onFileStart: (src) => {
+        this.started++;
+        this.sample.currentFile = src;
+        this.sample.filesCopied = Math.max(this.sample.filesCopied, this.started - 1);
+      },
+      onFileCopied: (_src, sizeBytes) => {
+        const now = Date.now();
+        this.bytes += sizeBytes;
+        this.sample.filesCopied = Math.max(this.sample.filesCopied, this.started);
+        this.emit(now, this.sample.filesCopied >= this.sample.filesTotal);
+      },
+    };
+  }
+
+  /** Step end: the bar reaches its total even when files were skipped. */
+  finish(filesDone: number): void {
+    this.sample.filesCopied = Math.max(this.sample.filesCopied, filesDone);
+    this.emit(Date.now(), true);
+  }
+
+  private emit(now: number, force: boolean): void {
+    this.meter.sample(this.bytes, now);
+    this.sample.bytesDone = this.bytes;
+    this.sample.runBytes = this.bytes;
+    this.sample.bytesPerSecond = this.meter.bytesPerSecond(now);
+    // Coalesced like the backup step: one event per interval, the whole
+    // sample each time, forced for the last file.
+    if (!force && now - this.lastEmitAt < BACKUP_PROGRESS_INTERVAL_MS) return;
+    this.lastEmitAt = now;
+    this.send({ ...this.sample });
+  }
+}
+
 /** Archive formats a Sicherung artifact can be written as. */
 const BACKUP_FORMATS = ['7z', 'zip', 'tar.gz'] as const;
 type BackupFormat = (typeof BACKUP_FORMATS)[number];
@@ -1191,13 +1253,22 @@ export class WorkflowExecutor extends EventEmitter {
    * function of folder names an attacker with write access to the source can
    * choose, and of whatever already sits inside the destination.
    */
-  private copyOptions(signal: AbortSignal | undefined): CopyOptions {
+  private copyOptions(signal: AbortSignal | undefined, progress?: CopyStepProgress): CopyOptions {
     return {
+      ...(progress === undefined ? {} : progress.hooks()),
       skipIdentical: true,
       resolveTarget: (target, root) =>
         resolveSafeWritePath(target, { allowedRoots: this.allowedRoots, root }),
       ...(signal === undefined ? {} : { signal }),
     };
+  }
+
+  /** Progress reporter for a copy / move / destination step. */
+  private copyProgress(runId: string, stepId: string, filesTotal: number): CopyStepProgress {
+    return new CopyStepProgress(filesTotal, (sample) => {
+      if (!runId) return;
+      this.emit('step:progress', { runId, stepId, ...sample } satisfies StepProgressEvent);
+    });
   }
 
   /**
@@ -1211,6 +1282,7 @@ export class WorkflowExecutor extends EventEmitter {
     step: WorkflowStep,
     workflow: Workflow,
     signal: AbortSignal | undefined,
+    progress: CopyStepProgress,
   ): Promise<string[]> {
     const failures: Array<{ path: string; message: string }> = [];
     const result = await copyFiles(
@@ -1218,13 +1290,14 @@ export class WorkflowExecutor extends EventEmitter {
       safeDest,
       this.resolveRelativeRoots(step, workflow),
       {
-        ...this.copyOptions(signal),
+        ...this.copyOptions(signal, progress),
         onFileError: (file, err) => {
           failures.push({ path: file, message: err instanceof Error ? err.message : String(err) });
         },
       },
     );
     if (failures.length > 0) throw new CopyFailedError(failures);
+    progress.finish(result.length);
     return result;
   }
 
@@ -1393,7 +1466,15 @@ export class WorkflowExecutor extends EventEmitter {
         const safeDest = await this.safeDestDir(destPath);
         const safeInputs = await this.safeAllYielding(inputPaths);
         this.emitStepLog(runId, step.id, `Copying ${safeInputs.length} file(s) to ${safeDest}`);
-        const result = await this.copyStepFiles(safeInputs, safeDest, step, workflow, signal);
+        const progress = this.copyProgress(runId, step.id, safeInputs.length);
+        const result = await this.copyStepFiles(
+          safeInputs,
+          safeDest,
+          step,
+          workflow,
+          signal,
+          progress,
+        );
         this.emitStepLog(runId, step.id, `Copied ${result.length} file(s)`);
         return result;
       }
@@ -1408,12 +1489,14 @@ export class WorkflowExecutor extends EventEmitter {
         this.emitStepLog(runId, step.id, `Moving ${safeInputs.length} file(s) to ${safeDest}`);
         // No `onFileError` here: a move must fail BEFORE its unlink phase if
         // any copy did not happen, so it keeps `copyFiles`' throw-on-first.
+        const progress = this.copyProgress(runId, step.id, safeInputs.length);
         const result = await moveFiles(
           safeInputs,
           safeDest,
           this.resolveRelativeRoots(step, workflow),
-          this.copyOptions(signal),
+          this.copyOptions(signal, progress),
         );
+        progress.finish(result.length);
         this.emitStepLog(runId, step.id, `Moved ${result.length} file(s)`);
         return result;
       }
@@ -2301,7 +2384,15 @@ export class WorkflowExecutor extends EventEmitter {
           step.id,
           `Copying ${safeInputs.length} file(s) to destination: ${safeDest}`,
         );
-        const result = await this.copyStepFiles(safeInputs, safeDest, step, workflow, signal);
+        const progress = this.copyProgress(runId, step.id, safeInputs.length);
+        const result = await this.copyStepFiles(
+          safeInputs,
+          safeDest,
+          step,
+          workflow,
+          signal,
+          progress,
+        );
         this.emitStepLog(runId, step.id, `Copied ${result.length} file(s) to destination`);
         return result;
       }

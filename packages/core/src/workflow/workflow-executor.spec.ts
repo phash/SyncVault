@@ -3050,3 +3050,67 @@ describe('transfer speed (backup)', () => {
     expect(progress.length).toBeLessThan(200);
   }, 60_000);
 });
+
+// ── Transfer speed: copy / move / destination steps report bytes ───────────
+//
+// Display-only. Each test also asserts the files really land in the
+// destination, so the reporting can never hide a change of the data path.
+describe('transfer speed (copy steps)', () => {
+  let tempDir: string;
+  let src: string;
+  let dest: string;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(join(tmpdir(), 'syncvault-wfexec-copyspeed-'));
+    src = join(tempDir, 'src');
+    dest = join(tempDir, 'dest');
+    await mkdir(src, { recursive: true });
+    await mkdir(dest, { recursive: true });
+    for (const name of ['a.bin', 'b.bin', 'c.bin']) {
+      await writeFile(join(src, name), randomBytes(100));
+    }
+  });
+
+  afterEach(async () => {
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  function pipeline(type: 'copy' | 'move' | 'destination'): Workflow {
+    const config = type === 'destination' ? { path: dest } : { destPath: dest };
+    return makeWorkflow({
+      id: 'wf-copy-speed',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: src }, retryCount: 0, retryDelayMs: 0 },
+        { id: 'step-1', type, config, retryCount: 0, retryDelayMs: 0 },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'step-1', condition: 'always' }],
+    });
+  }
+
+  for (const type of ['copy', 'move', 'destination'] as const) {
+    it(`a ${type} step over 3 files of 100 bytes ends on 300 bytes`, async () => {
+      const executor = new WorkflowExecutor();
+      const progress: StepProgressEvent[] = [];
+      executor.on('step:progress', (e: StepProgressEvent) => progress.push(e));
+
+      const result = await executor.execute(pipeline(type), `r-${type}`);
+
+      expect(result.success).toBe(true);
+      expect(readdirSync(dest).sort()).toEqual(['a.bin', 'b.bin', 'c.bin']);
+      const mine = progress.filter((e) => e.stepId === 'step-1');
+      const last = mine[mine.length - 1];
+      expect(last).toMatchObject({
+        phase: 'files',
+        filesCopied: 3,
+        filesTotal: 3,
+        bytesDone: 300,
+        runBytes: 300,
+      });
+      expect(last).not.toHaveProperty('bytesTotal');
+      // Monotonic within the step.
+      for (let i = 1; i < mine.length; i++) {
+        expect(mine[i]!.runBytes ?? 0).toBeGreaterThanOrEqual(mine[i - 1]!.runBytes ?? 0);
+      }
+    });
+  }
+});
