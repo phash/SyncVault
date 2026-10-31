@@ -1423,6 +1423,128 @@ describe('build/installer.nsh service-mode update', () => {
     });
   });
 
+  // 0.10.2 → 0.10.5 in the field (domain controller over RDP): the update
+  // stopped at electron-builder's own "SyncVault kann nicht geschlossen
+  // werden" — no list, nothing running, every file in place — and the VM
+  // never reproduced it. The old uninstaller runs with /S, so WHY it failed
+  // was invisible. Setup and uninstaller now write one log, and a failed old
+  // uninstaller is diagnosed into it.
+  describe('setup log', () => {
+    const LOG = '$INSTDIR.setup-log\\setup.log';
+    const diag = (): string => {
+      const m = /!define SV_DIAG_PS "([A-Za-z0-9+/=]+)"/.exec(code);
+      expect(m, 'no SV_DIAG_PS define').not.toBeNull();
+      return Buffer.from(m?.[1] ?? '', 'base64').toString('utf16le');
+    };
+
+    it('lives next to the install folder, where only administrators write and an update keeps it', () => {
+      // Not $PLUGINSDIR / %TEMP% / Desktop: an elevated append through a link
+      // an unelevated process planted there writes anywhere (SEC-9). And not
+      // inside $INSTDIR, which the old uninstaller empties.
+      expect(code).toContain(`!define SV_LOG_DIR "$INSTDIR.setup-log"`);
+      expect(code).toContain(`!define SV_LOG_FILE "${LOG}"`);
+      const log = macroBody('svLog');
+      expect(log).toMatch(/FileOpen \$9 "\$\{SV_LOG_FILE\}" a/);
+      expect(log).toMatch(/FileSeek \$9 0 END/);
+      // Borrowed registers come back; a log line never changes the caller.
+      expect(log.indexOf('Push $9')).toBeLessThan(log.indexOf('FileOpen'));
+      expect(log).toMatch(/Pop \$8\s*\n\s*Pop \$9\s*$/);
+    });
+
+    it('starts every check with a header and keeps the file small', () => {
+      const init = macroBody('svLogInit');
+      expect(init).toMatch(/CreateDirectory "\$\{SV_LOG_DIR\}"/);
+      expect(init).toMatch(/Rename "\$\{SV_LOG_FILE\}" "\$\{SV_LOG_FILE\}\.old"/);
+      expect(init).toContain('${VERSION}');
+      expect(init).toContain('$CMDLINE');
+      const body = macroBody('customCheckAppRunning');
+      expect(body.indexOf('!insertmacro svLogInit')).toBeGreaterThan(-1);
+      expect(body.indexOf('!insertmacro svLogInit')).toBeLessThan(body.indexOf('sc.exe" query'));
+    });
+
+    it('records every process search, kill and locked-file check', () => {
+      const body = macroBody('customCheckAppRunning');
+      expect(body.match(/!insertmacro svLog "[^"]*\$SvFindExit/g)?.length).toBeGreaterThanOrEqual(
+        3,
+      );
+      expect(body).toMatch(/!insertmacro svKillProcess\s*\n\s*!insertmacro svLog/);
+      // What the dialogs name is in the log too.
+      expect(macroBody('svListBlockers')).toMatch(/!insertmacro svLog "[^"]*\$3"/);
+    });
+
+    it('logs the old uninstaller result and diagnoses a failure before telling the user where to look', () => {
+      const check = macroBody('svUninstallCheck');
+      expect(check.match(/!insertmacro svLog /g)?.length).toBeGreaterThanOrEqual(3);
+      const fail = check.indexOf('${ElseIf} $R0 != 0');
+      const diagnose = check.indexOf('!insertmacro svDiagnose', fail);
+      const box = check.indexOf('MessageBox', fail);
+      expect(diagnose).toBeGreaterThan(fail);
+      expect(box).toBeGreaterThan(diagnose);
+      expect(check.slice(box, check.indexOf('\n', box))).toContain('${SV_LOG_FILE}');
+      // ${Errors} is read before anything (svLog) can clear it.
+      expect(check.indexOf('${If} ${Errors}')).toBeLessThan(check.indexOf('!insertmacro svLog'));
+      // Which of electron-builder's two calls failed.
+      expect(macroBody('customUnInstallCheck')).toMatch(/svUninstallCheck HKLM/);
+      expect(macroBody('customUnInstallCheckCurrentUser')).toMatch(/svUninstallCheck HKCU/);
+    });
+
+    it('never calls an electron-builder plugin from a Function of this file', () => {
+      // Functions here are compiled when installer.nsh is included, before
+      // electron-builder adds its plugin folder. ${isUpdated} is a StdUtils
+      // call: the first Windows build of the setup log died with "Plugin not
+      // found, cannot call StdUtils::TestParameter". The Linux stub defines
+      // isUpdated without a plugin, so only this check sees it.
+      const functions = code.match(/^Function [\s\S]*?^FunctionEnd/gm) ?? [];
+      expect(functions.length).toBeGreaterThanOrEqual(3);
+      for (const fn of functions) {
+        expect(fn).not.toMatch(/\$\{isUpdated\}|\$\{StdUtils\.|StdUtils::/);
+      }
+      expect(code).toMatch(/^Var SvUpdated$/m);
+      expect(macroBody('svLogInit')).toMatch(/StrCpy \$SvUpdated \$3/);
+    });
+
+    it('lets a failing uninstaller diagnose itself into the same log', () => {
+      expect(code).toMatch(
+        /!ifdef BUILD_UNINSTALLER\s*\nFunction un\.onUninstFailed\s*\n[\s\S]*?svLog "uninstaller FAILED[\s\S]*?\$\{If\} \$SvUpdated != "yes"\s*\n\s*!insertmacro svDiagnose[\s\S]*?FunctionEnd/,
+      );
+    });
+
+    it('documents the encoded diagnosis script verbatim next to it', () => {
+      const doc = /; SV_DIAG_PS source:\n((?:; {2}.*\n)+)/.exec(nsh);
+      expect(doc, 'no "; SV_DIAG_PS source:" comment block').not.toBeNull();
+      const source = (doc?.[1] ?? '')
+        .split('\n')
+        .filter((l) => l !== '')
+        .map((l) => l.slice(3))
+        .join('\n');
+      expect(diag()).toBe(source);
+    });
+
+    it('only reads: inputs from the environment, output appended to the log', () => {
+      const ps = diag();
+      expect([...new Set(ps.match(/\$env:\w+/g) ?? [])].sort()).toEqual([
+        '$env:SV_INSTDIR',
+        '$env:SV_LOG',
+        '$env:TEMP',
+      ]);
+      expect(ps).not.toMatch(
+        /Move-Item|Rename-Item|Remove-Item|Set-Item|Set-Acl|\]::Move\(|\]::Delete\(|Add-Type/,
+      );
+      expect(ps).toContain('[System.IO.File]::AppendAllText($log');
+      // The checks that tell the known causes apart.
+      expect(ps).toContain('Get-CimInstance -ClassName Win32_Process');
+      expect(ps).toContain('[System.Security.AccessControl.FileSystemRights]::Delete');
+      expect(ps).toMatch(/GetBaseException\(\)/);
+      // nsExec runs the 32-bit PowerShell: HKLM:\SOFTWARE is the WOW6432Node
+      // view there and never shows the 64-bit uninstall key (VM run).
+      expect(ps).toContain('[Microsoft.Win32.RegistryKey]::OpenBaseKey($h, $v)');
+      expect(ps).toContain("'Registry64', 'Registry32'");
+      expect(ps).toContain("'LocalMachine', 'CurrentUser'");
+      expect(ps).not.toMatch(/HKLM:|HKCU:/);
+      expect(macroBody('svDiagnose')).toMatch(/-EncodedCommand \$\{SV_DIAG_PS\}`/);
+    });
+  });
+
   it('says so out loud when the service does not come back', () => {
     // A backup service that silently stays down after an update is exactly
     // the silent misbehaviour CLAUDE.md forbids.
@@ -1647,6 +1769,7 @@ describe('build/installer.nsh compiles with makensis', () => {
     '!addincludedir "${STUBDIR}"',
     '!addincludedir "${BUILDER_INCLUDE}"',
     '!define APP_EXECUTABLE_FILENAME "SyncVault.exe"',
+    '!define VERSION "0.0.0-test"',
     '!define INSTALL_MODE_PER_ALL_USERS',
     'LoadLanguageFile "${NSISDIR}\\Contrib\\Language files\\English.nlf"',
     'LangString appRunning ${LANG_ENGLISH} "running"',
