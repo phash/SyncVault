@@ -4620,6 +4620,59 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   color: var(--sv-text-secondary);
 }
 
+/* Transfer speed (card variant B): curve, "Jetzt · Ø", phase, finished phases.
+   The curve is inline SVG drawn by React and never animates — it redraws. */
+.sv-speed-curve {
+  display: block;
+  width: 100%;
+  height: 44px;
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-surface-hover);
+}
+
+.sv-speed-curve__line {
+  stroke: var(--sv-accent);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.sv-speed-curve__avg {
+  stroke: var(--sv-text-secondary);
+  stroke-width: 1;
+}
+
+.sv-transfer {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--sv-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A stall: the text says it; the colour only adds to it. The text stays in
+   the primary colour (the warning hue is below 4.5:1 on the light card). */
+.sv-transfer--stalled {
+  color: var(--sv-text-primary);
+  font-weight: 600;
+}
+
+.sv-transfer__icon {
+  color: var(--sv-status-warning);
+}
+
+.sv-wf-live__phase {
+  margin: 0;
+  color: var(--sv-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.sv-wf-live__phases {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--sv-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
 /* ==========================================================================
    JOB GRID
    ========================================================================== */

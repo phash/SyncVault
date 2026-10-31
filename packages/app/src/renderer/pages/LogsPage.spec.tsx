@@ -445,6 +445,7 @@ describe('LogsPage — live refresh and Sicherung runs', () => {
           errors: 1,
           skipped: 0,
           stepResults: [],
+          throughputBytes: 0,
         },
       },
     });

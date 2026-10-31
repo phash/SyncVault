@@ -84,6 +84,7 @@ describe('useWorkflowProgress', () => {
           errors: 0,
           skipped: 5,
           stepResults: [{ stepId: 's1', stepType: 'source', status: 'success', durationMs: 1000 }],
+          throughputBytes: 0,
         },
       });
     });
@@ -277,6 +278,7 @@ describe('useWorkflowProgress', () => {
           errors: 0,
           skipped: 0,
           stepResults: [],
+          throughputBytes: 0,
         },
       });
     });
@@ -422,6 +424,7 @@ describe('stale and unbounded workflow runs', () => {
         errors: 0,
         skipped: 0,
         stepResults: [],
+        throughputBytes: 0,
       },
     };
   }
@@ -662,5 +665,133 @@ describe('live card data (B.2)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('transfer speed fields on a step (task 6)', () => {
+  const T = 1_760_000_000_000;
+  type Payload = Partial<{
+    phase: 'pack' | 'hash' | 'copy' | 'verify' | 'confirm' | 'files';
+    bytesDone: number;
+    bytesTotal: number;
+    bytesPerSecond: number;
+    approximate: boolean;
+    runBytes: number;
+  }>;
+
+  function progress(
+    prev: Map<string, WorkflowRunProgress>,
+    p: Payload,
+    now: number,
+  ): Map<string, WorkflowRunProgress> {
+    return reduceWorkflowEvent(
+      prev,
+      {
+        type: 'step:progress',
+        payload: { runId: 'r', stepId: 's', filesCopied: 0, filesTotal: 0, currentFile: '', ...p },
+      },
+      undefined,
+      now,
+    );
+  }
+
+  function start(): Map<string, WorkflowRunProgress> {
+    return reduceWorkflowEvent(
+      new Map(),
+      {
+        type: 'step:started',
+        payload: {
+          runId: 'r',
+          workflowId: 'w',
+          stepId: 's',
+          stepType: 'backup',
+          stepIndex: 0,
+          totalSteps: 1,
+        },
+      },
+      undefined,
+      T,
+    );
+  }
+
+  const stepOf = (m: Map<string, WorkflowRunProgress>) => m.get('r')!.steps.get('s')!;
+
+  it('stores phase, bytes, speed, approximate and runBytes, and when bytes last moved', () => {
+    let m = start();
+    m = progress(
+      m,
+      {
+        phase: 'pack',
+        bytesDone: 10,
+        bytesTotal: 100,
+        bytesPerSecond: 5,
+        approximate: true,
+        runBytes: 10,
+      },
+      T + 1000,
+    );
+    const s = stepOf(m);
+    expect(s).toMatchObject({
+      phase: 'pack',
+      bytesDone: 10,
+      bytesTotal: 100,
+      bytesPerSecond: 5,
+      approximate: true,
+      runBytes: 10,
+      lastBytesAt: T + 1000,
+    });
+    // Same bytes again: lastBytesAt does not move.
+    m = progress(m, { phase: 'pack', bytesDone: 10, runBytes: 10 }, T + 4000);
+    expect(stepOf(m).lastBytesAt).toBe(T + 1000);
+    expect(stepOf(m).bytesTotal).toBeUndefined();
+    m = progress(m, { phase: 'pack', bytesDone: 20, runBytes: 20 }, T + 5000);
+    expect(stepOf(m).lastBytesAt).toBe(T + 5000);
+  });
+
+  it('records a finished phase when the phase changes', () => {
+    let m = start();
+    m = progress(m, { phase: 'pack', bytesDone: 0 }, T);
+    m = progress(m, { phase: 'pack', bytesDone: 6_000 }, T + 6000);
+    m = progress(m, { phase: 'copy', bytesDone: 0 }, T + 8000);
+    const s = stepOf(m);
+    expect(s.finishedPhases).toEqual([{ phase: 'pack', bytes: 6_000, durationMs: 8000 }]);
+    expect(s.lastBytesAt).toBe(T + 8000);
+  });
+
+  it('treats a drop in bytesDone within a phase as a new attempt, not a finished phase', () => {
+    let m = start();
+    m = progress(m, { phase: 'copy', bytesDone: 0 }, T);
+    m = progress(m, { phase: 'copy', bytesDone: 500 }, T + 1000);
+    m = progress(m, { phase: 'copy', bytesDone: 0 }, T + 9000);
+    const s = stepOf(m);
+    expect(s.finishedPhases ?? []).toEqual([]);
+    expect(s.lastBytesAt).toBe(T + 9000);
+    m = progress(m, { phase: 'copy', bytesDone: 100 }, T + 10_000);
+    m = progress(m, { phase: 'verify', bytesDone: 0 }, T + 11_000);
+    // The phase ran from the retry on: 2 s, not 11 s.
+    expect(stepOf(m).finishedPhases).toEqual([{ phase: 'copy', bytes: 100, durationMs: 2000 }]);
+  });
+
+  it('records no finished phase for phases that move no bytes', () => {
+    let m = start();
+    m = progress(m, { phase: 'hash', bytesDone: 100 }, T);
+    m = progress(m, { phase: 'copy', bytesDone: 0 }, T + 1000);
+    expect(stepOf(m).finishedPhases ?? []).toEqual([]);
+  });
+
+  it('records the last phase when the step completes', () => {
+    let m = start();
+    m = progress(m, { phase: 'files', bytesDone: 0 }, T);
+    m = progress(m, { phase: 'files', bytesDone: 4000 }, T + 4000);
+    m = reduceWorkflowEvent(
+      m,
+      {
+        type: 'step:completed',
+        payload: { runId: 'r', stepId: 's', status: 'success', durationMs: 4000 },
+      },
+      undefined,
+      T + 4000,
+    );
+    expect(stepOf(m).finishedPhases).toEqual([{ phase: 'files', bytes: 4000, durationMs: 4000 }]);
   });
 });

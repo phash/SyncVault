@@ -215,3 +215,101 @@ describe('WorkflowLiveStatus', () => {
     );
   });
 });
+
+describe('WorkflowLiveStatus — transfer speed (card B)', () => {
+  it('pack phase never warns: approximate, 30 s without new bytes', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0 + 40_000);
+    const { container } = render(
+      <WorkflowLiveStatus
+        {...PROPS}
+        run={run(
+          {
+            phase: 'pack',
+            approximate: true,
+            bytesDone: 1_000,
+            bytesPerSecond: 2_000_000,
+            runBytes: 1_000,
+            lastBytesAt: T0 + 10_000,
+          },
+          { lastEventAt: T0 + 39_000 },
+        )}
+      />,
+    );
+    expect(container.querySelector('.sv-transfer--stalled')).toBeNull();
+    expect(screen.getByTestId('transfer-stats')).toHaveTextContent('liveCard.speedNowApprox(');
+  });
+
+  it('copy stall shows', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0 + 15_000);
+    const { container } = render(
+      <WorkflowLiveStatus
+        {...PROPS}
+        run={run({
+          phase: 'copy',
+          bytesDone: 1_000,
+          bytesPerSecond: 2_000_000,
+          lastBytesAt: T0 + 10_000,
+        })}
+      />,
+    );
+    expect(container.querySelector('.sv-transfer--stalled')).not.toBeNull();
+    expect(screen.getByTestId('transfer-stats')).toHaveTextContent('liveCard.stalled(5 s)');
+  });
+
+  it('hash phase shows no speed', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0 + 15_000);
+    const { container } = render(
+      <WorkflowLiveStatus
+        {...PROPS}
+        run={run({ phase: 'hash', bytesDone: 1_000, bytesTotal: 4_000, lastBytesAt: T0 })}
+      />,
+    );
+    expect(container.textContent).not.toContain('liveCard.speedNow');
+    expect(screen.queryByTestId('transfer-stats')).toBeNull();
+    expect(container.querySelector('.sv-transfer--stalled')).toBeNull();
+    // The phase is still named.
+    expect(container.textContent).toContain('liveCard.phase.hash');
+  });
+
+  it('finished phases stay listed', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0 + 600_000);
+    const { container } = render(
+      <WorkflowLiveStatus
+        {...PROPS}
+        run={run({
+          phase: 'copy',
+          bytesDone: 10,
+          bytesPerSecond: 100,
+          lastBytesAt: T0 + 599_000,
+          finishedPhases: [{ phase: 'pack', bytes: 4_920_000_000, durationMs: 492_000 }],
+        })}
+      />,
+    );
+    expect(container.textContent).toMatch(
+      /liveCard\.phaseDone\(liveCard\.phase\.pack\|08:12\|.* MB\/s\)/,
+    );
+  });
+
+  it('shows the phase bytes when the phase total is known, and draws the curve', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0 + 15_000);
+    const { container } = render(
+      <WorkflowLiveStatus
+        {...PROPS}
+        run={run({
+          phase: 'copy',
+          bytesDone: 1024,
+          bytesTotal: 4096,
+          bytesPerSecond: 100,
+          lastBytesAt: T0 + 14_500,
+        })}
+      />,
+    );
+    expect(container.textContent).toContain('liveCard.bytesOf(1.0 KB|4.0 KB)');
+    expect(container.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+  });
+});

@@ -595,6 +595,7 @@ describe('JobsPage — live run state (APP-6)', () => {
           errors: 0,
           skipped: 0,
           stepResults: [],
+          throughputBytes: 0,
         },
       },
     });

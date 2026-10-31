@@ -229,6 +229,7 @@
     "cardDisabled": "Deaktiviert",
     "cardTrigger": "Trigger",
     "cardLastRun": "Letzter Lauf",
+    "cardLastRunAvg": "Ø {{speed}}",
     "cardNextRun": "Nächster Lauf",
     "cardDuration": "Dauer",
     "cardFiles": "Dateien",
@@ -277,7 +278,23 @@
       "backupPacked": "Archiv packen ({{format}})",
       "backupUnpacked": "Dateien in den Sicherungsordner kopieren",
       "retention": "Alte Sicherungen aufräumen"
-    }
+    },
+    "speedNow": "Jetzt {{speed}}",
+    "speedNowApprox": "Jetzt ≈ {{speed}}",
+    "speedAvg": "Ø {{speed}}",
+    "stalled": "0 B/s · seit {{duration}}",
+    "bigFile": "kopiere {{name}} ({{size}})",
+    "phase": {
+      "pack": "Packen",
+      "hash": "Archiv prüfen",
+      "copy": "Kopieren aufs Ziel",
+      "verify": "Prüfen",
+      "confirm": "Abschluss prüfen",
+      "files": "Kopieren",
+      "scan": "Suchen"
+    },
+    "phaseDone": "{{phase}}: fertig in {{duration}}, Ø {{speed}}",
+    "bytesOf": "{{done}} von {{total}}"
   },
   "jobEditor": {
     "step2": {

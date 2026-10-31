@@ -140,6 +140,7 @@ describe('LogConsole', () => {
         errors: 0,
         skipped: 0,
         stepResults: [],
+        throughputBytes: 0,
       },
     });
     expect(lines()[0]).toContain('Fotos sichern');
@@ -162,6 +163,7 @@ describe('LogConsole', () => {
         errors: 0,
         skipped: 1,
         stepResults: [],
+        throughputBytes: 0,
       },
     });
     const line = screen.getAllByTestId('log-line')[0]!;

@@ -229,6 +229,7 @@
     "cardDisabled": "Disabled",
     "cardTrigger": "Trigger",
     "cardLastRun": "Last Run",
+    "cardLastRunAvg": "Avg {{speed}}",
     "cardNextRun": "Next Run",
     "cardDuration": "Duration",
     "cardFiles": "Files",
@@ -277,7 +278,23 @@
       "backupPacked": "Packing archive ({{format}})",
       "backupUnpacked": "Copying files into the backup folder",
       "retention": "Removing old backups"
-    }
+    },
+    "speedNow": "Now {{speed}}",
+    "speedNowApprox": "Now ≈ {{speed}}",
+    "speedAvg": "Avg {{speed}}",
+    "stalled": "0 B/s · for {{duration}}",
+    "bigFile": "copying {{name}} ({{size}})",
+    "phase": {
+      "pack": "Packing",
+      "hash": "Checking archive",
+      "copy": "Copying to destination",
+      "verify": "Verifying",
+      "confirm": "Final check",
+      "files": "Copying",
+      "scan": "Scanning"
+    },
+    "phaseDone": "{{phase}}: done in {{duration}}, avg {{speed}}",
+    "bytesOf": "{{done}} of {{total}}"
   },
   "jobEditor": {
     "step2": {

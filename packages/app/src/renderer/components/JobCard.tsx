@@ -1,11 +1,19 @@
 import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Job, Run, SyncProgress, Workflow } from '@syncvault/core';
-import { RunStatus } from '@syncvault/core';
+import { RunStatus, averageBytesPerSecond } from '@syncvault/core';
 import { LivePipelineGraph } from './LivePipelineGraph.js';
 import { LiveLog } from './LiveLog.js';
 import { RunSummary } from './RunSummary.js';
-import { WorkflowLiveStatus } from './WorkflowLiveStatus.js';
+import {
+  ANNOUNCE_INTERVAL_MS,
+  WorkflowLiveStatus,
+  useThrottledText,
+} from './WorkflowLiveStatus.js';
+import { SpeedCurve } from './SpeedCurve.js';
+import { TransferStats } from './TransferStats.js';
+import { useSpeedHistory } from '../hooks/useSpeedHistory.js';
+import { deriveSyncLive, nextSyncTrack, useNow, useSyncTrack } from '../utils/live-transfer.js';
 import type { StepStatus, WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
 // UI-03: shared singleton formatters (formatBytes/formatDate) — previously
 // duplicated locally in this component.
@@ -118,6 +126,75 @@ function getStatusKey(lastRun: Run | undefined, isRunning: boolean): string {
   }
 }
 
+/**
+ * v0.3.0 compact live strip of a running sync job, with the transfer speed
+ * of card variant B: curve, "Jetzt · Ø", the large file in flight or a stall.
+ * Its own component so the one-second clock only ticks on running cards.
+ */
+function SyncLiveStrip({
+  jobName,
+  progress,
+}: {
+  jobName: string;
+  progress: SyncProgress;
+}): React.JSX.Element {
+  const { t } = useTranslation();
+  const now = useNow(1000);
+  const track = useSyncTrack(progress) ?? nextSyncTrack(null, progress, now);
+  const live = deriveSyncLive(progress, track, now);
+  const samples = useSpeedHistory(progress.runId, live.current);
+  const pct = live.percent ?? 0;
+  // The strip re-renders every second (clock, curve): screen readers get a
+  // separate, throttled line in 10 % steps instead of a live strip.
+  const announcement = useThrottledText(
+    `${jobName}: ${t('liveCard.percent', { percent: Math.floor(pct / 10) * 10 })}`,
+    ANNOUNCE_INTERVAL_MS,
+  );
+
+  return (
+    <div className="sv-job-card__live">
+      <div
+        className="sv-running-job__bar"
+        role="progressbar"
+        aria-valuenow={pct}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-label={`${jobName}: ${pct}%`}
+      >
+        <div className="sv-running-job__bar-fill" style={{ width: `${pct}%` }} />
+      </div>
+      <div className="sv-job-card__live-stats">
+        <span className="sv-running-job__pct">{pct}%</span>
+        <span className="sv-running-job__files">
+          {progress.filesCopied} / {progress.filesTotal}
+        </span>
+        <span className="sv-running-job__bytes">
+          {t('liveCard.bytesOf', {
+            done: formatBytes(progress.bytesCopied),
+            total: formatBytes(progress.bytesTotal),
+          })}
+        </span>
+      </div>
+      <SpeedCurve samples={samples} averageBytesPerSecond={live.average} />
+      <TransferStats
+        current={live.current}
+        average={live.average}
+        approximate={live.approximate}
+        stalledForMs={live.stalledForMs}
+        bigFile={live.bigFile}
+      />
+      {progress.currentFile && (
+        <div className="sv-running-job__current" title={progress.currentFile}>
+          {progress.currentFile}
+        </div>
+      )}
+      <p className="sv-sr-only" aria-live="polite">
+        {announcement}
+      </p>
+    </div>
+  );
+}
+
 // UI-05: memoized so an unchanged card does not reconcile on every WS event.
 // JobsPage rebuilds the live-progress maps on each event, but the per-card
 // props (job, lastRun, runProgress, liveProgress) are stable for cards that
@@ -168,19 +245,15 @@ function JobCardImpl({
   const showExpanded = expanded || isRunning;
   const statusClass = getStatusClass(lastRun, isRunning ?? false);
 
-  // v0.3.0: derived values for the compact live strip. Cheap to compute
-  // on every render — no need to memoize.
-  const livePct = liveProgress
-    ? liveProgress.bytesTotal > 0
-      ? Math.round((liveProgress.bytesCopied / liveProgress.bytesTotal) * 100)
-      : liveProgress.filesTotal > 0
-        ? Math.round((liveProgress.filesCopied / liveProgress.filesTotal) * 100)
-        : 0
-    : 0;
-  const liveSpeed =
-    liveProgress && liveProgress.bytesPerSecond > 0
-      ? `${formatBytes(liveProgress.bytesPerSecond)}/s`
-      : '—';
+  // Last run's average speed — null for old rows and runs without bytes.
+  const lastRunAvg =
+    lastRun === undefined
+      ? null
+      : averageBytesPerSecond(
+          lastRun.throughputBytes ?? null,
+          lastRun.startedAt,
+          lastRun.finishedAt ?? lastRun.startedAt,
+        );
 
   // UI-05: collect all logs from all steps for the live log view — memoized
   // so it only recomputes when the run progress object changes.
@@ -349,6 +422,12 @@ function JobCardImpl({
           {lastRun && (
             <span>
               {t('jobs.cardLastRun')}: {formatDate(lastRun.startedAt)}
+              {lastRunAvg !== null && (
+                <>
+                  {' · '}
+                  {t('jobs.cardLastRunAvg', { speed: `${formatBytes(lastRunAvg)}/s` })}
+                </>
+              )}
             </span>
           )}
           {!job.enabled && <span>{t('jobs.cardDisabled')}</span>}
@@ -359,41 +438,7 @@ function JobCardImpl({
           is currently running and the WebSocket has delivered a progress
           sample. Intentionally smaller than the Dashboard running-jobs
           card (no section wrapper, tighter rows, shared pulse styling). */}
-      {liveProgress && (
-        <div className="sv-job-card__live" aria-live="polite">
-          <div
-            className="sv-running-job__bar"
-            role="progressbar"
-            aria-valuenow={livePct}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-label={`${job.name}: ${livePct}%`}
-          >
-            <div className="sv-running-job__bar-fill" style={{ width: `${livePct}%` }} />
-          </div>
-          <div className="sv-job-card__live-stats">
-            <span className="sv-running-job__pct">{livePct}%</span>
-            <span className="sv-running-job__files">
-              {liveProgress.filesCopied} / {liveProgress.filesTotal}
-            </span>
-            <span
-              className="sv-running-job__speed"
-              aria-label={t('dashboard.runningSpeed')}
-              title={t('dashboard.runningSpeed')}
-            >
-              {liveSpeed}
-            </span>
-            <span className="sv-running-job__bytes">
-              {formatBytes(liveProgress.bytesCopied)} / {formatBytes(liveProgress.bytesTotal)}
-            </span>
-          </div>
-          {liveProgress.currentFile && (
-            <div className="sv-running-job__current" title={liveProgress.currentFile}>
-              {liveProgress.currentFile}
-            </div>
-          )}
-        </div>
-      )}
+      {liveProgress && <SyncLiveStrip jobName={job.name} progress={liveProgress} />}
 
       {/* 0.10.4 §B.2: what a running Sicherung is doing right now. */}
       {isWorkflow && runProgress?.isRunning === true && (

@@ -790,6 +790,7 @@ describe('DashboardPage — Sicherung rows use their real last run (0.10.4)', ()
           errors: 1,
           skipped: 0,
           stepResults: [],
+          throughputBytes: 0,
         },
       },
     });

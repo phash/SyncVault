@@ -309,6 +309,7 @@ describe('getMedianDuration', () => {
       bytesTotal: 0,
       errorMessage: null,
       remainingPlan: null,
+      throughputBytes: null,
     };
   }
 
