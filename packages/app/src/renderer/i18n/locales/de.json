@@ -336,6 +336,7 @@
     "filesDeleted": "Gelöscht",
     "filesSkipped": "Übersprungen",
     "bytesTotal": "Gesamtgröße",
+    "colAvgSpeed": "Ø Geschwindigkeit",
     "errorMessage": "Fehler",
     "logEntries": "Log-Einträge",
     "noLogEntries": "Keine Log-Einträge für diesen Lauf.",

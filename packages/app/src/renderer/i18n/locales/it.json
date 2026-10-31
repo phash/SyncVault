@@ -336,6 +336,7 @@
     "filesDeleted": "Eliminati",
     "filesSkipped": "Saltati",
     "bytesTotal": "Dimensione totale",
+    "colAvgSpeed": "Ø velocità",
     "errorMessage": "Errore",
     "logEntries": "Voci di log",
     "noLogEntries": "Nessuna voce di log per questa esecuzione.",

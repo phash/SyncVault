@@ -10,6 +10,7 @@ import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
 import { NavigationProvider } from '../context/NavigationContext.js';
 import { LogsPage } from './LogsPage.js';
+import { formatBytes } from '../utils/format.js';
 import { createFakeWebSocket, FakeWebSocketProvider } from '../test-utils/fake-web-socket.js';
 
 // ---------------------------------------------------------------------------
@@ -474,5 +475,31 @@ describe('LogsPage — live refresh and Sicherung runs', () => {
       expect(screen.queryByRole('row', { name: /Daily Backup/ })).not.toBeInTheDocument(),
     );
     expect(screen.getByRole('row', { name: /Fotos sichern/ })).toBeInTheDocument();
+  });
+});
+
+describe('LogsPage average speed column', () => {
+  const T0 = 1_700_000_000_000;
+  function run(id: string, extra: Record<string, unknown>): Record<string, unknown> {
+    return { ...sampleRuns[0], id, startedAt: T0, finishedAt: T0 + 20 * 60_000, ...extra };
+  }
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('shows the average of a finished run, and a dash for null or running', async () => {
+    mockFetchWith(sampleJobs, [
+      run('r-fast', { throughputBytes: 30e9 }),
+      run('r-old', { throughputBytes: null }),
+      run('r-live', { throughputBytes: 5e9, finishedAt: null, status: 'running' }),
+    ]);
+    render(<LogsPage />, { wrapper: Wrapper });
+    expect(
+      await screen.findByRole('columnheader', { name: 'Ø Geschwindigkeit' }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('run-avg-r-fast')).toHaveTextContent(`${formatBytes(25e6)}/s`);
+    expect(screen.getByTestId('run-avg-r-old')).toHaveTextContent('—');
+    expect(screen.getByTestId('run-avg-r-live')).toHaveTextContent('—');
+    expect(screen.getByTestId('run-avg-r-live')).not.toHaveTextContent('Infinity');
   });
 });

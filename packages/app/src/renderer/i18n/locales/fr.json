@@ -336,6 +336,7 @@
     "filesDeleted": "Supprimés",
     "filesSkipped": "Ignorés",
     "bytesTotal": "Taille totale",
+    "colAvgSpeed": "Ø vitesse",
     "errorMessage": "Erreur",
     "logEntries": "Entrées du journal",
     "noLogEntries": "Aucune entrée de journal pour cette exécution.",

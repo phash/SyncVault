@@ -336,6 +336,7 @@
     "filesDeleted": "Eliminados",
     "filesSkipped": "Omitidos",
     "bytesTotal": "Tamaño total",
+    "colAvgSpeed": "Ø velocidad",
     "errorMessage": "Error",
     "logEntries": "Entradas del registro",
     "noLogEntries": "No hay entradas de registro para esta ejecución.",

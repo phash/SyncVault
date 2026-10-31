@@ -336,6 +336,7 @@
     "filesDeleted": "Deleted",
     "filesSkipped": "Skipped",
     "bytesTotal": "Total size",
+    "colAvgSpeed": "Ø speed",
     "errorMessage": "Error",
     "logEntries": "Log Entries",
     "noLogEntries": "No log entries for this run.",
