@@ -187,6 +187,12 @@ class BackupSpeedTracker {
   private readonly coarse = new CoarseSpeedMeter();
   /** Source bytes packed / copied so far — monotonic within the step. */
   private runBytes = 0;
+  /**
+   * Unpacked: the size of the file being copied right now. Counted only when
+   * the next file is announced (or at step end), so `files` bytes and their
+   * speed reflect completed copies, not announcements.
+   */
+  private pendingFileBytes = 0;
 
   constructor(
     private readonly sample: Omit<StepProgressEvent, 'runId' | 'stepId'>,
@@ -194,10 +200,28 @@ class BackupSpeedTracker {
     private readonly log: (message: string) => void,
   ) {}
 
-  /** zip / tar.gz / unpacked: a file reached its writer. */
+  /**
+   * zip / tar.gz / unpacked: a file reached its writer. zip / tar.gz count it
+   * at once (every file is announced before the one archive call); unpacked
+   * counts the PREVIOUS file, which is done once the next one starts.
+   */
   file(phase: TransferPhaseLabel, sizeBytes: number | undefined, now: number): boolean {
-    this.runBytes += sizeBytes ?? 0;
+    if (phase === 'files') {
+      this.runBytes += this.pendingFileBytes;
+      this.pendingFileBytes = sizeBytes ?? 0;
+    } else {
+      this.runBytes += sizeBytes ?? 0;
+    }
     return this.update(phase, this.runBytes, undefined, now);
+  }
+
+  /** Unpacked, at step end: the last file is done. True when a sample changed. */
+  completeLastFile(now: number): boolean {
+    if (this.phase !== 'files') return false;
+    this.runBytes += this.pendingFileBytes;
+    this.pendingFileBytes = 0;
+    this.update('files', this.runBytes, undefined, now);
+    return true;
   }
 
   /** 7z: the byte-weighted percent, turned into approximate source bytes. */
@@ -247,6 +271,14 @@ class BackupSpeedTracker {
     } else if (phase === 'pack' && this.sevenZipPack) {
       this.coarse.sample(bytesDone, now);
       s.bytesPerSecond = this.coarse.bytesPerSecond();
+      s.approximate = true;
+    } else if (phase === 'pack') {
+      // zip / tar.gz: every file is announced before the single archive call,
+      // so the bytes jump to the total and then nothing moves while the real
+      // packing runs. A live speed from that would spike, then read 0 B/s for
+      // the whole build — a number that lies. No speed; approximate, so the
+      // UI never calls it a stall.
+      delete s.bytesPerSecond;
       s.approximate = true;
     } else {
       const meter = this.meterFor(phase);
@@ -1798,7 +1830,9 @@ export class WorkflowExecutor extends EventEmitter {
           }
           throw err;
         }
-        // Step end: the last phase's summary line (finished phases only).
+        // Step end: an unpacked backup's last file is done, then the last
+        // phase's summary line (finished phases only).
+        if (speed.completeLastFile(Date.now())) emitBackupProgress(true);
         speed.finish(Date.now());
 
         // O(1) evidence that files were skipped, for an unattended run whose

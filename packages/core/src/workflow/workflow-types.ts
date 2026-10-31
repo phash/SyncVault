@@ -153,7 +153,11 @@ export interface StepProgressEvent {
    * bytes (`hash`, `confirm`): a hash rate is not a transfer rate.
    */
   bytesPerSecond?: number;
-  /** True while `phase === 'pack'` via 7-Zip: bytes derived from its whole percents. */
+  /**
+   * True while `phase === 'pack'`: via 7-Zip the bytes come from its whole
+   * percents; for zip / tar.gz they are counted as files are handed to the
+   * writer and no live speed is sent. Either way: no stall warning.
+   */
   approximate?: boolean;
   /**
    * This step's contribution to the run average so far: source bytes packed

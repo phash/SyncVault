@@ -2905,6 +2905,93 @@ describe('transfer speed (backup)', () => {
     expect(retryCopy?.bytesDone).toBeLessThanOrEqual(1024 * 1024);
   });
 
+  it('a copy that fails partway restarts its bytes, speed and summary', async () => {
+    // ~2.5 MB of random data: the archive needs three 1 MiB copy chunks.
+    await writeFile(join(src, 'a.bin'), randomBytes(2_500_000));
+    let failed = false;
+    const realOpen = fsp.open.bind(fsp);
+    vi.spyOn(fsp, 'open').mockImplementation(async (file, flags, mode) => {
+      const handle = await realOpen(file, flags, mode);
+      if (flags === 'wx' && String(file).includes(`.zip.tmp${sep}`) && !failed) {
+        failed = true;
+        // Attempt 1: the first chunk lands, the second write fails.
+        const realWrite = handle.write.bind(handle) as (...args: unknown[]) => Promise<unknown>;
+        let writes = 0;
+        Object.assign(handle, {
+          write: (...args: unknown[]) => {
+            writes++;
+            return writes >= 2 ? Promise.reject(new Error('EIO (test)')) : realWrite(...args);
+          },
+        });
+      }
+      return handle;
+    });
+    const executor = new WorkflowExecutor(undefined, undefined, { stagingRoot: staging });
+    const { progress, logs } = record(executor);
+
+    const result = await executor.execute(sicherung({ packed: true, format: 'zip' }), 'r-fail');
+
+    expect(result.success).toBe(true);
+    expect(failed).toBe(true);
+    const archive = readdirSync(dest).find((n) => n.endsWith('.zip'));
+    const size = (await fsp.stat(join(dest, archive ?? ''))).size;
+    // Every attempt's start (bytesDone 0) passes the coalescing: the second
+    // one is the retry.
+    const copy = progress.filter((e) => e.phase === 'copy');
+    const starts = copy.flatMap((e, i) => (e.bytesDone === 0 ? [i] : []));
+    expect(starts).toHaveLength(2);
+    const restart = starts[1] ?? -1;
+    const next = copy.slice(restart).find((e) => (e.bytesDone ?? 0) > 0);
+    expect(next?.bytesDone).toBe(size);
+    // From the new attempt alone, the window spans well under the 1 s retry
+    // delay, so the speed exceeds bytesDone per second (or is 0 when both
+    // samples share a millisecond). With attempt 1's samples still in the
+    // window it would span more than a second: at most bytesDone per second.
+    const bps = next?.bytesPerSecond ?? -1;
+    expect(bps === 0 || bps > size).toBe(true);
+    // The summary covers the successful attempt only: under a second, not
+    // the failed attempt plus the retry delay.
+    const summary = logs.filter((l) => /^Phase copy: /.test(l.message));
+    expect(summary).toHaveLength(1);
+    expect(summary[0]?.message).toMatch(/ in 0:00, /);
+  }, 20_000);
+
+  it('zip pack sends no live speed, nothing measures one', async () => {
+    for (let i = 0; i < 5; i++) await writeFile(join(src, `f${i}.bin`), randomBytes(1000));
+    const executor = new WorkflowExecutor();
+    const { progress } = record(executor);
+
+    const result = await executor.execute(sicherung({ packed: true, format: 'zip' }), 'r-zpack');
+
+    expect(result.success).toBe(true);
+    const pack = progress.filter((e) => e.phase === 'pack');
+    expect(pack.length).toBeGreaterThan(0);
+    expect(pack.every((e) => e.bytesPerSecond === undefined && e.approximate === true)).toBe(true);
+    expect(pack.at(-1)?.runBytes).toBe(5000);
+  });
+
+  it('unpacked files count their bytes once the file is done', async () => {
+    await writeFile(join(src, 'a.bin'), randomBytes(1000));
+    await writeFile(join(src, 'b.bin'), randomBytes(2000));
+    const executor = new WorkflowExecutor();
+    const seen: Array<{ filesCopied: number; runBytes: number | undefined }> = [];
+    executor.on('step:progress', (e: StepProgressEvent) =>
+      seen.push({ filesCopied: e.filesCopied, runBytes: e.runBytes }),
+    );
+
+    const result = await executor.execute(sicherung({ packed: false, format: 'zip' }), 'r-done');
+
+    expect(result.success).toBe(true);
+    // Announcing the first file counts nothing yet.
+    const first = seen.find((e) => e.filesCopied === 1);
+    expect(first?.runBytes).toBe(0);
+    // Announcing the second file counts the first, not the second.
+    const second = seen.find((e) => e.filesCopied === 2);
+    expect(second?.runBytes).toBe(1000);
+    // Step end counts the last one.
+    expect(seen.at(-1)?.runBytes).toBe(3000);
+  });
+
   it('phase summary lines land in the run log', async () => {
     await writeFile(join(src, 'a.bin'), randomBytes(300_000));
     const executor = new WorkflowExecutor(undefined, undefined, { stagingRoot: staging });
