@@ -10,7 +10,7 @@
 // value because the Ø has its own column. Status is text, never colour alone.
 // ---------------------------------------------------------------------------
 
-import React from 'react';
+import React, { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SyncProgress, Workflow } from '@syncvault/core';
 import type { WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
@@ -25,6 +25,49 @@ import {
 import type { LiveTransfer } from '../utils/live-transfer.js';
 import { stepLabel } from '../utils/step-label.js';
 import { TransferStats } from './TransferStats.js';
+import { ANNOUNCE_INTERVAL_MS, useThrottledText } from './WorkflowLiveStatus.js';
+
+/** A row tells the section when it needs attention (stalled / no file done). */
+export type AttentionReporter = (id: string, name: string, needsAttention: boolean) => void;
+
+function useReportAttention(
+  report: AttentionReporter | undefined,
+  id: string,
+  name: string,
+  live: LiveTransfer,
+): void {
+  const needs = live.stalledForMs !== null || live.noFileDoneForMs !== null;
+  useEffect(() => {
+    report?.(id, name, needs);
+    return (): void => report?.(id, name, false);
+  }, [report, id, name, needs]);
+}
+
+/**
+ * Screen-reader summary of the running section: how many jobs run and which
+ * ones made no progress. Throttled, so start/finish/stall changes are
+ * announced at most once per interval — the rows themselves tick every second.
+ */
+export function RunningAnnouncer({
+  count,
+  stalledNames,
+}: {
+  count: number;
+  stalledNames: string[];
+}): React.JSX.Element {
+  const { t } = useTranslation();
+  const text =
+    t('dashboard.runningAnnounce', { count }) +
+    (stalledNames.length > 0
+      ? `. ${t('dashboard.runningAnnounceStalled', { names: stalledNames.join(', ') })}`
+      : '');
+  const shown = useThrottledText(text, ANNOUNCE_INTERVAL_MS);
+  return (
+    <p className="sv-sr-only" aria-live="polite" data-testid="running-announce">
+      {shown}
+    </p>
+  );
+}
 
 export interface RunningJobRowProps extends Pick<
   LiveTransfer,
@@ -108,14 +151,17 @@ export function RunningJobRow({
 export function SyncRunningRow({
   name,
   progress,
+  onAttention,
 }: {
   name: string;
   progress: SyncProgress;
+  onAttention?: AttentionReporter;
 }): React.JSX.Element {
   const { t } = useTranslation();
   const now = useNow(1000);
   const track = useSyncTrack(progress) ?? nextSyncTrack(null, progress, now);
   const live = deriveSyncLive(progress, track, now);
+  useReportAttention(onAttention, progress.runId, name, live);
   return (
     <RunningJobRow
       {...live}
@@ -130,13 +176,16 @@ export function SyncRunningRow({
 export function WorkflowRunningRow({
   workflow,
   run,
+  onAttention,
 }: {
   workflow: Workflow;
   run: WorkflowRunProgress;
+  onAttention?: AttentionReporter;
 }): React.JSX.Element {
   const { t } = useTranslation();
   const now = useNow(1000);
   const live = deriveWorkflowLive(run, run.startedAt, now);
+  useReportAttention(onAttention, workflow.id, workflow.name, live);
   const step = run.currentStepId === null ? undefined : run.steps.get(run.currentStepId);
   const definition = workflow.steps.find((s) => s.id === run.currentStepId);
   let phaseLabel = '—';

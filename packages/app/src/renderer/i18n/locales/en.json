@@ -175,6 +175,8 @@
     "colAvg": "Avg overall",
     "colProgress": "Progress",
     "stepsParallel": "{{count}} steps",
+    "runningAnnounce": "Running jobs: {{count}}",
+    "runningAnnounceStalled": "No progress: {{names}}",
     "runningFiles": "files",
     "runningSpeed": "Speed (avg 3 s)",
     "jobSkipped": "Skipped: still running",

@@ -175,6 +175,8 @@
     "colAvg": "Moy. totale",
     "colProgress": "Progression",
     "stepsParallel": "{{count}} étapes",
+    "runningAnnounce": "Tâches en cours : {{count}}",
+    "runningAnnounceStalled": "Sans progression : {{names}}",
     "runningFiles": "fichiers",
     "runningSpeed": "Vitesse (moy. 3 s)",
     "jobSkipped": "Ignorée : toujours en cours",

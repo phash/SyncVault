@@ -175,6 +175,8 @@
     "colAvg": "Media totale",
     "colProgress": "Avanzamento",
     "stepsParallel": "{{count}} passaggi",
+    "runningAnnounce": "Job in esecuzione: {{count}}",
+    "runningAnnounceStalled": "Senza avanzamento: {{names}}",
     "runningFiles": "file",
     "runningSpeed": "Velocità (media 3 s)",
     "jobSkipped": "Saltato: ancora in esecuzione",

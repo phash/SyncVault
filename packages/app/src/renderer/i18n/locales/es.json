@@ -175,6 +175,8 @@
     "colAvg": "Media total",
     "colProgress": "Progreso",
     "stepsParallel": "{{count}} pasos",
+    "runningAnnounce": "Trabajos en curso: {{count}}",
+    "runningAnnounceStalled": "Sin progreso: {{names}}",
     "runningFiles": "archivos",
     "runningSpeed": "Velocidad (prom. 3 s)",
     "jobSkipped": "Omitido: aún en ejecución",

@@ -918,6 +918,7 @@ describe('Dashboard 0.10.4 — running Sicherungen and clickable stat cards', ()
       return el as HTMLElement;
     });
     expect(within(section).getAllByTestId(/^running-job-row-/)).toHaveLength(2);
+    expect(within(section).getByTestId('running-announce')).toHaveTextContent('Laufende Jobs: 2');
     expect(within(section).getByTestId('running-job-row-wf-1')).toBeInTheDocument();
     expect(within(section).getByTestId('running-job-row-run-sync')).toBeInTheDocument();
     expect(within(section).queryByTestId(/^workflow-live-/)).toBeNull();

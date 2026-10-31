@@ -1,7 +1,8 @@
-import { beforeAll, describe, it, expect } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { afterEach, beforeAll, describe, it, expect, vi } from 'vitest';
+import { act, render, screen, within } from '@testing-library/react';
 import i18n from '../i18n/index.js';
-import { RunningJobRow, type RunningJobRowProps } from './RunningJobRow.js';
+import { ANNOUNCE_INTERVAL_MS } from './WorkflowLiveStatus.js';
+import { RunningAnnouncer, RunningJobRow, type RunningJobRowProps } from './RunningJobRow.js';
 import { formatBytes } from '../utils/format.js';
 
 beforeAll(async () => {
@@ -77,5 +78,43 @@ describe('RunningJobRow', () => {
     renderRow({ percent: null });
     const bar = screen.getByRole('progressbar');
     expect(bar).not.toHaveAttribute('aria-valuenow');
+  });
+});
+
+describe('RunningAnnouncer', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('announces the count of running jobs', () => {
+    render(<RunningAnnouncer count={2} stalledNames={[]} />);
+    const status = screen.getByTestId('running-announce');
+    expect(status).toHaveAttribute('aria-live', 'polite');
+    expect(status).toHaveTextContent('Laufende Jobs: 2');
+  });
+
+  it('turns a rapid sequence of updates into one announcement per interval', () => {
+    vi.useFakeTimers();
+    const { rerender } = render(<RunningAnnouncer count={1} stalledNames={[]} />);
+    expect(screen.getByTestId('running-announce')).toHaveTextContent('Laufende Jobs: 1');
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    rerender(<RunningAnnouncer count={2} stalledNames={[]} />);
+    rerender(<RunningAnnouncer count={3} stalledNames={[]} />);
+    rerender(<RunningAnnouncer count={4} stalledNames={[]} />);
+    // Nothing yet: the latest value waits for the interval.
+    expect(screen.getByTestId('running-announce')).toHaveTextContent('Laufende Jobs: 1');
+    act(() => {
+      vi.advanceTimersByTime(ANNOUNCE_INTERVAL_MS);
+    });
+    expect(screen.getByTestId('running-announce')).toHaveTextContent('Laufende Jobs: 4');
+  });
+
+  it('names a stalled job', () => {
+    render(<RunningAnnouncer count={2} stalledNames={['Praxisdaten']} />);
+    expect(screen.getByTestId('running-announce')).toHaveTextContent(
+      'Laufende Jobs: 2. Ohne Fortschritt: Praxisdaten',
+    );
   });
 });
