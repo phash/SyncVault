@@ -356,14 +356,20 @@ export async function copyFileTo(
  * from the stat it already makes, or null when that stat failed.
  */
 async function preserveTimes(src: string, dest: string): Promise<number | null> {
+  let srcStat;
   try {
-    const srcStat = await fs.stat(src);
-    await fs.utimes(dest, srcStat.atime, srcStat.mtime);
-    return srcStat.size;
+    srcStat = await fs.stat(src);
   } catch {
-    // mtime preservation is best-effort; the copy itself already succeeded.
+    // Best-effort; the copy itself already succeeded.
     return null;
   }
+  try {
+    await fs.utimes(dest, srcStat.atime, srcStat.mtime);
+  } catch {
+    // mtime preservation is best-effort (some shares refuse it); the size
+    // was still read, so the copy is still counted in full.
+  }
+  return srcStat.size;
 }
 
 /** True when `dest` already holds a file with `src`'s size and mtime. */

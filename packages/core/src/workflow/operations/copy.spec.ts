@@ -266,6 +266,19 @@ describe('copyFileTo transfer reporting', () => {
     expect((await stat(dest)).size).toBe(77);
   });
 
+  it('still reports the real size when preserving the mtime fails', async () => {
+    const src = join(dir, 'a.bin');
+    const dest = join(dir, 'b.bin');
+    await writeFile(src, Buffer.alloc(321, 1));
+    vi.spyOn(fsp, 'utimes').mockRejectedValue(new Error('EPERM'));
+    const sizes: number[] = [];
+
+    await copyFileTo(src, dest, { onFileCopied: (_s, size) => sizes.push(size) });
+
+    expect(sizes).toEqual([321]);
+    expect((await stat(dest)).size).toBe(321);
+  });
+
   it('skipIdentical reports no bytes', async () => {
     const src = join(dir, 'a.bin');
     const dest = join(dir, 'b.bin');
