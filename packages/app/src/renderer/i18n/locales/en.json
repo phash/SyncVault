@@ -284,6 +284,8 @@
     "speedAvg": "Avg {{speed}}",
     "stalled": "0 B/s · for {{duration}}",
     "bigFile": "copying {{name}} ({{size}})",
+    "inFlight": "copying {{name}}",
+    "noFileDone": "no file finished for {{duration}}",
     "phase": {
       "pack": "Packing",
       "hash": "Checking archive",

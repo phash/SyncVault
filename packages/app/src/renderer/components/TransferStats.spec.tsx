@@ -43,6 +43,20 @@ describe('TransferStats', () => {
     expect(screen.getByTestId('transfer-stats')).toHaveTextContent('0 B/s · seit 4 s');
   });
 
+  it('a completion-counted stream names the file in flight (R6)', () => {
+    render(<TransferStats {...BASE} inFlight="b.dat" current={5} average={5} />);
+    const el = screen.getByTestId('transfer-stats');
+    expect(el).toHaveTextContent('kopiere b.dat');
+    expect(el).not.toHaveClass('sv-transfer--stalled');
+  });
+
+  it('no file finished for a minute: an honest warning', () => {
+    render(<TransferStats {...BASE} noFileDoneForMs={70_000} current={0} average={5} />);
+    const el = screen.getByTestId('transfer-stats');
+    expect(el).toHaveTextContent('seit 1 min keine Datei fertig');
+    expect(el).toHaveClass('sv-transfer--stalled');
+  });
+
   it('a big file in flight wins over a stall', () => {
     render(
       <TransferStats

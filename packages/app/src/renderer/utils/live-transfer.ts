@@ -17,6 +17,13 @@ import { BYTE_MOVING_PHASES, SPEED_WINDOW_MS, averageBytesPerSecond } from '@syn
 import type { SyncProgress, TransferPhaseLabel } from '@syncvault/core';
 import type { StepProgress, WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
 
+/**
+ * No completed file for this long: a completion-counted stream stops naming
+ * the file in flight and says honestly that nothing finished. Same threshold
+ * as the card's quiet heartbeat.
+ */
+export const QUIET_AFTER_MS = 60_000;
+
 /** What a live transfer view renders. */
 export interface LiveTransfer {
   /** "Jetzt" in bytes/s; `null` when nothing measures it (rendered as —). */
@@ -25,9 +32,16 @@ export interface LiveTransfer {
   average: number | null;
   /** The current figure is an estimate (pack): marked ≈, never a stall. */
   approximate: boolean;
-  /** How long the bytes have not moved, when that counts as a stall. */
+  /** How long a STREAMED phase's bytes have not moved, when that is a stall. */
   stalledForMs: number | null;
-  /** A large file is being copied right now (sync jobs). */
+  /**
+   * A completion-counted stream (sync job, 'files' phase) has been quiet for
+   * longer than the speed window: the file being copied (shown "kopiere …").
+   */
+  inFlight: string | null;
+  /** Such a stream finished no file for at least {@link QUIET_AFTER_MS}. */
+  noFileDoneForMs: number | null;
+  /** A large file of known size is being copied right now (sync jobs). */
   bigFile: { name: string; bytes: number } | null;
   /** Bar value 0-100, or `null` for an indeterminate bar. */
   percent: number | null;
@@ -52,13 +66,9 @@ function isByteMoving(phase: TransferPhaseLabel | undefined): phase is TransferP
   return phase !== undefined && BYTE_MOVING_PHASES.has(phase);
 }
 
-/** How long a running step's bytes stood still, when that is a stall; else null. */
-function stepStall(step: StepProgress, now: number): number | null {
-  if (!isByteMoving(step.phase) || step.approximate === true || step.lastBytesAt === undefined) {
-    return null;
-  }
-  const quiet = now - step.lastBytesAt;
-  return quiet > SPEED_WINDOW_MS ? quiet : null;
+function baseName(path: string): string {
+  const parts = path.split(/[\\/]/);
+  return parts[parts.length - 1] || path;
 }
 
 function percentOf(done: number, total: number): number {
@@ -66,10 +76,42 @@ function percentOf(done: number, total: number): number {
 }
 
 /**
+ * What a quiet stream shows. Streamed phases (copy/verify from the verified
+ * copy) report bytes while they move, so silence past the window is a stall.
+ * Completion-counted streams (sync jobs, the 'files' phase) only count a file
+ * once it is done — silence means a file is in flight; only after
+ * {@link QUIET_AFTER_MS} without a finished file is it worth a warning.
+ */
+type Quiet =
+  | { kind: 'ok' }
+  | { kind: 'stalled'; ms: number }
+  | { kind: 'inFlight'; name: string }
+  | { kind: 'noFileDone'; ms: number };
+
+function quietState(quietMs: number, completionCounted: boolean, currentFile: string): Quiet {
+  if (quietMs <= SPEED_WINDOW_MS) return { kind: 'ok' };
+  if (!completionCounted) return { kind: 'stalled', ms: quietMs };
+  if (quietMs >= QUIET_AFTER_MS) return { kind: 'noFileDone', ms: quietMs };
+  return currentFile === '' ? { kind: 'ok' } : { kind: 'inFlight', name: baseName(currentFile) };
+}
+
+function stepQuiet(step: StepProgress, now: number): Quiet {
+  if (!isByteMoving(step.phase) || step.approximate === true || step.lastBytesAt === undefined) {
+    return { kind: 'ok' };
+  }
+  return quietState(now - step.lastBytesAt, step.phase === 'files', step.currentFile);
+}
+
+function minOf(values: number[]): number | null {
+  return values.length === 0 ? null : Math.min(...values);
+}
+
+/**
  * Live figures of a running Sicherung / workflow run. `startedAt` is the
  * run's start (its `runs` row when known, else the first event heard).
- * Several running steps: "Jetzt" is their sum; a stall shows only when every
- * moving step has stalled.
+ * Several running steps: "Jetzt" is their sum; a quiet state shows only when
+ * no moving step is fine — a file in flight first, then a stall (all
+ * stalled), then "no file done".
  */
 export function deriveWorkflowLive(
   run: WorkflowRunProgress,
@@ -80,9 +122,8 @@ export function deriveWorkflowLive(
   let current: number | null = null;
   let approximate = false;
   let movingSteps = 0;
-  let stalledSteps = 0;
-  let shortestStall: number | null = null;
   let runningSteps = 0;
+  const quiets: Quiet[] = [];
 
   for (const step of run.steps.values()) {
     if (step.runBytes !== undefined) runBytes = (runBytes ?? 0) + step.runBytes;
@@ -91,33 +132,48 @@ export function deriveWorkflowLive(
     if (!isByteMoving(step.phase)) continue;
     movingSteps++;
     if (step.approximate === true) approximate = true;
-    const stall = stepStall(step, now);
-    if (stall !== null) {
-      stalledSteps++;
-      shortestStall = shortestStall === null ? stall : Math.min(shortestStall, stall);
-      current = current ?? 0;
-    } else if (step.bytesPerSecond !== undefined) {
-      current = (current ?? 0) + step.bytesPerSecond;
-    }
+    const quiet = stepQuiet(step, now);
+    quiets.push(quiet);
+    if (quiet.kind === 'stalled' || quiet.kind === 'noFileDone') current = current ?? 0;
+    else if (step.bytesPerSecond !== undefined) current = (current ?? 0) + step.bytesPerSecond;
   }
 
-  const allStalled = movingSteps > 0 && stalledSteps === movingSteps;
+  let stalledForMs: number | null = null;
+  let inFlight: string | null = null;
+  let noFileDoneForMs: number | null = null;
+  if (movingSteps > 0 && quiets.every((q) => q.kind !== 'ok')) {
+    const flying = quiets.find((q) => q.kind === 'inFlight');
+    const stalls = quiets.flatMap((q) => (q.kind === 'stalled' ? [q.ms] : []));
+    const idle = quiets.flatMap((q) => (q.kind === 'noFileDone' ? [q.ms] : []));
+    if (flying !== undefined) inFlight = flying.name;
+    else if (idle.length === 0) stalledForMs = minOf(stalls);
+    else noFileDoneForMs = minOf(idle);
+  }
+  if (stalledForMs !== null || noFileDoneForMs !== null) current = 0;
+
   const focus = run.currentStepId === null ? undefined : run.steps.get(run.currentStepId);
   const bytesDone = focus?.bytesDone ?? null;
   const bytesTotal = focus?.bytesTotal ?? null;
+  const phaseBytes =
+    bytesDone !== null && bytesTotal !== null && bytesTotal > 0 ? { bytesDone, bytesTotal } : null;
 
+  // R8: the 7-Zip percent describes the pack only; it stays at 100 while the
+  // archive is copied, so after the pack the phase bytes drive the bar.
   let percent: number | null = null;
-  if (focus?.percent !== undefined) percent = Math.round(focus.percent);
-  else if (bytesDone !== null && bytesTotal !== null && bytesTotal > 0)
-    percent = percentOf(bytesDone, bytesTotal);
+  if (phaseBytes !== null && focus?.phase !== undefined && focus.phase !== 'pack')
+    percent = percentOf(phaseBytes.bytesDone, phaseBytes.bytesTotal);
+  else if (focus?.percent !== undefined) percent = Math.round(focus.percent);
+  else if (phaseBytes !== null) percent = percentOf(phaseBytes.bytesDone, phaseBytes.bytesTotal);
   else if (focus !== undefined && focus.filesTotal > 0)
     percent = percentOf(focus.filesCopied, focus.filesTotal);
 
   return {
-    current: allStalled ? 0 : current,
+    current,
     average: averageBytesPerSecond(runBytes, startedAt, now),
     approximate,
-    stalledForMs: allStalled ? shortestStall : null,
+    stalledForMs,
+    inFlight,
+    noFileDoneForMs,
     bigFile: null,
     percent,
     phaseLabel: focus?.phase ?? null,
@@ -134,19 +190,19 @@ export interface SyncTrack {
   lastBytesCopied: number;
   /** When `bytesCopied` last changed. */
   lastBytesAt: number;
-  /** The large file in flight: kept until its own post-copy sample arrives. */
-  bigFile: { path: string; name: string; bytes: number } | null;
-}
-
-function baseName(path: string): string {
-  const parts = path.split(/[\\/]/);
-  return parts[parts.length - 1] || path;
+  /**
+   * The large file in flight: kept until its own post-copy sample arrives,
+   * or (backstop, the service throttle can coalesce that sample away) until
+   * `bytesCopied` grew by its size since the announcement.
+   */
+  bigFile: { path: string; name: string; bytes: number; announcedAt: number } | null;
 }
 
 /**
  * Fold one sync sample into the track. With several copy workers another
  * file's sample can arrive while the large file is still in flight, so the
- * large file ends only with a sample naming IT without `currentFileBytes`.
+ * large file ends only with a sample naming IT without `currentFileBytes` —
+ * or once as many bytes as it holds were copied since it was announced.
  */
 export function nextSyncTrack(
   prev: SyncTrack | null,
@@ -160,6 +216,7 @@ export function nextSyncTrack(
           path: progress.currentFile,
           name: baseName(progress.currentFile),
           bytes: progress.currentFileBytes,
+          announcedAt: progress.bytesCopied,
         };
   if (prev === null || prev.runId !== progress.runId) {
     return {
@@ -172,7 +229,12 @@ export function nextSyncTrack(
   const moved = progress.bytesCopied !== prev.lastBytesCopied;
   let bigFile = prev.bigFile;
   if (bigFileHere !== null) bigFile = bigFileHere;
-  else if (bigFile !== null && progress.currentFile === bigFile.path) bigFile = null;
+  else if (
+    bigFile !== null &&
+    (progress.currentFile === bigFile.path ||
+      progress.bytesCopied - bigFile.announcedAt >= bigFile.bytes)
+  )
+    bigFile = null;
   return {
     runId: prev.runId,
     lastBytesCopied: progress.bytesCopied,
@@ -182,9 +244,11 @@ export function nextSyncTrack(
 }
 
 /**
- * Live figures of a running sync job. A stall: `bytesCopied` stood still for
- * longer than the speed window, no large file is in flight, and bytes are
- * still left to copy (once all are copied the run deletes, which moves none).
+ * Live figures of a running sync job. Its bytes count when a file is done,
+ * so it never shows "0 B/s": quiet past the speed window names the file in
+ * flight, quiet past {@link QUIET_AFTER_MS} says no file finished. Nothing
+ * of that while a large file of known size is in flight, or once every
+ * planned byte is copied (the run then deletes, which moves none).
  */
 export function deriveSyncLive(
   progress: SyncProgress,
@@ -193,23 +257,28 @@ export function deriveSyncLive(
 ): LiveTransfer {
   const bigFile =
     track.bigFile === null ? null : { name: track.bigFile.name, bytes: track.bigFile.bytes };
-  const quiet = now - track.lastBytesAt;
   const bytesLeft = progress.bytesTotal <= 0 || progress.bytesCopied < progress.bytesTotal;
-  const stalled = bigFile === null && bytesLeft && quiet > SPEED_WINDOW_MS;
+  const quiet: Quiet =
+    bigFile === null && bytesLeft
+      ? quietState(now - track.lastBytesAt, true, progress.currentFile)
+      : { kind: 'ok' };
   const percent =
     progress.bytesTotal > 0
       ? percentOf(progress.bytesCopied, progress.bytesTotal)
       : progress.filesTotal > 0
         ? percentOf(progress.filesCopied, progress.filesTotal)
         : 0;
+  const engineSpeed = progress.bytesPerSecond > 0 ? progress.bytesPerSecond : null;
   return {
-    current: stalled ? 0 : progress.bytesPerSecond > 0 ? progress.bytesPerSecond : null,
+    current: quiet.kind === 'noFileDone' ? 0 : engineSpeed,
     average:
       progress.runStartedAt === undefined
         ? null
         : averageBytesPerSecond(progress.bytesCopied, progress.runStartedAt, now),
     approximate: false,
-    stalledForMs: stalled ? quiet : null,
+    stalledForMs: null,
+    inFlight: quiet.kind === 'inFlight' ? quiet.name : null,
+    noFileDoneForMs: quiet.kind === 'noFileDone' ? quiet.ms : null,
     bigFile,
     percent,
     phaseLabel: 'files',

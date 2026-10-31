@@ -284,6 +284,8 @@
     "speedAvg": "Media {{speed}}",
     "stalled": "0 B/s · desde hace {{duration}}",
     "bigFile": "copiando {{name}} ({{size}})",
+    "inFlight": "copiando {{name}}",
+    "noFileDone": "ningún archivo terminado desde hace {{duration}}",
     "phase": {
       "pack": "Empaquetando",
       "hash": "Comprobando archivo",

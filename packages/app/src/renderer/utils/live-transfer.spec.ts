@@ -179,13 +179,77 @@ describe('deriveWorkflowLive', () => {
     expect(both.current).toBe(0);
   });
 
-  it('prefers the step percent (7-Zip) for the bar', () => {
+  it('uses the step percent (7-Zip) for the bar while packing', () => {
     const live = deriveWorkflowLive(
       run([step({ percent: 52.4, phase: 'pack', bytesDone: 1, bytesTotal: 10 })]),
       T,
       T + 1000,
     );
     expect(live.percent).toBe(52);
+  });
+
+  it('after packing the bar follows the phase bytes, not the 100 % the pack left (R8)', () => {
+    const live = deriveWorkflowLive(
+      run([
+        step({
+          percent: 100,
+          phase: 'copy',
+          bytesDone: 2e9,
+          bytesTotal: 30e9,
+          bytesPerSecond: 1,
+          lastBytesAt: T + 900,
+        }),
+      ]),
+      T,
+      T + 1000,
+    );
+    expect(live.percent).toBe(7);
+  });
+
+  it('keeps the step percent when a later phase has no total', () => {
+    const live = deriveWorkflowLive(
+      run([step({ percent: 100, phase: 'copy', bytesDone: 2e9, lastBytesAt: T })]),
+      T,
+      T + 1000,
+    );
+    expect(live.percent).toBe(100);
+  });
+
+  describe("the 'files' phase counts on completion (R6)", () => {
+    const filesStep = (lastBytesAt: number) =>
+      step({
+        phase: 'files',
+        bytesDone: 10,
+        bytesPerSecond: 500,
+        lastBytesAt,
+        currentFile: 'docs/big.pdf',
+      });
+
+    it('quiet 10 s → the file in flight, no stall', () => {
+      const live = deriveWorkflowLive(run([filesStep(T)]), T, T + 10_000);
+      expect(live.stalledForMs).toBeNull();
+      expect(live.noFileDoneForMs).toBeNull();
+      expect(live.inFlight).toBe('big.pdf');
+    });
+
+    it('quiet 70 s → no file done for 70 s', () => {
+      const live = deriveWorkflowLive(run([filesStep(T)]), T, T + 70_000);
+      expect(live.stalledForMs).toBeNull();
+      expect(live.inFlight).toBeNull();
+      expect(live.noFileDoneForMs).toBe(70_000);
+      expect(live.current).toBe(0);
+    });
+
+    it('a streamed copy phase still stalls after 5 s (unchanged)', () => {
+      const live = deriveWorkflowLive(
+        run([step({ phase: 'copy', bytesDone: 1, bytesPerSecond: 9, lastBytesAt: T })]),
+        T,
+        T + 5_000,
+      );
+      expect(live.stalledForMs).toBe(5_000);
+      expect(live.inFlight).toBeNull();
+      expect(live.noFileDoneForMs).toBeNull();
+    });
   });
 });
 
@@ -217,25 +281,56 @@ describe('nextSyncTrack + deriveSyncLive', () => {
     expect(deriveSyncLive(p, nextSyncTrack(null, p, T), T + 1000).average).toBeNull();
   });
 
-  it('stalls when bytesCopied did not change for more than the window', () => {
-    let track: SyncTrack = nextSyncTrack(null, sample(), T);
-    track = nextSyncTrack(track, sample({ filesCopied: 2 }), T + 2_000);
+  it('never shows 0 B/s: quiet 10 s names the file in flight (R6)', () => {
+    let track: SyncTrack = nextSyncTrack(null, sample({ currentFile: 'a/b.dat' }), T);
+    track = nextSyncTrack(track, sample({ currentFile: 'a/b.dat', filesCopied: 2 }), T + 2_000);
     expect(track.lastBytesAt).toBe(T);
-    const live = deriveSyncLive(sample(), track, T + 3_500);
-    expect(live.stalledForMs).toBe(3_500);
-    expect(live.current).toBe(0);
-    track = nextSyncTrack(track, sample({ bytesCopied: 200 }), T + 3_600);
-    expect(deriveSyncLive(sample({ bytesCopied: 200 }), track, T + 3_700).stalledForMs).toBeNull();
+    const live = deriveSyncLive(sample({ currentFile: 'a/b.dat' }), track, T + 10_000);
+    expect(live.stalledForMs).toBeNull();
+    expect(live.noFileDoneForMs).toBeNull();
+    expect(live.inFlight).toBe('b.dat');
+    track = nextSyncTrack(track, sample({ bytesCopied: 200 }), T + 10_100);
+    expect(deriveSyncLive(sample({ bytesCopied: 200 }), track, T + 10_200).inFlight).toBeNull();
   });
 
-  it('no stall once every planned byte is copied (the deletes run)', () => {
+  it('quiet 70 s says honestly that no file finished', () => {
+    const p = sample();
+    const live = deriveSyncLive(p, nextSyncTrack(null, p, T), T + 70_000);
+    expect(live.stalledForMs).toBeNull();
+    expect(live.inFlight).toBeNull();
+    expect(live.noFileDoneForMs).toBe(70_000);
+    expect(live.current).toBe(0);
+  });
+
+  it('nothing to report once every planned byte is copied (the deletes run)', () => {
     const p = sample({ bytesCopied: 1000 });
-    expect(deriveSyncLive(p, nextSyncTrack(null, p, T), T + 60_000).stalledForMs).toBeNull();
+    const live = deriveSyncLive(p, nextSyncTrack(null, p, T), T + 90_000);
+    expect(live.stalledForMs).toBeNull();
+    expect(live.noFileDoneForMs).toBeNull();
+    expect(live.inFlight).toBeNull();
+  });
+
+  it('a lost clearing sample: the big file clears once its bytes were copied (R7 backstop)', () => {
+    let track = nextSyncTrack(
+      null,
+      sample({ currentFile: 'a.iso', currentFileBytes: 4000, bytesCopied: 100 }),
+      T,
+    );
+    track = nextSyncTrack(track, sample({ currentFile: 'x', bytesCopied: 3000 }), T + 1000);
+    expect(track.bigFile).not.toBeNull();
+    // The 'a.iso' post-copy sample was coalesced away; the next one is another file's.
+    track = nextSyncTrack(track, sample({ currentFile: 'y', bytesCopied: 4100 }), T + 2000);
+    expect(track.bigFile).toBeNull();
   });
 
   it('a big file in flight is kept until its own post-copy sample arrives', () => {
     let track = nextSyncTrack(null, sample({ currentFile: 'big/a.iso', currentFileBytes: 4e9 }), T);
-    expect(track.bigFile).toEqual({ path: 'big/a.iso', name: 'a.iso', bytes: 4e9 });
+    expect(track.bigFile).toEqual({
+      path: 'big/a.iso',
+      name: 'a.iso',
+      bytes: 4e9,
+      announcedAt: 100,
+    });
     // Another worker's post-copy sample: the big file is still running.
     track = nextSyncTrack(track, sample({ currentFile: 'small.txt', bytesCopied: 150 }), T + 100);
     expect(track.bigFile?.name).toBe('a.iso');

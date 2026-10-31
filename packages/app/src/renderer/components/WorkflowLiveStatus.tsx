@@ -23,13 +23,13 @@ import type { Workflow } from '@syncvault/core';
 import type { FinishedPhase, WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
 import { useSpeedHistory } from '../hooks/useSpeedHistory.js';
 import { formatBytes } from '../utils/format.js';
-import { deriveWorkflowLive, useNow } from '../utils/live-transfer.js';
+import { QUIET_AFTER_MS, deriveWorkflowLive, useNow } from '../utils/live-transfer.js';
 import { isSevenZipStep, stepLabel } from '../utils/step-label.js';
 import { SpeedCurve } from './SpeedCurve.js';
 import { TransferStats } from './TransferStats.js';
 
 /** No event for this long and the heartbeat turns into a calm "no news" note — never an error. */
-export const QUIET_AFTER_MS = 60_000;
+export { QUIET_AFTER_MS };
 /** Minimum gap between two screen-reader announcements. */
 export const ANNOUNCE_INTERVAL_MS = 10_000;
 
@@ -189,6 +189,8 @@ export function WorkflowLiveStatus({
               approximate={live.approximate}
               stalledForMs={live.stalledForMs}
               bigFile={live.bigFile}
+              inFlight={live.inFlight}
+              noFileDoneForMs={live.noFileDoneForMs}
             />
           )}
           {live.phaseLabel !== null && (

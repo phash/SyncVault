@@ -284,6 +284,8 @@
     "speedAvg": "Ø {{speed}}",
     "stalled": "0 B/s · da {{duration}}",
     "bigFile": "copia di {{name}} ({{size}})",
+    "inFlight": "copia di {{name}}",
+    "noFileDone": "nessun file completato da {{duration}}",
     "phase": {
       "pack": "Compressione",
       "hash": "Verifica archivio",

@@ -182,6 +182,8 @@ function SyncLiveStrip({
         approximate={live.approximate}
         stalledForMs={live.stalledForMs}
         bigFile={live.bigFile}
+        inFlight={live.inFlight}
+        noFileDoneForMs={live.noFileDoneForMs}
       />
       {progress.currentFile && (
         <div className="sv-running-job__current" title={progress.currentFile}>
