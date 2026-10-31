@@ -413,3 +413,16 @@ export {
   assertValidNameTemplate,
   expandNameTemplate,
 } from '../workflow/operations/backup-name-pure.js';
+
+// ── Transfer speed ──────────────────────────────────────────────────────────
+// Re-exported here because the renderer bundle aliases `@syncvault/core` to
+// this file (vite.config.ts): the job card and dashboard compute "Jetzt", "Ø"
+// and the stall from the same maths. `transfer-speed.ts` has no `node:*`
+// imports by construction.
+export {
+  SPEED_WINDOW_MS,
+  averageBytesPerSecond,
+  formatPhaseSummary,
+  BYTE_MOVING_PHASES,
+} from './transfer-speed.js';
+export type { TransferPhaseLabel } from './transfer-speed.js';
