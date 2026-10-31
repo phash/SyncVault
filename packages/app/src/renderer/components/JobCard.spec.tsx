@@ -644,6 +644,34 @@ describe('JobCard — transfer speed (task 6)', () => {
     );
   });
 
+  it('the curve plots no frozen speed while a big file is in flight', async () => {
+    vi.useFakeTimers();
+    const { act } = await import('@testing-library/react');
+    const { container } = render(
+      <JobCard
+        job={baseJob}
+        lastRun={running}
+        liveProgress={{ ...progress, runId: 'r-curve-big', bytesPerSecond: 2e6 }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+    const points = container.querySelector('.sv-speed-curve__line')?.getAttribute('points') ?? '';
+    const ys = points
+      .split(' ')
+      .filter((p) => p !== '')
+      .map((p) => Number(p.split(',')[1]));
+    expect(ys.length).toBeGreaterThan(0);
+    // Every sample at the bottom (0 B/s plotted): the engine's last speed is
+    // not drawn as if it were still being measured.
+    expect(ys.every((y) => y === 44)).toBe(true);
+    vi.useRealTimers();
+  });
+
   it('a running sync shows Jetzt, Ø and a curve', () => {
     const { container } = render(
       <JobCard
@@ -673,6 +701,26 @@ describe('JobCard — transfer speed (task 6)', () => {
     );
     const meta = container.querySelector('.sv-job-card__meta');
     expect(meta).toHaveTextContent(`jobs.cardLastRunAvg(${formatBytes(25e6)}/s)`);
+  });
+
+  it('a last run that moved no bytes reads "—", not "0 B/s"', () => {
+    const { container } = render(
+      <JobCard
+        job={baseJob}
+        lastRun={{
+          ...lastRun,
+          startedAt: 1_000_000,
+          finishedAt: 1_000_000 + 60_000,
+          throughputBytes: 0,
+        }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    const meta = container.querySelector('.sv-job-card__meta');
+    expect(meta).toHaveTextContent('jobs.cardLastRunAvg(—)');
+    expect(meta?.textContent).not.toContain('0 B/s');
   });
 
   it('no average for a run without throughput bytes', () => {

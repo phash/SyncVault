@@ -85,6 +85,9 @@ function statusColorClass(status: RunStatus): string {
 /** Average speed of a finished run; a running run and old rows show a dash. */
 function renderAvgSpeed(run: Run): string {
   if (run.finishedAt === null || run.finishedAt === undefined) return '\u2014';
+  // A run that moved no bytes measured no speed: "0 B/s" would read as a
+  // crawl. A dash, like a run without bytes.
+  if (run.throughputBytes === 0) return '\u2014';
   const avg = averageBytesPerSecond(run.throughputBytes ?? null, run.startedAt, run.finishedAt);
   return avg === null ? '\u2014' : `${formatBytes(avg)}/s`;
 }

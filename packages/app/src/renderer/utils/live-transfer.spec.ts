@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { SyncProgress } from '@syncvault/core';
 import type { StepProgress, WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
 import {
+  curveSpeed,
   deriveSyncLive,
   deriveWorkflowLive,
   formatStallDuration,
@@ -86,6 +87,24 @@ describe('deriveWorkflowLive', () => {
     );
     expect(live.current).toBe(0);
     expect(live.stalledForMs).toBe(5_000);
+  });
+
+  it('a streamed phase at 100 % is not a stall (datasync / rename / re-hash pending)', () => {
+    const live = deriveWorkflowLive(
+      run([
+        step({
+          phase: 'copy',
+          bytesDone: 200,
+          bytesTotal: 200,
+          bytesPerSecond: 900,
+          lastBytesAt: T,
+        }),
+      ]),
+      T,
+      T + 5_000,
+    );
+    expect(live.stalledForMs).toBeNull();
+    expect(live.current).not.toBe(0);
   });
 
   it('never stalls an approximate pack', () => {
@@ -351,5 +370,29 @@ describe('nextSyncTrack + deriveSyncLive', () => {
     const next = nextSyncTrack(first, sample({ runId: 'other' }), T + 5_000);
     expect(next.bigFile).toBeNull();
     expect(next.lastBytesAt).toBe(T + 5_000);
+  });
+});
+
+describe('curveSpeed', () => {
+  const base = deriveWorkflowLive(
+    run([
+      step({ phase: 'copy', bytesDone: 1, bytesTotal: 2, bytesPerSecond: 900, lastBytesAt: T }),
+    ]),
+    T,
+    T + 1_000,
+  );
+
+  it('plots Jetzt while bytes move', () => {
+    expect(curveSpeed(base)).toBe(900);
+  });
+
+  it('plots nothing while a file is in flight, a big file runs or no file finished', () => {
+    expect(curveSpeed({ ...base, inFlight: 'a.bin' })).toBeNull();
+    expect(curveSpeed({ ...base, bigFile: { name: 'a.iso', bytes: 4e9 } })).toBeNull();
+    expect(curveSpeed({ ...base, noFileDoneForMs: 70_000 })).toBeNull();
+  });
+
+  it('plots nothing in a phase without a speed', () => {
+    expect(curveSpeed({ ...base, showSpeed: false })).toBeNull();
   });
 });

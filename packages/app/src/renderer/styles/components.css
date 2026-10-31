@@ -1497,33 +1497,6 @@
   }
 }
 
-.sv-running-jobs {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--sv-space-4);
-}
-
-.sv-running-job {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sv-space-1);
-}
-
-.sv-running-job__header {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-}
-
-.sv-running-job__name {
-  font-weight: 500;
-  font-size: var(--sv-font-size-sm);
-  color: var(--sv-text-primary);
-}
-
 .sv-running-job__pct {
   font-size: var(--sv-font-size-xs);
   color: var(--sv-text-secondary);
@@ -1554,13 +1527,6 @@
   }
 }
 
-.sv-running-job__stats {
-  display: flex;
-  justify-content: space-between;
-  font-size: var(--sv-font-size-xs);
-  color: var(--sv-text-muted);
-}
-
 .sv-running-job__files {
   color: var(--sv-text-secondary);
   font-size: var(--sv-font-sm);
@@ -1568,13 +1534,6 @@
 
 .sv-running-job__bytes {
   color: var(--sv-text-secondary);
-  font-size: var(--sv-font-sm);
-  font-variant-numeric: tabular-nums;
-}
-
-.sv-running-job__speed {
-  color: var(--sv-accent);
-  font-weight: 500;
   font-size: var(--sv-font-sm);
   font-variant-numeric: tabular-nums;
 }
@@ -4142,33 +4101,6 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 .sv-log-console__timestamp {
   color: #484f58;
   margin-right: 8px;
-}
-
-/* ==========================================================================
-   Mini Pipeline (#40)
-   ========================================================================== */
-
-.sv-mini-pipeline {
-  height: 60px;
-  border-radius: var(--sv-radius-md);
-  overflow: hidden;
-  margin-top: var(--sv-space-2);
-}
-
-.sv-mini-pipeline__node--active {
-  animation: sv-pulse-border 2s ease-in-out infinite;
-}
-
-@keyframes sv-pulse-border {
-  0%,
-  100% {
-    stroke-width: 2;
-    filter: none;
-  }
-  50% {
-    stroke-width: 3;
-    filter: drop-shadow(0 0 4px rgba(74, 158, 255, 0.4));
-  }
 }
 
 /* ==========================================================================

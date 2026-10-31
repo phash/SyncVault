@@ -13,7 +13,13 @@ import {
 import { SpeedCurve } from './SpeedCurve.js';
 import { TransferStats } from './TransferStats.js';
 import { useSpeedHistory } from '../hooks/useSpeedHistory.js';
-import { deriveSyncLive, nextSyncTrack, useNow, useSyncTrack } from '../utils/live-transfer.js';
+import {
+  curveSpeed,
+  deriveSyncLive,
+  nextSyncTrack,
+  useNow,
+  useSyncTrack,
+} from '../utils/live-transfer.js';
 import type { StepStatus, WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
 // UI-03: shared singleton formatters (formatBytes/formatDate) — previously
 // duplicated locally in this component.
@@ -142,7 +148,7 @@ function SyncLiveStrip({
   const now = useNow(1000);
   const track = useSyncTrack(progress) ?? nextSyncTrack(null, progress, now);
   const live = deriveSyncLive(progress, track, now);
-  const samples = useSpeedHistory(progress.runId, live.current);
+  const samples = useSpeedHistory(progress.runId, curveSpeed(live));
   const pct = live.percent ?? 0;
   // The strip re-renders every second (clock, curve): screen readers get a
   // separate, throttled line in 10 % steps instead of a live strip.
@@ -427,7 +433,10 @@ function JobCardImpl({
               {lastRunAvg !== null && (
                 <>
                   {' · '}
-                  {t('jobs.cardLastRunAvg', { speed: `${formatBytes(lastRunAvg)}/s` })}
+                  {t('jobs.cardLastRunAvg', {
+                    // No bytes moved: no speed was measured — not "0 B/s".
+                    speed: lastRun.throughputBytes === 0 ? '—' : `${formatBytes(lastRunAvg)}/s`,
+                  })}
                 </>
               )}
             </span>

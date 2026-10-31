@@ -294,6 +294,36 @@ describe('WorkflowLiveStatus — transfer speed (card B)', () => {
     );
   });
 
+  it('the curve plots no frozen speed while a file is in flight', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0 + 10_000);
+    const { container } = render(
+      <WorkflowLiveStatus
+        {...PROPS}
+        run={run(
+          {
+            phase: 'files',
+            bytesDone: 1024,
+            bytesPerSecond: 5_000,
+            currentFile: '/src/big.bin',
+            lastBytesAt: T0,
+          },
+          { runId: 'r-curve-fly' },
+        )}
+      />,
+    );
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+    const points = container.querySelector('.sv-speed-curve__line')?.getAttribute('points') ?? '';
+    const ys = points
+      .split(' ')
+      .filter((p) => p !== '')
+      .map((p) => Number(p.split(',')[1]));
+    expect(ys.length).toBeGreaterThan(0);
+    expect(ys.every((y) => y === 44)).toBe(true);
+  });
+
   it('shows the phase bytes when the phase total is known, and draws the curve', () => {
     vi.useFakeTimers();
     vi.setSystemTime(T0 + 15_000);

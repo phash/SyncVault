@@ -23,7 +23,7 @@ import type { Workflow } from '@syncvault/core';
 import type { FinishedPhase, WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
 import { useSpeedHistory } from '../hooks/useSpeedHistory.js';
 import { formatBytes } from '../utils/format.js';
-import { QUIET_AFTER_MS, deriveWorkflowLive, useNow } from '../utils/live-transfer.js';
+import { QUIET_AFTER_MS, curveSpeed, deriveWorkflowLive, useNow } from '../utils/live-transfer.js';
 import { isSevenZipStep, stepLabel } from '../utils/step-label.js';
 import { SpeedCurve } from './SpeedCurve.js';
 import { TransferStats } from './TransferStats.js';
@@ -102,7 +102,7 @@ export function WorkflowLiveStatus({
       : t('liveCard.elapsedStep', { elapsed, ...position });
 
   const live = deriveWorkflowLive(run, startedAt, now);
-  const samples = useSpeedHistory(run.runId, live.showSpeed ? live.current : null);
+  const samples = useSpeedHistory(run.runId, curveSpeed(live));
   const hasTransfer = [...run.steps.values()].some((s) => s.phase !== undefined);
   const finishedPhases: FinishedPhase[] = [...run.steps.values()].flatMap(
     (s) => s.finishedPhases ?? [],

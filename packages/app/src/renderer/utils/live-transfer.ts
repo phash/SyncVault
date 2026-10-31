@@ -99,6 +99,16 @@ function stepQuiet(step: StepProgress, now: number): Quiet {
   if (!isByteMoving(step.phase) || step.approximate === true || step.lastBytesAt === undefined) {
     return { kind: 'ok' };
   }
+  // Every byte of the phase moved: what is left (datasync, rename, re-hash)
+  // moves none, so silence is not a stall — like a sync's bytesLeft rule.
+  if (
+    step.bytesDone !== undefined &&
+    step.bytesTotal !== undefined &&
+    step.bytesTotal > 0 &&
+    step.bytesDone >= step.bytesTotal
+  ) {
+    return { kind: 'ok' };
+  }
   return quietState(now - step.lastBytesAt, step.phase === 'files', step.currentFile);
 }
 
@@ -182,6 +192,17 @@ export function deriveWorkflowLive(
     bytesTotal,
     runningSteps,
   };
+}
+
+/**
+ * The value the speed curve plots now. While a file is in flight, a large
+ * file runs or no file finished, "Jetzt" is the engine's last figure, not a
+ * measurement — plotting it would draw a frozen line that looks live.
+ */
+export function curveSpeed(live: LiveTransfer): number | null {
+  if (!live.showSpeed) return null;
+  if (live.inFlight !== null || live.bigFile !== null || live.noFileDoneForMs !== null) return null;
+  return live.current;
 }
 
 /** What a sync card remembers between samples (renderer clock). */

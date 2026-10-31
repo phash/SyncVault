@@ -176,15 +176,22 @@ export function SyncRunningRow({
 export function WorkflowRunningRow({
   workflow,
   run,
+  startedAt,
   onAttention,
 }: {
   workflow: Workflow;
   run: WorkflowRunProgress;
+  /**
+   * The run's start for Ø: its `runs` row when known, else when the renderer
+   * first heard the run. Steps that finished before the renderer joined sent
+   * no `runBytes` it saw, so they contribute none (Ø reads low, never high).
+   */
+  startedAt: number;
   onAttention?: AttentionReporter;
 }): React.JSX.Element {
   const { t } = useTranslation();
   const now = useNow(1000);
-  const live = deriveWorkflowLive(run, run.startedAt, now);
+  const live = deriveWorkflowLive(run, startedAt, now);
   useReportAttention(onAttention, workflow.id, workflow.name, live);
   const step = run.currentStepId === null ? undefined : run.steps.get(run.currentStepId);
   const definition = workflow.steps.find((s) => s.id === run.currentStepId);

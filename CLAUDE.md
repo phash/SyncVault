@@ -479,6 +479,8 @@ the user first. The re-enable commands are documented in
   running dot has exactly one animation (`sv-status-breathe`, opacity only).
   Regression guards: `styles/motion.spec.ts`, `21-live-card.spec.ts`.
 - **Speed is display-only; `throughput_bytes` is the only stored value; maths lives in `core/models/transfer-speed.ts`.**
+  Regression guards: `transfer-speed.spec.ts`, `live-transfer.spec.ts`,
+  `23-transfer-speed.spec.ts`.
 - **No silent archive-format fallback.** `packFiles` rejects `'7z'`
   outright (`PACK_FORMAT_UNSUPPORTED`) and `createBackup` throws
   `SevenZipNotFoundError` when no binary is found. Before v0.9 a `.7z`

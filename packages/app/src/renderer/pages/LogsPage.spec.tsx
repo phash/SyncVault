@@ -502,4 +502,11 @@ describe('LogsPage average speed column', () => {
     expect(screen.getByTestId('run-avg-r-live')).toHaveTextContent('—');
     expect(screen.getByTestId('run-avg-r-live')).not.toHaveTextContent('Infinity');
   });
+
+  it('a run that moved no bytes shows a dash, not "0 B/s"', async () => {
+    mockFetchWith(sampleJobs, [run('r-zero', { throughputBytes: 0 })]);
+    render(<LogsPage />, { wrapper: Wrapper });
+    expect(await screen.findByTestId('run-avg-r-zero')).toHaveTextContent('—');
+    expect(screen.getByTestId('run-avg-r-zero')).not.toHaveTextContent('0 B/s');
+  });
 });

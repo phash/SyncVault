@@ -418,6 +418,9 @@ export function DashboardPage(): React.JSX.Element {
                   key={run.runId}
                   workflow={wf}
                   run={run}
+                  // Ø from the run row's start, like the job card; the
+                  // tracker's own clock only starts when the renderer joined.
+                  startedAt={runs.find((r) => r.id === run.runId)?.startedAt ?? run.startedAt}
                   onAttention={reportAttention}
                 />
               ))}
