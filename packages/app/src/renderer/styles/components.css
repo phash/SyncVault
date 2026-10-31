@@ -5544,3 +5544,45 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 .sv-folder-access .sv-error-text {
   margin: 0;
 }
+
+/* Dashboard running-jobs table: Job · Phase · Jetzt · Ø gesamt · Fortschritt */
+.sv-running-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--sv-font-size-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.sv-running-table th {
+  text-align: left;
+  font-weight: 600;
+  color: var(--sv-text-secondary);
+  padding: var(--sv-space-1) var(--sv-space-2);
+  border-bottom: 1px solid var(--sv-border-default);
+}
+
+.sv-running-table td {
+  padding: var(--sv-space-2);
+  border-bottom: 1px solid var(--sv-border-default);
+  vertical-align: middle;
+}
+
+.sv-running-row__name {
+  font-weight: 500;
+  color: var(--sv-text-primary);
+}
+
+.sv-running-row__now {
+  font-weight: 600;
+}
+
+.sv-running-row__progress {
+  display: flex;
+  align-items: center;
+  gap: var(--sv-space-2);
+  min-width: 8rem;
+}
+
+.sv-running-row__progress .sv-running-job__bar {
+  flex: 1;
+}

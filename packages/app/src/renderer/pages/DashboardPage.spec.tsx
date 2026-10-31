@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
@@ -878,9 +878,50 @@ describe('Dashboard 0.10.4 — running Sicherungen and clickable stat cards', ()
     const section = document.getElementById('sv-running-section');
     expect(section).not.toBeNull();
     expect(within(section as HTMLElement).getByText('Fotos sichern')).toBeInTheDocument();
-    expect(
-      within(section as HTMLElement).getByTestId('workflow-live-step-wf-1'),
-    ).toBeInTheDocument();
+    expect(within(section as HTMLElement).getByTestId('running-job-row-wf-1')).toBeInTheDocument();
+    expect(within(section as HTMLElement).queryByTestId(/^workflow-live-/)).toBeNull();
+  });
+
+  it('lists a running sync job and a running Sicherung as two rows in one list', async () => {
+    stubApi();
+    const workflowRuns = reduceWorkflowEvent(new Map(), {
+      type: 'step:started',
+      payload: {
+        runId: 'run-1',
+        workflowId: 'wf-1',
+        stepId: 'b1',
+        stepType: 'backup',
+        stepIndex: 1,
+        totalSteps: 2,
+      },
+    });
+    const jobProgress = new Map([
+      [
+        'run-sync',
+        {
+          runId: 'run-sync',
+          jobId: 'job-1',
+          filesCopied: 1,
+          filesTotal: 4,
+          bytesCopied: 100,
+          bytesTotal: 400,
+          currentFile: 'a.txt',
+          bytesPerSecond: 50,
+        },
+      ],
+    ]);
+    socket = createFakeWebSocket({ isConnected: true, workflowRuns, jobProgress });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    const section = await waitFor(() => {
+      const el = document.getElementById('sv-running-section');
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    expect(within(section).getAllByTestId(/^running-job-row-/)).toHaveLength(2);
+    expect(within(section).getByTestId('running-job-row-wf-1')).toBeInTheDocument();
+    expect(within(section).getByTestId('running-job-row-run-sync')).toBeInTheDocument();
+    expect(within(section).queryByTestId(/^workflow-live-/)).toBeNull();
+    expect(await screen.findByRole('button', { name: /Läuft gerade/ })).toHaveTextContent('2');
   });
 
   it('shows 0 under "Läuft gerade" while nothing runs', async () => {

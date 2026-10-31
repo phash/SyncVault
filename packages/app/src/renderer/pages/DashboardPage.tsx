@@ -14,8 +14,7 @@ import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
 import { Toast } from '../components/ui/Toast.js';
 import { LogConsole } from '../components/LogConsole.js';
-import { MiniPipelineView } from '../components/MiniPipelineView.js';
-import { WorkflowLiveStatus } from '../components/WorkflowLiveStatus.js';
+import { SyncRunningRow, WorkflowRunningRow } from '../components/RunningJobRow.js';
 import { currentRunForWorkflow } from '../hooks/useWorkflowProgress.js';
 import { RunLogModal } from '../components/RunLogModal.js';
 import {
@@ -28,7 +27,7 @@ import {
 import { findLastRun, lastRunOf } from '../utils/run-utils.js';
 import { findScheduleTrigger } from '../utils/trigger-utils.js';
 // UI-03: shared singleton formatters (formatBytes/formatDate).
-import { formatBytes, formatDate } from '../utils/format.js';
+import { formatDate } from '../utils/format.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -364,11 +363,7 @@ export function DashboardPage(): React.JSX.Element {
 
       {/* ── Running Jobs ──────────────────────────────────────── */}
       {(jobProgress.size > 0 || runningWorkflows.length > 0) && (
-        <div
-          id="sv-running-section"
-          className="sv-section-card sv-section-card--running"
-          aria-live="polite"
-        >
+        <div id="sv-running-section" className="sv-section-card sv-section-card--running">
           <div className="sv-section-card__header">
             <h3 className="sv-section-card__title">
               <span
@@ -378,79 +373,28 @@ export function DashboardPage(): React.JSX.Element {
               {t('dashboard.runningJobs')}
             </h3>
           </div>
-          <ul className="sv-running-jobs" aria-label={t('dashboard.runningJobs')}>
-            {Array.from(jobProgress.values()).map((progress) => {
-              const run = runs.find((r) => r.id === progress.runId);
-              const name = (run && nameMap.get(run.jobId)) ?? t('common.unknown');
-              // v0.3.0: use bytesTotal (planned total) for the denominator
-              // instead of filesTotal so the percentage reflects data copied,
-              // not file count — a single large file won't tank the bar.
-              const pct =
-                progress.bytesTotal > 0
-                  ? Math.round((progress.bytesCopied / progress.bytesTotal) * 100)
-                  : progress.filesTotal > 0
-                    ? Math.round((progress.filesCopied / progress.filesTotal) * 100)
-                    : 0;
-              const copiedHuman = formatBytes(progress.bytesCopied);
-              const totalHuman = formatBytes(progress.bytesTotal);
-              const speedHuman =
-                progress.bytesPerSecond > 0 ? `${formatBytes(progress.bytesPerSecond)}/s` : '—';
-              return (
-                <li key={progress.runId} className="sv-running-job">
-                  <div className="sv-running-job__header">
-                    <span className="sv-running-job__name">{name}</span>
-                    <span className="sv-running-job__pct">{pct}%</span>
-                  </div>
-                  <div
-                    className="sv-running-job__bar"
-                    role="progressbar"
-                    aria-valuenow={pct}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-label={`${name}: ${pct}%`}
-                  >
-                    <div className="sv-running-job__bar-fill" style={{ width: `${pct}%` }} />
-                  </div>
-                  <div className="sv-running-job__stats">
-                    <span className="sv-running-job__files">
-                      {progress.filesCopied} / {progress.filesTotal} {t('dashboard.runningFiles')}
-                    </span>
-                    <span
-                      className="sv-running-job__speed"
-                      aria-label={t('dashboard.runningSpeed')}
-                      title={t('dashboard.runningSpeed')}
-                    >
-                      {speedHuman}
-                    </span>
-                    <span className="sv-running-job__bytes">
-                      {copiedHuman} / {totalHuman}
-                    </span>
-                  </div>
-                  {progress.currentFile && (
-                    <div className="sv-running-job__current" title={progress.currentFile}>
-                      {progress.currentFile}
-                    </div>
-                  )}
-                  {/* Mini pipeline visualization */}
-                  {run && <MiniPipelineView jobId={run.jobId} progress={progress} />}
-                </li>
-              );
-            })}
-            {runningWorkflows.map(({ wf, run }) => (
-              <li key={run.runId} className="sv-running-job sv-running-job--workflow">
-                <div className="sv-running-job__header">
-                  <span className="sv-running-job__name">{wf.name}</span>
-                </div>
-                <WorkflowLiveStatus
-                  jobId={wf.id}
-                  jobName={wf.name}
-                  run={run}
-                  workflow={wf}
-                  startedAt={run.startedAt}
-                />
-              </li>
-            ))}
-          </ul>
+          <table className="sv-running-table">
+            <caption className="sv-sr-only">{t('dashboard.runningJobs')}</caption>
+            <thead>
+              <tr>
+                <th scope="col">{t('dashboard.colJob')}</th>
+                <th scope="col">{t('dashboard.colPhase')}</th>
+                <th scope="col">{t('dashboard.colNow')}</th>
+                <th scope="col">{t('dashboard.colAvg')}</th>
+                <th scope="col">{t('dashboard.colProgress')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {Array.from(jobProgress.values()).map((progress) => {
+                const run = runs.find((r) => r.id === progress.runId);
+                const name = (run && nameMap.get(run.jobId)) ?? t('common.unknown');
+                return <SyncRunningRow key={progress.runId} name={name} progress={progress} />;
+              })}
+              {runningWorkflows.map(({ wf, run }) => (
+                <WorkflowRunningRow key={run.runId} workflow={wf} run={run} />
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
 
