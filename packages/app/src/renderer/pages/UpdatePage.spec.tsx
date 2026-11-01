@@ -470,6 +470,32 @@ describe('UpdatePage', () => {
     expect(openExternal).toHaveBeenCalledWith(WEBSITE_DOWNLOAD_URL);
   });
 
+  // A self-signed release fails on every PC that does not trust the
+  // SyncVault certificate yet. The website explains the one-time fix.
+  it('offers the certificate guide for a signature error', async () => {
+    const openExternal = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal(
+      'syncvault',
+      makeSyncvaultMock(
+        { kind: 'error', message: 'not signed by the application owner', category: 'signature' },
+        { shell: { openExternal } },
+      ),
+    );
+    render(<UpdatePage />, { wrapper: Wrapper });
+    fireEvent.click(await screen.findByRole('button', { name: /Zertifikat/i }));
+    expect(openExternal).toHaveBeenCalledWith(`${WEBSITE_DOWNLOAD_URL}#zertifikat`);
+  });
+
+  it('does not offer the certificate guide for other errors', async () => {
+    vi.stubGlobal(
+      'syncvault',
+      makeSyncvaultMock({ kind: 'error', message: 'net::ERR_X', category: 'network' }),
+    );
+    render(<UpdatePage />, { wrapper: Wrapper });
+    await screen.findAllByRole('button', { name: /Manueller Download/i });
+    expect(screen.queryByRole('button', { name: /Zertifikat/i })).toBeNull();
+  });
+
   it('should remove event listeners on unmount', () => {
     const removeAllListeners = vi.fn();
     const unsubscribe = vi.fn();

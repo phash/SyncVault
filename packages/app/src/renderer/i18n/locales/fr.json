@@ -666,6 +666,7 @@
     "errorNetwork": "Le serveur de mise à jour est injoignable. Vérifiez votre connexion Internet et réessayez.",
     "errorNotFound": "Aucun fichier correspondant trouvé sur le serveur de mise à jour. Veuillez télécharger la nouvelle version manuellement.",
     "manualDownload": "Télécharger manuellement depuis le site web",
+    "trustCertificate": "Installer le certificat (guide)",
     "manualDownloadHint": "Un problème avec la mise à jour automatique ?",
     "availableBadge": "Mise à jour {{version}} disponible",
     "backupFailedNotice": "La sauvegarde de la configuration avant la mise à jour a échoué : {{message}}. La mise à jour continue quand même — créez une sauvegarde manuellement dans Paramètres › Sauvegarde."

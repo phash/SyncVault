@@ -633,6 +633,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       }
       const safe: string[] = [];
       for (const root of candidates) {
+        if (this.stopped) return;
+        // Field report 0.10.4: start() runs in the Electron main process and
+        // resolveSafePath is synchronous. On a mapped NAS drive still waking
+        // up, that realpath can freeze every IPC call of the UI. Wait for the
+        // folder asynchronously (thread pool) first: a missing or offline
+        // root is skipped, a present one is then resolved without the wait.
+        if (!(await pathExists(root))) continue;
         try {
           safe.push(resolveSafePath(root, { allowedRoots }));
         } catch {
@@ -659,7 +666,6 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
     for (const root of roots) {
       if (this.stopped) return;
-      if (!(await pathExists(root))) continue;
       try {
         const result = await sweepExecutorTempFiles(root, { isRunActive });
         if (result.removed.length > 0) {

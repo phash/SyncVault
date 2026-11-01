@@ -1689,6 +1689,25 @@ describe('SyncEngineService', () => {
     // The sweep runs while the scheduler is already live, and a run it does
     // not know about cannot be matched by id: a FRESH staging file may be a
     // write in flight and is never the sweep's to delete.
+    // Field report 0.10.4 (embedded mode, job folders on a mapped NAS drive):
+    // start() runs in the Electron main process. resolveSafePath is
+    // synchronous (realpathSync.native) — on a NAS that is still waking up it
+    // can freeze every IPC call of the UI. start() must not touch job roots
+    // synchronously; the sweep first waits for the folder off the main thread.
+    it('does not resolve job roots synchronously in start() (startup freeze)', async () => {
+      const fs = (await import('node:fs')).default;
+      localJob(src, dst);
+      const spy = vi.spyOn(fs.realpathSync, 'native');
+      try {
+        syncEngine.start();
+        const touched = spy.mock.calls.map((c) => String(c[0]));
+        expect(touched.filter((p) => p.startsWith(src) || p.startsWith(dst))).toEqual([]);
+      } finally {
+        spy.mockRestore();
+        syncEngine.stop();
+      }
+    });
+
     it('leaves a fresh staging file alone at start (CORE-22)', async () => {
       writeFileSync(join(dst, `old.jpg.svtmp-${DEAD_RUN}`), 'stale');
       const { utimesSync } = await import('node:fs');

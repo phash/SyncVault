@@ -666,6 +666,7 @@
     "errorNetwork": "Impossibile raggiungere il server degli aggiornamenti. Controlla la connessione a Internet e riprova.",
     "errorNotFound": "Nessun file corrispondente trovato sul server degli aggiornamenti. Scarica manualmente la nuova versione.",
     "manualDownload": "Download manuale dal sito web",
+    "trustCertificate": "Configura il certificato (guida)",
     "manualDownloadHint": "Problemi con l'aggiornamento automatico?",
     "availableBadge": "Aggiornamento {{version}} disponibile",
     "backupFailedNotice": "Il backup della configurazione prima dell’aggiornamento non è riuscito: {{message}}. L’aggiornamento prosegue comunque: creare un backup manualmente in Impostazioni › Backup."

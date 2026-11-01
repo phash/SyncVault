@@ -7,11 +7,22 @@ import type { UpdateInfo, ProgressInfo } from 'electron-updater';
 import { createConsoleLogger, type StructuredLogger } from '@syncvault/core';
 
 // ---------------------------------------------------------------------------
-// Startup check debouncing — skip if we checked within the last 6 hours
+// Check schedule
+//
+// 0.10.4 checked exactly once, 30 s after start, and wrote the 6 h debounce
+// stamp BEFORE the check ran. An app that lives in the tray for weeks never
+// looked again, and a check that failed at boot (network not up yet) blocked
+// every retry for 6 h. Now: the stamp records the last SUCCESSFUL check, a
+// failure retries after 5 min, and the schedule wakes at least every 30 min so
+// a laptop resumed from standby does not wait out a 6 h timer.
 // ---------------------------------------------------------------------------
 
-const MIN_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours between successful checks
 const STARTUP_CHECK_DELAY_MS = 30_000; // 30 s after app ready
+const RETRY_DELAY_MS = 5 * 60 * 1000; // after a failed check
+const MAX_SLEEP_MS = 30 * 60 * 1000; // re-evaluate at least this often
+/** A check that has not answered by then is reported as a network failure. */
+export const CHECK_TIMEOUT_MS = 30_000;
 
 function getLastCheckFile(): string {
   return path.join(app.getPath('userData'), 'last-update-check.json');
@@ -21,7 +32,10 @@ function getLastCheckTime(): number {
   try {
     const raw = readFileSync(getLastCheckFile(), 'utf-8');
     const parsed = JSON.parse(raw) as { lastCheck?: unknown };
-    return typeof parsed.lastCheck === 'number' ? parsed.lastCheck : 0;
+    const last = typeof parsed.lastCheck === 'number' ? parsed.lastCheck : 0;
+    // A stamp in the future (clock moved back) would suppress checks for as
+    // long as the clock was off — treat it as "never checked".
+    return last > Date.now() ? 0 : last;
   } catch {
     return 0;
   }
@@ -114,13 +128,55 @@ export function categorizeUpdateError(error: unknown): UpdateErrorCategory {
 }
 
 let _status: UpdateStatus = { kind: 'idle' };
+let _window: BrowserWindow | null = null;
+let _scheduleTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function getUpdateStatus(): UpdateStatus {
   return _status;
 }
 
+function reportError(message: string, category: UpdateErrorCategory): void {
+  _status = { kind: 'error', message, category };
+  if (_window && !_window.isDestroyed()) {
+    _window.webContents.send('update:error', { message, category });
+  }
+}
+
+/**
+ * Run one check, bounded by CHECK_TIMEOUT_MS. electron-updater has no timeout
+ * of its own for the feed request: behind a stalled proxy / WPAD lookup the
+ * UI showed "Suche…" with no end. The stamp is written only on success.
+ */
+async function runCheck(): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(
+        Object.assign(
+          new Error(`Update check timed out after ${Math.round(CHECK_TIMEOUT_MS / 1000)} s`),
+          { code: 'ETIMEDOUT' },
+        ),
+      );
+    }, CHECK_TIMEOUT_MS);
+  });
+  try {
+    await Promise.race([autoUpdater.checkForUpdates(), timeout]);
+  } catch (err) {
+    // electron-updater emits 'error' for its own failures; only our timeout
+    // needs to be reported here.
+    if ((err as { code?: unknown }).code === 'ETIMEDOUT' && _status.kind === 'checking') {
+      reportError(err instanceof Error ? err.message : String(err), 'network');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+  setLastCheckTime(Date.now());
+}
+
 export async function triggerUpdateCheck(): Promise<void> {
-  await autoUpdater.checkForUpdates();
+  _status = { kind: 'checking' };
+  await runCheck();
 }
 
 export function triggerInstall(): void {
@@ -220,24 +276,46 @@ export function setupAutoUpdater(
     }
   });
 
-  // Delayed + debounced startup check — fires 30 s after setup, skipped if
-  // we already checked within the last 6 hours. The user can always trigger
-  // an immediate check via the Update page.
-  setTimeout(() => {
+  _window = mainWindow;
+  startCheckSchedule(logger);
+}
+
+function schedule(fn: () => void, delayMs: number): void {
+  if (_scheduleTimer) clearTimeout(_scheduleTimer);
+  _scheduleTimer = setTimeout(fn, delayMs);
+  // Never keep the process alive just to look for updates.
+  _scheduleTimer.unref?.();
+}
+
+/**
+ * First look 30 s after start, then whenever the last successful check is
+ * 6 h old — for as long as the app runs. Calling it again replaces the
+ * schedule rather than adding a second one.
+ */
+function startCheckSchedule(logger: StructuredLogger): void {
+  const tick = (): void => {
     const now = Date.now();
-    if (now - getLastCheckTime() < MIN_CHECK_INTERVAL_MS) {
-      // Checked recently — skip to avoid unnecessary network traffic
+    const due = getLastCheckTime() + CHECK_INTERVAL_MS;
+    if (now < due) {
+      schedule(tick, Math.min(due - now, MAX_SLEEP_MS));
       return;
     }
-    setLastCheckTime(now);
-    void autoUpdater.checkForUpdates().catch((err: unknown) => {
-      // Silent fail in production — user can check manually via UI.
-      // CODE-C2: routed through the injected logger so when electron-main
-      // passes getFileLogger() the warning lands in app-*.log alongside
-      // every other service message.
-      logger.warn('Startup update check failed', {
-        error: err instanceof Error ? err.message : String(err),
-      });
-    });
-  }, STARTUP_CHECK_DELAY_MS);
+    // Re-checking mid-download would flip the UI back to "available".
+    if (_status.kind === 'downloading' || _status.kind === 'ready') {
+      schedule(tick, MAX_SLEEP_MS);
+      return;
+    }
+    runCheck().then(
+      () => schedule(tick, MAX_SLEEP_MS),
+      (err: unknown) => {
+        // CODE-C2: routed through the injected logger so the failure lands in
+        // app-*.log. The user can still check manually on the Update page.
+        logger.warn('Scheduled update check failed — retrying in 5 min', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+        schedule(tick, RETRY_DELAY_MS);
+      },
+    );
+  };
+  schedule(tick, STARTUP_CHECK_DELAY_MS);
 }

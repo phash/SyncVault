@@ -666,6 +666,7 @@
     "errorNetwork": "Der Update-Server ist nicht erreichbar. Prüfen Sie Ihre Internetverbindung und versuchen Sie es erneut.",
     "errorNotFound": "Auf dem Update-Server wurden keine passenden Dateien gefunden. Bitte laden Sie die neue Version manuell herunter.",
     "manualDownload": "Manueller Download von der Webseite",
+    "trustCertificate": "Zertifikat einrichten (Anleitung)",
     "manualDownloadHint": "Probleme mit dem automatischen Update?",
     "availableBadge": "Update {{version}} verfügbar",
     "backupFailedNotice": "Die Sicherung der Konfiguration vor dem Update ist fehlgeschlagen: {{message}}. Das Update läuft trotzdem weiter — bitte unter Einstellungen › Sicherung manuell ein Backup erstellen."

@@ -313,6 +313,13 @@ export function UpdatePage(): React.JSX.Element {
     void window.syncvault?.shell?.openExternal(WEBSITE_DOWNLOAD_URL);
   }, []);
 
+  // A release signed with the self-signed SyncVault certificate is rejected
+  // on every PC that does not trust it yet; the website explains the
+  // one-time fix (download.html#zertifikat).
+  const handleCertificateGuide = useCallback((): void => {
+    void window.syncvault?.shell?.openExternal(`${WEBSITE_DOWNLOAD_URL}#zertifikat`);
+  }, []);
+
   // -- Render -------------------------------------------------------------
 
   return (
@@ -534,6 +541,15 @@ export function UpdatePage(): React.JSX.Element {
                   >
                     {t('common.retry')}
                   </button>
+                  {status.category === 'signature' && (
+                    <button
+                      type="button"
+                      className="sv-btn sv-btn--secondary"
+                      onClick={handleCertificateGuide}
+                    >
+                      {t('update.trustCertificate')}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="sv-btn sv-btn--primary"
