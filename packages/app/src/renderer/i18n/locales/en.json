@@ -666,6 +666,7 @@
     "errorNetwork": "The update server could not be reached. Check your internet connection and try again.",
     "errorNotFound": "No matching files were found on the update server. Please download the new version manually.",
     "manualDownload": "Download manually from the website",
+    "trustCertificate": "Set up the certificate (guide)",
     "manualDownloadHint": "Trouble with the automatic update?",
     "availableBadge": "Update {{version}} available",
     "backupFailedNotice": "Backing up the configuration before the update failed: {{message}}. The update still proceeds — please create a backup manually under Settings › Backup."

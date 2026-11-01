@@ -666,6 +666,7 @@
     "errorNetwork": "No se pudo conectar con el servidor de actualizaciones. Comprueba tu conexión a Internet e inténtalo de nuevo.",
     "errorNotFound": "No se encontraron archivos correspondientes en el servidor de actualizaciones. Descarga la nueva versión manualmente.",
     "manualDownload": "Descargar manualmente desde el sitio web",
+    "trustCertificate": "Configurar el certificado (guía)",
     "manualDownloadHint": "¿Problemas con la actualización automática?",
     "availableBadge": "Actualización {{version}} disponible",
     "backupFailedNotice": "Falló la copia de seguridad de la configuración antes de la actualización: {{message}}. La actualización continúa igualmente: cree una copia manualmente en Configuración › Copia de seguridad."

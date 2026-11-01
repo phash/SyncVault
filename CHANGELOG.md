@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **"Zertifikat einrichten" on a signature error.** When an update is refused
+  because Windows does not trust the SyncVault certificate, the Update page
+  links to the one-time setup guide (`download.html#zertifikat`).
 - **Startup diagnostics in `app-*.log`.** The embedded service logs how long
   each start phase took ("Embedded service started") and every main-process
   freeze of 1 s or more in the first 3 minutes ("Main process was blocked").
