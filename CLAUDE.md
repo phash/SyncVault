@@ -38,7 +38,7 @@ least one and doesn't hurt the others, question whether it belongs.
 
 SyncVault is a Windows desktop application for file backup & synchronization.
 Architecture: Windows Service (Node.js) + Electron/React GUI, communicating via REST/WebSocket on localhost:7432.
-i18n: German (default), English, Italian, French, Spanish (863 keys per locale).
+i18n: German (default), English, Italian, French, Spanish (1088 keys per locale).
 
 ## Monorepo Structure
 
@@ -59,7 +59,7 @@ packages/
 npm install --legacy-peer-deps   # Install all deps (flag required — see below)
 npm run dev              # Start dev mode for all packages
 npm run build            # Build all packages
-npm test                 # Run all tests (vitest) — 4061 tests
+npm test                 # Run all tests (vitest) — 4239 tests
 npm run test:core        # Run core package tests only
 npm run test:service     # Run service package tests only
 npm run test:app         # Run app package tests only
@@ -76,11 +76,11 @@ npm run ci:local           # Full suite: ci + security + e2e (~5 min)
 npm run ci:local:fast      # Skip build + e2e, inner loop (~1 min)
 npm run ci:local:ci        # typecheck + lint + vitest + build + bundle-size
 npm run ci:local:security  # npm audit + (optional) semgrep + eslint-security
-npm run ci:local:e2e       # Playwright e2e (81 Electron tests)
+npm run ci:local:e2e       # Playwright e2e (87 Electron tests)
 
 # Playwright e2e (from packages/app)
 cd packages/app
-npm run e2e              # Run all 81 Electron e2e tests
+npm run e2e              # Run all 87 Electron e2e tests
 npm run e2e:ui           # Playwright UI mode (interactive)
 npm run e2e:debug        # Step-through debug mode
 
@@ -183,6 +183,9 @@ systemd-oomd (`journalctl | grep oomd`). See the VM screen with
 `docker exec syncvault-windows sh -c '(echo "screendump /tmp/s.ppm"; sleep 2) | nc -q 1 localhost 7100'`
 and `docker cp` it out. Stage artifacts in git-ignored `release/<ver>/`,
 never the scratchpad (`/tmp` is a tmpfs, so it costs RAM).
+Linux `npm run dist -- --linux` with `TMPDIR=release/<ver>/tmp`: fpm's tar fills the
+tmpfs `/tmp` and the deb fails. Do not run `ci:local` under that `TMPDIR`: 2
+`fetch-7zip` tests fail only there.
 Field installer failures: InstallLocation is `HKLM:\SOFTWARE\9374afa5*`
 (the electron-builder app GUID), not the Uninstall key. List processes with
 `Get-CimInstance Win32_Process` (`ExecutablePath`, all sessions), not
@@ -812,7 +815,7 @@ ESLint 10 + Prettier · node-cron · chokidar · keytar · electron-builder
 
 ## Current state & backlog
 
-Current release: **v0.10.7** on `master`. **4239 vitest tests** +
+Current release: **v0.10.8** on `master`. **4239 vitest tests** +
 **87 Playwright e2e tests**, all green locally. Path-policy tests
 platform-aware (`itWin` + `ABS()`).
 
