@@ -5,6 +5,28 @@ All notable changes to SyncVault are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Update check runs while the app keeps running.** Before, SyncVault looked
+  for updates once, 30 s after start. An app that lives in the tray for weeks
+  never looked again. It now checks every 6 hours. A failed check (for example
+  at boot, before the network is up) is retried after 5 minutes instead of
+  blocking every check for 6 hours.
+- **"Nach Updates suchen" no longer spins forever.** A check that gets no
+  answer within 30 s ends with a network error message.
+- **Startup no longer resolves job folders on the main thread.** The startup
+  clean-up of leftover staging files first waits for each job folder
+  asynchronously. A mapped network drive that is still waking up can no
+  longer freeze the window while the embedded service starts.
+
+### Added
+
+- **Startup diagnostics in `app-*.log`.** The embedded service logs how long
+  each start phase took ("Embedded service started") and every main-process
+  freeze of 1 s or more in the first 3 minutes ("Main process was blocked").
+
 ## [0.10.7] — 2026-10-31
 
 Jobs that copy data now show how fast they are going: right now, on average

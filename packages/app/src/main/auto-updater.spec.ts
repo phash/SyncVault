@@ -2,6 +2,9 @@
 // SyncVault — auto-updater tests
 // ---------------------------------------------------------------------------
 
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // ---------------------------------------------------------------------------
@@ -32,9 +35,13 @@ vi.mock('electron-updater', () => ({
   autoUpdater: mockAutoUpdater,
 }));
 
+// Real temp dir as userData so the debounce stamp (last-update-check.json)
+// is written and read for real.
+const userData = vi.hoisted(() => ({ dir: '' }));
+
 vi.mock('electron', () => ({
   app: {
-    getPath: vi.fn().mockReturnValue('/tmp/test-userdata'),
+    getPath: (): string => userData.dir,
   },
 }));
 
@@ -51,9 +58,20 @@ const mockWindow = {
 // Tests
 // ---------------------------------------------------------------------------
 
+function readStamp(): string | undefined {
+  try {
+    return readFileSync(path.join(userData.dir, 'last-update-check.json'), 'utf-8');
+  } catch {
+    return undefined;
+  }
+}
+
 describe('auto-updater', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    userData.dir = mkdtempSync(path.join(os.tmpdir(), 'sv-updater-'));
+    vi.resetModules();
+    mockAutoUpdater.checkForUpdates.mockResolvedValue(undefined);
     mockWindow.isDestroyed.mockReturnValue(false);
     // Clear accumulated event listeners between tests
     for (const key of Object.keys(mockAutoUpdater._listeners)) {
@@ -63,6 +81,7 @@ describe('auto-updater', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    rmSync(userData.dir, { recursive: true, force: true });
   });
 
   // ── Exported helpers ───────────────────────────────────────────────────────
@@ -334,6 +353,135 @@ describe('auto-updater', () => {
       mockAutoUpdater.emit('error', new Error('fail'));
 
       expect(mockWindow.webContents.send).not.toHaveBeenCalled();
+    });
+  });
+
+  // ── Background schedule + check timeout (0.10.8) ───────────────────────────
+  // 0.10.4 checked exactly once, 30 s after start, and stamped the 6 h debounce
+  // BEFORE the check ran. An app that lives in the tray for weeks never looked
+  // again, and a check that failed at boot (network not up yet) blocked every
+  // retry for 6 h. A manual check that never answered left "Suche…" forever.
+
+  describe('background update schedule', () => {
+    const lastCheckFile = (): string | undefined => readStamp();
+
+    async function flush(): Promise<void> {
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    }
+
+    it('checks again every 6 h while the app keeps running', async () => {
+      vi.useFakeTimers();
+      const { setupAutoUpdater } = await import('./auto-updater.js');
+      setupAutoUpdater(mockWindow as never);
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(6 * 60 * 60 * 1000);
+      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(6 * 60 * 60 * 1000);
+      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(3);
+    });
+
+    it('does not stamp the debounce when the check fails, and retries after 5 min', async () => {
+      vi.useFakeTimers();
+      mockAutoUpdater.checkForUpdates.mockRejectedValueOnce(
+        new Error('net::ERR_INTERNET_DISCONNECTED'),
+      );
+      const { setupAutoUpdater } = await import('./auto-updater.js');
+      setupAutoUpdater(mockWindow as never);
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+      expect(lastCheckFile()).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(2);
+      expect(lastCheckFile()).toBeDefined();
+    });
+
+    it('stamps the debounce only after a successful check', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-11-01T10:00:00Z'));
+      const { setupAutoUpdater } = await import('./auto-updater.js');
+      setupAutoUpdater(mockWindow as never);
+      await vi.advanceTimersByTimeAsync(30_001);
+      const stamped = JSON.parse(lastCheckFile() ?? '{}') as { lastCheck?: number };
+      expect(stamped.lastCheck).toBeGreaterThanOrEqual(new Date('2026-11-01T10:00:30Z').getTime());
+    });
+
+    it('skips the startup check after a recent successful check, then checks when due', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-11-01T10:00:00Z'));
+      writeFileSync(
+        path.join(userData.dir, 'last-update-check.json'),
+        JSON.stringify({ lastCheck: Date.now() - 60 * 60 * 1000 }), // 1 h ago
+      );
+      const { setupAutoUpdater } = await import('./auto-updater.js');
+      setupAutoUpdater(mockWindow as never);
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(mockAutoUpdater.checkForUpdates).not.toHaveBeenCalled();
+      // due 5 h after the recorded check — must fire without an app restart
+      await vi.advanceTimersByTimeAsync(5 * 60 * 60 * 1000);
+      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+    });
+
+    it('treats a last-check stamp in the future (clock change) as overdue', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-11-01T10:00:00Z'));
+      writeFileSync(
+        path.join(userData.dir, 'last-update-check.json'),
+        JSON.stringify({ lastCheck: Date.now() + 30 * 24 * 60 * 60 * 1000 }),
+      );
+      const { setupAutoUpdater } = await import('./auto-updater.js');
+      setupAutoUpdater(mockWindow as never);
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not re-check while an update is downloading or ready to install', async () => {
+      vi.useFakeTimers();
+      const { setupAutoUpdater } = await import('./auto-updater.js');
+      setupAutoUpdater(mockWindow as never);
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+      mockAutoUpdater.emit('update-downloaded', { version: '9.9.9' });
+      await flush();
+      await vi.advanceTimersByTimeAsync(7 * 60 * 60 * 1000);
+      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+    });
+
+    it('a second setupAutoUpdater call replaces the schedule instead of doubling it', async () => {
+      vi.useFakeTimers();
+      const { setupAutoUpdater } = await import('./auto-updater.js');
+      setupAutoUpdater(mockWindow as never);
+      setupAutoUpdater(mockWindow as never);
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('check timeout', () => {
+    it('a manual check that never answers ends after 30 s with a network error', async () => {
+      vi.useFakeTimers();
+      mockAutoUpdater.checkForUpdates.mockReturnValueOnce(new Promise(() => {}));
+      const { setupAutoUpdater, triggerUpdateCheck, getUpdateStatus } =
+        await import('./auto-updater.js');
+      setupAutoUpdater(mockWindow as never);
+      const result = triggerUpdateCheck().then(
+        () => 'resolved',
+        (e: unknown) => (e as { code?: string }).code,
+      );
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(await result).toBe('ETIMEDOUT');
+      expect(getUpdateStatus()).toMatchObject({ kind: 'error', category: 'network' });
+      expect(mockWindow.webContents.send).toHaveBeenCalledWith(
+        'update:error',
+        expect.objectContaining({ category: 'network' }),
+      );
+    });
+
+    it('a successful manual check stamps the debounce', async () => {
+      const { setupAutoUpdater, triggerUpdateCheck } = await import('./auto-updater.js');
+      setupAutoUpdater(mockWindow as never);
+      await triggerUpdateCheck();
+      expect(readStamp()).toBeDefined();
     });
   });
 });

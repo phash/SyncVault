@@ -12,6 +12,7 @@ import {
   ALLOWED_EXTERNAL_SCHEMES,
 } from './ipc-handlers.js';
 import { setupAutoUpdater } from './auto-updater.js';
+import { createStartupTimer, watchMainThreadStalls } from './startup-timing.js';
 import { setupDeepLinks, handleDeepLink } from './deep-links.js';
 import {
   getServiceLinkState,
@@ -157,11 +158,21 @@ async function startEmbeddedService(): Promise<{ success: boolean; error?: strin
   // never starts its own server — not even while the service is down or
   // still starting. Winning the port would mean running the user's own
   // per-user database while the service, the real one, fails to bind.
+  const timer = createStartupTimer();
   if (await isServiceRegistered()) {
     return (await adoptRunningService()) ?? { success: true };
   }
+  timer.mark('serviceCheck');
+  // Watch from here: the module import below is the first suspect. Stalls are
+  // held until the file logger exists (createServer initialises it).
+  const earlyStalls: Array<{ blockedMs: number; atMs: number }> = [];
+  let logStall: (stall: { blockedMs: number; atMs: number }) => void = (stall) => {
+    earlyStalls.push(stall);
+  };
+  const stopStallWatch = watchMainThreadStalls({ onStall: (stall) => logStall(stall) });
   try {
-    const { createServer } = await import('@syncvault/service');
+    const { createServer, getFileLogger } = await import('@syncvault/service');
+    timer.mark('import');
     const dbPath = path.join(app.getPath('userData'), 'syncvault.db');
     const logDir = path.join(app.getPath('userData'), 'logs');
     // STABILITY-H3 / ENGINE-B2 (v0.2.3): pass undoDir so the sync engine
@@ -177,15 +188,27 @@ async function startEmbeddedService(): Promise<{ success: boolean; error?: strin
       enableDocs: false,
       appVersion: app.getVersion(),
     });
+    timer.mark('createServer');
     await embeddedServer.listen({ port: SERVICE_CLIENT_PORT, host: SERVICE_CLIENT_HOST });
+    timer.mark('listen');
     const token = embeddedServer.repos.settings.get('auth_token');
     if (!token) {
       throw new Error('Embedded service did not generate an auth token');
     }
     setEmbeddedAuthToken(token);
     embeddedServer.syncEngine.start();
+    timer.mark('engineStart');
+    // Field diagnostics: how long each phase took and whether the main
+    // process — which also serves every IPC call of the UI — froze afterwards.
+    const fileLogger = getFileLogger();
+    fileLogger.info('Embedded service started', timer.summary());
+    logStall = ({ blockedMs, atMs }): void => {
+      fileLogger.warn('Main process was blocked', { blockedMs, msSinceStartupBegan: atMs });
+    };
+    for (const stall of earlyStalls.splice(0)) logStall(stall);
     return { success: true };
   } catch (err) {
+    stopStallWatch();
     // Check if port is already in use — another service instance may be running
     const isAddrInUse =
       err instanceof Error &&
