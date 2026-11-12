@@ -9,6 +9,7 @@ import { RunStatus, averageBytesPerSecond } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useServiceUnavailableMessage } from '../hooks/useServiceUnavailableMessage.js';
 import { useRunListRefresh } from '../hooks/useEventRefresh.js';
+import { useNewestLoad } from '../hooks/useNewestLoad.js';
 import { useRetryLoadOnConnect } from '../hooks/useRetryLoadOnConnect.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
@@ -121,80 +122,79 @@ export function LogsPage(): React.JSX.Element {
   const [logModalRunId, setLogModalRunId] = useState<string | null>(null);
   const [logModalJobName, setLogModalJobName] = useState('');
 
-  // FUNC-S-50: monotonic fetch id. Every loadData() captures the id it was
-  // started with; if a newer load has begun by the time this one resolves,
-  // its results are stale and must NOT overwrite the newer ones. Both the
-  // filter effect and the WebSocket effect trigger loadData(), so without
-  // this guard a slow earlier fetch can clobber newer filtered results.
-  const fetchIdRef = useRef(0);
   /** True once a load succeeded — later loads never show the full-page spinner. */
   const loadedRef = useRef(false);
 
   /**
+   * FUNC-S-50: only the newest load may land (`isCurrent`, useNewestLoad).
+   * Both the filter effect and the WebSocket effect trigger loadData(), so
+   * without it a slow earlier fetch could clobber newer filtered results.
+   *
    * @param background  true for an event-driven refresh: keeps the current
    *   page (clamped) instead of jumping back to page 0 (APP-14).
    */
-  const loadData = useCallback(
-    /** Resolves false when the load failed (the event refresh retries it). */
-    async (background = false): Promise<boolean> => {
-      const fetchId = ++fetchIdRef.current;
-      // APP-14: the full-page spinner only before the first successful load —
-      // replacing the page on every job event unmounted the table and the
-      // filter controls, dropping focus mid-interaction.
-      if (!loadedRef.current) setLoading(true);
-      try {
-        const [fetchedJobs, fetchedRuns, fetchedWorkflows] = await Promise.all([
-          api.fetchJobs(),
-          api.fetchRuns({ limit: FETCH_LIMIT }),
-          api.fetchWorkflows(),
-        ]);
+  const loadData = useNewestLoad(
+    useCallback(
+      /** Resolves false when the load failed (the event refresh retries it). */
+      async (isCurrent: () => boolean, background = false): Promise<boolean> => {
+        // APP-14: the full-page spinner only before the first successful load —
+        // replacing the page on every job event unmounted the table and the
+        // filter controls, dropping focus mid-interaction.
+        if (!loadedRef.current) setLoading(true);
+        try {
+          const [fetchedJobs, fetchedRuns, fetchedWorkflows] = await Promise.all([
+            api.fetchJobs(),
+            api.fetchRuns({ limit: FETCH_LIMIT }),
+            api.fetchWorkflows(),
+          ]);
 
-        // Bail if a newer load superseded this one while we were awaiting.
-        if (fetchId !== fetchIdRef.current) return true;
+          // Bail if a newer load superseded this one while we were awaiting.
+          if (!isCurrent()) return true;
 
-        setJobs(fetchedJobs);
-        setWorkflows(fetchedWorkflows);
-        setTruncated(fetchedRuns.length >= FETCH_LIMIT);
+          setJobs(fetchedJobs);
+          setWorkflows(fetchedWorkflows);
+          setTruncated(fetchedRuns.length >= FETCH_LIMIT);
 
-        // Client-side filtering — backend only supports limit/offset query params
-        // (see FETCH_LIMIT). The "latest N" notice below makes the bound explicit.
-        let filtered = fetchedRuns;
-        if (filterJobId) {
-          filtered = filtered.filter((r) => r.jobId === filterJobId);
-        }
-        if (filterStatus) {
-          filtered = filtered.filter((r) => String(r.status) === filterStatus);
-        }
-        // #86: the user's local day, not a UTC one (see utils/local-day.ts).
-        const fromTs = filterFrom ? localDayStart(filterFrom) : Number.NaN;
-        if (!Number.isNaN(fromTs)) {
-          filtered = filtered.filter((r) => r.startedAt >= fromTs);
-        }
-        const toTs = filterTo ? localDayEnd(filterTo) : Number.NaN;
-        if (!Number.isNaN(toTs)) {
-          filtered = filtered.filter((r) => r.startedAt < toTs);
-        }
+          // Client-side filtering — backend only supports limit/offset query params
+          // (see FETCH_LIMIT). The "latest N" notice below makes the bound explicit.
+          let filtered = fetchedRuns;
+          if (filterJobId) {
+            filtered = filtered.filter((r) => r.jobId === filterJobId);
+          }
+          if (filterStatus) {
+            filtered = filtered.filter((r) => String(r.status) === filterStatus);
+          }
+          // #86: the user's local day, not a UTC one (see utils/local-day.ts).
+          const fromTs = filterFrom ? localDayStart(filterFrom) : Number.NaN;
+          if (!Number.isNaN(fromTs)) {
+            filtered = filtered.filter((r) => r.startedAt >= fromTs);
+          }
+          const toTs = filterTo ? localDayEnd(filterTo) : Number.NaN;
+          if (!Number.isNaN(toTs)) {
+            filtered = filtered.filter((r) => r.startedAt < toTs);
+          }
 
-        setRuns(filtered);
-        if (background) {
-          const lastPage = Math.max(0, Math.ceil(filtered.length / PAGE_SIZE) - 1);
-          setPage((p) => Math.min(p, lastPage));
-        } else {
-          setPage(0);
+          setRuns(filtered);
+          if (background) {
+            const lastPage = Math.max(0, Math.ceil(filtered.length / PAGE_SIZE) - 1);
+            setPage((p) => Math.min(p, lastPage));
+          } else {
+            setPage(0);
+          }
+          setError(null);
+          loadedRef.current = true;
+          return true;
+        } catch {
+          if (!isCurrent()) return true;
+          // A failed background refresh keeps the last good data visible.
+          if (!loadedRef.current || !background) setError(t('common.serviceUnavailable'));
+          return false;
+        } finally {
+          if (isCurrent()) setLoading(false);
         }
-        setError(null);
-        loadedRef.current = true;
-        return true;
-      } catch {
-        if (fetchId !== fetchIdRef.current) return true;
-        // A failed background refresh keeps the last good data visible.
-        if (!loadedRef.current || !background) setError(t('common.serviceUnavailable'));
-        return false;
-      } finally {
-        if (fetchId === fetchIdRef.current) setLoading(false);
-      }
-    },
-    [api, t, filterJobId, filterStatus, filterFrom, filterTo],
+      },
+      [api, t, filterJobId, filterStatus, filterFrom, filterTo],
+    ),
   );
 
   useEffect(() => {

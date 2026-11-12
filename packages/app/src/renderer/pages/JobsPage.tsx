@@ -15,6 +15,7 @@ import { useNavigation } from '../context/NavigationContext.js';
 import { currentRunForWorkflow } from '../hooks/useWorkflowProgress.js';
 import { useServiceEvents, useWebSocket } from '../hooks/useWebSocket.js';
 import { useRunListRefresh } from '../hooks/useEventRefresh.js';
+import { useNewestLoad } from '../hooks/useNewestLoad.js';
 import { useRetryLoadOnConnect } from '../hooks/useRetryLoadOnConnect.js';
 import { Toast } from '../components/ui/Toast.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
@@ -210,39 +211,41 @@ export function JobsPage(): React.JSX.Element {
 
   /** True once a load succeeded — later loads are silent background refreshes. */
   const loadedRef = useRef(false);
-  /** Only the newest of overlapping refreshes may land. */
-  const loadSeqRef = useRef(0);
 
   /** Resolves false when the load failed (the event refresh retries it). */
-  const loadData = useCallback(async (): Promise<boolean> => {
-    const seq = ++loadSeqRef.current;
-    // APP-14 pattern: the full-page spinner only on the first load; an
-    // event-driven refresh must not unmount the grid (focus, expanded cards).
-    if (!loadedRef.current) setLoading(true);
-    try {
-      const [fetchedJobs, fetchedRuns, fetchedWorkflows, fetchedLatest] = await Promise.all([
-        api.fetchJobs(),
-        api.fetchRuns({ limit: 100 }),
-        api.fetchWorkflows(),
-        api.fetchLatestRuns(),
-      ]);
-      // A newer load supersedes this one and reports for itself.
-      if (seq !== loadSeqRef.current) return true;
-      setJobs(fetchedJobs);
-      setWorkflows(fetchedWorkflows);
-      setRuns(fetchedRuns);
-      setLatestRuns(fetchedLatest);
-      setError(null);
-      loadedRef.current = true;
-      return true;
-    } catch {
-      if (seq !== loadSeqRef.current) return true;
-      if (!loadedRef.current) setError(t('common.serviceUnavailable'));
-      return false;
-    } finally {
-      if (seq === loadSeqRef.current) setLoading(false);
-    }
-  }, [api, t]);
+  const loadData = useNewestLoad(
+    useCallback(
+      async (isCurrent: () => boolean): Promise<boolean> => {
+        // APP-14 pattern: the full-page spinner only on the first load; an
+        // event-driven refresh must not unmount the grid (focus, expanded cards).
+        if (!loadedRef.current) setLoading(true);
+        try {
+          const [fetchedJobs, fetchedRuns, fetchedWorkflows, fetchedLatest] = await Promise.all([
+            api.fetchJobs(),
+            api.fetchRuns({ limit: 100 }),
+            api.fetchWorkflows(),
+            api.fetchLatestRuns(),
+          ]);
+          // Superseded: the newer load's outcome is reported (useNewestLoad).
+          if (!isCurrent()) return true;
+          setJobs(fetchedJobs);
+          setWorkflows(fetchedWorkflows);
+          setRuns(fetchedRuns);
+          setLatestRuns(fetchedLatest);
+          setError(null);
+          loadedRef.current = true;
+          return true;
+        } catch {
+          if (!isCurrent()) return true;
+          if (!loadedRef.current) setError(t('common.serviceUnavailable'));
+          return false;
+        } finally {
+          if (isCurrent()) setLoading(false);
+        }
+      },
+      [api, t],
+    ),
+  );
 
   useEffect(() => {
     void loadData();

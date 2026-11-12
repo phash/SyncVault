@@ -10,6 +10,7 @@ import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
 import { useServiceUnavailableMessage } from '../hooks/useServiceUnavailableMessage.js';
 import { useWebSocket } from '../hooks/useWebSocket.js';
 import { useRunListRefresh } from '../hooks/useEventRefresh.js';
+import { useNewestLoad } from '../hooks/useNewestLoad.js';
 import { useRetryLoadOnConnect } from '../hooks/useRetryLoadOnConnect.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
@@ -127,43 +128,45 @@ export function DashboardPage(): React.JSX.Element {
 
   /** True once a load succeeded — later loads are silent background refreshes. */
   const loadedRef = useRef(false);
-  /** Monotonic request id: only the newest response may land (overlapping refreshes). */
-  const loadSeqRef = useRef(0);
 
   /** Resolves false when the load failed (the event refresh retries it). */
-  const loadData = useCallback(async (): Promise<boolean> => {
-    const seq = ++loadSeqRef.current;
-    // APP-14: only the FIRST load shows the full-page spinner. A refresh
-    // triggered by a WebSocket event used to replace the whole page with it,
-    // unmounting the live log and dropping keyboard focus several times per
-    // run.
-    if (!loadedRef.current) setLoading(true);
-    try {
-      const [fetchedJobs, fetchedRuns, fetchedWorkflows, fetchedLatest] = await Promise.all([
-        api.fetchJobs(),
-        api.fetchRuns({ limit: 200 }),
-        api.fetchWorkflows(),
-        api.fetchLatestRuns(),
-      ]);
-      // A newer load supersedes this one and reports for itself.
-      if (seq !== loadSeqRef.current) return true;
-      setJobs(fetchedJobs);
-      setRuns(fetchedRuns);
-      setLatestByOwner(new Map(fetchedLatest.map((r) => [r.jobId, r])));
-      setWorkflows(fetchedWorkflows);
-      setError(null);
-      loadedRef.current = true;
-      return true;
-    } catch {
-      if (seq !== loadSeqRef.current) return true;
-      // A failed background refresh keeps the last good data on screen; the
-      // connection banner already tells the user the service is unreachable.
-      if (!loadedRef.current) setError(t('common.serviceUnavailable'));
-      return false;
-    } finally {
-      if (seq === loadSeqRef.current) setLoading(false);
-    }
-  }, [api, t]);
+  const loadData = useNewestLoad(
+    useCallback(
+      async (isCurrent: () => boolean): Promise<boolean> => {
+        // APP-14: only the FIRST load shows the full-page spinner. A refresh
+        // triggered by a WebSocket event used to replace the whole page with it,
+        // unmounting the live log and dropping keyboard focus several times per
+        // run.
+        if (!loadedRef.current) setLoading(true);
+        try {
+          const [fetchedJobs, fetchedRuns, fetchedWorkflows, fetchedLatest] = await Promise.all([
+            api.fetchJobs(),
+            api.fetchRuns({ limit: 200 }),
+            api.fetchWorkflows(),
+            api.fetchLatestRuns(),
+          ]);
+          // Superseded: the newer load's outcome is reported (useNewestLoad).
+          if (!isCurrent()) return true;
+          setJobs(fetchedJobs);
+          setRuns(fetchedRuns);
+          setLatestByOwner(new Map(fetchedLatest.map((r) => [r.jobId, r])));
+          setWorkflows(fetchedWorkflows);
+          setError(null);
+          loadedRef.current = true;
+          return true;
+        } catch {
+          if (!isCurrent()) return true;
+          // A failed background refresh keeps the last good data on screen; the
+          // connection banner already tells the user the service is unreachable.
+          if (!loadedRef.current) setError(t('common.serviceUnavailable'));
+          return false;
+        } finally {
+          if (isCurrent()) setLoading(false);
+        }
+      },
+      [api, t],
+    ),
+  );
 
   useEffect(() => {
     void loadData();
