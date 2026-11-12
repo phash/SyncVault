@@ -184,6 +184,65 @@ test.describe('Folder access — granting a folder from the UI', () => {
     }
   });
 
+  // Review 2026-11-12 #75: a Save clicked before the picked folder's notice
+  // had granted it saved a job that failed every run with PATH_NOT_ALLOWED.
+  test('Save right after picking still grants the folders, and the job really copies', async () => {
+    const JOB_NAME = 'Schnell gespeichert';
+    const REL = 'praxis/schnell.txt';
+    const CONTENT = 'saved at once\n';
+    writeFileRel(dirs.sourceDir, REL, CONTENT);
+
+    const { app, page } = await launchRealApp(dirs.userDataDir);
+
+    try {
+      await app.evaluate(
+        ({ dialog }, picks) => {
+          const queue = [...picks];
+          Object.assign(dialog, {
+            showOpenDialog: async () => ({ canceled: false, filePaths: [queue.shift() ?? ''] }),
+          });
+        },
+        [dirs.sourceDir, dirs.destDir],
+      );
+
+      await page.getByTestId('nav-jobs').click();
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+      await page.getByTestId('jobs-new-btn').click();
+      await page.getByTestId('simple-template-custom').click();
+      await page.waitForSelector('[data-testid="simple-name"]', { timeout: 10_000 });
+      await page.getByTestId('simple-name').fill(JOB_NAME);
+      await page.getByTestId('simple-when-manual').check();
+      await page.getByTestId('simple-browse-source-0').click();
+      await expect(page.getByTestId('simple-source-0')).toHaveValue(dirs.sourceDir);
+      await page.getByTestId('simple-browse-destination').click();
+      await expect(page.getByTestId('simple-destination')).toHaveValue(dirs.destDir);
+      // No waiting for the notices: Save at once.
+      await page.getByTestId('simple-save').click();
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+
+      const roots = await allowedRootsViaApi(page);
+      expect(roots).toContain(dirs.sourceDir);
+      expect(roots).toContain(dirs.destDir);
+
+      const jobId = await page.evaluate(async (name) => {
+        const token = await window.syncvault.service.getAuthToken();
+        const res = await fetch('http://127.0.0.1:7432/api/jobs', {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        const json = (await res.json()) as { data: Array<{ id: string; name: string }> };
+        return json.data.find((j) => j.name === name)?.id ?? '';
+      }, JOB_NAME);
+      expect(jobId, 'created job id resolved from /api/jobs').toBeTruthy();
+
+      await clickStartInUi(page, jobId);
+      const finalPaths = await waitForDest(dirs.destDir, (paths) => paths.includes(REL));
+      expect(finalPaths).toContain(REL);
+      expect(readRel(dirs.destDir, REL)).toBe(CONTENT);
+    } finally {
+      await app.close();
+    }
+  });
+
   test('says nothing about a folder that is already allowed', async () => {
     const { app, page } = await launchRealApp(dirs.userDataDir, {
       SYNCVAULT_SKIP_DIALOGS: '1',

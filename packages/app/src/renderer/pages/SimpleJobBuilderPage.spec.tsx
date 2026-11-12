@@ -513,6 +513,187 @@ describe('SimpleJobBuilderPage', () => {
   });
 });
 
+// Review 2026-11-12 #32 / #52 / #75: Save never asked about the folders. A
+// typed folder outside the allowlist, a Save quicker than the picked folder's
+// auto-grant, or a share all produced a job that failed every run — or a
+// "Bitte erneut versuchen" that no retry could fix.
+describe('Save checks the folders first', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** check answers per path; PUT flips a path to allowed. */
+  function folderFetch(
+    verdicts: Record<string, Record<string, unknown>>,
+    roots: string[] = ['C:\\Docs'],
+  ): ReturnType<typeof vi.fn> {
+    const granted = new Set<string>();
+    const bodyOf = (init?: RequestInit): string =>
+      typeof init?.body === 'string' ? init.body : '{}';
+    return vi.fn((url: unknown, init?: RequestInit) => {
+      const u = String(url);
+      const method = init?.method ?? 'GET';
+      const reply = (status: number, body: unknown) =>
+        Promise.resolve({
+          ok: status < 400,
+          status,
+          json: () => Promise.resolve(body),
+          text: () => Promise.resolve(JSON.stringify(body)),
+        });
+      if (u.includes('/allowed-roots/check')) {
+        const p = (JSON.parse(bodyOf(init)) as { path: string }).path;
+        const v = granted.has(p) ? { status: 'allowed', access: 'ok' } : (verdicts[p] ?? {});
+        return reply(200, { data: v });
+      }
+      if (u.includes('/allowed-roots') && method === 'PUT') {
+        for (const r of (JSON.parse(bodyOf(init)) as { roots: string[] }).roots) {
+          granted.add(r);
+        }
+        return reply(204, {});
+      }
+      if (u.includes('/allowed-roots')) return reply(200, { data: roots });
+      if (method === 'POST' && u.endsWith('/api/jobs'))
+        return reply(200, { data: { id: 'j-new' } });
+      return reply(404, { error: 'unhandled' });
+    });
+  }
+
+  const posted = (fetchMock: ReturnType<typeof vi.fn>, part: string): number =>
+    fetchMock.mock.calls.filter(
+      (c) => (c[1]?.method ?? 'GET') === 'POST' && String(c[0]).endsWith(part),
+    ).length;
+
+  async function fillTyped(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+    await gotoForm(user, 'custom');
+    await user.type(screen.getByTestId('simple-name'), 'Docs');
+    await user.type(screen.getByTestId('simple-source-0'), 'C:\\Docs');
+    await user.type(screen.getByTestId('simple-destination'), 'E:\\Ziel');
+    await user.click(screen.getByTestId('simple-when-manual'));
+  }
+
+  it('does not save while a typed folder is outside the allowlist, and says what to do', async () => {
+    const fetchMock = folderFetch({
+      'C:\\Docs': { status: 'allowed', access: 'ok' },
+      'E:\\Ziel': { status: 'not-allowed', access: 'ok' },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilder();
+    await fillTyped(user);
+    await user.click(screen.getByTestId('simple-save'));
+
+    expect(await screen.findByText(/speichere dann erneut/)).toBeInTheDocument();
+    expect(screen.getByTestId('simple-destination')).toHaveAttribute('aria-invalid', 'true');
+    expect(posted(fetchMock, '/api/jobs')).toBe(0);
+    expect(fetchMock.mock.calls.some((c) => c[1]?.method === 'PUT')).toBe(false);
+    expect(screen.getByTestId('current-page')).toHaveTextContent('job-editor');
+  });
+
+  it('does not save a network folder and names the drive-letter way out', async () => {
+    const fetchMock = folderFetch({
+      'C:\\Docs': { status: 'allowed', access: 'ok' },
+      'E:\\Ziel': { status: 'denied', reason: 'network-path' },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilder();
+    await fillTyped(user);
+    await user.click(screen.getByTestId('simple-save'));
+
+    expect(await screen.findByText(/als Netzlaufwerk verbinden/)).toBeInTheDocument();
+    expect(posted(fetchMock, '/api/jobs')).toBe(0);
+    expect(screen.queryByText('Speichern fehlgeschlagen. Bitte erneut versuchen.')).toBeNull();
+  });
+
+  it('grants a picked folder at save time when its notice has not done so yet', async () => {
+    const fetchMock = folderFetch({
+      'C:\\Docs': { status: 'allowed', access: 'ok' },
+      'E:\\Pick': { status: 'not-allowed', access: 'ok' },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('syncvault', { dialog: { openDirectory: async () => 'E:\\Pick' } });
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'custom');
+    await user.type(screen.getByTestId('simple-name'), 'Docs');
+    await user.type(screen.getByTestId('simple-source-0'), 'C:\\Docs');
+    await user.click(screen.getByTestId('simple-when-manual'));
+    await user.click(screen.getByTestId('simple-browse-destination'));
+    // At once — well inside the notice's 400 ms debounce.
+    await user.click(screen.getByTestId('simple-save'));
+
+    await waitFor(() => expect(screen.getByTestId('current-page')).toHaveTextContent('jobs'));
+    const methods = fetchMock.mock.calls.map((c) => `${c[1]?.method ?? 'GET'} ${String(c[0])}`);
+    const put = methods.findIndex((m) => m.startsWith('PUT') && m.includes('/allowed-roots'));
+    const create = methods.findIndex((m) => m.startsWith('POST') && m.endsWith('/api/jobs'));
+    expect(put).toBeGreaterThanOrEqual(0);
+    expect(put).toBeLessThan(create);
+    const putCall = fetchMock.mock.calls[put];
+    expect(JSON.parse(String(putCall?.[1]?.body))).toEqual({ roots: ['C:\\Docs', 'E:\\Pick'] });
+  });
+
+  it('saves when the check itself is unavailable — the engine still enforces the policy', async () => {
+    const fetchMock = folderFetch({});
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilder();
+    await fillTyped(user);
+    await user.click(screen.getByTestId('simple-save'));
+    await waitFor(() => expect(posted(fetchMock, '/api/jobs')).toBe(1));
+  });
+
+  it('explains a save the service refused for a folder path instead of "try again"', async () => {
+    const fetchMock = vi.fn((url: unknown, init?: RequestInit) => {
+      if (String(url).endsWith('/api/jobs') && init?.method === 'POST') {
+        const body = JSON.stringify({
+          error: 'Validation failed',
+          details: [{ path: ['destination', 'path'], message: 'x' }],
+        });
+        return Promise.resolve({
+          ok: false,
+          status: 400,
+          text: () => Promise.resolve(body),
+          json: () => Promise.resolve(JSON.parse(body)),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilder();
+    await fillTyped(user);
+    await user.click(screen.getByTestId('simple-save'));
+
+    expect(await screen.findByText(/Systemordner sind gesperrt/)).toBeInTheDocument();
+    expect(screen.queryByText('Speichern fehlgeschlagen. Bitte erneut versuchen.')).toBeNull();
+  });
+
+  it('a server error still says to try again', async () => {
+    const fetchMock = vi.fn((url: unknown, init?: RequestInit) => {
+      if (String(url).endsWith('/api/jobs') && init?.method === 'POST') {
+        return Promise.resolve({
+          ok: false,
+          status: 500,
+          text: () => Promise.resolve('{"error":"Internal server error"}'),
+          json: () => Promise.resolve({ error: 'Internal server error' }),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilder();
+    await fillTyped(user);
+    await user.click(screen.getByTestId('simple-save'));
+    expect(
+      await screen.findByText('Speichern fehlgeschlagen. Bitte erneut versuchen.'),
+    ).toBeInTheDocument();
+  });
+});
+
 // Review 2026-11-12 #5: the field was re-rendered from the parsed list on every
 // keystroke, so a typed comma or trailing space vanished at once and
 // `*.tmp, node_modules` became the single pattern `*.tmpnode_modules`.

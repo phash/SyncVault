@@ -16,6 +16,7 @@ import { useTranslation } from 'react-i18next';
 import { ConflictStrategy } from '@syncvault/core';
 import type { Job, Workflow } from '@syncvault/core';
 import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
+import { grantFolder } from '../hooks/folder-access.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { SchedulePicker } from '../components/SchedulePicker.js';
 import { FolderAccessNotice } from '../components/FolderAccessNotice.js';
@@ -116,7 +117,27 @@ function saveErrorKey(err: unknown): string {
   }
   if (err.code === 'BACKUP_DEST_INSIDE_SOURCE') return 'simpleJob.error.destInsideSource';
   if (err.code === 'COPY_DEST_INSIDE_SOURCE') return 'simpleJob.error.copyDestInsideSource';
+  // Review 2026-11-12 #32: a folder the path schema refuses (a share, a
+  // device path) — retrying can never help, so do not say it would.
+  if (err.status === 400 && refusesAFolderPath(err.body?.['details'])) {
+    return 'simpleJob.error.pathRejected';
+  }
   return 'simpleJob.error.save';
+}
+
+const FOLDER_PATH_KEYS = new Set(['path', 'localPath', 'destDir']);
+
+/** True when a Zod `details` list has an issue on a folder path field. */
+function refusesAFolderPath(details: unknown): boolean {
+  if (!Array.isArray(details)) return false;
+  return details.some((issue: unknown) => {
+    if (typeof issue !== 'object' || issue === null || !('path' in issue)) return false;
+    const where: unknown = issue.path;
+    return (
+      Array.isArray(where) &&
+      where.some((k: unknown) => typeof k === 'string' && FOLDER_PATH_KEYS.has(k))
+    );
+  });
 }
 
 /** A typed pattern list, split at commas. */
@@ -357,6 +378,49 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     }
   }, [api, jobId, workflowId]);
 
+  /**
+   * Ask the service about every folder before saving (review 2026-11-12 #32,
+   * #52, #75). The notice under each field only answers after a short delay,
+   * so a quick Save used to store a job whose folders were not granted —
+   * every run then failed with PATH_NOT_ALLOWED. A folder picked in the
+   * dialog is granted here (the pick is the consent); a typed one never is.
+   * `unknown` (the check failed) does not block: the engine still decides.
+   */
+  const checkFolders = useCallback(async (): Promise<
+    Partial<Record<keyof SimpleJobForm, string>>
+  > => {
+    const found: Partial<Record<keyof SimpleJobForm, string>> = {};
+    const targets: Array<{ field: 'sources' | 'destination'; folder: string }> = [
+      ...[...new Set(form.sources.map((s) => s.trim()).filter(Boolean))].map((folder) => ({
+        field: 'sources' as const,
+        folder,
+      })),
+      { field: 'destination', folder: form.destination.trim() },
+    ];
+    for (const { field, folder } of targets) {
+      if (!folder || found[field]) continue;
+      let check = await api.checkPath(folder);
+      if (check.status === 'not-allowed' && picked.has(folder)) {
+        try {
+          await grantFolder(api, folder);
+          check = await api.checkPath(folder);
+        } catch {
+          // The notice under the field tried the same grant and names why
+          // it failed (e.g. a full list); the save stops here.
+        }
+      }
+      if (check.status === 'denied') {
+        found[field] =
+          check.reason === 'network-path'
+            ? 'simpleJob.error.networkPath'
+            : 'simpleJob.error.folderDenied';
+      } else if (check.status === 'not-allowed') {
+        found[field] = 'simpleJob.error.folderNotGranted';
+      }
+    }
+    return found;
+  }, [api, form.destination, form.sources, picked]);
+
   const handleSave = useCallback(async () => {
     // APP-10: the replacement already exists — only the old entity is left.
     if (createdRef.current !== null) {
@@ -387,6 +451,11 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     setIsSaving(true);
     setSaveError(null);
     try {
+      const folderErrors = await checkFolders();
+      if (Object.keys(folderErrors).length > 0) {
+        setErrors(folderErrors);
+        return;
+      }
       const result = buildJobPayload(form, preservedRef.current);
       // Same entity kind as what we loaded → a straight update, never a
       // second create. Different kind (the mode/source-count change moved
@@ -424,7 +493,18 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     } finally {
       setIsSaving(false);
     }
-  }, [form, jobId, workflowId, isEditing, loadedOk, api, navigate, deleteOriginal, t]);
+  }, [
+    form,
+    jobId,
+    workflowId,
+    isEditing,
+    loadedOk,
+    api,
+    navigate,
+    deleteOriginal,
+    checkFolders,
+    t,
+  ]);
 
   const handleCancel = useCallback(() => navigate('jobs'), [navigate]);
 
@@ -621,6 +701,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                   value={src}
                   placeholder="C:\\…"
                   aria-label={`${t('simpleJob.when')} ${idx + 1}`}
+                  aria-invalid={Boolean(errors.sources)}
                   onChange={(e) => setSource(idx, e.target.value)}
                 />
                 <button
