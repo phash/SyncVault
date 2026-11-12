@@ -4,7 +4,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, act } from '@testing-library/react';
-import { useEffect } from 'react';
+import { StrictMode, useEffect } from 'react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from './i18n/index.js';
@@ -388,6 +388,24 @@ describe('App deep links', () => {
   it('opens the link that started the app, without any pushed event', async () => {
     stubDeepLink([{ action: 'jobs', params: {} }]);
     renderApp();
+    await waitFor(() => expect(screen.getByTestId('page-probe')).toHaveTextContent('jobs:'));
+  });
+
+  // Dev builds run effects twice under StrictMode (effect, cleanup, effect).
+  // The first fetch consumed the link in the main process and its answer was
+  // dropped by the torn-down effect; the second got nothing.
+  it('opens the start link under StrictMode as well', async () => {
+    stubDeepLink([{ action: 'jobs', params: {} }]);
+    render(
+      <StrictMode>
+        <Wrapper>
+          <NavigationProvider initialPage="dashboard">
+            <App />
+            <PageProbe />
+          </NavigationProvider>
+        </Wrapper>
+      </StrictMode>,
+    );
     await waitFor(() => expect(screen.getByTestId('page-probe')).toHaveTextContent('jobs:'));
   });
 

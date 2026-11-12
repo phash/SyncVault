@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect } from 'react';
+import React, { lazy, Suspense, useEffect, useRef } from 'react';
 import { AppShell } from './layout/AppShell.js';
 import { useNavigation } from './context/NavigationContext.js';
 import type { Page } from './context/NavigationContext.js';
@@ -70,10 +70,25 @@ export function App(): React.JSX.Element {
   // before this effect had attached a listener. The push is only the signal
   // "something is waiting"; the link itself always comes from
   // `consumePending`, which hands each one over exactly once.
+  //
+  // The consumed link is tied to the COMPONENT, not to one effect instance:
+  // `consumePending` hands a link out exactly once, and under StrictMode (dev)
+  // the effect is torn down and run again while the first fetch is in flight
+  // — its answer must still be opened. A ref holds the latest `navigate`.
+  const mountedRef = useRef(false);
+  const navigateRef = useRef(navigate);
+  useEffect(() => {
+    navigateRef.current = navigate;
+  }, [navigate]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return (): void => {
+      mountedRef.current = false;
+    };
+  }, []);
   useEffect(() => {
     const bridge = window.syncvault?.deepLink;
     if (!bridge) return undefined;
-    let active = true;
     const open = (payload: unknown): void => {
       if (!payload || typeof payload !== 'object') return;
       const { action, params } = payload as {
@@ -84,13 +99,13 @@ export function App(): React.JSX.Element {
       const safeParams =
         params && typeof params === 'object' ? (params as Record<string, string>) : {};
       const target = resolveDeepLink(action, safeParams);
-      if (target) navigate(target.page, target.params);
+      if (target) navigateRef.current(target.page, target.params);
     };
     const fetchPending = (): void => {
       void bridge
         .consumePending()
         .then((payload) => {
-          if (active) open(payload);
+          if (mountedRef.current) open(payload);
         })
         .catch(() => undefined);
     };
@@ -98,10 +113,9 @@ export function App(): React.JSX.Element {
     const unsubscribe = bridge.onNavigate(fetchPending);
     fetchPending();
     return (): void => {
-      active = false;
       unsubscribe();
     };
-  }, [navigate]);
+  }, []);
 
   return (
     <AppShell activePage={currentPage} onNavigate={navigate}>
