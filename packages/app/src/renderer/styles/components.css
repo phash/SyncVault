@@ -5517,6 +5517,17 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   margin: 0;
 }
 
+/* Review 2026-11-12 #55: a failed "Start" is announced at the top of the
+   page; sticky, so it is in view wherever the user scrolled to the button.
+   A direct child of .sv-page, which spans the scroll height of
+   .sv-app-content. */
+.sv-page-toast {
+  position: sticky;
+  top: var(--sv-space-3);
+  z-index: 20;
+  margin-bottom: var(--sv-space-4);
+}
+
 /* Dashboard running-jobs table: Job · Phase · Jetzt · Ø gesamt · Fortschritt · Stop */
 .sv-running-table {
   width: 100%;

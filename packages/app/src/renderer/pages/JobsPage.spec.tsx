@@ -713,6 +713,8 @@ describe('JobsPage — a failed start is announced (APP-7)', () => {
     rejectRun(new Error('ECONNREFUSED'));
 
     const alert = await screen.findByTestId('jobs-run-error');
+    // #55: stays in view however far down the clicked card is.
+    expect(alert).toHaveClass('sv-page-toast');
     expect(alert.textContent).toMatch(/nicht gestartet/i);
     await waitFor(() => expect(runBtn).not.toBeDisabled());
   });

@@ -41,6 +41,9 @@ import { formatDate } from '../utils/format.js';
 // Helpers
 // ---------------------------------------------------------------------------
 
+/** Review 2026-11-12 #55: rows in "Letzte Aktivität"; the rest is in Verlauf. */
+const RECENT_ACTIVITY_LIMIT = 8;
+
 // K3 (audit v0.4.2): previously returned hardcoded English strings, so
 // the activity feed ignored the user's language. Now returns the i18n key
 // and the caller applies `t(...)`.
@@ -285,6 +288,11 @@ export function DashboardPage(): React.JSX.Element {
     return entries.slice(0, 3);
   }, [jobs, workflows, runs]);
 
+  // #55: the feed shows the newest few; the 200 fetched runs still feed the
+  // stats, the next-run estimate and the last-run lookups. Unbounded, the
+  // feed grew to ~9000 px and pushed the Start buttons out of view.
+  const recentRuns = useMemo(() => runs.slice(0, RECENT_ACTIVITY_LIMIT), [runs]);
+
   /** A failed "run now", shown until the user dismisses it. */
   const [runError, setRunError] = useState<string | null>(null);
 
@@ -384,7 +392,7 @@ export function DashboardPage(): React.JSX.Element {
           role="alert" + aria-live="assertive", so a screen reader hears it
           without the focus moving. */}
       {runError !== null && (
-        <div style={{ marginBottom: 'var(--sv-space-4)' }} data-testid="dashboard-run-error">
+        <div className="sv-page-toast" data-testid="dashboard-run-error">
           <Toast
             message={runError}
             type="error"
@@ -668,101 +676,9 @@ export function DashboardPage(): React.JSX.Element {
         </div>
       )}
 
-      {/* ── Recent Activity ────────────────────────────────────── */}
-      <div className="sv-section-card">
-        <div className="sv-section-card__header">
-          <h3 className="sv-section-card__title">{t('dashboard.recentActivity')}</h3>
-        </div>
-        <div aria-live="polite" aria-atomic="false">
-          {runs.length === 0 ? (
-            <p className="sv-empty">{t('dashboard.noActivity')}</p>
-          ) : (
-            <ul className="sv-activity-feed" aria-label={t('dashboard.recentActivity')}>
-              {runs.map((run) => {
-                const runName = nameMap.get(run.jobId) ?? t('common.unknown');
-                const { labelKey, className } = statusLabel(run.status);
-                const text = t(labelKey);
-                return (
-                  /* eslint-disable jsx-a11y/no-noninteractive-element-to-interactive-role */
-                  <li
-                    key={run.id}
-                    className="sv-activity-feed__item sv-activity-feed__item--clickable"
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => navigate('logs')}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        navigate('logs');
-                      }
-                    }}
-                    aria-label={`${runName} — ${text}`}
-                  >
-                    {/* eslint-enable jsx-a11y/no-noninteractive-element-to-interactive-role */}
-                    <span className={`sv-activity-feed__status ${className}`} aria-hidden="true">
-                      <span
-                        className={`sv-status-dot__indicator ${statusDotClass(run.status)}`}
-                        aria-hidden="true"
-                        style={{
-                          width: 8,
-                          height: 8,
-                          borderRadius: '50%',
-                          display: 'inline-block',
-                          marginRight: 4,
-                          flexShrink: 0,
-                        }}
-                      />
-                      {text}
-                    </span>
-                    <span className="sv-activity-feed__name">{runName}</span>
-                    <time
-                      className="sv-activity-feed__time"
-                      dateTime={new Date(run.startedAt).toISOString()}
-                    >
-                      {formatDate(run.startedAt)}
-                    </time>
-                    <span className="sv-activity-feed__files">
-                      {run.filesCopied} / {run.filesScanned}
-                    </span>
-                    <button
-                      type="button"
-                      className="sv-log-icon-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openLogForRun(run.id);
-                      }}
-                      aria-label={t('runLog.title')}
-                      title={t('runLog.title')}
-                    >
-                      <svg
-                        width="14"
-                        height="14"
-                        viewBox="0 0 16 16"
-                        fill="none"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M3 2h7l3 3v9a1 1 0 01-1 1H3a1 1 0 01-1-1V3a1 1 0 011-1z"
-                          stroke="currentColor"
-                          strokeWidth="1.2"
-                        />
-                        <path
-                          d="M5 7h6M5 9.5h6M5 12h4"
-                          stroke="currentColor"
-                          strokeWidth="1"
-                          strokeLinecap="round"
-                        />
-                      </svg>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      </div>
-
       {/* ── Jobs & Workflows ────────────────────────────────── */}
+      {/* Review 2026-11-12 #55: above the activity feed, so the Start buttons
+          sit near the running section and the start-error toast. */}
       <div className="sv-section-card">
         <div className="sv-section-card__header">
           <h3 className="sv-section-card__title">{t('dashboard.jobs')}</h3>
@@ -946,6 +862,110 @@ export function DashboardPage(): React.JSX.Element {
             })}
           </ul>
         )}
+      </div>
+
+      {/* ── Recent Activity ────────────────────────────────────── */}
+      <div className="sv-section-card">
+        <div className="sv-section-card__header">
+          <h3 className="sv-section-card__title">{t('dashboard.recentActivity')}</h3>
+          {runs.length > RECENT_ACTIVITY_LIMIT && (
+            <button
+              type="button"
+              className="sv-btn sv-btn--sm sv-btn--secondary"
+              onClick={() => navigate('logs')}
+              data-testid="dashboard-full-history"
+            >
+              {t('dashboard.fullHistory')}
+            </button>
+          )}
+        </div>
+        <div aria-live="polite" aria-atomic="false">
+          {runs.length === 0 ? (
+            <p className="sv-empty">{t('dashboard.noActivity')}</p>
+          ) : (
+            <ul className="sv-activity-feed" aria-label={t('dashboard.recentActivity')}>
+              {recentRuns.map((run) => {
+                const runName = nameMap.get(run.jobId) ?? t('common.unknown');
+                const { labelKey, className } = statusLabel(run.status);
+                const text = t(labelKey);
+                return (
+                  /* eslint-disable jsx-a11y/no-noninteractive-element-to-interactive-role */
+                  <li
+                    key={run.id}
+                    className="sv-activity-feed__item sv-activity-feed__item--clickable"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => navigate('logs')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        navigate('logs');
+                      }
+                    }}
+                    aria-label={`${runName} — ${text}`}
+                  >
+                    {/* eslint-enable jsx-a11y/no-noninteractive-element-to-interactive-role */}
+                    <span className={`sv-activity-feed__status ${className}`} aria-hidden="true">
+                      <span
+                        className={`sv-status-dot__indicator ${statusDotClass(run.status)}`}
+                        aria-hidden="true"
+                        style={{
+                          width: 8,
+                          height: 8,
+                          borderRadius: '50%',
+                          display: 'inline-block',
+                          marginRight: 4,
+                          flexShrink: 0,
+                        }}
+                      />
+                      {text}
+                    </span>
+                    <span className="sv-activity-feed__name">{runName}</span>
+                    <time
+                      className="sv-activity-feed__time"
+                      dateTime={new Date(run.startedAt).toISOString()}
+                    >
+                      {formatDate(run.startedAt)}
+                    </time>
+                    <span className="sv-activity-feed__files">
+                      {run.filesCopied} / {run.filesScanned}
+                    </span>
+                    <button
+                      type="button"
+                      className="sv-log-icon-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openLogForRun(run.id);
+                      }}
+                      aria-label={t('runLog.title')}
+                      title={t('runLog.title')}
+                    >
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M3 2h7l3 3v9a1 1 0 01-1 1H3a1 1 0 01-1-1V3a1 1 0 011-1z"
+                          stroke="currentColor"
+                          strokeWidth="1.2"
+                        />
+                        <path
+                          d="M5 7h6M5 9.5h6M5 12h4"
+                          stroke="currentColor"
+                          strokeWidth="1"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
       </div>
 
       {/* ── Log Console ──────────────────────────────────────── */}

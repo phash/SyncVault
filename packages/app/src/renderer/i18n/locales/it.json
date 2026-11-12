@@ -184,7 +184,8 @@
     "jobFinishedShort": "\"{{name}}\" completato",
     "jobEnded": "\"{{name}}\": {{status}}",
     "colActions": "Azioni",
-    "stopJob": "Ferma {{name}}"
+    "stopJob": "Ferma {{name}}",
+    "fullHistory": "Cronologia completa"
   },
   "jobs": {
     "title": "Job",

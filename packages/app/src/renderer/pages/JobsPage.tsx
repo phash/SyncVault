@@ -661,7 +661,7 @@ export function JobsPage(): React.JSX.Element {
   return (
     <section className="sv-page sv-page--jobs" data-testid="page-jobs">
       {runError !== null && (
-        <div style={{ marginBottom: 'var(--sv-space-4)' }} data-testid="jobs-run-error">
+        <div className="sv-page-toast" data-testid="jobs-run-error">
           <Toast
             message={runError}
             type="error"

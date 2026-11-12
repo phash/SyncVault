@@ -1549,3 +1549,111 @@ describe('DashboardPage — Stop in the running section (#56)', () => {
     await waitFor(() => expect(stop).toBeEnabled());
   });
 });
+
+// ---------------------------------------------------------------------------
+// Review 2026-11-12 #55 — a bounded activity feed, Start near the top, and a
+// start error that stays in view
+// ---------------------------------------------------------------------------
+
+describe('DashboardPage — bounded activity feed (#55)', () => {
+  const job = {
+    id: 'j1',
+    name: 'Praxisdaten',
+    description: '',
+    type: 'sync-one',
+    source: { type: 'local', path: '/src' },
+    destination: { type: 'local', path: '/dst' },
+    triggers: [{ type: 'manual' }],
+    filters: {},
+    options: { conflictStrategy: 'newer-wins', deleteOrphans: false },
+    enabled: true,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const runs = (n: number): unknown[] =>
+    Array.from({ length: n }, (_, i) => ({
+      id: `r${i}`,
+      jobId: 'j1',
+      kind: 'job',
+      status: 'success',
+      startedAt: Date.now() - (i + 1) * 60_000,
+      finishedAt: Date.now() - i * 60_000,
+      filesScanned: 1,
+      filesCopied: 1,
+      filesDeleted: 0,
+      filesSkipped: 0,
+      bytesTotal: 1,
+      errorMessage: null,
+    }));
+
+  function stubApi(runList: unknown[]): void {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        const u = String(url);
+        const payload = u.includes('/api/workflows')
+          ? []
+          : u.includes('/api/jobs')
+            ? [job]
+            : u.includes('/api/runs/latest')
+              ? []
+              : u.includes('/api/runs')
+                ? runList
+                : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('shows the newest 8 runs and a way to the full history', async () => {
+    stubApi(runs(200));
+    render(
+      <>
+        <DashboardPage />
+        <NavProbe />
+      </>,
+      { wrapper: Wrapper },
+    );
+    const feed = await screen.findByRole('list', { name: 'Letzte Aktivität' });
+    expect(feed.querySelectorAll('.sv-activity-feed__item')).toHaveLength(8);
+    fireEvent.click(screen.getByTestId('dashboard-full-history'));
+    expect(screen.getByTestId('nav')).toHaveTextContent('logs:');
+  });
+
+  it('shows all runs and no history button when there are few', async () => {
+    stubApi(runs(5));
+    render(<DashboardPage />, { wrapper: Wrapper });
+    const feed = await screen.findByRole('list', { name: 'Letzte Aktivität' });
+    expect(feed.querySelectorAll('.sv-activity-feed__item')).toHaveLength(5);
+    expect(screen.queryByTestId('dashboard-full-history')).toBeNull();
+  });
+
+  it('puts the Jobs card with the Start buttons before the activity feed', async () => {
+    stubApi(runs(3));
+    render(<DashboardPage />, { wrapper: Wrapper });
+    const feed = await screen.findByRole('list', { name: 'Letzte Aktivität' });
+    const jobsTitle = screen.getByRole('heading', { name: 'Jobs' });
+    expect(jobsTitle.compareDocumentPosition(feed) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('keeps a start error in view while scrolled (sticky)', async () => {
+    stubApi(runs(1));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        const u = String(url);
+        if (init?.method === 'POST') return Promise.reject(new TypeError('Failed to fetch'));
+        const payload = u.includes('/api/jobs') ? [job] : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Jobs' });
+    fireEvent.click(screen.getAllByRole('button', { name: /Jetzt ausführen|Starten/ })[0]!);
+    expect(await screen.findByTestId('dashboard-run-error')).toHaveClass('sv-page-toast');
+  });
+});
