@@ -461,7 +461,7 @@ export function DashboardPage(): React.JSX.Element {
                     onAttention={reportAttention}
                     // #56: until the run row is loaded the job is unknown —
                     // the button stays disabled rather than guess.
-                    onStop={run ? () => void handleStop(run.jobId, run.id) : undefined}
+                    onStop={run ? (): void => void handleStop(run.jobId, run.id) : undefined}
                     stopping={stoppingRuns.has(progress.runId)}
                   />
                 );
