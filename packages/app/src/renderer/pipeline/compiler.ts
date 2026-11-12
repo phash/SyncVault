@@ -839,6 +839,38 @@ export function hiddenConfigKeysForGraph(
 /** Step types whose config carries a `conflictResolution` (review 2026-11-12 #69). */
 const CONFLICT_STEP_TYPES: ReadonlySet<string> = new Set(['copy', 'move', 'destination']);
 
+/**
+ * The config keys each step type's `.strict()` schema accepts
+ * (core `workflow-schemas.ts`). Review 2026-11-12 #34: the editor kept keys
+ * of its own in a node's config (a wait mode, an FTP host, a job's conflict
+ * strategy) and forwarded them, so the service refused the whole workflow.
+ * A step type not listed here (a removed legacy one) is forwarded as it is
+ * and refused loudly, as the legacy-steps banner says.
+ */
+const STEP_CONFIG_KEYS: Readonly<Record<string, readonly string[]>> = {
+  source: ['path', 'localPath'],
+  destination: ['path', 'conflictResolution'],
+  copy: ['destPath', 'conflictResolution'],
+  move: ['destPath', 'conflictResolution'],
+  delete: [],
+  'delete-condition': ['olderThanDays', 'largerThanKb', 'nameRegex'],
+  pack: ['destDir', 'archiveName', 'format', 'outputName'],
+  backup: ['destDir', 'nameTemplate', 'packed', 'format'],
+  retention: ['destDir', 'keepCount'],
+  wait: ['waitMinutes'],
+  filter: ['include', 'exclude', 'minSize', 'maxSize', 'includeHidden'],
+};
+
+/** Keys whose schema is a number: an empty or cleared field means "not set". */
+const NUMERIC_STEP_KEYS: ReadonlySet<string> = new Set([
+  'olderThanDays',
+  'largerThanKb',
+  'keepCount',
+  'waitMinutes',
+  'minSize',
+  'maxSize',
+]);
+
 function isConflictResolution(value: unknown): boolean {
   return CONFLICT_RESOLUTIONS.some((r) => r === value);
 }
@@ -853,9 +885,13 @@ function isConflictResolution(value: unknown): boolean {
  * engine's default (`overwrite-if-newer`) applies.
  */
 function toStepConfig(config: Record<string, unknown>, stepType: string): Record<string, unknown> {
+  const allowed = STEP_CONFIG_KEYS[stepType];
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(config)) {
     if (EDITOR_ONLY_CONFIG_KEYS.has(key)) continue;
+    if (allowed !== undefined && !allowed.includes(key)) continue;
+    if (value === undefined) continue;
+    if (NUMERIC_STEP_KEYS.has(key) && finiteNumber(value) === undefined) continue;
     if (
       key === 'conflictResolution' &&
       (!CONFLICT_STEP_TYPES.has(stepType) || !isConflictResolution(value))

@@ -122,6 +122,9 @@ function renderFieldInput(
       onChange={(e) =>
         onChange(
           field.key,
+          // A cleared number stays '' while the user types (undefined would
+          // snap the field back to its default); the compiler treats '' as
+          // "not set" (review 2026-11-12 #34).
           field.type === 'number'
             ? e.target.value === ''
               ? ''
@@ -244,7 +247,10 @@ export function NodeConfigFields({
   /** Check if a dependsOn condition is met. */
   const isDependencyMet = (field: ConfigField): boolean => {
     if (!field.dependsOn) return true;
-    return config[field.dependsOn.key] === field.dependsOn.value;
+    const { key, value } = field.dependsOn;
+    // An untouched field counts with the default it shows.
+    const current = config[key] ?? fields.find((f) => f.key === key)?.defaultValue;
+    return current === value;
   };
 
   const primaryFields = fields.filter((f) => f.section !== 'advanced').filter(isDependencyMet);

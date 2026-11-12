@@ -348,30 +348,15 @@ const waitAction: NodeDefinition = {
   icon: 'clock',
   group: 'flow',
   advanced: true,
+  // Review 2026-11-12 #34: the engine only waits a number of minutes. The
+  // "wait for triggers" mode it offered next to that never existed, and its
+  // keys made the step unsavable.
   configFields: [
-    {
-      key: 'waitMode',
-      labelKey: 'pipeline.config.waitMode',
-      type: 'select',
-      defaultValue: 'time',
-      options: [
-        { value: 'time', labelKey: 'pipeline.config.waitModeTime' },
-        { value: 'triggers', labelKey: 'pipeline.config.waitModeTriggers' },
-      ],
-    },
     {
       key: 'waitMinutes',
       labelKey: 'pipeline.config.waitMinutes',
       type: 'number',
       defaultValue: 5,
-      dependsOn: { key: 'waitMode', value: 'time' },
-    },
-    {
-      key: 'waitTriggerCount',
-      labelKey: 'pipeline.config.waitTriggerCount',
-      type: 'number',
-      defaultValue: 1,
-      dependsOn: { key: 'waitMode', value: 'triggers' },
     },
     ...RETRY_FIELDS,
   ],
@@ -475,19 +460,26 @@ const ACTION_NODES = {
   'wait-action': waitAction,
 } satisfies Record<ActionType, NodeDefinition>;
 
-/** All registered pipeline node definitions. */
+/**
+ * Every node the editor OFFERS (sidebar, suggestions).
+ *
+ * Review 2026-11-12 #34: the FTP / SFTP nodes are not offered. No sync path
+ * carries them (the job route answers `adapter-not-wired`, the workflow
+ * schema has no host fields), so a graph with one could never be saved.
+ * Their definitions stay resolvable through `getNodeDefinition`, so a stored
+ * graph that still has one is shown as it is.
+ */
 export const NODE_REGISTRY: readonly NodeDefinition[] = [
   // Sources
   localSource,
-  ftpSource,
-  sftpSource,
   // Actions
   ...Object.values(ACTION_NODES),
   // Destinations
   localDest,
-  ftpDest,
-  sftpDest,
 ];
+
+/** Definitions no longer offered, but still shown for stored graphs. */
+const LEGACY_NODES: readonly NodeDefinition[] = [ftpSource, sftpSource, ftpDest, sftpDest];
 
 /**
  * Static relevance scores: for each node type, maps successor types to a
@@ -501,22 +493,18 @@ export const RELEVANCE_MAP: Record<string, Record<string, number>> = {
     'move-action': 0.6,
     'local-dest': 0.4,
   },
-  'ftp-source': { filter: 1.0, 'copy-action': 0.8, 'local-dest': 0.6 },
-  'sftp-source': { filter: 1.0, 'copy-action': 0.8, 'local-dest': 0.6 },
   filter: {
     'copy-action': 1.0,
     'move-action': 0.8,
     'pack-action': 0.6,
     'local-dest': 0.5,
   },
-  'copy-action': { 'local-dest': 1.0, 'ftp-dest': 0.8, 'sftp-dest': 0.8 },
-  'move-action': { 'local-dest': 1.0, 'ftp-dest': 0.8, 'sftp-dest': 0.8 },
-  'pack-action': { 'copy-action': 0.9, 'local-dest': 0.8, 'ftp-dest': 0.6 },
+  'copy-action': { 'local-dest': 1.0 },
+  'move-action': { 'local-dest': 1.0 },
+  'pack-action': { 'copy-action': 0.9, 'local-dest': 0.8 },
   'wait-action': { 'copy-action': 0.8, 'move-action': 0.7 },
   'delete-action': {}, // terminal — no successors
   'delete-condition-action': {}, // terminal — no successors
-  'ftp-dest': {}, // terminal — destination
-  'sftp-dest': {}, // terminal — destination
 };
 
 /** Get the static relevance score for a from→to node type pair. */
@@ -551,7 +539,7 @@ export function getValidTriggerEvents(actionTypes: string[]): string[] {
 
 /** Look up a node definition by type string. */
 export function getNodeDefinition(type: string): NodeDefinition | undefined {
-  return NODE_REGISTRY.find((n) => n.type === type);
+  return NODE_REGISTRY.find((n) => n.type === type) ?? LEGACY_NODES.find((n) => n.type === type);
 }
 
 /** Get all node definitions for a given category. */

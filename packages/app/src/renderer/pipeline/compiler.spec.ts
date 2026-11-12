@@ -23,6 +23,7 @@ import {
 } from './compiler.js';
 import type { PipelineNodeData, PipelineMetadata } from './types.js';
 import { buildJobPayload, defaultSimpleForm } from '../pages/simple-job-mapping.js';
+import { NODE_REGISTRY } from './node-registry.js';
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -1005,5 +1006,60 @@ describe('a Job through the advanced editor (#4 / #6 / #39)', () => {
     const { nodes, edges, metadata } = decompileWorkflow(wf);
     expect(compileWorkflow(nodes, edges, metadata).enabled).toBe(false);
     expect(compileWorkflow(nodes, edges, { name: 'n', triggers: [] }).enabled).toBe(true);
+  });
+});
+
+// Review 2026-11-12 #34: any field the editor offers, set or cleared, must
+// give a step the real (strict) WorkflowStepSchema accepts.
+describe('every offered node compiles to a valid step (#34)', () => {
+  const ABS = process.platform === 'win32' ? 'C:\\data\\x' : '/data/x';
+
+  function variants(
+    def: (typeof NODE_REGISTRY)[number],
+    numberValue: unknown,
+  ): Array<Record<string, unknown>> {
+    const base: Record<string, unknown> = {};
+    for (const f of def.configFields) {
+      if (f.type === 'path') base[f.key] = ABS;
+      else if (f.type === 'number') base[f.key] = numberValue;
+      else if (f.type === 'checkbox') base[f.key] = true;
+      else if (f.type === 'select') base[f.key] = f.options?.[0]?.value;
+      else base[f.key] = 'x';
+    }
+    const out = [base];
+    for (const f of def.configFields) {
+      if (f.type !== 'select') continue;
+      for (const opt of f.options ?? []) out.push({ ...base, [f.key]: opt.value });
+    }
+    return out;
+  }
+
+  for (const def of NODE_REGISTRY) {
+    for (const numberValue of [1, '', undefined]) {
+      it(`${def.type} with numbers ${JSON.stringify(numberValue)}`, () => {
+        for (const config of variants(def, numberValue)) {
+          const payload = compileWorkflow(
+            [makeNode('n1', def.category, def.type, config)],
+            [],
+            baseMeta,
+          );
+          const step = payload.steps[0];
+          const parsed = WorkflowStepSchema.safeParse(step);
+          expect(
+            parsed.success,
+            `${def.type} ${JSON.stringify(config)}: ${JSON.stringify(parsed.error?.issues)}`,
+          ).toBe(true);
+        }
+      });
+    }
+  }
+
+  it('keeps an empty retention destDir (the deliberate "every destination" choice)', () => {
+    const payload = compileWorkflow(
+      [makeNode('r', 'action', 'retention-action', { destDir: '', keepCount: 2 })],
+      [],
+      baseMeta,
+    );
+    expect(payload.steps[0]?.config).toEqual({ destDir: '', keepCount: 2 });
   });
 });

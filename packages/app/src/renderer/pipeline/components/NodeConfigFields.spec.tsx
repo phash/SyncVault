@@ -393,3 +393,45 @@ describe('NodeConfigFields', () => {
     expect(onSave).toHaveBeenCalledWith({ host: 'example.com' });
   });
 });
+
+// Review 2026-11-12 #34
+describe('NodeConfigFields — values the step schema accepts (#34)', () => {
+  it('a field whose condition is met by the default of the other field is shown', () => {
+    vi.mocked(getNodeDefinition).mockReturnValue({
+      type: 'x',
+      category: 'action',
+      labelKey: 'pipeline.nodes.filter',
+      descriptionKey: 'pipeline.nodes.filterDesc',
+      icon: 'filter',
+      configFields: [
+        {
+          key: 'mode',
+          labelKey: 'pipeline.config.packFormat',
+          type: 'select',
+          defaultValue: 'a',
+          options: [{ value: 'a', labelKey: 'pipeline.config.packFormatZip' }],
+        },
+        {
+          key: 'minutes',
+          labelKey: 'pipeline.config.waitMinutes',
+          type: 'number',
+          dependsOn: { key: 'mode', value: 'a' },
+        },
+      ],
+      validPredecessors: [],
+      validSuccessors: [],
+    });
+    render(
+      <NodeConfigFields
+        nodeId="n"
+        nodeType="x"
+        config={{}}
+        onChange={vi.fn()}
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+      { wrapper: Wrapper },
+    );
+    expect(screen.getByRole('spinbutton')).toBeInTheDocument();
+  });
+});
