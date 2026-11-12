@@ -77,40 +77,70 @@ const SYNC_FILE_CONCURRENCY = 4;
 // on-disk undo-trash bounded without adding meaningful load.
 const UNDO_CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
-// REL-07: persisted paused-run state. The remaining plan holds RELATIVE paths,
-// so it is only safe to resume against the SAME roots that produced it. We
-// snapshot the resolved source/dest roots alongside the plan (versioned wrapper
-// for back-compat: a pre-REL-07 paused run stored the bare SyncPlan and has no
-// snapshot, so its check is skipped).
+// REL-07: persisted paused-run state. A paused run may only be resumed
+// against the SAME roots it was started with, so the resolved source/dest
+// roots are stored with it.
+//
+// Review 2026-11-12 #85: and nothing else but a count. Until then the whole
+// remaining plan was stored — every pending action, tens of MB for a large
+// first sync, stringified on the engine thread at pause and shipped with
+// every run list afterwards — although resume re-plans from a fresh scan
+// (SVC-11) and never replayed it.
 interface PausedState {
-  __v: 2;
+  __v: 3;
   sourceRoot: string;
   destRoot: string;
-  plan: SyncPlan;
+  /** Copies and deletes that were still pending at pause — for the log. */
+  remainingCount: number;
 }
 
 function serializePausedState(plan: SyncPlan, sourceRoot: string, destRoot: string): string {
-  const state: PausedState = { __v: 2, sourceRoot, destRoot, plan };
+  const state: PausedState = {
+    __v: 3,
+    sourceRoot,
+    destRoot,
+    remainingCount: plan.toCopy.length + plan.toDelete.length,
+  };
   return JSON.stringify(state);
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object';
+}
+
+/** `toCopy.length + toDelete.length` of a stored plan of unknown shape. */
+function pendingActionCount(plan: unknown): number {
+  if (!isRecord(plan)) return 0;
+  const lengthOf = (list: unknown): number => (Array.isArray(list) ? list.length : 0);
+  return lengthOf(plan['toCopy']) + lengthOf(plan['toDelete']);
+}
+
+/**
+ * Reads a paused row of any version: v3 (roots + count), v2 (roots + the
+ * whole plan) and the pre-REL-07 bare plan, which has no roots to compare
+ * against — its check is skipped, as before.
+ */
 function parsePausedState(raw: string): {
-  plan: SyncPlan;
   sourceRoot?: string;
   destRoot?: string;
+  remainingCount: number;
 } {
-  const parsed = JSON.parse(raw) as unknown;
-  if (
-    parsed !== null &&
-    typeof parsed === 'object' &&
-    (parsed as { __v?: number }).__v === 2 &&
-    'plan' in parsed
-  ) {
-    const state = parsed as PausedState;
-    return { plan: state.plan, sourceRoot: state.sourceRoot, destRoot: state.destRoot };
+  const parsed: unknown = JSON.parse(raw);
+  if (!isRecord(parsed)) return { remainingCount: 0 };
+  const version = parsed['__v'];
+  const sourceRoot = parsed['sourceRoot'];
+  const destRoot = parsed['destRoot'];
+  const roots =
+    typeof sourceRoot === 'string' && typeof destRoot === 'string' ? { sourceRoot, destRoot } : {};
+  if (version === 3) {
+    const count = parsed['remainingCount'];
+    return { ...roots, remainingCount: typeof count === 'number' ? count : 0 };
+  }
+  if (version === 2 && 'plan' in parsed) {
+    return { ...roots, remainingCount: pendingActionCount(parsed['plan']) };
   }
   // Legacy bare-SyncPlan format — no snapshot to compare against.
-  return { plan: parsed as SyncPlan };
+  return { remainingCount: pendingActionCount(parsed) };
 }
 
 // Review 2026-11-12 #19: per-file error rows of one pass that are written to
@@ -529,8 +559,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * has since reappeared in the source, and a copy could name a source file
    * that is gone. A fresh scan + diff skips everything the first pass already
    * copied (identical size + mtime) and acts only on what is still needed.
-   * The persisted plan is kept for the configuration check below and the
-   * "remaining" figure in the log.
+   * The paused row keeps the two roots for the configuration check below and
+   * the "remaining" figure for the log — not the plan itself (#85).
    */
   resumeJob(jobId: string): string {
     if (this.stopped) {
@@ -560,7 +590,6 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     }
 
     const paused = parsePausedState(pausedRun.remainingPlan);
-    const remainingPlan: SyncPlan = paused.plan;
 
     // REL-07: refuse to resume against a changed configuration. The remaining
     // plan stores relative paths; if the job's source/destination was edited
@@ -598,7 +627,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     this.repos.logs.create({
       runId: pausedRun.id,
       level: LogLevel.Info,
-      message: `Resuming sync for job "${job.name}" — ${remainingPlan.toCopy.length + remainingPlan.toDelete.length} action(s) were pending; re-planning against the current files`,
+      message: `Resuming sync for job "${job.name}" — ${paused.remainingCount} action(s) were pending; re-planning against the current files`,
       filePath: null,
       timestamp: Date.now(),
     });

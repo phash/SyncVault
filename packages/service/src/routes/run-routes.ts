@@ -83,6 +83,21 @@ async function locateUndoBackup(
   }
 }
 
+/** A run as the API answers it. */
+type ApiRun = Omit<Run, 'remainingPlan'>;
+
+/**
+ * Review 2026-11-12 #85: the paused state of a run (`remainingPlan`) is the
+ * engine's own bookkeeping. No client reads it, and a row paused by an older
+ * version holds every pending action of the run — tens of MB that every run
+ * list sent along, on every refresh, for as long as the job stayed paused.
+ */
+function toApiRun(run: Run): ApiRun {
+  const { remainingPlan, ...rest } = run;
+  void remainingPlan; // dropped on purpose
+  return rest;
+}
+
 // ---------------------------------------------------------------------------
 // Plugin
 // ---------------------------------------------------------------------------
@@ -113,7 +128,7 @@ export default function runRoutes(app: FastifyInstance): void {
 
       const runs = repos.runs.findAll({ limit, offset });
       const total = repos.runs.count();
-      return reply.send({ data: runs, pagination: { limit, offset, total } });
+      return reply.send({ data: runs.map(toApiRun), pagination: { limit, offset, total } });
     },
   );
 
@@ -158,7 +173,10 @@ export default function runRoutes(app: FastifyInstance): void {
 
       const logs = repos.logs.findByRunId(run.id, { limit, offset });
       const total = repos.logs.countByRunId(run.id);
-      return reply.send({ data: { ...run, logs }, pagination: { limit, offset, total } });
+      return reply.send({
+        data: { ...toApiRun(run), logs },
+        pagination: { limit, offset, total },
+      });
     },
   );
 
@@ -169,14 +187,14 @@ export default function runRoutes(app: FastifyInstance): void {
   // I-5: a newer `skipped` row (a trigger that found the run busy) never
   // stands in for the run itself — `findLatestByOwner`.
   app.get('/runs/latest', async (_request, reply) => {
-    const latest: Run[] = [];
+    const latest: ApiRun[] = [];
     for (const job of repos.jobs.findAll()) {
       const run = repos.runs.findLatestByOwner({ jobId: job.id });
-      if (run) latest.push(run);
+      if (run) latest.push(toApiRun(run));
     }
     for (const wf of repos.workflows.findAll()) {
       const run = repos.runs.findLatestByOwner({ workflowId: wf.id });
-      if (run) latest.push(run);
+      if (run) latest.push(toApiRun(run));
     }
     return reply.send({ data: latest });
   });
@@ -216,7 +234,7 @@ export default function runRoutes(app: FastifyInstance): void {
 
       const runs = repos.runs.findByJobId(request.params.id, { limit, offset });
       const total = repos.runs.countByJobId(request.params.id);
-      return reply.send({ data: runs, pagination: { limit, offset, total } });
+      return reply.send({ data: runs.map(toApiRun), pagination: { limit, offset, total } });
     },
   );
 
@@ -249,7 +267,7 @@ export default function runRoutes(app: FastifyInstance): void {
 
       const runs = repos.runs.findByWorkflowId(request.params.id, { limit, offset });
       const total = repos.runs.countByWorkflowId(request.params.id);
-      return reply.send({ data: runs, pagination: { limit, offset, total } });
+      return reply.send({ data: runs.map(toApiRun), pagination: { limit, offset, total } });
     },
   );
 

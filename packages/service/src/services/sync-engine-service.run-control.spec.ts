@@ -310,4 +310,89 @@ describe('SyncEngineService — run control', () => {
       expect(syncEngine.getRunningWorkflows()).toEqual([]);
     });
   });
+
+  /** Start a run and pause it on its first progress frame. Resolves once paused. */
+  function runAndPause(jobId: string): Promise<string> {
+    return new Promise((resolve) => {
+      let requested = false;
+      const onProgress = (): void => {
+        if (requested) return;
+        requested = true;
+        syncEngine.pauseJob(jobId);
+      };
+      const onPaused = (e: { jobId: string; runId: string }): void => {
+        if (e.jobId !== jobId) return;
+        syncEngine.off('job:progress', onProgress);
+        syncEngine.off('job:paused', onPaused);
+        resolve(e.runId);
+      };
+      syncEngine.on('job:progress', onProgress);
+      syncEngine.on('job:paused', onPaused);
+      syncEngine.runJob(jobId);
+    });
+  }
+
+  // ── #85: the paused row keeps only what resume reads ────────────────────
+  //
+  // Pause wrote every action still pending into the run row — tens of MB for
+  // a large first sync, stringified on the engine thread — and every run list
+  // shipped it to the window, which never reads it. Resume re-plans from a
+  // fresh scan (SVC-11) and needs only the two roots and a count.
+  describe('paused state (#85)', () => {
+    it('stores the roots and a count, not the pending actions; resume completes the run', async () => {
+      const total = 600;
+      for (let i = 0; i < total; i++) writeFileSync(join(src, `f${i}.txt`), `content ${i}`);
+      const job = localJob();
+
+      const runId = await runAndPause(job.id);
+
+      const stored = repos.runs.findById(runId)?.remainingPlan ?? '';
+      const copiedAtPause = readdirSync(dst).length;
+      expect(copiedAtPause).toBeLessThan(total);
+      expect(stored.length).toBeGreaterThan(0);
+      expect(stored.length).toBeLessThan(1024);
+      const parsed = JSON.parse(stored) as Record<string, unknown>;
+      expect(parsed).toMatchObject({ sourceRoot: src, destRoot: dst });
+      expect(parsed['remainingCount']).toBe(total - copiedAtPause);
+      for (const key of ['plan', 'toCopy', 'toDelete']) expect(parsed).not.toHaveProperty(key);
+
+      const done = settle(job.id);
+      expect(syncEngine.resumeJob(job.id)).toBe(runId);
+      expect(await done).toEqual({ type: 'finished', status: RunStatus.Success });
+      expect(readdirSync(dst)).toHaveLength(total);
+      expect(repos.runs.findById(runId)?.remainingPlan).toBeNull();
+    });
+
+    it('refuses to resume when the job folders changed since the pause', async () => {
+      for (let i = 0; i < 200; i++) writeFileSync(join(src, `f${i}.txt`), `content ${i}`);
+      const job = localJob();
+      const runId = await runAndPause(job.id);
+      const other = mkdtempSync(join(tmpdir(), 'sv-rc-other-'));
+      try {
+        repos.jobs.update(job.id, { destination: { type: 'local', path: other } });
+
+        expect(() => syncEngine.resumeJob(job.id)).toThrow(/configuration changed/);
+        expect(repos.runs.findById(runId)?.status).toBe(RunStatus.Paused);
+        expect(readdirSync(other)).toEqual([]);
+      } finally {
+        rmSync(other, { recursive: true, force: true });
+      }
+    });
+
+    it('still reads a paused row written by an older version (v2 wrapper)', () => {
+      const job = localJob();
+      const paused = repos.runs.create({ jobId: job.id });
+      repos.runs.markAsPaused(
+        paused.id,
+        JSON.stringify({
+          __v: 2,
+          sourceRoot: src,
+          destRoot: join(dst, 'elsewhere'),
+          plan: { toCopy: [], toDelete: [], toSkip: [], conflicts: [] },
+        }),
+      );
+
+      expect(() => syncEngine.resumeJob(job.id)).toThrow(/configuration changed/);
+    });
+  });
 });

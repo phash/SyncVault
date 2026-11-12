@@ -30,6 +30,35 @@ describe('Run Routes', () => {
     await app.close();
   });
 
+  // ── Review 2026-11-12 #85 ───────────────────────────────────────────
+  //
+  // The paused state of a run is the engine's own bookkeeping. Every run
+  // list shipped it to the window, which never reads it.
+  describe('paused state stays inside the service (#85)', () => {
+    it('no run response carries remainingPlan', async () => {
+      const job = app.repos.jobs.create(makeJobPayload() as never);
+      const run = app.repos.runs.create({ jobId: job.id });
+      app.repos.runs.markAsPaused(run.id, 'x'.repeat(100_000));
+
+      const urls = [
+        '/api/runs',
+        '/api/runs/latest',
+        `/api/jobs/${job.id}/runs`,
+        `/api/runs/${run.id}`,
+      ];
+      for (const url of urls) {
+        const res = await app.inject({ method: 'GET', url });
+        expect(res.statusCode, url).toBe(200);
+        expect(res.body.length, url).toBeLessThan(5_000);
+        const { data } = res.json<{ data: unknown }>();
+        const found = (Array.isArray(data) ? data : [data]) as Array<Record<string, unknown>>;
+        const paused = found.find((r) => r['id'] === run.id);
+        expect(paused, url).toMatchObject({ status: RunStatus.Paused });
+        expect(paused, url).not.toHaveProperty('remainingPlan');
+      }
+    });
+  });
+
   // ── GET /api/runs ───────────────────────────────────────────────────
 
   describe('GET /api/runs', () => {
