@@ -52,7 +52,12 @@ const BUDGETS = [
   // own lazy chunks (see the `locale (xx)` rows below), taking it from
   // 135.38 -> 87.27 KB gzip. The budget deliberately stays at 116: the
   // headroom is for feature code, not for locale data.
-  { name: 'index (main entry)', pattern: /^index\.js$/, maxKbGzip: 116 },
+  // v0.10.9: 116 -> 120 — review 2026-11-12: the start and recovery paths
+  // must work before any page chunk loads, so they sit in the entry: the
+  // React error boundary, the slow-start notice, the start-failure screen
+  // with its texts in all five languages, the remembered language/theme,
+  // and German locale growth (1088 -> 1177 keys, same review). 118.86 KB.
+  { name: 'index (main entry)', pattern: /^index\.js$/, maxKbGzip: 120 },
 
   // Lazy locale chunks — one per non-default language, loaded only when the
   // user actually selects that language. German is NOT here: it is bundled
@@ -64,10 +69,12 @@ const BUDGETS = [
   // "Dienst härten", refused overlapping folders, withheld deletions) —
   // fr/es/it run 15-18 KB. Only the selected language is ever loaded, and
   // the chunk is not on the first-paint path.
-  { name: 'locale (en)', pattern: /^en\.js$/, maxKbGzip: 20 },
-  { name: 'locale (it)', pattern: /^it\.js$/, maxKbGzip: 20 },
-  { name: 'locale (fr)', pattern: /^fr\.js$/, maxKbGzip: 20 },
-  { name: 'locale (es)', pattern: /^es\.js$/, maxKbGzip: 20 },
+  // v0.10.9: 20 -> 23. 1177 keys: run-state, folder-access and start-failure
+  // explanations from review 2026-11-12. fr 21.94 KB, es 21.18, it 20.96.
+  { name: 'locale (en)', pattern: /^en\.js$/, maxKbGzip: 23 },
+  { name: 'locale (it)', pattern: /^it\.js$/, maxKbGzip: 23 },
+  { name: 'locale (fr)', pattern: /^fr\.js$/, maxKbGzip: 23 },
+  { name: 'locale (es)', pattern: /^es\.js$/, maxKbGzip: 23 },
 
   // React runtime — separate chunk via manualChunks
   { name: 'react runtime', pattern: /^react\.js$/, maxKbGzip: 65 },
