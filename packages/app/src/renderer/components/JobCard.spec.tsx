@@ -544,11 +544,95 @@ describe('JobCard — running Sicherung (0.10.4 §B.2)', () => {
     currentStepId: null,
     currentStepIndex: null,
     totalSteps: null,
+    finalStatus: null,
+    cancelled: false,
     ...over,
   });
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  // Review 2026-11-12 #46: the history said "Abgebrochen" at once while the
+  // card kept "running" with a live Stop button until the step let go.
+  it('shows "being cancelled" while the cancelled run winds down', () => {
+    render(
+      <JobCard
+        job={workflowJob}
+        lastRun={{ ...lastRun, id: 'r1', kind: 'workflow', status: RunStatus.Cancelled }}
+        runProgress={progress()}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.getByTestId('job-cancelling-j1')).toHaveTextContent('jobs.cancelling');
+    const stop = screen.getByTestId('job-stop-j1');
+    expect(stop).toBeDisabled();
+    expect(stop).toHaveAttribute('aria-busy', 'true');
+    expect(screen.queryByTestId('job-start-j1')).not.toBeInTheDocument();
+  });
+
+  it('an older cancelled run does not make the current one "being cancelled"', () => {
+    render(
+      <JobCard
+        job={workflowJob}
+        lastRun={{ ...lastRun, id: 'r0', kind: 'workflow', status: RunStatus.Cancelled }}
+        runProgress={progress()}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.queryByTestId('job-cancelling-j1')).not.toBeInTheDocument();
+    expect(screen.getByTestId('job-stop-j1')).toBeEnabled();
+  });
+
+  it('the stopping prop shows the same "being cancelled" state', () => {
+    render(
+      <JobCard
+        job={workflowJob}
+        runProgress={progress()}
+        stopping
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.getByTestId('job-cancelling-j1')).toBeInTheDocument();
+    expect(screen.getByTestId('job-stop-j1')).toBeDisabled();
+  });
+
+  // Review 2026-11-12 #45: the body said "Fehlgeschlagen" for a user cancel.
+  it('the summary of a cancelled Sicherung says cancelled, not failed', () => {
+    const { container } = render(
+      <JobCard
+        job={workflowJob}
+        runProgress={progress({
+          isRunning: false,
+          cancelled: true,
+          finalStatus: 'cancelled',
+          summary: {
+            runId: 'r1',
+            workflowId: 'j1',
+            success: false,
+            durationMs: 1,
+            filesScanned: 0,
+            filesCopied: 0,
+            bytesTransferred: 0,
+            throughputBytes: 0,
+            errors: 1,
+            skipped: 0,
+            stepResults: [],
+          },
+        })}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(container.querySelector('.sv-run-summary--cancelled')).not.toBeNull();
+    expect(screen.queryByText('liveLog.failed')).not.toBeInTheDocument();
   });
 
   it('offers no Pause for a running Sicherung — it cannot pause', () => {

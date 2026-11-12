@@ -989,6 +989,53 @@ describe('Dashboard 0.10.4 — running Sicherungen and clickable stat cards', ()
     );
   });
 
+  // Review 2026-11-12 #46: the run row says Cancelled at once; the row in
+  // the running section must not keep reading as a normal run.
+  it('names a running Sicherung whose run row is already cancelled as "being cancelled"', async () => {
+    const runRow = {
+      id: 'run-1',
+      jobId: 'wf-1',
+      kind: 'workflow',
+      status: 'cancelled',
+      startedAt: Date.now() - 60_000,
+      finishedAt: Date.now(),
+      filesScanned: 0,
+      filesCopied: 0,
+      filesDeleted: 0,
+      filesSkipped: 0,
+      bytesTotal: 0,
+      errorMessage: null,
+      remainingPlan: null,
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        const u = String(url);
+        const payload = u.includes('/api/workflows')
+          ? [workflow]
+          : u.includes('/api/runs')
+            ? [runRow]
+            : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+    const workflowRuns = reduceWorkflowEvent(new Map(), {
+      type: 'step:started',
+      payload: {
+        runId: 'run-1',
+        workflowId: 'wf-1',
+        stepId: 'b1',
+        stepType: 'backup',
+        stepIndex: 1,
+        totalSteps: 2,
+      },
+    });
+    socket = createFakeWebSocket({ isConnected: true, workflowRuns });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    const row = await screen.findByTestId('running-job-row-wf-1');
+    await waitFor(() => expect(row).toHaveTextContent('Wird abgebrochen'));
+  });
+
   it('shows 0 under "Läuft gerade" while nothing runs', async () => {
     stubApi();
     render(<DashboardPage />, { wrapper: Wrapper });

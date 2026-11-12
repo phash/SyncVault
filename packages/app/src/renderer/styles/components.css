@@ -4206,7 +4206,8 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   font-weight: 600;
 }
 
-.sv-run-summary__grid .sv-run-summary--warning {
+.sv-run-summary__grid .sv-run-summary--warning,
+.sv-run-summary__grid .sv-run-summary--cancelled {
   color: var(--sv-console-warn);
 }
 
@@ -4397,6 +4398,14 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   font-size: 0.75rem;
   color: var(--sv-text-muted);
   flex-wrap: wrap;
+}
+
+/* Review 2026-11-12 #46: Stop accepted, the run is winding down. */
+.sv-job-card__cancelling {
+  margin: var(--sv-space-1) 0 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--sv-text-muted);
 }
 
 /* Plain-language summary under the header ("Spiegeln von … nach …",

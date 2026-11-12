@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { SyncProgress } from '@syncvault/core';
 import type { StepProgress, WorkflowRunProgress } from '../hooks/useWorkflowProgress.js';
+import { reduceWorkflowEvent } from '../hooks/useWorkflowProgress.js';
 import {
   curveSpeed,
   deriveSyncLive,
@@ -39,6 +40,8 @@ function run(steps: StepProgress[], over: Partial<WorkflowRunProgress> = {}): Wo
     currentStepId: steps[steps.length - 1]?.stepId ?? null,
     currentStepIndex: 0,
     totalSteps: steps.length,
+    finalStatus: null,
+    cancelled: false,
     ...over,
   };
 }
@@ -428,5 +431,38 @@ describe('curveSpeed', () => {
 
   it('plots nothing in a phase without a speed', () => {
     expect(curveSpeed({ ...base, showSpeed: false })).toBeNull();
+  });
+});
+
+// Review 2026-11-12 #44: built through the real reducer, not a fixture that
+// presets the focus step — a run joined mid-step only gets step:progress.
+describe('deriveWorkflowLive — a run joined mid-step (#44)', () => {
+  it('reads percent, phase and bytes of the step that reports', () => {
+    const runs = reduceWorkflowEvent(
+      new Map(),
+      {
+        type: 'step:progress',
+        payload: {
+          runId: 'r1',
+          stepId: 'backup-1',
+          filesCopied: 1,
+          filesTotal: 2,
+          currentFile: '',
+          percent: 40,
+          phase: 'pack',
+          bytesDone: 400,
+          bytesTotal: 1000,
+        },
+      },
+      undefined,
+      T,
+    );
+    const run = runs.get('r1');
+    if (run === undefined) throw new Error('run missing');
+    const live = deriveWorkflowLive(run, T, T + 1_000);
+    expect(live.percent).toBe(40);
+    expect(live.phaseLabel).toBe('pack');
+    expect(live.bytesDone).not.toBeNull();
+    expect(live.bytesTotal).not.toBeNull();
   });
 });

@@ -43,6 +43,17 @@ describe('RunSummary', () => {
     expect(container.querySelector('.sv-run-summary--warning')).not.toBeNull();
   });
 
+  // Review 2026-11-12 #45: a run the user stopped is not a failure.
+  it('renders a cancelled run as cancelled, with icon and text', () => {
+    const { container } = render(
+      <RunSummary summary={{ ...baseSummary, success: false }} cancelled />,
+    );
+    expect(screen.getByText('jobs.cancelled')).toBeInTheDocument();
+    expect(screen.queryByText('liveLog.failed')).toBeNull();
+    expect(container.querySelector('.sv-run-summary--cancelled')).not.toBeNull();
+    expect(container.querySelector('.sv-run-summary--cancelled')?.textContent).toContain('\u2298');
+  });
+
   it('formats bytes correctly', () => {
     render(<RunSummary summary={baseSummary} />);
     expect(screen.getByText('50.0 MB')).toBeInTheDocument();

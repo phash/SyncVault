@@ -62,6 +62,11 @@ interface JobCardProps {
   onPreview?: (jobId: string) => void;
   /** APP-7: a start request is in flight — the start button is disabled. */
   starting?: boolean;
+  /**
+   * Review 2026-11-12 #46: Stop was pressed and the run has not ended yet
+   * (a Sicherung lets go only at the end of the unit it is in).
+   */
+  stopping?: boolean;
 }
 
 /**
@@ -110,7 +115,8 @@ function getStatusClass(lastRun: Run | undefined, isRunning: boolean): string {
   }
 }
 
-function getStatusKey(lastRun: Run | undefined, isRunning: boolean): string {
+function getStatusKey(lastRun: Run | undefined, isRunning: boolean, cancelling = false): string {
+  if (isRunning && cancelling) return 'jobs.cancelling';
   if (isRunning) return 'jobs.cardRunning';
   if (!lastRun) return 'jobs.cardIdle';
   switch (lastRun.status) {
@@ -225,6 +231,7 @@ function JobCardImpl({
   onResume,
   onPreview,
   starting = false,
+  stopping = false,
 }: JobCardProps): React.JSX.Element {
   const { t } = useTranslation();
   const isWorkflow = job.type === 'workflow';
@@ -233,6 +240,15 @@ function JobCardImpl({
   const isRunning =
     liveProgress !== undefined || (runProgress?.isRunning ?? lastRun?.status === RunStatus.Running);
   const isPaused = lastRun?.status === RunStatus.Paused;
+  // Review 2026-11-12 #46: the run row says Cancelled at once, while the
+  // run itself still finishes the unit in hand. Only THIS run's row counts —
+  // an older cancelled run says nothing about the current one.
+  const isCancelling =
+    isRunning &&
+    (stopping ||
+      (runProgress?.isRunning === true &&
+        lastRun?.id === runProgress.runId &&
+        lastRun.status === RunStatus.Cancelled));
   const [expanded, setExpanded] = useState(false);
 
   // Plain-language "what / when / details" lines. Memoized on the underlying
@@ -314,7 +330,7 @@ function JobCardImpl({
           </span>
           <span className="sv-job-card__name">{job.name}</span>
           <span className="sv-job-card__status-text sv-sr-only">
-            {t(getStatusKey(lastRun, isRunning ?? false))}
+            {t(getStatusKey(lastRun, isRunning ?? false, isCancelling))}
           </span>
         </button>
 
@@ -328,8 +344,10 @@ function JobCardImpl({
                 e.stopPropagation();
                 if (onStop) void onStop(job.id, isWorkflow);
               }}
+              disabled={isCancelling}
+              aria-busy={isCancelling || undefined}
               aria-label={t('jobs.cardStop')}
-              title={t('jobs.cardStop')}
+              title={isCancelling ? t('jobs.cancelling') : t('jobs.cardStop')}
               data-testid={`job-stop-${job.id}`}
             >
               &#x25A0;
@@ -459,6 +477,18 @@ function JobCardImpl({
           card (no section wrapper, tighter rows, shared pulse styling). */}
       {liveProgress && <SyncLiveStrip jobName={job.name} progress={liveProgress} />}
 
+      {/* #46: Stop was accepted; the run ends at the next unit boundary. */}
+      {isCancelling && (
+        <p
+          className="sv-job-card__cancelling"
+          role="status"
+          data-testid={`job-cancelling-${job.id}`}
+        >
+          <span aria-hidden="true">{STATUS_ICONS['cancelled']} </span>
+          {t('jobs.cancelling')}
+        </p>
+      )}
+
       {/* 0.10.4 §B.2: what a running Sicherung is doing right now. */}
       {isWorkflow && runProgress?.isRunning === true && (
         <WorkflowLiveStatus
@@ -485,7 +515,9 @@ function JobCardImpl({
         {allLogs.length > 0 && <LiveLog logs={allLogs} maxHeight={160} />}
 
         {/* Run summary */}
-        {runProgress?.summary && <RunSummary summary={runProgress.summary} />}
+        {runProgress?.summary && (
+          <RunSummary summary={runProgress.summary} cancelled={runProgress.cancelled} />
+        )}
       </div>
     </div>
   );

@@ -8,6 +8,7 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Job, Run, SyncProgress, Workflow } from '@syncvault/core';
+import { RunStatus } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { currentRunForWorkflow } from '../hooks/useWorkflowProgress.js';
@@ -190,6 +191,11 @@ export function JobsPage(): React.JSX.Element {
   const [runError, setRunError] = useState<string | null>(null);
   /** APP-7: ids whose start request is in flight (button disabled). */
   const [startingIds, setStartingIds] = useState<ReadonlySet<string>>(new Set());
+  /**
+   * Review 2026-11-12 #46: ids whose Stop was sent and whose run has not ended
+   * yet. The card says "being cancelled" and Stop is disabled meanwhile.
+   */
+  const [stoppingIds, setStoppingIds] = useState<ReadonlySet<string>>(new Set());
 
   // -- Data fetching --------------------------------------------------------
 
@@ -279,6 +285,23 @@ export function JobsPage(): React.JSX.Element {
     }
     return map;
   }, [jobProgress, runs, announcedRuns]);
+
+  // #46: a card whose run ended is no longer "being cancelled". The same
+  // test as JobCard's `isRunning`, so the two cannot disagree.
+  useEffect(() => {
+    setStoppingIds((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set(
+        [...prev].filter(
+          (id) =>
+            liveProgressByJob.has(id) ||
+            (currentRunForWorkflow(workflowRuns, id)?.isRunning ??
+              lastRunByJob.get(id)?.status === RunStatus.Running),
+        ),
+      );
+      return next.size === prev.size ? prev : next;
+    });
+  }, [liveProgressByJob, workflowRuns, lastRunByJob]);
 
   // -- Filtering & sorting --------------------------------------------------
 
@@ -518,10 +541,16 @@ export function JobsPage(): React.JSX.Element {
   // card status updates.
   const handleStop = useCallback(
     async (id: string, _isWorkflow: boolean) => {
+      setStoppingIds((prev) => new Set(prev).add(id));
       try {
         await api.cancelJob(id);
         void loadData();
       } catch (err: unknown) {
+        setStoppingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
         const msg = err instanceof Error ? err.message : String(err);
         setErrorDialog(msg);
       }
@@ -696,6 +725,7 @@ export function JobsPage(): React.JSX.Element {
                       runProgress={runProgress}
                       liveProgress={liveProgress}
                       starting={startingIds.has(job.id)}
+                      stopping={stoppingIds.has(job.id)}
                       onStart={handleStart}
                       onPreview={handlePreview}
                       onEdit={handleEdit}
@@ -726,6 +756,7 @@ export function JobsPage(): React.JSX.Element {
                 runProgress={runProgress}
                 liveProgress={liveProgress}
                 starting={startingIds.has(job.id)}
+                stopping={stoppingIds.has(job.id)}
                 onStart={handleStart}
                 onPreview={handlePreview}
                 onEdit={handleEdit}

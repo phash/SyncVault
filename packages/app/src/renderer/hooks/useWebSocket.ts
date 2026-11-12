@@ -178,7 +178,7 @@ export function useWebSocketConnection(enabled = true): UseWebSocketReturn {
         if (event.type !== 'job:started' && event.type !== 'job:resumed') {
           activeIdsRef.current = activeIdsRef.current.filter((id) => id !== event.payload.jobId);
         }
-      } else if (event.type === 'run:summary') {
+      } else if (event.type === 'run:summary' || event.type === 'workflow:finished') {
         activeIdsRef.current = activeIdsRef.current.filter((id) => id !== event.payload.workflowId);
       }
 
@@ -213,6 +213,8 @@ export function useWebSocketConnection(enabled = true): UseWebSocketReturn {
       } else if (
         event.type.startsWith('step:') ||
         event.type === 'run:summary' ||
+        // The end on every path, also when no run:summary came (#46).
+        event.type === 'workflow:finished' ||
         // Sent on every connect: settles workflow runs whose summary we
         // missed while disconnected (see `reduceWorkflowEvent`).
         event.type === 'service:status'

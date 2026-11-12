@@ -217,6 +217,7 @@
     "warning": "Advertencia",
     "error": "Error",
     "cancelled": "Cancelado",
+    "cancelling": "Cancelando …",
     "skipped": "Omitido",
     "paused": "Pausado",
     "idle": "Inactivo",
@@ -264,6 +265,7 @@
   "liveCard": {
     "elapsed": "En ejecución desde hace {{elapsed}}",
     "elapsedStep": "En ejecución desde hace {{elapsed}} · Paso {{index}} de {{total}}: {{step}}",
+    "elapsedStepNoIndex": "En ejecución desde hace {{elapsed}} · {{step}}",
     "percent": "{{percent}} %",
     "files": "{{done}} de {{total}} archivos",
     "working": "Trabajando…",
@@ -272,7 +274,9 @@
     "quiet": "Sin novedades desde hace {{minutes}} min — el paso probablemente está procesando un archivo grande",
     "quietSevenZip": "Sin novedades desde hace {{minutes}} min — 7-Zip probablemente está procesando un archivo grande",
     "announce": "Paso {{index}} de {{total}}: {{step}}",
+    "announceNoIndex": "{{step}}",
     "announcePercent": "Paso {{index}} de {{total}}: {{step}} — {{percent}} %",
+    "announcePercentNoIndex": "{{step}} — {{percent}} %",
     "step": {
       "source": "Leyendo la carpeta de origen",
       "copy": "Copiando archivos",

@@ -709,6 +709,83 @@ describe('JobsPage — start while the previous run is still stopping (#47)', ()
   });
 });
 
+// Review 2026-11-12 #46: Stop on a Sicherung gave no feedback; the card kept
+// a live Stop button until the step let go.
+describe('JobsPage — Stop on a running Sicherung (#46)', () => {
+  const workflow = {
+    id: 'wf-1',
+    name: 'Fotos sichern',
+    description: '',
+    steps: [],
+    edges: [],
+    triggers: [],
+    enabled: true,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  function runningSocket(): FakeWebSocket {
+    return createFakeWebSocket({
+      workflowRuns: new Map([
+        [
+          'wr-1',
+          {
+            runId: 'wr-1',
+            workflowId: 'wf-1',
+            steps: new Map(),
+            summary: null,
+            isRunning: true,
+            startedAt: 1,
+            lastEventAt: 1,
+            currentStepId: null,
+            currentStepIndex: null,
+            totalSteps: null,
+            finalStatus: null,
+            cancelled: false,
+          },
+        ],
+      ]),
+    });
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('disables Stop at once and sends one cancel; a failed cancel enables it again', async () => {
+    socket = runningSocket();
+    const base = stubFetchJobsAndRuns([workflow]);
+    const impl = base.getMockImplementation() as (url: string, init?: RequestInit) => unknown;
+    let rejectCancel: (e: Error) => void = () => {};
+    const cancelCalls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        if (init?.method === 'POST' && /\/cancel$/.test(String(url))) {
+          cancelCalls.push(String(url));
+          return new Promise((_resolve, reject) => {
+            rejectCancel = reject;
+          });
+        }
+        return impl(url, init);
+      }),
+    );
+
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByRole('listitem', { name: 'Fotos sichern' });
+    const stop = screen.getByTestId('job-stop-wf-1');
+    fireEvent.click(stop);
+    await waitFor(() => expect(stop).toBeDisabled());
+    expect(screen.getByTestId('job-cancelling-wf-1')).toHaveTextContent(/Wird abgebrochen/);
+    fireEvent.click(stop);
+    expect(cancelCalls).toHaveLength(1);
+
+    rejectCancel(new Error('ECONNREFUSED'));
+    await screen.findByRole('alertdialog');
+    await waitFor(() => expect(screen.getByTestId('job-stop-wf-1')).toBeEnabled());
+  });
+});
+
 describe('JobsPage — opened from the dashboard (0.10.4)', () => {
   afterEach(() => {
     vi.unstubAllGlobals();

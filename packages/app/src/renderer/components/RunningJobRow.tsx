@@ -178,6 +178,7 @@ export function WorkflowRunningRow({
   run,
   startedAt,
   onAttention,
+  cancelling = false,
 }: {
   workflow: Workflow;
   run: WorkflowRunProgress;
@@ -188,6 +189,11 @@ export function WorkflowRunningRow({
    */
   startedAt: number;
   onAttention?: AttentionReporter;
+  /**
+   * Review 2026-11-12 #46: Stop was accepted (the run row says Cancelled)
+   * and the run is winding down — the phase column says so.
+   */
+  cancelling?: boolean;
 }): React.JSX.Element {
   const { t } = useTranslation();
   const now = useNow(1000);
@@ -196,7 +202,8 @@ export function WorkflowRunningRow({
   const step = run.currentStepId === null ? undefined : run.steps.get(run.currentStepId);
   const definition = workflow.steps.find((s) => s.id === run.currentStepId);
   let phaseLabel = '—';
-  if (live.runningSteps > 1)
+  if (cancelling) phaseLabel = t('jobs.cancelling');
+  else if (live.runningSteps > 1)
     phaseLabel = t('dashboard.stepsParallel', { count: live.runningSteps });
   else if (live.phaseLabel !== null) phaseLabel = t(`liveCard.phase.${live.phaseLabel}`);
   else if (step !== undefined) phaseLabel = stepLabel(t, definition, step.stepType);

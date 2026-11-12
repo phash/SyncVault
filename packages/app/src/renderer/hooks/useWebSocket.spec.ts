@@ -669,6 +669,67 @@ describe('useWebSocket', () => {
     expect(result.current.workflowRuns.get('wr')?.isRunning).toBe(true);
   });
 
+  // Review 2026-11-12 #46: an executor that threw sends only workflow:finished.
+  it('ends a workflow run on workflow:finished without run:summary', async () => {
+    const { result } = renderHook(() => useWebSocket());
+    await act(() => vi.runAllTimersAsync());
+    const msg = (type: string, payload: unknown): { data: string } => ({
+      data: JSON.stringify({ type, payload }),
+    });
+    const summary = {
+      runId: 'wr',
+      workflowId: 'wf-1',
+      success: false,
+      durationMs: 1,
+      filesScanned: 0,
+      filesCopied: 0,
+      bytesTransferred: 0,
+      throughputBytes: 0,
+      errors: 1,
+      skipped: 0,
+      stepResults: [],
+    };
+    act(() => {
+      mockWs.emit('open');
+      mockWs.emit('message', msg('service:status', { running: true, activeJobs: ['wf-1'] }));
+      mockWs.emit(
+        'message',
+        msg('step:started', {
+          runId: 'wr',
+          workflowId: 'wf-1',
+          stepId: 's1',
+          stepType: 'source',
+          stepIndex: 0,
+          totalSteps: 1,
+        }),
+      );
+      mockWs.emit(
+        'message',
+        msg('workflow:finished', {
+          workflowId: 'wf-1',
+          runId: 'wr',
+          status: 'error',
+          cancelled: false,
+          summary,
+        }),
+      );
+      // An orphan step event afterwards is no longer attributed to wf-1.
+      mockWs.emit(
+        'message',
+        msg('step:progress', {
+          runId: 'other',
+          stepId: 'x',
+          filesCopied: 0,
+          filesTotal: 1,
+          currentFile: '',
+        }),
+      );
+    });
+    expect(result.current.workflowRuns.get('wr')?.isRunning).toBe(false);
+    expect(result.current.workflowRuns.get('wr')?.summary).toEqual(summary);
+    expect(result.current.workflowRuns.get('other')?.workflowId).toBe('');
+  });
+
   // A workflow whose run:summary was lost while disconnected must not show
   // "running" (and a Stop button) forever; the service's connect snapshot
   // (`service:status`) decides what is really still running.

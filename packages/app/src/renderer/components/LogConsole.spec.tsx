@@ -6,6 +6,7 @@ import { render, screen } from '@testing-library/react';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
+import type { RunSummaryEvent } from '@syncvault/core';
 import { LogConsole } from './LogConsole.js';
 import {
   createFakeWebSocket,
@@ -125,51 +126,74 @@ describe('LogConsole', () => {
     },
   );
 
-  it('names workflow (Sicherung) runs instead of "Unknown" (APP-15)', () => {
-    renderConsole();
+  /** A Sicherung's end: `workflow:finished` carries the run row's status. */
+  function workflowSummary(over: Partial<RunSummaryEvent> = {}): RunSummaryEvent {
+    return {
+      runId: 'wf-run-1',
+      workflowId: 'wf-1',
+      success: true,
+      durationMs: 2_000,
+      filesScanned: 3,
+      filesCopied: 3,
+      bytesTransferred: 10,
+      errors: 0,
+      skipped: 0,
+      stepResults: [],
+      throughputBytes: 0,
+      ...over,
+    };
+  }
+
+  function emitWorkflowFinished(status: string, summary = workflowSummary()): void {
     socket.emit({
-      type: 'run:summary',
+      type: 'workflow:finished',
       payload: {
-        runId: 'wf-run-1',
         workflowId: 'wf-1',
-        success: true,
-        durationMs: 2_000,
-        filesScanned: 3,
-        filesCopied: 3,
-        bytesTransferred: 10,
-        errors: 0,
-        skipped: 0,
-        stepResults: [],
-        throughputBytes: 0,
+        runId: summary.runId,
+        status,
+        cancelled: status === 'cancelled',
+        summary,
       },
     });
+  }
+
+  it('names workflow (Sicherung) runs instead of "Unknown" (APP-15)', () => {
+    renderConsole();
+    emitWorkflowFinished('success');
     expect(lines()[0]).toContain('Fotos sichern');
     expect(lines()[0]).not.toContain('Unknown');
+    expect(lines()[0]).toContain('✓');
   });
 
   it('a partial Sicherung (skipped files) is a warning line, not ✓ (CORE-19)', () => {
     renderConsole();
-    socket.emit({
-      type: 'run:summary',
-      payload: {
-        runId: 'wf-run-2',
-        workflowId: 'wf-1',
-        success: true,
-        partial: true,
-        durationMs: 1,
-        filesScanned: 3,
-        filesCopied: 2,
-        bytesTransferred: 1,
-        errors: 0,
-        skipped: 1,
-        stepResults: [],
-        throughputBytes: 0,
-      },
-    });
+    emitWorkflowFinished('warning', workflowSummary({ partial: true, skipped: 1 }));
     const line = screen.getAllByTestId('log-line')[0]!;
     expect(line).toHaveClass('sv-log-console__line--warning');
     expect(line.textContent).toContain('⚠');
     expect(line.textContent).not.toContain('✓');
+  });
+
+  // Review 2026-11-12 #45: a Sicherung the user stopped logged a red error.
+  it('a cancelled Sicherung is a warning line "Cancelled", not an error', () => {
+    renderConsole();
+    emitWorkflowFinished('cancelled', workflowSummary({ success: false, errors: 1 }));
+    const line = screen.getAllByTestId('log-line')[0]!;
+    expect(line).toHaveClass('sv-log-console__line--warning');
+    expect(line.textContent).toContain('⚠');
+    expect(line.textContent).toContain('Cancelled');
+    expect(screen.queryAllByTestId('log-line').some((l) => l.textContent?.includes('✗'))).toBe(
+      false,
+    );
+  });
+
+  it('prints one end line per Sicherung, also when run:summary came first', () => {
+    renderConsole();
+    const summary = workflowSummary({ success: false, errors: 1 });
+    socket.emit({ type: 'run:summary', payload: summary });
+    emitWorkflowFinished('error', summary);
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0]).toContain('✗');
   });
 
   it('throttles job:progress events by currentFile', () => {

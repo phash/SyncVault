@@ -127,13 +127,16 @@ export function LogConsole({
         break;
       }
 
-      case 'run:summary': {
-        const e = event.payload;
-        // CORE-19: success + partial → warning (files were skipped).
-        const status = !e.success ? 'error' : e.partial ? 'warning' : 'success';
-        entry = finishedLine(nameOf(e.workflowId), status === 'success', status, {
-          durationMs: e.durationMs,
-          files: e.filesCopied,
+      // Review 2026-11-12 #45: a Sicherung's end line comes from
+      // `workflow:finished`, which carries the run row's real status — a
+      // cancel is "Cancelled" (warning), not a failure, and a partial run is
+      // already `warning` there (CORE-19). It is also the one end event sent
+      // on every path, an executor that threw included.
+      case 'workflow:finished': {
+        const { status, summary, workflowId } = event.payload;
+        entry = finishedLine(nameOf(workflowId), status === 'success', status, {
+          durationMs: summary.durationMs,
+          files: summary.filesCopied,
         });
         break;
       }

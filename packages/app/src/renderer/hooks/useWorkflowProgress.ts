@@ -65,6 +65,13 @@ export interface WorkflowRunProgress {
   currentStepIndex: number | null;
   /** Number of steps in the workflow. */
   totalSteps: number | null;
+  /**
+   * The run row's final status from `workflow:finished` (`success`,
+   * `warning`, `error`, `cancelled`); null while it has not arrived.
+   */
+  finalStatus: string | null;
+  /** The user stopped the run (Review 2026-11-12 #45). */
+  cancelled: boolean;
 }
 
 export interface UseWorkflowProgressReturn {
@@ -191,7 +198,47 @@ function ensureRun(
     currentStepId: null,
     currentStepIndex: null,
     totalSteps: null,
+    finalStatus: null,
+    cancelled: false,
   };
+}
+
+/**
+ * Review 2026-11-12 #44: the step the card names, for a run whose
+ * `step:started` this tracker never heard (renderer reload mid-step, or a
+ * reconnect across a step boundary). A step that reports is the one running
+ * when no running step holds the focus. A focus step that IS still running is
+ * kept, so two parallel steps do not make it flip. The position in the
+ * workflow is unknown without `step:started`, so index and total are cleared.
+ * Mutates `run`, which the caller has already copied.
+ */
+function focusOn(run: WorkflowRunProgress, stepId: string): void {
+  if (run.currentStepId === stepId) return;
+  if (run.currentStepId !== null && run.steps.get(run.currentStepId)?.status === 'running') return;
+  run.currentStepId = stepId;
+  run.currentStepIndex = null;
+  run.totalSteps = null;
+}
+
+/**
+ * Review 2026-11-12 #45: the run is over, so no step of it is still running.
+ * The summary's per-step results win; a step it does not name and that is
+ * still marked running (cancelled mid-step, or an executor that threw) ended
+ * without success. A step that never started stays pending.
+ */
+function settleSteps(
+  steps: Map<string, StepProgress>,
+  summary: RunSummaryEvent,
+): Map<string, StepProgress> {
+  const next = new Map(steps);
+  for (const result of summary.stepResults) {
+    const step = next.get(result.stepId) ?? blankStep(result.stepId, result.stepType);
+    next.set(result.stepId, { ...step, status: result.status, durationMs: result.durationMs });
+  }
+  for (const [id, step] of next) {
+    if (step.status === 'running') next.set(id, { ...step, status: 'error' });
+  }
+  return next;
 }
 
 /** Drop the oldest non-running runs beyond {@link MAX_FINISHED_RUNS}. */
@@ -352,7 +399,7 @@ function reduceEvent(
     case 'step:progress': {
       const e = event.payload;
       const next = new Map(prev);
-      const run = ensureRun(next, e.runId, now);
+      const run = ensureRun(next, e.runId, now, e.workflowId);
       const step = run.steps.get(e.stepId) ?? blankStep(e.stepId);
       run.steps = new Map(run.steps);
       run.steps.set(
@@ -370,6 +417,8 @@ function reduceEvent(
           now,
         ),
       );
+      // #44: progress is proof that this step runs — name it on the card.
+      if (run.summary === null) focusOn(run, e.stepId);
       // Any step event is proof of life — revives a run settled as stale.
       run.isRunning = run.summary === null;
       run.lastEventAt = now;
@@ -380,7 +429,7 @@ function reduceEvent(
     case 'step:completed': {
       const e = event.payload;
       const next = new Map(prev);
-      const run = ensureRun(next, e.runId, now);
+      const run = ensureRun(next, e.runId, now, e.workflowId);
       const step = run.steps.get(e.stepId) ?? blankStep(e.stepId);
       run.steps = new Map(run.steps);
       run.steps.set(e.stepId, {
@@ -403,8 +452,11 @@ function reduceEvent(
     case 'step:log': {
       const e = event.payload;
       const next = new Map(prev);
-      const run = ensureRun(next, e.runId, now);
-      const step = run.steps.get(e.stepId) ?? blankStep(e.stepId);
+      const run = ensureRun(next, e.runId, now, e.workflowId);
+      // #45: a log line alone does not mean the step runs — the executor
+      // logs "Step not started: the run was cancelled" for a step that never
+      // began. Progress and `step:started` mark a step running.
+      const step = run.steps.get(e.stepId) ?? { ...blankStep(e.stepId), status: 'pending' };
       run.steps = new Map(run.steps);
       run.steps.set(e.stepId, {
         ...step,
@@ -417,6 +469,9 @@ function reduceEvent(
           ...(e.code === undefined ? {} : { code: e.code }),
         }),
       });
+      // #44: a run joined mid-step names the step that speaks first. A late
+      // line of a finished step must not take the focus from a running one.
+      if (run.summary === null && run.currentStepId === null) focusOn(run, e.stepId);
       // Any step event is proof of life — revives a run settled as stale.
       run.isRunning = run.summary === null;
       run.lastEventAt = now;
@@ -428,7 +483,38 @@ function reduceEvent(
       const e = event.payload;
       const next = new Map(prev);
       const run = ensureRun(next, e.runId, now, e.workflowId);
-      next.set(e.runId, { ...run, summary: e, isRunning: false, lastEventAt: now });
+      next.set(e.runId, {
+        ...run,
+        steps: settleSteps(run.steps, e),
+        summary: e,
+        isRunning: false,
+        lastEventAt: now,
+      });
+      return pruneFinished(next);
+    }
+
+    // Review 2026-11-12 #45 / #46: the run row is final. This is the one end
+    // event sent on EVERY path — an executor that threw sends no
+    // `run:summary`, only this, with a summary the service built. A run this
+    // tracker never heard of gets no entry (nothing to show for it).
+    case 'workflow:finished': {
+      const e = event.payload;
+      const known = prev.get(e.runId);
+      if (known === undefined) return prev;
+      const next = new Map(prev);
+      // The summary MUST be set: step events compute running as
+      // `summary === null`, so a late one would revive the run otherwise.
+      const summary = known.summary ?? e.summary;
+      next.set(e.runId, {
+        ...known,
+        workflowId: known.workflowId || e.workflowId,
+        steps: settleSteps(known.steps, summary),
+        summary,
+        isRunning: false,
+        finalStatus: e.status,
+        cancelled: e.cancelled,
+        lastEventAt: now,
+      });
       return pruneFinished(next);
     }
 

@@ -419,17 +419,22 @@ export function DashboardPage(): React.JSX.Element {
                   />
                 );
               })}
-              {runningWorkflows.map(({ wf, run }) => (
-                <WorkflowRunningRow
-                  key={run.runId}
-                  workflow={wf}
-                  run={run}
-                  // Ø from the run row's start, like the job card; the
-                  // tracker's own clock only starts when the renderer joined.
-                  startedAt={runs.find((r) => r.id === run.runId)?.startedAt ?? run.startedAt}
-                  onAttention={reportAttention}
-                />
-              ))}
+              {runningWorkflows.map(({ wf, run }) => {
+                const row = runs.find((r) => r.id === run.runId);
+                return (
+                  <WorkflowRunningRow
+                    key={run.runId}
+                    workflow={wf}
+                    run={run}
+                    // Ø from the run row's start, like the job card; the
+                    // tracker's own clock only starts when the renderer joined.
+                    startedAt={row?.startedAt ?? run.startedAt}
+                    onAttention={reportAttention}
+                    // #46: Stop accepted, the run ends at the next unit boundary.
+                    cancelling={row?.status === RunStatus.Cancelled}
+                  />
+                );
+              })}
             </tbody>
           </table>
         </div>
