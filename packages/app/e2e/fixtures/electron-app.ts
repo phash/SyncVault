@@ -63,7 +63,9 @@ export const test = base.extend<ElectronFixtures>({
     const app = await electron.launch({
       // Point at the app ROOT — Electron reads packages/app/package.json
       // and follows the `main` field to dist/main/electron-main.js.
-      args: [APP_ROOT, `--user-data-dir=${uniqueUserData}`],
+      // `--lang=de`: a fresh profile follows the system language (Review
+      // 2026-11-12 #102); the specs assert German text on any host.
+      args: [APP_ROOT, `--user-data-dir=${uniqueUserData}`, '--lang=de'],
       env: {
         ...process.env,
         // Override NODE_ENV so Electron loads the built renderer (not Vite dev)

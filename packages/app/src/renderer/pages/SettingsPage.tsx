@@ -12,7 +12,8 @@ import type {
 } from '../hooks/useServiceApi.js';
 import { useWebSocket } from '../hooks/useWebSocket.js';
 import { useServiceLink } from '../hooks/useServiceLink.js';
-import { applyTheme } from '../utils/theme.js';
+import { applyTheme, isThemeSetting } from '../utils/theme.js';
+import { rememberUiSettings } from '../startup-settings.js';
 import { usePipelineSettings } from '../hooks/usePipelineSettings.js';
 import { Tabs } from '../components/ui/Tabs.js';
 import type { TabItem } from '../components/ui/Tabs.js';
@@ -191,7 +192,13 @@ export function SettingsPage(): React.JSX.Element {
           await i18n.changeLanguage(settings['language']);
         }
       }
-      if (settings['theme']) setTheme(settings['theme'] as Theme);
+      const storedTheme = settings['theme'];
+      if (isThemeSetting(storedTheme)) {
+        setTheme(storedTheme);
+        // Like the language above: what is stored is what the window shows,
+        // also when the load at start missed it.
+        applyTheme(storedTheme);
+      }
       // Read autostart state from the OS (authoritative) rather than from the
       // DB — the user may have toggled the login item via Windows Task Manager.
       if (window.syncvault?.app?.getAutostart) {
@@ -396,6 +403,8 @@ export function SettingsPage(): React.JSX.Element {
       }
       // APP-17: the theme setting is applied, not just stored.
       applyTheme(theme);
+      // The next start shows both before the service answers.
+      rememberUiSettings(window.localStorage, { language, theme });
       const emailError = await saveEmail();
       if (emailError) {
         setSaveMessage(emailError);

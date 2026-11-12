@@ -1067,6 +1067,27 @@ describe('SettingsPage', () => {
         expect(document.documentElement.getAttribute('data-theme')).toBe('light'),
       );
     });
+    // Review 2026-11-12 #25: opening Settings repaired a language the start
+    // had missed, but not the theme — that needed "Save".
+    it('applies the stored theme when the settings are loaded', async () => {
+      stubRoutes((url) => (url.endsWith('/api/settings') ? { data: { theme: 'light' } } : {}));
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      await vi.waitFor(() =>
+        expect(document.documentElement.getAttribute('data-theme')).toBe('light'),
+      );
+    });
+
+    it('remembers a saved language and theme for the next start', async () => {
+      localStorage.clear();
+      stubRoutes(() => ({}));
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByLabelText('Hell'));
+      fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+      await vi.waitFor(() => expect(localStorage.getItem('syncvault.ui.theme')).toBe('light'));
+      expect(localStorage.getItem('syncvault.ui.language')).toBe('de');
+    });
   });
 
   describe('restart with running jobs (APP-3)', () => {

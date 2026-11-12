@@ -179,7 +179,9 @@ export async function launchRealApp(
 ): Promise<{ app: ElectronApplication; page: Page }> {
   await assertServicePortFree();
   const app = await electron.launch({
-    args: [APP_ROOT, `--user-data-dir=${userDataDir}`],
+    // `--lang=de`: a fresh profile follows the system language (Review
+    // 2026-11-12 #102); the specs assert German text on any host.
+    args: [APP_ROOT, `--user-data-dir=${userDataDir}`, '--lang=de'],
     env: {
       ...process.env,
       NODE_ENV: 'production',
