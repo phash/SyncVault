@@ -669,7 +669,8 @@
     "overwriteExisting": "Vorhandene Zieldateien überschreiben",
     "executeResult": "{{copied}} kopiert, {{skipped}} übersprungen, {{failed}} fehlgeschlagen von {{total}}",
     "failedReason": "Grund",
-    "failedNotice": "{{count}} Foto(s) konnten nicht gelesen werden (z. B. gesperrt oder keine Berechtigung) und werden nicht organisiert."
+    "failedNotice": "{{count}} Foto(s) konnten nicht gelesen werden (z. B. gesperrt oder keine Berechtigung) und werden nicht organisiert.",
+    "errorPathNotAllowed": "SyncVault darf auf diesen Ordner nicht zugreifen – er ist noch nicht freigegeben. Bitte den Ordner unter dem Feld freigeben (oder unter Einstellungen › Ordner & Zugriff) und erneut versuchen."
   },
   "update": {
     "title": "Updates",

@@ -11,6 +11,23 @@ import { NavigationProvider } from '../context/NavigationContext.js';
 import { PhotoSyncPage } from './PhotoSyncPage.js';
 import type { OrganizePlan } from '@syncvault/core';
 
+// The notice's own behaviour is covered in FolderAccessNotice.spec.tsx; here
+// only which folder the page hands it and whether it was picked.
+vi.mock('../components/FolderAccessNotice.js', () => ({
+  FolderAccessNotice: (props: {
+    path: string | null | undefined;
+    autoGrant?: boolean;
+    purpose?: string;
+  }) =>
+    props.path ? (
+      <div
+        data-testid={`folder-notice-${props.purpose ?? ''}`}
+        data-path={props.path}
+        data-auto-grant={String(props.autoGrant ?? false)}
+      />
+    ) : null,
+}));
+
 // ---------------------------------------------------------------------------
 // Test wrapper
 // ---------------------------------------------------------------------------
@@ -327,6 +344,52 @@ describe('PhotoSyncPage', () => {
 
     await waitFor(() => {
       expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // Review 2026-11-12 #76: a folder outside the allowlist showed the raw
+  // response body, and nothing offered to grant it.
+  describe('folders outside the allowlist (#76)', () => {
+    function refusedFetch(): ReturnType<typeof vi.fn> {
+      return vi.fn().mockImplementation(() =>
+        Promise.resolve({
+          ok: false,
+          status: 403,
+          text: () => Promise.resolve('{"error":"Path not allowed","code":"PATH_POLICY"}'),
+        }),
+      );
+    }
+
+    it('explains a refused folder instead of printing the response body', async () => {
+      vi.stubGlobal('fetch', refusedFetch());
+      render(<PhotoSyncPage />, { wrapper: Wrapper });
+      fireEvent.change(screen.getByTestId('photo-source-input'), {
+        target: { value: 'E:\\Fotos' },
+      });
+      fireEvent.click(screen.getByTestId('scan-button'));
+      const box = await screen.findByTestId('error-message');
+      expect(box).toHaveTextContent(/nicht freigegeben/i);
+      expect(box.textContent).not.toContain('PATH_POLICY');
+      expect(box.textContent).not.toContain('{');
+    });
+
+    it('shows the folder notice under source and destination, granting a picked one', async () => {
+      vi.stubGlobal('syncvault', { dialog: { openDirectory: async () => 'E:\\Fotos' } });
+      render(<PhotoSyncPage />, { wrapper: Wrapper });
+      fireEvent.change(screen.getByTestId('photo-dest-input'), {
+        target: { value: 'F:\\Sortiert' },
+      });
+      expect(screen.getByTestId('folder-notice-destination')).toHaveAttribute(
+        'data-auto-grant',
+        'false',
+      );
+      fireEvent.click(screen.getByTestId('photo-source-browse'));
+      await waitFor(() =>
+        expect(screen.getByTestId('folder-notice-source')).toHaveAttribute(
+          'data-auto-grant',
+          'true',
+        ),
+      );
     });
   });
 });

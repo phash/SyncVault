@@ -669,7 +669,8 @@
     "overwriteExisting": "Sobrescribir archivos de destino existentes",
     "executeResult": "{{copied}} copiado(s), {{skipped}} omitido(s), {{failed}} fallido(s) de {{total}}",
     "failedReason": "Motivo",
-    "failedNotice": "{{count}} foto(s) no se pudieron leer (p. ej. bloqueadas o sin permiso) y no se organizarán."
+    "failedNotice": "{{count}} foto(s) no se pudieron leer (p. ej. bloqueadas o sin permiso) y no se organizarán.",
+    "errorPathNotAllowed": "SyncVault no puede acceder a esta carpeta: todavía no está permitida. Permite la carpeta debajo del campo (o en Configuración › Carpetas y acceso) y vuelve a intentarlo."
   },
   "update": {
     "title": "Actualizaciones",

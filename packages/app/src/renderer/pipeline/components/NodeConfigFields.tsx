@@ -10,6 +10,7 @@ import React, { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ConfigField } from '../types.js';
 import { getNodeDefinition } from '../node-registry.js';
+import { FolderAccessNotice } from '../../components/FolderAccessNotice.js';
 
 /** Safely convert an unknown config value to string for form fields. */
 function configToStr(val: unknown, fallback = ''): string {
@@ -21,6 +22,76 @@ function hintId(nodeId: string, field: ConfigField): string | undefined {
   return field.hintKey ? `cfg-${nodeId}-${field.key}-hint` : undefined;
 }
 
+/**
+ * A folder field with its access notice (review 2026-11-12 #76). Before, a
+ * folder outside the allowlist was saved without a word and every run failed
+ * on it. The notice asks the service (never decides itself) and offers the
+ * grant; a folder picked in the dialog is granted on the spot — the pick is
+ * the consent — while a typed one keeps the button.
+ */
+function PathField({
+  field,
+  nodeId,
+  value,
+  onChange,
+  t,
+  errorCls,
+  describedBy,
+  purpose,
+}: {
+  field: ConfigField;
+  nodeId: string;
+  value: string;
+  onChange: (key: string, value: unknown) => void;
+  t: (key: string) => string;
+  errorCls: string;
+  describedBy: string | undefined;
+  purpose: 'source' | 'destination';
+}): React.JSX.Element {
+  const [picked, setPicked] = useState<string | null>(null);
+  return (
+    <>
+      <div className="sv-node-config-panel__path-row">
+        <input
+          id={`cfg-${nodeId}-${field.key}`}
+          className={`sv-node-config-panel__input${errorCls}`}
+          type="text"
+          value={value}
+          placeholder={field.placeholder}
+          onChange={(e) => onChange(field.key, e.target.value)}
+          aria-describedby={describedBy}
+        />
+        <button
+          type="button"
+          className="sv-btn sv-btn--ghost sv-node-config-panel__browse"
+          aria-label={t('pipeline.config.browse')}
+          onClick={() => {
+            window.syncvault?.dialog
+              ?.openDirectory?.()
+              ?.then((dir) => {
+                if (dir === null) return;
+                setPicked(dir);
+                onChange(field.key, dir);
+              })
+              ?.catch((err: unknown) => {
+                console.error('[NodeConfigFields] openDirectory failed:', err);
+              });
+          }}
+        >
+          …
+        </button>
+      </div>
+      <FolderAccessNotice
+        path={value}
+        autoGrant={picked !== null && picked === value}
+        purpose={purpose}
+        // A source folder is only read; every other folder field is written.
+        needsWrite={purpose !== 'source'}
+      />
+    </>
+  );
+}
+
 /** Renders the input control for a single config field. */
 function renderFieldInput(
   field: ConfigField,
@@ -28,7 +99,8 @@ function renderFieldInput(
   config: Record<string, unknown>,
   onChange: (key: string, value: unknown) => void,
   t: (key: string) => string,
-  hasError = false,
+  hasError: boolean,
+  purpose: 'source' | 'destination',
 ): React.ReactNode {
   const errorCls = hasError ? ' sv-node-config-panel__input--error' : '';
   const describedBy = hintId(nodeId, field);
@@ -81,34 +153,16 @@ function renderFieldInput(
   }
   if (field.type === 'path') {
     return (
-      <div className="sv-node-config-panel__path-row">
-        <input
-          id={`cfg-${nodeId}-${field.key}`}
-          className={`sv-node-config-panel__input${errorCls}`}
-          type="text"
-          value={configToStr(config[field.key] ?? field.defaultValue)}
-          placeholder={field.placeholder}
-          onChange={(e) => onChange(field.key, e.target.value)}
-          aria-describedby={describedBy}
-        />
-        <button
-          type="button"
-          className="sv-btn sv-btn--ghost sv-node-config-panel__browse"
-          aria-label={t('pipeline.config.browse')}
-          onClick={() => {
-            window.syncvault?.dialog
-              ?.openDirectory?.()
-              ?.then((dir) => {
-                if (dir !== null) onChange(field.key, dir);
-              })
-              ?.catch((err: unknown) => {
-                console.error('[NodeConfigFields] openDirectory failed:', err);
-              });
-          }}
-        >
-          …
-        </button>
-      </div>
+      <PathField
+        field={field}
+        nodeId={nodeId}
+        value={configToStr(config[field.key] ?? field.defaultValue)}
+        onChange={onChange}
+        t={t}
+        errorCls={errorCls}
+        describedBy={describedBy}
+        purpose={purpose}
+      />
     );
   }
   return (
@@ -181,6 +235,8 @@ export function NodeConfigFields({
     [definition, hiddenFieldKeys],
   );
 
+  const purpose = definition?.category === 'source' ? 'source' : 'destination';
+
   /** Set of field keys that failed validation on last save attempt. */
   const [validationErrors, setValidationErrors] = useState<Set<string>>(new Set());
 
@@ -229,7 +285,7 @@ export function NodeConfigFields({
             {field.required && <span className="sv-node-config-panel__required"> *</span>}
           </label>
         )}
-        {renderFieldInput(field, nodeId, config, handleChange, t, hasError)}
+        {renderFieldInput(field, nodeId, config, handleChange, t, hasError, purpose)}
         {field.hintKey && (
           <span id={hintId(nodeId, field)} className="sv-help-text">
             {t(field.hintKey)}

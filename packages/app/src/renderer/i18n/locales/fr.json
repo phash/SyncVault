@@ -669,7 +669,8 @@
     "overwriteExisting": "Écraser les fichiers de destination existants",
     "executeResult": "{{copied}} copié(s), {{skipped}} ignoré(s), {{failed}} échoué(s) sur {{total}}",
     "failedReason": "Raison",
-    "failedNotice": "{{count}} photo(s) n’ont pas pu être lues (p. ex. verrouillées ou sans autorisation) et ne seront pas classées."
+    "failedNotice": "{{count}} photo(s) n’ont pas pu être lues (p. ex. verrouillées ou sans autorisation) et ne seront pas classées.",
+    "errorPathNotAllowed": "SyncVault ne peut pas accéder à ce dossier – il n’est pas encore autorisé. Autorisez le dossier sous le champ (ou dans Paramètres › Dossiers et accès) et réessayez."
   },
   "update": {
     "title": "Mises à jour",

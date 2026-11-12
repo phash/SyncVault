@@ -5,7 +5,8 @@
 import React, { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { OrganizePlan } from '@syncvault/core';
-import { useServiceApi } from '../hooks/useServiceApi.js';
+import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
+import { FolderAccessNotice } from '../components/FolderAccessNotice.js';
 import { Tabs } from '../components/ui/Tabs.js';
 import type { TabItem } from '../components/ui/Tabs.js';
 
@@ -17,12 +18,32 @@ type ResultTab = 'moves' | 'duplicates' | 'noExif' | 'failed';
 // Undo windowing) rather than adding a virtualization dependency.
 const ROW_WINDOW_SIZE = 100;
 
+/**
+ * The text for a failed scan or apply (review 2026-11-12 #76). A folder the
+ * allowlist refuses gets a sentence that names the way out; any other refusal
+ * shows the service's own `error` text — never the raw response body.
+ */
+function photoErrorText(err: unknown, t: (key: string) => string): string {
+  if (err instanceof ServiceApiError) {
+    if (err.code === 'PATH_POLICY') return t('photoSync.errorPathNotAllowed');
+    const text = err.body?.['error'];
+    if (typeof text === 'string' && text !== '') return text;
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
 export function PhotoSyncPage(): React.JSX.Element {
   const { t } = useTranslation();
   const api = useServiceApi();
 
   const [sourceDir, setSourceDir] = useState('');
   const [destDir, setDestDir] = useState('');
+  // Folders picked in the dialog: their notice grants them on the spot (the
+  // pick is the consent); a typed folder keeps the grant button.
+  const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
+  const rememberPick = useCallback((dir: string) => {
+    setPicked((prev) => (prev.has(dir) ? prev : new Set(prev).add(dir)));
+  }, []);
   const [pattern, setPattern] = useState('{year}/{month}/{filename}');
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -48,23 +69,27 @@ export function PhotoSyncPage(): React.JSX.Element {
     window.syncvault.dialog
       .openDirectory()
       .then((dir) => {
-        if (dir !== null) setSourceDir(dir);
+        if (dir === null) return;
+        rememberPick(dir);
+        setSourceDir(dir);
       })
       .catch((err: unknown) => {
         console.error('[PhotoSyncPage] openDirectory failed:', err);
       });
-  }, []);
+  }, [rememberPick]);
 
   const handleBrowseDest = useCallback(() => {
     window.syncvault.dialog
       .openDirectory()
       .then((dir) => {
-        if (dir !== null) setDestDir(dir);
+        if (dir === null) return;
+        rememberPick(dir);
+        setDestDir(dir);
       })
       .catch((err: unknown) => {
         console.error('[PhotoSyncPage] openDirectory failed:', err);
       });
-  }, []);
+  }, [rememberPick]);
 
   const handleScan = useCallback(async () => {
     if (!canScan) return;
@@ -82,11 +107,11 @@ export function PhotoSyncPage(): React.JSX.Element {
       setActiveTab('moves');
       setVisibleRows(ROW_WINDOW_SIZE);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(photoErrorText(err, t));
     } finally {
       setScanning(false);
     }
-  }, [api, canScan, sourceDir, destDir, pattern]);
+  }, [api, canScan, sourceDir, destDir, pattern, t]);
 
   // FS2 (audit v0.4.2): apply the computed moves via /photo-sync/execute.
   // The server re-validates every path; the client does not need to retry
@@ -105,11 +130,11 @@ export function PhotoSyncPage(): React.JSX.Element {
         failed: result.failed,
       });
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(photoErrorText(err, t));
     } finally {
       setExecuting(false);
     }
-  }, [api, plan, overwrite, executing]);
+  }, [api, plan, overwrite, executing, t]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -203,6 +228,12 @@ export function PhotoSyncPage(): React.JSX.Element {
           <span id="photo-source-hint" className="sv-help-text">
             {t('photoSync.sourceDirHint')}
           </span>
+          <FolderAccessNotice
+            path={sourceDir.trim()}
+            autoGrant={picked.has(sourceDir.trim())}
+            purpose="source"
+            needsWrite={false}
+          />
         </div>
 
         <div className="sv-form-group">
@@ -233,6 +264,11 @@ export function PhotoSyncPage(): React.JSX.Element {
           <span id="photo-dest-hint" className="sv-help-text">
             {t('photoSync.destDirHint')}
           </span>
+          <FolderAccessNotice
+            path={destDir.trim()}
+            autoGrant={picked.has(destDir.trim())}
+            purpose="destination"
+          />
         </div>
 
         <div className="sv-form-group">
