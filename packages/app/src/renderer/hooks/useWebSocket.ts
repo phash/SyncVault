@@ -24,6 +24,7 @@ import type {
 } from '@syncvault/core';
 import { WebSocketSharedContext } from './websocket-shared-context.js';
 import { SERVICE_WS_BASE_URL } from '../../shared/service-endpoint.js';
+import { EndedRuns } from '../../shared/ended-runs.js';
 import { markRunsDisconnected, reduceWorkflowEvent } from './useWorkflowProgress.js';
 import type { WorkflowRunProgress } from './useWorkflowProgress.js';
 
@@ -142,6 +143,9 @@ export function useWebSocketConnection(enabled = true): UseWebSocketReturn {
   // mid-step can be attributed to its workflow (see reduceWorkflowEvent).
   const activeIdsRef = useRef<string[]>([]);
   const plainJobIdsRef = useRef<Set<string>>(new Set());
+  // Review 2026-11-12 #7: a progress frame after its run's terminal event
+  // (a copy in flight at Stop) must not re-create the live bar.
+  const endedRunsRef = useRef(new EndedRuns());
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -178,7 +182,14 @@ export function useWebSocketConnection(enabled = true): UseWebSocketReturn {
         activeIdsRef.current = activeIdsRef.current.filter((id) => id !== event.payload.workflowId);
       }
 
+      if (event.type === 'job:finished' || event.type === 'job:error') {
+        endedRunsRef.current.add(event.payload.runId);
+      } else if (event.type === 'job:started' || event.type === 'job:resumed') {
+        endedRunsRef.current.delete(event.payload.runId);
+      }
+
       if (event.type === 'job:progress') {
+        if (endedRunsRef.current.has(event.payload.runId)) return;
         setJobProgress((prev) => {
           const next = new Map(prev);
           next.set(event.payload.runId, event.payload);

@@ -511,6 +511,37 @@ describe('ServiceManager', () => {
       expect(activity).toHaveBeenLastCalledWith('idle');
     });
 
+    // Review 2026-11-12 #7: a late progress frame of a cancelled run must not
+    // turn the tray back to "running" (and count as an active sync at quit).
+    it('ignores job:progress of a run that already finished', () => {
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      const send = (type: string, payload: Record<string, unknown>): void =>
+        mockWs.emit('message', { data: JSON.stringify({ type, payload }) });
+      send('job:progress', { runId: 'r1', jobId: 'j1' });
+      send('job:finished', { runId: 'r1', jobId: 'j1', status: 'cancelled' });
+      send('job:progress', { runId: 'r1', jobId: 'j1' });
+      expect(activity).toHaveBeenLastCalledWith('idle');
+      expect(tokenManager.getActiveRunCount()).toBe(0);
+    });
+
+    it('counts a resumed run as running again', () => {
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      const send = (type: string, payload: Record<string, unknown>): void =>
+        mockWs.emit('message', { data: JSON.stringify({ type, payload }) });
+      send('job:error', { runId: 'r1', jobId: 'j1', error: 'x' });
+      send('job:started', { runId: 'r1', jobId: 'j1' });
+      send('job:progress', { runId: 'r1', jobId: 'j1' });
+      expect(tokenManager.getActiveRunCount()).toBe(1);
+      send('job:paused', { runId: 'r1', jobId: 'j1' });
+      send('job:resumed', { runId: 'r1', jobId: 'j1' });
+      send('job:progress', { runId: 'r1', jobId: 'j1' });
+      expect(activity).toHaveBeenLastCalledWith('running');
+    });
+
     it('treats a cancelled run as idle, not as an error', () => {
       const activity = vi.fn();
       tokenManager.setActivityListener(activity);

@@ -568,6 +568,38 @@ describe('useWebSocket', () => {
     expect(result.current.jobProgress.has('run-1')).toBe(false);
   });
 
+  // Review 2026-11-12 #7: a progress frame that arrives after the run ended
+  // (a copy in flight at the cancel) brought the run back as "running".
+  it('ignores job:progress of a run that already finished', async () => {
+    const { result } = renderHook(() => useWebSocket());
+    await act(() => vi.runAllTimersAsync());
+    act(() => mockWs.emit('message', progressMessage('run-1')));
+    act(() =>
+      mockWs.emit('message', {
+        data: JSON.stringify({
+          type: 'job:finished',
+          payload: { runId: 'run-1', jobId: 'job-1', status: 'cancelled' },
+        }),
+      }),
+    );
+    act(() => mockWs.emit('message', progressMessage('run-1')));
+    expect(result.current.jobProgress.size).toBe(0);
+  });
+
+  it('shows progress again for a run that was paused and resumed', async () => {
+    const { result } = renderHook(() => useWebSocket());
+    await act(() => vi.runAllTimersAsync());
+    const send = (type: string): void =>
+      mockWs.emit('message', {
+        data: JSON.stringify({ type, payload: { runId: 'run-1', jobId: 'job-1' } }),
+      });
+    act(() => mockWs.emit('message', progressMessage('run-1')));
+    act(() => send('job:paused'));
+    act(() => send('job:resumed'));
+    act(() => mockWs.emit('message', progressMessage('run-1')));
+    expect(result.current.jobProgress.has('run-1')).toBe(true);
+  });
+
   it('clears stale progress when the connection drops (APP-5)', async () => {
     const { result } = renderHook(() => useWebSocket());
     await act(() => vi.runAllTimersAsync());

@@ -1858,11 +1858,18 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * Perf audit (2026-05) C1: build a throttle that coalesces the executor's
    * per-file progress events into the outward `job:progress` stream. Shared
    * by executeSync + executeSyncResume so the two paths can't drift.
+   *
+   * Review 2026-11-12 #7: nothing goes out once `signal` is aborted. A cancel
+   * sends `job:finished` at once, while the copies in flight still finish and
+   * report; their frame arrived after the terminal event and brought the run
+   * back as "running" in the app. Pause does not abort, so its last frame
+   * still lands before `job:paused`.
    */
-  private createProgressThrottle(): ProgressThrottle<SyncProgress> {
+  private createProgressThrottle(signal: AbortSignal): ProgressThrottle<SyncProgress> {
     return new ProgressThrottle<SyncProgress>(
       PROGRESS_THROTTLE_MS,
       (progress) => {
+        if (signal.aborted) return;
         this.emit('job:progress', progress);
       },
       // R7: a large file's announce and its post-copy sample are never coalesced away.
@@ -1988,7 +1995,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
     // Perf audit (2026-05) C1: function-scoped so the catch block can flush
     // the final progress frame too.
-    const progressThrottle = this.createProgressThrottle();
+    const progressThrottle = this.createProgressThrottle(signal);
     const flushAll = (): void => {
       flushFileLogBuffer();
       progressThrottle.flush();

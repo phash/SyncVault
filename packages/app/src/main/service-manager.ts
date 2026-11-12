@@ -1,5 +1,6 @@
 import type { BrowserWindow } from 'electron';
 import { SERVICE_BASE_URL } from '../shared/service-endpoint.js';
+import { EndedRuns } from '../shared/ended-runs.js';
 
 export type ServiceStatus = 'running' | 'stopped' | 'error';
 
@@ -31,6 +32,8 @@ export class ServiceManager {
   // APP-30: run ids currently active, so one finishing/paused run doesn't
   // flip the tray to idle while another is still copying.
   private readonly activeRuns = new Set<string>();
+  // Review 2026-11-12 #7: runs whose job:finished / job:error arrived.
+  private readonly endedRuns = new EndedRuns();
   private lastRunFailed = false;
 
   constructor(
@@ -161,16 +164,25 @@ export class ServiceManager {
 
       switch (type) {
         case 'job:started':
-          if (runId) this.activeRuns.add(runId);
+        case 'job:resumed':
+          if (runId) {
+            this.endedRuns.delete(runId);
+            this.activeRuns.add(runId);
+          }
           this.lastRunFailed = false;
           break;
         case 'job:progress':
           this.notifyRenderer('job:progress', payload);
-          if (runId) this.activeRuns.add(runId);
+          // #7: a frame after the run's end (a copy in flight at Stop) must
+          // not make the tray busy again.
+          if (runId && !this.endedRuns.has(runId)) this.activeRuns.add(runId);
           break;
         case 'job:finished': {
           this.notifyRenderer('job:finished', payload);
-          if (runId) this.activeRuns.delete(runId);
+          if (runId) {
+            this.activeRuns.delete(runId);
+            this.endedRuns.add(runId);
+          }
           // FUNC-S-59: a non-success finish drives the tray to the error
           // icon. A user cancel is not a failure.
           const status = fields['status'];
@@ -179,7 +191,10 @@ export class ServiceManager {
           break;
         }
         case 'job:error':
-          if (runId) this.activeRuns.delete(runId);
+          if (runId) {
+            this.activeRuns.delete(runId);
+            this.endedRuns.add(runId);
+          }
           this.lastRunFailed = true;
           break;
         case 'job:paused':

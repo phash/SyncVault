@@ -1493,6 +1493,38 @@ describe('SyncEngineService', () => {
       expect(row?.throughputBytes).toBe(copied);
     });
 
+    // Review 2026-11-12 #7: the copies in flight at the cancel finish after
+    // job:finished went out, and their progress frame (sent directly or by
+    // the post-execute flush) brought the run back as "running" in the UI.
+    it('sends no job:progress for a cancelled run after its job:finished (#7)', async () => {
+      const total = 500;
+      for (let i = 0; i < total; i++) writeFileSync(join(src, `f${i}.txt`), `content ${i}`);
+      const job = localJob(src, dst);
+      const done = settle(job.id);
+      const order: Array<{ type: 'progress' | 'finished'; runId: string }> = [];
+      let cancelled = false;
+      syncEngine.on('job:progress', (p: { runId: string }) => {
+        order.push({ type: 'progress', runId: p.runId });
+        if (!cancelled) {
+          cancelled = true;
+          syncEngine.cancelJob(job.id);
+        }
+      });
+      syncEngine.on('job:finished', (e: { runId: string }) => {
+        order.push({ type: 'finished', runId: e.runId });
+      });
+      const runId = syncEngine.runJob(job.id);
+      await done;
+      // The executor has returned (and flushed) once the stats are recorded.
+      await vi.waitFor(() => expect(repos.runs.findById(runId)?.throughputBytes).not.toBeNull());
+
+      const finishedAt = order.findIndex((e) => e.type === 'finished' && e.runId === runId);
+      expect(finishedAt).toBeGreaterThan(-1);
+      const late = order.slice(finishedAt + 1).filter((e) => e.type === 'progress');
+      expect(late).toEqual([]);
+      expect(repos.runs.findById(runId)?.status).toBe(RunStatus.Cancelled);
+    });
+
     // SVC-11: a paused run used to be a dead end — cancel said "not running".
     it('cancels a PAUSED run (SVC-11)', () => {
       const job = localJob(src, dst);
