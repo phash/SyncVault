@@ -2695,11 +2695,22 @@ describe('filter step — pattern semantics', () => {
   });
 
   /** Run `source → filter` and return the filter's output paths. */
-  async function filterOutputs(config: Record<string, unknown>): Promise<string[]> {
+  async function filterOutputs(
+    config: Record<string, unknown>,
+    sourcePath = src,
+    logs: StepLogEvent[] = [],
+  ): Promise<string[]> {
     const executor = new WorkflowExecutor();
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
     const workflow = makeWorkflow({
       steps: [
-        { id: 'source-1', type: 'source', config: { path: src }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'source-1',
+          type: 'source',
+          config: { path: sourcePath },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
         {
           id: 'filter-1',
           type: 'filter',
@@ -2739,6 +2750,78 @@ describe('filter step — pattern semantics', () => {
   it('includes a whole folder named by an include pattern', async () => {
     const kept = await filterOutputs({ include: 'src' });
     expect(kept.sort()).toEqual(['src/app.js', 'src/notes.txt']);
+  });
+
+  // Review 2026-11-12 #66: the source step hands out CANONICAL paths (links
+  // followed), so the filter must match against the canonical root too.
+  // Against the configured link path no root contained the files, every
+  // pattern saw only a basename, and `node_modules` / `src/**` silently did
+  // nothing.
+  const itLinks = process.platform !== 'win32' ? it : it.skip;
+
+  itLinks('excludes a folder when the source is reached through a link', async () => {
+    const link = join(tempDir, 'verknuepfung');
+    symlinkSync(src, link, 'dir');
+    const kept = await filterOutputs({ exclude: 'node_modules' }, link);
+    expect(kept.sort()).toEqual(['scratch.tmp', 'src/app.js', 'src/notes.txt']);
+  });
+
+  itLinks('includes by a folder pattern when the source is reached through a link', async () => {
+    const link = join(tempDir, 'verknuepfung');
+    symlinkSync(src, link, 'dir');
+    const kept = await filterOutputs({ include: 'src/**' }, link);
+    expect(kept.sort()).toEqual(['src/app.js', 'src/notes.txt']);
+  });
+
+  it('keeps — and names — a file the size filter cannot read the size of', async () => {
+    const blocked = join(src, 'src', 'app.js');
+    const realStat = fsp.stat.bind(fsp);
+    const spy = vi
+      .spyOn(fsp, 'stat')
+      .mockImplementation((p: unknown, opts?: unknown) =>
+        p === blocked
+          ? Promise.reject(
+              Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }),
+            )
+          : realStat(p as string, opts as undefined),
+      );
+    const logs: StepLogEvent[] = [];
+    try {
+      const kept = await filterOutputs({ maxSize: 1_000_000 }, src, logs);
+      // Kept, so the backup step reports it per file — never silently missing.
+      expect(kept).toContain('src/app.js');
+      expect(
+        logs.some(
+          (l) => l.stepId === 'filter-1' && l.level === 'warn' && l.message.includes('app.js'),
+        ),
+      ).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('drops a file that vanished before the size filter, with a warning', async () => {
+    const gone = join(src, 'src', 'notes.txt');
+    const realStat = fsp.stat.bind(fsp);
+    const spy = vi
+      .spyOn(fsp, 'stat')
+      .mockImplementation((p: unknown, opts?: unknown) =>
+        p === gone
+          ? Promise.reject(Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' }))
+          : realStat(p as string, opts as undefined),
+      );
+    const logs: StepLogEvent[] = [];
+    try {
+      const kept = await filterOutputs({ maxSize: 1_000_000 }, src, logs);
+      expect(kept).not.toContain('src/notes.txt');
+      expect(
+        logs.some(
+          (l) => l.stepId === 'filter-1' && l.level === 'warn' && l.message.includes('notes.txt'),
+        ),
+      ).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

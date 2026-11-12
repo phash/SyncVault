@@ -2478,7 +2478,21 @@ export class WorkflowExecutor extends EventEmitter {
         // anywhere downstream of its sources still knows what the paths are
         // relative to. A file under none of them falls back to its basename —
         // the old behaviour, for the case where there is nothing better.
-        const matchRoots = this.resolveSourceRoots(step, workflow).map((r) => path.resolve(r));
+        //
+        // Review 2026-11-12 #66: the source step hands out CANONICAL paths
+        // (`resolveSafePath` follows a junction, symlink or `subst` drive), so
+        // the root they are relative to must be the canonical one too — the
+        // policy's own answer, as in the backup case. The lexical form stays
+        // as a second candidate for a root the policy refuses here.
+        const matchRoots = this.resolveSourceRoots(step, workflow).flatMap((r) => {
+          const lexical = path.resolve(r);
+          try {
+            const canonical = this.safe(r);
+            return canonical === lexical ? [canonical] : [canonical, lexical];
+          } catch {
+            return [lexical];
+          }
+        });
         const relativeForMatch = new Map<string, string>();
         for (const p of filtered) relativeForMatch.set(p, relativeToRoot(p, matchRoots));
         const matchesAny = (p: string, patterns: string[]): boolean =>
@@ -2519,8 +2533,29 @@ export class WorkflowExecutor extends EventEmitter {
               if (minSize !== undefined && stat.size < minSize) continue;
               if (maxSize !== undefined && stat.size > maxSize) continue;
               sizeFiltered.push(p);
-            } catch {
-              // Skip inaccessible files
+            } catch (err) {
+              // Review 2026-11-12 #66: never drop a file silently. One that is
+              // gone since the scan has nothing left to back up; any other
+              // failure (access denied, I/O error) keeps the file, so the step
+              // that reads it reports it per file instead of it quietly
+              // missing from a green backup.
+              const code = errnoCode(err);
+              if (code === 'ENOENT') {
+                this.emitStepLog(
+                  runId,
+                  step.id,
+                  `Size filter: ${p} no longer exists — left out`,
+                  'warn',
+                );
+                continue;
+              }
+              this.emitStepLog(
+                runId,
+                step.id,
+                `Size filter: could not read the size of ${p} (${code}) — kept, so the next step reports it if it cannot read it either`,
+                'warn',
+              );
+              sizeFiltered.push(p);
             }
           }
           filtered = sizeFiltered;
