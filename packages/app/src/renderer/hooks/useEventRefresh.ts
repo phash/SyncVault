@@ -31,6 +31,10 @@ export const RUN_LIST_REFRESH_EVENTS: ReadonlySet<ServiceEvent['type']> = new Se
   'job:resumed',
   'run:summary',
   'workflow:finished',
+  // Review 2026-11-12 #43: the snapshot the service sends on every connect
+  // (and at engine start/stop). Whatever the page fetched before a gap is
+  // stale — a run that ended meanwhile sent its end to nobody.
+  'service:status',
 ]);
 
 export function isRunListRefreshEvent(event: ServiceEvent): boolean {

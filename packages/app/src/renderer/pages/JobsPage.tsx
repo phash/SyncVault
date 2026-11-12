@@ -9,7 +9,7 @@ import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useStat
 import { useTranslation } from 'react-i18next';
 import type { Job, Run, SyncProgress, Workflow } from '@syncvault/core';
 import { RunStatus } from '@syncvault/core';
-import { useServiceApi } from '../hooks/useServiceApi.js';
+import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { currentRunForWorkflow } from '../hooks/useWorkflowProgress.js';
 import { useServiceEvents, useWebSocket } from '../hooks/useWebSocket.js';
@@ -110,6 +110,11 @@ function getScheduleGroup(triggers: Job['triggers']): ScheduleGroup {
 function getScheduleGroupLabel(group: ScheduleGroup, t: TFunction): string {
   const key = `schedule.group${group.charAt(0).toUpperCase() + group.slice(1)}`;
   return t(key);
+}
+
+/** The service's answer to Stop / Pause for a run that already ended (409). */
+function isNotRunning(err: unknown): boolean {
+  return err instanceof ServiceApiError && err.code === 'JOB_NOT_RUNNING';
 }
 
 function getTriggersFromDisplay(dj: DisplayJob): Job['triggers'] {
@@ -501,6 +506,11 @@ export function JobsPage(): React.JSX.Element {
         await api.pauseJob(jobId);
         void loadData();
       } catch (err: unknown) {
+        // #43: the run already ended — the card was stale, not the click wrong.
+        if (isNotRunning(err)) {
+          void loadData();
+          return;
+        }
         const msg = err instanceof Error ? err.message : String(err);
         setErrorDialog(msg);
       }
@@ -543,6 +553,12 @@ export function JobsPage(): React.JSX.Element {
           next.delete(id);
           return next;
         });
+        // #43: the run already ended (e.g. while the connection was away):
+        // the card was stale. Show what is true now instead of an error.
+        if (isNotRunning(err)) {
+          void loadData();
+          return;
+        }
         const msg = err instanceof Error ? err.message : String(err);
         setErrorDialog(msg);
       }

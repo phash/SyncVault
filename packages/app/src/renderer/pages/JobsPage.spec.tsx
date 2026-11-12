@@ -806,6 +806,95 @@ describe('JobsPage — Stop on a running Sicherung (#46)', () => {
   });
 });
 
+// Review 2026-11-12 #43: a run that ended while the socket was away stayed
+// "running" on the card (Stop, no Start) — nothing reloaded after reconnect.
+describe('JobsPage — resync after reconnect (#43)', () => {
+  const runRow = (status: string): Record<string, unknown> => ({
+    id: 'run-5',
+    jobId: 'job-1',
+    kind: 'job',
+    status,
+    startedAt: Date.now() - 60_000,
+    finishedAt: status === 'running' ? null : Date.now(),
+    filesScanned: 0,
+    filesCopied: 0,
+    filesDeleted: 0,
+    filesSkipped: 0,
+    bytesTotal: 0,
+    errorMessage: null,
+    remainingPlan: null,
+  });
+
+  function stub(
+    state: { status: string },
+    cancel?: () => Promise<unknown>,
+  ): ReturnType<typeof vi.fn> {
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (init?.method === 'POST' && /\/cancel$/.test(u) && cancel) return cancel();
+      const payload = u.includes('/api/runs')
+        ? [runRow(state.status)]
+        : u.includes('/api/workflows')
+          ? { data: [] }
+          : u.includes('/api/jobs')
+            ? [sampleJobs[0]]
+            : [];
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  beforeEach(() => {
+    socket = createFakeWebSocket();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('reloads on the connect snapshot: a run that ended meanwhile gets its Start back', async () => {
+    const state = { status: 'running' };
+    stub(state);
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    expect(screen.getByTestId('job-stop-job-1')).toBeInTheDocument();
+
+    state.status = 'error';
+    socket.emit({ type: 'service:status', payload: { running: true, activeJobs: [] } });
+
+    expect(await screen.findByTestId('job-start-job-1')).toBeInTheDocument();
+    expect(screen.queryByTestId('job-stop-job-1')).not.toBeInTheDocument();
+  });
+
+  it('Stop on a run that already ended reloads instead of showing an error', async () => {
+    const state = { status: 'running' };
+    const fetchMock = stub(state, () => {
+      state.status = 'error';
+      return Promise.resolve({
+        ok: false,
+        status: 409,
+        text: () =>
+          Promise.resolve(
+            JSON.stringify({ error: 'Job "job-1" is not running', code: 'JOB_NOT_RUNNING' }),
+          ),
+      });
+    });
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    const runsBefore = fetchMock.mock.calls.filter(([u]) =>
+      /\/api\/runs(\?|$)/.test(String(u)),
+    ).length;
+
+    fireEvent.click(screen.getByTestId('job-stop-job-1'));
+
+    expect(await screen.findByTestId('job-start-job-1')).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls.filter(([u]) => /\/api\/runs(\?|$)/.test(String(u))).length,
+    ).toBeGreaterThan(runsBefore);
+  });
+});
+
 describe('JobsPage — opened from the dashboard (0.10.4)', () => {
   afterEach(() => {
     vi.unstubAllGlobals();

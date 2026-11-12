@@ -683,6 +683,36 @@ describe('DashboardPage — live refresh', () => {
     await vi.waitFor(() => expect(feed.textContent).toMatch(/Fehler/));
   });
 
+  // Review 2026-11-12 #43: a run that ended during a connection gap stayed
+  // "running" (Start disabled) — nothing reloaded on the reconnect.
+  it('reloads on the connect snapshot: a Sicherung that ended meanwhile can start again', async () => {
+    let status = 'running';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        const u = String(url);
+        const payload = u.includes('/api/workflows')
+          ? [workflow]
+          : u.includes('/api/runs')
+            ? [{ ...wfRun, status, finishedAt: null }]
+            : u.includes('/api/jobs')
+              ? [job]
+              : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+    render(<DashboardPage />, { wrapper: Wrapper });
+    const start = await screen.findByRole('button', { name: /Starten: Fotos sichern/ });
+    expect(start).toBeDisabled();
+
+    status = 'error';
+    socket.emit({ type: 'service:status', payload: { running: true, activeJobs: [] } });
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /Starten: Fotos sichern/ })).toBeEnabled(),
+    );
+  });
+
   it('names Sicherung (workflow) runs in the activity feed (APP-15)', async () => {
     stubApi();
     render(<DashboardPage />, { wrapper: Wrapper });
