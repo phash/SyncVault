@@ -236,3 +236,57 @@ describe('RunLogModal', () => {
     });
   });
 });
+
+// Review 2026-11-12 #95: dates pinned to de-DE, and a dialog that took no
+// focus, did not trap Tab and did not give focus back.
+describe('RunLogModal — locale and focus (#95)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockFetchRunDetails.mockResolvedValue({
+      id: 'run-1',
+      startedAt: 1709300000000,
+      logs: [
+        {
+          id: 1,
+          runId: 'run-1',
+          level: LogLevel.Info,
+          message: 'Copied a.txt',
+          filePath: null,
+          timestamp: 1709300001000,
+        },
+      ],
+    });
+  });
+
+  it('formats times in the host locale, never a pinned de-DE', async () => {
+    const time = vi.spyOn(Date.prototype, 'toLocaleTimeString');
+    const date = vi.spyOn(Date.prototype, 'toLocaleDateString');
+    render(<RunLogModal runId="run-1" jobName="A" onClose={vi.fn()} />);
+    await screen.findByText('Copied a.txt');
+    for (const call of [...time.mock.calls, ...date.mock.calls]) {
+      expect(call[0]).not.toBe('de-DE');
+    }
+    time.mockRestore();
+    date.mockRestore();
+  });
+
+  it('is modal, takes the focus and gives it back on close', async () => {
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    opener.focus();
+    const { unmount } = render(<RunLogModal runId="run-1" jobName="A" onClose={vi.fn()} />);
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    unmount();
+    expect(document.activeElement).toBe(opener);
+    opener.remove();
+  });
+
+  it('Escape closes it exactly once', async () => {
+    const onClose = vi.fn();
+    render(<RunLogModal runId="run-1" jobName="A" onClose={onClose} />);
+    await userEvent.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});

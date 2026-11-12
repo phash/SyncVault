@@ -31,6 +31,27 @@ const TIME_FORMAT = new Intl.DateTimeFormat(undefined, {
 
 const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'] as const;
 
+/** One relative-time formatter per UI language (construction is the cost). */
+const RELATIVE_FORMATS = new Map<string, Intl.RelativeTimeFormat>();
+
+/**
+ * Review 2026-11-12 #95: "in 5 minutes" / "in 3 Stunden" / "dans 2 jours" in
+ * the UI language. Text, so it follows the i18n language (dates follow the
+ * OS locale). Minutes below an hour, hours below a day, days beyond; never
+ * "in 0".
+ */
+export function formatRelativeFromNow(diffMs: number, language: string): string {
+  let rtf = RELATIVE_FORMATS.get(language);
+  if (!rtf) {
+    rtf = new Intl.RelativeTimeFormat(language, { numeric: 'always', style: 'long' });
+    RELATIVE_FORMATS.set(language, rtf);
+  }
+  const minutes = Math.max(1, Math.round(diffMs / 60_000));
+  if (minutes < 60) return rtf.format(minutes, 'minute');
+  if (minutes < 1440) return rtf.format(Math.round(minutes / 60), 'hour');
+  return rtf.format(Math.round(minutes / 1440), 'day');
+}
+
 /**
  * Format a millisecond timestamp as a medium date + short time.
  * Returns an em dash for null/0/undefined (no run yet).

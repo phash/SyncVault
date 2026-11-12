@@ -1193,7 +1193,13 @@
     "skipped": "Skipped",
     "success": "Successful",
     "failed": "Failed",
-    "partial": "With warnings — not every file was backed up"
+    "partial": "With warnings — not every file was backed up",
+    "stepStatus": {
+      "pending": "waiting",
+      "running": "running",
+      "success": "done",
+      "error": "failed"
+    }
   },
   "pipelineSidebar": {
     "title": "Building Blocks",

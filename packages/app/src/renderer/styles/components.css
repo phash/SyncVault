@@ -4224,8 +4224,17 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   display: flex;
   align-items: center;
   gap: var(--sv-space-2);
+  margin: 0;
   padding: var(--sv-space-2) 0;
+  list-style: none;
   overflow-x: auto;
+}
+
+/* Review 2026-11-12 #95: one list item per step — the node and its arrow. */
+.sv-live-pipeline__item {
+  display: flex;
+  align-items: center;
+  gap: var(--sv-space-2);
 }
 
 .sv-live-pipeline__node {

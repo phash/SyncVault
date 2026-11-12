@@ -1193,7 +1193,13 @@
     "skipped": "Ignorés",
     "success": "Réussie",
     "failed": "Échouée",
-    "partial": "Avec avertissements — tous les fichiers n’ont pas été sauvegardés"
+    "partial": "Avec avertissements — tous les fichiers n’ont pas été sauvegardés",
+    "stepStatus": {
+      "pending": "en attente",
+      "running": "en cours",
+      "success": "terminé",
+      "error": "échoué"
+    }
   },
   "pipelineSidebar": {
     "title": "Blocs de construction",

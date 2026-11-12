@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from 'vitest';
-import { formatBytes, formatDate, formatTime } from './format.js';
+import { formatBytes, formatDate, formatRelativeFromNow, formatTime } from './format.js';
 
 describe('formatBytes', () => {
   it('returns "0 B" for zero', () => {
@@ -51,5 +51,27 @@ describe('formatTime', () => {
   it('accepts both a number and a Date', () => {
     const ts = 1709300000000;
     expect(formatTime(ts)).toBe(formatTime(new Date(ts)));
+  });
+});
+
+// Review 2026-11-12 #95: "in 5 Min" / "in 3 Std" / "in 2 Tage" in every
+// language, and "in 1 Tage" in German.
+describe('formatRelativeFromNow', () => {
+  const MIN = 60_000;
+
+  it('says minutes, hours and days in the UI language', () => {
+    const en = [5 * MIN, 3 * 60 * MIN, 2 * 1440 * MIN].map((ms) => formatRelativeFromNow(ms, 'en'));
+    expect(en[0]).toMatch(/5/);
+    for (const text of en) expect(text).not.toMatch(/\bMin\b|\bStd\b|\bTage\b/);
+    expect(formatRelativeFromNow(2 * 1440 * MIN, 'fr')).not.toMatch(/Tage/);
+  });
+
+  it('uses the singular where the language needs it', () => {
+    expect(formatRelativeFromNow(1440 * MIN, 'de')).not.toMatch(/1 Tage\b/);
+    expect(formatRelativeFromNow(1440 * MIN, 'de')).toMatch(/1 Tag/);
+  });
+
+  it('never says "in 0 minutes"', () => {
+    expect(formatRelativeFromNow(10_000, 'en')).toMatch(/1/);
   });
 });

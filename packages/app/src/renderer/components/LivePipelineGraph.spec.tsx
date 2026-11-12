@@ -23,9 +23,10 @@ describe('LivePipelineGraph', () => {
   it('renders all steps', () => {
     const statuses = new Map<string, StepStatus>();
     render(<LivePipelineGraph steps={steps} edges={edges} stepStatuses={statuses} />);
-    expect(screen.getByText('source')).toBeInTheDocument();
-    expect(screen.getByText('copy')).toBeInTheDocument();
-    expect(screen.getByText('destination')).toBeInTheDocument();
+    // Review 2026-11-12 #95: the step names in words, as on the live line.
+    expect(screen.getByText('liveCard.step.source')).toBeInTheDocument();
+    expect(screen.getByText('liveCard.step.copy')).toBeInTheDocument();
+    expect(screen.getByText('liveCard.step.destination')).toBeInTheDocument();
   });
 
   it('applies running class for active steps', () => {
@@ -69,5 +70,28 @@ describe('LivePipelineGraph', () => {
     render(<LivePipelineGraph steps={steps} edges={edges} stepStatuses={statuses} />);
     expect(screen.getByText('✓')).toBeInTheDocument();
     expect(screen.getByText('◉')).toBeInTheDocument();
+  });
+});
+
+describe('LivePipelineGraph — words and list semantics (#95)', () => {
+  it('names a backup step like the live line, not by its raw type', () => {
+    const backup: WorkflowStep[] = [
+      { id: 'b1', type: 'backup', config: {}, retryCount: 0, retryDelayMs: 0 },
+    ];
+    render(<LivePipelineGraph steps={backup} edges={[]} stepStatuses={new Map()} />);
+    expect(screen.getByText('liveCard.step.backupPacked')).toBeInTheDocument();
+    expect(screen.queryByText('backup')).toBeNull();
+  });
+
+  it('is a list with one item per step that states its status in words', () => {
+    const statuses = new Map<string, StepStatus>([['s2', 'running']]);
+    const { container } = render(
+      <LivePipelineGraph steps={steps} edges={edges} stepStatuses={statuses} />,
+    );
+    expect(container.querySelector('[role="img"]')).toBeNull();
+    const items = screen.getAllByRole('listitem');
+    expect(items).toHaveLength(3);
+    expect(items[1]).toHaveTextContent('liveLog.stepStatus.running');
+    expect(items[0]).toHaveTextContent('liveLog.stepStatus.pending');
   });
 });

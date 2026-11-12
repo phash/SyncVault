@@ -1193,7 +1193,13 @@
     "skipped": "Saltati",
     "success": "Riuscito",
     "failed": "Non riuscito",
-    "partial": "Con avvisi — non tutti i file sono stati salvati"
+    "partial": "Con avvisi — non tutti i file sono stati salvati",
+    "stepStatus": {
+      "pending": "in attesa",
+      "running": "in corso",
+      "success": "completato",
+      "error": "non riuscito"
+    }
   },
   "pipelineSidebar": {
     "title": "Blocchi di costruzione",

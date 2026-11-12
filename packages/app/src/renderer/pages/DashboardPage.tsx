@@ -35,7 +35,7 @@ import { runStartErrorKey } from '../utils/run-start-error.js';
 import { apiErrorKey } from '../utils/api-error-key.js';
 import { findScheduleTrigger } from '../utils/trigger-utils.js';
 // UI-03: shared singleton formatters (formatBytes/formatDate).
-import { formatDate } from '../utils/format.js';
+import { formatDate, formatRelativeFromNow } from '../utils/format.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -92,7 +92,7 @@ function statusDotClass(status: RunStatus): string {
 // ---------------------------------------------------------------------------
 
 export function DashboardPage(): React.JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const api = useServiceApi();
   const { isConnected, jobProgress, workflowRuns } = useWebSocket();
   const { navigate } = useNavigation();
@@ -641,14 +641,12 @@ export function DashboardPage(): React.JSX.Element {
                 hour: '2-digit',
                 minute: '2-digit',
               }).format(entry.nextRun);
-              const diffMs = entry.nextRun.getTime() - Date.now();
-              const diffMin = Math.max(1, Math.round(diffMs / 60000));
-              const relativeStr =
-                diffMin < 60
-                  ? t('nextJobs.in', { time: `${diffMin} Min` })
-                  : diffMin < 1440
-                    ? t('nextJobs.in', { time: `${Math.round(diffMin / 60)} Std` })
-                    : t('nextJobs.in', { time: `${Math.round(diffMin / 1440)} Tage` });
+              // #95: the whole phrase in the UI language ("in 1 Tag", not
+              // "in 1 Tage"; not "in 5 Min" in English).
+              const relativeStr = formatRelativeFromNow(
+                entry.nextRun.getTime() - Date.now(),
+                i18n.language,
+              );
 
               const durationStr =
                 entry.medianDuration !== null

@@ -1193,7 +1193,13 @@
     "skipped": "Omitidos",
     "success": "Correcto",
     "failed": "Fallido",
-    "partial": "Con advertencias — no se guardaron todos los archivos"
+    "partial": "Con advertencias — no se guardaron todos los archivos",
+    "stepStatus": {
+      "pending": "en espera",
+      "running": "en curso",
+      "success": "completado",
+      "error": "fallido"
+    }
   },
   "pipelineSidebar": {
     "title": "Bloques de construcción",

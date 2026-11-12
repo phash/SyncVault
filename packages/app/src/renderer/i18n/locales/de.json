@@ -1193,7 +1193,13 @@
     "skipped": "Übersprungen",
     "success": "Erfolgreich",
     "failed": "Fehlgeschlagen",
-    "partial": "Mit Warnungen — nicht alle Dateien wurden gesichert"
+    "partial": "Mit Warnungen — nicht alle Dateien wurden gesichert",
+    "stepStatus": {
+      "pending": "wartet",
+      "running": "läuft",
+      "success": "erledigt",
+      "error": "fehlgeschlagen"
+    }
   },
   "pipelineSidebar": {
     "title": "Bausteine",

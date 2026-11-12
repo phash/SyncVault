@@ -3,6 +3,16 @@ import { useTranslation } from 'react-i18next';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { LogLevel } from '@syncvault/core';
 import type { LogEntry } from '@syncvault/core';
+import { useDialogFocus } from './ui/useDialogFocus.js';
+
+// Review 2026-11-12 #95: the host locale like every other date in the app
+// (utils/format.ts), not a pinned de-DE. Built once — construction is the cost.
+const LOG_TIME_FORMAT = new Intl.DateTimeFormat(undefined, {
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+});
+const RUN_DATE_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 
 interface RunMeta {
   id: string;
@@ -34,6 +44,15 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
   const [error, setError] = useState(false);
 
   const fetchIdRef = useRef(0);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+
+  // #95: a real modal — Tab stays inside, Escape closes (once), and the focus
+  // goes back to the button that opened it.
+  useDialogFocus(dialogRef, { active: true, onEscape: onClose });
+  useEffect(() => {
+    closeRef.current?.focus();
+  }, []);
 
   // The modal is mounted with `key={runId}` at every call site, so switching
   // to a different run REMOUNTS it — the per-run state reset then falls out of
@@ -76,15 +95,6 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
       });
   }, [api, runId, logs.length]);
 
-  // Close on Escape
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose();
-    };
-    document.addEventListener('keydown', handleKeyDown);
-    return (): void => document.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
-
   const handleBackdropClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
       if (e.target === e.currentTarget) onClose();
@@ -92,22 +102,19 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
     [onClose],
   );
 
-  const formatTime = (ts: number): string => {
-    const d = new Date(ts);
-    return d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-  };
+  const formatTime = (ts: number): string => LOG_TIME_FORMAT.format(new Date(ts));
 
-  const runDate = run?.startedAt
-    ? new Date(run.startedAt).toLocaleDateString('de-DE', {
-        day: '2-digit',
-        month: '2-digit',
-        year: 'numeric',
-      })
-    : '';
+  const runDate = run?.startedAt ? RUN_DATE_FORMAT.format(new Date(run.startedAt)) : '';
 
   return (
     <div className="sv-modal-backdrop" role="presentation" onClick={handleBackdropClick}>
-      <div className="sv-modal" role="dialog" aria-label={t('runLog.title')}>
+      <div
+        ref={dialogRef}
+        className="sv-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('runLog.title')}
+      >
         <div className="sv-modal__header">
           <div>
             <h3 className="sv-modal__title">
@@ -116,6 +123,7 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
             {runDate && <p className="sv-modal__subtitle">{runDate}</p>}
           </div>
           <button
+            ref={closeRef}
             type="button"
             className="sv-modal__close"
             onClick={onClose}
