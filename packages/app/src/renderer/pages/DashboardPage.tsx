@@ -111,7 +111,7 @@ export function DashboardPage(): React.JSX.Element {
   // Review 2026-11-12 #99: the words for "not reachable" depend on the mode.
   const unavailableMessage = useServiceUnavailableMessage();
   const api = useServiceApi();
-  const { isConnected, jobProgress, workflowRuns } = useWebSocket();
+  const { isConnected, jobProgress, workflowRuns, subscribe } = useWebSocket();
   const { navigate } = useNavigation();
 
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -195,12 +195,47 @@ export function DashboardPage(): React.JSX.Element {
   // missing here ("Läuft gerade: 0", start enabled) while the activity feed
   // already listed it as running. Its run row says it runs: such a run is
   // listed as "preparing" until its first sample arrives.
+  //
+  // The run list is reloaded only some time after the end of a run (250 ms,
+  // later on a 429, not at all while the service is down). Until then its
+  // row still says Running: a run whose end or pause this page has seen is
+  // not "preparing", and with the link down nothing is — what the rows say
+  // then is stale, and the reload after the reconnect brings back the runs
+  // that really still run.
+  const [settledRunIds, setSettledRunIds] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(
+    () =>
+      subscribe((event) => {
+        if (
+          event.type === 'job:finished' ||
+          event.type === 'job:error' ||
+          event.type === 'job:paused'
+        ) {
+          const { runId } = event.payload;
+          setSettledRunIds((prev) => (prev.has(runId) ? prev : new Set(prev).add(runId)));
+        } else if (event.type === 'job:started' || event.type === 'job:resumed') {
+          const { runId } = event.payload;
+          setSettledRunIds((prev) => {
+            if (!prev.has(runId)) return prev;
+            const next = new Set(prev);
+            next.delete(runId);
+            return next;
+          });
+        }
+      }),
+    [subscribe],
+  );
   const pendingJobRuns = useMemo(() => {
+    if (!isConnected) return [];
     const jobIds = new Set(jobs.map((j) => j.id));
     return runs.filter(
-      (r) => r.status === RunStatus.Running && jobIds.has(r.jobId) && !jobProgress.has(r.id),
+      (r) =>
+        r.status === RunStatus.Running &&
+        jobIds.has(r.jobId) &&
+        !jobProgress.has(r.id) &&
+        !settledRunIds.has(r.id),
     );
-  }, [runs, jobs, jobProgress]);
+  }, [isConnected, runs, jobs, jobProgress, settledRunIds]);
 
   const runningJobIds = useMemo(() => {
     const ids = new Set<string>();

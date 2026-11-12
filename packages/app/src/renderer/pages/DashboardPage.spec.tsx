@@ -1410,6 +1410,46 @@ describe('DashboardPage — running sync job without a progress sample (#41)', (
     await waitFor(() => expect(screen.queryByTestId('running-job-row-run-1')).toBeNull());
     expect(screen.getByRole('button', { name: /Läuft gerade/ })).toHaveTextContent('0');
   });
+
+  // Review of #41: the run list is reloaded only after the event (250 ms, or
+  // later on a 429). Until then the row still says "running" — the run must
+  // not come back as "preparing" in between.
+  it.each([
+    ['job:finished', { runId: 'run-1', jobId: 'j1', status: 'success' }],
+    ['job:error', { runId: 'run-1', jobId: 'j1', error: 'boom' }],
+    ['job:paused', { runId: 'run-1', jobId: 'j1' }],
+  ] as const)('drops the row on %s before the run list is reloaded', async (type, payload) => {
+    stub({ status: 'running' });
+    socket = createFakeWebSocket({ isConnected: true });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByTestId('running-job-row-run-1');
+    socket.emit({ type, payload } as never);
+    expect(screen.queryByTestId('running-job-row-run-1')).toBeNull();
+    expect(screen.getByRole('button', { name: /Läuft gerade/ })).toHaveTextContent('0');
+    expect(screen.getByRole('button', { name: /Starten: Nightly/ })).not.toBeDisabled();
+  });
+
+  it('a resumed run is listed as preparing again', async () => {
+    stub({ status: 'running' });
+    socket = createFakeWebSocket({ isConnected: true });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByTestId('running-job-row-run-1');
+    socket.emit({ type: 'job:paused', payload: { runId: 'run-1', jobId: 'j1' } });
+    expect(screen.queryByTestId('running-job-row-run-1')).toBeNull();
+    socket.emit({ type: 'job:resumed', payload: { runId: 'run-1', jobId: 'j1' } });
+    expect(screen.getByTestId('running-job-row-run-1')).toHaveTextContent('Vorbereiten');
+  });
+
+  it('lists no run as preparing while the service link is down', async () => {
+    stub({ status: 'running' });
+    socket = createFakeWebSocket({ isConnected: false });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /Starten: Nightly/ })).toBeInTheDocument(),
+    );
+    expect(screen.queryByTestId('running-job-row-run-1')).toBeNull();
+    expect(screen.getByRole('button', { name: /Läuft gerade/ })).toHaveTextContent('0');
+  });
 });
 
 // ---------------------------------------------------------------------------
