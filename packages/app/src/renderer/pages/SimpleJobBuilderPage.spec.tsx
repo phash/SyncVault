@@ -436,7 +436,7 @@ describe('SimpleJobBuilderPage', () => {
     renderBuilder();
     await gotoForm(user, 'custom');
     await user.click(screen.getByTestId('simple-save'));
-    expect(await screen.findByText('Bitte gib dem Job einen Namen.')).toBeInTheDocument();
+    expect(await screen.findByText('Bitte geben Sie dem Job einen Namen.')).toBeInTheDocument();
   });
 
   it('creates a single-source local job and navigates to jobs', async () => {
@@ -732,7 +732,7 @@ describe('Save checks the folders first', () => {
     await fillTyped(user);
     await user.click(screen.getByTestId('simple-save'));
 
-    expect(await screen.findByText(/speichere dann erneut/)).toBeInTheDocument();
+    expect(await screen.findByText(/speichern Sie dann erneut/)).toBeInTheDocument();
     expect(screen.getByTestId('simple-destination')).toHaveAttribute('aria-invalid', 'true');
     expect(posted(fetchMock, '/api/jobs')).toBe(0);
     expect(fetchMock.mock.calls.some((c) => c[1]?.method === 'PUT')).toBe(false);
