@@ -1,5 +1,6 @@
+import { useState } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { Sidebar } from './Sidebar.js';
 import { createFakeWebSocket, FakeWebSocketProvider } from '../test-utils/fake-web-socket.js';
@@ -16,6 +17,39 @@ function mockMatchMedia(matches = false) {
       dispatchEvent: vi.fn(),
     })),
   });
+}
+
+/** Like mockMatchMedia, but hands out the registered `change` listener. */
+function mockMatchMediaWithListener(initial: boolean): {
+  fire: (matches: boolean) => void;
+} {
+  const listeners: Array<(e: { matches: boolean }) => void> = [];
+  Object.defineProperty(window, 'matchMedia', {
+    writable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      matches: initial,
+      media: query,
+      onchange: null,
+      addEventListener: (_type: string, cb: (e: { matches: boolean }) => void) => {
+        listeners.push(cb);
+      },
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  });
+  return {
+    fire: (matches) => {
+      act(() => {
+        for (const cb of listeners) cb({ matches });
+      });
+    },
+  };
+}
+
+/** The parent's real state, so a click really changes `collapsed`. */
+function Harness({ initial = false }: { initial?: boolean }): React.JSX.Element {
+  const [collapsed, setCollapsed] = useState(initial);
+  return <Sidebar collapsed={collapsed} onToggle={() => setCollapsed((v) => !v)} />;
 }
 
 describe('Sidebar', () => {
@@ -94,6 +128,54 @@ describe('Sidebar', () => {
       // Labels are present via sr-only spans even when visually hidden
       const dashboardItems = screen.getAllByText('Dashboard');
       expect(dashboardItems.length).toBeGreaterThan(0);
+    });
+  });
+
+  // Review 2026-11-12 #98: below 1100 px the expand button did nothing — an
+  // internal "auto collapsed" flag and a CSS !important width pinned it.
+  describe('narrow window (auto-collapse)', () => {
+    it('collapses on a narrow window and still expands on a click', async () => {
+      mockMatchMediaWithListener(true);
+      render(<Harness />);
+      const toggle = screen.getByTestId('sidebar-toggle');
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.getByTestId('sidebar')).toHaveClass('sv-sidebar--collapsed');
+
+      await userEvent.click(toggle);
+      expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      expect(toggle).toHaveAccessibleName('Navigationsleiste einklappen');
+      expect(screen.getByTestId('sidebar')).not.toHaveClass('sv-sidebar--collapsed');
+
+      await userEvent.click(toggle);
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    });
+
+    it('collapses when the window becomes narrow; the user may expand again', async () => {
+      const mq = mockMatchMediaWithListener(false);
+      render(<Harness />);
+      const toggle = screen.getByTestId('sidebar-toggle');
+      expect(toggle).toHaveAttribute('aria-expanded', 'true');
+
+      mq.fire(true);
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+      await userEvent.click(toggle);
+      expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    });
+
+    it('expands again on widening only when the collapse was automatic', async () => {
+      const mq = mockMatchMediaWithListener(false);
+      render(<Harness />);
+      const toggle = screen.getByTestId('sidebar-toggle');
+      mq.fire(true);
+      mq.fire(false);
+      expect(toggle).toHaveAttribute('aria-expanded', 'true');
+
+      // A collapse the user chose stays when the window widens.
+      await userEvent.click(toggle);
+      mq.fire(true);
+      mq.fire(false);
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
     });
   });
 

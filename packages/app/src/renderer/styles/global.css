@@ -98,18 +98,10 @@ body {
   background-clip: padding-box;
 }
 
-/* ── Responsive Layout ── */
-@media (max-width: 1099px) {
-  [data-testid='sidebar'] {
-    width: var(--sv-sidebar-collapsed-width) !important;
-  }
-
-  [data-testid='sidebar'] .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-  }
-}
+/* ── Responsive Layout ──
+   Below 1100 px the Sidebar collapses itself (Sidebar.tsx) — as a default
+   the user can override with its toggle. No CSS width lock here: it made
+   the expand button do nothing (review 2026-11-12 #98). */
 
 /* ── Table horizontal scroll ── */
 .sv-table-wrapper {

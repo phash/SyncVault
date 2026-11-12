@@ -1,4 +1,4 @@
-import React, { useEffect, useCallback, useState } from 'react';
+import React, { useEffect, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Page } from '../context/NavigationContext.js';
 import { useWebSocket } from '../hooks/useWebSocket.js';
@@ -299,7 +299,6 @@ export function Sidebar({
 }: SidebarProps): React.JSX.Element {
   const { t } = useTranslation();
   const { isConnected } = useWebSocket();
-  const [autoCollapsed, setAutoCollapsed] = useState(false);
   const [version, setVersion] = useState<string | null>(null);
 
   useEffect(() => {
@@ -308,21 +307,42 @@ export function Sidebar({
     }
   }, []);
 
+  // Review 2026-11-12 #98: the narrow-window rule only sets a default. It
+  // collapses the sidebar when the window crosses below the breakpoint, and
+  // expands it again on widening only if that collapse was automatic. An
+  // explicit click always wins until the next crossing — before, an internal
+  // "auto collapsed" flag plus a CSS !important width made the expand button
+  // do nothing below 1100 px.
+  const collapsedRef = useRef(collapsed);
+  const onToggleRef = useRef(onToggle);
+  const autoCollapsedRef = useRef(false);
+  useLayoutEffect(() => {
+    collapsedRef.current = collapsed;
+    onToggleRef.current = onToggle;
+  });
+
   useEffect(() => {
     const mq = window.matchMedia(`(max-width: ${AUTO_COLLAPSE_WIDTH - 1}px)`);
-    const handleChange = (e: MediaQueryListEvent | MediaQueryList): void => {
-      setAutoCollapsed(e.matches);
-      if (e.matches && !collapsed) {
-        onToggle();
+    const handleChange = (e: { matches: boolean }): void => {
+      if (e.matches && !collapsedRef.current) {
+        autoCollapsedRef.current = true;
+        onToggleRef.current();
+      } else if (!e.matches && collapsedRef.current && autoCollapsedRef.current) {
+        autoCollapsedRef.current = false;
+        onToggleRef.current();
       }
     };
     handleChange(mq);
     mq.addEventListener('change', handleChange);
     return () => mq.removeEventListener('change', handleChange);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const isCollapsed = collapsed || autoCollapsed;
+  const handleToggleClick = useCallback((): void => {
+    autoCollapsedRef.current = false;
+    onToggle();
+  }, [onToggle]);
+
+  const isCollapsed = collapsed;
 
   const handleKeyboardShortcut = useCallback(
     (e: KeyboardEvent) => {
@@ -433,7 +453,7 @@ export function Sidebar({
       <button
         type="button"
         className="sv-sidebar__toggle"
-        onClick={onToggle}
+        onClick={handleToggleClick}
         aria-expanded={!isCollapsed}
         aria-label={isCollapsed ? t('common.expandSidebar') : t('common.collapseSidebar')}
         data-testid="sidebar-toggle"
