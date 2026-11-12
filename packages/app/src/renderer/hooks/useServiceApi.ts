@@ -200,15 +200,54 @@ export class ServiceApiError extends Error {
   }
 }
 
+/**
+ * How long a request waits for the token. The main process holds the answer
+ * while the service starts (15 s) and, in service mode, while the listener
+ * proves its identity (5 s); this bound only catches a call that never comes
+ * back at all.
+ */
+const TOKEN_WAIT_MS = 25_000;
+
+/**
+ * How long a READ may stay unanswered. A listener that accepts the connection
+ * and then says nothing (a service that is shutting down, a blocked event
+ * loop, a foreign program on the port) left pages on their spinner for good —
+ * no error, no "Retry" (Review 2026-11-12 #29).
+ *
+ * Only reads: aborting a request that changes data would show an error for
+ * work the service goes on doing. The comparison is a read that walks both
+ * folders and takes as long as it takes — it opts out.
+ */
+const READ_TIMEOUT_MS = 30_000;
+
+interface RequestOptions {
+  /** Overrides the default: a number of ms, or `null` for no limit. */
+  timeoutMs?: number | null;
+}
+
 async function getAuthToken(): Promise<string | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return (await window.syncvault?.service?.getAuthToken?.()) ?? null;
+    // Fail closed: without an answer the request goes out without a token.
+    const gaveUp = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), TOKEN_WAIT_MS);
+    });
+    const token = Promise.resolve(window.syncvault?.service?.getAuthToken?.()).then(
+      (value) => value ?? null,
+    );
+    return await Promise.race([token, gaveUp]);
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+function timeoutError(): ServiceApiError {
+  return new ServiceApiError(JSON.stringify({ code: 'timeout', error: 'Request timed out' }), 0);
+}
+
+async function request<T>(path: string, init?: RequestInit, options?: RequestOptions): Promise<T> {
   const url = `${BASE_URL}${path}`;
   const headers: Record<string, string> = { ...(init?.headers as Record<string, string>) };
   if (init?.body) {
@@ -218,29 +257,53 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }
-  const response = await fetch(url, {
-    ...init,
-    headers,
-  });
 
-  if (!response.ok) {
-    const text = await response.text().catch(() => 'Unknown error');
-    throw new ServiceApiError(text, response.status);
+  const isRead = (init?.method ?? 'GET').toUpperCase() === 'GET';
+  const timeoutMs =
+    options?.timeoutMs !== undefined ? options.timeoutMs : isRead ? READ_TIMEOUT_MS : null;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer =
+    timeoutMs === null
+      ? undefined
+      : setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs);
+
+  try {
+    const response = await fetch(url, {
+      ...init,
+      headers,
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      const text = await response.text().catch(() => 'Unknown error');
+      throw new ServiceApiError(text, response.status);
+    }
+
+    // For 204 No Content responses
+    if (response.status === 204) {
+      return undefined as T;
+    }
+
+    const json = (await response.json()) as Record<string, unknown>;
+
+    // The API wraps responses in { data: ... } — unwrap automatically
+    if (json && typeof json === 'object' && 'data' in json && !('kind' in json)) {
+      return json.data as T;
+    }
+
+    return json as T;
+  } catch (err) {
+    // The abort surfaces as an AbortError from fetch or from the body read;
+    // callers get the stable code instead.
+    if (timedOut) throw timeoutError();
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
-
-  // For 204 No Content responses
-  if (response.status === 204) {
-    return undefined as T;
-  }
-
-  const json = (await response.json()) as Record<string, unknown>;
-
-  // The API wraps responses in { data: ... } — unwrap automatically
-  if (json && typeof json === 'object' && 'data' in json && !('kind' in json)) {
-    return json.data as T;
-  }
-
-  return json as T;
 }
 
 // ---------------------------------------------------------------------------
@@ -648,7 +711,10 @@ export function useServiceApi(): ServiceApi {
   // -- Compare / Diff -------------------------------------------------------
 
   const fetchComparePlan = useCallback((jobId: string): Promise<SyncPlan> => {
-    return request<SyncPlan>(`/api/jobs/${encodeURIComponent(jobId)}/compare`);
+    // Walks both folders: as long as it takes, no read timeout.
+    return request<SyncPlan>(`/api/jobs/${encodeURIComponent(jobId)}/compare`, undefined, {
+      timeoutMs: null,
+    });
   }, []);
 
   // -- Undo / Restore -------------------------------------------------------

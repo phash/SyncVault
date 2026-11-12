@@ -5,7 +5,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { JobType, ConflictStrategy } from '@syncvault/core';
-import { useServiceApi } from './useServiceApi.js';
+import { ServiceApiError, useServiceApi } from './useServiceApi.js';
 
 /** A fetch body as the JSON string these tests send — never `[object Object]`. */
 function bodyText(body: unknown): string {
@@ -597,5 +597,148 @@ describe('useServiceApi — e-mail settings', () => {
     expect(fetchMock.mock.calls[0]![0]).toBe('http://127.0.0.1:7432/api/settings/test-email');
     expect((fetchMock.mock.calls[0]![1] as RequestInit).method).toBe('POST');
     expect(res).toEqual({ success: false, error: 'nope' });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review 2026-11-12 #29 — a request that never answers must end
+// ---------------------------------------------------------------------------
+// A listener that accepts the connection and then says nothing (a service
+// that is shutting down, a blocked event loop, a foreign program on the port)
+// left the page on its spinner for good: no error, no "Retry".
+// ---------------------------------------------------------------------------
+
+describe('useServiceApi — a request that never answers', () => {
+  /** A fetch that only ever ends when its signal is aborted. */
+  function hangingFetch(): ReturnType<typeof vi.fn> {
+    const fn = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('The operation was aborted.', 'AbortError'));
+          });
+        }),
+    );
+    vi.stubGlobal('fetch', fn);
+    return fn;
+  }
+
+  /** Settle state of a promise without awaiting it. */
+  function track(promise: Promise<unknown>): {
+    state: 'pending' | 'resolved' | 'rejected';
+    error?: unknown;
+  } {
+    const tracked: { state: 'pending' | 'resolved' | 'rejected'; error?: unknown } = {
+      state: 'pending',
+    };
+    promise.then(
+      () => {
+        tracked.state = 'resolved';
+      },
+      (error: unknown) => {
+        tracked.state = 'rejected';
+        tracked.error = error;
+      },
+    );
+    return tracked;
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    mockAuthToken('tok');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('a read ends after 30 seconds with the code "timeout"', async () => {
+    hangingFetch();
+    const { result } = renderHook(() => useServiceApi());
+    const call = track(result.current.fetchJobs());
+
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(call.state).toBe('pending');
+
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(call.state).toBe('rejected');
+    expect(call.error).toBeInstanceOf(ServiceApiError);
+    expect((call.error as ServiceApiError).code).toBe('timeout');
+    expect((call.error as ServiceApiError).status).toBe(0);
+  });
+
+  it('also when the answer starts but its body never arrives', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => ({
+        ok: true,
+        status: 200,
+        json: () =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('The operation was aborted.', 'AbortError'));
+            });
+          }),
+      })),
+    );
+    const { result } = renderHook(() => useServiceApi());
+    const call = track(result.current.fetchRuns());
+
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect((call.error as ServiceApiError | undefined)?.code).toBe('timeout');
+  });
+
+  it('an answer in time is not touched and leaves no timer behind', async () => {
+    mockFetch({ json: () => Promise.resolve([{ id: '1' }]) });
+    const { result } = renderHook(() => useServiceApi());
+
+    await expect(result.current.fetchJobs()).resolves.toEqual([{ id: '1' }]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  // Aborting these would show an error for work the service goes on doing.
+  it('does not cut off the comparison or anything that changes data', async () => {
+    const fetchMock = hangingFetch();
+    const { result } = renderHook(() => useServiceApi());
+    const calls = [
+      track(result.current.fetchComparePlan('job-1')),
+      track(result.current.runJob('job-1')),
+      track(result.current.restoreUndoItem('undo-1')),
+      track(result.current.updateSettings({ theme: 'dark' })),
+    ];
+
+    await vi.advanceTimersByTimeAsync(120_000);
+
+    expect(calls.map((c) => c.state)).toEqual(['pending', 'pending', 'pending', 'pending']);
+    for (const [, init] of fetchMock.mock.calls) {
+      expect((init as RequestInit | undefined)?.signal?.aborted ?? false).toBe(false);
+    }
+  });
+
+  // In service mode the token call waits for an identity check. If that
+  // never comes back, the request goes out WITHOUT a token (fail closed: the
+  // service answers 401) instead of waiting for good.
+  it('does not wait for the token for ever, and then sends none', async () => {
+    vi.stubGlobal('syncvault', {
+      service: { getAuthToken: vi.fn(() => new Promise<string>(() => undefined)) },
+    });
+    const fetchMock = mockFetch({
+      ok: false,
+      status: 401,
+      text: () => Promise.resolve('{"code":"unauthorized"}'),
+    });
+    const { result } = renderHook(() => useServiceApi());
+    const call = track(result.current.fetchJobs());
+
+    await vi.advanceTimersByTimeAsync(24_000);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const headers = (fetchMock.mock.calls[0]![1] as RequestInit).headers as Record<string, string>;
+    expect(headers['Authorization']).toBeUndefined();
+    expect(call.state).toBe('rejected');
+    expect((call.error as ServiceApiError).status).toBe(401);
   });
 });
