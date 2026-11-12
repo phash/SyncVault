@@ -129,12 +129,11 @@ describe('loadStartupSettings', () => {
   });
 
   it('never writes the detected language to the service', async () => {
-    const fetchImpl = vi.fn(async () => okResponse({}));
+    const fetchImpl = vi.fn<typeof fetch>(async () => okResponse({}));
     const { deps } = makeDeps({ systemLocale: () => 'fr-FR', fetchImpl });
     await loadStartupSettings(deps);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
-    const init = fetchImpl.mock.calls[0]?.[1] as RequestInit | undefined;
-    expect(init?.method ?? 'GET').toBe('GET');
+    expect(fetchImpl.mock.calls[0]?.[1]?.method ?? 'GET').toBe('GET');
   });
 
   it('remembers what it applied for the next start', async () => {
