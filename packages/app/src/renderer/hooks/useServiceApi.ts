@@ -51,6 +51,12 @@ export type PathCheckStatus = 'allowed' | 'not-allowed' | 'denied' | 'unknown';
  */
 export type PathAccess = 'ok' | 'no-access' | 'missing' | 'unknown';
 
+/** One answer of the check endpoint: the policy verdict and the probe. */
+export interface PathCheck {
+  status: PathCheckStatus;
+  access: PathAccess;
+}
+
 /** A job or workflow referencing a local path inside a given allowed root. */
 export interface AllowedRootEntity {
   id: string;
@@ -355,10 +361,13 @@ export interface ServiceApi {
    * send the full list or the user silently loses the roots they had.
    */
   saveAllowedRoots: (roots: string[]) => Promise<void>;
+  /**
+   * Classify one folder against the policy AND whether the service itself can
+   * reach it, from one request. Never throws; see PathCheckStatus/PathAccess.
+   */
+  checkPath: (path: string) => Promise<PathCheck>;
   /** Classify one folder against the policy. Never throws; see PathCheckStatus. */
   checkPathAllowed: (path: string) => Promise<PathCheckStatus>;
-  /** Whether the service itself can reach the folder. Never throws. */
-  checkPathAccess: (path: string) => Promise<PathAccess>;
   /** Per allowed root, the jobs and workflows that reference a path inside it. */
   fetchAllowedRootsUsage: () => Promise<AllowedRootUsage[]>;
   /** 0.10.4 §C.1: the work folder for archives (stored, effective, default). */
@@ -652,40 +661,35 @@ export function useServiceApi(): ServiceApi {
     });
   }, []);
 
-  const checkPathAccess = useCallback(async (p: string): Promise<PathAccess> => {
+  const checkPath = useCallback(async (p: string): Promise<PathCheck> => {
     try {
-      const data = await request<{ access?: unknown }>('/api/settings/allowed-roots/check', {
-        method: 'POST',
-        body: JSON.stringify({ path: p }),
-      });
-      return data?.access === 'ok' || data?.access === 'no-access' || data?.access === 'missing'
-        ? data.access
-        : 'unknown';
-    } catch {
-      return 'unknown';
-    }
-  }, []);
-
-  const checkPathAllowed = useCallback(async (p: string): Promise<PathCheckStatus> => {
-    try {
-      const data = await request<{ status: PathCheckStatus }>('/api/settings/allowed-roots/check', {
-        method: 'POST',
-        body: JSON.stringify({ path: p }),
-      });
+      const data = await request<{ status?: unknown; access?: unknown }>(
+        '/api/settings/allowed-roots/check',
+        { method: 'POST', body: JSON.stringify({ path: p }) },
+      );
       // Anything the client does not recognise is "we do not know", never a
       // warning: an unexpected response shape must not flag a good folder.
-      return data?.status === 'allowed' ||
-        data?.status === 'not-allowed' ||
-        data?.status === 'denied'
-        ? data.status
-        : 'unknown';
+      const status: PathCheckStatus =
+        data?.status === 'allowed' || data?.status === 'not-allowed' || data?.status === 'denied'
+          ? data.status
+          : 'unknown';
+      const access: PathAccess =
+        data?.access === 'ok' || data?.access === 'no-access' || data?.access === 'missing'
+          ? data.access
+          : 'unknown';
+      return { status, access };
     } catch {
       // Deliberately swallowed. This drives an advisory hint next to a folder
       // field; a failed check must not stop the user from picking a folder or
       // pop an error at them. The sync engine still enforces the policy.
-      return 'unknown';
+      return { status: 'unknown', access: 'unknown' };
     }
   }, []);
+
+  const checkPathAllowed = useCallback(
+    async (p: string): Promise<PathCheckStatus> => (await checkPath(p)).status,
+    [checkPath],
+  );
 
   const fetchAllowedRootsUsage = useCallback((): Promise<AllowedRootUsage[]> => {
     return request<AllowedRootUsage[]>('/api/settings/allowed-roots/usage');
@@ -1019,8 +1023,8 @@ export function useServiceApi(): ServiceApi {
       testEmail,
       fetchAllowedRoots,
       saveAllowedRoots,
+      checkPath,
       checkPathAllowed,
-      checkPathAccess,
       fetchAllowedRootsUsage,
       fetchBackupStaging,
       saveBackupStaging,
@@ -1072,8 +1076,8 @@ export function useServiceApi(): ServiceApi {
       testEmail,
       fetchAllowedRoots,
       saveAllowedRoots,
+      checkPath,
       checkPathAllowed,
-      checkPathAccess,
       fetchAllowedRootsUsage,
       fetchBackupStaging,
       saveBackupStaging,

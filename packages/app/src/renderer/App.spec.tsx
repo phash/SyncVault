@@ -69,6 +69,7 @@ vi.mock('./hooks/useServiceApi.js', () => ({
     // entries above: the mock should describe the real hook surface, so a
     // missing method fails as an assertion rather than as a TypeError that
     // unmounts the whole tree.
+    checkPath: vi.fn().mockResolvedValue({ status: 'unknown', access: 'unknown' }),
     checkPathAllowed: vi.fn().mockResolvedValue('unknown'),
     fetchAllowedRoots: vi.fn().mockResolvedValue([]),
     saveAllowedRoots: vi.fn().mockResolvedValue(undefined),
@@ -89,7 +90,9 @@ function emptyWorkflowFixture(id: string): Record<string, unknown> {
 }
 
 /** A representable `backup`+`retention` Sicherung workflow, distinguishable
- * by id — used to prove entity A's data never carries across to entity B. */
+ * by id — used to prove entity A's data never carries across to entity B.
+ * The builder's own stored shape: anything else is handed to the advanced
+ * editor (review 2026-11-12 #30). */
 function backupWorkflowFixture(id: string, label: string): Record<string, unknown> {
   return {
     id,
@@ -103,7 +106,7 @@ function backupWorkflowFixture(id: string, label: string): Record<string, unknow
       {
         id: 'source-1',
         type: 'source',
-        config: { type: 'local', path: `C:\\${label}` },
+        config: { path: `C:\\${label}` },
         retryCount: 0,
         retryDelayMs: 5000,
       },
@@ -122,7 +125,7 @@ function backupWorkflowFixture(id: string, label: string): Record<string, unknow
       {
         id: 'retention-1',
         type: 'retention',
-        config: { keepCount: 3 },
+        config: { destDir: `D:\\${label}`, keepCount: 3 },
         retryCount: 0,
         retryDelayMs: 5000,
       },

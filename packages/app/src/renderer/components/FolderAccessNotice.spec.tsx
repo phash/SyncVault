@@ -429,3 +429,57 @@ describe('FolderAccessNotice — what the service itself can reach', () => {
     expect(await screen.findByTestId('folder-access-error')).toHaveTextContent(/abgebrochen/);
   });
 });
+
+// Review 2026-11-12 #100: the notice posted the check endpoint twice per
+// folder (once for the status, once for the access) although one answer
+// carries both — and each POST creates and deletes a probe file in the folder.
+describe('FolderAccessNotice — one check per folder', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const checkPosts = (fetchMock: ReturnType<typeof vi.fn>): number =>
+    fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        String(url).endsWith('/allowed-roots/check') &&
+        (init as RequestInit | undefined)?.method === 'POST',
+    ).length;
+
+  it('reads status and access from a single request', async () => {
+    const fetchMock = vi.fn().mockImplementation((url: string) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () =>
+          Promise.resolve(
+            url.includes('/allowed-roots/check')
+              ? { data: { status: 'allowed', access: 'no-access' } }
+              : { data: [] },
+          ),
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('syncvault', {
+      service: { getAuthToken: async () => 't', getLink: async () => 'paired', grant: vi.fn() },
+    });
+
+    render(<FolderAccessNotice path={DOCS} />, { wrapper: Wrapper });
+
+    expect(await screen.findByTestId('folder-access-service-grant')).toBeInTheDocument();
+    expect(checkPosts(fetchMock)).toBe(1);
+  });
+
+  it('an auto-granted pick is checked twice in all, before and after the grant', async () => {
+    const fetchMock = createMockFetch({ status: 'not-allowed', statusAfterGrant: 'allowed' });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<FolderAccessNotice path={BACKUP} autoGrant />, { wrapper: Wrapper });
+
+    await waitFor(() => expect(lastPutRoots(fetchMock)).toEqual([DOCS, BACKUP]));
+    await waitFor(() =>
+      expect(screen.queryByTestId('folder-access-notice')).not.toBeInTheDocument(),
+    );
+    expect(checkPosts(fetchMock)).toBe(2);
+  });
+});

@@ -412,6 +412,40 @@ describe('useServiceApi', () => {
       expect(status).toBe('unknown');
     });
 
+    // Review 2026-11-12 #100: status and access come from ONE request.
+    it('checkPath returns status and access from one request', async () => {
+      const fetchMock = mockFetch({
+        json: () => Promise.resolve({ data: { status: 'allowed', access: 'missing' } }),
+      });
+      const { result } = renderHook(() => useServiceApi());
+      let check: unknown;
+      await act(async () => {
+        check = await result.current.checkPath('E:\\T2medBackup');
+      });
+      expect(check).toEqual({ status: 'allowed', access: 'missing' });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('checkPath maps unknown or missing fields to unknown', async () => {
+      mockFetch({ json: () => Promise.resolve({ data: { status: 'maybe' } }) });
+      const { result } = renderHook(() => useServiceApi());
+      let check: unknown;
+      await act(async () => {
+        check = await result.current.checkPath('E:\\T2medBackup');
+      });
+      expect(check).toEqual({ status: 'unknown', access: 'unknown' });
+    });
+
+    it('checkPath reports unknown for both instead of throwing on a failed request', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('down')));
+      const { result } = renderHook(() => useServiceApi());
+      let check: unknown;
+      await act(async () => {
+        check = await result.current.checkPath('E:\\T2medBackup');
+      });
+      expect(check).toEqual({ status: 'unknown', access: 'unknown' });
+    });
+
     it('should fetch per-root usage from /api/settings/allowed-roots/usage', async () => {
       const usage = [
         { root: 'E:\\T2medBackup', entities: [{ id: 'j1', name: 'Praxis', kind: 'job' }] },

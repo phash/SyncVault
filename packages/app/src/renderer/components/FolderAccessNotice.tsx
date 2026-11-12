@@ -58,13 +58,15 @@ export function FolderAccessNotice({
   // F4: follows link changes pushed by main (null until the first answer).
   const link = useServiceLink();
 
-  /** The policy verdict plus, for an allowed folder, the service's own access. */
+  /**
+   * The policy verdict plus, for an allowed folder, the service's own access —
+   * one request (review 2026-11-12 #100): each check creates and removes a
+   * probe file in the folder, and counts against the rate limit.
+   */
   const check = useCallback(
     async (p: string): Promise<Verdict> => {
-      const status = await api.checkPathAllowed(p);
-      return status === 'allowed'
-        ? { path: p, status, access: await api.checkPathAccess(p) }
-        : { path: p, status };
+      const { status, access } = await api.checkPath(p);
+      return status === 'allowed' ? { path: p, status, access } : { path: p, status };
     },
     [api],
   );
