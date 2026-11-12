@@ -2066,6 +2066,13 @@ export class WorkflowExecutor extends EventEmitter {
           // written — no new entry in the list of backups the user can restore
           // from. The "last backup" date does not advance, so nothing here can
           // be mistaken for a backup that exists.
+          //
+          // Not GREEN either (review 2026-11-12 #65): the step is marked
+          // partial, so the run ends as a Warning — with this line as its
+          // reason in the run history and a mail in "problems only" mode —
+          // the same rule the classic sync path applies to an empty source
+          // (ENG-4). A nightly run that backed up nothing used to be listed
+          // as successful while the newest real backup silently aged.
           if (err instanceof BackupEmptyError) {
             // `createBackup` raises one error for two very different
             // situations, because it only knows that nothing reached the
@@ -2092,6 +2099,7 @@ export class WorkflowExecutor extends EventEmitter {
               'Found no files to back up — nothing was written and no backup was recorded. Check the source folder and the filters.',
               'warn',
             );
+            ctx.partial.add(step.id);
             return [];
           }
           throw err;
@@ -2248,7 +2256,7 @@ export class WorkflowExecutor extends EventEmitter {
           this.emitStepLog(
             runId,
             step.id,
-            `Retention skipped: this run's backup is partial (${partialUpstream.join(', ')}: skipped files or a copy that had to be repeated after a mismatch), so no older backup is removed in its favour.`,
+            `Retention skipped: this run did not produce a complete backup (${partialUpstream.join(', ')}: a partial backup — skipped files or a copy that had to be repeated after a mismatch — or nothing to back up), so no older backup is removed.`,
             'warn',
           );
           return inputPaths;

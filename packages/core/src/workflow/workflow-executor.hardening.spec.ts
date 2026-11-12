@@ -249,6 +249,94 @@ describe('retention after a partial backup (CORE-19)', () => {
   });
 });
 
+// ── Review 2026-11-12 #65: a Sicherung that backed up nothing is a Warning ──
+
+describe('a Sicherung that finds nothing to back up (review 2026-11-12 #65)', () => {
+  async function runEmpty(filter: Record<string, unknown> | undefined): Promise<void> {
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    const old = join(dest, 'sich_20200101');
+    await mkdir(old);
+    await writeFile(join(old, 'everything.txt'), 'complete');
+    ledger.insert({
+      id: 'old',
+      workflowId: 'wf1',
+      runId: 'older-run',
+      path: old,
+      kind: 'directory',
+      namePrefix: 'sich_',
+      destDir: dest,
+      size: 0,
+      createdAt: 1,
+    });
+
+    const executor = new WorkflowExecutor(undefined, ledger);
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+    const steps: WorkflowStep[] = [step('source-1', 'source', { path: src })];
+    const edges: Workflow['edges'] = [];
+    if (filter) {
+      steps.push(step('filter-1', 'filter', filter));
+      edges.push({ id: 'ef', from: 'source-1', to: 'filter-1', condition: 'always' });
+    }
+    steps.push(
+      step('backup-1', 'backup', {
+        destDir: dest,
+        nameTemplate: 'sich_%YYYY%MM%DD%HH%mm%ss',
+        packed: false,
+        format: '7z',
+      }),
+      step('retention-1', 'retention', { destDir: dest, keepCount: 1 }),
+    );
+    edges.push(
+      {
+        id: 'e1',
+        from: filter ? 'filter-1' : 'source-1',
+        to: 'backup-1',
+        condition: 'always',
+      },
+      { id: 'e2', from: 'backup-1', to: 'retention-1', condition: 'on-success' },
+    );
+
+    const result = await executor.execute(makeWorkflow({ steps, edges }), 'run-empty');
+
+    // Not red — an empty folder is not a malfunction — but not clean either.
+    expect(result.success).toBe(true);
+    expect(result.partial).toBe(true);
+    expect(
+      logs.some(
+        (l) =>
+          l.stepId === 'backup-1' &&
+          l.level === 'warn' &&
+          l.message.includes('Found no files to back up'),
+      ),
+    ).toBe(true);
+    // Nothing new on disk or in the ledger; the older backup is untouched.
+    expect(readdirSync(dest)).toEqual(['sich_20200101']);
+    expect(ledger.listByWorkflow('wf1').map((r) => r.id)).toEqual(['old']);
+    expect(existsSync(join(old, 'everything.txt'))).toBe(true);
+    expect(
+      logs.some(
+        (l) =>
+          l.stepId === 'retention-1' &&
+          l.level === 'warn' &&
+          l.message.startsWith('Retention skipped'),
+      ),
+    ).toBe(true);
+    expect(result.stepResults.find((r) => r.stepId === 'retention-1')?.success).toBe(true);
+    db.close();
+  }
+
+  it('an empty source folder ends the run as partial', async () => {
+    await runEmpty(undefined);
+  });
+
+  it('a filter that matches nothing ends the run as partial', async () => {
+    await writeFile(join(src, 'report.docx'), 'data');
+    await runEmpty({ include: 'Buchhaltung/**' });
+  });
+});
+
 // ── CORE-7: copy / move / destination keep the tree and rerun cleanly ──────
 
 describe('copy, move and destination preserve the source tree (CORE-7)', () => {

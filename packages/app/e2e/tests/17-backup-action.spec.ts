@@ -276,8 +276,8 @@ test.describe('Sicherung — real backup runs against a real destination', () =>
     // and the backup step refuses to write an artifact with a failed step in
     // its upstream cone (R38, BACKUP_INCOMPLETE_SOURCES) — on every platform
     // and for every user. (An EMPTY source would not do: that is deliberately
-    // a green run with a warning, see the BackupEmptyError branch in
-    // workflow-executor.ts.)
+    // a Warning, not an error — see the BackupEmptyError branch in
+    // workflow-executor.ts and the test below.)
     writeFileRel(srcA, 'f.txt', 'x');
 
     const id = await createBackupWorkflowViaApi(page, {
@@ -316,6 +316,39 @@ test.describe('Sicherung — real backup runs against a real destination', () =>
     expect(logs.some((l) => l.stepId === 'retention-1')).toBe(false);
 
     // And the ledger still holds the one backup that does exist.
+    const history = await getBackupHistoryViaApi(page, id);
+    expect(history).toHaveLength(1);
+    expect(path.basename(history[0]?.path ?? '')).toBe(before[0]);
+  });
+
+  // ─────────────────────────────────────────────────────────────────────────
+  test('an empty source is reported as a warning and writes nothing (review 2026-11-12 #65)', async () => {
+    writeFileRel(srcA, 'f.txt', 'x');
+
+    const id = await createBackupWorkflowViaApi(page, {
+      name: 'meinesicherung',
+      sources: [srcA],
+      destDir: dirs.destDir,
+      format: 'zip',
+      nameTemplate: 'meinesicherung_%YYYY%MM%DD_%HH%mm%ss',
+      keepCount: 1,
+    });
+    const ok = await runBackupWorkflowInUi(page, id);
+    expect(ok.success).toBe(true);
+    const before = destEntries(dirs.destDir);
+    expect(before).toHaveLength(1);
+    await new Promise((r) => setTimeout(r, 1100));
+
+    // The folder is still there, but empty: data moved away by another tool.
+    fs.rmSync(path.join(srcA, 'f.txt'));
+    const empty = await runBackupWorkflowInUi(page, id);
+
+    // Not green — a nightly run that backed up nothing must not look like one
+    // that did — and the history says why.
+    expect(empty.status).toBe('warning');
+    expect(empty.errorMessage ?? '').toMatch(/Found no files to back up/);
+    // Nothing written, and the one real backup is neither replaced nor pruned.
+    expect(destEntries(dirs.destDir)).toEqual(before);
     const history = await getBackupHistoryViaApi(page, id);
     expect(history).toHaveLength(1);
     expect(path.basename(history[0]?.path ?? '')).toBe(before[0]);

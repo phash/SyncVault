@@ -1168,6 +1168,24 @@ describe('SyncEngineService', () => {
       });
     }
 
+    it('records a Sicherung that found nothing to back up as a Warning (review 2026-11-12 #65)', async () => {
+      const emptySrc = mkdtempSync(join(tmpdir(), 'sv-wfrun-empty-'));
+      try {
+        const workflow = backupWorkflow('Leer', dest, emptySrc);
+        const done = finished(workflow.id);
+        const runId = await syncEngine.runWorkflow(workflow.id);
+
+        expect(await done).toEqual({ runId, status: RunStatus.Warning });
+        expect(readdirSync(dest)).toEqual([]);
+        const row = repos.runs.findById(runId);
+        expect(row?.status).toBe(RunStatus.Warning);
+        expect(row?.errorMessage ?? '').toContain('Found no files to back up');
+        expect(repos.backupArtifacts.listByWorkflow(workflow.id)).toEqual([]);
+      } finally {
+        rmSync(emptySrc, { recursive: true, force: true });
+      }
+    });
+
     it("records a successful Sicherung with the archive's real numbers", async () => {
       const workflow = backupWorkflow('Fotos');
       const done = finished(workflow.id);
