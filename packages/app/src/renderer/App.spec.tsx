@@ -2,7 +2,7 @@
 // SyncVault — App tests (routing + lazy loading)
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, act } from '@testing-library/react';
 import { useEffect } from 'react';
 import type { ReactNode } from 'react';
@@ -339,5 +339,91 @@ describe('App', () => {
     expect(await screen.findByTestId('simple-destination')).toHaveValue('D:\\B');
     expect(mockDeleteWorkflow).not.toHaveBeenCalled();
     expect(mockDeleteJob).not.toHaveBeenCalled();
+  });
+});
+
+// Review 2026-11-12 #92: a deep link that STARTED the app was pushed once,
+// before React had attached its listener, and was dropped — the app opened on
+// the dashboard. The link is now fetched from the main process.
+describe('App deep links', () => {
+  function PageProbe() {
+    const { currentPage, params } = useNavigation();
+    return <div data-testid="page-probe">{`${currentPage}:${JSON.stringify(params)}`}</div>;
+  }
+
+  function renderApp() {
+    return render(
+      <Wrapper>
+        <NavigationProvider initialPage="dashboard">
+          <App />
+          <PageProbe />
+        </NavigationProvider>
+      </Wrapper>,
+    );
+  }
+
+  function stubDeepLink(pending: unknown[]) {
+    const listeners = new Set<() => void>();
+    const unsubscribe = vi.fn();
+    const bridge = {
+      consumePending: vi.fn(async () => pending.shift() ?? null),
+      onNavigate: vi.fn((cb: () => void) => {
+        listeners.add(cb);
+        return () => {
+          listeners.delete(cb);
+          unsubscribe();
+        };
+      }),
+    };
+    const removeAllListeners = vi.fn();
+    vi.stubGlobal('syncvault', { deepLink: bridge, removeAllListeners, on: vi.fn() });
+    return { bridge, listeners, unsubscribe, removeAllListeners };
+  }
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('opens the link that started the app, without any pushed event', async () => {
+    stubDeepLink([{ action: 'jobs', params: {} }]);
+    renderApp();
+    await waitFor(() => expect(screen.getByTestId('page-probe')).toHaveTextContent('jobs:'));
+  });
+
+  it('stays on the dashboard when nothing is pending', async () => {
+    const { bridge } = stubDeepLink([]);
+    renderApp();
+    await waitFor(() => expect(bridge.consumePending).toHaveBeenCalled());
+    expect(screen.getByTestId('page-probe')).toHaveTextContent('dashboard:');
+  });
+
+  it('a link pushed while the app runs is fetched and opened', async () => {
+    const pending: unknown[] = [];
+    const { listeners, bridge } = stubDeepLink(pending);
+    renderApp();
+    await waitFor(() => expect(bridge.consumePending).toHaveBeenCalledTimes(1));
+    pending.push({ action: 'open/workflow', params: { id: 'wf-1' } });
+    await act(async () => {
+      for (const cb of listeners) cb();
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('page-probe')).toHaveTextContent(
+        'job-editor:{"workflowId":"wf-1"}',
+      ),
+    );
+  });
+
+  it('ignores a payload that is not a link', async () => {
+    const { bridge } = stubDeepLink([{ action: 42 }]);
+    renderApp();
+    await waitFor(() => expect(bridge.consumePending).toHaveBeenCalled());
+    expect(screen.getByTestId('page-probe')).toHaveTextContent('dashboard:');
+  });
+
+  it('unmounting removes only its own listener', async () => {
+    const { unsubscribe, removeAllListeners, bridge } = stubDeepLink([]);
+    const view = renderApp();
+    await waitFor(() => expect(bridge.consumePending).toHaveBeenCalled());
+    view.unmount();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(removeAllListeners).not.toHaveBeenCalled();
   });
 });

@@ -209,3 +209,46 @@ describe('preload app bridge: start in tray', () => {
     expect(block).toContain('setStartInTray: (enabled: boolean) => Promise<void>;');
   });
 });
+
+// Review 2026-11-12 #92: a deep link is fetched, not only pushed.
+describe('preload deep-link bridge', () => {
+  interface DeepLinkBridge {
+    consumePending: () => Promise<unknown>;
+    onNavigate: (cb: () => void) => () => void;
+  }
+  let deepLink: DeepLinkBridge;
+
+  beforeEach(async () => {
+    ipc.listeners.clear();
+    vi.resetModules();
+    ipc.invoke.mockReset();
+    await import('./preload.js');
+    deepLink = (ipc.exposed.value as { deepLink: DeepLinkBridge }).deepLink;
+  });
+
+  it('consumePending reaches its channel', async () => {
+    await deepLink.consumePending();
+    expect(ipc.invoke).toHaveBeenCalledWith('deep-link:consumePending');
+  });
+
+  it('onNavigate unsubscribes only its own listener', () => {
+    const a = vi.fn();
+    const b = vi.fn();
+    const offA = deepLink.onNavigate(a);
+    deepLink.onNavigate(b);
+    emit('deep-link:navigate', { action: 'open/jobs', params: {} });
+    offA();
+    emit('deep-link:navigate', { action: 'open/jobs', params: {} });
+    expect(a).toHaveBeenCalledTimes(1);
+    expect(b).toHaveBeenCalledTimes(2);
+  });
+
+  it('preload.d.ts declares both methods', async () => {
+    const { readFileSync } = await import('node:fs');
+    const path = await import('node:path');
+    const dts = readFileSync(path.resolve(__dirname, '..', 'types', 'preload.d.ts'), 'utf8');
+    const block = /deepLink: \{([\s\S]*?)\n {2}\};/.exec(dts)?.[1] ?? '';
+    expect(block).toMatch(/consumePending: /);
+    expect(block).toMatch(/onNavigate: /);
+  });
+});

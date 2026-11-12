@@ -219,8 +219,8 @@ describe('registerIpcHandlers', () => {
     registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore';
     // SVC-6 added service:link + service:pair, SEC-6 service:grant — update count when channels change.
-    // Review 2026-11-12: + service:startupPhase (#22).
-    expect(ipcMain.handle).toHaveBeenCalledTimes(29);
+    // Review 2026-11-12: + service:startupPhase (#22), deep-link:consumePending (#92).
+    expect(ipcMain.handle).toHaveBeenCalledTimes(30);
   });
 
   // SVC-6: the renderer asks how it is connected and can request pairing.
@@ -460,6 +460,17 @@ describe('registerIpcHandlers', () => {
     registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     expect(await (await getHandler('service:startupPhase'))()).toBe('listen');
     expect(state.waitForService).not.toHaveBeenCalled();
+  });
+
+  // Review 2026-11-12 #92
+  it('deep-link:consumePending hands a stored link over exactly once', async () => {
+    const { setPendingDeepLink } = await import('./deep-links.js');
+    setPendingDeepLink({ action: 'open/job', params: { id: 'j1' } });
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const handler = await getHandler('deep-link:consumePending');
+    expect(await handler()).toEqual({ action: 'open/job', params: { id: 'j1' } });
+    expect(await handler()).toBeNull();
   });
 
   describe('service:waitReady', () => {
@@ -858,7 +869,7 @@ describe('removeIpcHandlers', () => {
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore' — update count when channels change.
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(29);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(30);
   });
 
   it('removes each expected channel', async () => {

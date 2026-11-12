@@ -115,6 +115,16 @@ contextBridge.exposeInMainWorld('syncvault', {
       subscribe('service:ready', callback, { success: false }),
   },
 
+  // Deep links (syncvault://…)
+  deepLink: {
+    /** The link that arrived before anyone listened, or null. Exactly once. */
+    consumePending: (): Promise<{ action: string; params: Record<string, string> } | null> =>
+      ipcRenderer.invoke('deep-link:consumePending'),
+    /** A link arrived — fetch it with `consumePending`. Returns the unsubscribe. */
+    onNavigate: (callback: () => void): (() => void) =>
+      subscribe<unknown>('deep-link:navigate', () => callback()),
+  },
+
   // Update management
   update: {
     getStatus: () => ipcRenderer.invoke('update:getStatus'),

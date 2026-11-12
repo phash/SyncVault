@@ -18,7 +18,7 @@ import {
   watchMainThreadStalls,
 } from './startup-timing.js';
 import type { StartupBreadcrumbs } from './startup-timing.js';
-import { setupDeepLinks, handleDeepLink } from './deep-links.js';
+import { setupDeepLinks, setPendingDeepLink, toDeepLinkPayload } from './deep-links.js';
 import { startEmbedded } from './embedded-start.js';
 import { startFailureKeyFor, startupResultFor } from './startup-adoption.js';
 import { reportServiceStartFailure } from './service-start-failure.js';
@@ -683,14 +683,16 @@ function findDeepLinkArg(argv: readonly string[]): string | undefined {
 }
 
 function dispatchDeepLink(url: string): void {
-  const parsed = handleDeepLink(url);
-  if (!parsed) return;
+  const payload = toDeepLinkPayload(url);
+  if (!payload) return;
+  // Kept until the renderer fetches it (`deep-link:consumePending`): a push
+  // alone is lost when no listener is attached yet — on a cold start React
+  // attaches its listener after `did-finish-load`, and on macOS `open-url`
+  // can fire before a window exists.
+  setPendingDeepLink(payload);
   if (mainWindow && !mainWindow.isDestroyed()) {
     revealWindow(mainWindow);
-    mainWindow.webContents.send('deep-link:navigate', {
-      action: parsed.action,
-      params: Object.fromEntries(parsed.params.entries()),
-    });
+    mainWindow.webContents.send('deep-link:navigate', payload);
   }
 }
 
@@ -760,14 +762,10 @@ if (!gotLock) {
     createWindow(shouldStartHidden(process.argv, readStartupPrefs(startupPrefsFile())));
 
     // FUNC-S-57: cold start — a deep link that launched the app arrives in
-    // process.argv. Wait for the renderer to finish loading (so the IPC
-    // listener is registered) before dispatching.
+    // process.argv. It is stored for the renderer to fetch once its listener
+    // exists; `did-finish-load` does NOT mean that React has attached it.
     const coldStartLink = findDeepLinkArg(process.argv);
-    if (coldStartLink && mainWindow) {
-      mainWindow.webContents.once('did-finish-load', () => {
-        dispatchDeepLink(coldStartLink);
-      });
-    }
+    if (coldStartLink) dispatchDeepLink(coldStartLink);
 
     app.on('activate', () => {
       // macOS: re-create window when dock icon is clicked

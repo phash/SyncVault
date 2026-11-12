@@ -55,4 +55,31 @@ describe('deep-links', () => {
       expect(result?.action).toBe('dashboard');
     });
   });
+
+  // Review 2026-11-12 #92: a link that started the app was pushed once on
+  // did-finish-load — before React had attached its listener — and was lost.
+  describe('pending deep link', () => {
+    it('hands a stored link over exactly once', async () => {
+      const { setPendingDeepLink, consumePendingDeepLink } = await import('./deep-links.js');
+      setPendingDeepLink({ action: 'open/job', params: { id: 'j1' } });
+      expect(consumePendingDeepLink()).toEqual({ action: 'open/job', params: { id: 'j1' } });
+      expect(consumePendingDeepLink()).toBeNull();
+    });
+
+    it('a later link replaces one nobody fetched', async () => {
+      const { setPendingDeepLink, consumePendingDeepLink } = await import('./deep-links.js');
+      setPendingDeepLink({ action: 'open/job', params: { id: 'j1' } });
+      setPendingDeepLink({ action: 'open/jobs', params: {} });
+      expect(consumePendingDeepLink()).toEqual({ action: 'open/jobs', params: {} });
+    });
+
+    it('toDeepLinkPayload turns a URL into the payload the renderer gets', async () => {
+      const { toDeepLinkPayload } = await import('./deep-links.js');
+      expect(toDeepLinkPayload('syncvault://open/job?id=123')).toEqual({
+        action: 'open/job',
+        params: { id: '123' },
+      });
+      expect(toDeepLinkPayload('https://example.com/')).toBeNull();
+    });
+  });
 });

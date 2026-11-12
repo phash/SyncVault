@@ -26,6 +26,7 @@ import {
   UnsafeElevatedArgumentError,
 } from './service-pairing-deps.js';
 import { getStartupPhase, waitForService } from './service-state.js';
+import { consumePendingDeepLink } from './deep-links.js';
 import {
   isAutostartEnabled,
   loginItemSettingsFor,
@@ -77,6 +78,7 @@ const CHANNELS = [
   'service:waitReady',
   'service:startupPhase',
   'service:restart',
+  'deep-link:consumePending',
   'app:version',
   'app:getDocsPath',
   'app:openDocs',
@@ -304,6 +306,11 @@ export function registerIpcHandlers(
   // the start — it exists to say something while the start takes long.
   ipcMainHandle('service:startupPhase', () => {
     return getStartupPhase();
+  });
+
+  // A deep link that arrived before the renderer listened. Exactly once.
+  ipcMainHandle('deep-link:consumePending', () => {
+    return consumePendingDeepLink();
   });
 
   // K2 (audit v0.4.2): relaunch the app. The embedded Fastify service

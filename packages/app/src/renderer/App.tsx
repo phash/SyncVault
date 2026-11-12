@@ -64,9 +64,16 @@ export function App(): React.JSX.Element {
   // never automatically just because the id happens to be a workflow's.
   const useAdvancedEditor = params['advanced'] === '1';
 
-  // FUNC-S-57: listen for deep-link navigation pushed from the main process.
+  // FUNC-S-57: deep-link navigation. The main process keeps the link until it
+  // is fetched here: a push alone was lost on a cold start, when it arrived
+  // before this effect had attached a listener. The push is only the signal
+  // "something is waiting"; the link itself always comes from
+  // `consumePending`, which hands each one over exactly once.
   useEffect(() => {
-    const handler = (payload: unknown): void => {
+    const bridge = window.syncvault?.deepLink;
+    if (!bridge) return undefined;
+    let active = true;
+    const open = (payload: unknown): void => {
       if (!payload || typeof payload !== 'object') return;
       const { action, params } = payload as {
         action?: unknown;
@@ -78,10 +85,20 @@ export function App(): React.JSX.Element {
       const target = resolveDeepLink(action, safeParams);
       if (target) navigate(target.page, target.params);
     };
+    const fetchPending = (): void => {
+      void bridge
+        .consumePending()
+        .then((payload) => {
+          if (active) open(payload);
+        })
+        .catch(() => undefined);
+    };
 
-    window.syncvault?.on?.('deep-link:navigate', handler);
-    return () => {
-      window.syncvault?.removeAllListeners?.('deep-link:navigate');
+    const unsubscribe = bridge.onNavigate(fetchPending);
+    fetchPending();
+    return (): void => {
+      active = false;
+      unsubscribe();
     };
   }, [navigate]);
 

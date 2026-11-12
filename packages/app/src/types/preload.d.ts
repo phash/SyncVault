@@ -59,6 +59,12 @@ export interface SyncVaultAPI {
      */
     onReady: (callback: (result: { success: boolean; error?: string }) => void) => () => void;
   };
+  deepLink: {
+    /** The link that arrived before anyone listened, or null. Exactly once. */
+    consumePending: () => Promise<{ action: string; params: Record<string, string> } | null>;
+    /** A link arrived — fetch it with `consumePending`. Returns the unsubscribe. */
+    onNavigate: (callback: () => void) => () => void;
+  };
   update: {
     getStatus: () => Promise<UpdateStatusResult>;
     checkForUpdates: () => Promise<void>;

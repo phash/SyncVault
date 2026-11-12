@@ -31,3 +31,32 @@ export function handleDeepLink(url: string): { action: string; params: URLSearch
     return null;
   }
 }
+
+/** What the renderer receives for a deep link. */
+export interface DeepLinkPayload {
+  action: string;
+  params: Record<string, string>;
+}
+
+export function toDeepLinkPayload(url: string): DeepLinkPayload | null {
+  const parsed = handleDeepLink(url);
+  return parsed === null
+    ? null
+    : { action: parsed.action, params: Object.fromEntries(parsed.params.entries()) };
+}
+
+// A link can arrive before the renderer listens (cold start: React attaches
+// its listener in an effect, after `did-finish-load`) or before a window
+// exists at all (macOS `open-url`). A pushed message is simply dropped then,
+// so the link is kept here until the renderer fetches it — exactly once.
+let pendingDeepLink: DeepLinkPayload | null = null;
+
+export function setPendingDeepLink(payload: DeepLinkPayload): void {
+  pendingDeepLink = payload;
+}
+
+export function consumePendingDeepLink(): DeepLinkPayload | null {
+  const payload = pendingDeepLink;
+  pendingDeepLink = null;
+  return payload;
+}
