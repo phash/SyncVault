@@ -623,6 +623,34 @@ describe('JobsPage — live run state (APP-6)', () => {
     expect(runsFetches(fetchMock)).toBe(before + 1);
   });
 
+  // Review 2026-11-12 #42: a Sicherung sends no job:started; its first
+  // step:started is the moment its run row exists.
+  it('reloads once when a Sicherung run is first heard of, not per step', async () => {
+    socket = createFakeWebSocket();
+    const fetchMock = stubFetchJobsAndRuns();
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    const before = runsFetches(fetchMock);
+    const started = (stepId: string, stepIndex: number) =>
+      ({
+        type: 'step:started',
+        payload: {
+          runId: 'run-2',
+          workflowId: 'wf-1',
+          stepId,
+          stepType: 'source',
+          stepIndex,
+          totalSteps: 2,
+        },
+      }) as const;
+
+    socket.emit(started('s1', 0));
+    await waitFor(() => expect(runsFetches(fetchMock)).toBe(before + 1));
+    socket.emit(started('b1', 1));
+    await new Promise((r) => setTimeout(r, 600));
+    expect(runsFetches(fetchMock)).toBe(before + 1);
+  });
+
   it('shows live progress for a run announced by job:started even before the run list has it', async () => {
     socket = createFakeWebSocket({
       jobProgress: new Map([

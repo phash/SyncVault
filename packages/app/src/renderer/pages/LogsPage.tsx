@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next';
 import type { Job, Run, Workflow } from '@syncvault/core';
 import { RunStatus, averageBytesPerSecond } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
-import { isRunListRefreshEvent, useEventRefresh } from '../hooks/useEventRefresh.js';
+import { useRunListRefresh } from '../hooks/useEventRefresh.js';
 import { useRetryLoadOnConnect } from '../hooks/useRetryLoadOnConnect.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
@@ -203,7 +203,7 @@ export function LogsPage(): React.JSX.Element {
   // all count). #58: one reload for the events of one moment, retried when it
   // fails.
   const refreshInBackground = useCallback(() => loadData(true), [loadData]);
-  useEventRefresh(refreshInBackground, isRunListRefreshEvent);
+  useRunListRefresh(refreshInBackground);
 
   const totalPages = Math.max(1, Math.ceil(runs.length / PAGE_SIZE));
   const paginatedRuns = useMemo(

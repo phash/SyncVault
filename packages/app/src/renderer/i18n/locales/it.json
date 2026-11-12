@@ -229,6 +229,7 @@
     "cardPause": "Pausa",
     "cardResume": "Riprendi",
     "stillStopping": "L'esecuzione precedente è ancora in fase di arresto. Riavvia tra un momento.",
+    "alreadyRunning": "È già in esecuzione – non serve avviarlo di nuovo.",
     "cardEdit": "Modifica",
     "cardDelete": "Elimina",
     "cardIdle": "Inattivo",

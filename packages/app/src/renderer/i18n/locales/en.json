@@ -229,6 +229,7 @@
     "cardPause": "Pause",
     "cardResume": "Resume",
     "stillStopping": "The previous run is still being stopped. Please start again in a moment.",
+    "alreadyRunning": "This is already running – there is no need to start it again.",
     "cardEdit": "Edit",
     "cardDelete": "Delete",
     "cardIdle": "Idle",

@@ -13,7 +13,7 @@ import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { currentRunForWorkflow } from '../hooks/useWorkflowProgress.js';
 import { useServiceEvents, useWebSocket } from '../hooks/useWebSocket.js';
-import { isRunListRefreshEvent, useEventRefresh } from '../hooks/useEventRefresh.js';
+import { useRunListRefresh } from '../hooks/useEventRefresh.js';
 import { useRetryLoadOnConnect } from '../hooks/useRetryLoadOnConnect.js';
 import { Toast } from '../components/ui/Toast.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
@@ -253,7 +253,7 @@ export function JobsPage(): React.JSX.Element {
     }
   });
   // #58: one reload for the events of one moment, retried when it fails.
-  useEventRefresh(loadData, isRunListRefreshEvent);
+  useRunListRefresh(loadData);
 
   // -- Derived: last run per job --------------------------------------------
 

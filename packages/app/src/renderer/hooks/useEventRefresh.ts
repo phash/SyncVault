@@ -41,6 +41,9 @@ export function isRunListRefreshEvent(event: ServiceEvent): boolean {
   return RUN_LIST_REFRESH_EVENTS.has(event.type);
 }
 
+/** Run ids remembered by {@link useRunListRefresh}; the oldest go first. */
+const MAX_SEEN_WORKFLOW_RUNS = 200;
+
 export interface EventRefreshOptions {
   /** Wait after the first event, so the events of one moment share a reload. */
   delayMs?: number;
@@ -146,4 +149,35 @@ export function useEventRefresh(
     s.retries = 0;
     if (!s.inFlight) arm.current(configRef.current.delayMs);
   });
+}
+
+/**
+ * The run-list refresh of Dashboard, Jobs and Logs: {@link RUN_LIST_REFRESH_EVENTS}
+ * plus the FIRST `step:started` of each Sicherung run.
+ *
+ * Review 2026-11-12 #42: a Sicherung sends no `job:started` (0.10.4), so its
+ * run row came into the list only when the run ended — the Dashboard kept
+ * the previous run's dot and an enabled "Jetzt starten" for the whole run.
+ * One reload per run, not per step.
+ */
+export function useRunListRefresh(
+  load: () => Promise<boolean>,
+  options: EventRefreshOptions = {},
+): void {
+  const seenRef = useRef<Set<string>>(new Set());
+  useEventRefresh(
+    load,
+    (event) => {
+      if (event.type !== 'step:started') return isRunListRefreshEvent(event);
+      const seen = seenRef.current;
+      if (seen.has(event.payload.runId)) return false;
+      seen.add(event.payload.runId);
+      if (seen.size > MAX_SEEN_WORKFLOW_RUNS) {
+        const oldest = seen.values().next();
+        if (oldest.done !== true) seen.delete(oldest.value);
+      }
+      return true;
+    },
+    options,
+  );
 }

@@ -8,7 +8,7 @@ import type { Job, Run, Workflow } from '@syncvault/core';
 import { RunStatus } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useWebSocket } from '../hooks/useWebSocket.js';
-import { isRunListRefreshEvent, useEventRefresh } from '../hooks/useEventRefresh.js';
+import { useRunListRefresh } from '../hooks/useEventRefresh.js';
 import { useRetryLoadOnConnect } from '../hooks/useRetryLoadOnConnect.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
@@ -154,7 +154,7 @@ export function DashboardPage(): React.JSX.Element {
   // A1: refetch on job:started too, so the new run is in `runs` by the time
   // job:progress renders the running-jobs card. APP-12: subscribed, so two
   // events in one batch both count. #58: coalesced and retried.
-  useEventRefresh(loadData, isRunListRefreshEvent);
+  useRunListRefresh(loadData);
 
   // APP-15: id → name for jobs AND workflows. A Sicherung is a workflow, and
   // resolving run names against the job list alone showed it as "Unbekannt".
@@ -185,6 +185,12 @@ export function DashboardPage(): React.JSX.Element {
         return run?.isRunning === true ? [{ wf, run }] : [];
       }),
     [workflows, workflowRuns],
+  );
+  // #42: the live tracker knows a Sicherung runs before its run row is in
+  // the (REST) list — the row's dot and start button follow it.
+  const runningWorkflowIds = useMemo(
+    () => new Set(runningWorkflows.map(({ wf }) => wf.id)),
+    [runningWorkflows],
   );
   const runningCount = jobProgress.size + runningWorkflows.length;
   // Rows that stalled report here so the section's live region can name them.
@@ -802,8 +808,13 @@ export function DashboardPage(): React.JSX.Element {
               // run (I-5), so a failure stays red and `wfRunning` stays true
               // until the run really ends.
               const lastWfRun = lastRunOf(findLastRun(runs, wf.id), latestByOwner.get(wf.id));
-              const dotClass = lastWfRun ? statusDotClass(lastWfRun.status) : 'sv-status-dot--idle';
-              const wfRunning = lastWfRun?.status === RunStatus.Running;
+              const wfRunning =
+                runningWorkflowIds.has(wf.id) || lastWfRun?.status === RunStatus.Running;
+              const dotClass = wfRunning
+                ? statusDotClass(RunStatus.Running)
+                : lastWfRun
+                  ? statusDotClass(lastWfRun.status)
+                  : 'sv-status-dot--idle';
 
               // Schedule label from first schedule trigger
               const scheduleTrigger = findScheduleTrigger(wf.triggers);

@@ -1151,6 +1151,115 @@ describe('Dashboard 0.10.4 — running Sicherungen and clickable stat cards', ()
     await waitFor(() => expect(row).toHaveTextContent('Wird abgebrochen'));
   });
 
+  // Review 2026-11-12 #42: the Jobs list below kept the previous run's dot
+  // and an enabled "Jetzt starten" for a Sicherung that was running.
+  it('the Sicherung row follows the live run: running dot, start disabled', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        const u = String(url);
+        const payload = u.includes('/api/workflows')
+          ? [workflow]
+          : u.includes('/api/runs')
+            ? [
+                {
+                  id: 'run-0',
+                  jobId: 'wf-1',
+                  kind: 'workflow',
+                  status: 'success',
+                  startedAt: Date.now() - 86_400_000,
+                  finishedAt: Date.now() - 86_000_000,
+                  filesScanned: 1,
+                  filesCopied: 1,
+                  filesDeleted: 0,
+                  filesSkipped: 0,
+                  bytesTotal: 1,
+                  errorMessage: null,
+                  remainingPlan: null,
+                },
+              ]
+            : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+    const workflowRuns = reduceWorkflowEvent(new Map(), {
+      type: 'step:started',
+      payload: {
+        runId: 'run-2',
+        workflowId: 'wf-1',
+        stepId: 's1',
+        stepType: 'source',
+        stepIndex: 0,
+        totalSteps: 2,
+      },
+    });
+    socket = createFakeWebSocket({ isConnected: true, workflowRuns });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    const start = await screen.findByRole('button', { name: /Starten: Fotos sichern/ });
+    expect(start).toBeDisabled();
+    const row = start.closest('li');
+    expect(row?.querySelector('.sv-status-dot--running')).not.toBeNull();
+  });
+
+  it('reloads once when a Sicherung run is first heard of, not per step', async () => {
+    const fetchMock = vi.fn((url: string) => {
+      const u = String(url);
+      const payload = u.includes('/api/workflows') ? [workflow] : [];
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    socket = createFakeWebSocket({ isConnected: true });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByRole('button', { name: /Starten: Fotos sichern/ });
+    const runsFetches = (): number =>
+      fetchMock.mock.calls.filter(([u]) => /\/api\/runs(\?|$)/.test(String(u))).length;
+    const before = runsFetches();
+    const started = (stepId: string, stepIndex: number) =>
+      ({
+        type: 'step:started',
+        payload: {
+          runId: 'run-2',
+          workflowId: 'wf-1',
+          stepId,
+          stepType: 'source',
+          stepIndex,
+          totalSteps: 2,
+        },
+      }) as const;
+
+    socket.emit(started('s1', 0));
+    await waitFor(() => expect(runsFetches()).toBe(before + 1));
+    socket.emit(started('b1', 1));
+    await new Promise((r) => setTimeout(r, 600));
+    expect(runsFetches()).toBe(before + 1);
+  });
+
+  it('a start of a Sicherung that already runs says so, not "service unreachable"', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        const u = String(url);
+        if (init?.method === 'POST' && /\/run$/.test(u)) {
+          return Promise.resolve({
+            ok: false,
+            status: 409,
+            text: () =>
+              Promise.resolve(
+                JSON.stringify({ error: 'Workflow is already running', code: 'ALREADY_RUNNING' }),
+              ),
+          });
+        }
+        const payload = u.includes('/api/workflows') ? [workflow] : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+    render(<DashboardPage />, { wrapper: Wrapper });
+    fireEvent.click(await screen.findByRole('button', { name: /Starten: Fotos sichern/ }));
+    const alert = await screen.findByTestId('dashboard-run-error');
+    expect(alert.textContent).toMatch(/läuft gerade schon/);
+    expect(alert.textContent).not.toMatch(/Dienst erreichbar/);
+  });
+
   it('shows 0 under "Läuft gerade" while nothing runs', async () => {
     stubApi();
     render(<DashboardPage />, { wrapper: Wrapper });
