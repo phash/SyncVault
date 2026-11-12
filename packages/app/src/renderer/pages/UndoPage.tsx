@@ -145,8 +145,11 @@ export function UndoPage(): React.JSX.Element {
   );
 
   // Cleanup settings
-  const [ageLimitDays, setAgeLimitDays] = useState(30);
-  const [sizeLimitMb, setSizeLimitMb] = useState(1024);
+  // Review 2026-11-12 #13: the service applies both. Kept as typed text so
+  // an empty size can mean "no limit" (the default) and a bad value can be
+  // named instead of silently becoming NaN.
+  const [ageLimitDays, setAgeLimitDays] = useState('30');
+  const [sizeLimitMb, setSizeLimitMb] = useState('');
   const [savingCleanup, setSavingCleanup] = useState(false);
 
   // -- Data fetching --------------------------------------------------------
@@ -193,10 +196,10 @@ export function UndoPage(): React.JSX.Element {
     try {
       const settings = await api.fetchSettings();
       if (settings['undoAgeLimitDays']) {
-        setAgeLimitDays(Number(settings['undoAgeLimitDays']));
+        setAgeLimitDays(settings['undoAgeLimitDays']);
       }
       if (settings['undoSizeLimitMb']) {
-        setSizeLimitMb(Number(settings['undoSizeLimitMb']));
+        setSizeLimitMb(settings['undoSizeLimitMb']);
       }
     } catch {
       // Use defaults
@@ -311,19 +314,26 @@ export function UndoPage(): React.JSX.Element {
   }, [api, items, selected, loadItems, page, t]);
 
   const handleSaveCleanup = useCallback(async () => {
+    const age = ageLimitDays.trim();
+    const size = sizeLimitMb.trim();
+    const whole = (v: string, max: number): boolean =>
+      /^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= max;
+    if (!whole(age, 365) || (size !== '' && !whole(size, 102400))) {
+      setStatusMessage({ text: t('undo.cleanupInvalid'), isError: true });
+      return;
+    }
     setSavingCleanup(true);
     try {
-      await api.updateSettings({
-        undoAgeLimitDays: String(ageLimitDays),
-        undoSizeLimitMb: String(sizeLimitMb),
-      });
+      await api.updateSettings({ undoAgeLimitDays: age, undoSizeLimitMb: size });
       setStatusMessage({ text: t('undo.cleanupSaved'), isError: false });
+      // The service removes what no longer fits right away; show the result.
+      void loadItems(page);
     } catch {
       setStatusMessage({ text: t('undo.cleanupSaveError'), isError: true });
     } finally {
       setSavingCleanup(false);
     }
-  }, [api, ageLimitDays, sizeLimitMb, t]);
+  }, [api, ageLimitDays, sizeLimitMb, loadItems, page, t]);
 
   // -- Derived data ---------------------------------------------------------
 
@@ -524,7 +534,7 @@ export function UndoPage(): React.JSX.Element {
               min={1}
               max={365}
               value={ageLimitDays}
-              onChange={(e) => setAgeLimitDays(Number(e.target.value))}
+              onChange={(e) => setAgeLimitDays(e.target.value)}
               aria-label={t('undo.ageLimitDays')}
             />
           </div>
@@ -540,11 +550,14 @@ export function UndoPage(): React.JSX.Element {
               min={1}
               max={102400}
               value={sizeLimitMb}
-              onChange={(e) => setSizeLimitMb(Number(e.target.value))}
+              placeholder={t('undo.sizeUnlimited')}
+              onChange={(e) => setSizeLimitMb(e.target.value)}
               aria-label={t('undo.sizeLimitMb')}
             />
           </div>
         </div>
+
+        <p className="sv-help-text">{t('undo.cleanupHint')}</p>
 
         <div className="sv-btn-group">
           <button

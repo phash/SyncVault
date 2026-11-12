@@ -572,7 +572,10 @@
     "ageLimitDays": "Antigüedad máxima (días)",
     "sizeLimitMb": "Tamaño máximo (MB)",
     "cleanupSaved": "Configuración de limpieza guardada.",
-    "cleanupSaveError": "Error al guardar la configuración de limpieza."
+    "cleanupSaveError": "Error al guardar la configuración de limpieza.",
+    "sizeUnlimited": "ilimitado",
+    "cleanupHint": "Las copias de restauración se eliminan tras la antigüedad máxima. Si hay un tamaño máximo, al superarlo se quitan primero las copias más antiguas. Un valor más bajo se aplica al momento; una antigüedad máxima mayor vale para las entradas nuevas.",
+    "cleanupInvalid": "Introduzca una antigüedad máxima entre 1 y 365 días y, como tamaño máximo, un número entero de 1 a 102400 MB (vacío = ilimitado)."
   },
   "emptyStates": {
     "onboardingTitle": "Bienvenido a SyncVault",

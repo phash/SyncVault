@@ -572,7 +572,10 @@
     "ageLimitDays": "Maximalalter (Tage)",
     "sizeLimitMb": "Maximalgröße (MB)",
     "cleanupSaved": "Bereinigungseinstellungen gespeichert.",
-    "cleanupSaveError": "Fehler beim Speichern der Bereinigungseinstellungen."
+    "cleanupSaveError": "Fehler beim Speichern der Bereinigungseinstellungen.",
+    "sizeUnlimited": "unbegrenzt",
+    "cleanupHint": "Wiederherstellungskopien werden nach dem Maximalalter gelöscht. Ist eine Maximalgröße gesetzt, werden die ältesten Kopien zuerst entfernt, sobald sie überschritten ist. Ein niedrigerer Wert wirkt sofort, ein höheres Maximalalter gilt für neue Einträge.",
+    "cleanupInvalid": "Bitte ein Maximalalter zwischen 1 und 365 Tagen eingeben und als Maximalgröße eine ganze Zahl von 1 bis 102400 MB (leer = unbegrenzt)."
   },
   "emptyStates": {
     "onboardingTitle": "Willkommen bei SyncVault",

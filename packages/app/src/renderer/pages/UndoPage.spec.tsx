@@ -646,4 +646,66 @@ describe('UndoPage', () => {
     expect(screen.getByTestId('undo-selected-count')).toHaveTextContent('0');
     expect(screen.getByRole('checkbox', { name: 'Alle auswählen' })).not.toBeChecked();
   });
+  // -------------------------------------------------------------------------
+  // Review 2026-11-12 #13 — the cleanup settings are applied by the service
+  // -------------------------------------------------------------------------
+
+  it('shows no size limit while none is set and can save "no limit"', async () => {
+    const puts: Array<Record<string, string>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url.includes('/api/undo')) return undoResponse(sampleUndoItems, url);
+        if (url.includes('/api/settings') && init?.method === 'PUT') {
+          puts.push(JSON.parse(init.body as string) as Record<string, string>);
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ data: {} }),
+          });
+        }
+        if (url.includes('/api/settings')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ data: { undoAgeLimitDays: '14' } }),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 204 });
+      }),
+    );
+
+    render(<UndoPage />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Wiederherstellen' });
+
+    const size = screen.getByLabelText<HTMLInputElement>('Maximalgröße (MB)');
+    await waitFor(() =>
+      expect(screen.getByLabelText<HTMLInputElement>('Maximalalter (Tage)').value).toBe('14'),
+    );
+    expect(size.value).toBe('');
+    expect(size.placeholder).toMatch(/unbegrenzt/i);
+    expect(screen.getByTestId('undo-cleanup')).toHaveTextContent(/älteste/i);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0]).toEqual({ undoAgeLimitDays: '14', undoSizeLimitMb: '' });
+    expect(await screen.findByTestId('undo-status')).toHaveTextContent(/gespeichert/);
+  });
+
+  it('refuses a cleanup value the service could not apply, without sending it', async () => {
+    const fetchMock = createMockFetch();
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<UndoPage />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Wiederherstellen' });
+    fireEvent.change(screen.getByLabelText('Maximalalter (Tage)'), { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+
+    expect(await screen.findByTestId('undo-status')).toHaveTextContent(/1 und 365/);
+    expect(
+      fetchMock.mock.calls.filter(
+        ([, init]) => (init as RequestInit | undefined)?.method === 'PUT',
+      ),
+    ).toHaveLength(0);
+  });
 });

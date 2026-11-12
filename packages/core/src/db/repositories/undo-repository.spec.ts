@@ -217,6 +217,77 @@ describe('UndoRepository', () => {
     });
   });
 
+  // Review 2026-11-12 #13: the retention settings the Undo page saves.
+  describe('retention', () => {
+    function runStartedAt(startedAt: number): string {
+      const id = new RunRepository(db).create({
+        jobId: new JobRepository(db).create(makeJobInput()).id,
+      }).id;
+      db.prepare('UPDATE runs SET started_at = ? WHERE id = ?').run(startedAt, id);
+      return id;
+    }
+
+    it('purgeOlderThan removes the entries of runs started before the cutoff', () => {
+      const oldRun = runStartedAt(1_000);
+      const newRun = runStartedAt(5_000);
+      undoRepo.create({
+        runId: oldRun,
+        originalPath: '/a',
+        backupPath: '/old',
+        action: 'overwrite',
+        size: 1,
+        expiresAt: 9e12,
+      });
+      undoRepo.create({
+        runId: newRun,
+        originalPath: '/b',
+        backupPath: '/new',
+        action: 'overwrite',
+        size: 1,
+        expiresAt: 9e12,
+      });
+
+      expect(undoRepo.purgeOlderThan(2_000)).toEqual(['/old']);
+      expect(undoRepo.findAll().map((i) => i.backupPath)).toEqual(['/new']);
+    });
+
+    it('purgeOldestUntilUnder drops the oldest entries until the rest fits', () => {
+      const r1 = runStartedAt(1_000);
+      const r2 = runStartedAt(2_000);
+      const r3 = runStartedAt(3_000);
+      // Written newest run first, so write order alone would pick the wrong ones.
+      undoRepo.create({
+        runId: r3,
+        originalPath: '/c',
+        backupPath: '/c',
+        action: 'overwrite',
+        size: 1_000,
+        expiresAt: 9e12,
+      });
+      undoRepo.create({
+        runId: r1,
+        originalPath: '/a',
+        backupPath: '/a',
+        action: 'overwrite',
+        size: 1_000,
+        expiresAt: 9e12,
+      });
+      undoRepo.create({
+        runId: r2,
+        originalPath: '/b',
+        backupPath: '/b',
+        action: 'overwrite',
+        size: 1_000,
+        expiresAt: 9e12,
+      });
+
+      expect(undoRepo.purgeOldestUntilUnder(5_000)).toEqual([]);
+      expect(undoRepo.purgeOldestUntilUnder(1_500)).toEqual(['/a', '/b']);
+      expect(undoRepo.findAll().map((i) => i.backupPath)).toEqual(['/c']);
+      expect(undoRepo.totalSize()).toBe(1_000);
+    });
+  });
+
   describe('totalSize', () => {
     it('is 0 without entries and the sum over all entries otherwise', () => {
       expect(undoRepo.totalSize()).toBe(0);

@@ -21,6 +21,15 @@ interface UndoRow {
  */
 const UNPAGINATED_SAFETY_CAP = 1000;
 
+/**
+ * Age order of undo entries: the start of their run, then write order. Every
+ * row has its run (ON DELETE CASCADE); the LEFT JOIN only keeps a row visible
+ * should that ever not hold.
+ */
+const BY_RUN_START = 'LEFT JOIN runs r ON r.id = u.run_id';
+const NEWEST_FIRST = `${BY_RUN_START} ORDER BY COALESCE(r.started_at, 0) DESC, u.rowid DESC`;
+const OLDEST_FIRST = `${BY_RUN_START} ORDER BY COALESCE(r.started_at, 0) ASC, u.rowid ASC`;
+
 function rowToUndoItem(row: UndoRow): UndoItem {
   return {
     id: row.id,
@@ -47,13 +56,15 @@ export class UndoRepository {
    * Review 2026-11-12 #14: newest first. The list used to be ordered by
    * `expires_at ASC`, so with more than one page of entries the files of the
    * most recent run — the ones a user opens this page for — were on no page
-   * at all. `rowid` breaks ties in write order (one batch shares an expiry).
+   * at all. "Newest" is the start of the entry's run, then write order
+   * (`rowid`): since #13 the expiry follows a setting that can change, so it
+   * no longer orders entries by age.
    */
   findAll(options?: { limit?: number; offset?: number }): UndoItem[] {
     if (options?.limit === undefined && options?.offset === undefined) {
       // DB-03: bounded backstop even on the "all items" path.
       const rows = this.db
-        .prepare('SELECT * FROM undo_items ORDER BY expires_at DESC, rowid DESC LIMIT ?')
+        .prepare(`SELECT u.* FROM undo_items u ${NEWEST_FIRST} LIMIT ?`)
         .all(UNPAGINATED_SAFETY_CAP) as UndoRow[];
       return rows.map(rowToUndoItem);
     }
@@ -61,7 +72,7 @@ export class UndoRepository {
     const limit = options?.limit ?? 200;
     const offset = options?.offset ?? 0;
     const rows = this.db
-      .prepare('SELECT * FROM undo_items ORDER BY expires_at DESC, rowid DESC LIMIT ? OFFSET ?')
+      .prepare(`SELECT u.* FROM undo_items u ${NEWEST_FIRST} LIMIT ? OFFSET ?`)
       .all(limit, offset) as UndoRow[];
     return rows.map(rowToUndoItem);
   }
@@ -164,6 +175,51 @@ export class UndoRepository {
    * undo-trash grew without bound. Select + delete run in one transaction so an
    * item cannot expire between the two statements and leave an orphan file.
    */
+  /**
+   * Review 2026-11-12 #13: the Undo page's "Maximalalter". Removes every entry
+   * whose run started at or before `cutoffMs` and returns the backup paths to
+   * unlink. Applies a LOWERED age to entries written under the old one (their
+   * `expires_at` still carries it); the run start stands in for the time the
+   * file was moved, so an entry may go up to one run's duration early.
+   */
+  purgeOlderThan(cutoffMs: number): string[] {
+    return this.db.transaction(() => {
+      const rows = this.db
+        .prepare(
+          `SELECT u.id, u.backup_path FROM undo_items u JOIN runs r ON r.id = u.run_id
+           WHERE r.started_at <= ?`,
+        )
+        .all(cutoffMs) as { id: string; backup_path: string }[];
+      const del = this.db.prepare('DELETE FROM undo_items WHERE id = ?');
+      for (const row of rows) del.run(row.id);
+      return rows.map((r) => r.backup_path);
+    })();
+  }
+
+  /**
+   * Review 2026-11-12 #13: the Undo page's "Maximalgröße". Removes the oldest
+   * entries until the rest holds at most `maxBytes`, in one transaction, and
+   * returns their backup paths to unlink.
+   */
+  purgeOldestUntilUnder(maxBytes: number): string[] {
+    return this.db.transaction(() => {
+      let excess = this.totalSize() - maxBytes;
+      if (excess <= 0) return [];
+      const rows = this.db
+        .prepare(`SELECT u.id, u.backup_path, u.size FROM undo_items u ${OLDEST_FIRST}`)
+        .iterate() as IterableIterator<{ id: string; backup_path: string; size: number | null }>;
+      const victims: { id: string; backup_path: string }[] = [];
+      for (const row of rows) {
+        if (excess <= 0) break;
+        victims.push(row);
+        excess -= row.size ?? 0;
+      }
+      const del = this.db.prepare('DELETE FROM undo_items WHERE id = ?');
+      for (const v of victims) del.run(v.id);
+      return victims.map((v) => v.backup_path);
+    })();
+  }
+
   purgeExpired(): string[] {
     const now = Date.now();
     return this.db.transaction(() => {

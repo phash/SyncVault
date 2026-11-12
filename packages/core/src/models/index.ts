@@ -145,3 +145,17 @@ export {
   BYTE_MOVING_PHASES,
 } from './transfer-speed.js';
 export type { TransferPhaseLabel } from './transfer-speed.js';
+
+// Undo retention settings (review 2026-11-12 #13)
+export {
+  UNDO_AGE_LIMIT_KEY,
+  UNDO_SIZE_LIMIT_KEY,
+  DEFAULT_UNDO_AGE_DAYS,
+  MIN_UNDO_AGE_DAYS,
+  MAX_UNDO_AGE_DAYS,
+  MIN_UNDO_SIZE_MB,
+  MAX_UNDO_SIZE_MB,
+  parseUndoRetention,
+  isValidUndoRetentionValue,
+} from './undo-retention.js';
+export type { UndoRetention } from './undo-retention.js';

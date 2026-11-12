@@ -5,6 +5,11 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { RATE_LIMIT_TEST_CONNECTION_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
+import {
+  UNDO_AGE_LIMIT_KEY,
+  UNDO_SIZE_LIMIT_KEY,
+  isValidUndoRetentionValue,
+} from '@syncvault/core';
 import { isForbiddenForGenericPut, redactSettings } from '../settings-keys.js';
 
 // ---------------------------------------------------------------------------
@@ -62,8 +67,27 @@ export default function settingsRoutes(app: FastifyInstance): void {
         }
       }
 
+      // Review 2026-11-12 #13: the Undo page's retention is applied by the
+      // engine; a value it could not apply is refused, not stored.
+      for (const [key, value] of Object.entries(entries)) {
+        if (
+          (key === UNDO_AGE_LIMIT_KEY || key === UNDO_SIZE_LIMIT_KEY) &&
+          !isValidUndoRetentionValue(key, value)
+        ) {
+          return reply.status(400).send({
+            error: `Invalid value for "${key}"`,
+            code: 'invalid-undo-retention',
+          });
+        }
+      }
+
       for (const [key, value] of Object.entries(entries)) {
         repos.settings.set(key, value);
+      }
+
+      if (UNDO_AGE_LIMIT_KEY in entries || UNDO_SIZE_LIMIT_KEY in entries) {
+        // Lowering a limit takes effect now; the sweep logs its own failures.
+        void app.syncEngine.applyUndoRetention();
       }
 
       return reply.send({ data: redactSettings(repos.settings.getAll()) });

@@ -31,6 +31,7 @@ import {
   volumeRootOf,
   RootUnreachableError,
   lateRunCronOptions,
+  parseUndoRetention,
 } from '@syncvault/core';
 import type { DiffPlan, SyncPlan, RootProber, RunOwner, Trigger } from '@syncvault/core';
 import type {
@@ -357,6 +358,9 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   /** 0.10.4 §C.1: the service-mode default work folder lives in the data dir. */
   private readonly serviceMode: boolean;
   private undoCleanupTimer: NodeJS.Timeout | undefined;
+  /** The undo sweep in progress, if any (see sweepExpiredUndo). */
+  private undoSweep: Promise<void> | undefined;
+  private undoSweepAgain = false;
   /**
    * SVC-7: pending file-watcher debounce timers per workflow. Kept so that
    * unscheduling a workflow (edit, delete, disable) and `stop()` can cancel a
@@ -1078,9 +1082,46 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * single backup is logged and skipped, never throwing into the timer.
    */
   private async sweepExpiredUndo(): Promise<void> {
+    // One sweep at a time; a request during a sweep runs once more after it,
+    // so a run that ends mid-sweep still has its copies counted.
+    if (this.undoSweep) {
+      this.undoSweepAgain = true;
+      return this.undoSweep;
+    }
+    this.undoSweep = (async () => {
+      do {
+        this.undoSweepAgain = false;
+        await this.sweepUndoOnce();
+      } while (this.undoSweepAgain && !this.stopped);
+    })().finally(() => {
+      this.undoSweep = undefined;
+    });
+    return this.undoSweep;
+  }
+
+  /**
+   * Review 2026-11-12 #13: apply the Undo page's "Automatische Bereinigung"
+   * now — after its settings were saved. Lowering the age or the size takes
+   * effect at once instead of at the next timer tick.
+   */
+  applyUndoRetention(): Promise<void> {
+    return this.sweepExpiredUndo();
+  }
+
+  private async sweepUndoOnce(): Promise<void> {
     let backupPaths: string[];
     try {
-      backupPaths = this.repos.undo.purgeExpired();
+      // Expired by the age written with the entry, then (#13) by the age the
+      // user set now (a lowered limit reaches older entries), then the size
+      // limit, oldest first.
+      const retention = parseUndoRetention((key) => this.repos.settings.get(key));
+      backupPaths = [
+        ...this.repos.undo.purgeExpired(),
+        ...this.repos.undo.purgeOlderThan(Date.now() - retention.ageMs),
+        ...(retention.maxBytes === null
+          ? []
+          : this.repos.undo.purgeOldestUntilUnder(retention.maxBytes)),
+      ];
     } catch (err) {
       getFileLogger().warn('Undo retention sweep: DB purge failed', { err });
       return;
@@ -1994,6 +2035,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // not fsync, so the per-file cost is microseconds next to the file I/O.
     // A failed write must NOT abort the run — the backup file is on disk.
     const undoRows = new Map<string, { id: string; action: 'overwrite' | 'delete' }>();
+    // Review 2026-11-12 #13: the age the user set on the Undo page, read once
+    // per run (it was a hard-coded 30 days).
+    const undoAgeMs = parseUndoRetention((key) => this.repos.settings.get(key)).ageMs;
+    let undoRowsWritten = 0;
     const persistUndo = (event: {
       originalPath: string;
       backupPath: string;
@@ -2007,9 +2052,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           backupPath: event.backupPath,
           action: event.action,
           size: event.size,
-          expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
+          expiresAt: Date.now() + undoAgeMs,
         });
         undoRows.set(event.backupPath, { id: row.id, action: event.action });
+        undoRowsWritten += 1;
       } catch (err) {
         if (this.stopped) return;
         this.app.log.warn({ err, runId: run.id }, 'Failed to persist an undo_items row');
@@ -2460,6 +2506,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       );
 
       release(!nothingDone);
+
+      // #13: hold the undo-trash to the user's size limit after every run
+      // that added to it — not only at the next timer tick. Never awaited
+      // into the run: the sweep logs its own failures.
+      if (undoRowsWritten > 0) void this.sweepExpiredUndo();
 
       // CODE-H4: WS consumers see the cumulative statistics of the run, not
       // only the resumed portion. Errors are not merged — the logs table
