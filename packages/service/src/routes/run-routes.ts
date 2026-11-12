@@ -334,6 +334,10 @@ export default function runRoutes(app: FastifyInstance): void {
 
     // Check if the item has expired
     if (item.expiresAt <= Date.now()) {
+      // The sweep would remove it at its next tick; do it now (row AND backup
+      // file, with the sweep's own guards), so the page — which says the
+      // entry was taken off the list — does not list it again after reload.
+      await app.syncEngine.applyUndoRetention().catch(() => undefined);
       return restoreAnswer(410, { error: 'Undo item has expired', code: 'expired' });
     }
 

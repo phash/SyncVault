@@ -552,6 +552,9 @@ describe('Run Routes', () => {
       expect(res.statusCode).toBe(410);
       const body = res.json<{ error: string }>();
       expect(body.error).toContain('expired');
+      // The page says "removed from the list" for this answer — and after its
+      // reload the entry must indeed be gone, not offered again.
+      expect(app.repos.undo.findById(item.id)).toBeNull();
     });
 
     // B1 (v0.4.2): restore must actually restore the file, not just delete
