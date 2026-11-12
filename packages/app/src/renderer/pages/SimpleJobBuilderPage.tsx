@@ -119,6 +119,58 @@ function saveErrorKey(err: unknown): string {
   return 'simpleJob.error.save';
 }
 
+/** A typed pattern list, split at commas. */
+function csvToList(s: string): string[] {
+  return s
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
+function sameList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
+/**
+ * A comma-separated pattern field (review 2026-11-12 #5). It keeps what the
+ * user typed and reports the parsed list upward. Rendering the field from
+ * the parsed list instead swallowed a typed comma or trailing space on the
+ * spot, so a second pattern could not be typed at all. The text is replaced
+ * from outside only when the list changed there (a loaded job, a template).
+ */
+function PatternListInput({
+  id,
+  value,
+  placeholder,
+  onChange,
+}: {
+  id: string;
+  value: readonly string[];
+  placeholder: string;
+  onChange: (list: string[]) => void;
+}): React.JSX.Element {
+  const [text, setText] = useState(() => value.join(', '));
+  const [shown, setShown] = useState<readonly string[]>(value);
+  if (shown !== value) {
+    // A list that differs from what the text parses to came from outside.
+    setShown(value);
+    if (!sameList(csvToList(text), value)) setText(value.join(', '));
+  }
+  return (
+    <input
+      id={id}
+      type="text"
+      className="sv-input"
+      value={text}
+      placeholder={placeholder}
+      onChange={(e) => {
+        setText(e.target.value);
+        onChange(csvToList(e.target.value));
+      }}
+    />
+  );
+}
+
 export function SimpleJobBuilderPage(): React.JSX.Element {
   const { t } = useTranslation();
   const api = useServiceApi();
@@ -402,12 +454,6 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     rememberPick(dir);
     patch('destination', dir);
   }, [patch, rememberPick]);
-
-  const csvToList = (s: string): string[] =>
-    s
-      .split(',')
-      .map((x) => x.trim())
-      .filter(Boolean);
 
   const title = isEditing ? t('simpleJob.titleEdit') : t('simpleJob.titleNew');
   const isBackup = form.mode === 'backup';
@@ -913,26 +959,22 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
             <label htmlFor="simple-include" className="sv-label">
               {t('simpleJob.filterInclude')}
             </label>
-            <input
+            <PatternListInput
               id="simple-include"
-              type="text"
-              className="sv-input"
-              value={form.include.join(', ')}
+              value={form.include}
               placeholder={t('simpleJob.filterPlaceholder')}
-              onChange={(e) => patch('include', csvToList(e.target.value))}
+              onChange={(list) => patch('include', list)}
             />
           </div>
           <div className="sv-form-group">
             <label htmlFor="simple-exclude" className="sv-label">
               {t('simpleJob.filterExclude')}
             </label>
-            <input
+            <PatternListInput
               id="simple-exclude"
-              type="text"
-              className="sv-input"
-              value={form.exclude.join(', ')}
+              value={form.exclude}
               placeholder={t('simpleJob.filterPlaceholder')}
-              onChange={(e) => patch('exclude', csvToList(e.target.value))}
+              onChange={(list) => patch('exclude', list)}
             />
           </div>
           {/* Both of these are meaningless for a Sicherung, and showing an

@@ -513,6 +513,86 @@ describe('SimpleJobBuilderPage', () => {
   });
 });
 
+// Review 2026-11-12 #5: the field was re-rendered from the parsed list on every
+// keystroke, so a typed comma or trailing space vanished at once and
+// `*.tmp, node_modules` became the single pattern `*.tmpnode_modules`.
+describe('Filter pattern fields', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function okFetch(): ReturnType<typeof vi.fn> {
+    return vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ id: 'x-1' }),
+    });
+  }
+
+  it('lets the user type a comma-separated exclude list, and saves it as a list', async () => {
+    const fetchMock = okFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'custom');
+    await user.type(screen.getByTestId('simple-name'), 'Docs');
+    await user.type(screen.getByTestId('simple-source-0'), 'C:\\a');
+    await user.type(screen.getByTestId('simple-destination'), 'D:\\b');
+    await user.click(screen.getByTestId('simple-when-manual'));
+
+    const exclude = screen.getByLabelText(i18n.t('simpleJob.filterExclude'));
+    await user.type(exclude, '*.tmp, node_modules');
+    expect(exclude).toHaveValue('*.tmp, node_modules');
+
+    await user.click(screen.getByTestId('simple-save'));
+    await waitFor(() => {
+      expect(lastPostBody(fetchMock, '/api/jobs')).toMatchObject({
+        filters: { exclude: ['*.tmp', 'node_modules'] },
+      });
+    });
+  });
+
+  it('a Sicherung gets the typed include list in its filter step', async () => {
+    const fetchMock = okFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'backup');
+    await user.type(screen.getByTestId('simple-name'), 'Docs');
+    await user.type(screen.getByTestId('simple-source-0'), 'C:\\a');
+    await user.type(screen.getByTestId('simple-destination'), 'D:\\b');
+
+    const include = screen.getByLabelText(i18n.t('simpleJob.filterInclude'));
+    await user.type(include, '*.docx, *.xlsx');
+    expect(include).toHaveValue('*.docx, *.xlsx');
+
+    await user.click(screen.getByTestId('simple-save'));
+    await waitFor(() => {
+      const body = lastPostBody(fetchMock, '/api/workflows') as {
+        steps: Array<{ type: string; config: Record<string, unknown> }>;
+      };
+      expect(body.steps.find((st) => st.type === 'filter')?.config['include']).toBe(
+        '*.docx,*.xlsx',
+      );
+    });
+  });
+
+  it('shows the stored patterns of a job opened for editing', async () => {
+    vi.stubGlobal(
+      'fetch',
+      fetchRouter({
+        'GET /api/jobs/j-f': { ...jobFixture('j-f'), filters: { exclude: ['a', 'b'] } },
+      }),
+    );
+    renderBuilderWithParams({ jobId: 'j-f' });
+    await screen.findByTestId('simple-source-0');
+    expect(screen.getByLabelText(i18n.t('simpleJob.filterExclude'))).toHaveValue('a, b');
+  });
+});
+
 describe('Sicherung mode fields', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
