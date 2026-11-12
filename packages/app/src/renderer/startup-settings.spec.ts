@@ -249,3 +249,43 @@ describe('applyRememberedSettings', () => {
     expect(storage.data.get('syncvault.ui.language')).toBe('it');
   });
 });
+
+// Review: step 1's switch is not awaited, and i18next updates its language
+// only once the locale chunk has loaded. A fast service answer compared its
+// stored language against the still-German `currentLanguage()`, skipped the
+// switch — and step 1 then finished and won.
+describe('a step-1 switch still loading when the service answers', () => {
+  it('the service value wins', async () => {
+    let language = 'de';
+    let release: (() => void) | undefined;
+    const changeLanguage = vi.fn(
+      (lang: string) =>
+        new Promise<void>((resolve) => {
+          const done = (): void => {
+            language = lang;
+            resolve();
+          };
+          // Step 1's chunk is slow; any later switch is immediate.
+          if (release === undefined) release = done;
+          else done();
+        }),
+    );
+    const storage = memoryStorage();
+    const { deps } = makeDeps({
+      storage,
+      changeLanguage,
+      currentLanguage: () => language,
+      systemLocale: () => 'en-US',
+      fetchImpl: vi.fn(async () => okResponse({ language: 'de' })),
+    });
+
+    applyRememberedSettings(deps);
+    const loading = loadStartupSettings(deps);
+    await new Promise((r) => setTimeout(r, 0));
+    release?.();
+    await loading;
+
+    expect(language).toBe('de');
+    expect(storage.data.get('syncvault.ui.language')).toBe('de');
+  });
+});

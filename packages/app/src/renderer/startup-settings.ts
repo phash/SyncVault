@@ -70,6 +70,14 @@ async function switchLanguage(deps: StartupSettingsDeps, target: SupportedLangua
   if (target !== deps.currentLanguage()) await deps.changeLanguage(target);
 }
 
+/**
+ * Step 1's language switch while it may still be loading its locale chunk.
+ * i18next changes `language` only once the chunk is there, so step 2 waits
+ * for it before comparing — else a fast service answer saw the old language,
+ * skipped its own switch, and step 1 finished last and won.
+ */
+const rememberedSwitch = new WeakMap<StartupSettingsDeps, Promise<void>>();
+
 /** Step 1: what is known without the service. Does not wait for anything. */
 export function applyRememberedSettings(deps: StartupSettingsDeps): void {
   const theme = readStored(deps.storage, THEME_KEY);
@@ -77,7 +85,8 @@ export function applyRememberedSettings(deps: StartupSettingsDeps): void {
   const target = resolveUiLanguage(readStored(deps.storage, LANGUAGE_KEY), deps.systemLocale());
   // Not awaited: the first paint must not wait for a locale chunk (START-02).
   // Until it is loaded the bundled German stays on screen.
-  void switchLanguage(deps, target).catch(() => undefined);
+  const pending = switchLanguage(deps, target).catch(() => undefined);
+  rememberedSwitch.set(deps, pending);
 }
 
 /**
@@ -111,6 +120,7 @@ export async function loadStartupSettings(deps: StartupSettingsDeps): Promise<bo
     deps.systemLocale(),
   );
   try {
+    await rememberedSwitch.get(deps);
     await switchLanguage(deps, language);
   } catch {
     // A locale chunk that does not load leaves the bundled German in place.
