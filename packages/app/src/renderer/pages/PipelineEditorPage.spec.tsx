@@ -496,6 +496,25 @@ describe('PipelineEditorPage — saving an existing job (#4 / #6 / #39)', () => 
     expect(mockCreateWorkflow).not.toHaveBeenCalled();
     expect(mockDeleteJob).not.toHaveBeenCalled();
   });
+
+  // A Backup job never deletes at the destination, whatever deleteOrphans
+  // says — it copies plainly, so it converts like any other Backup job.
+  it('converts a Backup job stored with deleteOrphans after the confirm', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    requiresWorkflowApiOverride.value = true;
+    mockFetchJob.mockResolvedValue({
+      ...JOB_FIXTURE,
+      type: 'backup',
+      options: { conflictStrategy: 'newer-wins', deleteOrphans: true },
+    });
+    renderWithProviders('job-editor', { jobId: 'job-1' });
+    const input = await screen.findByDisplayValue('Test Job');
+    fireEvent.change(input, { target: { value: 'Kopie' } });
+    fireEvent.click(screen.getByRole('button', { name: /Speichern/i }));
+    await waitFor(() => expect(mockCreateWorkflow).toHaveBeenCalledTimes(1));
+    expect(confirm).toHaveBeenCalled();
+    expect(screen.queryByText(/Spiegeln oder Abgleichen/i)).not.toBeInTheDocument();
+  });
 });
 
 // Review 2026-11-12 #37: a refused save always said "try again", although a

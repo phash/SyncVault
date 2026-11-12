@@ -521,8 +521,10 @@ function PipelineEditorInner(): React.JSX.Element {
           // Review 2026-11-12 #6: a workflow has no mirror or two-way mode and
           // no orphan deletion. Converting such a job would quietly turn it
           // into a plain copy — refused, with the reason and the way out.
+          // The effective mode only: a Backup job never deletes at the
+          // destination, whatever its stored `deleteOrphans` says.
           const base = metadata.jobSettings;
-          if (base && (base.type !== JobType.Backup || base.options.deleteOrphans)) {
+          if (base && base.type !== JobType.Backup) {
             setSaveError('pipeline.errorConvertSyncMode');
             return;
           }
