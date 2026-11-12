@@ -163,6 +163,9 @@ export function parsePairingRecord(raw: string): PairingRecord | null {
  */
 export type IdentityVerdict = 'verified' | 'mismatch' | 'unknown-client' | 'unreachable';
 
+/** How long the identity challenge may take before it counts as unanswered. */
+export const IDENTITY_TIMEOUT_MS = 5_000;
+
 /**
  * Ask the listener on `baseUrl` to prove it holds `token`, before sending it.
  *
@@ -178,28 +181,42 @@ export async function verifyServiceIdentity(
   fetchImpl: typeof fetch = fetch,
 ): Promise<IdentityVerdict> {
   const nonce = crypto.randomBytes(32).toString('hex');
-  let res: Response;
+  // A listener that accepts the connection and then says nothing must not
+  // hold the caller (the app's start, its link, its token) for minutes. A
+  // timeout is "could not ask" — never a verdict that releases a token.
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), IDENTITY_TIMEOUT_MS);
   try {
-    res = await fetchImpl(
-      `${baseUrl}/auth/challenge?client=${encodeURIComponent(clientId)}&nonce=${nonce}`,
-      { redirect: 'error' },
-    );
-  } catch {
-    return 'unreachable';
+    let res: Response;
+    try {
+      res = await fetchImpl(
+        `${baseUrl}/auth/challenge?client=${encodeURIComponent(clientId)}&nonce=${nonce}`,
+        { redirect: 'error', signal: abort.signal },
+      );
+    } catch {
+      return 'unreachable';
+    }
+    if (res.status === 404) return 'unknown-client';
+    // Rate limited is "could not ask (yet)", not "an impostor": any local
+    // process can flood the challenge into 429s, and reading that as a
+    // mismatch made the app show 'foreign'. Every other failure stays a
+    // mismatch. Either way the token is NOT sent — see IdentityVerdict.
+    if (res.status === 429) return 'unreachable';
+    if (!res.ok) return 'mismatch';
+    let body: unknown;
+    try {
+      body = await res.json();
+    } catch {
+      // Out of time while reading the body: not answered, not an impostor.
+      return abort.signal.aborted ? 'unreachable' : 'mismatch';
+    }
+    return macVerdict(body, token, nonce);
+  } finally {
+    clearTimeout(timer);
   }
-  if (res.status === 404) return 'unknown-client';
-  // Rate limited is "could not ask (yet)", not "an impostor": any local
-  // process can flood the challenge into 429s, and reading that as a
-  // mismatch made the app show 'foreign'. Every other failure stays a
-  // mismatch. Either way the token is NOT sent — see IdentityVerdict.
-  if (res.status === 429) return 'unreachable';
-  if (!res.ok) return 'mismatch';
-  let body: unknown;
-  try {
-    body = await res.json();
-  } catch {
-    return 'mismatch';
-  }
+}
+
+function macVerdict(body: unknown, token: string, nonce: string): IdentityVerdict {
   const mac =
     body !== null && typeof body === 'object'
       ? (body as Record<string, unknown>)['mac']

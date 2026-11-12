@@ -2,7 +2,7 @@
 // SyncVault — service-mode pairing helpers
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import {
   isUserSid,
@@ -12,6 +12,7 @@ import {
   parsePairingRecord,
   preparePairingDir,
   verifyServiceIdentity,
+  IDENTITY_TIMEOUT_MS,
   type PairingDirDeps,
 } from './pairing.js';
 import type { AclReport } from './windows-acl.js';
@@ -106,6 +107,50 @@ describe('verifyServiceIdentity (SEC-10)', () => {
       throw new TypeError('fetch failed');
     }) as typeof fetch;
     expect(await verifyServiceIdentity('http://x', 'master', 'tok', down)).toBe('unreachable');
+  });
+
+  // Review 2026-11-12 #17: a listener that accepts the connection and then
+  // says nothing held the app's start, its link and its token for minutes.
+  describe('a listener that never answers', () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it('is unreachable after the timeout', async () => {
+      const hanging = vi.fn(
+        (_input: unknown, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+          }),
+      ) as unknown as typeof fetch;
+      const settled = vi.fn();
+      void verifyServiceIdentity('http://x', 'master', 'tok', hanging).then(settled);
+      await vi.advanceTimersByTimeAsync(IDENTITY_TIMEOUT_MS - 1);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledWith('unreachable');
+    });
+
+    it('is unreachable — not an impostor — when the body never arrives', async () => {
+      const halfAnswer = (async (_input: unknown, init?: RequestInit) => {
+        const res = new Response('', { status: 200 });
+        Object.defineProperty(res, 'json', {
+          value: () =>
+            new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+            }),
+        });
+        return res;
+      }) as unknown as typeof fetch;
+      const settled = vi.fn();
+      void verifyServiceIdentity('http://x', 'master', 'tok', halfAnswer).then(settled);
+      await vi.advanceTimersByTimeAsync(IDENTITY_TIMEOUT_MS);
+      expect(settled).toHaveBeenCalledWith('unreachable');
+    });
+  });
+
+  it('still calls a body that is not JSON a mismatch', async () => {
+    const garbage = (async () => new Response('<html>', { status: 200 })) as typeof fetch;
+    expect(await verifyServiceIdentity('http://x', 'master', 'tok', garbage)).toBe('mismatch');
   });
 });
 
