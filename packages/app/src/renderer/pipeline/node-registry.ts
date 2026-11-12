@@ -177,6 +177,18 @@ const copyAction: NodeDefinition = {
   validSuccessors: ['action', 'destination'],
 };
 
+/**
+ * A move offers no "skip": a kept destination file that differs from the
+ * source fails the move's content check (the source is kept, the step
+ * fails) — the option could never succeed.
+ */
+const MOVE_CONFLICT_FIELDS: NodeDefinition['configFields'] = CONFLICT_FIELDS.map((field) => ({
+  ...field,
+  ...(field.options === undefined
+    ? {}
+    : { options: field.options.filter((o) => o.value !== 'skip') }),
+}));
+
 const moveAction: NodeDefinition = {
   type: 'move-action',
   category: 'action',
@@ -184,7 +196,7 @@ const moveAction: NodeDefinition = {
   descriptionKey: 'pipeline.nodes.moveActionDesc',
   icon: 'move',
   group: 'fileOps',
-  configFields: [...CONFLICT_FIELDS, ...RETRY_FIELDS],
+  configFields: [...MOVE_CONFLICT_FIELDS, ...RETRY_FIELDS],
   validPredecessors: ['source', 'action'],
   validSuccessors: ['action', 'destination'],
 };

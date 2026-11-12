@@ -359,6 +359,23 @@ describe('copyFileTo — conflict settings (review 2026-11-12 #69)', () => {
     expect(copied).not.toHaveBeenCalled();
   });
 
+  // Review of #69: the destructive branch replaced files with no trace.
+  it('reports a destination file it replaced, and only then', async () => {
+    await writeFile(dest, 'old');
+    await setMtime(dest, Date.now() - 60_000);
+    await writeFile(src, 'new and longer');
+    const replaced = vi.fn();
+
+    await copyFileTo(src, dest, { overwriteIfNewer: true, onFileReplaced: replaced });
+    expect(replaced).toHaveBeenCalledWith(src, dest);
+
+    const fresh = `${dest}-fresh`;
+    await copyFileTo(src, fresh, { overwrite: true, onFileReplaced: replaced });
+    expect(replaced).toHaveBeenCalledTimes(1);
+    await copyFileTo(src, fresh, { overwrite: true, onFileReplaced: replaced });
+    expect(replaced).toHaveBeenCalledTimes(2);
+  });
+
   it('skipExisting keeps any existing destination file and reports it', async () => {
     await writeFile(dest, 'old');
     await setMtime(dest, Date.now() - 60_000);

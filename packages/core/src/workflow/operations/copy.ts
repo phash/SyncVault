@@ -54,6 +54,11 @@ export interface CopyOptions {
   /** Reporting: `skipExisting` left an existing `dest` in place for `src`. */
   onFileKept?: (src: string, dest: string) => void;
   /**
+   * Reporting: `overwrite` / `overwriteIfNewer` replaced an existing `dest`
+   * with `src`. Never silent: the previous file is gone (no undo copy).
+   */
+  onFileReplaced?: (src: string, dest: string) => void;
+  /**
    * CORE-9: checked before every file. A cancelled run stops at the next file
    * boundary with a {@link WorkflowAbortedError} instead of copying the rest.
    */
@@ -333,6 +338,8 @@ export async function copyFileTo(
     // The temp name has the executor's staging shape, so the scanner never
     // lists it and the startup sweep collects it after a crash.
     const tmp = `${dest}${EXECUTOR_TEMP_INFIX}${randomUUID()}`;
+    // Asked only when someone listens: one more stat per file otherwise.
+    const replacing = options.onFileReplaced !== undefined && (await existsAsAnything(dest));
     let copiedSize: number | null = null;
     try {
       await fs.copyFile(src, tmp, fsConstants.COPYFILE_EXCL);
@@ -342,6 +349,7 @@ export async function copyFileTo(
       await fs.rm(tmp, { force: true }).catch(() => undefined);
       throw err;
     }
+    if (replacing) options.onFileReplaced?.(src, dest);
     options.onFileCopied?.(src, copiedSize ?? 0);
     return dest;
   }

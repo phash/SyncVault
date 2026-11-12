@@ -71,6 +71,7 @@ export async function moveFiles(
     | 'overwriteIfNewer'
     | 'skipExisting'
     | 'onFileKept'
+    | 'onFileReplaced'
     | 'signal'
     | 'onFileStart'
     | 'onFileCopied'

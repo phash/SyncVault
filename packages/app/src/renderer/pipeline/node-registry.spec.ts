@@ -103,20 +103,17 @@ describe('node-registry — Task 7', () => {
 // "Wenn Zieldatei bereits vorhanden" while the engine did something else, and
 // offered "copy with timestamp", which neither save path can carry out.
 describe('node-registry — conflict setting (review 2026-11-12 #69)', () => {
-  it.each(['copy-action', 'move-action', 'local-dest'])(
-    '%s shows the engine default and offers only what the engine does',
-    (type) => {
-      const field = getNodeDefinition(type)?.configFields.find(
-        (f) => f.key === 'conflictResolution',
-      );
-      expect(field?.defaultValue).toBe('overwrite-if-newer');
-      expect(field?.options?.map((o) => o.value).sort()).toEqual([
-        'overwrite',
-        'overwrite-if-newer',
-        'skip',
-      ]);
-    },
-  );
+  it.each([
+    ['copy-action', ['overwrite', 'overwrite-if-newer', 'skip']],
+    // A move cannot "skip": a kept destination file that differs from the
+    // source fails the move's content check (the source is kept), always.
+    ['move-action', ['overwrite', 'overwrite-if-newer']],
+    ['local-dest', ['overwrite', 'overwrite-if-newer', 'skip']],
+  ])('%s shows the engine default and offers only what the engine does', (type, values) => {
+    const field = getNodeDefinition(type)?.configFields.find((f) => f.key === 'conflictResolution');
+    expect(field?.defaultValue).toBe('overwrite-if-newer');
+    expect(field?.options?.map((o) => o.value).sort()).toEqual(values);
+  });
 });
 
 // Review 2026-11-12 #34: the editor offered nodes and fields the strict step

@@ -659,6 +659,12 @@ function workflowFolderPaths(workflow: Workflow): string[] {
   return paths;
 }
 
+/** Destination files a copy / move / destination step kept or replaced. */
+interface ConflictReport {
+  kept: string[];
+  replaced: string[];
+}
+
 export class WorkflowExecutor extends EventEmitter {
   /** Internal tracking for step durations (stepId -> { start, end }) */
   private stepTimings: Map<string, { start: number; end: number }> = new Map();
@@ -1432,7 +1438,7 @@ export class WorkflowExecutor extends EventEmitter {
     step: WorkflowStep,
     signal: AbortSignal | undefined,
     progress?: CopyStepProgress,
-    onFileKept?: (src: string, dest: string) => void,
+    report?: ConflictReport,
   ): CopyOptions {
     // Review 2026-11-12 #69: the step's conflict setting. Absent (every
     // workflow saved before it existed) means `overwrite-if-newer`: a file
@@ -1440,12 +1446,16 @@ export class WorkflowExecutor extends EventEmitter {
     // of failing every rerun with EEXIST, while a destination file NEWER than
     // the source — someone else's edit — still fails loudly.
     const conflict = step.config['conflictResolution'];
+    const onFileKept =
+      report && ((_src: string, dest: string): void => void report.kept.push(dest));
+    const onFileReplaced =
+      report && ((_src: string, dest: string): void => void report.replaced.push(dest));
     const policy: CopyOptions =
       conflict === 'overwrite'
-        ? { overwrite: true }
+        ? { overwrite: true, ...(onFileReplaced === undefined ? {} : { onFileReplaced }) }
         : conflict === 'skip'
           ? { skipExisting: true, ...(onFileKept === undefined ? {} : { onFileKept }) }
-          : { overwriteIfNewer: true };
+          : { overwriteIfNewer: true, ...(onFileReplaced === undefined ? {} : { onFileReplaced }) };
     return {
       ...(progress === undefined ? {} : progress.hooks()),
       ...policy,
@@ -1488,14 +1498,14 @@ export class WorkflowExecutor extends EventEmitter {
     runId: string,
   ): Promise<string[]> {
     const failures: Array<{ path: string; message: string }> = [];
-    const kept: string[] = [];
+    const report: ConflictReport = { kept: [], replaced: [] };
     try {
       const result = await copyFiles(
         safeInputs,
         safeDest,
         this.resolveRelativeRoots(step, workflow),
         {
-          ...this.copyOptions(step, signal, progress, (_src, dest) => kept.push(dest)),
+          ...this.copyOptions(step, signal, progress, report),
           onFileError: (file, err) => {
             failures.push({
               path: file,
@@ -1508,7 +1518,7 @@ export class WorkflowExecutor extends EventEmitter {
       progress.finish(result.length);
       return result;
     } finally {
-      this.reportKeptFiles(runId, step.id, kept);
+      this.reportConflicts(runId, step.id, report);
     }
   }
 
@@ -1516,18 +1526,29 @@ export class WorkflowExecutor extends EventEmitter {
    * One warning for the destination files a `skip` conflict setting left in
    * place (review 2026-11-12 #69) — O(1) lines however many there were, with
    * a short sample, so the run log says the destination may be older than
-   * the source.
+   * the source — and one line for the files an overwrite replaced.
    */
-  private reportKeptFiles(runId: string, stepId: string, kept: readonly string[]): void {
-    if (kept.length === 0) return;
-    const shown = kept.slice(0, 3).join('; ');
-    const more = kept.length > 3 ? ` (and ${kept.length - 3} more)` : '';
-    this.emitStepLog(
-      runId,
-      stepId,
-      `Left ${kept.length} existing file(s) in the destination unchanged (setting: skip existing files): ${shown}${more}`,
-      'warn',
-    );
+  private reportConflicts(runId: string, stepId: string, report: ConflictReport): void {
+    const sample = (files: readonly string[]): string =>
+      files.slice(0, 3).join('; ') + (files.length > 3 ? ` (and ${files.length - 3} more)` : '');
+    if (report.kept.length > 0) {
+      this.emitStepLog(
+        runId,
+        stepId,
+        `Left ${report.kept.length} existing file(s) in the destination unchanged (setting: skip existing files): ${sample(report.kept)}`,
+        'warn',
+      );
+    }
+    // The replace keeps no undo copy: the run log names what was replaced,
+    // one line however many files (an older destination file brought up to
+    // date is the normal case, so info, not a warning).
+    if (report.replaced.length > 0) {
+      this.emitStepLog(
+        runId,
+        stepId,
+        `Replaced ${report.replaced.length} existing file(s) in the destination: ${sample(report.replaced)}`,
+      );
+    }
   }
 
   /**
@@ -1751,17 +1772,17 @@ export class WorkflowExecutor extends EventEmitter {
         // No `onFileError` here: a move must fail BEFORE its unlink phase if
         // any copy did not happen, so it keeps `copyFiles`' throw-on-first.
         const progress = this.copyProgress(runId, step.id, safeInputs.length, ctx);
-        const kept: string[] = [];
+        const report: ConflictReport = { kept: [], replaced: [] };
         let result: string[];
         try {
           result = await moveFiles(
             safeInputs,
             safeDest,
             this.resolveRelativeRoots(step, workflow),
-            this.copyOptions(step, signal, progress, (_src, dest) => kept.push(dest)),
+            this.copyOptions(step, signal, progress, report),
           );
         } finally {
-          this.reportKeptFiles(runId, step.id, kept);
+          this.reportConflicts(runId, step.id, report);
         }
         progress.finish(result.length);
         this.emitStepLog(runId, step.id, `Moved ${result.length} file(s)`);

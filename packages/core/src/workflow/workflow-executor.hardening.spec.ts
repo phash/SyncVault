@@ -456,9 +456,15 @@ describe('copy, move and destination preserve the source tree (CORE-7)', () => {
       const untouchedBefore = (await fsp.stat(join(dest, 'a', 'same.txt'))).mtimeMs;
 
       await editInSource('top.txt', 'top, edited and longer');
+      const logs: StepLogEvent[] = [];
+      executor.on('step:log', (e: StepLogEvent) => logs.push(e));
       const second = await executor.execute(wf, 'run-2');
 
       expect(second.success, JSON.stringify(second.stepResults)).toBe(true);
+      // The replaced file keeps no undo copy: the run log names it, once.
+      const replacedLines = logs.filter((l) => l.stepId === 'w-1' && /Replaced/.test(l.message));
+      expect(replacedLines).toHaveLength(1);
+      expect(replacedLines[0]?.message).toContain('top.txt');
       expect(await readFile(join(dest, 'top.txt'), 'utf8')).toBe('top, edited and longer');
       // An unchanged file is not copied again.
       expect((await fsp.stat(join(dest, 'a', 'same.txt'))).mtimeMs).toBe(untouchedBefore);
