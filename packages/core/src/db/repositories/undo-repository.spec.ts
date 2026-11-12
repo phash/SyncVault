@@ -288,6 +288,29 @@ describe('UndoRepository', () => {
     });
   });
 
+  describe('sortNewestFirst (#81)', () => {
+    it('orders ids like findAll and keeps unknown ids at the end', () => {
+      const a = undoRepo.create({
+        runId,
+        originalPath: '/a',
+        backupPath: '/a',
+        action: 'overwrite',
+        size: 1,
+        expiresAt: 9e12,
+      });
+      const b = undoRepo.create({
+        runId,
+        originalPath: '/b',
+        backupPath: '/b',
+        action: 'overwrite',
+        size: 1,
+        expiresAt: 1,
+      });
+      expect(undoRepo.sortNewestFirst([a.id, 'nope', b.id])).toEqual([b.id, a.id, 'nope']);
+      expect(undoRepo.sortNewestFirst([])).toEqual([]);
+    });
+  });
+
   describe('totalSize', () => {
     it('is 0 without entries and the sum over all entries otherwise', () => {
       expect(undoRepo.totalSize()).toBe(0);

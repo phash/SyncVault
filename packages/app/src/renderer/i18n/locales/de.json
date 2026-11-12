@@ -575,7 +575,19 @@
     "cleanupSaveError": "Fehler beim Speichern der Bereinigungseinstellungen.",
     "sizeUnlimited": "unbegrenzt",
     "cleanupHint": "Wiederherstellungskopien werden nach dem Maximalalter gelöscht. Ist eine Maximalgröße gesetzt, werden die ältesten Kopien zuerst entfernt, sobald sie überschritten ist. Ein niedrigerer Wert wirkt sofort, ein höheres Maximalalter gilt für neue Einträge.",
-    "cleanupInvalid": "Bitte ein Maximalalter zwischen 1 und 365 Tagen eingeben und als Maximalgröße eine ganze Zahl von 1 bis 102400 MB (leer = unbegrenzt)."
+    "cleanupInvalid": "Bitte ein Maximalalter zwischen 1 und 365 Tagen eingeben und als Maximalgröße eine ganze Zahl von 1 bis 102400 MB (leer = unbegrenzt).",
+    "restoreErrorTargetExists": "Am ursprünglichen Ort liegt inzwischen wieder eine Datei. Sie wurde nicht überschrieben. Benennen Sie sie um oder verschieben Sie sie, dann erneut versuchen.",
+    "restoreErrorBackupGone": "Die Sicherungskopie gibt es nicht mehr (abgelaufen oder entfernt). Der Eintrag wurde aus der Liste genommen.",
+    "restoreErrorNotAllowed": "Der ursprüngliche Ordner ist nicht mehr freigegeben. Geben Sie ihn unter Einstellungen › Ordner & Zugriff frei und versuchen Sie es erneut.",
+    "restoreErrorRateLimited": "Zu viele Anfragen in kurzer Zeit. Bitte eine Minute warten und erneut versuchen.",
+    "reasonTargetExists": "Datei existiert bereits",
+    "reasonBackupGone": "Sicherungskopie fehlt",
+    "reasonNotAllowed": "Ordner nicht freigegeben",
+    "reasonOther": "anderer Fehler",
+    "reasonCount": "{{count}}× {{reason}}",
+    "confirmBatchTitle": "Ausgewählte wiederherstellen?",
+    "confirmBatchMessage": "{{files}} Dateien werden an ihren ursprünglichen Ort zurückgebracht.",
+    "confirmBatchOverwrites": "Dabei werden {{files}} vorhandene Dateien durch die ältere Version ersetzt. Für die ersetzte Fassung gibt es danach keine Wiederherstellung."
   },
   "emptyStates": {
     "onboardingTitle": "Willkommen bei SyncVault",

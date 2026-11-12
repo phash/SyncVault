@@ -575,7 +575,19 @@
     "cleanupSaveError": "Erreur lors de l’enregistrement des paramètres de nettoyage.",
     "sizeUnlimited": "illimitée",
     "cleanupHint": "Les copies de restauration sont supprimées après l’âge maximal. Si une taille maximale est définie, les copies les plus anciennes sont retirées en premier dès qu’elle est dépassée. Une valeur plus basse s’applique aussitôt ; un âge maximal plus élevé vaut pour les nouvelles entrées.",
-    "cleanupInvalid": "Veuillez saisir un âge maximal entre 1 et 365 jours et, comme taille maximale, un nombre entier de 1 à 102400 Mo (vide = illimitée)."
+    "cleanupInvalid": "Veuillez saisir un âge maximal entre 1 et 365 jours et, comme taille maximale, un nombre entier de 1 à 102400 Mo (vide = illimitée).",
+    "restoreErrorTargetExists": "Un fichier se trouve de nouveau à l’emplacement d’origine. Il n’a pas été écrasé. Renommez-le ou déplacez-le, puis réessayez.",
+    "restoreErrorBackupGone": "La copie de restauration n’existe plus (expirée ou supprimée). L’entrée a été retirée de la liste.",
+    "restoreErrorNotAllowed": "Le dossier d’origine n’est plus autorisé. Autorisez-le dans Paramètres › Dossiers et accès, puis réessayez.",
+    "restoreErrorRateLimited": "Trop de requêtes en peu de temps. Patientez une minute et réessayez.",
+    "reasonTargetExists": "le fichier existe déjà",
+    "reasonBackupGone": "copie de restauration manquante",
+    "reasonNotAllowed": "dossier non autorisé",
+    "reasonOther": "autre erreur",
+    "reasonCount": "{{count}}× {{reason}}",
+    "confirmBatchTitle": "Restaurer les entrées sélectionnées ?",
+    "confirmBatchMessage": "{{files}} fichiers seront remis à leur emplacement d’origine.",
+    "confirmBatchOverwrites": "{{files}} fichiers existants seront remplacés par l’ancienne version. La version remplacée ne pourra plus être restaurée."
   },
   "emptyStates": {
     "onboardingTitle": "Bienvenue dans SyncVault",

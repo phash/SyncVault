@@ -575,7 +575,19 @@
     "cleanupSaveError": "Errore durante il salvataggio delle impostazioni di pulizia.",
     "sizeUnlimited": "illimitata",
     "cleanupHint": "Le copie di ripristino vengono eliminate dopo l'età massima. Se è impostata una dimensione massima, quando viene superata si rimuovono prima le copie più vecchie. Un valore più basso ha effetto subito; un'età massima più alta vale per le nuove voci.",
-    "cleanupInvalid": "Inserire un'età massima tra 1 e 365 giorni e, come dimensione massima, un numero intero da 1 a 102400 MB (vuoto = illimitata)."
+    "cleanupInvalid": "Inserire un'età massima tra 1 e 365 giorni e, come dimensione massima, un numero intero da 1 a 102400 MB (vuoto = illimitata).",
+    "restoreErrorTargetExists": "Nella posizione originale c'è di nuovo un file. Non è stato sovrascritto. Rinominarlo o spostarlo, poi riprovare.",
+    "restoreErrorBackupGone": "La copia di ripristino non esiste più (scaduta o rimossa). La voce è stata tolta dall'elenco.",
+    "restoreErrorNotAllowed": "La cartella originale non è più autorizzata. Autorizzarla in Impostazioni › Cartelle e accesso e riprovare.",
+    "restoreErrorRateLimited": "Troppe richieste in poco tempo. Attendere un minuto e riprovare.",
+    "reasonTargetExists": "il file esiste già",
+    "reasonBackupGone": "copia di ripristino mancante",
+    "reasonNotAllowed": "cartella non autorizzata",
+    "reasonOther": "altro errore",
+    "reasonCount": "{{count}}× {{reason}}",
+    "confirmBatchTitle": "Ripristinare le voci selezionate?",
+    "confirmBatchMessage": "{{files}} file verranno riportati nella posizione originale.",
+    "confirmBatchOverwrites": "{{files}} file esistenti verranno sostituiti dalla versione precedente. La versione sostituita non potrà poi essere ripristinata."
   },
   "emptyStates": {
     "onboardingTitle": "Benvenuti in SyncVault",

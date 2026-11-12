@@ -19,6 +19,7 @@ import {
   type PaginationQuery,
 } from '../pagination.js';
 import { logRouteError, logRouteWarn } from '../logger.js';
+import { z } from 'zod';
 
 // ---------------------------------------------------------------------------
 // Param/Query interfaces
@@ -27,6 +28,13 @@ import { logRouteError, logRouteWarn } from '../logger.js';
 interface IdParams {
   id: string;
 }
+
+/** A batch restore: 1..MAX_PAGE_LIMIT undo ids (review 2026-11-12 #81). */
+const RestoreBatchBodySchema = z
+  .object({
+    ids: z.array(z.string().min(1).max(100)).min(1).max(MAX_PAGE_LIMIT),
+  })
+  .strict();
 
 /** Case-folded on Windows, where `C:\\Data` and `c:\\data` are one path. */
 function samePathKey(p: string): string {
@@ -304,6 +312,188 @@ export default function runRoutes(app: FastifyInstance): void {
     },
   );
 
+  /** The answer to one restore: HTTP status and body (also one batch result). */
+  interface RestoreAnswer {
+    status: number;
+    body: { error?: string; code?: string; data?: unknown };
+  }
+  const restoreAnswer = (status: number, body: RestoreAnswer['body']): RestoreAnswer => ({
+    status,
+    body,
+  });
+
+  /**
+   * Restores one undo entry. Shared by the single route and the batch route
+   * (review 2026-11-12 #81), so both keep every guard below.
+   */
+  async function restoreUndoItem(id: string): Promise<RestoreAnswer> {
+    const item = repos.undo.findById(id);
+    if (!item) {
+      return restoreAnswer(404, { error: 'Undo item not found', code: 'not-found' });
+    }
+
+    // Check if the item has expired
+    if (item.expiresAt <= Date.now()) {
+      return restoreAnswer(410, { error: 'Undo item has expired', code: 'expired' });
+    }
+
+    // SEC (review B1): validate both paths before touching the filesystem.
+    // An attacker who edits the DB directly (or a corrupted undo row) must
+    // not be able to turn a restore into a read or a write elsewhere.
+    //
+    // The ORIGINAL is where the file goes back to — a user location, so it
+    // answers to the user's allowlist. Audit A-1: capture the CANONICAL
+    // (symlink-dereferenced) path and use it for every downstream fs op.
+    // A-3: neither the policy message nor the paths go into the response.
+    const allowedRoots = resolveAllowedRootsForSync(repos.settings.get('file_path_allowed_roots'));
+    let safeOriginal: string;
+    try {
+      safeOriginal = resolveSafePath(item.originalPath, { allowedRoots });
+    } catch (err) {
+      logRouteError(app.log, 'Undo restore: original path violates policy', {
+        err,
+        undoId: item.id,
+      });
+      return restoreAnswer(403, { error: 'Path not allowed', code: 'PATH_POLICY' });
+    }
+
+    // The BACKUP answers to the undo-trash, not to the allowlist (SVC-4).
+    const backup = await locateUndoBackup(app.undoDir, item.backupPath);
+    if (backup.kind === 'refused') {
+      logRouteError(app.log, 'Undo restore: backup path is not in the undo-trash', {
+        undoId: item.id,
+      });
+      return restoreAnswer(403, {
+        error: 'Backup is not inside the undo directory',
+        code: 'BACKUP_OUTSIDE_UNDO_DIR',
+      });
+    }
+    // The backup file is gone (manually deleted, or retention already
+    // reclaimed it): nothing to restore — drop the stale row so the UI is
+    // consistent and return 410.
+    if (backup.kind === 'missing') {
+      repos.undo.delete(item.id);
+      return restoreAnswer(410, { error: 'Backup file no longer exists', code: 'backup-gone' });
+    }
+    const safeBackup = backup.path;
+
+    // A-2/N1 (audit v0.4.2 re-review): for action='delete' undos, if the
+    // user recreated a file at originalPath (e.g. re-downloaded Report.pdf
+    // after the sync deleted the old one), silently overwriting it would
+    // be exactly the "silent data loss" the product's stability rule
+    // forbids. Refuse with 409 so the UI can surface a "target already
+    // exists" prompt.
+    //
+    // For action='overwrite' we intentionally DO overwrite whatever is
+    // currently at originalPath — the whole point of that undo is to roll
+    // back the sync-overwrite. The backup is the OLD content; the current
+    // file is either the NEW sync-written content (wanted rollback) or a
+    // post-sync user edit (user made an informed choice by clicking
+    // Restore on an overwrite undo item).
+    if (item.action === 'delete') {
+      try {
+        await fs.access(safeOriginal);
+        // A-3: do NOT echo the absolute originalPath back — Node paths leak
+        // the user's filesystem layout. The `code` is enough for the UI to
+        // surface a "target already exists" prompt.
+        return restoreAnswer(409, {
+          error: 'A file already exists at the original path',
+          code: 'target-exists',
+        });
+      } catch {
+        // Expected path — original slot is empty, continue with restore.
+      }
+    }
+
+    // Make sure the parent directory of originalPath exists. The original
+    // file may have been inside a directory that was itself deleted since.
+    try {
+      await fs.mkdir(path.dirname(safeOriginal), { recursive: true });
+      // SEC-18 / A-1: `mkdir -p` resolves through whatever links exist at
+      // that moment — one planted between the check above and here would
+      // carry the write out of the allowlist. Validate again and write to
+      // the path as it resolves NOW.
+      safeOriginal = resolveSafePath(safeOriginal, { allowedRoots });
+    } catch (err) {
+      // A policy refusal carries its own `code` (PATH_NOT_ALLOWED), so the
+      // old `code === undefined` test never matched and this was a 500.
+      if (err instanceof PathNotAllowedError || err instanceof PathTraversalError) {
+        logRouteError(app.log, 'Undo restore: target moved out of policy', {
+          err,
+          undoId: item.id,
+        });
+        return restoreAnswer(403, { error: 'Path not allowed', code: 'PATH_POLICY' });
+      }
+      const code = (err as NodeJS.ErrnoException).code;
+      logRouteError(app.log, 'Undo restore: mkdir parent failed', { err, undoId: item.id });
+      // A-3 (re-review): return only the error code, not the raw message.
+      // Node's errno messages include absolute paths and leak the user's
+      // filesystem layout. Full detail stays in the server log.
+      return restoreAnswer(500, {
+        error: 'Restore failed',
+        code: code ?? 'MKDIR_FAILED',
+      });
+    }
+
+    // Rename the backup back over the original path. Cross-device rename
+    // fails with EXDEV on POSIX / `EXDEV`-like on Windows when trash lives
+    // on a different volume than the source — fall back to copy + unlink.
+    //
+    // A-2 (re-review): the EXDEV fallback is not atomic. Treat `copyFile`
+    // success as "file restored" regardless of whether `unlink` then
+    // succeeds — an orphaned backup is a retention-cleanup problem, not
+    // a data-safety problem. Only the DELETE of the DB row must wait for
+    // the successful write to originalPath.
+    let copyOk = false;
+    try {
+      await fs.rename(safeBackup, safeOriginal);
+      copyOk = true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'EXDEV') {
+        try {
+          await fs.copyFile(safeBackup, safeOriginal);
+          copyOk = true;
+          // unlink is best-effort — if it throws we log + continue.
+          // The file is already back in place; the leftover backup will
+          // be swept by the normal retention logic.
+          try {
+            await fs.unlink(safeBackup);
+          } catch (unlinkErr) {
+            logRouteWarn(
+              app.log,
+              'Undo restore: unlink of backup copy failed (orphan left behind)',
+              { err: unlinkErr, undoId: item.id, backup: item.backupPath },
+            );
+          }
+        } catch (copyErr) {
+          const copyCode = (copyErr as NodeJS.ErrnoException).code;
+          logRouteError(app.log, 'Undo restore: cross-device copy failed', {
+            err: copyErr,
+            undoId: item.id,
+          });
+          return restoreAnswer(500, {
+            error: 'Restore failed',
+            code: copyCode ?? 'COPY_FAILED',
+          });
+        }
+      } else {
+        logRouteError(app.log, 'Undo restore: rename failed', { err, undoId: item.id });
+        return restoreAnswer(500, {
+          error: 'Restore failed',
+          code: code ?? 'RENAME_FAILED',
+        });
+      }
+    }
+
+    // Only delete the DB row AFTER the filesystem operation succeeded —
+    // otherwise a mid-operation crash would leave the file in the trash
+    // with no record of where it belonged.
+    if (copyOk) repos.undo.delete(item.id);
+
+    return restoreAnswer(200, { data: { restored: true, item } });
+  }
+
   // ── POST /undo/:id/restore ────────────────────────────────────────────
   app.post<{ Params: IdParams }>(
     '/undo/:id/restore',
@@ -319,173 +509,32 @@ export default function runRoutes(app: FastifyInstance): void {
       },
     },
     async (request, reply) => {
-      const item = repos.undo.findById(request.params.id);
-      if (!item) {
-        return reply.status(404).send({ error: 'Undo item not found' });
-      }
-
-      // Check if the item has expired
-      if (item.expiresAt <= Date.now()) {
-        return reply.status(410).send({ error: 'Undo item has expired' });
-      }
-
-      // SEC (review B1): validate both paths before touching the filesystem.
-      // An attacker who edits the DB directly (or a corrupted undo row) must
-      // not be able to turn a restore into a read or a write elsewhere.
-      //
-      // The ORIGINAL is where the file goes back to — a user location, so it
-      // answers to the user's allowlist. Audit A-1: capture the CANONICAL
-      // (symlink-dereferenced) path and use it for every downstream fs op.
-      // A-3: neither the policy message nor the paths go into the response.
-      const allowedRoots = resolveAllowedRootsForSync(
-        repos.settings.get('file_path_allowed_roots'),
-      );
-      let safeOriginal: string;
-      try {
-        safeOriginal = resolveSafePath(item.originalPath, { allowedRoots });
-      } catch (err) {
-        logRouteError(app.log, 'Undo restore: original path violates policy', {
-          err,
-          undoId: item.id,
-        });
-        return reply.status(403).send({ error: 'Path not allowed', code: 'PATH_POLICY' });
-      }
-
-      // The BACKUP answers to the undo-trash, not to the allowlist (SVC-4).
-      const backup = await locateUndoBackup(app.undoDir, item.backupPath);
-      if (backup.kind === 'refused') {
-        logRouteError(app.log, 'Undo restore: backup path is not in the undo-trash', {
-          undoId: item.id,
-        });
-        return reply.status(403).send({
-          error: 'Backup is not inside the undo directory',
-          code: 'BACKUP_OUTSIDE_UNDO_DIR',
-        });
-      }
-      // The backup file is gone (manually deleted, or retention already
-      // reclaimed it): nothing to restore — drop the stale row so the UI is
-      // consistent and return 410.
-      if (backup.kind === 'missing') {
-        repos.undo.delete(item.id);
-        return reply.status(410).send({ error: 'Backup file no longer exists' });
-      }
-      const safeBackup = backup.path;
-
-      // A-2/N1 (audit v0.4.2 re-review): for action='delete' undos, if the
-      // user recreated a file at originalPath (e.g. re-downloaded Report.pdf
-      // after the sync deleted the old one), silently overwriting it would
-      // be exactly the "silent data loss" the product's stability rule
-      // forbids. Refuse with 409 so the UI can surface a "target already
-      // exists" prompt.
-      //
-      // For action='overwrite' we intentionally DO overwrite whatever is
-      // currently at originalPath — the whole point of that undo is to roll
-      // back the sync-overwrite. The backup is the OLD content; the current
-      // file is either the NEW sync-written content (wanted rollback) or a
-      // post-sync user edit (user made an informed choice by clicking
-      // Restore on an overwrite undo item).
-      if (item.action === 'delete') {
-        try {
-          await fs.access(safeOriginal);
-          // A-3: do NOT echo the absolute originalPath back — Node paths leak
-          // the user's filesystem layout. The `code` is enough for the UI to
-          // surface a "target already exists" prompt.
-          return reply.status(409).send({
-            error: 'A file already exists at the original path',
-            code: 'target-exists',
-          });
-        } catch {
-          // Expected path — original slot is empty, continue with restore.
-        }
-      }
-
-      // Make sure the parent directory of originalPath exists. The original
-      // file may have been inside a directory that was itself deleted since.
-      try {
-        await fs.mkdir(path.dirname(safeOriginal), { recursive: true });
-        // SEC-18 / A-1: `mkdir -p` resolves through whatever links exist at
-        // that moment — one planted between the check above and here would
-        // carry the write out of the allowlist. Validate again and write to
-        // the path as it resolves NOW.
-        safeOriginal = resolveSafePath(safeOriginal, { allowedRoots });
-      } catch (err) {
-        // A policy refusal carries its own `code` (PATH_NOT_ALLOWED), so the
-        // old `code === undefined` test never matched and this was a 500.
-        if (err instanceof PathNotAllowedError || err instanceof PathTraversalError) {
-          logRouteError(app.log, 'Undo restore: target moved out of policy', {
-            err,
-            undoId: item.id,
-          });
-          return reply.status(403).send({ error: 'Path not allowed', code: 'PATH_POLICY' });
-        }
-        const code = (err as NodeJS.ErrnoException).code;
-        logRouteError(app.log, 'Undo restore: mkdir parent failed', { err, undoId: item.id });
-        // A-3 (re-review): return only the error code, not the raw message.
-        // Node's errno messages include absolute paths and leak the user's
-        // filesystem layout. Full detail stays in the server log.
-        return reply.status(500).send({
-          error: 'Restore failed',
-          code: code ?? 'MKDIR_FAILED',
-        });
-      }
-
-      // Rename the backup back over the original path. Cross-device rename
-      // fails with EXDEV on POSIX / `EXDEV`-like on Windows when trash lives
-      // on a different volume than the source — fall back to copy + unlink.
-      //
-      // A-2 (re-review): the EXDEV fallback is not atomic. Treat `copyFile`
-      // success as "file restored" regardless of whether `unlink` then
-      // succeeds — an orphaned backup is a retention-cleanup problem, not
-      // a data-safety problem. Only the DELETE of the DB row must wait for
-      // the successful write to originalPath.
-      let copyOk = false;
-      try {
-        await fs.rename(safeBackup, safeOriginal);
-        copyOk = true;
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code;
-        if (code === 'EXDEV') {
-          try {
-            await fs.copyFile(safeBackup, safeOriginal);
-            copyOk = true;
-            // unlink is best-effort — if it throws we log + continue.
-            // The file is already back in place; the leftover backup will
-            // be swept by the normal retention logic.
-            try {
-              await fs.unlink(safeBackup);
-            } catch (unlinkErr) {
-              logRouteWarn(
-                app.log,
-                'Undo restore: unlink of backup copy failed (orphan left behind)',
-                { err: unlinkErr, undoId: item.id, backup: item.backupPath },
-              );
-            }
-          } catch (copyErr) {
-            const copyCode = (copyErr as NodeJS.ErrnoException).code;
-            logRouteError(app.log, 'Undo restore: cross-device copy failed', {
-              err: copyErr,
-              undoId: item.id,
-            });
-            return reply.status(500).send({
-              error: 'Restore failed',
-              code: copyCode ?? 'COPY_FAILED',
-            });
-          }
-        } else {
-          logRouteError(app.log, 'Undo restore: rename failed', { err, undoId: item.id });
-          return reply.status(500).send({
-            error: 'Restore failed',
-            code: code ?? 'RENAME_FAILED',
-          });
-        }
-      }
-
-      // Only delete the DB row AFTER the filesystem operation succeeded —
-      // otherwise a mid-operation crash would leave the file in the trash
-      // with no record of where it belonged.
-      if (copyOk) repos.undo.delete(item.id);
-
-      return reply.send({ data: { restored: true, item } });
+      const answer = await restoreUndoItem(request.params.id);
+      return reply.status(answer.status).send(answer.body);
     },
   );
+
+  // ── POST /undo/restore ────────────────────────────────────────────────
+  // Review 2026-11-12 #81: a selection is restored in ONE request. One
+  // request per entry ran into the 100/min limit after about 100 entries:
+  // the rest was counted as failed without a reason, and the reload after it
+  // was refused too. Entries run one at a time, newest first (APP-28): the
+  // OLDEST backup of a path, the state before the first undone sync, is
+  // what ends up on disk. Each result carries a code, never a path (A-3).
+  app.post('/undo/restore', async (request, reply) => {
+    const parsed = RestoreBatchBodySchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: 'Validation failed', code: 'invalid-body' });
+    }
+    const results: Array<{ id: string; ok: boolean; code?: string }> = [];
+    for (const id of repos.undo.sortNewestFirst([...new Set(parsed.data.ids)])) {
+      const answer = await restoreUndoItem(id);
+      results.push(
+        answer.status === 200
+          ? { id, ok: true }
+          : { id, ok: false, code: answer.body.code ?? `http-${answer.status}` },
+      );
+    }
+    return reply.send({ data: { results } });
+  });
 }

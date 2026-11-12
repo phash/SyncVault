@@ -793,6 +793,124 @@ describe('Run Routes', () => {
       });
 
       // ── TST-13: the cross-volume (EXDEV) fallback ─────────────────────
+      // Review 2026-11-12 #81: one request for a whole selection — one per
+      // item ran into the 100/min limit — with a reason per entry.
+      describe('POST /api/undo/restore (batch)', () => {
+        it('restores what it can and names why the rest was not restored', async () => {
+          const work = await mkTmpDir('batch');
+          // 1: a deleted file the user has since recreated.
+          const recreated = path.join(work, 'recreated.txt');
+          await fs.writeFile(recreated, 'user made this new');
+          const backup1 = path.join(undoRoot, 'run-1', 'recreated.txt');
+          await fs.mkdir(path.dirname(backup1), { recursive: true });
+          await fs.writeFile(backup1, 'old deleted content');
+          const exists = await createUndoItem('delete', recreated, backup1);
+          // 2: an overwrite to roll back.
+          const overwritten = path.join(work, 'doc.txt');
+          await fs.writeFile(overwritten, 'NEW');
+          const backup2 = path.join(undoRoot, 'run-1', 'doc.txt');
+          await fs.writeFile(backup2, 'OLD');
+          const ok = await createUndoItem('overwrite', overwritten, backup2);
+          // 3: its backup file is gone.
+          const gone = await createUndoItem(
+            'overwrite',
+            path.join(work, 'gone.txt'),
+            path.join(undoRoot, 'run-1', 'gone.txt'),
+          );
+
+          const res = await app.inject({
+            method: 'POST',
+            url: '/api/undo/restore',
+            payload: { ids: [exists.id, ok.id, gone.id] },
+          });
+
+          expect(res.statusCode).toBe(200);
+          const results = res.json<{
+            data: { results: Array<{ id: string; ok: boolean; code?: string }> };
+          }>().data.results;
+          const byId = new Map(results.map((r) => [r.id, r]));
+          expect(byId.get(exists.id)).toEqual({ id: exists.id, ok: false, code: 'target-exists' });
+          expect(byId.get(ok.id)).toEqual({ id: ok.id, ok: true });
+          expect(byId.get(gone.id)).toEqual({ id: gone.id, ok: false, code: 'backup-gone' });
+          expect(await fs.readFile(recreated, 'utf8')).toBe('user made this new');
+          expect(await fs.readFile(overwritten, 'utf8')).toBe('OLD');
+          expect(app.repos.undo.findById(exists.id)).not.toBeNull();
+          expect(app.repos.undo.findById(ok.id)).toBeNull();
+          expect(app.repos.undo.findById(gone.id)).toBeNull();
+          expect(res.body).not.toContain(work);
+          expect(res.body).not.toContain(undoRoot);
+
+          await fs.rm(work, { recursive: true, force: true });
+        });
+
+        it('restores newest first, whatever order the ids come in (APP-28)', async () => {
+          const work = await mkTmpDir('order');
+          const target = path.join(work, 'doc.txt');
+          await fs.writeFile(target, 'NOW');
+          await fs.mkdir(path.join(undoRoot, 'older'), { recursive: true });
+          await fs.mkdir(path.join(undoRoot, 'newer'), { recursive: true });
+          await fs.writeFile(path.join(undoRoot, 'older', 'doc.txt'), 'BEFORE FIRST SYNC');
+          await fs.writeFile(path.join(undoRoot, 'newer', 'doc.txt'), 'BEFORE SECOND SYNC');
+          const older = await createUndoItem(
+            'overwrite',
+            target,
+            path.join(undoRoot, 'older', 'doc.txt'),
+          );
+          const newer = await createUndoItem(
+            'overwrite',
+            target,
+            path.join(undoRoot, 'newer', 'doc.txt'),
+          );
+          const runOf = (id: string): string => app.repos.undo.findById(id)!.runId;
+          app.db.prepare('UPDATE runs SET started_at = ? WHERE id = ?').run(1_000, runOf(older.id));
+          app.db.prepare('UPDATE runs SET started_at = ? WHERE id = ?').run(2_000, runOf(newer.id));
+
+          const res = await app.inject({
+            method: 'POST',
+            url: '/api/undo/restore',
+            payload: { ids: [older.id, newer.id] },
+          });
+
+          expect(res.statusCode).toBe(200);
+          expect(await fs.readFile(target, 'utf8')).toBe('BEFORE FIRST SYNC');
+          await fs.rm(work, { recursive: true, force: true });
+        });
+
+        it('takes a large selection in one request and refuses a malformed one', async () => {
+          const first = await createUndoItem(
+            'overwrite',
+            path.join(undoRoot, 'x-0'),
+            path.join(undoRoot, 'none', 'x-0'),
+          );
+          const runId = app.repos.undo.findById(first.id)!.runId;
+          const ids = [first.id];
+          for (let i = 1; i < 150; i++) {
+            ids.push(
+              app.repos.undo.create({
+                runId,
+                originalPath: path.join(undoRoot, `x-${i}`),
+                backupPath: path.join(undoRoot, 'none', `x-${i}`),
+                action: 'overwrite',
+                size: 1,
+                expiresAt: Date.now() + 60_000,
+              }).id,
+            );
+          }
+          const res = await app.inject({
+            method: 'POST',
+            url: '/api/undo/restore',
+            payload: { ids },
+          });
+          expect(res.statusCode).toBe(200);
+          expect(res.json<{ data: { results: unknown[] } }>().data.results).toHaveLength(150);
+
+          for (const payload of [{ ids: [] }, { ids: Array(201).fill('x') }, { ids: [42] }, {}]) {
+            const bad = await app.inject({ method: 'POST', url: '/api/undo/restore', payload });
+            expect(bad.statusCode).toBe(400);
+          }
+        });
+      });
+
       describe('EXDEV fallback (TST-13)', () => {
         async function setup(label: string): Promise<{
           work: string;

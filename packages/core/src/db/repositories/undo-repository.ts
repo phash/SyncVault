@@ -27,7 +27,8 @@ const UNPAGINATED_SAFETY_CAP = 1000;
  * should that ever not hold.
  */
 const BY_RUN_START = 'LEFT JOIN runs r ON r.id = u.run_id';
-const NEWEST_FIRST = `${BY_RUN_START} ORDER BY COALESCE(r.started_at, 0) DESC, u.rowid DESC`;
+const NEWEST_ORDER = 'ORDER BY COALESCE(r.started_at, 0) DESC, u.rowid DESC';
+const NEWEST_FIRST = `${BY_RUN_START} ${NEWEST_ORDER}`;
 const OLDEST_FIRST = `${BY_RUN_START} ORDER BY COALESCE(r.started_at, 0) ASC, u.rowid ASC`;
 
 function rowToUndoItem(row: UndoRow): UndoItem {
@@ -75,6 +76,25 @@ export class UndoRepository {
       .prepare(`SELECT u.* FROM undo_items u ${NEWEST_FIRST} LIMIT ? OFFSET ?`)
       .all(limit, offset) as UndoRow[];
     return rows.map(rowToUndoItem);
+  }
+
+  /**
+   * `ids` in age order, newest first — the order of {@link findAll}. Ids
+   * without a row follow in the order given. Review 2026-11-12 #81: a batch
+   * restore runs newest first (APP-28), decided here, not by the window.
+   */
+  sortNewestFirst(ids: readonly string[]): string[] {
+    if (ids.length === 0) return [];
+    const placeholders = ids.map(() => '?').join(',');
+    const known = (
+      this.db
+        .prepare(
+          `SELECT u.id FROM undo_items u ${BY_RUN_START} WHERE u.id IN (${placeholders}) ${NEWEST_ORDER}`,
+        )
+        .all(...ids) as { id: string }[]
+    ).map((r) => r.id);
+    const seen = new Set(known);
+    return [...known, ...ids.filter((id) => !seen.has(id))];
   }
 
   count(): number {

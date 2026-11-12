@@ -70,6 +70,13 @@ export interface PathCheck {
 }
 
 /** A job or workflow referencing a local path inside a given allowed root. */
+/** One entry of a batch restore: restored, or the service's reason code. */
+export interface UndoRestoreResult {
+  id: string;
+  ok: boolean;
+  code?: string;
+}
+
 /** One page of undo entries plus the totals over all of them. */
 export interface UndoItemsPage {
   items: UndoItem[];
@@ -420,6 +427,11 @@ export interface ServiceApi {
   fetchUndoPage: (options: { limit: number; offset: number }) => Promise<UndoItemsPage>;
   /** Restore a single undo item by ID. */
   restoreUndoItem: (id: string) => Promise<void>;
+  /**
+   * Restore several undo entries in ONE request (review 2026-11-12 #81). The
+   * service restores them newest first and answers per entry with a code.
+   */
+  restoreUndoItems: (ids: string[]) => Promise<UndoRestoreResult[]>;
   /** Fetch a photo organize plan for a source directory. */
   fetchPhotoSyncPlan: (
     sourceDir: string,
@@ -818,6 +830,22 @@ export function useServiceApi(): ServiceApi {
     [],
   );
 
+  const restoreUndoItems = useCallback(async (ids: string[]): Promise<UndoRestoreResult[]> => {
+    const data = await request<{ results?: unknown }>('/api/undo/restore', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    });
+    const results = Array.isArray(data?.results) ? data.results : [];
+    return results.flatMap((r: unknown): UndoRestoreResult[] => {
+      if (typeof r !== 'object' || r === null || !('id' in r) || typeof r.id !== 'string') {
+        return [];
+      }
+      const ok = 'ok' in r && r.ok === true;
+      const code = 'code' in r && typeof r.code === 'string' ? r.code : undefined;
+      return [{ id: r.id, ok, ...(code === undefined ? {} : { code }) }];
+    });
+  }, []);
+
   const restoreUndoItem = useCallback((id: string): Promise<void> => {
     return request<void>(`/api/undo/${encodeURIComponent(id)}/restore`, {
       method: 'POST',
@@ -1116,6 +1144,7 @@ export function useServiceApi(): ServiceApi {
       fetchUndoItems,
       fetchUndoPage,
       restoreUndoItem,
+      restoreUndoItems,
       fetchPhotoSyncPlan,
       executePhotoSyncMoves,
       fetchWorkflow,
@@ -1170,6 +1199,7 @@ export function useServiceApi(): ServiceApi {
       fetchUndoItems,
       fetchUndoPage,
       restoreUndoItem,
+      restoreUndoItems,
       fetchPhotoSyncPlan,
       executePhotoSyncMoves,
       fetchWorkflow,

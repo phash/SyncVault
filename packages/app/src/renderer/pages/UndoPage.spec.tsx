@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
@@ -463,61 +463,6 @@ describe('UndoPage', () => {
   });
 
   // -------------------------------------------------------------------------
-  // FUNC-S-55 — batch restore must be resilient to per-item failure
-  // -------------------------------------------------------------------------
-
-  it('attempts every selected item even when one fails, then reloads', async () => {
-    // Reject the 2nd restore (POST /restore), succeed the others.
-    let restoreCalls = 0;
-    let undoFetches = 0;
-    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
-      if (url.includes('/restore') && init?.method === 'POST') {
-        restoreCalls += 1;
-        // undo-2 is the second selected id → reject it
-        if (url.includes('undo-2')) {
-          return Promise.resolve({
-            ok: false,
-            status: 409,
-            text: () => Promise.resolve('target-exists'),
-          });
-        }
-        return Promise.resolve({ ok: true, status: 204 });
-      }
-      if (url.includes('/api/undo')) {
-        undoFetches += 1;
-        return undoResponse(sampleUndoItems, url);
-      }
-      if (url.includes('/api/settings')) {
-        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
-      }
-      return Promise.resolve({ ok: true, status: 204 });
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    render(<UndoPage />, { wrapper: Wrapper });
-    await screen.findByRole('heading', { name: 'Wiederherstellen' });
-
-    const undoFetchesBefore = undoFetches;
-
-    // Select all three, then batch-restore.
-    const selectAll = screen.getAllByRole('checkbox')[0]!;
-    fireEvent.click(selectAll);
-    fireEvent.click(screen.getByText('Ausgewählte wiederherstellen'));
-
-    // All three restore POSTs must have been attempted (not aborted on #2).
-    await waitFor(() => expect(restoreCalls).toBe(3));
-
-    // The list must be reloaded after a partial failure.
-    await waitFor(() => expect(undoFetches).toBeGreaterThan(undoFetchesBefore));
-
-    // The status reflects the real partial result (2 restored, 1 failed).
-    const status = await screen.findByTestId('undo-status');
-    expect(status.textContent).toContain('2');
-    expect(status.textContent).toContain('1');
-    expect(status.className).toContain('sv-status-message--error');
-  });
-
-  // -------------------------------------------------------------------------
   // UI-01 — pagination
   // -------------------------------------------------------------------------
 
@@ -552,42 +497,6 @@ describe('UndoPage', () => {
     expect(screen.queryByTestId('undo-row-u-0')).not.toBeInTheDocument();
   });
 
-  // APP-28: restores of the same path in parallel race each other — which
-  // backup ends up on disk depended on scheduling. One at a time, newest
-  // first, so the OLDEST backup of a path is the one that ends up on disk.
-  it('restores the selection one at a time, newest first', async () => {
-    let inFlight = 0;
-    let maxInFlight = 0;
-    const order: string[] = [];
-    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
-      if (url.includes('/restore') && init?.method === 'POST') {
-        inFlight += 1;
-        maxInFlight = Math.max(maxInFlight, inFlight);
-        order.push(/undo\/([^/]+)\/restore/.exec(url)?.[1] ?? url);
-        return new Promise((resolve) =>
-          setTimeout(() => {
-            inFlight -= 1;
-            resolve({ ok: true, status: 204 });
-          }, 5),
-        );
-      }
-      if (url.includes('/api/undo')) {
-        return undoResponse(sampleUndoItems, url);
-      }
-      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    render(<UndoPage />, { wrapper: Wrapper });
-    await screen.findByRole('heading', { name: 'Wiederherstellen' });
-    fireEvent.click(screen.getAllByRole('checkbox')[0]!);
-    fireEvent.click(screen.getByText('Ausgewählte wiederherstellen'));
-
-    await waitFor(() => expect(order).toHaveLength(3));
-    expect(maxInFlight).toBe(1);
-    // expiresAt: undo-3 (+30d) newest, then undo-2 (+14d), then undo-1 (+7d).
-    expect(order).toEqual(['undo-3', 'undo-2', 'undo-1']);
-  });
   // -------------------------------------------------------------------------
   // Review 2026-11-12 #14 — the service pages, newest first, with real totals
   // -------------------------------------------------------------------------
@@ -707,5 +616,134 @@ describe('UndoPage', () => {
         ([, init]) => (init as RequestInit | undefined)?.method === 'PUT',
       ),
     ).toHaveLength(0);
+  });
+  // -------------------------------------------------------------------------
+  // Review 2026-11-12 #81 — say why a restore failed; confirm a batch; one
+  // request for the whole selection
+  // -------------------------------------------------------------------------
+
+  function restoreFetch(handle: (url: string, init?: RequestInit) => unknown) {
+    let undoFetches = 0;
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') return handle(url, init);
+      if (url.includes('/api/undo')) {
+        undoFetches += 1;
+        return undoResponse(sampleUndoItems, url);
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+    });
+    return { fetchMock, undoFetches: () => undoFetches };
+  }
+
+  const refused = (status: number, body: Record<string, unknown>) =>
+    Promise.resolve({ ok: false, status, text: () => Promise.resolve(JSON.stringify(body)) });
+
+  it.each([
+    [409, { error: 'x', code: 'target-exists' }, /liegt inzwischen wieder eine Datei/],
+    [410, { error: 'x', code: 'backup-gone' }, /Sicherungskopie gibt es nicht mehr/],
+    [403, { error: 'x', code: 'PATH_POLICY' }, /Ordner & Zugriff/],
+    [429, { error: 'x' }, /Minute/],
+  ])('names why a single restore failed (%i)', async (status, body, text) => {
+    const { fetchMock, undoFetches } = restoreFetch(() => refused(status, body));
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<UndoPage />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Wiederherstellen' });
+    const before = undoFetches();
+    fireEvent.click(screen.getByRole('button', { name: 'report.pdf wiederherstellen' }));
+
+    const status_ = await screen.findByTestId('undo-status');
+    expect(status_).toHaveTextContent(text);
+    expect(status_).not.toHaveTextContent('Fehler bei der Wiederherstellung');
+    // A 410 removed the row on the service side: the list is reloaded.
+    await waitFor(() => expect(undoFetches()).toBeGreaterThan(before));
+  });
+
+  it('asks before a batch restore, naming how many files get replaced', async () => {
+    const posts: string[] = [];
+    const { fetchMock } = restoreFetch((url, init) => {
+      posts.push(`${url} ${typeof init?.body === 'string' ? init.body : ''}`);
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () =>
+          Promise.resolve({
+            data: { results: ['undo-3', 'undo-2', 'undo-1'].map((id) => ({ id, ok: true })) },
+          }),
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<UndoPage />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Wiederherstellen' });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Alle auswählen' }));
+    fireEvent.click(screen.getByText('Ausgewählte wiederherstellen'));
+
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent(/3 Dateien/);
+    expect(dialog).toHaveTextContent(/2 vorhandene Dateien/);
+    expect(posts).toHaveLength(0);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /wiederherstellen/i }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).toContain('/api/undo/restore');
+    // Newest first (APP-28); the service orders again on its side.
+    expect(posts[0]).toContain(JSON.stringify({ ids: ['undo-3', 'undo-2', 'undo-1'] }));
+    expect(await screen.findByTestId('undo-status')).toHaveTextContent(/3 Dateien erfolgreich/);
+  });
+
+  it('a cancelled batch restore restores nothing', async () => {
+    const { fetchMock } = restoreFetch(() => Promise.resolve({ ok: true, status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<UndoPage />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Wiederherstellen' });
+    fireEvent.click(screen.getByTestId('undo-row-undo-1'));
+    fireEvent.click(screen.getByText('Ausgewählte wiederherstellen'));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Abbrechen' }));
+
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls.filter(
+        ([, init]) => (init as RequestInit | undefined)?.method === 'POST',
+      ),
+    ).toHaveLength(0);
+    expect(screen.getByTestId('undo-selected-count')).toHaveTextContent('1');
+  });
+
+  it('names the reasons of a partial batch and keeps the failed entries selected', async () => {
+    const { fetchMock, undoFetches } = restoreFetch(() =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () =>
+          Promise.resolve({
+            data: {
+              results: [
+                { id: 'undo-3', ok: true },
+                { id: 'undo-2', ok: false, code: 'target-exists' },
+                { id: 'undo-1', ok: true },
+              ],
+            },
+          }),
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<UndoPage />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Wiederherstellen' });
+    const before = undoFetches();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Alle auswählen' }));
+    fireEvent.click(screen.getByText('Ausgewählte wiederherstellen'));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: /wiederherstellen/i }));
+
+    const status = await screen.findByTestId('undo-status');
+    expect(status).toHaveTextContent('2 wiederhergestellt, 1 fehlgeschlagen');
+    expect(status).toHaveTextContent(/existiert bereits/);
+    expect(status.className).toContain('sv-status-message--error');
+    await waitFor(() => expect(undoFetches()).toBeGreaterThan(before));
+    expect(screen.getByTestId('undo-selected-count')).toHaveTextContent('1');
   });
 });

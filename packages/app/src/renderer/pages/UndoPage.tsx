@@ -9,7 +9,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import type { UndoItem } from '@syncvault/core';
-import { useServiceApi } from '../hooks/useServiceApi.js';
+import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
+import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
 import { formatBytes, formatDate } from '../utils/format.js';
@@ -26,6 +27,39 @@ const PAGE_SIZE = 20;
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/**
+ * Review 2026-11-12 #81: why a restore was refused, from the service's code.
+ * Every failure used to read "Fehler bei der Wiederherstellung" — also a
+ * recreated file (409), which no retry can ever restore over.
+ */
+type RestoreReason = 'targetExists' | 'backupGone' | 'notAllowed' | 'rateLimited' | 'other';
+
+function restoreReason(code: string | undefined, status?: number): RestoreReason {
+  if (code === 'target-exists') return 'targetExists';
+  if (code === 'backup-gone' || code === 'expired' || code === 'not-found') return 'backupGone';
+  if (status === 404 || status === 410) return 'backupGone';
+  if (code === 'PATH_POLICY') return 'notAllowed';
+  if (status === 429) return 'rateLimited';
+  return 'other';
+}
+
+const RESTORE_ERROR_KEYS: Readonly<Record<RestoreReason, string>> = {
+  targetExists: 'undo.restoreErrorTargetExists',
+  backupGone: 'undo.restoreErrorBackupGone',
+  notAllowed: 'undo.restoreErrorNotAllowed',
+  rateLimited: 'undo.restoreErrorRateLimited',
+  other: 'undo.restoreError',
+};
+
+/** Short labels for the breakdown of a partly failed batch. */
+const RESTORE_REASON_KEYS: Readonly<Record<RestoreReason, string>> = {
+  targetExists: 'undo.reasonTargetExists',
+  backupGone: 'undo.reasonBackupGone',
+  notAllowed: 'undo.reasonNotAllowed',
+  rateLimited: 'undo.reasonOther',
+  other: 'undo.reasonOther',
+};
 
 /** Extract filename from an original path. */
 function fileName(originalPath: string): string {
@@ -139,6 +173,10 @@ export function UndoPage(): React.JSX.Element {
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [restoring, setRestoring] = useState(false);
+  /** The selection waiting for the user's yes (#81), with its overwrite count. */
+  const [pendingBatch, setPendingBatch] = useState<{ ids: string[]; overwrites: number } | null>(
+    null,
+  );
   const [page, setPage] = useState(0);
   const [statusMessage, setStatusMessage] = useState<{ text: string; isError: boolean } | null>(
     null,
@@ -246,8 +284,13 @@ export function UndoPage(): React.JSX.Element {
           return next;
         });
         await loadItems(page);
-      } catch {
-        setStatusMessage({ text: t('undo.restoreError'), isError: true });
+      } catch (err) {
+        const reason =
+          err instanceof ServiceApiError ? restoreReason(err.code, err.status) : 'other';
+        setStatusMessage({ text: t(RESTORE_ERROR_KEYS[reason]), isError: true });
+        // A 410 already removed the row on the service side; show the list
+        // as it is now.
+        await loadItems(page);
       } finally {
         setRestoring(false);
       }
@@ -255,63 +298,79 @@ export function UndoPage(): React.JSX.Element {
     [api, loadItems, page, t],
   );
 
-  // FUNC-S-55: resilient batch restore. Attempt every selected item even if
-  // some fail (e.g. the documented 409 target-exists), report the real
-  // success/failure counts, clear the succeeded ids, and ALWAYS reload.
-  const handleRestoreSelected = useCallback(async () => {
+  // #81: a batch restore asks first. The selection is the visible page, and
+  // every "overwrite" entry replaces the file now on disk with the older
+  // copy — a replacement that itself gets no undo entry.
+  const handleRestoreSelected = useCallback(() => {
     if (selected.size === 0) return;
-    setRestoring(true);
-    setStatusMessage(null);
-
-    // APP-28: sequential, in a defined order. In parallel, two backups of the
-    // same path raced and whichever rename landed last won. Newest first (the
-    // undo item carries no creation time; `expiresAt` = creation + retention
-    // orders them the same way), so the OLDEST backup of a path — the state
-    // before the first of the syncs being undone — is what ends up on disk.
+    // APP-28: newest first. The service orders the batch itself as well
+    // (by run start), so this order is only what the window asks for.
     const byId = new Map(items.map((item) => [item.id, item]));
     const ids = Array.from(selected).sort(
       (a, b) => (byId.get(b)?.expiresAt ?? 0) - (byId.get(a)?.expiresAt ?? 0),
     );
+    const overwrites = ids.filter((id) => byId.get(id)?.action === 'overwrite').length;
+    setPendingBatch({ ids, overwrites });
+  }, [items, selected]);
 
-    const succeededIds: string[] = [];
-    let failed = 0;
-    for (const id of ids) {
+  // FUNC-S-55: resilient batch restore — every entry is attempted, the real
+  // counts are reported, the succeeded ids are cleared and the list is
+  // ALWAYS reloaded. #81: one request for the whole selection (one per entry
+  // ran into the 100/min limit), with the reasons of the failures.
+  const runBatchRestore = useCallback(
+    async (ids: string[]) => {
+      setPendingBatch(null);
+      setRestoring(true);
+      setStatusMessage(null);
       try {
-        await api.restoreUndoItem(id);
-        succeededIds.push(id);
-      } catch {
-        // Aggregate, don't abort: one 409 target-exists must not leave the
-        // rest of the selection un-restored (FUNC-S-55).
-        failed += 1;
-      }
-    }
-
-    try {
-      if (failed === 0) {
-        setStatusMessage({
-          text: t('undo.batchRestoreSuccess', { count: succeededIds.length }),
-          isError: false,
+        let results: Array<{ id: string; ok: boolean; code?: string }>;
+        try {
+          results = await api.restoreUndoItems(ids);
+        } catch (err) {
+          const reason =
+            err instanceof ServiceApiError ? restoreReason(err.code, err.status) : 'other';
+          setStatusMessage({ text: t(RESTORE_ERROR_KEYS[reason]), isError: true });
+          await loadItems(page);
+          return;
+        }
+        const succeededIds = results.filter((r) => r.ok).map((r) => r.id);
+        const failures = results.filter((r) => !r.ok);
+        if (failures.length === 0) {
+          setStatusMessage({
+            text: t('undo.batchRestoreSuccess', { count: succeededIds.length }),
+            isError: false,
+          });
+        } else {
+          const counts = new Map<RestoreReason, number>();
+          for (const f of failures) {
+            const reason = restoreReason(f.code);
+            counts.set(reason, (counts.get(reason) ?? 0) + 1);
+          }
+          const breakdown = Array.from(counts, ([reason, n]) =>
+            t('undo.reasonCount', { count: n, reason: t(RESTORE_REASON_KEYS[reason]) }),
+          ).join(', ');
+          setStatusMessage({
+            text: `${t('undo.partialRestoreResult', {
+              restored: succeededIds.length,
+              failed: failures.length,
+            })} ${breakdown}`,
+            isError: true,
+          });
+        }
+        // Drop only the ids that actually restored; keep failures selected so
+        // the user can see/retry them after the reload.
+        setSelected((prev) => {
+          const next = new Set(prev);
+          for (const id of succeededIds) next.delete(id);
+          return next;
         });
-      } else {
-        setStatusMessage({
-          text: t('undo.partialRestoreResult', { restored: succeededIds.length, failed }),
-          isError: true,
-        });
+        await loadItems(page);
+      } finally {
+        setRestoring(false);
       }
-
-      // Drop only the ids that actually restored; keep failures selected so
-      // the user can see/retry them after the reload.
-      setSelected((prev) => {
-        const next = new Set(prev);
-        for (const id of succeededIds) next.delete(id);
-        return next;
-      });
-
-      await loadItems(page);
-    } finally {
-      setRestoring(false);
-    }
-  }, [api, items, selected, loadItems, page, t]);
+    },
+    [api, loadItems, page, t],
+  );
 
   const handleSaveCleanup = useCallback(async () => {
     const age = ageLimitDays.trim();
@@ -394,7 +453,7 @@ export function UndoPage(): React.JSX.Element {
             <button
               type="button"
               className="sv-btn sv-btn--primary"
-              onClick={() => void handleRestoreSelected()}
+              onClick={handleRestoreSelected}
               disabled={selected.size === 0 || restoring}
               aria-label={t('undo.restoreSelected')}
               aria-busy={restoring}
@@ -411,6 +470,24 @@ export function UndoPage(): React.JSX.Element {
           </div>
         )}
       </div>
+
+      {pendingBatch !== null && (
+        <ConfirmDialog
+          title={t('undo.confirmBatchTitle')}
+          message={[
+            t('undo.confirmBatchMessage', { files: pendingBatch.ids.length }),
+            pendingBatch.overwrites > 0
+              ? t('undo.confirmBatchOverwrites', { files: pendingBatch.overwrites })
+              : '',
+          ]
+            .filter((part) => part !== '')
+            .join(' ')}
+          confirmLabel={t('undo.restoreSelected')}
+          cancelLabel={t('common.cancel')}
+          onConfirm={() => void runBatchRestore(pendingBatch.ids)}
+          onCancel={() => setPendingBatch(null)}
+        />
+      )}
 
       {/* Status message */}
       {statusMessage !== null && (

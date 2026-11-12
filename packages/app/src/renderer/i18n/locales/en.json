@@ -575,7 +575,19 @@
     "cleanupSaveError": "Error saving cleanup settings.",
     "sizeUnlimited": "unlimited",
     "cleanupHint": "Restore copies are deleted after the maximum age. If a maximum size is set, the oldest copies are removed first once it is exceeded. A lower value takes effect at once; a higher maximum age applies to new entries.",
-    "cleanupInvalid": "Please enter a maximum age between 1 and 365 days and, as maximum size, a whole number from 1 to 102400 MB (empty = unlimited)."
+    "cleanupInvalid": "Please enter a maximum age between 1 and 365 days and, as maximum size, a whole number from 1 to 102400 MB (empty = unlimited).",
+    "restoreErrorTargetExists": "There is a file at the original location again. It was not overwritten. Rename or move it, then try again.",
+    "restoreErrorBackupGone": "The restore copy no longer exists (expired or removed). The entry was taken off the list.",
+    "restoreErrorNotAllowed": "The original folder is no longer granted. Grant it under Settings › Folders & access and try again.",
+    "restoreErrorRateLimited": "Too many requests in a short time. Please wait a minute and try again.",
+    "reasonTargetExists": "file already exists",
+    "reasonBackupGone": "restore copy missing",
+    "reasonNotAllowed": "folder not granted",
+    "reasonOther": "other error",
+    "reasonCount": "{{count}}× {{reason}}",
+    "confirmBatchTitle": "Restore the selected entries?",
+    "confirmBatchMessage": "{{files}} files will be put back in their original location.",
+    "confirmBatchOverwrites": "{{files}} existing files will be replaced by the older version. The replaced version cannot be restored afterwards."
   },
   "emptyStates": {
     "onboardingTitle": "Welcome to SyncVault",
