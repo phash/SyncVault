@@ -32,8 +32,17 @@ import {
   RootUnreachableError,
   lateRunCronOptions,
   parseUndoRetention,
+  collectJobLocalPaths,
+  collectWorkflowLocalPaths,
 } from '@syncvault/core';
-import type { DiffPlan, SyncPlan, RootProber, RunOwner, Trigger } from '@syncvault/core';
+import type {
+  DiffPlan,
+  SyncPlan,
+  RootProber,
+  RootProbeResult,
+  RunOwner,
+  Trigger,
+} from '@syncvault/core';
 import type {
   Job,
   Run,
@@ -319,6 +328,24 @@ function originOfTrigger(triggerType: TriggerType): RunOrigin {
 }
 
 /** One entry in `runningJobs` — a legacy Job run or a workflow run. */
+/** A drive probe and the paths it covered. */
+interface StagingProbe {
+  paths: readonly string[];
+  probe: RootProbeResult;
+}
+
+/**
+ * A prober that answers from `done` when every asked path lies on a volume
+ * `done` already covered, and asks `prober` otherwise.
+ */
+function reuseProbe(done: StagingProbe, prober: RootProber): RootProber {
+  const asked = new Set(done.paths.filter((p) => p !== '').map((p) => volumeRootOf(p)));
+  return (paths) =>
+    paths.every((p) => p === '' || asked.has(volumeRootOf(p)))
+      ? Promise.resolve(done.probe)
+      : prober(paths);
+}
+
 interface RunningEntry {
   kind: 'job' | 'workflow';
   runId: string;
@@ -1238,8 +1265,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     };
     this.runningJobs.set(workflowId, entry);
 
-    // Everything from here to `executor.execute(...)` is synchronous, and all
-    // of it can throw: `settings.get` is a better-sqlite3 read that raises on
+    // Everything from here to `executor.execute(...)` can throw (the one
+    // await — the drive probe for a stored work folder — sits in front of it): `settings.get` is a better-sqlite3 read that raises on
     // SQLITE_BUSY / a closed or corrupt DB, `resolveAllowedRootsForSync`
     // rejects a malformed allowlist, and the constructor plus the listener
     // wiring are ordinary code. Without this guard the id stayed in the map
@@ -1252,10 +1279,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // out of this method would escape them entirely. The run row is closed
     // as an Error with the reason (0.10.4), instead of sitting in `running`
     // until the next start's orphan sweep.
-    try {
-      return this.startWorkflowRun(workflow, entry);
-    } catch (err) {
-      this.runningJobs.delete(workflowId);
+    const failStart = (err: unknown): Promise<string> => {
+      // Identity, not the key: `stop()` may have cleared the map meanwhile
+      // and a restarted run registered under the same id.
+      if (this.runningJobs.get(workflowId) === entry) this.runningJobs.delete(workflowId);
       const error = err instanceof Error ? err : new Error(String(err));
       try {
         this.repos.runs.markAsFinished(run.id, RunStatus.Error, error.message);
@@ -1289,7 +1316,38 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         });
       }
       return Promise.reject(error);
+    };
+    const start = (staging?: StagingProbe): Promise<string> => {
+      try {
+        return this.startWorkflowRun(workflow, entry, staging);
+      } catch (err) {
+        return failStart(err);
+      }
+    };
+
+    try {
+      // Review 2026-11-12 #0: a stored work folder for archives is resolved
+      // and checked against every job's and Sicherung's folders — synchronous
+      // realpath calls. The drives behind all of them are asked first; with
+      // no stored folder there is nothing to ask and the run starts at once.
+      const stored = this.repos.settings.get(BACKUP_STAGING_SETTING)?.trim() ?? '';
+      if (stored === '') return start();
+      const paths = [stored, ...this.allConfiguredLocalPaths()];
+      return this.rootProber(paths).then(
+        (probe) => start({ paths, probe }),
+        (err: unknown) => failStart(err),
+      );
+    } catch (err) {
+      return failStart(err);
     }
+  }
+
+  /** Every local folder of every job and Sicherung (the staging-conflict set). */
+  private allConfiguredLocalPaths(): string[] {
+    return [
+      ...this.repos.jobs.findAll().flatMap((job) => collectJobLocalPaths(job)),
+      ...this.repos.workflows.findAll().flatMap((wf) => collectWorkflowLocalPaths(wf)),
+    ];
   }
 
   /**
@@ -1304,14 +1362,16 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * 0.10.4 §C.1: where the next packed Sicherung is built — the stored
    * setting while the path policy accepts it and no job or Sicherung
    * contains it, else the default. A refused stored value is logged and
-   * never used.
+   * never used. `isReachable` comes from a drive probe that covered the
+   * stored folder and every job's folders (review 2026-11-12 #0).
    */
-  effectiveStagingRoot(): string {
+  effectiveStagingRoot(isReachable?: (p: string) => boolean): string {
     const stored = this.repos.settings.get(BACKUP_STAGING_SETTING);
     return resolveStagingRoot({
       stored: stored ?? undefined,
       serviceMode: this.serviceMode,
-      isInUse: (c) => findStagingConflicts(this.repos, c).length > 0,
+      isReachable,
+      isInUse: (c) => findStagingConflicts(this.repos, c, isReachable).length > 0,
       onIgnored: (value, err) => {
         getFileLogger().warn(
           'Ignoring the configured work folder for archives; using the default instead',
@@ -1326,7 +1386,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * the run off. Split out so every failure between the registration and the
    * executor taking ownership lands in one `catch` that frees the id again.
    */
-  private startWorkflowRun(workflow: Workflow, entry: RunningEntry): Promise<string> {
+  private startWorkflowRun(
+    workflow: Workflow,
+    entry: RunningEntry,
+    staging?: StagingProbe,
+  ): Promise<string> {
     const workflowId = workflow.id;
     const { runId, abortController } = entry;
     this.app.log.info({ workflowId, runId }, 'Starting workflow run');
@@ -1362,10 +1426,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     const executor = new WorkflowExecutor(allowedRoots, this.repos.backupArtifacts, {
       // §C: packed archives are built in the effective work folder and verified
       // at the destination by hash before they take their name.
-      stagingRoot: this.effectiveStagingRoot(),
+      stagingRoot: this.effectiveStagingRoot(
+        staging ? (p: string): boolean => staging.probe.isReachable(p) : undefined,
+      ),
       // Review 2026-11-12 #0: the executor asks the drives before its first
-      // synchronous policy call.
-      probeRoots: this.rootProber,
+      // synchronous policy call. Drives the staging probe already asked are
+      // not asked twice — a silent one would cost the timeout again.
+      probeRoots: staging ? reuseProbe(staging, this.rootProber) : this.rootProber,
     });
     executor.onProgress((event) => {
       this.app.log.info(

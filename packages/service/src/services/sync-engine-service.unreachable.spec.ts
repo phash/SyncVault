@@ -289,6 +289,76 @@ describe('SyncEngineService — drives and destinations that do not answer', () 
     });
   });
 
+  // Review of #0: a stored work folder for archives is resolved — and checked
+  // against every job's and Sicherung's folders — when a Sicherung starts.
+  // Both used to reach `realpathSync.native` before any drive was asked.
+  describe('#0 — the stored work folder for archives', () => {
+    function sicherung(source: string): string {
+      return repos.workflows.create({
+        name: 'Sicherung',
+        description: '',
+        steps: [
+          {
+            id: 'source-1',
+            type: 'source',
+            config: { path: source },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+        ],
+        edges: [],
+        triggers: [],
+        enabled: true,
+      }).id;
+    }
+
+    function finishedRun(): Promise<{ runId: string; status: RunStatus }> {
+      return new Promise((resolve) => {
+        syncEngine.once('workflow:finished', (e) => resolve({ runId: e.runId, status: e.status }));
+      });
+    }
+
+    it('never resolves a job folder on a silent drive while checking the work folder', async () => {
+      const offline = join(base, 'offline-drive');
+      mkdirSync(offline);
+      const work = join(base, 'work');
+      mkdirSync(work);
+      repos.settings.set('file_path_allowed_roots', JSON.stringify([base]));
+      repos.settings.set('backup_staging_dir', work);
+      syncEngine.useRootProber(proberWithSilent(offline));
+      localJob(join(offline, 'praxisdaten'), join(offline, 'backup'));
+      const id = sicherung(src);
+      const finished = finishedRun();
+      const spy = vi.spyOn(fs.realpathSync, 'native');
+
+      const runWorkflow = syncEngine.runWorkflow(id);
+      // Nothing synchronous at all before the drives have answered.
+      expect(realpathCalls(spy, [offline, work])).toEqual([]);
+      await runWorkflow;
+      const end = await finished;
+
+      expect(end.status).toBe(RunStatus.Success);
+      expect(realpathCalls(spy, [offline])).toEqual([]);
+    });
+
+    it('a work folder on a silent drive falls back to the default without touching it', async () => {
+      const offline = join(base, 'offline-drive');
+      mkdirSync(offline);
+      repos.settings.set('file_path_allowed_roots', JSON.stringify([base]));
+      repos.settings.set('backup_staging_dir', join(offline, 'work'));
+      syncEngine.useRootProber(proberWithSilent(offline));
+      const id = sicherung(src);
+      const finished = finishedRun();
+      const spy = vi.spyOn(fs.realpathSync, 'native');
+
+      await syncEngine.runWorkflow(id);
+      const end = await finished;
+
+      expect(end.status).toBe(RunStatus.Success);
+      expect(realpathCalls(spy, [offline])).toEqual([]);
+    });
+  });
+
   describe('#19 — an unreachable destination is an Error, once', () => {
     it('refuses a destination below a regular file instead of failing file by file', async () => {
       writeFileSync(join(src, 'b.txt'), 'B');
