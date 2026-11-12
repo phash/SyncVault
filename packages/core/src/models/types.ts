@@ -445,6 +445,10 @@ export {
 } from './transfer-speed.js';
 export type { TransferPhaseLabel } from './transfer-speed.js';
 
+// The renderer's Undo page reads and writes these two settings keys. The
+// module has no imports, so it is safe for the browser-only alias target.
+export { UNDO_AGE_LIMIT_KEY, UNDO_SIZE_LIMIT_KEY } from './undo-retention.js';
+
 // ── Workflow copy / move / destination conflict setting ─────────────────────
 /**
  * What a copy / move / destination workflow step does with a file that
