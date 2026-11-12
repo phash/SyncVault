@@ -254,6 +254,34 @@ export class ConfigBackupService {
   }
 
   /**
+   * Review 2026-11-12 #73: take back a restore that succeeded on disk but
+   * whose database the service then could not start on. Removes the restored
+   * DB and the sidecars a start on it created (they belong to the discarded
+   * file — left beside the original, SQLite would replay them onto it), then
+   * puts the moved-aside DB and ITS sidecars back. With no previous DB
+   * (`preRestoreBackup: null`) only the restored file is removed. The CALLER
+   * must have closed any handle on `dbPath`.
+   */
+  static async undoRestore(opts: {
+    dbPath: string;
+    preRestoreBackup: string | null;
+    logger: StructuredLogger;
+  }): Promise<void> {
+    const { dbPath, preRestoreBackup, logger } = opts;
+    for (const ext of SIDECARS) {
+      await fsp.rm(`${dbPath}${ext}`, { force: true });
+    }
+    if (preRestoreBackup === null) {
+      await fsp.rm(dbPath, { force: true });
+      return;
+    }
+    await ConfigBackupService.rollBackRestore(dbPath, preRestoreBackup, logger);
+    logger.warn('Config restore undone: the service did not start on the restored database', {
+      dbPath,
+    });
+  }
+
+  /**
    * Put the moved-aside DB and its sidecars back. Each step is attempted even
    * if an earlier one failed, and a failure is logged with where the file
    * now is — a rollback that fails silently leaves the user's configuration

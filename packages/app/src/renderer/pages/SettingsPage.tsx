@@ -506,16 +506,27 @@ export function SettingsPage(): React.JSX.Element {
       setRestoreConfirm(null);
       setBackupBusy(true);
       setBackupMsg(t('settings.backup.restoring'));
-      const res = await window.syncvault?.backup?.restore(source);
+      // Review 2026-11-12 #73: a rejected call left the section locked on
+      // "Wird wiederhergestellt…" until the page was remounted.
+      let res: { success: boolean; error?: string; code?: string } | undefined;
+      try {
+        res = await window.syncvault?.backup?.restore(source);
+      } catch {
+        res = undefined;
+      }
       if (res?.success) {
         setBackupMsg(t('settings.backup.restored'));
         setTimeout(() => window.location.reload(), 1500);
       } else {
         // APP-22: the main process refuses while jobs run, with a localized
         // message — show it instead of the generic failure.
-        // F3: likewise the refusal in Windows Service mode.
+        // F3: likewise the refusal in Windows Service mode. #73: and a
+        // restore taken back because the service could not start on it.
         setBackupMsg(
-          (res?.code === 'jobs-running' || res?.code === 'service-mode') && res.error
+          (res?.code === 'jobs-running' ||
+            res?.code === 'service-mode' ||
+            res?.code === 'restore-start-failed') &&
+            res.error
             ? res.error
             : t('settings.backup.restoreError'),
         );

@@ -797,6 +797,21 @@ describe('registerIpcHandlers', () => {
       });
     });
 
+    // Review 2026-11-12 #73: the service did not start on the restored DB.
+    it('returns code "restore-start-failed" with a localized text when the restore was taken back', async () => {
+      const { RestoreStartFailedError } = await import('./restore-config.js');
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      stubHooks.restoreConfig.mockRejectedValue(new RestoreStartFailedError());
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const result = await (await getHandler('backup:restore'))(undefined, '/path/to/backup');
+      expect(result).toEqual({
+        success: false,
+        code: 'restore-start-failed',
+        error: expect.stringMatching(/\S/),
+      });
+      expect(JSON.stringify(result)).not.toContain('did not start on the restored');
+    });
+
     it('returns { success: false, error } when restoreConfig throws', async () => {
       const { registerIpcHandlers } = await import('./ipc-handlers.js');
       stubHooks.restoreConfig.mockRejectedValue(new Error('DB locked'));

@@ -61,6 +61,7 @@ import {
   createShutdownDrain,
   waitForIdle,
 } from './shutdown-drain.js';
+import { runConfigRestore } from './restore-config.js';
 import { confirmWhileJobsRunning } from './confirm-running.js';
 import { migrateLegacyLoginItem, readStartupPrefs, shouldStartHidden } from './startup-mode.js';
 import type { RunningConfirmKind } from './confirm-running.js';
@@ -613,7 +614,8 @@ function createWindow(startHidden = false): void {
         if (!idle) throw new JobsRunningError(server.syncEngine.getRunningIds().length);
       }
       // Release the live DB handle before swapping the file.
-      if (embeddedServer) {
+      const releaseServer = async (): Promise<void> => {
+        if (!embeddedServer) return;
         try {
           embeddedServer.syncEngine.stop();
         } catch {
@@ -625,26 +627,24 @@ function createWindow(startHidden = false): void {
           /* best-effort */
         }
         embeddedServer = null;
-      }
-      try {
-        await ConfigBackupService.restoreBackup({
-          source,
-          dbPath,
-          logger: createConsoleLogger('restore'),
-        });
-      } finally {
-        // Always bring the backend back up — even when restoreBackup threw.
-        // On failure restoreBackup has rolled the DB back to the original
-        // (Task 4), so this restarts the service with the working data
-        // instead of leaving the app with no backend until the next launch.
-        // The original error (if any) still propagates out of the finally,
-        // so the IPC handler returns { success: false } to the renderer.
-        //
-        // Use the boot wrapper, not bare startEmbeddedService(): it also
-        // calls setServiceReadyPromise() so a post-restore service:waitReady
-        // (Task 14's reload) awaits the NEW startup, not a stale promise.
-        await startEmbeddedServiceAsync();
-      }
+      };
+      await releaseServer();
+      const logger = createConsoleLogger('restore');
+      // Review 2026-11-12 #73: the service is brought back up in every case —
+      // on a failed restore with the rolled-back data — and a start that
+      // fails on the restored database puts the previous one back.
+      //
+      // Use the boot wrapper, not bare startEmbeddedService(): it also calls
+      // setServiceReadyPromise() so a post-restore service:waitReady (Task
+      // 14's reload) awaits the NEW startup, not a stale promise.
+      await runConfigRestore({
+        restore: () => ConfigBackupService.restoreBackup({ source, dbPath, logger }),
+        undoRestore: (preRestoreBackup) =>
+          ConfigBackupService.undoRestore({ dbPath, preRestoreBackup, logger }),
+        startServer: () => startEmbeddedServiceAsync(),
+        stopServer: releaseServer,
+        logError: logServiceError,
+      });
     },
   });
 

@@ -251,6 +251,57 @@ describe('ConfigBackupService.restoreBackup', () => {
     expect(row.value).toBe('STALE');
   });
 
+  // Review 2026-11-12 #73: the restore swapped the file and the service
+  // then failed to start on it; nothing put the working DB back.
+  it('undoRestore puts the previous DB and its WAL back, dropping the restored one', async () => {
+    const backupDir = join(tempDir, 'backup');
+    mkdirSync(backupDir, { recursive: true });
+    seedDb(join(backupDir, 'syncvault.db'), 'RESTORED');
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'WORKING');
+    writeFileSync(`${dbPath}-wal`, 'original wal bytes');
+
+    const res = await ConfigBackupService.restoreBackup({
+      source: backupDir,
+      dbPath,
+      logger: createConsoleLogger('test-restore'),
+    });
+    // The failed start on the restored file left sidecars of its own.
+    writeFileSync(`${dbPath}-shm`, 'restored shm');
+
+    await ConfigBackupService.undoRestore({
+      dbPath,
+      preRestoreBackup: res.preRestoreBackup,
+      logger: createConsoleLogger('test-restore'),
+    });
+
+    expect(readFileSync(`${dbPath}-wal`, 'utf8')).toBe('original wal bytes');
+    expect(existsSync(`${dbPath}-shm`)).toBe(false);
+    expect(existsSync(res.preRestoreBackup as string)).toBe(false);
+    rmSync(`${dbPath}-wal`);
+    const db = new Database(dbPath, { readonly: true });
+    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get('theme') as {
+      value: string;
+    };
+    db.close();
+    expect(row.value).toBe('WORKING');
+  });
+
+  it('undoRestore without a previous DB removes only the restored file', async () => {
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'RESTORED');
+    writeFileSync(join(tempDir, 'other.txt'), 'keep');
+
+    await ConfigBackupService.undoRestore({
+      dbPath,
+      preRestoreBackup: null,
+      logger: createConsoleLogger('test-restore'),
+    });
+
+    expect(existsSync(dbPath)).toBe(false);
+    expect(existsSync(join(tempDir, 'other.txt'))).toBe(true);
+  });
+
   it('rejects a corrupt snapshot and leaves the live DB untouched', async () => {
     const backupDir = join(tempDir, 'backup');
     mkdirSync(backupDir, { recursive: true });

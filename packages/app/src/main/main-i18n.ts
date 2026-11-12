@@ -39,6 +39,8 @@ const DE = {
   'confirm.installAction': 'Trotzdem installieren',
   'restore.jobsRunning':
     'Die Wiederherstellung wurde nicht gestartet, weil noch {count} Synchronisierung(en) laufen. Warte, bis sie fertig sind, oder brich sie ab.',
+  'restore.startFailed':
+    'Die Sicherung wurde zurückgespielt, aber SyncVault konnte damit nicht starten. Die bisherigen Einstellungen sind wieder in Kraft. Bitte eine andere Sicherung wählen.',
   'restore.serviceMode':
     'SyncVault läuft als Windows-Dienst. Die Wiederherstellung hier würde nur die ungenutzte Datenbank dieser App ändern, nicht die des Dienstes. Stelle die Sicherung als Administrator mit „syncvault restore <Sicherung> --service“ wieder her, während der Dienst gestoppt ist.',
   'serviceError.portInUse':
@@ -90,6 +92,8 @@ const EN: StringTable = {
   'confirm.installAction': 'Install anyway',
   'restore.jobsRunning':
     'The restore was not started because {count} sync(s) are still running. Please wait for them to finish or cancel them.',
+  'restore.startFailed':
+    'The backup was restored, but SyncVault could not start with it. Your previous settings are back in place. Please choose another backup.',
   'restore.serviceMode':
     'SyncVault runs as a Windows service. Restoring here would only change this app\'s unused database, not the service\'s. Restore the backup as an administrator with "syncvault restore <backup> --service" while the service is stopped.',
   'serviceError.portInUse':
@@ -138,6 +142,8 @@ const IT: StringTable = {
   'confirm.installAction': 'Installa comunque',
   'restore.jobsRunning':
     'Il ripristino non è stato avviato perché {count} sincronizzazione/i sono ancora in corso. Attendi che terminino o annullale.',
+  'restore.startFailed':
+    'Il backup è stato ripristinato, ma SyncVault non è riuscito ad avviarsi con esso. Le impostazioni precedenti sono di nuovo attive. Scegliere un altro backup.',
   'restore.serviceMode':
     'SyncVault è in esecuzione come servizio Windows. Il ripristino qui modificherebbe solo il database inutilizzato di questa app, non quello del servizio. Ripristina il backup come amministratore con "syncvault restore <backup> --service" mentre il servizio è arrestato.',
   'serviceError.portInUse':
@@ -185,6 +191,8 @@ const FR: StringTable = {
   'confirm.installAction': 'Installer quand même',
   'restore.jobsRunning':
     "La restauration n'a pas été lancée car {count} synchronisation(s) sont encore en cours. Attendez qu'elles se terminent ou annulez-les.",
+  'restore.startFailed':
+    'La sauvegarde a été restaurée, mais SyncVault n’a pas pu démarrer avec elle. Les paramètres précédents sont de nouveau en place. Veuillez choisir une autre sauvegarde.',
   'restore.serviceMode':
     "SyncVault s'exécute en tant que service Windows. Une restauration ici ne modifierait que la base de données inutilisée de cette application, pas celle du service. Restaurez la sauvegarde en tant qu'administrateur avec « syncvault restore <sauvegarde> --service » pendant que le service est arrêté.",
   'serviceError.portInUse':
@@ -233,6 +241,8 @@ const ES: StringTable = {
   'confirm.installAction': 'Instalar de todos modos',
   'restore.jobsRunning':
     'La restauración no se inició porque todavía hay {count} sincronización(es) en curso. Espera a que terminen o cancélalas.',
+  'restore.startFailed':
+    'Se restauró la copia, pero SyncVault no pudo iniciarse con ella. La configuración anterior vuelve a estar activa. Elija otra copia.',
   'restore.serviceMode':
     'SyncVault se ejecuta como servicio de Windows. Restaurar aquí solo cambiaría la base de datos sin uso de esta aplicación, no la del servicio. Restaura la copia como administrador con "syncvault restore <backup> --service" mientras el servicio está detenido.',
   'serviceError.portInUse':

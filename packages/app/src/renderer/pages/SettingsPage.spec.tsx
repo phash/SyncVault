@@ -1208,6 +1208,65 @@ describe('SettingsPage', () => {
       expect(await screen.findByTestId('backup-msg')).toHaveTextContent('Läuft noch: 1 Job');
     });
 
+    // Review 2026-11-12 #73: a rejected invoke left the section locked on
+    // "Wird wiederhergestellt…"; a restore the service could not start on
+    // was reported as restored.
+    async function restoreWith(restore: ReturnType<typeof vi.fn>): Promise<void> {
+      Object.defineProperty(window, 'syncvault', {
+        value: {
+          service: { getStatus: vi.fn().mockResolvedValue('running') },
+          app: { getVersion: vi.fn().mockResolvedValue('9.9.9') },
+          backup: { restore },
+          on: vi.fn(),
+          removeAllListeners: vi.fn(),
+        },
+        writable: true,
+        configurable: true,
+      });
+      stubRoutes((url) =>
+        url.endsWith('/api/backup')
+          ? [
+              {
+                backupDir: '/x/b1',
+                createdAt: '2026-06-16T10:00:00.000Z',
+                sizeBytes: 1,
+                manifest: null,
+              },
+            ]
+          : {},
+      );
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Sicherung/i }));
+      fireEvent.click((await screen.findAllByTestId('backup-restore-btn'))[0]!);
+      const dialog = await screen.findByRole('alertdialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: /Wiederherstellen/i }));
+    }
+
+    it('unlocks the backup section when the restore call itself fails', async () => {
+      await restoreWith(vi.fn().mockRejectedValue(new Error('ipc gone')));
+      await waitFor(() =>
+        expect(screen.getByTestId('backup-msg')).not.toHaveTextContent(/Wird wiederhergestellt/),
+      );
+      expect(screen.getByTestId('backup-msg')).not.toHaveTextContent('ipc gone');
+      expect(screen.getAllByTestId('backup-restore-btn')[0]).toBeEnabled();
+      expect(screen.getByTestId('backup-create-btn')).toBeEnabled();
+    });
+
+    it('says the previous settings are back when the service could not start on the backup', async () => {
+      await restoreWith(
+        vi.fn().mockResolvedValue({
+          success: false,
+          code: 'restore-start-failed',
+          error: 'Die bisherigen Einstellungen sind wieder in Kraft.',
+        }),
+      );
+      expect(await screen.findByTestId('backup-msg')).toHaveTextContent(
+        'Die bisherigen Einstellungen sind wieder in Kraft.',
+      );
+      expect(screen.getAllByTestId('backup-restore-btn')[0]).toBeEnabled();
+    });
+
     it('disables restore while a sync is running', async () => {
       socket = createFakeWebSocket({
         jobProgress: new Map([

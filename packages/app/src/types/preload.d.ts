@@ -106,8 +106,12 @@ export interface SyncVaultAPI {
     restore: (source: string) => Promise<{
       success: boolean;
       error?: string;
-      /** F3: `service-mode` — linked to the Windows Service, nothing was changed. */
-      code?: 'jobs-running' | 'service-mode';
+      /**
+       * F3: `service-mode` — linked to the Windows Service, nothing was changed.
+       * #73: `restore-start-failed` — the service did not start on the restored
+       * database; the previous one is back in place.
+       */
+      code?: 'jobs-running' | 'service-mode' | 'restore-start-failed';
       count?: number;
     }>;
   };

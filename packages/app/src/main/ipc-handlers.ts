@@ -3,6 +3,7 @@ import type { IpcMainInvokeEvent } from 'electron';
 import { isTrustedSender } from './renderer-trust.js';
 import type { RendererTrust } from './renderer-trust.js';
 import { JobsRunningError } from './shutdown-drain.js';
+import { RestoreStartFailedError } from './restore-config.js';
 import { mt } from './main-i18n.js';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -483,6 +484,12 @@ export function registerIpcHandlers(
           count: err.count,
           error: mt('restore.jobsRunning', { count: err.count }),
         };
+      }
+      // Review 2026-11-12 #73: the service did not start on the restored
+      // database; the previous one is back. A stable code and a localized,
+      // path-free text — the start error itself stays in service-error.log.
+      if (err instanceof RestoreStartFailedError) {
+        return { success: false, code: err.code, error: mt('restore.startFailed') };
       }
       return { success: false, error: err instanceof Error ? err.message : String(err) };
     }
