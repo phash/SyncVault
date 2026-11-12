@@ -358,7 +358,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // Listen for scheduler trigger events
     this.scheduler.on('job:trigger', (event: JobTriggerEvent) => {
       getFileLogger().info(`Scheduler triggered job "${event.jobId}"`, { jobId: event.jobId });
-      void this.runJob(event.jobId);
+      this.runJobFromTrigger(event);
     });
 
     this.scheduler.on('job:missed', (event: JobMissedEvent) => {
@@ -379,6 +379,32 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   }
 
   /**
+   * A schedule, file-watcher or system-start trigger of a job.
+   *
+   * `runJob` throws for a stopped engine, a job deleted a moment ago and a
+   * run that is still stopping — and this is called from inside the
+   * scheduler's timer and watcher callbacks, where a throw is an uncaught
+   * exception of the whole process (review 2026-11-12 #47 / #83). Nothing
+   * leaves this method; what could not be started is logged.
+   */
+  private runJobFromTrigger(event: JobTriggerEvent): void {
+    try {
+      this.runJob(event.jobId);
+    } catch (err) {
+      if (
+        err instanceof JobStateError &&
+        (err.code === JobStateErrorCode.EngineStopped || err.code === JobStateErrorCode.Stopping)
+      ) {
+        getFileLogger().info(`Trigger for job "${event.jobId}" not started: ${err.message}`, {
+          jobId: event.jobId,
+        });
+        return;
+      }
+      logRouteError(this.app.log, 'Job trigger error', { jobId: event.jobId, err });
+    }
+  }
+
+  /**
    * Run a job by ID. Creates a run record, scans, diffs, executes, and
    * updates the DB. Returns the run ID.
    */
@@ -391,6 +417,18 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     const job = this.repos.jobs.findById(jobId);
     if (!job) {
       throw new Error(`Job not found: ${jobId}`);
+    }
+
+    // Review 2026-11-12 #47: a cancelled run keeps its entry until it has let
+    // go of the file in hand. A start in that window is not a duplicate: the
+    // user stopped the run and wants a new one. It used to get the generic
+    // 409 ("check that the service is reachable") and an "Übersprungen" row
+    // in the history per click. Refused with its own code, nothing recorded.
+    if (this.runningJobs.get(jobId)?.abortController.signal.aborted === true) {
+      throw new JobStateError(
+        `Job "${jobId}" is still stopping — try again in a moment`,
+        JobStateErrorCode.Stopping,
+      );
     }
 
     // Prevent duplicate runs of the same job — silent skip instead of exception
@@ -890,6 +928,16 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     const workflow = this.repos.workflows.findById(workflowId);
     if (!workflow) {
       return Promise.reject(new Error(`Workflow not found: ${workflowId}`));
+    }
+
+    // #47, as for a job: the cancelled run has not let go yet.
+    if (this.runningJobs.get(workflowId)?.abortController.signal.aborted === true) {
+      return Promise.reject(
+        new JobStateError(
+          `Workflow "${workflowId}" is still stopping — try again in a moment`,
+          JobStateErrorCode.Stopping,
+        ),
+      );
     }
 
     // Prevent duplicate concurrent runs of the same workflow — a silent skip,
@@ -1517,6 +1565,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       getFileLogger().info(`${message}: the engine is stopped`, { workflowId });
       return;
     }
+    if (err instanceof JobStateError && err.code === JobStateErrorCode.Stopping) {
+      getFileLogger().info(`${message}: the previous run is still stopping`, { workflowId });
+      return;
+    }
     logRouteError(this.app.log, message, { workflowId, err });
   }
 
@@ -1876,6 +1928,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         // FIND-2: with integrity verification on, hash during the scan so the
         // diff treats the content hash as authoritative (FUNC-H-01).
         computeHash: job.options.verifyIntegrity ?? false,
+        // Review 2026-11-12 #47: Stop reaches the scan. Before, both trees
+        // were walked to the end (and hashed) after the user had stopped the
+        // run. An aborted scan rejects; the catch below leaves quietly.
+        signal,
       };
 
       const sourceTree = await this.scanner.scan(sourceRoot, scanOptions);

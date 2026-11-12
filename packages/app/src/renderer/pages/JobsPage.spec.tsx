@@ -672,6 +672,43 @@ describe('JobsPage — a failed start is announced (APP-7)', () => {
   });
 });
 
+// Review 2026-11-12 #47: Start right after Stop. The service answers 409
+// JOB_STOPPING while the cancelled run lets go of its last file; the page
+// used to answer with "check that the service is reachable".
+describe('JobsPage — start while the previous run is still stopping (#47)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('says that the previous run is still being stopped', async () => {
+    const base = stubFetchJobsAndRuns();
+    const impl = base.getMockImplementation() as (url: string, init?: RequestInit) => unknown;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        if (init?.method === 'POST' && /\/run$/.test(String(url))) {
+          return Promise.resolve({
+            ok: false,
+            status: 409,
+            text: () =>
+              Promise.resolve(JSON.stringify({ error: 'still stopping', code: 'JOB_STOPPING' })),
+          });
+        }
+        return impl(url, init);
+      }),
+    );
+
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    const card = screen.getByRole('listitem', { name: 'Daily Backup' });
+    fireEvent.click(within(card).getByRole('button', { name: /Starten/i }));
+
+    const alert = await screen.findByTestId('jobs-run-error');
+    expect(alert.textContent).toMatch(/wird noch beendet/i);
+    expect(alert.textContent).not.toMatch(/Dienst erreichbar/i);
+  });
+});
+
 describe('JobsPage — opened from the dashboard (0.10.4)', () => {
   afterEach(() => {
     vi.unstubAllGlobals();

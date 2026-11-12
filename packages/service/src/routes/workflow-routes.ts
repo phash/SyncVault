@@ -31,7 +31,7 @@ import {
   type PaginationQuery,
 } from '../pagination.js';
 import { createGate } from '../concurrency.js';
-import { JobStateErrorCode } from '../services/job-state-error.js';
+import { JobStateError, JobStateErrorCode } from '../services/job-state-error.js';
 import { logRouteError } from '../logger.js';
 
 /**
@@ -393,6 +393,12 @@ export default function workflowRoutes(app: FastifyInstance): void {
         }
         return reply.status(202).send({ data: { runId } });
       } catch (err: unknown) {
+        // A precondition, not a crash: the engine is stopping, or the run
+        // the user just cancelled has not let go yet (review 2026-11-12 #47).
+        // The message holds only the client-supplied id.
+        if (err instanceof JobStateError) {
+          return reply.status(409).send({ error: err.message, code: err.code });
+        }
         // Do NOT echo err.message — a path-policy / fs error embeds absolute
         // paths (Node ErrnoException.message). Full detail stays server-side.
         logRouteError(app.log, 'Workflow run failed', { err, workflowId: id });

@@ -227,6 +227,7 @@
     "cardStop": "Detener",
     "cardPause": "Pausar",
     "cardResume": "Reanudar",
+    "stillStopping": "La ejecución anterior todavía se está deteniendo. Vuelve a iniciarla en un momento.",
     "cardEdit": "Editar",
     "cardDelete": "Eliminar",
     "cardIdle": "Inactivo",

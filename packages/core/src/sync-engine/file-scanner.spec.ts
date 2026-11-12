@@ -522,4 +522,125 @@ describe('FileScanner', () => {
       expect([...tree.keys()]).toEqual(['a.txt']);
     });
   });
+
+  // Review 2026-11-12 #47: Stop during the scan phase was not looked at
+  // until both trees had been walked (and, with integrity checking, every
+  // file hashed). An aborted scan REJECTS — it never returns the part of the
+  // tree it had seen: a partial tree handed to the diff plans orphan
+  // deletions for everything it did not get to.
+  describe('AbortSignal (#47)', () => {
+    const realFs = async (): Promise<typeof import('node:fs/promises')> =>
+      import('node:fs/promises');
+
+    it('rejects without touching the filesystem when already aborted', async () => {
+      await createFile('a.txt', 'a');
+      const calls: string[] = [];
+      const fs = await realFs();
+      const s = new FileScanner(undefined, {
+        readdir: (dir) => (calls.push(`readdir ${dir}`), fs.readdir(dir, { withFileTypes: true })),
+        stat: (p) => (calls.push(`stat ${p}`), fs.stat(p)),
+      });
+      const controller = new AbortController();
+      controller.abort();
+
+      await expect(s.scan(tempDir, { signal: controller.signal })).rejects.toMatchObject({
+        name: 'AbortError',
+      });
+      expect(calls).toEqual([]);
+    });
+
+    it('stops walking once aborted and reports the abort, not a scan error', async () => {
+      await createFile('one/a.txt', 'a');
+      await createFile('one/deep/b.txt', 'b');
+      await createFile('two/c.txt', 'c');
+      const fs = await realFs();
+      const controller = new AbortController();
+      const afterAbort: string[] = [];
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const note = (call: string): void => {
+        if (controller.signal.aborted) afterAbort.push(call);
+      };
+      const s = new FileScanner(undefined, {
+        readdir: async (dir) => {
+          note(`readdir ${dir}`);
+          const entries = await fs.readdir(dir, { withFileTypes: true });
+          // Hold the ROOT listing until the test has aborted.
+          if (dir === tempDir) await gate;
+          return entries;
+        },
+        stat: (p) => (note(`stat ${p}`), fs.stat(p)),
+      });
+      const errors: ScanError[] = [];
+
+      const scanning = s.scan(tempDir, {
+        signal: controller.signal,
+        onError: (e) => errors.push(e),
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      controller.abort();
+      release();
+
+      await expect(scanning).rejects.toMatchObject({ name: 'AbortError' });
+      expect(afterAbort).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+
+    it('an fs error that coincides with the abort is the abort, not an unscanned folder', async () => {
+      await createFile('sub/a.txt', 'a');
+      const fs = await realFs();
+      const controller = new AbortController();
+      const s = new FileScanner(undefined, {
+        readdir: (dir) => {
+          if (dir.endsWith('sub')) {
+            controller.abort();
+            return Promise.reject(new Error('EIO: the drive went away'));
+          }
+          return fs.readdir(dir, { withFileTypes: true });
+        },
+      });
+      const errors: ScanError[] = [];
+
+      await expect(
+        s.scan(tempDir, { signal: controller.signal, onError: (e) => errors.push(e) }),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(errors).toEqual([]);
+    });
+
+    it('does not hash, and records no hash error, once aborted', async () => {
+      await createFile('a.bin', 'a'.repeat(1000));
+      await createFile('b.bin', 'b'.repeat(1000));
+      const fs = await realFs();
+      const controller = new AbortController();
+      const s = new FileScanner(undefined, {
+        stat: async (p) => {
+          const st = await fs.stat(p);
+          if (p.endsWith('.bin')) controller.abort();
+          return st;
+        },
+      });
+      const errors: ScanError[] = [];
+
+      await expect(
+        s.scan(tempDir, {
+          signal: controller.signal,
+          computeHash: true,
+          onError: (e) => errors.push(e),
+        }),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(errors).toEqual([]);
+    });
+
+    it('a scan that is not aborted is unchanged by the signal', async () => {
+      await createFile('a.txt', 'a');
+      const tree = await scanner.scan(tempDir, {
+        signal: new AbortController().signal,
+        computeHash: true,
+      });
+      expect([...tree.keys()]).toEqual(['a.txt']);
+      expect(tree.get('a.txt')?.hash).toBe(createHash('sha256').update('a').digest('hex'));
+    });
+  });
 });

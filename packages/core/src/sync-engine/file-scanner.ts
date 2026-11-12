@@ -27,6 +27,14 @@ export interface ScanOptions {
    */
   concurrency?: number;
   /**
+   * Review 2026-11-12 #47: cancels the scan. Checked before every directory
+   * and file (and before each hash; a hash in flight is cut off). An aborted
+   * scan REJECTS with the signal's reason — it never returns the part of the
+   * tree it had seen, and the abort is never recorded as a scan issue: a
+   * partial tree handed to the diff would plan the rest as orphans.
+   */
+  signal?: AbortSignal;
+  /**
    * STABILITY-C1 (v0.2.2): optional sink for per-entry scanner errors.
    * When provided, the scanner calls `onError({ path, kind, message })`
    * for each directory it cannot read, file it cannot stat, or file it
@@ -164,6 +172,7 @@ export class FileScanner {
    * {@link getScanIssues}.
    */
   async scan(rootPath: string, options: ScanOptions = {}): Promise<ScannedFileTree> {
+    options.signal?.throwIfAborted();
     // Verify the root exists and is a directory.
     let rootStat;
     try {
@@ -186,6 +195,9 @@ export class FileScanner {
     const result = new ScannedFileTree();
     const limiter = new Semaphore(Math.max(1, options.concurrency ?? DEFAULT_SCAN_CONCURRENCY));
     await this.walkDirectory(rootPath, rootPath, options, result, limiter);
+    // The last word: whatever the walk did with an abort, a tree is only
+    // ever handed out complete.
+    options.signal?.throwIfAborted();
     return result;
   }
 
@@ -200,6 +212,7 @@ export class FileScanner {
     result: ScannedFileTree,
     limiter: Semaphore,
   ): Promise<void> {
+    options.signal?.throwIfAborted();
     let entries;
     try {
       // PERF-03: gate the readdir syscall through the shared limiter. The
@@ -208,6 +221,8 @@ export class FileScanner {
       // recursive await — that would dead-lock the semaphore.
       entries = await limiter.run(() => this.fs.readdir(dir));
     } catch (err) {
+      // An error while the scan is being cancelled is the cancel (#47).
+      options.signal?.throwIfAborted();
       // STABILITY-C1: permission denied or other read error. Must NOT be
       // silently swallowed. Route through the structured logger and surface
       // to the optional per-scan error callback so the caller can bubble
@@ -222,6 +237,7 @@ export class FileScanner {
       return;
     }
 
+    options.signal?.throwIfAborted();
     const tasks: Promise<void>[] = [];
 
     for (const entry of entries) {
@@ -273,10 +289,12 @@ export class FileScanner {
     result: ScannedFileTree,
     limiter: Semaphore,
   ): Promise<void> {
+    options.signal?.throwIfAborted();
     let st: Stats;
     try {
       st = await limiter.run(() => this.fs.lstat(fullPath));
     } catch (err) {
+      options.signal?.throwIfAborted();
       const message = err instanceof Error ? err.message : String(err);
       this.logger.warn('Skipping entry — cannot lstat', {
         path: fullPath,
@@ -317,10 +335,12 @@ export class FileScanner {
     result: ScannedFileTree,
     limiter: Semaphore,
   ): Promise<void> {
+    options.signal?.throwIfAborted();
     let fileStat;
     try {
       fileStat = await limiter.run(() => this.fs.stat(filePath));
     } catch (err) {
+      options.signal?.throwIfAborted();
       // STABILITY-C1: file exists in readdir() but we can't stat it —
       // likely permission-denied or the file was removed between the
       // readdir and the stat. Log structured and surface to the callback.
@@ -353,9 +373,16 @@ export class FileScanner {
     };
 
     if (options.computeHash) {
+      const { signal } = options;
       try {
-        info.hash = await limiter.run(() => this.computeFileHash(filePath));
+        info.hash = await limiter.run(() => {
+          // Checked when the permit arrives: a hash can wait in the queue.
+          signal?.throwIfAborted();
+          return this.computeFileHash(filePath, signal);
+        });
       } catch (err) {
+        // A cancelled hash is the cancel, never "added without hash" (#47).
+        signal?.throwIfAborted();
         // STABILITY-C1: hash computation failed. The file IS still added
         // to the result map (without a hash) — this is a degraded-mode
         // behaviour for backup-verification, not a skip. Log + surface.
@@ -373,6 +400,7 @@ export class FileScanner {
       }
     }
 
+    options.signal?.throwIfAborted();
     result.set(relPath, info);
   }
 
@@ -457,10 +485,12 @@ export class FileScanner {
    * concurrent hash. Streaming keeps memory flat regardless of file size
    * and matches the pattern already used by `BackupVerifier`.
    */
-  private computeFileHash(filePath: string): Promise<string> {
+  private computeFileHash(filePath: string, signal?: AbortSignal): Promise<string> {
     return new Promise<string>((resolve, reject) => {
       const hash = createHash('sha256');
-      const stream = createReadStream(filePath);
+      // `signal`: a cancel destroys the stream, which ends in 'error' with
+      // the abort — a large file is not read to its end first (#47).
+      const stream = createReadStream(filePath, signal ? { signal } : {});
       stream.on('error', reject);
       stream.on('data', (chunk) => hash.update(chunk));
       stream.on('end', () => resolve(hash.digest('hex')));

@@ -48,6 +48,7 @@ import {
 import { getNodeDefinition } from '../pipeline/node-registry.js';
 import { computeLayout } from '../pipeline/auto-layout.js';
 import { useUndoRedo } from '../hooks/useUndoRedo.js';
+import { runStartErrorKey } from '../utils/run-start-error.js';
 import type {
   PipelineNodeData,
   NodeDefinition,
@@ -565,9 +566,9 @@ function PipelineEditorInner(): React.JSX.Element {
       } else {
         await api.runJob(editId);
       }
-    } catch {
+    } catch (err) {
       // Never silent: without this the user believes a run is in progress.
-      setRunError(t('dashboard.runFailed'));
+      setRunError(t(runStartErrorKey(err)));
     } finally {
       setIsStartingRun(false);
     }

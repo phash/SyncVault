@@ -227,6 +227,7 @@
     "cardStop": "Stoppen",
     "cardPause": "Pausieren",
     "cardResume": "Fortsetzen",
+    "stillStopping": "Der vorherige Lauf wird noch beendet. Bitte gleich noch einmal starten.",
     "cardEdit": "Bearbeiten",
     "cardDelete": "Löschen",
     "cardIdle": "Bereit",

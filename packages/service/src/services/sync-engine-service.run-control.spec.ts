@@ -11,10 +11,11 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { RunStatus } from '@syncvault/core';
+import { FileScanner, RunStatus, TriggerType } from '@syncvault/core';
 import type { RootProber, WorkflowStep } from '@syncvault/core';
 import { createTestServer } from '../test-helpers.js';
 import type { SyncEngineService } from './sync-engine-service.js';
+import { JobStateErrorCode } from './job-state-error.js';
 import type { Repositories } from '../server.js';
 
 // A stand-in for the Winston file logger (see sync-engine-service.spec.ts).
@@ -447,6 +448,160 @@ describe('SyncEngineService — run control', () => {
         filesCopied: added,
         filesSkipped: 1,
       });
+    });
+  });
+
+  // ── #47: Stop during the scan, and a start while the run still stops ────
+  //
+  // Stop marked the run Cancelled at once, but the scan could not be
+  // cancelled: both trees were walked to the end (and hashed, with integrity
+  // checking on) while the job id stayed taken. Every Start in that window
+  // got "could not be started — check that the service is reachable" and
+  // wrote an "Übersprungen" row into the history.
+  describe('Stop during the scan phase (#47)', () => {
+    it("hands the run's signal to the scan and ends quietly when the scan is cancelled", async () => {
+      writeFileSync(join(src, 'a.txt'), 'a');
+      const job = localJob();
+      let scanSignal: AbortSignal | undefined;
+      let failScan: (err: unknown) => void = () => undefined;
+      const scan = vi
+        .spyOn(FileScanner.prototype, 'scan')
+        .mockImplementationOnce((_root, options) => {
+          scanSignal = options?.signal;
+          return new Promise((_resolve, reject) => {
+            failScan = reject;
+          });
+        });
+      const errors: unknown[] = [];
+      syncEngine.on('job:error', (e) => errors.push(e));
+
+      const runId = syncEngine.runJob(job.id);
+      await vi.waitFor(() => expect(scan).toHaveBeenCalledTimes(1));
+      syncEngine.cancelJob(job.id);
+
+      expect(scanSignal?.aborted).toBe(true);
+      // What the real scanner does with an aborted signal.
+      failScan(scanSignal?.reason);
+      await vi.waitFor(() => expect(syncEngine.getRunningJobs()).toEqual([]));
+
+      expect(repos.runs.findById(runId)?.status).toBe(RunStatus.Cancelled);
+      expect(errors).toEqual([]);
+      expect(existsSync(join(dst, 'a.txt'))).toBe(false);
+
+      // The id is free: the next start is a real run that copies the file.
+      const done = settle(job.id);
+      const next = syncEngine.runJob(job.id);
+      expect(next).not.toBe('');
+      expect(await done).toEqual({ type: 'finished', status: RunStatus.Success });
+      expect(existsSync(join(dst, 'a.txt'))).toBe(true);
+    });
+
+    it('a real scan stops when the run is cancelled', async () => {
+      for (let i = 0; i < 400; i++) writeFileSync(join(src, `f${i}.txt`), `content ${i}`);
+      const job = localJob({ verifyIntegrity: true });
+      const realScan = FileScanner.prototype.scan;
+      let scanned: Promise<unknown> | undefined;
+      vi.spyOn(FileScanner.prototype, 'scan').mockImplementationOnce(function (
+        this: FileScanner,
+        root,
+        options,
+      ) {
+        scanned = realScan.call(this, root, options);
+        // Stop as soon as the scan is under way.
+        syncEngine.cancelJob(job.id);
+        return scanned as ReturnType<typeof realScan>;
+      });
+
+      const runId = syncEngine.runJob(job.id);
+      await vi.waitFor(() => expect(syncEngine.getRunningJobs()).toEqual([]));
+
+      await expect(scanned).rejects.toMatchObject({ name: 'AbortError' });
+      expect(repos.runs.findById(runId)?.status).toBe(RunStatus.Cancelled);
+      expect(readdirSync(dst)).toEqual([]);
+    });
+  });
+
+  describe('a start while the previous run is still stopping (#47)', () => {
+    it('refuses a job start with the code "stopping" and writes no skipped row', async () => {
+      const job = localJob();
+      const gate = gatedProber();
+      syncEngine.useRootProber(gate.prober);
+      const skipped: unknown[] = [];
+      syncEngine.on('job:skipped', (e) => skipped.push(e));
+
+      syncEngine.runJob(job.id);
+      await vi.waitFor(() => expect(gate.calls()).toBe(1));
+      syncEngine.cancelJob(job.id);
+
+      let thrown: unknown;
+      try {
+        syncEngine.runJob(job.id);
+      } catch (err) {
+        thrown = err;
+      }
+      expect(thrown).toMatchObject({ name: 'JobStateError', code: JobStateErrorCode.Stopping });
+      expect(skipped).toEqual([]);
+      expect(repos.runs.findByJobId(job.id).map((r) => r.status)).toEqual([RunStatus.Cancelled]);
+
+      gate.release();
+      await vi.waitFor(() => expect(syncEngine.getRunningJobs()).toEqual([]));
+    });
+
+    it('a genuine duplicate start is still recorded as skipped', async () => {
+      const job = localJob();
+      const gate = gatedProber();
+      syncEngine.useRootProber(gate.prober);
+      syncEngine.runJob(job.id);
+      await vi.waitFor(() => expect(gate.calls()).toBe(1));
+
+      expect(syncEngine.runJob(job.id)).toBe('');
+      expect(
+        repos.runs.findByJobId(job.id).filter((r) => r.status === RunStatus.Skipped),
+      ).toHaveLength(1);
+
+      syncEngine.cancelJob(job.id);
+      gate.release();
+      await vi.waitFor(() => expect(syncEngine.getRunningJobs()).toEqual([]));
+    });
+
+    it('refuses a workflow start the same way', async () => {
+      const workflow = slowWorkflow('Stopping Workflow');
+      const started: string[] = [];
+      syncEngine.on('step:started', (e) => started.push(e.stepId));
+      const done = workflowFinished(workflow.id);
+      await syncEngine.runWorkflow(workflow.id);
+      await vi.waitFor(() => expect(started).toEqual(['wait-1']));
+      syncEngine.cancelJob(workflow.id);
+
+      await expect(syncEngine.runWorkflow(workflow.id)).rejects.toMatchObject({
+        code: JobStateErrorCode.Stopping,
+      });
+      expect(repos.runs.findByWorkflowId(workflow.id).map((r) => r.status)).toEqual([
+        RunStatus.Cancelled,
+      ]);
+      await done;
+    });
+
+    it('a scheduler trigger for a stopping or unknown job never throws out of the listener', async () => {
+      const job = localJob();
+      const gate = gatedProber();
+      syncEngine.useRootProber(gate.prober);
+      syncEngine.runJob(job.id);
+      await vi.waitFor(() => expect(gate.calls()).toBe(1));
+      syncEngine.cancelJob(job.id);
+      const scheduler = (
+        syncEngine as unknown as { scheduler: { emit(event: string, payload: unknown): boolean } }
+      ).scheduler;
+
+      expect(() =>
+        scheduler.emit('job:trigger', { jobId: job.id, triggerType: TriggerType.Schedule }),
+      ).not.toThrow();
+      expect(() =>
+        scheduler.emit('job:trigger', { jobId: 'no-such-job', triggerType: TriggerType.Schedule }),
+      ).not.toThrow();
+
+      gate.release();
+      await vi.waitFor(() => expect(syncEngine.getRunningJobs()).toEqual([]));
     });
   });
 });

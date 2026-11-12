@@ -24,6 +24,7 @@ import { PageSkeleton } from '../components/PageSkeleton.js';
 import { parseCron, getNextCronDate } from '../utils/cron-utils.js';
 import type { Frequency } from '../utils/cron-utils.js';
 import { lastRunOf } from '../utils/run-utils.js';
+import { runStartErrorKey } from '../utils/run-start-error.js';
 import { getScheduleCron, findScheduleTrigger } from '../utils/trigger-utils.js';
 import type { TFunction } from 'i18next';
 
@@ -437,10 +438,10 @@ export function JobsPage(): React.JSX.Element {
       try {
         if (isWorkflow) await api.runWorkflow(id);
         else await api.runJob(id);
-      } catch {
+      } catch (err) {
         // APP-7: NOT silent — the user pressed "start" on a backup; without
         // a word they walk away believing it runs.
-        setRunError(t('dashboard.runFailed'));
+        setRunError(t(runStartErrorKey(err)));
       } finally {
         setStartingIds((prev) => {
           const next = new Set(prev);

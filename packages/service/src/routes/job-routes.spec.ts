@@ -5,6 +5,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { createTestServer, makeJobPayload } from '../test-helpers.js';
+import { RunStatus } from '@syncvault/core';
 
 describe('Job Routes', () => {
   let app: FastifyInstance;
@@ -367,6 +368,45 @@ describe('Job Routes', () => {
       });
 
       expect(res.statusCode).toBe(404);
+    });
+
+    // Review 2026-11-12 #47: Start right after Stop. The cancelled run has
+    // not let go yet; the answer says so with its own code and the history
+    // gets no "Übersprungen" row. A real duplicate start keeps both.
+    it('answers 409 JOB_STOPPING while the cancelled run lets go, 409 JOB_ALREADY_RUNNING for a duplicate', async () => {
+      const created = (
+        await app.inject({ method: 'POST', url: '/api/jobs', payload: makeJobPayload() })
+      ).json<{ data: { id: string } }>().data;
+      // Hold the run at its drive probe.
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      app.syncEngine.useRootProber(async () => {
+        await gate;
+        return { unreachable: [], isReachable: () => true };
+      });
+      const run = (url: string): ReturnType<typeof app.inject> =>
+        app.inject({ method: 'POST', url });
+      const skippedRows = (): number =>
+        app.repos.runs.findByJobId(created.id).filter((r) => r.status === RunStatus.Skipped).length;
+
+      expect((await run(`/api/jobs/${created.id}/run`)).statusCode).toBe(202);
+
+      const duplicate = await run(`/api/jobs/${created.id}/run`);
+      expect(duplicate.statusCode).toBe(409);
+      expect(duplicate.json<{ code?: string }>().code).toBe('JOB_ALREADY_RUNNING');
+      expect(skippedRows()).toBe(1);
+
+      expect((await run(`/api/jobs/${created.id}/cancel`)).statusCode).toBe(200);
+      const stopping = await run(`/api/jobs/${created.id}/run`);
+      expect(stopping.statusCode).toBe(409);
+      expect(stopping.json<{ code?: string }>().code).toBe('JOB_STOPPING');
+      expect(skippedRows()).toBe(1);
+
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect((await run(`/api/jobs/${created.id}/run`)).statusCode).toBe(202);
     });
 
     it('should return 409 when the same job is already running', async () => {

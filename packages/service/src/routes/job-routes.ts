@@ -242,11 +242,15 @@ export default function jobRoutes(app: FastifyInstance): void {
       try {
         const runId = syncEngine.runJob(request.params.id);
         if (!runId) {
-          return reply.status(409).send({ error: `Job "${request.params.id}" is already running` });
+          return reply.status(409).send({
+            error: `Job "${request.params.id}" is already running`,
+            code: JobStateErrorCode.AlreadyRunning,
+          });
         }
         return reply.status(202).send({ data: { runId } });
       } catch (err: unknown) {
-        // e.g. ENGINE_STOPPED during shutdown — a precondition, not a crash.
+        // e.g. ENGINE_STOPPED during shutdown, JOB_STOPPING right after a
+        // cancel — a precondition, not a crash.
         if (err instanceof JobStateError) {
           return reply.status(409).send({ error: err.message, code: err.code });
         }

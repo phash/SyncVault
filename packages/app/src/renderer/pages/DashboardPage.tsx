@@ -30,6 +30,7 @@ import {
   formatEstimatedDuration,
 } from '../utils/cron-utils.js';
 import { findLastRun, lastRunOf } from '../utils/run-utils.js';
+import { runStartErrorKey } from '../utils/run-start-error.js';
 import { findScheduleTrigger } from '../utils/trigger-utils.js';
 // UI-03: shared singleton formatters (formatBytes/formatDate).
 import { formatDate } from '../utils/format.js';
@@ -288,13 +289,13 @@ export function DashboardPage(): React.JSX.Element {
         } else {
           await api.runJob(id);
         }
-      } catch {
+      } catch (err) {
         // NOT silent. The user pressed "run now" on a backup job; if the call
         // failed there is no run, and without a word here they walk away
         // believing one is in progress. The design-system Toast existed for
         // this from the start and was never wired up — the TODO that used to
         // sit here outlived several releases.
-        setRunError(t('dashboard.runFailed'));
+        setRunError(t(runStartErrorKey(err)));
       }
     },
     [api, t],

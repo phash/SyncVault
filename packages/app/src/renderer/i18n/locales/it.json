@@ -227,6 +227,7 @@
     "cardStop": "Ferma",
     "cardPause": "Pausa",
     "cardResume": "Riprendi",
+    "stillStopping": "L'esecuzione precedente è ancora in fase di arresto. Riavvia tra un momento.",
     "cardEdit": "Modifica",
     "cardDelete": "Elimina",
     "cardIdle": "Inattivo",

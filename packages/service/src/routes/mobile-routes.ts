@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { Run } from '@syncvault/core';
+import { JobStateError } from '../services/job-state-error.js';
 
 // ---------------------------------------------------------------------------
 // Param interfaces
@@ -179,6 +180,11 @@ export default function mobileRoutes(app: FastifyInstance): void {
         }
         return reply.status(202).send({ data: { runId } });
       } catch (err: unknown) {
+        // A precondition (engine stopping, previous run still stopping), not
+        // a crash — as in POST /jobs/:id/run.
+        if (err instanceof JobStateError) {
+          return reply.status(409).send({ error: err.message, code: err.code });
+        }
         // Don't leak err.message — a path-policy / fs error embeds absolute
         // paths. Log full, return generic + errno code.
         app.log.error({ err, jobId: request.params.id }, 'Mobile job run failed');
