@@ -17,6 +17,7 @@ import { ConflictStrategy } from '@syncvault/core';
 import type { Job, Workflow } from '@syncvault/core';
 import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
 import { grantFolder } from '../hooks/folder-access.js';
+import { useServiceLink } from '../hooks/useServiceLink.js';
 import { useNavigation, useUnsavedWork } from '../context/NavigationContext.js';
 import { SchedulePicker } from '../components/SchedulePicker.js';
 import { FolderAccessNotice } from '../components/FolderAccessNotice.js';
@@ -214,6 +215,11 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
+  // Review 2026-11-12 #79: without a usable link to the service every save
+  // fails with a generic error. Save waits (the fields stay editable, nothing
+  // typed is lost) and says why; the banner above offers the way out.
+  const link = useServiceLink();
+  const waitingForService = link === 'needs-pairing' || link === 'unreachable';
   // Review 2026-11-12 #31: leaving with unsaved input asks first — Cancel,
   // the sidebar and a deep link all navigate through the same check.
   useEffect(() => {
@@ -1140,13 +1146,19 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
               )}
             </span>
           )}
+          {waitingForService && (
+            <span id="simple-save-waiting" className="sv-simple-job__hint">
+              <span aria-hidden="true">ⓘ</span> {t('simpleJob.saveNeedsService')}
+            </span>
+          )}
           <button
             type="button"
             className="sv-btn sv-btn--primary"
             data-testid="simple-save"
             onClick={() => void handleSave()}
-            disabled={isSaving}
+            disabled={isSaving || waitingForService}
             aria-busy={isSaving}
+            aria-describedby={waitingForService ? 'simple-save-waiting' : undefined}
           >
             {isSaving ? <span className="sv-spinner" aria-hidden="true" /> : null}
             {partialSave !== null ? t('simpleJob.retryDeleteOld') : t('simpleJob.save')}

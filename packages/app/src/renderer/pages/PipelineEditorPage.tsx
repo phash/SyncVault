@@ -23,7 +23,7 @@ import type { Job, Workflow } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useWebSocket } from '../hooks/useWebSocket.js';
 import { Toast } from '../components/ui/Toast.js';
-import { useNavigation } from '../context/NavigationContext.js';
+import { useNavigation, useUnsavedWork } from '../context/NavigationContext.js';
 import { useNodeFrequency } from '../hooks/useNodeFrequency.js';
 import {
   PipelineNode,
@@ -155,6 +155,13 @@ function PipelineEditorInner(): React.JSX.Element {
   const [deleteConfirmNodeId, setDeleteConfirmNodeId] = useState<string | null>(null);
   /** Whether the pipeline has unsaved changes. */
   const [isDirty, setIsDirty] = useState(false);
+  // Review 2026-11-12 #31 / #79: leaving with unsaved changes asks first
+  // (Cancel, sidebar, deep link), and a pairing reload waits for them.
+  const { setUnsavedWork } = useUnsavedWork();
+  useEffect(() => {
+    setUnsavedWork(isDirty ? t('simpleJob.discardConfirm') : null);
+  }, [isDirty, setUnsavedWork, t]);
+  useEffect(() => (): void => setUnsavedWork(null), [setUnsavedWork]);
   /** Validation error shown near the Save button (i18n key or null). */
   const [saveError, setSaveError] = useState<string | null>(null);
   /** Whether the name field should be shown as invalid (set after a failed save attempt). */
@@ -537,13 +544,26 @@ function PipelineEditorInner(): React.JSX.Element {
         }
       }
       setIsDirty(false);
+      // Saved: nothing left to ask about before leaving.
+      setUnsavedWork(null);
       navigate('jobs');
     } catch {
       setSaveError('pipeline.errorSave');
     } finally {
       setIsSaving(false);
     }
-  }, [nodes, edges, metadata, isEditing, isWorkflowEdit, editId, jobId, api, navigate]);
+  }, [
+    nodes,
+    edges,
+    metadata,
+    isEditing,
+    isWorkflowEdit,
+    editId,
+    jobId,
+    api,
+    navigate,
+    setUnsavedWork,
+  ]);
 
   const handleCancel = useCallback(() => {
     navigate('jobs');

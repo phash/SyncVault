@@ -5,7 +5,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
+import { useEffect } from 'react';
 import { ServicePairingNotice } from './ServicePairingNotice.js';
+import { NavigationProvider, useUnsavedWork } from '../context/NavigationContext.js';
 
 type Link = 'embedded' | 'paired' | 'needs-pairing' | 'foreign' | 'unreachable';
 
@@ -213,5 +215,59 @@ describe('ServicePairingNotice — folder list hygiene', () => {
     expect(screen.getAllByRole('checkbox')).toHaveLength(1);
     expect(screen.getByText('\\\\nas\\share')).toBeVisible();
     expect(screen.getByText(/Netzwerkfreigabe/)).toBeVisible();
+  });
+});
+
+// Review 2026-11-12 #79: becoming 'paired' reloaded the window, and a job the
+// user was building while the service started (or before pairing) was gone.
+describe('ServicePairingNotice — unsaved input survives the connection', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** Stands in for a page with (or without) unsaved input. */
+  function DirtyProbe({ dirty }: { dirty: boolean }): null {
+    const { setUnsavedWork } = useUnsavedWork();
+    useEffect(() => setUnsavedWork(dirty ? 'Verwerfen?' : null), [dirty, setUnsavedWork]);
+    return null;
+  }
+
+  /** Inline tree, so a rerender is a prop change on the same instances. */
+  const tree = (dirty: boolean, reload: () => void): React.JSX.Element => (
+    <NavigationProvider initialPage="job-editor">
+      <DirtyProbe dirty={dirty} />
+      <ServicePairingNotice onPaired={reload} />
+    </NavigationProvider>
+  );
+
+  it('does not reload while a form has unsaved input when the link turns paired', async () => {
+    const reload = vi.fn();
+    const bridge = pushBridge('unreachable');
+    render(tree(true, reload));
+    await screen.findByTestId('service-unreachable');
+    act(() => bridge.pushLink('paired'));
+    expect(await screen.findByTestId('service-reload-deferred')).toHaveTextContent(/verbunden/i);
+    expect(screen.getByTestId('service-reload-deferred')).toHaveAttribute('role', 'status');
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('reloads once the unsaved input is gone', async () => {
+    const reload = vi.fn();
+    const bridge = pushBridge('unreachable');
+    const { rerender } = render(tree(true, reload));
+    await screen.findByTestId('service-unreachable');
+    act(() => bridge.pushLink('paired'));
+    await screen.findByTestId('service-reload-deferred');
+    rerender(tree(false, reload));
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  });
+
+  it('pairing from the banner with unsaved input waits, and "reload now" reloads', async () => {
+    const reload = vi.fn();
+    pushBridge('needs-pairing', { pair: vi.fn().mockResolvedValue({ state: 'paired' }) });
+    render(tree(true, reload));
+    await userEvent.click(await screen.findByRole('button', { name: /Mit Dienst verbinden/ }));
+    expect(await screen.findByTestId('service-reload-deferred')).toBeVisible();
+    expect(reload).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: /Jetzt neu laden/ }));
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 });

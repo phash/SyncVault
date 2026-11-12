@@ -513,6 +513,41 @@ describe('SimpleJobBuilderPage', () => {
   });
 });
 
+// Review 2026-11-12 #79: while the app was not paired (or the service still
+// starting), Save failed with a generic error; now it waits, and says why.
+describe('Save while the service is not usable yet', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('disables Save with an explanation while pairing is needed, keeping the input', async () => {
+    vi.stubGlobal('syncvault', {
+      service: { getLink: vi.fn().mockResolvedValue('needs-pairing') },
+    });
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'custom');
+    await user.type(screen.getByTestId('simple-name'), 'Bleibt');
+
+    const save = screen.getByTestId('simple-save');
+    await waitFor(() => expect(save).toBeDisabled());
+    const reasonId = save.getAttribute('aria-describedby') ?? '';
+    expect(document.getElementById(reasonId)).toHaveTextContent(/Dienst verbunden/);
+    expect(screen.getByTestId('simple-name')).toHaveValue('Bleibt');
+  });
+
+  it('keeps Save enabled in the desktop app’s own mode', async () => {
+    vi.stubGlobal('syncvault', {
+      service: { getLink: vi.fn().mockResolvedValue('embedded') },
+    });
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'custom');
+    await waitFor(() => expect(screen.getByTestId('simple-save')).toBeEnabled());
+    expect(screen.getByTestId('simple-save')).not.toHaveAttribute('aria-describedby');
+  });
+});
+
 // Review 2026-11-12 #31: Cancel and the sidebar dropped a half-filled form
 // without a question.
 describe('Leaving with unsaved input', () => {

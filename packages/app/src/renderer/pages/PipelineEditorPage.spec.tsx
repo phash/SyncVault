@@ -2,7 +2,7 @@
 // SyncVault — Pipeline Editor Page Tests
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { useEffect } from 'react';
 import { PipelineEditorPage } from './PipelineEditorPage.js';
@@ -288,6 +288,37 @@ describe('PipelineEditorPage — run now (APP-7)', () => {
       resolveRun({ runId: 'r' });
     });
     await waitFor(() => expect(runBtn).not.toBeDisabled());
+  });
+});
+
+// Review 2026-11-12 #31 / #79: the advanced editor dropped unsaved input on
+// Cancel or the sidebar, and a pairing reload wiped it.
+describe('PipelineEditorPage — unsaved input', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('asks before Cancel drops a changed pipeline, and stays when declined', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    renderWithProviders('job-editor', { jobId: 'job-1' });
+    const input = await screen.findByDisplayValue('Test Job');
+    fireEvent.change(input, { target: { value: 'Test Job 2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Abbrechen' }));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('pipeline-editor')).toBeInTheDocument();
+  });
+
+  it('does not ask after a successful save', async () => {
+    const confirm = vi.spyOn(window, 'confirm');
+    requiresWorkflowApiOverride.value = false;
+    renderWithProviders('job-editor', { jobId: 'job-1' });
+    const input = await screen.findByDisplayValue('Test Job');
+    fireEvent.change(input, { target: { value: 'Test Job 2' } });
+    fireEvent.click(screen.getByRole('button', { name: /Speichern/i }));
+    await waitFor(() => expect(mockUpdateJob).toHaveBeenCalled());
+    // The navigation after the save is the one that would ask.
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(confirm).not.toHaveBeenCalled();
   });
 });
 

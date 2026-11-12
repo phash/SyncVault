@@ -7,11 +7,12 @@
 // pairing in one click instead of leaving the user with "service unavailable".
 // ---------------------------------------------------------------------------
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from './ui/Button.js';
 import { useServiceLink, type ServiceLink } from '../hooks/useServiceLink.js';
 import { dedupeFolders, isUncPath } from '../utils/folders.js';
+import { useUnsavedWork } from '../context/NavigationContext.js';
 
 /** Links in which nothing worked yet — becoming 'paired' from there reloads. */
 const UNUSABLE: ReadonlySet<ServiceLink> = new Set(['unreachable', 'needs-pairing']);
@@ -38,6 +39,22 @@ export function ServicePairingNotice({
   // paired client may have written, so the user must pick each folder they
   // recognise as their own — one click must not open everything.
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  // Review 2026-11-12 #79: the reload wiped a job the user was building while
+  // the service started or before pairing. With unsaved input it waits until
+  // the input is saved or discarded (requests fetch the token per call, so
+  // Save works without the reload), or until the user asks for it.
+  const { unsavedWork } = useUnsavedWork();
+  const [reloadPending, setReloadPending] = useState(false);
+  const requestReload = useCallback(() => {
+    if (unsavedWork) setReloadPending(true);
+    else onPaired();
+  }, [onPaired, unsavedWork]);
+
+  useEffect(() => {
+    if (!reloadPending || unsavedWork) return;
+    setReloadPending(false);
+    onPaired();
+  }, [reloadPending, unsavedWork, onPaired]);
 
   // H-2: the service came up (or a pairing appeared) after the app started.
   // Everything loaded so far failed without a token — start over cleanly,
@@ -45,8 +62,8 @@ export function ServicePairingNotice({
   useEffect(() => {
     const before = previousLink.current;
     previousLink.current = link;
-    if (link === 'paired' && before !== null && UNUSABLE.has(before)) onPaired();
-  }, [link, onPaired]);
+    if (link === 'paired' && before !== null && UNUSABLE.has(before)) requestReload();
+  }, [link, requestReload]);
 
   // SEC-6: once paired, the job folders the service cannot reach. The main
   // process scans in the background after connecting — however long that
@@ -72,6 +89,22 @@ export function ServicePairingNotice({
       off?.();
     };
   }, [link]);
+
+  if (reloadPending) {
+    return (
+      <div
+        className="sv-app-content__notice sv-pairing-notice"
+        role="status"
+        data-testid="service-reload-deferred"
+      >
+        <span aria-hidden="true">✓ </span>
+        {t('servicePairing.reloadDeferred')}{' '}
+        <Button variant="secondary" onClick={onPaired}>
+          {t('servicePairing.reloadNow')}
+        </Button>
+      </div>
+    );
+  }
 
   if (link === 'unreachable') {
     // M14: the service is installed, so the app does NOT fall back to its own
@@ -196,7 +229,7 @@ export function ServicePairingNotice({
     try {
       const result = await window.syncvault?.service?.pair?.();
       if (result?.state === 'paired') {
-        onPaired();
+        requestReload();
         return;
       }
       setProblem(result?.error === 'cancelled' ? 'cancelled' : 'failed');
