@@ -29,6 +29,7 @@ import { pipeline } from 'node:stream/promises';
 import { PassThrough } from 'node:stream';
 import type { FileHandle } from 'node:fs/promises';
 import { SyncVaultError, WorkflowAbortedError } from '../../models/errors.js';
+import { EXECUTOR_TEMP_INFIX } from '../../sync-engine/temp-files.js';
 
 export type PackFormat = 'zip' | '7z' | 'tar.gz' | 'tar.bz2';
 
@@ -280,7 +281,10 @@ async function createTarFromEntries(
  * name.
  */
 function archiveTempPath(archivePath: string): string {
-  return `${archivePath}.tmp-${randomUUID()}`;
+  // The executor temp shape (`.svtmp-<uuid>`): a crash leaves this file in
+  // the user's destination, where the scanner must not list it and the
+  // startup sweep collects it — as for every other engine temp file.
+  return `${archivePath}${EXECUTOR_TEMP_INFIX}${randomUUID()}`;
 }
 
 /**

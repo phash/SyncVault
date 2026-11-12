@@ -12,6 +12,7 @@ import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { packFiles, packEntries } from './pack.js';
+import { isExecutorTempName } from '../../sync-engine/temp-files.js';
 
 /**
  * Read the entry names out of a ZIP central directory.
@@ -986,13 +987,38 @@ describe('streaming archive writers (CORE-5/6/13/14/26)', () => {
       if (py) expect(py.bad).toBeNull();
     });
 
+    // A crash mid-pack leaves the temp in the user's destination. It must
+    // have the executor temp shape, so the scanner hides it and the sweep
+    // collects it — `.tmp-<uuid>` was neither.
+    it('builds the archive in a temp file of the executor temp shape', async () => {
+      const f = join(dir, 'a.txt');
+      await writeFile(f, 'x');
+      const opened: string[] = [];
+      const realOpen = fspNs.open.bind(fspNs);
+      vi.spyOn(fspNs, 'open').mockImplementation(async (p, flags, mode) => {
+        opened.push(String(p));
+        return realOpen(p, flags, mode);
+      });
+
+      await packEntries([{ absolutePath: f, entryName: 'a.txt' }], {
+        format: 'zip',
+        outputName: 'shape',
+        destDir: dest,
+      });
+
+      const final = join(dest, 'shape.zip');
+      const temps = opened.filter((p) => p.startsWith(final) && p !== final);
+      expect(temps.length).toBeGreaterThan(0);
+      for (const t of temps) expect(isExecutorTempName(t)).toBe(true);
+    });
+
     it('removes the half-written archive when the writer fails', async () => {
       const f = join(dir, 'a.txt');
       await writeFile(f, 'x');
       const realOpen = fspNs.open.bind(fspNs);
       vi.spyOn(fspNs, 'open').mockImplementation(async (p, flags, mode) => {
         const handle = await realOpen(p, flags, mode);
-        // The archive is built in `broken.zip.tmp-<uuid>` (review 2026-11-12 #12).
+        // The archive is built in `broken.zip.svtmp-<uuid>` (review 2026-11-12 #12).
         if (String(p).includes('broken.zip')) {
           Object.defineProperty(handle, 'write', {
             value: async () => {
