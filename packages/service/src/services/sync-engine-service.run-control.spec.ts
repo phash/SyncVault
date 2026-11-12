@@ -11,7 +11,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { FileScanner, RunStatus, TriggerType } from '@syncvault/core';
+import { FileScanner, LogLevel, RunStatus, TriggerType } from '@syncvault/core';
 import type { RootProber, WorkflowStep } from '@syncvault/core';
 import { createTestServer } from '../test-helpers.js';
 import type { SyncEngineService } from './sync-engine-service.js';
@@ -602,6 +602,352 @@ describe('SyncEngineService — run control', () => {
 
       gate.release();
       await vi.waitFor(() => expect(syncEngine.getRunningJobs()).toEqual([]));
+    });
+  });
+
+  /** What the scheduler does when a schedule or a file change fires. */
+  function fireTrigger(jobId: string, triggerType: TriggerType): void {
+    const scheduler = (
+      syncEngine as unknown as { scheduler: { emit(event: string, payload: unknown): boolean } }
+    ).scheduler;
+    scheduler.emit('job:trigger', { jobId, triggerType });
+  }
+
+  const skippedRuns = (jobId: string): number =>
+    repos.runs.findByJobId(jobId).filter((r) => r.status === RunStatus.Skipped).length;
+
+  // ── #83: Pause holds against automatic triggers ─────────────────────────
+  //
+  // Pause frees the job id. The next file change (the default "automatic"
+  // trigger) or schedule tick then started a NEW run, which cancelled the
+  // paused one as "Superseded by a new run": on a folder in use, Pause held
+  // for one debounce window.
+  describe('automatic triggers while a run is paused (#83)', () => {
+    function pausedRunOf(jobId: string): string {
+      const paused = repos.runs.create({ jobId });
+      repos.runs.markAsPaused(
+        paused.id,
+        JSON.stringify({ __v: 3, sourceRoot: src, destRoot: dst, remainingCount: 1 }),
+      );
+      return paused.id;
+    }
+
+    it.each([TriggerType.FileWatcher, TriggerType.Schedule, TriggerType.SystemStart])(
+      'a %s trigger does not start a run over the paused one',
+      async (triggerType) => {
+        writeFileSync(join(src, 'a.txt'), 'a');
+        const job = localJob();
+        const pausedId = pausedRunOf(job.id);
+        const started: unknown[] = [];
+        syncEngine.on('job:started', (e) => started.push(e));
+
+        fireTrigger(job.id, triggerType);
+        await tick(30);
+
+        expect(started).toEqual([]);
+        expect(repos.runs.findByJobId(job.id)).toHaveLength(1);
+        const row = repos.runs.findById(pausedId);
+        expect(row?.status).toBe(RunStatus.Paused);
+        expect(row?.remainingPlan).not.toBeNull();
+        expect(existsSync(join(dst, 'a.txt'))).toBe(false);
+
+        // Resume still has its run — and picks up what changed meanwhile.
+        const done = settle(job.id);
+        expect(syncEngine.resumeJob(job.id)).toBe(pausedId);
+        expect(await done).toEqual({ type: 'finished', status: RunStatus.Success });
+        expect(existsSync(join(dst, 'a.txt'))).toBe(true);
+      },
+    );
+
+    it('repeated triggers leave one note on the paused run and no skipped rows', () => {
+      const job = localJob();
+      const pausedId = pausedRunOf(job.id);
+      const skipped: unknown[] = [];
+      syncEngine.on('job:skipped', (e) => skipped.push(e));
+
+      for (let i = 0; i < 5; i++) fireTrigger(job.id, TriggerType.FileWatcher);
+
+      expect(skippedRuns(job.id)).toBe(0);
+      const notes = repos.logs
+        .findByRunId(pausedId, { limit: 50, offset: 0 })
+        .filter((l) => l.message.includes('held back'));
+      expect(notes).toHaveLength(1);
+      expect(notes[0]?.level).toBe(LogLevel.Info);
+      // One refresh for the pages, not one per file change.
+      expect(skipped).toEqual([{ jobId: job.id, reason: 'paused' }]);
+    });
+
+    it('a manual start still supersedes the paused run (SVC-11)', async () => {
+      const job = localJob();
+      const pausedId = pausedRunOf(job.id);
+      const done = settle(job.id);
+
+      expect(syncEngine.runJob(job.id)).not.toBe('');
+      await done;
+
+      expect(repos.runs.findById(pausedId)?.status).toBe(RunStatus.Cancelled);
+    });
+  });
+
+  // ── #9: a file change during a run is not lost ──────────────────────────
+  //
+  // A watcher trigger that found its job busy was dropped (and written to
+  // the history as "Übersprungen"). A file saved after the run had passed it
+  // stayed unsynced until some later, unrelated change — for a folder then
+  // left alone, indefinitely, behind a green run. Now ONE follow-up run
+  // starts after the current one ends well. Never more than one, and never
+  // after Stop, Pause, a failed run, a disabled job or a stopped engine.
+  describe('a file change while the job is running (#9)', () => {
+    /** A run held open at its drive probe. */
+    function heldRun(jobId: string): { runId: string; gate: ReturnType<typeof gatedProber> } {
+      const gate = gatedProber();
+      syncEngine.useRootProber(gate.prober);
+      const runId = syncEngine.runJob(jobId);
+      return { runId, gate };
+    }
+    const realRuns = (jobId: string): string[] =>
+      repos.runs
+        .findByJobId(jobId)
+        .filter((r) => r.status !== RunStatus.Skipped)
+        .map((r) => r.id);
+    const FOLLOW_UP_WAIT_MS = 2_500;
+
+    it('starts exactly one follow-up run after the current one, however many changes came', async () => {
+      writeFileSync(join(src, 'a.txt'), 'first');
+      const job = localJob();
+      const skipped: unknown[] = [];
+      syncEngine.on('job:skipped', (e) => skipped.push(e));
+      const { runId, gate } = heldRun(job.id);
+      await vi.waitFor(() => expect(gate.calls()).toBe(1));
+
+      // Saved during the run — in a real run, after the scan had passed it.
+      for (let i = 0; i < 3; i++) fireTrigger(job.id, TriggerType.FileWatcher);
+      writeFileSync(join(src, 'late.txt'), 'saved during the run');
+
+      expect(skippedRuns(job.id)).toBe(0);
+      expect(skipped).toEqual([]);
+
+      const first = settle(job.id);
+      gate.release();
+      expect(await first).toEqual({ type: 'finished', status: RunStatus.Success });
+
+      await vi.waitFor(() => expect(realRuns(job.id)).toHaveLength(2), {
+        timeout: FOLLOW_UP_WAIT_MS,
+      });
+      await vi.waitFor(() => expect(syncEngine.getRunningJobs()).toEqual([]));
+      const followUp = realRuns(job.id).find((id) => id !== runId);
+      expect(repos.runs.findById(followUp ?? '')?.status).toBe(RunStatus.Success);
+      expect(existsSync(join(dst, 'late.txt'))).toBe(true);
+
+      // One, not a chain: nothing further starts.
+      await tick(1_500);
+      expect(realRuns(job.id)).toHaveLength(2);
+      expect(skippedRuns(job.id)).toBe(0);
+    });
+
+    it('a schedule tick during the run is still recorded as skipped, with no follow-up', async () => {
+      const job = localJob();
+      const { gate } = heldRun(job.id);
+      await vi.waitFor(() => expect(gate.calls()).toBe(1));
+
+      fireTrigger(job.id, TriggerType.Schedule);
+      expect(skippedRuns(job.id)).toBe(1);
+
+      const first = settle(job.id);
+      gate.release();
+      await first;
+      await tick(1_500);
+      expect(realRuns(job.id)).toHaveLength(1);
+    });
+
+    it('Stop drops the follow-up', async () => {
+      const job = localJob();
+      const { gate } = heldRun(job.id);
+      await vi.waitFor(() => expect(gate.calls()).toBe(1));
+      fireTrigger(job.id, TriggerType.FileWatcher);
+
+      syncEngine.cancelJob(job.id);
+      gate.release();
+      await vi.waitFor(() => expect(syncEngine.getRunningJobs()).toEqual([]));
+
+      await tick(1_500);
+      expect(realRuns(job.id)).toHaveLength(1);
+    });
+
+    it('a change that arrives while the run is stopping is not queued either', async () => {
+      const job = localJob();
+      const { gate } = heldRun(job.id);
+      await vi.waitFor(() => expect(gate.calls()).toBe(1));
+      syncEngine.cancelJob(job.id);
+
+      fireTrigger(job.id, TriggerType.FileWatcher);
+      gate.release();
+      await vi.waitFor(() => expect(syncEngine.getRunningJobs()).toEqual([]));
+
+      await tick(1_500);
+      expect(realRuns(job.id)).toHaveLength(1);
+      expect(skippedRuns(job.id)).toBe(0);
+    });
+
+    it('Pause drops the follow-up: the paused run holds', async () => {
+      for (let i = 0; i < 300; i++) writeFileSync(join(src, `f${i}.txt`), `content ${i}`);
+      const job = localJob();
+      let queued = false;
+      syncEngine.on('job:progress', () => {
+        if (queued) return;
+        queued = true;
+        fireTrigger(job.id, TriggerType.FileWatcher);
+      });
+
+      const runId = await runAndPause(job.id);
+      expect(queued).toBe(true);
+
+      await tick(1_500);
+      expect(realRuns(job.id)).toEqual([runId]);
+      expect(repos.runs.findById(runId)?.status).toBe(RunStatus.Paused);
+    });
+
+    it('a run that fails gets no follow-up', async () => {
+      rmSync(src, { recursive: true, force: true });
+      const job = localJob();
+      const { gate } = heldRun(job.id);
+      await vi.waitFor(() => expect(gate.calls()).toBe(1));
+      fireTrigger(job.id, TriggerType.FileWatcher);
+
+      const first = settle(job.id);
+      gate.release();
+      expect((await first).type).toBe('error');
+
+      await tick(1_500);
+      expect(realRuns(job.id)).toHaveLength(1);
+    });
+
+    it('taking the job off the scheduler (edit, disable, delete) drops the follow-up', async () => {
+      const job = localJob();
+      const { gate } = heldRun(job.id);
+      await vi.waitFor(() => expect(gate.calls()).toBe(1));
+      fireTrigger(job.id, TriggerType.FileWatcher);
+
+      syncEngine.removeJobFromScheduler(job.id);
+      const first = settle(job.id);
+      gate.release();
+      await first;
+
+      await tick(1_500);
+      expect(realRuns(job.id)).toHaveLength(1);
+    });
+
+    it('a job disabled before the follow-up is due does not run again', async () => {
+      const job = localJob();
+      const { gate } = heldRun(job.id);
+      await vi.waitFor(() => expect(gate.calls()).toBe(1));
+      fireTrigger(job.id, TriggerType.FileWatcher);
+      const first = settle(job.id);
+      gate.release();
+      await first;
+
+      repos.jobs.update(job.id, { enabled: false });
+
+      await tick(1_500);
+      expect(realRuns(job.id)).toHaveLength(1);
+    });
+
+    it('stop() drops the follow-up and leaves no timer behind', async () => {
+      const job = localJob();
+      const { gate } = heldRun(job.id);
+      await vi.waitFor(() => expect(gate.calls()).toBe(1));
+      fireTrigger(job.id, TriggerType.FileWatcher);
+      const first = settle(job.id);
+      gate.release();
+      await first;
+      expect(syncEngine.pendingFollowUps()).toBe(1);
+
+      syncEngine.stop();
+
+      expect(syncEngine.pendingFollowUps()).toBe(0);
+      await tick(1_500);
+      expect(realRuns(job.id)).toHaveLength(1);
+    });
+
+    it('the follow-up timer never holds the process open', async () => {
+      const job = localJob();
+      const { gate } = heldRun(job.id);
+      await vi.waitFor(() => expect(gate.calls()).toBe(1));
+      fireTrigger(job.id, TriggerType.FileWatcher);
+      const unrefs = vi.spyOn(globalThis, 'setTimeout');
+      const first = settle(job.id);
+      gate.release();
+      await first;
+
+      const timers = unrefs.mock.results.map((r) => r.value as NodeJS.Timeout);
+      unrefs.mockRestore();
+      expect(syncEngine.pendingFollowUps()).toBe(1);
+      expect(timers.filter((t) => t.hasRef())).toEqual([]);
+      syncEngine.removeJobFromScheduler(job.id);
+      expect(syncEngine.pendingFollowUps()).toBe(0);
+    });
+
+    describe('for a Sicherung', () => {
+      it('starts one follow-up run after the current one and writes no skipped row', async () => {
+        const workflow = slowWorkflow('Watched Sicherung');
+        const finishedRuns: string[] = [];
+        syncEngine.on('workflow:finished', (e) => finishedRuns.push(e.runId));
+        const skipped: unknown[] = [];
+        syncEngine.on('job:skipped', (e) => skipped.push(e));
+
+        const first = await syncEngine.runWorkflow(workflow.id);
+        // Two file changes during the run, each past its debounce.
+        syncEngine.triggerWorkflowDebounced(workflow.id, 10);
+        await tick(60);
+        syncEngine.triggerWorkflowDebounced(workflow.id, 10);
+        await tick(60);
+
+        expect(skipped).toEqual([]);
+        expect(repos.runs.findByWorkflowId(workflow.id)).toHaveLength(1);
+
+        await vi.waitFor(() => expect(finishedRuns).toHaveLength(2), { timeout: 5_000 });
+        const rows = repos.runs.findByWorkflowId(workflow.id);
+        expect(rows).toHaveLength(2);
+        expect(rows.map((r) => r.status)).toEqual([RunStatus.Success, RunStatus.Success]);
+        expect(finishedRuns[0]).toBe(first);
+
+        await tick(1_500);
+        expect(repos.runs.findByWorkflowId(workflow.id)).toHaveLength(2);
+      });
+
+      it('Stop drops the follow-up', async () => {
+        const workflow = slowWorkflow('Stopped Sicherung');
+        const started: string[] = [];
+        syncEngine.on('step:started', (e) => started.push(e.stepId));
+        const done = workflowFinished(workflow.id);
+        await syncEngine.runWorkflow(workflow.id);
+        await vi.waitFor(() => expect(started).toEqual(['wait-1']));
+        syncEngine.triggerWorkflowDebounced(workflow.id, 5);
+        await tick(40);
+
+        syncEngine.cancelJob(workflow.id);
+        await done;
+
+        await tick(1_500);
+        expect(repos.runs.findByWorkflowId(workflow.id)).toHaveLength(1);
+        expect(syncEngine.pendingWorkflowTriggers(workflow.id)).toBe(0);
+      });
+
+      it('a manual duplicate start is still recorded as skipped', async () => {
+        const workflow = slowWorkflow('Duplicate Sicherung');
+        const done = workflowFinished(workflow.id);
+        await syncEngine.runWorkflow(workflow.id);
+
+        expect(await syncEngine.runWorkflow(workflow.id)).toBe('');
+        expect(
+          repos.runs.findByWorkflowId(workflow.id).filter((r) => r.status === RunStatus.Skipped),
+        ).toHaveLength(1);
+        await done;
+        await tick(1_500);
+        expect(
+          repos.runs.findByWorkflowId(workflow.id).filter((r) => r.status !== RunStatus.Skipped),
+        ).toHaveLength(1);
+      });
     });
   });
 });

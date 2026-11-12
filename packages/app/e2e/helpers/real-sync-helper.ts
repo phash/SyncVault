@@ -286,6 +286,8 @@ export interface CreateJobOptions {
     maxSize?: number;
     includeHidden?: boolean;
   };
+  /** Defaults to a manual trigger (started by a click on Start). */
+  triggers?: Array<Record<string, unknown>>;
 }
 
 /**
@@ -317,7 +319,7 @@ export async function createJobViaApi(
     type: (opts.type ?? 'backup') as JobType,
     source: { type: 'local', path: sourceDir },
     destination: { type: 'local', path: destDir },
-    triggers: [{ type: 'manual' }],
+    triggers: opts.triggers ?? [{ type: 'manual' }],
     filters: opts.filters ?? {},
     options: {
       conflictStrategy: opts.conflictStrategy ?? 'newer-wins',

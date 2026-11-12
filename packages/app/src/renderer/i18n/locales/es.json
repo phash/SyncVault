@@ -235,6 +235,7 @@
     "cardSuccess": "Correcto",
     "cardError": "Fallido",
     "cardDisabled": "Desactivado",
+    "cardPausedHint": "En pausa: las ejecuciones automáticas esperan hasta que reanudes el trabajo.",
     "cardTrigger": "Disparador",
     "cardLastRun": "Última ejecución",
     "cardLastRunAvg": "Media {{speed}}",

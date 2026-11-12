@@ -614,6 +614,32 @@ describe('JobCard — running Sicherung (0.10.4 §B.2)', () => {
   });
 });
 
+// Review 2026-11-12 #83: a paused job no longer starts by schedule or file
+// change. The card has to say so — otherwise a forgotten pause is a backup
+// that silently never runs again.
+describe('JobCard — paused (#83)', () => {
+  it('says that automatic runs wait until the job is resumed', () => {
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={{ ...lastRun, status: RunStatus.Paused }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+        onResume={noop}
+      />,
+    );
+    expect(screen.getByTestId('job-paused-hint-j1')).toHaveTextContent('jobs.cardPausedHint');
+  });
+
+  it('shows no such hint for a job that is not paused', () => {
+    render(
+      <JobCard job={baseJob} lastRun={lastRun} onStart={noop} onEdit={noop} onDelete={noop} />,
+    );
+    expect(screen.queryByTestId('job-paused-hint-j1')).toBeNull();
+  });
+});
+
 describe('JobCard — transfer speed (task 6)', () => {
   const running: Run = { ...lastRun, status: RunStatus.Running, throughputBytes: null };
   const progress: SyncProgress = {

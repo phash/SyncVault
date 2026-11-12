@@ -102,7 +102,7 @@ describe('SyncEngineService workflow file watcher vs. Sicherung staging (WATCHER
     await vi.waitFor(() => expect(runWorkflowSpy).toHaveBeenCalledTimes(1), {
       timeout: 5_000,
     });
-    expect(runWorkflowSpy).toHaveBeenCalledWith('watcher-b1-workflow');
+    expect(runWorkflowSpy).toHaveBeenCalledWith('watcher-b1-workflow', 'watcher');
 
     syncEngine.removeWorkflowFromScheduler('watcher-b1-workflow');
   });
@@ -134,7 +134,7 @@ describe('SyncEngineService workflow file watcher vs. Sicherung staging (WATCHER
     writeFileSync(join(second, 'befund.pdf'), 'nur im zweiten Ordner');
 
     await vi.waitFor(() => expect(runWorkflowSpy).toHaveBeenCalledTimes(1), { timeout: 5_000 });
-    expect(runWorkflowSpy).toHaveBeenCalledWith('two-sources');
+    expect(runWorkflowSpy).toHaveBeenCalledWith('two-sources', 'watcher');
     // One watcher for both triggers: one change is one run, not two.
     await wait(SETTLE_MS);
     expect(runWorkflowSpy).toHaveBeenCalledTimes(1);

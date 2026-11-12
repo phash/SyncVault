@@ -345,7 +345,7 @@ describe('SyncEngineService — triggers', () => {
       await vi.runOnlyPendingTimersAsync();
 
       expect(runWorkflow).toHaveBeenCalledTimes(1);
-      expect(runWorkflow).toHaveBeenCalledWith(workflow.id);
+      expect(runWorkflow).toHaveBeenCalledWith(workflow.id, 'schedule');
       syncEngine.removeWorkflowFromScheduler(workflow.id);
     });
 

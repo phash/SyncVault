@@ -156,6 +156,12 @@ const MAX_FILE_ERROR_LOG_ROWS = 500;
 // are summed up into one history row.
 const MISSED_RUN_REPORT_DELAY_MS = 1_000;
 
+// Review 2026-11-12 #9: how long after a run ends its ONE coalesced
+// follow-up starts (a file change arrived while the job was busy). Long
+// enough for the finished run's listeners and the pages' refresh, short next
+// to any watcher debounce.
+const FOLLOW_UP_DELAY_MS = 1_000;
+
 type FileEventTrigger = Extract<
   Trigger,
   { type: TriggerType.FileWatcher | TriggerType.FileAdded | TriggerType.FileDeleted }
@@ -276,6 +282,21 @@ export interface SyncEngineEvents {
   ];
 }
 
+/**
+ * Who asked for a run. A manual start (button, API, shutdown job) is the
+ * user's word and supersedes a paused run; an automatic one — `schedule`
+ * (cron, system start) or `watcher` (a file change) — never does.
+ */
+export type RunOrigin = 'manual' | 'schedule' | 'watcher';
+
+function originOfTrigger(triggerType: TriggerType): RunOrigin {
+  return triggerType === TriggerType.FileWatcher ||
+    triggerType === TriggerType.FileAdded ||
+    triggerType === TriggerType.FileDeleted
+    ? 'watcher'
+    : 'schedule';
+}
+
 /** One entry in `runningJobs` — a legacy Job run or a workflow run. */
 interface RunningEntry {
   kind: 'job' | 'workflow';
@@ -339,6 +360,24 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     { owner: RunOwner; count: number; first: Date; timer: NodeJS.Timeout }
   > = new Map();
 
+  /**
+   * Review 2026-11-12 #83: paused runs whose "automatic start held back"
+   * note is already written — one note per paused run, not one per file
+   * change in a busy folder.
+   */
+  private heldBackRuns: Set<string> = new Set();
+  /**
+   * Review 2026-11-12 #9: job and workflow ids for which a FILE CHANGE
+   * arrived while their run was under way. A set, so there is at most one
+   * entry per id however many changes come: when the run ends well, exactly
+   * one follow-up run starts — never a queue. Dropped, not run, on Stop,
+   * Pause, a failed run, an unscheduled (edited, disabled, deleted) job and
+   * `stop()`.
+   */
+  private followUpWanted: Set<string> = new Set();
+  /** #9: armed follow-up starts of jobs (a workflow's is a debounce timer). */
+  private jobFollowUpTimers: Map<string, NodeJS.Timeout> = new Map();
+
   constructor(
     repos: Repositories,
     private app: FastifyInstance,
@@ -389,7 +428,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    */
   private runJobFromTrigger(event: JobTriggerEvent): void {
     try {
-      this.runJob(event.jobId);
+      this.runJob(event.jobId, originOfTrigger(event.triggerType));
     } catch (err) {
       if (
         err instanceof JobStateError &&
@@ -406,9 +445,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
   /**
    * Run a job by ID. Creates a run record, scans, diffs, executes, and
-   * updates the DB. Returns the run ID.
+   * updates the DB. Returns the run ID — or `''` when nothing was started:
+   * a duplicate start (recorded as skipped), an automatic start held back by
+   * a paused run (#83), or a file change during a run, which plans one
+   * follow-up instead (#9). `origin` is `'manual'` for every caller but the
+   * triggers.
    */
-  runJob(jobId: string): string {
+  runJob(jobId: string, origin: RunOrigin = 'manual'): string {
     // SVC-16: after `stop()` nothing would ever finish this run — the row
     // would sit in `running` until the next start's orphan sweep. Refuse.
     if (this.stopped) {
@@ -431,6 +474,21 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       );
     }
 
+    // Review 2026-11-12 #9: a file change while the job is running. It used
+    // to be dropped like a duplicate start (plus an "Übersprungen" row per
+    // debounce) — but the run may already be past that file, and for a
+    // folder then left alone nothing ever synced it: a green run over a
+    // stale destination. Remembered instead; ONE follow-up run starts when
+    // this one has ended well (see `endJobRun`).
+    if (origin === 'watcher' && this.runningJobs.has(jobId)) {
+      this.followUpWanted.add(jobId);
+      getFileLogger().info(
+        `Job "${job.name}" (${jobId}) changed while running: one follow-up run is planned`,
+        { jobId },
+      );
+      return '';
+    }
+
     // Prevent duplicate runs of the same job — silent skip instead of exception
     if (this.runningJobs.has(jobId)) {
       getFileLogger().info(`Job "${job.name}" (${jobId}) skipped: already running`);
@@ -439,9 +497,23 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       return '';
     }
 
-    // SVC-11: a fresh run supersedes a paused one. Leaving the paused run in
-    // place meant a later "resume" replayed its stale plan on top of the
-    // newer run's work — and the UI showed two unfinished runs for one job.
+    // Review 2026-11-12 #83: Pause holds against automatic starts. Pausing
+    // frees the job id, so the next file change (the default "automatic"
+    // trigger) or schedule tick started a new run — which cancelled the
+    // paused one as "superseded": on a folder in use, Pause lasted one
+    // debounce window. Nothing is lost by waiting: Resume re-plans against
+    // the folders as they are then (SVC-11).
+    if (origin !== 'manual') {
+      const paused = this.repos.runs.findLatestByJobIdAndStatus(jobId, RunStatus.Paused);
+      if (paused) {
+        this.holdBackWhilePaused(job, paused.id);
+        return '';
+      }
+    }
+
+    // SVC-11: a fresh MANUAL run supersedes a paused one. Leaving the paused
+    // run in place meant a later "resume" replayed its stale plan on top of
+    // the newer run's work — and the UI showed two unfinished runs for one job.
     this.supersedePausedRun(jobId, 'Superseded by a new run');
 
     // Create a new run record
@@ -463,10 +535,97 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     return run.id;
   }
 
+  /**
+   * An automatic trigger found its job paused (#83). No run, and no skipped
+   * row either — a watcher on a busy folder would fill the history. The
+   * FIRST one leaves a note in the paused run's own log and asks the pages
+   * to refresh; every one goes to the file log.
+   */
+  private holdBackWhilePaused(job: Job, pausedRunId: string): void {
+    getFileLogger().info(`Automatic start of job "${job.name}" held back: the job is paused`, {
+      jobId: job.id,
+      runId: pausedRunId,
+    });
+    if (this.heldBackRuns.has(pausedRunId)) return;
+    this.heldBackRuns.add(pausedRunId);
+    try {
+      this.repos.logs.create({
+        runId: pausedRunId,
+        level: LogLevel.Info,
+        message:
+          'Automatic start held back while the job is paused — resume or stop the job to let automatic runs start again',
+        filePath: null,
+        timestamp: Date.now(),
+      });
+    } catch (err) {
+      logRouteWarn(this.app.log, 'Could not note a held-back automatic start', {
+        jobId: job.id,
+        runId: pausedRunId,
+        err,
+      });
+    }
+    this.emit('job:skipped', { jobId: job.id, reason: 'paused' });
+  }
+
+  /**
+   * #9: a job run has let go of its id. `endedWell` (Success or Warning)
+   * starts the one follow-up a file change asked for; every other end —
+   * cancelled, paused, failed, could not start — drops it. A follow-up after
+   * a failed run would only fail again, and Stop and Pause are the user's
+   * word.
+   */
+  private endJobRun(jobId: string, endedWell: boolean): void {
+    if (!this.followUpWanted.delete(jobId)) return;
+    if (!endedWell || this.stopped) return;
+    this.clearJobFollowUp(jobId);
+    const timer = setTimeout(() => {
+      this.jobFollowUpTimers.delete(jobId);
+      if (this.stopped) return;
+      try {
+        // Still there, still enabled? (Unscheduling clears the timer; this
+        // covers a row changed underneath.)
+        if (this.repos.jobs.findById(jobId)?.enabled !== true) return;
+      } catch (err) {
+        logRouteWarn(this.app.log, 'Could not start a follow-up run', { jobId, err });
+        return;
+      }
+      getFileLogger().info(`Follow-up run of job "${jobId}": files changed during the last run`, {
+        jobId,
+      });
+      // Through the trigger path: paused → held back (#83); busy again → one
+      // follow-up is planned again; refusals are logged, never thrown.
+      this.runJobFromTrigger({ jobId, triggerType: TriggerType.FileWatcher });
+    }, FOLLOW_UP_DELAY_MS);
+    timer.unref();
+    this.jobFollowUpTimers.set(jobId, timer);
+  }
+
+  private clearJobFollowUp(jobId: string): void {
+    const timer = this.jobFollowUpTimers.get(jobId);
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    this.jobFollowUpTimers.delete(jobId);
+  }
+
+  /** #9: forget a planned follow-up of a job or workflow (Stop, unschedule). */
+  private dropFollowUp(id: string): void {
+    this.followUpWanted.delete(id);
+    this.clearJobFollowUp(id);
+  }
+
+  /**
+   * #9: follow-up runs that are planned or armed, jobs and workflows — for
+   * tests and diagnostics.
+   */
+  pendingFollowUps(): number {
+    return new Set([...this.followUpWanted, ...this.jobFollowUpTimers.keys()]).size;
+  }
+
   /** Finish a paused run of `jobId` as Cancelled. Returns its id, or null. */
   private supersedePausedRun(jobId: string, reason: string): string | null {
     const paused = this.repos.runs.findLatestByJobIdAndStatus(jobId, RunStatus.Paused);
     if (!paused) return null;
+    this.heldBackRuns.delete(paused.id);
     this.repos.runs.markAsFinished(paused.id, RunStatus.Cancelled, reason);
     this.repos.runs.clearRemainingPlan(paused.id);
     this.repos.logs.create({
@@ -499,6 +658,9 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       }
       throw new JobStateError(`Job "${jobId}" is not running`, JobStateErrorCode.NotRunning);
     }
+
+    // #9: Stop is the user's word — no follow-up run afterwards.
+    this.dropFollowUp(jobId);
 
     // Signal abort but do NOT delete from runningJobs here — let executeSync
     // (or, for a workflow, `runWorkflow`'s own `finally`) handle cleanup when
@@ -645,6 +807,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     }
 
     // Mark run as running again
+    this.heldBackRuns.delete(pausedRun.id);
     this.repos.runs.updateStatus(pausedRun.id, RunStatus.Running);
     this.repos.runs.clearRemainingPlan(pausedRun.id);
 
@@ -750,7 +913,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       getFileLogger().info(`System start triggered workflow "${workflow.id}"`, {
         workflowId: workflow.id,
       });
-      void this.runWorkflow(workflow.id).catch((err: unknown) => {
+      void this.runWorkflow(workflow.id, 'schedule').catch((err: unknown) => {
         this.logTriggerError('Workflow system-start trigger error', workflow.id, err);
       });
     }
@@ -917,7 +1080,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * the workflow was already running and this trigger was recorded as a
    * skipped run instead.
    */
-  runWorkflow(workflowId: string): Promise<string> {
+  runWorkflow(workflowId: string, origin: RunOrigin = 'manual'): Promise<string> {
     // SVC-7 / SVC-16: a cron tick or a debounced watcher trigger that lands
     // after stop() must not start a run the shutdown can no longer abort.
     if (this.stopped) {
@@ -938,6 +1101,17 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           JobStateErrorCode.Stopping,
         ),
       );
+    }
+
+    // #9, as for a job: a file change during the run plans ONE follow-up
+    // run instead of being dropped as a duplicate.
+    if (origin === 'watcher' && this.runningJobs.has(workflowId)) {
+      this.followUpWanted.add(workflowId);
+      getFileLogger().info(
+        `Workflow "${workflow.name}" (${workflowId}) changed while running: one follow-up run is planned`,
+        { workflowId },
+      );
+      return Promise.resolve('');
     }
 
     // Prevent duplicate concurrent runs of the same workflow — a silent skip,
@@ -1210,8 +1384,16 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         // again, with no dedup, no cancel and no shutdown abort. Identity, not
         // the key: a restarted run of the same workflow registers under the
         // same workflow id.
-        if (this.runningJobs.get(workflowId) === entry) {
-          this.runningJobs.delete(workflowId);
+        const owned = this.runningJobs.get(workflowId) === entry;
+        if (owned) this.runningJobs.delete(workflowId);
+        // #9: the one follow-up a file change asked for during this run —
+        // only after a run that ended well, and through the tracked,
+        // unref'ed debounce timer that unscheduling and stop() clear (SVC-7).
+        if (owned && this.followUpWanted.delete(workflowId)) {
+          const endedWell = status === RunStatus.Success || status === RunStatus.Warning;
+          if (endedWell && !this.stopped) {
+            this.triggerWorkflowDebounced(workflowId, FOLLOW_UP_DELAY_MS);
+          }
         }
         // After the id is free, so a listener that starts the next run is not
         // skipped as a duplicate — and guarded, so a throwing listener cannot
@@ -1393,6 +1575,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     }
     for (const pending of this.missedRuns.values()) clearTimeout(pending.timer);
     this.missedRuns.clear();
+    // #9: no follow-up run after the engine stopped.
+    for (const timer of this.jobFollowUpTimers.values()) clearTimeout(timer);
+    this.jobFollowUpTimers.clear();
+    this.followUpWanted.clear();
 
     // Cancel all running jobs AND workflows. Without the workflow half, a
     // Sicherung kept writing its archive through `before-quit` and the run
@@ -1430,6 +1616,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    */
   removeJobFromScheduler(jobId: string): void {
     this.scheduler.removeJob(jobId);
+    // #9: an edited, disabled or deleted job gets no follow-up run.
+    this.dropFollowUp(jobId);
   }
 
   /**
@@ -1467,7 +1655,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         const task = cron.schedule(
           trigger.cron,
           () => {
-            void this.runWorkflow(workflow.id).catch((err: unknown) => {
+            void this.runWorkflow(workflow.id, 'schedule').catch((err: unknown) => {
               this.logTriggerError('Workflow cron trigger error', workflow.id, err);
             });
           },
@@ -1622,7 +1810,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       if (this.workflowDebounceTimers.get(workflowId) === timers) {
         this.workflowDebounceTimers.delete(workflowId);
       }
-      void this.runWorkflow(workflowId).catch((err: unknown) => {
+      void this.runWorkflow(workflowId, 'watcher').catch((err: unknown) => {
         this.logTriggerError('Workflow file-watcher trigger error', workflowId, err);
       });
     }, debounceMs);
@@ -1649,6 +1837,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    */
   removeWorkflowFromScheduler(workflowId: string): void {
     this.clearWorkflowTriggers(workflowId);
+    this.followUpWanted.delete(workflowId); // #9
     const tasks = this.workflowCronTasks.get(workflowId);
     if (tasks) {
       for (const task of tasks) void task.stop();
@@ -1704,8 +1893,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // run then removed the new run's entry by key: no dedup, no cancel, no
     // shutdown abort for a run that was still copying. Identity, not the key
     // (the workflow path has done the same since W2-4).
-    const release = (): void => {
-      if (this.runningJobs.get(job.id) === entry) this.runningJobs.delete(job.id);
+    //
+    // `endedWell` decides about the one follow-up run a file change may have
+    // asked for meanwhile (#9); a stale run decides nothing.
+    const release = (endedWell = false): void => {
+      if (this.runningJobs.get(job.id) !== entry) return;
+      this.runningJobs.delete(job.id);
+      this.endJobRun(job.id, endedWell);
     };
     const prev = resumed
       ? {
@@ -2218,7 +2412,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         { jobId: job.id, runId: run.id, status: finalStatus },
       );
 
-      release();
+      release(!nothingDone);
 
       // CODE-H4: WS consumers see the cumulative statistics of the run, not
       // only the resumed portion. Errors are not merged — the logs table

@@ -235,6 +235,7 @@
     "cardSuccess": "Successful",
     "cardError": "Failed",
     "cardDisabled": "Disabled",
+    "cardPausedHint": "Paused – automatic runs wait until you resume this job.",
     "cardTrigger": "Trigger",
     "cardLastRun": "Last Run",
     "cardLastRunAvg": "Avg {{speed}}",

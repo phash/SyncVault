@@ -446,6 +446,10 @@ function JobCardImpl({
             </span>
           )}
           {!job.enabled && <span>{t('jobs.cardDisabled')}</span>}
+          {/* #83: a paused job starts neither by schedule nor by file change. */}
+          {isPaused && (
+            <span data-testid={`job-paused-hint-${job.id}`}>{t('jobs.cardPausedHint')}</span>
+          )}
         </div>
       )}
 
