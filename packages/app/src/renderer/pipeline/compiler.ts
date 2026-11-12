@@ -16,7 +16,7 @@ import type {
 } from './types.js';
 import { DEFAULT_SCHEDULE_CRON } from './types.js';
 import type { CreateJobPayload, CreateWorkflowPayload } from '../hooks/useServiceApi.js';
-import { getNodeDefinition, RETRY_DEFAULTS } from './node-registry.js';
+import { getNodeDefinition, LEGACY_NODE_TYPES, RETRY_DEFAULTS } from './node-registry.js';
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -251,6 +251,19 @@ export function validatePipeline(nodes: Node<PipelineNodeData>[], edges: Edge[])
   // Valid if there is at least one destination OR at least one always-terminal action
   if (destNodes.length === 0 && terminalActionNodes.length === 0) {
     errors.push({ type: 'no-destination', messageKey: 'pipeline.validation.noDestination' });
+  }
+
+  // A removed FTP / SFTP adapter: the service refuses it as a job, and as a
+  // workflow step its connection keys are dropped by the step-config
+  // allowlist — the remote folder would quietly become a local one.
+  for (const node of realNodes) {
+    if (LEGACY_NODE_TYPES.has(node.data.nodeType)) {
+      errors.push({
+        type: 'legacy-adapter',
+        nodeId: node.id,
+        messageKey: 'pipeline.errorAdapterNotWired',
+      });
+    }
   }
 
   // Check all real nodes are configured (skip add-node buttons)

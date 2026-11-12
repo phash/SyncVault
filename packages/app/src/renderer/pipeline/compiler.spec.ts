@@ -380,6 +380,32 @@ describe('roundtrip', () => {
 // ── validatePipeline ───────────────────────────────────────────────────────
 
 describe('validatePipeline', () => {
+  // Review: a legacy FTP / SFTP node maps to the step type 'source' /
+  // 'destination', whose config allowlist keeps only `path`. Compiled into a
+  // workflow, an FTP source became a LOCAL folder source nobody chose, and the
+  // original job was deleted. Such a graph is refused before any save.
+  it.each(['ftp-source', 'sftp-source'])('refuses a legacy %s node', (nodeType) => {
+    const nodes = [
+      makeNode('s1', 'source', nodeType, { host: 'ftp.example.com', path: '/backup' }),
+      makeNode('b1', 'action', 'backup-action', { destDir: '/out', format: 'zip' }),
+    ];
+    const errors = validatePipeline(nodes, [makeEdge('s1', 'b1')]);
+    expect(errors).toContainEqual(
+      expect.objectContaining({ nodeId: 's1', messageKey: 'pipeline.errorAdapterNotWired' }),
+    );
+  });
+
+  it.each(['ftp-dest', 'sftp-dest'])('refuses a legacy %s node', (nodeType) => {
+    const nodes = [
+      makeNode('s1', 'source', 'local-source', { path: '/in' }),
+      makeNode('d1', 'destination', nodeType, { host: 'h', path: '/backup' }),
+    ];
+    const errors = validatePipeline(nodes, [makeEdge('s1', 'd1')]);
+    expect(errors).toContainEqual(
+      expect.objectContaining({ nodeId: 'd1', messageKey: 'pipeline.errorAdapterNotWired' }),
+    );
+  });
+
   it('returns no-source error when pipeline has no source', () => {
     const nodes = [makeNode('d1', 'destination', 'local-dest', { path: '/out' })];
     const errors = validatePipeline(nodes, []);

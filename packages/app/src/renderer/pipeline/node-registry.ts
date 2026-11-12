@@ -482,6 +482,13 @@ export const NODE_REGISTRY: readonly NodeDefinition[] = [
 const LEGACY_NODES: readonly NodeDefinition[] = [ftpSource, sftpSource, ftpDest, sftpDest];
 
 /**
+ * Node types of the removed FTP / SFTP adapters. A graph holding one is
+ * refused before save (`validatePipeline`): compiled into a workflow it would
+ * lose its connection and silently become a local folder.
+ */
+export const LEGACY_NODE_TYPES: ReadonlySet<string> = new Set(LEGACY_NODES.map((n) => n.type));
+
+/**
  * Static relevance scores: for each node type, maps successor types to a
  * relevance score (0–1). Higher = more likely the user wants this next.
  * Used by the SuggestionPopup to rank "Empfohlen" vs "Weitere".

@@ -146,6 +146,7 @@ export interface PipelineError {
     | 'unconfigured'
     | 'disconnected'
     | 'cycle'
+    | 'legacy-adapter'
     | 'isolated-graph';
   nodeId?: string;
   messageKey: string;
