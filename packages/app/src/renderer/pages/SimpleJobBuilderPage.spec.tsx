@@ -513,6 +513,90 @@ describe('SimpleJobBuilderPage', () => {
   });
 });
 
+// Review 2026-11-12 #31: Cancel and the sidebar dropped a half-filled form
+// without a question.
+describe('Leaving with unsaved input', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('asks before Cancel drops typed input, and stays when declined', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'custom');
+    await user.type(screen.getByTestId('simple-name'), 'Halb fertig');
+    await user.click(screen.getByTestId('simple-cancel'));
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('current-page')).toHaveTextContent('job-editor');
+    expect(screen.getByTestId('simple-name')).toHaveValue('Halb fertig');
+  });
+
+  it('leaves when the user agrees', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'custom');
+    await user.type(screen.getByTestId('simple-name'), 'Weg damit');
+    await user.click(screen.getByTestId('simple-cancel'));
+    expect(screen.getByTestId('current-page')).toHaveTextContent('jobs');
+  });
+
+  it('does not ask for an untouched form', async () => {
+    const confirm = vi.spyOn(window, 'confirm');
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'custom');
+    await user.click(screen.getByTestId('simple-cancel'));
+    expect(confirm).not.toHaveBeenCalled();
+    expect(screen.getByTestId('current-page')).toHaveTextContent('jobs');
+  });
+
+  it('asks before a navigation from outside the builder (sidebar, deep link)', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const user = userEvent.setup();
+    const { navigate } = renderWithNavigator(<SimpleJobBuilderPage />, {});
+    await gotoForm(user, 'custom');
+    await user.type(screen.getByTestId('simple-name'), 'Halb fertig');
+    act(() => navigate('dashboard'));
+    expect(screen.getByTestId('current-page')).toHaveTextContent('job-editor');
+    expect(screen.getByTestId('simple-name')).toHaveValue('Halb fertig');
+  });
+
+  it('does not ask after a successful save', async () => {
+    const confirm = vi.spyOn(window, 'confirm');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve({}) }),
+    );
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'custom');
+    await user.type(screen.getByTestId('simple-name'), 'Backup');
+    await user.type(screen.getByTestId('simple-source-0'), 'C:\\a');
+    await user.type(screen.getByTestId('simple-destination'), 'D:\\b');
+    await user.click(screen.getByTestId('simple-when-manual'));
+    await user.click(screen.getByTestId('simple-save'));
+    await waitFor(() => expect(screen.getByTestId('current-page')).toHaveTextContent('jobs'));
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it('asks only once when switching to the advanced editor', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'custom');
+    await user.type(screen.getByTestId('simple-name'), 'x');
+    await user.click(screen.getByTestId('simple-advanced-link'));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('current-params')).toHaveTextContent('"advanced":"1"');
+  });
+});
+
 // Review 2026-11-12 #32 / #52 / #75: Save never asked about the folders. A
 // typed folder outside the allowlist, a Save quicker than the picked folder's
 // auto-grant, or a share all produced a job that failed every run — or a

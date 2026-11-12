@@ -139,7 +139,9 @@
     },
     "partialSaveOldJob": "Il nuovo backup è stato salvato, ma non è stato possibile rimuovere il vecchio job. «Rimuovi la vecchia voce» riprova senza creare duplicati.",
     "partialSaveOldWorkflow": "Il nuovo job è stato salvato, ma non è stato possibile rimuovere il vecchio backup. «Rimuovi la vecchia voce» riprova senza creare duplicati.",
-    "retryDeleteOld": "Rimuovi la vecchia voce"
+    "retryDeleteOld": "Rimuovi la vecchia voce",
+    "discardConfirm": "I dati inseriti non sono ancora salvati e andranno persi. Lasciare comunque la pagina?",
+    "saveNeedsService": "Potrai salvare non appena l’app sarà collegata al servizio SyncVault (vedi l’avviso in alto). Fino ad allora i dati inseriti restano."
   },
   "nav": {
     "dashboard": "Dashboard",
@@ -1246,7 +1248,9 @@
     "grantCancelled": "L'autorizzazione è stata annullata. I backup di queste cartelle continueranno a non riuscire.",
     "grantUnsupportedName": "Almeno un nome di cartella contiene caratteri (%, virgolette, $ o `) che non possono essere autorizzati automaticamente. Chiedi a un amministratore di eseguire 'syncvault service grant'.",
     "serviceDown": "Il servizio SyncVault è installato ma non risponde. Avvialo da Servizi (services.msc) o come amministratore con 'syncvault service start'. Fino ad allora nessun backup pianificato viene eseguito.",
-    "networkNotGrantable": "Condivisione di rete – non può essere autorizzata da qui. Un amministratore deve concedere l'accesso all'account del computer sul server."
+    "networkNotGrantable": "Condivisione di rete – non può essere autorizzata da qui. Un amministratore deve concedere l'accesso all'account del computer sul server.",
+    "reloadDeferred": "Collegato al servizio SyncVault. La vista si ricarica non appena i dati inseriti sono salvati o scartati.",
+    "reloadNow": "Ricarica ora"
   },
   "serviceHardening": {
     "title": "Proteggi il servizio (consigliato)",

@@ -139,7 +139,9 @@
     },
     "partialSaveOldJob": "The new backup was saved, but the old job could not be removed. “Remove old entry” tries again without creating anything twice.",
     "partialSaveOldWorkflow": "The new job was saved, but the old backup could not be removed. “Remove old entry” tries again without creating anything twice.",
-    "retryDeleteOld": "Remove old entry"
+    "retryDeleteOld": "Remove old entry",
+    "discardConfirm": "Your input is not saved yet and will be lost. Leave this page anyway?",
+    "saveNeedsService": "You can save as soon as the app is connected to the SyncVault service (see the notice above). Your input is kept until then."
   },
   "nav": {
     "dashboard": "Dashboard",
@@ -1246,7 +1248,9 @@
     "grantCancelled": "The approval was cancelled. Backups of these folders will keep failing.",
     "grantUnsupportedName": "At least one folder name contains characters (%, quotes, $ or `) that cannot be granted automatically. Ask an administrator to run 'syncvault service grant'.",
     "serviceDown": "The SyncVault service is installed but not responding. Start it in Services (services.msc) or as administrator with 'syncvault service start'. Until then, no scheduled backups run.",
-    "networkNotGrantable": "Network share – cannot be granted from here. An administrator has to give the computer account access on the server."
+    "networkNotGrantable": "Network share – cannot be granted from here. An administrator has to give the computer account access on the server.",
+    "reloadDeferred": "Connected to the SyncVault service. The view reloads as soon as your input is saved or discarded.",
+    "reloadNow": "Reload now"
   },
   "serviceHardening": {
     "title": "Harden the service (recommended)",

@@ -139,7 +139,9 @@
     },
     "partialSaveOldJob": "La nouvelle sauvegarde a été enregistrée, mais l'ancienne tâche n'a pas pu être supprimée. « Supprimer l'ancienne entrée » réessaie sans rien créer en double.",
     "partialSaveOldWorkflow": "La nouvelle tâche a été enregistrée, mais l'ancienne sauvegarde n'a pas pu être supprimée. « Supprimer l'ancienne entrée » réessaie sans rien créer en double.",
-    "retryDeleteOld": "Supprimer l'ancienne entrée"
+    "retryDeleteOld": "Supprimer l'ancienne entrée",
+    "discardConfirm": "Vos saisies ne sont pas encore enregistrées et seront perdues. Quitter quand même la page ?",
+    "saveNeedsService": "Vous pourrez enregistrer dès que l’application sera connectée au service SyncVault (voir l’avis ci-dessus). Vos saisies sont conservées jusque-là."
   },
   "nav": {
     "dashboard": "Tableau de bord",
@@ -1246,7 +1248,9 @@
     "grantCancelled": "L'autorisation a été annulée. Les sauvegardes de ces dossiers continueront d'échouer.",
     "grantUnsupportedName": "Au moins un nom de dossier contient des caractères (%, guillemets, $ ou `) qui ne peuvent pas être autorisés automatiquement. Demandez à un administrateur d'exécuter 'syncvault service grant'.",
     "serviceDown": "Le service SyncVault est installé mais ne répond pas. Démarrez-le dans Services (services.msc) ou en tant qu'administrateur avec 'syncvault service start'. D'ici là, aucune sauvegarde planifiée ne s'exécute.",
-    "networkNotGrantable": "Partage réseau – impossible de l'autoriser ici. Un administrateur doit donner accès au compte de l'ordinateur sur le serveur."
+    "networkNotGrantable": "Partage réseau – impossible de l'autoriser ici. Un administrateur doit donner accès au compte de l'ordinateur sur le serveur.",
+    "reloadDeferred": "Connecté au service SyncVault. L’affichage se recharge dès que vos saisies sont enregistrées ou abandonnées.",
+    "reloadNow": "Recharger maintenant"
   },
   "serviceHardening": {
     "title": "Renforcer le service (recommandé)",

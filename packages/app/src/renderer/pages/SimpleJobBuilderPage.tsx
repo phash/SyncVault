@@ -17,7 +17,7 @@ import { ConflictStrategy } from '@syncvault/core';
 import type { Job, Workflow } from '@syncvault/core';
 import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
 import { grantFolder } from '../hooks/folder-access.js';
-import { useNavigation } from '../context/NavigationContext.js';
+import { useNavigation, useUnsavedWork } from '../context/NavigationContext.js';
 import { SchedulePicker } from '../components/SchedulePicker.js';
 import { FolderAccessNotice } from '../components/FolderAccessNotice.js';
 import { BackupHistoryList, type BackupHistoryApi } from '../components/BackupHistoryList.js';
@@ -195,7 +195,8 @@ function PatternListInput({
 export function SimpleJobBuilderPage(): React.JSX.Element {
   const { t } = useTranslation();
   const api = useServiceApi();
-  const { navigate, params } = useNavigation();
+  const { navigate: go, params } = useNavigation();
+  const { setUnsavedWork } = useUnsavedWork();
   const jobId = params['jobId'];
   const workflowId = params['workflowId'];
   const isEditing = Boolean(jobId) || Boolean(workflowId);
@@ -213,6 +214,20 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
+  // Review 2026-11-12 #31: leaving with unsaved input asks first — Cancel,
+  // the sidebar and a deep link all navigate through the same check.
+  useEffect(() => {
+    setUnsavedWork(isDirty ? t('simpleJob.discardConfirm') : null);
+  }, [isDirty, setUnsavedWork, t]);
+  useEffect(() => (): void => setUnsavedWork(null), [setUnsavedWork]);
+  /** Leave after the input was saved, or after its own question: no second one. */
+  const navigate = useCallback(
+    (page: Parameters<typeof go>[0], next?: Record<string, string>) => {
+      setUnsavedWork(null);
+      go(page, next);
+    },
+    [go, setUnsavedWork],
+  );
   const [isLoading, setIsLoading] = useState(isEditing);
   const [legacy, setLegacy] = useState(false);
   // STABILITY (fix round 3): true once — and only once — the entity we are
@@ -506,7 +521,8 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     t,
   ]);
 
-  const handleCancel = useCallback(() => navigate('jobs'), [navigate]);
+  // Through the guarded `go`: unsaved input is asked about first.
+  const handleCancel = useCallback(() => go('jobs'), [go]);
 
   const openAdvanced = useCallback(() => {
     if (isDirty && !window.confirm(t('simpleJob.advancedEditorConfirm'))) return;

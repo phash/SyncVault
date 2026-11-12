@@ -139,7 +139,9 @@
     },
     "partialSaveOldJob": "La nueva copia de seguridad se guardó, pero no se pudo eliminar la tarea antigua. «Eliminar entrada antigua» lo vuelve a intentar sin crear nada por duplicado.",
     "partialSaveOldWorkflow": "La nueva tarea se guardó, pero no se pudo eliminar la copia de seguridad antigua. «Eliminar entrada antigua» lo vuelve a intentar sin crear nada por duplicado.",
-    "retryDeleteOld": "Eliminar entrada antigua"
+    "retryDeleteOld": "Eliminar entrada antigua",
+    "discardConfirm": "Lo que has introducido aún no está guardado y se perderá. ¿Salir de la página de todos modos?",
+    "saveNeedsService": "Podrás guardar en cuanto la app esté conectada al servicio SyncVault (ver el aviso de arriba). Lo que has introducido se conserva hasta entonces."
   },
   "nav": {
     "dashboard": "Panel",
@@ -1246,7 +1248,9 @@
     "grantCancelled": "Se canceló la autorización. Las copias de estas carpetas seguirán fallando.",
     "grantUnsupportedName": "Al menos un nombre de carpeta contiene caracteres (%, comillas, $ o `) que no se pueden autorizar automáticamente. Pide a un administrador que ejecute 'syncvault service grant'.",
     "serviceDown": "El servicio SyncVault está instalado pero no responde. Inícialo en Servicios (services.msc) o como administrador con 'syncvault service start'. Hasta entonces no se ejecutan copias de seguridad programadas.",
-    "networkNotGrantable": "Recurso compartido de red: no se puede autorizar desde aquí. Un administrador debe dar acceso a la cuenta del equipo en el servidor."
+    "networkNotGrantable": "Recurso compartido de red: no se puede autorizar desde aquí. Un administrador debe dar acceso a la cuenta del equipo en el servidor.",
+    "reloadDeferred": "Conectado al servicio SyncVault. La vista se recarga en cuanto lo que has introducido se guarde o descarte.",
+    "reloadNow": "Recargar ahora"
   },
   "serviceHardening": {
     "title": "Reforzar el servicio (recomendado)",
