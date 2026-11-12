@@ -758,7 +758,7 @@ export class WorkflowExecutor extends EventEmitter {
         ...(this.configuredAllowedRoots ?? []),
       ],
       signal,
-    )) ?? { unreachable: [], isReachable: () => false };
+    )) ?? { unreachable: [], isReachable: (): boolean => false };
     const reachable = this.rootProbe;
     this.allowedRoots = this.configuredAllowedRoots?.filter((root) => reachable.isReachable(root));
     const stepResults = new Map<string, StepResult>();
