@@ -112,6 +112,7 @@ export type {
 export {
   probeRoots,
   createRootProber,
+  probeUnlessAborted,
   volumeRootOf,
   RootUnreachableError,
   ROOT_UNREACHABLE_CODE,

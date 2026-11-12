@@ -2,6 +2,7 @@ import path from 'node:path';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   createRootProber,
+  probeUnlessAborted,
   volumeRootOf,
   RootUnreachableError,
   ROOT_UNREACHABLE_CODE,
@@ -123,5 +124,25 @@ describe('root reachability (review 2026-11-12 #0)', () => {
     expect(err.code).toBe(ROOT_UNREACHABLE_CODE);
     expect(err.message).toContain('M:\\');
     expect(err.message).toContain(ROOT_UNREACHABLE_CODE);
+  });
+});
+
+describe('probeUnlessAborted', () => {
+  it('stops waiting for a silent drive when the run is cancelled', async () => {
+    const controller = new AbortController();
+    const waiting = probeUnlessAborted(
+      () => new Promise(() => undefined),
+      ['M:\\'],
+      controller.signal,
+    );
+    controller.abort();
+    await expect(waiting).resolves.toBeUndefined();
+  });
+
+  it('passes the answer through while the run goes on', async () => {
+    const answer = { unreachable: [], isReachable: (): boolean => true };
+    await expect(
+      probeUnlessAborted(() => Promise.resolve(answer), ['M:\\'], new AbortController().signal),
+    ).resolves.toBe(answer);
   });
 });

@@ -42,6 +42,7 @@ import { assertPathUnchanged, mkdirAndReverify } from './operations/safe-fs.js';
 import { SyncVaultError, WorkflowAbortedError } from '../models/errors.js';
 import {
   probeRoots as defaultProbeRoots,
+  probeUnlessAborted,
   volumeRootOf,
   RootUnreachableError,
 } from '../models/root-reachability.js';
@@ -740,10 +741,14 @@ export class WorkflowExecutor extends EventEmitter {
     // not answer fails its steps (`safe`) instead of freezing the caller's
     // thread — in the desktop app, the whole window.
     const probe = this.executorOptions.probeRoots ?? defaultProbeRoots;
-    this.rootProbe = await probe([
-      ...workflowFolderPaths(workflow),
-      ...(this.configuredAllowedRoots ?? []),
-    ]);
+    // A cancel stops the wait (a silent drive takes up to the probe timeout).
+    // Nothing is reachable then: no step starts after a cancel anyway, and
+    // none may reach the synchronous policy call.
+    this.rootProbe = (await probeUnlessAborted(
+      probe,
+      [...workflowFolderPaths(workflow), ...(this.configuredAllowedRoots ?? [])],
+      signal,
+    )) ?? { unreachable: [], isReachable: () => false };
     const reachable = this.rootProbe;
     this.allowedRoots = this.configuredAllowedRoots?.filter((root) => reachable.isReachable(root));
     const stepResults = new Map<string, StepResult>();

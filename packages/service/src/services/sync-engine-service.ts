@@ -28,6 +28,7 @@ import {
   describeOverlap,
   SYNC_ROOTS_OVERLAP_CODE,
   probeRoots as defaultProbeRoots,
+  probeUnlessAborted,
   volumeRootOf,
   RootUnreachableError,
   lateRunCronOptions,
@@ -2233,8 +2234,14 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // thread pool first: a sleeping network drive is woken there, and one
       // that does not answer ends the run as an Error instead of freezing
       // the app. The probe decides nothing about what is allowed.
-      const drives = await this.rootProber([sourceRoot, destRoot, ...configuredRoots]);
-      if (signal.aborted || this.stopped) {
+      // Raced against the signal: a cancel must not wait out the probe
+      // timeout on a silent drive with the job still registered.
+      const drives = await probeUnlessAborted(
+        this.rootProber,
+        [sourceRoot, destRoot, ...configuredRoots],
+        signal,
+      );
+      if (drives === undefined || signal.aborted || this.stopped) {
         abandon();
         return;
       }

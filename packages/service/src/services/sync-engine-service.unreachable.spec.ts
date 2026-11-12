@@ -88,6 +88,8 @@ describe('SyncEngineService — drives and destinations that do not answer', () 
     });
   }
 
+  const tick = (ms = 10): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
   const below = (root: string, p: string): boolean => p === root || p.startsWith(root + sep);
 
   /** A prober for which everything below `offline` is on a silent drive. */
@@ -219,6 +221,39 @@ describe('SyncEngineService — drives and destinations that do not answer', () 
       await vi.waitFor(() => expect(syncEngine.getRunningJobs()).toEqual([]));
       expect(repos.runs.findById(runId)?.status).toBe(RunStatus.Cancelled);
       expect(existsSync(join(dst, 'a.txt'))).toBe(false);
+    });
+
+    // Review: the probe wait was not raced against the signal — a cancelled
+    // run sat in runningJobs for up to the probe timeout (30 s), and a
+    // delete of the job answered "still running".
+    it('a cancel releases a job that waits for a silent drive at once', async () => {
+      syncEngine.useRootProber(() => new Promise(() => undefined));
+      const job = localJob(src, dst);
+      const runId = syncEngine.runJob(job.id);
+      await tick();
+      syncEngine.cancelJob(job.id);
+
+      await vi.waitFor(() => expect(syncEngine.getRunningJobs()).toEqual([]), { timeout: 1000 });
+      expect(repos.runs.findById(runId)?.status).toBe(RunStatus.Cancelled);
+    });
+
+    it('a cancel releases a Sicherung that waits for a silent drive at once', async () => {
+      syncEngine.useRootProber(() => new Promise(() => undefined));
+      const workflow = repos.workflows.create({
+        name: 'Sicherung',
+        description: '',
+        steps: [
+          { id: 'source-1', type: 'source', config: { path: src }, retryCount: 0, retryDelayMs: 0 },
+        ],
+        edges: [],
+        triggers: [],
+        enabled: true,
+      });
+      await syncEngine.runWorkflow(workflow.id);
+      await tick();
+      syncEngine.cancelJob(workflow.id);
+
+      await vi.waitFor(() => expect(syncEngine.getRunningJobs()).toEqual([]), { timeout: 1000 });
     });
 
     it('the quit drain is bounded although a shutdown job waits for a silent drive', async () => {

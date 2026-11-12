@@ -127,3 +127,32 @@ export function createRootProber(options: RootProberOptions = {}): RootProber {
 
 /** The process-wide prober (real `fs.promises.stat`, shared in-flight map). */
 export const probeRoots: RootProber = createRootProber();
+
+/**
+ * Ask `prober`, but stop waiting when `signal` aborts: resolves `undefined`
+ * then. A cancelled run must not sit out the probe timeout (up to 30 s) on a
+ * silent drive — the in-flight request is shared per volume, so nothing leaks
+ * by walking away from it.
+ */
+export function probeUnlessAborted(
+  prober: RootProber,
+  paths: readonly string[],
+  signal?: AbortSignal,
+): Promise<RootProbeResult | undefined> {
+  if (signal === undefined) return prober(paths);
+  if (signal.aborted) return Promise.resolve(undefined);
+  return new Promise((resolve, reject) => {
+    const onAbort = (): void => resolve(undefined);
+    signal.addEventListener('abort', onAbort, { once: true });
+    prober(paths).then(
+      (result) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(result);
+      },
+      (err: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      },
+    );
+  });
+}

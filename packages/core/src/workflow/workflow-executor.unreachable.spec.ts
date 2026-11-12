@@ -116,6 +116,26 @@ describe('WorkflowExecutor — a drive that does not answer (review 2026-11-12 #
     expect(await readdir(dest)).toEqual([]);
   });
 
+  it('ends at once when the run is cancelled while a drive is being asked', async () => {
+    const executor = new WorkflowExecutor([tempDir], undefined, {
+      probeRoots: () => new Promise(() => undefined),
+    });
+    const controller = new AbortController();
+    const running = executor.execute(
+      makeWorkflow(
+        [step('source-1', 'source', { path: src }), step('dest-1', 'destination', { path: dest })],
+        [{ id: 'e1', from: 'source-1', to: 'dest-1', condition: 'on-success' }],
+      ),
+      'run-1',
+      controller.signal,
+    );
+    controller.abort();
+
+    const result = await running;
+    expect(result.success).toBe(false);
+    expect(await readdir(dest)).toEqual([]);
+  });
+
   it('runs on reachable folders although another allowed folder is on a silent drive', async () => {
     // The allowlist is canonicalised entry by entry until one matches: an
     // offline root listed BEFORE the matching one froze unrelated runs.
