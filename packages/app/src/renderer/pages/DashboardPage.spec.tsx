@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
+import type { SyncProgress } from '@syncvault/core';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
 import { NavigationProvider, useNavigation } from '../context/NavigationContext.js';
@@ -1445,7 +1446,7 @@ describe('DashboardPage — Stop in the running section (#56)', () => {
     bytesTotal: 0,
     errorMessage: null,
   };
-  const progress = (runId: string): Record<string, unknown> => ({
+  const progress = (runId: string): SyncProgress => ({
     runId,
     filesCopied: 1,
     filesTotal: 4,
