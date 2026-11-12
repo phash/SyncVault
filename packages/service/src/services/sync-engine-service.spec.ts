@@ -1795,6 +1795,60 @@ describe('SyncEngineService', () => {
         rmSync(undoDir, { recursive: true, force: true });
       }
     });
+
+    // Review 2026-11-12 #35: the delete unschedules the job first. When the
+    // run did not let go in time, nothing was deleted — and the job stayed
+    // enabled, with its schedule on the card, but never fired again until the
+    // next restart.
+    describe('when the run does not let go before the deadline', () => {
+      let src: string;
+      let dst: string;
+
+      beforeEach(() => {
+        src = mkdtempSync(join(tmpdir(), 'sv-del-src-'));
+        dst = mkdtempSync(join(tmpdir(), 'sv-del-dst-'));
+        for (let i = 0; i < 50; i++) writeFileSync(join(src, `f${i}.txt`), `${i}`);
+      });
+
+      afterEach(() => {
+        rmSync(src, { recursive: true, force: true });
+        rmSync(dst, { recursive: true, force: true });
+      });
+
+      it('keeps the job and puts its triggers back', async () => {
+        const job = repos.jobs.update(localJob(src, dst).id, {
+          triggers: [{ type: 'schedule', cron: '0 3 * * *' }] as never,
+        });
+        if (!job) throw new Error('job not updated');
+        syncEngine.addJobToScheduler(job);
+        const removed = vi.spyOn(syncEngine, 'removeJobFromScheduler');
+        const added = vi.spyOn(syncEngine, 'addJobToScheduler');
+        syncEngine.runJob(job.id);
+
+        // A deadline that has already passed.
+        expect(await syncEngine.deleteJob(job.id, -1)).toBe('still-running');
+
+        expect(repos.jobs.findById(job.id)).not.toBeNull();
+        expect(added).toHaveBeenCalledTimes(1);
+        expect(added.mock.calls[0]?.[0]).toMatchObject({ id: job.id, triggers: job.triggers });
+        // Put back AFTER it was taken out — not the other way round.
+        expect(removed.mock.invocationCallOrder[0]).toBeLessThan(
+          added.mock.invocationCallOrder[0] ?? 0,
+        );
+        await vi.waitFor(() => expect(syncEngine.getRunningJobs()).not.toContain(job.id));
+        syncEngine.removeJobFromScheduler(job.id);
+      });
+
+      it('does not schedule anything once the job really is deleted', async () => {
+        const job = localJob(src, dst);
+        const added = vi.spyOn(syncEngine, 'addJobToScheduler');
+        syncEngine.runJob(job.id);
+
+        expect(await syncEngine.deleteJob(job.id)).toBe('deleted');
+
+        expect(added).not.toHaveBeenCalled();
+      });
+    });
   });
   // 0.10.4: deleting a running Sicherung used to delete its rows under a
   // live run — the archive kept being written for a workflow that was gone.
@@ -1848,12 +1902,16 @@ describe('SyncEngineService', () => {
     it('deletes nothing when the run does not let go before the deadline', async () => {
       const workflow = slow('Zäh');
       const runId = await syncEngine.runWorkflow(workflow.id);
+      const added = vi.spyOn(syncEngine, 'addWorkflowToScheduler');
 
       // A deadline that has already passed.
       expect(await syncEngine.deleteWorkflow(workflow.id, -1)).toBe('still-running');
 
       expect(repos.workflows.findById(workflow.id)).not.toBeNull();
       expect(repos.runs.findById(runId)).not.toBeNull();
+      // Nothing is deleted, so nothing may stay unscheduled either.
+      expect(added).toHaveBeenCalledTimes(1);
+      expect(added.mock.calls[0]?.[0]).toMatchObject({ id: workflow.id });
       await vi.waitFor(() => expect(syncEngine.getRunningWorkflows()).not.toContain(workflow.id));
     });
   });

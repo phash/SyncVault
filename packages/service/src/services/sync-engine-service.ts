@@ -2025,7 +2025,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * remove the undo-trash files of every run of the job, then delete.
    *
    * Returns `'still-running'` when the run did not stop within the deadline —
-   * nothing is deleted then, and the caller should ask the user to retry.
+   * nothing is deleted then, the triggers are restored, and the caller should
+   * ask the user to retry.
    */
   async deleteJob(jobId: string, deadlineMs = 10_000): Promise<'deleted' | 'still-running'> {
     this.removeJobFromScheduler(jobId);
@@ -2037,7 +2038,14 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       }
       const startedAt = Date.now();
       while (this.runningJobs.has(jobId)) {
-        if (Date.now() - startedAt > deadlineMs) return 'still-running';
+        if (Date.now() - startedAt > deadlineMs) {
+          // Nothing is deleted, so nothing may stay unscheduled either
+          // (review 2026-11-12 #35): the job is still there, enabled, with
+          // its schedule on the card — it must keep firing.
+          const job = this.repos.jobs.findById(jobId);
+          if (job) this.addJobToScheduler(job);
+          return 'still-running';
+        }
         await new Promise((r) => setTimeout(r, 25));
       }
     }
