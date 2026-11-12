@@ -56,6 +56,41 @@ function basename(p: string): string {
   return parts[parts.length - 1] ?? p;
 }
 
+type RetentionMark = 'keep' | 'prune-file' | 'prune-entry';
+
+/**
+ * What the next run's retention does with each row — counted the way
+ * `planRetention` (core/src/workflow/operations/retention.ts) counts, never
+ * by position (review 2026-11-12 #109). A row whose file is gone is dropped
+ * from the ledger and does NOT take one of the `keepCount` slots; a row that
+ * could not be checked (`exists === null`) does, as the planner's
+ * `unverifiable` does. With `keepCount <= 0` (or non-finite) retention keeps
+ * everything and drops nothing. Keep both sites in step; the spec is the
+ * drift guard. `entries` arrive newest first (created_at DESC, id ASC).
+ */
+function retentionPreview(
+  entries: readonly BackupHistoryEntry[],
+  keepCount: number,
+): Map<string, RetentionMark> {
+  const marks = new Map<string, RetentionMark>();
+  if (!Number.isFinite(keepCount) || keepCount <= 0) {
+    for (const entry of entries) marks.set(entry.id, 'keep');
+    return marks;
+  }
+  let kept = 0;
+  for (const entry of entries) {
+    if (entry.exists === false) {
+      marks.set(entry.id, 'prune-entry');
+    } else if (kept < keepCount) {
+      kept += 1;
+      marks.set(entry.id, 'keep');
+    } else {
+      marks.set(entry.id, 'prune-file');
+    }
+  }
+  return marks;
+}
+
 export function BackupHistoryList({
   workflowId,
   keepCount,
@@ -134,6 +169,7 @@ export function BackupHistoryList({
       </p>
     );
   } else {
+    const marks = retentionPreview(entries, keepCount);
     content = (
       <table className="sv-backup-history" data-testid="backup-history-table">
         <caption>{t('backupHistory.title')}</caption>
@@ -146,8 +182,8 @@ export function BackupHistoryList({
           </tr>
         </thead>
         <tbody>
-          {entries.map((entry, index) => {
-            const willPrune = keepCount > 0 && index >= keepCount;
+          {entries.map((entry) => {
+            const mark = marks.get(entry.id) ?? 'keep';
             return (
               <tr key={entry.id} data-testid={`row-${entry.id}`}>
                 <td>{formatDate(entry.createdAt)}</td>
@@ -186,17 +222,17 @@ export function BackupHistoryList({
                       <span aria-hidden="true">？</span> {t('backupHistory.unknown')}
                     </span>
                   )}
-                  {willPrune && entry.exists === false && (
+                  {mark === 'prune-entry' && (
                     <span data-testid={`state-prune-entry-${entry.id}`}>
                       <span aria-hidden="true">🕓</span> {t('backupHistory.willPruneEntry')}
                     </span>
                   )}
-                  {willPrune && entry.exists !== false && (
+                  {mark === 'prune-file' && (
                     <span data-testid={`state-prune-file-${entry.id}`}>
                       <span aria-hidden="true">🕓</span> {t('backupHistory.willPruneFile')}
                     </span>
                   )}
-                  {entry.exists === true && !willPrune && (
+                  {entry.exists === true && mark === 'keep' && (
                     <span data-testid={`state-present-${entry.id}`}>
                       <span aria-hidden="true">✔</span> {t('backupHistory.present')}
                     </span>

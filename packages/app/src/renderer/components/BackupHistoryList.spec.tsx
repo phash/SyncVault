@@ -169,6 +169,59 @@ describe('BackupHistoryList', () => {
     expect(row).not.toHaveTextContent(/nicht mehr vorhanden/i);
   });
 
+  // Review 2026-11-12 #109: retention counts, it does not index. A backup
+  // deleted by hand does not take one of the keepCount slots, so the
+  // preview must not announce the deletion of a backup the run will keep.
+  function row(id: string, createdAt: number, exists: boolean | null) {
+    return { id, path: `d:\\s\\sich_${id}.7z`, kind: 'archive', size: 1000, createdAt, exists };
+  }
+
+  it('does not announce deletion for a present backup when newer ones are gone', async () => {
+    const data = [
+      row('b6', 600, true),
+      row('b5', 500, false),
+      row('b4', 400, false),
+      row('b3', 300, true),
+    ];
+    render(<BackupHistoryList workflowId="wf1" keepCount={3} api={mockApi(data)} />);
+    await screen.findByTestId('row-b3');
+    expect(screen.getByTestId('state-present-b3')).toBeInTheDocument();
+    expect(screen.queryByTestId('state-prune-file-b3')).not.toBeInTheDocument();
+    for (const id of ['b5', 'b4']) {
+      expect(screen.getByTestId(`state-missing-${id}`)).toBeInTheDocument();
+      expect(screen.getByTestId(`state-prune-entry-${id}`)).toBeInTheDocument();
+    }
+  });
+
+  it('still marks the present backup past the counted keep window', async () => {
+    const data = [
+      row('p1', 600, true),
+      row('p2', 500, true),
+      row('gone', 400, false),
+      row('p3', 300, true),
+      row('p4', 200, true),
+    ];
+    render(<BackupHistoryList workflowId="wf1" keepCount={3} api={mockApi(data)} />);
+    await screen.findByTestId('row-p4');
+    expect(screen.getByTestId('state-prune-file-p4')).toBeInTheDocument();
+    expect(screen.getByTestId('state-present-p3')).toBeInTheDocument();
+    expect(screen.queryByTestId('state-prune-file-p3')).not.toBeInTheDocument();
+  });
+
+  it('counts a row that could not be checked as a kept backup', async () => {
+    const data = [
+      row('u', 600, null),
+      row('a', 500, true),
+      row('b', 400, true),
+      row('c', 300, true),
+    ];
+    render(<BackupHistoryList workflowId="wf1" keepCount={3} api={mockApi(data)} />);
+    await screen.findByTestId('row-c');
+    expect(screen.getByTestId('state-prune-file-c')).toBeInTheDocument();
+    expect(screen.queryByTestId('state-prune-entry-u')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('state-prune-file-u')).not.toBeInTheDocument();
+  });
+
   it('marks nothing for pruning when keepCount is 0', async () => {
     render(<BackupHistoryList workflowId="wf1" keepCount={0} api={mockApi()} />);
     await screen.findByTestId('row-a');
