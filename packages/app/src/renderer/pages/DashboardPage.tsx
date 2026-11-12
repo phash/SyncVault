@@ -8,6 +8,7 @@ import type { Job, Run, Workflow } from '@syncvault/core';
 import { RunStatus } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useServiceEvents, useWebSocket } from '../hooks/useWebSocket.js';
+import { useRetryLoadOnConnect } from '../hooks/useRetryLoadOnConnect.js';
 import type { ServiceEvent } from '../hooks/useWebSocket.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
@@ -157,6 +158,10 @@ export function DashboardPage(): React.JSX.Element {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  // A first load that failed because the service was not up yet is repeated
+  // as soon as the service is connected — no click on "Retry" needed.
+  useRetryLoadOnConnect(loadedRef, () => void loadData());
 
   // A1: refetch on job:started too, so the new run is in `runs` by the time
   // job:progress renders the running-jobs card. APP-12: subscribe, so two

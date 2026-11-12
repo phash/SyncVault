@@ -12,6 +12,7 @@ import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { currentRunForWorkflow } from '../hooks/useWorkflowProgress.js';
 import { useServiceEvents, useWebSocket } from '../hooks/useWebSocket.js';
+import { useRetryLoadOnConnect } from '../hooks/useRetryLoadOnConnect.js';
 import type { ServiceEvent } from '../hooks/useWebSocket.js';
 import { Toast } from '../components/ui/Toast.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
@@ -226,6 +227,10 @@ export function JobsPage(): React.JSX.Element {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  // A first load that failed because the service was not up yet is repeated
+  // as soon as the service is connected — no click on "Retry" needed.
+  useRetryLoadOnConnect(loadedRef, () => void loadData());
 
   // APP-6: the run list was fetched once on mount and never again, so a card
   // never showed a run starting, finishing or failing. Refresh on the same
