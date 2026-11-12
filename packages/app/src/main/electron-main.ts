@@ -51,6 +51,11 @@ import { setServiceReadyPromise, setStartupPhaseProvider } from './service-state
 import { mt, resolveMainLocale, setMainLocaleProvider } from './main-i18n.js';
 import { isTrustedRendererUrl, rendererTrustFor } from './renderer-trust.js';
 import {
+  createRendererRecovery,
+  recoveryChoiceFor,
+  recoveryDialogFor,
+} from './renderer-recovery.js';
+import {
   JobsRunningError,
   attachSessionEndHandlers,
   createShutdownDrain,
@@ -532,12 +537,61 @@ function createWindow(startHidden = false): void {
     if (!isTrustedRendererUrl(url, rendererTrust)) event.preventDefault();
   });
 
-  // Load renderer (in dev: localhost, in prod: file://)
-  if (isDevMode) {
-    void mainWindow.loadURL('http://localhost:5173');
-  } else {
-    void mainWindow.loadFile(RENDERER_INDEX_PATH);
-  }
+  // Load renderer (in dev: localhost, in prod: file://). Also the way back
+  // after a failed load or a dead renderer process (renderer-recovery.ts).
+  const win = mainWindow;
+  const loadRenderer = (): void => {
+    if (win.isDestroyed()) return;
+    const loading = isDevMode
+      ? win.loadURL('http://localhost:5173')
+      : win.loadFile(RENDERER_INDEX_PATH);
+    loading.catch((err: unknown) => {
+      // A load replaced by a newer one is not a failure.
+      const aborted =
+        typeof err === 'object' && err !== null && 'code' in err && err.code === 'ERR_ABORTED';
+      if (!aborted) logServiceError('Renderer load rejected', err);
+    });
+  };
+
+  // The window has no frame: without a living renderer it has no controls
+  // at all. Notice a renderer that crashed, hangs or did not load, log it,
+  // load it again (bounded) and only then ask the user.
+  const recovery = createRendererRecovery({
+    log: logServiceError,
+    reload: loadRenderer,
+    killRenderer: () => {
+      if (!win.isDestroyed()) win.webContents.forcefullyCrashRenderer();
+    },
+    isQuitting: () => isQuitting,
+    isWindowVisible: () => !win.isDestroyed() && win.isVisible(),
+    ask: async (kind, signal) => {
+      if (win.isDestroyed()) return 'wait';
+      const logPath = path.join(app.getPath('userData'), 'service-error.log');
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'warning',
+        title: 'SyncVault',
+        noLink: true,
+        signal,
+        ...recoveryDialogFor(kind, logPath),
+      });
+      return recoveryChoiceFor(kind, response);
+    },
+    // The normal way out: confirmation while jobs run, then the drain.
+    quit: () => void requestQuit(),
+    now: Date.now,
+  });
+  win.webContents.on('render-process-gone', (_event, details) => recovery.onGone(details));
+  win.webContents.on('did-fail-load', (_event, code, description, url, isMainFrame) =>
+    recovery.onLoadFailed(code, description, url, isMainFrame),
+  );
+  win.webContents.on('preload-error', (_event, preloadPath, error) =>
+    recovery.onPreloadError(preloadPath, error),
+  );
+  win.on('unresponsive', recovery.onUnresponsive);
+  win.on('responsive', recovery.onResponsive);
+  win.on('show', recovery.onShow);
+
+  loadRenderer();
 
   // Wire up IPC handlers
   registerIpcHandlers(mainWindow, serviceManager, {

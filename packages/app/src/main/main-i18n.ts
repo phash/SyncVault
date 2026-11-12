@@ -51,6 +51,15 @@ const DE = {
   'tray.statusServiceUnreachable': 'Dienst nicht erreichbar – es laufen keine Sicherungen',
   'tray.statusNeedsPairing': 'Nicht mit dem Dienst gekoppelt – SyncVault öffnen',
   'tray.statusStartFailed': 'Service nicht gestartet – es laufen keine Sicherungen',
+  'renderer.failedMessage': 'Das Fenster von SyncVault konnte nicht angezeigt werden.',
+  'renderer.failedDetail':
+    'Es wurde mehrmals neu geladen, ohne Erfolg. Sicherungen laufen im Hintergrund weiter. Du kannst es noch einmal laden oder SyncVault beenden und neu starten.\n\nDetails: {logPath}',
+  'renderer.unresponsiveMessage': 'Das Fenster von SyncVault reagiert nicht.',
+  'renderer.unresponsiveDetail':
+    'Sicherungen laufen im Hintergrund weiter. Du kannst warten oder das Fenster neu laden.',
+  'renderer.reload': 'Fenster neu laden',
+  'renderer.wait': 'Warten',
+  'renderer.quit': 'SyncVault beenden',
 } as const;
 
 export type MainStringKey = keyof typeof DE;
@@ -93,6 +102,15 @@ const EN: StringTable = {
   'tray.statusServiceUnreachable': 'Service not reachable – no backups are running',
   'tray.statusNeedsPairing': 'Not paired with the service – open SyncVault',
   'tray.statusStartFailed': 'Service not started – no backups are running',
+  'renderer.failedMessage': 'The SyncVault window could not be displayed.',
+  'renderer.failedDetail':
+    'It was reloaded several times without success. Backups keep running in the background. You can load it once more, or quit SyncVault and start it again.\n\nDetails: {logPath}',
+  'renderer.unresponsiveMessage': 'The SyncVault window is not responding.',
+  'renderer.unresponsiveDetail':
+    'Backups keep running in the background. You can wait or reload the window.',
+  'renderer.reload': 'Reload window',
+  'renderer.wait': 'Wait',
+  'renderer.quit': 'Quit SyncVault',
 };
 
 const IT: StringTable = {
@@ -132,6 +150,15 @@ const IT: StringTable = {
   'tray.statusServiceUnreachable': 'Servizio non raggiungibile – nessun backup in esecuzione',
   'tray.statusNeedsPairing': 'Non associato al servizio – apri SyncVault',
   'tray.statusStartFailed': 'Servizio non avviato – nessun backup in esecuzione',
+  'renderer.failedMessage': 'Impossibile visualizzare la finestra di SyncVault.',
+  'renderer.failedDetail':
+    'È stata ricaricata più volte senza successo. I backup continuano in background. Puoi ricaricarla ancora una volta oppure chiudere SyncVault e riavviarlo.\n\nDettagli: {logPath}',
+  'renderer.unresponsiveMessage': 'La finestra di SyncVault non risponde.',
+  'renderer.unresponsiveDetail':
+    'I backup continuano in background. Puoi attendere o ricaricare la finestra.',
+  'renderer.reload': 'Ricarica finestra',
+  'renderer.wait': 'Attendi',
+  'renderer.quit': 'Chiudi SyncVault',
 };
 
 const FR: StringTable = {
@@ -170,6 +197,15 @@ const FR: StringTable = {
   'tray.statusServiceUnreachable': 'Service injoignable – aucune sauvegarde en cours',
   'tray.statusNeedsPairing': 'Non associé au service – ouvrez SyncVault',
   'tray.statusStartFailed': 'Service non démarré – aucune sauvegarde en cours',
+  'renderer.failedMessage': "La fenêtre de SyncVault n'a pas pu être affichée.",
+  'renderer.failedDetail':
+    'Elle a été rechargée plusieurs fois, sans succès. Les sauvegardes continuent en arrière-plan. Vous pouvez la recharger encore une fois, ou quitter SyncVault et le redémarrer.\n\nDétails : {logPath}',
+  'renderer.unresponsiveMessage': 'La fenêtre de SyncVault ne répond pas.',
+  'renderer.unresponsiveDetail':
+    'Les sauvegardes continuent en arrière-plan. Vous pouvez patienter ou recharger la fenêtre.',
+  'renderer.reload': 'Recharger la fenêtre',
+  'renderer.wait': 'Patienter',
+  'renderer.quit': 'Quitter SyncVault',
 };
 
 const ES: StringTable = {
@@ -209,6 +245,15 @@ const ES: StringTable = {
   'tray.statusServiceUnreachable': 'Servicio no accesible – no se ejecutan copias',
   'tray.statusNeedsPairing': 'Sin vincular con el servicio – abre SyncVault',
   'tray.statusStartFailed': 'Servicio no iniciado – no se ejecutan copias',
+  'renderer.failedMessage': 'No se pudo mostrar la ventana de SyncVault.',
+  'renderer.failedDetail':
+    'Se recargó varias veces sin éxito. Las copias de seguridad siguen en segundo plano. Puedes cargarla una vez más o salir de SyncVault e iniciarlo de nuevo.\n\nDetalles: {logPath}',
+  'renderer.unresponsiveMessage': 'La ventana de SyncVault no responde.',
+  'renderer.unresponsiveDetail':
+    'Las copias de seguridad siguen en segundo plano. Puedes esperar o recargar la ventana.',
+  'renderer.reload': 'Recargar ventana',
+  'renderer.wait': 'Esperar',
+  'renderer.quit': 'Salir de SyncVault',
 };
 
 export const MAIN_STRINGS: Readonly<Record<MainLocale, StringTable>> = {
