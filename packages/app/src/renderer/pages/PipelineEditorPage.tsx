@@ -458,6 +458,7 @@ function PipelineEditorInner(): React.JSX.Element {
 
   const handleNodeConfigUpdate = useCallback(
     (nodeId: string, config: Record<string, unknown>) => {
+      history.push({ nodes: [...nodes], edges: [...edges] });
       setNodes((nds) =>
         nds.map((n) => {
           if (n.id !== nodeId) return n;
@@ -477,7 +478,7 @@ function PipelineEditorInner(): React.JSX.Element {
       setExpandedNodeId(null);
       setIsDirty(true);
     },
-    [setNodes],
+    [setNodes, nodes, edges, history],
   );
 
   const handleSave = useCallback(async () => {
@@ -639,6 +640,7 @@ function PipelineEditorInner(): React.JSX.Element {
         } satisfies PipelineNodeData,
       };
 
+      history.push({ nodes: [...nodes], edges: [...edges] });
       setNodes((nds) => [...nds, newNode]);
       setIsDirty(true);
       scheduleRefit();
@@ -649,7 +651,7 @@ function PipelineEditorInner(): React.JSX.Element {
         setPendingNodeId(nodeId);
       }
     },
-    [screenToFlowPosition, setNodes, scheduleRefit],
+    [screenToFlowPosition, setNodes, scheduleRefit, nodes, edges, history],
   );
 
   // Request deletion of a node (shows confirmation)
@@ -683,21 +685,28 @@ function PipelineEditorInner(): React.JSX.Element {
   }, [nodes, edges, history, setNodes, scheduleRefit]);
 
   // ── Undo / Redo handlers ──────────────────────────────────────────────────
-  const handleUndo = useCallback(() => {
-    const state = history.undo();
-    if (state) {
+  // Review 2026-11-12 #38: the history gets the state on screen and returns
+  // the one to show. An open config panel belongs to a node that may no
+  // longer exist, so it closes.
+  const applyHistoryState = useCallback(
+    (state: { nodes: Node[]; edges: Edge[] } | undefined) => {
+      if (!state) return;
       setNodes(state.nodes);
       setEdges(state.edges);
-    }
-  }, [history, setNodes, setEdges]);
+      setExpandedNodeId(null);
+      setPendingNodeId(null);
+      setIsDirty(true);
+    },
+    [setNodes, setEdges],
+  );
+
+  const handleUndo = useCallback(() => {
+    applyHistoryState(history.undo({ nodes: [...nodes], edges: [...edges] }));
+  }, [history, nodes, edges, applyHistoryState]);
 
   const handleRedo = useCallback(() => {
-    const state = history.redo();
-    if (state) {
-      setNodes(state.nodes);
-      setEdges(state.edges);
-    }
-  }, [history, setNodes, setEdges]);
+    applyHistoryState(history.redo({ nodes: [...nodes], edges: [...edges] }));
+  }, [history, nodes, edges, applyHistoryState]);
 
   // Keyboard shortcuts: Ctrl+Z = undo, Ctrl+Shift+Z / Ctrl+Y = redo
   useEffect(() => {

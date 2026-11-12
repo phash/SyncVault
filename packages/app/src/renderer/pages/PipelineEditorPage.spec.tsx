@@ -382,3 +382,48 @@ describe('PipelineEditorPage — workflow-only nodes on a job (APP-19)', () => {
     expect(mockCreateWorkflow).toHaveBeenCalledTimes(1);
   });
 });
+
+// Review 2026-11-12 #38: undo was off by one — the first undo did nothing,
+// later ones reverted two actions and the newest state could not be redone.
+describe('PipelineEditorPage — undo / redo history (#38)', () => {
+  let now = 1_000;
+  beforeEach(() => {
+    // Node ids come from Date.now(); two adds in one millisecond would share one.
+    now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => (now += 7));
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const realNodeCount = (): number =>
+    document.querySelectorAll('.react-flow__node[data-id^="node-"]').length;
+
+  async function addLocalFolder(): Promise<void> {
+    fireEvent.click(screen.getByRole('button', { name: /Ordner hinzufügen/i }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Lokaler Ordner/i }));
+  }
+
+  it('undoes the first change, and redo brings it back', async () => {
+    renderWithProviders();
+    await addLocalFolder();
+    await waitFor(() => expect(realNodeCount()).toBe(1));
+    const undoBtn = screen.getByRole('button', { name: 'Rückgängig' });
+    expect(undoBtn).toBeEnabled();
+
+    fireEvent.click(undoBtn);
+    await waitFor(() => expect(realNodeCount()).toBe(0));
+    const redoBtn = screen.getByRole('button', { name: 'Wiederholen' });
+    expect(redoBtn).toBeEnabled();
+
+    fireEvent.click(redoBtn);
+    await waitFor(() => expect(realNodeCount()).toBe(1));
+  });
+
+  it('one Ctrl+Z reverts exactly one change', async () => {
+    renderWithProviders();
+    await addLocalFolder();
+    await addLocalFolder();
+    await waitFor(() => expect(realNodeCount()).toBe(2));
+    fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true });
+    await waitFor(() => expect(realNodeCount()).toBe(1));
+  });
+});
