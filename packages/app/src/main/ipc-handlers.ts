@@ -7,6 +7,7 @@ import { mt } from './main-i18n.js';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readFileSync, existsSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import type { ServiceManager } from './service-manager.js';
 import {
   getServiceLinkState,
@@ -92,6 +93,7 @@ const CHANNELS = [
   'update:download',
   'update:install',
   'dialog:openDirectory',
+  'fs:existsForUser',
   'backup:restore',
 ] as const;
 
@@ -434,6 +436,22 @@ export function registerIpcHandlers(
       properties: ['openDirectory'],
     });
     return result.canceled ? null : (result.filePaths[0] ?? null);
+  });
+
+  // Review 2026-11-12 #78: in service mode the service cannot see a drive
+  // letter the user mapped (M:). This process runs as the user and answers
+  // only whether such a folder exists for them — a boolean, no listing. A
+  // share or a relative path is never touched (no network logon is tried).
+  ipcMainHandle('fs:existsForUser', async (_event, folder: unknown): Promise<boolean> => {
+    if (typeof folder !== 'string' || folder.length === 0 || folder.length > 4096) return false;
+    if (folder.startsWith('\\\\') || folder.startsWith('//') || !path.isAbsolute(folder)) {
+      return false;
+    }
+    try {
+      return (await stat(folder)).isDirectory();
+    } catch {
+      return false;
+    }
   });
 
   ipcMainHandle('backup:restore', async (_event, source: unknown) => {

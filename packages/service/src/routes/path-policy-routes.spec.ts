@@ -9,7 +9,7 @@ import os from 'node:os';
 import type { FastifyInstance } from 'fastify';
 import { JobType, TriggerType, ConflictStrategy } from '@syncvault/core';
 import { createTestServer } from '../test-helpers.js';
-import { probeAccess } from './path-policy-routes.js';
+import { probeAccess, probeFolder } from './path-policy-routes.js';
 
 // Use platform-appropriate absolute paths. On Windows `path.isAbsolute`
 // only accepts drive-letter prefixes; on Linux / macOS it only accepts
@@ -499,5 +499,83 @@ describe('probeAccess asks the filesystem, not the attribute bits', () => {
       fs.chmodSync(dir, 0o700);
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// Review 2026-11-12 #78: a source is only read in a one-way job, so a
+// listable but read-only source is fine there. The probe says which half
+// failed, and the check route passes both halves on.
+describe('probeFolder (read and write apart)', () => {
+  const itPosixUser = process.platform !== 'win32' && process.getuid?.() !== 0 ? it : it.skip;
+
+  it('reports a missing folder as not existing', async () => {
+    expect(await probeFolder(path.join(os.tmpdir(), 'sv-does-not-exist-7c1'))).toEqual({
+      exists: false,
+      readable: false,
+      writable: false,
+    });
+  });
+
+  it('reports a normal folder as readable and writable', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-probe-'));
+    try {
+      expect(await probeFolder(dir)).toEqual({ exists: true, readable: true, writable: true });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  itPosixUser('reports a listable but read-only folder as readable and not writable', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-probe-'));
+    fs.chmodSync(dir, 0o500);
+    try {
+      expect(await probeFolder(dir)).toEqual({ exists: true, readable: true, writable: false });
+    } finally {
+      fs.chmodSync(dir, 0o700);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('POST /api/settings/allowed-roots/check — read and write apart (#78)', () => {
+  let app: FastifyInstance;
+  let dir: string;
+
+  beforeEach(async () => {
+    app = await createTestServer();
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-check-'));
+    await app.inject({
+      method: 'PUT',
+      url: '/api/settings/allowed-roots',
+      payload: { roots: [dir] },
+    });
+  });
+
+  afterEach(async () => {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('returns readable and writable next to status and access', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/settings/allowed-roots/check',
+      payload: { path: dir },
+    });
+    expect(res.json<{ data: unknown }>().data).toEqual({
+      status: 'allowed',
+      access: 'ok',
+      readable: true,
+      writable: true,
+    });
+  });
+
+  it('returns access missing and no probe halves for a folder that does not exist', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/settings/allowed-roots/check',
+      payload: { path: path.join(dir, 'nope') },
+    });
+    expect(res.json<{ data: unknown }>().data).toEqual({ status: 'allowed', access: 'missing' });
   });
 });

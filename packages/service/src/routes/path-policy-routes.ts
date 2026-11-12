@@ -105,7 +105,20 @@ export function classifyPath(input: string, allowedRoots: string[]): PathCheckSt
  */
 export type PathAccess = 'ok' | 'no-access' | 'missing';
 
-export async function probeAccess(input: string): Promise<PathAccess> {
+/**
+ * What THIS process can do with a folder, read and write apart (review
+ * 2026-11-12 #78): a one-way job only reads its source, so a listable but
+ * read-only source works, while the same answer for a destination does not.
+ */
+export interface FolderProbe {
+  exists: boolean;
+  /** This process can list it. */
+  readable: boolean;
+  /** This process can create a file in it. */
+  writable: boolean;
+}
+
+export async function probeFolder(input: string): Promise<FolderProbe> {
   // `fs.access` cannot answer this on Windows: libuv reads file ATTRIBUTES
   // there, never the ACL, so a folder always looks writable (service-mode
   // review 2026-10-03). Ask the filesystem for real: list it, then create
@@ -115,7 +128,8 @@ export async function probeAccess(input: string): Promise<PathAccess> {
     dir = await fs.opendir(input);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    return code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'no-access';
+    const exists = !(code === 'ENOENT' || code === 'ENOTDIR');
+    return { exists, readable: false, writable: false };
   }
   await dir.close().catch(() => undefined);
   const probe = path.join(input, `.syncvault-access-probe-${randomUUID()}`);
@@ -123,10 +137,20 @@ export async function probeAccess(input: string): Promise<PathAccess> {
     const handle = await fs.open(probe, 'wx');
     await handle.close();
   } catch {
-    return 'no-access';
+    return { exists: true, readable: true, writable: false };
   }
   await fs.unlink(probe).catch(() => undefined);
-  return 'ok';
+  return { exists: true, readable: true, writable: true };
+}
+
+/** The probe folded into one verdict (see `PathAccess`). */
+export function accessOf(probe: FolderProbe): PathAccess {
+  if (!probe.exists) return 'missing';
+  return probe.readable && probe.writable ? 'ok' : 'no-access';
+}
+
+export async function probeAccess(input: string): Promise<PathAccess> {
+  return accessOf(await probeFolder(input));
 }
 
 // ---------------------------------------------------------------------------
@@ -215,7 +239,9 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
 
       const status = classifyPath(parsed.data.path, storedRoots());
       // Only probe what the policy lets through — never touch a denied path.
-      const access = status === 'denied' ? undefined : await probeAccess(parsed.data.path);
+      // One probe per check: it creates and removes a file in the folder.
+      const probe = status === 'denied' ? undefined : await probeFolder(parsed.data.path);
+      const access = probe === undefined ? undefined : accessOf(probe);
       // Review 2026-11-12 #52: why a path is denied. A share needs a drive
       // letter, a system folder cannot be used at all — the UI says which.
       // The same predicate the policy refuses UNC paths with, not a message.
@@ -229,6 +255,8 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
         data: {
           status,
           ...(access === undefined ? {} : { access }),
+          // Review 2026-11-12 #78: which half failed, for a folder that exists.
+          ...(probe?.exists === true ? { readable: probe.readable, writable: probe.writable } : {}),
           ...(reason === undefined ? {} : { reason }),
         },
       });

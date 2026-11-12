@@ -135,7 +135,9 @@
       "serviceGrantCancelled": "L'autorisation a été annulée. Le service ne peut toujours pas accéder à ce dossier.",
       "noPermission": "SyncVault n'a pas l'autorisation d'accéder à ce dossier. Vérifiez les autorisations du dossier.",
       "networkPath": "SyncVault ne peut pas utiliser directement un dossier réseau (\\\\serveur\\partage). Connectez le partage comme lecteur réseau (par ex. M:) et choisissez-y le dossier.",
-      "grantListFull": "La liste des dossiers autorisés est pleine ({{max}} au maximum). Retirez dans Paramètres › Dossiers et accès un dossier dont aucune tâche n’a plus besoin."
+      "grantListFull": "La liste des dossiers autorisés est pleine ({{max}} au maximum). Retirez dans Paramètres › Dossiers et accès un dossier dont aucune tâche n’a plus besoin.",
+      "sourceMissing": "Ce dossier n’existe pas. Vérifiez l’orthographe ou choisissez le dossier avec « Parcourir ».",
+      "serviceCannotSeeDrive": "Le service SyncVault ne voit pas ce lecteur : il n’est connecté que dans votre session Windows (par ex. un lecteur réseau). Une autorisation n’y change rien. Choisissez un dossier sur un lecteur local ou demandez à un administrateur de configurer le lecteur réseau pour le service."
     },
     "partialSaveOldJob": "La nouvelle sauvegarde a été enregistrée, mais l'ancienne tâche n'a pas pu être supprimée. « Supprimer l'ancienne entrée » réessaie sans rien créer en double.",
     "partialSaveOldWorkflow": "La nouvelle tâche a été enregistrée, mais l'ancienne sauvegarde n'a pas pu être supprimée. « Supprimer l'ancienne entrée » réessaie sans rien créer en double.",

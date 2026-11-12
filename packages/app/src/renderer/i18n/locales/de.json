@@ -135,7 +135,9 @@
       "serviceGrantCancelled": "Die Freigabe wurde abgebrochen. Der Dienst hat weiterhin keinen Zugriff auf diesen Ordner.",
       "noPermission": "SyncVault hat keine Berechtigung für diesen Ordner. Prüfe die Ordnerrechte.",
       "networkPath": "Einen Netzwerkordner (\\\\Server\\Freigabe) kann SyncVault nicht direkt verwenden. Verbinde die Freigabe als Netzlaufwerk (z. B. M:) und wähle den Ordner dort aus.",
-      "grantListFull": "Die Liste der freigegebenen Ordner ist voll (höchstens {{max}}). Entferne unter Einstellungen › Ordner & Zugriff einen Ordner, den kein Job mehr braucht."
+      "grantListFull": "Die Liste der freigegebenen Ordner ist voll (höchstens {{max}}). Entferne unter Einstellungen › Ordner & Zugriff einen Ordner, den kein Job mehr braucht.",
+      "sourceMissing": "Dieser Ordner existiert nicht. Bitte die Schreibweise prüfen oder den Ordner mit „Durchsuchen“ auswählen.",
+      "serviceCannotSeeDrive": "Der SyncVault-Dienst sieht dieses Laufwerk nicht – es ist nur in deiner Windows-Sitzung verbunden (z. B. ein Netzlaufwerk). Eine Freigabe hilft hier nicht. Wähle einen Ordner auf einem lokalen Laufwerk oder lass das Netzlaufwerk vom Administrator für den Dienst einrichten."
     },
     "partialSaveOldJob": "Die neue Sicherung wurde gespeichert, aber der alte Job konnte nicht entfernt werden. „Alten Eintrag entfernen“ versucht es erneut, ohne etwas doppelt anzulegen.",
     "partialSaveOldWorkflow": "Der neue Job wurde gespeichert, aber die alte Sicherung konnte nicht entfernt werden. „Alten Eintrag entfernen“ versucht es erneut, ohne etwas doppelt anzulegen.",

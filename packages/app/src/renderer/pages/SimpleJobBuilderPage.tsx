@@ -744,7 +744,13 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                     ×
                   </button>
                 )}
-                <FolderAccessNotice path={src} autoGrant={picked.has(src)} />
+                <FolderAccessNotice
+                  path={src}
+                  autoGrant={picked.has(src)}
+                  purpose="source"
+                  // Only a two-way job writes into its source.
+                  needsWrite={form.mode === 'two-way'}
+                />
               </li>
             ))}
           </ul>
@@ -823,7 +829,11 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
               {t('simpleJob.browse')}
             </button>
           </div>
-          <FolderAccessNotice path={form.destination} autoGrant={picked.has(form.destination)} />
+          <FolderAccessNotice
+            path={form.destination}
+            autoGrant={picked.has(form.destination)}
+            purpose="destination"
+          />
           {errors.destination && (
             <p className="sv-error-text" role="alert">
               {t(errors.destination)}

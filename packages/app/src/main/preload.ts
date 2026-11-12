@@ -174,6 +174,12 @@ contextBridge.exposeInMainWorld('syncvault', {
     openDirectory: (): Promise<string | null> => ipcRenderer.invoke('dialog:openDirectory'),
   },
 
+  // Review 2026-11-12 #78: does the USER see this folder (a mapped drive the
+  // service account cannot)? A boolean only.
+  fs: {
+    existsForUser: (path: string): Promise<boolean> => ipcRenderer.invoke('fs:existsForUser', path),
+  },
+
   // Backup & restore
   backup: {
     /**

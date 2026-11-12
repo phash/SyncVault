@@ -572,3 +572,108 @@ describe('FolderAccessNotice — a full allowlist', () => {
     expect(await screen.findByTestId('folder-access-error')).toHaveTextContent(/voll/);
   });
 });
+
+// Review 2026-11-12 #78: the notice did not know a source from a destination.
+// A missing source (typo) or a drive the service cannot see said nothing; a
+// read-only source of a one-way job was flagged as "keine Berechtigung".
+describe('FolderAccessNotice — source or destination', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function answer(data: Record<string, unknown>): ReturnType<typeof vi.fn> {
+    return vi.fn().mockImplementation((url: string) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve(url.includes('/allowed-roots/check') ? { data } : { data: [] }),
+      }),
+    );
+  }
+
+  function link(state: string, existsForUser?: boolean): void {
+    vi.stubGlobal('syncvault', {
+      service: { getAuthToken: async () => 't', getLink: async () => state, grant: vi.fn() },
+      ...(existsForUser === undefined
+        ? {}
+        : { fs: { existsForUser: vi.fn().mockResolvedValue(existsForUser) } }),
+    });
+  }
+
+  it('warns about a source folder that does not exist, without a grant button', async () => {
+    vi.stubGlobal('fetch', answer({ status: 'allowed', access: 'missing' }));
+    link('embedded');
+    render(<FolderAccessNotice path="D:\\Praxsidaten" purpose="source" />, { wrapper: Wrapper });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/existiert nicht/);
+    expect(screen.queryByTestId('folder-access-grant')).not.toBeInTheDocument();
+  });
+
+  it('a typed missing source outside the allowlist is not offered a grant either', async () => {
+    vi.stubGlobal('fetch', answer({ status: 'not-allowed', access: 'missing' }));
+    link('embedded');
+    render(<FolderAccessNotice path="D:\\Praxsidaten" purpose="source" />, { wrapper: Wrapper });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/existiert nicht/);
+    expect(screen.queryByTestId('folder-access-grant')).not.toBeInTheDocument();
+  });
+
+  it('stays quiet for a destination that does not exist yet (created on the first run)', async () => {
+    const fetchMock = answer({ status: 'allowed', access: 'missing' });
+    vi.stubGlobal('fetch', fetchMock);
+    link('embedded');
+    render(<FolderAccessNotice path="E:\\Neu" purpose="destination" />, { wrapper: Wrapper });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('in service mode explains a drive the service cannot see, without any grant button', async () => {
+    vi.stubGlobal('fetch', answer({ status: 'allowed', access: 'missing' }));
+    link('paired', true);
+    render(<FolderAccessNotice path="M:\\Sicherung" purpose="destination" />, { wrapper: Wrapper });
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /Dienst sieht dieses Laufwerk nicht/,
+    );
+    expect(screen.queryByTestId('folder-access-grant')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('folder-access-service-grant')).not.toBeInTheDocument();
+  });
+
+  it('does not warn about a readable, read-only source in a one-way mode', async () => {
+    const fetchMock = answer({
+      status: 'allowed',
+      access: 'no-access',
+      readable: true,
+      writable: false,
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    link('embedded');
+    render(<FolderAccessNotice path="R:\\Archiv" purpose="source" needsWrite={false} />, {
+      wrapper: Wrapper,
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(screen.queryByTestId('folder-access-notice')).not.toBeInTheDocument();
+  });
+
+  it('still warns when the mode writes to the source', async () => {
+    vi.stubGlobal(
+      'fetch',
+      answer({ status: 'allowed', access: 'no-access', readable: true, writable: false }),
+    );
+    link('embedded');
+    render(<FolderAccessNotice path="R:\\Archiv" purpose="source" needsWrite />, {
+      wrapper: Wrapper,
+    });
+    expect(await screen.findByTestId('folder-access-notice')).toHaveTextContent(/Berechtigung/);
+  });
+
+  it('still warns about a read-only destination', async () => {
+    vi.stubGlobal(
+      'fetch',
+      answer({ status: 'allowed', access: 'no-access', readable: true, writable: false }),
+    );
+    link('embedded');
+    render(<FolderAccessNotice path="R:\\Ziel" purpose="destination" />, { wrapper: Wrapper });
+    expect(await screen.findByTestId('folder-access-notice')).toHaveTextContent(/Berechtigung/);
+  });
+});

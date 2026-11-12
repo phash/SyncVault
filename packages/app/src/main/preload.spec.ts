@@ -252,3 +252,27 @@ describe('preload deep-link bridge', () => {
     expect(block).toMatch(/onNavigate: /);
   });
 });
+
+// Review 2026-11-12 #78: the folder notice asks main whether the USER sees a
+// folder the service cannot (a mapped network drive).
+describe('preload fs bridge', () => {
+  beforeEach(async () => {
+    vi.resetModules();
+    ipc.invoke.mockReset();
+    await import('./preload.js');
+  });
+
+  it('fs.existsForUser invokes fs:existsForUser with the path', async () => {
+    const fsBridge = (ipc.exposed.value as { fs?: { existsForUser?: (p: string) => unknown } }).fs;
+    expect(typeof fsBridge?.existsForUser).toBe('function');
+    await fsBridge?.existsForUser?.('M:\\Sicherung');
+    expect(ipc.invoke).toHaveBeenCalledWith('fs:existsForUser', 'M:\\Sicherung');
+  });
+
+  it('is declared in preload.d.ts', async () => {
+    const { readFileSync } = await import('node:fs');
+    const path = await import('node:path');
+    const dts = readFileSync(path.resolve(__dirname, '..', 'types', 'preload.d.ts'), 'utf8');
+    expect(dts).toMatch(/fs: \{\s*[^}]*existsForUser: \(path: string\) => Promise<boolean>;/);
+  });
+});

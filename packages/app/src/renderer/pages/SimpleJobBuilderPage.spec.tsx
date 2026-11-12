@@ -513,6 +513,34 @@ describe('SimpleJobBuilderPage', () => {
   });
 });
 
+// Review 2026-11-12 #78: the notices know a source from a destination.
+describe('Folder notices per role', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('warns about a missing source, not about a missing destination', async () => {
+    vi.stubGlobal(
+      'fetch',
+      fetchRouter({
+        'POST /api/settings/allowed-roots/check': {
+          data: { status: 'allowed', access: 'missing' },
+        },
+      }),
+    );
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'custom');
+    fireEvent.change(screen.getByTestId('simple-source-0'), {
+      target: { value: 'D:\\Praxsidaten' },
+    });
+    fireEvent.change(screen.getByTestId('simple-destination'), { target: { value: 'E:\\Neu' } });
+
+    expect(await screen.findByText(/existiert nicht/)).toBeInTheDocument();
+    expect(screen.getAllByTestId('folder-access-notice')).toHaveLength(1);
+  });
+});
+
 // Review 2026-11-12 #79: while the app was not paired (or the service still
 // starting), Save failed with a generic error; now it waits, and says why.
 describe('Save while the service is not usable yet', () => {

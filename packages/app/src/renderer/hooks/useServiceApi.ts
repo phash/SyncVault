@@ -60,6 +60,13 @@ export interface PathCheck {
    * needs a drive letter, a system folder cannot be used at all.
    */
   reason?: 'network-path' | 'protected';
+  /**
+   * For a folder that exists: whether the service can list it and create a
+   * file in it (review 2026-11-12 #78 — a one-way source only needs to be
+   * read). Absent when unknown.
+   */
+  readable?: boolean;
+  writable?: boolean;
 }
 
 /** A job or workflow referencing a local path inside a given allowed root. */
@@ -668,10 +675,16 @@ export function useServiceApi(): ServiceApi {
 
   const checkPath = useCallback(async (p: string): Promise<PathCheck> => {
     try {
-      const data = await request<{ status?: unknown; access?: unknown; reason?: unknown }>(
-        '/api/settings/allowed-roots/check',
-        { method: 'POST', body: JSON.stringify({ path: p }) },
-      );
+      const data = await request<{
+        status?: unknown;
+        access?: unknown;
+        reason?: unknown;
+        readable?: unknown;
+        writable?: unknown;
+      }>('/api/settings/allowed-roots/check', {
+        method: 'POST',
+        body: JSON.stringify({ path: p }),
+      });
       // Anything the client does not recognise is "we do not know", never a
       // warning: an unexpected response shape must not flag a good folder.
       const status: PathCheckStatus =
@@ -686,7 +699,13 @@ export function useServiceApi(): ServiceApi {
         status === 'denied' && (data?.reason === 'network-path' || data?.reason === 'protected')
           ? data.reason
           : undefined;
-      return reason === undefined ? { status, access } : { status, access, reason };
+      return {
+        status,
+        access,
+        ...(reason === undefined ? {} : { reason }),
+        ...(typeof data?.readable === 'boolean' ? { readable: data.readable } : {}),
+        ...(typeof data?.writable === 'boolean' ? { writable: data.writable } : {}),
+      };
     } catch {
       // Deliberately swallowed. This drives an advisory hint next to a folder
       // field; a failed check must not stop the user from picking a folder or

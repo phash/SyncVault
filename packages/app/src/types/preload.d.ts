@@ -96,6 +96,10 @@ export interface SyncVaultAPI {
   dialog: {
     openDirectory: () => Promise<string | null>;
   };
+  /** Review 2026-11-12 #78: whether the user (not the service) sees a folder. */
+  fs: {
+    existsForUser: (path: string) => Promise<boolean>;
+  };
   backup: {
     /** APP-22: `code: 'jobs-running'` when syncs were still running at the deadline. */
     restore: (source: string) => Promise<{

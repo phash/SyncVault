@@ -33,6 +33,17 @@ export interface FolderAccessNoticeProps {
    * once and then leaves the button and the error, as a manual one does.
    */
   autoGrant?: boolean;
+  /**
+   * What the folder is for (review 2026-11-12 #78). A missing SOURCE is a
+   * typo or an absent drive and every run would fail; a missing DESTINATION
+   * is created on the first run. Defaults to `destination`.
+   */
+  purpose?: 'source' | 'destination';
+  /**
+   * Whether the job writes into this folder. A one-way job only reads its
+   * source, so a readable but read-only source is fine. Defaults to true.
+   */
+  needsWrite?: boolean;
 }
 
 /** Delay between the last change of `path` and the allowlist check. */
@@ -46,11 +57,17 @@ interface Verdict {
   access?: PathAccess;
   /** Why a denied folder is denied. */
   reason?: PathCheck['reason'];
+  readable?: boolean;
+  writable?: boolean;
+  /** Service mode, folder missing for the service: does the USER see it? */
+  userSees?: boolean;
 }
 
 export function FolderAccessNotice({
   path,
   autoGrant = false,
+  purpose = 'destination',
+  needsWrite = true,
 }: FolderAccessNoticeProps): React.JSX.Element | null {
   const { t } = useTranslation();
   const api = useServiceApi();
@@ -66,13 +83,31 @@ export function FolderAccessNotice({
    * one request (review 2026-11-12 #100): each check creates and removes a
    * probe file in the folder, and counts against the rate limit.
    */
+  const serviceMode = link === 'paired' || link === 'needs-pairing';
   const check = useCallback(
     async (p: string): Promise<Verdict> => {
-      const { status, access, reason } = await api.checkPath(p);
-      if (status === 'allowed') return { path: p, status, access };
-      return reason === undefined ? { path: p, status } : { path: p, status, reason };
+      const { status, access, reason, readable, writable } = await api.checkPath(p);
+      if (status === 'denied') {
+        return reason === undefined ? { path: p, status } : { path: p, status, reason };
+      }
+      // #78: in service mode, a folder the service does not find may be one
+      // only the user sees (a drive letter mapped in their session).
+      const userSees =
+        serviceMode && access === 'missing'
+          ? await (window.syncvault?.fs?.existsForUser?.(p) ?? Promise.resolve(false)).catch(
+              () => false,
+            )
+          : undefined;
+      return {
+        path: p,
+        status,
+        access,
+        ...(readable === undefined ? {} : { readable }),
+        ...(writable === undefined ? {} : { writable }),
+        ...(userSees === undefined ? {} : { userSees }),
+      };
     },
-    [api],
+    [api, serviceMode],
   );
 
   /** Append `p` to the allowlist — the FULL list goes out (`PUT` replaces). */
@@ -173,11 +208,34 @@ export function FolderAccessNotice({
   // between the field changing and the new check returning.
   const status: PathCheckStatus = path && verdict?.path === path ? verdict.status : 'unknown';
   const access = path && verdict?.path === path ? verdict.access : undefined;
-  const reason = path && verdict?.path === path ? verdict.reason : undefined;
+  const current = path && verdict?.path === path ? verdict : null;
+  const reason = current?.reason;
   const error = path && failure?.path === path ? failure.message : null;
-  const serviceMode = link === 'paired' || link === 'needs-pairing';
 
-  if (status === 'allowed' && access === 'no-access') {
+  // #78: a folder that does not exist (for the service). No grant button: a
+  // grant cannot create a folder or show the service a user's drive letter.
+  if (access === 'missing' && (status === 'allowed' || status === 'not-allowed')) {
+    const message =
+      serviceMode && current?.userSees === true
+        ? t('simpleJob.access.serviceCannotSeeDrive')
+        : purpose === 'source'
+          ? t('simpleJob.access.sourceMissing')
+          : null;
+    if (message !== null) {
+      return (
+        <div className="sv-folder-access" data-testid="folder-access-notice">
+          <p className="sv-error-text" role="alert">
+            <span aria-hidden="true">⚠</span> {message}
+          </p>
+        </div>
+      );
+    }
+  }
+
+  // #78: a source a one-way job only reads may be read-only.
+  const readOnlyIsFine = !needsWrite && current?.readable === true && current.writable === false;
+
+  if (status === 'allowed' && access === 'no-access' && !readOnlyIsFine) {
     return (
       <div className="sv-folder-access" data-testid="folder-access-notice">
         <p className="sv-error-text" role="alert">

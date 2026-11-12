@@ -2,7 +2,7 @@
 // SyncVault — ipc-handlers tests
 // ---------------------------------------------------------------------------
 
-import { mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -220,7 +220,7 @@ describe('registerIpcHandlers', () => {
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore';
     // SVC-6 added service:link + service:pair, SEC-6 service:grant — update count when channels change.
     // Review 2026-11-12: + service:startupPhase (#22), deep-link:consumePending (#92).
-    expect(ipcMain.handle).toHaveBeenCalledTimes(30);
+    expect(ipcMain.handle).toHaveBeenCalledTimes(31);
   });
 
   // SVC-6: the renderer asks how it is connected and can request pairing.
@@ -491,6 +491,40 @@ describe('registerIpcHandlers', () => {
       registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
       const result = await (await getHandler('service:waitReady'))();
       expect(result).toEqual({ success: false, error: 'port in use' });
+    });
+  });
+
+  // Review 2026-11-12 #78: in service mode the service cannot see a drive the
+  // user mapped (M:). Main runs as the user and answers only "is it there".
+  describe('fs:existsForUser', () => {
+    let dir: string;
+    beforeEach(async () => {
+      dir = path.join(tmpdir(), `sv-exists-${process.pid}-${Date.now()}`);
+      await mkdir(dir, { recursive: true });
+    });
+    afterEach(() => rm(dir, { recursive: true, force: true }));
+
+    async function existsForUser(p: unknown): Promise<unknown> {
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      return (await getHandler('fs:existsForUser'))(undefined, p);
+    }
+
+    it('is true for a folder the user sees', async () => {
+      expect(await existsForUser(dir)).toBe(true);
+    });
+
+    it('is false for a missing folder', async () => {
+      expect(await existsForUser(path.join(dir, 'nope'))).toBe(false);
+    });
+
+    it('is false for a file, a relative path, a share and a non-string, without touching them', async () => {
+      await writeFile(path.join(dir, 'x.txt'), 'x');
+      expect(await existsForUser(path.join(dir, 'x.txt'))).toBe(false);
+      expect(await existsForUser('relative/dir')).toBe(false);
+      expect(await existsForUser('\\\\nas\\share')).toBe(false);
+      expect(await existsForUser('//nas/share')).toBe(false);
+      expect(await existsForUser(42)).toBe(false);
     });
   });
 
@@ -869,7 +903,7 @@ describe('removeIpcHandlers', () => {
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore' — update count when channels change.
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(30);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(31);
   });
 
   it('removes each expected channel', async () => {

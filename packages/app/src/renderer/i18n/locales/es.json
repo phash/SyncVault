@@ -135,7 +135,9 @@
       "serviceGrantCancelled": "Se canceló la autorización. El servicio sigue sin poder acceder a esta carpeta.",
       "noPermission": "SyncVault no tiene permiso para esta carpeta. Comprueba los permisos de la carpeta.",
       "networkPath": "SyncVault no puede usar directamente una carpeta de red (\\\\servidor\\recurso). Conecta el recurso como unidad de red (p. ej., M:) y elige la carpeta allí.",
-      "grantListFull": "La lista de carpetas autorizadas está llena (como máximo {{max}}). Quita en Configuración › Carpetas y acceso una carpeta que ya no use ninguna tarea."
+      "grantListFull": "La lista de carpetas autorizadas está llena (como máximo {{max}}). Quita en Configuración › Carpetas y acceso una carpeta que ya no use ninguna tarea.",
+      "sourceMissing": "Esta carpeta no existe. Comprueba cómo está escrita o elige la carpeta con «Examinar».",
+      "serviceCannotSeeDrive": "El servicio SyncVault no ve esta unidad: solo está conectada en tu sesión de Windows (p. ej., una unidad de red). Una autorización no ayuda aquí. Elige una carpeta en una unidad local o pide a un administrador que configure la unidad de red para el servicio."
     },
     "partialSaveOldJob": "La nueva copia de seguridad se guardó, pero no se pudo eliminar la tarea antigua. «Eliminar entrada antigua» lo vuelve a intentar sin crear nada por duplicado.",
     "partialSaveOldWorkflow": "La nueva tarea se guardó, pero no se pudo eliminar la copia de seguridad antigua. «Eliminar entrada antigua» lo vuelve a intentar sin crear nada por duplicado.",

@@ -135,7 +135,9 @@
       "serviceGrantCancelled": "The approval was cancelled. The service still cannot access this folder.",
       "noPermission": "SyncVault has no permission for this folder. Check the folder's permissions.",
       "networkPath": "SyncVault cannot use a network folder (\\\\server\\share) directly. Connect the share as a network drive (e.g. M:) and choose the folder there.",
-      "grantListFull": "The list of allowed folders is full (at most {{max}}). Remove a folder no job needs any more under Settings › Folders & access."
+      "grantListFull": "The list of allowed folders is full (at most {{max}}). Remove a folder no job needs any more under Settings › Folders & access.",
+      "sourceMissing": "This folder does not exist. Please check the spelling or choose the folder with “Browse”.",
+      "serviceCannotSeeDrive": "The SyncVault service cannot see this drive – it is connected only in your Windows session (e.g. a network drive). Granting access does not help here. Choose a folder on a local drive or ask an administrator to set up the network drive for the service."
     },
     "partialSaveOldJob": "The new backup was saved, but the old job could not be removed. “Remove old entry” tries again without creating anything twice.",
     "partialSaveOldWorkflow": "The new job was saved, but the old backup could not be removed. “Remove old entry” tries again without creating anything twice.",

@@ -135,7 +135,9 @@
       "serviceGrantCancelled": "L'autorizzazione è stata annullata. Il servizio continua a non poter accedere alla cartella.",
       "noPermission": "SyncVault non ha l'autorizzazione per questa cartella. Controlla i permessi della cartella.",
       "networkPath": "SyncVault non può usare direttamente una cartella di rete (\\\\server\\condivisione). Collega la condivisione come unità di rete (ad es. M:) e scegli lì la cartella.",
-      "grantListFull": "L'elenco delle cartelle autorizzate è pieno (al massimo {{max}}). Rimuovi in Impostazioni › Cartelle e accessi una cartella che nessun job usa più."
+      "grantListFull": "L'elenco delle cartelle autorizzate è pieno (al massimo {{max}}). Rimuovi in Impostazioni › Cartelle e accessi una cartella che nessun job usa più.",
+      "sourceMissing": "Questa cartella non esiste. Controlla come è scritta o scegli la cartella con «Sfoglia».",
+      "serviceCannotSeeDrive": "Il servizio SyncVault non vede questa unità: è collegata solo nella tua sessione di Windows (ad es. un’unità di rete). Un’autorizzazione qui non aiuta. Scegli una cartella su un’unità locale o chiedi a un amministratore di configurare l’unità di rete per il servizio."
     },
     "partialSaveOldJob": "Il nuovo backup è stato salvato, ma non è stato possibile rimuovere il vecchio job. «Rimuovi la vecchia voce» riprova senza creare duplicati.",
     "partialSaveOldWorkflow": "Il nuovo job è stato salvato, ma non è stato possibile rimuovere il vecchio backup. «Rimuovi la vecchia voce» riprova senza creare duplicati.",
