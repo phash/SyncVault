@@ -5,7 +5,13 @@
 import { describe, it, expect } from 'vitest';
 import type { Node, Edge } from '@xyflow/react';
 import type { Job } from '@syncvault/core';
-import { JobType, TriggerType, ConflictStrategy, WorkflowStepSchema } from '@syncvault/core';
+import {
+  JobType,
+  TriggerType,
+  ConflictStrategy,
+  WorkflowStepSchema,
+  TriggerSchema,
+} from '@syncvault/core';
 import {
   compilePipeline,
   decompilePipeline,
@@ -744,5 +750,31 @@ describe('hiddenConfigKeysForGraph', () => {
 
   it('hides nothing while editing an existing workflow, even a simple one', () => {
     expect(hiddenConfigKeysForGraph(jobGraph(), { isWorkflowEdit: true }).size).toBe(0);
+  });
+});
+
+// Review 2026-11-12 #33: a schedule trigger without a cron was compiled to
+// `cron: ''`, which the service refuses (min length 1).
+describe('schedule trigger without a cron (#33)', () => {
+  const graph = (): { nodes: Node<PipelineNodeData>[]; edges: Edge[] } => ({
+    nodes: [
+      makeNode('s', 'source', 'local-source', { path: '/data/src' }),
+      makeNode('d', 'destination', 'local-dest', { path: '/data/dst' }),
+    ],
+    edges: [makeEdge('s', 'd')],
+  });
+
+  it.each([undefined, '', '   '])('compiles cron %j to the default the picker shows', (cron) => {
+    const meta: PipelineMetadata = { name: 'x', triggers: [{ type: 'schedule', cron }] };
+    const { nodes, edges } = graph();
+    for (const payload of [
+      compilePipeline(nodes, edges, meta),
+      compileWorkflow(nodes, edges, meta),
+    ]) {
+      expect(payload.triggers).toHaveLength(1);
+      const parsed = TriggerSchema.safeParse(payload.triggers[0]);
+      expect(parsed.success).toBe(true);
+      expect(payload.triggers[0]).toEqual({ type: 'schedule', cron: '0 2 * * *' });
+    }
   });
 });

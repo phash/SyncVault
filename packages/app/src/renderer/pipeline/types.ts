@@ -34,6 +34,13 @@ export type ActionType =
   | 'retention-action'
   | 'wait-action';
 
+/**
+ * The schedule a new "Zeitplan" trigger starts with (daily at 02:00). One
+ * constant for what the picker shows and what is stored (review 2026-11-12
+ * #33: the picker showed it, nothing stored it, the save was refused).
+ */
+export const DEFAULT_SCHEDULE_CRON = '0 2 * * *';
+
 /** Condition on a pipeline edge. */
 export type EdgeCondition = 'always' | 'on-success' | 'on-failure';
 

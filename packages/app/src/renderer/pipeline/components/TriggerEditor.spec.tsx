@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../../i18n/index.js';
 import { TriggerEditor } from './TriggerEditor.js';
@@ -26,5 +26,35 @@ describe('TriggerEditor', () => {
     );
     expect(values).toContain('manual');
     expect(values).not.toContain('drive-connect');
+  });
+});
+
+// Review 2026-11-12 #33: switching a trigger to "Zeitplan" showed daily 02:00
+// in the picker but stored no cron, so the save was refused with a 400.
+describe('TriggerEditor — schedule default (#33)', () => {
+  it('stores the schedule it shows when the user switches to "Zeitplan"', () => {
+    const onChange = vi.fn();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TriggerEditor triggers={[{ type: 'manual' }]} onChange={onChange} actionTypes={[]} />
+      </I18nextProvider>,
+    );
+    fireEvent.change(screen.getByTestId('trigger-type-0'), { target: { value: 'schedule' } });
+    expect(onChange).toHaveBeenCalledWith([{ type: 'schedule', cron: '0 2 * * *' }]);
+  });
+
+  it('keeps an existing cron, and drops it when switching away from "Zeitplan"', () => {
+    const onChange = vi.fn();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TriggerEditor
+          triggers={[{ type: 'schedule', cron: '0 3 * * 0' }]}
+          onChange={onChange}
+          actionTypes={[]}
+        />
+      </I18nextProvider>,
+    );
+    fireEvent.change(screen.getByTestId('trigger-type-0'), { target: { value: 'manual' } });
+    expect(onChange).toHaveBeenLastCalledWith([{ type: 'manual' }]);
   });
 });

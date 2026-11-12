@@ -9,6 +9,7 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { TriggerType } from '@syncvault/core';
 import type { PipelineMetadata } from '../types.js';
+import { DEFAULT_SCHEDULE_CRON } from '../types.js';
 import { SchedulePicker } from '../../components/SchedulePicker.js';
 import { usePipelineSettings } from '../../hooks/usePipelineSettings.js';
 import { getValidTriggerEvents } from '../node-registry.js';
@@ -111,7 +112,14 @@ export function TriggerEditor({
                   id={`trigger-type-${idx}`}
                   className="sv-select sv-trigger-editor__type-select"
                   value={trigger.type}
-                  onChange={(e) => updateTrigger(idx, { type: e.target.value })}
+                  onChange={(e) =>
+                    updateTrigger(
+                      idx,
+                      e.target.value === 'schedule'
+                        ? { type: 'schedule', cron: trigger.cron ?? DEFAULT_SCHEDULE_CRON }
+                        : { type: e.target.value },
+                    )
+                  }
                   data-testid={`trigger-type-${idx}`}
                 >
                   {visibleTriggers.map((type) => (
@@ -135,7 +143,7 @@ export function TriggerEditor({
               {isSchedule && (
                 <div className="sv-trigger-editor__cron-row">
                   <SchedulePicker
-                    cron={trigger.cron ?? '0 2 * * *'}
+                    cron={trigger.cron ?? DEFAULT_SCHEDULE_CRON}
                     onChange={(cron) => updateTrigger(idx, { ...trigger, cron })}
                   />
                 </div>

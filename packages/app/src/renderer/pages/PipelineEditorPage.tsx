@@ -56,6 +56,7 @@ import type {
   PipelineMetadata,
   EdgeTrigger,
 } from '../pipeline/types.js';
+import { DEFAULT_SCHEDULE_CRON } from '../pipeline/types.js';
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -1070,7 +1071,7 @@ function PipelineEditorInner(): React.JSX.Element {
                             } else {
                               data['trigger'] = {
                                 type: opt.type,
-                                cron: opt.type === 'schedule' ? '0 2 * * *' : undefined,
+                                cron: opt.type === 'schedule' ? DEFAULT_SCHEDULE_CRON : undefined,
                               };
                             }
                             return { ...e, data };

@@ -14,6 +14,7 @@ import type {
   PipelineError,
   EdgeCondition,
 } from './types.js';
+import { DEFAULT_SCHEDULE_CRON } from './types.js';
 import type { CreateJobPayload, CreateWorkflowPayload } from '../hooks/useServiceApi.js';
 import { getNodeDefinition } from './node-registry.js';
 
@@ -61,7 +62,12 @@ function triggerToMetaTrigger(t: Trigger): { type: string; cron?: string; deboun
 function metaTriggerToTrigger(t: { type: string; cron?: string; debounceMs?: number }): Trigger {
   switch (t.type as TriggerType) {
     case TriggerType.Schedule:
-      return { type: TriggerType.Schedule, cron: t.cron ?? '' };
+      // Review 2026-11-12 #33: a schedule with no cron yet is the one the
+      // picker shows, never '' (which the service refuses).
+      return {
+        type: TriggerType.Schedule,
+        cron: t.cron !== undefined && t.cron.trim() !== '' ? t.cron : DEFAULT_SCHEDULE_CRON,
+      };
     case TriggerType.FileWatcher:
       return { type: TriggerType.FileWatcher, debounceMs: t.debounceMs };
     case TriggerType.FileAdded:
