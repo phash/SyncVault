@@ -155,6 +155,25 @@ describe('registerIpcHandlers', () => {
     expect(app.exit).not.toHaveBeenCalled();
   });
 
+  // Review 2026-11-12 #60: a login-started app that restarts must come back
+  // with its window, not hidden in the tray again.
+  it('service:restart does not hand --autostart to the relaunched app', async () => {
+    const originalArgv = process.argv;
+    process.argv = ['SyncVault.exe', '--autostart', '--keep'];
+    try {
+      const { app } = await import('electron');
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      await (
+        await getHandler('service:restart')
+      )();
+      expect(app.relaunch).toHaveBeenCalledWith({ args: ['--keep'] });
+      expect(app.quit).toHaveBeenCalled();
+    } finally {
+      process.argv = originalArgv;
+    }
+  });
+
   // SEC-16: a frame that is not the app's own renderer document gets nothing.
   describe('sender validation (SEC-16)', () => {
     it.each(['service:authToken', 'backup:restore', 'shell:openExternal', 'service:restart'])(

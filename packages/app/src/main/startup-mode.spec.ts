@@ -8,6 +8,7 @@ import {
   loginItemSettingsFor,
   migrateLegacyLoginItem,
   readStartupPrefs,
+  relaunchArgs,
   shouldStartHidden,
   writeStartupPrefs,
   type LoginItemApi,
@@ -67,6 +68,25 @@ describe('shouldStartHidden', () => {
 
   it('shows the window for a login launch with start-in-tray off', () => {
     expect(shouldStartHidden(['SyncVault.exe', AUTOSTART_ARG], { startInTray: false })).toBe(false);
+  });
+});
+
+// Review 2026-11-12 #60: "Dienst neu starten" relaunched with the inherited
+// command line — `--autostart` brought the app back hidden in the tray.
+describe('relaunchArgs', () => {
+  it('drops the executable, the autostart marker and a deep link', () => {
+    expect(
+      relaunchArgs(['C:/SyncVault.exe', '--autostart', 'syncvault://pair?x=1', '--foo']),
+    ).toEqual(['--foo']);
+  });
+
+  it('keeps the dev app path', () => {
+    expect(relaunchArgs(['electron', '.', '--autostart'])).toEqual(['.']);
+  });
+
+  it('a relaunched app shows its window', () => {
+    const argv = ['SyncVault.exe', ...relaunchArgs(['SyncVault.exe', '--autostart'])];
+    expect(shouldStartHidden(argv, { startInTray: true })).toBe(false);
   });
 });
 

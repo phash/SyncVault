@@ -42,6 +42,18 @@ export function shouldStartHidden(argv: readonly string[], prefs: StartupPrefs):
   return prefs.startInTray && argv.includes(AUTOSTART_ARG);
 }
 
+const DEEP_LINK_PREFIX = 'syncvault://';
+
+/**
+ * The arguments for `app.relaunch()`. Electron's default re-uses the whole
+ * command line: a login-started app came back hidden in the tray, and a deep
+ * link that had started it was followed a second time. Everything else stays
+ * (in dev the app path and the switches must survive).
+ */
+export function relaunchArgs(argv: readonly string[]): string[] {
+  return argv.slice(1).filter((arg) => arg !== AUTOSTART_ARG && !arg.startsWith(DEEP_LINK_PREFIX));
+}
+
 /** The subset of Electron's `app` the login-item helpers use. */
 export interface LoginItemApi {
   getLoginItemSettings(options?: { args?: string[] }): {

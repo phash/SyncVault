@@ -30,6 +30,7 @@ import {
   isAutostartEnabled,
   loginItemSettingsFor,
   readStartupPrefs,
+  relaunchArgs,
   writeStartupPrefs,
 } from './startup-mode.js';
 import { SERVICE_BASE_URL } from '../shared/service-endpoint.js';
@@ -280,8 +281,11 @@ export function registerIpcHandlers(
   // the drain (shutdown jobs, engine stop at a file boundary, Fastify close)
   // never ran and a running sync was killed mid-file. relaunch() only
   // schedules the new instance; it starts once this one has really quit.
+  //
+  // The relaunch drops `--autostart`: the user clicked "restart" in a visible
+  // window and expects that window back, not an app hidden in the tray.
   ipcMainHandle('service:restart', () => {
-    app.relaunch();
+    app.relaunch({ args: relaunchArgs(process.argv) });
     app.quit();
   });
 
