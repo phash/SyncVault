@@ -554,6 +554,12 @@ describe('SyncEngineService', () => {
       const second = await syncEngine.runWorkflow(workflow.id);
       expect(second).toBe('');
       expect(skipped).toEqual([{ jobId: workflow.id, reason: 'already-running' }]);
+      // Review 2026-11-12 #53: the skipped row carries a code beside its
+      // German text, so the history can say it in any language.
+      expect(
+        repos.runs.findByWorkflowId(workflow.id).find((r) => r.status === RunStatus.Skipped)
+          ?.errorCode,
+      ).toBe('RUN_ALREADY_RUNNING');
 
       // The executor asks the drives before its first step (review
       // 2026-11-12 #0), so the step starts a moment after `runWorkflow`
@@ -1302,6 +1308,8 @@ describe('SyncEngineService', () => {
       expect(repos.runs.findById(runId)).toMatchObject({
         status: RunStatus.Cancelled,
         errorMessage: 'Cancelled by user',
+        // Review 2026-11-12 #53: the code the history translates.
+        errorCode: 'RUN_CANCELLED',
       });
 
       expect(await done).toEqual({ runId, status: RunStatus.Cancelled });

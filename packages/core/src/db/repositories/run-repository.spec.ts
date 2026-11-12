@@ -534,3 +534,38 @@ describe('RunRepository', () => {
     });
   });
 });
+
+// Review 2026-11-12 #53: the run's reason as a stable code beside the English
+// diagnostic, so the history can say it in the user's language.
+describe('RunRepository — reason code (#53)', () => {
+  let db: Database.Database;
+  let runRepo: RunRepository;
+  let jobId: string;
+
+  beforeEach(() => {
+    db = createDatabase(':memory:');
+    runRepo = new RunRepository(db);
+    jobId = new JobRepository(db).create(makeJobInput()).id;
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  it('a new run has no code', () => {
+    expect(runRepo.create({ jobId }).errorCode).toBeNull();
+  });
+
+  it('markAsFinished stores the code beside the message', () => {
+    const run = runRepo.create({ jobId });
+    runRepo.markAsFinished(run.id, RunStatus.Cancelled, 'Cancelled by user', 'RUN_CANCELLED');
+    const done = runRepo.findById(run.id)!;
+    expect(done.errorMessage).toBe('Cancelled by user');
+    expect(done.errorCode).toBe('RUN_CANCELLED');
+  });
+
+  it('createSkipped stores the code', () => {
+    const run = runRepo.createSkipped({ jobId }, 'Job läuft bereits', 'RUN_ALREADY_RUNNING');
+    expect(run.errorCode).toBe('RUN_ALREADY_RUNNING');
+  });
+});

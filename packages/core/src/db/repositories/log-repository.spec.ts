@@ -303,3 +303,46 @@ describe('LogRepository', () => {
     });
   });
 });
+
+// Review 2026-11-12 #53: a workflow log line's stable code (SEVENZIP_NOT_FOUND
+// …) was dropped on persist, so the history could not translate it.
+describe('LogRepository — line code (#53)', () => {
+  let db: Database.Database;
+  let logRepo: LogRepository;
+  let runId: string;
+
+  beforeEach(() => {
+    db = createDatabase(':memory:');
+    logRepo = new LogRepository(db);
+    const job = new JobRepository(db).create(makeJobInput());
+    runId = new RunRepository(db).create({ jobId: job.id }).id;
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  it('round-trips the code through create and createMany', () => {
+    logRepo.create({
+      runId,
+      level: LogLevel.Error,
+      message: '7-Zip binary not found',
+      filePath: null,
+      timestamp: 1,
+      code: 'SEVENZIP_NOT_FOUND',
+    });
+    logRepo.createMany([
+      { runId, level: LogLevel.Info, message: 'plain', filePath: null, timestamp: 2 },
+      {
+        runId,
+        level: LogLevel.Warn,
+        message: 'w',
+        filePath: null,
+        timestamp: 3,
+        code: 'BACKUP_PARTIAL',
+      },
+    ]);
+    const rows = logRepo.findByRunId(runId);
+    expect(rows.map((r) => r.code)).toEqual(['SEVENZIP_NOT_FOUND', null, 'BACKUP_PARTIAL']);
+  });
+});

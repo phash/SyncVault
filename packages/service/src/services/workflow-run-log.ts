@@ -64,6 +64,13 @@ export class WorkflowRunLog {
   private stepFailure: string | undefined;
   private errorLine: string | undefined;
   private warningLine: string | undefined;
+  // Review 2026-11-12 #53: the stable codes beside those texts, so the run
+  // row and its log lines can be explained in the user's language later.
+  private stepFailureCode: string | undefined;
+  private errorCode: string | undefined;
+  private warningCode: string | undefined;
+  /** The code of each step's last error line (a failure row reuses it). */
+  private readonly lastErrorCodeByStep = new Map<string, string>();
 
   constructor(private readonly options: WorkflowRunLogOptions) {
     this.batchSize = options.batchSize ?? 100;
@@ -85,6 +92,21 @@ export class WorkflowRunLog {
     return this.warningLine;
   }
 
+  /** #53: the code of `firstStepFailure`, when its step logged one. */
+  get firstStepFailureCode(): string | undefined {
+    return this.stepFailureCode;
+  }
+
+  /** #53: the code of `firstErrorLine`. */
+  get firstErrorCode(): string | undefined {
+    return this.errorCode;
+  }
+
+  /** #53: the code of `firstWarning`. */
+  get firstWarningCode(): string | undefined {
+    return this.warningCode;
+  }
+
   /** A line of the run itself (start, end), not of a step. */
   info(message: string): void {
     this.push(LogLevel.Info, message, this.now());
@@ -100,11 +122,20 @@ export class WorkflowRunLog {
 
   stepLog(event: StepLogEvent): void {
     const level = STEP_LOG_LEVEL[event.level];
-    if (level === LogLevel.Error && this.errorLine === undefined) this.errorLine = event.message;
+    const code = event.code;
+    if (level === LogLevel.Error && this.errorLine === undefined) {
+      this.errorLine = event.message;
+      this.errorCode = code;
+    }
     if (level === LogLevel.Warn && this.warningLine === undefined) {
       this.warningLine = event.message;
+      this.warningCode = code;
     }
-    this.push(level, event.message, event.timestamp);
+    // `executeStep`'s catch logs the coded line just before step:completed.
+    if (level === LogLevel.Error && code !== undefined) {
+      this.lastErrorCodeByStep.set(event.stepId, code);
+    }
+    this.push(level, event.message, event.timestamp, code);
   }
 
   /**
@@ -123,8 +154,12 @@ export class WorkflowRunLog {
       );
     } else {
       const error = event.error ?? 'unknown error';
-      if (this.stepFailure === undefined) this.stepFailure = error;
-      this.push(LogLevel.Error, `${where} failed: ${what} — ${error}`, this.now());
+      const code = this.lastErrorCodeByStep.get(event.stepId);
+      if (this.stepFailure === undefined) {
+        this.stepFailure = error;
+        this.stepFailureCode = code;
+      }
+      this.push(LogLevel.Error, `${where} failed: ${what} — ${error}`, this.now(), code);
     }
     // A step boundary is where somebody reading the run log expects news.
     this.flush();
@@ -140,8 +175,16 @@ export class WorkflowRunLog {
     }
   }
 
-  private push(level: LogLevel, message: string, timestamp: number): void {
-    this.buffer.push({ runId: this.options.runId, level, message, filePath: null, timestamp });
+  private push(level: LogLevel, message: string, timestamp: number, code?: string): void {
+    this.buffer.push({
+      runId: this.options.runId,
+      level,
+      message,
+      filePath: null,
+      timestamp,
+      // Only when there is one: a row without a code is stored as NULL.
+      ...(code === undefined ? {} : { code }),
+    });
     if (this.buffer.length >= this.batchSize) this.flush();
   }
 

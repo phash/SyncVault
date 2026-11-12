@@ -8,6 +8,8 @@ interface LogRow {
   message: string;
   file_path: string | null;
   timestamp: number;
+  /** V13 (#53). */
+  code: string | null;
 }
 
 /**
@@ -26,6 +28,7 @@ function rowToLogEntry(row: LogRow): LogEntry {
     message: row.message,
     filePath: row.file_path,
     timestamp: row.timestamp,
+    code: row.code ?? null,
   };
 }
 
@@ -71,28 +74,36 @@ export class LogRepository {
     const result = this.db
       .prepare(
         `
-      INSERT INTO logs (run_id, level, message, file_path, timestamp)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO logs (run_id, level, message, file_path, timestamp, code)
+      VALUES (?, ?, ?, ?, ?, ?)
     `,
       )
-      .run(data.runId, data.level, data.message, data.filePath, data.timestamp);
+      .run(data.runId, data.level, data.message, data.filePath, data.timestamp, data.code ?? null);
 
     const id = Number(result.lastInsertRowid);
     return {
       id,
       ...data,
+      code: data.code ?? null,
     };
   }
 
   createMany(entries: Omit<LogEntry, 'id'>[]): void {
     const insert = this.db.prepare(`
-      INSERT INTO logs (run_id, level, message, file_path, timestamp)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO logs (run_id, level, message, file_path, timestamp, code)
+      VALUES (?, ?, ?, ?, ?, ?)
     `);
 
     this.db.transaction(() => {
       for (const entry of entries) {
-        insert.run(entry.runId, entry.level, entry.message, entry.filePath, entry.timestamp);
+        insert.run(
+          entry.runId,
+          entry.level,
+          entry.message,
+          entry.filePath,
+          entry.timestamp,
+          entry.code ?? null,
+        );
       }
     })();
   }

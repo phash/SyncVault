@@ -198,6 +198,18 @@ async function pathExists(p: string): Promise<boolean> {
 }
 
 /**
+ * Review 2026-11-12 #53: stable codes of the run reasons the service writes
+ * itself (the step codes come from the steps). The renderer maps them in
+ * `step-log-codes.ts`.
+ */
+export const RUN_REASON_CODES = {
+  cancelled: 'RUN_CANCELLED',
+  partial: 'RUN_PARTIAL',
+  alreadyRunning: 'RUN_ALREADY_RUNNING',
+  missedSchedule: 'RUN_MISSED_SCHEDULE',
+} as const;
+
+/**
  * The `errorMessage` a finished workflow run is recorded with (0.10.4 §A.3).
  * For a failed run the FIRST cause: when a missing source makes the backup
  * step refuse to write, the history names the source, not the refusal.
@@ -207,21 +219,29 @@ function workflowRunReason(
   runLog: WorkflowRunLog,
   summary: RunSummaryEvent | undefined,
   executionError: string | undefined,
-): string | undefined {
+): { message: string | undefined; code: string | undefined } {
+  // Review 2026-11-12 #53: the English text stays (file log, CSV, specs); the
+  // code beside it is what the history translates.
   switch (status) {
     case RunStatus.Success:
-      return undefined;
+      return { message: undefined, code: undefined };
     case RunStatus.Warning:
-      return runLog.firstWarning ?? 'Some files were not backed up';
+      return runLog.firstWarning !== undefined
+        ? { message: runLog.firstWarning, code: runLog.firstWarningCode }
+        : { message: 'Some files were not backed up', code: RUN_REASON_CODES.partial };
     case RunStatus.Cancelled:
-      return 'Cancelled by user';
+      return { message: 'Cancelled by user', code: RUN_REASON_CODES.cancelled };
     default:
-      return (
-        runLog.firstStepFailure ??
-        runLog.firstErrorLine ??
-        executionError ??
-        `${summary?.errors ?? 1} step(s) failed`
-      );
+      if (runLog.firstStepFailure !== undefined) {
+        return { message: runLog.firstStepFailure, code: runLog.firstStepFailureCode };
+      }
+      if (runLog.firstErrorLine !== undefined) {
+        return { message: runLog.firstErrorLine, code: runLog.firstErrorCode };
+      }
+      return {
+        message: executionError ?? `${summary?.errors ?? 1} step(s) failed`,
+        code: undefined,
+      };
   }
 }
 
@@ -492,7 +512,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // Prevent duplicate runs of the same job — silent skip instead of exception
     if (this.runningJobs.has(jobId)) {
       getFileLogger().info(`Job "${job.name}" (${jobId}) skipped: already running`);
-      this.repos.runs.createSkipped({ jobId }, 'Job läuft bereits');
+      this.repos.runs.createSkipped(
+        { jobId },
+        'Job läuft bereits',
+        RUN_REASON_CODES.alreadyRunning,
+      );
       this.emit('job:skipped', { jobId, reason: 'already-running' });
       return '';
     }
@@ -622,11 +646,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   }
 
   /** Finish a paused run of `jobId` as Cancelled. Returns its id, or null. */
-  private supersedePausedRun(jobId: string, reason: string): string | null {
+  private supersedePausedRun(jobId: string, reason: string, code?: string): string | null {
     const paused = this.repos.runs.findLatestByJobIdAndStatus(jobId, RunStatus.Paused);
     if (!paused) return null;
     this.heldBackRuns.delete(paused.id);
-    this.repos.runs.markAsFinished(paused.id, RunStatus.Cancelled, reason);
+    this.repos.runs.markAsFinished(paused.id, RunStatus.Cancelled, reason, code);
     this.repos.runs.clearRemainingPlan(paused.id);
     this.repos.logs.create({
       runId: paused.id,
@@ -651,7 +675,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // SVC-11: a PAUSED run has no executor to abort, but it is not finished
       // either — "not running" left the user with a run they could neither
       // resume (stale) nor get rid of.
-      const pausedRunId = this.supersedePausedRun(jobId, 'Cancelled by user');
+      const pausedRunId = this.supersedePausedRun(
+        jobId,
+        'Cancelled by user',
+        RUN_REASON_CODES.cancelled,
+      );
       if (pausedRunId !== null) {
         this.emit('job:finished', { jobId, runId: pausedRunId, status: RunStatus.Cancelled });
         return;
@@ -682,7 +710,12 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         runId: entry.runId,
       });
       try {
-        this.repos.runs.markAsFinished(entry.runId, RunStatus.Cancelled, 'Cancelled by user');
+        this.repos.runs.markAsFinished(
+          entry.runId,
+          RunStatus.Cancelled,
+          'Cancelled by user',
+          RUN_REASON_CODES.cancelled,
+        );
         this.repos.logs.create({
           runId: entry.runId,
           level: LogLevel.Info,
@@ -706,7 +739,12 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       jobId,
       runId: entry.runId,
     });
-    this.repos.runs.markAsFinished(entry.runId, RunStatus.Cancelled, 'Cancelled by user');
+    this.repos.runs.markAsFinished(
+      entry.runId,
+      RunStatus.Cancelled,
+      'Cancelled by user',
+      RUN_REASON_CODES.cancelled,
+    );
     this.repos.logs.create({
       runId: entry.runId,
       level: LogLevel.Info,
@@ -1122,7 +1160,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     if (this.runningJobs.has(workflowId)) {
       getFileLogger().info(`Workflow "${workflow.name}" (${workflowId}) skipped: already running`);
       try {
-        this.repos.runs.createSkipped({ workflowId }, 'Sicherung läuft bereits');
+        this.repos.runs.createSkipped(
+          { workflowId },
+          'Sicherung läuft bereits',
+          RUN_REASON_CODES.alreadyRunning,
+        );
       } catch (err) {
         logRouteWarn(this.app.log, 'Could not record a skipped workflow run', { workflowId, err });
       }
@@ -1443,11 +1485,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           throughputBytes: summary.throughputBytes,
         });
       }
-      this.repos.runs.markAsFinished(
-        runId,
-        status,
-        workflowRunReason(status, runLog, summary, executionError),
-      );
+      const reason = workflowRunReason(status, runLog, summary, executionError);
+      this.repos.runs.markAsFinished(runId, status, reason.message, reason.code);
     } catch (err) {
       if (this.stopped) return; // DB closed during shutdown
       this.app.log.error({ runId, err }, 'Could not close the workflow run row');
@@ -1788,6 +1827,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           entry.count === 1
             ? 'Geplanter Lauf verpasst: Der Computer war im Ruhezustand oder ausgelastet.'
             : `${entry.count} geplante Läufe verpasst: Der Computer war im Ruhezustand oder ausgelastet.`,
+          RUN_REASON_CODES.missedSchedule,
         );
       } catch (err) {
         logRouteWarn(this.app.log, 'Could not record a missed planned run', {

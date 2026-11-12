@@ -266,6 +266,13 @@ function stripRemovedTriggers(db: Database.Database, table: string, column: stri
   }
 }
 
+function hasTable(db: Database.Database, table: string): boolean {
+  return (
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !==
+    undefined
+  );
+}
+
 function hasColumn(db: Database.Database, table: string, column: string): boolean {
   const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
   return columns.some((c) => c.name === column);
@@ -289,7 +296,7 @@ function migrateV11(db: Database.Database): void {
 }
 
 /** The schema version the newest migration below produces. */
-const LATEST_SCHEMA_VERSION = 12;
+const LATEST_SCHEMA_VERSION = 13;
 
 function runMigrations(db: Database.Database): void {
   // CORE-8: V3–V5 and V11 rebuild tables via DROP TABLE + RENAME. With foreign keys
@@ -428,6 +435,22 @@ function migrateInTransaction(db: Database.Database): void {
         db.exec('ALTER TABLE runs ADD COLUMN throughput_bytes INTEGER');
       }
       db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(12);
+    }
+
+    // Version 13 (review 2026-11-12 #53): stable codes beside the English
+    // diagnostic text — a log line's code (SEVENZIP_NOT_FOUND …) and a run's
+    // reason code (RUN_CANCELLED …), so the history can say them in the
+    // user's language. Plain ALTERs; existing rows keep NULL.
+    if (currentVersion < 13) {
+      // `hasTable`: a partial schema (a hand-made DB, the migration specs'
+      // seeds) may lack a table — there is nothing to extend then.
+      if (hasTable(db, 'logs') && !hasColumn(db, 'logs', 'code')) {
+        db.exec('ALTER TABLE logs ADD COLUMN code TEXT');
+      }
+      if (hasTable(db, 'runs') && !hasColumn(db, 'runs', 'error_code')) {
+        db.exec('ALTER TABLE runs ADD COLUMN error_code TEXT');
+      }
+      db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(13);
     }
 
     // A rebuild that left a dangling reference must roll back, not commit a

@@ -203,6 +203,13 @@ export interface Run {
    * recorded before V12 or one that never reported it.
    */
   throughputBytes: number | null;
+  /**
+   * Review 2026-11-12 #53: the stable code of the run's reason
+   * (`RUN_CANCELLED`, `RUN_ALREADY_RUNNING`, a step's `SEVENZIP_NOT_FOUND` …)
+   * beside the English `errorMessage`. Null when there is none or the run
+   * predates V13; optional for clients of an older service.
+   */
+  errorCode?: string | null;
 }
 
 // ── Log Entry ──────────────────────────────────────────────────────────────
@@ -214,6 +221,11 @@ export interface LogEntry {
   message: string;
   filePath: string | null;
   timestamp: number;
+  /**
+   * Review 2026-11-12 #53: the stable code of a workflow step's line
+   * (`StepLogEvent.code`), null when it has none. Optional on input.
+   */
+  code?: string | null;
 }
 
 // ── Undo Item ──────────────────────────────────────────────────────────────

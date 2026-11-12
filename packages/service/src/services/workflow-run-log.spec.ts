@@ -207,3 +207,61 @@ describe('WorkflowRunLog', () => {
     expect(rows()[0]?.message).toBe('Step ?/3 started: ghost');
   });
 });
+
+// Review 2026-11-12 #53: the line's stable code was dropped on persist, so the
+// history could not explain SEVENZIP_NOT_FOUND & co. in the user's language.
+describe('WorkflowRunLog — codes (#53)', () => {
+  it('keeps the code of a step line on its row; a line without one gets none', () => {
+    const { log, rows } = makeLog();
+    log.stepLog({
+      runId: 'run-1',
+      stepId: 'backup-1',
+      timestamp: 5,
+      message: '7-Zip binary not found',
+      level: 'error',
+      code: 'SEVENZIP_NOT_FOUND',
+    });
+    log.stepLog({ runId: 'run-1', stepId: 'backup-1', timestamp: 6, message: 'x', level: 'info' });
+    log.flush();
+    expect(rows()[0]).toMatchObject({ code: 'SEVENZIP_NOT_FOUND' });
+    expect(rows()[1]?.code ?? null).toBeNull();
+    expect(log.firstErrorCode).toBe('SEVENZIP_NOT_FOUND');
+  });
+
+  it('gives the failure row of a step the code of its error line', () => {
+    const { log, rows } = makeLog();
+    log.stepLog({
+      runId: 'run-1',
+      stepId: 'backup-1',
+      timestamp: 5,
+      message: 'disk full',
+      level: 'error',
+      code: 'BACKUP_WRITE_FAILED',
+    });
+    log.stepCompleted({
+      runId: 'run-1',
+      stepId: 'backup-1',
+      status: 'error',
+      durationMs: 5,
+      error: 'disk full',
+    });
+    expect(rows().at(-1)).toMatchObject({
+      level: LogLevel.Error,
+      code: 'BACKUP_WRITE_FAILED',
+    });
+    expect(log.firstStepFailureCode).toBe('BACKUP_WRITE_FAILED');
+  });
+
+  it('remembers the code of the first warning', () => {
+    const { log } = makeLog();
+    log.stepLog({
+      runId: 'run-1',
+      stepId: 'source-1',
+      timestamp: 1,
+      message: 'w',
+      level: 'warn',
+      code: 'SOURCE_PARTIAL',
+    });
+    expect(log.firstWarningCode).toBe('SOURCE_PARTIAL');
+  });
+});

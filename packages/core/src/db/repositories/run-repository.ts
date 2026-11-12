@@ -21,6 +21,8 @@ interface RunRow {
   remaining_plan: string | null;
   /** NULL for a run recorded before V12. */
   throughput_bytes: number | null;
+  /** V13 (#53). */
+  error_code: string | null;
 }
 
 function rowToRun(row: RunRow): Run {
@@ -43,6 +45,7 @@ function rowToRun(row: RunRow): Run {
     errorMessage: row.error_message,
     remainingPlan: row.remaining_plan,
     throughputBytes: row.throughput_bytes ?? null,
+    errorCode: row.error_code ?? null,
   };
 }
 
@@ -191,17 +194,17 @@ export class RunRepository {
   }
 
   /** A run that did not happen (already running) — recorded with its reason. */
-  createSkipped(owner: RunOwner, reason: string): Run {
+  createSkipped(owner: RunOwner, reason: string, errorCode: string | null = null): Run {
     const id = crypto.randomUUID();
     const now = Date.now();
     const { jobId, workflowId } = ownerColumns(owner);
 
     this.db
       .prepare(
-        `INSERT INTO runs (id, job_id, workflow_id, status, started_at, finished_at, error_message)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO runs (id, job_id, workflow_id, status, started_at, finished_at, error_message, error_code)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, jobId, workflowId, RunStatus.Skipped, now, now, reason);
+      .run(id, jobId, workflowId, RunStatus.Skipped, now, now, reason, errorCode);
 
     return this.findById(id)!;
   }
@@ -263,7 +266,8 @@ export class RunRepository {
     this.db.prepare(`UPDATE runs SET ${setClauses.join(', ')} WHERE id = ?`).run(...params);
   }
 
-  markAsFinished(id: string, status: RunStatus, errorMessage?: string): void {
+  /** `errorCode` (#53): the reason's stable code, stored beside the message. */
+  markAsFinished(id: string, status: RunStatus, errorMessage?: string, errorCode?: string): void {
     const now = Date.now();
     // REL-04: idempotent finalize — only a still-active run (running or
     // paused) may transition to a terminal status. A second finalize (e.g.
@@ -275,9 +279,9 @@ export class RunRepository {
     if (errorMessage !== undefined) {
       this.db
         .prepare(
-          `UPDATE runs SET status = ?, finished_at = ?, error_message = ? WHERE id = ? AND ${activeClause}`,
+          `UPDATE runs SET status = ?, finished_at = ?, error_message = ?, error_code = ? WHERE id = ? AND ${activeClause}`,
         )
-        .run(status, now, errorMessage, id);
+        .run(status, now, errorMessage, errorCode ?? null, id);
     } else {
       this.db
         .prepare(`UPDATE runs SET status = ?, finished_at = ? WHERE id = ? AND ${activeClause}`)

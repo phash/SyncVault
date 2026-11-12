@@ -82,12 +82,12 @@ describe('createDatabase', () => {
     expect(table?.name).toBe('schema_version');
   });
 
-  it('should set schema version to 12', () => {
+  it('should set schema version to 13', () => {
     const db = makeDb();
     const row = db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as {
       ver: number;
     };
-    expect(row.ver).toBe(12);
+    expect(row.ver).toBe(13);
   });
 
   it('V8 migration — creates the composite (job_id, status, started_at) runs index (DB-01)', () => {
@@ -506,7 +506,7 @@ describe('V11 migration — run owners and the archive hash (0.10.4)', () => {
   it('keeps every run, log, undo item and ledger row, with no dangling reference', () => {
     const db = openV10();
     try {
-      expect(versionOf(db)).toBe(12);
+      expect(versionOf(db)).toBe(13);
       expect(countOf(db, 'runs')).toBe(2);
       expect(countOf(db, 'logs')).toBe(1);
       expect(countOf(db, 'undo_items')).toBe(1);
@@ -537,6 +537,7 @@ describe('V11 migration — run owners and the archive hash (0.10.4)', () => {
         error_message: '1 file(s) had errors',
         remaining_plan: null,
         throughput_bytes: null,
+        error_code: null,
       });
       expect(db.prepare("SELECT remaining_plan FROM runs WHERE id = 'r2'").get()).toEqual({
         remaining_plan: '{"toCopy":[]}',
@@ -662,7 +663,7 @@ describe('V11 migration — run owners and the archive hash (0.10.4)', () => {
 
     const again = createDatabase(dbPath);
     try {
-      expect(versionOf(again)).toBe(12);
+      expect(versionOf(again)).toBe(13);
       expect(again.prepare("SELECT workflow_id FROM runs WHERE id = 'w-run'").get()).toEqual({
         workflow_id: 'w1',
       });
@@ -740,7 +741,7 @@ describe('V12 migration — runs.throughput_bytes', () => {
     try {
       expect(
         (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
-      ).toBe(12);
+      ).toBe(13);
       expect(db.prepare("SELECT * FROM runs WHERE id = 'r1'").get()).toEqual({
         id: 'r1',
         job_id: 'j1',
@@ -756,6 +757,7 @@ describe('V12 migration — runs.throughput_bytes', () => {
         error_message: '1 file(s) had errors',
         remaining_plan: null,
         throughput_bytes: null,
+        error_code: null,
       });
     } finally {
       db.close();
@@ -780,6 +782,42 @@ describe('V12 migration — runs.throughput_bytes', () => {
       );
     } finally {
       again.close();
+    }
+  });
+});
+
+// Review 2026-11-12 #53: V13 adds logs.code and runs.error_code — the stable
+// codes beside the English diagnostic text. Plain ALTERs: existing rows get
+// NULL, and a second pass must not fail.
+describe('V13 migration — logs.code and runs.error_code', () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  it('adds both columns with NULL for existing rows, and runs twice without harm', () => {
+    dir = mkdtempSync(join(tmpdir(), 'sv-db-v13-'));
+    const dbPath = join(dir, 'v12.db');
+    const first = createDatabase(dbPath);
+    first.exec(`INSERT INTO jobs VALUES ('j1','Job',NULL,'backup','{}','{}','[]','{}','{}',1,1,1)`);
+    first.exec(`INSERT INTO runs (id, job_id, status, started_at) VALUES ('r1','j1','error',1)`);
+    first.exec(`INSERT INTO logs (run_id, level, message, timestamp) VALUES ('r1','error','x',1)`);
+    first.prepare("UPDATE runs SET error_code = 'X' WHERE id = 'r1'").run();
+    first.prepare('DELETE FROM schema_version WHERE version >= 13').run();
+    first.close();
+
+    const db = createDatabase(dbPath);
+    try {
+      expect(
+        (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
+      ).toBe(13);
+      expect(db.prepare("SELECT error_code FROM runs WHERE id = 'r1'").get()).toEqual({
+        error_code: 'X',
+      });
+      expect(db.prepare('SELECT code FROM logs').get()).toEqual({ code: null });
+    } finally {
+      db.close();
     }
   });
 });
