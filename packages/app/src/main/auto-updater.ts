@@ -180,10 +180,17 @@ export async function triggerUpdateCheck(): Promise<void> {
 }
 
 let updateInstallInProgress = false;
+let updateDownloaded = false;
 
-/** True once this process is quitting in order to run the update installer. */
+/**
+ * True when quitting this process runs the update installer: after an
+ * explicit "install now", and also once an update is downloaded while
+ * `autoInstallOnAppQuit` is on — electron-updater's own quit handler then
+ * starts the silent installer on ANY quit. Either way, the quit must not be
+ * followed by a relaunch (it would start the app under the running installer).
+ */
 export function isUpdateInstallInProgress(): boolean {
-  return updateInstallInProgress;
+  return updateInstallInProgress || (updateDownloaded && autoUpdater.autoInstallOnAppQuit);
 }
 
 export function triggerInstall(): void {
@@ -250,6 +257,8 @@ export function setupAutoUpdater(
   });
 
   autoUpdater.on('update-downloaded', (info: UpdateInfo) => {
+    // Set synchronously: from this event on, a quit installs the update.
+    updateDownloaded = true;
     void (async () => {
       if (onBeforeInstall) {
         try {

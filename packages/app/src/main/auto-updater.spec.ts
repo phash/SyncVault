@@ -117,6 +117,23 @@ describe('auto-updater', () => {
     expect(seenDuringQuit).toBe(true);
   });
 
+  // Review of #88: with autoInstallOnAppQuit, a plain quit after a finished
+  // download runs the silent installer too — a second launch during that
+  // quit must not relaunch the app under it either.
+  it('counts a downloaded update as an install on quit', async () => {
+    vi.resetModules();
+    const updater = await import('./auto-updater.js');
+    updater.setupAutoUpdater(mockWindow as never);
+    expect(updater.isUpdateInstallInProgress()).toBe(false);
+    mockAutoUpdater.emit('update-downloaded', { version: '2.0.0' });
+    // Synchronously: electron-updater's quit handler can install as soon as
+    // the event fired, before any pre-install work has finished.
+    expect(updater.isUpdateInstallInProgress()).toBe(true);
+    mockAutoUpdater.autoInstallOnAppQuit = false;
+    expect(updater.isUpdateInstallInProgress()).toBe(false);
+    mockAutoUpdater.autoInstallOnAppQuit = true;
+  });
+
   it('triggerUpdateDownload calls autoUpdater.downloadUpdate', async () => {
     const { triggerUpdateDownload } = await import('./auto-updater.js');
     await triggerUpdateDownload();
