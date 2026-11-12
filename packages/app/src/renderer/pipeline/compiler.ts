@@ -6,7 +6,7 @@
 
 import type { Node, Edge } from '@xyflow/react';
 import type { Job, Location, FileFilter, JobOptions, Trigger, Workflow } from '@syncvault/core';
-import { JobType, TriggerType, ConflictStrategy } from '@syncvault/core';
+import { JobType, TriggerType, ConflictStrategy, CONFLICT_RESOLUTIONS } from '@syncvault/core';
 import type {
   ActionType,
   PipelineNodeData,
@@ -670,7 +670,7 @@ export function compileWorkflow(
   const steps = realNodes.map((node) => ({
     id: node.id,
     type: mapNodeTypeToStepType(node.data.nodeType),
-    config: toStepConfig(node.data.config),
+    config: toStepConfig(node.data.config, mapNodeTypeToStepType(node.data.nodeType)),
     retryCount:
       typeof node.data.config['retryCount'] === 'number' ? node.data.config['retryCount'] : 0,
     retryDelayMs:
@@ -764,11 +764,32 @@ export function hiddenConfigKeysForGraph(
   return EDITOR_ONLY_CONFIG_KEYS;
 }
 
-/** A node's config minus the keys that belong on the step, not in it. */
-function toStepConfig(config: Record<string, unknown>): Record<string, unknown> {
+/** Step types whose config carries a `conflictResolution` (review 2026-11-12 #69). */
+const CONFLICT_STEP_TYPES: ReadonlySet<string> = new Set(['copy', 'move', 'destination']);
+
+function isConflictResolution(value: unknown): boolean {
+  return CONFLICT_RESOLUTIONS.some((r) => r === value);
+}
+
+/**
+ * A node's config minus the keys that belong on the step, not in it.
+ *
+ * `conflictResolution` goes to a copy / move / destination step only, and only
+ * with a value the engine carries out. Anything else (a legacy
+ * "copy-with-timestamp", an empty select) is left out — the step's
+ * `.strict()` schema would otherwise refuse the whole workflow, and the
+ * engine's default (`overwrite-if-newer`) applies.
+ */
+function toStepConfig(config: Record<string, unknown>, stepType: string): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(config)) {
     if (EDITOR_ONLY_CONFIG_KEYS.has(key)) continue;
+    if (
+      key === 'conflictResolution' &&
+      (!CONFLICT_STEP_TYPES.has(stepType) || !isConflictResolution(value))
+    ) {
+      continue;
+    }
     out[key] = value;
   }
   return out;

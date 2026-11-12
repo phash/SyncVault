@@ -96,18 +96,24 @@ const RETRY_FIELDS: NodeDefinition['configFields'] = [
   },
 ];
 
-/** Conflict resolution field for file-writing nodes (shown in Advanced section). */
+/**
+ * Conflict resolution field for file-writing nodes (shown in Advanced section).
+ *
+ * Review 2026-11-12 #69: the default shown is what the engine does when the
+ * field is never touched (`overwrite-if-newer` for a workflow step,
+ * NewerWins for a job), and only values the engine carries out are offered —
+ * "copy with timestamp" had no implementation on either save path.
+ */
 const CONFLICT_FIELDS: NodeDefinition['configFields'] = [
   {
     key: 'conflictResolution',
     labelKey: 'pipeline.config.conflictResolution',
     type: 'select',
-    defaultValue: 'overwrite',
+    defaultValue: 'overwrite-if-newer',
     section: 'advanced',
     options: [
       { value: 'overwrite', labelKey: 'pipeline.config.conflictOverwrite' },
       { value: 'overwrite-if-newer', labelKey: 'pipeline.config.conflictOverwriteIfNewer' },
-      { value: 'copy-with-timestamp', labelKey: 'pipeline.config.conflictCopyWithTimestamp' },
       { value: 'skip', labelKey: 'pipeline.config.conflictSkip' },
     ],
   },

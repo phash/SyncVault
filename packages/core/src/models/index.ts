@@ -124,6 +124,8 @@ export {
   VALID_WORKFLOW_STEP_TYPES,
   findWorkflowCycle,
 } from './workflow-schemas.js';
+export { CONFLICT_RESOLUTIONS } from './types.js';
+export type { ConflictResolution } from './types.js';
 
 // Local path collection (allowed-roots UI)
 export {

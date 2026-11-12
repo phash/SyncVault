@@ -38,6 +38,22 @@ export interface CopyOptions {
    */
   skipIdentical?: boolean;
   /**
+   * Review 2026-11-12 #69: replace an existing destination file only when the
+   * SOURCE is newer (beyond the mtime tolerance) — a file edited in the
+   * source since the last run. A destination that is as new or newer holds
+   * someone else's content and still fails loudly (EEXIST). The replace goes
+   * through the same temp + rename as `overwrite` (ENG-8).
+   */
+  overwriteIfNewer?: boolean;
+  /**
+   * Review 2026-11-12 #69 ("skip" in the editor): leave ANY existing
+   * destination file alone. Never silent — each one is handed to
+   * `onFileKept`.
+   */
+  skipExisting?: boolean;
+  /** Reporting: `skipExisting` left an existing `dest` in place for `src`. */
+  onFileKept?: (src: string, dest: string) => void;
+  /**
    * CORE-9: checked before every file. A cancelled run stops at the next file
    * boundary with a {@link WorkflowAbortedError} instead of copying the rest.
    */
@@ -299,11 +315,18 @@ export async function copyFileTo(
   options.onFileStart?.(src);
   await fs.mkdir(path.dirname(dest), { recursive: true });
 
-  if (options.skipIdentical === true && !options.overwrite && (await isSameFile(src, dest))) {
+  // Identical stays identical whatever the conflict setting: `overwrite`
+  // re-copying every unchanged file on every run is pure cost.
+  if (options.skipIdentical === true && (await isSameFile(src, dest))) {
     return dest;
   }
 
-  if (options.overwrite) {
+  if (options.skipExisting === true && (await existsAsAnything(dest))) {
+    options.onFileKept?.(src, dest);
+    return dest;
+  }
+
+  if (options.overwrite || (options.overwriteIfNewer === true && (await isOlderFile(dest, src)))) {
     // ENG-8: overwrite through a sibling temp + rename. `copyFile` onto the
     // existing file truncates it first, so a copy failing halfway (full disk,
     // dropped share) destroyed the previous version AND left a torn file.
@@ -370,6 +393,30 @@ async function preserveTimes(src: string, dest: string): Promise<number | null> 
     // was still read, so the copy is still counted in full.
   }
   return srcStat.size;
+}
+
+/** True when something (file, folder, link) already occupies `p`. */
+async function existsAsAnything(p: string): Promise<boolean> {
+  return fs.lstat(p).then(
+    () => true,
+    () => false,
+  );
+}
+
+/**
+ * True when `dest` is a regular file whose mtime is older than `src`'s by more
+ * than the tolerance — the previous run's copy of a file edited since.
+ */
+async function isOlderFile(dest: string, src: string): Promise<boolean> {
+  let destStat;
+  try {
+    destStat = await fs.lstat(dest);
+  } catch {
+    return false;
+  }
+  if (!destStat.isFile()) return false;
+  const srcStat = await fs.stat(src);
+  return srcStat.mtimeMs > destStat.mtimeMs + MTIME_TOLERANCE_MS;
 }
 
 /** True when `dest` already holds a file with `src`'s size and mtime. */

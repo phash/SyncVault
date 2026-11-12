@@ -427,6 +427,114 @@ describe('copy, move and destination preserve the source tree (CORE-7)', () => {
     expect(await readFile(join(dest, 'top.txt'), 'utf8')).toBe('somebody else edited this, longer');
   });
 
+  // Review 2026-11-12 #69: a source file EDITED since the last run used to
+  // fail every rerun with EEXIST while the destination kept the old version.
+  describe('an edited source file is brought up to date on the rerun (review 2026-11-12 #69)', () => {
+    /** Rewrite `rel` in the source with new content and a clearly newer mtime. */
+    async function editInSource(rel: string, content: string): Promise<void> {
+      const file = join(src, rel);
+      await writeFile(file, content);
+      const later = new Date(Date.now() + 10_000);
+      await fsp.utimes(file, later, later);
+    }
+
+    function noTempLeft(dir: string): void {
+      expect(treeOf(dir).filter((n) => n.includes('.sv-') || n.includes('tmp'))).toEqual([]);
+    }
+
+    it.each([
+      ['copy', (): WorkflowStep => step('w-1', 'copy', { destPath: dest })],
+      ['destination', (): WorkflowStep => step('w-1', 'destination', { path: dest })],
+    ])('%s step', async (_name, writer) => {
+      await nestedTree();
+      const wf = makeWorkflow({
+        steps: [step('source-1', 'source', { path: src }), writer()],
+        edges: [{ id: 'e1', from: 'source-1', to: 'w-1', condition: 'always' }],
+      });
+      const executor = new WorkflowExecutor();
+      expect((await executor.execute(wf, 'run-1')).success).toBe(true);
+      const untouchedBefore = (await fsp.stat(join(dest, 'a', 'same.txt'))).mtimeMs;
+
+      await editInSource('top.txt', 'top, edited and longer');
+      const second = await executor.execute(wf, 'run-2');
+
+      expect(second.success, JSON.stringify(second.stepResults)).toBe(true);
+      expect(await readFile(join(dest, 'top.txt'), 'utf8')).toBe('top, edited and longer');
+      // An unchanged file is not copied again.
+      expect((await fsp.stat(join(dest, 'a', 'same.txt'))).mtimeMs).toBe(untouchedBefore);
+      expect(treeOf(dest)).toEqual(expectedTree);
+      noTempLeft(dest);
+    });
+
+    it('move step', async () => {
+      await nestedTree();
+      const wf = makeWorkflow({
+        steps: [
+          step('source-1', 'source', { path: src }),
+          step('move-1', 'move', { destPath: dest }),
+        ],
+        edges: [{ id: 'e1', from: 'source-1', to: 'move-1', condition: 'always' }],
+      });
+      const executor = new WorkflowExecutor();
+      expect((await executor.execute(wf, 'run-1')).success).toBe(true);
+
+      // A newer version of a file that was moved last time.
+      await editInSource('top.txt', 'top, version two');
+      const second = await executor.execute(wf, 'run-2');
+
+      expect(second.success, JSON.stringify(second.stepResults)).toBe(true);
+      expect(await readFile(join(dest, 'top.txt'), 'utf8')).toBe('top, version two');
+      expect(existsSync(join(src, 'top.txt'))).toBe(false);
+      noTempLeft(dest);
+    });
+
+    it('"skip" leaves an existing destination file alone and says so', async () => {
+      await nestedTree();
+      const wf = makeWorkflow({
+        steps: [
+          step('source-1', 'source', { path: src }),
+          step('copy-1', 'copy', { destPath: dest, conflictResolution: 'skip' }),
+        ],
+        edges: [{ id: 'e1', from: 'source-1', to: 'copy-1', condition: 'always' }],
+      });
+      const executor = new WorkflowExecutor();
+      expect((await executor.execute(wf, 'run-1')).success).toBe(true);
+      await editInSource('top.txt', 'top, edited and longer');
+      const logs: StepLogEvent[] = [];
+      executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+
+      const second = await executor.execute(wf, 'run-2');
+
+      expect(second.success).toBe(true);
+      expect(await readFile(join(dest, 'top.txt'), 'utf8')).toBe('top');
+      expect(
+        logs.some(
+          (l) => l.stepId === 'copy-1' && l.level === 'warn' && /1 existing/.test(l.message),
+        ),
+      ).toBe(true);
+    });
+
+    it('"overwrite" replaces a destination file even when it is newer', async () => {
+      await nestedTree();
+      const wf = makeWorkflow({
+        steps: [
+          step('source-1', 'source', { path: src }),
+          step('copy-1', 'copy', { destPath: dest, conflictResolution: 'overwrite' }),
+        ],
+        edges: [{ id: 'e1', from: 'source-1', to: 'copy-1', condition: 'always' }],
+      });
+      const executor = new WorkflowExecutor();
+      expect((await executor.execute(wf, 'run-1')).success).toBe(true);
+      await writeFile(join(dest, 'top.txt'), 'edited at the destination, longer');
+
+      const second = await executor.execute(wf, 'run-2');
+
+      expect(second.success).toBe(true);
+      expect(await readFile(join(dest, 'top.txt'), 'utf8')).toBe('top');
+      noTempLeft(dest);
+    });
+  });
+
   it('move step keeps the tree and leaves the source root in place', async () => {
     await nestedTree();
     const wf = makeWorkflow({

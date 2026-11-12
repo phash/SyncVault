@@ -432,3 +432,16 @@ export {
   BYTE_MOVING_PHASES,
 } from './transfer-speed.js';
 export type { TransferPhaseLabel } from './transfer-speed.js';
+
+// ── Workflow copy / move / destination conflict setting ─────────────────────
+/**
+ * What a copy / move / destination workflow step does with a file that
+ * already exists in the destination (review 2026-11-12 #69). Absent means
+ * `overwrite-if-newer`: a file edited in the source since the last run is
+ * brought up to date, a destination file newer than the source fails loudly.
+ * `overwrite` replaces it regardless; `skip` leaves it alone (and the step
+ * says how many it left). Here, not in `workflow-schemas.ts`, because the
+ * renderer bundle aliases `@syncvault/core` to this file (pipeline compiler).
+ */
+export const CONFLICT_RESOLUTIONS = ['overwrite', 'overwrite-if-newer', 'skip'] as const;
+export type ConflictResolution = (typeof CONFLICT_RESOLUTIONS)[number];

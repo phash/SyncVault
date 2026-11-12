@@ -98,3 +98,23 @@ describe('node-registry — Task 7', () => {
     });
   });
 });
+
+// Review 2026-11-12 #69: the editor showed "Überschreiben" as the default of
+// "Wenn Zieldatei bereits vorhanden" while the engine did something else, and
+// offered "copy with timestamp", which neither save path can carry out.
+describe('node-registry — conflict setting (review 2026-11-12 #69)', () => {
+  it.each(['copy-action', 'move-action', 'local-dest'])(
+    '%s shows the engine default and offers only what the engine does',
+    (type) => {
+      const field = getNodeDefinition(type)?.configFields.find(
+        (f) => f.key === 'conflictResolution',
+      );
+      expect(field?.defaultValue).toBe('overwrite-if-newer');
+      expect(field?.options?.map((o) => o.value).sort()).toEqual([
+        'overwrite',
+        'overwrite-if-newer',
+        'skip',
+      ]);
+    },
+  );
+});

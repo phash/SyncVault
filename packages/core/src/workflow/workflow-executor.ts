@@ -1396,9 +1396,27 @@ export class WorkflowExecutor extends EventEmitter {
    * function of folder names an attacker with write access to the source can
    * choose, and of whatever already sits inside the destination.
    */
-  private copyOptions(signal: AbortSignal | undefined, progress?: CopyStepProgress): CopyOptions {
+  private copyOptions(
+    step: WorkflowStep,
+    signal: AbortSignal | undefined,
+    progress?: CopyStepProgress,
+    onFileKept?: (src: string, dest: string) => void,
+  ): CopyOptions {
+    // Review 2026-11-12 #69: the step's conflict setting. Absent (every
+    // workflow saved before it existed) means `overwrite-if-newer`: a file
+    // edited in the source since the last run is brought up to date instead
+    // of failing every rerun with EEXIST, while a destination file NEWER than
+    // the source — someone else's edit — still fails loudly.
+    const conflict = step.config['conflictResolution'];
+    const policy: CopyOptions =
+      conflict === 'overwrite'
+        ? { overwrite: true }
+        : conflict === 'skip'
+          ? { skipExisting: true, ...(onFileKept === undefined ? {} : { onFileKept }) }
+          : { overwriteIfNewer: true };
     return {
       ...(progress === undefined ? {} : progress.hooks()),
+      ...policy,
       skipIdentical: true,
       resolveTarget: (target, root) =>
         resolveSafeWritePath(target, { allowedRoots: this.allowedRoots, root }),
@@ -1435,22 +1453,49 @@ export class WorkflowExecutor extends EventEmitter {
     workflow: Workflow,
     signal: AbortSignal | undefined,
     progress: CopyStepProgress,
+    runId: string,
   ): Promise<string[]> {
     const failures: Array<{ path: string; message: string }> = [];
-    const result = await copyFiles(
-      safeInputs,
-      safeDest,
-      this.resolveRelativeRoots(step, workflow),
-      {
-        ...this.copyOptions(signal, progress),
-        onFileError: (file, err) => {
-          failures.push({ path: file, message: err instanceof Error ? err.message : String(err) });
+    const kept: string[] = [];
+    try {
+      const result = await copyFiles(
+        safeInputs,
+        safeDest,
+        this.resolveRelativeRoots(step, workflow),
+        {
+          ...this.copyOptions(step, signal, progress, (_src, dest) => kept.push(dest)),
+          onFileError: (file, err) => {
+            failures.push({
+              path: file,
+              message: err instanceof Error ? err.message : String(err),
+            });
+          },
         },
-      },
+      );
+      if (failures.length > 0) throw new CopyFailedError(failures);
+      progress.finish(result.length);
+      return result;
+    } finally {
+      this.reportKeptFiles(runId, step.id, kept);
+    }
+  }
+
+  /**
+   * One warning for the destination files a `skip` conflict setting left in
+   * place (review 2026-11-12 #69) — O(1) lines however many there were, with
+   * a short sample, so the run log says the destination may be older than
+   * the source.
+   */
+  private reportKeptFiles(runId: string, stepId: string, kept: readonly string[]): void {
+    if (kept.length === 0) return;
+    const shown = kept.slice(0, 3).join('; ');
+    const more = kept.length > 3 ? ` (and ${kept.length - 3} more)` : '';
+    this.emitStepLog(
+      runId,
+      stepId,
+      `Left ${kept.length} existing file(s) in the destination unchanged (setting: skip existing files): ${shown}${more}`,
+      'warn',
     );
-    if (failures.length > 0) throw new CopyFailedError(failures);
-    progress.finish(result.length);
-    return result;
   }
 
   /**
@@ -1657,6 +1702,7 @@ export class WorkflowExecutor extends EventEmitter {
           workflow,
           signal,
           progress,
+          runId,
         );
         this.emitStepLog(runId, step.id, `Copied ${result.length} file(s)`);
         return result;
@@ -1673,12 +1719,18 @@ export class WorkflowExecutor extends EventEmitter {
         // No `onFileError` here: a move must fail BEFORE its unlink phase if
         // any copy did not happen, so it keeps `copyFiles`' throw-on-first.
         const progress = this.copyProgress(runId, step.id, safeInputs.length, ctx);
-        const result = await moveFiles(
-          safeInputs,
-          safeDest,
-          this.resolveRelativeRoots(step, workflow),
-          this.copyOptions(signal, progress),
-        );
+        const kept: string[] = [];
+        let result: string[];
+        try {
+          result = await moveFiles(
+            safeInputs,
+            safeDest,
+            this.resolveRelativeRoots(step, workflow),
+            this.copyOptions(step, signal, progress, (_src, dest) => kept.push(dest)),
+          );
+        } finally {
+          this.reportKeptFiles(runId, step.id, kept);
+        }
         progress.finish(result.length);
         this.emitStepLog(runId, step.id, `Moved ${result.length} file(s)`);
         return result;
@@ -2618,6 +2670,7 @@ export class WorkflowExecutor extends EventEmitter {
           workflow,
           signal,
           progress,
+          runId,
         );
         this.emitStepLog(runId, step.id, `Copied ${result.length} file(s) to destination`);
         return result;

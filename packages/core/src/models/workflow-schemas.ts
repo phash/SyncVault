@@ -18,6 +18,7 @@
 
 import { z } from 'zod';
 import { resolveSafePath } from './file-path-policy.js';
+import { CONFLICT_RESOLUTIONS } from './types.js';
 import { assertValidNameTemplate } from '../workflow/operations/backup-name.js';
 
 // ── Safe path validator (structural checks only, no allowlist) ─────────────
@@ -68,10 +69,14 @@ const SourceConfigSchema = z
   })
   .strict();
 
+/** See `CONFLICT_RESOLUTIONS` (review 2026-11-12 #69). */
+const ConflictResolutionSchema = z.enum(CONFLICT_RESOLUTIONS).optional();
+
 const DestinationConfigSchema = z
   .object({
     /** Destination directory for file output. */
     path: OptionalSafePathSchema,
+    conflictResolution: ConflictResolutionSchema,
   })
   .strict();
 
@@ -79,6 +84,7 @@ const CopyConfigSchema = z
   .object({
     /** Optional inline destination (legacy). Preferred: use a destination step. */
     destPath: OptionalSafePathSchema,
+    conflictResolution: ConflictResolutionSchema,
   })
   .strict();
 
@@ -86,6 +92,7 @@ const MoveConfigSchema = z
   .object({
     /** Optional inline destination (legacy). Preferred: use a destination step. */
     destPath: OptionalSafePathSchema,
+    conflictResolution: ConflictResolutionSchema,
   })
   .strict();
 

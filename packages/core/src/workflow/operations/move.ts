@@ -64,7 +64,17 @@ export async function moveFiles(
   sourcePaths: string[],
   destDir: string,
   sourceRoot?: string | readonly string[],
-  options: Pick<CopyOptions, 'skipIdentical' | 'signal' | 'onFileStart' | 'onFileCopied'> = {},
+  options: Pick<
+    CopyOptions,
+    | 'skipIdentical'
+    | 'overwrite'
+    | 'overwriteIfNewer'
+    | 'skipExisting'
+    | 'onFileKept'
+    | 'signal'
+    | 'onFileStart'
+    | 'onFileCopied'
+  > = {},
 ): Promise<string[]> {
   // A cancel during the copy phase throws before any original is removed, so
   // an aborted move leaves every source in place (plus some copies), never

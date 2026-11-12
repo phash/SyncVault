@@ -304,3 +304,70 @@ describe('copyFileTo transfer reporting', () => {
     expect(sizes).toEqual([]);
   });
 });
+
+// Review 2026-11-12 #69: the workflow copy / move / destination steps can
+// bring a file that was EDITED in the source up to date, without ever
+// replacing a destination file that is newer than the source.
+describe('copyFileTo — conflict settings (review 2026-11-12 #69)', () => {
+  let dir: string;
+  let src: string;
+  let dest: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'syncvault-copy-conflict-'));
+    src = join(dir, 'src.txt');
+    dest = join(dir, 'out', 'dest.txt');
+    await mkdir(join(dir, 'out'));
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  async function setMtime(p: string, ms: number): Promise<void> {
+    await utimes(p, new Date(ms), new Date(ms));
+  }
+
+  it('overwriteIfNewer replaces an older destination file', async () => {
+    await writeFile(dest, 'old');
+    await setMtime(dest, Date.now() - 60_000);
+    await writeFile(src, 'new and longer');
+
+    await copyFileTo(src, dest, { overwriteIfNewer: true, skipIdentical: true });
+
+    expect(await readFile(dest, 'utf8')).toBe('new and longer');
+  });
+
+  it('overwriteIfNewer refuses (EEXIST) a destination newer than the source', async () => {
+    await writeFile(src, 'source');
+    await setMtime(src, Date.now() - 60_000);
+    await writeFile(dest, 'edited at the destination');
+
+    await expect(
+      copyFileTo(src, dest, { overwriteIfNewer: true, skipIdentical: true }),
+    ).rejects.toMatchObject({ code: 'EEXIST' });
+    expect(await readFile(dest, 'utf8')).toBe('edited at the destination');
+  });
+
+  it('overwrite with skipIdentical does not copy an identical file again', async () => {
+    await writeFile(src, 'same');
+    await copyFileTo(src, dest);
+    const copied = vi.fn();
+
+    await copyFileTo(src, dest, { overwrite: true, skipIdentical: true, onFileCopied: copied });
+
+    expect(copied).not.toHaveBeenCalled();
+  });
+
+  it('skipExisting keeps any existing destination file and reports it', async () => {
+    await writeFile(dest, 'old');
+    await setMtime(dest, Date.now() - 60_000);
+    await writeFile(src, 'new');
+    const kept = vi.fn();
+
+    await copyFileTo(src, dest, { skipExisting: true, onFileKept: kept });
+
+    expect(await readFile(dest, 'utf8')).toBe('old');
+    expect(kept).toHaveBeenCalledWith(src, dest);
+  });
+});

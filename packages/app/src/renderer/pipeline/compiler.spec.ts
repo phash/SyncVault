@@ -670,6 +670,56 @@ describe('advanced editor routing for the Sicherung node types', () => {
   });
 });
 
+// ── Conflict setting of copy / move / destination steps (review 2026-11-12 #69)
+
+describe('conflict setting in a graph saved as a workflow (review 2026-11-12 #69)', () => {
+  function graph(value: unknown): { nodes: Node<PipelineNodeData>[]; edges: Edge[] } {
+    return {
+      nodes: [
+        makeNode('s1', 'source', 'local-source', { path: 'C:\\Source' }),
+        makeNode('c1', 'action', 'copy-action', { conflictResolution: value }),
+        makeNode('m1', 'action', 'move-action', { conflictResolution: value }),
+        makeNode('d1', 'destination', 'local-dest', {
+          path: 'D:\\Backup',
+          conflictResolution: value,
+        }),
+      ],
+      edges: [makeEdge('s1', 'c1'), makeEdge('c1', 'm1'), makeEdge('m1', 'd1')],
+    };
+  }
+
+  it.each(['overwrite', 'overwrite-if-newer', 'skip'])(
+    '"%s" reaches every copy / move / destination step and passes the real schema',
+    (value) => {
+      const { nodes, edges } = graph(value);
+      const payload = compileWorkflow(nodes, edges, baseMeta);
+      for (const step of payload.steps) {
+        const parsed = WorkflowStepSchema.safeParse(step);
+        expect(parsed.success, `step ${step.id}: ${JSON.stringify(parsed.error?.issues)}`).toBe(
+          true,
+        );
+      }
+      for (const type of ['copy', 'move', 'destination']) {
+        expect(payload.steps.find((st) => st.type === type)?.config['conflictResolution']).toBe(
+          value,
+        );
+      }
+    },
+  );
+
+  it.each(['copy-with-timestamp', 'manual', ''])(
+    'a value the engine has no meaning for ("%s") is left out, never a 400 on save',
+    (value) => {
+      const { nodes, edges } = graph(value);
+      const payload = compileWorkflow(nodes, edges, baseMeta);
+      for (const step of payload.steps) {
+        expect(step.config).not.toHaveProperty('conflictResolution');
+        expect(WorkflowStepSchema.safeParse(step).success).toBe(true);
+      }
+    },
+  );
+});
+
 // ── Per-step retry fields in a graph saved as a Job ────────────────────────
 
 describe('hiddenConfigKeysForGraph', () => {

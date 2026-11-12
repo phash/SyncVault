@@ -508,8 +508,6 @@ export async function createBackupWorkflowViaApi(
   page: Page,
   opts: CreateBackupWorkflowOptions,
 ): Promise<string> {
-  await setAllowedRootsViaApi(page, [...opts.sources, opts.destDir]);
-
   const steps: Array<Record<string, unknown>> = opts.sources.map((p, i) => ({
     id: `source-${i + 1}`,
     type: 'source',
@@ -550,6 +548,34 @@ export async function createBackupWorkflowViaApi(
     { id: 'e-backup', from: 'backup-1', to: 'retention-1', condition: 'on-success' },
   ];
 
+  return createWorkflowViaApi(page, {
+    name: opts.name,
+    roots: [...opts.sources, opts.destDir],
+    steps,
+    edges,
+    triggers: opts.triggers ?? [{ type: 'manual' }],
+  });
+}
+
+export interface CreateWorkflowOptions {
+  name: string;
+  /** Folders to grant (allowlist) before the POST — every source and target. */
+  roots: string[];
+  steps: Array<Record<string, unknown>>;
+  edges: Array<Record<string, unknown>>;
+  triggers?: Array<Record<string, unknown>>;
+}
+
+/**
+ * POST an arbitrary workflow (the advanced pipeline editor's save path) and
+ * return its id. The payload goes through the service's real
+ * `WorkflowStepSchema`, so a config key it refuses fails HERE, loudly.
+ */
+export async function createWorkflowViaApi(
+  page: Page,
+  opts: CreateWorkflowOptions,
+): Promise<string> {
+  await setAllowedRootsViaApi(page, opts.roots);
   const id = await page.evaluate(
     async (payload) => {
       const token = await window.syncvault.service.getAuthToken();
@@ -576,8 +602,8 @@ export async function createBackupWorkflowViaApi(
     {
       name: opts.name,
       description: '',
-      steps,
-      edges,
+      steps: opts.steps,
+      edges: opts.edges,
       triggers: opts.triggers ?? [{ type: 'manual' }],
       enabled: true,
     },
