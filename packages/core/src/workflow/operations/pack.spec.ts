@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { packFiles, packEntries } from './pack.js';
 
 /**
@@ -84,6 +85,90 @@ describe('packFiles', () => {
           packFiles(files, { format, outputName: 'out', destDir: dest, signal: controller.signal }),
         ).rejects.toMatchObject({ code: 'WORKFLOW_ABORTED' });
         expect(existsSync(join(dest, format === 'zip' ? 'out.zip' : 'out.tar.gz'))).toBe(false);
+      },
+    );
+  });
+
+  // Review 2026-11-12 #12: the archive name is the same every run, and the
+  // writer used to truncate the previous archive in place before writing —
+  // then delete it on any failure. A cancelled or failed second run left the
+  // user with no archive at all.
+  describe('a failed pack keeps the previous archive (review 2026-11-12 #12)', () => {
+    async function twoFiles(content: string): Promise<string[]> {
+      const files = [join(dir, 'a.txt'), join(dir, 'b.txt')];
+      await writeFile(files[0] ?? '', `alpha ${content}`);
+      await writeFile(files[1] ?? '', `beta ${content}`);
+      return files;
+    }
+
+    function digest(p: string): string {
+      return createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+    }
+
+    it.each(['zip', 'tar.gz'] as const)(
+      'a cancelled run leaves the previous %s archive byte-identical',
+      async (format) => {
+        const files = await twoFiles('one');
+        const archive = await packFiles(files, { format, outputName: 'out', destDir: dest });
+        const before = digest(archive);
+
+        const controller = new AbortController();
+        controller.abort();
+        await expect(
+          packFiles(files, { format, outputName: 'out', destDir: dest, signal: controller.signal }),
+        ).rejects.toMatchObject({ code: 'WORKFLOW_ABORTED' });
+
+        expect(existsSync(archive)).toBe(true);
+        expect(digest(archive)).toBe(before);
+        expect(fs.readdirSync(dest)).toEqual([archive.slice(dest.length + 1)]);
+      },
+    );
+
+    it('a read error mid-archive leaves the previous tar.gz archive byte-identical', async () => {
+      const files = await twoFiles('one');
+      const archive = await packFiles(files, {
+        format: 'tar.gz',
+        outputName: 'out',
+        destDir: dest,
+      });
+      const before = digest(archive);
+
+      // Large enough to span several read chunks, so the read fails mid-body.
+      const big = join(dir, 'big.bin');
+      await writeFile(big, Buffer.alloc(512 * 1024, 7));
+      failReadMidBody(big);
+      await expect(
+        packFiles([...files, big], { format: 'tar.gz', outputName: 'out', destDir: dest }),
+      ).rejects.toThrow('simulated mid-read failure');
+
+      expect(digest(archive)).toBe(before);
+      expect(fs.readdirSync(dest)).toEqual(['out.tar.gz']);
+    });
+
+    it.each(['zip', 'tar.gz'] as const)(
+      'a successful run replaces the %s archive and leaves no temp file',
+      async (format) => {
+        const archive = await packFiles(await twoFiles('one'), {
+          format,
+          outputName: 'out',
+          destDir: dest,
+        });
+        const first = digest(archive);
+        const second = await packFiles(await twoFiles('two, longer'), {
+          format,
+          outputName: 'out',
+          destDir: dest,
+        });
+
+        expect(second).toBe(archive);
+        expect(digest(archive)).not.toBe(first);
+        expect(fs.readdirSync(dest)).toEqual([archive.slice(dest.length + 1)]);
+        if (format === 'zip') {
+          expect((await readZipEntryNames(archive)).sort()).toEqual(['a.txt', 'b.txt']);
+        } else {
+          const tar = zlib.gunzipSync(await readFile(archive)).toString('latin1');
+          expect(tar).toContain('alpha two, longer');
+        }
       },
     );
   });
@@ -842,7 +927,8 @@ describe('streaming archive writers (CORE-5/6/13/14/26)', () => {
       const realOpen = fspNs.open.bind(fspNs);
       vi.spyOn(fspNs, 'open').mockImplementation(async (p, flags, mode) => {
         const handle = await realOpen(p, flags, mode);
-        if (String(p).endsWith('broken.zip')) {
+        // The archive is built in `broken.zip.tmp-<uuid>` (review 2026-11-12 #12).
+        if (String(p).includes('broken.zip')) {
           Object.defineProperty(handle, 'write', {
             value: async () => {
               throw Object.assign(new Error('ENOSPC: no space left on device'), {
@@ -862,6 +948,8 @@ describe('streaming archive writers (CORE-5/6/13/14/26)', () => {
         }),
       ).rejects.toThrow(/ENOSPC/);
       expect(existsSync(join(dest, 'broken.zip'))).toBe(false);
+      // Neither the archive nor its temp file.
+      expect(fs.readdirSync(dest)).toEqual([]);
     });
   });
 

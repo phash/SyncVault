@@ -23,6 +23,7 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import zlib from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 import { PassThrough } from 'node:stream';
@@ -232,7 +233,10 @@ async function createTarFromEntries(
   // Brotli; labelling them bzip2 produces an archive no bzip2 tool can open.
   const ext = options.format === 'tar.gz' ? '.tar.gz' : '.tar.br';
   const archivePath = path.join(options.destDir, `${options.outputName}${ext}`);
-  const outStream = fs.createWriteStream(archivePath);
+  // Review 2026-11-12 #12: written beside the archive and renamed onto it
+  // only when complete — see `archiveTempPath`.
+  const tmpPath = archiveTempPath(archivePath);
+  const outStream = fs.createWriteStream(tmpPath, { flags: 'wx' });
   const pass = new PassThrough();
   const pipelinePromise = pipeline(pass, compress, outStream);
 
@@ -240,18 +244,51 @@ async function createTarFromEntries(
     await writeTarEntries(entries, pass, options.onSkip, options.signal);
     pass.end();
     await pipelinePromise;
+    await publishArchive(tmpPath, archivePath);
   } catch (err) {
     // Tear the pipeline down (otherwise `pipelinePromise` is left dangling as
     // an unhandled rejection and the write stream keeps the file open), then
-    // delete the half-written archive. Nothing partial may survive a throw:
-    // the caller must be able to treat a rejection as "no archive exists".
+    // delete the half-written temp file. Nothing partial may survive a throw,
+    // and an archive a previous run left under the real name is untouched:
+    // a rejection means "no NEW archive exists".
     pass.destroy();
     await pipelinePromise.catch(() => undefined);
-    await fsp.rm(archivePath, { force: true });
+    await fsp.rm(tmpPath, { force: true });
     throw err;
   }
 
   return archivePath;
+}
+
+/**
+ * The temp file an archive is built in: same folder (so the final rename stays
+ * on one volume), a name no run shares.
+ *
+ * Review 2026-11-12 #12: the legacy `pack` step writes the same
+ * `<dest>/<outputName>.<ext>` every run. Opening that path with `'w'`
+ * truncated the previous archive at the start of the write, and the cleanup
+ * of a cancelled or failed run then deleted it — the user was left with no
+ * archive at all, and a crash mid-write left a truncated one under the real
+ * name.
+ */
+function archiveTempPath(archivePath: string): string {
+  return `${archivePath}.tmp-${randomUUID()}`;
+}
+
+/**
+ * Make a finished temp archive durable, then move it onto the real name.
+ * Temp files are `datasync`ed before the rename (mirror-safety rule), so a
+ * power loss after the rename cannot leave an archive whose bytes never
+ * reached the disk.
+ */
+async function publishArchive(tmpPath: string, archivePath: string): Promise<void> {
+  const handle = await fsp.open(tmpPath, 'r+');
+  try {
+    await handle.datasync();
+  } finally {
+    await handle.close();
+  }
+  await fsp.rename(tmpPath, archivePath);
 }
 
 async function writeTarEntries(
@@ -584,8 +621,11 @@ async function createZipFromEntries(
     );
   }
 
-  // PASS 2 — stream every entry into the archive.
-  const out = await fsp.open(archivePath, 'w');
+  // PASS 2 — stream every entry into the archive, built in a temp file beside
+  // it and renamed onto the real name only when complete (review 2026-11-12
+  // #12, see `archiveTempPath`).
+  const tmpPath = archiveTempPath(archivePath);
+  const out = await fsp.open(tmpPath, 'wx');
   try {
     const written: WrittenZipEntry[] = [];
     let offset = 0;
@@ -612,12 +652,15 @@ async function createZipFromEntries(
     const finalLength = await writeZipCentralDirectory(out, offset, written);
     // A dropped trailing entry may have left bytes past the real end.
     await out.truncate(finalLength);
+    await out.datasync();
     await out.close();
+    await fsp.rename(tmpPath, archivePath);
   } catch (err) {
-    // Nothing partial may survive a throw: the caller must be able to treat
-    // a rejection as "no archive exists".
+    // Nothing partial may survive a throw, and an archive a previous run left
+    // under the real name is untouched: a rejection means "no NEW archive
+    // exists". (`close` on an already closed handle rejects; ignored.)
     await out.close().catch(() => undefined);
-    await fsp.rm(archivePath, { force: true });
+    await fsp.rm(tmpPath, { force: true });
     throw err;
   }
   return archivePath;
