@@ -116,6 +116,46 @@ describe('WorkflowExecutor — a drive that does not answer (review 2026-11-12 #
     expect(await readdir(dest)).toEqual([]);
   });
 
+  // Review: the retention step dereferences the RECORDED destDir of every
+  // ledger row — values no step config names, so the probe never asked
+  // their drive. A Sicherung moved off a sleeping NAS drive blocked once per
+  // old row.
+  it('retention never resolves a recorded folder on a silent drive synchronously', async () => {
+    const { probe, asked } = proberWithOfflineVolume();
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    db.prepare(
+      "INSERT INTO workflows (id, name, steps_json, edges_json, triggers_json, enabled, created_at, updated_at) VALUES ('wf1','x','[]','[]','[]',1,1,1)",
+    ).run();
+    db.prepare(
+      "INSERT INTO runs (id, workflow_id, status, started_at) VALUES ('r0','wf1','success',1)",
+    ).run();
+    ledger.insert({
+      id: 'old',
+      workflowId: 'wf1',
+      runId: 'r0',
+      path: join(offline, 'nas', 'sich_1'),
+      kind: 'directory',
+      namePrefix: 'sich_',
+      destDir: join(offline, 'nas'),
+      size: 1,
+      createdAt: 1,
+    });
+    const executor = new WorkflowExecutor([tempDir], ledger, { probeRoots: probe });
+    const realpath = vi.spyOn(fs.realpathSync, 'native');
+
+    const result = await executor.execute(
+      makeWorkflow([step('retention-1', 'retention', { destDir: dest, keepCount: 1 })]),
+      'run-1',
+    );
+
+    expect(asked).toContain(join(offline, 'nas'));
+    expect(realpathCallsBelowOffline(realpath)).toEqual([]);
+    expect(result.success).toBe(true);
+    expect(ledger.listByWorkflow('wf1')).toHaveLength(1);
+    db.close();
+  });
+
   it('ends at once when the run is cancelled while a drive is being asked', async () => {
     const executor = new WorkflowExecutor([tempDir], undefined, {
       probeRoots: () => new Promise(() => undefined),

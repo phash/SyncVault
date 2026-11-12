@@ -746,7 +746,11 @@ export class WorkflowExecutor extends EventEmitter {
     // none may reach the synchronous policy call.
     this.rootProbe = (await probeUnlessAborted(
       probe,
-      [...workflowFolderPaths(workflow), ...(this.configuredAllowedRoots ?? [])],
+      [
+        ...workflowFolderPaths(workflow),
+        ...this.recordedDestDirs(workflow),
+        ...(this.configuredAllowedRoots ?? []),
+      ],
       signal,
     )) ?? { unreachable: [], isReachable: () => false };
     const reachable = this.rootProbe;
@@ -885,6 +889,22 @@ export class WorkflowExecutor extends EventEmitter {
       startedAt,
       finishedAt,
     };
+  }
+
+  /**
+   * The destination folders the backup ledger recorded for this workflow —
+   * the retention step dereferences each of them, and they need not match
+   * any step config (a Sicherung moved to another drive keeps its old rows).
+   * Only for a workflow with a retention step; a ledger that cannot be read
+   * adds nothing (the step itself reports that).
+   */
+  private recordedDestDirs(workflow: Workflow): string[] {
+    if (!this.backupArtifacts || !workflow.steps.some((s) => s.type === 'retention')) return [];
+    try {
+      return [...new Set(this.backupArtifacts.listByWorkflow(workflow.id).map((r) => r.destDir))];
+    } catch {
+      return [];
+    }
   }
 
   private async executeSteps(
