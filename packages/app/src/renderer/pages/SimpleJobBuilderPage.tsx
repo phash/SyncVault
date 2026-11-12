@@ -16,6 +16,7 @@ import { useTranslation } from 'react-i18next';
 import { ConflictStrategy } from '@syncvault/core';
 import type { Job, Workflow } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
+import type { PathAccess } from '../hooks/useServiceApi.js';
 import { grantFolder } from '../hooks/folder-access.js';
 import { saveErrorKey } from '../utils/save-error-key.js';
 import { useServiceLink } from '../hooks/useServiceLink.js';
@@ -369,6 +370,30 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
    * dialog is granted here (the pick is the consent); a typed one never is.
    * `unknown` (the check failed) does not block: the engine still decides.
    */
+  /**
+   * The notice under a field shows no grant button for a folder that does not
+   * exist (for the service) — it says why instead. The save error must say
+   * the same, not point to a „Ordner freigeben“ that is not on the page.
+   * Null where the notice does offer the grant.
+   */
+  const missingFolderReason = useCallback(
+    async (
+      field: 'sources' | 'destination',
+      folder: string,
+      access: PathAccess,
+    ): Promise<string | null> => {
+      if (access !== 'missing') return null;
+      if (link === 'paired' || link === 'needs-pairing') {
+        const userSees = await (
+          window.syncvault?.fs?.existsForUser?.(folder) ?? Promise.resolve(false)
+        ).catch(() => false);
+        if (userSees) return 'simpleJob.access.serviceCannotSeeDrive';
+      }
+      return field === 'sources' ? 'simpleJob.access.sourceMissing' : null;
+    },
+    [link],
+  );
+
   const checkFolders = useCallback(async (): Promise<
     Partial<Record<keyof SimpleJobForm, string>>
   > => {
@@ -398,11 +423,13 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
             ? 'simpleJob.error.networkPath'
             : 'simpleJob.error.folderDenied';
       } else if (check.status === 'not-allowed') {
-        found[field] = 'simpleJob.error.folderNotGranted';
+        found[field] =
+          (await missingFolderReason(field, folder, check.access)) ??
+          'simpleJob.error.folderNotGranted';
       }
     }
     return found;
-  }, [api, form.destination, form.sources, picked]);
+  }, [api, form.destination, form.sources, missingFolderReason, picked]);
 
   const handleSave = useCallback(async () => {
     // APP-10: the replacement already exists — only the old entity is left.

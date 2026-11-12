@@ -739,6 +739,25 @@ describe('Save checks the folders first', () => {
     expect(screen.getByTestId('current-page')).toHaveTextContent('job-editor');
   });
 
+  // Review: the notice offers no grant button for a missing folder, so the
+  // save error must not point to „Ordner freigeben“ either — it names the
+  // same reason as the notice.
+  it("a typed missing source outside the allowlist is refused with the notice's reason", async () => {
+    const fetchMock = folderFetch({
+      'C:\\Docs': { status: 'not-allowed', access: 'missing' },
+      'E:\\Ziel': { status: 'allowed', access: 'ok' },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilder();
+    await fillTyped(user);
+    await user.click(screen.getByTestId('simple-save'));
+
+    expect((await screen.findAllByText(/Dieser Ordner existiert nicht/)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/speichern Sie dann erneut/)).toBeNull();
+    expect(posted(fetchMock, '/api/jobs')).toBe(0);
+  });
+
   it('does not save a network folder and names the drive-letter way out', async () => {
     const fetchMock = folderFetch({
       'C:\\Docs': { status: 'allowed', access: 'ok' },
