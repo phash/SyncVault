@@ -220,6 +220,34 @@ describe('attachEmailNotifications (SVC-5)', () => {
     expect(mail.html).toContain('see the run log in SyncVault');
   });
 
+  // Review 2026-11-12 #96: a Sicherung whose start itself failed (a database
+  // read right after the run row was written) ended without any event — an
+  // unattended run failed and nobody was mailed.
+  it('mails a workflow that could not even start', async () => {
+    new EmailService(app.repos.settings).setEnabled(true);
+    const workflow = app.repos.workflows.create({
+      name: 'Sicherung Praxis',
+      description: '',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: src }, retryCount: 0, retryDelayMs: 0 },
+      ],
+      edges: [],
+      triggers: [],
+      enabled: true,
+    });
+    vi.spyOn(app.repos.settings, 'get').mockImplementationOnce(() => {
+      throw new Error('database is locked');
+    });
+
+    await expect(app.syncEngine.runWorkflow(workflow.id)).rejects.toThrow('database is locked');
+    await notifier.pending();
+
+    expect(mockSendMail).toHaveBeenCalledOnce();
+    const mail = mockSendMail.mock.calls[0]?.[0] as { subject: string; html: string };
+    expect(mail.subject).toBe('[SyncVault] Job Failed: Sicherung Praxis');
+    expect(mail.html).toContain('database is locked');
+  });
+
   // A file-watcher job finishes every few minutes. Mailing every success
   // floods the inbox until the user turns notifications off altogether — and
   // then misses the one failure mail that mattered. Default: problems only.

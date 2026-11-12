@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { RunStatus } from '@syncvault/core';
-import type { RootProber } from '@syncvault/core';
+import type { RootProber, WorkflowStep } from '@syncvault/core';
 import { createTestServer } from '../test-helpers.js';
 import type { SyncEngineService } from './sync-engine-service.js';
 import type { Repositories } from '../server.js';
@@ -164,6 +164,150 @@ describe('SyncEngineService — run control', () => {
       expect(repos.runs.findById(secondRun)?.status).toBe(RunStatus.Cancelled);
       expect(existsSync(join(dst, 'a.txt'))).toBe(false);
       expect(readdirSync(dst)).toEqual([]);
+    });
+  });
+
+  function backupWorkflow(name: string): ReturnType<Repositories['workflows']['create']> {
+    return repos.workflows.create({
+      name,
+      description: '',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: src }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'backup-1',
+          type: 'backup',
+          config: {
+            destDir: dst,
+            nameTemplate: 'sich_%YYYY%MM%DD_%HH%mm%ss',
+            packed: true,
+            format: 'zip',
+          },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [{ id: 'e1', from: 'source-1', to: 'backup-1', condition: 'always' }],
+      triggers: [],
+      enabled: true,
+    });
+  }
+
+  function slowWorkflow(name: string): ReturnType<Repositories['workflows']['create']> {
+    const wait = (id: string): WorkflowStep => ({
+      id,
+      type: 'wait',
+      config: { waitMinutes: 0.004 },
+      retryCount: 0,
+      retryDelayMs: 0,
+    });
+    return repos.workflows.create({
+      name,
+      description: '',
+      steps: [wait('wait-1'), wait('wait-2')],
+      edges: [{ id: 'e1', from: 'wait-1', to: 'wait-2', condition: 'always' }],
+      triggers: [],
+      enabled: true,
+    });
+  }
+
+  function workflowFinished(workflowId: string): Promise<{ runId: string; status: RunStatus }> {
+    return new Promise((resolve) => {
+      const onFinished = (e: { workflowId: string; runId: string; status: RunStatus }): void => {
+        if (e.workflowId !== workflowId) return;
+        syncEngine.off('workflow:finished', onFinished);
+        resolve({ runId: e.runId, status: e.status });
+      };
+      syncEngine.on('workflow:finished', onFinished);
+    });
+  }
+
+  // ── #48: every step event names its workflow ────────────────────────────
+  //
+  // Only `step:started` and `run:summary` carried the workflow id. A window
+  // that opens while a Sicherung is inside its one long `backup` step hears
+  // `step:progress` first, and with a second thing active it could not tell
+  // which card the progress belongs to — no live card until the run ended.
+  describe('step events carry the workflow id (#48)', () => {
+    it('stamps workflowId on step:progress, step:completed and step:log', async () => {
+      writeFileSync(join(src, 'a.txt'), 'alpha');
+      writeFileSync(join(src, 'b.txt'), 'beta');
+      const workflow = backupWorkflow('Fotos');
+      const seen: Array<{ type: string; workflowId: unknown; runId: string }> = [];
+      for (const type of ['step:progress', 'step:completed', 'step:log'] as const) {
+        syncEngine.on(type, (e) => {
+          seen.push({
+            type,
+            workflowId: (e as { workflowId?: unknown }).workflowId,
+            runId: e.runId,
+          });
+        });
+      }
+      const done = workflowFinished(workflow.id);
+
+      const runId = await syncEngine.runWorkflow(workflow.id);
+      expect((await done).status).toBe(RunStatus.Success);
+
+      for (const type of ['step:progress', 'step:completed', 'step:log']) {
+        expect(seen.some((e) => e.type === type)).toBe(true);
+      }
+      expect(seen.filter((e) => e.workflowId !== workflow.id || e.runId !== runId)).toEqual([]);
+    });
+  });
+
+  // ── #96: a run that fails before its executor starts still ends ─────────
+  //
+  // `workflow:finished` is a workflow's only terminal event: the failure
+  // mail, the tray and the open pages wait for it. A run whose start threw
+  // (a database read failing right after the run row was written) closed its
+  // row as Error and said nothing — an unattended Sicherung failed silently.
+  describe('a workflow run that cannot start (#96)', () => {
+    it('emits workflow:finished as Error once the row is final and the id is free', async () => {
+      const workflow = slowWorkflow('Locked DB Workflow');
+      const events: Array<Record<string, unknown>> = [];
+      const atEvent: Array<{ running: string[]; rowStatus: unknown }> = [];
+      syncEngine.on('workflow:finished', (e) => {
+        events.push(e);
+        atEvent.push({
+          running: syncEngine.getRunningWorkflows(),
+          rowStatus: repos.runs.findById(e.runId)?.status,
+        });
+      });
+      // A transient fault: the one read right after the run row was written.
+      vi.spyOn(repos.settings, 'get').mockImplementationOnce(() => {
+        throw new Error('database is locked');
+      });
+
+      await expect(syncEngine.runWorkflow(workflow.id)).rejects.toThrow('database is locked');
+
+      const [row] = repos.runs.findByWorkflowId(workflow.id);
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        workflowId: workflow.id,
+        runId: row?.id,
+        cancelled: false,
+        status: RunStatus.Error,
+        summary: { runId: row?.id, workflowId: workflow.id, success: false, errors: 1 },
+      });
+      expect(atEvent).toEqual([{ running: [], rowStatus: RunStatus.Error }]);
+      // The unattended trace: the daily file log names the run.
+      expect(fileLoggerMock.error).toHaveBeenCalledWith(
+        expect.stringContaining('could not start'),
+        expect.objectContaining({ workflowId: workflow.id, runId: row?.id }),
+      );
+    });
+
+    it('still rejects with the original error when a workflow:finished listener throws', async () => {
+      const workflow = slowWorkflow('Throwing Listener Workflow');
+      syncEngine.on('workflow:finished', () => {
+        throw new Error('listener blew up');
+      });
+      // A transient fault: the one read right after the run row was written.
+      vi.spyOn(repos.settings, 'get').mockImplementationOnce(() => {
+        throw new Error('database is locked');
+      });
+
+      await expect(syncEngine.runWorkflow(workflow.id)).rejects.toThrow('database is locked');
+      expect(syncEngine.getRunningWorkflows()).toEqual([]);
     });
   });
 });

@@ -189,6 +189,27 @@ function workflowRunReason(
   }
 }
 
+/** The summary of a workflow run whose executor never produced one. */
+function failedWorkflowSummary(
+  workflowId: string,
+  runId: string,
+  durationMs: number,
+): RunSummaryEvent {
+  return {
+    runId,
+    workflowId,
+    success: false,
+    durationMs,
+    filesScanned: 0,
+    filesCopied: 0,
+    bytesTransferred: 0,
+    throughputBytes: 0,
+    errors: 1,
+    skipped: 0,
+    stepResults: [],
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Event types
 // ---------------------------------------------------------------------------
@@ -908,6 +929,31 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         // The database is most likely what failed; the orphan sweep at the
         // next start closes the row.
       }
+      // Review 2026-11-12 #96: this path ended without any event. For an
+      // unattended run (schedule, watcher) that meant no failure mail, no red
+      // tray, no page refresh and no line in the daily log. `workflow:finished`
+      // is a workflow's only terminal event — sent here too, in the usual
+      // order: row final, id free, then the event. Guarded, so a throwing
+      // listener cannot replace the error the caller is waiting for.
+      getFileLogger().error(`Workflow "${workflow.name}" could not start: ${error.message}`, {
+        workflowId,
+        runId: run.id,
+      });
+      try {
+        this.emit('workflow:finished', {
+          workflowId,
+          runId: run.id,
+          summary: failedWorkflowSummary(workflowId, run.id, 0),
+          cancelled: false,
+          status: RunStatus.Error,
+        });
+      } catch (listenerError) {
+        logRouteError(this.app.log, 'workflow:finished listener threw', {
+          workflowId,
+          runId: run.id,
+          err: listenerError,
+        });
+      }
       return Promise.reject(error);
     }
   }
@@ -1006,16 +1052,21 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       runLog.stepStarted(event);
       this.emit('step:started', event);
     });
+    //
+    // Review 2026-11-12 #48: progress, completed and log go out with the
+    // workflow id. Only `step:started` and `run:summary` carried it, so a
+    // window that opened inside a long step could not tell which Sicherung
+    // the progress belonged to once a second thing was active.
     executor.on('step:progress', (event: StepProgressEvent) => {
-      this.emit('step:progress', event);
+      this.emit('step:progress', { ...event, workflowId });
     });
     executor.on('step:completed', (event: StepCompletedEvent) => {
       runLog.stepCompleted(event);
-      this.emit('step:completed', event);
+      this.emit('step:completed', { ...event, workflowId });
     });
     executor.on('step:log', (event: StepLogEvent) => {
       runLog.stepLog(event);
-      this.emit('step:log', event);
+      this.emit('step:log', { ...event, workflowId });
       // Every level reaches the run's log rows above (0.10.4). Warn + error
       // ALSO go to the daily file log, which carries every other unattended
       // event of this service: the Sicherung step types decide to warn
@@ -1043,19 +1094,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         runId,
         // An executor that threw never produced a summary; report the run as
         // failed rather than leaving listeners without a terminal event.
-        summary: summary ?? {
-          runId,
-          workflowId,
-          success: false,
-          durationMs: Date.now() - startedAt,
-          filesScanned: 0,
-          filesCopied: 0,
-          bytesTransferred: 0,
-          throughputBytes: 0,
-          errors: 1,
-          skipped: 0,
-          stepResults: [],
-        },
+        summary: summary ?? failedWorkflowSummary(workflowId, runId, Date.now() - startedAt),
         cancelled: abortController.signal.aborted,
         status,
       });
