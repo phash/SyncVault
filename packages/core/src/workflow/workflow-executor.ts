@@ -2602,6 +2602,11 @@ export class WorkflowExecutor extends EventEmitter {
         const maxSize = typeof cfg['maxSize'] === 'number' ? cfg['maxSize'] : undefined;
         if (minSize !== undefined || maxSize !== undefined) {
           const sizeFiltered: string[] = [];
+          // Per-file lines at info, ONE bounded warn after the loop: every
+          // warn also goes to the daily file log, and a share whose stat fails
+          // for every file must not write one warn line per file there.
+          const gone: string[] = [];
+          const unmeasured: string[] = [];
           for (const p of filtered) {
             try {
               const stat = await fs.stat(p);
@@ -2616,22 +2621,28 @@ export class WorkflowExecutor extends EventEmitter {
               // missing from a green backup.
               const code = errnoCode(err);
               if (code === 'ENOENT') {
-                this.emitStepLog(
-                  runId,
-                  step.id,
-                  `Size filter: ${p} no longer exists — left out`,
-                  'warn',
-                );
+                this.emitStepLog(runId, step.id, `Size filter: ${p} no longer exists — left out`);
+                gone.push(p);
                 continue;
               }
               this.emitStepLog(
                 runId,
                 step.id,
                 `Size filter: could not read the size of ${p} (${code}) — kept, so the next step reports it if it cannot read it either`,
-                'warn',
               );
+              unmeasured.push(p);
               sizeFiltered.push(p);
             }
+          }
+          if (gone.length + unmeasured.length > 0) {
+            const first = [...gone, ...unmeasured].slice(0, 3).join(', ');
+            this.emitStepLog(
+              runId,
+              step.id,
+              `Size filter: ${gone.length + unmeasured.length} file(s) could not be measured — ` +
+                `${gone.length} gone since the scan (left out), ${unmeasured.length} kept; first: ${first}`,
+              'warn',
+            );
           }
           filtered = sizeFiltered;
         }

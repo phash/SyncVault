@@ -2843,6 +2843,30 @@ describe('filter step — pattern semantics', () => {
     }
   });
 
+  // A systematic stat failure must not write one warn line per file into
+  // the daily file log (rotated by day, not by size): per-file lines go out
+  // at info, with ONE bounded warn summary.
+  it('warns once, bounded, when the size filter cannot read many files', async () => {
+    const realStat = fsp.stat.bind(fsp);
+    const spy = vi
+      .spyOn(fsp, 'stat')
+      .mockImplementation((p: unknown, opts?: unknown) =>
+        String(p).startsWith(src + sep)
+          ? Promise.reject(Object.assign(new Error('EIO: i/o error'), { code: 'EIO' }))
+          : realStat(p as string, opts as undefined),
+      );
+    const logs: StepLogEvent[] = [];
+    try {
+      const kept = await filterOutputs({ maxSize: 1_000_000 }, src, logs);
+      expect(kept.length).toBeGreaterThan(3);
+      const warns = logs.filter((l) => l.stepId === 'filter-1' && l.level === 'warn');
+      expect(warns).toHaveLength(1);
+      expect(warns[0]?.message).toContain(String(kept.length));
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('drops a file that vanished before the size filter, with a warning', async () => {
     const gone = join(src, 'src', 'notes.txt');
     const realStat = fsp.stat.bind(fsp);
