@@ -11,6 +11,7 @@ import {
 } from '@syncvault/core';
 import type { Run, VerificationReport } from '@syncvault/core';
 import { RATE_LIMIT_VERIFY_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
+import { logRouteError } from '../logger.js';
 
 // ---------------------------------------------------------------------------
 // In-memory verification report store
@@ -131,7 +132,7 @@ export default function verificationRoutes(app: FastifyInstance): void {
         // Do NOT interpolate err.message — the verifier walks the filesystem so
         // its errno messages embed absolute source/dest paths. Log full,
         // return generic + errno code.
-        app.log.error({ err, jobId: request.params.id }, 'Verification failed');
+        logRouteError(app.log, 'Verification failed', { err, jobId: request.params.id });
         const code = (err as NodeJS.ErrnoException).code;
         return reply.status(500).send({ error: 'Verification failed', code });
       }

@@ -85,3 +85,38 @@ export function getFileLogger(): winston.Logger {
   }
   return logger;
 }
+
+/** The two methods of a Fastify logger the helpers below use. */
+export interface RouteLog {
+  error: (obj: object, msg: string) => void;
+  warn: (obj: object, msg: string) => void;
+}
+
+/**
+ * Log a server-side failure to the Fastify logger AND to the log file.
+ *
+ * The desktop app runs Fastify with `logger: false`, so `app.log` alone
+ * writes nowhere there — every 500 and every trigger that failed left no
+ * trace. The file logger is a silent no-op when no log directory was given.
+ *
+ * Pass ids, codes and the error only — never a request body or an object
+ * that can carry credentials: the pino redact paths do not apply to the file.
+ */
+export function logRouteError(
+  log: RouteLog,
+  message: string,
+  context: Record<string, unknown>,
+): void {
+  log.error(context, message);
+  getFileLogger().error(message, context);
+}
+
+/** Like `logRouteError`, at warn level (app log only, not the error log). */
+export function logRouteWarn(
+  log: RouteLog,
+  message: string,
+  context: Record<string, unknown>,
+): void {
+  log.warn(context, message);
+  getFileLogger().warn(message, context);
+}

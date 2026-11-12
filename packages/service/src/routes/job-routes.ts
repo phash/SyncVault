@@ -18,6 +18,7 @@ import type { Location } from '@syncvault/core';
 import { redactJobSecrets, redactJobListSecrets } from '../redact-job.js';
 import { JobStateError, JobStateErrorCode } from '../services/job-state-error.js';
 import { RATE_LIMIT_RUN_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
+import { logRouteError } from '../logger.js';
 
 /**
  * B2 (audit v0.4.2): FTP/SFTP/S3/OneDrive adapters exist and are unit-tested,
@@ -251,7 +252,7 @@ export default function jobRoutes(app: FastifyInstance): void {
         }
         // A path-policy / fs error here embeds absolute paths in err.message —
         // log it server-side, return only a generic message + errno code.
-        app.log.error({ err, jobId: request.params.id }, 'Job run failed');
+        logRouteError(app.log, 'Job run failed', { err, jobId: request.params.id });
         const code = (err as NodeJS.ErrnoException).code;
         return reply.status(500).send({ error: 'Job run failed', code });
       }
@@ -269,7 +270,7 @@ export default function jobRoutes(app: FastifyInstance): void {
       if (err instanceof JobStateError) {
         return reply.status(409).send({ error: err.message, code: err.code });
       }
-      app.log.error({ err, jobId: request.params.id }, 'Job cancel failed');
+      logRouteError(app.log, 'Job cancel failed', { err, jobId: request.params.id });
       const code = (err as NodeJS.ErrnoException).code;
       return reply.status(500).send({ error: 'Cancel failed', code });
     }
@@ -284,7 +285,7 @@ export default function jobRoutes(app: FastifyInstance): void {
       if (err instanceof JobStateError) {
         return reply.status(409).send({ error: err.message, code: err.code });
       }
-      app.log.error({ err, jobId: request.params.id }, 'Job pause failed');
+      logRouteError(app.log, 'Job pause failed', { err, jobId: request.params.id });
       const code = (err as NodeJS.ErrnoException).code;
       return reply.status(500).send({ error: 'Pause failed', code });
     }
@@ -299,7 +300,7 @@ export default function jobRoutes(app: FastifyInstance): void {
       if (err instanceof JobStateError) {
         return reply.status(409).send({ error: err.message, code: err.code });
       }
-      app.log.error({ err, jobId: request.params.id }, 'Job resume failed');
+      logRouteError(app.log, 'Job resume failed', { err, jobId: request.params.id });
       const code = (err as NodeJS.ErrnoException).code;
       return reply.status(500).send({ error: 'Resume failed', code });
     }

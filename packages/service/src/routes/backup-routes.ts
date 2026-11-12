@@ -17,6 +17,7 @@ import {
 import type { BackupManifest, BackupResult } from '@syncvault/core';
 import { RATE_LIMIT_BACKUP_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
 import { SENSITIVE_KEYS } from '../settings-keys.js';
+import { logRouteError } from '../logger.js';
 
 // ---------------------------------------------------------------------------
 // Schemas
@@ -156,7 +157,7 @@ export default function backupRoutes(app: FastifyInstance): void {
         svc.pruneBackups(targetDir, DEFAULT_KEEP);
         result = { backupDir: finalDir, manifest, sizeBytes: bytes.length };
       } catch (err: unknown) {
-        app.log.error({ err }, 'Backup creation failed');
+        logRouteError(app.log, 'Backup creation failed', { err });
         const code = (err as { code?: string }).code ?? 'BACKUP_FAILED';
         return reply.status(500).send({ error: 'Backup failed', code });
       } finally {

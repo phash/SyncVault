@@ -18,6 +18,7 @@ import {
   INVALID_PAGINATION_MESSAGE,
   type PaginationQuery,
 } from '../pagination.js';
+import { logRouteError, logRouteWarn } from '../logger.js';
 
 // ---------------------------------------------------------------------------
 // Param/Query interfaces
@@ -322,14 +323,19 @@ export default function runRoutes(app: FastifyInstance): void {
       try {
         safeOriginal = resolveSafePath(item.originalPath, { allowedRoots });
       } catch (err) {
-        app.log.error({ err, undoId: item.id }, 'Undo restore: original path violates policy');
+        logRouteError(app.log, 'Undo restore: original path violates policy', {
+          err,
+          undoId: item.id,
+        });
         return reply.status(403).send({ error: 'Path not allowed', code: 'PATH_POLICY' });
       }
 
       // The BACKUP answers to the undo-trash, not to the allowlist (SVC-4).
       const backup = await locateUndoBackup(app.undoDir, item.backupPath);
       if (backup.kind === 'refused') {
-        app.log.error({ undoId: item.id }, 'Undo restore: backup path is not in the undo-trash');
+        logRouteError(app.log, 'Undo restore: backup path is not in the undo-trash', {
+          undoId: item.id,
+        });
         return reply.status(403).send({
           error: 'Backup is not inside the undo directory',
           code: 'BACKUP_OUTSIDE_UNDO_DIR',
@@ -385,11 +391,14 @@ export default function runRoutes(app: FastifyInstance): void {
         // A policy refusal carries its own `code` (PATH_NOT_ALLOWED), so the
         // old `code === undefined` test never matched and this was a 500.
         if (err instanceof PathNotAllowedError || err instanceof PathTraversalError) {
-          app.log.error({ err, undoId: item.id }, 'Undo restore: target moved out of policy');
+          logRouteError(app.log, 'Undo restore: target moved out of policy', {
+            err,
+            undoId: item.id,
+          });
           return reply.status(403).send({ error: 'Path not allowed', code: 'PATH_POLICY' });
         }
         const code = (err as NodeJS.ErrnoException).code;
-        app.log.error({ err, item }, 'Undo restore: mkdir parent failed');
+        logRouteError(app.log, 'Undo restore: mkdir parent failed', { err, undoId: item.id });
         // A-3 (re-review): return only the error code, not the raw message.
         // Node's errno messages include absolute paths and leak the user's
         // filesystem layout. Full detail stays in the server log.
@@ -424,21 +433,25 @@ export default function runRoutes(app: FastifyInstance): void {
             try {
               await fs.unlink(safeBackup);
             } catch (unlinkErr) {
-              app.log.warn(
-                { err: unlinkErr, backup: item.backupPath },
+              logRouteWarn(
+                app.log,
                 'Undo restore: unlink of backup copy failed (orphan left behind)',
+                { err: unlinkErr, undoId: item.id, backup: item.backupPath },
               );
             }
           } catch (copyErr) {
             const copyCode = (copyErr as NodeJS.ErrnoException).code;
-            app.log.error({ err: copyErr, item }, 'Undo restore: cross-device copy failed');
+            logRouteError(app.log, 'Undo restore: cross-device copy failed', {
+              err: copyErr,
+              undoId: item.id,
+            });
             return reply.status(500).send({
               error: 'Restore failed',
               code: copyCode ?? 'COPY_FAILED',
             });
           }
         } else {
-          app.log.error({ err, item }, 'Undo restore: rename failed');
+          logRouteError(app.log, 'Undo restore: rename failed', { err, undoId: item.id });
           return reply.status(500).send({
             error: 'Restore failed',
             code: code ?? 'RENAME_FAILED',

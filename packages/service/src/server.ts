@@ -456,6 +456,15 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
       return reply.status(status).send({ error: msg });
     }
     const code = typeof typedErr.code === 'string' ? typedErr.code : 'INTERNAL';
+    // With `logger: false` (the desktop app) the line above goes nowhere:
+    // also write it to the log file. The matched route pattern, never the raw
+    // URL (SVC-19); 4xx stay out — they are answers, not failures.
+    getFileLogger().error('Unhandled request error', {
+      route: request.routeOptions.url,
+      method: request.method,
+      code,
+      err,
+    });
     return reply.status(500).send({
       error: 'Internal server error',
       code,

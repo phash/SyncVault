@@ -43,7 +43,7 @@ import type {
   RunSummaryEvent,
 } from '@syncvault/core';
 import type { Repositories } from '../server.js';
-import { getFileLogger } from '../logger.js';
+import { getFileLogger, logRouteError, logRouteWarn } from '../logger.js';
 import {
   BACKUP_STAGING_SETTING,
   defaultStagingRoot as defaultStagingRootFor,
@@ -379,7 +379,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       } catch (err) {
         // The abort above IS the cancellation; the run's own finish closes the
         // row as Cancelled once the database takes writes again.
-        this.app.log.warn({ jobId, runId: entry.runId, err }, 'Could not record a workflow cancel');
+        logRouteWarn(this.app.log, 'Could not record a workflow cancel', {
+          jobId,
+          runId: entry.runId,
+          err,
+        });
       }
       return;
     }
@@ -763,7 +767,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       try {
         this.repos.runs.createSkipped({ workflowId }, 'Sicherung läuft bereits');
       } catch (err) {
-        this.app.log.warn({ workflowId, err }, 'Could not record a skipped workflow run');
+        logRouteWarn(this.app.log, 'Could not record a skipped workflow run', { workflowId, err });
       }
       this.emit('job:skipped', { jobId: workflowId, reason: 'already-running' });
       return Promise.resolve('');
@@ -985,7 +989,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       })
       .catch((err: unknown) => {
         executionError = err instanceof Error ? err.message : String(err);
-        this.app.log.error({ workflowId, runId, err }, 'Workflow execution error');
+        logRouteError(this.app.log, 'Workflow execution error', { workflowId, runId, err });
       })
       .finally(() => {
         const status = workflowStatus();
@@ -1011,7 +1015,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         try {
           emitFinished(status);
         } catch (err) {
-          this.app.log.error({ workflowId, runId, err }, 'workflow:finished listener threw');
+          logRouteError(this.app.log, 'workflow:finished listener threw', {
+            workflowId,
+            runId,
+            err,
+          });
         }
       });
 
@@ -1107,7 +1115,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         const runId = this.runJob(job.id);
         runIds.push(runId);
       } catch (err) {
-        this.app.log.warn({ jobId: job.id, err }, 'Failed to start SystemShutdown job');
+        logRouteWarn(this.app.log, 'Failed to start SystemShutdown job', { jobId: job.id, err });
       }
     }
 
@@ -1126,10 +1134,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // Deadline hit — abort any still-running shutdown jobs. Their
     // AbortSignal paths (STABILITY-H1) stop the executor loops at the
     // next file boundary, so they don't keep Node alive forever.
-    this.app.log.warn(
-      { runIds, deadlineMs },
-      'SystemShutdown deadline exceeded — aborting remaining jobs',
-    );
+    logRouteWarn(this.app.log, 'SystemShutdown deadline exceeded — aborting remaining jobs', {
+      runIds,
+      deadlineMs,
+    });
     for (const [jobId, entry] of this.runningJobs) {
       if (!relevantJobIds.has(jobId)) continue;
       entry.abortController.abort();
@@ -1236,7 +1244,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         if (!cron.validate(trigger.cron)) continue;
         const task = cron.schedule(trigger.cron, () => {
           void this.runWorkflow(workflow.id).catch((err: unknown) => {
-            this.app.log.error({ workflowId: workflow.id, err }, 'Workflow cron trigger error');
+            this.logTriggerError('Workflow cron trigger error', workflow.id, err);
           });
         });
         tasks.push(task);
@@ -1286,10 +1294,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
         watcher.on('error', (err: unknown) => {
           const message = err instanceof Error ? err.message : String(err);
-          this.app.log.error(
-            { workflowId: workflow.id, error: message },
-            'Workflow file watcher error',
-          );
+          logRouteError(this.app.log, 'Workflow file watcher error', {
+            workflowId: workflow.id,
+            error: message,
+          });
         });
 
         watchers.push(watcher);
@@ -1313,6 +1321,19 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * cancelled, and `unref()`ed so a pending trigger never keeps the process
    * (or a test, or Electron's before-quit) alive on its own.
    */
+  /**
+   * A scheduled or file-watch Sicherung that could not even start has no run
+   * row — the log is its only trace. A trigger that fires while the engine
+   * stops is expected and not an error.
+   */
+  private logTriggerError(message: string, workflowId: string, err: unknown): void {
+    if (err instanceof JobStateError && err.code === JobStateErrorCode.EngineStopped) {
+      getFileLogger().info(`${message}: the engine is stopped`, { workflowId });
+      return;
+    }
+    logRouteError(this.app.log, message, { workflowId, err });
+  }
+
   triggerWorkflowDebounced(workflowId: string, debounceMs: number): NodeJS.Timeout {
     this.clearWorkflowTriggers(workflowId);
     const timers = new Set<NodeJS.Timeout>();
@@ -1322,7 +1343,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         this.workflowDebounceTimers.delete(workflowId);
       }
       void this.runWorkflow(workflowId).catch((err: unknown) => {
-        this.app.log.error({ workflowId, err }, 'Workflow file-watcher trigger error');
+        this.logTriggerError('Workflow file-watcher trigger error', workflowId, err);
       });
     }, debounceMs);
     timer.unref();

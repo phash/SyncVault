@@ -32,6 +32,7 @@ import {
 } from '../pagination.js';
 import { createGate } from '../concurrency.js';
 import { JobStateErrorCode } from '../services/job-state-error.js';
+import { logRouteError } from '../logger.js';
 
 /**
  * M4: the backup-history `exists` probes, bounded across the WHOLE process.
@@ -394,7 +395,7 @@ export default function workflowRoutes(app: FastifyInstance): void {
       } catch (err: unknown) {
         // Do NOT echo err.message — a path-policy / fs error embeds absolute
         // paths (Node ErrnoException.message). Full detail stays server-side.
-        app.log.error({ err, workflowId: id }, 'Workflow run failed');
+        logRouteError(app.log, 'Workflow run failed', { err, workflowId: id });
         const code = (err as NodeJS.ErrnoException).code;
         return reply.status(500).send({ error: 'Workflow execution failed', code });
       }
