@@ -1223,5 +1223,13 @@
       "grant-failed": "Mindestens ein Ordner konnte nicht freigegeben werden."
     },
     "done": "Geschafft: Der Dienst läuft jetzt mit dem eingeschränkten Dienstkonto und verwendet nur noch die freigegebenen Ordner."
+  },
+  "errorBoundary": {
+    "appTitle": "Die Oberfläche ist auf einen Fehler gestoßen",
+    "appText": "Jobs und laufende Sicherungen sind davon nicht betroffen – sie laufen weiter. Mit „Fenster neu laden“ geht es weiter.",
+    "pageTitle": "Diese Seite konnte nicht angezeigt werden",
+    "pageText": "Der Rest von SyncVault läuft weiter. „Erneut versuchen“ zeigt die Seite noch einmal an; hilft das nicht, lädt „Fenster neu laden“ die Oberfläche neu.",
+    "reload": "Fenster neu laden",
+    "detail": "Technische Angabe: {{message}}"
   }
 }

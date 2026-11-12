@@ -1223,5 +1223,13 @@
       "grant-failed": "Non è stato possibile autorizzare almeno una cartella."
     },
     "done": "Fatto: il servizio ora usa l'account di servizio limitato e accede solo alle cartelle autorizzate."
+  },
+  "errorBoundary": {
+    "appTitle": "L'interfaccia ha riscontrato un errore",
+    "appText": "I job e i backup in corso non sono interessati: continuano a funzionare. Scegli «Ricarica finestra» per continuare.",
+    "pageTitle": "Impossibile visualizzare questa pagina",
+    "pageText": "Il resto di SyncVault continua a funzionare. «Riprova» mostra di nuovo la pagina; se non basta, «Ricarica finestra» ricarica l'interfaccia.",
+    "reload": "Ricarica finestra",
+    "detail": "Dettaglio tecnico: {{message}}"
   }
 }

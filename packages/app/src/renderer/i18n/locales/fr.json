@@ -1223,5 +1223,13 @@
       "grant-failed": "Au moins un dossier n'a pas pu être autorisé."
     },
     "done": "C'est fait : le service s'exécute désormais avec le compte de service restreint et n'utilise que les dossiers autorisés."
+  },
+  "errorBoundary": {
+    "appTitle": "L'interface a rencontré une erreur",
+    "appText": "Les tâches et les sauvegardes en cours ne sont pas concernées : elles continuent. Choisissez « Recharger la fenêtre » pour poursuivre.",
+    "pageTitle": "Cette page n'a pas pu être affichée",
+    "pageText": "Le reste de SyncVault continue de fonctionner. « Réessayer » affiche de nouveau la page ; si cela ne suffit pas, « Recharger la fenêtre » recharge l'interface.",
+    "reload": "Recharger la fenêtre",
+    "detail": "Détail technique : {{message}}"
   }
 }

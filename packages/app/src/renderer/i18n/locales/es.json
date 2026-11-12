@@ -1223,5 +1223,13 @@
       "grant-failed": "No se pudo autorizar al menos una carpeta."
     },
     "done": "Listo: el servicio ahora usa la cuenta de servicio restringida y solo accede a las carpetas autorizadas."
+  },
+  "errorBoundary": {
+    "appTitle": "La interfaz ha encontrado un error",
+    "appText": "Las tareas y las copias de seguridad en curso no se ven afectadas: siguen funcionando. Elige «Recargar ventana» para continuar.",
+    "pageTitle": "No se pudo mostrar esta página",
+    "pageText": "El resto de SyncVault sigue funcionando. «Reintentar» vuelve a mostrar la página; si no ayuda, «Recargar ventana» recarga la interfaz.",
+    "reload": "Recargar ventana",
+    "detail": "Detalle técnico: {{message}}"
   }
 }

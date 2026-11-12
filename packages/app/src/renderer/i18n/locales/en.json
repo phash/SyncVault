@@ -1223,5 +1223,13 @@
       "grant-failed": "At least one folder could not be granted."
     },
     "done": "Done: the service now runs with the restricted service account and only uses the folders you granted."
+  },
+  "errorBoundary": {
+    "appTitle": "The interface ran into an error",
+    "appText": "Jobs and running backups are not affected – they keep running. Choose “Reload window” to continue.",
+    "pageTitle": "This page could not be displayed",
+    "pageText": "The rest of SyncVault keeps running. “Retry” shows the page again; if that does not help, “Reload window” reloads the interface.",
+    "reload": "Reload window",
+    "detail": "Technical detail: {{message}}"
   }
 }

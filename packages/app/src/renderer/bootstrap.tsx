@@ -7,6 +7,7 @@
 import React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { App } from './App.js';
+import { AppErrorBoundary } from './components/AppErrorBoundary.js';
 import { NavigationProvider } from './context/NavigationContext.js';
 import { WebSocketProvider } from './context/WebSocketContext.js';
 import i18n from './i18n/index.js';
@@ -59,7 +60,11 @@ function mountApp(): Root {
     <React.StrictMode>
       <WebSocketProvider>
         <NavigationProvider>
-          <App />
+          {/* Inside the providers: the fallback needs none of them, and the
+              connection survives a failed render of the app. */}
+          <AppErrorBoundary variant="app">
+            <App />
+          </AppErrorBoundary>
         </NavigationProvider>
       </WebSocketProvider>
     </React.StrictMode>,

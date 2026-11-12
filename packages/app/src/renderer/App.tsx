@@ -13,6 +13,7 @@ import { UpdatePage } from './pages/UpdatePage.js';
 import { HelpPage } from './pages/HelpPage.js';
 import { SimpleJobBuilderPage } from './pages/SimpleJobBuilderPage.js';
 import { PageSkeleton } from './components/PageSkeleton.js';
+import { AppErrorBoundary } from './components/AppErrorBoundary.js';
 
 // Lazy-loaded pages — heavy dependencies only fetched when the user navigates there.
 // PipelineEditorPage pulls in @xyflow/react + @dagrejs/dagre (~250 KB each).
@@ -104,20 +105,24 @@ export function App(): React.JSX.Element {
 
   return (
     <AppShell activePage={currentPage} onNavigate={navigate}>
-      {currentPage === 'dashboard' && <DashboardPage />}
-      {currentPage === 'jobs' && <JobsPage />}
-      {currentPage === 'logs' && <LogsPage />}
-      {currentPage === 'settings' && <SettingsPage />}
-      {currentPage === 'compare-view' && <CompareViewPage />}
-      {currentPage === 'undo' && <UndoPage />}
-      {currentPage === 'photo-sync' && <PhotoSyncPage />}
-      {currentPage === 'update' && <UpdatePage />}
-      {/* K1 (audit v0.4.2): HelpPage was orphaned — NavigationContext's
+      {/* A page that throws while rendering (or a lazy chunk that does not
+          load) must not take the shell with it: the window is frameless, and
+          without the titlebar there is nothing left to move or close it. */}
+      <AppErrorBoundary variant="page" resetKey={currentPage}>
+        {currentPage === 'dashboard' && <DashboardPage />}
+        {currentPage === 'jobs' && <JobsPage />}
+        {currentPage === 'logs' && <LogsPage />}
+        {currentPage === 'settings' && <SettingsPage />}
+        {currentPage === 'compare-view' && <CompareViewPage />}
+        {currentPage === 'undo' && <UndoPage />}
+        {currentPage === 'photo-sync' && <PhotoSyncPage />}
+        {currentPage === 'update' && <UpdatePage />}
+        {/* K1 (audit v0.4.2): HelpPage was orphaned — NavigationContext's
           Page union did not include 'help', there was no App-level render
           case, and neither sidebar nor titlebar exposed a link. Fixed here
           along with the Page-union + sidebar entry. */}
-      {currentPage === 'help' && <HelpPage />}
-      {/* STABILITY (fix round 4): `navigate()` replaces `params` wholesale
+        {currentPage === 'help' && <HelpPage />}
+        {/* STABILITY (fix round 4): `navigate()` replaces `params` wholesale
           rather than merging, and this element has no key tied to the id
           it edits — without one, a deep link or any other navigate() call
           arriving for a DIFFERENT id while this same page is already
@@ -128,16 +133,17 @@ export function App(): React.JSX.Element {
           from the PREVIOUS entity could pair with the NEW entity's id for
           one paintable frame. Keying on the id forces a clean remount on
           every id change, so no state can ever cross that boundary. */}
-      {currentPage === 'job-editor' && !useAdvancedEditor && (
-        <SimpleJobBuilderPage key={params['jobId'] ?? params['workflowId'] ?? 'new'} />
-      )}
-      <Suspense fallback={<PageSkeleton />}>
-        {/* APP-11: keyed by entity id like the simple builder, so a new id
-            always mounts a fresh editor (the editor also keys itself). */}
-        {currentPage === 'job-editor' && useAdvancedEditor && (
-          <PipelineEditorPage key={params['jobId'] ?? params['workflowId'] ?? 'new'} />
+        {currentPage === 'job-editor' && !useAdvancedEditor && (
+          <SimpleJobBuilderPage key={params['jobId'] ?? params['workflowId'] ?? 'new'} />
         )}
-      </Suspense>
+        <Suspense fallback={<PageSkeleton />}>
+          {/* APP-11: keyed by entity id like the simple builder, so a new id
+            always mounts a fresh editor (the editor also keys itself). */}
+          {currentPage === 'job-editor' && useAdvancedEditor && (
+            <PipelineEditorPage key={params['jobId'] ?? params['workflowId'] ?? 'new'} />
+          )}
+        </Suspense>
+      </AppErrorBoundary>
     </AppShell>
   );
 }
