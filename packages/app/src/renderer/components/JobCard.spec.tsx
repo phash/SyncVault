@@ -988,6 +988,28 @@ describe('JobCard — last result (#57)', () => {
     expect(reason).toHaveAttribute('title', 'Disk full');
   });
 
+  // The stored message is the English diagnostic; a known code is shown in
+  // the user's language, as in Verlauf, with the diagnostic in title.
+  it('shows the translated reason for a known code', () => {
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={{
+          ...lastRun,
+          status: RunStatus.Warning,
+          errorMessage: 'Some files were not backed up',
+          errorCode: 'RUN_PARTIAL',
+        }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    const reason = screen.getByTestId('job-reason-j1');
+    expect(reason).toHaveTextContent('runReason.partial');
+    expect(reason).toHaveAttribute('title', 'Some files were not backed up');
+  });
+
   it('shows no reason for a successful or a running run', () => {
     const { rerender } = render(
       <JobCard

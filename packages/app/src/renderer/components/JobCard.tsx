@@ -25,6 +25,7 @@ import type { StepStatus, WorkflowRunProgress } from '../hooks/useWorkflowProgre
 // UI-03: shared singleton formatters (formatBytes/formatDate) — previously
 // duplicated locally in this component.
 import { formatBytes, formatDate } from '../utils/format.js';
+import { stepLogCodeKey } from './step-log-codes.js';
 import { describeJob } from '../utils/job-summary.js';
 
 export interface DisplayJob {
@@ -330,12 +331,18 @@ function JobCardImpl({
   const showExpanded = hasBody && (expanded || isRunning);
 
   // #57: why the last run failed or warned, in one line under the meta row.
+  // A known code is said in the user's language (as in Verlauf); the stored
+  // message is the English diagnostic and stays in the title.
+  const failed =
+    !isRunning && (lastRun?.status === RunStatus.Error || lastRun?.status === RunStatus.Warning);
+  const reasonKey = failed ? stepLogCodeKey(lastRun.errorCode) : null;
   const reason =
-    !isRunning &&
-    (lastRun?.status === RunStatus.Error || lastRun?.status === RunStatus.Warning) &&
-    lastRun.errorMessage
-      ? lastRun.errorMessage
-      : null;
+    reasonKey !== null
+      ? t(reasonKey)
+      : failed && lastRun.errorMessage
+        ? lastRun.errorMessage
+        : null;
+  const reasonTitle = failed ? (lastRun.errorMessage ?? reason) : null;
 
   // The status glyph, the name and the status as visible text (#57: it was
   // screen-reader-only, so a failed run showed as a 13 px cross).
@@ -573,7 +580,11 @@ function JobCardImpl({
       )}
 
       {reason !== null && (
-        <p className="sv-job-card__reason" title={reason} data-testid={`job-reason-${job.id}`}>
+        <p
+          className="sv-job-card__reason"
+          title={reasonTitle ?? reason}
+          data-testid={`job-reason-${job.id}`}
+        >
           {reason}
         </p>
       )}
