@@ -738,6 +738,46 @@ describe('ServiceManager', () => {
       expect(activity).toHaveBeenLastCalledWith('error');
     });
 
+    // Review of #82: the snapshot is taken when the socket opens; an end
+    // event that arrives while it is in flight is newer than the snapshot.
+    function slowSeed(latest: Array<{ jobId: string; status: string }>): () => void {
+      let release: () => void = () => {};
+      fetchMock.mockImplementation((url: string) => {
+        if (url.endsWith('/api/runs/latest')) {
+          return new Promise<Response>((resolve) => {
+            release = () => resolve(respond({ data: latest }));
+          });
+        }
+        return Promise.resolve(
+          respond({
+            data: [
+              { id: 'A', enabled: true },
+              { id: 'B', enabled: true },
+            ],
+          }),
+        );
+      });
+      return () => release();
+    }
+
+    it('a failure reported while the snapshot is loading is not lost', async () => {
+      const release = slowSeed([{ jobId: 'A', status: 'running' }]);
+      mockWs.emit('open');
+      send('job:error', { runId: 'r1', jobId: 'A', error: 'x' });
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(activity).toHaveBeenLastCalledWith('error');
+    });
+
+    it('a success reported while the snapshot is loading is not undone', async () => {
+      const release = slowSeed([{ jobId: 'A', status: 'error' }]);
+      mockWs.emit('open');
+      send('job:finished', { runId: 'r1', jobId: 'A', status: 'success' });
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(activity).toHaveBeenLastCalledWith('idle');
+    });
+
     it('drops an answer that arrives after disconnect', async () => {
       let release: (r: Response) => void = () => {};
       fetchMock.mockImplementation(

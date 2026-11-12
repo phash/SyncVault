@@ -56,6 +56,11 @@ export class ServiceManager {
    */
   private readonly failedOwners = new Set<string>();
   /**
+   * Owners whose end the WebSocket reported while a seed snapshot was in
+   * flight: newer than the snapshot, so the snapshot does not touch them.
+   */
+  private seedTouched: Set<string> | null = null;
+  /**
    * Review 2026-11-12 #74: the last value handed to the listener. The tray is
    * rebuilt (icon from disk, tooltip, menu) per report, and a sync sends ~10
    * progress frames a second — report changes only.
@@ -229,6 +234,7 @@ export class ServiceManager {
             this.activeRuns.delete(runId);
             this.endedRuns.add(runId);
           }
+          this.seedTouched?.add(ownerOf(fields));
           this.failedOwners.add(ownerOf(fields));
           break;
         case 'job:paused':
@@ -264,6 +270,7 @@ export class ServiceManager {
 
   private recordEnd(owner: string, status: unknown): void {
     if (status === undefined || status === 'cancelled') return;
+    this.seedTouched?.add(owner);
     if (status === 'success') this.failedOwners.delete(owner);
     else this.failedOwners.add(owner);
   }
@@ -285,6 +292,8 @@ export class ServiceManager {
       const data = body && typeof body === 'object' && 'data' in body ? body.data : body;
       return Array.isArray(data) ? (data as unknown[]) : [];
     };
+    const touched = new Set<string>();
+    this.seedTouched = touched;
     let latest: unknown[];
     let owners: unknown[];
     try {
@@ -297,6 +306,8 @@ export class ServiceManager {
       owners = [...jobs, ...workflows];
     } catch {
       return;
+    } finally {
+      if (this.seedTouched === touched) this.seedTouched = null;
     }
     if (gen !== this.generation) return;
     const enabled = new Set<string>();
@@ -304,11 +315,14 @@ export class ServiceManager {
       const o = asRecord(owner);
       if (typeof o['id'] === 'string' && o['enabled'] !== false) enabled.add(o['id']);
     }
-    this.failedOwners.clear();
+    // An owner the WebSocket reported on meanwhile keeps that newer state.
+    for (const owner of [...this.failedOwners]) {
+      if (!touched.has(owner)) this.failedOwners.delete(owner);
+    }
     for (const run of latest) {
       const r = asRecord(run);
       const owner = r['jobId'];
-      if (typeof owner !== 'string' || !enabled.has(owner)) continue;
+      if (typeof owner !== 'string' || !enabled.has(owner) || touched.has(owner)) continue;
       if (r['status'] === 'error' || r['status'] === 'warning') this.failedOwners.add(owner);
     }
     this.reportActivity();
