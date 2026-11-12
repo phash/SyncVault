@@ -386,7 +386,7 @@ describe('Job Routes', () => {
         await gate;
         return { unreachable: [], isReachable: () => true };
       });
-      const run = (url: string): ReturnType<typeof app.inject> =>
+      const run = (url: string): Promise<{ statusCode: number; json<T>(): T }> =>
         app.inject({ method: 'POST', url });
       const skippedRows = (): number =>
         app.repos.runs.findByJobId(created.id).filter((r) => r.status === RunStatus.Skipped).length;
