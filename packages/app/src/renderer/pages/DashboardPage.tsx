@@ -16,6 +16,7 @@ import { ErrorState } from '../components/ui/ErrorState.js';
 import { Toast } from '../components/ui/Toast.js';
 import { LogConsole } from '../components/LogConsole.js';
 import {
+  PreparingRunRow,
   RunningAnnouncer,
   SyncRunningRow,
   WorkflowRunningRow,
@@ -167,14 +168,28 @@ export function DashboardPage(): React.JSX.Element {
 
   // UI-02: set of jobIds with a currently-running run (resolved once from the
   // jobProgress stream) instead of an O(runs) scan per job row in the JSX.
+  //
+  // Review 2026-11-12 #41: a sync job sends its first progress sample only
+  // after its first file — during the scans, hashing and the diff it was
+  // missing here ("Läuft gerade: 0", start enabled) while the activity feed
+  // already listed it as running. Its run row says it runs: such a run is
+  // listed as "preparing" until its first sample arrives.
+  const pendingJobRuns = useMemo(() => {
+    const jobIds = new Set(jobs.map((j) => j.id));
+    return runs.filter(
+      (r) => r.status === RunStatus.Running && jobIds.has(r.jobId) && !jobProgress.has(r.id),
+    );
+  }, [runs, jobs, jobProgress]);
+
   const runningJobIds = useMemo(() => {
     const ids = new Set<string>();
     for (const progress of jobProgress.values()) {
       const run = runs.find((r) => r.id === progress.runId);
       if (run) ids.add(run.jobId);
     }
+    for (const run of pendingJobRuns) ids.add(run.jobId);
     return ids;
-  }, [jobProgress, runs]);
+  }, [jobProgress, runs, pendingJobRuns]);
 
   // 0.10.4: a running Sicherung was invisible here — the section below was
   // built from plain-job `job:progress` only.
@@ -192,7 +207,7 @@ export function DashboardPage(): React.JSX.Element {
     () => new Set(runningWorkflows.map(({ wf }) => wf.id)),
     [runningWorkflows],
   );
-  const runningCount = jobProgress.size + runningWorkflows.length;
+  const runningCount = jobProgress.size + pendingJobRuns.length + runningWorkflows.length;
   // Rows that stalled report here so the section's live region can name them.
   const [attention, setAttention] = useState<Record<string, string>>({});
   const reportAttention = useCallback((id: string, name: string, needs: boolean): void => {
@@ -374,7 +389,7 @@ export function DashboardPage(): React.JSX.Element {
       </div>
 
       {/* ── Running Jobs ──────────────────────────────────────── */}
-      {(jobProgress.size > 0 || runningWorkflows.length > 0) && (
+      {runningCount > 0 && (
         <div id="sv-running-section" className="sv-section-card sv-section-card--running">
           <div className="sv-section-card__header">
             <h3 className="sv-section-card__title">
@@ -410,6 +425,13 @@ export function DashboardPage(): React.JSX.Element {
                   />
                 );
               })}
+              {pendingJobRuns.map((run) => (
+                <PreparingRunRow
+                  key={run.id}
+                  id={run.id}
+                  name={nameMap.get(run.jobId) ?? t('common.unknown')}
+                />
+              ))}
               {runningWorkflows.map(({ wf, run }) => {
                 const row = runs.find((r) => r.id === run.runId);
                 return (

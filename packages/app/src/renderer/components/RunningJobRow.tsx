@@ -172,6 +172,31 @@ export function SyncRunningRow({
   );
 }
 
+/**
+ * Review 2026-11-12 #41: a sync job whose run row says it runs, before its
+ * first progress sample — it is scanning and comparing the folders. No
+ * figures yet: an indeterminate bar (no `aria-valuenow`) and the phase in
+ * words. Replaced by the job's `SyncRunningRow` once a sample arrives.
+ */
+export function PreparingRunRow({ id, name }: { id: string; name: string }): React.JSX.Element {
+  const { t } = useTranslation();
+  return (
+    <RunningJobRow
+      id={id}
+      name={name}
+      phaseLabel={t('dashboard.phasePreparing')}
+      current={null}
+      average={null}
+      approximate={false}
+      stalledForMs={null}
+      inFlight={null}
+      noFileDoneForMs={null}
+      bigFile={null}
+      percent={null}
+    />
+  );
+}
+
 /** A running Sicherung: several running steps read "N Schritte", their speeds summed. */
 export function WorkflowRunningRow({
   workflow,

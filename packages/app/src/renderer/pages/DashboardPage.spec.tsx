@@ -1281,3 +1281,120 @@ describe('Dashboard 0.10.4 — running Sicherungen and clickable stat cards', ()
     expect(screen.getByTestId('nav')).toHaveTextContent('jobs:');
   });
 });
+
+// ---------------------------------------------------------------------------
+// Review 2026-11-12 #41 — a sync job running before its first progress sample
+// ---------------------------------------------------------------------------
+
+describe('DashboardPage — running sync job without a progress sample (#41)', () => {
+  const job = {
+    id: 'j1',
+    name: 'Nightly',
+    type: 'backup',
+    source: { type: 'local', path: '/src' },
+    destination: { type: 'local', path: '/dst' },
+    triggers: [{ type: 'manual' }],
+    filters: {},
+    options: { conflictStrategy: 'newer-wins', deleteOrphans: false },
+    enabled: true,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const runRow = (status: string): Record<string, unknown> => ({
+    id: 'run-1',
+    jobId: 'j1',
+    kind: 'job',
+    status,
+    startedAt: Date.now() - 30_000,
+    finishedAt: null,
+    filesScanned: 0,
+    filesCopied: 0,
+    filesDeleted: 0,
+    filesSkipped: 0,
+    bytesTotal: 0,
+    errorMessage: null,
+    remainingPlan: null,
+  });
+
+  function stub(state: { status: string }): void {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        const u = String(url);
+        const payload = u.includes('/api/runs')
+          ? [runRow(state.status)]
+          : u.includes('/api/workflows')
+            ? []
+            : u.includes('/api/jobs')
+              ? [job]
+              : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('lists the run as preparing, counts it and disables its start', async () => {
+    stub({ status: 'running' });
+    socket = createFakeWebSocket({ isConnected: true });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    const row = await screen.findByTestId('running-job-row-run-1');
+    expect(row).toHaveTextContent('Vorbereiten');
+    const bar = within(row).getByRole('progressbar');
+    expect(bar).not.toHaveAttribute('aria-valuenow');
+    expect(screen.getByRole('button', { name: /Läuft gerade/ })).toHaveTextContent('1');
+    expect(screen.getByRole('button', { name: /Starten: Nightly/ })).toBeDisabled();
+  });
+
+  it('shows the run once when its progress sample is there', async () => {
+    stub({ status: 'running' });
+    socket = createFakeWebSocket({
+      isConnected: true,
+      jobProgress: new Map([
+        [
+          'run-1',
+          {
+            runId: 'run-1',
+            currentFile: 'a.txt',
+            filesTotal: 4,
+            filesCopied: 1,
+            bytesTotal: 100,
+            bytesCopied: 25,
+            bytesPerSecond: 0,
+          },
+        ],
+      ]),
+    });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    const section = await waitFor(() => {
+      const el = document.getElementById('sv-running-section');
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    await waitFor(() =>
+      expect(within(section).getAllByTestId(/^running-job-row-/)).toHaveLength(1),
+    );
+    expect(within(section).getByTestId('running-job-row-run-1')).not.toHaveTextContent(
+      'Vorbereiten',
+    );
+    expect(screen.getByRole('button', { name: /Läuft gerade/ })).toHaveTextContent('1');
+  });
+
+  it('drops the row when the run row is no longer running', async () => {
+    const state = { status: 'running' };
+    stub(state);
+    socket = createFakeWebSocket({ isConnected: true });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByTestId('running-job-row-run-1');
+    state.status = 'success';
+    socket.emit({
+      type: 'job:finished',
+      payload: { runId: 'run-1', jobId: 'j1', status: 'success' },
+    });
+    await waitFor(() => expect(screen.queryByTestId('running-job-row-run-1')).toBeNull());
+    expect(screen.getByRole('button', { name: /Läuft gerade/ })).toHaveTextContent('0');
+  });
+});

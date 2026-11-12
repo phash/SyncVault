@@ -175,6 +175,7 @@
     "colNow": "Jetzt",
     "colAvg": "Ø gesamt",
     "colProgress": "Fortschritt",
+    "phasePreparing": "Vorbereiten – Ordner werden verglichen",
     "stepsParallel": "{{count}} Schritte",
     "runningAnnounce": "Laufende Jobs: {{count}}",
     "runningAnnounceStalled": "Ohne Fortschritt: {{names}}",

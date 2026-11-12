@@ -175,6 +175,7 @@
     "colNow": "Maintenant",
     "colAvg": "Moy. totale",
     "colProgress": "Progression",
+    "phasePreparing": "Préparation – comparaison des dossiers",
     "stepsParallel": "{{count}} étapes",
     "runningAnnounce": "Tâches en cours : {{count}}",
     "runningAnnounceStalled": "Sans progression : {{names}}",

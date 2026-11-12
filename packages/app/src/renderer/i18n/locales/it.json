@@ -175,6 +175,7 @@
     "colNow": "Ora",
     "colAvg": "Media totale",
     "colProgress": "Avanzamento",
+    "phasePreparing": "Preparazione – confronto delle cartelle",
     "stepsParallel": "{{count}} passaggi",
     "runningAnnounce": "Job in esecuzione: {{count}}",
     "runningAnnounceStalled": "Senza avanzamento: {{names}}",

@@ -175,6 +175,7 @@
     "colNow": "Ahora",
     "colAvg": "Media total",
     "colProgress": "Progreso",
+    "phasePreparing": "Preparando – comparando las carpetas",
     "stepsParallel": "{{count}} pasos",
     "runningAnnounce": "Trabajos en curso: {{count}}",
     "runningAnnounceStalled": "Sin progreso: {{names}}",

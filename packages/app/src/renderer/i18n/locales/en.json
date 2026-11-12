@@ -175,6 +175,7 @@
     "colNow": "Now",
     "colAvg": "Avg overall",
     "colProgress": "Progress",
+    "phasePreparing": "Preparing – comparing the folders",
     "stepsParallel": "{{count}} steps",
     "runningAnnounce": "Running jobs: {{count}}",
     "runningAnnounceStalled": "No progress: {{names}}",
