@@ -149,6 +149,14 @@ export interface PackOptions {
    * half-written archive is removed like any other failure.
    */
   signal?: AbortSignal;
+  /**
+   * Reporting only (review 2026-11-12 #63): the writer STARTS entry `index` of
+   * `total` (positions in the list handed to `packEntries`). Called before
+   * the entry's bytes are read, also for an entry the writer then skips, so a
+   * progress bar follows the real packing instead of jumping to the end.
+   * A ZIP entry dropped already by the stat pass is not announced.
+   */
+  onEntry?: (absolutePath: string, index: number, total: number) => void;
 }
 
 /** A file plus the name it should carry inside the archive. */
@@ -241,7 +249,7 @@ async function createTarFromEntries(
   const pipelinePromise = pipeline(pass, compress, outStream);
 
   try {
-    await writeTarEntries(entries, pass, options.onSkip, options.signal);
+    await writeTarEntries(entries, pass, options.onSkip, options.signal, options.onEntry);
     pass.end();
     await pipelinePromise;
     await publishArchive(tmpPath, archivePath);
@@ -296,10 +304,12 @@ async function writeTarEntries(
   output: PassThrough,
   onSkip?: PackOptions['onSkip'],
   signal?: AbortSignal,
+  onEntry?: PackOptions['onEntry'],
 ): Promise<void> {
   let done = 0;
   for (const { absolutePath: filePath, entryName } of entries) {
     if (signal?.aborted) throw new WorkflowAbortedError(done, entries.length);
+    onEntry?.(filePath, done, entries.length);
     done++;
     // CORE-6: OPEN first, measure the open handle second. Opening is the only
     // honest "can I read this" test — `stat` succeeds on a file Outlook holds
@@ -570,9 +580,18 @@ async function createZipFromEntries(
   // PASS 1 — stat only. Every format-limit question is answered BEFORE a
   // single input is opened: discovering 4 GB into a run that the archive
   // cannot address the rest wastes the whole run.
-  const usable: Array<{ filePath: string; entryName: string; nameBytes: Buffer }> = [];
+  const usable: Array<{
+    filePath: string;
+    entryName: string;
+    nameBytes: Buffer;
+    /** Position in `packEntryList`, for `onEntry`. */
+    index: number;
+  }> = [];
   let projectedBytes = ZIP_EOCD_BYTES;
-  for (const { absolutePath: filePath, entryName } of packEntryList) {
+  for (const [index, { absolutePath: filePath, entryName }] of packEntryList.entries()) {
+    // Review 2026-11-12 #63: tens of thousands of stats on a network share
+    // are not instant — a Stop is honoured here too.
+    if (options.signal?.aborted) throw new WorkflowAbortedError(0, packEntryList.length);
     let stat;
     try {
       stat = await fsp.stat(filePath);
@@ -601,7 +620,7 @@ async function createZipFromEntries(
     const nameBytes = Buffer.from(entryName, 'utf8');
     projectedBytes +=
       ZIP_LOCAL_HEADER_BYTES + ZIP_CENTRAL_HEADER_BYTES + 2 * nameBytes.length + stat.size;
-    usable.push({ filePath, entryName, nameBytes });
+    usable.push({ filePath, entryName, nameBytes, index });
   }
 
   if (usable.length > ZIP_MAX_ENTRIES) {
@@ -631,8 +650,9 @@ async function createZipFromEntries(
     let offset = 0;
     const chunk = Buffer.allocUnsafe(READ_CHUNK_BYTES);
     let done = 0;
-    for (const { filePath, entryName, nameBytes } of usable) {
+    for (const { filePath, entryName, nameBytes, index } of usable) {
       if (options.signal?.aborted) throw new WorkflowAbortedError(done, usable.length);
+      options.onEntry?.(filePath, index, packEntryList.length);
       done++;
       const entry = await writeZipEntry(out, offset, filePath, nameBytes, chunk, onSkip);
       if (entry === null) continue;

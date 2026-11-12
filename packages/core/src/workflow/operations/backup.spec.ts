@@ -994,6 +994,37 @@ describe('createBackup — unpacked', () => {
     expect(fs.existsSync(target)).toBe(false);
   });
 
+  // Review 2026-11-12 #63: the zip / tar.gz path announced every file before
+  // its single archive call and handed it no signal — Stop waited for the
+  // whole archive, and the bar read "N of N" from the first second.
+  it.each(['zip', 'tar.gz'] as const)(
+    'a Stop during %s packing ends at the next entry and leaves nothing',
+    async (format) => {
+      await fsp.writeFile(path.join(src, 'a', 'three.txt'), 'three');
+      const controller = new AbortController();
+      const announced: number[] = [];
+      const aborting: BackupIoContext = {
+        ...ctx,
+        signal: controller.signal,
+        onFile: (_p, index) => {
+          announced.push(index);
+          if (index === 0) controller.abort();
+        },
+      };
+
+      await expect(
+        createBackup(
+          [...inputs(), path.join(src, 'a', 'three.txt')],
+          options({ packed: true, format }),
+          aborting,
+        ),
+      ).rejects.toMatchObject({ code: 'BACKUP_ABORTED' });
+      // Announced as packing reaches each entry — not all up front.
+      expect(announced).toEqual([0]);
+      expect(fs.readdirSync(dest)).toEqual([]);
+    },
+  );
+
   it('copies an unmatched file into _unzugeordnet by its basename', async () => {
     await fsp.writeFile(path.join(tmp, 'stray.txt'), 'stray');
     const result = await createBackup([...inputs(), path.join(tmp, 'stray.txt')], options(), ctx);

@@ -89,6 +89,71 @@ describe('packFiles', () => {
     );
   });
 
+  // Review 2026-11-12 #63: a Sicherung reports each entry as it is packed,
+  // and Stop reaches the zip stat pass and every entry.
+  describe('onEntry and cancellation inside the pack (review 2026-11-12 #63)', () => {
+    async function threeEntries(): Promise<Array<{ absolutePath: string; entryName: string }>> {
+      const out: Array<{ absolutePath: string; entryName: string }> = [];
+      for (let i = 0; i < 3; i++) {
+        const f = join(dir, `e${i}.txt`);
+        await writeFile(f, `entry ${i}`);
+        out.push({ absolutePath: f, entryName: `e${i}.txt` });
+      }
+      return out;
+    }
+
+    it.each(['zip', 'tar.gz'] as const)('%s: onEntry once per entry, in order', async (format) => {
+      const entries = await threeEntries();
+      const seen: Array<[string, number, number]> = [];
+      await packEntries(entries, {
+        format,
+        outputName: 'out',
+        destDir: dest,
+        onEntry: (p, index, total) => seen.push([p, index, total]),
+      });
+      expect(seen).toEqual(entries.map((e, i) => [e.absolutePath, i, 3]));
+    });
+
+    it.each(['zip', 'tar.gz'] as const)(
+      '%s: a Stop from the first entry ends the pack there',
+      async (format) => {
+        const entries = await threeEntries();
+        const controller = new AbortController();
+        let calls = 0;
+        await expect(
+          packEntries(entries, {
+            format,
+            outputName: 'out',
+            destDir: dest,
+            signal: controller.signal,
+            onEntry: () => {
+              calls++;
+              controller.abort();
+            },
+          }),
+        ).rejects.toMatchObject({ code: 'WORKFLOW_ABORTED' });
+        expect(calls).toBe(1);
+        expect(fs.readdirSync(dest)).toEqual([]);
+      },
+    );
+
+    it('zip: an aborted signal stops the stat pass before it looks at any file', async () => {
+      const controller = new AbortController();
+      controller.abort();
+      const skipped: string[] = [];
+      await expect(
+        packEntries([{ absolutePath: join(dir, 'missing.txt'), entryName: 'missing.txt' }], {
+          format: 'zip',
+          outputName: 'out',
+          destDir: dest,
+          signal: controller.signal,
+          onSkip: (p) => skipped.push(p),
+        }),
+      ).rejects.toMatchObject({ code: 'WORKFLOW_ABORTED' });
+      expect(skipped).toEqual([]);
+    });
+  });
+
   // Review 2026-11-12 #12: the archive name is the same every run, and the
   // writer used to truncate the previous archive in place before writing —
   // then delete it on any failure. A cancelled or failed second run left the

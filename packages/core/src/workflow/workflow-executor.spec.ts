@@ -2924,6 +2924,28 @@ describe('transfer speed (backup)', () => {
     20_000,
   );
 
+  // Review 2026-11-12 #63: every file used to be announced before the one
+  // archive call, so the card read "N of N" (a full bar) for the whole pack.
+  it.each(['zip', 'tar.gz'] as const)(
+    '%s: the file counter is never complete while the archive is still being packed',
+    async (format) => {
+      for (let i = 0; i < 3; i++) await writeFile(join(src, `f${i}.txt`), `file ${i}`);
+      const executor = new WorkflowExecutor(undefined, undefined, { stagingRoot: staging });
+      const { progress } = record(executor);
+
+      const result = await executor.execute(sicherung({ packed: true, format }), 'r-count');
+
+      expect(result.success).toBe(true);
+      const packing = progress.filter((e) => e.phase === 'pack');
+      expect(packing.length).toBeGreaterThan(0);
+      expect(packing.every((e) => (e.filesCopied ?? 0) < (e.filesTotal ?? 0))).toBe(true);
+      // …and it does end complete.
+      const last = progress.at(-1);
+      expect(last?.filesCopied).toBe(3);
+      expect(last?.filesTotal).toBe(3);
+    },
+  );
+
   it('copy phase reports bytes and a speed', async () => {
     await writeFile(join(src, 'a.bin'), randomBytes(300_000));
     const executor = new WorkflowExecutor(undefined, undefined, { stagingRoot: staging });

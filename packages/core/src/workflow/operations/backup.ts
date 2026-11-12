@@ -31,7 +31,7 @@ import type { Dirent } from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { SyncVaultError } from '../../models/errors.js';
+import { SyncVaultError, WorkflowAbortedError } from '../../models/errors.js';
 import {
   expandNameTemplate,
   nameTemplatePrefix,
@@ -971,8 +971,8 @@ interface PackedVerification {
  * The signal is checked between groups AND handed to every `7za` invocation,
  * so a Stop pressed during a multi-GB group kills that child rather than
  * waiting the invocation out (`SEVENZIP_KILLED`). The zip / tar.gz path is a
- * single `packEntries` call that takes no signal, so cancelling it lands at
- * the boundary before or after that call. Either way nothing incomplete
+ * single `packEntries` call that gets the signal and stops at its next entry
+ * (review 2026-11-12 #63; `BACKUP_ABORTED`). Either way nothing incomplete
  * escapes: the half-written archive lives in the staging directory and is
  * discarded with it.
  *
@@ -1139,14 +1139,12 @@ async function writePackedArtifact(
       // zip / tar.gz: ONE packEntries call for all groups. Calling it once per
       // group would have each call overwrite the previous archive.
       const entries: Array<{ absolutePath: string; entryName: string }> = [];
-      let index = 0;
       for (const [name] of groups) {
         throwIfAborted(ctx.signal);
         // `plans` is the single source of entry names (M2/L7). Re-deriving
         // them from `relativeEntry` here is what let a POSIX filename holding
         // backslashes reach the ZIP/TAR headers verbatim.
         for (const entry of plans.get(name) ?? []) {
-          ctx.onFile?.(entry.file, index++, total);
           entries.push({
             absolutePath: entry.file,
             entryName: path.posix.join(name, entry.entryName),
@@ -1162,15 +1160,32 @@ async function writePackedArtifact(
       // The 7-Zip path reports its skips through `reportSevenZipSkips` — same
       // input, same channel, whichever format the user picked.
       const refusals: unknown[] = [];
-      const written = await packEntries(entries, {
-        format: options.format,
-        outputName: path.basename(target).slice(0, -extension.length),
-        destDir: buildDir,
-        onSkip: (file, err) => {
-          packed -= 1;
-          if (!ctx.onFileError(file, err)) refusals.push(err);
-        },
-      });
+      let written: string;
+      try {
+        written = await packEntries(entries, {
+          format: options.format,
+          outputName: path.basename(target).slice(0, -extension.length),
+          destDir: buildDir,
+          onSkip: (file, err) => {
+            packed -= 1;
+            if (!ctx.onFileError(file, err)) refusals.push(err);
+          },
+          // Review 2026-11-12 #63: each file is announced as the writer
+          // reaches it (not all up front, which read "N of N" from the first
+          // second), and Stop reaches every entry instead of waiting for the
+          // whole archive.
+          ...(ctx.onFile === undefined
+            ? {}
+            : {
+                onEntry: (file: string, index: number): void => ctx.onFile?.(file, index, total),
+              }),
+          ...(ctx.signal === undefined ? {} : { signal: ctx.signal }),
+        });
+      } catch (err) {
+        // One code for a cancelled Sicherung, whichever writer saw the Stop.
+        if (err instanceof WorkflowAbortedError) throw new BackupAbortedError();
+        throw err;
+      }
       // `onSkip` cannot abort the writer mid-archive, so a refusal is honoured
       // here — before the rename, so the staging directory takes the partial
       // archive with it and nothing incomplete reaches the caller.

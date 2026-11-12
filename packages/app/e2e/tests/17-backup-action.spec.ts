@@ -25,17 +25,20 @@ import { test, expect } from '@playwright/test';
 import type { ElectronApplication, Page } from 'playwright';
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomBytes } from 'node:crypto';
 import {
   makeRealSyncDirs,
   launchRealApp,
   writeFileRel,
   cleanupRealSync,
+  clickStartInUi,
   createBackupWorkflowViaApi,
   getBackupHistoryViaApi,
   listArchiveEntries,
   recordedStepLogs,
   runBackupWorkflowInUi,
   startRunRecorder,
+  waitForTerminalRuns,
   type RealSyncDirs,
 } from '../helpers/real-sync-helper.js';
 
@@ -352,6 +355,41 @@ test.describe('Sicherung — real backup runs against a real destination', () =>
     const history = await getBackupHistoryViaApi(page, id);
     expect(history).toHaveLength(1);
     expect(path.basename(history[0]?.path ?? '')).toBe(before[0]);
+  });
+
+  // ─────────────────────────────────────────────────────────────────────────
+  test('Stop during a tar.gz Sicherung writes nothing and frees the next start (review 2026-11-12 #63)', async () => {
+    // Random bytes do not compress: enough to keep gzip busy for a few seconds.
+    for (let i = 0; i < 40; i++) {
+      writeFileRel(srcA, `f${String(i).padStart(2, '0')}.bin`, randomBytes(2_000_000));
+    }
+    const id = await createBackupWorkflowViaApi(page, {
+      name: 'stopcheck',
+      sources: [srcA],
+      destDir: dirs.destDir,
+      format: 'tar.gz',
+      nameTemplate: 'stopcheck_%YYYY%MM%DD_%HH%mm%ss',
+      keepCount: 3,
+    });
+
+    await clickStartInUi(page, id);
+    const stop = page.getByTestId(`job-stop-${id}`);
+    await expect(stop).toBeVisible({ timeout: 30_000 });
+    await stop.click();
+
+    const rows = await waitForTerminalRuns(page, id, { minRuns: 1, timeoutMs: 60_000 });
+    expect(rows.find((r) => r.status !== 'skipped')?.status).toBe('cancelled');
+    // Nothing published, nothing half-written, nothing recorded.
+    expect(destEntries(dirs.destDir)).toEqual([]);
+    expect(await getBackupHistoryViaApi(page, id)).toEqual([]);
+
+    // The next start is accepted (not "already running") and really writes.
+    await expect(page.getByTestId(`job-start-${id}`)).toBeVisible({ timeout: 30_000 });
+    const next = await runBackupWorkflowInUi(page, id);
+    expect(next.success, next.errorMessage ?? '').toBe(true);
+    const names = destEntries(dirs.destDir);
+    expect(names).toHaveLength(1);
+    expect(names[0]?.endsWith('.tar.gz')).toBe(true);
   });
 
   // ─────────────────────────────────────────────────────────────────────────

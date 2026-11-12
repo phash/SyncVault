@@ -1982,6 +1982,21 @@ export class WorkflowExecutor extends EventEmitter {
         );
         /** The phase a file-by-file writer reports under. */
         const filePhase: TransferPhaseLabel = packed ? 'pack' : 'files';
+        /**
+         * zip / tar.gz (review 2026-11-12 #63): a file is announced when the
+         * writer STARTS it, so it counts as done only once the next one starts
+         * — the counter never reads "N of N" while the last (perhaps large)
+         * file is still being packed. It completes when the archive is built:
+         * at the first transfer phase, or at step end.
+         */
+        const countOnStart = packed && format !== '7z';
+        const archiveBuilt = (): boolean => {
+          if (!countOnStart || progressSample.filesCopied === progressSample.filesTotal) {
+            return false;
+          }
+          progressSample.filesCopied = progressSample.filesTotal;
+          return true;
+        };
 
         let result: BackupArtifactResult;
         try {
@@ -2043,7 +2058,7 @@ export class WorkflowExecutor extends EventEmitter {
               // 0/0 for however long the backup took. This is the only step
               // type that can report per-file progress at all.
               onFile: (file, index, total, sizeBytes) => {
-                progressSample.filesCopied = index + 1;
+                progressSample.filesCopied = countOnStart ? index : index + 1;
                 progressSample.filesTotal = total;
                 progressSample.currentFile = file;
                 const now = Date.now();
@@ -2057,6 +2072,7 @@ export class WorkflowExecutor extends EventEmitter {
               // §C: copy + read-back can take minutes over a network share —
               // said once per phase in the run log, kept alive on the card.
               onTransfer: (phase, bytesDone, bytesTotal) => {
+                archiveBuilt();
                 if (bytesDone === 0) {
                   this.emitStepLog(
                     runId,
@@ -2158,7 +2174,8 @@ export class WorkflowExecutor extends EventEmitter {
         }
         // Step end: an unpacked backup's last file / a zip pack is done, then the last
         // phase's summary line (finished phases only).
-        if (speed.completeStep(Date.now())) emitBackupProgress(true);
+        const counted = archiveBuilt();
+        if (speed.completeStep(Date.now()) || counted) emitBackupProgress(true);
         speed.finish(Date.now());
 
         // O(1) evidence that files were skipped, for an unattended run whose
