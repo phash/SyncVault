@@ -442,6 +442,28 @@ function isAborted(signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true;
 }
 
+/**
+ * The input paths of `stepId`: every predecessor's output, de-duplicated, in
+ * first-seen order.
+ *
+ * No argument spread (review 2026-11-12 #11): `push(...list)` passes every
+ * path as a call argument, and a source with ~120 000 files exceeds V8's
+ * argument limit ("Maximum call stack size exceeded"). Feeding a Set keeps the
+ * order and the de-duplication without that limit.
+ */
+function collectInputPaths(
+  edges: readonly WorkflowEdge[],
+  stepId: string,
+  outputs: ReadonlyMap<string, string[]>,
+): string[] {
+  const seen = new Set<string>();
+  for (const edge of edges) {
+    if (edge.to !== stepId) continue;
+    for (const p of outputs.get(edge.from) ?? []) seen.add(p);
+  }
+  return Array.from(seen);
+}
+
 /** True when retrying `err` would only repeat the same failure. */
 function isNonRetryableError(err: unknown): boolean {
   return err instanceof SyncVaultError && NON_RETRYABLE_ERROR_CODES.has(err.code);
@@ -927,16 +949,18 @@ export class WorkflowExecutor extends EventEmitter {
     // inside the backup step because handing any step the same file twice is
     // wrong for the same reasons everywhere (a `copy` step copies it twice, a
     // `delete` step unlinks a path that is already gone).
-    const inEdges = workflow.edges.filter((e) => e.to === step.id);
-    const collectedPaths: string[] = [];
-    for (const edge of inEdges) {
-      const predOutputs = outputs.get(edge.from) ?? [];
-      collectedPaths.push(...predOutputs);
-    }
-    const inputPaths = [...new Set(collectedPaths)];
+    //
+    // Collected inside the attempt's try (review 2026-11-12 #11): a throw here
+    // settles THIS step through the normal failure path. Before, it escaped to
+    // the predecessor's try, which re-marked an already finished source as
+    // failed — or retried and rescanned it and reported a green run.
 
     let attempt = 0;
     const maxAttempts = step.retryCount + 1;
+    // Set inside the try; the success path's edges are followed AFTER the
+    // try/catch, so a throw from a downstream step can never land in this
+    // step's catch and turn a finished step into a failed or repeated one.
+    let succeeded = false;
 
     while (attempt < maxAttempts) {
       attempt++;
@@ -960,6 +984,7 @@ export class WorkflowExecutor extends EventEmitter {
         if (isAborted(signal)) {
           throw new SyncVaultError('Step not retried: the run was cancelled', 'WORKFLOW_ABORTED');
         }
+        const inputPaths = collectInputPaths(workflow.edges, step.id, outputs);
         const outputPaths = await this.runStep(
           step,
           inputPaths,
@@ -996,9 +1021,8 @@ export class WorkflowExecutor extends EventEmitter {
           } satisfies StepCompletedEvent);
         }
 
-        // Follow outgoing edges on success
-        await this.followEdges(step.id, true, workflow, results, outputs, runId, join, ctx, signal);
-        return;
+        succeeded = true;
+        break;
       } catch (err) {
         // W2-8: ONE place where a failed step's error CODE reaches the live
         // log, for every step type and every attempt.
@@ -1080,6 +1104,11 @@ export class WorkflowExecutor extends EventEmitter {
         // attempt check at the top of the loop now settles the step.
         await sleep(step.retryDelayMs, signal);
       }
+    }
+
+    // Follow outgoing edges on success — outside the try, see `succeeded`.
+    if (succeeded) {
+      await this.followEdges(step.id, true, workflow, results, outputs, runId, join, ctx, signal);
     }
   }
 
