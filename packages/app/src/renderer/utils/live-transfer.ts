@@ -265,11 +265,22 @@ export function nextSyncTrack(
 }
 
 /**
+ * Files a sync run is done with: copied plus deleted. `filesTotal` counts
+ * both, so the copies alone left a run that only deletes at "0 / N" until it
+ * ended (review 2026-11-12 #105). A sample of an older service has no
+ * deleted count.
+ */
+export function syncFilesDone(progress: SyncProgress): number {
+  return progress.filesCopied + (progress.filesDeleted ?? 0);
+}
+
+/**
  * Live figures of a running sync job. Its bytes count when a file is done,
  * so it never shows "0 B/s": quiet past the speed window names the file in
  * flight, quiet past {@link QUIET_AFTER_MS} says no file finished. Nothing
- * of that while a large file of known size is in flight, or once every
- * planned byte is copied (the run then deletes, which moves none).
+ * of that while a large file of known size is in flight, once every planned
+ * byte is copied (the run then deletes, which moves none), or in a run that
+ * has no bytes to copy at all.
  */
 export function deriveSyncLive(
   progress: SyncProgress,
@@ -278,7 +289,7 @@ export function deriveSyncLive(
 ): LiveTransfer {
   const bigFile =
     track.bigFile === null ? null : { name: track.bigFile.name, bytes: track.bigFile.bytes };
-  const bytesLeft = progress.bytesTotal <= 0 || progress.bytesCopied < progress.bytesTotal;
+  const bytesLeft = progress.bytesTotal > 0 && progress.bytesCopied < progress.bytesTotal;
   const quiet: Quiet =
     bigFile === null && bytesLeft
       ? quietState(now - track.lastBytesAt, true, progress.currentFile)
@@ -287,7 +298,7 @@ export function deriveSyncLive(
     progress.bytesTotal > 0
       ? percentOf(progress.bytesCopied, progress.bytesTotal)
       : progress.filesTotal > 0
-        ? percentOf(progress.filesCopied, progress.filesTotal)
+        ? percentOf(syncFilesDone(progress), progress.filesTotal)
         : 0;
   const engineSpeed = progress.bytesPerSecond > 0 ? progress.bytesPerSecond : null;
   return {

@@ -378,6 +378,12 @@ export interface SyncProgress {
   currentFile: string;
   filesTotal: number;
   filesCopied: number;
+  /**
+   * Files deleted so far (review 2026-11-12 #105). `filesTotal` counts copies
+   * AND deletes, so without this a run that only deletes stood at "0 of N"
+   * until it ended. Optional: absent on samples of an older service.
+   */
+  filesDeleted?: number;
   /** Planned total bytes to copy for the whole run — fixed per run. */
   bytesTotal: number;
   /** Bytes already copied so far — increases monotonically. */

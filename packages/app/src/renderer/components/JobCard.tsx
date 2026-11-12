@@ -17,6 +17,7 @@ import {
   curveSpeed,
   deriveSyncLive,
   nextSyncTrack,
+  syncFilesDone,
   useNow,
   useSyncTrack,
 } from '../utils/live-transfer.js';
@@ -172,14 +173,17 @@ function SyncLiveStrip({
       <div className="sv-job-card__live-stats">
         <span className="sv-running-job__pct">{pct}%</span>
         <span className="sv-running-job__files">
-          {progress.filesCopied} / {progress.filesTotal}
+          {syncFilesDone(progress)} / {progress.filesTotal}
         </span>
-        <span className="sv-running-job__bytes">
-          {t('liveCard.bytesOf', {
-            done: formatBytes(progress.bytesCopied),
-            total: formatBytes(progress.bytesTotal),
-          })}
-        </span>
+        {/* A run that only deletes has no bytes to copy: no "0 B of 0 B". */}
+        {progress.bytesTotal > 0 && (
+          <span className="sv-running-job__bytes">
+            {t('liveCard.bytesOf', {
+              done: formatBytes(progress.bytesCopied),
+              total: formatBytes(progress.bytesTotal),
+            })}
+          </span>
+        )}
       </div>
       <SpeedCurve samples={samples} averageBytesPerSecond={live.average} />
       <TransferStats

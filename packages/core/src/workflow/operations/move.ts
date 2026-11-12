@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { copyFiles } from './copy.js';
 import type { CopyOptions } from './copy.js';
-import { SyncVaultError } from '../../models/errors.js';
+import { SyncVaultError, WorkflowAbortedError } from '../../models/errors.js';
 
 /**
  * Thrown when a move copied a source to the destination but could not remove
@@ -74,6 +74,15 @@ export async function moveFiles(
   // Only delete originals after all copies succeed.
   const unlinkFailures: Array<{ path: string; message: string }> = [];
   for (const [index, src] of sourcePaths.entries()) {
+    // Review 2026-11-12 #105: this loop reads every file twice (both hashes)
+    // before removing its original — for a large move, minutes after the
+    // step's bar is already full — and Stop was not looked at once. Checked
+    // at the file boundary, like the copy phase (CORE-9): the files handled
+    // so far are moved, the rest stay at both places. Nothing is removed
+    // after this point, so a cancel can never lose a file.
+    if (options.signal?.aborted === true) {
+      throw new WorkflowAbortedError(index, sourcePaths.length);
+    }
     // A file "moved" onto itself (its relative path maps back to where it
     // already is) was left alone by the copy — unlinking it now would delete
     // the only copy there is.

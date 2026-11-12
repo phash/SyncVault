@@ -628,6 +628,49 @@ describe('JobCard — transfer speed (task 6)', () => {
     currentFileBytes: 4e9,
   };
 
+  // Review 2026-11-12 #105: a mirror that only removes files showed
+  // "0 / 4" and "0 B von 0 B" for the whole run.
+  it('a run that only deletes counts the deleted files and shows no byte figure', () => {
+    const { container } = render(
+      <JobCard
+        job={baseJob}
+        lastRun={running}
+        liveProgress={{
+          runId: 'r-delete-only',
+          currentFile: 'old.txt',
+          filesTotal: 4,
+          filesCopied: 0,
+          filesDeleted: 2,
+          bytesTotal: 0,
+          bytesCopied: 0,
+          bytesPerSecond: 0,
+          runStartedAt: Date.now(),
+        }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(container.querySelector('.sv-running-job__files')).toHaveTextContent('2 / 4');
+    expect(container.querySelector('.sv-running-job__pct')).toHaveTextContent('50%');
+    expect(container.querySelector('.sv-running-job__bytes')).toBeNull();
+  });
+
+  it('a copying run keeps its byte figure', () => {
+    const { container } = render(
+      <JobCard
+        job={baseJob}
+        lastRun={running}
+        liveProgress={{ ...progress, currentFileBytes: undefined }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(container.querySelector('.sv-running-job__files')).toHaveTextContent('0 / 3');
+    expect(container.querySelector('.sv-running-job__bytes')).not.toBeNull();
+  });
+
   it('big file in flight', () => {
     render(
       <JobCard

@@ -273,6 +273,50 @@ describe('SyncExecutor', () => {
     expect(goodContent).toBe('good content');
   });
 
+  // Review 2026-11-12 #105: a run that only deletes showed "0 / N" and 0 %
+  // until it ended — the progress sample had no count of deleted files.
+  it('counts deleted files in the progress sample (delete-only run)', async () => {
+    await createDestFile('x.txt', 'x');
+    await createDestFile('y.txt', 'y');
+    await createDestFile('z.txt', 'z');
+    const plan: SyncPlan = {
+      toCopy: [],
+      toDelete: [makeDeleteAction('x.txt'), makeDeleteAction('y.txt'), makeDeleteAction('z.txt')],
+      toSkip: [],
+      conflicts: [],
+    };
+    const executor = new SyncExecutor({ concurrency: 1 });
+    const samples: SyncProgress[] = [];
+    executor.on('progress', (p: SyncProgress) => samples.push(p));
+
+    await executor.execute(plan, sourceDir, destDir, 'run-delete-only');
+
+    expect(samples.map((p) => p.filesDeleted)).toEqual([1, 2, 3]);
+    expect(samples.at(-1)).toMatchObject({ filesTotal: 3, filesCopied: 0, filesDeleted: 3 });
+    expect(await readdir(destDir)).toEqual([]);
+  });
+
+  it('carries the deleted count on copy samples too (0 until deletes start)', async () => {
+    await createSourceFile('a.txt', 'aaa');
+    await createDestFile('c.txt', 'ccc');
+    const plan: SyncPlan = {
+      toCopy: [makeCopyAction('a.txt', 3)],
+      toDelete: [makeDeleteAction('c.txt')],
+      toSkip: [],
+      conflicts: [],
+    };
+    const executor = new SyncExecutor();
+    const samples: SyncProgress[] = [];
+    executor.on('progress', (p: SyncProgress) => samples.push(p));
+
+    await executor.execute(plan, sourceDir, destDir, 'run-mixed');
+
+    expect(samples.map((p) => [p.filesCopied, p.filesDeleted])).toEqual([
+      [1, 0],
+      [1, 1],
+    ]);
+  });
+
   it('should emit the correct number of progress events', async () => {
     await createSourceFile('a.txt', 'aaa');
     await createSourceFile('b.txt', 'bbb');

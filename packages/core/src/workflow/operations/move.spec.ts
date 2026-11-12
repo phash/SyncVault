@@ -134,3 +134,73 @@ describe('moveFiles — never deletes a source the destination does not really h
     expect(await readFile(original, 'utf8')).toBe('the real report');
   });
 });
+
+// Review 2026-11-12 #105: after the copy phase the step's bar is full, and
+// every file is then read twice (SHA-256 of both sides) before its original
+// is removed. Stop was ignored for that whole phase.
+describe('moveFiles — cancel during the verify-and-remove phase (#105)', () => {
+  let dir: string;
+  let srcRoot: string;
+  let destDir: string;
+  let files: string[];
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'syncvault-move-abort-'));
+    srcRoot = join(dir, 'src');
+    destDir = join(dir, 'dest');
+    await mkdir(srcRoot, { recursive: true });
+    files = ['a.txt', 'b.txt', 'c.txt'].map((name) => join(srcRoot, name));
+    for (const f of files) await writeFile(f, `content of ${f}`);
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const present = async (p: string): Promise<boolean> =>
+    access(p).then(
+      () => true,
+      () => false,
+    );
+
+  it('removes no original when cancelled right after the last copy', async () => {
+    const { moveFiles } = await import('./move.js');
+    const { WorkflowAbortedError } = await import('../../models/errors.js');
+    const controller = new AbortController();
+    let copied = 0;
+
+    const moving = moveFiles(files, destDir, [srcRoot], {
+      signal: controller.signal,
+      onFileCopied: () => {
+        copied++;
+        if (copied === files.length) controller.abort();
+      },
+    });
+
+    await expect(moving).rejects.toBeInstanceOf(WorkflowAbortedError);
+    // Every file is at both places: nothing lost, nothing half-moved.
+    for (const f of files) expect(await present(f)).toBe(true);
+    for (const name of ['a.txt', 'b.txt', 'c.txt']) {
+      expect(await present(join(destDir, name))).toBe(true);
+    }
+  });
+
+  it('stops at the next file when cancelled after the first original was removed', async () => {
+    const { moveFiles } = await import('./move.js');
+    const { WorkflowAbortedError } = await import('../../models/errors.js');
+    const fsp = (await import('node:fs/promises')).default;
+    const controller = new AbortController();
+    const realUnlink = fsp.unlink.bind(fsp);
+    vi.spyOn(fsp, 'unlink').mockImplementation(async (target) => {
+      await realUnlink(target);
+      controller.abort();
+    });
+
+    const moving = moveFiles(files, destDir, [srcRoot], { signal: controller.signal });
+
+    await expect(moving).rejects.toBeInstanceOf(WorkflowAbortedError);
+    expect(await Promise.all(files.map(present))).toEqual([false, true, true]);
+    expect(await readFile(join(destDir, 'a.txt'), 'utf8')).toBe(`content of ${files[0]}`);
+  });
+});
