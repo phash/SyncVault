@@ -1,5 +1,5 @@
 import { Tray, Menu, nativeImage } from 'electron';
-import type { BrowserWindow, MenuItemConstructorOptions } from 'electron';
+import type { BrowserWindow, MenuItemConstructorOptions, NativeImage } from 'electron';
 import path from 'node:path';
 import { mt } from './main-i18n.js';
 import type { MainStringKey } from './main-i18n.js';
@@ -63,6 +63,10 @@ export class TrayManager {
   private tray: Tray | null = null;
   private status: TrayStatus = 'idle';
   private detailKey: MainStringKey | null = null;
+  /** #74: the tooltip last shown — equal text and status means nothing to do. */
+  private shownTooltip: string | null = null;
+  /** #74: each icon is read from disk once, not on every status report. */
+  private readonly icons = new Map<TrayStatus, NativeImage>();
   private readonly onQuit: (() => void) | undefined;
 
   constructor(options: TrayManagerOptions = {}) {
@@ -100,11 +104,19 @@ export class TrayManager {
     return Menu.buildFromTemplate(template);
   }
 
+  private iconFor(status: TrayStatus): NativeImage {
+    let icon = this.icons.get(status);
+    if (!icon) {
+      icon = nativeImage.createFromPath(getIconPath(status));
+      this.icons.set(status, icon);
+    }
+    return icon;
+  }
+
   create(mainWindow: BrowserWindow): void {
-    const iconPath = getIconPath(this.status);
-    const icon = nativeImage.createFromPath(iconPath);
-    this.tray = new Tray(icon);
-    this.tray.setToolTip(getTooltip(this.status, this.detailKey));
+    this.tray = new Tray(this.iconFor(this.status));
+    this.shownTooltip = getTooltip(this.status, this.detailKey);
+    this.tray.setToolTip(this.shownTooltip);
     this.tray.setContextMenu(this.buildMenu(mainWindow));
 
     // A single click opens the window (Windows convention, and what the
@@ -124,15 +136,19 @@ export class TrayManager {
     mainWindow: BrowserWindow,
     detailKey: MainStringKey | null = null,
   ): void {
+    // The tooltip carries the detail text and the language: the same status
+    // with the same text needs no rebuild (#74). A language change still
+    // reaches the tray at the next report.
+    const tooltip = getTooltip(status, detailKey);
+    const unchanged = this.tray !== null && status === this.status && tooltip === this.shownTooltip;
     this.status = status;
     this.detailKey = detailKey;
 
-    if (!this.tray) return;
+    if (!this.tray || unchanged) return;
 
-    const iconPath = getIconPath(status);
-    const icon = nativeImage.createFromPath(iconPath);
-    this.tray.setImage(icon);
-    this.tray.setToolTip(getTooltip(status, detailKey));
+    this.tray.setImage(this.iconFor(status));
+    this.shownTooltip = tooltip;
+    this.tray.setToolTip(tooltip);
     // Rebuild context menu with updated status
     this.tray.setContextMenu(this.buildMenu(mainWindow));
   }

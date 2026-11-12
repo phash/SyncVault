@@ -35,6 +35,12 @@ export class ServiceManager {
   // Review 2026-11-12 #7: runs whose job:finished / job:error arrived.
   private readonly endedRuns = new EndedRuns();
   private lastRunFailed = false;
+  /**
+   * Review 2026-11-12 #74: the last value handed to the listener. The tray is
+   * rebuilt (icon from disk, tooltip, menu) per report, and a sync sends ~10
+   * progress frames a second — report changes only.
+   */
+  private lastReported: ActivityStatus | null = null;
 
   constructor(
     baseUrl = SERVICE_BASE_URL,
@@ -57,6 +63,15 @@ export class ServiceManager {
   /** Register a callback invoked when sync activity transitions. */
   setActivityListener(listener: (status: ActivityStatus) => void): void {
     this.onActivityChange = listener;
+    // A new listener has seen nothing yet: the next event reports.
+    this.lastReported = null;
+  }
+
+  private reportActivity(): void {
+    const activity = this.currentActivity();
+    if (activity === this.lastReported) return;
+    this.lastReported = activity;
+    this.onActivityChange?.(activity);
   }
 
   async checkStatus(): Promise<ServiceStatus> {
@@ -138,6 +153,7 @@ export class ServiceManager {
         if (gen !== this.generation) return;
         // Whatever ended while disconnected never reports back to us.
         this.activeRuns.clear();
+        this.reportActivity();
         this.notifyRenderer('service:status-changed', 'stopped');
         this.scheduleReconnect();
       });
@@ -207,11 +223,14 @@ export class ServiceManager {
         case 'step:started':
           // 0.10.4: a Sicherung sends no job:* events. Its steps carry the
           // run id (its `runs` row) — the first one makes the tray busy.
-          if (runId) this.activeRuns.add(runId);
+          if (runId && !this.endedRuns.has(runId)) this.activeRuns.add(runId);
           this.lastRunFailed = false;
           break;
         case 'workflow:finished': {
-          if (runId) this.activeRuns.delete(runId);
+          if (runId) {
+            this.activeRuns.delete(runId);
+            this.endedRuns.add(runId);
+          }
           // As for jobs: a user cancel is not a failure, anything else that
           // is not a clean success turns the tray red.
           const status = fields['status'];
@@ -222,7 +241,7 @@ export class ServiceManager {
         default:
           return;
       }
-      this.onActivityChange?.(this.currentActivity());
+      this.reportActivity();
     } catch {
       // Ignore malformed messages
     }

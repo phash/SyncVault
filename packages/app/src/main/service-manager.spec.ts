@@ -554,6 +554,65 @@ describe('ServiceManager', () => {
       });
       expect(activity).toHaveBeenLastCalledWith('idle');
     });
+
+    // Review 2026-11-12 #74: every progress frame rebuilt the tray (icon read
+    // from disk, tooltip, context menu) although nothing changed.
+    it('reports the activity only when it changes', () => {
+      const win = { isDestroyed: vi.fn().mockReturnValue(false), webContents: { send: vi.fn() } };
+      tokenManager.setMainWindow(win as never);
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      const send = (type: string, payload: Record<string, unknown>): void =>
+        mockWs.emit('message', { data: JSON.stringify({ type, payload }) });
+      send('job:started', { runId: 'r1', jobId: 'j1' });
+      for (let i = 0; i < 50; i++) send('job:progress', { runId: 'r1', jobId: 'j1' });
+      expect(activity).toHaveBeenCalledTimes(1);
+      expect(activity).toHaveBeenLastCalledWith('running');
+      // The renderer still gets every frame.
+      const progressFrames = win.webContents.send.mock.calls.filter((c) => c[0] === 'job:progress');
+      expect(progressFrames).toHaveLength(50);
+      send('job:finished', { runId: 'r1', jobId: 'j1', status: 'success' });
+      expect(activity).toHaveBeenCalledTimes(2);
+      expect(activity).toHaveBeenLastCalledWith('idle');
+    });
+
+    it('a newly registered listener gets the current activity at the next event', () => {
+      const first = vi.fn();
+      tokenManager.setActivityListener(first);
+      tokenManager.connectWebSocket();
+      const send = (type: string, payload: Record<string, unknown>): void =>
+        mockWs.emit('message', { data: JSON.stringify({ type, payload }) });
+      send('job:started', { runId: 'r1', jobId: 'j1' });
+      const second = vi.fn();
+      tokenManager.setActivityListener(second);
+      send('job:progress', { runId: 'r1', jobId: 'j1' });
+      expect(second).toHaveBeenCalledWith('running');
+    });
+
+    it('leaves "running" when the connection to the service is lost', () => {
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      mockWs.emit('message', {
+        data: JSON.stringify({ type: 'job:started', payload: { runId: 'r1', jobId: 'j1' } }),
+      });
+      mockWs.emit('close');
+      expect(activity).toHaveBeenLastCalledWith('idle');
+    });
+
+    it('a late frame after workflow:finished does not make the tray busy again', () => {
+      const activity = vi.fn();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+      const send = (type: string, payload: Record<string, unknown>): void =>
+        mockWs.emit('message', { data: JSON.stringify({ type, payload }) });
+      send('step:started', { runId: 'w1', stepId: 's1' });
+      send('workflow:finished', { runId: 'w1', workflowId: 'wf1', status: 'cancelled' });
+      send('step:started', { runId: 'w1', stepId: 's2' });
+      expect(activity).toHaveBeenLastCalledWith('idle');
+      expect(tokenManager.getActiveRunCount()).toBe(0);
+    });
   });
 });
 

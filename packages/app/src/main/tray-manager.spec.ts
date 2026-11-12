@@ -272,10 +272,44 @@ describe('TrayManager', () => {
     expect(mockTrayMethods.setToolTip).toHaveBeenCalledWith('SyncVault – Error');
   });
 
+  // Review 2026-11-12 #74: the same status again must not rebuild the tray
+  // (it came ~10 times a second during a sync).
+  it('updateStatus with an unchanged status touches nothing', async () => {
+    const { nativeImage } = await import('electron');
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    manager.create(mockWindow as never);
+    vi.clearAllMocks();
+
+    manager.updateStatus('running', mockWindow as never);
+    manager.updateStatus('running', mockWindow as never);
+    expect(mockTrayMethods.setImage).toHaveBeenCalledTimes(1);
+    expect(mockTrayMethods.setToolTip).toHaveBeenCalledTimes(1);
+    expect(mockTrayMethods.setContextMenu).toHaveBeenCalledTimes(1);
+
+    // Flipping back and forth reads every icon from disk once.
+    manager.updateStatus('idle', mockWindow as never);
+    manager.updateStatus('running', mockWindow as never);
+    manager.updateStatus('idle', mockWindow as never);
+    expect(mockTrayMethods.setImage).toHaveBeenCalledTimes(4);
+    expect(vi.mocked(nativeImage.createFromPath)).toHaveBeenCalledTimes(1);
+  });
+
+  it('updateStatus with the same status follows a language change', async () => {
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    manager.create(mockWindow as never);
+    manager.updateStatus('running', mockWindow as never);
+    setMainLocaleProvider(() => 'de');
+    manager.updateStatus('running', mockWindow as never);
+    expect(mockTrayMethods.setToolTip).toHaveBeenLastCalledWith('SyncVault – Synchronisiert…');
+  });
+
   it('updateStatus with idle status sets idle tooltip', async () => {
     const { TrayManager } = await import('./tray-manager.js');
     const manager = new TrayManager();
     manager.create(mockWindow as never);
+    manager.updateStatus('running', mockWindow as never);
     vi.clearAllMocks();
 
     manager.updateStatus('idle', mockWindow as never);
