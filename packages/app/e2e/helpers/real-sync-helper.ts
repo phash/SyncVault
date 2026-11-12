@@ -489,6 +489,8 @@ export interface CreateBackupWorkflowOptions {
   format: '7z' | 'zip' | 'tar.gz' | 'unpacked';
   nameTemplate: string;
   keepCount: number;
+  /** Defaults to a manual trigger (started by a click on Start). */
+  triggers?: Array<Record<string, unknown>>;
 }
 
 /**
@@ -574,7 +576,7 @@ export async function createBackupWorkflowViaApi(
       description: '',
       steps,
       edges,
-      triggers: [{ type: 'manual' }],
+      triggers: opts.triggers ?? [{ type: 'manual' }],
       enabled: true,
     },
   );
