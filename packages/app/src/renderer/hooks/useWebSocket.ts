@@ -109,7 +109,10 @@ export function jobErrorText(payload: { error?: string; message?: string }): str
 
 // H-1: the bind address, never `localhost` (::1 first on Windows).
 const WS_URL = `${SERVICE_WS_BASE_URL}/ws`;
-const RECONNECT_DELAY_MS = 5_000;
+// The wait before a retry: one second, doubled per failed attempt, at most 30 s.
+// It used to start at five seconds — a service that came up a moment after the
+// app left the sidebar on "not reachable" for that long (Review 2026-11-12 #28).
+const INITIAL_RECONNECT_DELAY_MS = 1_000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
 
 // ---------------------------------------------------------------------------
@@ -142,7 +145,7 @@ export function useWebSocketConnection(enabled = true): UseWebSocketReturn {
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const reconnectDelayRef = useRef(RECONNECT_DELAY_MS);
+  const reconnectDelayRef = useRef(INITIAL_RECONNECT_DELAY_MS);
   const mountedRef = useRef(true);
 
   // -- Parse incoming message -----------------------------------------------
@@ -241,20 +244,26 @@ export function useWebSocketConnection(enabled = true): UseWebSocketReturn {
       const url = token ? `${WS_URL}?token=${encodeURIComponent(token)}` : WS_URL;
       try {
         const ws = new WebSocket(url);
+        // "Open" is not "connected": the service accepts the upgrade first and
+        // checks the token afterwards (close 4401). Counting `open` showed an
+        // app without a valid token as connected for a moment on every retry
+        // and reset the wait each time, so it never backed off. The service
+        // sends `service:status` right after accepting the token — the first
+        // message is the proof (Review 2026-11-12 #28/#101).
+        let accepted = false;
 
         ws.addEventListener('open', () => {
-          if (!mountedRef.current) {
-            ws.close();
-            return;
-          }
-          setIsConnected(true);
-          reconnectDelayRef.current = RECONNECT_DELAY_MS; // reset backoff
+          if (!mountedRef.current) ws.close();
         });
 
         ws.addEventListener('message', (event: MessageEvent<unknown>) => {
-          if (mountedRef.current) {
-            handleMessage(event.data);
+          if (!mountedRef.current) return;
+          if (!accepted) {
+            accepted = true;
+            setIsConnected(true);
+            reconnectDelayRef.current = INITIAL_RECONNECT_DELAY_MS; // reset backoff
           }
+          handleMessage(event.data);
         });
 
         ws.addEventListener('close', () => {
@@ -298,9 +307,22 @@ export function useWebSocketConnection(enabled = true): UseWebSocketReturn {
     reconnectTimerRef.current = setTimeout(() => {
       reconnectTimerRef.current = null;
       // Exponential backoff capped at MAX_RECONNECT_DELAY_MS
-      reconnectDelayRef.current = Math.min(reconnectDelayRef.current * 1.5, MAX_RECONNECT_DELAY_MS);
+      reconnectDelayRef.current = Math.min(reconnectDelayRef.current * 2, MAX_RECONNECT_DELAY_MS);
       connect();
     }, reconnectDelayRef.current);
+  }, [connect]);
+
+  /**
+   * Skip the wait: the main process says the service is there (again). Acts
+   * only while a retry is pending — with a socket open or being opened there
+   * is nothing to do, and a second one would close the first.
+   */
+  const reconnectNow = useCallback(() => {
+    if (!mountedRef.current || reconnectTimerRef.current === null) return;
+    clearTimeout(reconnectTimerRef.current);
+    reconnectTimerRef.current = null;
+    reconnectDelayRef.current = INITIAL_RECONNECT_DELAY_MS;
+    connect();
   }, [connect]);
 
   // -- Lifecycle ------------------------------------------------------------
@@ -317,9 +339,23 @@ export function useWebSocketConnection(enabled = true): UseWebSocketReturn {
     // created — avoiding the "closed before connection established" warning.
     const initTimer = setTimeout(connect, 0);
 
+    // Wake-ups from the main process: the embedded service finished starting
+    // (also after a config restore), or the link to the Windows service is
+    // usable again. Without them the status and the live progress lagged up
+    // to 30 s behind a service that was already back.
+    const service = window.syncvault?.service;
+    const offReady = service?.onReady?.((result) => {
+      if (result.success) reconnectNow();
+    });
+    const offLink = service?.onLinkChanged?.((state) => {
+      if (state === 'embedded' || state === 'paired') reconnectNow();
+    });
+
     return () => {
       mountedRef.current = false;
       clearTimeout(initTimer);
+      offReady?.();
+      offLink?.();
       if (reconnectTimerRef.current !== null) {
         clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;
@@ -329,7 +365,7 @@ export function useWebSocketConnection(enabled = true): UseWebSocketReturn {
         wsRef.current = null;
       }
     };
-  }, [connect, enabled]);
+  }, [connect, enabled, reconnectNow]);
 
   return useMemo(
     () => ({ isConnected, jobProgress, workflowRuns, subscribe }),

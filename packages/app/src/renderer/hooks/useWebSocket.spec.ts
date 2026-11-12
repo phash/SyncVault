@@ -45,6 +45,11 @@ function createMockWs(): MockWs {
   };
 }
 
+/** What the service sends right after it accepted the token. */
+const STATUS_MESSAGE = {
+  data: JSON.stringify({ type: 'service:status', payload: { running: true, activeJobs: [] } }),
+};
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -86,7 +91,9 @@ describe('useWebSocket', () => {
     expect(result.current.isConnected).toBe(false);
   });
 
-  it('sets isConnected=true when the open event fires', async () => {
+  // Review 2026-11-12 #28/#101: the server accepts the upgrade first and only
+  // then checks the token (close 4401). "Connected" is the first message.
+  it('does not report connected before the first message of the server', async () => {
     const { result } = renderHook(() => useWebSocket());
     await act(() => vi.runAllTimersAsync());
 
@@ -94,7 +101,9 @@ describe('useWebSocket', () => {
       mockWs.readyState = 1;
       mockWs.emit('open');
     });
+    expect(result.current.isConnected).toBe(false);
 
+    act(() => mockWs.emit('message', STATUS_MESSAGE));
     expect(result.current.isConnected).toBe(true);
   });
 
@@ -105,6 +114,7 @@ describe('useWebSocket', () => {
     act(() => {
       mockWs.readyState = 1;
       mockWs.emit('open');
+      mockWs.emit('message', STATUS_MESSAGE);
     });
     expect(result.current.isConnected).toBe(true);
 
@@ -266,9 +276,194 @@ describe('useWebSocket', () => {
       mockWs.emit('close');
     });
 
-    // Advance past reconnect delay (5000 ms default)
-    await act(() => vi.advanceTimersByTimeAsync(6000));
+    // The first retry comes after one second, not five (#28).
+    await act(() => vi.advanceTimersByTimeAsync(900));
+    expect(WsSpy).toHaveBeenCalledTimes(1);
+    await act(() => vi.advanceTimersByTimeAsync(200));
     expect(WsSpy).toHaveBeenCalledTimes(2);
+  });
+
+  describe('reconnect (Review 2026-11-12 #28/#101)', () => {
+    it('a socket the server rejects (open, then close 4401) never reports connected', async () => {
+      const seen: boolean[] = [];
+      renderHook(() => {
+        const value = useWebSocket();
+        seen.push(value.isConnected);
+        return value;
+      });
+      await act(() => vi.runAllTimersAsync());
+
+      act(() => {
+        mockWs.emit('open');
+        mockWs.emit('close', { code: 4401 });
+      });
+
+      expect(seen).not.toContain(true);
+    });
+
+    it('backs off while connects are rejected', async () => {
+      renderHook(() => useWebSocket());
+      await act(() => vi.runAllTimersAsync());
+      const reject = (): void => {
+        act(() => {
+          mockWs.emit('open');
+          mockWs.emit('close', { code: 4401 });
+        });
+      };
+
+      reject();
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      expect(WsSpy).toHaveBeenCalledTimes(2);
+
+      // Second rejection: the wait has doubled.
+      reject();
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      expect(WsSpy).toHaveBeenCalledTimes(2);
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      expect(WsSpy).toHaveBeenCalledTimes(3);
+    });
+
+    it('never waits longer than 30 seconds', async () => {
+      renderHook(() => useWebSocket());
+      await act(() => vi.runAllTimersAsync());
+      for (let i = 0; i < 12; i++) {
+        act(() => mockWs.emit('close'));
+        await act(() => vi.advanceTimersByTimeAsync(30_000));
+      }
+      expect(WsSpy).toHaveBeenCalledTimes(13);
+    });
+
+    it('starts again at one second after a real connection', async () => {
+      renderHook(() => useWebSocket());
+      await act(() => vi.runAllTimersAsync());
+      // Two rejected connects push the wait up to four seconds …
+      for (let i = 0; i < 2; i++) {
+        act(() => mockWs.emit('close'));
+        await act(() => vi.advanceTimersByTimeAsync(2_000));
+      }
+      expect(WsSpy).toHaveBeenCalledTimes(3);
+
+      // … a connection that carries a message resets it.
+      act(() => {
+        mockWs.emit('open');
+        mockWs.emit('message', STATUS_MESSAGE);
+        mockWs.emit('close');
+      });
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      expect(WsSpy).toHaveBeenCalledTimes(4);
+    });
+
+    it('reconnects at once when the service reports that it started', async () => {
+      let ready: (result: { success: boolean }) => void = () => undefined;
+      vi.stubGlobal('syncvault', {
+        service: {
+          getAuthToken: vi.fn().mockResolvedValue(null),
+          onReady: (cb: (result: { success: boolean }) => void) => {
+            ready = cb;
+            return (): void => undefined;
+          },
+        },
+      });
+      renderHook(() => useWebSocket());
+      await act(() => vi.runAllTimersAsync());
+      // Push the wait up so that "at once" cannot be the timer.
+      for (let i = 0; i < 3; i++) {
+        act(() => mockWs.emit('close'));
+        await act(() => vi.advanceTimersByTimeAsync(4_000));
+      }
+      expect(WsSpy).toHaveBeenCalledTimes(4);
+      act(() => mockWs.emit('close'));
+
+      await act(async () => {
+        ready({ success: true });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(WsSpy).toHaveBeenCalledTimes(5);
+
+      // The pending timer is gone: no second socket for the same wait.
+      await act(() => vi.advanceTimersByTimeAsync(8_000));
+      expect(WsSpy).toHaveBeenCalledTimes(5);
+    });
+
+    it('does not reconnect when the start failed', async () => {
+      let ready: (result: { success: boolean }) => void = () => undefined;
+      vi.stubGlobal('syncvault', {
+        service: {
+          getAuthToken: vi.fn().mockResolvedValue(null),
+          onReady: (cb: (result: { success: boolean }) => void) => {
+            ready = cb;
+            return (): void => undefined;
+          },
+        },
+      });
+      renderHook(() => useWebSocket());
+      await act(() => vi.runAllTimersAsync());
+      act(() => mockWs.emit('close'));
+
+      await act(async () => {
+        ready({ success: false });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(WsSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('reconnects at once when the link to the service is back', async () => {
+      let linkChanged: (state: string) => void = () => undefined;
+      const off = vi.fn();
+      vi.stubGlobal('syncvault', {
+        service: {
+          getAuthToken: vi.fn().mockResolvedValue('tok'),
+          onLinkChanged: (cb: (state: string) => void) => {
+            linkChanged = cb;
+            return off;
+          },
+        },
+      });
+      const { unmount } = renderHook(() => useWebSocket());
+      await act(() => vi.runAllTimersAsync());
+      act(() => mockWs.emit('close'));
+
+      // Still unusable: nothing to connect to.
+      await act(async () => {
+        linkChanged('needs-pairing');
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(WsSpy).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        linkChanged('paired');
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(WsSpy).toHaveBeenCalledTimes(2);
+
+      unmount();
+      expect(off).toHaveBeenCalled();
+    });
+
+    it('opens no second socket while one is connected or connecting', async () => {
+      let linkChanged: (state: string) => void = () => undefined;
+      vi.stubGlobal('syncvault', {
+        service: {
+          getAuthToken: vi.fn().mockResolvedValue('tok'),
+          onLinkChanged: (cb: (state: string) => void) => {
+            linkChanged = cb;
+            return (): void => undefined;
+          },
+        },
+      });
+      renderHook(() => useWebSocket());
+      await act(() => vi.runAllTimersAsync());
+      act(() => {
+        mockWs.emit('open');
+        mockWs.emit('message', STATUS_MESSAGE);
+      });
+
+      await act(async () => {
+        linkChanged('paired');
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(WsSpy).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('closes the WebSocket on unmount', async () => {
