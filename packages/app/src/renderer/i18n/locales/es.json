@@ -373,7 +373,8 @@
     "previous": "Anterior",
     "next": "Siguiente",
     "page": "Página {{current}} de {{total}}",
-    "latestNotice": "Los filtros se aplican solo a las últimas {{count}} ejecuciones. Las ejecuciones más antiguas podrían no incluirse."
+    "latestNotice": "Los filtros se aplican solo a las últimas {{count}} ejecuciones. Las ejecuciones más antiguas podrían no incluirse.",
+    "latestNoticeAll": "Aquí solo aparecen las últimas {{count}} ejecuciones. Las anteriores no están incluidas."
   },
   "runLog": {
     "title": "Registro de ejecución",

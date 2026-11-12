@@ -373,7 +373,8 @@
     "previous": "Zurück",
     "next": "Weiter",
     "page": "Seite {{current}} von {{total}}",
-    "latestNotice": "Filter werden nur auf die letzten {{count}} Läufe angewendet. Ältere Läufe sind möglicherweise nicht enthalten."
+    "latestNotice": "Filter werden nur auf die letzten {{count}} Läufe angewendet. Ältere Läufe sind möglicherweise nicht enthalten.",
+    "latestNoticeAll": "Hier stehen nur die letzten {{count}} Läufe. Ältere Läufe sind nicht enthalten."
   },
   "runLog": {
     "title": "Ausführungslog",

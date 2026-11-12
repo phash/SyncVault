@@ -373,7 +373,8 @@
     "previous": "Previous",
     "next": "Next",
     "page": "Page {{current}} of {{total}}",
-    "latestNotice": "Filters are applied to the latest {{count}} runs only. Older runs may not be included."
+    "latestNotice": "Filters are applied to the latest {{count}} runs only. Older runs may not be included.",
+    "latestNoticeAll": "Only the latest {{count}} runs are listed here. Older runs are not included."
   },
   "runLog": {
     "title": "Run Log",

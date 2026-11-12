@@ -514,3 +514,28 @@ describe('LogsPage average speed column', () => {
     expect(screen.getByTestId('run-avg-r-zero')).not.toHaveTextContent('0 B/s');
   });
 });
+
+// Review 2026-11-12 #86: without a filter the list ended at page 10 of 10
+// with no word that older runs exist.
+describe('LogsPage — bounded history notice (#86)', () => {
+  const runs = (n: number): unknown[] =>
+    Array.from({ length: n }, (_, i) => ({ ...sampleRuns[0], id: `run-${i}` }));
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('says that only the newest runs are shown when the window is full', async () => {
+    mockFetchWith(sampleJobs, runs(200));
+    render(<LogsPage />, { wrapper: Wrapper });
+    const notice = await screen.findByTestId('logs-latest-notice');
+    expect(notice).toHaveTextContent(/letzten 200 Läufe/);
+  });
+
+  it('says nothing while the window is not full', async () => {
+    mockFetchWith(sampleJobs, runs(199));
+    render(<LogsPage />, { wrapper: Wrapper });
+    await screen.findAllByText('Daily Backup');
+    expect(screen.queryByTestId('logs-latest-notice')).toBeNull();
+  });
+});

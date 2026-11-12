@@ -14,6 +14,7 @@ import { ErrorState } from '../components/ui/ErrorState.js';
 import { RunLogModal } from '../components/RunLogModal.js';
 // UI-03: shared singleton formatters.
 import { formatBytes, formatDate } from '../utils/format.js';
+import { localDayEnd, localDayStart } from '../utils/local-day.js';
 
 const PAGE_SIZE = 20;
 // Backend GET /api/runs only supports limit/offset (clamped to
@@ -160,12 +161,13 @@ export function LogsPage(): React.JSX.Element {
         if (filterStatus) {
           filtered = filtered.filter((r) => String(r.status) === filterStatus);
         }
-        if (filterFrom) {
-          const fromTs = new Date(filterFrom).getTime();
+        // #86: the user's local day, not a UTC one (see utils/local-day.ts).
+        const fromTs = filterFrom ? localDayStart(filterFrom) : Number.NaN;
+        if (!Number.isNaN(fromTs)) {
           filtered = filtered.filter((r) => r.startedAt >= fromTs);
         }
-        if (filterTo) {
-          const toTs = new Date(filterTo).getTime() + 86_400_000; // end of day
+        const toTs = filterTo ? localDayEnd(filterTo) : Number.NaN;
+        if (!Number.isNaN(toTs)) {
           filtered = filtered.filter((r) => r.startedAt < toTs);
         }
 
@@ -395,18 +397,21 @@ export function LogsPage(): React.JSX.Element {
         </div>
       </div>
 
-      {/* FUNC-S-56: explicit notice when filters run over a bounded window.
-          Shown only when the fetch was truncated AND a filter is active, so
-          the user knows older runs may be excluded (the backend GET /api/runs
-          has no server-side date/status filter — see FETCH_LIMIT). */}
-      {truncated && (filterJobId || filterStatus || filterFrom || filterTo) && (
+      {/* FUNC-S-56: explicit notice when the list is a bounded window (the
+          backend GET /api/runs has no server-side date/status filter — see
+          FETCH_LIMIT). #86: also without a filter — the list used to end at
+          page 10 of 10 with no word that older runs exist. */}
+      {truncated && (
         <div
           className="sv-status-message sv-status-message--warning"
           role="status"
           data-testid="logs-latest-notice"
           style={{ marginBottom: 'var(--sv-space-3)' }}
         >
-          <span aria-hidden="true">⚠</span> {t('logs.latestNotice', { count: FETCH_LIMIT })}
+          <span aria-hidden="true">⚠</span>{' '}
+          {filterJobId || filterStatus || filterFrom || filterTo
+            ? t('logs.latestNotice', { count: FETCH_LIMIT })
+            : t('logs.latestNoticeAll', { count: FETCH_LIMIT })}
         </div>
       )}
 
