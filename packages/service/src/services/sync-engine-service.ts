@@ -357,20 +357,19 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
     // Create a new run record
     const run = this.repos.runs.create({ jobId });
-    const abortController = new AbortController();
-    const pauseController = new PauseController();
-    this.runningJobs.set(jobId, {
+    const entry: RunningEntry = {
       kind: 'job',
       runId: run.id,
-      abortController,
-      pauseController,
-    });
+      abortController: new AbortController(),
+      pauseController: new PauseController(),
+    };
+    this.runningJobs.set(jobId, entry);
 
     getFileLogger().info(`Job "${job.name}" started (run: ${run.id})`, { jobId, runId: run.id });
     this.emit('job:started', { jobId, runId: run.id });
 
     // Execute the sync asynchronously
-    void this.executeRun(job, run, abortController.signal, pauseController, false);
+    void this.executeRun(job, run, entry, false);
 
     return run.id;
   }
@@ -561,14 +560,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     this.repos.runs.updateStatus(pausedRun.id, RunStatus.Running);
     this.repos.runs.clearRemainingPlan(pausedRun.id);
 
-    const abortController = new AbortController();
-    const pauseController = new PauseController();
-    this.runningJobs.set(jobId, {
+    const entry: RunningEntry = {
       kind: 'job',
       runId: pausedRun.id,
-      abortController,
-      pauseController,
-    });
+      abortController: new AbortController(),
+      pauseController: new PauseController(),
+    };
+    this.runningJobs.set(jobId, entry);
 
     getFileLogger().info(`Job "${job.name}" resumed (run: ${pausedRun.id})`, {
       jobId,
@@ -584,7 +582,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       timestamp: Date.now(),
     });
 
-    void this.executeRun(job, pausedRun, abortController.signal, pauseController, true);
+    void this.executeRun(job, pausedRun, entry, true);
 
     return pausedRun.id;
   }
@@ -1575,10 +1573,20 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   private async executeRun(
     job: Job,
     run: Run,
-    signal: AbortSignal,
-    pauseController: PauseController,
+    entry: RunningEntry,
     resumed: boolean,
   ): Promise<void> {
+    const signal = entry.abortController.signal;
+    const pauseController = entry.pauseController;
+    // Review 2026-11-12 #97: frees the job id — but ONLY while the map still
+    // holds THIS run. `stop()` clears the map while a run is on its way out;
+    // after a `start()` the same job id can be registered again, and the old
+    // run then removed the new run's entry by key: no dedup, no cancel, no
+    // shutdown abort for a run that was still copying. Identity, not the key
+    // (the workflow path has done the same since W2-4).
+    const release = (): void => {
+      if (this.runningJobs.get(job.id) === entry) this.runningJobs.delete(job.id);
+    };
     const prev = resumed
       ? {
           copied: run.filesCopied,
@@ -1675,7 +1683,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // The run ends here without a terminal status of its own: cancelled
     // (cancelJob / stop already finalised the row) or the service stopped.
     const abandon = (): void => {
-      this.runningJobs.delete(job.id);
+      release();
     };
 
     // A run that cannot start at all (bad roots, policy). Error, logged.
@@ -1697,7 +1705,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       } catch (err) {
         this.app.log.warn({ err, runId: run.id }, 'Failed to persist the run start failure');
       }
-      this.runningJobs.delete(job.id);
+      release();
       this.emit('job:error', { jobId: job.id, runId: run.id, error: message });
     };
 
@@ -2018,7 +2026,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           `Job "${job.name}" paused — ${totals.filesCopied} copied, ${remaining} remaining`,
           { jobId: job.id, runId: run.id },
         );
-        this.runningJobs.delete(job.id);
+        release();
         this.emit('job:paused', { jobId: job.id, runId: run.id });
         return;
       }
@@ -2078,7 +2086,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         { jobId: job.id, runId: run.id, status: finalStatus },
       );
 
-      this.runningJobs.delete(job.id);
+      release();
 
       // CODE-H4: WS consumers see the cumulative statistics of the run, not
       // only the resumed portion. Errors are not merged — the logs table
@@ -2134,7 +2142,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         // DB may be closed; the file log above already has the failure.
       }
 
-      this.runningJobs.delete(job.id);
+      release();
       this.emit('job:error', { jobId: job.id, runId: run.id, error: message });
     }
   }
