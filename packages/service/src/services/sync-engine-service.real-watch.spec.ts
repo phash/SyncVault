@@ -106,4 +106,43 @@ describe('SyncEngineService workflow file watcher vs. Sicherung staging (WATCHER
 
     syncEngine.removeWorkflowFromScheduler('watcher-b1-workflow');
   });
+
+  // Review 2026-11-12 #24: a Sicherung over two folders watched only the
+  // first. A change in the second never started a run — real chokidar here,
+  // because the point is that the second tree really is being watched.
+  it('starts a Sicherung for a change in its SECOND source folder', async () => {
+    const first = join(dir, 'praxisdaten');
+    const second = join(dir, 'scans');
+    mkdirSync(first);
+    mkdirSync(second);
+    const runWorkflowSpy = vi.spyOn(syncEngine, 'runWorkflow');
+
+    syncEngine.addWorkflowToScheduler({
+      id: 'two-sources',
+      enabled: true,
+      triggers: [
+        { type: TriggerType.FileWatcher, debounceMs: DEBOUNCE_MS },
+        { type: TriggerType.FileAdded, debounceMs: DEBOUNCE_MS },
+      ],
+      steps: [
+        { type: 'source', config: { path: first } },
+        { type: 'source', config: { path: second } },
+      ],
+    });
+    await wait(SETTLE_MS);
+
+    writeFileSync(join(second, 'befund.pdf'), 'nur im zweiten Ordner');
+
+    await vi.waitFor(() => expect(runWorkflowSpy).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+    expect(runWorkflowSpy).toHaveBeenCalledWith('two-sources');
+    // One watcher for both triggers: one change is one run, not two.
+    await wait(SETTLE_MS);
+    expect(runWorkflowSpy).toHaveBeenCalledTimes(1);
+
+    // Unscheduled: nothing is watched any more.
+    syncEngine.removeWorkflowFromScheduler('two-sources');
+    writeFileSync(join(first, 'nach-dem-entfernen.txt'), 'x');
+    await wait(SETTLE_MS);
+    expect(runWorkflowSpy).toHaveBeenCalledTimes(1);
+  });
 });

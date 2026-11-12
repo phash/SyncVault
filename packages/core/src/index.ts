@@ -63,13 +63,14 @@ export type {
   FtpConfig,
 } from './adapters/index.js';
 
-export { JobScheduler } from './scheduler/index.js';
+export { JobScheduler, MISSED_RUN_TOLERANCE_MS, lateRunCronOptions } from './scheduler/index.js';
 export type {
   SchedulerEvents,
   JobTriggerEvent,
   JobStartedEvent,
   JobFinishedEvent,
   JobErrorEvent,
+  JobMissedEvent,
 } from './scheduler/index.js';
 
 export { ExifReader, PhotoOrganizer } from './photo-sync/index.js';

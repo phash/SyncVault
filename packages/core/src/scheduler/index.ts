@@ -5,4 +5,6 @@ export type {
   JobStartedEvent,
   JobFinishedEvent,
   JobErrorEvent,
+  JobMissedEvent,
 } from './job-scheduler.js';
+export { MISSED_RUN_TOLERANCE_MS, lateRunCronOptions } from './cron-options.js';

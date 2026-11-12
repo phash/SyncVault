@@ -30,8 +30,9 @@ import {
   probeRoots as defaultProbeRoots,
   volumeRootOf,
   RootUnreachableError,
+  lateRunCronOptions,
 } from '@syncvault/core';
-import type { DiffPlan, SyncPlan, RootProber } from '@syncvault/core';
+import type { DiffPlan, SyncPlan, RootProber, RunOwner, Trigger } from '@syncvault/core';
 import type {
   Job,
   Run,
@@ -39,6 +40,7 @@ import type {
   SyncProgress,
   SyncResult,
   JobTriggerEvent,
+  JobMissedEvent,
   StepStartedEvent,
   StepProgressEvent,
   StepCompletedEvent,
@@ -116,6 +118,34 @@ function parsePausedState(raw: string): {
 // file with the same message; 80,000 identical rows per nightly run help
 // nobody and are never pruned. The rest is summed up in one closing row.
 const MAX_FILE_ERROR_LOG_ROWS = 500;
+
+// Review 2026-11-12 #8: planned runs that were given up (the timer fired more
+// than a day late, or a newer slot was already due) are reported once per
+// job or Sicherung, not once per slot — a job that runs every minute misses
+// hundreds of slots in one night of sleep. Slots reported within this window
+// are summed up into one history row.
+const MISSED_RUN_REPORT_DELAY_MS = 1_000;
+
+type FileEventTrigger = Extract<
+  Trigger,
+  { type: TriggerType.FileWatcher | TriggerType.FileAdded | TriggerType.FileDeleted }
+>;
+type WatchEvent = 'add' | 'change' | 'unlink';
+
+function isFileEventTrigger(trigger: Trigger): trigger is FileEventTrigger {
+  return (
+    trigger.type === TriggerType.FileWatcher ||
+    trigger.type === TriggerType.FileAdded ||
+    trigger.type === TriggerType.FileDeleted
+  );
+}
+
+/** The file events a trigger type stands for. */
+function watchEventsOf(trigger: FileEventTrigger): WatchEvent[] {
+  if (trigger.type === TriggerType.FileAdded) return ['add'];
+  if (trigger.type === TriggerType.FileDeleted) return ['unlink'];
+  return ['add', 'change', 'unlink'];
+}
 
 /**
  * True if a filesystem node (file, directory, or the target of a symlink)
@@ -249,6 +279,14 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * `realpathSync` against a sleeping network drive freezes the whole app.
    */
   private rootProber: RootProber = defaultProbeRoots;
+  /**
+   * Review 2026-11-12 #8: planned runs that were given up, per job or
+   * workflow id, waiting to be written as ONE skipped run.
+   */
+  private missedRuns: Map<
+    string,
+    { owner: RunOwner; count: number; first: Date; timer: NodeJS.Timeout }
+  > = new Map();
 
   constructor(
     repos: Repositories,
@@ -270,6 +308,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     this.scheduler.on('job:trigger', (event: JobTriggerEvent) => {
       getFileLogger().info(`Scheduler triggered job "${event.jobId}"`, { jobId: event.jobId });
       void this.runJob(event.jobId);
+    });
+
+    this.scheduler.on('job:missed', (event: JobMissedEvent) => {
+      this.noteMissedRun(event.jobId, { jobId: event.jobId }, event.scheduledFor);
     });
 
     this.scheduler.on('job:error', (event) => {
@@ -611,6 +653,21 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     }
     getFileLogger().info(`Workflow scheduler started with ${workflowsScheduled} workflow(s)`);
     this.app.log.info(`Workflow scheduler started with ${workflowsScheduled} workflow(s)`);
+
+    // Review 2026-11-12 #21: a Sicherung with the "at system start" trigger
+    // was saved and shown as such, and never ran — only jobs were started
+    // here. Fired from start() and nowhere else (CORE-17 parity): saving a
+    // workflow re-schedules it and must not run it.
+    for (const workflow of allWorkflows) {
+      if (!workflow.enabled) continue;
+      if (!workflow.triggers.some((t) => t.type === TriggerType.SystemStart)) continue;
+      getFileLogger().info(`System start triggered workflow "${workflow.id}"`, {
+        workflowId: workflow.id,
+      });
+      void this.runWorkflow(workflow.id).catch((err: unknown) => {
+        this.logTriggerError('Workflow system-start trigger error', workflow.id, err);
+      });
+    }
 
     // UNDO-RETENTION-1: enforce the 30-day undo retention. Run once at startup,
     // then periodically. `unref()` so this timer never keeps the event loop (or
@@ -1220,6 +1277,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     for (const id of Array.from(this.workflowDebounceTimers.keys())) {
       this.clearWorkflowTriggers(id);
     }
+    for (const pending of this.missedRuns.values()) clearTimeout(pending.timer);
+    this.missedRuns.clear();
 
     // Cancel all running jobs AND workflows. Without the workflow half, a
     // Sicherung kept writing its archive through `before-quit` and the run
@@ -1271,70 +1330,98 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     if (!workflow.enabled) return;
     const tasks: ScheduledTask[] = [];
     const watchers: FSWatcher[] = [];
+    const fileTriggers: FileEventTrigger[] = [];
 
     for (const trigger of workflow.triggers) {
       if (trigger.type === TriggerType.Schedule) {
-        if (!cron.validate(trigger.cron)) continue;
-        const task = cron.schedule(trigger.cron, () => {
-          void this.runWorkflow(workflow.id).catch((err: unknown) => {
-            this.logTriggerError('Workflow cron trigger error', workflow.id, err);
+        if (!cron.validate(trigger.cron)) {
+          // Review 2026-11-12 #50: this was a bare `continue` — a Sicherung
+          // whose stored schedule cannot be armed never ran and said so
+          // nowhere. New schedules are refused at save time; this is for
+          // rows saved before that check.
+          getFileLogger().error(
+            `Schedule of workflow "${workflow.id}" is not armed: invalid cron expression "${trigger.cron}"`,
+            { workflowId: workflow.id },
+          );
+          logRouteError(this.app.log, 'Invalid cron expression — schedule not armed', {
+            workflowId: workflow.id,
           });
+          continue;
+        }
+        // Review 2026-11-12 #8: a timer that fires late (sleep, a busy
+        // process) still runs its most recent slot.
+        const task = cron.schedule(
+          trigger.cron,
+          () => {
+            void this.runWorkflow(workflow.id).catch((err: unknown) => {
+              this.logTriggerError('Workflow cron trigger error', workflow.id, err);
+            });
+          },
+          lateRunCronOptions(),
+        );
+        task.on('execution:missed', (context) => {
+          this.noteMissedRun(workflow.id, { workflowId: workflow.id }, context.date);
         });
         tasks.push(task);
-      }
-
-      if (
-        trigger.type === TriggerType.FileWatcher ||
-        trigger.type === TriggerType.FileAdded ||
-        trigger.type === TriggerType.FileDeleted
-      ) {
-        // Find a local source step to determine the watch path
-        const sourceStep = workflow.steps.find(
-          (s) => s.type === 'source' && typeof s.config['path'] === 'string',
+      } else if (isFileEventTrigger(trigger)) {
+        fileTriggers.push(trigger);
+      } else if (trigger.type === TriggerType.SystemShutdown) {
+        // Review 2026-11-12 #21: only reachable through the API. A packed
+        // Sicherung cannot finish inside the quit deadline, so this is not
+        // run — but it is said, not dropped.
+        getFileLogger().warn(
+          `Workflow "${workflow.id}" has a system-shutdown trigger, which is not supported for a Sicherung: it will not run at shutdown`,
+          { workflowId: workflow.id },
         );
-        const watchPath = sourceStep ? String(sourceStep.config['path']) : '';
-        if (!watchPath) continue;
-
-        const debounceMs = trigger.debounceMs ?? 30_000;
-        // STABILITY-M6 (v0.2.3): explicit atomic for the workflow watcher too.
-        //
-        // WATCHER-B1: since S7, a `backup` step's 7z staging tree lives
-        // INSIDE this same `source` step's directory, so without `ignored`
-        // the Sicherung's own staging churn (marker `add`, hardlink `add`s,
-        // a hardlink-bump `change`, the cleanup `unlink`s) fires this exact
-        // trigger, and the 30 s debounce is re-armed by the run's own
-        // output — the loop never terminates. `isStagingWatchPath` is
-        // name-only by design; see its doc comment in `backup.ts`.
-        const watcher = watch(watchPath, {
-          ignoreInitial: true,
-          persistent: true,
-          atomic: true,
-          ignored: isStagingWatchPath,
-        });
-        const debouncedRun = (): void => {
-          this.triggerWorkflowDebounced(workflow.id, debounceMs);
-        };
-
-        if (trigger.type === TriggerType.FileWatcher) {
-          watcher.on('add', debouncedRun);
-          watcher.on('change', debouncedRun);
-          watcher.on('unlink', debouncedRun);
-        } else if (trigger.type === TriggerType.FileAdded) {
-          watcher.on('add', debouncedRun);
-        } else if (trigger.type === TriggerType.FileDeleted) {
-          watcher.on('unlink', debouncedRun);
-        }
-
-        watcher.on('error', (err: unknown) => {
-          const message = err instanceof Error ? err.message : String(err);
-          logRouteError(this.app.log, 'Workflow file watcher error', {
-            workflowId: workflow.id,
-            error: message,
-          });
-        });
-
-        watchers.push(watcher);
       }
+    }
+
+    // ONE watcher per workflow, over EVERY local source folder.
+    //
+    // Review 2026-11-12 #24: only the first source step was watched — a
+    // Sicherung over two folders never started for a change in the second.
+    // Review 2026-11-12 #20: each file-event trigger opened its own
+    // recursive watcher on the same tree (up to three).
+    const watchPaths = [
+      ...new Set(
+        workflow.steps
+          .filter((s) => s.type === 'source' && typeof s.config['path'] === 'string')
+          .map((s) => String(s.config['path']).trim())
+          .filter((p) => p !== ''),
+      ),
+    ];
+    if (fileTriggers.length > 0 && watchPaths.length > 0) {
+      const events = new Set<WatchEvent>(fileTriggers.flatMap(watchEventsOf));
+      const debounceMs = Math.min(...fileTriggers.map((t) => t.debounceMs ?? 30_000));
+      // STABILITY-M6 (v0.2.3): explicit atomic for the workflow watcher too.
+      //
+      // WATCHER-B1: since S7, a `backup` step's 7z staging tree lives
+      // INSIDE this same `source` step's directory, so without `ignored`
+      // the Sicherung's own staging churn (marker `add`, hardlink `add`s,
+      // a hardlink-bump `change`, the cleanup `unlink`s) fires this exact
+      // trigger, and the 30 s debounce is re-armed by the run's own
+      // output — the loop never terminates. `isStagingWatchPath` is
+      // name-only by design; see its doc comment in `backup.ts`.
+      const watcher = watch(watchPaths, {
+        ignoreInitial: true,
+        persistent: true,
+        atomic: true,
+        ignored: isStagingWatchPath,
+      });
+      const debouncedRun = (): void => {
+        this.triggerWorkflowDebounced(workflow.id, debounceMs);
+      };
+      for (const event of events) watcher.on(event, debouncedRun);
+
+      watcher.on('error', (err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        logRouteError(this.app.log, 'Workflow file watcher error', {
+          workflowId: workflow.id,
+          error: message,
+        });
+      });
+
+      watchers.push(watcher);
     }
 
     if (tasks.length > 0) {
@@ -1365,6 +1452,48 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       return;
     }
     logRouteError(this.app.log, message, { workflowId, err });
+  }
+
+  /**
+   * A planned run was given up: its timer fired so late that the slot no
+   * longer counts (review 2026-11-12 #8). Logged AND persisted — one skipped
+   * run per job or Sicherung for all slots reported within a second, so the
+   * history says "missed" instead of showing nothing.
+   */
+  private noteMissedRun(id: string, owner: RunOwner, scheduledFor: Date): void {
+    if (this.stopped) return;
+    const pending = this.missedRuns.get(id);
+    if (pending) {
+      pending.count++;
+      if (scheduledFor < pending.first) pending.first = scheduledFor;
+      return;
+    }
+    const timer = setTimeout(() => {
+      const entry = this.missedRuns.get(id);
+      this.missedRuns.delete(id);
+      if (!entry || this.stopped) return;
+      getFileLogger().warn(
+        `${entry.count} planned run(s) missed since ${entry.first.toISOString()}: the computer was asleep or the timer fired too late`,
+        { ...entry.owner, count: entry.count },
+      );
+      try {
+        this.repos.runs.createSkipped(
+          entry.owner,
+          entry.count === 1
+            ? 'Geplanter Lauf verpasst: Der Computer war im Ruhezustand oder ausgelastet.'
+            : `${entry.count} geplante Läufe verpasst: Der Computer war im Ruhezustand oder ausgelastet.`,
+        );
+      } catch (err) {
+        logRouteWarn(this.app.log, 'Could not record a missed planned run', {
+          ...entry.owner,
+          err,
+        });
+      }
+      // Only asks the pages to refresh (as for "already running").
+      this.emit('job:skipped', { jobId: id, reason: 'missed-schedule' });
+    }, MISSED_RUN_REPORT_DELAY_MS);
+    timer.unref();
+    this.missedRuns.set(id, { owner, count: 1, first: scheduledFor, timer });
   }
 
   triggerWorkflowDebounced(workflowId: string, debounceMs: number): NodeJS.Timeout {
