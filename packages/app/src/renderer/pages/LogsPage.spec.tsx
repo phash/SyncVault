@@ -313,11 +313,15 @@ describe('LogsPage', () => {
     runsResolvers[0]!([oldRun]);
     await screen.findByRole('table');
 
-    // Fire two WS job:finished events back-to-back → two concurrent loadData
-    // calls (fetch #1 then fetch #2).
+    // A WS job:finished starts the event refresh (fetch #1); a filter change
+    // while it is in flight starts a second, concurrent load (fetch #2).
+    // (Two events no longer overlap: the event refresh runs one load at a
+    // time since Review 2026-11-12 #58.)
     emitWs({ type: 'job:finished', payload: { runId: 'r1', jobId: 'job-1', status: 'success' } });
     await waitFor(() => expect(runsResolvers[1]).toBeDefined());
-    emitWs({ type: 'job:finished', payload: { runId: 'r2', jobId: 'job-1', status: 'success' } });
+    fireEvent.change(document.getElementById('filter-job') as HTMLSelectElement, {
+      target: { value: 'job-1' },
+    });
     await waitFor(() => expect(runsResolvers[2]).toBeDefined());
 
     // Resolve the NEWER fetch (#2) first, then the STALE one (#1) last. The

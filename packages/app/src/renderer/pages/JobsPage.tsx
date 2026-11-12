@@ -13,8 +13,8 @@ import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { currentRunForWorkflow } from '../hooks/useWorkflowProgress.js';
 import { useServiceEvents, useWebSocket } from '../hooks/useWebSocket.js';
+import { isRunListRefreshEvent, useEventRefresh } from '../hooks/useEventRefresh.js';
 import { useRetryLoadOnConnect } from '../hooks/useRetryLoadOnConnect.js';
-import type { ServiceEvent } from '../hooks/useWebSocket.js';
 import { Toast } from '../components/ui/Toast.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
@@ -118,19 +118,6 @@ function getTriggersFromDisplay(dj: DisplayJob): Job['triggers'] {
   return [];
 }
 
-/** Events after which the run list is stale (APP-6) — same set as the Dashboard. */
-const REFRESH_EVENTS: ReadonlySet<ServiceEvent['type']> = new Set([
-  'job:started',
-  'job:finished',
-  'job:error',
-  'job:skipped',
-  'job:paused',
-  'job:resumed',
-  'run:summary',
-  // 0.10.4: a Sicherung's `runs` row is final only now.
-  'workflow:finished',
-]);
-
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
@@ -204,7 +191,8 @@ export function JobsPage(): React.JSX.Element {
   /** Only the newest of overlapping refreshes may land. */
   const loadSeqRef = useRef(0);
 
-  const loadData = useCallback(async () => {
+  /** Resolves false when the load failed (the event refresh retries it). */
+  const loadData = useCallback(async (): Promise<boolean> => {
     const seq = ++loadSeqRef.current;
     // APP-14 pattern: the full-page spinner only on the first load; an
     // event-driven refresh must not unmount the grid (focus, expanded cards).
@@ -216,16 +204,19 @@ export function JobsPage(): React.JSX.Element {
         api.fetchWorkflows(),
         api.fetchLatestRuns(),
       ]);
-      if (seq !== loadSeqRef.current) return;
+      // A newer load supersedes this one and reports for itself.
+      if (seq !== loadSeqRef.current) return true;
       setJobs(fetchedJobs);
       setWorkflows(fetchedWorkflows);
       setRuns(fetchedRuns);
       setLatestRuns(fetchedLatest);
       setError(null);
       loadedRef.current = true;
+      return true;
     } catch {
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== loadSeqRef.current) return true;
       if (!loadedRef.current) setError(t('common.serviceUnavailable'));
+      return false;
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
     }
@@ -255,8 +246,9 @@ export function JobsPage(): React.JSX.Element {
         return next;
       });
     }
-    if (REFRESH_EVENTS.has(event.type)) void loadData();
   });
+  // #58: one reload for the events of one moment, retried when it fails.
+  useEventRefresh(loadData, isRunListRefreshEvent);
 
   // -- Derived: last run per job --------------------------------------------
 

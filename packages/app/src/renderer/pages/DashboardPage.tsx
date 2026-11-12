@@ -7,9 +7,9 @@ import { useTranslation } from 'react-i18next';
 import type { Job, Run, Workflow } from '@syncvault/core';
 import { RunStatus } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
-import { useServiceEvents, useWebSocket } from '../hooks/useWebSocket.js';
+import { useWebSocket } from '../hooks/useWebSocket.js';
+import { isRunListRefreshEvent, useEventRefresh } from '../hooks/useEventRefresh.js';
 import { useRetryLoadOnConnect } from '../hooks/useRetryLoadOnConnect.js';
-import type { ServiceEvent } from '../hooks/useWebSocket.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
@@ -82,23 +82,6 @@ function statusDotClass(status: RunStatus): string {
   }
 }
 
-/**
- * Events after which the run list is stale. `job:error` was missing, so a
- * failed run kept showing as running until the next unrelated refresh (APP-5).
- * A Sicherung (workflow) run reports its end with `run:summary`, and its
- * `runs` row is final at `workflow:finished` (0.10.4).
- */
-const REFRESH_EVENTS: ReadonlySet<ServiceEvent['type']> = new Set([
-  'job:started',
-  'job:finished',
-  'job:error',
-  'job:skipped',
-  'job:paused',
-  'job:resumed',
-  'run:summary',
-  'workflow:finished',
-]);
-
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
@@ -125,7 +108,8 @@ export function DashboardPage(): React.JSX.Element {
   /** Monotonic request id: only the newest response may land (overlapping refreshes). */
   const loadSeqRef = useRef(0);
 
-  const loadData = useCallback(async () => {
+  /** Resolves false when the load failed (the event refresh retries it). */
+  const loadData = useCallback(async (): Promise<boolean> => {
     const seq = ++loadSeqRef.current;
     // APP-14: only the FIRST load shows the full-page spinner. A refresh
     // triggered by a WebSocket event used to replace the whole page with it,
@@ -139,18 +123,21 @@ export function DashboardPage(): React.JSX.Element {
         api.fetchWorkflows(),
         api.fetchLatestRuns(),
       ]);
-      if (seq !== loadSeqRef.current) return;
+      // A newer load supersedes this one and reports for itself.
+      if (seq !== loadSeqRef.current) return true;
       setJobs(fetchedJobs);
       setRuns(fetchedRuns);
       setLatestByOwner(new Map(fetchedLatest.map((r) => [r.jobId, r])));
       setWorkflows(fetchedWorkflows);
       setError(null);
       loadedRef.current = true;
+      return true;
     } catch {
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== loadSeqRef.current) return true;
       // A failed background refresh keeps the last good data on screen; the
       // connection banner already tells the user the service is unreachable.
       if (!loadedRef.current) setError(t('common.serviceUnavailable'));
+      return false;
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
     }
@@ -165,11 +152,9 @@ export function DashboardPage(): React.JSX.Element {
   useRetryLoadOnConnect(loadedRef, () => void loadData());
 
   // A1: refetch on job:started too, so the new run is in `runs` by the time
-  // job:progress renders the running-jobs card. APP-12: subscribe, so two
-  // events in one batch both count.
-  useServiceEvents((event) => {
-    if (REFRESH_EVENTS.has(event.type)) void loadData();
-  });
+  // job:progress renders the running-jobs card. APP-12: subscribed, so two
+  // events in one batch both count. #58: coalesced and retried.
+  useEventRefresh(loadData, isRunListRefreshEvent);
 
   // APP-15: id → name for jobs AND workflows. A Sicherung is a workflow, and
   // resolving run names against the job list alone showed it as "Unbekannt".

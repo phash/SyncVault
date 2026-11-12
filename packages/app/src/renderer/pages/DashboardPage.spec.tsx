@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
@@ -596,6 +596,91 @@ describe('DashboardPage — live refresh', () => {
     expect(screen.getAllByTestId('log-line')).toHaveLength(1);
     await vi.waitFor(() => expect(runsFetches(fetchMock)).toBe(before + 1));
     expect(screen.getAllByTestId('log-line')).toHaveLength(1);
+  });
+
+  // Review 2026-11-12 #58: each event started its own 4-request reload.
+  it('merges the events of one moment into one reload', async () => {
+    const fetchMock = stubApi();
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    const before = runsFetches(fetchMock);
+
+    socket.emit(
+      { type: 'job:started', payload: { runId: 'r', jobId: 'job-1' } },
+      { type: 'job:finished', payload: { runId: 'r', jobId: 'job-1', status: 'success' } },
+      { type: 'job:skipped', payload: { jobId: 'job-1', reason: 'already-running' } },
+      { type: 'job:error', payload: { runId: 'r2', jobId: 'job-1', error: 'x' } },
+    );
+
+    await vi.waitFor(() => expect(runsFetches(fetchMock)).toBe(before + 1));
+    await new Promise((r) => setTimeout(r, 600));
+    expect(runsFetches(fetchMock)).toBe(before + 1);
+  });
+
+  it('retries a refresh the service refused (429) until the final state lands', async () => {
+    let refuse = false;
+    let status = 'success';
+    const fetchMock = vi.fn((url: string) => {
+      const u = String(url);
+      if (u.includes('/api/runs') && refuse) {
+        refuse = false;
+        return Promise.resolve({
+          ok: false,
+          status: 429,
+          text: () => Promise.resolve(JSON.stringify({ error: 'Too Many Requests' })),
+        });
+      }
+      const payload = u.includes('/api/workflows')
+        ? [workflow]
+        : u.includes('/api/runs')
+          ? [{ ...wfRun, status }]
+          : u.includes('/api/jobs')
+            ? [job]
+            : [];
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    const feed = screen.getByRole('list', { name: /Aktivität|Letzte/i });
+    expect(feed.textContent).not.toMatch(/Fehler/);
+
+    refuse = true;
+    status = 'error';
+    vi.useFakeTimers();
+    try {
+      socket.emit({
+        type: 'workflow:finished',
+        payload: {
+          workflowId: 'wf-1',
+          runId: 'run-wf',
+          status: 'error',
+          cancelled: false,
+          summary: {
+            runId: 'run-wf',
+            workflowId: 'wf-1',
+            success: false,
+            durationMs: 1,
+            filesScanned: 0,
+            filesCopied: 0,
+            bytesTransferred: 0,
+            throughputBytes: 0,
+            errors: 1,
+            skipped: 0,
+            stepResults: [],
+          },
+        },
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_000);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    await vi.waitFor(() => expect(feed.textContent).toMatch(/Fehler/));
   });
 
   it('names Sicherung (workflow) runs in the activity feed (APP-15)', async () => {

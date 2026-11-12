@@ -603,6 +603,26 @@ describe('JobsPage — live run state (APP-6)', () => {
     await waitFor(() => expect(runsFetches(fetchMock)).toBe(before + 1));
   });
 
+  // Review 2026-11-12 #58: one reload for the events of one moment.
+  it('merges the events of one moment into one reload', async () => {
+    socket = createFakeWebSocket();
+    const fetchMock = stubFetchJobsAndRuns();
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    const before = runsFetches(fetchMock);
+
+    socket.emit(
+      { type: 'job:started', payload: { runId: 'run-9', jobId: 'job-1' } },
+      { type: 'job:finished', payload: { runId: 'run-9', jobId: 'job-1', status: 'success' } },
+      { type: 'job:skipped', payload: { jobId: 'job-1', reason: 'already-running' } },
+      { type: 'job:paused', payload: { runId: 'run-8', jobId: 'job-1' } },
+    );
+
+    await waitFor(() => expect(runsFetches(fetchMock)).toBe(before + 1));
+    await new Promise((r) => setTimeout(r, 600));
+    expect(runsFetches(fetchMock)).toBe(before + 1);
+  });
+
   it('shows live progress for a run announced by job:started even before the run list has it', async () => {
     socket = createFakeWebSocket({
       jobProgress: new Map([

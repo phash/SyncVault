@@ -7,9 +7,8 @@ import { useTranslation } from 'react-i18next';
 import type { Job, Run, Workflow } from '@syncvault/core';
 import { RunStatus, averageBytesPerSecond } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
-import { useServiceEvents } from '../hooks/useWebSocket.js';
+import { isRunListRefreshEvent, useEventRefresh } from '../hooks/useEventRefresh.js';
 import { useRetryLoadOnConnect } from '../hooks/useRetryLoadOnConnect.js';
-import type { ServiceEvent } from '../hooks/useWebSocket.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
 import { RunLogModal } from '../components/RunLogModal.js';
@@ -93,22 +92,6 @@ function renderAvgSpeed(run: Run): string {
   return avg === null ? '\u2014' : `${formatBytes(avg)}/s`;
 }
 
-/**
- * Events after which the run history is stale. `job:started` puts a new run
- * row in the list; `workflow:finished` is when a Sicherung's row is final
- * (0.10.4) — `run:summary` arrives while it still says "running".
- */
-const REFRESH_EVENTS: ReadonlySet<ServiceEvent['type']> = new Set([
-  'job:started',
-  'job:finished',
-  'job:error',
-  'job:skipped',
-  'job:paused',
-  'job:resumed',
-  'run:summary',
-  'workflow:finished',
-]);
-
 export function LogsPage(): React.JSX.Element {
   const { t } = useTranslation();
   const api = useServiceApi();
@@ -147,7 +130,8 @@ export function LogsPage(): React.JSX.Element {
    *   page (clamped) instead of jumping back to page 0 (APP-14).
    */
   const loadData = useCallback(
-    async (background = false) => {
+    /** Resolves false when the load failed (the event refresh retries it). */
+    async (background = false): Promise<boolean> => {
       const fetchId = ++fetchIdRef.current;
       // APP-14: the full-page spinner only before the first successful load —
       // replacing the page on every job event unmounted the table and the
@@ -161,7 +145,7 @@ export function LogsPage(): React.JSX.Element {
         ]);
 
         // Bail if a newer load superseded this one while we were awaiting.
-        if (fetchId !== fetchIdRef.current) return;
+        if (fetchId !== fetchIdRef.current) return true;
 
         setJobs(fetchedJobs);
         setWorkflows(fetchedWorkflows);
@@ -194,10 +178,12 @@ export function LogsPage(): React.JSX.Element {
         }
         setError(null);
         loadedRef.current = true;
+        return true;
       } catch {
-        if (fetchId !== fetchIdRef.current) return;
+        if (fetchId !== fetchIdRef.current) return true;
         // A failed background refresh keeps the last good data visible.
         if (!loadedRef.current || !background) setError(t('common.serviceUnavailable'));
+        return false;
       } finally {
         if (fetchId === fetchIdRef.current) setLoading(false);
       }
@@ -213,10 +199,11 @@ export function LogsPage(): React.JSX.Element {
   // as soon as the service is connected — no click on "Retry" needed.
   useRetryLoadOnConnect(loadedRef, () => void loadData());
 
-  // Refresh when a run ends (APP-12: subscribed, so batched events all count).
-  useServiceEvents((event) => {
-    if (REFRESH_EVENTS.has(event.type)) void loadData(true);
-  });
+  // Refresh when a run starts or ends (APP-12: subscribed, so batched events
+  // all count). #58: one reload for the events of one moment, retried when it
+  // fails.
+  const refreshInBackground = useCallback(() => loadData(true), [loadData]);
+  useEventRefresh(refreshInBackground, isRunListRefreshEvent);
 
   const totalPages = Math.max(1, Math.ceil(runs.length / PAGE_SIZE));
   const paginatedRuns = useMemo(

@@ -1,0 +1,204 @@
+// ---------------------------------------------------------------------------
+// SyncVault — useEventRefresh: coalesced, retried refresh on service events
+// ---------------------------------------------------------------------------
+// Review 2026-11-12 #58: every event started a full 4-request reload. A batch
+// of runs used up the app's own 100/min bucket, and the last refresh failed
+// with 429 — silently, so the page kept the pre-finish state.
+// ---------------------------------------------------------------------------
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, render } from '@testing-library/react';
+import React from 'react';
+import { useEventRefresh, isRunListRefreshEvent } from './useEventRefresh.js';
+import type { ServiceEvent } from './useWebSocket.js';
+import {
+  createFakeWebSocket,
+  FakeWebSocketProvider,
+  type FakeWebSocket,
+} from '../test-utils/fake-web-socket.js';
+
+let socket: FakeWebSocket;
+
+function Probe({
+  load,
+  opts,
+}: {
+  load: () => Promise<boolean>;
+  opts?: Parameters<typeof useEventRefresh>[2];
+}): React.JSX.Element {
+  useEventRefresh(load, isRunListRefreshEvent, opts);
+  return <div />;
+}
+
+function renderProbe(
+  load: () => Promise<boolean>,
+  opts?: Parameters<typeof useEventRefresh>[2],
+): { unmount: () => void } {
+  return render(
+    <FakeWebSocketProvider socket={socket}>
+      <Probe load={load} opts={opts} />
+    </FakeWebSocketProvider>,
+  );
+}
+
+const finished = (runId: string): ServiceEvent => ({
+  type: 'job:finished',
+  payload: { runId, jobId: 'j', status: 'success' },
+});
+
+const summary = {
+  runId: 'wr',
+  workflowId: 'wf',
+  success: true,
+  durationMs: 1,
+  filesScanned: 0,
+  filesCopied: 0,
+  bytesTransferred: 0,
+  throughputBytes: 0,
+  errors: 0,
+  skipped: 0,
+  stepResults: [],
+};
+
+/** Advance fake time and let resolved promises settle in between. */
+async function advance(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+describe('useEventRefresh (#58)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    socket = createFakeWebSocket();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('merges the events of one moment into one load', async () => {
+    const load = vi.fn(() => Promise.resolve(true));
+    renderProbe(load);
+    socket.emit(
+      { type: 'run:summary', payload: summary },
+      {
+        type: 'workflow:finished',
+        payload: { workflowId: 'wf', runId: 'wr', status: 'success', cancelled: false, summary },
+      },
+    );
+    expect(load).not.toHaveBeenCalled();
+    await advance(250);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores events that do not make the run list stale', async () => {
+    const load = vi.fn(() => Promise.resolve(true));
+    renderProbe(load);
+    socket.emit({
+      type: 'job:progress',
+      payload: {
+        runId: 'r',
+        currentFile: '',
+        filesTotal: 1,
+        filesCopied: 0,
+        bytesTotal: 1,
+        bytesCopied: 0,
+        bytesPerSecond: 0,
+      },
+    });
+    await advance(1_000);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('a burst of events gives few loads, and the last one starts after the last event', async () => {
+    const starts: number[] = [];
+    const load = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          starts.push(Date.now());
+          setTimeout(() => resolve(true), 400);
+        }),
+    );
+    renderProbe(load);
+    let lastEventAt = 0;
+    for (let i = 0; i < 20; i++) {
+      socket.emit(finished(`r${i}`));
+      lastEventAt = Date.now();
+      await advance(50);
+    }
+    await advance(2_000);
+    expect(load.mock.calls.length).toBeLessThanOrEqual(3);
+    expect(starts[starts.length - 1]).toBeGreaterThan(lastEventAt);
+  });
+
+  it('an event during a load gives exactly one follow-up load', async () => {
+    let release: (ok: boolean) => void = () => {};
+    const load = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          release = resolve;
+        }),
+    );
+    renderProbe(load);
+    socket.emit(finished('a'));
+    await advance(250);
+    expect(load).toHaveBeenCalledTimes(1);
+    socket.emit(finished('b'));
+    socket.emit(finished('c'));
+    await advance(1_000);
+    expect(load).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      release(true);
+      await Promise.resolve();
+    });
+    await advance(250);
+    expect(load).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      release(true);
+      await Promise.resolve();
+    });
+    await advance(5_000);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a failed load, stops once it succeeds, and gives up after maxRetries', async () => {
+    const results = [false, true];
+    const load = vi.fn(() => Promise.resolve(results.shift() ?? true));
+    renderProbe(load, { retryMs: 5_000, maxRetries: 3 });
+    socket.emit(finished('a'));
+    await advance(250);
+    expect(load).toHaveBeenCalledTimes(1);
+    await advance(5_000);
+    expect(load).toHaveBeenCalledTimes(2);
+    await advance(30_000);
+    expect(load).toHaveBeenCalledTimes(2);
+
+    const failing = vi.fn(() => Promise.resolve(false));
+    socket = createFakeWebSocket();
+    renderProbe(failing, { retryMs: 5_000, maxRetries: 3 });
+    socket.emit(finished('x'));
+    await advance(250 + 4 * 5_000 + 1_000);
+    expect(failing).toHaveBeenCalledTimes(4);
+  });
+
+  it('a rejected load counts as failed', async () => {
+    const load = vi
+      .fn<() => Promise<boolean>>()
+      .mockRejectedValueOnce(new Error('429'))
+      .mockResolvedValue(true);
+    renderProbe(load, { retryMs: 1_000 });
+    socket.emit(finished('a'));
+    await advance(250);
+    await advance(1_000);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not load after unmount', async () => {
+    const load = vi.fn(() => Promise.resolve(true));
+    const { unmount } = renderProbe(load);
+    socket.emit(finished('a'));
+    unmount();
+    await advance(1_000);
+    expect(load).not.toHaveBeenCalled();
+  });
+});
