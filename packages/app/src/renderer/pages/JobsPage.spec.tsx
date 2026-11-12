@@ -1313,3 +1313,33 @@ describe('JobsPage — empty search with only Sicherungen (#93)', () => {
     expect(screen.queryByText(/Keine Jobs vorhanden/)).toBeNull();
   });
 });
+
+// Review 2026-11-12 #39: a job can be switched off (no automatic runs) and on
+// again from its card. Only `enabled` is sent, nothing else of the job.
+describe('JobsPage — switch a job off and on (#39)', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    socket = createFakeWebSocket();
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    ['job-1', false],
+    ['job-2', true],
+  ])('sends only { enabled } for %s', async (id, enabled) => {
+    const fetchMock = stubFetchJobsAndRuns();
+    render(<JobsPage />, { wrapper: Wrapper });
+    fireEvent.click(await screen.findByTestId(`job-toggle-enabled-${id}`));
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          typeof url === 'string' &&
+          url.endsWith(`/api/jobs/${id}`) &&
+          (init as RequestInit | undefined)?.method === 'PUT',
+      );
+      expect(put).toBeDefined();
+      const body = (put?.[1] as RequestInit | undefined)?.body;
+      expect(JSON.parse(typeof body === 'string' ? body : 'null')).toEqual({ enabled });
+    });
+  });
+});

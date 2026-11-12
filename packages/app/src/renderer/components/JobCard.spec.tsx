@@ -1150,3 +1150,43 @@ describe('JobCard — paused job controls (#84)', () => {
     expect(screen.getByTestId('job-pausing-j1')).toHaveTextContent('jobs.cardPausing');
   });
 });
+
+// Review 2026-11-12 #39: the "Deaktiviert" filter and badge existed, but no
+// control could switch a job off or on.
+describe('JobCard — switch a job off and on (#39)', () => {
+  it('offers "deactivate" on an active job and reports the click', async () => {
+    const onToggleEnabled = vi.fn();
+    render(
+      <JobCard
+        job={baseJob}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+        onToggleEnabled={onToggleEnabled}
+      />,
+    );
+    const btn = screen.getByTestId('job-toggle-enabled-j1');
+    expect(btn).toHaveAccessibleName('jobs.cardDisable');
+    await userEvent.click(btn);
+    expect(onToggleEnabled).toHaveBeenCalledWith('j1', false);
+  });
+
+  it('offers "activate" on a disabled job, next to its "Deaktiviert" status', () => {
+    render(
+      <JobCard
+        job={{ ...baseJob, enabled: false }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+        onToggleEnabled={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('job-toggle-enabled-j1')).toHaveAccessibleName('jobs.cardEnable');
+    expect(screen.getByText('jobs.cardDisabled')).toBeInTheDocument();
+  });
+
+  it('shows no switch without a handler', () => {
+    render(<JobCard job={baseJob} onStart={noop} onEdit={noop} onDelete={noop} />);
+    expect(screen.queryByTestId('job-toggle-enabled-j1')).not.toBeInTheDocument();
+  });
+});

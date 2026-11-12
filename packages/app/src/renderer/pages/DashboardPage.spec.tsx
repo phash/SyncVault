@@ -1658,3 +1658,39 @@ describe('DashboardPage — bounded activity feed (#55)', () => {
     expect(await screen.findByTestId('dashboard-run-error')).toHaveClass('sv-page-toast');
   });
 });
+
+// Review 2026-11-12 #39: a switched-off job only stops starting on its own;
+// it can still be started by hand — on the Dashboard as on the Jobs page.
+describe('DashboardPage — a switched-off job (#39)', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('can still be started by hand', async () => {
+    const jobs = [
+      {
+        id: 'j-off',
+        name: 'Ausgeschaltet',
+        description: '',
+        type: 'backup',
+        source: { type: 'local', path: '/src' },
+        destination: { type: 'local', path: '/dst' },
+        triggers: [{ type: 'manual' }],
+        filters: {},
+        options: { conflictStrategy: 'newer-wins', deleteOrphans: false },
+        enabled: false,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/api/jobs'))
+          return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(jobs) });
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
+      }),
+    );
+    render(<DashboardPage />, { wrapper: Wrapper });
+    const start = await screen.findByRole('button', { name: /Ausgeschaltet/ });
+    expect(start).toBeEnabled();
+  });
+});

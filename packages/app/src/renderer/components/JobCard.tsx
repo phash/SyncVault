@@ -77,6 +77,11 @@ interface JobCardProps {
    * offered no way from a failed card to its reason.
    */
   onShowLog?: (runId: string, jobName: string) => void;
+  /**
+   * Review 2026-11-12 #39: switch the job off (no automatic runs) or on
+   * again. Receives the state to set.
+   */
+  onToggleEnabled?: (id: string, enabled: boolean) => void | Promise<void>;
 }
 
 /**
@@ -244,6 +249,7 @@ function JobCardImpl({
   stopping = false,
   pausing = false,
   onShowLog,
+  onToggleEnabled,
 }: JobCardProps): React.JSX.Element {
   const { t } = useTranslation();
   const isWorkflow = job.type === 'workflow';
@@ -487,6 +493,19 @@ function JobCardImpl({
               data-testid={`job-preview-${job.id}`}
             >
               &#x1F441;
+            </button>
+          )}
+          {onToggleEnabled && (
+            <button
+              type="button"
+              className="sv-btn sv-btn--ghost sv-btn--sm"
+              onClick={() => void onToggleEnabled(job.id, !job.enabled)}
+              title={t('jobs.cardDisableHint')}
+              data-testid={`job-toggle-enabled-${job.id}`}
+            >
+              {/* Glyph plus word: the state is never told by an icon alone. */}
+              <span aria-hidden="true">&#x23FB;</span>{' '}
+              {job.enabled ? t('jobs.cardDisable') : t('jobs.cardEnable')}
             </button>
           )}
           <button

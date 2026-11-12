@@ -605,6 +605,24 @@ export function JobsPage(): React.JSX.Element {
     [api, loadData, t],
   );
 
+  // Review 2026-11-12 #39: switch a job or Sicherung off (no automatic runs)
+  // or on. Only `enabled` is sent; the service re-arms or drops its triggers.
+  const handleToggleEnabled = useCallback(
+    async (id: string, enabled: boolean) => {
+      try {
+        if (workflows.some((w) => w.id === id)) {
+          await api.updateWorkflow(id, { enabled });
+        } else {
+          await api.updateJob(id, { enabled });
+        }
+      } catch (err: unknown) {
+        setErrorDialog(t(apiErrorKey(err)));
+      }
+      void loadData();
+    },
+    [api, workflows, loadData, t],
+  );
+
   // -- Find matching workflow run progress ----------------------------------
 
   // W2-16: the NEWEST run, not the first match. `workflowRuns` is keyed by run
@@ -783,6 +801,7 @@ export function JobsPage(): React.JSX.Element {
                       onPause={handlePause}
                       onResume={handleResume}
                       onShowLog={handleShowLog}
+                      onToggleEnabled={handleToggleEnabled}
                     />
                   );
                 })}
@@ -816,6 +835,7 @@ export function JobsPage(): React.JSX.Element {
                 onPause={handlePause}
                 onResume={handleResume}
                 onShowLog={handleShowLog}
+                onToggleEnabled={handleToggleEnabled}
               />
             );
           })}

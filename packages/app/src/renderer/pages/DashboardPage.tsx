@@ -735,7 +735,9 @@ export function DashboardPage(): React.JSX.Element {
                     className="sv-btn sv-btn--primary sv-btn--sm"
                     aria-label={`${t('dashboard.runNow')}: ${job.name}`}
                     onClick={() => void handleQuickRun(job.id, false)}
-                    disabled={isRunning || !job.enabled}
+                    // #39: switched off means "no automatic runs"; a start by
+                    // hand stays possible, as on the Jobs page.
+                    disabled={isRunning}
                   >
                     {t('dashboard.runNow')}
                   </button>
@@ -822,7 +824,7 @@ export function DashboardPage(): React.JSX.Element {
                     className="sv-btn sv-btn--primary sv-btn--sm"
                     aria-label={`${t('dashboard.runNow')}: ${wf.name}`}
                     onClick={() => void handleQuickRun(wf.id, true)}
-                    disabled={wfRunning || !wf.enabled}
+                    disabled={wfRunning}
                   >
                     {t('dashboard.runNow')}
                   </button>
