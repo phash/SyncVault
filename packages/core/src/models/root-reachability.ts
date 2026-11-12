@@ -11,6 +11,15 @@
 // answers there will not block the policy call that follows; a drive that
 // does not is reported, and the caller ends its run loudly instead of
 // touching it. The probe decides nothing about what is allowed.
+//
+// Limits — what the probe does NOT cover, because it asks the volume root:
+//   - POSIX (the Linux AppImage / deb): every path's volume root is `/`, which
+//     always answers. A hung NFS / CIFS mount below it (`/mnt/nas/...`) still
+//     reaches the synchronous realpath.
+//   - Windows: a job folder that is a local junction or symlink onto a share
+//     is probed as `C:\`; the realpath then follows the link to the share.
+// Both would need the configured folder itself probed (an async stat of the
+// path), which is not done yet.
 // ---------------------------------------------------------------------------
 
 import { stat as fsStat } from 'node:fs/promises';
