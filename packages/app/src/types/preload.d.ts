@@ -24,9 +24,10 @@ export interface SyncVaultAPI {
     /** Ask an administrator (UAC) to pair this user with the Windows Service. */
     pair: () => Promise<{ state: string; error?: 'cancelled' | 'failed' }>;
     /** SEC-6: let the service account reach these folders (UAC). */
-    grant: (
-      folders: string[],
-    ) => Promise<{ ok: boolean; error?: 'invalid' | 'cancelled' | 'failed' | 'unsupported-name' }>;
+    grant: (folders: string[]) => Promise<{
+      ok: boolean;
+      error?: 'invalid' | 'cancelled' | 'refused' | 'failed' | 'unsupported-name';
+    }>;
     /** SEC-6: job folders the service cannot reach (found after connecting). */
     getUnreachableFolders: () => Promise<string[]>;
     /** "Dienst härten": status of every job folder for the virtual account. */

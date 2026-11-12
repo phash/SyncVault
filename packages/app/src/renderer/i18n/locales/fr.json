@@ -137,7 +137,8 @@
       "networkPath": "SyncVault ne peut pas utiliser directement un dossier réseau (\\\\serveur\\partage). Connectez le partage comme lecteur réseau (par ex. M:) et choisissez-y le dossier.",
       "grantListFull": "La liste des dossiers autorisés est pleine ({{max}} au maximum). Retirez dans Paramètres › Dossiers et accès un dossier dont aucune tâche n’a plus besoin.",
       "sourceMissing": "Ce dossier n’existe pas. Vérifiez l’orthographe ou choisissez le dossier avec « Parcourir ».",
-      "serviceCannotSeeDrive": "Le service SyncVault ne voit pas ce lecteur : il n’est connecté que dans votre session Windows (par ex. un lecteur réseau). Une autorisation n’y change rien. Choisissez un dossier sur un lecteur local ou demandez à un administrateur de configurer le lecteur réseau pour le service."
+      "serviceCannotSeeDrive": "Le service SyncVault ne voit pas ce lecteur : il n’est connecté que dans votre session Windows (par ex. un lecteur réseau). Une autorisation n’y change rien. Choisissez un dossier sur un lecteur local ou demandez à un administrateur de configurer le lecteur réseau pour le service.",
+      "serviceGrantRefused": "Accès refusé : SyncVault n’accorde pas automatiquement ce dossier au service, par exemple parce que le chemin passe par un lien, que d’autres utilisateurs peuvent remplacer le dossier, ou qu’il est absent ou protégé. Réessayer n’y changera rien. Un administrateur peut voir la raison en exécutant « syncvault service grant <dossier> » dans une console, ou donner l’accès à « NT SERVICE\\syncvault.exe » dans les propriétés du dossier."
     },
     "partialSaveOldJob": "La nouvelle sauvegarde a été enregistrée, mais l'ancienne tâche n'a pas pu être supprimée. « Supprimer l'ancienne entrée » réessaie sans rien créer en double.",
     "partialSaveOldWorkflow": "La nouvelle tâche a été enregistrée, mais l'ancienne sauvegarde n'a pas pu être supprimée. « Supprimer l'ancienne entrée » réessaie sans rien créer en double.",
@@ -1262,7 +1263,8 @@
     "serviceDown": "Le service SyncVault est installé mais ne répond pas. Démarrez-le dans Services (services.msc) ou en tant qu'administrateur avec 'syncvault service start'. D'ici là, aucune sauvegarde planifiée ne s'exécute.",
     "networkNotGrantable": "Partage réseau – impossible de l'autoriser ici. Un administrateur doit donner accès au compte de l'ordinateur sur le serveur.",
     "reloadDeferred": "Connecté au service SyncVault. L’affichage se recharge dès que vos saisies sont enregistrées ou abandonnées.",
-    "reloadNow": "Recharger maintenant"
+    "reloadNow": "Recharger maintenant",
+    "grantRefused": "Accès refusé : SyncVault n’accorde pas automatiquement au service au moins un de ces dossiers (chemin via un lien, remplaçable par d’autres utilisateurs, absent ou protégé). Réessayer n’y changera rien. Un administrateur peut voir la raison en exécutant « syncvault service grant <dossier> » dans une console, ou donner l’accès à « NT SERVICE\\syncvault.exe » dans les propriétés du dossier."
   },
   "serviceHardening": {
     "title": "Renforcer le service (recommandé)",

@@ -137,7 +137,8 @@
       "networkPath": "SyncVault cannot use a network folder (\\\\server\\share) directly. Connect the share as a network drive (e.g. M:) and choose the folder there.",
       "grantListFull": "The list of allowed folders is full (at most {{max}}). Remove a folder no job needs any more under Settings › Folders & access.",
       "sourceMissing": "This folder does not exist. Please check the spelling or choose the folder with “Browse”.",
-      "serviceCannotSeeDrive": "The SyncVault service cannot see this drive – it is connected only in your Windows session (e.g. a network drive). Granting access does not help here. Choose a folder on a local drive or ask an administrator to set up the network drive for the service."
+      "serviceCannotSeeDrive": "The SyncVault service cannot see this drive – it is connected only in your Windows session (e.g. a network drive). Granting access does not help here. Choose a folder on a local drive or ask an administrator to set up the network drive for the service.",
+      "serviceGrantRefused": "Grant refused: SyncVault does not grant this folder to the service automatically, for example because the path runs through a link, other users can replace the folder, or it is missing or protected. Trying again will not help. An administrator can see the reason by running “syncvault service grant <folder>” in a console, or give “NT SERVICE\\syncvault.exe” access in the folder's properties."
     },
     "partialSaveOldJob": "The new backup was saved, but the old job could not be removed. “Remove old entry” tries again without creating anything twice.",
     "partialSaveOldWorkflow": "The new job was saved, but the old backup could not be removed. “Remove old entry” tries again without creating anything twice.",
@@ -1262,7 +1263,8 @@
     "serviceDown": "The SyncVault service is installed but not responding. Start it in Services (services.msc) or as administrator with 'syncvault service start'. Until then, no scheduled backups run.",
     "networkNotGrantable": "Network share – cannot be granted from here. An administrator has to give the computer account access on the server.",
     "reloadDeferred": "Connected to the SyncVault service. The view reloads as soon as your input is saved or discarded.",
-    "reloadNow": "Reload now"
+    "reloadNow": "Reload now",
+    "grantRefused": "Grant refused: SyncVault does not grant at least one of these folders to the service automatically (path through a link, replaceable by other users, missing or protected). Trying again will not help. An administrator can see the reason by running “syncvault service grant <folder>” in a console, or give “NT SERVICE\\syncvault.exe” access in the folder's properties."
   },
   "serviceHardening": {
     "title": "Harden the service (recommended)",

@@ -177,7 +177,9 @@ export function FolderAccessNotice({
           message:
             result?.error === 'cancelled'
               ? t('simpleJob.access.serviceGrantCancelled')
-              : t('simpleJob.access.grantError'),
+              : result?.error === 'refused'
+                ? t('simpleJob.access.serviceGrantRefused')
+                : t('simpleJob.access.grantError'),
         });
       }
     } catch {

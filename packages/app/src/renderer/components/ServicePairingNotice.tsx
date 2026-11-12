@@ -33,7 +33,9 @@ export function ServicePairingNotice({
   const link = useServiceLink();
   const previousLink = useRef<ServiceLink | null>(null);
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<'cancelled' | 'failed' | 'unsupported-name' | null>(null);
+  const [problem, setProblem] = useState<
+    'cancelled' | 'refused' | 'failed' | 'unsupported-name' | null
+  >(null);
   const [unreachable, setUnreachable] = useState<string[]>([]);
   // Opt-in per folder, nothing preselected: the list comes from jobs any
   // paired client may have written, so the user must pick each folder they
@@ -148,9 +150,11 @@ export function ServicePairingNotice({
           setProblem(
             result?.error === 'cancelled'
               ? 'cancelled'
-              : result?.error === 'unsupported-name'
-                ? 'unsupported-name'
-                : 'failed',
+              : result?.error === 'refused'
+                ? 'refused'
+                : result?.error === 'unsupported-name'
+                  ? 'unsupported-name'
+                  : 'failed',
           );
       } catch {
         setProblem('failed');
@@ -203,9 +207,11 @@ export function ServicePairingNotice({
             {t(
               problem === 'cancelled'
                 ? 'servicePairing.grantCancelled'
-                : problem === 'unsupported-name'
-                  ? 'servicePairing.grantUnsupportedName'
-                  : 'servicePairing.failed',
+                : problem === 'refused'
+                  ? 'servicePairing.grantRefused'
+                  : problem === 'unsupported-name'
+                    ? 'servicePairing.grantUnsupportedName'
+                    : 'servicePairing.failed',
             )}
           </p>
         )}

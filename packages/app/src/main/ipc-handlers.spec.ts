@@ -324,6 +324,20 @@ describe('registerIpcHandlers', () => {
     expect(deps.grantServiceAccess).toHaveBeenCalledWith(['C:\\Users\\m\\Fotos']);
   });
 
+  // Review 2026-11-12 #77: only a declined UAC prompt is "cancelled". An
+  // elevated grant that ran and refused (exit 1) was reported as cancelled
+  // too, and the user retried a prompt that could never succeed.
+  it('service:grant reports only a declined UAC prompt as cancelled', async () => {
+    const deps = await import('./service-pairing-deps.js');
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    const grant = await getHandler('service:grant');
+    vi.mocked(deps.grantServiceAccess).mockResolvedValueOnce(1223);
+    expect(await grant(undefined, ['C:\\Daten'])).toEqual({ ok: false, error: 'cancelled' });
+    vi.mocked(deps.grantServiceAccess).mockResolvedValueOnce(1);
+    expect(await grant(undefined, ['C:\\Daten'])).toEqual({ ok: false, error: 'refused' });
+  });
+
   // "Dienst härten": exit 3 = folders not ready — told apart from a failure.
   it('service:harden maps the reconfigure exit code', async () => {
     const deps = await import('./service-pairing-deps.js');

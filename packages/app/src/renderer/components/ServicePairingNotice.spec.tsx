@@ -113,6 +113,25 @@ describe('ServicePairingNotice — job folders the service cannot reach', () => 
     );
   });
 
+  // Review 2026-11-12 #77: an elevated grant that ran and refused is not
+  // "abgebrochen" — retrying the prompt cannot help.
+  it('says a refused grant was refused, not cancelled, and names the manual route', async () => {
+    vi.stubGlobal('syncvault', {
+      service: {
+        getLink: vi.fn().mockResolvedValue('paired'),
+        getUnreachableFolders: vi.fn().mockResolvedValue(['C:\\Users\\m\\Fotos']),
+        grant: vi.fn().mockResolvedValue({ ok: false, error: 'refused' }),
+      },
+    });
+    render(<ServicePairingNotice onPaired={vi.fn()} />);
+    await userEvent.click(await screen.findByRole('checkbox', { name: /Fotos/ }));
+    await userEvent.click(screen.getByRole('button', { name: /freigeben/ }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).not.toHaveTextContent(/wurde abgebrochen/);
+    expect(alert).toHaveTextContent(/verweigert/);
+    expect(alert).toHaveTextContent(/syncvault service grant/);
+  });
+
   it('shows nothing when the service reaches every folder', async () => {
     vi.stubGlobal('syncvault', {
       service: {

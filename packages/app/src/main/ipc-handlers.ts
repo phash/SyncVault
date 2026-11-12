@@ -262,7 +262,11 @@ export function registerIpcHandlers(
         );
         return { ok: true };
       }
-      return { ok: false, error: 'cancelled' };
+      // Review 2026-11-12 #77: 1223 is the declined UAC prompt. Any other
+      // code means the elevated grant ran and refused (a linked path, a
+      // folder other users can replace, a missing or protected folder) —
+      // retrying the prompt cannot change that.
+      return { ok: false, error: code === 1223 ? 'cancelled' : 'refused' };
     } catch (err) {
       return {
         ok: false,

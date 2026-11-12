@@ -137,7 +137,8 @@
       "networkPath": "SyncVault no puede usar directamente una carpeta de red (\\\\servidor\\recurso). Conecta el recurso como unidad de red (p. ej., M:) y elige la carpeta allí.",
       "grantListFull": "La lista de carpetas autorizadas está llena (como máximo {{max}}). Quita en Configuración › Carpetas y acceso una carpeta que ya no use ninguna tarea.",
       "sourceMissing": "Esta carpeta no existe. Comprueba cómo está escrita o elige la carpeta con «Examinar».",
-      "serviceCannotSeeDrive": "El servicio SyncVault no ve esta unidad: solo está conectada en tu sesión de Windows (p. ej., una unidad de red). Una autorización no ayuda aquí. Elige una carpeta en una unidad local o pide a un administrador que configure la unidad de red para el servicio."
+      "serviceCannotSeeDrive": "El servicio SyncVault no ve esta unidad: solo está conectada en tu sesión de Windows (p. ej., una unidad de red). Una autorización no ayuda aquí. Elige una carpeta en una unidad local o pide a un administrador que configure la unidad de red para el servicio.",
+      "serviceGrantRefused": "Acceso denegado: SyncVault no concede esta carpeta al servicio automáticamente, por ejemplo porque la ruta pasa por un enlace, otros usuarios pueden reemplazar la carpeta, o falta o está protegida. Volver a intentarlo no ayudará. Un administrador puede ver el motivo ejecutando «syncvault service grant <carpeta>» en una consola, o dar acceso a «NT SERVICE\\syncvault.exe» en las propiedades de la carpeta."
     },
     "partialSaveOldJob": "La nueva copia de seguridad se guardó, pero no se pudo eliminar la tarea antigua. «Eliminar entrada antigua» lo vuelve a intentar sin crear nada por duplicado.",
     "partialSaveOldWorkflow": "La nueva tarea se guardó, pero no se pudo eliminar la copia de seguridad antigua. «Eliminar entrada antigua» lo vuelve a intentar sin crear nada por duplicado.",
@@ -1262,7 +1263,8 @@
     "serviceDown": "El servicio SyncVault está instalado pero no responde. Inícialo en Servicios (services.msc) o como administrador con 'syncvault service start'. Hasta entonces no se ejecutan copias de seguridad programadas.",
     "networkNotGrantable": "Recurso compartido de red: no se puede autorizar desde aquí. Un administrador debe dar acceso a la cuenta del equipo en el servidor.",
     "reloadDeferred": "Conectado al servicio SyncVault. La vista se recarga en cuanto lo que has introducido se guarde o descarte.",
-    "reloadNow": "Recargar ahora"
+    "reloadNow": "Recargar ahora",
+    "grantRefused": "Acceso denegado: SyncVault no concede automáticamente al servicio al menos una de estas carpetas (ruta a través de un enlace, reemplazable por otros usuarios, ausente o protegida). Volver a intentarlo no ayudará. Un administrador puede ver el motivo ejecutando «syncvault service grant <carpeta>» en una consola, o dar acceso a «NT SERVICE\\syncvault.exe» en las propiedades de la carpeta."
   },
   "serviceHardening": {
     "title": "Reforzar el servicio (recomendado)",

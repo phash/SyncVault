@@ -137,7 +137,8 @@
       "networkPath": "Einen Netzwerkordner (\\\\Server\\Freigabe) kann SyncVault nicht direkt verwenden. Verbinde die Freigabe als Netzlaufwerk (z. B. M:) und wähle den Ordner dort aus.",
       "grantListFull": "Die Liste der freigegebenen Ordner ist voll (höchstens {{max}}). Entferne unter Einstellungen › Ordner & Zugriff einen Ordner, den kein Job mehr braucht.",
       "sourceMissing": "Dieser Ordner existiert nicht. Bitte die Schreibweise prüfen oder den Ordner mit „Durchsuchen“ auswählen.",
-      "serviceCannotSeeDrive": "Der SyncVault-Dienst sieht dieses Laufwerk nicht – es ist nur in deiner Windows-Sitzung verbunden (z. B. ein Netzlaufwerk). Eine Freigabe hilft hier nicht. Wähle einen Ordner auf einem lokalen Laufwerk oder lass das Netzlaufwerk vom Administrator für den Dienst einrichten."
+      "serviceCannotSeeDrive": "Der SyncVault-Dienst sieht dieses Laufwerk nicht – es ist nur in deiner Windows-Sitzung verbunden (z. B. ein Netzlaufwerk). Eine Freigabe hilft hier nicht. Wähle einen Ordner auf einem lokalen Laufwerk oder lass das Netzlaufwerk vom Administrator für den Dienst einrichten.",
+      "serviceGrantRefused": "Freigabe verweigert: SyncVault gibt diesen Ordner nicht automatisch für den Dienst frei, etwa weil der Pfad über eine Verknüpfung führt, andere Benutzer den Ordner ersetzen können, er fehlt oder geschützt ist. Eine Wiederholung hilft nicht. Ein Administrator sieht den Grund mit „syncvault service grant <Ordner>“ in einer Konsole oder gibt „NT SERVICE\\syncvault.exe“ in den Ordnereigenschaften selbst Zugriff."
     },
     "partialSaveOldJob": "Die neue Sicherung wurde gespeichert, aber der alte Job konnte nicht entfernt werden. „Alten Eintrag entfernen“ versucht es erneut, ohne etwas doppelt anzulegen.",
     "partialSaveOldWorkflow": "Der neue Job wurde gespeichert, aber die alte Sicherung konnte nicht entfernt werden. „Alten Eintrag entfernen“ versucht es erneut, ohne etwas doppelt anzulegen.",
@@ -1262,7 +1263,8 @@
     "serviceDown": "Der SyncVault-Dienst ist installiert, antwortet aber nicht. Starte ihn in der Dienste-Verwaltung (services.msc) oder als Administrator mit 'syncvault service start'. Bis dahin laufen keine geplanten Sicherungen.",
     "networkNotGrantable": "Netzwerkfreigabe – kann hier nicht freigegeben werden. Ein Administrator muss dem Computerkonto auf dem Server Zugriff geben.",
     "reloadDeferred": "Mit dem SyncVault-Dienst verbunden. Die Ansicht wird neu geladen, sobald deine Eingaben gespeichert oder verworfen sind.",
-    "reloadNow": "Jetzt neu laden"
+    "reloadNow": "Jetzt neu laden",
+    "grantRefused": "Freigabe verweigert: Mindestens einen der Ordner gibt SyncVault nicht automatisch für den Dienst frei (Pfad über eine Verknüpfung, von anderen Benutzern ersetzbar, fehlend oder geschützt). Eine Wiederholung hilft nicht. Ein Administrator sieht den Grund mit „syncvault service grant <Ordner>“ in einer Konsole oder gibt „NT SERVICE\\syncvault.exe“ in den Ordnereigenschaften selbst Zugriff."
   },
   "serviceHardening": {
     "title": "Dienst härten (empfohlen)",

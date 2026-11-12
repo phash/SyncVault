@@ -137,7 +137,8 @@
       "networkPath": "SyncVault non può usare direttamente una cartella di rete (\\\\server\\condivisione). Collega la condivisione come unità di rete (ad es. M:) e scegli lì la cartella.",
       "grantListFull": "L'elenco delle cartelle autorizzate è pieno (al massimo {{max}}). Rimuovi in Impostazioni › Cartelle e accessi una cartella che nessun job usa più.",
       "sourceMissing": "Questa cartella non esiste. Controlla come è scritta o scegli la cartella con «Sfoglia».",
-      "serviceCannotSeeDrive": "Il servizio SyncVault non vede questa unità: è collegata solo nella tua sessione di Windows (ad es. un’unità di rete). Un’autorizzazione qui non aiuta. Scegli una cartella su un’unità locale o chiedi a un amministratore di configurare l’unità di rete per il servizio."
+      "serviceCannotSeeDrive": "Il servizio SyncVault non vede questa unità: è collegata solo nella tua sessione di Windows (ad es. un’unità di rete). Un’autorizzazione qui non aiuta. Scegli una cartella su un’unità locale o chiedi a un amministratore di configurare l’unità di rete per il servizio.",
+      "serviceGrantRefused": "Accesso rifiutato: SyncVault non concede automaticamente questa cartella al servizio, ad esempio perché il percorso passa per un collegamento, altri utenti possono sostituire la cartella, oppure manca o è protetta. Riprovare non serve. Un amministratore può vedere il motivo eseguendo “syncvault service grant <cartella>” in una console, oppure dare accesso a “NT SERVICE\\syncvault.exe” nelle proprietà della cartella."
     },
     "partialSaveOldJob": "Il nuovo backup è stato salvato, ma non è stato possibile rimuovere il vecchio job. «Rimuovi la vecchia voce» riprova senza creare duplicati.",
     "partialSaveOldWorkflow": "Il nuovo job è stato salvato, ma non è stato possibile rimuovere il vecchio backup. «Rimuovi la vecchia voce» riprova senza creare duplicati.",
@@ -1262,7 +1263,8 @@
     "serviceDown": "Il servizio SyncVault è installato ma non risponde. Avvialo da Servizi (services.msc) o come amministratore con 'syncvault service start'. Fino ad allora nessun backup pianificato viene eseguito.",
     "networkNotGrantable": "Condivisione di rete – non può essere autorizzata da qui. Un amministratore deve concedere l'accesso all'account del computer sul server.",
     "reloadDeferred": "Collegato al servizio SyncVault. La vista si ricarica non appena i dati inseriti sono salvati o scartati.",
-    "reloadNow": "Ricarica ora"
+    "reloadNow": "Ricarica ora",
+    "grantRefused": "Accesso rifiutato: SyncVault non concede automaticamente al servizio almeno una di queste cartelle (percorso tramite collegamento, sostituibile da altri utenti, mancante o protetta). Riprovare non serve. Un amministratore può vedere il motivo eseguendo “syncvault service grant <cartella>” in una console, oppure dare accesso a “NT SERVICE\\syncvault.exe” nelle proprietà della cartella."
   },
   "serviceHardening": {
     "title": "Proteggi il servizio (consigliato)",

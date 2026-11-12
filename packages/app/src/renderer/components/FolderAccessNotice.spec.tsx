@@ -428,6 +428,25 @@ describe('FolderAccessNotice — what the service itself can reach', () => {
     fireEvent.click(await screen.findByTestId('folder-access-service-grant'));
     expect(await screen.findByTestId('folder-access-error')).toHaveTextContent(/abgebrochen/);
   });
+
+  // Review 2026-11-12 #77: the elevated grant ran and refused this folder.
+  it('says a refused grant was refused, not cancelled', async () => {
+    vi.stubGlobal('fetch', accessFetch().fetch);
+    vi.stubGlobal('syncvault', {
+      service: {
+        getAuthToken: async () => 't',
+        getLink: async () => 'paired',
+        grant: async () => ({ ok: false, error: 'refused' }),
+      },
+    });
+
+    render(<FolderAccessNotice path={DOCS} />, { wrapper: Wrapper });
+    fireEvent.click(await screen.findByTestId('folder-access-service-grant'));
+    const error = await screen.findByTestId('folder-access-error');
+    expect(error).not.toHaveTextContent(/wurde abgebrochen/);
+    expect(error).toHaveTextContent(/verweigert/);
+    expect(error).toHaveTextContent(/syncvault service grant/);
+  });
 });
 
 // Review 2026-11-12 #100: the notice posted the check endpoint twice per
