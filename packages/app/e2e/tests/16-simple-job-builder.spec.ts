@@ -26,6 +26,9 @@ import {
   clickStartInUi,
   waitForDest,
   readRel,
+  existsRel,
+  createJobViaApi,
+  waitForTerminalRuns,
   cleanupRealSync,
   type RealSyncDirs,
 } from '../helpers/real-sync-helper.js';
@@ -162,6 +165,47 @@ test.describe('SimpleJobBuilder — sentence-style job creation round-trip', () 
       await page.waitForSelector('[data-testid="pipeline-editor"]', { timeout: 10_000 });
       // The drag-source sidebar renders → editor mounted without crashing.
       await expect(page.getByTestId('pipeline-canvas')).toBeVisible();
+    } finally {
+      await app.close();
+    }
+  });
+
+  // Review 2026-11-12 #2: a one-way job that never deleted opened as "Spiegeln";
+  // a rename + Save stored deleteOrphans: true and the next run deleted every
+  // file that only the destination had.
+  test('renaming a non-deleting one-way job keeps the files only the destination has', async () => {
+    writeFileRel(dirs.sourceDir, 'new.txt', 'from the source\n');
+    writeFileRel(dirs.destDir, 'keep-me.txt', 'only in the destination\n');
+
+    const { app, page } = await launchRealApp(dirs.userDataDir, {
+      SYNCVAULT_SKIP_DIALOGS: '1',
+    });
+
+    try {
+      const jobId = await createJobViaApi(page, dirs.sourceDir, dirs.destDir, {
+        name: 'Einweg ohne Loeschen',
+        type: 'sync-one',
+        deleteOrphans: false,
+      });
+
+      await page.keyboard.press('Control+2');
+      const card = page.getByRole('listitem', { name: 'Einweg ohne Loeschen' });
+      await expect(card).toBeVisible({ timeout: 10_000 });
+      await card.getByRole('button', { name: 'Bearbeiten' }).click();
+
+      await page.waitForSelector('[data-testid="simple-name"]', { timeout: 10_000 });
+      await expect(page.getByTestId('simple-mode-copy')).toBeChecked();
+      await page.getByTestId('simple-name').fill('Einweg umbenannt');
+      await page.getByTestId('simple-save').click();
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+
+      await clickStartInUi(page, jobId);
+      const finalPaths = await waitForDest(dirs.destDir, (paths) => paths.includes('new.txt'));
+      expect(finalPaths).toContain('new.txt');
+      // Judge only after the run has ended: a delete comes after the copies.
+      const runs = await waitForTerminalRuns(page, jobId);
+      expect(runs.map((r) => r.status)).toContain('success');
+      expect(existsRel(dirs.destDir, 'keep-me.txt')).toBe(true);
     } finally {
       await app.close();
     }

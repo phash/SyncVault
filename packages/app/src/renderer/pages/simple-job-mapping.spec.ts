@@ -10,9 +10,12 @@ import {
   WorkflowStepSchema,
   JobSchema,
 } from '@syncvault/core';
-import type { Job, Workflow } from '@syncvault/core';
+import type { Job, Workflow, WorkflowStep } from '@syncvault/core';
+import type { CreateJobPayload, CreateWorkflowPayload } from '../hooks/useServiceApi.js';
 import {
   buildJobPayload,
+  jobToEditableForm,
+  workflowToEditableForm,
   validateSimpleForm,
   defaultSimpleForm,
   jobToSimpleForm,
@@ -875,5 +878,344 @@ describe('buildJobPayload — every job branch passes the real service schema', 
         }
       }
     }
+  });
+});
+
+// ── Review 2026-11-12 #2 / #3 / #30 ─────────────────────────────────────────
+// Editing a stored job or Sicherung in the simple builder must either give it
+// back exactly as it runs today, or hand it over to the advanced editor. The
+// form must never quietly rewrite a part of the job it does not show.
+describe('edit round trip — the builder never changes what it cannot show', () => {
+  const CreateJobLike = JobSchema.omit({ id: true, createdAt: true, updatedAt: true });
+
+  function storedJob(over: Partial<Job> = {}): Job {
+    return {
+      id: 'j1',
+      name: 'B',
+      description: '',
+      type: JobType.Backup,
+      source: { type: 'local', path: 'C:\\a' },
+      destination: { type: 'local', path: 'D:\\b' },
+      triggers: [{ type: TriggerType.Manual }],
+      filters: {},
+      options: { conflictStrategy: ConflictStrategy.NewerWins, deleteOrphans: false },
+      enabled: true,
+      createdAt: 0,
+      updatedAt: 0,
+      ...over,
+    };
+  }
+
+  /** Re-save without touching anything: what the PUT would carry. */
+  function resaveJob(job: Job): CreateJobPayload {
+    const editable = jobToEditableForm(job);
+    if (!editable) throw new Error('expected an editable job');
+    const built = buildJobPayload(editable.form, editable.preserved);
+    if (built.kind !== 'job') throw new Error('expected a job payload');
+    const parsed = CreateJobLike.safeParse(built.payload);
+    expect(parsed.success, parsed.success ? '' : JSON.stringify(parsed.error.issues)).toBe(true);
+    return built.payload;
+  }
+
+  describe('#2 — a one-way job that never deleted stays non-deleting', () => {
+    const keeper = storedJob({
+      type: JobType.SyncOne,
+      options: { conflictStrategy: ConflictStrategy.NewerWins, deleteOrphans: false },
+    });
+
+    it('reads it as "copy", the way its card describes it', () => {
+      expect(jobToSimpleForm(keeper)?.mode).toBe('copy');
+    });
+
+    it('re-saves it without orphan deletion', () => {
+      expect(resaveJob(keeper).options.deleteOrphans).toBe(false);
+    });
+
+    it('still reads and re-saves a deleting one-way job as a mirror', () => {
+      const mirror = storedJob({
+        type: JobType.SyncOne,
+        options: { conflictStrategy: ConflictStrategy.NewerWins, deleteOrphans: true },
+      });
+      expect(jobToSimpleForm(mirror)?.mode).toBe('mirror');
+      const payload = resaveJob(mirror);
+      expect(payload.type).toBe(JobType.SyncOne);
+      expect(payload.options.deleteOrphans).toBe(true);
+    });
+  });
+
+  describe('#3 — fields the form has no control for are kept', () => {
+    it('keeps description, enabled and verifyIntegrity', () => {
+      const payload = resaveJob(
+        storedJob({
+          description: 'Nachts',
+          enabled: false,
+          options: {
+            conflictStrategy: ConflictStrategy.SourceWins,
+            deleteOrphans: false,
+            verifyIntegrity: true,
+          },
+        }),
+      );
+      expect(payload.description).toBe('Nachts');
+      expect(payload.enabled).toBe(false);
+      expect(payload.options.verifyIntegrity).toBe(true);
+      expect(payload.options.conflictStrategy).toBe(ConflictStrategy.SourceWins);
+    });
+
+    it('a new job (no stored fields) still gets the defaults', () => {
+      const built = buildJobPayload(form({ mode: 'copy', when: 'manual' }));
+      if (built.kind !== 'job') throw new Error('expected job');
+      expect(built.payload.description).toBe('');
+      expect(built.payload.enabled).toBe(true);
+      expect(built.payload.options.verifyIntegrity).toBeUndefined();
+    });
+
+    const notRepresentable: Array<[string, Partial<Job>]> = [
+      [
+        'a schedule plus a file watcher',
+        {
+          triggers: [
+            { type: TriggerType.Schedule, cron: '0 2 * * *' },
+            { type: TriggerType.FileWatcher },
+          ],
+        },
+      ],
+      ['a start-up trigger', { triggers: [{ type: TriggerType.SystemStart }] }],
+      ['a shutdown trigger', { triggers: [{ type: TriggerType.SystemShutdown }] }],
+      [
+        'a debounced file watcher',
+        { triggers: [{ type: TriggerType.FileWatcher, debounceMs: 5000 }] },
+      ],
+      [
+        'two schedules',
+        {
+          triggers: [
+            { type: TriggerType.Schedule, cron: '0 2 * * *' },
+            { type: TriggerType.Schedule, cron: '0 14 * * *' },
+          ],
+        },
+      ],
+      [
+        'manual plus a watcher',
+        { triggers: [{ type: TriggerType.Manual }, { type: TriggerType.FileWatcher }] },
+      ],
+      ['a maximum size', { filters: { maxSize: 1048576 } }],
+      ['a minimum size', { filters: { minSize: 1 } }],
+    ];
+    for (const [label, over] of notRepresentable) {
+      it(`hands a job with ${label} to the advanced editor`, () => {
+        expect(jobToEditableForm(storedJob(over))).toBeNull();
+      });
+    }
+
+    const representable: Array<[string, Partial<Job>]> = [
+      ['manual', {}],
+      ['a schedule', { triggers: [{ type: TriggerType.Schedule, cron: '0 2 * * *' }] }],
+      [
+        'file events with filters',
+        {
+          type: JobType.SyncTwo,
+          triggers: [{ type: TriggerType.FileWatcher }, { type: TriggerType.FileAdded }],
+          filters: { include: ['*.docx'], exclude: ['~$*'], includeHidden: true },
+        },
+      ],
+    ];
+    for (const [label, over] of representable) {
+      it(`re-saves a ${label} job with the same triggers, filters and options`, () => {
+        const job = storedJob(over);
+        const payload = resaveJob(job);
+        expect(payload.triggers).toEqual(job.triggers);
+        expect(payload.filters).toEqual(job.filters);
+        expect(payload.options).toEqual(job.options);
+        expect(payload.type).toBe(job.type);
+      });
+    }
+
+    it('treats a job without any trigger as manual', () => {
+      expect(resaveJob(storedJob({ triggers: [] })).triggers).toEqual([
+        { type: TriggerType.Manual },
+      ]);
+    });
+  });
+
+  describe('#30 — a Sicherung is kept step for step, or not edited here', () => {
+    function stored(payload: CreateWorkflowPayload, over: Partial<Workflow> = {}): Workflow {
+      // What the service stores: every step parsed by the real schema.
+      const steps = payload.steps.map((s) => {
+        const p = WorkflowStepSchema.parse(s);
+        return {
+          id: p.id,
+          type: p.type,
+          config: { ...p.config },
+          retryCount: p.retryCount,
+          retryDelayMs: p.retryDelayMs,
+        };
+      });
+      return {
+        id: 'w1',
+        name: payload.name,
+        description: '',
+        steps,
+        edges: payload.edges.map((e) => ({ ...e })),
+        triggers: payload.triggers,
+        enabled: true,
+        createdAt: 0,
+        updatedAt: 0,
+        ...over,
+      };
+    }
+
+    function builderSicherung(over: Partial<SimpleJobForm> = {}): Workflow {
+      const built = buildJobPayload(
+        form({
+          mode: 'backup',
+          when: 'schedule',
+          cron: '0 3 * * *',
+          nameTemplate: 'docs_%YYYY%MM%DD',
+          exclude: ['*.iso'],
+          ...over,
+        }),
+      );
+      if (built.kind !== 'workflow') throw new Error('expected workflow');
+      return stored(built.payload);
+    }
+
+    const variants: Array<[string, Partial<SimpleJobForm>]> = [
+      ['one source', {}],
+      ['two sources', { sources: ['C:\\a', 'C:\\c'] }],
+      ['unpacked', { packed: false }],
+      ['zip, unlimited', { packFormat: 'zip', keepCount: 0 }],
+      ['no patterns', { exclude: [] }],
+      ['automatic', { when: 'auto', events: { changed: true, added: false, deleted: true } }],
+    ];
+    for (const [label, over] of variants) {
+      it(`re-saves the builder's own Sicherung (${label}) unchanged`, () => {
+        const w = builderSicherung(over);
+        const editable = workflowToEditableForm(w);
+        expect(editable).not.toBeNull();
+        if (!editable) return;
+        const again = buildJobPayload(editable.form, editable.preserved);
+        if (again.kind !== 'workflow') throw new Error('expected workflow');
+        expect(stored(again.payload).steps).toEqual(w.steps);
+        expect(again.payload.edges).toEqual(w.edges);
+        expect(again.payload.triggers).toEqual(w.triggers);
+      });
+    }
+
+    it('keeps the description and a paused state', () => {
+      const w = { ...builderSicherung(), description: 'Praxis', enabled: false };
+      const editable = workflowToEditableForm(w);
+      if (!editable) throw new Error('expected editable');
+      const again = buildJobPayload(editable.form, editable.preserved);
+      expect(again.payload.description).toBe('Praxis');
+      expect(again.payload.enabled).toBe(false);
+    });
+
+    function mutated(change: (w: Workflow) => void): Workflow {
+      const w = builderSicherung();
+      change(w);
+      return w;
+    }
+    function stepOf(w: Workflow, type: string): WorkflowStep {
+      const s = w.steps.find((x) => x.type === type);
+      if (!s) throw new Error(`no ${type} step`);
+      return s;
+    }
+
+    const refused: Array<[string, Workflow]> = [
+      [
+        'an extra wait step',
+        mutated((w) => {
+          w.steps.push({
+            id: 'wait-1',
+            type: 'wait',
+            config: {},
+            retryCount: 0,
+            retryDelayMs: 5000,
+          });
+          w.edges.push({ id: 'e-w', from: 'backup-1', to: 'wait-1', condition: 'always' });
+        }),
+      ],
+      ['a filter maximum size', mutated((w) => (stepOf(w, 'filter').config['maxSize'] = 1000))],
+      ['a filter minimum size', mutated((w) => (stepOf(w, 'filter').config['minSize'] = 1))],
+      [
+        'a filter that leaves hidden files out',
+        mutated((w) => (stepOf(w, 'filter').config['includeHidden'] = false)),
+      ],
+      [
+        'a second backup step',
+        mutated((w) => {
+          w.steps.push({ ...stepOf(w, 'backup'), id: 'backup-2' });
+          w.edges.push({ id: 'e-b2', from: 'filter-1', to: 'backup-2', condition: 'always' });
+        }),
+      ],
+      [
+        'an on-failure edge',
+        mutated((w) => {
+          w.edges.push({ id: 'e-f', from: 'backup-1', to: 'retention-1', condition: 'on-failure' });
+        }),
+      ],
+      ['backup without retries', mutated((w) => (stepOf(w, 'backup').retryCount = 0))],
+      [
+        'retention in another folder',
+        mutated((w) => (stepOf(w, 'retention').config['destDir'] = 'E:\\x')),
+      ],
+      ['a start-up trigger', mutated((w) => (w.triggers = [{ type: TriggerType.SystemStart }]))],
+      [
+        'a legacy pack → destination shape',
+        {
+          ...builderSicherung(),
+          steps: [
+            {
+              id: 's',
+              type: 'source',
+              config: { path: 'C:\\a' },
+              retryCount: 0,
+              retryDelayMs: 5000,
+            },
+            {
+              id: 'p',
+              type: 'pack',
+              config: { format: 'zip', outputName: 'docs.zip' },
+              retryCount: 0,
+              retryDelayMs: 5000,
+            },
+            {
+              id: 'd',
+              type: 'destination',
+              config: { path: 'D:\\b' },
+              retryCount: 0,
+              retryDelayMs: 5000,
+            },
+          ],
+          edges: [
+            { id: 'e1', from: 's', to: 'p', condition: 'always' },
+            { id: 'e2', from: 'p', to: 'd', condition: 'always' },
+          ],
+        },
+      ],
+    ];
+    for (const [label, w] of refused) {
+      it(`hands a Sicherung with ${label} to the advanced editor`, () => {
+        expect(workflowToEditableForm(w)).toBeNull();
+      });
+    }
+
+    it('accepts a pipeline-made Sicherung with other step ids and spaced patterns', () => {
+      const w = builderSicherung({ exclude: ['*.iso', '*.tmp'] });
+      const rename: Record<string, string> = {
+        'source-1': 'n1',
+        'filter-1': 'n2',
+        'backup-1': 'n3',
+        'retention-1': 'n4',
+      };
+      for (const s of w.steps) s.id = rename[s.id] ?? s.id;
+      for (const e of w.edges) {
+        e.from = rename[e.from] ?? e.from;
+        e.to = rename[e.to] ?? e.to;
+      }
+      stepOf(w, 'filter').config['exclude'] = '*.iso, *.tmp';
+      expect(workflowToEditableForm(w)?.form.exclude).toEqual(['*.iso', '*.tmp']);
+    });
   });
 });

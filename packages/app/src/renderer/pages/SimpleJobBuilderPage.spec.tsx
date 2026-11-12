@@ -789,20 +789,18 @@ describe('Editing an existing Sicherung workflow', () => {
     expect(params['advanced']).toBe('1');
   });
 
-  it('shows a legacy pack format as a disabled option with an explanatory hint, and blocks saving until a current format is chosen', async () => {
+  // Review 2026-11-12 #30: saving a pre-0.9 `pack` Sicherung here turned one
+  // archive replaced on every run into a new archive per run, never pruned.
+  it('hands a legacy pack Sicherung to the advanced editor instead of converting it on save', async () => {
     const fetchMock = fetchRouter({
-      'GET /api/workflows/wf-3': legacyPackWorkflowFixture('wf-3', 'tar.bz2'),
+      'GET /api/workflows/wf-3': legacyPackWorkflowFixture('wf-3', 'zip'),
     });
     vi.stubGlobal('fetch', fetchMock);
-    const user = userEvent.setup();
     renderBuilderWithParams({ workflowId: 'wf-3' });
 
-    const select = await screen.findByTestId('simple-backup-format');
-    expect(select).toHaveValue('tarbz2');
-    expect(screen.getByText('tar.bz2', { exact: false })).toBeInTheDocument();
-
-    await user.click(screen.getByTestId('simple-save'));
-    expect(screen.getByTestId('simple-error-packFormat')).toBeInTheDocument();
+    expect(await screen.findByText(/erweiterte Konfiguration/)).toBeInTheDocument();
+    expect(screen.queryByTestId('simple-save')).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.every((c) => (c[1]?.method ?? 'GET') === 'GET')).toBe(true);
   });
 
   // STABILITY fix round 4: `App.tsx` now keys this page on the edited id,
@@ -893,6 +891,88 @@ describe('Editing an existing Sicherung workflow', () => {
 // ---------------------------------------------------------------------------
 // APP-10 — create-new-then-delete-old must not duplicate on retry
 // ---------------------------------------------------------------------------
+
+// Review 2026-11-12 #2 / #3: a save rebuilt the job from the form alone, so
+// a rename turned a non-deleting one-way job into a deleting mirror, switched
+// a paused job back on and dropped what the form cannot show.
+describe('Editing an existing job keeps what the form does not show', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function lastBody(fetchMock: ReturnType<typeof vi.fn>, method: string, urlPart: string): unknown {
+    const calls = fetchMock.mock.calls.filter(
+      (c) => String(c[0]).includes(urlPart) && c[1]?.method === method,
+    );
+    const last = calls[calls.length - 1];
+    return last ? JSON.parse(String(last[1].body)) : undefined;
+  }
+
+  it('renaming a one-way job that never deleted keeps it non-deleting, paused and described', async () => {
+    const fetchMock = fetchRouter({
+      'GET /api/jobs/j-1': {
+        ...jobFixture('j-1'),
+        type: 'sync-one',
+        description: 'Nachts',
+        enabled: false,
+        options: { conflictStrategy: 'newer-wins', deleteOrphans: false, verifyIntegrity: true },
+      },
+      'PUT /api/jobs/j-1': { id: 'j-1' },
+      'POST /api/settings/allowed-roots/check': { data: { status: 'allowed', access: 'ok' } },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilderWithParams({ jobId: 'j-1' });
+
+    await screen.findByTestId('simple-source-0');
+    expect(screen.getByTestId('simple-mode-copy')).toBeChecked();
+    await user.type(screen.getByTestId('simple-name'), ' neu');
+    await user.click(screen.getByTestId('simple-save'));
+
+    await waitFor(() => expect(screen.getByTestId('current-page')).toHaveTextContent('jobs'));
+    expect(lastBody(fetchMock, 'PUT', '/api/jobs/j-1')).toMatchObject({
+      name: 'Docs neu',
+      description: 'Nachts',
+      enabled: false,
+      options: { deleteOrphans: false, verifyIntegrity: true },
+    });
+  });
+
+  it('hands a job with a schedule AND a file watcher to the advanced editor, never saving it', async () => {
+    const fetchMock = fetchRouter({
+      'GET /api/jobs/j-2': {
+        ...jobFixture('j-2'),
+        triggers: [{ type: 'schedule', cron: '0 2 * * *' }, { type: 'file-watcher' }],
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderBuilderWithParams({ jobId: 'j-2' });
+
+    expect(await screen.findByText(/erweiterte Konfiguration/)).toBeInTheDocument();
+    expect(screen.queryByTestId('simple-save')).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.every((c) => (c[1]?.method ?? 'GET') === 'GET')).toBe(true);
+  });
+
+  it('keeps a paused Sicherung paused when it is saved again', async () => {
+    const fetchMock = fetchRouter({
+      'GET /api/workflows/wf-p': { ...backupWorkflowFixture('wf-p'), enabled: false },
+      'PATCH /api/workflows/wf-p': { id: 'wf-p' },
+      'POST /api/settings/allowed-roots/check': { data: { status: 'allowed', access: 'ok' } },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilderWithParams({ workflowId: 'wf-p' });
+
+    await screen.findByTestId('simple-source-0');
+    await user.click(screen.getByTestId('simple-save'));
+
+    await waitFor(() => expect(screen.getByTestId('current-page')).toHaveTextContent('jobs'));
+    expect(lastBody(fetchMock, 'PATCH', '/api/workflows/wf-p')).toMatchObject({ enabled: false });
+  });
+});
 
 describe('Changing a job into a Sicherung (cross-kind save)', () => {
   beforeEach(() => {

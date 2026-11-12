@@ -106,13 +106,35 @@ function buildFilters(f: SimpleJobForm): FileFilter {
   return filters;
 }
 
-function buildOptions(f: SimpleJobForm): JobOptions {
+function buildOptions(f: SimpleJobForm, preserved?: PreservedFields): JobOptions {
   return {
     conflictStrategy: f.conflict,
     // Deletion semantics are fully implied by the chosen mode: mirror makes the
     // destination an exact image (delete orphans); copy and two-way never delete.
     deleteOrphans: orphanDefaultForMode(f.mode),
+    ...(preserved?.verifyIntegrity !== undefined
+      ? { verifyIntegrity: preserved.verifyIntegrity }
+      : {}),
   };
+}
+
+/**
+ * Stored fields the form has no control for. An edit carries them through
+ * unchanged (review 2026-11-12 #3): before, every save wrote `description: ''`
+ * and `enabled: true`, so editing a paused job switched it back on, and a job
+ * that hashed every file (`verifyIntegrity`) quietly stopped doing so.
+ */
+export interface PreservedFields {
+  description: string;
+  enabled: boolean;
+  /** Jobs only; a Sicherung has no such option. */
+  verifyIntegrity?: boolean;
+}
+
+/** A stored job or Sicherung the builder can edit without changing it. */
+export interface EditableEntity {
+  form: SimpleJobForm;
+  preserved: PreservedFields;
 }
 
 export type BuildResult =
@@ -216,10 +238,16 @@ export function previewBackupPath(f: SimpleJobForm, at: Date): string {
   return `${dest}${sep}${expanded}${ext}`;
 }
 
-export function buildJobPayload(f: SimpleJobForm): BuildResult {
+/**
+ * Form → REST payload. `preserved` comes from the entity being edited; a new
+ * job has none and gets the defaults (empty description, enabled).
+ */
+export function buildJobPayload(f: SimpleJobForm, preserved?: PreservedFields): BuildResult {
   const triggers = buildTriggers(f);
   const filters = buildFilters(f);
-  const options = buildOptions(f);
+  const options = buildOptions(f, preserved);
+  const description = preserved?.description ?? '';
+  const enabled = preserved?.enabled ?? true;
   const name = f.name.trim();
   const sources = cleanSourcesOf(f);
   const destPath = f.destination.trim();
@@ -313,7 +341,7 @@ export function buildJobPayload(f: SimpleJobForm): BuildResult {
 
     return {
       kind: 'workflow',
-      payload: { name, description: '', steps, edges, triggers, enabled: true },
+      payload: { name, description, steps, edges, triggers, enabled },
     };
   }
 
@@ -323,14 +351,14 @@ export function buildJobPayload(f: SimpleJobForm): BuildResult {
     const destination: Location = { type: 'local', path: destPath };
     const payload: CreateJobPayload = {
       name,
-      description: '',
+      description,
       type: MODE_TO_TYPE[f.mode],
       source,
       destination,
       triggers,
       filters,
       options,
-      enabled: true,
+      enabled,
     };
     return { kind: 'job', payload };
   }
@@ -421,8 +449,16 @@ export function jobToSimpleForm(job: Job): SimpleJobForm | null {
   const when: SimpleWhen = isAuto ? 'auto' : hasEvent(TriggerType.Schedule) ? 'schedule' : 'manual';
 
   const schedule = job.triggers.find((t) => t.type === TriggerType.Schedule);
+  // Review 2026-11-12 #2: a one-way sync job that never deletes (older
+  // wizards, the REST API and the AI creator write it) is a COPY — the engine
+  // treats `sync-one` + `deleteOrphans: false` exactly like `backup`. Reading
+  // it as a mirror meant a rename + Save turned on orphan deletion.
   const mode: SimpleMode =
-    job.type === JobType.SyncTwo ? 'two-way' : job.type === JobType.SyncOne ? 'mirror' : 'copy';
+    job.type === JobType.SyncTwo
+      ? 'two-way'
+      : job.type === JobType.SyncOne && job.options.deleteOrphans
+        ? 'mirror'
+        : 'copy';
 
   return {
     ...defaultSimpleForm(),
@@ -445,12 +481,165 @@ export function jobToSimpleForm(job: Job): SimpleJobForm | null {
 }
 
 /**
+ * Read a stored job back for EDITING. Returns `null` — the hand-off to the
+ * advanced editor — unless a save without any change would give the job back
+ * as it runs today (review 2026-11-12 #3): a second trigger kind, a start-up
+ * or shutdown trigger, a debounce or a size limit has no control in this
+ * form, and rewriting the job from the form alone silently dropped them.
+ */
+export function jobToEditableForm(job: Job): EditableEntity | null {
+  const form = jobToSimpleForm(job);
+  if (!form) return null;
+  const preserved: PreservedFields = {
+    description: job.description ?? '',
+    enabled: job.enabled,
+    ...(job.options.verifyIntegrity !== undefined
+      ? { verifyIntegrity: job.options.verifyIntegrity }
+      : {}),
+  };
+  const rebuilt = rebuild(form, preserved);
+  if (rebuilt?.kind !== 'job') return null;
+  if (!sameTriggers(job.triggers, rebuilt.payload.triggers)) return null;
+  if (
+    stableJson(jobFilterShape(job.filters)) !== stableJson(jobFilterShape(rebuilt.payload.filters))
+  )
+    return null;
+  return { form, preserved };
+}
+
+/**
+ * Read a stored Sicherung back for EDITING. Same contract as
+ * `jobToEditableForm` (review 2026-11-12 #30): the builder regenerates the
+ * whole graph on save, so a workflow is editable here only when that graph
+ * equals the stored one step for step — config, retries, edges and
+ * triggers. Step and edge ids may differ (the pipeline editor names them
+ * differently); nothing else may. A legacy `pack` Sicherung is never
+ * editable here: saving it would turn one archive replaced on every run into
+ * a new archive per run.
+ */
+export function workflowToEditableForm(w: Workflow): EditableEntity | null {
+  const form = workflowToSimpleForm(w);
+  if (!form) return null;
+  const preserved: PreservedFields = { description: w.description ?? '', enabled: w.enabled };
+  const rebuilt = rebuild(form, preserved);
+  if (rebuilt?.kind !== 'workflow') return null;
+  if (!sameTriggers(w.triggers, rebuilt.payload.triggers)) return null;
+  if (
+    graphSignature(w.steps, w.edges) !==
+    graphSignature(rebuilt.payload.steps, rebuilt.payload.edges)
+  )
+    return null;
+  return { form, preserved };
+}
+
+function rebuild(form: SimpleJobForm, preserved: PreservedFields): BuildResult | null {
+  try {
+    return buildJobPayload(form, preserved);
+  } catch {
+    // e.g. several sources with a sync mode: not something this form saves.
+    return null;
+  }
+}
+
+/** Key-order independent JSON, so `{a, b}` and `{b, a}` compare equal. */
+function stableJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stableJson).join(',')}]`;
+  if (v !== null && typeof v === 'object') {
+    const entries = Object.entries(v)
+      .filter(([, x]) => x !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, x]) => `${JSON.stringify(k)}:${stableJson(x)}`).join(',')}}`;
+  }
+  return JSON.stringify(v);
+}
+
+/** A job without any trigger runs only by hand, like `[Manual]`. */
+function sameTriggers(stored: readonly Trigger[], rebuilt: readonly Trigger[]): boolean {
+  const canon = (list: readonly Trigger[]): string =>
+    stableJson(
+      (list.length === 0 ? [{ type: TriggerType.Manual }] : list).map((t) => stableJson(t)).sort(),
+    );
+  return canon(stored) === canon(rebuilt);
+}
+
+/** A job filter as it acts: empty lists and `includeHidden: false` are no filter. */
+function jobFilterShape(f: FileFilter): Record<string, unknown> {
+  return {
+    ...f,
+    include: f.include && f.include.length > 0 ? f.include : undefined,
+    exclude: f.exclude && f.exclude.length > 0 ? f.exclude : undefined,
+    includeHidden: f.includeHidden === true ? true : undefined,
+  };
+}
+
+interface GraphStep {
+  id: string;
+  type: string;
+  config: Record<string, unknown>;
+  retryCount: number;
+  retryDelayMs: number;
+}
+interface GraphEdge {
+  from: string;
+  to: string;
+  condition: string;
+  trigger?: unknown;
+}
+
+/** A filter step's pattern lists as the filter reads them (`a, b` = `a,b`). */
+function stepConfigShape(step: GraphStep): Record<string, unknown> {
+  if (step.type !== 'filter') return step.config;
+  const csv = (v: unknown): string | undefined => {
+    const list = csvConfigToList(v);
+    return list.length > 0 ? list.join(',') : undefined;
+  };
+  return {
+    ...step.config,
+    include: csv(step.config['include']),
+    exclude: csv(step.config['exclude']),
+  };
+}
+
+/** The graph without its ids: steps by content, edges by the steps they join. */
+function graphSignature(steps: readonly GraphStep[], edges: readonly GraphEdge[]): string {
+  const name = new Map(
+    steps.map((s) => [
+      s.id,
+      s.type === 'source' ? `source:${cfgString(s.config['path'])}` : s.type,
+    ]),
+  );
+  const stepSigs = steps
+    .map((s) =>
+      stableJson({
+        type: s.type,
+        config: stepConfigShape(s),
+        retryCount: s.retryCount,
+        retryDelayMs: s.retryDelayMs,
+      }),
+    )
+    .sort();
+  const edgeSigs = edges
+    .map((e) =>
+      stableJson({
+        from: name.get(e.from) ?? `?${e.from}`,
+        to: name.get(e.to) ?? `?${e.to}`,
+        condition: e.condition,
+        trigger: e.trigger,
+      }),
+    )
+    .sort();
+  return stableJson({ steps: stepSigs, edges: edgeSigs });
+}
+
+/**
  * Read a stored workflow back into the builder form.
  *
  * Handles two shapes: the current `backup` + `retention` pair, and the legacy
  * `pack` + `destination` pair written by the pre-v0.9 "Zip-Backup" mode. The
  * legacy shape maps to an unlimited-retention backup whose name template is
- * the old static output name — it keeps running exactly as before.
+ * the old static output name. That reading serves the job card only: saving
+ * it would change what the Sicherung does, so `workflowToEditableForm`
+ * refuses it and the builder hands it to the advanced editor.
  */
 export function workflowToSimpleForm(w: Workflow): SimpleJobForm | null {
   const sources = w.steps

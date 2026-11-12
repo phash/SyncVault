@@ -24,12 +24,14 @@ import {
   applyTemplate,
   buildJobPayload,
   hasMultiSourceSync,
-  jobToSimpleForm,
+  jobToEditableForm,
   MULTI_SOURCE_BACKUP_ONLY,
   previewBackupPath,
   validateSimpleForm,
-  workflowToSimpleForm,
+  workflowToEditableForm,
   SIMPLE_TEMPLATES,
+  type EditableEntity,
+  type PreservedFields,
   type SimpleJobForm,
   type SimpleMode,
   type TriggerEvents,
@@ -172,6 +174,10 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
    * could not be deleted yet (partial success); `null` otherwise.
    */
   const [partialSave, setPartialSave] = useState<'job' | 'workflow' | null>(null);
+  // Review 2026-11-12 #3: what the loaded entity stores but the form cannot
+  // show (description, paused state, verifyIntegrity) — carried into the
+  // save unchanged instead of being reset to the new-job defaults.
+  const preservedRef = useRef<PreservedFields | undefined>(undefined);
 
   // -- Load existing job/workflow for editing --------------------------------
   // A Sicherung is always saved as a Workflow (buildJobPayload's mode==='backup'
@@ -194,15 +200,21 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     // the guard above already required one of the two to be set — so
     // `workflowId` is real here without needing a cast, just a second
     // (structurally dead, but type-narrowing) fallback.
-    const loaded: Promise<SimpleJobForm | null> = jobId
-      ? api.fetchJob(jobId).then((job: Job) => jobToSimpleForm(job))
+    preservedRef.current = undefined;
+    // `*ToEditableForm` returns null unless a save without changes would give
+    // the entity back as it runs today (review 2026-11-12 #2/#3/#30) — then
+    // the `legacy` hand-off below sends it to the advanced editor.
+    const loaded: Promise<EditableEntity | null> = jobId
+      ? api.fetchJob(jobId).then((job: Job) => jobToEditableForm(job))
       : workflowId
-        ? api.fetchWorkflow(workflowId).then((wf: Workflow) => workflowToSimpleForm(wf))
+        ? api.fetchWorkflow(workflowId).then((wf: Workflow) => workflowToEditableForm(wf))
         : Promise.resolve(null);
     loaded
-      .then((f) => {
+      .then((editable) => {
         if (cancelled) return;
-        if (f) {
+        if (editable) {
+          const f = editable.form;
+          preservedRef.current = editable.preserved;
           setForm(f.sources.length > 0 ? f : { ...f, sources: [''] });
           // Only now — the fetch succeeded AND the result rendered into
           // `form` — is it true that the user has actually seen this
@@ -323,7 +335,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     setIsSaving(true);
     setSaveError(null);
     try {
-      const result = buildJobPayload(form);
+      const result = buildJobPayload(form, preservedRef.current);
       // Same entity kind as what we loaded → a straight update, never a
       // second create. Different kind (the mode/source-count change moved
       // the job across the Job/Workflow line while editing) → create the
