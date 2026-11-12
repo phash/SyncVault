@@ -9,6 +9,33 @@ import { EmailError } from '@syncvault/core';
 import type { SettingsRepository } from '@syncvault/core';
 
 // ---------------------------------------------------------------------------
+// SMTP timeouts (review 2026-11-12 #72)
+// ---------------------------------------------------------------------------
+// nodemailer's defaults are 2 min to connect and 10 min of socket idle, so a
+// filtered port kept "Test-E-Mail senden" busy for minutes. The mails are
+// small HTML without attachments: these bounds leave a slow relay room.
+
+export const SMTP_CONNECTION_TIMEOUT_MS = 10_000;
+export const SMTP_GREETING_TIMEOUT_MS = 10_000;
+export const SMTP_DNS_TIMEOUT_MS = 5_000;
+export const SMTP_SOCKET_TIMEOUT_MS = 30_000;
+
+/**
+ * An SMTP send that failed, with nodemailer's error code (`ETIMEDOUT`,
+ * `ECONNECTION`, `EDNS`, `EAUTH`, ...) so the app can name the cause.
+ */
+export class SmtpSendError extends EmailError {
+  readonly smtpCode: string | undefined;
+  constructor(operation: string, err: unknown) {
+    super(operation, err instanceof Error ? err.message : String(err));
+    const code: unknown =
+      typeof err === 'object' && err !== null && 'code' in err ? err.code : undefined;
+    this.smtpCode = typeof code === 'string' ? code : undefined;
+    this.name = 'SmtpSendError';
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Email config
 // ---------------------------------------------------------------------------
 
@@ -58,19 +85,30 @@ function baseTemplate(title: string, body: string): string {
 }
 
 function jobCompletedTemplate(data: JobCompletedData): string {
+  // Review 2026-11-12 #15: a Warning run is not a success. In the default
+  // "problems only" mode it is the only "completed" mail a user ever gets,
+  // so it must say that not everything was processed, and why.
+  const warning = data.status === 'warning';
+  const sentence = warning
+    ? `The sync job <strong>${escapeHtml(data.jobName)}</strong> finished, but not everything could be processed.`
+    : `The sync job <strong>${escapeHtml(data.jobName)}</strong> completed successfully.`;
+  const reasonRow =
+    warning && data.reason
+      ? `\n      <tr><th>Reason</th><td>${escapeHtml(data.reason)}</td></tr>`
+      : '';
   const body = `
-    <p>The sync job <strong>${escapeHtml(data.jobName)}</strong> completed successfully.</p>
+    <p>${sentence}</p>
     <table>
       <tr><th>Job ID</th><td>${escapeHtml(data.jobId)}</td></tr>
       <tr><th>Run ID</th><td>${escapeHtml(data.runId)}</td></tr>
-      <tr><th>Status</th><td class="status-success">${escapeHtml(data.status)}</td></tr>
+      <tr><th>Status</th><td class="${warning ? 'status-warning' : 'status-success'}">${escapeHtml(data.status)}</td></tr>${reasonRow}
       <tr><th>Files Scanned</th><td>${data.filesScanned}</td></tr>
       <tr><th>Files Copied</th><td>${data.filesCopied}</td></tr>
       <tr><th>Files Deleted</th><td>${data.filesDeleted}</td></tr>
       <tr><th>Files Skipped</th><td>${data.filesSkipped}</td></tr>
       <tr><th>Duration</th><td>${data.duration}</td></tr>
     </table>`;
-  return baseTemplate('Job Completed', body);
+  return baseTemplate(warning ? 'Job finished with warnings' : 'Job Completed', body);
 }
 
 function jobFailedTemplate(data: JobFailedData): string {
@@ -113,6 +151,8 @@ export interface JobCompletedData {
   jobName: string;
   runId: string;
   status: string;
+  /** Why a Warning run did not process everything (the run row's message). */
+  reason?: string;
   filesScanned: number;
   filesCopied: number;
   filesDeleted: number;
@@ -254,6 +294,10 @@ export class EmailService {
       port: config.smtp_port,
       secure,
       requireTLS: !secure,
+      connectionTimeout: SMTP_CONNECTION_TIMEOUT_MS,
+      greetingTimeout: SMTP_GREETING_TIMEOUT_MS,
+      dnsTimeout: SMTP_DNS_TIMEOUT_MS,
+      socketTimeout: SMTP_SOCKET_TIMEOUT_MS,
       auth: {
         user: config.smtp_user,
         pass: config.smtp_pass,
@@ -279,12 +323,14 @@ export class EmailService {
       await transport.sendMail({
         from: config.smtp_from,
         to: config.notification_email,
-        subject: `[SyncVault] Job Completed: ${data.jobName}`,
+        subject:
+          data.status === 'warning'
+            ? `[SyncVault] Job finished with warnings: ${data.jobName}`
+            : `[SyncVault] Job Completed: ${data.jobName}`,
         html: jobCompletedTemplate(data),
       });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      throw new EmailError('sendJobCompleted', message);
+      throw new SmtpSendError('sendJobCompleted', err);
     } finally {
       transport.close();
     }
@@ -309,8 +355,7 @@ export class EmailService {
         html: jobFailedTemplate(data),
       });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      throw new EmailError('sendJobFailed', message);
+      throw new SmtpSendError('sendJobFailed', err);
     } finally {
       transport.close();
     }
@@ -335,8 +380,7 @@ export class EmailService {
         html: testEmailTemplate(),
       });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      throw new EmailError('sendTestEmail', message);
+      throw new SmtpSendError('sendTestEmail', err);
     } finally {
       transport.close();
     }

@@ -84,6 +84,7 @@ export function attachEmailNotifications(
           jobName: job?.name ?? jobId,
           runId,
           status,
+          reason: status === RunStatus.Warning ? (run?.errorMessage ?? undefined) : undefined,
           filesScanned: run?.filesScanned ?? 0,
           filesCopied: run?.filesCopied ?? 0,
           filesDeleted: run?.filesDeleted ?? 0,
@@ -120,6 +121,10 @@ export function attachEmailNotifications(
     const name = workflow?.name ?? workflowId;
     const context = { workflowId, runId };
     if (status === RunStatus.Success || status === RunStatus.Warning) {
+      const reason =
+        status === RunStatus.Warning
+          ? (repos.runs.findById(runId)?.errorMessage ?? undefined)
+          : undefined;
       dispatch(
         'workflow-completed',
         context,
@@ -129,6 +134,7 @@ export function attachEmailNotifications(
             jobName: name,
             runId,
             status,
+            reason,
             filesScanned: summary.filesScanned,
             filesCopied: summary.filesCopied,
             filesDeleted: 0,

@@ -142,6 +142,22 @@ describe('EmailService', () => {
       await emailService.sendTestEmail();
       expect((await transportOptions())['requireTLS']).toBe(true);
     });
+
+    // Review 2026-11-12 #72: without explicit timeouts a filtered port kept
+    // "Test-E-Mail senden" on "sending" for two minutes.
+    it('bounds every SMTP phase with a short timeout', async () => {
+      emailService.updateConfig(testConfig);
+      await emailService.sendTestEmail();
+      const opts = await transportOptions();
+      expect(opts).toMatchObject({
+        connectionTimeout: 10_000,
+        greetingTimeout: 10_000,
+        dnsTimeout: 5_000,
+        socketTimeout: 30_000,
+        requireTLS: true,
+        tls: { rejectUnauthorized: true },
+      });
+    });
   });
 
   describe('enable flag', () => {
@@ -178,6 +194,16 @@ describe('EmailService', () => {
       emailService.updateConfig(testConfig);
       mockSendMail.mockRejectedValueOnce(new Error('SMTP connection refused'));
       await expect(emailService.sendTestEmail()).rejects.toThrow('SMTP connection refused');
+    });
+
+    it('keeps the SMTP error code so the UI can name an unreachable server', async () => {
+      emailService.updateConfig(testConfig);
+      mockSendMail.mockRejectedValueOnce(
+        Object.assign(new Error('Connection timeout'), { code: 'ETIMEDOUT' }),
+      );
+      await expect(emailService.sendTestEmail()).rejects.toMatchObject({
+        smtpCode: 'ETIMEDOUT',
+      });
     });
   });
 
@@ -222,6 +248,33 @@ describe('EmailService', () => {
       const call = mockSendMail.mock.calls[0] as [{ html: string }];
       expect(call[0].html).toContain('Test Job');
       expect(call[0].html).toContain('job-1');
+      expect(call[0].html).toContain('completed successfully');
+      expect(call[0].html).not.toContain('<th>Reason</th>');
+    });
+
+    // Review 2026-11-12 #15: a Warning run was mailed as "completed
+    // successfully", green, and without the reason.
+    it('mails a Warning run as finished with warnings, with the escaped reason', async () => {
+      emailService.updateConfig(testConfig);
+      await emailService.sendJobCompleted({
+        jobId: 'job-1',
+        jobName: 'Test Job',
+        runId: 'run-1',
+        status: 'warning',
+        reason: 'a <b> & c',
+        filesScanned: 100,
+        filesCopied: 50,
+        filesDeleted: 0,
+        filesSkipped: 50,
+        duration: '5m 30s',
+      });
+
+      const mail = mockSendMail.mock.calls[0]?.[0] as { subject: string; html: string };
+      expect(mail.subject).toBe('[SyncVault] Job finished with warnings: Test Job');
+      expect(mail.html).not.toContain('successfully');
+      expect(mail.html).toContain('class="status-warning"');
+      expect(mail.html).not.toContain('class="status-success"');
+      expect(mail.html).toContain('a &lt;b&gt; &amp; c');
     });
   });
 

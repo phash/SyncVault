@@ -13,6 +13,7 @@ import type { FastifyInstance } from 'fastify';
 import { createTestServer } from '../test-helpers.js';
 import { EmailService } from './email-service.js';
 import { attachEmailNotifications } from './email-notifier.js';
+import { RunStatus } from '@syncvault/core';
 
 const mockSendMail = vi.fn().mockResolvedValue({ messageId: 'id' });
 
@@ -277,8 +278,60 @@ describe('attachEmailNotifications (SVC-5)', () => {
 
       await runToEnd(job.id);
 
-      expect(app.repos.runs.findByJobId(job.id)[0]?.status).toBe('warning');
+      const run = app.repos.runs.findByJobId(job.id)[0];
+      expect(run?.status).toBe('warning');
       expect(mockSendMail).toHaveBeenCalledOnce();
+      // Review 2026-11-12 #15: the mail says it is a warning, and why.
+      const mail = mockSendMail.mock.calls[0]?.[0] as { subject: string; html: string };
+      expect(mail.subject).toBe('[SyncVault] Job finished with warnings: Nightly Documents');
+      expect(mail.html).not.toContain('successfully');
+      expect(mail.html).toContain('class="status-warning"');
+      expect(run?.errorMessage).toContain('conflict');
+      expect(mail.html).toContain(run?.errorMessage ?? '<missing reason>');
+    });
+
+    it('mails a Warning workflow with the reason from its run row', async () => {
+      new EmailService(app.repos.settings).setEnabled(true);
+      const workflow = app.repos.workflows.create({
+        name: 'Sicherung Praxis',
+        description: '',
+        steps: [
+          { id: 'source-1', type: 'source', config: { path: src }, retryCount: 0, retryDelayMs: 0 },
+        ],
+        edges: [],
+        triggers: [],
+        enabled: true,
+      });
+      const run = app.repos.runs.create({ workflowId: workflow.id });
+      app.repos.runs.markAsFinished(run.id, RunStatus.Warning, '2 file(s) could not be read');
+
+      app.syncEngine.emit('workflow:finished', {
+        workflowId: workflow.id,
+        runId: run.id,
+        cancelled: false,
+        status: RunStatus.Warning,
+        summary: {
+          runId: run.id,
+          workflowId: workflow.id,
+          success: true,
+          partial: true,
+          durationMs: 1000,
+          filesScanned: 5,
+          filesCopied: 3,
+          bytesTransferred: 0,
+          throughputBytes: 0,
+          errors: 2,
+          skipped: 0,
+          stepResults: [],
+        },
+      });
+      await notifier.pending();
+
+      expect(mockSendMail).toHaveBeenCalledOnce();
+      const mail = mockSendMail.mock.calls[0]?.[0] as { subject: string; html: string };
+      expect(mail.subject).toBe('[SyncVault] Job finished with warnings: Sicherung Praxis');
+      expect(mail.html).not.toContain('successfully');
+      expect(mail.html).toContain('2 file(s) could not be read');
     });
 
     it('mails a successful workflow only in mode "all"', async () => {
