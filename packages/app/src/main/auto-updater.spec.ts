@@ -103,6 +103,20 @@ describe('auto-updater', () => {
     expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalled();
   });
 
+  // Review 2026-11-12 #88: a quit that installs an update must never be
+  // followed by a relaunch — the app would start under the running installer.
+  it('triggerInstall marks the quit as an update install before quitting', async () => {
+    vi.resetModules();
+    const updater = await import('./auto-updater.js');
+    expect(updater.isUpdateInstallInProgress()).toBe(false);
+    let seenDuringQuit = false;
+    mockAutoUpdater.quitAndInstall.mockImplementationOnce(() => {
+      seenDuringQuit = updater.isUpdateInstallInProgress();
+    });
+    updater.triggerInstall();
+    expect(seenDuringQuit).toBe(true);
+  });
+
   it('triggerUpdateDownload calls autoUpdater.downloadUpdate', async () => {
     const { triggerUpdateDownload } = await import('./auto-updater.js');
     await triggerUpdateDownload();

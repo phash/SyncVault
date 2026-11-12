@@ -11,7 +11,7 @@ import {
   removeIpcHandlers,
   ALLOWED_EXTERNAL_SCHEMES,
 } from './ipc-handlers.js';
-import { setupAutoUpdater } from './auto-updater.js';
+import { isUpdateInstallInProgress, setupAutoUpdater } from './auto-updater.js';
 import {
   createStartupBreadcrumbs,
   createStartupTimer,
@@ -24,6 +24,11 @@ import { startFailureKeyFor, startupResultFor } from './startup-adoption.js';
 import { reportServiceStartFailure } from './service-start-failure.js';
 import { trayStatusFor, UNREACHABLE_GRACE_MS } from './tray-status.js';
 import type { TrayStatus } from './tray-manager.js';
+import {
+  createQuitContinuation,
+  decideSecondInstance,
+  secondInstanceRelaunchArgs,
+} from './second-instance.js';
 import {
   getServiceLinkState,
   onServiceLinkStateChange,
@@ -126,6 +131,20 @@ async function requestQuit(): Promise<void> {
 // Set on the first before-quit pass (or by a Windows session end) so the
 // re-triggered app.quit() after the drain falls straight through.
 let isAsyncQuitInProgress = false;
+let isSessionEnding = false;
+
+// What happens once the drain is done: quit — and start again first when the
+// user launched SyncVault while this instance was quitting. `app.relaunch()`
+// only schedules the start; it runs after this process has really exited and
+// released the single-instance lock.
+const quitContinuation = createQuitContinuation({
+  relaunch: (args) => {
+    app.relaunch({ args });
+  },
+  quit: () => app.quit(),
+  isUpdateInstall: isUpdateInstallInProgress,
+  isSessionEnd: () => isSessionEnding,
+});
 
 // APP-4: one idempotent drain shared by before-quit and the Windows
 // session-end handlers (see shutdown-drain.ts for the exact sequence).
@@ -621,6 +640,7 @@ function createWindow(startHidden = false): void {
     drain: runShutdownDrain,
     onStart: () => {
       isQuitting = true;
+      isSessionEnding = true; // Windows is shutting down: never relaunch
       isAsyncQuitInProgress = true; // before-quit must fall straight through
     },
     onDrained: () => app.quit(),
@@ -687,6 +707,14 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', (_event, argv) => {
+    // This instance is on its way out and still holds the lock while it
+    // drains: its window is about to close, so revealing it would leave the
+    // user with no SyncVault at all. Start again once the quit is through.
+    if (decideSecondInstance({ isQuitting }) === 'relaunch-after-quit') {
+      quitContinuation.requestRelaunch(secondInstanceRelaunchArgs(process.argv, argv));
+      logServiceError('Second launch while quitting', 'the app starts again after the quit');
+      return;
+    }
     if (mainWindow) revealWindow(mainWindow);
     // FUNC-S-57: Windows delivers the deep-link URL as an argv entry to the
     // already-running first instance. Parse it and route to the renderer.
@@ -797,5 +825,6 @@ app.on('before-quit', (event) => {
 
   // Re-trigger quit afterwards. Now isAsyncQuitInProgress is true so the
   // second before-quit pass falls through and Electron actually exits.
-  void runShutdownDrain().then(() => app.quit());
+  // (A second launch during the drain is honoured here: relaunch, then quit.)
+  void runShutdownDrain().then(() => quitContinuation.finish());
 });

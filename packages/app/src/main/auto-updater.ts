@@ -179,7 +179,17 @@ export async function triggerUpdateCheck(): Promise<void> {
   await runCheck();
 }
 
+let updateInstallInProgress = false;
+
+/** True once this process is quitting in order to run the update installer. */
+export function isUpdateInstallInProgress(): boolean {
+  return updateInstallInProgress;
+}
+
 export function triggerInstall(): void {
+  // Set first: the quit that follows must not relaunch the app (a second
+  // launch during the drain asks for that) under the running installer.
+  updateInstallInProgress = true;
   autoUpdater.quitAndInstall();
 }
 
