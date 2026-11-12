@@ -4,7 +4,7 @@
 
 import { describe, it, expect } from 'vitest';
 import type { Node, Edge } from '@xyflow/react';
-import type { Job } from '@syncvault/core';
+import type { Job, Workflow } from '@syncvault/core';
 import {
   JobType,
   TriggerType,
@@ -22,6 +22,7 @@ import {
   hiddenConfigKeysForGraph,
 } from './compiler.js';
 import type { PipelineNodeData, PipelineMetadata } from './types.js';
+import { buildJobPayload, defaultSimpleForm } from '../pages/simple-job-mapping.js';
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -776,5 +777,88 @@ describe('schedule trigger without a cron (#33)', () => {
       expect(parsed.success).toBe(true);
       expect(payload.triggers[0]).toEqual({ type: 'schedule', cron: '0 2 * * *' });
     }
+  });
+});
+
+// Review 2026-11-12 #36: per-step retry was lost on every advanced-editor save
+// (the editor never read it back), ticking the box alone stored 0, and
+// unticking it kept retrying.
+describe('per-step retry round trip (#36)', () => {
+  function asWorkflow(payload: ReturnType<typeof compileWorkflow>): Workflow {
+    // Test-only: CreateWorkflowPayload carries `type: string` per step,
+    // Workflow a literal union; the runtime shape is the same (see above).
+    return { id: 'wf-1', createdAt: 0, updatedAt: 0, ...payload } as never;
+  }
+
+  it('keeps the Sicherung backup step retry of the simple builder through the editor', () => {
+    const built = buildJobPayload({
+      ...defaultSimpleForm(),
+      name: 'Sicherung',
+      mode: 'backup',
+      sources: ['/data/a'],
+      destination: '/backup',
+      nameTemplate: 'sicherung_%YYYY%MM%DD',
+    });
+    if (built.kind !== 'workflow') throw new Error('expected a workflow');
+    const { nodes, edges, metadata } = decompileWorkflow(asWorkflow(built.payload));
+    const again = compileWorkflow(nodes, edges, metadata);
+    const backup = again.steps.find((st) => st.type === 'backup');
+    expect(backup?.retryCount).toBe(3);
+    expect(backup?.retryDelayMs).toBe(5000);
+    expect(again.steps.find((st) => st.type === 'source')?.retryCount).toBe(0);
+    for (const step of again.steps) {
+      expect(WorkflowStepSchema.safeParse(step).success, step.id).toBe(true);
+      expect(Object.keys(step.config)).not.toContain('retry');
+      expect(Object.keys(step.config)).not.toContain('retryCount');
+      expect(Object.keys(step.config)).not.toContain('retryDelayMs');
+    }
+  });
+
+  it('seeds the form from the step', () => {
+    const wf = asWorkflow({
+      name: 'w',
+      description: '',
+      enabled: true,
+      triggers: [],
+      edges: [],
+      steps: [
+        { id: 'a', type: 'delete', config: {}, retryCount: 2, retryDelayMs: 1000 },
+        { id: 'b', type: 'delete', config: {}, retryCount: 0, retryDelayMs: 5000 },
+      ],
+    });
+    const { nodes } = decompileWorkflow(wf);
+    expect(nodes[0]?.data.config).toEqual({ retry: true, retryCount: 2, retryDelayMs: 1000 });
+    expect(nodes[1]?.data.config).toEqual({ retry: false });
+  });
+
+  function stepOf(config: Record<string, unknown>): { retryCount: number; retryDelayMs: number } {
+    const payload = compileWorkflow(
+      [makeNode('x', 'action', 'delete-action', config)],
+      [],
+      baseMeta,
+    );
+    const step = payload.steps[0];
+    if (!step) throw new Error('no step');
+    return { retryCount: step.retryCount, retryDelayMs: step.retryDelayMs };
+  }
+
+  it('ticking the box alone retries with the defaults shown', () => {
+    expect(stepOf({ retry: true })).toEqual({ retryCount: 3, retryDelayMs: 5000 });
+  });
+
+  it('a cleared count falls back to the default shown', () => {
+    expect(stepOf({ retry: true, retryCount: '', retryDelayMs: '' })).toEqual({
+      retryCount: 3,
+      retryDelayMs: 5000,
+    });
+  });
+
+  it('unticking turns retry off even with a count left in the form', () => {
+    expect(stepOf({ retry: false, retryCount: 5 }).retryCount).toBe(0);
+  });
+
+  it('keeps a typed count inside what the service accepts', () => {
+    expect(stepOf({ retry: true, retryCount: 99 }).retryCount).toBe(10);
+    expect(stepOf({ retry: true, retryCount: 2.6 }).retryCount).toBe(3);
   });
 });

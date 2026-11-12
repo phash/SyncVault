@@ -69,6 +69,13 @@ const sftpSource: NodeDefinition = {
 
 // ── Action Nodes ───────────────────────────────────────────────────────────
 
+/**
+ * What the retry fields show before the user types a number, and what a
+ * ticked "retry" compiles to when the number fields were left alone or
+ * cleared. One constant for both, so they cannot drift (review 2026-11-12 #36).
+ */
+export const RETRY_DEFAULTS = { count: 3, delayMs: 5000 } as const;
+
 /** Shared retry config fields added to all action nodes (shown in Advanced section). */
 const RETRY_FIELDS: NodeDefinition['configFields'] = [
   {
@@ -82,7 +89,7 @@ const RETRY_FIELDS: NodeDefinition['configFields'] = [
     key: 'retryCount',
     labelKey: 'pipeline.config.retryCount',
     type: 'number',
-    defaultValue: 3,
+    defaultValue: RETRY_DEFAULTS.count,
     dependsOn: { key: 'retry', value: true },
     section: 'advanced',
   },
@@ -90,7 +97,7 @@ const RETRY_FIELDS: NodeDefinition['configFields'] = [
     key: 'retryDelayMs',
     labelKey: 'pipeline.config.retryDelayMs',
     type: 'number',
-    defaultValue: 5000,
+    defaultValue: RETRY_DEFAULTS.delayMs,
     dependsOn: { key: 'retry', value: true },
     section: 'advanced',
   },

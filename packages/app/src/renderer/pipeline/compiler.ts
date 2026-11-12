@@ -16,7 +16,7 @@ import type {
 } from './types.js';
 import { DEFAULT_SCHEDULE_CRON } from './types.js';
 import type { CreateJobPayload, CreateWorkflowPayload } from '../hooks/useServiceApi.js';
-import { getNodeDefinition } from './node-registry.js';
+import { getNodeDefinition, RETRY_DEFAULTS } from './node-registry.js';
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -633,7 +633,7 @@ export function decompileWorkflow(workflow: Workflow): {
         nodeType,
         label: def?.labelKey ?? `pipeline.nodes.${step.type}`,
         icon: def?.icon ?? 'folder',
-        config: step.config,
+        config: { ...step.config, ...retryFormOf(step) },
         isConfigured: true,
       },
     });
@@ -677,12 +677,7 @@ export function compileWorkflow(
     id: node.id,
     type: mapNodeTypeToStepType(node.data.nodeType),
     config: toStepConfig(node.data.config, mapNodeTypeToStepType(node.data.nodeType)),
-    retryCount:
-      typeof node.data.config['retryCount'] === 'number' ? node.data.config['retryCount'] : 0,
-    retryDelayMs:
-      typeof node.data.config['retryDelayMs'] === 'number'
-        ? node.data.config['retryDelayMs']
-        : 5000,
+    ...stepRetry(node.data.config),
   }));
 
   const workflowEdges = edges
@@ -750,6 +745,45 @@ const EDITOR_ONLY_CONFIG_KEYS: ReadonlySet<string> = new Set([
   'retryCount',
   'retryDelayMs',
 ]);
+
+/** Bounds of the step-level retry fields in `WorkflowStepSchema`. */
+const MAX_RETRY_COUNT = 10;
+const MAX_RETRY_DELAY_MS = 10 * 60 * 1000;
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function clampInt(value: number, max: number): number {
+  return Math.min(max, Math.max(0, Math.round(value)));
+}
+
+/**
+ * The step's retry fields as the editor's form holds them (review 2026-11-12
+ * #36). A step that retries ticks the box and shows its numbers; one that
+ * does not leaves the count unset, so ticking the box shows the default.
+ */
+function retryFormOf(step: { retryCount: number; retryDelayMs: number }): Record<string, unknown> {
+  if (step.retryCount > 0) {
+    return { retry: true, retryCount: step.retryCount, retryDelayMs: step.retryDelayMs };
+  }
+  return step.retryDelayMs !== RETRY_DEFAULTS.delayMs
+    ? { retry: false, retryDelayMs: step.retryDelayMs }
+    : { retry: false };
+}
+
+/**
+ * The step-level retry fields from the form: the checkbox decides, a number
+ * left alone or cleared means the default the form showed, and the result
+ * stays inside what the service accepts (review 2026-11-12 #36).
+ */
+function stepRetry(config: Record<string, unknown>): { retryCount: number; retryDelayMs: number } {
+  const delay = finiteNumber(config['retryDelayMs']) ?? RETRY_DEFAULTS.delayMs;
+  const retryDelayMs = clampInt(delay, MAX_RETRY_DELAY_MS);
+  if (config['retry'] !== true) return { retryCount: 0, retryDelayMs };
+  const count = finiteNumber(config['retryCount']) ?? RETRY_DEFAULTS.count;
+  return { retryCount: clampInt(count, MAX_RETRY_COUNT), retryDelayMs };
+}
 
 const NO_HIDDEN_CONFIG_KEYS: ReadonlySet<string> = new Set();
 
