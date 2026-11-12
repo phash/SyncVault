@@ -22,7 +22,7 @@ import { setupDeepLinks, setPendingDeepLink, toDeepLinkPayload } from './deep-li
 import { startEmbedded } from './embedded-start.js';
 import { startFailureKeyFor, startupResultFor } from './startup-adoption.js';
 import { reportServiceStartFailure } from './service-start-failure.js';
-import { trayStatusFor, UNREACHABLE_GRACE_MS } from './tray-status.js';
+import { createUnreachableGrace, trayStatusFor } from './tray-status.js';
 import type { TrayStatus } from './tray-manager.js';
 import {
   createQuitContinuation,
@@ -392,8 +392,8 @@ async function adoptRunningService(
 // ---------------------------------------------------------------------------
 let lastActivity: TrayStatus = 'idle';
 let serviceStartFailed = false;
-let unreachableSince: number | null = null;
-let unreachableTimer: ReturnType<typeof setTimeout> | null = null;
+// A short "unreachable" at logon is normal; say so only when it lasts.
+const unreachableGrace = createUnreachableGrace(() => refreshTray());
 
 function refreshTray(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -401,22 +401,13 @@ function refreshTray(): void {
     linkState: getServiceLinkState(),
     activity: lastActivity,
     startFailed: serviceStartFailed,
-    unreachableForMs: unreachableSince === null ? 0 : Date.now() - unreachableSince,
+    unreachableForMs: unreachableGrace.unreachableForMs(),
   });
   trayManager.updateStatus(status, mainWindow, detailKey);
 }
 
 onServiceLinkStateChange((state) => {
-  if (unreachableTimer !== null) clearTimeout(unreachableTimer);
-  unreachableTimer = null;
-  if (state === 'unreachable') {
-    unreachableSince = Date.now();
-    // A short "unreachable" at logon is normal; say so only when it lasts.
-    unreachableTimer = setTimeout(refreshTray, UNREACHABLE_GRACE_MS);
-    unreachableTimer.unref();
-  } else {
-    unreachableSince = null;
-  }
+  unreachableGrace.onLinkState(state);
   refreshTray();
 });
 

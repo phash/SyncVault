@@ -46,3 +46,40 @@ export function trayStatusFor(input: TrayStatusInput): TrayStatusResult {
   }
   return { status: input.activity, detailKey: null };
 }
+
+export interface UnreachableGrace {
+  /** Feed every link-state change; restarts the grace on `unreachable`. */
+  onLinkState(state: ServiceLinkState): void;
+  /** `UNREACHABLE_GRACE_MS` once the grace timer has fired, 0 before. */
+  unreachableForMs(): number;
+}
+
+/**
+ * The grace period as a flag the timer sets. Re-deriving the elapsed time
+ * from `Date.now()` in the timer callback is not safe: Node arms timers from
+ * the loop's cached time, so the callback can run at 59 99x ms, read "not
+ * yet", and — the timer being one-shot and the link listener firing only on
+ * a change — the tray would never say "unreachable" while the service
+ * stayed down.
+ */
+export function createUnreachableGrace(onGraceOver: () => void): UnreachableGrace {
+  let over = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  return {
+    onLinkState(state): void {
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      over = false;
+      if (state !== 'unreachable') return;
+      timer = setTimeout(() => {
+        timer = null;
+        over = true;
+        onGraceOver();
+      }, UNREACHABLE_GRACE_MS);
+      timer.unref?.();
+    },
+    unreachableForMs(): number {
+      return over ? UNREACHABLE_GRACE_MS : 0;
+    },
+  };
+}
