@@ -269,7 +269,9 @@ describe('TrayManager', () => {
 
     manager.updateStatus('error', mockWindow as never);
 
-    expect(mockTrayMethods.setToolTip).toHaveBeenCalledWith('SyncVault – Error');
+    expect(mockTrayMethods.setToolTip).toHaveBeenCalledWith(
+      'SyncVault – Last run had problems – see the history in SyncVault',
+    );
   });
 
   // Review 2026-11-12 #74: the same status again must not rebuild the tray

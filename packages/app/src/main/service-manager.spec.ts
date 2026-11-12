@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import { ServiceManager } from './service-manager.js';
 
 // Mock electron
@@ -612,6 +612,146 @@ describe('ServiceManager', () => {
       send('step:started', { runId: 'w1', stepId: 's2' });
       expect(activity).toHaveBeenLastCalledWith('idle');
       expect(tokenManager.getActiveRunCount()).toBe(0);
+    });
+  });
+
+  // Review 2026-11-12 #82: a failed backup kept the tray red only until the
+  // next run of ANY job started, and never after a restart.
+  describe('failed runs stay visible per owner', () => {
+    let mockWs: MockWs;
+    let tokenManager: ServiceManager;
+    let fetchMock: Mock<(url: string, init?: RequestInit) => Promise<Response>>;
+    let activity: Mock<(status: string) => void>;
+
+    const send = (type: string, payload: Record<string, unknown>): void =>
+      mockWs.emit('message', { data: JSON.stringify({ type, payload }) });
+
+    function respond(body: unknown): Response {
+      return new Response(JSON.stringify(body), { status: 200 });
+    }
+
+    function seed(
+      latest: Array<{ jobId: string; status: string }>,
+      jobs: Array<{ id: string; enabled: boolean }> = [],
+      workflows: Array<{ id: string; enabled: boolean }> = [],
+    ): void {
+      fetchMock.mockImplementation((url: string) => {
+        if (url.endsWith('/api/runs/latest')) return Promise.resolve(respond({ data: latest }));
+        if (url.endsWith('/api/jobs')) return Promise.resolve(respond({ data: jobs }));
+        if (url.endsWith('/api/workflows')) return Promise.resolve(respond({ data: workflows }));
+        return Promise.reject(new Error('unexpected ' + url));
+      });
+    }
+
+    beforeEach(() => {
+      mockWs = createMockWs();
+      vi.stubGlobal(
+        'WebSocket',
+        vi.fn(function MockWS(this: object) {
+          Object.assign(this, mockWs);
+        }),
+      );
+      fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();
+      fetchMock.mockRejectedValue(new Error('offline'));
+      vi.stubGlobal('fetch', fetchMock);
+      tokenManager = new ServiceManager('http://127.0.0.1:7432', () => 'test-token');
+      activity = vi.fn<(status: string) => void>();
+      tokenManager.setActivityListener(activity);
+      tokenManager.connectWebSocket();
+    });
+
+    afterEach(() => {
+      tokenManager.disconnect();
+      vi.unstubAllGlobals();
+    });
+
+    it('another job starting and succeeding does not clear a failed job', () => {
+      send('job:error', { runId: 'r1', jobId: 'A', error: 'x' });
+      expect(activity).toHaveBeenLastCalledWith('error');
+      send('job:started', { runId: 'r2', jobId: 'B' });
+      expect(activity).toHaveBeenLastCalledWith('running');
+      send('job:finished', { runId: 'r2', jobId: 'B', status: 'success' });
+      expect(activity).toHaveBeenLastCalledWith('error');
+      // Only a success of the failed job itself clears it.
+      send('job:started', { runId: 'r3', jobId: 'A' });
+      send('job:finished', { runId: 'r3', jobId: 'A', status: 'success' });
+      expect(activity).toHaveBeenLastCalledWith('idle');
+    });
+
+    it('works the same for a Sicherung', () => {
+      send('workflow:finished', { runId: 'w1', workflowId: 'wf1', status: 'error' });
+      send('step:started', { runId: 'w2', stepId: 's1' });
+      send('workflow:finished', { runId: 'w2', workflowId: 'wf2', status: 'success' });
+      expect(activity).toHaveBeenLastCalledWith('error');
+      send('step:started', { runId: 'w3', stepId: 's1' });
+      send('workflow:finished', { runId: 'w3', workflowId: 'wf1', status: 'success' });
+      expect(activity).toHaveBeenLastCalledWith('idle');
+    });
+
+    it('a cancel neither sets nor clears a failure', () => {
+      send('job:finished', { runId: 'r1', jobId: 'A', status: 'error' });
+      send('job:finished', { runId: 'r2', jobId: 'A', status: 'cancelled' });
+      expect(activity).toHaveBeenLastCalledWith('error');
+      send('job:finished', { runId: 'r3', jobId: 'A', status: 'success' });
+      send('job:finished', { runId: 'r4', jobId: 'B', status: 'cancelled' });
+      expect(activity).toHaveBeenLastCalledWith('idle');
+    });
+
+    it('takes the last result of every enabled job from the service when connected', async () => {
+      seed(
+        [
+          { jobId: 'A', status: 'error' },
+          { jobId: 'B', status: 'success' },
+        ],
+        [
+          { id: 'A', enabled: true },
+          { id: 'B', enabled: true },
+        ],
+      );
+      mockWs.emit('open');
+      await vi.waitFor(() => expect(activity).toHaveBeenLastCalledWith('error'));
+      const [url, init] = fetchMock.mock.calls.find((c) => String(c[0]).endsWith('/latest'))!;
+      expect(url).toBe('http://127.0.0.1:7432/api/runs/latest');
+      expect(init?.headers).toEqual({ Authorization: 'Bearer test-token' });
+    });
+
+    it('ignores the old failure of a disabled job and a warning-free history', async () => {
+      seed(
+        [
+          { jobId: 'A', status: 'error' },
+          { jobId: 'wf1', status: 'success' },
+        ],
+        [{ id: 'A', enabled: false }],
+        [{ id: 'wf1', enabled: true }],
+      );
+      send('job:error', { runId: 'r1', jobId: 'A', error: 'x' });
+      expect(activity).toHaveBeenLastCalledWith('error');
+      // A reconnect reconciles what ended while disconnected.
+      mockWs.emit('open');
+      await vi.waitFor(() => expect(activity).toHaveBeenLastCalledWith('idle'));
+    });
+
+    it('keeps its state when the service cannot be asked', async () => {
+      send('job:error', { runId: 'r1', jobId: 'A', error: 'x' });
+      mockWs.emit('open');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(activity).toHaveBeenLastCalledWith('error');
+    });
+
+    it('drops an answer that arrives after disconnect', async () => {
+      let release: (r: Response) => void = () => {};
+      fetchMock.mockImplementation(
+        (url: string) =>
+          new Promise<Response>((resolve) => {
+            if (url.endsWith('/latest')) release = resolve;
+            else resolve(respond({ data: [{ id: 'A', enabled: true }] }));
+          }),
+      );
+      mockWs.emit('open');
+      tokenManager.disconnect();
+      release(respond({ data: [{ jobId: 'A', status: 'error' }] }));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(activity).not.toHaveBeenCalledWith('error');
     });
   });
 });

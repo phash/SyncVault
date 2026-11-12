@@ -7,6 +7,19 @@ export type ServiceStatus = 'running' | 'stopped' | 'error';
 /** Activity state derived from the WS job events (FUNC-S-59). */
 export type ActivityStatus = 'idle' | 'running' | 'error';
 
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+}
+
+/**
+ * The job or Sicherung a run event belongs to. Without one, a shared key —
+ * never weaker than the old single flag.
+ */
+function ownerOf(fields: Record<string, unknown>): string {
+  const owner = fields['jobId'] ?? fields['workflowId'];
+  return typeof owner === 'string' ? owner : '*';
+}
+
 export class ServiceManager {
   private readonly baseUrl: string;
   private readonly wsUrl: string;
@@ -34,7 +47,14 @@ export class ServiceManager {
   private readonly activeRuns = new Set<string>();
   // Review 2026-11-12 #7: runs whose job:finished / job:error arrived.
   private readonly endedRuns = new EndedRuns();
-  private lastRunFailed = false;
+  /**
+   * Review 2026-11-12 #82: owners (job or Sicherung id) whose last run failed
+   * or ended with a warning. One global flag was cleared by the next start of
+   * ANY job, so a failed nightly backup vanished from the tray by morning.
+   * Only a success of the same owner clears its entry; a cancel changes
+   * nothing. Rebuilt from the service's run history on every connect.
+   */
+  private readonly failedOwners = new Set<string>();
   /**
    * Review 2026-11-12 #74: the last value handed to the listener. The tray is
    * rebuilt (icon from disk, tooltip, menu) per report, and a sync sends ~10
@@ -138,6 +158,7 @@ export class ServiceManager {
         }
         this.clearReconnectTimer();
         this.notifyRenderer('service:status-changed', 'running');
+        void this.seedFailedOwners(token, gen);
       });
 
       socket.addEventListener('message', (event: MessageEvent<unknown>) => {
@@ -185,7 +206,6 @@ export class ServiceManager {
             this.endedRuns.delete(runId);
             this.activeRuns.add(runId);
           }
-          this.lastRunFailed = false;
           break;
         case 'job:progress':
           this.notifyRenderer('job:progress', payload);
@@ -201,9 +221,7 @@ export class ServiceManager {
           }
           // FUNC-S-59: a non-success finish drives the tray to the error
           // icon. A user cancel is not a failure.
-          const status = fields['status'];
-          this.lastRunFailed =
-            status !== undefined && status !== 'success' && status !== 'cancelled';
+          this.recordEnd(ownerOf(fields), fields['status']);
           break;
         }
         case 'job:error':
@@ -211,7 +229,7 @@ export class ServiceManager {
             this.activeRuns.delete(runId);
             this.endedRuns.add(runId);
           }
-          this.lastRunFailed = true;
+          this.failedOwners.add(ownerOf(fields));
           break;
         case 'job:paused':
           // APP-30: a paused run is no longer copying.
@@ -224,7 +242,6 @@ export class ServiceManager {
           // 0.10.4: a Sicherung sends no job:* events. Its steps carry the
           // run id (its `runs` row) — the first one makes the tray busy.
           if (runId && !this.endedRuns.has(runId)) this.activeRuns.add(runId);
-          this.lastRunFailed = false;
           break;
         case 'workflow:finished': {
           if (runId) {
@@ -233,9 +250,7 @@ export class ServiceManager {
           }
           // As for jobs: a user cancel is not a failure, anything else that
           // is not a clean success turns the tray red.
-          const status = fields['status'];
-          this.lastRunFailed =
-            status !== undefined && status !== 'success' && status !== 'cancelled';
+          this.recordEnd(ownerOf(fields), fields['status']);
           break;
         }
         default:
@@ -247,9 +262,61 @@ export class ServiceManager {
     }
   }
 
+  private recordEnd(owner: string, status: unknown): void {
+    if (status === undefined || status === 'cancelled') return;
+    if (status === 'success') this.failedOwners.delete(owner);
+    else this.failedOwners.add(owner);
+  }
+
+  /**
+   * #82: the last result of every enabled job and Sicherung, from the
+   * service. Covers a restart, runs that ended while disconnected and the
+   * startup sweep of crashed runs (which sends no event). A failed request
+   * leaves the current state alone; an answer for an older connection is
+   * dropped.
+   */
+  private async seedFailedOwners(token: string, gen: number): Promise<void> {
+    const get = async (path: string): Promise<unknown[]> => {
+      const response = await fetch(`${this.baseUrl}${path}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const body: unknown = await response.json();
+      const data = body && typeof body === 'object' && 'data' in body ? body.data : body;
+      return Array.isArray(data) ? (data as unknown[]) : [];
+    };
+    let latest: unknown[];
+    let owners: unknown[];
+    try {
+      const [runs, jobs, workflows] = await Promise.all([
+        get('/api/runs/latest'),
+        get('/api/jobs'),
+        get('/api/workflows'),
+      ]);
+      latest = runs;
+      owners = [...jobs, ...workflows];
+    } catch {
+      return;
+    }
+    if (gen !== this.generation) return;
+    const enabled = new Set<string>();
+    for (const owner of owners) {
+      const o = asRecord(owner);
+      if (typeof o['id'] === 'string' && o['enabled'] !== false) enabled.add(o['id']);
+    }
+    this.failedOwners.clear();
+    for (const run of latest) {
+      const r = asRecord(run);
+      const owner = r['jobId'];
+      if (typeof owner !== 'string' || !enabled.has(owner)) continue;
+      if (r['status'] === 'error' || r['status'] === 'warning') this.failedOwners.add(owner);
+    }
+    this.reportActivity();
+  }
+
   private currentActivity(): ActivityStatus {
     if (this.activeRuns.size > 0) return 'running';
-    return this.lastRunFailed ? 'error' : 'idle';
+    return this.failedOwners.size > 0 ? 'error' : 'idle';
   }
 
   /**
