@@ -644,6 +644,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   }
 
   // ── Sentence form ───────────────────────────────────────────────────────
+  const sourceMarker = form.when === 'auto' ? t('simpleJob.when') : t('simpleJob.sources');
   return (
     <section className="sv-page sv-simple-job" data-testid="simple-job-builder">
       <h2 className="sv-page__title">{title}</h2>
@@ -670,11 +671,15 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
         )}
       </div>
 
-      {/* WENN — sources */}
+      {/* WENN — sources. Review 2026-11-12 #99: only a job started by
+          changes is "WENN sich Dateien … ändern"; a scheduled or manual one
+          just names its folders. */}
       <div className="sv-simple-job__clause">
-        <span className="sv-simple-job__marker">{t('simpleJob.when')}</span>
+        <span className="sv-simple-job__marker">{sourceMarker}</span>
         <div className="sv-simple-job__clause-body">
-          <p className="sv-simple-job__intro">{t('simpleJob.whenIntro')}</p>
+          <p className="sv-simple-job__intro">
+            {form.when === 'auto' ? t('simpleJob.whenIntro') : t('simpleJob.sourcesIntro')}
+          </p>
           <ul className="sv-simple-job__folders">
             {form.sources.map((src, idx) => (
               <li key={idx} className="sv-simple-job__folder-row">
@@ -684,7 +689,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
                   className="sv-input"
                   value={src}
                   placeholder="C:\\…"
-                  aria-label={`${t('simpleJob.when')} ${idx + 1}`}
+                  aria-label={`${sourceMarker} ${idx + 1}`}
                   aria-invalid={Boolean(errors.sources)}
                   onChange={(e) => setSource(idx, e.target.value)}
                 />

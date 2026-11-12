@@ -144,7 +144,9 @@
     "partialSaveOldWorkflow": "La nouvelle tâche a été enregistrée, mais l'ancienne sauvegarde n'a pas pu être supprimée. « Supprimer l'ancienne entrée » réessaie sans rien créer en double.",
     "retryDeleteOld": "Supprimer l'ancienne entrée",
     "discardConfirm": "Vos saisies ne sont pas encore enregistrées et seront perdues. Quitter quand même la page ?",
-    "saveNeedsService": "Vous pourrez enregistrer dès que l’application sera connectée au service SyncVault (voir l’avis ci-dessus). Vos saisies sont conservées jusque-là."
+    "saveNeedsService": "Vous pourrez enregistrer dès que l’application sera connectée au service SyncVault (voir l’avis ci-dessus). Vos saisies sont conservées jusque-là.",
+    "sources": "SOURCE",
+    "sourcesIntro": "Ces dossiers :"
   },
   "nav": {
     "dashboard": "Tableau de bord",

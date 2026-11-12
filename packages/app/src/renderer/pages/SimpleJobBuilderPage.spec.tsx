@@ -1509,3 +1509,37 @@ describe('Several source folders', () => {
     expect(posts).toHaveLength(0);
   });
 });
+
+// Review 2026-11-12 #99: "WENN sich Dateien in diesen Ordnern ändern" stood
+// above the folders even when WANN said "nach Zeitplan" or "nur manuell".
+describe('The source clause follows WANN', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each(['schedule', 'manual'])(
+    'does not speak of changing files when started by %s',
+    async (when) => {
+      vi.stubGlobal('fetch', fetchRouter({}));
+      const user = userEvent.setup();
+      renderBuilder();
+      await gotoForm(user, 'custom');
+      await user.click(screen.getByTestId(`simple-when-${when}`));
+
+      expect(screen.queryByText(/ändern oder neu hinzukommen/)).not.toBeInTheDocument();
+      expect(screen.getByText('Diese Ordner:')).toBeInTheDocument();
+      expect(screen.getByTestId('simple-source-0')).toHaveAccessibleName('QUELLE 1');
+    },
+  );
+
+  it('keeps the WENN clause for a job started by changes', async () => {
+    vi.stubGlobal('fetch', fetchRouter({}));
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'custom');
+    await user.click(screen.getByTestId('simple-when-auto'));
+
+    expect(screen.getByText(/ändern oder neu hinzukommen/)).toBeInTheDocument();
+    expect(screen.getByTestId('simple-source-0')).toHaveAccessibleName('WENN 1');
+  });
+});

@@ -144,7 +144,9 @@
     "partialSaveOldWorkflow": "Il nuovo job è stato salvato, ma non è stato possibile rimuovere il vecchio backup. «Rimuovi la vecchia voce» riprova senza creare duplicati.",
     "retryDeleteOld": "Rimuovi la vecchia voce",
     "discardConfirm": "I dati inseriti non sono ancora salvati e andranno persi. Lasciare comunque la pagina?",
-    "saveNeedsService": "Potrai salvare non appena l’app sarà collegata al servizio SyncVault (vedi l’avviso in alto). Fino ad allora i dati inseriti restano."
+    "saveNeedsService": "Potrai salvare non appena l’app sarà collegata al servizio SyncVault (vedi l’avviso in alto). Fino ad allora i dati inseriti restano.",
+    "sources": "ORIGINE",
+    "sourcesIntro": "Queste cartelle:"
   },
   "nav": {
     "dashboard": "Dashboard",

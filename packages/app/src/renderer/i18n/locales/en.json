@@ -144,7 +144,9 @@
     "partialSaveOldWorkflow": "The new job was saved, but the old backup could not be removed. “Remove old entry” tries again without creating anything twice.",
     "retryDeleteOld": "Remove old entry",
     "discardConfirm": "Your input is not saved yet and will be lost. Leave this page anyway?",
-    "saveNeedsService": "You can save as soon as the app is connected to the SyncVault service (see the notice above). Your input is kept until then."
+    "saveNeedsService": "You can save as soon as the app is connected to the SyncVault service (see the notice above). Your input is kept until then.",
+    "sources": "SOURCE",
+    "sourcesIntro": "These folders:"
   },
   "nav": {
     "dashboard": "Dashboard",

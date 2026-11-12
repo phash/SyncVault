@@ -144,7 +144,9 @@
     "partialSaveOldWorkflow": "Der neue Job wurde gespeichert, aber die alte Sicherung konnte nicht entfernt werden. „Alten Eintrag entfernen“ versucht es erneut, ohne etwas doppelt anzulegen.",
     "retryDeleteOld": "Alten Eintrag entfernen",
     "discardConfirm": "Deine Eingaben sind noch nicht gespeichert und gehen verloren. Seite trotzdem verlassen?",
-    "saveNeedsService": "Speichern geht, sobald die App mit dem SyncVault-Dienst verbunden ist (siehe Hinweis oben). Deine Eingaben bleiben so lange erhalten."
+    "saveNeedsService": "Speichern geht, sobald die App mit dem SyncVault-Dienst verbunden ist (siehe Hinweis oben). Deine Eingaben bleiben so lange erhalten.",
+    "sources": "QUELLE",
+    "sourcesIntro": "Diese Ordner:"
   },
   "nav": {
     "dashboard": "Dashboard",
