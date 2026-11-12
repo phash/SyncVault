@@ -2,10 +2,11 @@
 // SyncVault — desktop app ↔ Windows Service pairing (SVC-6 / SEC-10)
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { IdentityVerdict, PairingRecord } from '@syncvault/service';
 import {
   connectToRunningService,
+  HEALTH_PROBE_TIMEOUT_MS,
   pairWithService,
   PairingFailedError,
   parseWhoamiSid,
@@ -65,7 +66,10 @@ function makeDeps(
 describe('connectToRunningService', () => {
   it('refuses to adopt another desktop app instance — its database is not ours', async () => {
     const deps = makeDeps({ fetch: (async () => health('app')) as unknown as typeof fetch });
-    expect(await connectToRunningService(BASE, deps)).toEqual({ state: 'foreign' });
+    expect(await connectToRunningService(BASE, deps)).toEqual({
+      state: 'foreign',
+      reason: 'app-instance',
+    });
   });
 
   it('treats a listener without a mode as an app instance, not the service', async () => {
@@ -91,8 +95,76 @@ describe('connectToRunningService', () => {
     const deps = makeDeps({ verdicts: { c1: 'mismatch' } });
     await deps.storeClient({ clientId: 'c1', token: 'tok' });
     const link = await connectToRunningService(BASE, deps);
-    expect(link).toEqual({ state: 'foreign' });
+    expect(link).toEqual({ state: 'foreign', reason: 'identity-mismatch' });
     expect(link).not.toHaveProperty('token');
+  });
+
+  // Review 2026-11-12 #61: a hand-over record the listener cannot prove is
+  // the same distrust as a stored one — never the friendlier "other session".
+  it('names a failed challenge for a hand-over record an identity mismatch', async () => {
+    const deps = makeDeps({ verdicts: { fresh: 'mismatch' } });
+    deps.handovers.set(SID, JSON.stringify({ clientId: 'fresh', token: 't', createdAt: 'x' }));
+    expect(await connectToRunningService(BASE, deps)).toEqual({
+      state: 'foreign',
+      reason: 'identity-mismatch',
+    });
+  });
+
+  // Review 2026-11-12 #17: a listener that accepts and never answers must not
+  // hold the whole start (waitReady, the link, the token) for minutes.
+  describe('a listener that never answers', () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    function hangingFetch(): typeof fetch {
+      return vi.fn(
+        (_input: unknown, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            const signal = init?.signal;
+            if (!signal) return; // no signal: hangs forever (the defect)
+            signal.addEventListener('abort', () => reject(new Error('aborted')));
+          }),
+      );
+    }
+
+    it('is unreachable after the probe timeout, and no token is read', async () => {
+      const readStoredClient = vi.fn(async () => null);
+      const verify = vi.fn(async (): Promise<IdentityVerdict> => 'verified');
+      const deps = makeDeps({ fetch: hangingFetch(), readStoredClient, verify });
+      const settled = vi.fn();
+      void connectToRunningService(BASE, deps).then(settled);
+      await vi.advanceTimersByTimeAsync(HEALTH_PROBE_TIMEOUT_MS - 1);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledWith({ state: 'unreachable' });
+      expect(readStoredClient).not.toHaveBeenCalled();
+      expect(verify).not.toHaveBeenCalled();
+    });
+
+    it('is unreachable when the headers arrive but the body never does', async () => {
+      const fetchImpl = vi.fn(async (_input: unknown, init?: RequestInit) => {
+        const res = new Response('', { status: 200 });
+        Object.defineProperty(res, 'json', {
+          value: () =>
+            new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+            }),
+        });
+        return res;
+      }) as unknown as typeof fetch;
+      const settled = vi.fn();
+      void connectToRunningService(BASE, makeDeps({ fetch: fetchImpl })).then(settled);
+      await vi.advanceTimersByTimeAsync(HEALTH_PROBE_TIMEOUT_MS);
+      expect(settled).toHaveBeenCalledWith({ state: 'unreachable' });
+    });
+  });
+
+  it('keeps the stored client when the challenge could not be asked', async () => {
+    const forgetStoredClient = vi.fn(async () => undefined);
+    const deps = makeDeps({ verdicts: { c1: 'unreachable' }, forgetStoredClient });
+    await deps.storeClient({ clientId: 'c1', token: 'tok' });
+    expect(await connectToRunningService(BASE, deps)).toEqual({ state: 'unreachable' });
+    expect(forgetStoredClient).not.toHaveBeenCalled();
   });
 
   it('drops a revoked client and picks up a fresh hand-over', async () => {

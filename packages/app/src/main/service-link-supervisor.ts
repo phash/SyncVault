@@ -20,6 +20,13 @@ import type { ServiceLink } from './service-pairing.js';
 /** Waits between attempts; the last one repeats. */
 export const LINK_RETRY_DELAYS_MS: readonly number[] = [2_000, 5_000, 10_000, 30_000];
 
+/**
+ * Longest one attempt may take. Every step of the connect is bounded on its
+ * own; this cap is the backstop, so a dependency that never settles cannot
+ * stop the retries for the rest of the session.
+ */
+export const LINK_CONNECT_CAP_MS = 60_000;
+
 const RETRY_STATES: ReadonlySet<ServiceLinkState> = new Set(['unreachable', 'needs-pairing']);
 
 export interface LinkSupervisorDeps {
@@ -59,11 +66,19 @@ export function createLinkSupervisor(deps: LinkSupervisorDeps): LinkSupervisor {
     if (stopped || !RETRY_STATES.has(deps.currentState())) return;
     inFlight = true;
     let link: ServiceLink;
+    let cap: ReturnType<typeof setTimeout> | undefined;
     try {
-      link = await deps.connect();
+      link = await Promise.race([
+        deps.connect(),
+        new Promise<ServiceLink>((resolve) => {
+          cap = setTimeout(() => resolve({ state: 'unreachable' }), LINK_CONNECT_CAP_MS);
+          (cap as { unref?: () => void }).unref?.();
+        }),
+      ]);
     } catch {
       link = { state: 'unreachable' };
     } finally {
+      clearTimeout(cap);
       inFlight = false;
     }
     if (stopped || !RETRY_STATES.has(deps.currentState())) return;

@@ -18,6 +18,8 @@ const VALID_CHANNELS = [
   'service:link-changed',
   // F8: a background scan for unreachable job folders finished.
   'service:unreachable-folders-changed',
+  // The service start (first, or after a config restore) finished.
+  'service:ready',
 ] as const;
 
 type ValidChannel = (typeof VALID_CHANNELS)[number];
@@ -86,6 +88,11 @@ contextBridge.exposeInMainWorld('syncvault', {
     waitReady: (): Promise<{ success: boolean; error?: string }> =>
       ipcRenderer.invoke('service:waitReady'),
     /**
+     * The start phase running right now (null: none). Answers at once, also
+     * while `waitReady` is still pending — for a "start takes long" notice.
+     */
+    getStartupPhase: (): Promise<string | null> => ipcRenderer.invoke('service:startupPhase'),
+    /**
      * K2 (audit v0.4.2): relaunches the whole app, which re-runs the embedded
      * service startup path. The Settings page exposes this as "Restart service".
      */
@@ -99,6 +106,13 @@ contextBridge.exposeInMainWorld('syncvault', {
     /** F8: a background unreachable-folder scan finished. Returns the unsubscribe. */
     onUnreachableFoldersChanged: (callback: (folders: string[]) => void): (() => void) =>
       subscribe('service:unreachable-folders-changed', callback, []),
+    /**
+     * Pushed when a service start finished — the first one and every later
+     * one (config restore). A listener attached afterwards misses it: ask
+     * `waitReady()` as well. Returns the unsubscribe.
+     */
+    onReady: (callback: (result: { success: boolean; error?: string }) => void): (() => void) =>
+      subscribe('service:ready', callback, { success: false }),
   },
 
   // Update management

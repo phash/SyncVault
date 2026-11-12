@@ -91,6 +91,7 @@ describe('preload service bridge', () => {
     getHardening: 'service:hardening',
     harden: 'service:harden',
     waitReady: 'service:waitReady',
+    getStartupPhase: 'service:startupPhase',
     restart: 'service:restart',
   };
 
@@ -154,6 +155,25 @@ describe('preload service subscriptions', () => {
     emit('service:unreachable-folders-changed', ['D:\\Fotos']);
     expect(cb).toHaveBeenCalledWith(['D:\\Fotos']);
     off();
+  });
+
+  // Review 2026-11-12 #1: main pushes the result of every service (re)start.
+  it('onReady delivers the start result and unsubscribes only its own listener', () => {
+    const svc = (
+      ipc.exposed.value as {
+        service: { onReady: (cb: (r: { success: boolean; error?: string }) => void) => () => void };
+      }
+    ).service;
+    const a = vi.fn();
+    const b = vi.fn();
+    const offA = svc.onReady(a);
+    svc.onReady(b);
+    emit('service:ready', { success: true });
+    expect(a).toHaveBeenCalledWith({ success: true });
+    offA();
+    emit('service:ready', { success: false, error: 'x' });
+    expect(a).toHaveBeenCalledTimes(1);
+    expect(b).toHaveBeenLastCalledWith({ success: false, error: 'x' });
   });
 
   it('accepts the new channels on the generic on() allowlist', () => {

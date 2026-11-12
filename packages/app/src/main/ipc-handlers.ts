@@ -25,7 +25,7 @@ import {
   grantServiceAccess,
   UnsafeElevatedArgumentError,
 } from './service-pairing-deps.js';
-import { waitForService } from './service-state.js';
+import { getStartupPhase, waitForService } from './service-state.js';
 import {
   isAutostartEnabled,
   loginItemSettingsFor,
@@ -75,6 +75,7 @@ const CHANNELS = [
   'service:hardening',
   'service:harden',
   'service:waitReady',
+  'service:startupPhase',
   'service:restart',
   'app:version',
   'app:getDocsPath',
@@ -93,6 +94,28 @@ const CHANNELS = [
 ] as const;
 
 type Channel = (typeof CHANNELS)[number];
+
+/**
+ * How long `service:authToken` waits for the service start before it answers
+ * with whatever there is. Bounded, so a start that hangs ends in the
+ * renderer's error UI instead of an endless spinner.
+ */
+export const AUTH_TOKEN_START_WAIT_MS = 15_000;
+
+/** Resolves when the service start finished — or after `ms`, whichever is first. */
+async function waitForServiceWithin(ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      waitForService().catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export interface IpcHooks {
   /** Where the "start in tray" choice is stored (see startup-mode.ts). */
@@ -162,6 +185,12 @@ export function registerIpcHandlers(
   });
 
   ipcMainHandle('service:authToken', async () => {
+    // The renderer asks for the token with its very first request, while the
+    // embedded server may still be starting (DB migration, cold module load).
+    // Answering `null` then made a healthy app look broken: wait for the
+    // start. Dev and e2e resolve at once. What is returned afterwards is
+    // unchanged — still only `currentServiceToken` (SEC-10).
+    await waitForServiceWithin(AUTH_TOKEN_START_WAIT_MS);
     // Production: embedded server, or a paired Windows Service — the latter
     // only while its identity is verified (SEC-10).
     const current = await currentServiceToken(SERVICE_BASE_URL);
@@ -269,6 +298,12 @@ export function registerIpcHandlers(
 
   ipcMainHandle('service:waitReady', async () => {
     return waitForService();
+  });
+
+  // Which start phase is running right now (null: none). Never waits for
+  // the start — it exists to say something while the start takes long.
+  ipcMainHandle('service:startupPhase', () => {
+    return getStartupPhase();
   });
 
   // K2 (audit v0.4.2): relaunch the app. The embedded Fastify service

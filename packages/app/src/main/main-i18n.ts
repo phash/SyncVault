@@ -43,6 +43,14 @@ const DE = {
     'SyncVault läuft als Windows-Dienst. Die Wiederherstellung hier würde nur die ungenutzte Datenbank dieser App ändern, nicht die des Dienstes. Stelle die Sicherung als Administrator mit „syncvault restore <Sicherung> --service“ wieder her, während der Dienst gestoppt ist.',
   'serviceError.portInUse':
     'Port 7432 wird von einem anderen Programm oder einer anderen SyncVault-Instanz belegt. Beende das andere Programm und starte SyncVault neu.',
+  'serviceError.otherSession':
+    'SyncVault läuft auf diesem PC bereits in der Sitzung eines anderen Benutzers. Es kann immer nur ein angemeldeter Benutzer SyncVault verwenden. Melde den anderen Benutzer ab – oder richte den Windows-Dienst ein, dann laufen die Sicherungen unabhängig von der Anmeldung.',
+  'serviceError.serviceCheckTimeout':
+    'Windows hat nicht geantwortet, ob der SyncVault-Dienst eingerichtet ist. Zur Sicherheit wurde kein eigener Service gestartet. Starte SyncVault neu – bleibt die Meldung, starte den PC neu.',
+  'common.ok': 'OK',
+  'tray.statusServiceUnreachable': 'Dienst nicht erreichbar – es laufen keine Sicherungen',
+  'tray.statusNeedsPairing': 'Nicht mit dem Dienst gekoppelt – SyncVault öffnen',
+  'tray.statusStartFailed': 'Service nicht gestartet – es laufen keine Sicherungen',
 } as const;
 
 export type MainStringKey = keyof typeof DE;
@@ -77,6 +85,14 @@ const EN: StringTable = {
     'SyncVault runs as a Windows service. Restoring here would only change this app\'s unused database, not the service\'s. Restore the backup as an administrator with "syncvault restore <backup> --service" while the service is stopped.',
   'serviceError.portInUse':
     'Port 7432 is used by another program or another SyncVault instance. Close the other program and start SyncVault again.',
+  'serviceError.otherSession':
+    "SyncVault is already running on this PC in another user's session. Only one signed-in user can use SyncVault at a time. Sign the other user out – or set up the Windows service, then backups run no matter who is signed in.",
+  'serviceError.serviceCheckTimeout':
+    'Windows did not answer whether the SyncVault service is set up. To be safe, no service of its own was started. Start SyncVault again – if the message stays, restart the PC.',
+  'common.ok': 'OK',
+  'tray.statusServiceUnreachable': 'Service not reachable – no backups are running',
+  'tray.statusNeedsPairing': 'Not paired with the service – open SyncVault',
+  'tray.statusStartFailed': 'Service not started – no backups are running',
 };
 
 const IT: StringTable = {
@@ -108,6 +124,14 @@ const IT: StringTable = {
     'SyncVault è in esecuzione come servizio Windows. Il ripristino qui modificherebbe solo il database inutilizzato di questa app, non quello del servizio. Ripristina il backup come amministratore con "syncvault restore <backup> --service" mentre il servizio è arrestato.',
   'serviceError.portInUse':
     "La porta 7432 è usata da un altro programma o da un'altra istanza di SyncVault. Chiudi l'altro programma e riavvia SyncVault.",
+  'serviceError.otherSession':
+    "SyncVault è già in esecuzione su questo PC nella sessione di un altro utente. Solo un utente connesso alla volta può usare SyncVault. Disconnetti l'altro utente – oppure configura il servizio Windows: così i backup funzionano indipendentemente da chi è connesso.",
+  'serviceError.serviceCheckTimeout':
+    'Windows non ha risposto se il servizio SyncVault è configurato. Per sicurezza non è stato avviato un servizio proprio. Riavvia SyncVault – se il messaggio rimane, riavvia il PC.',
+  'common.ok': 'OK',
+  'tray.statusServiceUnreachable': 'Servizio non raggiungibile – nessun backup in esecuzione',
+  'tray.statusNeedsPairing': 'Non associato al servizio – apri SyncVault',
+  'tray.statusStartFailed': 'Servizio non avviato – nessun backup in esecuzione',
 };
 
 const FR: StringTable = {
@@ -138,6 +162,14 @@ const FR: StringTable = {
     "SyncVault s'exécute en tant que service Windows. Une restauration ici ne modifierait que la base de données inutilisée de cette application, pas celle du service. Restaurez la sauvegarde en tant qu'administrateur avec « syncvault restore <sauvegarde> --service » pendant que le service est arrêté.",
   'serviceError.portInUse':
     "Le port 7432 est utilisé par un autre programme ou une autre instance de SyncVault. Fermez l'autre programme et redémarrez SyncVault.",
+  'serviceError.otherSession':
+    "SyncVault est déjà en cours d'exécution sur ce PC dans la session d'un autre utilisateur. Un seul utilisateur connecté à la fois peut utiliser SyncVault. Déconnectez l'autre utilisateur – ou configurez le service Windows : les sauvegardes fonctionnent alors quelle que soit la session ouverte.",
+  'serviceError.serviceCheckTimeout':
+    "Windows n'a pas indiqué si le service SyncVault est configuré. Par sécurité, aucun service propre n'a été démarré. Redémarrez SyncVault – si le message persiste, redémarrez le PC.",
+  'common.ok': 'OK',
+  'tray.statusServiceUnreachable': 'Service injoignable – aucune sauvegarde en cours',
+  'tray.statusNeedsPairing': 'Non associé au service – ouvrez SyncVault',
+  'tray.statusStartFailed': 'Service non démarré – aucune sauvegarde en cours',
 };
 
 const ES: StringTable = {
@@ -169,6 +201,14 @@ const ES: StringTable = {
     'SyncVault se ejecuta como servicio de Windows. Restaurar aquí solo cambiaría la base de datos sin uso de esta aplicación, no la del servicio. Restaura la copia como administrador con "syncvault restore <backup> --service" mientras el servicio está detenido.',
   'serviceError.portInUse':
     'El puerto 7432 lo usa otro programa u otra instancia de SyncVault. Cierra el otro programa y vuelve a iniciar SyncVault.',
+  'serviceError.otherSession':
+    'SyncVault ya se está ejecutando en este PC en la sesión de otro usuario. Solo un usuario con sesión iniciada puede usar SyncVault a la vez. Cierra la sesión del otro usuario – o configura el servicio de Windows: así las copias funcionan sin importar quién haya iniciado sesión.',
+  'serviceError.serviceCheckTimeout':
+    'Windows no respondió si el servicio de SyncVault está configurado. Por seguridad no se inició un servicio propio. Vuelve a iniciar SyncVault – si el mensaje sigue, reinicia el PC.',
+  'common.ok': 'Aceptar',
+  'tray.statusServiceUnreachable': 'Servicio no accesible – no se ejecutan copias',
+  'tray.statusNeedsPairing': 'Sin vincular con el servicio – abre SyncVault',
+  'tray.statusStartFailed': 'Servicio no iniciado – no se ejecutan copias',
 };
 
 export const MAIN_STRINGS: Readonly<Record<MainLocale, StringTable>> = {

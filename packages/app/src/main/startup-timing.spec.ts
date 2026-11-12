@@ -8,7 +8,13 @@
 // every IPC call. These helpers make that visible in app-*.log.
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { createStartupTimer, watchMainThreadStalls } from './startup-timing.js';
+import {
+  createStartupBreadcrumbs,
+  createStartupTimer,
+  lastUnfinishedPhase,
+  STARTUP_LOG_KEEP_LINES,
+  watchMainThreadStalls,
+} from './startup-timing.js';
 
 describe('createStartupTimer', () => {
   it('records the duration of each phase since the previous mark', () => {
@@ -90,5 +96,107 @@ describe('watchMainThreadStalls', () => {
     t = 99_000;
     vi.advanceTimersByTime(250);
     expect(onStall).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Review 2026-11-12 #22: the phase timings were written only AFTER a
+// successful start, so a start that hung or was killed left nothing behind.
+describe('startup breadcrumbs', () => {
+  function harness(previous = '') {
+    let text = previous;
+    const append = vi.fn((_file: string, data: string) => {
+      text += data;
+    });
+    const write = vi.fn((_file: string, data: string) => {
+      text = data;
+    });
+    const read = vi.fn(() => text);
+    const crumbs = createStartupBreadcrumbs({
+      file: '/x/startup.log',
+      append,
+      write,
+      read,
+      now: () => '2026-11-12T08:00:00.000Z',
+    });
+    return { crumbs, append, write, text: () => text };
+  }
+
+  it('names the phase that was begun and never finished', () => {
+    const h = harness();
+    h.crumbs.begin('serviceCheck');
+    h.crumbs.ok('serviceCheck');
+    h.crumbs.begin('createServer');
+    expect(lastUnfinishedPhase(h.text())).toBe('createServer');
+    h.crumbs.ok('createServer');
+    expect(lastUnfinishedPhase(h.text())).toBeNull();
+  });
+
+  it('a failed phase is finished too', () => {
+    const h = harness();
+    h.crumbs.begin('listen');
+    h.crumbs.fail('listen', 'EADDRINUSE');
+    expect(lastUnfinishedPhase(h.text())).toBeNull();
+    expect(h.text()).toContain('fail listen EADDRINUSE');
+  });
+
+  it('looks only at the most recent start', () => {
+    const first = harness();
+    first.crumbs.begin('import');
+    const second = harness(first.text());
+    expect(second.crumbs.previousUnfinished).toBe('import');
+    second.crumbs.begin('import');
+    second.crumbs.ok('import');
+    expect(lastUnfinishedPhase(second.text())).toBeNull();
+  });
+
+  it('reads an empty or garbage file as "nothing unfinished"', () => {
+    expect(lastUnfinishedPhase('')).toBeNull();
+    expect(lastUnfinishedPhase('\u0000\u0000 not a log\n\n???')).toBeNull();
+    expect(harness('garbage').crumbs.previousUnfinished).toBeNull();
+  });
+
+  it('writes synchronously, before begin() returns', () => {
+    const h = harness();
+    const before = h.append.mock.calls.length;
+    h.crumbs.begin('import');
+    expect(h.append.mock.calls.length).toBe(before + 1);
+    expect(h.crumbs.current()).toBe('import');
+  });
+
+  it('never throws out of a write that fails', () => {
+    const crumbs = createStartupBreadcrumbs({
+      file: '/x/startup.log',
+      append: () => {
+        throw new Error('EACCES');
+      },
+      write: () => {
+        throw new Error('EACCES');
+      },
+      read: () => {
+        throw new Error('ENOENT');
+      },
+    });
+    expect(() => {
+      crumbs.begin('import');
+      crumbs.ok('import');
+      crumbs.fail('listen', 'x');
+    }).not.toThrow();
+    expect(crumbs.previousUnfinished).toBeNull();
+  });
+
+  it('keeps only the last lines, so the file cannot grow', () => {
+    const old = Array.from({ length: 500 }, (_, i) => `t ok phase${i}`).join('\n') + '\n';
+    const h = harness(old);
+    expect(h.write).toHaveBeenCalledTimes(1);
+    expect(h.text().split('\n').length).toBeLessThanOrEqual(STARTUP_LOG_KEEP_LINES + 3);
+    expect(h.text()).toContain('phase499');
+    expect(h.text()).not.toContain('phase0\n');
+  });
+
+  it('current() is null once every phase is closed', () => {
+    const h = harness();
+    h.crumbs.begin('listen');
+    h.crumbs.ok('listen');
+    expect(h.crumbs.current()).toBeNull();
   });
 });

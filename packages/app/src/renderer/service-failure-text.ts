@@ -12,6 +12,10 @@ export interface ServiceFailureText {
   title: string;
   hint: string;
   unknownError: string;
+  /** Shown while a start is still running after a long time (slow-start.ts). */
+  slowStart: string;
+  /** Appended to it; `{step}` is the start phase (for a support request). */
+  slowStartStep: string;
 }
 
 type Lang = 'de' | 'en' | 'it' | 'fr' | 'es';
@@ -21,26 +25,41 @@ export const SERVICE_FAILURE_TEXT: Readonly<Record<Lang, ServiceFailureText>> = 
     title: 'SyncVault konnte den Service nicht starten',
     hint: 'Bitte starten Sie SyncVault neu. Details stehen in service-error.log im SyncVault-Datenordner.',
     unknownError: 'Unbekannter Fehler',
+    slowStart:
+      'Der Start dauert länger als erwartet. SyncVault versucht es weiter – bitte noch einen Moment Geduld. Bleibt das so, starte SyncVault neu.',
+    slowStartStep: '(Schritt: {step})',
   },
   en: {
     title: 'SyncVault could not start its service',
     hint: 'Please restart SyncVault. Details are in service-error.log in the SyncVault data folder.',
     unknownError: 'Unknown error',
+    slowStart:
+      'Starting is taking longer than expected. SyncVault keeps trying – please wait a moment. If this stays, restart SyncVault.',
+    slowStartStep: '(Step: {step})',
   },
   it: {
     title: 'SyncVault non è riuscito ad avviare il servizio',
     hint: 'Riavvia SyncVault. I dettagli si trovano in service-error.log nella cartella dati di SyncVault.',
     unknownError: 'Errore sconosciuto',
+    slowStart:
+      "L'avvio richiede più tempo del previsto. SyncVault continua a provare – attendi ancora un momento. Se non cambia, riavvia SyncVault.",
+    slowStartStep: '(Passaggio: {step})',
   },
   fr: {
     title: "SyncVault n'a pas pu démarrer son service",
     hint: 'Veuillez redémarrer SyncVault. Les détails se trouvent dans service-error.log, dans le dossier de données de SyncVault.',
     unknownError: 'Erreur inconnue',
+    slowStart:
+      'Le démarrage prend plus de temps que prévu. SyncVault continue d’essayer – patientez encore un instant. Si rien ne change, redémarrez SyncVault.',
+    slowStartStep: '(Étape : {step})',
   },
   es: {
     title: 'SyncVault no pudo iniciar su servicio',
     hint: 'Reinicia SyncVault. Encontrarás los detalles en service-error.log, en la carpeta de datos de SyncVault.',
     unknownError: 'Error desconocido',
+    slowStart:
+      'El inicio tarda más de lo esperado. SyncVault sigue intentándolo – espera un momento. Si no cambia, reinicia SyncVault.',
+    slowStartStep: '(Paso: {step})',
   },
 };
 

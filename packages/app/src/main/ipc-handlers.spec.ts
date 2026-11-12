@@ -66,6 +66,7 @@ vi.mock('./service-pairing-deps.js', () => ({
 
 vi.mock('./service-state.js', () => ({
   waitForService: vi.fn().mockResolvedValue({ success: true }),
+  getStartupPhase: vi.fn().mockReturnValue('listen'),
 }));
 
 // FUNC-S-60: app:openDocs now checks existsSync before claiming success.
@@ -218,7 +219,8 @@ describe('registerIpcHandlers', () => {
     registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore';
     // SVC-6 added service:link + service:pair, SEC-6 service:grant — update count when channels change.
-    expect(ipcMain.handle).toHaveBeenCalledTimes(28);
+    // Review 2026-11-12: + service:startupPhase (#22).
+    expect(ipcMain.handle).toHaveBeenCalledTimes(29);
   });
 
   // SVC-6: the renderer asks how it is connected and can request pairing.
@@ -399,6 +401,65 @@ describe('registerIpcHandlers', () => {
     registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     const result = await (await getHandler('service:authToken'))();
     expect(result).toBe('test-token');
+  });
+
+  // Review 2026-11-12 #1: the renderer's first requests asked for the token
+  // before the embedded server listened and got `null` — the Dashboard then
+  // showed "Service nicht verfügbar" for a service that came up a moment later.
+  describe('service:authToken waits for the service start', () => {
+    afterEach(() => vi.useRealTimers());
+
+    it('answers only once the start has finished', async () => {
+      const state = await import('./service-state.js');
+      const deps = await import('./service-pairing-deps.js');
+      let ready!: (v: { success: boolean }) => void;
+      vi.mocked(state.waitForService).mockReturnValueOnce(
+        new Promise((r) => {
+          ready = r;
+        }),
+      );
+      vi.mocked(deps.currentServiceToken).mockResolvedValueOnce(null);
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const settled = vi.fn();
+      const answer = Promise.resolve((await getHandler('service:authToken'))()).then(settled);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(settled).not.toHaveBeenCalled();
+      expect(deps.currentServiceToken).not.toHaveBeenCalled();
+      // The server listens now and has its token.
+      vi.mocked(deps.currentServiceToken).mockReset().mockResolvedValue('test-token');
+      ready({ success: true });
+      await answer;
+      expect(settled).toHaveBeenCalledWith('test-token');
+    });
+
+    it('gives up waiting after a bound — a hung start ends in the error UI, not a spinner', async () => {
+      vi.useFakeTimers();
+      const state = await import('./service-state.js');
+      const deps = await import('./service-pairing-deps.js');
+      vi.mocked(state.waitForService).mockReturnValueOnce(new Promise(() => undefined));
+      vi.mocked(deps.currentServiceToken).mockResolvedValue(null);
+      const { registerIpcHandlers, AUTH_TOKEN_START_WAIT_MS } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+      const settled = vi.fn();
+      void Promise.resolve((await getHandler('service:authToken'))()).then(settled);
+      await vi.advanceTimersByTimeAsync(AUTH_TOKEN_START_WAIT_MS - 1);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledWith(null);
+      vi.mocked(deps.currentServiceToken).mockResolvedValue('test-token');
+    });
+  });
+
+  // Review 2026-11-12 #22: answered at once, also while the start hangs.
+  it('service:startupPhase names the running phase without waiting for the start', async () => {
+    const state = await import('./service-state.js');
+    vi.mocked(state.waitForService).mockClear();
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    expect(await (await getHandler('service:startupPhase'))()).toBe('listen');
+    expect(state.waitForService).not.toHaveBeenCalled();
   });
 
   describe('service:waitReady', () => {
@@ -797,7 +858,7 @@ describe('removeIpcHandlers', () => {
     const { removeIpcHandlers } = await import('./ipc-handlers.js');
     removeIpcHandlers();
     // K2 (audit v0.4.2) added 'service:restart'; Task 11 added 'backup:restore' — update count when channels change.
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(28);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(29);
   });
 
   it('removes each expected channel', async () => {

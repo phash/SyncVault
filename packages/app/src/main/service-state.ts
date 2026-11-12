@@ -23,3 +23,22 @@ export function setServiceReadyPromise(p: Promise<{ success: boolean; error?: st
 export function waitForService(): Promise<{ success: boolean; error?: string }> {
   return serviceReadyPromise ?? Promise.resolve({ success: false, error: 'not started' });
 }
+
+// ---------------------------------------------------------------------------
+// Which start phase is running (startup breadcrumbs, see startup-timing.ts)
+// ---------------------------------------------------------------------------
+
+let startupPhaseProvider: () => string | null = () => null;
+
+export function setStartupPhaseProvider(provider: () => string | null): void {
+  startupPhaseProvider = provider;
+}
+
+/** The start phase running right now, or null. Never throws, never waits. */
+export function getStartupPhase(): string | null {
+  try {
+    return startupPhaseProvider();
+  } catch {
+    return null;
+  }
+}

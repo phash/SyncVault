@@ -12,8 +12,18 @@ import {
   ALLOWED_EXTERNAL_SCHEMES,
 } from './ipc-handlers.js';
 import { setupAutoUpdater } from './auto-updater.js';
-import { createStartupTimer, watchMainThreadStalls } from './startup-timing.js';
+import {
+  createStartupBreadcrumbs,
+  createStartupTimer,
+  watchMainThreadStalls,
+} from './startup-timing.js';
+import type { StartupBreadcrumbs } from './startup-timing.js';
 import { setupDeepLinks, handleDeepLink } from './deep-links.js';
+import { startEmbedded } from './embedded-start.js';
+import { startFailureKeyFor, startupResultFor } from './startup-adoption.js';
+import { reportServiceStartFailure } from './service-start-failure.js';
+import { trayStatusFor, UNREACHABLE_GRACE_MS } from './tray-status.js';
+import type { TrayStatus } from './tray-manager.js';
 import {
   getServiceLinkState,
   onServiceLinkStateChange,
@@ -32,7 +42,7 @@ import {
   isServiceRegistered,
 } from './service-pairing-deps.js';
 import { markServiceIdentityUnverified, setPairedClient } from './service-identity.js';
-import { setServiceReadyPromise } from './service-state.js';
+import { setServiceReadyPromise, setStartupPhaseProvider } from './service-state.js';
 import { mt, resolveMainLocale, setMainLocaleProvider } from './main-i18n.js';
 import { isTrustedRendererUrl, rendererTrustFor } from './renderer-trust.js';
 import {
@@ -148,20 +158,39 @@ function logServiceError(message: string, err: unknown): void {
   }
 }
 
-async function startEmbeddedService(): Promise<{ success: boolean; error?: string }> {
+type StartResult = { success: boolean; error?: string };
+
+async function startEmbeddedService(): Promise<StartResult> {
   if (process.env['NODE_ENV'] === 'development') return { success: true };
   // Playwright e2e mode: tests use a renderer-side fetch mock. Skipping the
   // real Fastify server avoids port conflicts AND prevents teardown hangs
   // caused by the service's long-lived scheduler + file-watcher event loops.
   if (process.env['SYNCVAULT_E2E'] === '1') return { success: true };
+  const timer = createStartupTimer();
+  // One line per phase, written synchronously BEFORE the phase runs: a start
+  // that hangs or is killed still says where (userData/startup.log), and
+  // `service:startupPhase` can name the phase while the renderer waits.
+  const crumbs = createStartupBreadcrumbs({
+    file: path.join(app.getPath('userData'), 'startup.log'),
+  });
+  setStartupPhaseProvider(crumbs.current);
   // M14 (service-mode review): with the Windows Service installed the app
   // never starts its own server — not even while the service is down or
   // still starting. Winning the port would mean running the user's own
   // per-user database while the service, the real one, fails to bind.
-  const timer = createStartupTimer();
-  if (await isServiceRegistered()) {
-    return (await adoptRunningService()) ?? { success: true };
+  crumbs.begin('serviceCheck');
+  let serviceRegistered: boolean;
+  try {
+    serviceRegistered = await isServiceRegistered();
+    crumbs.ok('serviceCheck');
+  } catch (err) {
+    // sc.exe did not answer. "Unknown" must never read as "not registered"
+    // (M14) — so no server of our own, and a start error that says why.
+    crumbs.fail('serviceCheck', 'timeout');
+    logServiceError('Could not find out whether the Windows Service is registered', err);
+    return { success: false, error: mt('serviceError.serviceCheckTimeout') };
   }
+  if (serviceRegistered) return adoptRunningService(true, crumbs);
   timer.mark('serviceCheck');
   // Watch from here: the module import below is the first suspect. Stalls are
   // held until the file logger exists (createServer initialises it).
@@ -171,7 +200,9 @@ async function startEmbeddedService(): Promise<{ success: boolean; error?: strin
   };
   const stopStallWatch = watchMainThreadStalls({ onStall: (stall) => logStall(stall) });
   try {
+    crumbs.begin('import');
     const { createServer, getFileLogger } = await import('@syncvault/service');
+    crumbs.ok('import');
     timer.mark('import');
     const dbPath = path.join(app.getPath('userData'), 'syncvault.db');
     const logDir = path.join(app.getPath('userData'), 'logs');
@@ -180,35 +211,51 @@ async function startEmbeddedService(): Promise<{ success: boolean; error?: strin
     // Before v0.2.3 the executor was instantiated without undoDir so
     // `backupIfExists` never ran at all — overwrites were unconditional.
     const undoDir = path.join(app.getPath('userData'), 'undo-trash');
-    embeddedServer = await createServer({
-      dbPath,
-      logger: false,
-      logDir,
-      undoDir,
-      enableDocs: false,
-      appVersion: app.getVersion(),
+    // `embeddedServer` is assigned only when the server really is up: a
+    // server whose listen failed is closed again inside startEmbedded, so the
+    // quit drain, the quit confirmation and the pre-update backup never see a
+    // half-started one (open DB, engine never started).
+    embeddedServer = await startEmbedded<EmbeddedFastify>({
+      createServer: async () => {
+        const server = await createServer({
+          dbPath,
+          logger: false,
+          logDir,
+          undoDir,
+          enableDocs: false,
+          appVersion: app.getVersion(),
+        });
+        // The file logger exists from here on — also for a start that fails
+        // or hangs in a later phase.
+        const fileLogger = getFileLogger();
+        logStall = ({ blockedMs, atMs }): void => {
+          fileLogger.warn('Main process was blocked', { blockedMs, msSinceStartupBegan: atMs });
+        };
+        for (const stall of earlyStalls.splice(0)) logStall(stall);
+        if (crumbs.previousUnfinished !== null) {
+          fileLogger.warn('Previous start did not finish', { phase: crumbs.previousUnfinished });
+        }
+        return server;
+      },
+      listen: { port: SERVICE_CLIENT_PORT, host: SERVICE_CLIENT_HOST },
+      onToken: setEmbeddedAuthToken,
+      trace: {
+        begin: crumbs.begin,
+        ok: (phase): void => {
+          crumbs.ok(phase);
+          timer.mark(phase);
+        },
+        fail: crumbs.fail,
+      },
     });
-    timer.mark('createServer');
-    await embeddedServer.listen({ port: SERVICE_CLIENT_PORT, host: SERVICE_CLIENT_HOST });
-    timer.mark('listen');
-    const token = embeddedServer.repos.settings.get('auth_token');
-    if (!token) {
-      throw new Error('Embedded service did not generate an auth token');
-    }
-    setEmbeddedAuthToken(token);
-    embeddedServer.syncEngine.start();
-    timer.mark('engineStart');
     // Field diagnostics: how long each phase took and whether the main
     // process — which also serves every IPC call of the UI — froze afterwards.
-    const fileLogger = getFileLogger();
-    fileLogger.info('Embedded service started', timer.summary());
-    logStall = ({ blockedMs, atMs }): void => {
-      fileLogger.warn('Main process was blocked', { blockedMs, msSinceStartupBegan: atMs });
-    };
-    for (const stall of earlyStalls.splice(0)) logStall(stall);
+    getFileLogger().info('Embedded service started', timer.summary());
     return { success: true };
   } catch (err) {
     stopStallWatch();
+    const openPhase = crumbs.current();
+    if (openPhase !== null) crumbs.fail(openPhase, 'error');
     // Check if port is already in use — another service instance may be running
     const isAddrInUse =
       err instanceof Error &&
@@ -216,13 +263,15 @@ async function startEmbeddedService(): Promise<{ success: boolean; error?: strin
         ? (err as NodeJS.ErrnoException).code === 'EADDRINUSE'
         : err.message.includes('EADDRINUSE'));
 
-    if (isAddrInUse) {
-      const adopted = await adoptRunningService();
-      if (adopted !== null) return adopted;
-    }
+    if (isAddrInUse) return adoptRunningService(false, crumbs);
 
     const errorMsg = err instanceof Error ? err.message : String(err);
     logServiceError('Failed to start embedded service', err);
+    // A failed start keeps its timings too.
+    logServiceError(
+      'Startup timings of the failed start',
+      JSON.stringify({ phases: timer.summary(), stalls: earlyStalls }),
+    );
     console.error('Failed to start embedded service:', err);
     return { success: false, error: errorMsg };
   }
@@ -272,23 +321,91 @@ onUnreachableJobFoldersChange((folders) => {
 /**
  * SVC-6 / SEC-10: use the Windows Service in our place — only with this
  * user's own client token, and only after it proved its identity, never
- * "whatever answers /health". Null when the caller should report its own
- * error.
+ * "whatever answers /health".
+ *
+ * `serviceRegistered` tells the two ways here apart (see startup-adoption.ts):
+ * a registered service that does not answer is worth waiting for; with no
+ * service registered, a port holder that does not answer is a foreign
+ * program, and nothing will ever come up there.
  */
-async function adoptRunningService(): Promise<{ success: boolean; error?: string } | null> {
-  const link = await connectLink();
+async function adoptRunningService(
+  serviceRegistered: boolean,
+  crumbs: StartupBreadcrumbs,
+): Promise<StartResult> {
+  crumbs.begin('adopt');
+  let link: ServiceLink;
+  try {
+    link = await connectLink();
+    crumbs.ok('adopt');
+  } catch (err) {
+    crumbs.fail('adopt', 'error');
+    logServiceError('Could not ask the listener on port 7432', err);
+    link = { state: 'unreachable' };
+  }
+  const outcome = startupResultFor(link.state, serviceRegistered);
+  if (outcome === 'port-in-use') {
+    // Only a listener that really answered as "not ours" becomes the link. A
+    // silent port holder leaves it alone: the renderer must not show the
+    // Windows-Service wording next to the start error.
+    if (link.state === 'foreign') applyLink(link);
+    const message = 'Port 7432 is used by another program or another SyncVault instance';
+    logServiceError('Failed to start embedded service', new Error(`${message} (${link.state})`));
+    // F11: localized — this text reaches the error box and the renderer.
+    return { success: false, error: mt(startFailureKeyFor(link)) };
+  }
   applyLink(link);
-  if (link.state === 'paired') return { success: true };
   // needs-pairing / unreachable: started, the renderer says what is missing,
   // and the supervisor keeps trying (H-2).
-  if (link.state === 'needs-pairing' || link.state === 'unreachable') {
-    linkSupervisor.watch();
-    return { success: true };
+  if (outcome === 'wait-for-service') linkSupervisor.watch();
+  return { success: true };
+}
+
+// ---------------------------------------------------------------------------
+// Tray status: sync activity AND the state of the backend. After a start in
+// the tray nobody sees the window — the icon must not read "Bereit" while no
+// engine runs (start failed, service down, not paired).
+// ---------------------------------------------------------------------------
+let lastActivity: TrayStatus = 'idle';
+let serviceStartFailed = false;
+let unreachableSince: number | null = null;
+let unreachableTimer: ReturnType<typeof setTimeout> | null = null;
+
+function refreshTray(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const { status, detailKey } = trayStatusFor({
+    linkState: getServiceLinkState(),
+    activity: lastActivity,
+    startFailed: serviceStartFailed,
+    unreachableForMs: unreachableSince === null ? 0 : Date.now() - unreachableSince,
+  });
+  trayManager.updateStatus(status, mainWindow, detailKey);
+}
+
+onServiceLinkStateChange((state) => {
+  if (unreachableTimer !== null) clearTimeout(unreachableTimer);
+  unreachableTimer = null;
+  if (state === 'unreachable') {
+    unreachableSince = Date.now();
+    // A short "unreachable" at logon is normal; say so only when it lasts.
+    unreachableTimer = setTimeout(refreshTray, UNREACHABLE_GRACE_MS);
+    unreachableTimer.unref();
+  } else {
+    unreachableSince = null;
   }
-  const message = 'Port 7432 is used by another program or another SyncVault instance';
-  logServiceError('Failed to start embedded service', new Error(message));
-  // F11: localized — this text reaches the error box and the renderer.
-  return { success: false, error: mt('serviceError.portInUse') };
+  refreshTray();
+});
+
+/**
+ * Every service start — the first one and the one after a config restore —
+ * ends here: tray, and the pushed `service:ready` for a renderer that is
+ * already up (one that mounts later asks `service:waitReady`).
+ */
+function onServiceStartSettled(result: StartResult): void {
+  serviceStartFailed = !result.success;
+  refreshTray();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('service:ready', result);
+  }
 }
 
 /**
@@ -296,9 +413,10 @@ async function adoptRunningService(): Promise<{ success: boolean; error?: string
  * the `service:waitReady` IPC handler can await it. Calling this multiple
  * times is safe — the promise is only created once.
  */
-function startEmbeddedServiceAsync(): Promise<{ success: boolean; error?: string }> {
+function startEmbeddedServiceAsync(): Promise<StartResult> {
   const p = startEmbeddedService();
   setServiceReadyPromise(p);
+  void p.then(onServiceStartSettled, () => onServiceStartSettled({ success: false }));
   return p;
 }
 
@@ -461,15 +579,18 @@ function createWindow(startHidden = false): void {
   serviceManager.setMainWindow(mainWindow);
   // FUNC-S-58/59: give the ServiceManager WS a real consumer — drive the tray
   // icon + status line from sync activity instead of dead-ending the events.
+  // The activity never overwrites a backend problem with "idle" (refreshTray).
   serviceManager.setActivityListener((status) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      trayManager.updateStatus(status, mainWindow);
-    }
+    lastActivity = status;
+    refreshTray();
   });
   serviceManager.connectWebSocket();
 
   // Tray icon
   trayManager.create(mainWindow);
+  // The service start may have settled (or the link changed) before the
+  // window and the tray existed.
+  refreshTray();
 
   // Auto-update (production only, and not during e2e tests where the 30s
   // startup timer would keep the event loop alive past teardown).
@@ -578,22 +699,24 @@ if (!gotLock) {
     // immediately and the splash screen is visible while the service starts.
     void startEmbeddedServiceAsync()
       .then((result) => {
-        if (!result.success) {
-          // APP-29: localized (was German-only).
-          dialog.showErrorBox(
-            mt('serviceError.title'),
-            mt('serviceError.body', {
-              error: result.error ?? mt('common.unknownError'),
-              logPath: path.join(app.getPath('userData'), 'service-error.log'),
-            }),
-          );
-        }
+        // APP-29: localized. Not awaited and not blocking: the main process
+        // keeps answering IPC (service:waitReady → the renderer's own failure
+        // screen) while the box is open, and a window hidden in the tray is
+        // brought up first.
+        reportServiceStartFailure(result, {
+          getWindow: () => mainWindow,
+          revealWindow,
+          showMessageBox: (parent, options) =>
+            parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options),
+          translate: mt,
+          logPath: path.join(app.getPath('userData'), 'service-error.log'),
+          logError: logServiceError,
+        });
       })
       .catch((err) => {
         // Defensive: startEmbeddedService() already wraps everything in
-        // try/catch, but dialog.showErrorBox can throw in headless contexts.
-        // Swallowing an unhandled rejection in the main process is bad, so
-        // persist the error to the service-error.log for diagnostics.
+        // try/catch. Swallowing an unhandled rejection in the main process is
+        // bad, so persist the error to the service-error.log for diagnostics.
         logServiceError('Unhandled error in service startup chain', err);
       });
 

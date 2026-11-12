@@ -26,13 +26,16 @@ const STATUS_KEY: Record<TrayStatus, MainStringKey> = {
   error: 'tray.statusError',
 };
 
-/** APP-29: localized status word ("Bereit", "Idle", …). */
-function statusLabel(status: TrayStatus): string {
-  return mt(STATUS_KEY[status]);
+/**
+ * APP-29: localized status word ("Bereit", "Idle", …) — or the specific text
+ * for a backend problem ("Dienst nicht erreichbar – …").
+ */
+function statusLabel(status: TrayStatus, detailKey: MainStringKey | null): string {
+  return mt(detailKey ?? STATUS_KEY[status]);
 }
 
-function getTooltip(status: TrayStatus): string {
-  return mt('tray.tooltip', { status: statusLabel(status) });
+function getTooltip(status: TrayStatus, detailKey: MainStringKey | null): string {
+  return mt('tray.tooltip', { status: statusLabel(status, detailKey) });
 }
 
 /**
@@ -59,6 +62,7 @@ export interface TrayManagerOptions {
 export class TrayManager {
   private tray: Tray | null = null;
   private status: TrayStatus = 'idle';
+  private detailKey: MainStringKey | null = null;
   private readonly onQuit: (() => void) | undefined;
 
   constructor(options: TrayManagerOptions = {}) {
@@ -78,7 +82,7 @@ export class TrayManager {
         },
       },
       {
-        label: mt('tray.status', { status: statusLabel(this.status) }),
+        label: mt('tray.status', { status: statusLabel(this.status, this.detailKey) }),
         enabled: false,
       },
       { type: 'separator' },
@@ -100,7 +104,7 @@ export class TrayManager {
     const iconPath = getIconPath(this.status);
     const icon = nativeImage.createFromPath(iconPath);
     this.tray = new Tray(icon);
-    this.tray.setToolTip(getTooltip(this.status));
+    this.tray.setToolTip(getTooltip(this.status, this.detailKey));
     this.tray.setContextMenu(this.buildMenu(mainWindow));
 
     // A single click opens the window (Windows convention, and what the
@@ -110,15 +114,25 @@ export class TrayManager {
     this.tray.on('double-click', () => revealWindow(mainWindow));
   }
 
-  updateStatus(status: TrayStatus, mainWindow: BrowserWindow): void {
+  /**
+   * `detailKey` replaces the plain status word in the tooltip and the menu
+   * line (status is icon AND text). Before `create()` the values are kept and
+   * used by it.
+   */
+  updateStatus(
+    status: TrayStatus,
+    mainWindow: BrowserWindow,
+    detailKey: MainStringKey | null = null,
+  ): void {
     this.status = status;
+    this.detailKey = detailKey;
 
     if (!this.tray) return;
 
     const iconPath = getIconPath(status);
     const icon = nativeImage.createFromPath(iconPath);
     this.tray.setImage(icon);
-    this.tray.setToolTip(getTooltip(status));
+    this.tray.setToolTip(getTooltip(status, detailKey));
     // Rebuild context menu with updated status
     this.tray.setContextMenu(this.buildMenu(mainWindow));
   }

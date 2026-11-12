@@ -283,6 +283,33 @@ describe('TrayManager', () => {
     expect(mockTrayMethods.setToolTip).toHaveBeenCalledWith('SyncVault – Idle');
   });
 
+  // Review 2026-11-12 #90: "Fehler" alone does not say that no backup runs.
+  it('updateStatus shows a specific text in the tooltip and the menu line', async () => {
+    const { Menu } = await import('electron');
+    const { TrayManager } = await import('./tray-manager.js');
+    const tray = new TrayManager();
+    tray.create(mockWindow as never);
+    tray.updateStatus('error', mockWindow as never, 'tray.statusServiceUnreachable');
+    expect(mockTrayMethods.setToolTip).toHaveBeenLastCalledWith(
+      'SyncVault – Service not reachable – no backups are running',
+    );
+    const template = vi.mocked(Menu.buildFromTemplate).mock.calls.at(-1)![0];
+    expect(template[1]?.label).toBe('Status: Service not reachable – no backups are running');
+    // Back to plain activity: the specific text is gone.
+    tray.updateStatus('idle', mockWindow as never);
+    expect(mockTrayMethods.setToolTip).toHaveBeenLastCalledWith('SyncVault – Idle');
+  });
+
+  it('a status set before create() is the one the tray starts with', async () => {
+    const { TrayManager } = await import('./tray-manager.js');
+    const tray = new TrayManager();
+    tray.updateStatus('error', mockWindow as never, 'tray.statusStartFailed');
+    tray.create(mockWindow as never);
+    expect(mockTrayMethods.setToolTip).toHaveBeenLastCalledWith(
+      'SyncVault – Service not started – no backups are running',
+    );
+  });
+
   it('updateStatus is a no-op when no tray has been created', async () => {
     const { TrayManager } = await import('./tray-manager.js');
     const manager = new TrayManager();

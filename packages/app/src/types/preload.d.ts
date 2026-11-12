@@ -36,7 +36,14 @@ export interface SyncVaultAPI {
     }>;
     /** Switch the service to its virtual account (UAC). */
     harden: () => Promise<{ result: 'done' | 'not-ready' | 'cancelled' | 'failed' }>;
+    /**
+     * Resolves when the service start finished. `getAuthToken()` waits for the
+     * same start itself (bounded), so a request made earlier is held, not
+     * answered without a token.
+     */
     waitReady: () => Promise<{ success: boolean; error?: string }>;
+    /** The start phase running right now (null: none); never waits. */
+    getStartupPhase: () => Promise<string | null>;
     restart: () => Promise<void>;
     /** H-2 / F4: the link changed after startup. Returns the unsubscribe. */
     onLinkChanged: (
@@ -46,6 +53,11 @@ export interface SyncVaultAPI {
     ) => () => void;
     /** F8: a background unreachable-folder scan finished. Returns the unsubscribe. */
     onUnreachableFoldersChanged: (callback: (folders: string[]) => void) => () => void;
+    /**
+     * Pushed when a service start finished (first start, and after a config
+     * restore). A listener attached later misses it — ask `waitReady()` too.
+     */
+    onReady: (callback: (result: { success: boolean; error?: string }) => void) => () => void;
   };
   update: {
     getStatus: () => Promise<UpdateStatusResult>;

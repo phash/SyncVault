@@ -22,21 +22,33 @@ function system32(name: string): string {
   return path.win32.join(root, 'System32', name);
 }
 
+/** A UAC prompt or a recursive grant waits for a person or a large tree. */
+const LONG_COMMAND_TIMEOUT_MS = 10 * 60_000;
+/** sc.exe / whoami.exe answer at once; the app's start waits for them. */
+export const QUICK_COMMAND_TIMEOUT_MS = 15_000;
+/** A read-only PowerShell call (cold start on a busy server included). */
+const POWERSHELL_READ_TIMEOUT_MS = 30_000;
+/** One request to the service on 127.0.0.1. */
+const SERVICE_REQUEST_TIMEOUT_MS = 10_000;
+
 function run(
   file: string,
   args: string[],
   extraEnv: Record<string, string> = {},
-): Promise<{ code: number; stdout: string }> {
+  timeoutMs: number = LONG_COMMAND_TIMEOUT_MS,
+): Promise<{ code: number; stdout: string; timedOut: boolean }> {
   return new Promise((resolve) => {
     const env = { ...process.env, ...extraEnv };
-    execFile(file, args, { windowsHide: true, timeout: 10 * 60_000, env }, (err, stdout) => {
+    execFile(file, args, { windowsHide: true, timeout: timeoutMs, env }, (err, stdout) => {
       const code =
         err === null
           ? 0
           : typeof (err as { code?: unknown }).code === 'number'
             ? Number((err as { code: number }).code)
             : 1;
-      resolve({ code, stdout: String(stdout) });
+      // execFile kills the child when its timeout expires and says so.
+      const timedOut = err !== null && (err as { killed?: unknown }).killed === true;
+      resolve({ code, stdout: String(stdout), timedOut });
     });
   });
 }
@@ -81,7 +93,12 @@ export async function createPairingDeps(): Promise<PairingDeps> {
 
     currentUserSid: async () => {
       if (process.platform !== 'win32') return null;
-      const { code, stdout } = await run(system32('whoami.exe'), ['/user', '/fo', 'csv', '/nh']);
+      const { code, stdout } = await run(
+        system32('whoami.exe'),
+        ['/user', '/fo', 'csv', '/nh'],
+        {},
+        QUICK_COMMAND_TIMEOUT_MS,
+      );
       return code === 0 ? parseWhoamiSid(stdout) : null;
     },
     // F-app: trusted only when an administrator (or the service) wrote it.
@@ -99,6 +116,7 @@ export async function createPairingDeps(): Promise<PairingDeps> {
             system32('WindowsPowerShell\\v1.0\\powershell.exe'),
             ['-NoProfile', '-NonInteractive', '-Command', service.ownedFileReadScript()],
             { [service.ACL_TARGET_ENV]: target },
+            POWERSHELL_READ_TIMEOUT_MS,
           );
           return code === 0 ? service.parseOwnedFileRead(stdout) : null;
         },
@@ -232,7 +250,11 @@ export async function findUnreachableAfterConnect(
     collectFolders: (sources) => service.collectConfiguredFolders(sources),
     getJson: async (p) => {
       try {
-        const res = await fetch(`${baseUrl}${p}`, { headers, redirect: 'error' });
+        const res = await fetch(`${baseUrl}${p}`, {
+          headers,
+          redirect: 'error',
+          signal: AbortSignal.timeout(SERVICE_REQUEST_TIMEOUT_MS),
+        });
         return res.ok ? ((await res.json()) as unknown) : null;
       } catch {
         return null;
@@ -245,6 +267,7 @@ export async function findUnreachableAfterConnect(
           headers,
           body: JSON.stringify({ path: folder }),
           redirect: 'error',
+          signal: AbortSignal.timeout(SERVICE_REQUEST_TIMEOUT_MS),
         });
         if (!res.ok) return null;
         const body = (await res.json()) as { data?: { access?: unknown } };
@@ -270,10 +293,33 @@ export async function currentServiceToken(baseUrl: string): Promise<string | nul
   return verified === undefined ? getEmbeddedAuthToken() : verified;
 }
 
-/** Whether the SyncVault Windows Service is registered (any state). */
+/** sc.exe did not answer in time, twice: nobody knows whether the service exists. */
+export class ServiceCheckUndecidedError extends Error {
+  constructor() {
+    super('sc.exe did not answer whether the SyncVault service is registered');
+    this.name = 'ServiceCheckUndecidedError';
+  }
+}
+
+/**
+ * Whether the SyncVault Windows Service is registered (any state).
+ *
+ * Bounded: the app's start waits for this. A timeout is retried once and then
+ * THROWS — it must never read as "not registered", or the app would start its
+ * own server next to a registered service (M14).
+ */
 export async function isServiceRegistered(): Promise<boolean> {
   if (process.platform !== 'win32') return false;
-  return (await runCode(system32('sc.exe'), ['query', 'syncvault.exe'])) === 0;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await run(
+      system32('sc.exe'),
+      ['query', 'syncvault.exe'],
+      {},
+      QUICK_COMMAND_TIMEOUT_MS,
+    );
+    if (!result.timedOut) return result.code === 0;
+  }
+  throw new ServiceCheckUndecidedError();
 }
 
 /** "Dienst härten": which job folders the virtual account could not reach yet. */
@@ -289,6 +335,7 @@ export async function currentHardeningStatus(baseUrl: string): Promise<Hardening
         const res = await fetch(`${baseUrl}${p}`, {
           headers: token === null ? {} : { Authorization: `Bearer ${token}` },
           redirect: 'error',
+          signal: AbortSignal.timeout(SERVICE_REQUEST_TIMEOUT_MS),
         });
         return res.ok ? ((await res.json()) as unknown) : null;
       } catch {
@@ -305,6 +352,7 @@ export async function currentHardeningStatus(baseUrl: string): Promise<Hardening
         system32('WindowsPowerShell\\v1.0\\powershell.exe'),
         ['-NoProfile', '-NonInteractive', '-Command', service.aclReportScript()],
         { [service.ACL_TARGET_ENV]: folder },
+        POWERSHELL_READ_TIMEOUT_MS,
       );
       const report = code === 0 ? service.parseAclReport(stdout) : null;
       // Modify inherited by files and subfolders, like the service's own

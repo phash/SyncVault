@@ -15,6 +15,8 @@
 
 import type { IdentityVerdict, PairingRecord } from '@syncvault/service';
 
+export type ForeignReason = 'app-instance' | 'identity-mismatch';
+
 /** What the app knows about the server on port 7432. */
 export type ServiceLink =
   | { state: 'paired'; clientId: string; token: string }
@@ -22,9 +24,11 @@ export type ServiceLink =
   | { state: 'needs-pairing' }
   /**
    * Something answers that is not a service we can trust: another app
-   * instance (its own database), or a listener that failed the challenge.
+   * instance (its own database — usually another Windows user's session), or
+   * a listener that failed the challenge. The reason only picks the text the
+   * user reads; neither ever gets a token.
    */
-  | { state: 'foreign' }
+  | { state: 'foreign'; reason: ForeignReason }
   | { state: 'unreachable' };
 
 export interface StoredClient {
@@ -47,9 +51,16 @@ export interface PairingDeps {
   runElevatedPair: (sid: string) => Promise<number>;
 }
 
+/** How long `/health` may take before the listener counts as unreachable. */
+export const HEALTH_PROBE_TIMEOUT_MS = 5_000;
+
 async function readMode(baseUrl: string, deps: PairingDeps): Promise<string | null> {
+  // Bounded, body read included: a listener that accepts and never answers
+  // otherwise holds the whole start. No credential ever goes to /health.
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), HEALTH_PROBE_TIMEOUT_MS);
   try {
-    const res = await deps.fetch(`${baseUrl}/health`, { redirect: 'error' });
+    const res = await deps.fetch(`${baseUrl}/health`, { redirect: 'error', signal: abort.signal });
     if (!res.ok) return null;
     const body: unknown = await res.json();
     const mode =
@@ -57,6 +68,8 @@ async function readMode(baseUrl: string, deps: PairingDeps): Promise<string | nu
     return typeof mode === 'string' ? mode : 'app';
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -72,7 +85,7 @@ export async function connectToRunningService(
   if (mode === null) return { state: 'unreachable' };
   // Another desktop app instance (e.g. a second user session) serves its own
   // database: adopting it would show and run the wrong jobs.
-  if (mode !== 'service') return { state: 'foreign' };
+  if (mode !== 'service') return { state: 'foreign', reason: 'app-instance' };
 
   const stored = await deps.readStoredClient();
   if (stored !== null) {
@@ -80,7 +93,7 @@ export async function connectToRunningService(
     if (verdict === 'verified') {
       return { state: 'paired', clientId: stored.clientId, token: stored.token };
     }
-    if (verdict === 'mismatch') return { state: 'foreign' };
+    if (verdict === 'mismatch') return { state: 'foreign', reason: 'identity-mismatch' };
     if (verdict === 'unreachable') return { state: 'unreachable' };
     // unknown-client: revoked by an administrator — or a squatter answering
     // 404 to make us throw a good token away. Keep it; a fresh hand-over
@@ -95,7 +108,9 @@ export async function connectToRunningService(
   if (record === null) return { state: 'needs-pairing' };
   const verdict = await deps.verify(baseUrl, record.clientId, record.token);
   if (verdict !== 'verified')
-    return verdict === 'mismatch' ? { state: 'foreign' } : { state: 'needs-pairing' };
+    return verdict === 'mismatch'
+      ? { state: 'foreign', reason: 'identity-mismatch' }
+      : { state: 'needs-pairing' };
   await deps.storeClient({ clientId: record.clientId, token: record.token });
   // The plaintext hand-over has done its job; the encrypted copy is ours.
   await deps.deleteHandover(sid);

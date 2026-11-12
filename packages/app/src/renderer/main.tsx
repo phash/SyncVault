@@ -5,6 +5,7 @@ import { NavigationProvider } from './context/NavigationContext.js';
 import { WebSocketProvider } from './context/WebSocketContext.js';
 import i18n, { SUPPORTED_LANGUAGES } from './i18n/index.js';
 import { serviceFailureText } from './service-failure-text.js';
+import { showSlowStartNotice, watchSlowStart } from './slow-start.js';
 import { applyTheme, isThemeSetting } from './utils/theme.js';
 import { SERVICE_BASE_URL } from '../shared/service-endpoint.js';
 import './styles/global.css';
@@ -120,6 +121,27 @@ async function bootstrap(): Promise<void> {
 
   // Mount the React tree right away — no awaiting the service first.
   mountApp();
+
+  // A start that hangs must not leave pages without data and without a word:
+  // after a while say that it is still running, and in which step.
+  let removeSlowNotice: (() => void) | null = null;
+  let slowStartOver = false;
+  watchSlowStart(
+    readyPromise,
+    () => {
+      void Promise.resolve(window.syncvault?.service?.getStartupPhase?.())
+        .catch(() => null)
+        .then((step) => {
+          // The start may have finished while the step was being asked for.
+          if (!slowStartOver) removeSlowNotice = showSlowStartNotice(failureText(), step ?? null);
+        });
+    },
+    () => {
+      slowStartOver = true;
+      removeSlowNotice?.();
+      removeSlowNotice = null;
+    },
+  );
 
   // If the service ultimately reports a hard failure, replace the UI with the
   // fatal error screen (matches the previous behaviour, just no longer
