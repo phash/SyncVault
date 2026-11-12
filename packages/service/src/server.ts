@@ -341,8 +341,11 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     // caller then calls `app.listen()` and by that point everything's
     // consistent.
     try {
-      await migrateAiKeysToKeytar(repos, fileLogger);
-      repos.settings.set('ai_keys_migrated', 'true');
+      // Only a migration that moved every pending key is final. Without a
+      // usable keyring the rows stay as they are and the next start retries.
+      if (await migrateAiKeysToKeytar(repos, fileLogger)) {
+        repos.settings.set('ai_keys_migrated', 'true');
+      }
     } catch (err: unknown) {
       fileLogger.warn('AI key migration failed (non-fatal)', {
         error: err instanceof Error ? err.message : String(err),

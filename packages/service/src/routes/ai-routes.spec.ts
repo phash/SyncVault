@@ -540,8 +540,9 @@ describe('AI Routes', () => {
           set: vi.fn(),
         },
       };
-      // Should not throw even if decryption fails
-      await expect(migrateAiKeysToKeytar(mockRepos)).resolves.toBeUndefined();
+      // Should not throw even if decryption fails. The blobs were cleared, so
+      // nothing is left to retry: the migration reports itself complete.
+      await expect(migrateAiKeysToKeytar(mockRepos)).resolves.toBe(true);
     });
 
     // SEC-H4 (audit v0.4.2): when decrypt fails, the stale ciphertext must

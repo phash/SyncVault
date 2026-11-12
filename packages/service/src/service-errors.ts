@@ -40,3 +40,19 @@ export class InvalidLicenseError extends SyncVaultError {
     this.name = 'InvalidLicenseError';
   }
 }
+
+/**
+ * The OS keyring module (keytar) could not be loaded — e.g. a Linux system
+ * without libsecret. Only the optional AI key storage needs it; everything
+ * else keeps working. The message is safe for clients: the loader's own
+ * message names absolute paths and goes to the log only.
+ */
+export class KeyringUnavailableError extends SyncVaultError {
+  constructor() {
+    super(
+      'The system keyring is not available, so the API key cannot be stored',
+      'keyring-unavailable',
+    );
+    this.name = 'KeyringUnavailableError';
+  }
+}

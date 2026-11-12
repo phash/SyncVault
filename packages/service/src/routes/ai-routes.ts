@@ -19,7 +19,6 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { randomUUID } from 'crypto';
 import { createDecipheriv, scryptSync } from 'crypto';
-import keytar from 'keytar';
 import { z } from 'zod';
 import { createConsoleLogger, type StructuredLogger } from '@syncvault/core';
 import { validateLicenseKey } from '../services/license-service.js';
@@ -45,6 +44,8 @@ import type { AiProviderType, AiChatMessage } from '../services/ai-providers.js'
 import { assertSafeExternalUrl, createPinnedDispatcher } from './url-safety.js';
 import type { Dispatcher } from 'undici';
 import { RATE_LIMIT_AI_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
+import { KeyringUnavailableError } from '../service-errors.js';
+import { getFileLogger } from '../logger.js';
 
 // ---------------------------------------------------------------------------
 // Schemas
@@ -148,7 +149,34 @@ const SETTINGS_CUSTOM_MODEL = 'ai_custom_model';
 const KEYTAR_SERVICE = 'SyncVault';
 const KEYTAR_ACCOUNT_PREFIX = 'ai-key-';
 
+// keytar is a native module and is loaded on first use, never with this file:
+// on a Linux system without libsecret its `dlopen` fails, and a static import
+// took the whole service — every job, every Sicherung — down with it, although
+// only the optional AI key storage needs the keyring.
+type Keytar = typeof import('keytar');
+let keytarLoad: Promise<Keytar> | undefined;
+let keyringWarned = false;
+
+async function getKeytar(): Promise<Keytar> {
+  keytarLoad ??= import('keytar').then((m) => m.default);
+  try {
+    return await keytarLoad;
+  } catch (err) {
+    // Not cached: a later call tries again.
+    keytarLoad = undefined;
+    if (!keyringWarned) {
+      keyringWarned = true;
+      // The loader's message names absolute paths: log file only.
+      getFileLogger().warn('OS keyring module could not be loaded — AI keys are unavailable', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    throw new KeyringUnavailableError();
+  }
+}
+
 async function storeApiKey(provider: string, key: string): Promise<void> {
+  const keytar = await getKeytar();
   if (key === '') {
     await keytar.deletePassword(KEYTAR_SERVICE, KEYTAR_ACCOUNT_PREFIX + provider);
   } else {
@@ -156,8 +184,20 @@ async function storeApiKey(provider: string, key: string): Promise<void> {
   }
 }
 
-async function loadApiKey(provider: string): Promise<string | null> {
+/** Throws `KeyringUnavailableError` when the keyring module cannot be loaded. */
+async function readApiKey(provider: string): Promise<string | null> {
+  const keytar = await getKeytar();
   return keytar.getPassword(KEYTAR_SERVICE, KEYTAR_ACCOUNT_PREFIX + provider);
+}
+
+/** For building a provider config: without a keyring there is simply no key. */
+async function loadApiKey(provider: string): Promise<string | null> {
+  try {
+    return await readApiKey(provider);
+  } catch (err) {
+    if (err instanceof KeyringUnavailableError) return null;
+    throw err;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -220,7 +260,10 @@ interface AiMigrationRepos {
 export async function migrateAiKeysToKeytar(
   repos: AiMigrationRepos,
   logger: StructuredLogger = createConsoleLogger('ai-key-migration'),
-): Promise<void> {
+): Promise<boolean> {
+  // False when a key could not be moved: the caller then leaves the one-shot
+  // flag unset and the next start tries again.
+  let complete = true;
   const providers: Array<{ provider: string; settingsKey: string }> = [
     { provider: 'anthropic', settingsKey: SETTINGS_ANTHROPIC_KEY },
     { provider: 'openai', settingsKey: SETTINGS_OPENAI_KEY },
@@ -249,16 +292,21 @@ export async function migrateAiKeysToKeytar(
         });
         continue;
       }
+      const keytar = await getKeytar();
       await keytar.setPassword(KEYTAR_SERVICE, KEYTAR_ACCOUNT_PREFIX + provider, decrypted);
       repos.settings.set(settingsKey, '***'); // mark as migrated
       logger.info('Moved AI key to OS keyring', { provider });
     } catch (err) {
+      // The stored row stays as it is — neither marked '***' (the keyring
+      // never got the key) nor blanked (the key would be lost).
+      complete = false;
       logger.warn('Failed to migrate AI key', {
         provider,
         error: err instanceof Error ? err.message : String(err),
       });
     }
   }
+  return complete;
 }
 
 // ---------------------------------------------------------------------------
@@ -395,7 +443,7 @@ export default function aiRoutes(app: FastifyInstance): void {
     const marker = repos.settings.get(SETTINGS_CUSTOM_KEY);
     if (marker !== null && marker !== '') return true;
     try {
-      const key = await loadApiKey('custom');
+      const key = await readApiKey('custom');
       return key !== null && key !== '';
     } catch {
       // A keyring we cannot read cannot prove there is no key — refuse.
@@ -827,6 +875,25 @@ export default function aiRoutes(app: FastifyInstance): void {
           error: 'Enter the API key again to change the custom provider URL',
           code: 'SECRET_REQUIRED',
         });
+      }
+
+      // A key can only be stored in the OS keyring (SEC-H3: never in the
+      // settings DB instead). Checked before anything is written, so a
+      // refused request changes nothing.
+      const writesKey = [
+        body.anthropicKey,
+        body.openaiKey,
+        body.mistralKey,
+        body.geminiKey,
+        body.customKey,
+      ].some((key) => key !== undefined);
+      if (writesKey) {
+        try {
+          await getKeytar();
+        } catch (err) {
+          if (!(err instanceof KeyringUnavailableError)) throw err;
+          return reply.status(503).send({ error: err.message, code: err.code });
+        }
       }
 
       if (body.backend) repos.settings.set(SETTINGS_AI_BACKEND, body.backend);
