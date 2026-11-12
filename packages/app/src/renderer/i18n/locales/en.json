@@ -116,7 +116,11 @@
       "transferFailed": "The archive was built locally but could not be copied to the destination, even after several attempts. Nothing was recorded and older backups are untouched. Please check the connection to the destination drive or network share.",
       "stagingNoSpace": "There is not enough free space in the work folder for archives. Nothing was written. Please free up space or choose another work folder under Settings › Folders & access.",
       "stagingNotPrivate": "The work folder for this archive could not be restricted to you and administrators. Nothing was written. Please choose another work folder under Settings › Folders & access.",
-      "tooManyEntries": "Too many files for the ZIP format (at most 65,535). Please choose 7z or back up less at a time."
+      "tooManyEntries": "Too many files for the ZIP format (at most 65,535). Please choose 7z or back up less at a time.",
+      "folderNotGranted": "SyncVault does not have access to this folder yet. Grant it with “Grant access”, then save again.",
+      "folderDenied": "This is a system folder and cannot be used. Please choose another folder.",
+      "networkPath": "Please connect a network folder as a network drive (e.g. M:) and choose the folder there.",
+      "pathRejected": "A source or destination folder cannot be used. Give a network folder as a network drive (e.g. M:); system folders are locked."
     },
     "formatZipLimitHint": "ZIP (classic format) allows at most 4 GB per file and per archive, and 65,535 files. Choose 7z for larger backups — it has no such limits.",
     "backupFilterHint": "A backup always contains every file — hidden ones included — except those excluded here. There is no overwrite behaviour to set: every backup writes a new, dated folder or archive.",
@@ -129,7 +133,9 @@
       "serviceNoAccess": "The SyncVault service cannot access this folder. Without access, backups of it will fail.",
       "serviceGrant": "Give the service access",
       "serviceGrantCancelled": "The approval was cancelled. The service still cannot access this folder.",
-      "noPermission": "SyncVault has no permission for this folder. Check the folder's permissions."
+      "noPermission": "SyncVault has no permission for this folder. Check the folder's permissions.",
+      "networkPath": "SyncVault cannot use a network folder (\\\\server\\share) directly. Connect the share as a network drive (e.g. M:) and choose the folder there.",
+      "grantListFull": "The list of allowed folders is full (at most {{max}}). Remove a folder no job needs any more under Settings › Folders & access."
     },
     "partialSaveOldJob": "The new backup was saved, but the old job could not be removed. “Remove old entry” tries again without creating anything twice.",
     "partialSaveOldWorkflow": "The new job was saved, but the old backup could not be removed. “Remove old entry” tries again without creating anything twice.",
@@ -480,7 +486,8 @@
       "removeCancel": "Cancel",
       "errorDenied": "“{{path}}” is a system folder and cannot be granted.",
       "errorSave": "The folder could not be granted. Nothing was changed.",
-      "errorLoad": "The allowed folders could not be loaded."
+      "errorLoad": "The allowed folders could not be loaded.",
+      "errorFull": "The list is full (at most {{max}} folders). First remove a folder no job needs any more. Nothing was changed."
     },
     "staging": {
       "title": "Work folder for archives",

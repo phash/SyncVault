@@ -548,6 +548,21 @@ export function isPathWithinRoot(child: string, root: string): boolean {
 }
 
 /**
+ * True for a network share written as a UNC path (`\\server\share`,
+ * `//server/share`) — not a device path (`\\?\`, `\\.\`).
+ *
+ * It names a REASON only (review 2026-11-12 #52: the UI tells the user to
+ * connect the share as a drive letter instead of calling it "protected by the
+ * system"). Whether a path may be used is decided by `resolveSafePath`, which
+ * refuses UNC and device paths alike.
+ */
+export function isNetworkSharePath(input: string): boolean {
+  if (!input.startsWith('\\\\') && !input.startsWith('//')) return false;
+  const third = input.charAt(2);
+  return third !== '' && third !== '?' && third !== '.';
+}
+
+/**
  * Canonicalises `input` and validates it against the path safety policy.
  *
  * Structural checks (always applied):

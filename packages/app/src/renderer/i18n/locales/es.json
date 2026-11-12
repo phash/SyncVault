@@ -116,7 +116,11 @@
       "transferFailed": "El archivo se creó localmente pero no se pudo copiar al destino, ni siquiera tras varios intentos. No se registró nada y las copias anteriores están intactas. Comprueba la conexión con la unidad de destino o el recurso compartido de red.",
       "stagingNoSpace": "No hay suficiente espacio libre en la carpeta de trabajo para archivos. No se escribió nada. Libera espacio o elige otra carpeta de trabajo en Configuración › Carpetas y acceso.",
       "stagingNotPrivate": "No se pudo restringir la carpeta de trabajo de este archivo a ti y a los administradores. No se escribió nada. Elige otra carpeta de trabajo en Configuración › Carpetas y acceso.",
-      "tooManyEntries": "Demasiados archivos para el formato ZIP (máximo 65.535). Elija 7z o haga la copia de menos archivos a la vez."
+      "tooManyEntries": "Demasiados archivos para el formato ZIP (máximo 65.535). Elija 7z o haga la copia de menos archivos a la vez.",
+      "folderNotGranted": "SyncVault aún no tiene acceso a esta carpeta. Autorízala con «Autorizar carpeta» y vuelve a guardar.",
+      "folderDenied": "Esta es una carpeta del sistema y no se puede usar. Elige otra carpeta.",
+      "networkPath": "Conecta la carpeta de red como unidad de red (p. ej., M:) y elige la carpeta allí.",
+      "pathRejected": "No se puede usar una carpeta de origen o de destino. Indica una carpeta de red como unidad de red (p. ej., M:); las carpetas del sistema están bloqueadas."
     },
     "formatZipLimitHint": "ZIP (formato clásico) permite como máximo 4 GB por archivo y por archivo comprimido, y 65.535 archivos. Para copias más grandes elige 7z, que no tiene estos límites.",
     "backupFilterHint": "Una copia de seguridad siempre contiene todos los archivos —también los ocultos— salvo los excluidos aquí. No hay ningún comportamiento de sobrescritura que configurar: cada copia escribe una carpeta o un archivo nuevo con la fecha.",
@@ -129,7 +133,9 @@
       "serviceNoAccess": "El servicio SyncVault no puede acceder a esta carpeta. Sin acceso, sus copias de seguridad fallarán.",
       "serviceGrant": "Dar acceso al servicio",
       "serviceGrantCancelled": "Se canceló la autorización. El servicio sigue sin poder acceder a esta carpeta.",
-      "noPermission": "SyncVault no tiene permiso para esta carpeta. Comprueba los permisos de la carpeta."
+      "noPermission": "SyncVault no tiene permiso para esta carpeta. Comprueba los permisos de la carpeta.",
+      "networkPath": "SyncVault no puede usar directamente una carpeta de red (\\\\servidor\\recurso). Conecta el recurso como unidad de red (p. ej., M:) y elige la carpeta allí.",
+      "grantListFull": "La lista de carpetas autorizadas está llena (como máximo {{max}}). Quita en Configuración › Carpetas y acceso una carpeta que ya no use ninguna tarea."
     },
     "partialSaveOldJob": "La nueva copia de seguridad se guardó, pero no se pudo eliminar la tarea antigua. «Eliminar entrada antigua» lo vuelve a intentar sin crear nada por duplicado.",
     "partialSaveOldWorkflow": "La nueva tarea se guardó, pero no se pudo eliminar la copia de seguridad antigua. «Eliminar entrada antigua» lo vuelve a intentar sin crear nada por duplicado.",
@@ -480,7 +486,8 @@
       "removeCancel": "Cancelar",
       "errorDenied": "«{{path}}» es una carpeta del sistema y no se puede autorizar.",
       "errorSave": "No se pudo autorizar la carpeta. No se ha cambiado nada.",
-      "errorLoad": "No se pudieron cargar las carpetas permitidas."
+      "errorLoad": "No se pudieron cargar las carpetas permitidas.",
+      "errorFull": "La lista está llena (como máximo {{max}} carpetas). Quita primero una carpeta que ya no use ninguna tarea. No se ha cambiado nada."
     },
     "staging": {
       "title": "Carpeta de trabajo para archivos",

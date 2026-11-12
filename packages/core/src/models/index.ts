@@ -97,6 +97,7 @@ export {
   parseAllowedRootsFromSettings,
   resolveAllowedRootsForSync,
   isPathWithinRoot,
+  isNetworkSharePath,
   PathTraversalError,
   PathNotAllowedError,
 } from './file-path-policy.js';

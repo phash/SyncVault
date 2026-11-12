@@ -55,6 +55,11 @@ export type PathAccess = 'ok' | 'no-access' | 'missing' | 'unknown';
 export interface PathCheck {
   status: PathCheckStatus;
   access: PathAccess;
+  /**
+   * Why a `denied` folder is denied (review 2026-11-12 #52): a network share
+   * needs a drive letter, a system folder cannot be used at all.
+   */
+  reason?: 'network-path' | 'protected';
 }
 
 /** A job or workflow referencing a local path inside a given allowed root. */
@@ -663,7 +668,7 @@ export function useServiceApi(): ServiceApi {
 
   const checkPath = useCallback(async (p: string): Promise<PathCheck> => {
     try {
-      const data = await request<{ status?: unknown; access?: unknown }>(
+      const data = await request<{ status?: unknown; access?: unknown; reason?: unknown }>(
         '/api/settings/allowed-roots/check',
         { method: 'POST', body: JSON.stringify({ path: p }) },
       );
@@ -677,7 +682,11 @@ export function useServiceApi(): ServiceApi {
         data?.access === 'ok' || data?.access === 'no-access' || data?.access === 'missing'
           ? data.access
           : 'unknown';
-      return { status, access };
+      const reason =
+        status === 'denied' && (data?.reason === 'network-path' || data?.reason === 'protected')
+          ? data.reason
+          : undefined;
+      return reason === undefined ? { status, access } : { status, access, reason };
     } catch {
       // Deliberately swallowed. This drives an advisory hint next to a folder
       // field; a failed check must not stop the user from picking a folder or

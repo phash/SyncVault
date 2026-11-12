@@ -17,12 +17,16 @@ import {
   isPathWithinRoot,
   collectJobLocalPaths,
   collectWorkflowLocalPaths,
+  isNetworkSharePath,
 } from '@syncvault/core';
 import { MAX_PATH_LEN } from '../constants.js';
 
 // ---------------------------------------------------------------------------
 // Schemas
 // ---------------------------------------------------------------------------
+
+/** How many roots the allowlist holds at most. */
+export const MAX_ALLOWED_ROOTS = 32;
 
 const UpdateAllowedRootsBodySchema = z.object({
   roots: z
@@ -35,7 +39,7 @@ const UpdateAllowedRootsBodySchema = z.object({
           message: 'Path must be absolute',
         }),
     )
-    .max(32, { message: 'Too many roots (max 32)' })
+    .max(MAX_ALLOWED_ROOTS, { message: `Too many roots (max ${MAX_ALLOWED_ROOTS})` })
     .refine((arr) => new Set(arr).size === arr.length, {
       message: 'Duplicate paths are not allowed',
     }),
@@ -151,8 +155,15 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
     async (request: FastifyRequest<{ Body: UpdateAllowedRootsBody }>, reply: FastifyReply) => {
       const parsed = UpdateAllowedRootsBodySchema.safeParse(request.body);
       if (!parsed.success) {
+        // Review 2026-11-12 #107: a full list is the one refusal the user can
+        // fix themselves (remove an unused folder) — name it.
+        const full = parsed.error.issues.some(
+          (issue) =>
+            issue.code === 'too_big' && issue.path.length === 1 && issue.path[0] === 'roots',
+        );
         return reply.status(400).send({
           error: 'Validation failed',
+          ...(full ? { code: 'too-many-roots', max: MAX_ALLOWED_ROOTS } : {}),
           details: parsed.error.issues,
         });
       }
@@ -205,7 +216,22 @@ export default function pathPolicyRoutes(app: FastifyInstance): void {
       const status = classifyPath(parsed.data.path, storedRoots());
       // Only probe what the policy lets through — never touch a denied path.
       const access = status === 'denied' ? undefined : await probeAccess(parsed.data.path);
-      return reply.send({ data: { status, ...(access === undefined ? {} : { access }) } });
+      // Review 2026-11-12 #52: why a path is denied. A share needs a drive
+      // letter, a system folder cannot be used at all — the UI says which.
+      // The same predicate the policy refuses UNC paths with, not a message.
+      const reason =
+        status === 'denied'
+          ? isNetworkSharePath(parsed.data.path)
+            ? 'network-path'
+            : 'protected'
+          : undefined;
+      return reply.send({
+        data: {
+          status,
+          ...(access === undefined ? {} : { access }),
+          ...(reason === undefined ? {} : { reason }),
+        },
+      });
     },
   );
 

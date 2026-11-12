@@ -12,6 +12,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import type { AllowedRootUsage } from '../hooks/useServiceApi.js';
+import { allowlistFullMax } from '../hooks/folder-access.js';
 import { ConfirmDialog } from './ConfirmDialog.js';
 
 async function pickFolder(): Promise<string | null> {
@@ -95,8 +96,12 @@ export function AllowedRootsSettings(): React.JSX.Element {
           setUsage([]);
         }
         return true;
-      } catch {
-        setError(t('settings.paths.errorSave'));
+      } catch (err) {
+        // Review 2026-11-12 #107: a full list is fixable here — say so.
+        const max = allowlistFullMax(err);
+        setError(
+          max === null ? t('settings.paths.errorSave') : t('settings.paths.errorFull', { max }),
+        );
         return false;
       } finally {
         setBusy(false);

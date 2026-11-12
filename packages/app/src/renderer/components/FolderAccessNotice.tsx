@@ -17,8 +17,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useServiceApi } from '../hooks/useServiceApi.js';
-import type { PathAccess, PathCheckStatus } from '../hooks/useServiceApi.js';
+import type { PathAccess, PathCheck, PathCheckStatus } from '../hooks/useServiceApi.js';
 import { useServiceLink } from '../hooks/useServiceLink.js';
+import { allowlistFullMax, grantFolder } from '../hooks/folder-access.js';
 
 export interface FolderAccessNoticeProps {
   /** The folder to check. Empty / undefined means "nothing chosen yet". */
@@ -43,6 +44,8 @@ interface Verdict {
   status: PathCheckStatus;
   /** Only asked for an allowed folder: can the service itself reach it? */
   access?: PathAccess;
+  /** Why a denied folder is denied. */
+  reason?: PathCheck['reason'];
 }
 
 export function FolderAccessNotice({
@@ -65,22 +68,25 @@ export function FolderAccessNotice({
    */
   const check = useCallback(
     async (p: string): Promise<Verdict> => {
-      const { status, access } = await api.checkPath(p);
-      return status === 'allowed' ? { path: p, status, access } : { path: p, status };
+      const { status, access, reason } = await api.checkPath(p);
+      if (status === 'allowed') return { path: p, status, access };
+      return reason === undefined ? { path: p, status } : { path: p, status, reason };
     },
     [api],
   );
 
-  /**
-   * Append `p` to the allowlist. `PUT` replaces the whole list, so sending
-   * just this folder would revoke every root the user already had.
-   */
-  const grant = useCallback(
-    async (p: string): Promise<void> => {
-      const current = await api.fetchAllowedRoots();
-      await api.saveAllowedRoots(current.includes(p) ? current : [...current, p]);
+  /** Append `p` to the allowlist — the FULL list goes out (`PUT` replaces). */
+  const grant = useCallback((p: string): Promise<void> => grantFolder(api, p), [api]);
+
+  /** A refused grant: name a full list (#107), else the generic failure. */
+  const grantFailure = useCallback(
+    (err: unknown): string => {
+      const max = allowlistFullMax(err);
+      return max === null
+        ? t('simpleJob.access.grantError')
+        : t('simpleJob.access.grantListFull', { max });
     },
-    [api],
+    [t],
   );
 
   useEffect(() => {
@@ -103,8 +109,8 @@ export function FolderAccessNotice({
           try {
             await grant(path);
             next = await check(path);
-          } catch {
-            if (!cancelled) setFailure({ path, message: t('simpleJob.access.grantError') });
+          } catch (err) {
+            if (!cancelled) setFailure({ path, message: grantFailure(err) });
           } finally {
             setGranting(false);
           }
@@ -118,7 +124,7 @@ export function FolderAccessNotice({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [autoGrant, check, grant, path, t]);
+  }, [autoGrant, check, grant, grantFailure, path]);
 
   // SEC-6: grant the SERVICE ACCOUNT access through an administrator's
   // consent (UAC) — `syncvault service grant <folder>`.
@@ -153,12 +159,12 @@ export function FolderAccessNotice({
     try {
       await grant(path);
       setVerdict(await check(path));
-    } catch {
-      setFailure({ path, message: t('simpleJob.access.grantError') });
+    } catch (err) {
+      setFailure({ path, message: grantFailure(err) });
     } finally {
       setGranting(false);
     }
-  }, [check, grant, path, t]);
+  }, [check, grant, grantFailure, path]);
 
   // Both pieces of state are keyed by the folder they describe, and anything
   // about a different folder is ignored rather than cleared in an effect. The
@@ -167,6 +173,7 @@ export function FolderAccessNotice({
   // between the field changing and the new check returning.
   const status: PathCheckStatus = path && verdict?.path === path ? verdict.status : 'unknown';
   const access = path && verdict?.path === path ? verdict.access : undefined;
+  const reason = path && verdict?.path === path ? verdict.reason : undefined;
   const error = path && failure?.path === path ? failure.message : null;
   const serviceMode = link === 'paired' || link === 'needs-pairing';
 
@@ -201,7 +208,11 @@ export function FolderAccessNotice({
   return (
     <div className="sv-folder-access" data-testid="folder-access-notice">
       <p className="sv-error-text" role="alert">
-        {status === 'denied' ? t('simpleJob.access.denied') : t('simpleJob.access.notAllowed')}
+        {status === 'denied'
+          ? reason === 'network-path'
+            ? t('simpleJob.access.networkPath')
+            : t('simpleJob.access.denied')
+          : t('simpleJob.access.notAllowed')}
       </p>
 
       {/* No button for a protected folder: granting it would be stored and

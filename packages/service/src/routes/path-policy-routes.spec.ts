@@ -106,6 +106,32 @@ describe('Path Policy Routes', () => {
       expect(res.statusCode).toBe(400);
     });
 
+    // Review 2026-11-12 #107: the UI said only "could not be granted"; with a
+    // code it can say the list is full and where to tidy it up.
+    it('names a full list: code too-many-roots, max 32, stored list unchanged', async () => {
+      const good = [ABS('Keepme')];
+      await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots: good },
+      });
+      const tooMany = Array.from({ length: 33 }, (_, i) => ABS(`dir${i}`));
+
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/settings/allowed-roots',
+        payload: { roots: tooMany },
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.json<{ code?: string; max?: number }>()).toMatchObject({
+        code: 'too-many-roots',
+        max: 32,
+      });
+      const after = await app.inject({ method: 'GET', url: '/api/settings/allowed-roots' });
+      expect(after.json<{ data: string[] }>().data).toEqual(good);
+    });
+
     it('rejects an array containing empty strings with 400', async () => {
       const res = await app.inject({
         method: 'PUT',
@@ -286,6 +312,8 @@ describe('Path Policy Routes', () => {
 
       expect(res.statusCode).toBe(200);
       expect(res.json<{ data: { status: string } }>().data.status).toBe('denied');
+      // Review 2026-11-12 #52: the reason, so the UI can say what to do.
+      expect(res.json<{ data: { reason?: string } }>().data.reason).toBe('protected');
     });
 
     it('reports a UNC path as denied', async () => {
@@ -297,6 +325,16 @@ describe('Path Policy Routes', () => {
 
       expect(res.statusCode).toBe(200);
       expect(res.json<{ data: { status: string } }>().data.status).toBe('denied');
+      expect(res.json<{ data: { reason?: string } }>().data.reason).toBe('network-path');
+    });
+
+    it('gives an allowed path no reason', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/settings/allowed-roots/check',
+        payload: { path: path.join(ABS('Allowed'), 'sub') },
+      });
+      expect(res.json<{ data: { reason?: string } }>().data.reason).toBeUndefined();
     });
 
     it('rejects a missing path with 400', async () => {

@@ -14,6 +14,7 @@ import {
   PathTraversalError,
   PathNotAllowedError,
   isPathWithinRoot,
+  isNetworkSharePath,
 } from './file-path-policy.js';
 
 // Use a directory inside the actual USERPROFILE so tests work on any Windows machine.
@@ -398,5 +399,25 @@ describe('isPathWithinRoot', () => {
 
   it('resolves a relative child against the working directory before comparing', () => {
     expect(isPathWithinRoot('some-relative-dir', process.cwd())).toBe(true);
+  });
+});
+
+// Review 2026-11-12 #52: the UI names the real way out for a share (connect it
+// as a drive letter) instead of calling it "protected by the system". The
+// predicate only names the reason; the policy still refuses every UNC path.
+describe('isNetworkSharePath', () => {
+  it.each(['\\\\nas\\share', '\\\\nas\\share\\sub', '//nas/share'])('is true for %s', (p) => {
+    expect(isNetworkSharePath(p)).toBe(true);
+  });
+
+  it.each(['\\\\?\\C:\\x', '\\\\.\\pipe\\x', '//?/C:/x', '//./pipe/x', 'M:\\data', '/tmp/x', ''])(
+    'is false for %s',
+    (p) => {
+      expect(isNetworkSharePath(p)).toBe(false);
+    },
+  );
+
+  it('does not relax the policy: a share is still refused', () => {
+    expect(() => resolveSafePath('\\\\nas\\share')).toThrow(PathTraversalError);
   });
 });

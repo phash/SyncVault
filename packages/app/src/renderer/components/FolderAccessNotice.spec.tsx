@@ -483,3 +483,92 @@ describe('FolderAccessNotice — one check per folder', () => {
     expect(checkPosts(fetchMock)).toBe(2);
   });
 });
+
+// Review 2026-11-12 #52: a share was called "protected by the system", which
+// names no way out. The service now says why a folder is denied.
+describe('FolderAccessNotice — a network folder', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function deniedFetch(reason?: string): ReturnType<typeof vi.fn> {
+    return vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ data: { status: 'denied', ...(reason ? { reason } : {}) } }),
+    });
+  }
+
+  it('tells the user to connect the share as a drive, with no grant button', async () => {
+    vi.stubGlobal('fetch', deniedFetch('network-path'));
+    render(<FolderAccessNotice path={'\\\\nas\\backup'} />, { wrapper: Wrapper });
+
+    const notice = await screen.findByTestId('folder-access-notice');
+    expect(notice).toHaveTextContent(/Netzlaufwerk/);
+    expect(notice).not.toHaveTextContent(/vom System geschützt/);
+    expect(screen.queryByTestId('folder-access-grant')).not.toBeInTheDocument();
+  });
+
+  it('keeps the system-folder text for a protected folder', async () => {
+    vi.stubGlobal('fetch', deniedFetch('protected'));
+    render(<FolderAccessNotice path="C:\\Windows" />, { wrapper: Wrapper });
+    expect(await screen.findByTestId('folder-access-notice')).toHaveTextContent(
+      /vom System geschützt/,
+    );
+  });
+});
+
+// Review 2026-11-12 #107: a full allowlist was reported only as "could not be
+// granted", with a button that failed the same way every time.
+describe('FolderAccessNotice — a full allowlist', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function fullListFetch(): ReturnType<typeof vi.fn> {
+    return vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url.includes('/allowed-roots/check')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ data: { status: 'not-allowed' } }),
+        });
+      }
+      if (init?.method === 'PUT') {
+        const body = JSON.stringify({
+          error: 'Validation failed',
+          code: 'too-many-roots',
+          max: 32,
+        });
+        return Promise.resolve({
+          ok: false,
+          status: 400,
+          json: () => Promise.resolve(JSON.parse(body)),
+          text: () => Promise.resolve(body),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ data: [DOCS] }),
+      });
+    });
+  }
+
+  it('says the list is full when the grant button is clicked', async () => {
+    vi.stubGlobal('fetch', fullListFetch());
+    render(<FolderAccessNotice path={BACKUP} />, { wrapper: Wrapper });
+    fireEvent.click(await screen.findByTestId('folder-access-grant'));
+    const error = await screen.findByTestId('folder-access-error');
+    expect(error).toHaveTextContent(/voll/);
+    expect(error).toHaveTextContent(/32/);
+  });
+
+  it('says the list is full when a picked folder could not be granted', async () => {
+    vi.stubGlobal('fetch', fullListFetch());
+    render(<FolderAccessNotice path={BACKUP} autoGrant />, { wrapper: Wrapper });
+    expect(await screen.findByTestId('folder-access-error')).toHaveTextContent(/voll/);
+  });
+});

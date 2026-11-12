@@ -116,7 +116,11 @@
       "transferFailed": "Das Archiv wurde lokal erstellt, ließ sich aber auch nach mehreren Versuchen nicht vollständig zum Ziel übertragen. Es wurde nichts eingetragen, ältere Sicherungen sind unverändert. Bitte die Verbindung zum Ziellaufwerk bzw. zur Netzwerkfreigabe prüfen.",
       "stagingNoSpace": "Im Arbeitsordner für Archive ist nicht genug Platz frei. Es wurde nichts geschrieben. Bitte Platz schaffen oder unter Einstellungen › Ordner & Zugriff einen anderen Arbeitsordner wählen.",
       "stagingNotPrivate": "Der Arbeitsordner für dieses Archiv ließ sich nicht so schützen, dass nur Sie und Administratoren darauf zugreifen. Es wurde nichts geschrieben. Bitte unter Einstellungen › Ordner & Zugriff einen anderen Arbeitsordner wählen.",
-      "tooManyEntries": "Zu viele Dateien für das ZIP-Format (höchstens 65.535). Bitte 7z als Format wählen oder weniger auf einmal sichern."
+      "tooManyEntries": "Zu viele Dateien für das ZIP-Format (höchstens 65.535). Bitte 7z als Format wählen oder weniger auf einmal sichern.",
+      "folderNotGranted": "Dieser Ordner ist für SyncVault noch nicht freigegeben. Gib ihn mit „Ordner freigeben“ frei und speichere dann erneut.",
+      "folderDenied": "Dieser Ordner ist ein Systemordner und kann nicht verwendet werden. Bitte wähle einen anderen Ordner.",
+      "networkPath": "Netzwerkordner bitte als Netzlaufwerk verbinden (z. B. M:) und den Ordner dort auswählen.",
+      "pathRejected": "Ein Quell- oder Zielordner kann nicht verwendet werden. Netzwerkordner bitte als Netzlaufwerk (z. B. M:) angeben; Systemordner sind gesperrt."
     },
     "formatZipLimitHint": "ZIP (klassisches Format) erlaubt höchstens 4 GB pro Datei und Archiv sowie 65.535 Dateien. Für größere Sicherungen 7z wählen — dort gibt es diese Grenzen nicht.",
     "backupFilterHint": "Eine Sicherung enthält immer alle Dateien — auch versteckte — außer den hier ausgeschlossenen. Beim Überschreiben-Verhalten gibt es nichts einzustellen: jede Sicherung schreibt einen neuen, datierten Ordner bzw. ein neues Archiv.",
@@ -129,7 +133,9 @@
       "serviceNoAccess": "Der SyncVault-Dienst hat keinen Zugriff auf diesen Ordner. Ohne Freigabe schlagen Sicherungen hier fehl.",
       "serviceGrant": "Dem Dienst Zugriff geben",
       "serviceGrantCancelled": "Die Freigabe wurde abgebrochen. Der Dienst hat weiterhin keinen Zugriff auf diesen Ordner.",
-      "noPermission": "SyncVault hat keine Berechtigung für diesen Ordner. Prüfe die Ordnerrechte."
+      "noPermission": "SyncVault hat keine Berechtigung für diesen Ordner. Prüfe die Ordnerrechte.",
+      "networkPath": "Einen Netzwerkordner (\\\\Server\\Freigabe) kann SyncVault nicht direkt verwenden. Verbinde die Freigabe als Netzlaufwerk (z. B. M:) und wähle den Ordner dort aus.",
+      "grantListFull": "Die Liste der freigegebenen Ordner ist voll (höchstens {{max}}). Entferne unter Einstellungen › Ordner & Zugriff einen Ordner, den kein Job mehr braucht."
     },
     "partialSaveOldJob": "Die neue Sicherung wurde gespeichert, aber der alte Job konnte nicht entfernt werden. „Alten Eintrag entfernen“ versucht es erneut, ohne etwas doppelt anzulegen.",
     "partialSaveOldWorkflow": "Der neue Job wurde gespeichert, aber die alte Sicherung konnte nicht entfernt werden. „Alten Eintrag entfernen“ versucht es erneut, ohne etwas doppelt anzulegen.",
@@ -480,7 +486,8 @@
       "removeCancel": "Abbrechen",
       "errorDenied": "„{{path}}“ ist ein Systemordner und kann nicht freigegeben werden.",
       "errorSave": "Der Ordner konnte nicht freigegeben werden. Es hat sich nichts geändert.",
-      "errorLoad": "Die freigegebenen Ordner konnten nicht geladen werden."
+      "errorLoad": "Die freigegebenen Ordner konnten nicht geladen werden.",
+      "errorFull": "Die Liste ist voll (höchstens {{max}} Ordner). Entfernen Sie zuerst einen Ordner, den kein Job mehr braucht. Es hat sich nichts geändert."
     },
     "staging": {
       "title": "Arbeitsordner für Archive",

@@ -24,6 +24,8 @@ interface MockOptions {
   roots?: string[];
   usage?: Array<{ root: string; entities: Array<{ id: string; name: string; kind: string }> }>;
   putStatus?: number;
+  /** The JSON error body a refused PUT answers with. */
+  putError?: Record<string, unknown>;
   checkStatus?: string;
 }
 
@@ -32,6 +34,7 @@ function createMockFetch(options: MockOptions = {}) {
     roots = [DOCS],
     usage = [{ root: DOCS, entities: [] }],
     putStatus = 204,
+    putError,
     checkStatus = 'not-allowed',
   } = options;
 
@@ -54,8 +57,8 @@ function createMockFetch(options: MockOptions = {}) {
       return Promise.resolve({
         ok: putStatus < 400,
         status: putStatus,
-        json: () => Promise.resolve({}),
-        text: () => Promise.resolve('rejected'),
+        json: () => Promise.resolve(putError ?? {}),
+        text: () => Promise.resolve(putError ? JSON.stringify(putError) : 'rejected'),
       });
     }
     return Promise.resolve({
@@ -183,6 +186,24 @@ describe('AllowedRootsSettings', () => {
 
     expect(await screen.findByTestId('allowed-roots-error')).toBeInTheDocument();
     expect(screen.queryByText(BACKUP)).not.toBeInTheDocument();
+  });
+
+  // Review 2026-11-12 #107: a full list was reported as "could not be granted".
+  it('names a full list when adding is refused for it', async () => {
+    const fetchMock = createMockFetch({
+      roots: [DOCS],
+      putStatus: 400,
+      putError: { error: 'Validation failed', code: 'too-many-roots', max: 32 },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText(DOCS);
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+
+    const error = await screen.findByTestId('allowed-roots-error');
+    expect(error).toHaveTextContent(/voll/);
+    expect(error).toHaveTextContent(/32/);
   });
 
   describe('removing a folder', () => {
