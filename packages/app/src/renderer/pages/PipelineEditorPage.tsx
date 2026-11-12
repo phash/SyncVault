@@ -50,6 +50,7 @@ import { getNodeDefinition } from '../pipeline/node-registry.js';
 import { computeLayout } from '../pipeline/auto-layout.js';
 import { useUndoRedo } from '../hooks/useUndoRedo.js';
 import { runStartErrorKey } from '../utils/run-start-error.js';
+import { saveErrorKey } from '../utils/save-error-key.js';
 import type {
   PipelineNodeData,
   NodeDefinition,
@@ -558,8 +559,9 @@ function PipelineEditorInner(): React.JSX.Element {
       // Saved: nothing left to ask about before leaving.
       setUnsavedWork(null);
       navigate('jobs');
-    } catch {
-      setSaveError('pipeline.errorSave');
+    } catch (err) {
+      // Review 2026-11-12 #37: the service's reason, when it gave one.
+      setSaveError(saveErrorKey(err, 'pipeline.errorSave'));
     } finally {
       setIsSaving(false);
     }

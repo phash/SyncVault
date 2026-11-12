@@ -861,6 +861,7 @@
       "noDestination": "Le pipeline nécessite au moins une destination ou un nœud d’action terminal.",
       "unconfigured": "Certains nœuds ne sont pas configurés.",
       "disconnected": "Certains nœuds ne sont pas connectés.",
+      "cycle": "Les connexions forment une boucle. Supprimez une connexion.",
       "isolatedGraph": "Certains nœuds forment des sous-graphes isolés qui ne sont accessibles depuis aucune source.",
       "panelLabel": "Erreurs dans le pipeline",
       "focusNode": "Afficher le nœud"
@@ -868,6 +869,8 @@
     "errorNoName": "Veuillez saisir un nom de tâche.",
     "errorInvalid": "Le pipeline contient des erreurs. Veuillez les corriger d’abord.",
     "errorSave": "Échec de l’enregistrement. Veuillez réessayer.",
+    "errorCycle": "Les connexions forment une boucle : une étape s’attendrait elle-même. Supprimez l’une des connexions et enregistrez à nouveau.",
+    "errorAdapterNotWired": "Ce type de dossier (FTP / SFTP) n’est plus pris en charge. Choisissez un dossier local ou un lecteur réseau (p. ex. M:).",
     "recommended": "Recommandé",
     "moreNodes": "Plus",
     "autoLayout": "Mise en page automatique",

@@ -1063,3 +1063,32 @@ describe('every offered node compiles to a valid step (#34)', () => {
     expect(payload.steps[0]?.config).toEqual({ destDir: '', keepCount: 2 });
   });
 });
+
+// Review 2026-11-12 #37: a loop between steps passed the editor's checks and
+// was refused by the service with only "try again".
+describe('validatePipeline — loops (#37)', () => {
+  it('reports a loop between actions', () => {
+    const nodes = [
+      makeNode('s', 'source', 'local-source', { path: '/a' }),
+      makeNode('a', 'action', 'copy-action'),
+      makeNode('b', 'action', 'move-action'),
+      makeNode('d', 'destination', 'local-dest', { path: '/b' }),
+    ];
+    const edges = [makeEdge('s', 'a'), makeEdge('a', 'b'), makeEdge('b', 'a'), makeEdge('b', 'd')];
+    const cycle = validatePipeline(nodes, edges).filter((e) => e.type === 'cycle');
+    expect(cycle).toHaveLength(1);
+    expect(cycle[0]?.messageKey).toBe('pipeline.validation.cycle');
+    expect(['a', 'b']).toContain(cycle[0]?.nodeId);
+  });
+
+  it('does not take two sources joining one step for a loop', () => {
+    const nodes = [
+      makeNode('s1', 'source', 'local-source', { path: '/a' }),
+      makeNode('s2', 'source', 'local-source', { path: '/c' }),
+      makeNode('b', 'action', 'backup-action', { destDir: '/b', nameTemplate: 'x' }),
+      makeNode('r', 'action', 'retention-action', { keepCount: 1 }),
+    ];
+    const edges = [makeEdge('s1', 'b'), makeEdge('s2', 'b'), makeEdge('b', 'r')];
+    expect(validatePipeline(nodes, edges)).toEqual([]);
+  });
+});

@@ -15,8 +15,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next';
 import { ConflictStrategy } from '@syncvault/core';
 import type { Job, Workflow } from '@syncvault/core';
-import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
+import { useServiceApi } from '../hooks/useServiceApi.js';
 import { grantFolder } from '../hooks/folder-access.js';
+import { saveErrorKey } from '../utils/save-error-key.js';
 import { useServiceLink } from '../hooks/useServiceLink.js';
 import { useNavigation, useUnsavedWork } from '../context/NavigationContext.js';
 import { SchedulePicker } from '../components/SchedulePicker.js';
@@ -100,45 +101,6 @@ const KNOWN_FORMAT_VALUES = new Set(FORMAT_CHOICES.map((c) => c.value));
  */
 function formatSelectValue(f: Pick<SimpleJobForm, 'packed' | 'packFormat'>): string {
   return f.packed ? f.packFormat.replace('.', '') : 'unpacked';
-}
-
-/**
- * The message for a refused save. The service decides whether the folders
- * overlap (canonical paths, links followed — never re-derived here); the
- * form only translates its verdict, so the user learns WHY instead of
- * reading "Speichern fehlgeschlagen" (review 2026-10-04, ENG-1).
- */
-function saveErrorKey(err: unknown): string {
-  if (!(err instanceof ServiceApiError)) return 'simpleJob.error.save';
-  if (err.code === 'nested-sync-roots') {
-    const overlap = err.body?.['overlap'];
-    if (overlap === 'same') return 'simpleJob.error.sameAsSource';
-    if (overlap === 'source-inside-dest') return 'simpleJob.error.sourceInsideDest';
-    return 'simpleJob.error.destInsideSource';
-  }
-  if (err.code === 'BACKUP_DEST_INSIDE_SOURCE') return 'simpleJob.error.destInsideSource';
-  if (err.code === 'COPY_DEST_INSIDE_SOURCE') return 'simpleJob.error.copyDestInsideSource';
-  // Review 2026-11-12 #32: a folder the path schema refuses (a share, a
-  // device path) — retrying can never help, so do not say it would.
-  if (err.status === 400 && refusesAFolderPath(err.body?.['details'])) {
-    return 'simpleJob.error.pathRejected';
-  }
-  return 'simpleJob.error.save';
-}
-
-const FOLDER_PATH_KEYS = new Set(['path', 'localPath', 'destDir']);
-
-/** True when a Zod `details` list has an issue on a folder path field. */
-function refusesAFolderPath(details: unknown): boolean {
-  if (!Array.isArray(details)) return false;
-  return details.some((issue: unknown) => {
-    if (typeof issue !== 'object' || issue === null || !('path' in issue)) return false;
-    const where: unknown = issue.path;
-    return (
-      Array.isArray(where) &&
-      where.some((k: unknown) => typeof k === 'string' && FOLDER_PATH_KEYS.has(k))
-    );
-  });
 }
 
 /** A typed pattern list, split at commas. */
@@ -510,7 +472,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
       }
       navigate('jobs');
     } catch (err) {
-      setSaveError(saveErrorKey(err));
+      setSaveError(saveErrorKey(err, 'simpleJob.error.save'));
     } finally {
       setIsSaving(false);
     }

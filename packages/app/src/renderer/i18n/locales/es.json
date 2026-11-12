@@ -861,6 +861,7 @@
       "noDestination": "La canalización requiere al menos un nodo de destino o acción terminal.",
       "unconfigured": "Algunos nodos no están configurados.",
       "disconnected": "Algunos nodos no están conectados.",
+      "cycle": "Las conexiones forman un bucle. Quita una conexión.",
       "isolatedGraph": "Algunos nodos forman subgrafos aislados que no son accesibles desde ningún origen.",
       "panelLabel": "Errores en la canalización",
       "focusNode": "Mostrar nodo"
@@ -868,6 +869,8 @@
     "errorNoName": "Introduzca un nombre para el trabajo.",
     "errorInvalid": "La canalización tiene errores. Corríjalos primero.",
     "errorSave": "Error al guardar. Inténtelo de nuevo.",
+    "errorCycle": "Las conexiones forman un bucle: un paso se esperaría a sí mismo. Quita una de las conexiones y vuelve a guardar.",
+    "errorAdapterNotWired": "Este tipo de carpeta (FTP / SFTP) ya no es compatible. Elige una carpeta local o una unidad de red (p. ej., M:).",
     "recommended": "Recomendado",
     "moreNodes": "Más",
     "autoLayout": "Diseño automático",

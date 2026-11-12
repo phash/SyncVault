@@ -9,6 +9,7 @@ import { PipelineEditorPage } from './PipelineEditorPage.js';
 import { NavigationProvider, useNavigation } from '../context/NavigationContext.js';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '../i18n/index.js';
+import { ServiceApiError } from '../hooks/useServiceApi.js';
 
 // Mock the service API
 const JOB_FIXTURE = {
@@ -39,7 +40,9 @@ const mockCreateWorkflow = vi.fn();
 const mockUpdateWorkflow = vi.fn();
 const mockDeleteJob = vi.fn();
 
-vi.mock('../hooks/useServiceApi.js', () => ({
+vi.mock('../hooks/useServiceApi.js', async (importOriginal) => ({
+  // The real ServiceApiError: the save-error mapping checks `instanceof`.
+  ...(await importOriginal<typeof import('../hooks/useServiceApi.js')>()),
   useServiceApi: () => ({
     fetchJob: mockFetchJob,
     fetchWorkflow: mockFetchWorkflow,
@@ -492,5 +495,48 @@ describe('PipelineEditorPage — saving an existing job (#4 / #6 / #39)', () => 
     expect(confirm).not.toHaveBeenCalled();
     expect(mockCreateWorkflow).not.toHaveBeenCalled();
     expect(mockDeleteJob).not.toHaveBeenCalled();
+  });
+});
+
+// Review 2026-11-12 #37: a refused save always said "try again", although a
+// retry can never help; the simple builder names the reason.
+describe('PipelineEditorPage — why a save was refused (#37)', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  async function renameAndSave(): Promise<void> {
+    renderWithProviders('job-editor', { jobId: 'job-1' });
+    const input = await screen.findByDisplayValue('Test Job');
+    fireEvent.change(input, { target: { value: 'Test Job 2' } });
+    fireEvent.click(screen.getByRole('button', { name: /Speichern/i }));
+  }
+
+  it('names a folder overlap the service refused', async () => {
+    mockUpdateJob.mockRejectedValueOnce(
+      new ServiceApiError(
+        JSON.stringify({ error: 'x', code: 'nested-sync-roots', overlap: 'source-inside-dest' }),
+        400,
+      ),
+    );
+    await renameAndSave();
+    expect(
+      await screen.findByText(/Quellordner liegt innerhalb des Zielordners/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Bitte erneut versuchen/i)).not.toBeInTheDocument();
+  });
+
+  it('names a loop the service refused', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    requiresWorkflowApiOverride.value = true;
+    mockCreateWorkflow.mockRejectedValueOnce(
+      new ServiceApiError(JSON.stringify({ error: 'x', code: 'WORKFLOW_CYCLE' }), 400),
+    );
+    await renameAndSave();
+    expect(await screen.findByText(/Schleife/i)).toBeInTheDocument();
+  });
+
+  it('keeps the generic text for an unknown failure', async () => {
+    mockUpdateJob.mockRejectedValueOnce(new ServiceApiError('boom', 500));
+    await renameAndSave();
+    expect(await screen.findByText(/Fehler beim Speichern/i)).toBeInTheDocument();
   });
 });

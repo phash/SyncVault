@@ -140,7 +140,13 @@ export interface PipelineEdgeData extends Record<string, unknown> {
 /** Pipeline validation error. */
 export interface PipelineError {
   /** Note: 'isolated-graph' is reserved for future use — not currently produced by validatePipeline(). */
-  type: 'no-source' | 'no-destination' | 'unconfigured' | 'disconnected' | 'isolated-graph';
+  type:
+    | 'no-source'
+    | 'no-destination'
+    | 'unconfigured'
+    | 'disconnected'
+    | 'cycle'
+    | 'isolated-graph';
   nodeId?: string;
   messageKey: string;
 }

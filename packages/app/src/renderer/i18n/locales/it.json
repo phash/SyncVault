@@ -861,6 +861,7 @@
       "noDestination": "La pipeline richiede almeno un nodo di destinazione o di azione terminale.",
       "unconfigured": "Alcuni nodi non sono configurati.",
       "disconnected": "Alcuni nodi non sono connessi.",
+      "cycle": "I collegamenti formano un ciclo. Rimuovi un collegamento.",
       "isolatedGraph": "Alcuni nodi formano sottografi isolati non raggiungibili da alcuna origine.",
       "panelLabel": "Errori nella pipeline",
       "focusNode": "Mostra nodo"
@@ -868,6 +869,8 @@
     "errorNoName": "Inserire un nome per il job.",
     "errorInvalid": "La pipeline contiene errori. Correggerli prima di procedere.",
     "errorSave": "Salvataggio non riuscito. Riprovare.",
+    "errorCycle": "I collegamenti formano un ciclo: un passaggio aspetterebbe sé stesso. Rimuovi uno dei collegamenti e salva di nuovo.",
+    "errorAdapterNotWired": "Questo tipo di cartella (FTP / SFTP) non è più supportato. Scegli una cartella locale o un'unità di rete (ad es. M:).",
     "recommended": "Consigliato",
     "moreNodes": "Altro",
     "autoLayout": "Layout automatico",

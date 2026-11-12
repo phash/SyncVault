@@ -861,6 +861,7 @@
       "noDestination": "Die Pipeline benötigt mindestens einen Ziel- oder terminalen Aktionsknoten.",
       "unconfigured": "Einige Knoten sind nicht konfiguriert.",
       "disconnected": "Einige Knoten sind nicht verbunden.",
+      "cycle": "Die Verbindungen bilden eine Schleife. Bitte eine Verbindung entfernen.",
       "isolatedGraph": "Einige Knoten bilden isolierte Teilgraphen, die von keiner Quelle erreichbar sind.",
       "panelLabel": "Fehler in der Pipeline",
       "focusNode": "Knoten anzeigen"
@@ -868,6 +869,8 @@
     "errorNoName": "Bitte einen Job-Namen eingeben.",
     "errorInvalid": "Die Pipeline enthält Fehler. Bitte zuerst beheben.",
     "errorSave": "Fehler beim Speichern. Bitte erneut versuchen.",
+    "errorCycle": "Die Verbindungen bilden eine Schleife: ein Schritt würde auf sich selbst warten. Bitte eine der Verbindungen entfernen und erneut speichern.",
+    "errorAdapterNotWired": "Dieser Ordnertyp (FTP / SFTP) wird nicht mehr unterstützt. Bitte einen lokalen Ordner oder ein Netzlaufwerk (z. B. M:) wählen.",
     "recommended": "Empfohlen",
     "moreNodes": "Weitere",
     "autoLayout": "Auto-Anordnen",

@@ -861,6 +861,7 @@
       "noDestination": "Pipeline requires at least one destination or terminal action node.",
       "unconfigured": "Some nodes are not configured.",
       "disconnected": "Some nodes are not connected.",
+      "cycle": "The connections form a loop. Please remove one connection.",
       "isolatedGraph": "Some nodes form isolated subgraphs that are not reachable from any source.",
       "panelLabel": "Pipeline errors",
       "focusNode": "Show node"
@@ -868,6 +869,8 @@
     "errorNoName": "Please enter a job name.",
     "errorInvalid": "The pipeline has errors. Please fix them first.",
     "errorSave": "Save failed. Please try again.",
+    "errorCycle": "The connections form a loop: a step would wait for itself. Please remove one of the connections and save again.",
+    "errorAdapterNotWired": "This folder type (FTP / SFTP) is no longer supported. Please choose a local folder or a network drive (e.g. M:).",
     "recommended": "Recommended",
     "moreNodes": "More",
     "autoLayout": "Auto Layout",

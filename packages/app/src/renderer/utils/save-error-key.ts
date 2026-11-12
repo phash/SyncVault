@@ -1,0 +1,46 @@
+// ---------------------------------------------------------------------------
+// SyncVault — why a save was refused, as a text key
+// ---------------------------------------------------------------------------
+// One mapping for the simple job builder and the advanced editor (review
+// 2026-11-12 #37: the editor always said "try again", although a refused
+// configuration fails the same way on every retry). The renderer only
+// translates the service's verdict; it never decides path overlap itself.
+// ---------------------------------------------------------------------------
+
+import { ServiceApiError } from '../hooks/useServiceApi.js';
+
+const FOLDER_PATH_KEYS = new Set(['path', 'localPath', 'destDir']);
+
+/** True when a Zod `details` list has an issue on a folder path field. */
+function refusesAFolderPath(details: unknown): boolean {
+  if (!Array.isArray(details)) return false;
+  return details.some((issue: unknown) => {
+    if (typeof issue !== 'object' || issue === null || !('path' in issue)) return false;
+    const where: unknown = issue.path;
+    return (
+      Array.isArray(where) &&
+      where.some((k: unknown) => typeof k === 'string' && FOLDER_PATH_KEYS.has(k))
+    );
+  });
+}
+
+/** The text key for a refused save, or `fallbackKey` when the reason is unknown. */
+export function saveErrorKey(err: unknown, fallbackKey: string): string {
+  if (!(err instanceof ServiceApiError)) return fallbackKey;
+  if (err.code === 'nested-sync-roots') {
+    const overlap = err.body?.['overlap'];
+    if (overlap === 'same') return 'simpleJob.error.sameAsSource';
+    if (overlap === 'source-inside-dest') return 'simpleJob.error.sourceInsideDest';
+    return 'simpleJob.error.destInsideSource';
+  }
+  if (err.code === 'BACKUP_DEST_INSIDE_SOURCE') return 'simpleJob.error.destInsideSource';
+  if (err.code === 'COPY_DEST_INSIDE_SOURCE') return 'simpleJob.error.copyDestInsideSource';
+  if (err.code === 'WORKFLOW_CYCLE') return 'pipeline.errorCycle';
+  if (err.code === 'adapter-not-wired') return 'pipeline.errorAdapterNotWired';
+  // Review 2026-11-12 #32: a folder the path schema refuses (a share, a
+  // device path) — retrying can never help, so do not say it would.
+  if (err.status === 400 && refusesAFolderPath(err.body?.['details'])) {
+    return 'simpleJob.error.pathRejected';
+  }
+  return fallbackKey;
+}

@@ -282,7 +282,55 @@ export function validatePipeline(nodes: Node<PipelineNodeData>[], edges: Edge[])
     }
   }
 
+  // Review 2026-11-12 #37: a loop passed every check above and was refused
+  // by the service with only "try again". A pure graph check — the
+  // service still decides everything about the folders.
+  const loopNode = findNodeInCycle(realNodes, edges);
+  if (loopNode !== undefined) {
+    errors.push({ type: 'cycle', nodeId: loopNode, messageKey: 'pipeline.validation.cycle' });
+  }
+
   return errors;
+}
+
+/** A node that lies on a directed cycle, or undefined (Kahn's algorithm). */
+function findNodeInCycle(nodes: Node<PipelineNodeData>[], edges: Edge[]): string | undefined {
+  const ids = new Set(nodes.map((n) => n.id));
+  const inDegree = new Map<string, number>();
+  const out = new Map<string, string[]>();
+  for (const id of ids) {
+    inDegree.set(id, 0);
+    out.set(id, []);
+  }
+  for (const e of edges) {
+    if (!ids.has(e.source) || !ids.has(e.target)) continue;
+    out.get(e.source)?.push(e.target);
+    inDegree.set(e.target, (inDegree.get(e.target) ?? 0) + 1);
+  }
+  const ready = [...ids].filter((id) => inDegree.get(id) === 0);
+  while (ready.length > 0) {
+    const id = ready.pop();
+    if (id === undefined) break;
+    for (const next of out.get(id) ?? []) {
+      const left = (inDegree.get(next) ?? 0) - 1;
+      inDegree.set(next, left);
+      if (left === 0) ready.push(next);
+    }
+  }
+  // What is left with incoming edges sits on a cycle or below one; walk
+  // backwards inside that rest until a node repeats — that one is on it.
+  const rest = new Set([...ids].filter((id) => (inDegree.get(id) ?? 0) > 0));
+  const start = rest.values().next().value;
+  if (start === undefined) return undefined;
+  const seen = new Set<string>();
+  let current: string = start;
+  while (!seen.has(current)) {
+    seen.add(current);
+    const prev = edges.find((e) => e.target === current && rest.has(e.source))?.source;
+    if (prev === undefined) return current;
+    current = prev;
+  }
+  return current;
 }
 
 // ── Compile: Pipeline → Job ────────────────────────────────────────────────
