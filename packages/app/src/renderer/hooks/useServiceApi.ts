@@ -365,7 +365,7 @@ export interface ServiceApi {
   /** APP-9: save the e-mail config via its dedicated route (secret-safe). */
   saveEmailConfig: (config: EmailConfigInput) => Promise<void>;
   /** APP-9: send a test e-mail with the stored config. */
-  testEmail: () => Promise<{ success: boolean; error?: string }>;
+  testEmail: () => Promise<{ success: boolean; error?: string; code?: string }>;
   /** The folders SyncVault is allowed to read and write (effective list). */
   fetchAllowedRoots: () => Promise<string[]>;
   /**
@@ -652,8 +652,8 @@ export function useServiceApi(): ServiceApi {
   }, []);
 
   const testEmail = useCallback(
-    (): Promise<{ success: boolean; error?: string }> =>
-      request<{ success: boolean; error?: string }>('/api/settings/test-email', {
+    (): Promise<{ success: boolean; error?: string; code?: string }> =>
+      request<{ success: boolean; error?: string; code?: string }>('/api/settings/test-email', {
         method: 'POST',
         body: JSON.stringify({}),
       }),

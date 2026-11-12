@@ -5,7 +5,11 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { EmailError } from '@syncvault/core';
-import { EmailService, EMAIL_NOTIFICATION_MODES } from '../services/email-service.js';
+import {
+  EmailService,
+  EMAIL_NOTIFICATION_MODES,
+  SmtpSendError,
+} from '../services/email-service.js';
 import { RATE_LIMIT_TEST_CONNECTION_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
 
 // ---------------------------------------------------------------------------
@@ -133,6 +137,9 @@ export default function emailRoutes(app: FastifyInstance): void {
         await emailService.sendTestEmail();
         return reply.send({ data: { success: true } });
       } catch (err: unknown) {
+        if (err instanceof SmtpSendError && err.smtpCode) {
+          return reply.send({ data: { success: false, error: err.message, code: err.smtpCode } });
+        }
         if (err instanceof EmailError) {
           return reply.send({ data: { success: false, error: err.message } });
         }

@@ -519,7 +519,8 @@
     "testEmailSent": "Test e-mail sent. Please check the inbox.",
     "testEmailFailed": "Test e-mail failed: {{error}}",
     "restartWhileRunning": "Syncs are running right now. A restart ends them (shutdown jobs still run). Restart anyway?",
-    "testEmailRateLimited": "Too many test e-mails in a short time. Please wait a minute and try again."
+    "testEmailRateLimited": "Too many test e-mails in a short time. Please wait a minute and try again.",
+    "testEmailUnreachable": "The SMTP server cannot be reached. Please check the server and port, and whether the firewall allows the connection."
   },
   "compareView": {
     "title": "Compare View",

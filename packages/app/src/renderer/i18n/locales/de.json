@@ -519,7 +519,8 @@
     "testEmailSent": "Test-E-Mail gesendet. Bitte das Postfach prüfen.",
     "testEmailFailed": "Test-E-Mail fehlgeschlagen: {{error}}",
     "restartWhileRunning": "Gerade laufen Synchronisierungen. Ein Neustart beendet sie (Herunterfahren-Jobs laufen noch). Trotzdem neu starten?",
-    "testEmailRateLimited": "Zu viele Test-E-Mails in kurzer Zeit. Bitte eine Minute warten und erneut versuchen."
+    "testEmailRateLimited": "Zu viele Test-E-Mails in kurzer Zeit. Bitte eine Minute warten und erneut versuchen.",
+    "testEmailUnreachable": "Der SMTP-Server ist nicht erreichbar. Bitte Server und Port prüfen und ob die Firewall die Verbindung zulässt."
   },
   "compareView": {
     "title": "Vergleichsansicht",

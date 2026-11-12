@@ -519,7 +519,8 @@
     "testEmailSent": "Correo de prueba enviado. Revise la bandeja de entrada.",
     "testEmailFailed": "Falló el correo de prueba: {{error}}",
     "restartWhileRunning": "Hay sincronizaciones en curso. Reiniciar las detiene (las tareas de apagado se ejecutan igualmente). ¿Reiniciar de todos modos?",
-    "testEmailRateLimited": "Demasiados correos de prueba en poco tiempo. Espere un minuto y vuelva a intentarlo."
+    "testEmailRateLimited": "Demasiados correos de prueba en poco tiempo. Espere un minuto y vuelva a intentarlo.",
+    "testEmailUnreachable": "No se puede acceder al servidor SMTP. Compruebe el servidor y el puerto, y si el cortafuegos permite la conexión."
   },
   "compareView": {
     "title": "Vista de comparación",

@@ -40,6 +40,11 @@ type ServiceStatus = 'running' | 'stopped' | 'error' | 'unknown';
 /** APP-13: Ollama pull progress poll — the global API limit is 100/min. */
 const PULL_POLL_INTERVAL_MS = 2_000;
 
+/** nodemailer codes for "the SMTP server did not answer" (no route, timeout, DNS). */
+// ESOCKET is left out on purpose: it also carries TLS certificate errors,
+// whose own text says more than "not reachable".
+const SMTP_UNREACHABLE_CODES: ReadonlySet<string> = new Set(['ETIMEDOUT', 'ECONNECTION', 'EDNS']);
+
 /** True when a service error says a stored secret must be re-entered. */
 function isSecretRequired(err: unknown): boolean {
   return err instanceof Error && err.message.includes('SECRET_REQUIRED');
@@ -434,7 +439,15 @@ export function SettingsPage(): React.JSX.Element {
       setEmailTest(
         res.success
           ? { state: 'ok' }
-          : { state: 'failed', error: res.error ?? t('common.unknown') },
+          : {
+              state: 'failed',
+              // Review 2026-11-12 #72: a server that does not answer is named
+              // with the next step, not with nodemailer's raw English text.
+              error:
+                res.code && SMTP_UNREACHABLE_CODES.has(res.code)
+                  ? t('settings.testEmailUnreachable')
+                  : (res.error ?? t('common.unknown')),
+            },
       );
     } catch (err) {
       // The route allows 5 test mails per minute (each opens a real SMTP

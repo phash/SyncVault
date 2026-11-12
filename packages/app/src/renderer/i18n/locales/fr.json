@@ -519,7 +519,8 @@
     "testEmailSent": "E-mail de test envoyé. Vérifiez la boîte de réception.",
     "testEmailFailed": "Échec de l’e-mail de test : {{error}}",
     "restartWhileRunning": "Des synchronisations sont en cours. Un redémarrage les arrête (les tâches d’arrêt s’exécutent quand même). Redémarrer quand même ?",
-    "testEmailRateLimited": "Trop d’e-mails de test en peu de temps. Patientez une minute et réessayez."
+    "testEmailRateLimited": "Trop d’e-mails de test en peu de temps. Patientez une minute et réessayez.",
+    "testEmailUnreachable": "Le serveur SMTP est injoignable. Vérifiez le serveur et le port, et que le pare-feu autorise la connexion."
   },
   "compareView": {
     "title": "Vue de comparaison",

@@ -368,5 +368,23 @@ describe('Email Routes', () => {
       expect(body.data.success).toBe(false);
       expect(body.data.error).toContain('Authentication failed');
     });
+
+    // Review 2026-11-12 #72: the code lets the app say "server not reachable".
+    it('passes the SMTP error code on', async () => {
+      await app.inject({
+        method: 'PUT',
+        url: '/api/settings/email',
+        payload: validEmailConfig,
+      });
+      mockSendMail.mockRejectedValueOnce(
+        Object.assign(new Error('Connection timeout'), { code: 'ETIMEDOUT' }),
+      );
+
+      const res = await app.inject({ method: 'POST', url: '/api/settings/test-email' });
+
+      const body = res.json<{ data: { success: boolean; code?: string } }>();
+      expect(body.data.success).toBe(false);
+      expect(body.data.code).toBe('ETIMEDOUT');
+    });
   });
 });

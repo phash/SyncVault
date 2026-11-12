@@ -519,7 +519,8 @@
     "testEmailSent": "E-mail di prova inviata. Controllare la casella di posta.",
     "testEmailFailed": "E-mail di prova non riuscita: {{error}}",
     "restartWhileRunning": "Ci sono sincronizzazioni in corso. Il riavvio le interrompe (i job di arresto vengono comunque eseguiti). Riavviare comunque?",
-    "testEmailRateLimited": "Troppe e-mail di prova in poco tempo. Attendere un minuto e riprovare."
+    "testEmailRateLimited": "Troppe e-mail di prova in poco tempo. Attendere un minuto e riprovare.",
+    "testEmailUnreachable": "Il server SMTP non è raggiungibile. Controllare server e porta e se il firewall consente la connessione."
   },
   "compareView": {
     "title": "Vista confronto",

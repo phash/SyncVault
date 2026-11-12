@@ -1017,6 +1017,31 @@ describe('SettingsPage', () => {
       const result = await screen.findByTestId('email-test-result');
       expect(result).toHaveTextContent('Auth failed');
     });
+
+    // Review 2026-11-12 #72: a server that does not answer is named as such,
+    // with the next step, instead of nodemailer's raw "Connection timeout".
+    it('names an unreachable SMTP server and what to check', async () => {
+      stubRoutes((url, init) => {
+        if (url.endsWith('/api/settings/test-email') && init?.method === 'POST') {
+          return {
+            data: {
+              success: false,
+              error: 'Email error during sendTestEmail: Connection timeout',
+              code: 'ETIMEDOUT',
+            },
+          };
+        }
+        return url.endsWith('/api/settings/email') ? stored : {};
+      });
+      render(<SettingsPage />, { wrapper: Wrapper });
+      await screen.findByText('Einstellungen');
+      fireEvent.click(screen.getByRole('tab', { name: /Benachrichtigungen/i }));
+      fireEvent.click(await screen.findByRole('button', { name: /Test-E-Mail/i }));
+      const result = await screen.findByTestId('email-test-result');
+      expect(result).toHaveTextContent(/nicht erreichbar/);
+      expect(result).toHaveTextContent(/Port/);
+      expect(result).not.toHaveTextContent('Connection timeout');
+    });
   });
 
   describe('AI provider key (SECRET_REQUIRED)', () => {
