@@ -90,6 +90,7 @@
       "packFormat": "El formato guardado ya no es compatible aquí. Elige un formato actual.",
       "allFilesUnreadable": "Se encontraron archivos, pero ninguno pudo leerse: no se realizó ninguna copia de seguridad. Comprueba los permisos de acceso de la carpeta de origen.",
       "sourceUnavailable": "La carpeta de origen no está disponible o no se puede leer: no se ha copiado nada. Compruebe que la unidad está conectada, que la carpeta sigue existiendo y que los permisos son correctos.",
+      "rootUnreachable": "La unidad no responde: no se ha copiado nada. Compruebe que la unidad de red está conectada y que el dispositivo está encendido, y vuelva a iniciar la copia.",
       "incompleteSources": "Un paso que alimenta esta copia de seguridad ha fallado: no se ha escrito nada. Una copia de seguridad a la que le falta una fuente entera no es una copia de seguridad. Corrija el paso fallido y vuelva a iniciar la ejecución.",
       "ledgerWriteFailed": "La copia de seguridad se escribió pero no se pudo registrar en la lista de copias. No aparecerá en el historial y la retención no puede contarla ni eliminarla. Compruebe el espacio libre en disco y vuelva a iniciar la ejecución.",
       "writeFailed": "No se pudo escribir un archivo en la copia de seguridad: no se registró nada. Comprueba el espacio libre y los permisos de escritura en la carpeta de destino y vuelve a iniciar la ejecución.",

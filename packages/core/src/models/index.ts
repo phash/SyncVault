@@ -107,6 +107,17 @@ export type {
   PathPolicy,
 } from './file-path-policy.js';
 
+// Is the drive behind a folder answering? (review 2026-11-12 #0)
+export {
+  probeRoots,
+  createRootProber,
+  volumeRootOf,
+  RootUnreachableError,
+  ROOT_UNREACHABLE_CODE,
+  DEFAULT_ROOT_PROBE_TIMEOUT_MS,
+} from './root-reachability.js';
+export type { RootProber, RootProbeResult, RootProberOptions } from './root-reachability.js';
+
 // Workflow step schemas (SEC-C6)
 export {
   WorkflowStepSchema,

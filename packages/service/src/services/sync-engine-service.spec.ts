@@ -555,6 +555,11 @@ describe('SyncEngineService', () => {
       expect(second).toBe('');
       expect(skipped).toEqual([{ jobId: workflow.id, reason: 'already-running' }]);
 
+      // The executor asks the drives before its first step (review
+      // 2026-11-12 #0), so the step starts a moment after `runWorkflow`
+      // returns. Cancel once it is really running.
+      await vi.waitFor(() => expect(started).toEqual(['wait-1']));
+
       // The Stop button. This threw before.
       expect(() => syncEngine.cancelJob(workflow.id)).not.toThrow();
 
@@ -579,6 +584,8 @@ describe('SyncEngineService', () => {
 
       await syncEngine.runWorkflow(workflow.id);
       expect(syncEngine.getRunningWorkflows()).toContain(workflow.id);
+      // The first step starts once the drives have answered (see above).
+      await vi.waitFor(() => expect(started).toEqual(['wait-1']));
 
       // The Electron `before-quit` path.
       syncEngine.stop();

@@ -90,6 +90,7 @@
       "packFormat": "Das gespeicherte Format wird hier nicht mehr unterstützt. Bitte ein aktuelles Format wählen.",
       "allFilesUnreadable": "Es wurden Dateien gefunden, aber keine davon konnte gelesen werden — es wurde nichts gesichert. Bitte die Zugriffsrechte auf den Quellordner prüfen.",
       "sourceUnavailable": "Der Quellordner ist nicht verfügbar oder nicht lesbar — es wurde nichts gesichert. Bitte prüfen, ob das Laufwerk verbunden ist, der Ordner noch existiert und die Zugriffsrechte stimmen.",
+      "rootUnreachable": "Das Laufwerk antwortet nicht — es wurde nichts gesichert. Bitte prüfen, ob das Netzlaufwerk verbunden und das Gerät eingeschaltet ist, und die Sicherung dann erneut starten.",
       "incompleteSources": "Ein Schritt, der diese Sicherung beliefert, ist fehlgeschlagen — es wurde nichts geschrieben. Eine Sicherung, in der eine ganze Quelle fehlt, ist keine Sicherung. Bitte den fehlgeschlagenen Schritt beheben und den Lauf erneut starten.",
       "ledgerWriteFailed": "Die Sicherung wurde geschrieben, konnte aber nicht in der Sicherungsliste eingetragen werden. Sie erscheint nicht im Verlauf, und die Aufbewahrung kann sie weder zählen noch entfernen. Bitte freien Speicherplatz prüfen und den Lauf erneut starten.",
       "writeFailed": "Eine Datei konnte nicht in die Sicherung geschrieben werden — es wurde nichts eingetragen. Bitte freien Speicherplatz und die Schreibrechte am Zielordner prüfen und den Lauf erneut starten.",

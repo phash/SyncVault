@@ -33,6 +33,10 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   SOURCE_NOT_FOUND: 'simpleJob.error.sourceUnavailable',
   SOURCE_UNREADABLE: 'simpleJob.error.sourceUnavailable',
   SOURCE_NOT_A_DIRECTORY: 'simpleJob.error.sourceUnavailable',
+  // Review 2026-11-12 #0: the drive behind a folder did not answer when the
+  // run started (a network drive that is asleep or switched off). The code
+  // is lower-case because job runs carry it in their stored message too.
+  'root-unreachable': 'simpleJob.error.rootUnreachable',
   // R38: the backup step refused because a step feeding it failed. The line
   // above it names the failing step; this one says why that is fatal rather
   // than something the tool could have worked around.

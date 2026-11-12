@@ -13,3 +13,9 @@ describe('step-log codes — work folder for archives (0.10.4 §C)', () => {
     expect(stepLogCodeKey(code)).toBe(key);
   });
 });
+
+describe('step-log codes — a drive that does not answer (review 2026-11-12 #0)', () => {
+  it('explains root-unreachable', () => {
+    expect(stepLogCodeKey('root-unreachable')).toBe('simpleJob.error.rootUnreachable');
+  });
+});

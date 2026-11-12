@@ -27,8 +27,11 @@ import {
   findSyncRootOverlap,
   describeOverlap,
   SYNC_ROOTS_OVERLAP_CODE,
+  probeRoots as defaultProbeRoots,
+  volumeRootOf,
+  RootUnreachableError,
 } from '@syncvault/core';
-import type { DiffPlan, SyncPlan } from '@syncvault/core';
+import type { DiffPlan, SyncPlan, RootProber } from '@syncvault/core';
 import type {
   Job,
   Run,
@@ -53,6 +56,7 @@ import {
 import { ProgressThrottle, bigFileUrgency } from '../progress-throttle.js';
 import { JobStateError, JobStateErrorCode } from './job-state-error.js';
 import { WorkflowRunLog } from './workflow-run-log.js';
+import { classifyDestinationRoot } from './destination-root.js';
 
 // Perf audit (2026-05) C1: coalesce the per-file `job:progress` stream to at
 // most one emit per this interval before it fans out to WebSocket clients.
@@ -107,10 +111,16 @@ function parsePausedState(raw: string): {
   return { plan: parsed as SyncPlan };
 }
 
+// Review 2026-11-12 #19: per-file error rows of one pass that are written to
+// the run's log. A destination that drops out mid-run fails every remaining
+// file with the same message; 80,000 identical rows per nightly run help
+// nobody and are never pruned. The rest is summed up in one closing row.
+const MAX_FILE_ERROR_LOG_ROWS = 500;
+
 /**
  * True if a filesystem node (file, directory, or the target of a symlink)
- * exists at `p`. Used by `executeSync` to treat a missing destination root
- * as an empty tree rather than a hard scan error.
+ * exists at `p`. Used by the start-up temp-file sweep to skip a job folder
+ * that is missing or offline.
  */
 async function pathExists(p: string): Promise<boolean> {
   try {
@@ -232,6 +242,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * a workflow that had been deleted or reconfigured seconds earlier.
    */
   private workflowDebounceTimers: Map<string, Set<NodeJS.Timeout>> = new Map();
+  /**
+   * Review 2026-11-12 #0: asks, on the thread pool, whether the drives a run
+   * needs are answering — BEFORE the synchronous path policy touches them.
+   * In the desktop app this class runs in the Electron main process, where a
+   * `realpathSync` against a sleeping network drive freezes the whole app.
+   */
+  private rootProber: RootProber = defaultProbeRoots;
 
   constructor(
     repos: Repositories,
@@ -261,6 +278,11 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       });
       this.app.log.error({ jobId: event.jobId, error: event.error }, 'Scheduler error');
     });
+  }
+
+  /** Replace the drive probe — for tests standing in for a silent drive. */
+  useRootProber(prober: RootProber): void {
+    this.rootProber = prober;
   }
 
   /**
@@ -625,7 +647,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   private async sweepStaleTempFiles(): Promise<void> {
     let roots: string[];
     try {
-      const allowedRoots = resolveAllowedRootsForSync(
+      const configuredRoots = resolveAllowedRootsForSync(
         this.repos.settings.get('file_path_allowed_roots'),
       );
       const candidates = new Set<string>();
@@ -635,9 +657,17 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           candidates.add(job.destination.path);
         }
       }
+      // Review 2026-11-12 #0: the policy canonicalises allowlist entries one
+      // by one until one matches, so an allowed folder on a silent drive froze
+      // the sweep of folders that had nothing to do with it. Ask the drives
+      // first; a folder or allowed root on a silent one is left out.
+      const drives = await this.rootProber([...candidates, ...configuredRoots]);
+      if (this.stopped) return;
+      const allowedRoots = configuredRoots.filter((root) => drives.isReachable(root));
       const safe: string[] = [];
       for (const root of candidates) {
         if (this.stopped) return;
+        if (!drives.isReachable(root)) continue;
         // Field report 0.10.4: start() runs in the Electron main process and
         // resolveSafePath is synchronous. On a mapped NAS drive still waking
         // up, that realpath can freeze every IPC call of the UI. Wait for the
@@ -898,6 +928,9 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // §C: packed archives are built in the effective work folder and verified
       // at the destination by hash before they take their name.
       stagingRoot: this.effectiveStagingRoot(),
+      // Review 2026-11-12 #0: the executor asks the drives before its first
+      // synchronous policy call.
+      probeRoots: this.rootProber,
     });
     executor.onProgress((event) => {
       this.app.log.info(
@@ -1519,6 +1552,22 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // A run that cannot start at all (bad roots, policy). Error, logged.
     const failEarly = (message: string): void => {
       this.repos.runs.markAsFinished(run.id, RunStatus.Error, message);
+      // Logged AND persisted: the run's own log says why it never started.
+      getFileLogger().error(`Job "${job.name}" could not start: ${message}`, {
+        jobId: job.id,
+        runId: run.id,
+      });
+      try {
+        this.repos.logs.create({
+          runId: run.id,
+          level: LogLevel.Error,
+          message,
+          filePath: null,
+          timestamp: Date.now(),
+        });
+      } catch (err) {
+        this.app.log.warn({ err, runId: run.id }, 'Failed to persist the run start failure');
+      }
       this.runningJobs.delete(job.id);
       this.emit('job:error', { jobId: job.id, runId: run.id, error: message });
     };
@@ -1548,9 +1597,30 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
       // SEC-C2 / FILE-POLICY-H1: enforce the allowlist at run time, with the
       // safe-default fallback so an unset setting still means "restricted".
-      const allowedRoots = resolveAllowedRootsForSync(
+      const configuredRoots = resolveAllowedRootsForSync(
         this.repos.settings.get('file_path_allowed_roots'),
       );
+
+      // Review 2026-11-12 #0: everything from here to the scan is synchronous
+      // path policy (`realpathSync`), and this method runs on the caller's
+      // thread up to its first await — inside `start()` for a system-start
+      // job, inside the quit drain for a shutdown job. Ask the drives on the
+      // thread pool first: a sleeping network drive is woken there, and one
+      // that does not answer ends the run as an Error instead of freezing
+      // the app. The probe decides nothing about what is allowed.
+      const drives = await this.rootProber([sourceRoot, destRoot, ...configuredRoots]);
+      if (signal.aborted || this.stopped) {
+        abandon();
+        return;
+      }
+      const silent = [sourceRoot, destRoot].find((root) => !drives.isReachable(root));
+      if (silent !== undefined) {
+        failEarly(new RootUnreachableError(volumeRootOf(silent)).message);
+        return;
+      }
+      // Narrowing only: an allowed folder on a silent drive is left out, so
+      // the policy never has to canonicalise it.
+      const allowedRoots = configuredRoots.filter((root) => drives.isReachable(root));
       try {
         resolveSafePath(sourceRoot, { allowedRoots });
         resolveSafePath(destRoot, { allowedRoots });
@@ -1575,6 +1645,23 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         return;
       }
 
+      // Review 2026-11-12 #19: a destination that is MISSING is the normal
+      // state before the first run (empty tree, everything gets copied). One
+      // that cannot be reached — a path below a file, a folder that answers
+      // with an I/O error, a drive letter that is not there — used to be
+      // read as "missing" too: the whole source was planned, every file
+      // failed at its own mkdir, and the run ended as a Warning with one
+      // error row per file. Refuse it here, once, as an Error.
+      const destination = await classifyDestinationRoot(destRoot);
+      if (signal.aborted || this.stopped) {
+        abandon();
+        return;
+      }
+      if (destination.state === 'unreachable') {
+        failEarly(`Destination is not reachable: ${destRoot} (${destination.reason})`);
+        return;
+      }
+
       const scanOptions = {
         includePatterns: job.filters.include,
         excludePatterns: job.filters.exclude,
@@ -1595,9 +1682,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // A missing DESTINATION is the normal state before the first run: an
       // empty tree, everything gets copied. A missing SOURCE fails in the
       // scan above — you cannot back up from nothing. Regression-guarded.
-      const destTree = (await pathExists(destRoot))
-        ? await this.scanner.scan(destRoot, scanOptions)
-        : new Map<string, never>();
+      const destTree =
+        destination.state === 'present'
+          ? await this.scanner.scan(destRoot, scanOptions)
+          : new Map<string, never>();
       if (signal.aborted) {
         abandon();
         return;
@@ -1727,13 +1815,24 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // pause existed nowhere but in the WebSocket payload.
       const conflicts = result.conflicts ?? [];
       const passDetail = (now: number): Array<(typeof fileLogBuffer)[number]> => [
-        ...result.errors.map((e) => ({
+        ...result.errors.slice(0, MAX_FILE_ERROR_LOG_ROWS).map((e) => ({
           runId: run.id,
           level: LogLevel.Error,
           message: e.error,
           filePath: e.path,
           timestamp: now,
         })),
+        ...(result.errors.length > MAX_FILE_ERROR_LOG_ROWS
+          ? [
+              {
+                runId: run.id,
+                level: LogLevel.Error,
+                message: `… and ${result.errors.length - MAX_FILE_ERROR_LOG_ROWS} more file error(s), not listed one by one (first: ${result.errors[0]?.error ?? 'unknown'})`,
+                filePath: null,
+                timestamp: now,
+              },
+            ]
+          : []),
         ...plan.scanErrors.map((e) => ({
           runId: run.id,
           level: LogLevel.Warn,
@@ -1770,7 +1869,8 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       ];
 
       if (result.paused && result.remainingPlan) {
-        fileLogBuffer.push(...passDetail(Date.now()));
+        // Not spread: the list has no upper bound (one row per scan error).
+        for (const row of passDetail(Date.now())) fileLogBuffer.push(row);
         flushFileLogBuffer();
         // REL-07: snapshot the resolved roots alongside the plan.
         this.repos.runs.markAsPaused(
@@ -1811,19 +1911,34 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
           `Source folder is empty — ${plan.withheldDeletes} deletion(s) on the destination were withheld`,
         );
       }
-      const finalStatus = problems.length > 0 ? RunStatus.Warning : RunStatus.Success;
-      this.repos.runs.markAsFinished(
-        run.id,
-        finalStatus,
-        problems.length > 0 ? problems.join('; ') : undefined,
-      );
+      // Review 2026-11-12 #19: a run that had work to do and did none of it
+      // is not "finished with warnings". A destination that became read-only,
+      // full, or dropped out right after the checks above fails every single
+      // action — that is a failed backup, and it gets the failure mail.
+      const planned = plan.toCopy.length + plan.toDelete.length;
+      const nothingDone =
+        planned > 0 &&
+        result.errors.length >= planned &&
+        totals.filesCopied === 0 &&
+        totals.filesDeleted === 0;
+      const finalStatus = nothingDone
+        ? RunStatus.Error
+        : problems.length > 0
+          ? RunStatus.Warning
+          : RunStatus.Success;
+      const finalMessage = nothingDone
+        ? `No file could be processed: ${problems.join('; ')}`
+        : problems.length > 0
+          ? problems.join('; ')
+          : undefined;
+      this.repos.runs.markAsFinished(run.id, finalStatus, finalMessage);
 
       const now = Date.now();
-      fileLogBuffer.push(...passDetail(now));
+      for (const row of passDetail(now)) fileLogBuffer.push(row);
       fileLogBuffer.push({
         runId: run.id,
         level: LogLevel.Info,
-        message: `Sync completed${resumed ? ' (resumed)' : ''}: ${totals.filesCopied} copied, ${totals.filesDeleted} deleted, ${totals.filesSkipped} skipped`,
+        message: `Sync ${nothingDone ? 'failed' : 'completed'}${resumed ? ' (resumed)' : ''}: ${totals.filesCopied} copied, ${totals.filesDeleted} deleted, ${totals.filesSkipped} skipped`,
         filePath: null,
         timestamp: now,
       });
@@ -1840,6 +1955,14 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       // only the resumed portion. Errors are not merged — the logs table
       // holds the full history; the WS payload is display-only.
       const cumulative: SyncResult = { ...result, ...totals };
+      if (nothingDone) {
+        this.emit('job:error', {
+          jobId: job.id,
+          runId: run.id,
+          error: finalMessage ?? 'No file could be processed',
+        });
+        return;
+      }
       this.emit('job:finished', {
         jobId: job.id,
         runId: run.id,

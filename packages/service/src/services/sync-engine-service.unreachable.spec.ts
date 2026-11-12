@@ -1,0 +1,379 @@
+// ---------------------------------------------------------------------------
+// SyncVault — SyncEngineService: drives and destinations that do not answer
+// (review 2026-11-12 #0 and #19)
+// ---------------------------------------------------------------------------
+// #0: in the desktop app the engine runs in the Electron main process, and
+// `resolveSafePath` is synchronous. A job folder on a mapped network drive
+// that is asleep froze the whole app for as long as the redirector took to
+// give up. The engine now asks the drive on the thread pool first; nothing
+// here may reach `realpathSync` for a job folder before that answer is in.
+//
+// #19: a destination that cannot be reached is not "missing". It ends the
+// run as an Error, once — not as a Warning with one error row per file.
+// ---------------------------------------------------------------------------
+
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import fs, {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, sep } from 'node:path';
+import type { FastifyInstance } from 'fastify';
+import { LogLevel, RunStatus, TriggerType } from '@syncvault/core';
+import type { RootProber, Trigger } from '@syncvault/core';
+import { createTestServer } from '../test-helpers.js';
+import type { SyncEngineService } from './sync-engine-service.js';
+import type { Repositories } from '../server.js';
+
+describe('SyncEngineService — drives and destinations that do not answer', () => {
+  let app: FastifyInstance;
+  let syncEngine: SyncEngineService;
+  let repos: Repositories;
+  let base: string;
+  let src: string;
+  let dst: string;
+
+  beforeEach(async () => {
+    app = await createTestServer();
+    syncEngine = app.syncEngine;
+    repos = app.repos;
+    base = mkdtempSync(join(tmpdir(), 'sv-unreachable-'));
+    src = join(base, 'src');
+    dst = join(base, 'dst');
+    mkdirSync(src);
+    mkdirSync(dst);
+    writeFileSync(join(src, 'a.txt'), 'Praxisdaten');
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await app.close();
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  function localJob(
+    source: string,
+    destination: string,
+    triggers: Trigger[] = [],
+  ): ReturnType<Repositories['jobs']['create']> {
+    return repos.jobs.create({
+      name: 'Unreachable',
+      description: '',
+      type: 'backup' as never,
+      source: { type: 'local', path: source },
+      destination: { type: 'local', path: destination },
+      triggers,
+      filters: {},
+      options: { conflictStrategy: 'newer-wins' as never, deleteOrphans: false },
+      enabled: true,
+    });
+  }
+
+  type Outcome = { type: 'finished'; status: RunStatus } | { type: 'error'; error: string };
+
+  function settle(jobId: string): Promise<Outcome> {
+    return new Promise((resolve) => {
+      syncEngine.on('job:finished', (e) => {
+        if (e.jobId === jobId) resolve({ type: 'finished', status: e.status });
+      });
+      syncEngine.on('job:error', (e) => {
+        if (e.jobId === jobId) resolve({ type: 'error', error: e.error });
+      });
+    });
+  }
+
+  const below = (root: string, p: string): boolean => p === root || p.startsWith(root + sep);
+
+  /** A prober for which everything below `offline` is on a silent drive. */
+  function proberWithSilent(offline: string): RootProber {
+    const isReachable = (p: string): boolean => !below(offline, p);
+    return async (paths) => ({
+      unreachable: paths.some((p) => !isReachable(p)) ? [offline] : [],
+      isReachable,
+    });
+  }
+
+  function realpathCalls(spy: { mock: { calls: unknown[][] } }, roots: string[]): string[] {
+    return spy.mock.calls
+      .map((c) => String(c[0]))
+      .filter((p) => roots.some((root) => below(root, p)));
+  }
+
+  describe('#0 — nothing synchronous before the drive has answered', () => {
+    it('start() with a system-start job does not resolve the job folders synchronously', async () => {
+      const job = localJob(src, dst, [{ type: TriggerType.SystemStart }]);
+      const done = settle(job.id);
+      const spy = vi.spyOn(fs.realpathSync, 'native');
+
+      syncEngine.start();
+      // Synchronously after start(): the run has begun, the folders are untouched.
+      const touched = realpathCalls(spy, [src, dst]);
+      expect(syncEngine.getRunningJobs()).toEqual([job.id]);
+      expect(touched).toEqual([]);
+
+      // ...and the run itself still does its work.
+      expect(await done).toEqual({ type: 'finished', status: RunStatus.Success });
+      expect(existsSync(join(dst, 'a.txt'))).toBe(true);
+      syncEngine.stop();
+    });
+
+    it('runJob() returns before any job folder is resolved', async () => {
+      const job = localJob(src, dst);
+      const done = settle(job.id);
+      const spy = vi.spyOn(fs.realpathSync, 'native');
+
+      syncEngine.runJob(job.id);
+      expect(realpathCalls(spy, [src, dst])).toEqual([]);
+
+      expect(await done).toEqual({ type: 'finished', status: RunStatus.Success });
+    });
+
+    it('ends the run as an Error when the destination drive does not answer', async () => {
+      const offline = join(base, 'offline-drive');
+      const job = localJob(src, join(offline, 'backup'));
+      syncEngine.useRootProber(proberWithSilent(offline));
+      const done = settle(job.id);
+      const spy = vi.spyOn(fs.realpathSync, 'native');
+
+      const runId = syncEngine.runJob(job.id);
+      const outcome = await done;
+
+      expect(outcome.type).toBe('error');
+      const run = repos.runs.findById(runId);
+      expect(run?.status).toBe(RunStatus.Error);
+      expect(run?.errorMessage).toContain('root-unreachable');
+      expect(realpathCalls(spy, [offline])).toEqual([]);
+      expect(syncEngine.getRunningJobs()).toEqual([]);
+      // Logged AND persisted: the run's own log says why.
+      const logs = repos.logs.findByRunId(runId);
+      expect(
+        logs.filter((l) => l.level === LogLevel.Error && l.message.includes('root-unreachable')),
+      ).toHaveLength(1);
+      expect(existsSync(offline)).toBe(false);
+    });
+
+    it('ends the run as an Error when the source drive does not answer', async () => {
+      const offline = join(base, 'offline-drive');
+      const job = localJob(join(offline, 'praxisdaten'), dst);
+      syncEngine.useRootProber(proberWithSilent(offline));
+      const done = settle(job.id);
+
+      const runId = syncEngine.runJob(job.id);
+
+      expect((await done).type).toBe('error');
+      expect(repos.runs.findById(runId)?.errorMessage).toContain('root-unreachable');
+    });
+
+    it('runs although ANOTHER allowed folder sits on a silent drive', async () => {
+      // The allowlist is canonicalised entry by entry until one matches; the
+      // silent root is listed first on purpose.
+      const offline = join(base, 'offline-drive');
+      repos.settings.set('file_path_allowed_roots', JSON.stringify([offline, base]));
+      syncEngine.useRootProber(proberWithSilent(offline));
+      const job = localJob(src, dst);
+      const done = settle(job.id);
+      const spy = vi.spyOn(fs.realpathSync, 'native');
+
+      syncEngine.runJob(job.id);
+
+      expect(await done).toEqual({ type: 'finished', status: RunStatus.Success });
+      expect(existsSync(join(dst, 'a.txt'))).toBe(true);
+      expect(realpathCalls(spy, [offline])).toEqual([]);
+    });
+
+    it('a silent allowed folder never widens the allowlist', async () => {
+      const offline = join(base, 'offline-drive');
+      repos.settings.set('file_path_allowed_roots', JSON.stringify([offline]));
+      syncEngine.useRootProber(proberWithSilent(offline));
+      const job = localJob(src, dst);
+      const done = settle(job.id);
+
+      const runId = syncEngine.runJob(job.id);
+
+      expect((await done).type).toBe('error');
+      expect(repos.runs.findById(runId)?.errorMessage).toMatch(/not within any allowed root/);
+      expect(existsSync(join(dst, 'a.txt'))).toBe(false);
+    });
+
+    it('keeps a cancel issued while the drive is being asked', async () => {
+      let answer: (() => void) | undefined;
+      syncEngine.useRootProber(
+        () =>
+          new Promise((resolve) => {
+            answer = (): void => resolve({ unreachable: [], isReachable: () => true });
+          }),
+      );
+      const job = localJob(src, dst);
+      const runId = syncEngine.runJob(job.id);
+      await vi.waitFor(() => expect(answer).toBeDefined());
+
+      syncEngine.cancelJob(job.id);
+      answer?.();
+
+      await vi.waitFor(() => expect(syncEngine.getRunningJobs()).toEqual([]));
+      expect(repos.runs.findById(runId)?.status).toBe(RunStatus.Cancelled);
+      expect(existsSync(join(dst, 'a.txt'))).toBe(false);
+    });
+
+    it('the quit drain is bounded although a shutdown job waits for a silent drive', async () => {
+      // Before: the synchronous realpath ran inside runJob, BEFORE the
+      // deadline loop, so the budget could not bound it.
+      syncEngine.useRootProber(() => new Promise(() => undefined));
+      const job = localJob(src, dst, [{ type: TriggerType.SystemShutdown } as never]);
+
+      const startedAt = Date.now();
+      await syncEngine.runShutdownJobsWithDeadline(300);
+
+      expect(Date.now() - startedAt).toBeLessThan(2000);
+      const runs = repos.runs.findByJobId(job.id, { limit: 10, offset: 0 });
+      expect(runs.map((r) => r.status)).toEqual([RunStatus.Cancelled]);
+    });
+
+    it('the start-up sweep leaves an allowed folder on a silent drive alone', async () => {
+      const offline = join(base, 'offline-drive');
+      mkdirSync(offline);
+      repos.settings.set('file_path_allowed_roots', JSON.stringify([offline, base]));
+      syncEngine.useRootProber(proberWithSilent(offline));
+      localJob(src, dst);
+      localJob(join(offline, 'praxisdaten'), join(offline, 'backup'));
+      const stale = join(dst, 'photo.jpg.svtmp-00000000-0000-4000-8000-00000000dead');
+      writeFileSync(stale, 'half-written');
+      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      fs.utimesSync(stale, twoHoursAgo, twoHoursAgo);
+      const spy = vi.spyOn(fs.realpathSync, 'native');
+
+      syncEngine.start();
+      // The sweep still does its job on the reachable folders...
+      await vi.waitFor(() => expect(existsSync(stale)).toBe(false));
+      // ...without ever touching the silent drive.
+      expect(realpathCalls(spy, [offline])).toEqual([]);
+      syncEngine.stop();
+    });
+
+    it('a Sicherung whose source drive does not answer fails with the code', async () => {
+      const offline = join(base, 'offline-drive');
+      syncEngine.useRootProber(proberWithSilent(offline));
+      const workflow = repos.workflows.create({
+        name: 'Sicherung',
+        description: '',
+        steps: [
+          {
+            id: 'source-1',
+            type: 'source',
+            config: { path: join(offline, 'praxisdaten') },
+            retryCount: 0,
+            retryDelayMs: 0,
+          },
+        ],
+        edges: [],
+        triggers: [],
+        enabled: true,
+      });
+      const finished = new Promise<{ runId: string; status: RunStatus }>((resolve) => {
+        syncEngine.once('workflow:finished', (e) => resolve({ runId: e.runId, status: e.status }));
+      });
+      const spy = vi.spyOn(fs.realpathSync, 'native');
+
+      await syncEngine.runWorkflow(workflow.id);
+      const end = await finished;
+
+      expect(end.status).toBe(RunStatus.Error);
+      expect(repos.runs.findById(end.runId)?.errorMessage).toContain('root-unreachable');
+      expect(realpathCalls(spy, [offline])).toEqual([]);
+    });
+  });
+
+  describe('#19 — an unreachable destination is an Error, once', () => {
+    it('refuses a destination below a regular file instead of failing file by file', async () => {
+      writeFileSync(join(src, 'b.txt'), 'B');
+      writeFileSync(join(src, 'c.txt'), 'C');
+      writeFileSync(join(base, 'a-file'), 'not a folder');
+      const dest = join(base, 'a-file', 'sub');
+      const job = localJob(src, dest);
+      const finished = vi.fn();
+      syncEngine.on('job:finished', finished);
+      const done = settle(job.id);
+
+      const runId = syncEngine.runJob(job.id);
+      const outcome = await done;
+
+      expect(outcome.type).toBe('error');
+      expect(finished).not.toHaveBeenCalled();
+      const run = repos.runs.findById(runId);
+      expect(run?.status).toBe(RunStatus.Error);
+      expect(run?.errorMessage).toContain(dest);
+      const errors = repos.logs.findByRunId(runId).filter((l) => l.level === LogLevel.Error);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]?.filePath).toBeNull();
+      expect(readdirSync(base).sort()).toEqual(['a-file', 'dst', 'src']);
+    });
+
+    it('still creates a destination folder that is merely missing', async () => {
+      const dest = join(base, 'not', 'there', 'yet');
+      const job = localJob(src, dest);
+      const done = settle(job.id);
+
+      syncEngine.runJob(job.id);
+
+      expect(await done).toEqual({ type: 'finished', status: RunStatus.Success });
+      expect(existsSync(join(dest, 'a.txt'))).toBe(true);
+    });
+
+    it('a run in which every file fails is an Error with a bounded log', async () => {
+      // A destination that is there but takes no file: read-only.
+      if (process.platform === 'win32' || process.getuid?.() === 0) return;
+      const total = 600;
+      for (let i = 0; i < total; i++) writeFileSync(join(src, `f${i}.txt`), `content ${i}`);
+      chmodSync(dst, 0o555);
+      try {
+        const job = localJob(src, dst);
+        const finished = vi.fn();
+        syncEngine.on('job:finished', finished);
+        const done = settle(job.id);
+
+        const runId = syncEngine.runJob(job.id);
+        const outcome = await done;
+
+        expect(outcome.type).toBe('error');
+        expect(finished).not.toHaveBeenCalled();
+        const run = repos.runs.findById(runId);
+        expect(run?.status).toBe(RunStatus.Error);
+        expect(run?.errorMessage).toMatch(/No file could be processed: 601 file\(s\) had errors/);
+        const errors = repos.logs
+          .findByRunId(runId, { limit: 2000, offset: 0 })
+          .filter((l) => l.level === LogLevel.Error);
+        expect(errors).toHaveLength(501);
+        expect(errors[500]?.message).toMatch(/101 more file error\(s\)/);
+        expect(readdirSync(dst)).toEqual([]);
+      } finally {
+        chmodSync(dst, 0o755);
+      }
+    });
+
+    it('a run in which only some files fail stays a Warning', async () => {
+      if (process.platform === 'win32' || process.getuid?.() === 0) return;
+      mkdirSync(join(src, 'locked'));
+      writeFileSync(join(src, 'locked', 'x.txt'), 'x');
+      mkdirSync(join(dst, 'locked'));
+      chmodSync(join(dst, 'locked'), 0o555);
+      try {
+        const job = localJob(src, dst);
+        const done = settle(job.id);
+
+        const runId = syncEngine.runJob(job.id);
+
+        expect(await done).toEqual({ type: 'finished', status: RunStatus.Warning });
+        expect(repos.runs.findById(runId)?.status).toBe(RunStatus.Warning);
+        expect(existsSync(join(dst, 'a.txt'))).toBe(true);
+      } finally {
+        chmodSync(join(dst, 'locked'), 0o755);
+      }
+    });
+  });
+});

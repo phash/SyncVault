@@ -41,6 +41,12 @@ import {
 import { assertPathUnchanged, mkdirAndReverify } from './operations/safe-fs.js';
 import { SyncVaultError, WorkflowAbortedError } from '../models/errors.js';
 import {
+  probeRoots as defaultProbeRoots,
+  volumeRootOf,
+  RootUnreachableError,
+} from '../models/root-reachability.js';
+import type { RootProber, RootProbeResult } from '../models/root-reachability.js';
+import {
   BYTE_MOVING_PHASES,
   CoarseSpeedMeter,
   SpeedMeter,
@@ -108,6 +114,9 @@ const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   'COPY_DEST_INSIDE_SOURCE',
   // The archive format is not one this build can write.
   'PACK_FORMAT_UNSUPPORTED',
+  // The drive did not answer when the run started. It is asked once per run
+  // (see `execute`), so a second attempt gets the same answer.
+  'root-unreachable',
   // The name template can never expand to a legal filename.
   'INVALID_NAME_TEMPLATE',
   // All 999 name suffixes are taken. That is a property of the destination
@@ -595,6 +604,27 @@ export interface WorkflowExecutorOptions {
    * folder; unset keeps the legacy build-in-destination path.
    */
   stagingRoot?: string;
+  /**
+   * Asks, off the main thread, whether the drives a run needs are answering
+   * (review 2026-11-12 #0). Defaults to the real prober; a test passes its
+   * own to stand in for a mapped drive that is asleep.
+   */
+  probeRoots?: RootProber;
+}
+
+/** Step config fields that name a folder (see `workflow-schemas.ts`). */
+const STEP_PATH_FIELDS = ['path', 'localPath', 'destPath', 'destDir'] as const;
+
+/** Every folder a workflow's steps name, for the reachability probe. */
+function workflowFolderPaths(workflow: Workflow): string[] {
+  const paths: string[] = [];
+  for (const step of workflow.steps) {
+    for (const field of STEP_PATH_FIELDS) {
+      const value = step.config[field];
+      if (typeof value === 'string' && value.trim() !== '') paths.push(value);
+    }
+  }
+  return paths;
 }
 
 export class WorkflowExecutor extends EventEmitter {
@@ -611,7 +641,19 @@ export class WorkflowExecutor extends EventEmitter {
   private upstreamCache: Map<string, WorkflowStep[]> = new Map();
 
   /**
-   * @param allowedRoots Optional allowlist of root directories passed through
+   * The allowlist of the CURRENT run: the configured one minus every root on
+   * a drive that did not answer (review 2026-11-12 #0). The path policy
+   * canonicalises allowlist entries one by one until one matches, so a root
+   * on a sleeping network drive blocked runs that had nothing to do with it.
+   * Dropping entries only ever narrows what is allowed.
+   */
+  private allowedRoots: string[] | undefined;
+
+  /** What the drives answered when the current run started. */
+  private rootProbe: RootProbeResult | undefined;
+
+  /**
+   * @param configuredAllowedRoots Optional allowlist of root directories passed through
    *   to `resolveSafePath()`.
    *   - undefined (default): structural checks only (no allowlist)
    *   - [] (empty): reject all paths
@@ -622,11 +664,12 @@ export class WorkflowExecutor extends EventEmitter {
    * @param executorOptions See {@link WorkflowExecutorOptions}.
    */
   constructor(
-    private readonly allowedRoots?: string[],
+    private readonly configuredAllowedRoots?: string[],
     private readonly backupArtifacts?: BackupArtifactRepository,
     private readonly executorOptions: WorkflowExecutorOptions = {},
   ) {
     super();
+    this.allowedRoots = configuredAllowedRoots;
   }
 
   emitProgress(data: WorkflowProgressEvent): void {
@@ -659,6 +702,19 @@ export class WorkflowExecutor extends EventEmitter {
   ): Promise<WorkflowRunResult> {
     const startedAt = Date.now();
     this.upstreamCache.clear();
+
+    // Review 2026-11-12 #0: `resolveSafePath` is synchronous and must stay so.
+    // Ask every drive this run needs on the thread pool BEFORE the first
+    // policy call: a sleeping network drive is woken there, and one that does
+    // not answer fails its steps (`safe`) instead of freezing the caller's
+    // thread — in the desktop app, the whole window.
+    const probe = this.executorOptions.probeRoots ?? defaultProbeRoots;
+    this.rootProbe = await probe([
+      ...workflowFolderPaths(workflow),
+      ...(this.configuredAllowedRoots ?? []),
+    ]);
+    const reachable = this.rootProbe;
+    this.allowedRoots = this.configuredAllowedRoots?.filter((root) => reachable.isReachable(root));
     const stepResults = new Map<string, StepResult>();
     // Map from step ID to list of output paths it produced
     const stepOutputs = new Map<string, string[]>();
@@ -1102,6 +1158,12 @@ export class WorkflowExecutor extends EventEmitter {
 
   /** Validate a single path against the allowedRoots policy. */
   private safe(p: string): string {
+    // A path on a drive that did not answer never reaches the synchronous
+    // realpath (review 2026-11-12 #0). Thrown, so the step fails loudly with
+    // its code — never a quiet "0 files".
+    if (this.rootProbe !== undefined && !this.rootProbe.isReachable(p)) {
+      throw new RootUnreachableError(volumeRootOf(p));
+    }
     return resolveSafePath(p, { allowedRoots: this.allowedRoots });
   }
 

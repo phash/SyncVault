@@ -90,6 +90,7 @@
       "packFormat": "The stored format is no longer supported here. Please choose a current format.",
       "allFilesUnreadable": "Files were found, but none of them could be read — nothing was backed up. Please check the source folder's access permissions.",
       "sourceUnavailable": "The source folder is unavailable or cannot be read — nothing was backed up. Check that the drive is connected, the folder still exists and the access permissions are right.",
+      "rootUnreachable": "The drive is not responding — nothing was backed up. Check that the network drive is connected and the device is switched on, then start the backup again.",
       "incompleteSources": "A step feeding this backup failed — nothing was written. A backup that is missing a whole source is not a backup. Fix the failing step and start the run again.",
       "ledgerWriteFailed": "The backup was written but could not be recorded in the backup list. It will not appear in the history, and retention can neither count nor remove it. Check free disk space and start the run again.",
       "writeFailed": "A file could not be written into the backup — nothing was recorded. Please check free space and write permissions on the destination folder, then start the run again.",

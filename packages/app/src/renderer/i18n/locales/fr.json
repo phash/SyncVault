@@ -90,6 +90,7 @@
       "packFormat": "Le format enregistré n'est plus pris en charge ici. Veuillez choisir un format actuel.",
       "allFilesUnreadable": "Des fichiers ont été trouvés, mais aucun n'a pu être lu — aucune sauvegarde n'a été effectuée. Vérifiez les droits d'accès au dossier source.",
       "sourceUnavailable": "Le dossier source est indisponible ou illisible — rien n’a été sauvegardé. Vérifier que le lecteur est connecté, que le dossier existe toujours et que les droits d’accès sont corrects.",
+      "rootUnreachable": "Le lecteur ne répond pas — rien n’a été sauvegardé. Vérifier que le lecteur réseau est connecté et que l’appareil est allumé, puis relancer la sauvegarde.",
       "incompleteSources": "Une étape qui alimente cette sauvegarde a échoué — rien n'a été écrit. Une sauvegarde à laquelle il manque une source entière n'est pas une sauvegarde. Corrigez l'étape en échec et relancez l'exécution.",
       "ledgerWriteFailed": "La sauvegarde a été écrite mais n'a pas pu être enregistrée dans la liste des sauvegardes. Elle n'apparaîtra pas dans l'historique et la rétention ne peut ni la compter ni la supprimer. Vérifiez l'espace disque libre et relancez l'exécution.",
       "writeFailed": "Un fichier n’a pas pu être écrit dans la sauvegarde — rien n’a été enregistré. Vérifiez l’espace libre et les droits d’écriture sur le dossier de destination, puis relancez l’exécution.",

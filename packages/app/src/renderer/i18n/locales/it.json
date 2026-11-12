@@ -90,6 +90,7 @@
       "packFormat": "Il formato salvato non è più supportato qui. Scegli un formato attuale.",
       "allFilesUnreadable": "Sono stati trovati dei file, ma nessuno di essi è risultato leggibile: non è stato eseguito alcun backup. Controlla i permessi di accesso alla cartella di origine.",
       "sourceUnavailable": "La cartella di origine non è disponibile o non è leggibile — non è stato eseguito alcun backup. Verificare che l’unità sia collegata, che la cartella esista ancora e che i permessi siano corretti.",
+      "rootUnreachable": "L’unità non risponde — non è stato eseguito alcun backup. Verificare che l’unità di rete sia collegata e che il dispositivo sia acceso, quindi avviare di nuovo il backup.",
       "incompleteSources": "Un passaggio che alimenta questo backup non è riuscito: non è stato scritto nulla. Un backup a cui manca un'intera origine non è un backup. Correggi il passaggio non riuscito e avvia di nuovo l'esecuzione.",
       "ledgerWriteFailed": "Il backup è stato scritto ma non è stato possibile registrarlo nell'elenco dei backup. Non comparirà nella cronologia e la conservazione non può né conteggiarlo né rimuoverlo. Controlla lo spazio libero su disco e avvia di nuovo l'esecuzione.",
       "writeFailed": "Non è stato possibile scrivere un file nel backup: non è stato registrato nulla. Controlla lo spazio libero e i permessi di scrittura sulla cartella di destinazione, poi riavvia l’esecuzione.",

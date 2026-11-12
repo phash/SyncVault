@@ -1,0 +1,217 @@
+// packages/core/src/workflow/workflow-executor.unreachable.spec.ts
+// ---------------------------------------------------------------------------
+// WorkflowExecutor — a drive that does not answer (review 2026-11-12 #0)
+// ---------------------------------------------------------------------------
+// `resolveSafePath` is synchronous. Against a mapped network drive that is
+// asleep it blocks the thread it runs on — in the desktop app the Electron
+// main thread, i.e. the whole window. The executor asks every volume a run
+// needs on the thread pool first and never hands a path on a silent volume
+// to the synchronous policy call.
+// ---------------------------------------------------------------------------
+
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import fs from 'node:fs';
+import { mkdtemp, rm, mkdir, writeFile, readdir } from 'node:fs/promises';
+import { join, sep } from 'node:path';
+import { tmpdir } from 'node:os';
+import { WorkflowExecutor } from './workflow-executor.js';
+import { createDatabase } from '../db/database.js';
+import { BackupArtifactRepository } from '../db/repositories/backup-artifact-repository.js';
+import { ROOT_UNREACHABLE_CODE } from '../models/root-reachability.js';
+import type { RootProber } from '../models/root-reachability.js';
+import type { StepLogEvent, Workflow, WorkflowStep } from './workflow-types.js';
+
+function makeWorkflow(steps: WorkflowStep[], edges: Workflow['edges'] = []): Workflow {
+  return {
+    id: 'wf1',
+    name: 'Unreachable',
+    description: '',
+    steps,
+    edges,
+    triggers: [],
+    enabled: true,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+}
+
+function step(
+  id: string,
+  type: WorkflowStep['type'],
+  config: Record<string, unknown>,
+): WorkflowStep {
+  return { id, type, config, retryCount: 2, retryDelayMs: 0 };
+}
+
+let tempDir: string;
+let src: string;
+let dest: string;
+/** Stands in for a mapped drive that is asleep: the prober reports it dead. */
+let offline: string;
+
+/** A prober for which everything below `offline` is on a silent volume. */
+function proberWithOfflineVolume(): { probe: RootProber; asked: string[] } {
+  const asked: string[] = [];
+  const isReachable = (p: string): boolean => p !== offline && !p.startsWith(offline + sep);
+  const probe: RootProber = async (paths) => {
+    asked.push(...paths);
+    return {
+      unreachable: paths.some((p) => !isReachable(p)) ? [offline] : [],
+      isReachable,
+    };
+  };
+  return { probe, asked };
+}
+
+function realpathCallsBelowOffline(spy: { mock: { calls: unknown[][] } }): string[] {
+  return spy.mock.calls
+    .map((c) => String(c[0]))
+    .filter((p) => p === offline || p.startsWith(offline + sep));
+}
+
+beforeEach(async () => {
+  tempDir = await mkdtemp(join(tmpdir(), 'syncvault-wf-unreachable-'));
+  src = join(tempDir, 'src');
+  dest = join(tempDir, 'dest');
+  offline = join(tempDir, 'offline-drive');
+  await mkdir(src, { recursive: true });
+  await mkdir(dest);
+  await mkdir(offline);
+  await writeFile(join(src, 'a.txt'), 'Praxisdaten A');
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await rm(tempDir, { recursive: true, force: true });
+});
+
+describe('WorkflowExecutor — a drive that does not answer (review 2026-11-12 #0)', () => {
+  it('fails the step with a code and never resolves a path on that drive synchronously', async () => {
+    const { probe, asked } = proberWithOfflineVolume();
+    const executor = new WorkflowExecutor([tempDir], undefined, { probeRoots: probe });
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+    const realpath = vi.spyOn(fs.realpathSync, 'native');
+
+    const result = await executor.execute(
+      makeWorkflow(
+        [
+          step('source-1', 'source', { path: join(offline, 'praxisdaten') }),
+          step('dest-1', 'destination', { path: dest }),
+        ],
+        [{ id: 'e1', from: 'source-1', to: 'dest-1', condition: 'on-success' }],
+      ),
+      'run-1',
+    );
+
+    expect(asked).toContain(join(offline, 'praxisdaten'));
+    expect(realpathCallsBelowOffline(realpath)).toEqual([]);
+    expect(result.success).toBe(false);
+    const failed = result.stepResults.find((r) => r.stepId === 'source-1');
+    expect(failed?.success).toBe(false);
+    expect(failed?.error).toContain(ROOT_UNREACHABLE_CODE);
+    // The code reaches the live log, so the UI can explain it — and exactly
+    // once: the drive will not come back between two attempts of one run.
+    expect(logs.filter((l) => l.code === ROOT_UNREACHABLE_CODE)).toHaveLength(1);
+    expect(await readdir(dest)).toEqual([]);
+  });
+
+  it('runs on reachable folders although another allowed folder is on a silent drive', async () => {
+    // The allowlist is canonicalised entry by entry until one matches: an
+    // offline root listed BEFORE the matching one froze unrelated runs.
+    const { probe } = proberWithOfflineVolume();
+    const executor = new WorkflowExecutor([offline, tempDir], undefined, { probeRoots: probe });
+    const realpath = vi.spyOn(fs.realpathSync, 'native');
+
+    const result = await executor.execute(
+      makeWorkflow(
+        [step('source-1', 'source', { path: src }), step('dest-1', 'destination', { path: dest })],
+        [{ id: 'e1', from: 'source-1', to: 'dest-1', condition: 'on-success' }],
+      ),
+      'run-1',
+    );
+
+    expect(result.success).toBe(true);
+    expect(await readdir(dest)).toEqual(['a.txt']);
+    expect(realpathCallsBelowOffline(realpath)).toEqual([]);
+  });
+
+  it('does not let a silent allowed folder widen the allowlist', async () => {
+    // Filtering only ever narrows: with the one allowed root gone, nothing
+    // is allowed — the run must not fall back to "no allowlist".
+    const { probe } = proberWithOfflineVolume();
+    const executor = new WorkflowExecutor([offline], undefined, { probeRoots: probe });
+
+    const result = await executor.execute(
+      makeWorkflow([step('source-1', 'source', { path: src })]),
+      'run-1',
+    );
+
+    expect(result.success).toBe(false);
+    expect(result.stepResults[0]?.error).toMatch(/not within any allowed root/);
+  });
+
+  it('keeps the retention step from failing the run over a silent destination', async () => {
+    const { probe } = proberWithOfflineVolume();
+    const db = createDatabase(':memory:');
+    const executor = new WorkflowExecutor([tempDir], new BackupArtifactRepository(db), {
+      probeRoots: probe,
+    });
+    const logs: StepLogEvent[] = [];
+    executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+    const realpath = vi.spyOn(fs.realpathSync, 'native');
+
+    const result = await executor.execute(
+      makeWorkflow([step('retention-1', 'retention', { destDir: offline, keepCount: 1 })]),
+      'run-1',
+    );
+    db.close();
+
+    expect(result.success).toBe(true);
+    expect(logs.some((l) => l.level === 'warn' && l.message.includes(ROOT_UNREACHABLE_CODE))).toBe(
+      true,
+    );
+    expect(realpathCallsBelowOffline(realpath)).toEqual([]);
+  });
+
+  it('asks about every folder of the workflow and the allowed folders before the first step', async () => {
+    const { probe, asked } = proberWithOfflineVolume();
+    const executor = new WorkflowExecutor([tempDir], undefined, { probeRoots: probe });
+    const backupDir = join(tempDir, 'sicherung');
+
+    await executor.execute(
+      makeWorkflow(
+        [
+          step('source-1', 'source', { path: src }),
+          step('copy-1', 'copy', { destPath: dest }),
+          step('backup-1', 'backup', { destDir: backupDir, nameTemplate: 'x', packed: false }),
+        ],
+        [{ id: 'e1', from: 'source-1', to: 'copy-1', condition: 'on-success' }],
+      ),
+      'run-1',
+    );
+
+    expect(asked).toEqual(expect.arrayContaining([tempDir, src, dest, backupDir]));
+  });
+
+  it('stops before the first step when the run is cancelled while a drive is asked', async () => {
+    const controller = new AbortController();
+    const probe: RootProber = async () => {
+      controller.abort();
+      return { unreachable: [], isReachable: () => true };
+    };
+    const executor = new WorkflowExecutor([tempDir], undefined, { probeRoots: probe });
+
+    const result = await executor.execute(
+      makeWorkflow(
+        [step('source-1', 'source', { path: src }), step('dest-1', 'destination', { path: dest })],
+        [{ id: 'e1', from: 'source-1', to: 'dest-1', condition: 'on-success' }],
+      ),
+      'run-1',
+      controller.signal,
+    );
+
+    expect(result.success).toBe(false);
+    expect(await readdir(dest)).toEqual([]);
+  });
+});
