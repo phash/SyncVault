@@ -20,11 +20,26 @@ test.describe('Renderer recovery', () => {
     await expect(page.getByTestId('app-shell')).toBeVisible();
     const userData = await electronApp.evaluate(({ app }) => app.getPath('userData'));
 
-    await electronApp.evaluate(({ BrowserWindow }) => {
-      BrowserWindow.getAllWindows()[0]?.webContents.forcefullyCrashRenderer();
+    // Announce a dead renderer the way Electron does. A real
+    // `forcefullyCrashRenderer()` cannot be driven from here: with Playwright's
+    // debugger attached the process is not killed and `render-process-gone`
+    // never fires. The event is what electron-main listens to, so this still
+    // runs the real wiring: event -> log line -> the window loaded again.
+    const reloaded = await electronApp.evaluate(({ BrowserWindow }) => {
+      const wc = BrowserWindow.getAllWindows()[0]?.webContents;
+      if (!wc) return Promise.resolve(false);
+      return new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => resolve(false), 15_000);
+        wc.once('did-finish-load', () => {
+          clearTimeout(timer);
+          resolve(true);
+        });
+        wc.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
+      });
     });
+    expect(reloaded).toBe(true);
 
-    // The same window, a new renderer process: shell and titlebar are back.
+    // The same window, loaded again: shell and titlebar are back.
     await expect(page.getByTestId('app-shell')).toBeVisible({ timeout: 20_000 });
     await expect(page.getByTestId('titlebar')).toBeVisible();
 
