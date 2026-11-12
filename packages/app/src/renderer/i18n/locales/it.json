@@ -182,7 +182,9 @@
     "jobSkipped": "Saltato: ancora in esecuzione",
     "runFailed": "Impossibile avviare l'esecuzione. Verifica che il servizio sia raggiungibile e riprova.",
     "jobFinishedShort": "\"{{name}}\" completato",
-    "jobEnded": "\"{{name}}\": {{status}}"
+    "jobEnded": "\"{{name}}\": {{status}}",
+    "colActions": "Azioni",
+    "stopJob": "Ferma {{name}}"
   },
   "jobs": {
     "title": "Job",

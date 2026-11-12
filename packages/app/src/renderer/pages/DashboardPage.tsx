@@ -6,7 +6,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next';
 import type { Job, Run, Workflow } from '@syncvault/core';
 import { RunStatus } from '@syncvault/core';
-import { useServiceApi } from '../hooks/useServiceApi.js';
+import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
 import { useWebSocket } from '../hooks/useWebSocket.js';
 import { useRunListRefresh } from '../hooks/useEventRefresh.js';
 import { useRetryLoadOnConnect } from '../hooks/useRetryLoadOnConnect.js';
@@ -32,6 +32,7 @@ import {
 } from '../utils/cron-utils.js';
 import { findLastRun, lastRunOf } from '../utils/run-utils.js';
 import { runStartErrorKey } from '../utils/run-start-error.js';
+import { apiErrorKey } from '../utils/api-error-key.js';
 import { findScheduleTrigger } from '../utils/trigger-utils.js';
 // UI-03: shared singleton formatters (formatBytes/formatDate).
 import { formatDate } from '../utils/format.js';
@@ -307,6 +308,31 @@ export function DashboardPage(): React.JSX.Element {
     [api, t],
   );
 
+  /**
+   * Review 2026-11-12 #56: runs whose Stop was sent from the running section.
+   * Keyed by RUN id, so the next run of the same job starts without it.
+   */
+  const [stoppingRuns, setStoppingRuns] = useState<ReadonlySet<string>>(new Set());
+
+  const handleStop = useCallback(
+    async (ownerId: string, runId: string) => {
+      setStoppingRuns((prev) => new Set(prev).add(runId));
+      try {
+        await api.cancelJob(ownerId);
+      } catch (err) {
+        setStoppingRuns((prev) => {
+          const next = new Set(prev);
+          next.delete(runId);
+          return next;
+        });
+        // The run already ended: that is what the user wanted.
+        if (err instanceof ServiceApiError && err.code === 'JOB_NOT_RUNNING') return;
+        setRunError(t(apiErrorKey(err)));
+      }
+    },
+    [api, t],
+  );
+
   const openLogForJob = useCallback(
     (jobId: string): void => {
       const lastRun = lastRunOf(findLastRun(runs, jobId), latestByOwner.get(jobId));
@@ -410,6 +436,9 @@ export function DashboardPage(): React.JSX.Element {
                 <th scope="col">{t('dashboard.colNow')}</th>
                 <th scope="col">{t('dashboard.colAvg')}</th>
                 <th scope="col">{t('dashboard.colProgress')}</th>
+                <th scope="col">
+                  <span className="sv-sr-only">{t('dashboard.colActions')}</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -422,6 +451,10 @@ export function DashboardPage(): React.JSX.Element {
                     name={name}
                     progress={progress}
                     onAttention={reportAttention}
+                    // #56: until the run row is loaded the job is unknown —
+                    // the button stays disabled rather than guess.
+                    onStop={run ? () => void handleStop(run.jobId, run.id) : undefined}
+                    stopping={stoppingRuns.has(progress.runId)}
                   />
                 );
               })}
@@ -430,6 +463,8 @@ export function DashboardPage(): React.JSX.Element {
                   key={run.id}
                   id={run.id}
                   name={nameMap.get(run.jobId) ?? t('common.unknown')}
+                  onStop={() => void handleStop(run.jobId, run.id)}
+                  stopping={stoppingRuns.has(run.id)}
                 />
               ))}
               {runningWorkflows.map(({ wf, run }) => {
@@ -444,7 +479,8 @@ export function DashboardPage(): React.JSX.Element {
                     startedAt={row?.startedAt ?? run.startedAt}
                     onAttention={reportAttention}
                     // #46: Stop accepted, the run ends at the next unit boundary.
-                    cancelling={row?.status === RunStatus.Cancelled}
+                    cancelling={row?.status === RunStatus.Cancelled || stoppingRuns.has(run.runId)}
+                    onStop={() => void handleStop(wf.id, run.runId)}
                   />
                 );
               })}

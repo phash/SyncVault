@@ -1398,3 +1398,154 @@ describe('DashboardPage — running sync job without a progress sample (#41)', (
     expect(screen.getByRole('button', { name: /Läuft gerade/ })).toHaveTextContent('0');
   });
 });
+
+// ---------------------------------------------------------------------------
+// Review 2026-11-12 #56 — Stop from the running section
+// ---------------------------------------------------------------------------
+
+describe('DashboardPage — Stop in the running section (#56)', () => {
+  const workflow = {
+    id: 'wf-1',
+    name: 'Fotos sichern',
+    description: '',
+    steps: [
+      { id: 'b1', type: 'backup', config: { format: 'zip' }, retryCount: 0, retryDelayMs: 0 },
+    ],
+    edges: [],
+    triggers: [],
+    enabled: true,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const job = {
+    id: 'j1',
+    name: 'Praxisdaten',
+    description: '',
+    type: 'sync-one',
+    source: { type: 'local', path: '/src' },
+    destination: { type: 'local', path: '/dst' },
+    triggers: [{ type: 'manual' }],
+    filters: {},
+    options: { conflictStrategy: 'newer-wins', deleteOrphans: false },
+    enabled: true,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const runRow = {
+    id: 'r1',
+    jobId: 'j1',
+    kind: 'job',
+    status: 'running',
+    startedAt: Date.now() - 5000,
+    finishedAt: null,
+    filesScanned: 0,
+    filesCopied: 0,
+    filesDeleted: 0,
+    filesSkipped: 0,
+    bytesTotal: 0,
+    errorMessage: null,
+  };
+  const progress = (runId: string): Record<string, unknown> => ({
+    runId,
+    filesCopied: 1,
+    filesTotal: 4,
+    bytesCopied: 100,
+    bytesTotal: 400,
+    currentFile: 'a.txt',
+    bytesPerSecond: 50,
+  });
+
+  let cancels: string[] = [];
+  let cancelAnswer: () => Promise<unknown> = () =>
+    Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+
+  function stubApi(runs: unknown[]): void {
+    cancels = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        const u = String(url);
+        if (init?.method === 'POST' && u.endsWith('/cancel')) {
+          cancels.push(u);
+          return cancelAnswer();
+        }
+        const payload = u.includes('/api/workflows')
+          ? [workflow]
+          : u.includes('/api/jobs')
+            ? [job]
+            : u.includes('/api/runs')
+              ? runs
+              : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+  }
+
+  function runningSicherung(): ReturnType<typeof reduceWorkflowEvent> {
+    return reduceWorkflowEvent(new Map(), {
+      type: 'step:started',
+      payload: {
+        runId: 'wr1',
+        workflowId: 'wf-1',
+        stepId: 'b1',
+        stepType: 'backup',
+        stepIndex: 0,
+        totalSteps: 1,
+      },
+    });
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    cancelAnswer = () =>
+      Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+  });
+
+  it('stops a sync job and a Sicherung from their rows', async () => {
+    stubApi([runRow]);
+    socket = createFakeWebSocket({
+      isConnected: true,
+      workflowRuns: runningSicherung(),
+      jobProgress: new Map([['r1', progress('r1')]]),
+    });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    const syncStop = await screen.findByRole('button', { name: 'Praxisdaten stoppen' });
+    await waitFor(() => expect(syncStop).toBeEnabled());
+    fireEvent.click(syncStop);
+    await waitFor(() => expect(cancels).toContain('http://127.0.0.1:7432/api/jobs/j1/cancel'));
+    await waitFor(() => expect(syncStop).toBeDisabled());
+    expect(syncStop).toHaveTextContent('Wird abgebrochen');
+
+    const wfStop = screen.getByRole('button', { name: 'Fotos sichern stoppen' });
+    fireEvent.click(wfStop);
+    await waitFor(() => expect(cancels).toContain('http://127.0.0.1:7432/api/jobs/wf-1/cancel'));
+  });
+
+  it('a sync row whose run row is not loaded yet offers no usable Stop', async () => {
+    stubApi([]);
+    socket = createFakeWebSocket({
+      isConnected: true,
+      jobProgress: new Map([['r-unknown', progress('r-unknown')]]),
+    });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    const stop = await screen.findByTestId('running-job-stop-r-unknown');
+    expect(stop).toBeDisabled();
+    fireEvent.click(stop);
+    expect(cancels).toHaveLength(0);
+  });
+
+  it('a failed cancel enables Stop again and says why', async () => {
+    cancelAnswer = () => Promise.reject(new TypeError('Failed to fetch'));
+    stubApi([runRow]);
+    socket = createFakeWebSocket({
+      isConnected: true,
+      jobProgress: new Map([['r1', progress('r1')]]),
+    });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    const stop = await screen.findByRole('button', { name: 'Praxisdaten stoppen' });
+    await waitFor(() => expect(stop).toBeEnabled());
+    fireEvent.click(stop);
+    expect(await screen.findByTestId('dashboard-run-error')).toHaveTextContent(/nicht erreichbar/);
+    await waitFor(() => expect(stop).toBeEnabled());
+  });
+});

@@ -182,7 +182,9 @@
     "jobSkipped": "Skipped: still running",
     "runFailed": "The run could not be started. Check that the service is reachable and try again.",
     "jobFinishedShort": "\"{{name}}\" completed",
-    "jobEnded": "\"{{name}}\": {{status}}"
+    "jobEnded": "\"{{name}}\": {{status}}",
+    "colActions": "Actions",
+    "stopJob": "Stop {{name}}"
   },
   "jobs": {
     "title": "Jobs",

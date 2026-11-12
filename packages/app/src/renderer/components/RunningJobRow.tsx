@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // SyncVault — one row of the dashboard's running-jobs table
 // ---------------------------------------------------------------------------
-//   Job · Phase · Jetzt · Ø gesamt · Fortschritt
+//   Job · Phase · Jetzt · Ø gesamt · Fortschritt · Stop
 //
 // The figures come from the same derivation as the job card
 // (`utils/live-transfer.ts`), so dashboard and card never disagree. A quiet
@@ -84,6 +84,13 @@ export interface RunningJobRowProps extends Pick<
   id: string;
   name: string;
   phaseLabel: string;
+  /**
+   * Review 2026-11-12 #56: stop this run. Without it the button is shown but
+   * not usable (the row's job is not known yet).
+   */
+  onStop?: () => void;
+  /** Stop was sent and the run has not ended yet. */
+  stopping?: boolean;
 }
 
 function speed(value: number | null): string {
@@ -102,6 +109,8 @@ export function RunningJobRow({
   noFileDoneForMs,
   bigFile,
   percent,
+  onStop,
+  stopping = false,
 }: RunningJobRowProps): React.JSX.Element {
   const { t } = useTranslation();
   const quiet =
@@ -143,6 +152,20 @@ export function RunningJobRow({
           <span className="sv-running-job__pct">{percent === null ? '—' : `${percent} %`}</span>
         </div>
       </td>
+      <td>
+        <button
+          type="button"
+          className="sv-btn sv-btn--ghost sv-btn--sm"
+          onClick={onStop}
+          disabled={onStop === undefined || stopping}
+          aria-busy={stopping || undefined}
+          aria-label={t('dashboard.stopJob', { name })}
+          data-testid={`running-job-stop-${id}`}
+        >
+          <span aria-hidden="true">&#x25A0; </span>
+          {stopping ? t('jobs.cancelling') : t('jobs.cardStop')}
+        </button>
+      </td>
     </tr>
   );
 }
@@ -152,10 +175,14 @@ export function SyncRunningRow({
   name,
   progress,
   onAttention,
+  onStop,
+  stopping,
 }: {
   name: string;
   progress: SyncProgress;
   onAttention?: AttentionReporter;
+  onStop?: () => void;
+  stopping?: boolean;
 }): React.JSX.Element {
   const { t } = useTranslation();
   const now = useNow(1000);
@@ -168,6 +195,8 @@ export function SyncRunningRow({
       id={progress.runId}
       name={name}
       phaseLabel={t('liveCard.phase.files')}
+      onStop={onStop}
+      stopping={stopping}
     />
   );
 }
@@ -178,7 +207,17 @@ export function SyncRunningRow({
  * figures yet: an indeterminate bar (no `aria-valuenow`) and the phase in
  * words. Replaced by the job's `SyncRunningRow` once a sample arrives.
  */
-export function PreparingRunRow({ id, name }: { id: string; name: string }): React.JSX.Element {
+export function PreparingRunRow({
+  id,
+  name,
+  onStop,
+  stopping,
+}: {
+  id: string;
+  name: string;
+  onStop?: () => void;
+  stopping?: boolean;
+}): React.JSX.Element {
   const { t } = useTranslation();
   return (
     <RunningJobRow
@@ -193,6 +232,8 @@ export function PreparingRunRow({ id, name }: { id: string; name: string }): Rea
       noFileDoneForMs={null}
       bigFile={null}
       percent={null}
+      onStop={onStop}
+      stopping={stopping}
     />
   );
 }
@@ -204,6 +245,7 @@ export function WorkflowRunningRow({
   startedAt,
   onAttention,
   cancelling = false,
+  onStop,
 }: {
   workflow: Workflow;
   run: WorkflowRunProgress;
@@ -219,6 +261,7 @@ export function WorkflowRunningRow({
    * and the run is winding down — the phase column says so.
    */
   cancelling?: boolean;
+  onStop?: () => void;
 }): React.JSX.Element {
   const { t } = useTranslation();
   const now = useNow(1000);
@@ -232,5 +275,14 @@ export function WorkflowRunningRow({
     phaseLabel = t('dashboard.stepsParallel', { count: live.runningSteps });
   else if (live.phaseLabel !== null) phaseLabel = t(`liveCard.phase.${live.phaseLabel}`);
   else if (step !== undefined) phaseLabel = stepLabel(t, definition, step.stepType);
-  return <RunningJobRow {...live} id={workflow.id} name={workflow.name} phaseLabel={phaseLabel} />;
+  return (
+    <RunningJobRow
+      {...live}
+      id={workflow.id}
+      name={workflow.name}
+      phaseLabel={phaseLabel}
+      onStop={onStop}
+      stopping={cancelling}
+    />
+  );
 }

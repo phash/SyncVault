@@ -182,7 +182,9 @@
     "jobSkipped": "Ignorée : toujours en cours",
     "runFailed": "Impossible de démarrer l'exécution. Vérifiez que le service est joignable et réessayez.",
     "jobFinishedShort": "« {{name}} » terminée",
-    "jobEnded": "« {{name}} » : {{status}}"
+    "jobEnded": "« {{name}} » : {{status}}",
+    "colActions": "Actions",
+    "stopJob": "Arrêter {{name}}"
   },
   "jobs": {
     "title": "Tâches",

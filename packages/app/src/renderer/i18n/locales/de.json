@@ -182,7 +182,9 @@
     "jobSkipped": "Übersprungen: läuft noch",
     "runFailed": "Der Lauf konnte nicht gestartet werden. Bitte prüfen, ob der Dienst erreichbar ist, und erneut versuchen.",
     "jobFinishedShort": "\"{{name}}\" abgeschlossen",
-    "jobEnded": "\"{{name}}\": {{status}}"
+    "jobEnded": "\"{{name}}\": {{status}}",
+    "colActions": "Aktionen",
+    "stopJob": "{{name}} stoppen"
   },
   "jobs": {
     "title": "Jobs",

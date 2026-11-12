@@ -5517,7 +5517,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   margin: 0;
 }
 
-/* Dashboard running-jobs table: Job · Phase · Jetzt · Ø gesamt · Fortschritt */
+/* Dashboard running-jobs table: Job · Phase · Jetzt · Ø gesamt · Fortschritt · Stop */
 .sv-running-table {
   width: 100%;
   border-collapse: collapse;
