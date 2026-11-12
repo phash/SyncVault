@@ -20,6 +20,7 @@ import type { Node, Edge, Connection, NodeTypes, EdgeTypes } from '@xyflow/react
 import '@xyflow/react/dist/style.css';
 import { useTranslation } from 'react-i18next';
 import type { Job, Workflow } from '@syncvault/core';
+import { JobType } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
 import { useWebSocket } from '../hooks/useWebSocket.js';
 import { Toast } from '../components/ui/Toast.js';
@@ -516,6 +517,14 @@ function PipelineEditorInner(): React.JSX.Element {
         // with the job's id is a 404 — convert instead: create the workflow
         // FIRST (a failed create never loses the job), then delete the job.
         if (convertedWorkflowIdRef.current === null) {
+          // Review 2026-11-12 #6: a workflow has no mirror or two-way mode and
+          // no orphan deletion. Converting such a job would quietly turn it
+          // into a plain copy — refused, with the reason and the way out.
+          const base = metadata.jobSettings;
+          if (base && (base.type !== JobType.Backup || base.options.deleteOrphans)) {
+            setSaveError('pipeline.errorConvertSyncMode');
+            return;
+          }
           // The conversion deletes the job and its restore copies (Undo):
           // asked like a delete, before anything is created.
           if (!window.confirm(t('jobs.convertConfirm'))) return;

@@ -883,7 +883,8 @@
       "trigger": "Déclencheur : {{type}}"
     },
     "loadError": "Impossible de charger la tâche. Rien n'a été modifié.",
-    "errorConvertPartial": "La nouvelle sauvegarde a été enregistrée, mais l'ancienne tâche n'a pas pu être supprimée. Enregistrer à nouveau supprime uniquement l'ancienne tâche."
+    "errorConvertPartial": "La nouvelle sauvegarde a été enregistrée, mais l'ancienne tâche n'a pas pu être supprimée. Enregistrer à nouveau supprime uniquement l'ancienne tâche.",
+    "errorConvertSyncMode": "Ce job fait un miroir ou une synchronisation bidirectionnelle. Un workflow ne sait pas le faire – supprimez les nouvelles étapes ou créez un workflow séparé pour elles."
   },
   "common": {
     "loading": "Chargement…",

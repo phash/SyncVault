@@ -883,7 +883,8 @@
       "trigger": "Trigger: {{type}}"
     },
     "loadError": "The job could not be loaded. Nothing was changed.",
-    "errorConvertPartial": "The new backup was saved, but the old job could not be removed. Saving again only removes the old job."
+    "errorConvertPartial": "The new backup was saved, but the old job could not be removed. Saving again only removes the old job.",
+    "errorConvertSyncMode": "This job mirrors or syncs both ways. A workflow cannot mirror or sync both ways – remove the new steps, or create a separate workflow for them."
   },
   "common": {
     "loading": "Loading…",

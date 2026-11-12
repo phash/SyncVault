@@ -201,7 +201,15 @@ export const WORKFLOW_ONLY_NODE_TYPES: ReadonlySet<string> = new Set(WORKFLOW_ON
  */
 export function requiresWorkflowApi(nodes: Node<PipelineNodeData>[]): boolean {
   const realNodes = nodes.filter((n) => n.type !== 'addNode');
-  if (realNodes.some((n) => WORKFLOW_ONLY_NODE_TYPES.has(n.data.nodeType))) return true;
+  // A loaded Job's own action node stands for the job's sync, not for a
+  // workflow copy step (review 2026-11-12 #6): an untouched job saves as a job.
+  if (
+    realNodes.some(
+      (n) => n.data.jobPrimary !== true && WORKFLOW_ONLY_NODE_TYPES.has(n.data.nodeType),
+    )
+  ) {
+    return true;
+  }
   const sourceCount = realNodes.filter((n) => n.data.category === 'source').length;
   const destCount = realNodes.filter((n) => n.data.category === 'destination').length;
   return sourceCount > 1 || destCount > 1;
@@ -293,7 +301,10 @@ export function compilePipeline(
   let source: Location = { type: 'local', path: '' };
   let destination: Location = { type: 'local', path: '' };
   const filters: FileFilter = {};
-  const jobType: JobType = JobType.Backup;
+  // Review 2026-11-12 #4: the loaded job's mode and options, which the graph
+  // does not show. A new pipeline is a plain copy job.
+  const base = metadata.jobSettings;
+  const jobType: JobType = base?.type ?? JobType.Backup;
 
   for (const node of ordered) {
     const { category, nodeType, config } = node.data;
@@ -353,8 +364,9 @@ export function compilePipeline(
   }
 
   // Read conflictResolution from any action/destination node that carries it,
-  // falling back to NewerWins when no node specifies it.
-  let conflictStrategy: ConflictStrategy = ConflictStrategy.NewerWins;
+  // falling back to the loaded job's strategy, then NewerWins.
+  let conflictStrategy: ConflictStrategy =
+    base?.options.conflictStrategy ?? ConflictStrategy.NewerWins;
   for (const node of ordered) {
     const cr = node.data.config['conflictResolution'];
     if (typeof cr === 'string' && cr !== '') {
@@ -373,9 +385,14 @@ export function compilePipeline(
     }
   }
 
+  // Only the options a Job has today: a row stored by an older version may
+  // still carry removed ones (retry, versionBackup), which must not go back.
   const options: JobOptions = {
     conflictStrategy,
-    deleteOrphans: false,
+    deleteOrphans: base?.options.deleteOrphans ?? false,
+    ...(base?.options.verifyIntegrity !== undefined
+      ? { verifyIntegrity: base.options.verifyIntegrity }
+      : {}),
   };
 
   return {
@@ -387,11 +404,20 @@ export function compilePipeline(
     triggers,
     filters,
     options,
-    enabled: true,
+    enabled: metadata.enabled ?? true,
   };
 }
 
 // ── Decompile: Job → Pipeline ──────────────────────────────────────────────
+
+/**
+ * A job conflict strategy as the conflict select shows it, where the two mean
+ * the same; `compilePipeline` maps it back. `manual` has no select value.
+ */
+const JOB_STRATEGY_TO_CONFLICT: Partial<Record<ConflictStrategy, string>> = {
+  [ConflictStrategy.SourceWins]: 'overwrite',
+  [ConflictStrategy.NewerWins]: 'overwrite-if-newer',
+};
 
 /**
  * Convert an existing Job into a visual pipeline graph (nodes + edges).
@@ -431,10 +457,11 @@ export function decompilePipeline(job: Job): {
 
   // Create primary action node based on job type
   {
-    // TODO: When sync-one-action / sync-two-action node types are added to the
-    // registry, map JobType.SyncOne and JobType.SyncTwo to the corresponding
-    // node types here. For now, all job types decompile to 'copy-action'.
+    // Every job type decompiles to a 'copy-action' marked `jobPrimary`: it
+    // stands for the job's own sync. The mode (mirror, two-way) and options
+    // travel in `metadata.jobSettings` (review 2026-11-12 #4 / #6).
     const actionNodeType = 'copy-action';
+    const conflictResolution = JOB_STRATEGY_TO_CONFLICT[job.options.conflictStrategy];
     const actionDef = getNodeDefinition(actionNodeType);
     const actionId = `node-${nodeIndex++}`;
     const actionLabelByType: Record<string, string> = {
@@ -451,11 +478,11 @@ export function decompilePipeline(job: Job): {
         nodeType: actionNodeType,
         label: actionLabelByType[job.type] ?? actionDef?.labelKey ?? 'pipeline.nodes.copyAction',
         icon: actionDef?.icon ?? 'copy',
-        config: {
-          conflictStrategy: job.options.conflictStrategy,
-          deleteOrphans: job.options.deleteOrphans,
-        },
+        // The conflict select shows the job's strategy where it has an exact
+        // equivalent; `manual` has none and is carried in jobSettings.
+        config: conflictResolution !== undefined ? { conflictResolution } : {},
         isConfigured: true,
+        jobPrimary: true,
       },
     });
     edges.push({
@@ -487,11 +514,13 @@ export function decompilePipeline(job: Job): {
         nodeType: 'filter',
         label: 'pipeline.nodes.filter',
         icon: 'filter',
+        // An unset size stays unset: '' is not a number, and the workflow
+        // schema refuses it should the job ever be converted (#6).
         config: {
           include: job.filters.include?.join(', ') ?? '',
           exclude: job.filters.exclude?.join(', ') ?? '',
-          minSize: job.filters.minSize ?? '',
-          maxSize: job.filters.maxSize ?? '',
+          ...(job.filters.minSize !== undefined ? { minSize: job.filters.minSize } : {}),
+          ...(job.filters.maxSize !== undefined ? { maxSize: job.filters.maxSize } : {}),
           includeHidden: job.filters.includeHidden ?? false,
         },
         isConfigured: true,
@@ -539,6 +568,8 @@ export function decompilePipeline(job: Job): {
     name: job.name,
     description: job.description,
     triggers: job.triggers.map(triggerToMetaTrigger),
+    enabled: job.enabled,
+    jobSettings: { type: job.type, options: job.options },
   };
 
   return { nodes, edges, metadata };
@@ -654,6 +685,7 @@ export function decompileWorkflow(workflow: Workflow): {
     name: workflow.name,
     description: workflow.description,
     triggers: workflow.triggers.map(triggerToMetaTrigger),
+    enabled: workflow.enabled,
   };
 
   return { nodes, edges, metadata };
@@ -724,7 +756,7 @@ export function compileWorkflow(
     steps,
     edges: workflowEdges,
     triggers,
-    enabled: true,
+    enabled: metadata.enabled ?? true,
   };
 }
 

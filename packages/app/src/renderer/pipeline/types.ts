@@ -5,6 +5,8 @@
 // The pipeline is compiled to/from the existing Job model for API calls.
 // ---------------------------------------------------------------------------
 
+import type { JobOptions, JobType } from '@syncvault/core';
+
 /** Category of a pipeline node. */
 export type NodeCategory = 'source' | 'action' | 'destination';
 
@@ -60,6 +62,13 @@ export interface PipelineNodeData extends Record<string, unknown> {
   isConfigured: boolean;
   /** Live run status — set during workflow execution, undefined when idle. */
   runStatus?: NodeRunStatus;
+  /**
+   * The action node `decompilePipeline` puts between a Job's source and
+   * destination. It stands for the job's own sync (its mode lives in
+   * `PipelineMetadata.jobSettings`), not for a workflow copy step, so it does
+   * not send the graph to the Workflow API (review 2026-11-12 #6).
+   */
+  jobPrimary?: boolean;
 }
 
 /** Configuration field definition for the node config panel. */
@@ -136,9 +145,26 @@ export interface PipelineError {
   messageKey: string;
 }
 
+/**
+ * The settings of a loaded Job that the graph does not show: its sync mode
+ * and options. Carried from `decompilePipeline` to `compilePipeline` so a
+ * save keeps them (review 2026-11-12 #4).
+ */
+export interface PipelineJobSettings {
+  type: JobType;
+  options: JobOptions;
+}
+
 /** Metadata for the pipeline (job name, description, triggers). */
 export interface PipelineMetadata {
   name: string;
   description?: string;
   triggers: Array<{ type: string; cron?: string; debounceMs?: number }>;
+  /**
+   * The loaded entity's on/off state; a save keeps it. Absent for a new
+   * pipeline, which is saved enabled (review 2026-11-12 #39).
+   */
+  enabled?: boolean;
+  /** Present only when a Job was loaded. */
+  jobSettings?: PipelineJobSettings;
 }

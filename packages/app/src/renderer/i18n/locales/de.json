@@ -883,7 +883,8 @@
       "trigger": "Auslöser: {{type}}"
     },
     "loadError": "Der Job konnte nicht geladen werden. Es wurde nichts geändert.",
-    "errorConvertPartial": "Die neue Sicherung wurde gespeichert, aber der alte Job konnte nicht entfernt werden. Erneut speichern entfernt nur den alten Job."
+    "errorConvertPartial": "Die neue Sicherung wurde gespeichert, aber der alte Job konnte nicht entfernt werden. Erneut speichern entfernt nur den alten Job.",
+    "errorConvertSyncMode": "Dieser Job spiegelt oder gleicht ab. Ein Workflow kann Spiegeln oder Abgleichen nicht – entferne die neuen Schritte, oder lege für sie einen eigenen Workflow an."
   },
   "common": {
     "loading": "Laden…",

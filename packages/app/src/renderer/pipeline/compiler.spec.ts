@@ -862,3 +862,148 @@ describe('per-step retry round trip (#36)', () => {
     expect(stepOf({ retry: true, retryCount: 2.6 }).retryCount).toBe(3);
   });
 });
+
+// Review 2026-11-12 #4 / #6 / #39: an existing Job opened in the advanced
+// editor was routed into the job-to-workflow conversion (refused by the
+// service), and the Job path hard-coded type Backup, deleteOrphans false and
+// enabled true — a mirror or two-way job became a plain copy, a disabled job
+// came back on.
+describe('a Job through the advanced editor (#4 / #6 / #39)', () => {
+  function jobOf(over: Partial<Job> = {}): Job {
+    return {
+      id: 'job-1',
+      name: 'Praxisdaten',
+      description: 'nightly',
+      type: JobType.Backup,
+      source: { type: 'local', path: '/data/src' },
+      destination: { type: 'local', path: '/data/dst' },
+      triggers: [{ type: TriggerType.Manual }],
+      filters: {},
+      options: { conflictStrategy: ConflictStrategy.NewerWins, deleteOrphans: false },
+      enabled: true,
+      createdAt: 0,
+      updatedAt: 0,
+      ...over,
+    };
+  }
+
+  it.each([JobType.Backup, JobType.SyncOne, JobType.SyncTwo])(
+    'saves an untouched %s job through the Job API',
+    (type) => {
+      const { nodes } = decompilePipeline(jobOf({ type }));
+      expect(requiresWorkflowApi(nodes)).toBe(false);
+    },
+  );
+
+  it('still needs the Workflow API once the user adds a workflow-only node', () => {
+    const { nodes } = decompilePipeline(jobOf());
+    expect(requiresWorkflowApi([...nodes, makeNode('c2', 'action', 'copy-action')])).toBe(true);
+    expect(
+      requiresWorkflowApi([
+        ...nodes,
+        makeNode('b', 'action', 'backup-action', { destDir: '/b', nameTemplate: 'x' }),
+      ]),
+    ).toBe(true);
+  });
+
+  const cases: Array<[JobType, boolean, ConflictStrategy, boolean, boolean | undefined]> = [];
+  for (const type of [JobType.Backup, JobType.SyncOne, JobType.SyncTwo])
+    for (const deleteOrphans of [true, false])
+      for (const strategy of Object.values(ConflictStrategy))
+        for (const enabled of [true, false])
+          for (const verifyIntegrity of [undefined, true])
+            cases.push([type, deleteOrphans, strategy, enabled, verifyIntegrity]);
+
+  it.each(cases)(
+    'keeps type %s, deleteOrphans %s, strategy %s, enabled %s, verifyIntegrity %s',
+    (type, deleteOrphans, conflictStrategy, enabled, verifyIntegrity) => {
+      const job = jobOf({
+        type,
+        enabled,
+        options: {
+          conflictStrategy,
+          deleteOrphans,
+          ...(verifyIntegrity !== undefined ? { verifyIntegrity } : {}),
+        },
+      });
+      const { nodes, edges, metadata } = decompilePipeline(job);
+      const payload = compilePipeline(nodes, edges, { ...metadata, name: 'renamed' });
+      expect(payload.name).toBe('renamed');
+      expect(payload.type).toBe(type);
+      expect(payload.options).toEqual(job.options);
+      expect(payload.enabled).toBe(enabled);
+    },
+  );
+
+  it('does not carry the removed legacy job options back to the service', () => {
+    // Test-only cast: a row stored before these options were removed.
+    const legacy = jobOf({
+      options: {
+        conflictStrategy: ConflictStrategy.NewerWins,
+        deleteOrphans: false,
+        retryCount: 3,
+      },
+    } as unknown as Partial<Job>);
+    const { nodes, edges, metadata } = decompilePipeline(legacy);
+    expect(compilePipeline(nodes, edges, metadata).options).toEqual({
+      conflictStrategy: ConflictStrategy.NewerWins,
+      deleteOrphans: false,
+    });
+  });
+
+  it('a conflict setting chosen in the editor wins over the stored one', () => {
+    const { nodes, edges, metadata } = decompilePipeline(
+      jobOf({ options: { conflictStrategy: ConflictStrategy.Manual, deleteOrphans: false } }),
+    );
+    const edited = nodes.map((n) =>
+      n.data.jobPrimary === true
+        ? {
+            ...n,
+            data: { ...n.data, config: { ...n.data.config, conflictResolution: 'overwrite' } },
+          }
+        : n,
+    );
+    expect(compilePipeline(edited, edges, metadata).options.conflictStrategy).toBe(
+      ConflictStrategy.SourceWins,
+    );
+  });
+
+  it('a new pipeline (nothing loaded) is a plain, enabled copy job', () => {
+    const nodes = [
+      makeNode('s', 'source', 'local-source', { path: '/a' }),
+      makeNode('d', 'destination', 'local-dest', { path: '/b' }),
+    ];
+    const payload = compilePipeline(nodes, [makeEdge('s', 'd')], baseMeta);
+    expect(payload.type).toBe(JobType.Backup);
+    expect(payload.options.deleteOrphans).toBe(false);
+    expect(payload.enabled).toBe(true);
+  });
+
+  it('a job converted into a workflow keeps its disabled state and passes the real schema', () => {
+    const job = jobOf({ enabled: false, filters: { include: ['*.pdf'] } });
+    const { nodes, edges, metadata } = decompilePipeline(job);
+    const payload = compileWorkflow(nodes, edges, metadata);
+    expect(payload.enabled).toBe(false);
+    for (const step of payload.steps) {
+      const parsed = WorkflowStepSchema.safeParse(step);
+      expect(parsed.success, `${step.id}: ${JSON.stringify(parsed.error?.issues)}`).toBe(true);
+    }
+  });
+
+  it('a workflow keeps its disabled state through the editor', () => {
+    const wf: Workflow = {
+      id: 'wf-1',
+      name: 'w',
+      description: '',
+      enabled: false,
+      triggers: [],
+      edges: [],
+      steps: [{ id: 'x', type: 'delete', config: {}, retryCount: 0, retryDelayMs: 5000 }],
+      createdAt: 0,
+      updatedAt: 0,
+    };
+    const { nodes, edges, metadata } = decompileWorkflow(wf);
+    expect(compileWorkflow(nodes, edges, metadata).enabled).toBe(false);
+    expect(compileWorkflow(nodes, edges, { name: 'n', triggers: [] }).enabled).toBe(true);
+  });
+});

@@ -445,3 +445,52 @@ describe('PipelineEditorPage — Run with unsaved changes (#40)', () => {
     await waitFor(() => expect(mockRunJob).toHaveBeenCalledWith('job-1'));
   });
 });
+
+// Review 2026-11-12 #4 / #6 / #39: saving an existing job from the advanced
+// editor asked to convert it into a workflow (refused by the service), and the
+// job path would have turned a mirror into a plain, re-enabled copy job.
+describe('PipelineEditorPage — saving an existing job (#4 / #6 / #39)', () => {
+  const MIRROR_OFF = {
+    ...JOB_FIXTURE,
+    type: 'sync-one',
+    options: { conflictStrategy: 'source-wins', deleteOrphans: true },
+    enabled: false,
+  };
+  afterEach(() => vi.restoreAllMocks());
+
+  it('updates the job in place and keeps its mode, options and off state', async () => {
+    const confirm = vi.spyOn(window, 'confirm');
+    mockFetchJob.mockResolvedValue(MIRROR_OFF);
+    renderWithProviders('job-editor', { jobId: 'job-1' });
+    const input = await screen.findByDisplayValue('Test Job');
+    fireEvent.change(input, { target: { value: 'Spiegel' } });
+    fireEvent.click(screen.getByRole('button', { name: /Speichern/i }));
+    await waitFor(() => expect(mockUpdateJob).toHaveBeenCalledTimes(1));
+    expect(mockUpdateJob).toHaveBeenCalledWith(
+      'job-1',
+      expect.objectContaining({
+        name: 'Spiegel',
+        type: 'sync-one',
+        options: { conflictStrategy: 'source-wins', deleteOrphans: true },
+        enabled: false,
+      }),
+    );
+    expect(confirm).not.toHaveBeenCalled();
+    expect(mockCreateWorkflow).not.toHaveBeenCalled();
+    expect(mockDeleteJob).not.toHaveBeenCalled();
+  });
+
+  it('refuses to turn a mirror into a workflow, which would drop its mode', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    requiresWorkflowApiOverride.value = true;
+    mockFetchJob.mockResolvedValue(MIRROR_OFF);
+    renderWithProviders('job-editor', { jobId: 'job-1' });
+    const input = await screen.findByDisplayValue('Test Job');
+    fireEvent.change(input, { target: { value: 'Spiegel' } });
+    fireEvent.click(screen.getByRole('button', { name: /Speichern/i }));
+    expect(await screen.findByText(/Spiegeln oder Abgleichen/i)).toBeInTheDocument();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(mockCreateWorkflow).not.toHaveBeenCalled();
+    expect(mockDeleteJob).not.toHaveBeenCalled();
+  });
+});
