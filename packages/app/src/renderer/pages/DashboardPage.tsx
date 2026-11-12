@@ -37,6 +37,7 @@ import { apiErrorKey } from '../utils/api-error-key.js';
 import { findScheduleTrigger } from '../utils/trigger-utils.js';
 // UI-03: shared singleton formatters (formatBytes/formatDate).
 import { formatDate, formatRelativeFromNow } from '../utils/format.js';
+import { workflowToSimpleForm } from './simple-job-mapping.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -66,6 +67,19 @@ function statusLabel(status: RunStatus): { labelKey: string; className: string }
       return { labelKey: 'jobs.paused', className: 'sv-activity-feed__status--paused' };
     default:
       return { labelKey: 'common.unknown', className: '' };
+  }
+}
+
+/**
+ * A Sicherung the simple builder can show (review 2026-11-12 #99): its badge
+ * says "Sicherung"; only a pipeline it cannot show is a "Workflow". A read
+ * that fails is a pipeline.
+ */
+function isSimpleBackup(workflow: Workflow): boolean {
+  try {
+    return workflowToSimpleForm(workflow)?.mode === 'backup';
+  } catch {
+    return false;
   }
 }
 
@@ -500,6 +514,20 @@ export function DashboardPage(): React.JSX.Element {
         </div>
       )}
 
+      {/* Onboarding CTA when no jobs or workflows exist — at the top, and the
+          only "Neuer Job" button on an empty install (review 2026-11-12 #99:
+          it sat under the log console, below a second empty state with the
+          same button). */}
+      {jobs.length === 0 && workflows.length === 0 && (
+        <EmptyState
+          icon={'\uD83D\uDE80'}
+          title={t('emptyStates.onboardingTitle')}
+          description={t('emptyStates.onboardingDescription')}
+          actionLabel={t('jobs.newJob')}
+          onAction={() => navigate('job-editor')}
+        />
+      )}
+
       {/* ── Stats Cards ────────────────────────────────────────── */}
       <div className="sv-stats-grid" role="list" aria-label={t('dashboard.stats')}>
         <StatsCard
@@ -692,13 +720,10 @@ export function DashboardPage(): React.JSX.Element {
           </button>
         </div>
         {jobs.length === 0 && workflows.length === 0 ? (
-          <EmptyState
-            icon={'\uD83D\uDCC1'}
-            title={t('emptyStates.noJobsTitle')}
-            description={t('emptyStates.noJobsDescription')}
-            actionLabel={t('jobs.newJob')}
-            onAction={() => navigate('job-editor')}
-          />
+          // The welcome at the top of the page carries the one CTA.
+          <p className="sv-help-text" data-testid="dashboard-no-jobs">
+            {t('emptyStates.noJobsDescription')}
+          </p>
         ) : (
           <ul className="sv-dashboard-jobs" aria-label={t('dashboard.jobs')}>
             {jobs.map((job) => {
@@ -816,7 +841,9 @@ export function DashboardPage(): React.JSX.Element {
                   />
                   <span className="sv-dashboard-job__name">
                     {wf.name}
-                    <span className="sv-dashboard-job__badge">{t('jobs.workflow')}</span>
+                    <span className="sv-dashboard-job__badge">
+                      {isSimpleBackup(wf) ? t('simpleJob.tpl.backup') : t('jobs.workflow')}
+                    </span>
                   </span>
                   <span className="sv-dashboard-job__schedule">{scheduleLabel}</span>
                   <span className="sv-dashboard-job__last-run">
@@ -973,17 +1000,6 @@ export function DashboardPage(): React.JSX.Element {
 
       {/* ── Log Console ──────────────────────────────────────── */}
       <LogConsole names={nameMap} />
-
-      {/* Onboarding CTA when no jobs or workflows exist */}
-      {jobs.length === 0 && workflows.length === 0 && (
-        <EmptyState
-          icon={'\uD83D\uDE80'}
-          title={t('emptyStates.onboardingTitle')}
-          description={t('emptyStates.onboardingDescription')}
-          actionLabel={t('jobs.newJob')}
-          onAction={() => navigate('job-editor')}
-        />
-      )}
 
       {logModalRunId && (
         <RunLogModal

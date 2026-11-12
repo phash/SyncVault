@@ -1706,3 +1706,95 @@ describe('DashboardPage — a switched-off job (#39)', () => {
     expect(start).toBeEnabled();
   });
 });
+
+// Review 2026-11-12 #99: a Sicherung built in the simple builder carried the
+// badge "Workflow"; an empty install showed two empty states with the same
+// "Neuer Job" button, the welcome one at the bottom under the log console.
+describe('Dashboard wording on the first-run path', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function stubLists(workflows: unknown[]): void {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        const payload = String(url).includes('/api/workflows') ? workflows : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+  }
+
+  const step = (id: string, type: string, config: Record<string, unknown>) => ({
+    id,
+    type,
+    config,
+    retryCount: 0,
+    retryDelayMs: 5000,
+  });
+
+  it('labels a Sicherung from the simple builder "Sicherung", not "Workflow"', async () => {
+    stubLists([
+      {
+        id: 'w1',
+        name: 'Praxisdaten',
+        description: '',
+        steps: [
+          step('source-1', 'source', { path: 'E:\\a' }),
+          step('backup-1', 'backup', {
+            destDir: 'D:\\backup',
+            nameTemplate: 'backup-%YYYY-%MM-%DD',
+            packed: true,
+            format: '7z',
+          }),
+          step('retention-1', 'retention', { destDir: 'D:\\backup', keepCount: 7 }),
+        ],
+        edges: [],
+        triggers: [],
+        enabled: true,
+        createdAt: 0,
+        updatedAt: 0,
+      },
+    ]);
+    render(<DashboardPage />, { wrapper: Wrapper });
+
+    const row = (await screen.findByText('Praxisdaten')).closest('li')!;
+    expect(within(row).getByText('Sicherung')).toBeInTheDocument();
+    expect(within(row).queryByText('Workflow')).not.toBeInTheDocument();
+  });
+
+  it('keeps the "Workflow" badge for a pipeline the simple builder cannot show', async () => {
+    stubLists([
+      {
+        id: 'w2',
+        name: 'Eigene Pipeline',
+        description: '',
+        steps: [
+          step('s1', 'source', { path: 'E:\\a' }),
+          step('d1', 'delete', { pattern: '*.tmp' }),
+        ],
+        edges: [{ id: 'e1', source: 's1', target: 'd1' }],
+        triggers: [],
+        enabled: true,
+        createdAt: 0,
+        updatedAt: 0,
+      },
+    ]);
+    render(<DashboardPage />, { wrapper: Wrapper });
+
+    const row = (await screen.findByText('Eigene Pipeline')).closest('li')!;
+    expect(within(row).getByText('Workflow')).toBeInTheDocument();
+  });
+
+  it('shows one welcome with one "Neuer Job" button, at the top, on an empty install', async () => {
+    stubLists([]);
+    render(<DashboardPage />, { wrapper: Wrapper });
+
+    const welcome = await screen.findByText('Willkommen bei SyncVault');
+    expect(screen.getAllByRole('button', { name: 'Neuer Job' })).toHaveLength(1);
+    expect(screen.queryByText('Keine Jobs vorhanden')).not.toBeInTheDocument();
+    const stats = screen.getByRole('button', { name: /Aktivierte Jobs/ });
+    // The welcome comes before the statistics in reading order.
+    expect(welcome.compareDocumentPosition(stats) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
