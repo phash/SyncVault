@@ -374,7 +374,8 @@
     "next": "Next",
     "page": "Page {{current}} of {{total}}",
     "latestNotice": "Filters are applied to the latest {{count}} runs only. Older runs may not be included.",
-    "latestNoticeAll": "Only the latest {{count}} runs are listed here. Older runs are not included."
+    "latestNoticeAll": "Only the latest {{count}} runs are listed here. Older runs are not included.",
+    "openRunLog": "Open run log"
   },
   "runLog": {
     "title": "Run Log",
@@ -1267,5 +1268,11 @@
     "pageText": "The rest of SyncVault keeps running. “Retry” shows the page again; if that does not help, “Reload window” reloads the interface.",
     "reload": "Reload window",
     "detail": "Technical detail: {{message}}"
+  },
+  "runReason": {
+    "cancelled": "Stopped by the user.",
+    "partial": "Some files were not backed up. The run log lists which.",
+    "alreadyRunning": "Skipped: the previous run had not finished yet.",
+    "missedSchedule": "Scheduled run missed: the computer was asleep or busy."
   }
 }

@@ -15,6 +15,7 @@ import { RunLogModal } from '../components/RunLogModal.js';
 // UI-03: shared singleton formatters.
 import { formatBytes, formatDate } from '../utils/format.js';
 import { localDayEnd, localDayStart } from '../utils/local-day.js';
+import { stepLogCodeKey } from '../components/step-log-codes.js';
 
 const PAGE_SIZE = 20;
 // Backend GET /api/runs only supports limit/offset (clamped to
@@ -226,6 +227,8 @@ export function LogsPage(): React.JSX.Element {
     () => (selectedRunId ? (runs.find((r) => r.id === selectedRunId) ?? null) : null),
     [runs, selectedRunId],
   );
+
+  const selectedReasonKey = stepLogCodeKey(selectedRun?.errorCode);
 
   const handleExportCsv = useCallback(() => {
     const headers = [
@@ -624,13 +627,34 @@ export function LogsPage(): React.JSX.Element {
             {selectedRun.errorMessage && (
               <div className="sv-detail-list__item sv-detail-list__item--error">
                 <dt>{t('logs.errorMessage')}</dt>
-                <dd>{selectedRun.errorMessage}</dd>
+                <dd>
+                  {/* #53: the reason in the user's language when its code is
+                      known; the stored diagnostic text stays below it. */}
+                  {selectedReasonKey !== null && (
+                    <span className="sv-run-detail__reason">{t(selectedReasonKey)}</span>
+                  )}
+                  <span
+                    className={selectedReasonKey !== null ? 'sv-run-detail__diagnostic' : undefined}
+                  >
+                    {selectedRun.errorMessage}
+                  </span>
+                </dd>
               </div>
             )}
           </dl>
-          <p className="sv-empty" style={{ paddingTop: 'var(--sv-space-4)' }}>
-            {t('logs.noLogEntries')}
-          </p>
+          {/* #53: the panel claimed "no log entries" for every run; the log
+              exists and opens here. */}
+          <button
+            type="button"
+            className="sv-btn sv-btn--secondary sv-btn--sm"
+            style={{ marginTop: 'var(--sv-space-4)' }}
+            onClick={() => {
+              setLogModalRunId(selectedRun.id);
+              setLogModalJobName(nameMap.get(selectedRun.jobId) ?? selectedRun.jobId);
+            }}
+          >
+            {t('logs.openRunLog')}
+          </button>
         </div>
       )}
 

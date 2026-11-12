@@ -1402,6 +1402,18 @@
   color: var(--sv-status-error);
 }
 
+/* Review 2026-11-12 #53: a coded reason in the user's language, with the
+   stored English diagnostic text below it in secondary text. */
+.sv-run-detail__reason {
+  display: block;
+}
+.sv-run-detail__diagnostic {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.75rem;
+  color: var(--sv-text-secondary);
+}
+
 /* ==========================================================================
    STATUS INDICATORS
    ========================================================================== */
@@ -4156,6 +4168,14 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 /* Translated explanation under a coded failure. Its own block so it reads as
    guidance rather than as more log output, and never colour-only: it is
    separate TEXT, on its own line, in the body font. */
+/* #53: the same explanation in the run log modal (themed surface, not the
+   console's dark one). */
+.sv-run-log__explain {
+  display: block;
+  margin-top: 2px;
+  color: var(--sv-text-secondary);
+}
+
 .sv-live-log__explain {
   display: block;
   margin-top: 2px;

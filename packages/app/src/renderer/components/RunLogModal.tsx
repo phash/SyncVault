@@ -4,6 +4,7 @@ import { useServiceApi } from '../hooks/useServiceApi.js';
 import { LogLevel } from '@syncvault/core';
 import type { LogEntry } from '@syncvault/core';
 import { useDialogFocus } from './ui/useDialogFocus.js';
+import { stepLogCodeKey } from './step-log-codes.js';
 
 // Review 2026-11-12 #95: the host locale like every other date in the app
 // (utils/format.ts), not a pinned de-DE. Built once — construction is the cost.
@@ -155,7 +156,18 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
                     className={`sv-run-log__entry${entry.level === LogLevel.Warn ? ' sv-run-log__entry--warn' : ''}${entry.level === LogLevel.Error ? ' sv-run-log__entry--error' : ''}`}
                   >
                     <span className="sv-run-log__time">{formatTime(entry.timestamp)}</span>
-                    <span className="sv-run-log__message">{entry.message}</span>
+                    <span className="sv-run-log__message">
+                      {entry.message}
+                      {/* #53: the sentence the live log shows, now also here. */}
+                      {stepLogCodeKey(entry.code) !== null && (
+                        <span
+                          className="sv-run-log__explain"
+                          data-testid={`run-log-explain-${entry.code ?? ''}`}
+                        >
+                          {t(stepLogCodeKey(entry.code) ?? '')}
+                        </span>
+                      )}
+                    </span>
                   </li>
                 ))}
               </ul>

@@ -1,17 +1,17 @@
 // ---------------------------------------------------------------------------
 // SyncVault — translated explanations for workflow step-log error codes
 // ---------------------------------------------------------------------------
-// Workflow runs have NO `runs` row (see `SyncEngineService.runWorkflow`), so a
-// step failure never reaches `LogsPage`'s run detail. The live log in
-// `JobCard` and the daily file log are the only surfaces it has — and the
-// message on a `step:log` event is deliberately English and diagnostic (it is
-// what lands in `app-*.log`).
+// The message on a `step:log` event is deliberately English and diagnostic
+// (it is what lands in `app-*.log`). `StepLogEvent.code` carries the
+// `SyncVaultError.code` for the failures a user can act on. This map turns
+// that code into a locale key so a sentence in the user's own language can
+// stand next to the diagnostic line.
 //
-// `StepLogEvent.code` carries the `SyncVaultError.code` for the handful of
-// failures a user can act on. This map turns that code into a locale key so
-// the live log can add one sentence in the user's own language next to the
-// diagnostic line — without threading an error code through the runs table,
-// the repository and the REST API, which is what the full fix would need.
+// Review 2026-11-12 #53: since schema V13 the code is also stored — on the
+// log row (`LogEntry.code`) and as the run's reason (`Run.errorCode`) — so the
+// run log modal and the Verlauf detail explain it too, not only the live log.
+// The `RUN_*` codes are the reasons the service writes itself
+// (`RUN_REASON_CODES` in sync-engine-service.ts).
 //
 // Adding a code here is only half the work: the key must exist in all five
 // locales (LiveLog.spec.ts sweeps for that). The executor side needs nothing —
@@ -118,6 +118,12 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
   // The private per-run folder could not be restricted to this account.
   BACKUP_STAGING_NOT_PRIVATE: 'simpleJob.error.stagingNotPrivate',
 
+  // ── Review 2026-11-12 #53: reasons the service writes on the run row ────
+  RUN_CANCELLED: 'runReason.cancelled',
+  RUN_PARTIAL: 'runReason.partial',
+  RUN_ALREADY_RUNNING: 'runReason.alreadyRunning',
+  RUN_MISSED_SCHEDULE: 'runReason.missedSchedule',
+
   // DELIBERATELY ABSENT, because these can never reach a step log:
   //   BACKUP_NO_FILES         — caught in the backup step and turned into a
   //                             warning; it never fails the step.
@@ -130,7 +136,7 @@ export const STEP_LOG_CODE_KEYS: Readonly<Record<string, string>> = {
 };
 
 /** The locale key explaining `code`, or `null` when there is nothing to add. */
-export function stepLogCodeKey(code: string | undefined): string | null {
-  if (code === undefined) return null;
+export function stepLogCodeKey(code: string | null | undefined): string | null {
+  if (code === undefined || code === null) return null;
   return STEP_LOG_CODE_KEYS[code] ?? null;
 }

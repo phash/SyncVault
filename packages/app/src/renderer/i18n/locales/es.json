@@ -374,7 +374,8 @@
     "next": "Siguiente",
     "page": "Página {{current}} de {{total}}",
     "latestNotice": "Los filtros se aplican solo a las últimas {{count}} ejecuciones. Las ejecuciones más antiguas podrían no incluirse.",
-    "latestNoticeAll": "Aquí solo aparecen las últimas {{count}} ejecuciones. Las anteriores no están incluidas."
+    "latestNoticeAll": "Aquí solo aparecen las últimas {{count}} ejecuciones. Las anteriores no están incluidas.",
+    "openRunLog": "Abrir el registro de la ejecución"
   },
   "runLog": {
     "title": "Registro de ejecución",
@@ -1267,5 +1268,11 @@
     "pageText": "El resto de SyncVault sigue funcionando. «Reintentar» vuelve a mostrar la página; si no ayuda, «Recargar ventana» recarga la interfaz.",
     "reload": "Recargar ventana",
     "detail": "Detalle técnico: {{message}}"
+  },
+  "runReason": {
+    "cancelled": "Detenido por el usuario.",
+    "partial": "Algunos archivos no se copiaron. El registro de la ejecución indica cuáles.",
+    "alreadyRunning": "Omitido: la ejecución anterior aún no había terminado.",
+    "missedSchedule": "Ejecución programada perdida: el equipo estaba en reposo u ocupado."
   }
 }

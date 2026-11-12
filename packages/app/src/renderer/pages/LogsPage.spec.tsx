@@ -539,3 +539,48 @@ describe('LogsPage — bounded history notice (#86)', () => {
     expect(screen.queryByTestId('logs-latest-notice')).toBeNull();
   });
 });
+
+// Review 2026-11-12 #53: the detail panel always claimed "Keine Log-Einträge"
+// and showed the run's reason only as English diagnostic text.
+describe('LogsPage — run detail (#53)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('offers the run log instead of claiming there is none', async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        const body = url.includes('/api/jobs')
+          ? sampleJobs
+          : url.includes('/api/runs/run-1')
+            ? { data: { ...sampleRuns[0], logs: [] } }
+            : sampleRuns;
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) });
+      }),
+    );
+    render(<LogsPage />, { wrapper: Wrapper });
+    await user.click(await screen.findByRole('row', { name: /Daily Backup/ }));
+    expect(screen.queryByText(/Keine Log-Einträge für diesen Lauf/)).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Ausführungslog öffnen' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('says a coded reason in the user language and keeps the diagnostic text', async () => {
+    const user = userEvent.setup();
+    mockFetchWith(sampleJobs, [
+      {
+        ...sampleRuns[0],
+        status: 'cancelled',
+        errorMessage: 'Cancelled by user',
+        errorCode: 'RUN_CANCELLED',
+      },
+    ]);
+    render(<LogsPage />, { wrapper: Wrapper });
+    await user.click(await screen.findByRole('row', { name: /Daily Backup/ }));
+    const detail = document.querySelector('.sv-run-detail') as HTMLElement;
+    expect(within(detail).getByText(/Vom Benutzer abgebrochen/)).toBeInTheDocument();
+    expect(within(detail).getByText('Cancelled by user')).toBeInTheDocument();
+  });
+});

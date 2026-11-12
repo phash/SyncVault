@@ -374,7 +374,8 @@
     "next": "Suivant",
     "page": "Page {{current}} sur {{total}}",
     "latestNotice": "Les filtres ne s’appliquent qu’aux {{count}} dernières exécutions. Les exécutions plus anciennes peuvent ne pas être incluses.",
-    "latestNoticeAll": "Seules les {{count}} dernières exécutions sont listées ici. Les plus anciennes ne sont pas incluses."
+    "latestNoticeAll": "Seules les {{count}} dernières exécutions sont listées ici. Les plus anciennes ne sont pas incluses.",
+    "openRunLog": "Ouvrir le journal de l'exécution"
   },
   "runLog": {
     "title": "Journal d’exécution",
@@ -1267,5 +1268,11 @@
     "pageText": "Le reste de SyncVault continue de fonctionner. « Réessayer » affiche de nouveau la page ; si cela ne suffit pas, « Recharger la fenêtre » recharge l'interface.",
     "reload": "Recharger la fenêtre",
     "detail": "Détail technique : {{message}}"
+  },
+  "runReason": {
+    "cancelled": "Arrêté par l'utilisateur.",
+    "partial": "Certains fichiers n'ont pas été sauvegardés. Le journal de l'exécution indique lesquels.",
+    "alreadyRunning": "Ignoré : l'exécution précédente n'était pas encore terminée.",
+    "missedSchedule": "Exécution planifiée manquée : l'ordinateur était en veille ou occupé."
   }
 }

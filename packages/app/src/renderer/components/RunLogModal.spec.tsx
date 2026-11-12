@@ -290,3 +290,40 @@ describe('RunLogModal — locale and focus (#95)', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
+
+// Review 2026-11-12 #53: the history showed only the English diagnostic line
+// of a failed Sicherung; the explanation existed only in the live view.
+describe('RunLogModal — explains coded lines (#53)', () => {
+  it('adds the sentence for a line code under the diagnostic line', async () => {
+    mockFetchRunDetails.mockResolvedValue({
+      id: 'run-1',
+      startedAt: 1,
+      logs: [
+        {
+          id: 1,
+          runId: 'run-1',
+          level: LogLevel.Error,
+          message: '7-Zip binary not found',
+          filePath: null,
+          timestamp: 2,
+          code: 'SEVENZIP_NOT_FOUND',
+        },
+        {
+          id: 2,
+          runId: 'run-1',
+          level: LogLevel.Info,
+          message: 'plain',
+          filePath: null,
+          timestamp: 3,
+          code: null,
+        },
+      ],
+    });
+    render(<RunLogModal runId="run-1" jobName="A" onClose={vi.fn()} />);
+    expect(await screen.findByText('7-Zip binary not found')).toBeInTheDocument();
+    expect(screen.getByTestId('run-log-explain-SEVENZIP_NOT_FOUND')).toHaveTextContent(
+      'simpleJob.error.sevenZipMissing',
+    );
+    expect(screen.getAllByTestId(/^run-log-explain-/)).toHaveLength(1);
+  });
+});
