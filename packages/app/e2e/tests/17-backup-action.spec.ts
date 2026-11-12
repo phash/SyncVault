@@ -379,12 +379,15 @@ test.describe('Sicherung — real backup runs against a real destination', () =>
 
     const rows = await waitForTerminalRuns(page, id, { minRuns: 1, timeoutMs: 60_000 });
     expect(rows.find((r) => r.status !== 'skipped')?.status).toBe('cancelled');
+    // The row says "cancelled" at once; the run lets go of the workflow (and
+    // cleans up its staging) when the writer has seen the Stop. Start shows
+    // again only then.
+    await expect(page.getByTestId(`job-start-${id}`)).toBeVisible({ timeout: 30_000 });
     // Nothing published, nothing half-written, nothing recorded.
-    expect(destEntries(dirs.destDir)).toEqual([]);
+    await expect.poll(() => destEntries(dirs.destDir), { timeout: 10_000 }).toEqual([]);
     expect(await getBackupHistoryViaApi(page, id)).toEqual([]);
 
     // The next start is accepted (not "already running") and really writes.
-    await expect(page.getByTestId(`job-start-${id}`)).toBeVisible({ timeout: 30_000 });
     const next = await runBackupWorkflowInUi(page, id);
     expect(next.success, next.errorMessage ?? '').toBe(true);
     const names = destEntries(dirs.destDir);
