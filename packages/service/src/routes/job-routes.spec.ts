@@ -2,10 +2,11 @@
 // SyncVault — Job Routes Tests
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { createTestServer, makeJobPayload } from '../test-helpers.js';
 import { RunStatus } from '@syncvault/core';
+import { JobStateError, JobStateErrorCode } from '../services/job-state-error.js';
 
 describe('Job Routes', () => {
   let app: FastifyInstance;
@@ -398,11 +399,23 @@ describe('Job Routes', () => {
       expect(duplicate.json<{ code?: string }>().code).toBe('JOB_ALREADY_RUNNING');
       expect(skippedRows()).toBe(1);
 
+      // A cancel during the drive probe frees the job at once (a984c8f), so
+      // over HTTP the "still stopping" window cannot be held open. The engine
+      // side of that window is covered in sync-engine-service.run-control.spec
+      // (#47); this checks how the route answers it.
       expect((await run(`/api/jobs/${created.id}/cancel`)).statusCode).toBe(200);
+      const realRunJob = app.syncEngine.runJob.bind(app.syncEngine);
+      const spy = vi.spyOn(app.syncEngine, 'runJob').mockImplementationOnce(() => {
+        throw new JobStateError(
+          `Job "${created.id}" is still stopping — try again in a moment`,
+          JobStateErrorCode.Stopping,
+        );
+      });
       const stopping = await run(`/api/jobs/${created.id}/run`);
       expect(stopping.statusCode).toBe(409);
       expect(stopping.json<{ code?: string }>().code).toBe('JOB_STOPPING');
       expect(skippedRows()).toBe(1);
+      spy.mockImplementation(realRunJob);
 
       release();
       await new Promise((resolve) => setTimeout(resolve, 20));
