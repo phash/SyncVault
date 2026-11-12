@@ -495,7 +495,9 @@
       "errorDenied": "«{{path}}» es una carpeta del sistema y no se puede autorizar.",
       "errorSave": "No se pudo autorizar la carpeta. No se ha cambiado nada.",
       "errorLoad": "No se pudieron cargar las carpetas permitidas.",
-      "errorFull": "La lista está llena (como máximo {{max}} carpetas). Quita primero una carpeta que ya no use ninguna tarea. No se ha cambiado nada."
+      "errorFull": "La lista está llena (como máximo {{max}} carpetas). Quita primero una carpeta que ya no use ninguna tarea. No se ha cambiado nada.",
+      "accessMissing": "Esta carpeta no existe (ya). Los trabajos que la usan fallan hasta que vuelva a estar disponible.",
+      "accessReadOnly": "Aquí SyncVault solo puede leer. Sirve como origen; como destino, las copias fallan."
     },
     "staging": {
       "title": "Carpeta de trabajo para archivos",

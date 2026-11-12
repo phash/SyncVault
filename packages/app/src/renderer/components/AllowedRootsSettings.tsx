@@ -8,11 +8,13 @@
 // surfaced once the job had already run.
 // ---------------------------------------------------------------------------
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useServiceApi } from '../hooks/useServiceApi.js';
-import type { AllowedRootUsage } from '../hooks/useServiceApi.js';
+import type { AllowedRootUsage, PathCheck } from '../hooks/useServiceApi.js';
 import { allowlistFullMax } from '../hooks/folder-access.js';
+import { useServiceLink } from '../hooks/useServiceLink.js';
+import { isUncPath } from '../utils/folders.js';
 import { ConfirmDialog } from './ConfirmDialog.js';
 
 async function pickFolder(): Promise<string | null> {
@@ -39,6 +41,38 @@ export function AllowedRootsSettings(): React.JSX.Element {
    * whole list and silently revoked Documents and Desktop.
    */
   const [loadedOk, setLoadedOk] = useState(false);
+
+  /**
+   * Review 2026-11-12 #80: can SyncVault (in service mode: the service
+   * account) really use each root? Only the check endpoint answers that; the
+   * answer is advisory and never blocks the list or the add button. A failed
+   * or unknown check shows nothing. Stored roots are probed only in service
+   * mode (each check creates and removes a probe file); a newly added folder
+   * is checked in every mode.
+   */
+  const [access, setAccess] = useState<Record<string, PathCheck>>({});
+  const [grantingRoot, setGrantingRoot] = useState<string | null>(null);
+  const [grantError, setGrantError] = useState<{ root: string; message: string } | null>(null);
+  const link = useServiceLink();
+  const serviceMode = link === 'paired' || link === 'needs-pairing';
+  const checkRound = useRef(0);
+
+  const checkRoots = useCallback(
+    async (list: readonly string[]): Promise<void> => {
+      const round = ++checkRound.current;
+      const answers = await Promise.all(
+        list.map(async (root) => [root, await api.checkPath(root)] as const),
+      );
+      if (round !== checkRound.current) return;
+      setAccess((current) => ({ ...current, ...Object.fromEntries(answers) }));
+    },
+    [api],
+  );
+
+  useEffect(() => {
+    if (!serviceMode || !loadedOk || roots.length === 0) return;
+    void checkRoots(roots);
+  }, [checkRoots, loadedOk, roots, serviceMode]);
 
   const load = useCallback(async () => {
     try {
@@ -119,14 +153,55 @@ export function AllowedRootsSettings(): React.JSX.Element {
     // Ask the service rather than deciding here: a folder the OS denylist
     // protects would be stored as a root and grant nothing, because the
     // denylist runs before the allowlist inside `resolveSafePath`.
-    const status = await api.checkPathAllowed(dir);
-    if (status === 'denied') {
+    // One request answers both the policy verdict and the access (#80).
+    const answer = await api.checkPath(dir);
+    if (answer.status === 'denied') {
       setError(t('settings.paths.errorDenied', { path: dir }));
       return;
     }
 
-    await save((current) => (current.includes(dir) ? current : [...current, dir]));
+    const saved = await save((current) => (current.includes(dir) ? current : [...current, dir]));
+    if (saved) setAccess((current) => ({ ...current, [dir]: answer }));
   }, [api, loadedOk, roots, save, t]);
+
+  const handleServiceGrant = useCallback(
+    async (root: string): Promise<void> => {
+      setGrantingRoot(root);
+      setGrantError(null);
+      try {
+        const result = await window.syncvault?.service?.grant?.([root]);
+        if (result?.ok === true) {
+          const answer = await api.checkPath(root);
+          setAccess((current) => ({ ...current, [root]: answer }));
+        } else {
+          setGrantError({
+            root,
+            message:
+              result?.error === 'cancelled'
+                ? t('simpleJob.access.serviceGrantCancelled')
+                : result?.error === 'refused'
+                  ? t('simpleJob.access.serviceGrantRefused')
+                  : t('simpleJob.access.grantError'),
+          });
+        }
+      } catch {
+        setGrantError({ root, message: t('simpleJob.access.grantError') });
+      } finally {
+        setGrantingRoot(null);
+      }
+    },
+    [api, t],
+  );
+
+  /** The row's access note, or null when there is nothing to say. */
+  const accessNote = (root: string): string | null => {
+    const answer = access[root];
+    if (!answer) return null;
+    if (answer.access === 'missing') return t('settings.paths.accessMissing');
+    if (answer.access !== 'no-access') return null;
+    if (answer.readable === true) return t('settings.paths.accessReadOnly');
+    return serviceMode ? t('simpleJob.access.serviceNoAccess') : t('simpleJob.access.noPermission');
+  };
 
   const confirmRemoval = useCallback(async () => {
     const target = pendingRemoval;
@@ -184,6 +259,31 @@ export function AllowedRootsSettings(): React.JSX.Element {
           {roots.map((root) => (
             <li key={root} className="sv-allowed-roots__item" data-testid="allowed-root-row">
               <span className="sv-allowed-roots__path">{root}</span>
+              {accessNote(root) !== null && (
+                <span className="sv-allowed-roots__access" data-testid="allowed-root-access">
+                  <span aria-hidden="true">⚠ </span>
+                  {accessNote(root)}
+                </span>
+              )}
+              {serviceMode && access[root]?.access === 'no-access' && !isUncPath(root) && (
+                <button
+                  type="button"
+                  className="sv-btn sv-btn--secondary sv-btn--sm"
+                  onClick={() => void handleServiceGrant(root)}
+                  disabled={grantingRoot !== null}
+                  aria-busy={grantingRoot === root}
+                  data-testid="allowed-root-service-grant"
+                >
+                  {grantingRoot === root
+                    ? t('simpleJob.access.granting')
+                    : t('simpleJob.access.serviceGrant')}
+                </button>
+              )}
+              {grantError?.root === root && (
+                <span role="alert" data-testid="allowed-root-grant-error">
+                  {grantError.message}
+                </span>
+              )}
               <button
                 type="button"
                 className="sv-btn sv-btn--ghost"

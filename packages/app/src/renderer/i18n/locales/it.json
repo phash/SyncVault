@@ -495,7 +495,9 @@
       "errorDenied": "«{{path}}» è una cartella di sistema e non può essere autorizzata.",
       "errorSave": "Non è stato possibile autorizzare la cartella. Nulla è cambiato.",
       "errorLoad": "Impossibile caricare le cartelle consentite.",
-      "errorFull": "L'elenco è pieno (al massimo {{max}} cartelle). Rimuovi prima una cartella che nessun job usa più. Nulla è cambiato."
+      "errorFull": "L'elenco è pieno (al massimo {{max}} cartelle). Rimuovi prima una cartella che nessun job usa più. Nulla è cambiato.",
+      "accessMissing": "Questa cartella non esiste (più). I job che la usano non riescono finché non torna disponibile.",
+      "accessReadOnly": "Qui SyncVault può solo leggere. Va bene come origine; come destinazione i backup non riescono."
     },
     "staging": {
       "title": "Cartella di lavoro per gli archivi",

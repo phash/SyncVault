@@ -495,7 +495,9 @@
       "errorDenied": "“{{path}}” is a system folder and cannot be granted.",
       "errorSave": "The folder could not be granted. Nothing was changed.",
       "errorLoad": "The allowed folders could not be loaded.",
-      "errorFull": "The list is full (at most {{max}} folders). First remove a folder no job needs any more. Nothing was changed."
+      "errorFull": "The list is full (at most {{max}} folders). First remove a folder no job needs any more. Nothing was changed.",
+      "accessMissing": "This folder does not exist (any more). Jobs that use it fail until it is back.",
+      "accessReadOnly": "SyncVault may only read here. That works as a source; as a destination, backups fail."
     },
     "staging": {
       "title": "Work folder for archives",

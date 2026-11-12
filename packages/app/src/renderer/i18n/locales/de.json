@@ -495,7 +495,9 @@
       "errorDenied": "„{{path}}“ ist ein Systemordner und kann nicht freigegeben werden.",
       "errorSave": "Der Ordner konnte nicht freigegeben werden. Es hat sich nichts geändert.",
       "errorLoad": "Die freigegebenen Ordner konnten nicht geladen werden.",
-      "errorFull": "Die Liste ist voll (höchstens {{max}} Ordner). Entfernen Sie zuerst einen Ordner, den kein Job mehr braucht. Es hat sich nichts geändert."
+      "errorFull": "Die Liste ist voll (höchstens {{max}} Ordner). Entfernen Sie zuerst einen Ordner, den kein Job mehr braucht. Es hat sich nichts geändert.",
+      "accessMissing": "Dieser Ordner existiert nicht (mehr). Jobs, die ihn nutzen, schlagen fehl, bis er wieder da ist.",
+      "accessReadOnly": "Hier darf SyncVault nur lesen. Als Quelle geht das, als Ziel schlagen Sicherungen fehl."
     },
     "staging": {
       "title": "Arbeitsordner für Archive",

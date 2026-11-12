@@ -5535,6 +5535,18 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   overflow-wrap: anywhere;
 }
 
+/* Review 2026-11-12 #80: what the access check found, on its own line under
+   the path (icon + text, never colour alone). */
+.sv-allowed-roots__item {
+  flex-wrap: wrap;
+}
+
+.sv-allowed-roots__access {
+  order: 3;
+  flex-basis: 100%;
+  color: var(--sv-status-warning);
+}
+
 /* ── Folder access notice (job builder) ─────────────────────────────────── */
 
 .sv-folder-access {

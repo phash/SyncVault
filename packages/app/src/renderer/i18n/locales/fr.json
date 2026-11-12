@@ -495,7 +495,9 @@
       "errorDenied": "« {{path}} » est un dossier système et ne peut pas être autorisé.",
       "errorSave": "Le dossier n’a pas pu être autorisé. Rien n’a été modifié.",
       "errorLoad": "Impossible de charger les dossiers autorisés.",
-      "errorFull": "La liste est pleine ({{max}} dossiers au maximum). Retirez d’abord un dossier dont aucune tâche n’a plus besoin. Rien n’a été modifié."
+      "errorFull": "La liste est pleine ({{max}} dossiers au maximum). Retirez d’abord un dossier dont aucune tâche n’a plus besoin. Rien n’a été modifié.",
+      "accessMissing": "Ce dossier n’existe pas (ou plus). Les tâches qui l’utilisent échouent jusqu’à son retour.",
+      "accessReadOnly": "SyncVault ne peut que lire ici. Cela convient comme source ; comme destination, les sauvegardes échouent."
     },
     "staging": {
       "title": "Dossier de travail pour les archives",

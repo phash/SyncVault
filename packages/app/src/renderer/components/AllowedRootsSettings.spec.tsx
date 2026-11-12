@@ -367,3 +367,155 @@ describe('AllowedRootsSettings', () => {
     });
   });
 });
+
+// Review 2026-11-12 #80: a folder added here was listed like every granted
+// folder even when the service account could not reach it — and every backup
+// on it then failed. The list now shows the check endpoint's access answer.
+describe('AllowedRootsSettings — can the service reach the folder?', () => {
+  const PRAXIS = 'D:\\Praxisdaten';
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  /** A fetch whose check answer is decided per path by `accessFor`. */
+  function accessFetch(
+    roots: string[],
+    accessFor: (p: string) => Record<string, unknown> | 'fail',
+  ) {
+    const base = createMockFetch({ roots, usage: [] });
+    const checked: string[] = [];
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url.includes('/allowed-roots/check')) {
+        const p = (JSON.parse(init?.body as string) as { path: string }).path;
+        checked.push(p);
+        const answer = accessFor(p);
+        if (answer === 'fail') {
+          return Promise.resolve({ ok: false, status: 500, text: () => Promise.resolve('x') });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ data: answer }),
+        });
+      }
+      return base(url, init) as Promise<unknown>;
+    });
+    return { fetchMock, checked };
+  }
+
+  function stubService(
+    link: string,
+    extra: Record<string, unknown> = {},
+    pick: string | null = null,
+  ) {
+    const grant = vi.fn();
+    vi.stubGlobal('syncvault', {
+      service: {
+        getAuthToken: vi.fn().mockResolvedValue(null),
+        getLink: vi.fn().mockResolvedValue(link),
+        grant,
+        ...extra,
+      },
+      dialog: { openDirectory: vi.fn().mockResolvedValue(pick) },
+    });
+    return grant;
+  }
+
+  it('in service mode marks a root the service cannot reach and offers the service grant', async () => {
+    let access = 'no-access';
+    const { fetchMock } = accessFetch([PRAXIS], () => ({
+      status: 'allowed',
+      access,
+      readable: access === 'ok',
+      writable: access === 'ok',
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const grant = stubService('paired');
+    grant.mockImplementation(async () => {
+      access = 'ok';
+      return { ok: true };
+    });
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    const warning = await screen.findByTestId('allowed-root-access');
+    expect(warning).toHaveTextContent(/Dienst hat keinen Zugriff/);
+    fireEvent.click(screen.getByTestId('allowed-root-service-grant'));
+
+    expect(grant).toHaveBeenCalledWith([PRAXIS]);
+    await waitFor(() =>
+      expect(screen.queryByTestId('allowed-root-access')).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByTestId('allowed-root-service-grant')).not.toBeInTheDocument();
+  });
+
+  it('shows a cancelled prompt on the row and keeps the warning', async () => {
+    const { fetchMock } = accessFetch([PRAXIS], () => ({ status: 'allowed', access: 'no-access' }));
+    vi.stubGlobal('fetch', fetchMock);
+    stubService('paired').mockResolvedValue({ ok: false, error: 'cancelled' });
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    fireEvent.click(await screen.findByTestId('allowed-root-service-grant'));
+
+    expect(await screen.findByTestId('allowed-root-grant-error')).toHaveTextContent(/abgebrochen/);
+    expect(screen.getByTestId('allowed-root-access')).toBeInTheDocument();
+  });
+
+  it('offers no service grant for a network share', async () => {
+    const share = '\\\\nas\\backup';
+    const { fetchMock } = accessFetch([share], () => ({ status: 'allowed', access: 'no-access' }));
+    vi.stubGlobal('fetch', fetchMock);
+    stubService('paired');
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    expect(await screen.findByTestId('allowed-root-access')).toBeInTheDocument();
+    expect(screen.queryByTestId('allowed-root-service-grant')).not.toBeInTheDocument();
+  });
+
+  it('renders no warning when the access check fails or is unknown', async () => {
+    const { fetchMock, checked } = accessFetch([PRAXIS, DOCS], (p) =>
+      p === PRAXIS ? 'fail' : { status: 'allowed', access: 'unknown' },
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    stubService('paired');
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText(PRAXIS);
+    await waitFor(() => expect(checked).toEqual(expect.arrayContaining([PRAXIS, DOCS])));
+    expect(screen.queryByTestId('allowed-root-access')).not.toBeInTheDocument();
+    expect(screen.getByTestId('allowed-roots-add')).toBeEnabled();
+  });
+
+  it('checks a newly added folder and marks it when SyncVault cannot use it (embedded)', async () => {
+    const { fetchMock, checked } = accessFetch([DOCS], (p) =>
+      p === BACKUP
+        ? { status: 'not-allowed', access: 'no-access', readable: false, writable: false }
+        : { status: 'allowed', access: 'ok' },
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    stubService('embedded', {}, BACKUP);
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    await screen.findByText(DOCS);
+    // Embedded mode does not probe the stored roots on every visit.
+    expect(checked).toEqual([]);
+    fireEvent.click(screen.getByTestId('allowed-roots-add'));
+
+    expect(await screen.findByTestId('allowed-root-access')).toHaveTextContent(
+      /keine Berechtigung/,
+    );
+    expect(screen.queryByTestId('allowed-root-service-grant')).not.toBeInTheDocument();
+    expect(lastPutRoots(fetchMock)).toEqual([DOCS, BACKUP]);
+  });
+
+  it('names a missing folder', async () => {
+    const { fetchMock } = accessFetch([PRAXIS], () => ({ status: 'allowed', access: 'missing' }));
+    vi.stubGlobal('fetch', fetchMock);
+    stubService('paired');
+
+    render(<AllowedRootsSettings />, { wrapper: Wrapper });
+    expect(await screen.findByTestId('allowed-root-access')).toHaveTextContent(/existiert nicht/);
+    expect(screen.queryByTestId('allowed-root-service-grant')).not.toBeInTheDocument();
+  });
+});
