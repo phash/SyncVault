@@ -582,6 +582,46 @@ describe('SyncEngineService — run control', () => {
       await done;
     });
 
+    // Review of #47: the Stopping refusal is for the user's click (409). A
+    // nightly cron slot that hits a run still finishing after Stop left no
+    // trace at all; it is recorded as skipped, as before.
+    it('a scheduled start while the run is stopping is recorded as skipped', async () => {
+      const job = localJob();
+      const gate = gatedProber();
+      syncEngine.useRootProber(gate.prober);
+      const skipped: unknown[] = [];
+      syncEngine.on('job:skipped', (e) => skipped.push(e));
+      syncEngine.runJob(job.id);
+      await vi.waitFor(() => expect(gate.calls()).toBe(1));
+      syncEngine.cancelJob(job.id);
+
+      expect(syncEngine.runJob(job.id, 'schedule')).toBe('');
+      expect(skippedRuns(job.id)).toBe(1);
+      expect(skipped).toEqual([{ jobId: job.id, reason: 'already-running' }]);
+
+      gate.release();
+      await vi.waitFor(() => expect(syncEngine.getRunningJobs()).toEqual([]));
+    });
+
+    it('a scheduled Sicherung start while it is stopping is recorded as skipped', async () => {
+      const workflow = slowWorkflow('Stopping Workflow');
+      const started: string[] = [];
+      syncEngine.on('step:started', (e) => started.push(e.stepId));
+      const done = workflowFinished(workflow.id);
+      await syncEngine.runWorkflow(workflow.id);
+      await vi.waitFor(() => expect(started).toEqual(['wait-1']));
+      syncEngine.cancelJob(workflow.id);
+
+      await expect(syncEngine.runWorkflow(workflow.id, 'schedule')).resolves.toBe('');
+      expect(
+        repos.runs
+          .findByWorkflowId(workflow.id)
+          .map((r) => r.status)
+          .sort(),
+      ).toEqual([RunStatus.Cancelled, RunStatus.Skipped].sort());
+      await done;
+    });
+
     it('a scheduler trigger for a stopping or unknown job never throws out of the listener', async () => {
       const job = localJob();
       const gate = gatedProber();
@@ -675,6 +715,20 @@ describe('SyncEngineService — run control', () => {
       expect(notes[0]?.level).toBe(LogLevel.Info);
       // One refresh for the pages, not one per file change.
       expect(skipped).toEqual([{ jobId: job.id, reason: 'paused' }]);
+    });
+
+    // Review of #83: a shutdown job is started by the quit, not by the user.
+    // It cancelled the paused run as "Superseded" and started a re-plan the
+    // deadline usually aborted — after the restart nothing was paused.
+    it('a shutdown job does not start over the paused run', async () => {
+      const job = localJob();
+      repos.jobs.update(job.id, { triggers: [{ type: TriggerType.SystemShutdown }] as never });
+      const pausedId = pausedRunOf(job.id);
+
+      await syncEngine.runShutdownJobsWithDeadline(500);
+
+      expect(repos.runs.findById(pausedId)?.status).toBe(RunStatus.Paused);
+      expect(repos.runs.findByJobId(job.id)).toHaveLength(1);
     });
 
     it('a manual start still supersedes the paused run (SVC-11)', async () => {

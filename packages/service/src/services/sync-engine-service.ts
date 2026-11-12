@@ -313,9 +313,9 @@ export interface SyncEngineEvents {
 }
 
 /**
- * Who asked for a run. A manual start (button, API, shutdown job) is the
- * user's word and supersedes a paused run; an automatic one — `schedule`
- * (cron, system start) or `watcher` (a file change) — never does.
+ * Who asked for a run. A manual start (button, API) is the user's word and
+ * supersedes a paused run; an automatic one — `schedule` (cron, system start,
+ * shutdown job) or `watcher` (a file change) — never does.
  */
 export type RunOrigin = 'manual' | 'schedule' | 'watcher';
 
@@ -518,7 +518,15 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     // user stopped the run and wants a new one. It used to get the generic
     // 409 ("check that the service is reachable") and an "Übersprungen" row
     // in the history per click. Refused with its own code, nothing recorded.
-    if (this.runningJobs.get(jobId)?.abortController.signal.aborted === true) {
+    //
+    // Only for the user's starts (and a file change: Stop is the user's word).
+    // A scheduled slot that hits a stopping run falls through to the
+    // duplicate check below and is recorded as skipped — dropping it left the
+    // nightly slot with no trace in the history.
+    if (
+      origin !== 'schedule' &&
+      this.runningJobs.get(jobId)?.abortController.signal.aborted === true
+    ) {
       throw new JobStateError(
         `Job "${jobId}" is still stopping — try again in a moment`,
         JobStateErrorCode.Stopping,
@@ -1199,8 +1207,12 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       return Promise.reject(new Error(`Workflow not found: ${workflowId}`));
     }
 
-    // #47, as for a job: the cancelled run has not let go yet.
-    if (this.runningJobs.get(workflowId)?.abortController.signal.aborted === true) {
+    // #47, as for a job: the cancelled run has not let go yet. A scheduled
+    // start is recorded as skipped below instead.
+    if (
+      origin !== 'schedule' &&
+      this.runningJobs.get(workflowId)?.abortController.signal.aborted === true
+    ) {
       return Promise.reject(
         new JobStateError(
           `Workflow "${workflowId}" is still stopping — try again in a moment`,
@@ -1645,8 +1657,10 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     const runIds: string[] = [];
     for (const job of shutdownJobs) {
       try {
-        const runId = this.runJob(job.id);
-        runIds.push(runId);
+        // An automatic start: the quit asked for it, not the user — a
+        // paused job stays paused (review 2026-11-12 #83).
+        const runId = this.runJob(job.id, 'schedule');
+        if (runId !== '') runIds.push(runId);
       } catch (err) {
         logRouteWarn(this.app.log, 'Failed to start SystemShutdown job', { jobId: job.id, err });
       }
