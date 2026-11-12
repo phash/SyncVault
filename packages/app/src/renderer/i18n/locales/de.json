@@ -262,7 +262,22 @@
       "keep_other": "die letzten {{count}} behalten",
       "keepAll": "alle behalten",
       "replaced": "wird bei jedem Lauf überschrieben"
-    }
+    },
+    "errors": {
+      "notRunning": "Der Lauf ist bereits beendet.",
+      "notPausable": "Eine Sicherung lässt sich nicht pausieren – nur stoppen.",
+      "noPausedRun": "Es gibt keinen pausierten Lauf mehr zum Fortsetzen. Starten Sie den Job neu.",
+      "configChanged": "Die Ordner dieses Jobs wurden seit dem Pausieren geändert. Der pausierte Lauf kann deshalb nicht fortgesetzt werden – starten Sie den Job neu.",
+      "engineStopped": "SyncVault wird gerade beendet. Bitte versuchen Sie es nach dem nächsten Start erneut.",
+      "stillStoppingDelete": "Der Lauf wird noch beendet. Bitte gleich noch einmal löschen.",
+      "rateLimited": "Zu viele Anfragen in kurzer Zeit. Bitte einen Moment warten und erneut versuchen.",
+      "notFound": "Der Job wurde nicht gefunden – vielleicht wurde er inzwischen gelöscht.",
+      "generic": "Das hat nicht geklappt. Bitte erneut versuchen; Details stehen im Protokoll.",
+      "unreachable": "Der SyncVault-Dienst ist nicht erreichbar. Bitte prüfen, ob er läuft, und erneut versuchen."
+    },
+    "cardRestart": "Neu starten",
+    "cardDiscardPaused": "Pausierten Lauf verwerfen",
+    "cardPausing": "Wird nach der aktuellen Datei pausiert …"
   },
   "liveCard": {
     "elapsed": "Läuft seit {{elapsed}}",

@@ -262,7 +262,22 @@
       "keep_other": "conserva gli ultimi {{count}}",
       "keepAll": "conserva tutti",
       "replaced": "sovrascritto a ogni esecuzione"
-    }
+    },
+    "errors": {
+      "notRunning": "L'esecuzione è già terminata.",
+      "notPausable": "Un backup non può essere messo in pausa, solo fermato.",
+      "noPausedRun": "Non c'è più un'esecuzione in pausa da riprendere. Avvia di nuovo il job.",
+      "configChanged": "Le cartelle di questo job sono cambiate dopo la pausa, quindi l'esecuzione in pausa non può essere ripresa. Avvia di nuovo il job.",
+      "engineStopped": "SyncVault si sta chiudendo. Riprova dopo il prossimo avvio.",
+      "stillStoppingDelete": "L'esecuzione si sta ancora fermando. Riprova a eliminare tra un momento.",
+      "rateLimited": "Troppe richieste in poco tempo. Attendi un momento e riprova.",
+      "notFound": "Il job non è stato trovato: forse è stato eliminato nel frattempo.",
+      "generic": "Non è andato a buon fine. Riprova; i dettagli sono nel registro.",
+      "unreachable": "Il servizio SyncVault non è raggiungibile. Verifica che sia in esecuzione e riprova."
+    },
+    "cardRestart": "Riavvia",
+    "cardDiscardPaused": "Scarta l'esecuzione in pausa",
+    "cardPausing": "Pausa dopo il file attuale …"
   },
   "liveCard": {
     "elapsed": "In esecuzione da {{elapsed}}",

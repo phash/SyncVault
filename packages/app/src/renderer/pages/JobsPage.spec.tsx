@@ -454,11 +454,9 @@ describe('JobsPage', () => {
     render(<JobsPage />, { wrapper: Wrapper });
     await screen.findByText('Daily Backup');
 
-    // Each card header is a button that expands on Enter
+    // #57: a plain sync job has nothing to expand — its header is no button.
     const card = screen.getByRole('listitem', { name: 'Daily Backup' });
-    const header = within(card).getByRole('button', { name: /Daily Backup/i });
-    fireEvent.keyDown(header, { key: 'Enter' });
-    // Expanded view should show — no error = success
+    expect(within(card).queryByRole('button', { name: /Daily Backup/i })).toBeNull();
   });
 
   // -------------------------------------------------------------------------
@@ -1045,5 +1043,271 @@ describe('JobsPage — the card shows the last real run (I-5)', () => {
 
     const card = await screen.findByRole('listitem', { name: 'Fotos sichern' });
     await waitFor(() => expect(card).toHaveTextContent('Fehlgeschlagen'));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review 2026-11-12 #54 / #84 / #57 / #93
+// ---------------------------------------------------------------------------
+
+type Route = (url: string, init?: RequestInit) => Promise<unknown> | undefined;
+
+function runRow(over: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: 'run-9',
+    jobId: 'job-1',
+    kind: 'job',
+    status: 'success',
+    startedAt: Date.now() - 60_000,
+    finishedAt: Date.now(),
+    filesScanned: 0,
+    filesCopied: 0,
+    filesDeleted: 0,
+    filesSkipped: 0,
+    bytesTotal: 0,
+    errorMessage: null,
+    remainingPlan: null,
+    ...over,
+  };
+}
+
+function refused(code: string, status = 409): Promise<unknown> {
+  return Promise.resolve({
+    ok: false,
+    status,
+    text: () => Promise.resolve(JSON.stringify({ error: 'Job "3f2a-uuid" x', code })),
+  });
+}
+
+/** Jobs, runs, workflows; `route` answers first when it returns a promise. */
+function stubPage(opts: {
+  jobs?: unknown[];
+  runs?: () => unknown[];
+  workflows?: unknown[];
+  route?: Route;
+}): ReturnType<typeof vi.fn> {
+  const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+    const u = String(url);
+    const own = opts.route?.(u, init);
+    if (own) return own;
+    const payload = u.includes('/api/runs')
+      ? (opts.runs?.() ?? [])
+      : u.includes('/api/workflows')
+        ? { data: opts.workflows ?? [] }
+        : u.includes('/api/jobs')
+          ? (opts.jobs ?? [sampleJobs[0]])
+          : [];
+    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
+
+const NO_RAW = /[{}]|JOB_|3f2a/;
+
+describe('JobsPage — refused run controls speak plainly (#54)', () => {
+  beforeEach(() => {
+    socket = createFakeWebSocket();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('a refused Pause shows a sentence, not the raw JSON', async () => {
+    stubPage({
+      runs: () => [runRow({ status: 'running', finishedAt: null })],
+      route: (u, init) =>
+        init?.method === 'POST' && u.endsWith('/pause') ? refused('JOB_NOT_PAUSABLE') : undefined,
+    });
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    fireEvent.click(screen.getByLabelText('Pausieren'));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent(/nicht pausieren/);
+    expect(dialog.textContent).not.toMatch(NO_RAW);
+  });
+
+  it('a delete refused as "still stopping" names the job and says to try again', async () => {
+    stubPage({
+      route: (_u, init) => (init?.method === 'DELETE' ? refused('JOB_ALREADY_RUNNING') : undefined),
+    });
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    fireEvent.click(screen.getByLabelText('Löschen'));
+    const confirm = await screen.findByRole('alertdialog');
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Löschen' }));
+    await waitFor(() =>
+      expect(screen.getByRole('alertdialog')).toHaveTextContent(/noch einmal löschen/),
+    );
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog).toHaveTextContent('Daily Backup');
+    expect(dialog.textContent).not.toMatch(NO_RAW);
+    expect(screen.getByRole('listitem', { name: 'Daily Backup' })).toBeInTheDocument();
+  });
+
+  it('a delete of a Sicherung refused the same way says the same', async () => {
+    stubPage({
+      jobs: [],
+      workflows: [
+        {
+          id: 'wf-1',
+          name: 'Fotos sichern',
+          description: '',
+          steps: [],
+          edges: [],
+          triggers: [],
+          enabled: true,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      route: (_u, init) => (init?.method === 'DELETE' ? refused('ALREADY_RUNNING') : undefined),
+    });
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Fotos sichern');
+    fireEvent.click(screen.getByLabelText('Löschen'));
+    const confirm = await screen.findByRole('alertdialog');
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Löschen' }));
+    await waitFor(() =>
+      expect(screen.getByRole('alertdialog')).toHaveTextContent(/noch einmal löschen/),
+    );
+    expect(screen.getByRole('alertdialog').textContent).not.toMatch(NO_RAW);
+  });
+});
+
+describe('JobsPage — a paused job (#84)', () => {
+  beforeEach(() => {
+    socket = createFakeWebSocket();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('Resume after the folders changed explains why and offers to start again', async () => {
+    const posts: string[] = [];
+    stubPage({
+      runs: () => [runRow({ status: 'paused', finishedAt: null })],
+      route: (u, init) => {
+        if (init?.method !== 'POST') return undefined;
+        posts.push(u);
+        if (u.endsWith('/resume')) return refused('JOB_CONFIG_CHANGED');
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ data: { runId: 'r-new' } }),
+        });
+      },
+    });
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    fireEvent.click(screen.getByLabelText('Fortsetzen'));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent(/seit dem Pausieren geändert/);
+    expect(dialog.textContent).not.toMatch(NO_RAW);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Neu starten' }));
+    await waitFor(() => expect(posts.some((u) => /\/api\/jobs\/job-1\/run$/.test(u))).toBe(true));
+  });
+
+  it('Discard on a paused card cancels the paused run and reloads', async () => {
+    const posts: string[] = [];
+    const fetchMock = stubPage({
+      runs: () => [runRow({ status: 'paused', finishedAt: null })],
+      route: (u, init) => {
+        if (init?.method !== 'POST') return undefined;
+        posts.push(u);
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+      },
+    });
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    const before = fetchMock.mock.calls.length;
+    fireEvent.click(screen.getByLabelText('Pausierten Lauf verwerfen'));
+    await waitFor(() => expect(posts).toContain('http://127.0.0.1:7432/api/jobs/job-1/cancel'));
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(before + 1));
+  });
+
+  it('after Pause the button waits and the card says it pauses after the file', async () => {
+    stubPage({
+      runs: () => [runRow({ status: 'running', finishedAt: null })],
+      route: (_u, init) =>
+        init?.method === 'POST'
+          ? Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) })
+          : undefined,
+    });
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    fireEvent.click(screen.getByLabelText('Pausieren'));
+    await waitFor(() => expect(screen.getByLabelText('Pausieren')).toBeDisabled());
+    expect(screen.getByTestId('job-pausing-job-1')).toHaveTextContent(/pausiert/);
+  });
+});
+
+describe('JobsPage — the log of the last run (#57)', () => {
+  beforeEach(() => {
+    socket = createFakeWebSocket();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('the card log button opens the run log of that run', async () => {
+    const fetchMock = stubPage({
+      runs: () => [runRow({ status: 'error', errorMessage: 'Disk full' })],
+      route: (u) =>
+        u.includes('/api/runs/run-9?')
+          ? Promise.resolve({
+              ok: true,
+              status: 200,
+              json: () => Promise.resolve({ data: { ...runRow({ status: 'error' }), logs: [] } }),
+            })
+          : undefined,
+    });
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    expect(screen.getByTestId('job-reason-job-1')).toHaveTextContent('Disk full');
+    fireEvent.click(screen.getByTestId('job-log-job-1'));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/api/runs/run-9?'))).toBe(true),
+    );
+  });
+});
+
+describe('JobsPage — empty search with only Sicherungen (#93)', () => {
+  const workflow = {
+    id: 'wf-1',
+    name: 'Fotos sichern',
+    description: '',
+    steps: [],
+    edges: [],
+    triggers: [],
+    enabled: true,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  beforeEach(() => {
+    socket = createFakeWebSocket();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('a search without hits says "no results", not "no jobs yet"', async () => {
+    stubPage({ jobs: [], workflows: [workflow] });
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Fotos sichern');
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'xyznotfound' } });
+    expect(await screen.findByText(/Keine Ergebnisse/)).toBeInTheDocument();
+    expect(screen.queryByText(/Keine Jobs vorhanden/)).toBeNull();
+  });
+
+  it('a filter without hits says the same', async () => {
+    stubPage({ jobs: [], workflows: [workflow] });
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Fotos sichern');
+    fireEvent.click(screen.getByRole('radio', { name: 'Deaktiviert' }));
+    expect(await screen.findByText(/Keine Ergebnisse/)).toBeInTheDocument();
+    expect(screen.queryByText(/Keine Jobs vorhanden/)).toBeNull();
   });
 });

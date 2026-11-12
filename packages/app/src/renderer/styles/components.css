@@ -4391,6 +4391,37 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   text-overflow: ellipsis;
 }
 
+/* Review 2026-11-12 #57: a plain sync job has nothing to expand — the same
+   header, but not a button. */
+.sv-job-card__toggle--static {
+  cursor: default;
+}
+
+/* #57: the last result as a word next to its glyph (it was sr-only). */
+.sv-job-card__status-label {
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--sv-text-secondary);
+}
+.sv-job-card__status-label--error {
+  color: var(--sv-color-error, #ef4444);
+}
+.sv-job-card__status-label--warning,
+.sv-job-card__status-label--paused {
+  color: var(--sv-status-warning);
+}
+
+/* #57: why the last run failed or warned — one line, full text in title. */
+.sv-job-card__reason {
+  margin: var(--sv-space-1) 0 0;
+  font-size: 0.75rem;
+  color: var(--sv-text-secondary);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .sv-job-card__meta {
   display: flex;
   gap: var(--sv-space-2);

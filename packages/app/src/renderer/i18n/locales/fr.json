@@ -262,7 +262,22 @@
       "keep_other": "conserver les {{count}} dernières",
       "keepAll": "tout conserver",
       "replaced": "remplacé à chaque exécution"
-    }
+    },
+    "errors": {
+      "notRunning": "L'exécution est déjà terminée.",
+      "notPausable": "Une sauvegarde ne peut pas être mise en pause, seulement arrêtée.",
+      "noPausedRun": "Il n'y a plus d'exécution en pause à reprendre. Relancez la tâche.",
+      "configChanged": "Les dossiers de cette tâche ont changé depuis la pause : l'exécution en pause ne peut pas reprendre. Relancez la tâche.",
+      "engineStopped": "SyncVault est en cours d'arrêt. Réessayez après le prochain démarrage.",
+      "stillStoppingDelete": "L'exécution est encore en cours d'arrêt. Supprimez de nouveau dans un instant.",
+      "rateLimited": "Trop de requêtes en peu de temps. Patientez un instant et réessayez.",
+      "notFound": "La tâche est introuvable : elle a peut-être été supprimée entre-temps.",
+      "generic": "Cela n'a pas fonctionné. Réessayez ; le journal contient les détails.",
+      "unreachable": "Le service SyncVault est injoignable. Vérifiez qu'il fonctionne et réessayez."
+    },
+    "cardRestart": "Relancer",
+    "cardDiscardPaused": "Abandonner l'exécution en pause",
+    "cardPausing": "Pause après le fichier en cours …"
   },
   "liveCard": {
     "elapsed": "En cours depuis {{elapsed}}",

@@ -262,7 +262,22 @@
       "keep_other": "conservar las últimas {{count}}",
       "keepAll": "conservar todas",
       "replaced": "se sobrescribe en cada ejecución"
-    }
+    },
+    "errors": {
+      "notRunning": "La ejecución ya ha terminado.",
+      "notPausable": "Una copia de seguridad no se puede pausar, solo detener.",
+      "noPausedRun": "Ya no hay ninguna ejecución en pausa que reanudar. Vuelve a iniciar la tarea.",
+      "configChanged": "Las carpetas de esta tarea cambiaron desde la pausa, así que la ejecución en pausa no se puede reanudar. Vuelve a iniciar la tarea.",
+      "engineStopped": "SyncVault se está cerrando. Inténtalo de nuevo tras el próximo inicio.",
+      "stillStoppingDelete": "La ejecución aún se está deteniendo. Vuelve a eliminar en un momento.",
+      "rateLimited": "Demasiadas solicitudes en poco tiempo. Espera un momento e inténtalo de nuevo.",
+      "notFound": "No se encontró la tarea: puede que se haya eliminado entretanto.",
+      "generic": "No ha funcionado. Inténtalo de nuevo; el registro tiene los detalles.",
+      "unreachable": "No se puede contactar con el servicio SyncVault. Comprueba que esté en marcha e inténtalo de nuevo."
+    },
+    "cardRestart": "Reiniciar",
+    "cardDiscardPaused": "Descartar la ejecución en pausa",
+    "cardPausing": "Se pausará tras el archivo actual …"
   },
   "liveCard": {
     "elapsed": "En ejecución desde hace {{elapsed}}",

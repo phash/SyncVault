@@ -67,6 +67,16 @@ interface JobCardProps {
    * (a Sicherung lets go only at the end of the unit it is in).
    */
   stopping?: boolean;
+  /**
+   * Review 2026-11-12 #84: Pause was accepted and the run has not paused yet
+   * (it pauses at the end of the file in hand).
+   */
+  pausing?: boolean;
+  /**
+   * Review 2026-11-12 #57: open the run log of the last run. The Jobs page
+   * offered no way from a failed card to its reason.
+   */
+  onShowLog?: (runId: string, jobName: string) => void;
 }
 
 /**
@@ -232,6 +242,8 @@ function JobCardImpl({
   onPreview,
   starting = false,
   stopping = false,
+  pausing = false,
+  onShowLog,
 }: JobCardProps): React.JSX.Element {
   const { t } = useTranslation();
   const isWorkflow = job.type === 'workflow';
@@ -270,7 +282,6 @@ function JobCardImpl({
     };
   }, [jobData, workflowData, t]);
 
-  const showExpanded = expanded || isRunning;
   const statusClass = getStatusClass(lastRun, isRunning ?? false);
 
   // Last run's average speed — null for old rows and runs without bytes.
@@ -306,6 +317,39 @@ function JobCardImpl({
     return map;
   }, [runProgress]);
 
+  // #57: a plain sync job has no step graph, and its live log / summary
+  // come only from a Sicherung's step events — nothing to expand. A toggle
+  // that opens an empty body is a dead click.
+  const hasBody = workflow !== undefined || allLogs.length > 0 || Boolean(runProgress?.summary);
+  const showExpanded = hasBody && (expanded || isRunning);
+
+  // #57: why the last run failed or warned, in one line under the meta row.
+  const reason =
+    !isRunning &&
+    (lastRun?.status === RunStatus.Error || lastRun?.status === RunStatus.Warning) &&
+    lastRun.errorMessage
+      ? lastRun.errorMessage
+      : null;
+
+  // The status glyph, the name and the status as visible text (#57: it was
+  // screen-reader-only, so a failed run showed as a 13 px cross).
+  const headerContent = (
+    <>
+      <span
+        className={`sv-job-card__status sv-job-card__status-icon sv-job-card__status--${statusClass}`}
+        aria-hidden="true"
+      >
+        {STATUS_ICONS[statusClass] ?? STATUS_ICONS['idle']}
+      </span>
+      <span className="sv-job-card__name">{job.name}</span>
+      <span
+        className={`sv-job-card__status-text sv-job-card__status-label sv-job-card__status-label--${statusClass}`}
+      >
+        {t(getStatusKey(lastRun, isRunning ?? false, isCancelling))}
+      </span>
+    </>
+  );
+
   return (
     <div
       className={`sv-job-card${showExpanded ? ' sv-job-card--expanded' : ''}${liveProgress ? ' sv-job-card--live' : ''}`}
@@ -316,23 +360,18 @@ function JobCardImpl({
           only the status and the name; the action buttons are its siblings,
           not nested interactive content inside a role="button". */}
       <div className="sv-job-card__header">
-        <button
-          type="button"
-          className="sv-job-card__toggle"
-          onClick={() => setExpanded(!expanded)}
-          aria-expanded={showExpanded}
-        >
-          <span
-            className={`sv-job-card__status sv-job-card__status-icon sv-job-card__status--${statusClass}`}
-            aria-hidden="true"
+        {hasBody ? (
+          <button
+            type="button"
+            className="sv-job-card__toggle"
+            onClick={() => setExpanded(!expanded)}
+            aria-expanded={showExpanded}
           >
-            {STATUS_ICONS[statusClass] ?? STATUS_ICONS['idle']}
-          </span>
-          <span className="sv-job-card__name">{job.name}</span>
-          <span className="sv-job-card__status-text sv-sr-only">
-            {t(getStatusKey(lastRun, isRunning ?? false, isCancelling))}
-          </span>
-        </button>
+            {headerContent}
+          </button>
+        ) : (
+          <div className="sv-job-card__toggle sv-job-card__toggle--static">{headerContent}</div>
+        )}
 
         {/* Quick actions */}
         <div className="sv-job-card__actions">
@@ -350,20 +389,23 @@ function JobCardImpl({
               title={isCancelling ? t('jobs.cancelling') : t('jobs.cardStop')}
               data-testid={`job-stop-${job.id}`}
             >
-              &#x25A0;
+              {/* #56: the word, not only a square glyph. */}
+              <span aria-hidden="true">&#x25A0;</span> {t('jobs.cardStop')}
             </button>
-          ) : isPaused ? null : (
+          ) : (
+            // #84: a paused job can also be started fresh (the service
+            // supersedes the paused run) — before, Resume was the only way.
             <button
               type="button"
               className="sv-btn sv-btn--ghost sv-btn--sm"
               onClick={() => void onStart(job.id, isWorkflow)}
               disabled={starting}
               aria-busy={starting || undefined}
-              aria-label={t('jobs.cardStart')}
-              title={t('jobs.cardStart')}
+              aria-label={isPaused ? t('jobs.cardRestart') : t('jobs.cardStart')}
+              title={isPaused ? t('jobs.cardRestart') : t('jobs.cardStart')}
               data-testid={`job-start-${job.id}`}
             >
-              &#x25B6;
+              {isPaused ? <>&#x21BB;</> : <>&#x25B6;</>}
             </button>
           )}
           {/* 0.10.4 §B.2: only where pausing exists — a Sicherung is NotPausable. */}
@@ -375,8 +417,10 @@ function JobCardImpl({
                 e.stopPropagation();
                 void onPause(job.id);
               }}
+              disabled={pausing}
+              aria-busy={pausing || undefined}
               aria-label={t('jobs.cardPause')}
-              title={t('jobs.cardPause')}
+              title={pausing ? t('jobs.cardPausing') : t('jobs.cardPause')}
             >
               &#x23F8;
             </button>
@@ -393,6 +437,44 @@ function JobCardImpl({
               title={t('jobs.cardResume')}
             >
               &#x25B6;
+            </button>
+          )}
+          {/* #84: throw the paused run away (the service ends it as cancelled). */}
+          {isPaused && !isRunning && onStop && (
+            <button
+              type="button"
+              className="sv-btn sv-btn--ghost sv-btn--sm"
+              onClick={() => void onStop(job.id, isWorkflow)}
+              aria-label={t('jobs.cardDiscardPaused')}
+              title={t('jobs.cardDiscardPaused')}
+              data-testid={`job-discard-${job.id}`}
+            >
+              &#x25A0;
+            </button>
+          )}
+          {lastRun && onShowLog && (
+            <button
+              type="button"
+              className="sv-btn sv-btn--ghost sv-btn--sm"
+              onClick={() => onShowLog(lastRun.id, job.name)}
+              aria-label={t('runLog.title')}
+              title={t('runLog.title')}
+              data-testid={`job-log-${job.id}`}
+            >
+              {/* The document glyph of the Dashboard's log buttons. */}
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M3 2h7l3 3v9a1 1 0 01-1 1H3a1 1 0 01-1-1V3a1 1 0 011-1z"
+                  stroke="currentColor"
+                  strokeWidth="1.2"
+                />
+                <path
+                  d="M5 7h6M5 9.5h6M5 12h4"
+                  stroke="currentColor"
+                  strokeWidth="1"
+                  strokeLinecap="round"
+                />
+              </svg>
             </button>
           )}
           {!isWorkflow && onPreview && (
@@ -471,11 +553,25 @@ function JobCardImpl({
         </div>
       )}
 
+      {reason !== null && (
+        <p className="sv-job-card__reason" title={reason} data-testid={`job-reason-${job.id}`}>
+          {reason}
+        </p>
+      )}
+
       {/* v0.3.0: compact live progress strip — renders only when the job
           is currently running and the WebSocket has delivered a progress
           sample. Intentionally smaller than the Dashboard running-jobs
           card (no section wrapper, tighter rows, shared pulse styling). */}
       {liveProgress && <SyncLiveStrip jobName={job.name} progress={liveProgress} />}
+
+      {/* #84: Pause was accepted; the run pauses after the file in hand. */}
+      {pausing && isRunning && !isCancelling && (
+        <p className="sv-job-card__cancelling" role="status" data-testid={`job-pausing-${job.id}`}>
+          <span aria-hidden="true">{STATUS_ICONS['paused']} </span>
+          {t('jobs.cardPausing')}
+        </p>
+      )}
 
       {/* #46: Stop was accepted; the run ends at the next unit boundary. */}
       {isCancelling && (
@@ -501,24 +597,26 @@ function JobCardImpl({
       )}
 
       {/* Expanded body */}
-      <div className="sv-job-card__body">
-        {/* Live pipeline graph */}
-        {workflow && (
-          <LivePipelineGraph
-            steps={workflow.steps}
-            edges={workflow.edges}
-            stepStatuses={stepStatuses}
-          />
-        )}
+      {hasBody && (
+        <div className="sv-job-card__body">
+          {/* Live pipeline graph */}
+          {workflow && (
+            <LivePipelineGraph
+              steps={workflow.steps}
+              edges={workflow.edges}
+              stepStatuses={stepStatuses}
+            />
+          )}
 
-        {/* Live log */}
-        {allLogs.length > 0 && <LiveLog logs={allLogs} maxHeight={160} />}
+          {/* Live log */}
+          {allLogs.length > 0 && <LiveLog logs={allLogs} maxHeight={160} />}
 
-        {/* Run summary */}
-        {runProgress?.summary && (
-          <RunSummary summary={runProgress.summary} cancelled={runProgress.cancelled} />
-        )}
-      </div>
+          {/* Run summary */}
+          {runProgress?.summary && (
+            <RunSummary summary={runProgress.summary} cancelled={runProgress.cancelled} />
+          )}
+        </div>
+      )}
     </div>
   );
 }

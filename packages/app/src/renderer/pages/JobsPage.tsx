@@ -21,11 +21,13 @@ import { ErrorState } from '../components/ui/ErrorState.js';
 import { JobCard } from '../components/JobCard.js';
 import type { DisplayJob } from '../components/JobCard.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
+import { RunLogModal } from '../components/RunLogModal.js';
 import { PageSkeleton } from '../components/PageSkeleton.js';
 import { parseCron, getNextCronDate } from '../utils/cron-utils.js';
 import type { Frequency } from '../utils/cron-utils.js';
 import { lastRunOf } from '../utils/run-utils.js';
 import { runStartErrorKey } from '../utils/run-start-error.js';
+import { apiErrorKey } from '../utils/api-error-key.js';
 import { getScheduleCron, findScheduleTrigger } from '../utils/trigger-utils.js';
 import type { TFunction } from 'i18next';
 
@@ -188,6 +190,18 @@ export function JobsPage(): React.JSX.Element {
    * yet. The card says "being cancelled" and Stop is disabled meanwhile.
    */
   const [stoppingIds, setStoppingIds] = useState<ReadonlySet<string>>(new Set());
+  /**
+   * Review 2026-11-12 #84: ids whose Pause was accepted and whose run has not
+   * paused yet (it pauses after the file in hand).
+   */
+  const [pausingIds, setPausingIds] = useState<ReadonlySet<string>>(new Set());
+  /**
+   * #84: Resume was refused because the job's folders changed since the
+   * pause — the dialog offers to start the job fresh.
+   */
+  const [restartDialogJobId, setRestartDialogJobId] = useState<string | null>(null);
+  /** #57: the run log opened from a card. */
+  const [logModal, setLogModal] = useState<{ runId: string; jobName: string } | null>(null);
 
   // -- Data fetching --------------------------------------------------------
 
@@ -298,6 +312,16 @@ export function JobsPage(): React.JSX.Element {
       );
       return next.size === prev.size ? prev : next;
     });
+    // #84: the same for a pending pause — a paused run is no longer running.
+    setPausingIds((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set(
+        [...prev].filter(
+          (id) => liveProgressByJob.has(id) || lastRunByJob.get(id)?.status === RunStatus.Running,
+        ),
+      );
+      return next.size === prev.size ? prev : next;
+    });
   }, [liveProgressByJob, workflowRuns, lastRunByJob]);
 
   // -- Filtering & sorting --------------------------------------------------
@@ -402,8 +426,10 @@ export function JobsPage(): React.JSX.Element {
         await api.deleteJob(job.id);
         setJobs((prev) => prev.filter((j) => j.id !== job.id));
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        setErrorDialog(t('jobs.deleteFailed', { name: job.name, error: msg }));
+        // #54: a sentence for the service's code, never its raw JSON body.
+        setErrorDialog(
+          t('jobs.deleteFailed', { name: job.name, error: t(apiErrorKey(err, 'delete')) }),
+        );
       }
     },
     [api, t],
@@ -429,8 +455,9 @@ export function JobsPage(): React.JSX.Element {
         await api.deleteWorkflow(workflow.id);
         setWorkflows((prev) => prev.filter((w) => w.id !== workflow.id));
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        setErrorDialog(t('jobs.deleteFailed', { name: workflow.name, error: msg }));
+        setErrorDialog(
+          t('jobs.deleteFailed', { name: workflow.name, error: t(apiErrorKey(err, 'delete')) }),
+        );
       }
     },
     [api, t],
@@ -504,6 +531,8 @@ export function JobsPage(): React.JSX.Element {
     async (jobId: string) => {
       try {
         await api.pauseJob(jobId);
+        // #84: the run pauses after the file in hand — say so meanwhile.
+        setPausingIds((prev) => new Set(prev).add(jobId));
         void loadData();
       } catch (err: unknown) {
         // #43: the run already ended — the card was stale, not the click wrong.
@@ -511,11 +540,11 @@ export function JobsPage(): React.JSX.Element {
           void loadData();
           return;
         }
-        const msg = err instanceof Error ? err.message : String(err);
-        setErrorDialog(msg);
+        setErrorDialog(t(apiErrorKey(err)));
+        void loadData();
       }
     },
-    [api, loadData],
+    [api, loadData, t],
   );
 
   const handleResume = useCallback(
@@ -524,12 +553,22 @@ export function JobsPage(): React.JSX.Element {
         await api.resumeJob(jobId);
         void loadData();
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        setErrorDialog(msg);
+        // #84: the folders changed since the pause — the paused run cannot
+        // continue, but a fresh start can. Offer it right there.
+        if (err instanceof ServiceApiError && err.code === 'JOB_CONFIG_CHANGED') {
+          setRestartDialogJobId(jobId);
+        } else {
+          setErrorDialog(t(apiErrorKey(err)));
+        }
+        void loadData();
       }
     },
-    [api, loadData],
+    [api, loadData, t],
   );
+
+  const handleShowLog = useCallback((runId: string, jobName: string) => {
+    setLogModal({ runId, jobName });
+  }, []);
 
   // FUNC-S-54: cancel a running job from the Jobs grid. Both jobs and
   // workflows go through the same `POST /jobs/:id/cancel` endpoint — NOT
@@ -559,11 +598,11 @@ export function JobsPage(): React.JSX.Element {
           void loadData();
           return;
         }
-        const msg = err instanceof Error ? err.message : String(err);
-        setErrorDialog(msg);
+        setErrorDialog(t(apiErrorKey(err)));
+        void loadData();
       }
     },
-    [api, loadData],
+    [api, loadData, t],
   );
 
   // -- Find matching workflow run progress ----------------------------------
@@ -616,6 +655,8 @@ export function JobsPage(): React.JSX.Element {
   ];
 
   // -- Render: main content -------------------------------------------------
+
+  const hasAnyJobs = jobs.length + workflows.length > 0;
 
   return (
     <section className="sv-page sv-page--jobs" data-testid="page-jobs">
@@ -695,18 +736,17 @@ export function JobsPage(): React.JSX.Element {
         </div>
       </div>
 
-      {/* Empty state */}
+      {/* Empty state — #93: "no jobs yet" only when there are neither jobs
+          nor Sicherungen; otherwise the search or filter found nothing. */}
       {filteredJobs.length === 0 ? (
         <EmptyState
-          icon={jobs.length === 0 ? '\uD83D\uDCC1' : '\uD83D\uDD0D'}
-          title={jobs.length === 0 ? t('emptyStates.noJobsTitle') : t('emptyStates.noResultsTitle')}
+          icon={!hasAnyJobs ? '\uD83D\uDCC1' : '\uD83D\uDD0D'}
+          title={!hasAnyJobs ? t('emptyStates.noJobsTitle') : t('emptyStates.noResultsTitle')}
           description={
-            jobs.length === 0
-              ? t('emptyStates.noJobsDescription')
-              : t('emptyStates.noResultsDescription')
+            !hasAnyJobs ? t('emptyStates.noJobsDescription') : t('emptyStates.noResultsDescription')
           }
-          actionLabel={jobs.length === 0 ? t('jobs.newJob') : undefined}
-          onAction={jobs.length === 0 ? (): void => navigate('job-editor') : undefined}
+          actionLabel={!hasAnyJobs ? t('jobs.newJob') : undefined}
+          onAction={!hasAnyJobs ? (): void => navigate('job-editor') : undefined}
         />
       ) : sortKey === 'schedule' && groupedJobs ? (
         /* Grouped schedule view */
@@ -734,6 +774,7 @@ export function JobsPage(): React.JSX.Element {
                       liveProgress={liveProgress}
                       starting={startingIds.has(job.id)}
                       stopping={stoppingIds.has(job.id)}
+                      pausing={pausingIds.has(job.id)}
                       onStart={handleStart}
                       onPreview={handlePreview}
                       onEdit={handleEdit}
@@ -741,6 +782,7 @@ export function JobsPage(): React.JSX.Element {
                       onStop={handleStop}
                       onPause={handlePause}
                       onResume={handleResume}
+                      onShowLog={handleShowLog}
                     />
                   );
                 })}
@@ -765,6 +807,7 @@ export function JobsPage(): React.JSX.Element {
                 liveProgress={liveProgress}
                 starting={startingIds.has(job.id)}
                 stopping={stoppingIds.has(job.id)}
+                pausing={pausingIds.has(job.id)}
                 onStart={handleStart}
                 onPreview={handlePreview}
                 onEdit={handleEdit}
@@ -772,6 +815,7 @@ export function JobsPage(): React.JSX.Element {
                 onStop={handleStop}
                 onPause={handlePause}
                 onResume={handleResume}
+                onShowLog={handleShowLog}
               />
             );
           })}
@@ -807,6 +851,32 @@ export function JobsPage(): React.JSX.Element {
           variant="danger"
           onConfirm={confirmDialog.onConfirm}
           onCancel={() => setConfirmDialog(null)}
+        />
+      )}
+
+      {/* #84: Resume refused because the folders changed — start fresh? */}
+      {restartDialogJobId !== null && (
+        <ConfirmDialog
+          title={t('jobs.paused')}
+          message={t('jobs.errors.configChanged')}
+          confirmLabel={t('jobs.cardRestart')}
+          cancelLabel={t('common.cancel')}
+          onConfirm={() => {
+            const id = restartDialogJobId;
+            setRestartDialogJobId(null);
+            void handleStart(id, false).then(() => loadData());
+          }}
+          onCancel={() => setRestartDialogJobId(null)}
+        />
+      )}
+
+      {/* #57: the run log of a card's last run. */}
+      {logModal !== null && (
+        <RunLogModal
+          key={logModal.runId}
+          runId={logModal.runId}
+          jobName={logModal.jobName}
+          onClose={() => setLogModal(null)}
         />
       )}
 

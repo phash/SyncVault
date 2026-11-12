@@ -262,7 +262,22 @@
       "keep_other": "keep the last {{count}}",
       "keepAll": "keep all",
       "replaced": "replaced on every run"
-    }
+    },
+    "errors": {
+      "notRunning": "The run has already ended.",
+      "notPausable": "A backup cannot be paused – only stopped.",
+      "noPausedRun": "There is no paused run left to resume. Start the job again.",
+      "configChanged": "This job's folders changed since it was paused, so the paused run cannot be resumed. Start the job again.",
+      "engineStopped": "SyncVault is shutting down. Please try again after the next start.",
+      "stillStoppingDelete": "The run is still stopping. Please delete again in a moment.",
+      "rateLimited": "Too many requests in a short time. Please wait a moment and try again.",
+      "notFound": "The job was not found – it may have been deleted in the meantime.",
+      "generic": "That did not work. Please try again; the log has the details.",
+      "unreachable": "The SyncVault service cannot be reached. Check that it is running and try again."
+    },
+    "cardRestart": "Start again",
+    "cardDiscardPaused": "Discard paused run",
+    "cardPausing": "Pausing after the current file …"
   },
   "liveCard": {
     "elapsed": "Running for {{elapsed}}",

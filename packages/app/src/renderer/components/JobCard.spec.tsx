@@ -49,6 +49,18 @@ const lastRun: Run = {
 
 const noop = () => {};
 
+const sampleWorkflow: Workflow = {
+  id: 'j1',
+  name: 'Test Backup',
+  description: '',
+  enabled: true,
+  steps: [{ id: 's1', type: 'source', config: { path: '/src' }, retryCount: 0, retryDelayMs: 0 }],
+  edges: [],
+  triggers: [],
+  createdAt: 0,
+  updatedAt: 0,
+};
+
 describe('JobCard', () => {
   it('renders job name', () => {
     render(<JobCard job={baseJob} onStart={noop} onEdit={noop} onDelete={noop} />);
@@ -93,9 +105,16 @@ describe('JobCard', () => {
     expect(onDelete).toHaveBeenCalledWith('j1', false);
   });
 
+  // #57: only a Sicherung has something to expand (its step graph).
   it('expands when header clicked', async () => {
     const { container } = render(
-      <JobCard job={baseJob} onStart={noop} onEdit={noop} onDelete={noop} />,
+      <JobCard
+        job={{ ...baseJob, type: 'workflow' }}
+        workflow={sampleWorkflow}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
     );
     expect(container.querySelector('.sv-job-card--expanded')).toBeNull();
     const header = screen.getByRole('button', { name: /Test Backup/i });
@@ -311,7 +330,15 @@ describe('JobCard — accessibility (APP-24)', () => {
   });
 
   it('keeps action buttons OUT of the expand/collapse button', () => {
-    render(<JobCard job={baseJob} onStart={noop} onEdit={noop} onDelete={noop} />);
+    render(
+      <JobCard
+        job={{ ...baseJob, type: 'workflow' }}
+        workflow={sampleWorkflow}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
     const toggle = screen.getByRole('button', { name: /Test Backup/i });
     expect(toggle).toHaveAttribute('aria-expanded');
     expect(toggle.querySelector('button')).toBeNull();
@@ -495,8 +522,10 @@ describe('JobCard — plain-language summary', () => {
     const summary = container.querySelector('.sv-job-card__summary');
     expect(summary).not.toBeNull();
     expect(summary?.querySelector('button, a, input, [role]')).toBeNull();
-    const toggle = screen.getByRole('button', { name: /Test Backup/i });
-    expect(toggle.contains(summary)).toBe(false);
+    // #57: a plain sync job's header is not a button at all.
+    const header = container.querySelector('.sv-job-card__toggle');
+    expect(header).not.toBeNull();
+    expect(header?.contains(summary)).toBe(false);
   });
 });
 
@@ -916,5 +945,208 @@ describe('JobCard — sync strip announcement', () => {
     expect(strip?.getAttribute('aria-live')).toBeNull();
     const live = strip?.querySelectorAll('[aria-live="polite"]');
     expect(live).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review 2026-11-12 #57 — result as text, its reason, the way to the log, and
+// no dead expand toggle
+// ---------------------------------------------------------------------------
+
+describe('JobCard — last result (#57)', () => {
+  it.each([
+    [RunStatus.Error, 'jobs.cardError'],
+    [RunStatus.Warning, 'jobs.warning'],
+  ])('shows a %s result as visible text, once', (status, key) => {
+    const { container } = render(
+      <JobCard
+        job={baseJob}
+        lastRun={{ ...lastRun, status }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    const label = container.querySelector('.sv-job-card__status-text');
+    expect(label).toHaveTextContent(key);
+    expect(label).not.toHaveClass('sv-sr-only');
+    expect(screen.getAllByText(key)).toHaveLength(1);
+  });
+
+  it('shows the reason of a failed run, with the full text in title', () => {
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={{ ...lastRun, status: RunStatus.Error, errorMessage: 'Disk full' }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    const reason = screen.getByTestId('job-reason-j1');
+    expect(reason).toHaveTextContent('Disk full');
+    expect(reason).toHaveAttribute('title', 'Disk full');
+  });
+
+  it('shows no reason for a successful or a running run', () => {
+    const { rerender } = render(
+      <JobCard
+        job={baseJob}
+        lastRun={{ ...lastRun, errorMessage: 'old' }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.queryByTestId('job-reason-j1')).toBeNull();
+    rerender(
+      <JobCard
+        job={baseJob}
+        lastRun={{ ...lastRun, status: RunStatus.Running, errorMessage: 'old' }}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.queryByTestId('job-reason-j1')).toBeNull();
+  });
+
+  it('offers the run log of the last run, outside the toggle', async () => {
+    const onShowLog = vi.fn();
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={lastRun}
+        onShowLog={onShowLog}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    const button = screen.getByTestId('job-log-j1');
+    expect(button).toHaveAccessibleName('runLog.title');
+    expect(button.closest('.sv-job-card__toggle')).toBeNull();
+    await userEvent.click(button);
+    expect(onShowLog).toHaveBeenCalledWith('r1', 'Test Backup');
+  });
+
+  it('offers no log button without a last run', () => {
+    render(<JobCard job={baseJob} onShowLog={noop} onStart={noop} onEdit={noop} onDelete={noop} />);
+    expect(screen.queryByTestId('job-log-j1')).toBeNull();
+  });
+
+  it('a plain sync job has no expand toggle that opens nothing', () => {
+    const { container } = render(
+      <JobCard job={baseJob} lastRun={lastRun} onStart={noop} onEdit={noop} onDelete={noop} />,
+    );
+    expect(container.querySelector('[aria-expanded]')).toBeNull();
+    expect(container.querySelector('.sv-job-card__body')).toBeNull();
+    expect(screen.getByText('Test Backup')).toBeInTheDocument();
+  });
+
+  it('a Sicherung keeps its toggle', async () => {
+    render(
+      <JobCard
+        job={{ ...baseJob, type: 'workflow' }}
+        workflow={sampleWorkflow}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    const toggle = screen.getByRole('button', { name: /Test Backup/ });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review 2026-11-12 #56 — Stop says what it does
+// ---------------------------------------------------------------------------
+
+describe('JobCard — Stop label (#56)', () => {
+  it('the Stop button carries the visible word, not only a glyph', () => {
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={{ ...lastRun, status: RunStatus.Running }}
+        onStop={noop}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    const stop = screen.getByTestId('job-stop-j1');
+    expect(stop).toHaveTextContent('jobs.cardStop');
+    expect(stop).toHaveAccessibleName('jobs.cardStop');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review 2026-11-12 #84 — a paused job can be discarded or started fresh
+// ---------------------------------------------------------------------------
+
+describe('JobCard — paused job controls (#84)', () => {
+  const pausedRun: Run = { ...lastRun, status: RunStatus.Paused };
+
+  it('offers Resume, Discard and Restart', async () => {
+    const onStop = vi.fn();
+    const onStart = vi.fn();
+    const onResume = vi.fn();
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={pausedRun}
+        onResume={onResume}
+        onStop={onStop}
+        onStart={onStart}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.getByLabelText('jobs.cardResume')).toBeInTheDocument();
+    await userEvent.click(screen.getByLabelText('jobs.cardDiscardPaused'));
+    expect(onStop).toHaveBeenCalledWith('j1', false);
+    await userEvent.click(screen.getByLabelText('jobs.cardRestart'));
+    expect(onStart).toHaveBeenCalledWith('j1', false);
+  });
+
+  it('offers no Discard without onStop', () => {
+    render(
+      <JobCard job={baseJob} lastRun={pausedRun} onStart={noop} onEdit={noop} onDelete={noop} />,
+    );
+    expect(screen.queryByLabelText('jobs.cardDiscardPaused')).toBeNull();
+  });
+
+  it('a running job shows neither Discard nor Restart', () => {
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={{ ...lastRun, status: RunStatus.Running }}
+        onStop={noop}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.queryByLabelText('jobs.cardDiscardPaused')).toBeNull();
+    expect(screen.queryByLabelText('jobs.cardRestart')).toBeNull();
+  });
+
+  it('while a pause is pending, Pause is disabled and the card says so', () => {
+    render(
+      <JobCard
+        job={baseJob}
+        lastRun={{ ...lastRun, status: RunStatus.Running }}
+        pausing
+        onPause={noop}
+        onStart={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(screen.getByLabelText('jobs.cardPause')).toBeDisabled();
+    expect(screen.getByTestId('job-pausing-j1')).toHaveTextContent('jobs.cardPausing');
   });
 });
