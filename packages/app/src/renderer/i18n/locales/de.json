@@ -719,6 +719,7 @@
     "jobNamePlaceholder": "z. B. Tägliches Backup",
     "save": "Speichern",
     "run": "Ausführen",
+    "runNeedsSave": "Erst speichern – „Ausführen“ startet die gespeicherte Version.",
     "cancel": "Abbrechen",
     "apply": "Übernehmen",
     "addNode": "Schritt hinzufügen",

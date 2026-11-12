@@ -427,3 +427,21 @@ describe('PipelineEditorPage — undo / redo history (#38)', () => {
     await waitFor(() => expect(realNodeCount()).toBe(1));
   });
 });
+
+describe('PipelineEditorPage — Run with unsaved changes (#40)', () => {
+  it('does not start the stored version while edits are unsaved', async () => {
+    renderWithProviders('job-editor', { jobId: 'job-1' });
+    const input = await screen.findByDisplayValue('Test Job');
+    fireEvent.change(input, { target: { value: 'Test Job 2' } });
+    fireEvent.click(screen.getByRole('button', { name: /Ausführen/i }));
+    expect(mockRunJob).not.toHaveBeenCalled();
+    expect(mockRunWorkflow).not.toHaveBeenCalled();
+  });
+
+  it('starts the job when nothing was changed', async () => {
+    renderWithProviders('job-editor', { jobId: 'job-1' });
+    await screen.findByDisplayValue('Test Job');
+    fireEvent.click(screen.getByRole('button', { name: /Ausführen/i }));
+    await waitFor(() => expect(mockRunJob).toHaveBeenCalledWith('job-1'));
+  });
+});

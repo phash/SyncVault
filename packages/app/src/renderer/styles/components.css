@@ -3248,6 +3248,12 @@
   white-space: nowrap;
 }
 
+.sv-pipeline-toolbar__hint {
+  font-size: var(--sv-font-size-xs);
+  color: var(--sv-text-secondary);
+  max-width: 18rem;
+}
+
 /* ── Node Config Panel ── */
 
 .sv-node-config-panel {

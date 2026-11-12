@@ -578,7 +578,9 @@ function PipelineEditorInner(): React.JSX.Element {
   );
 
   const handleRun = useCallback(async () => {
-    if (!editId || isStartingRun) return;
+    // Review 2026-11-12 #40: the service runs the stored version — never
+    // while the screen shows something else.
+    if (!editId || isStartingRun || isDirty) return;
     setIsStartingRun(true);
     setRunError(null);
     try {
@@ -593,7 +595,7 @@ function PipelineEditorInner(): React.JSX.Element {
     } finally {
       setIsStartingRun(false);
     }
-  }, [editId, isWorkflowEdit, isStartingRun, api, t]);
+  }, [editId, isWorkflowEdit, isStartingRun, isDirty, api, t]);
 
   // Discard a pending node when the user cancels the inline config
   const handleNodeConfigCancel = useCallback(

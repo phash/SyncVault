@@ -719,6 +719,7 @@
     "jobNamePlaceholder": "e.g. Daily Backup",
     "save": "Save",
     "run": "Run",
+    "runNeedsSave": "Save first – Run starts the saved version.",
     "cancel": "Cancel",
     "apply": "Apply",
     "addNode": "Add Step",

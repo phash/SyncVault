@@ -719,6 +719,7 @@
     "jobNamePlaceholder": "ex. Sauvegarde quotidienne",
     "save": "Enregistrer",
     "run": "Exécuter",
+    "runNeedsSave": "Enregistrez d’abord – Exécuter lance la version enregistrée.",
     "cancel": "Annuler",
     "apply": "Appliquer",
     "addNode": "Ajouter une étape",

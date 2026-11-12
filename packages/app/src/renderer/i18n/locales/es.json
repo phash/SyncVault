@@ -719,6 +719,7 @@
     "jobNamePlaceholder": "p. ej. Copia de seguridad diaria",
     "save": "Guardar",
     "run": "Ejecutar",
+    "runNeedsSave": "Guarda primero – Ejecutar inicia la versión guardada.",
     "cancel": "Cancelar",
     "apply": "Aplicar",
     "addNode": "Añadir paso",

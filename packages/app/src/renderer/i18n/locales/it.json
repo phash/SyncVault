@@ -719,6 +719,7 @@
     "jobNamePlaceholder": "es. Backup giornaliero",
     "save": "Salva",
     "run": "Esegui",
+    "runNeedsSave": "Salva prima – Esegui avvia la versione salvata.",
     "cancel": "Annulla",
     "apply": "Applica",
     "addNode": "Aggiungi passaggio",
