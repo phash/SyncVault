@@ -2534,6 +2534,49 @@ describe('WorkflowExecutor — multi-predecessor join', () => {
     });
   }
 
+  // Review of #11: a throw outside a step's own try (here a step:started
+  // listener) rejects execute(). With Promise.all it did so while a sibling
+  // branch was still writing — the service then closed the run and freed
+  // the id under a branch that kept running.
+  it('rejects only after every sibling branch has settled', async () => {
+    const destB = join(tempDir, 'dest-b');
+    await mkdir(destB, { recursive: true });
+    const executor = new WorkflowExecutor([tempDir]);
+    executor.on('step:started', (e: StepStartedEvent) => {
+      if (e.stepId === 'dest-a') throw new Error('listener failed');
+    });
+    let siblingDone = false;
+    executor.on('step:completed', (e: StepCompletedEvent) => {
+      if (e.stepId === 'dest-b') siblingDone = true;
+    });
+    const workflow = makeWorkflow({
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: srcA }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'dest-a',
+          type: 'destination',
+          config: { path: destDir },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+        {
+          id: 'dest-b',
+          type: 'destination',
+          config: { path: destB },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [
+        { id: 'e1', from: 'source-1', to: 'dest-a', condition: 'always' },
+        { id: 'e2', from: 'source-1', to: 'dest-b', condition: 'always' },
+      ],
+    });
+
+    await expect(executor.execute(workflow, 'run-join-throw')).rejects.toThrow('listener failed');
+    expect(siblingDone).toBe(true);
+  });
+
   it('runs a two-predecessor step exactly once', async () => {
     const executor = new WorkflowExecutor([tempDir]);
     const starts: string[] = [];

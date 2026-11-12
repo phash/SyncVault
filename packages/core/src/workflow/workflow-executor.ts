@@ -892,12 +892,18 @@ export class WorkflowExecutor extends EventEmitter {
     ctx: RunContext,
     signal?: AbortSignal,
   ): Promise<void> {
-    // Execute steps in parallel within the same "level"
-    await Promise.all(
+    // Execute steps in parallel within the same "level". allSettled, not
+    // all: a branch that throws must not reject the run while a sibling
+    // branch is still copying or packing — the service would close the run
+    // and free the id under it (review 2026-11-12, follow-up to #11). The
+    // first rejection is rethrown once every branch has settled.
+    const settled = await Promise.allSettled(
       steps.map((step) =>
         this.executeStep(step, workflow, results, outputs, runId, join, ctx, signal),
       ),
     );
+    const failed = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 
   private async executeStep(
