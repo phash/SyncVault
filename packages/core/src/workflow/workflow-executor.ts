@@ -114,6 +114,11 @@ const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   'COPY_DEST_INSIDE_SOURCE',
   // The archive format is not one this build can write.
   'PACK_FORMAT_UNSUPPORTED',
+  // ZIP / tar.gz numeric limits (4 GiB, 65 535 entries, 8 GiB per tar entry)
+  // against the selected files. The same files hit the same limit on the next
+  // attempt; the remedy is another format (7z) or less data per Sicherung.
+  'PACK_TOO_LARGE',
+  'PACK_TOO_MANY_ENTRIES',
   // The drive did not answer when the run started. It is asked once per run
   // (see `execute`), so a second attempt gets the same answer.
   'root-unreachable',
@@ -139,6 +144,10 @@ const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   // (transferVerified); a step retry would rebuild it from the sources.
   'BACKUP_VERIFY_MISMATCH',
   'BACKUP_TRANSFER_FAILED',
+  // DELIBERATELY ABSENT: 'BACKUP_ALL_FILES_UNREADABLE'. Every file failing
+  // its open probe is also what a dropped share, a drive going to sleep or
+  // momentarily locked files look like after the listing succeeded — a retry
+  // can succeed (same reasoning as `assertDirectoryListable`).
   // DELIBERATELY ABSENT: 'BACKUP_TARGET_EXISTS'. It looks configuration-shaped
   // — something already occupies the artifact's name — but it is the one
   // collision this feature has a mechanism for. `resolveArtifactName` consults
