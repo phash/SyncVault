@@ -9,6 +9,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next';
 import type { SyncPlan } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
+import { useServiceUnavailableMessage } from '../hooks/useServiceUnavailableMessage.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
 // UI-03: shared singleton byte formatter.
@@ -408,6 +409,8 @@ function FileTreePanel({
 
 export function CompareViewPage(): React.JSX.Element {
   const { t } = useTranslation();
+  // Review 2026-11-12 #99: the words for "not reachable" depend on the mode.
+  const unavailableMessage = useServiceUnavailableMessage();
   const api = useServiceApi();
   const { params, navigate } = useNavigation();
 
@@ -516,7 +519,7 @@ export function CompareViewPage(): React.JSX.Element {
     return (
       <section className="sv-page sv-page--compare" data-testid="page-compare">
         <ErrorState
-          message={error}
+          message={unavailableMessage(error)}
           onRetry={() => void loadPlan()}
           retryLabel={t('common.retry')}
         />

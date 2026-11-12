@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import type { UndoItem } from '@syncvault/core';
 import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
+import { useServiceUnavailableMessage } from '../hooks/useServiceUnavailableMessage.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
 import { ErrorState } from '../components/ui/ErrorState.js';
@@ -160,6 +161,8 @@ const UndoRow = React.memo(function UndoRow({
 
 export function UndoPage(): React.JSX.Element {
   const { t } = useTranslation();
+  // Review 2026-11-12 #99: the words for "not reachable" depend on the mode.
+  const unavailableMessage = useServiceUnavailableMessage();
   const api = useServiceApi();
 
   // -- State ----------------------------------------------------------------
@@ -419,7 +422,7 @@ export function UndoPage(): React.JSX.Element {
     return (
       <section className="sv-page sv-page--undo" data-testid="page-undo">
         <ErrorState
-          message={error}
+          message={unavailableMessage(error)}
           onRetry={() => void loadItems(page)}
           retryLabel={t('common.retry')}
         />

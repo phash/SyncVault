@@ -927,7 +927,7 @@
     "yes": "Ja",
     "no": "Nein",
     "unknown": "Unbekannt",
-    "serviceUnavailable": "Service nicht erreichbar. Bitte starten Sie den SyncVault-Dienst.",
+    "serviceUnavailable": "Der SyncVault-Dienst ist nicht erreichbar. Bitte starten Sie den Dienst und versuchen Sie es erneut.",
     "connectionLost": "Verbindung unterbrochen. Neuer Versuch…",
     "skipToContent": "Zum Inhalt springen",
     "sidebar": "Navigationsleiste",
@@ -943,7 +943,8 @@
     "pageContent": "Seiteninhalt",
     "apply": "Übernehmen",
     "serviceUnreachable": "Dienst nicht erreichbar",
-    "sections": "Bereiche"
+    "sections": "Bereiche",
+    "appServiceUnavailable": "SyncVault startet noch oder konnte nicht starten. Bitte einen Moment warten und „Erneut versuchen“ wählen. Hilft das nicht, SyncVault beenden und neu starten."
   },
   "trigger": {
     "title": "Trigger",

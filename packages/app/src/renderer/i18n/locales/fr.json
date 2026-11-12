@@ -927,7 +927,7 @@
     "yes": "Oui",
     "no": "Non",
     "unknown": "Inconnu",
-    "serviceUnavailable": "Service indisponible. Veuillez démarrer le service SyncVault.",
+    "serviceUnavailable": "Le service SyncVault est injoignable. Démarrez le service et réessayez.",
     "connectionLost": "Connexion perdue. Reconnexion…",
     "skipToContent": "Aller au contenu",
     "sidebar": "Barre latérale",
@@ -943,7 +943,8 @@
     "pageContent": "Contenu de la page",
     "apply": "Appliquer",
     "serviceUnreachable": "Service injoignable",
-    "sections": "Sections"
+    "sections": "Sections",
+    "appServiceUnavailable": "SyncVault démarre encore ou n’a pas pu démarrer. Patientez un instant et choisissez « Réessayer ». Si cela ne suffit pas, quittez SyncVault et relancez-le."
   },
   "trigger": {
     "title": "Déclencheurs",

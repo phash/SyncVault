@@ -201,7 +201,7 @@ describe('CompareViewPage', () => {
     render(<CompareViewPage />, { wrapper: Wrapper });
 
     expect(await screen.findByRole('alert')).toBeInTheDocument();
-    expect(screen.getByText(/Service nicht erreichbar/i)).toBeInTheDocument();
+    expect(screen.getByText(/SyncVault startet noch/i)).toBeInTheDocument();
   });
 
   it('should render the compare view title after loading', async () => {

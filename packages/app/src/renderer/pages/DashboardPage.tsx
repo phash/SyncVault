@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import type { Job, Run, Workflow } from '@syncvault/core';
 import { RunStatus } from '@syncvault/core';
 import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
+import { useServiceUnavailableMessage } from '../hooks/useServiceUnavailableMessage.js';
 import { useWebSocket } from '../hooks/useWebSocket.js';
 import { useRunListRefresh } from '../hooks/useEventRefresh.js';
 import { useRetryLoadOnConnect } from '../hooks/useRetryLoadOnConnect.js';
@@ -93,6 +94,8 @@ function statusDotClass(status: RunStatus): string {
 
 export function DashboardPage(): React.JSX.Element {
   const { t, i18n } = useTranslation();
+  // Review 2026-11-12 #99: the words for "not reachable" depend on the mode.
+  const unavailableMessage = useServiceUnavailableMessage();
   const api = useServiceApi();
   const { isConnected, jobProgress, workflowRuns } = useWebSocket();
   const { navigate } = useNavigation();
@@ -378,7 +381,7 @@ export function DashboardPage(): React.JSX.Element {
     return (
       <section className="sv-page sv-page--dashboard">
         <ErrorState
-          message={error}
+          message={unavailableMessage(error)}
           onRetry={() => void loadData()}
           retryLabel={t('common.retry')}
         />

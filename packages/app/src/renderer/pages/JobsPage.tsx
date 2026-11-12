@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next';
 import type { Job, Run, SyncProgress, Workflow } from '@syncvault/core';
 import { RunStatus } from '@syncvault/core';
 import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
+import { useServiceUnavailableMessage } from '../hooks/useServiceUnavailableMessage.js';
 import { useNavigation } from '../context/NavigationContext.js';
 import { currentRunForWorkflow } from '../hooks/useWorkflowProgress.js';
 import { useServiceEvents, useWebSocket } from '../hooks/useWebSocket.js';
@@ -133,6 +134,8 @@ type FilterMode = 'all' | 'active' | 'disabled';
 
 export function JobsPage(): React.JSX.Element {
   const { t } = useTranslation();
+  // Review 2026-11-12 #99: the words for "not reachable" depend on the mode.
+  const unavailableMessage = useServiceUnavailableMessage();
   const api = useServiceApi();
   const { navigate, params } = useNavigation();
   // v0.3.0: pull jobProgress from the WebSocket hook so every JobCard
@@ -654,7 +657,7 @@ export function JobsPage(): React.JSX.Element {
     return (
       <section className="sv-page sv-page--jobs" data-testid="page-jobs">
         <ErrorState
-          message={error}
+          message={unavailableMessage(error)}
           onRetry={() => void loadData()}
           retryLabel={t('common.retry')}
         />

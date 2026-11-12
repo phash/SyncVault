@@ -927,7 +927,7 @@
     "yes": "Sí",
     "no": "No",
     "unknown": "Desconocido",
-    "serviceUnavailable": "Servicio no disponible. Inicie el servicio de SyncVault.",
+    "serviceUnavailable": "No se puede acceder al servicio de SyncVault. Inicie el servicio y vuelva a intentarlo.",
     "connectionLost": "Conexión perdida. Reconectando…",
     "skipToContent": "Saltar al contenido",
     "sidebar": "Barra lateral",
@@ -943,7 +943,8 @@
     "pageContent": "Contenido de la página",
     "apply": "Aplicar",
     "serviceUnreachable": "Servicio no disponible",
-    "sections": "Secciones"
+    "sections": "Secciones",
+    "appServiceUnavailable": "SyncVault todavía se está iniciando o no pudo iniciarse. Espere un momento y elija «Reintentar». Si no ayuda, cierre SyncVault y vuelva a iniciarlo."
   },
   "trigger": {
     "title": "Disparadores",

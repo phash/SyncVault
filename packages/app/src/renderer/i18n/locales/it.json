@@ -927,7 +927,7 @@
     "yes": "Sì",
     "no": "No",
     "unknown": "Sconosciuto",
-    "serviceUnavailable": "Servizio non disponibile. Avviare il servizio SyncVault.",
+    "serviceUnavailable": "Il servizio SyncVault non è raggiungibile. Avviare il servizio e riprovare.",
     "connectionLost": "Connessione persa. Riconnessione in corso…",
     "skipToContent": "Vai al contenuto",
     "sidebar": "Barra laterale",
@@ -943,7 +943,8 @@
     "pageContent": "Contenuto della pagina",
     "apply": "Applica",
     "serviceUnreachable": "Servizio non raggiungibile",
-    "sections": "Sezioni"
+    "sections": "Sezioni",
+    "appServiceUnavailable": "SyncVault si sta ancora avviando o non è riuscito ad avviarsi. Attendere un momento e scegliere “Riprova”. Se non basta, chiudere SyncVault e riavviarlo."
   },
   "trigger": {
     "title": "Trigger",

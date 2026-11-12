@@ -56,14 +56,14 @@ describe('a first load that failed is repeated once the service is connected', (
   it.each(PAGES)('%s', async (_name, Page) => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('ECONNREFUSED')));
     const { rerender } = render(tree(Page, false));
-    expect(await screen.findByText(/Service nicht erreichbar/i)).toBeInTheDocument();
+    expect(await screen.findByText(/SyncVault startet noch/i)).toBeInTheDocument();
 
     // The service is up now — and the WebSocket says so.
     const fetchMock = okFetch();
     vi.stubGlobal('fetch', fetchMock);
     rerender(tree(Page, true));
 
-    await waitFor(() => expect(screen.queryByText(/Service nicht erreichbar/i)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/SyncVault startet noch/i)).toBeNull());
     expect(fetchMock).toHaveBeenCalled();
   });
 

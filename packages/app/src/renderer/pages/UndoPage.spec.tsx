@@ -148,7 +148,7 @@ describe('UndoPage', () => {
     render(<UndoPage />, { wrapper: Wrapper });
 
     expect(await screen.findByRole('alert')).toBeInTheDocument();
-    expect(screen.getByText(/Service nicht erreichbar/i)).toBeInTheDocument();
+    expect(screen.getByText(/SyncVault startet noch/i)).toBeInTheDocument();
   });
 
   it('should render empty state when no undo items', async () => {

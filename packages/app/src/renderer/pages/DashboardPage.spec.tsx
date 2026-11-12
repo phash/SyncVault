@@ -146,7 +146,19 @@ describe('DashboardPage', () => {
     render(<DashboardPage />, { wrapper: Wrapper });
 
     expect(await screen.findByRole('alert')).toBeInTheDocument();
-    expect(screen.getByText(/Service nicht erreichbar/i)).toBeInTheDocument();
+    expect(screen.getByText(/SyncVault startet noch/i)).toBeInTheDocument();
+  });
+
+  // Review 2026-11-12 #99: embedded mode has no Windows service to start;
+  // linked to the service, the text names it.
+  it('names the Windows service only when the app is linked to it', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('ECONNREFUSED')));
+    vi.stubGlobal('syncvault', { service: { getLink: vi.fn().mockResolvedValue('paired') } });
+
+    render(<DashboardPage />, { wrapper: Wrapper });
+
+    expect(await screen.findByText(/SyncVault-Dienst ist nicht erreichbar/)).toBeInTheDocument();
+    expect(screen.queryByText(/SyncVault startet noch/)).not.toBeInTheDocument();
   });
 
   it('should render empty activity state', async () => {

@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import type { Job, Run, Workflow } from '@syncvault/core';
 import { RunStatus, averageBytesPerSecond } from '@syncvault/core';
 import { useServiceApi } from '../hooks/useServiceApi.js';
+import { useServiceUnavailableMessage } from '../hooks/useServiceUnavailableMessage.js';
 import { useRunListRefresh } from '../hooks/useEventRefresh.js';
 import { useRetryLoadOnConnect } from '../hooks/useRetryLoadOnConnect.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
@@ -96,6 +97,8 @@ function renderAvgSpeed(run: Run): string {
 
 export function LogsPage(): React.JSX.Element {
   const { t } = useTranslation();
+  // Review 2026-11-12 #99: the words for "not reachable" depend on the mode.
+  const unavailableMessage = useServiceUnavailableMessage();
   const api = useServiceApi();
 
   const [runs, setRuns] = useState<Run[]>([]);
@@ -293,7 +296,7 @@ export function LogsPage(): React.JSX.Element {
     return (
       <section className="sv-page sv-page--logs" data-testid="page-logs">
         <ErrorState
-          message={error}
+          message={unavailableMessage(error)}
           onRetry={() => void loadData()}
           retryLabel={t('common.retry')}
         />

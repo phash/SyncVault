@@ -927,7 +927,7 @@
     "yes": "Yes",
     "no": "No",
     "unknown": "Unknown",
-    "serviceUnavailable": "Service unavailable. Please start the SyncVault service.",
+    "serviceUnavailable": "The SyncVault service cannot be reached. Please start the service and try again.",
     "connectionLost": "Connection lost. Reconnecting…",
     "skipToContent": "Skip to content",
     "sidebar": "Sidebar",
@@ -943,7 +943,8 @@
     "pageContent": "Page content",
     "apply": "Apply",
     "serviceUnreachable": "Service unreachable",
-    "sections": "Sections"
+    "sections": "Sections",
+    "appServiceUnavailable": "SyncVault is still starting or could not start. Please wait a moment and choose “Retry”. If that does not help, quit SyncVault and start it again."
   },
   "trigger": {
     "title": "Triggers",
