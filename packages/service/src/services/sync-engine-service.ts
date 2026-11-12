@@ -1997,11 +1997,19 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
       // Copies, deletes and bytes accumulate across a pause; scanned and
       // skipped describe the (re-)planned pass, which saw the whole tree.
+      //
+      // Review 2026-11-12 #108: that re-plan finds every file an earlier
+      // pass of THIS run copied identical on both sides. They are not skips:
+      // the history showed "1000 copied, 600 skipped" for 1000 files. They
+      // are taken out again (`prev.copied` is cumulative over several
+      // pauses). Never below zero — a file that changed again during the
+      // pause is re-copied and was not in the skip list. Deleted files do
+      // not come back in the re-plan and need no correction.
       const totals = {
         filesScanned: result.filesScanned,
         filesCopied: prev.copied + result.filesCopied,
         filesDeleted: prev.deleted + result.filesDeleted,
-        filesSkipped: result.filesSkipped,
+        filesSkipped: Math.max(0, result.filesSkipped - prev.copied),
         bytesTotal: prev.bytes + result.bytesTotal,
         throughputBytes: prev.bytes + result.bytesTotal,
       };

@@ -395,4 +395,58 @@ describe('SyncEngineService — run control', () => {
       expect(() => syncEngine.resumeJob(job.id)).toThrow(/configuration changed/);
     });
   });
+
+  // ── #108: a resumed run does not count its own copies as skipped ────────
+  //
+  // Resume re-plans, and the re-plan finds every file the first pass copied
+  // identical on both sides. Those were reported as "skipped" next to the
+  // cumulative "copied": 1000 copied, 600 skipped, 1000 scanned.
+  describe('figures of a paused and resumed run (#108)', () => {
+    it('reports no skipped files for a run that left nothing out', async () => {
+      const total = 300;
+      for (let i = 0; i < total; i++) writeFileSync(join(src, `f${i}.txt`), `content ${i}`);
+      const job = localJob();
+      const runId = await runAndPause(job.id);
+      const copiedAtPause = repos.runs.findById(runId)?.filesCopied ?? 0;
+      expect(copiedAtPause).toBeGreaterThan(0);
+      expect(copiedAtPause).toBeLessThan(total);
+
+      const results: Array<{ filesSkipped?: number; filesCopied?: number }> = [];
+      syncEngine.on('job:finished', (e) => results.push(e.result ?? {}));
+      const done = settle(job.id);
+      syncEngine.resumeJob(job.id);
+      await done;
+
+      expect(repos.runs.findById(runId)).toMatchObject({
+        status: RunStatus.Success,
+        filesScanned: total,
+        filesCopied: total,
+        filesSkipped: 0,
+      });
+      expect(results).toMatchObject([{ filesCopied: total, filesSkipped: 0 }]);
+      expect(readdirSync(dst)).toHaveLength(total);
+    });
+
+    it('keeps a real skip: a file that was already identical before the run', async () => {
+      writeFileSync(join(src, 'already-there.txt'), 'same on both sides');
+      const job = localJob();
+      const first = settle(job.id);
+      syncEngine.runJob(job.id);
+      expect(await first).toEqual({ type: 'finished', status: RunStatus.Success });
+
+      const added = 300;
+      for (let i = 0; i < added; i++) writeFileSync(join(src, `f${i}.txt`), `content ${i}`);
+      const runId = await runAndPause(job.id);
+      const done = settle(job.id);
+      syncEngine.resumeJob(job.id);
+      await done;
+
+      expect(repos.runs.findById(runId)).toMatchObject({
+        status: RunStatus.Success,
+        filesScanned: added + 1,
+        filesCopied: added,
+        filesSkipped: 1,
+      });
+    });
+  });
 });
