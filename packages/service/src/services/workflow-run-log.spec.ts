@@ -228,7 +228,7 @@ describe('WorkflowRunLog — codes (#53)', () => {
     expect(log.firstErrorCode).toBe('SEVENZIP_NOT_FOUND');
   });
 
-  it('gives the failure row of a step the code of its error line', () => {
+  it('gives the run the code of the step failure, explained once in the log', () => {
     const { log, rows } = makeLog();
     log.stepLog({
       runId: 'run-1',
@@ -244,12 +244,36 @@ describe('WorkflowRunLog — codes (#53)', () => {
       status: 'error',
       durationMs: 5,
       error: 'disk full',
-    });
-    expect(rows().at(-1)).toMatchObject({
-      level: LogLevel.Error,
       code: 'BACKUP_WRITE_FAILED',
     });
     expect(log.firstStepFailureCode).toBe('BACKUP_WRITE_FAILED');
+    // The coded line above already carries the explanation; the "Step n/m
+    // failed" row repeating the code showed the same sentence twice.
+    const coded = rows().filter((r) => r.code === 'BACKUP_WRITE_FAILED');
+    expect(coded).toHaveLength(1);
+    expect(rows().at(-1)?.level).toBe(LogLevel.Error);
+  });
+
+  // Review: the code of an EARLIER attempt's coded error tagged a failure
+  // whose final attempt threw something else — a wrong explanation.
+  it('takes the code from the failure itself, not from an earlier attempt', () => {
+    const { log } = makeLog();
+    log.stepLog({
+      runId: 'run-1',
+      stepId: 'copy-1',
+      timestamp: 5,
+      message: 'first attempt',
+      level: 'error',
+      code: 'BACKUP_WRITE_FAILED',
+    });
+    log.stepCompleted({
+      runId: 'run-1',
+      stepId: 'copy-1',
+      status: 'error',
+      durationMs: 5,
+      error: 'EIO: i/o error',
+    });
+    expect(log.firstStepFailureCode).toBeUndefined();
   });
 
   it('remembers the code of the first warning', () => {

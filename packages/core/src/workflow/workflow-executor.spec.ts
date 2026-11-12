@@ -1385,6 +1385,8 @@ describe('backup + retention steps (Sicherung)', () => {
     const executor = new WorkflowExecutor();
     const logs: StepLogEvent[] = [];
     executor.on('step:log', (e: StepLogEvent) => logs.push(e));
+    const completed: StepCompletedEvent[] = [];
+    executor.on('step:completed', (e: StepCompletedEvent) => completed.push(e));
 
     const workflow = makeWorkflow({
       id: 'wf1',
@@ -1405,7 +1407,9 @@ describe('backup + retention steps (Sicherung)', () => {
     expect(result.success).toBe(false);
     const failure = logs.find((l) => l.code === 'BACKUP_WRITE_FAILED');
     expect(failure?.level).toBe('error');
-    expect(failure?.message).toContain('ENOSPC');
+    expect(failure?.message).toContain('ENOSPC'); // The failure event carries the code too — the run's reason is taken
+    // from it, not from whichever coded line an earlier attempt left.
+    expect(completed.find((e) => e.stepId === 'backup-1')?.code).toBe('BACKUP_WRITE_FAILED');
   });
 
   it('emits the error code of a failure raised before the step does any work', async () => {

@@ -190,6 +190,12 @@ export interface StepCompletedEvent {
   status: 'success' | 'error';
   durationMs: number;
   error?: string;
+  /**
+   * The stable code of the error that failed the step (a `SyncVaultError`'s
+   * `code`), absent for any other error. Taken from the failure itself, so a
+   * coded error of an EARLIER attempt cannot explain a different final one.
+   */
+  code?: string;
 }
 
 /** Per-step log line emitted during execution. */

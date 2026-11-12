@@ -69,7 +69,7 @@ export class WorkflowRunLog {
   private stepFailureCode: string | undefined;
   private errorCode: string | undefined;
   private warningCode: string | undefined;
-  /** The code of each step's last error line (a failure row reuses it). */
+  /** The code of each step's last coded error line (the failure row does not repeat it). */
   private readonly lastErrorCodeByStep = new Map<string, string>();
 
   constructor(private readonly options: WorkflowRunLogOptions) {
@@ -154,12 +154,22 @@ export class WorkflowRunLog {
       );
     } else {
       const error = event.error ?? 'unknown error';
-      const code = this.lastErrorCodeByStep.get(event.stepId);
+      // The code of the failure itself — never the last coded line of an
+      // earlier attempt, which may have failed for another reason.
+      const code = event.code;
       if (this.stepFailure === undefined) {
         this.stepFailure = error;
         this.stepFailureCode = code;
       }
-      this.push(LogLevel.Error, `${where} failed: ${what} — ${error}`, this.now(), code);
+      // The coded error line just above already carries the explanation;
+      // the same code on this row showed the sentence twice in a row.
+      const explained = code !== undefined && this.lastErrorCodeByStep.get(event.stepId) === code;
+      this.push(
+        LogLevel.Error,
+        `${where} failed: ${what} — ${error}`,
+        this.now(),
+        explained ? undefined : code,
+      );
     }
     // A step boundary is where somebody reading the run log expects news.
     this.flush();

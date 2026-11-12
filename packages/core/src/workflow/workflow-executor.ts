@@ -1096,6 +1096,7 @@ export class WorkflowExecutor extends EventEmitter {
               status: 'error',
               durationMs: Date.now() - stepStartTime,
               error,
+              ...(err instanceof SyncVaultError ? { code: err.code } : {}),
             } satisfies StepCompletedEvent);
           }
 
