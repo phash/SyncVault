@@ -101,7 +101,7 @@ function createMockFetch(items: UndoItem[] = sampleUndoItems) {
         json: () =>
           Promise.resolve({
             undoAgeLimitDays: '30',
-            undoSizeLimitMb: '1024',
+            undoMaxSizeMb: '1024',
           }),
       });
     }
@@ -597,7 +597,7 @@ describe('UndoPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
     await waitFor(() => expect(puts).toHaveLength(1));
-    expect(puts[0]).toEqual({ undoAgeLimitDays: '14', undoSizeLimitMb: '' });
+    expect(puts[0]).toEqual({ undoAgeLimitDays: '14', undoMaxSizeMb: '' });
     expect(await screen.findByTestId('undo-status')).toHaveTextContent(/gespeichert/);
   });
 

@@ -4,12 +4,19 @@
 // "Wiederherstellen > Automatische Bereinigung" stored a maximum age and a
 // maximum size that nothing read: the engine kept every undo copy exactly 30
 // days, with no size limit. These are the two settings as the engine applies
-// them. The key names are the ones the page has always written, so values a
-// user saved before keep working.
+// them. The age keeps the key the page has always written (its old default,
+// 30 days, is the engine's default too). The size does NOT: the old page
+// started at 1024 MB and saved both keys on every click, so most users who
+// ever saved there have `undoSizeLimitMb = 1024` stored without having chosen
+// it. That value was never applied; read as a cap after the update it would
+// have deleted restore copies above 1 GB at the next start. The cap therefore
+// lives under a new key, and the old one is ignored.
 // ---------------------------------------------------------------------------
 
 export const UNDO_AGE_LIMIT_KEY = 'undoAgeLimitDays';
-export const UNDO_SIZE_LIMIT_KEY = 'undoSizeLimitMb';
+export const UNDO_SIZE_LIMIT_KEY = 'undoMaxSizeMb';
+/** Written by the Undo page before the cap was applied — never read as one. */
+export const LEGACY_UNDO_SIZE_LIMIT_KEY = 'undoSizeLimitMb';
 
 export const DEFAULT_UNDO_AGE_DAYS = 30;
 export const MIN_UNDO_AGE_DAYS = 1;

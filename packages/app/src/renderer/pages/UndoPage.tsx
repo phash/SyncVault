@@ -9,6 +9,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import type { UndoItem } from '@syncvault/core';
+import { UNDO_AGE_LIMIT_KEY, UNDO_SIZE_LIMIT_KEY } from '@syncvault/core';
 import { ServiceApiError, useServiceApi } from '../hooks/useServiceApi.js';
 import { useServiceUnavailableMessage } from '../hooks/useServiceUnavailableMessage.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
@@ -236,12 +237,12 @@ export function UndoPage(): React.JSX.Element {
   const loadCleanupSettings = useCallback(async () => {
     try {
       const settings = await api.fetchSettings();
-      if (settings['undoAgeLimitDays']) {
-        setAgeLimitDays(settings['undoAgeLimitDays']);
-      }
-      if (settings['undoSizeLimitMb']) {
-        setSizeLimitMb(settings['undoSizeLimitMb']);
-      }
+      const age = settings[UNDO_AGE_LIMIT_KEY];
+      if (age) setAgeLimitDays(age);
+      // The size cap's own key: the old page's `undoSizeLimitMb` was never
+      // applied and is not shown as if it were.
+      const size = settings[UNDO_SIZE_LIMIT_KEY];
+      if (size) setSizeLimitMb(size);
     } catch {
       // Use defaults
     }
@@ -386,7 +387,7 @@ export function UndoPage(): React.JSX.Element {
     }
     setSavingCleanup(true);
     try {
-      await api.updateSettings({ undoAgeLimitDays: age, undoSizeLimitMb: size });
+      await api.updateSettings({ [UNDO_AGE_LIMIT_KEY]: age, [UNDO_SIZE_LIMIT_KEY]: size });
       setStatusMessage({ text: t('undo.cleanupSaved'), isError: false });
       // The service removes what no longer fits right away; show the result.
       void loadItems(page);

@@ -88,7 +88,7 @@ describe('undo retention settings (review 2026-11-12 #13)', () => {
   });
 
   it('keeps the undo copies under the size limit, oldest removed first, on disk too', async () => {
-    expect(await putSettings({ undoSizeLimitMb: '1' })).toBe(200);
+    expect(await putSettings({ undoMaxSizeMb: '1' })).toBe(200);
     prepareOverwrites({ 'one.bin': 600 * KB, 'two.bin': 600 * KB, 'three.bin': 600 * KB });
 
     const runId = await runOverwritingJob();
@@ -149,9 +149,9 @@ describe('undo retention settings (review 2026-11-12 #13)', () => {
   }, 15_000);
 
   it('refuses values the engine could not apply', async () => {
-    expect(await putSettings({ undoSizeLimitMb: 'abc' })).toBe(400);
-    expect(await putSettings({ undoSizeLimitMb: '0' })).toBe(400);
+    expect(await putSettings({ undoMaxSizeMb: 'abc' })).toBe(400);
+    expect(await putSettings({ undoMaxSizeMb: '0' })).toBe(400);
     expect(await putSettings({ undoAgeLimitDays: '400' })).toBe(400);
-    expect(app.repos.settings.get('undoSizeLimitMb')).toBeNull();
+    expect(app.repos.settings.get('undoMaxSizeMb')).toBeNull();
   });
 });

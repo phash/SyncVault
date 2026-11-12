@@ -4,6 +4,7 @@ import {
   isValidUndoRetentionValue,
   UNDO_AGE_LIMIT_KEY,
   UNDO_SIZE_LIMIT_KEY,
+  LEGACY_UNDO_SIZE_LIMIT_KEY,
 } from './undo-retention.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -47,5 +48,20 @@ describe('isValidUndoRetentionValue', () => {
     // Empty = no size limit; an empty age is not a value.
     expect(isValidUndoRetentionValue(UNDO_SIZE_LIMIT_KEY, '')).toBe(true);
     expect(isValidUndoRetentionValue(UNDO_AGE_LIMIT_KEY, '')).toBe(false);
+  });
+});
+
+// Review: the old Undo page started with 1024 MB and always saved both keys,
+// so anyone who saved only to change the age has `undoSizeLimitMb = 1024`
+// stored — a value that was never applied. It must not become a cap that
+// deletes restore copies after the update.
+describe('the size cap saved by the old Undo page', () => {
+  it('is not applied — the cap lives under a new key', () => {
+    expect(LEGACY_UNDO_SIZE_LIMIT_KEY).toBe('undoSizeLimitMb');
+    expect(UNDO_SIZE_LIMIT_KEY).not.toBe('undoSizeLimitMb');
+    expect(parseUndoRetention(settings({ undoSizeLimitMb: '1024' })).maxBytes).toBeNull();
+    expect(parseUndoRetention(settings({ [UNDO_SIZE_LIMIT_KEY]: '1024' })).maxBytes).toBe(
+      1024 * 1024 * 1024,
+    );
   });
 });
