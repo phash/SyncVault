@@ -295,9 +295,12 @@ export default function runRoutes(app: FastifyInstance): void {
       }
       const { limit, offset } = page;
 
+      // Review 2026-11-12 #14: newest first (see UndoRepository.findAll), and
+      // the size of every entry — the page header showed one page's sum.
       const items = repos.undo.findAll({ limit, offset });
       const total = repos.undo.count();
-      return reply.send({ data: items, pagination: { limit, offset, total } });
+      const totalSize = repos.undo.totalSize();
+      return reply.send({ data: items, pagination: { limit, offset, total, totalSize } });
     },
   );
 

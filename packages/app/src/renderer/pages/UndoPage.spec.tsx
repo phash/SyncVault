@@ -61,14 +61,38 @@ const sampleUndoItems: UndoItem[] = [
 // Mock fetch helper
 // ---------------------------------------------------------------------------
 
+/**
+ * GET /api/undo as the service answers it: one page (limit/offset from the
+ * URL) in the envelope, with the totals over all entries.
+ */
+function undoResponse(
+  items: UndoItem[],
+  url: string,
+  totals?: { total?: number; totalSize?: number },
+) {
+  const query = new URL(url, 'http://127.0.0.1').searchParams;
+  const limit = Number(query.get('limit') ?? 200);
+  const offset = Number(query.get('offset') ?? 0);
+  return Promise.resolve({
+    ok: true,
+    status: 200,
+    json: () =>
+      Promise.resolve({
+        data: items.slice(offset, offset + limit),
+        pagination: {
+          limit,
+          offset,
+          total: totals?.total ?? items.length,
+          totalSize: totals?.totalSize ?? items.reduce((sum, item) => sum + item.size, 0),
+        },
+      }),
+  });
+}
+
 function createMockFetch(items: UndoItem[] = sampleUndoItems) {
   return vi.fn().mockImplementation((url: string) => {
     if (url.includes('/api/undo')) {
-      return Promise.resolve({
-        ok: true,
-        status: 200,
-        json: () => Promise.resolve(items),
-      });
+      return undoResponse(items, url);
     }
     if (url.includes('/api/settings')) {
       return Promise.resolve({
@@ -461,11 +485,7 @@ describe('UndoPage', () => {
       }
       if (url.includes('/api/undo')) {
         undoFetches += 1;
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: () => Promise.resolve(sampleUndoItems),
-        });
+        return undoResponse(sampleUndoItems, url);
       }
       if (url.includes('/api/settings')) {
         return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
@@ -526,8 +546,9 @@ describe('UndoPage', () => {
     expect(nav).toBeInTheDocument();
 
     // Advance to page 2 — the 21st..25th rows appear.
+    // The next page comes from the service (#14).
     fireEvent.click(screen.getByRole('button', { name: 'Weiter' }));
-    expect(screen.getByTestId('undo-row-u-20')).toBeInTheDocument();
+    expect(await screen.findByTestId('undo-row-u-20')).toBeInTheDocument();
     expect(screen.queryByTestId('undo-row-u-0')).not.toBeInTheDocument();
   });
 
@@ -551,11 +572,7 @@ describe('UndoPage', () => {
         );
       }
       if (url.includes('/api/undo')) {
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: () => Promise.resolve(sampleUndoItems),
-        });
+        return undoResponse(sampleUndoItems, url);
       }
       return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
     });
@@ -570,5 +587,63 @@ describe('UndoPage', () => {
     expect(maxInFlight).toBe(1);
     // expiresAt: undo-3 (+30d) newest, then undo-2 (+14d), then undo-1 (+7d).
     expect(order).toEqual(['undo-3', 'undo-2', 'undo-1']);
+  });
+  // -------------------------------------------------------------------------
+  // Review 2026-11-12 #14 — the service pages, newest first, with real totals
+  // -------------------------------------------------------------------------
+
+  function manyItems(n: number): UndoItem[] {
+    return Array.from({ length: n }, (_, i) => ({
+      id: `u-${i}`,
+      runId: 'run-x',
+      originalPath: `C:\\data\\file-${i}.bin`,
+      backupPath: `C:\\bk\\u-${i}\\file-${i}.bin`,
+      action: 'overwrite' as const,
+      size: 1024,
+      expiresAt: Date.now() + 86400000,
+    }));
+  }
+
+  it('shows the size and number of ALL entries and asks the service for each page', async () => {
+    const items = manyItems(450);
+    const urls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/api/undo')) {
+          urls.push(url);
+          return undoResponse(items, url, { total: 450, totalSize: 5 * 1024 * 1024 * 1024 });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+      }),
+    );
+
+    render(<UndoPage />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Wiederherstellen' });
+
+    expect(screen.getByTestId('undo-total-size')).toHaveTextContent('5.0 GB');
+    expect(screen.getByTestId('undo-total-size')).toHaveTextContent('450');
+    expect(screen.getByText('Seite 1 von 23')).toBeInTheDocument();
+    expect(urls.at(-1)).toContain('limit=20');
+    expect(urls.at(-1)).toContain('offset=0');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Weiter' }));
+    expect(await screen.findByTestId('undo-row-u-20')).toBeInTheDocument();
+    expect(urls.at(-1)).toContain('offset=20');
+  });
+
+  it('selects only the visible page and clears the selection on a page change', async () => {
+    vi.stubGlobal('fetch', createMockFetch(manyItems(45)));
+
+    render(<UndoPage />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Wiederherstellen' });
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Alle auswählen' }));
+    expect(screen.getByTestId('undo-selected-count')).toHaveTextContent('20');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Weiter' }));
+    await screen.findByTestId('undo-row-u-20');
+    expect(screen.getByTestId('undo-selected-count')).toHaveTextContent('0');
+    expect(screen.getByRole('checkbox', { name: 'Alle auswählen' })).not.toBeChecked();
   });
 });

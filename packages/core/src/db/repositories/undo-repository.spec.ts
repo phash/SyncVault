@@ -170,6 +170,68 @@ describe('UndoRepository', () => {
 
       expect(undoRepo.findAll()).toHaveLength(2);
     });
+
+    // Review 2026-11-12 #14: the page loaded the 200 rows that expire FIRST,
+    // so the files of the latest run were on no page.
+    it('returns the newest entries first, page by page', () => {
+      for (const [path, expiresAt] of [
+        ['/old', 1000],
+        ['/mid', 2000],
+        ['/new', 3000],
+      ] as const) {
+        undoRepo.create({
+          runId,
+          originalPath: path,
+          backupPath: path,
+          action: 'overwrite',
+          size: 1,
+          expiresAt,
+        });
+      }
+      expect(undoRepo.findAll({ limit: 2, offset: 0 }).map((i) => i.originalPath)).toEqual([
+        '/new',
+        '/mid',
+      ]);
+      expect(undoRepo.findAll({ limit: 2, offset: 2 }).map((i) => i.originalPath)).toEqual([
+        '/old',
+      ]);
+      expect(undoRepo.findAll()[0]?.originalPath).toBe('/new');
+    });
+
+    it('keeps the write order for entries of one batch with the same expiry', () => {
+      undoRepo.createMany(
+        ['/1', '/2', '/3'].map((p) => ({
+          runId,
+          originalPath: p,
+          backupPath: p,
+          action: 'delete' as const,
+          size: 1,
+          expiresAt: 5000,
+        })),
+      );
+      expect(undoRepo.findAll({ limit: 10 }).map((i) => i.originalPath)).toEqual([
+        '/3',
+        '/2',
+        '/1',
+      ]);
+    });
+  });
+
+  describe('totalSize', () => {
+    it('is 0 without entries and the sum over all entries otherwise', () => {
+      expect(undoRepo.totalSize()).toBe(0);
+      for (const size of [100, 250, 4]) {
+        undoRepo.create({
+          runId,
+          originalPath: '/x',
+          backupPath: '/y',
+          action: 'overwrite',
+          size,
+          expiresAt: 1,
+        });
+      }
+      expect(undoRepo.totalSize()).toBe(354);
+    });
   });
 
   describe('findById', () => {

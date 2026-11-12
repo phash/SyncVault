@@ -441,7 +441,7 @@ describe('Run Routes', () => {
       expect(body.data).toEqual([]);
       // SEC/Perf (v0.4.2 audit): the endpoint is now paginated + clamped so a
       // large undo table can't ship an unbounded payload.
-      expect(body.pagination).toEqual({ limit: 200, offset: 0, total: 0 });
+      expect(body.pagination).toEqual({ limit: 200, offset: 0, total: 0, totalSize: 0 });
     });
 
     it('should report total and clamp limit to MAX_PAGE_LIMIT', async () => {
@@ -472,6 +472,42 @@ describe('Run Routes', () => {
       expect(body.pagination.limit).toBe(200); // clamped
       expect(body.pagination.total).toBe(3);
       expect(body.data).toHaveLength(3);
+    });
+
+    // Review 2026-11-12 #14: newest first, and the size of ALL entries.
+    it('pages newest first and reports the size of every entry', async () => {
+      const jobRes = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        payload: makeJobPayload(),
+      });
+      const job = jobRes.json<{ data: { id: string } }>().data;
+      const run = app.repos.runs.create({ jobId: job.id });
+      const now = Date.now();
+      app.repos.undo.createMany(
+        Array.from({ length: 250 }, (_, i) => ({
+          runId: run.id,
+          originalPath: `/orig/file-${i}.txt`,
+          backupPath: `/backup/file-${i}.txt`,
+          action: 'overwrite' as const,
+          size: i + 1,
+          expiresAt: now + 60_000 + i,
+        })),
+      );
+
+      const first = await app.inject({ method: 'GET', url: '/api/undo?limit=20&offset=0' });
+      const body = first.json<{
+        data: Array<{ originalPath: string }>;
+        pagination: { total: number; totalSize: number };
+      }>();
+      expect(body.data[0]?.originalPath).toBe('/orig/file-249.txt');
+      expect(body.pagination.total).toBe(250);
+      expect(body.pagination.totalSize).toBe((250 * 251) / 2);
+
+      const last = await app.inject({ method: 'GET', url: '/api/undo?limit=20&offset=240' });
+      const tail = last.json<{ data: Array<{ originalPath: string }> }>().data;
+      expect(tail).toHaveLength(10);
+      expect(tail.at(-1)?.originalPath).toBe('/orig/file-0.txt');
     });
   });
 

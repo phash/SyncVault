@@ -70,6 +70,15 @@ export interface PathCheck {
 }
 
 /** A job or workflow referencing a local path inside a given allowed root. */
+/** One page of undo entries plus the totals over all of them. */
+export interface UndoItemsPage {
+  items: UndoItem[];
+  /** Number of undo entries in all. */
+  total: number;
+  /** Bytes held by all undo entries. */
+  totalSize: number;
+}
+
 export interface AllowedRootEntity {
   id: string;
   name: string;
@@ -265,7 +274,16 @@ function timeoutError(): ServiceApiError {
   return new ServiceApiError(JSON.stringify({ code: 'timeout', error: 'Request timed out' }), 0);
 }
 
-async function request<T>(path: string, init?: RequestInit, options?: RequestOptions): Promise<T> {
+/**
+ * The response body as the service sent it, envelope included (`undefined`
+ * for 204). For the few callers that need more than `data` — the paging
+ * totals of a list, for one.
+ */
+async function requestRaw(
+  path: string,
+  init?: RequestInit,
+  options?: RequestOptions,
+): Promise<unknown> {
   const url = `${BASE_URL}${path}`;
   const headers: Record<string, string> = { ...(init?.headers as Record<string, string>) };
   if (init?.body) {
@@ -303,17 +321,10 @@ async function request<T>(path: string, init?: RequestInit, options?: RequestOpt
 
     // For 204 No Content responses
     if (response.status === 204) {
-      return undefined as T;
+      return undefined;
     }
 
-    const json = (await response.json()) as Record<string, unknown>;
-
-    // The API wraps responses in { data: ... } — unwrap automatically
-    if (json && typeof json === 'object' && 'data' in json && !('kind' in json)) {
-      return json.data as T;
-    }
-
-    return json as T;
+    return (await response.json()) as unknown;
   } catch (err) {
     // The abort surfaces as an AbortError from fetch or from the body read;
     // callers get the stable code instead.
@@ -322,6 +333,15 @@ async function request<T>(path: string, init?: RequestInit, options?: RequestOpt
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function request<T>(path: string, init?: RequestInit, options?: RequestOptions): Promise<T> {
+  const json = await requestRaw(path, init, options);
+  // The API wraps responses in { data: ... } — unwrap automatically
+  if (json && typeof json === 'object' && 'data' in json && !('kind' in json)) {
+    return json.data as T;
+  }
+  return json as T;
 }
 
 // ---------------------------------------------------------------------------
@@ -393,6 +413,11 @@ export interface ServiceApi {
   fetchComparePlan: (jobId: string) => Promise<SyncPlan>;
   /** Fetch undo/restore items, optionally paginated (UI-01). */
   fetchUndoItems: (options?: { limit?: number; offset?: number }) => Promise<UndoItem[]>;
+  /**
+   * One page of undo entries, newest first, with the number and the size of
+   * ALL entries (review 2026-11-12 #14).
+   */
+  fetchUndoPage: (options: { limit: number; offset: number }) => Promise<UndoItemsPage>;
   /** Restore a single undo item by ID. */
   restoreUndoItem: (id: string) => Promise<void>;
   /** Fetch a photo organize plan for a source directory. */
@@ -762,6 +787,37 @@ export function useServiceApi(): ServiceApi {
     [],
   );
 
+  const fetchUndoPage = useCallback(
+    async (options: { limit: number; offset: number }): Promise<UndoItemsPage> => {
+      const params = new URLSearchParams({
+        limit: String(options.limit),
+        offset: String(options.offset),
+      });
+      const json = await requestRaw(`/api/undo?${params.toString()}`);
+      const body = typeof json === 'object' && json !== null ? json : {};
+      // A bare array (no envelope, as the showcase mock answers) is the page.
+      const data = Array.isArray(body)
+        ? (body as UndoItem[])
+        : 'data' in body && Array.isArray(body.data)
+          ? (body.data as UndoItem[])
+          : [];
+      const pagination =
+        'pagination' in body && typeof body.pagination === 'object' && body.pagination !== null
+          ? body.pagination
+          : {};
+      const total =
+        'total' in pagination && typeof pagination.total === 'number'
+          ? pagination.total
+          : data.length;
+      const totalSize =
+        'totalSize' in pagination && typeof pagination.totalSize === 'number'
+          ? pagination.totalSize
+          : data.reduce((sum, item) => sum + item.size, 0);
+      return { items: data, total, totalSize };
+    },
+    [],
+  );
+
   const restoreUndoItem = useCallback((id: string): Promise<void> => {
     return request<void>(`/api/undo/${encodeURIComponent(id)}/restore`, {
       method: 'POST',
@@ -1058,6 +1114,7 @@ export function useServiceApi(): ServiceApi {
       saveBackupStaging,
       fetchComparePlan,
       fetchUndoItems,
+      fetchUndoPage,
       restoreUndoItem,
       fetchPhotoSyncPlan,
       executePhotoSyncMoves,
@@ -1111,6 +1168,7 @@ export function useServiceApi(): ServiceApi {
       saveBackupStaging,
       fetchComparePlan,
       fetchUndoItems,
+      fetchUndoPage,
       restoreUndoItem,
       fetchPhotoSyncPlan,
       executePhotoSyncMoves,

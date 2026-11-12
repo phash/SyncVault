@@ -567,7 +567,7 @@
     "selectAll": "Tout sélectionner",
     "selectItem": "Sélectionner {{name}}",
     "selectedCount": "{{count}} sélectionnés",
-    "totalSize": "Taille totale : {{size}}",
+    "totalSize": "Taille totale : {{size}} pour {{entries}} entrées",
     "cleanupTitle": "Nettoyage automatique",
     "ageLimitDays": "Âge maximal (jours)",
     "sizeLimitMb": "Taille maximale (Mo)",

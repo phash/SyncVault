@@ -43,12 +43,17 @@ export class UndoRepository {
    * and ships a multi-MB payload (the same Perf-H3 problem already fixed for
    * run logs). `limit`/`offset` are optional so existing callers keep the
    * all-items behaviour.
+   *
+   * Review 2026-11-12 #14: newest first. The list used to be ordered by
+   * `expires_at ASC`, so with more than one page of entries the files of the
+   * most recent run — the ones a user opens this page for — were on no page
+   * at all. `rowid` breaks ties in write order (one batch shares an expiry).
    */
   findAll(options?: { limit?: number; offset?: number }): UndoItem[] {
     if (options?.limit === undefined && options?.offset === undefined) {
       // DB-03: bounded backstop even on the "all items" path.
       const rows = this.db
-        .prepare('SELECT * FROM undo_items ORDER BY expires_at ASC LIMIT ?')
+        .prepare('SELECT * FROM undo_items ORDER BY expires_at DESC, rowid DESC LIMIT ?')
         .all(UNPAGINATED_SAFETY_CAP) as UndoRow[];
       return rows.map(rowToUndoItem);
     }
@@ -56,7 +61,7 @@ export class UndoRepository {
     const limit = options?.limit ?? 200;
     const offset = options?.offset ?? 0;
     const rows = this.db
-      .prepare('SELECT * FROM undo_items ORDER BY expires_at ASC LIMIT ? OFFSET ?')
+      .prepare('SELECT * FROM undo_items ORDER BY expires_at DESC, rowid DESC LIMIT ? OFFSET ?')
       .all(limit, offset) as UndoRow[];
     return rows.map(rowToUndoItem);
   }
@@ -64,6 +69,14 @@ export class UndoRepository {
   count(): number {
     const row = this.db.prepare('SELECT COUNT(*) AS c FROM undo_items').get() as { c: number };
     return row.c;
+  }
+
+  /** Bytes held by every undo entry — the real total, not one page's. */
+  totalSize(): number {
+    const row = this.db.prepare('SELECT COALESCE(SUM(size), 0) AS s FROM undo_items').get() as {
+      s: number;
+    };
+    return row.s;
   }
 
   findById(id: string): UndoItem | null {

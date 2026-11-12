@@ -5,7 +5,7 @@
 // Includes auto-cleanup settings for age and size limits.
 // ---------------------------------------------------------------------------
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import type { UndoItem } from '@syncvault/core';
@@ -18,10 +18,10 @@ import { formatBytes, formatDate } from '../utils/format.js';
 // Constants
 // ---------------------------------------------------------------------------
 
+// Review 2026-11-12 #14: the service pages (newest first) — one page at a
+// time. Fetching the first 200 rows and paging them here left every entry
+// past 200, the newest ones included, on no page.
 const PAGE_SIZE = 20;
-// Backend clamps GET /api/undo to MAX_PAGE_LIMIT = 200; fetch the page max
-// and paginate client-side (consistent with LogsPage).
-const FETCH_LIMIT = 200;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -131,6 +131,10 @@ export function UndoPage(): React.JSX.Element {
   // -- State ----------------------------------------------------------------
 
   const [items, setItems] = useState<UndoItem[]>([]);
+  /** Number and size of ALL entries, as the service counts them. */
+  const [total, setTotal] = useState(0);
+  const [totalSize, setTotalSize] = useState(0);
+  const loadedOnce = useRef(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -147,19 +151,43 @@ export function UndoPage(): React.JSX.Element {
 
   // -- Data fetching --------------------------------------------------------
 
-  const loadItems = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await api.fetchUndoItems({ limit: FETCH_LIMIT, offset: 0 });
-      setItems(data);
-      setPage(0);
-    } catch {
-      setError(t('common.serviceUnavailable'));
-    } finally {
-      setLoading(false);
-    }
-  }, [api, t]);
+  const loadItems = useCallback(
+    async (targetPage = 0): Promise<void> => {
+      // The full-page spinner is for the first load only; paging keeps the
+      // table on screen until the next page arrives.
+      if (!loadedOnce.current) setLoading(true);
+      setError(null);
+      try {
+        let pageToShow = targetPage;
+        let result = await api.fetchUndoPage({ limit: PAGE_SIZE, offset: pageToShow * PAGE_SIZE });
+        // A restore can empty the last page: show the one before it.
+        if (result.items.length === 0 && result.total > 0 && pageToShow > 0) {
+          pageToShow = Math.max(0, Math.ceil(result.total / PAGE_SIZE) - 1);
+          result = await api.fetchUndoPage({ limit: PAGE_SIZE, offset: pageToShow * PAGE_SIZE });
+        }
+        setItems(result.items);
+        setTotal(result.total);
+        setTotalSize(result.totalSize);
+        setPage(pageToShow);
+        loadedOnce.current = true;
+      } catch {
+        setError(t('common.serviceUnavailable'));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [api, t],
+  );
+
+  const goToPage = useCallback(
+    (next: number) => {
+      // A selection covers the visible page only (#81): rows of another page
+      // are not on screen to confirm what a batch restore would touch.
+      setSelected(new Set());
+      void loadItems(next);
+    },
+    [loadItems],
+  );
 
   const loadCleanupSettings = useCallback(async () => {
     try {
@@ -194,9 +222,10 @@ export function UndoPage(): React.JSX.Element {
     });
   }, []);
 
+  // The header checkbox acts on the visible page — `items` IS that page.
   const handleSelectAll = useCallback(() => {
     setSelected((prev) => {
-      if (prev.size === items.length) return new Set();
+      if (items.length > 0 && items.every((item) => prev.has(item.id))) return new Set();
       return new Set(items.map((item) => item.id));
     });
   }, [items]);
@@ -213,14 +242,14 @@ export function UndoPage(): React.JSX.Element {
           next.delete(id);
           return next;
         });
-        await loadItems();
+        await loadItems(page);
       } catch {
         setStatusMessage({ text: t('undo.restoreError'), isError: true });
       } finally {
         setRestoring(false);
       }
     },
-    [api, loadItems, t],
+    [api, loadItems, page, t],
   );
 
   // FUNC-S-55: resilient batch restore. Attempt every selected item even if
@@ -275,11 +304,11 @@ export function UndoPage(): React.JSX.Element {
         return next;
       });
 
-      await loadItems();
+      await loadItems(page);
     } finally {
       setRestoring(false);
     }
-  }, [api, items, selected, loadItems, t]);
+  }, [api, items, selected, loadItems, page, t]);
 
   const handleSaveCleanup = useCallback(async () => {
     setSavingCleanup(true);
@@ -298,15 +327,9 @@ export function UndoPage(): React.JSX.Element {
 
   // -- Derived data ---------------------------------------------------------
 
-  const totalSize = useMemo(() => items.reduce((sum, item) => sum + item.size, 0), [items]);
+  const allSelected = items.length > 0 && items.every((item) => selected.has(item.id));
 
-  const allSelected = items.length > 0 && selected.size === items.length;
-
-  const totalPages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
-  const paginatedItems = useMemo(
-    () => items.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE),
-    [items, page],
-  );
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   // -- Render ---------------------------------------------------------------
 
@@ -328,7 +351,7 @@ export function UndoPage(): React.JSX.Element {
       <section className="sv-page sv-page--undo" data-testid="page-undo">
         <ErrorState
           message={error}
-          onRetry={() => void loadItems()}
+          onRetry={() => void loadItems(page)}
           retryLabel={t('common.retry')}
         />
       </section>
@@ -344,12 +367,12 @@ export function UndoPage(): React.JSX.Element {
             {t('undo.title')}
           </h2>
           <p className="sv-page__subtitle" data-testid="undo-total-size">
-            {t('undo.totalSize', { size: formatBytes(totalSize) })}
+            {t('undo.totalSize', { size: formatBytes(totalSize), entries: total })}
           </p>
         </div>
 
         {/* Batch restore action */}
-        {items.length > 0 && (
+        {total > 0 && (
           <div className="sv-btn-group">
             <span
               className="sv-text-muted"
@@ -393,7 +416,7 @@ export function UndoPage(): React.JSX.Element {
       )}
 
       {/* Undo items table */}
-      {items.length === 0 ? (
+      {total === 0 ? (
         <EmptyState
           icon={'↶'}
           title={t('emptyStates.noUndoTitle')}
@@ -437,7 +460,7 @@ export function UndoPage(): React.JSX.Element {
                 </tr>
               </thead>
               <tbody>
-                {paginatedItems.map((item) => (
+                {items.map((item) => (
                   <UndoRow
                     key={item.id}
                     item={item}
@@ -462,7 +485,7 @@ export function UndoPage(): React.JSX.Element {
               type="button"
               className="sv-btn sv-btn--secondary sv-btn--sm"
               disabled={page === 0}
-              onClick={() => setPage((p) => Math.max(0, p - 1))}
+              onClick={() => goToPage(Math.max(0, page - 1))}
               aria-label={t('logs.previous')}
             >
               {t('logs.previous')}
@@ -474,7 +497,7 @@ export function UndoPage(): React.JSX.Element {
               type="button"
               className="sv-btn sv-btn--secondary sv-btn--sm"
               disabled={page >= totalPages - 1}
-              onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+              onClick={() => goToPage(Math.min(totalPages - 1, page + 1))}
               aria-label={t('logs.next')}
             >
               {t('logs.next')}
