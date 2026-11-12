@@ -315,6 +315,28 @@ describe('TriggerSchema', () => {
     expectFailure(TriggerSchema, { type: TriggerType.Schedule });
   });
 
+  // Review 2026-11-12 #50: any non-empty string used to pass. The scheduler
+  // then refused the expression when arming it, the save had long answered
+  // 200, and the schedule on the card never fired.
+  it.each([
+    ['four fields', '0 2 * *'],
+    ['an hour that does not exist', '0 25 * * *'],
+    ['a cleared time field', 'NaN 0 * * *'],
+    ['plain text', 'jeden Tag um 3'],
+  ])('rejects a schedule the scheduler cannot arm: %s', (_label, cron) => {
+    expectFailure(TriggerSchema, { type: TriggerType.Schedule, cron });
+  });
+
+  it.each(['0 2 * * *', '*/5 * * * *', '*/10 * * * * *', '30 18 * * 1-5'])(
+    'accepts the schedule %s',
+    (cron) => {
+      expect(TriggerSchema.parse({ type: TriggerType.Schedule, cron })).toEqual({
+        type: TriggerType.Schedule,
+        cron,
+      });
+    },
+  );
+
   it('accepts a file-watcher trigger with debounceMs', () => {
     const result = TriggerSchema.parse({
       type: TriggerType.FileWatcher,

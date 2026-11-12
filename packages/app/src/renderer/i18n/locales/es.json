@@ -81,6 +81,7 @@
       "destination": "Elige una carpeta de destino.",
       "sameAsSource": "La carpeta de destino y la de origen no pueden ser idénticas.",
       "cron": "Indica una programación.",
+      "cronInvalid": "Esta programación no se puede ejecutar. Corríjala o cambie a la vista sencilla.",
       "save": "Error al guardar. Inténtalo de nuevo.",
       "nameTemplate": "Indica un patrón de nombre para la copia de seguridad.",
       "nameTemplateInvalid": "El patrón de nombre contiene un carácter no permitido en los nombres de archivo.",
@@ -905,6 +906,7 @@
     "advanced": "Avanzado (Cron)",
     "simpleMode": "Vista simple",
     "complexCron": "Expresión cron compleja — editar manualmente",
+    "invalidCron": "No es una programación válida. Se esperan cinco campos, p. ej. «0 2 * * *» para todos los días a las 02:00.",
     "days": {
       "mon": "Lun",
       "tue": "Mar",

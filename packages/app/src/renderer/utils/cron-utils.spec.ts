@@ -4,6 +4,7 @@ import {
   toCron,
   describeSchedule,
   getNextCronDate,
+  isRunnableCron,
   getMedianDuration,
   formatEstimatedDuration,
 } from './cron-utils.js';
@@ -381,4 +382,21 @@ describe('formatEstimatedDuration', () => {
   it('formats hours and minutes', () => {
     expect(formatEstimatedDuration(5400000, t)).toBe('1 Std 30 Min');
   });
+});
+
+describe('isRunnableCron (review 2026-11-12 #50)', () => {
+  it.each(['0 2 * * *', '*/5 * * * *', '*/10 * * * * *', '30 18 * * 1-5', ' 0 2 * * * '])(
+    'accepts %s',
+    (cron) => {
+      expect(isRunnableCron(cron)).toBe(true);
+    },
+  );
+
+  // Four fields parse in the display library but are refused by the scheduler.
+  it.each(['', '   ', '0 2 * *', '0 25 * * *', 'NaN 0 * * *', '@daily', '0 2 * * * * *'])(
+    'refuses %j',
+    (cron) => {
+      expect(isRunnableCron(cron)).toBe(false);
+    },
+  );
 });

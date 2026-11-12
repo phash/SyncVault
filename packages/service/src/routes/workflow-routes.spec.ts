@@ -295,6 +295,44 @@ describe('Workflow Routes', () => {
       const body = res.json<{ data: { id: string; triggers: Array<{ type: string }> } }>();
       expect(body.data.triggers[0]?.type).toBe('schedule');
     });
+
+    // Review 2026-11-12 #50: any non-empty string was saved; the scheduler
+    // then skipped it without a word and the Sicherung never ran.
+    it.each(['0 2 * *', '0 25 * * *', 'NaN 0 * * *'])(
+      'refuses a schedule the scheduler cannot arm (%s) and saves nothing',
+      async (cron) => {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/workflows',
+          payload: makeWorkflowPayload({ triggers: [{ type: 'schedule', cron }] }),
+        });
+
+        expect(res.statusCode).toBe(400);
+        const list = await app.inject({ method: 'GET', url: '/api/workflows' });
+        expect(list.json<{ data: unknown[] }>().data).toEqual([]);
+      },
+    );
+
+    it('refuses such a schedule on an update and keeps the stored one', async () => {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/workflows',
+        payload: makeWorkflowPayload({ triggers: [{ type: 'schedule', cron: '0 3 * * *' }] }),
+      });
+      const id = created.json<{ data: { id: string } }>().data.id;
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: `/api/workflows/${id}`,
+        payload: { triggers: [{ type: 'schedule', cron: '0 2 * *' }] },
+      });
+
+      expect(res.statusCode).toBe(400);
+      const stored = await app.inject({ method: 'GET', url: `/api/workflows/${id}` });
+      expect(stored.json<{ data: { triggers: unknown[] } }>().data.triggers).toEqual([
+        { type: 'schedule', cron: '0 3 * * *' },
+      ]);
+    });
   });
 
   // ── GET /api/workflows/:id ─────────────────────────────────────────────

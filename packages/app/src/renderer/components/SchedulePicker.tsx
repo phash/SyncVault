@@ -6,9 +6,9 @@
 // Falls back to raw cron input for complex expressions.
 // ---------------------------------------------------------------------------
 
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { parseCron, toCron, describeSchedule } from '../utils/cron-utils.js';
+import { parseCron, toCron, describeSchedule, isRunnableCron } from '../utils/cron-utils.js';
 import type { Frequency, ScheduleConfig } from '../utils/cron-utils.js';
 
 // ---------------------------------------------------------------------------
@@ -37,12 +37,23 @@ const DOW_KEYS = [
   { value: 0, key: 'sun' },
 ] as const;
 
+/** A complete `HH:MM` from the time field. A cleared field gives `''`. */
+const TIME_PATTERN = /^\d{1,2}:\d{2}$/;
+
+// The largest sensible step per frequency (review 2026-11-12 #50). "Every 30
+// hours" is a step of 30 in the cron hour field, which matches hour 0 and
+// nothing else — a schedule that says 30 hours and runs at midnight.
+function maxInterval(frequency: Frequency): number {
+  return frequency === 'hourly' ? 23 : 59;
+}
+
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
 
 export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.JSX.Element {
   const { t } = useTranslation();
+  const rawErrorId = useId();
 
   const parsed = useMemo(() => parseCron(cron), [cron]);
   const [advancedMode, setAdvancedMode] = useState(parsed === null);
@@ -71,10 +82,16 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
 
   const handleFrequencyChange = (f: Frequency): void => {
     setFrequency(f);
-    emitChange(f, time, dayOfWeek, dayOfMonth, interval);
+    const clamped = Math.min(interval, maxInterval(f));
+    if (clamped !== interval) setInterval_(clamped);
+    emitChange(f, time, dayOfWeek, dayOfMonth, clamped);
   };
 
   const handleTimeChange = (t_: string): void => {
+    // Review 2026-11-12 #50: a cleared time field gives '' — which became the
+    // schedule "NaN 0 * * *", was saved, and never fired. An incomplete time
+    // changes nothing; the last complete one stays in effect.
+    if (!TIME_PATTERN.test(t_)) return;
     setTime(t_);
     emitChange(frequency, t_, dayOfWeek, dayOfMonth, interval);
   };
@@ -91,7 +108,7 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
   };
 
   const handleIntervalChange = (n: number): void => {
-    const clamped = Math.max(1, Math.min(59, n));
+    const clamped = Math.max(1, Math.min(maxInterval(frequency), n));
     setInterval_(clamped);
     emitChange(frequency, time, dayOfWeek, dayOfMonth, clamped);
   };
@@ -123,7 +140,11 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
   const currentConfig: ScheduleConfig = { frequency, time };
   if (frequency === 'weekly') currentConfig.dayOfWeek = dayOfWeek;
   if (frequency === 'monthly') currentConfig.dayOfMonth = dayOfMonth;
-  if (frequency === 'secondly' || frequency === 'minutely' || frequency === 'hourly') currentConfig.interval = interval;
+  if (frequency === 'secondly' || frequency === 'minutely' || frequency === 'hourly')
+    currentConfig.interval = interval;
+
+  // Review 2026-11-12 #50: say at once that a typed expression cannot run.
+  const rawInvalid = advancedMode && !isRunnableCron(rawCron);
 
   return (
     <div className="sv-schedule-picker" data-testid="schedule-picker">
@@ -141,8 +162,21 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
             value={rawCron}
             onChange={(e) => handleRawChange(e.target.value)}
             placeholder="0 2 * * *"
+            aria-label={t('schedule.advanced')}
+            aria-invalid={rawInvalid}
+            aria-describedby={rawInvalid ? rawErrorId : undefined}
             data-testid="schedule-raw-input"
           />
+          {rawInvalid && (
+            <p
+              id={rawErrorId}
+              className="sv-error-text"
+              role="alert"
+              data-testid="schedule-raw-error"
+            >
+              <span aria-hidden="true">⚠</span> {t('schedule.invalidCron')}
+            </p>
+          )}
         </div>
       ) : (
         /* ── Visual Picker ───────────────────────────────── */
@@ -178,7 +212,7 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
                 type="number"
                 className="sv-input"
                 min={1}
-                max={59}
+                max={maxInterval(frequency)}
                 value={interval}
                 onChange={(e) => handleIntervalChange(Number(e.target.value))}
                 style={{ width: 80 }}
@@ -189,19 +223,19 @@ export function SchedulePicker({ cron, onChange }: SchedulePickerProps): React.J
 
           {/* Time (only for daily/weekly/monthly) */}
           {(frequency === 'daily' || frequency === 'weekly' || frequency === 'monthly') && (
-          <div className="sv-schedule-picker__row">
-            <label htmlFor="schedule-time" className="sv-label sv-label--sm">
-              {t('schedule.time')}
-            </label>
-            <input
-              id="schedule-time"
-              type="time"
-              className="sv-input"
-              value={time}
-              onChange={(e) => handleTimeChange(e.target.value)}
-              data-testid="schedule-time"
-            />
-          </div>
+            <div className="sv-schedule-picker__row">
+              <label htmlFor="schedule-time" className="sv-label sv-label--sm">
+                {t('schedule.time')}
+              </label>
+              <input
+                id="schedule-time"
+                type="time"
+                className="sv-input"
+                value={time}
+                onChange={(e) => handleTimeChange(e.target.value)}
+                data-testid="schedule-time"
+              />
+            </div>
           )}
 
           {/* Day-of-week buttons (weekly) */}

@@ -81,6 +81,7 @@
       "destination": "Veuillez choisir un dossier de destination.",
       "sameAsSource": "Le dossier de destination et le dossier source ne peuvent pas être identiques.",
       "cron": "Veuillez indiquer une planification.",
+      "cronInvalid": "Cette planification ne peut pas être exécutée. Corrigez-la ou passez à la vue simple.",
       "save": "Échec de l'enregistrement. Veuillez réessayer.",
       "nameTemplate": "Veuillez indiquer un modèle de nom pour la sauvegarde.",
       "nameTemplateInvalid": "Le modèle de nom contient un caractère interdit dans les noms de fichiers.",
@@ -905,6 +906,7 @@
     "advanced": "Avancé (Cron)",
     "simpleMode": "Vue simple",
     "complexCron": "Expression cron complexe — modifier manuellement",
+    "invalidCron": "Ce n’est pas une planification valide. Cinq champs sont attendus, p. ex. « 0 2 * * * » pour tous les jours à 02:00.",
     "days": {
       "mon": "Lun",
       "tue": "Mar",

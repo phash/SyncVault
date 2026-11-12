@@ -194,6 +194,27 @@ describe('validateSimpleForm', () => {
     expect(e.cron).toBeTruthy();
   });
 
+  // Review 2026-11-12 #50: any non-empty text was accepted and saved; the
+  // scheduler refused it later and the job never ran on its schedule.
+  it.each(['0 2 * *', '0 25 * * *', 'NaN 0 * * *', 'jeden Tag um 3'])(
+    'refuses a schedule that cannot run: %s',
+    (cron) => {
+      const e = validateSimpleForm(form({ when: 'schedule', cron }));
+      expect(e.cron).toBe('simpleJob.error.cronInvalid');
+    },
+  );
+
+  it.each(['0 2 * * *', '*/5 * * * *', '*/10 * * * * *', '30 18 * * 1-5'])(
+    'accepts the schedule %s',
+    (cron) => {
+      expect(validateSimpleForm(form({ when: 'schedule', cron })).cron).toBeUndefined();
+    },
+  );
+
+  it('does not judge the schedule of a job that is not scheduled', () => {
+    expect(validateSimpleForm(form({ when: 'manual', cron: 'kaputt' })).cron).toBeUndefined();
+  });
+
   it('accepts a complete form', () => {
     expect(Object.keys(validateSimpleForm(form())).length).toBe(0);
   });

@@ -81,6 +81,7 @@
       "destination": "Please choose a destination folder.",
       "sameAsSource": "Destination and source folder must not be identical.",
       "cron": "Please specify a schedule.",
+      "cronInvalid": "This schedule cannot be run. Please correct it or switch to the simple view.",
       "save": "Saving failed. Please try again.",
       "nameTemplate": "Please give the backup a name pattern.",
       "nameTemplateInvalid": "The name pattern contains a character that isn't allowed in filenames.",
@@ -905,6 +906,7 @@
     "advanced": "Advanced (Cron)",
     "simpleMode": "Simple view",
     "complexCron": "Complex cron expression — edit manually",
+    "invalidCron": "This is not a valid schedule. Five fields are expected, e.g. “0 2 * * *” for every day at 02:00.",
     "days": {
       "mon": "Mon",
       "tue": "Tue",

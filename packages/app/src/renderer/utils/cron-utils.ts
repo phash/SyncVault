@@ -173,6 +173,25 @@ export function describeSchedule(config: ScheduleConfig, t: TFunction): string {
 }
 
 // ---------------------------------------------------------------------------
+// isRunnableCron
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether the scheduler will be able to arm `cron` (review 2026-11-12 #50).
+ *
+ * An APPROXIMATION for immediate feedback in the form: five or six fields
+ * (the scheduler's rule — the display library also takes four, and macros
+ * such as `@daily`) that the display library can compute a next run for. The
+ * service has the last word: it validates with the scheduler's own check and
+ * answers 400.
+ */
+export function isRunnableCron(cron: string): boolean {
+  const fields = cron.trim().split(/\s+/);
+  if (fields.length !== 5 && fields.length !== 6) return false;
+  return getNextCronDate(cron) !== null;
+}
+
+// ---------------------------------------------------------------------------
 // getNextCronDate
 // ---------------------------------------------------------------------------
 

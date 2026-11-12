@@ -18,6 +18,7 @@ import {
   expandNameTemplate,
 } from '@syncvault/core';
 import type { CreateJobPayload, CreateWorkflowPayload } from '../hooks/useServiceApi.js';
+import { isRunnableCron } from '../utils/cron-utils.js';
 
 export type SimpleMode = 'copy' | 'mirror' | 'two-way' | 'backup';
 export type SimpleWhen = 'auto' | 'schedule' | 'manual';
@@ -371,7 +372,12 @@ export function validateSimpleForm(f: SimpleJobForm): Partial<Record<keyof Simpl
   if (f.when === 'auto' && !f.events.changed && !f.events.added && !f.events.deleted) {
     e.events = 'simpleJob.error.events';
   }
-  if (f.when === 'schedule' && !f.cron.trim()) e.cron = 'simpleJob.error.cron';
+  if (f.when === 'schedule') {
+    if (!f.cron.trim()) e.cron = 'simpleJob.error.cron';
+    // Review 2026-11-12 #50: a schedule that cannot be armed was saved, shown
+    // on the card and never fired.
+    else if (!isRunnableCron(f.cron)) e.cron = 'simpleJob.error.cronInvalid';
+  }
 
   if (f.mode === 'backup') {
     const template = f.nameTemplate.trim();

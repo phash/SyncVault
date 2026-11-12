@@ -113,6 +113,54 @@ describe('Job Routes', () => {
 
       expect(res.statusCode).toBe(400);
     });
+
+    // Review 2026-11-12 #50: any non-empty string was saved; the scheduler
+    // then refused it when arming and the job never ran on its schedule.
+    it.each(['0 2 * *', '0 25 * * *', 'NaN 0 * * *'])(
+      'refuses a schedule the scheduler cannot arm (%s) and saves nothing',
+      async (cron) => {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/jobs',
+          payload: makeJobPayload({ triggers: [{ type: 'schedule', cron }] }),
+        });
+
+        expect(res.statusCode).toBe(400);
+        const list = await app.inject({ method: 'GET', url: '/api/jobs' });
+        expect(list.json<{ data: unknown[] }>().data).toEqual([]);
+      },
+    );
+
+    it('accepts a valid schedule', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        payload: makeJobPayload({ triggers: [{ type: 'schedule', cron: '30 18 * * 1-5' }] }),
+      });
+
+      expect(res.statusCode).toBe(201);
+    });
+
+    it('refuses such a schedule on an update and keeps the stored one', async () => {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        payload: makeJobPayload({ triggers: [{ type: 'schedule', cron: '0 3 * * *' }] }),
+      });
+      const id = created.json<{ data: { id: string } }>().data.id;
+
+      const res = await app.inject({
+        method: 'PUT',
+        url: `/api/jobs/${id}`,
+        payload: { triggers: [{ type: 'schedule', cron: '0 2 * *' }] },
+      });
+
+      expect(res.statusCode).toBe(400);
+      const stored = await app.inject({ method: 'GET', url: `/api/jobs/${id}` });
+      expect(stored.json<{ data: { triggers: unknown[] } }>().data.triggers).toEqual([
+        { type: 'schedule', cron: '0 3 * * *' },
+      ]);
+    });
   });
 
   // ── GET /api/jobs/:id ───────────────────────────────────────────────

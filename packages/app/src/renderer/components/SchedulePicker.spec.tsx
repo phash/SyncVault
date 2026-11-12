@@ -130,4 +130,71 @@ describe('SchedulePicker', () => {
     const wedBtn = screen.getByTestId('schedule-dow-wed');
     expect(wedBtn.getAttribute('aria-checked')).toBe('true');
   });
+
+  // ── Review 2026-11-12 #50 ────────────────────────────────────────────────
+  // A schedule the scheduler cannot arm was saved and never fired.
+  describe('a schedule that cannot run (review 2026-11-12 #50)', () => {
+    it('does not turn a cleared time field into "NaN 0 * * *"', () => {
+      const { onChange } = renderPicker('0 2 * * *');
+
+      fireEvent.change(screen.getByTestId('schedule-time'), { target: { value: '' } });
+
+      for (const call of onChange.mock.calls) expect(String(call[0])).not.toContain('NaN');
+      expect(onChange).not.toHaveBeenCalled();
+      // The next valid time is taken again.
+      fireEvent.change(screen.getByTestId('schedule-time'), { target: { value: '03:30' } });
+      expect(onChange).toHaveBeenLastCalledWith('30 3 * * *');
+    });
+
+    it('says so when the typed expression cannot run, as text and for screen readers', () => {
+      renderPicker('0 2 * * *');
+      fireEvent.click(screen.getByTestId('schedule-toggle-advanced'));
+      const input = screen.getByTestId('schedule-raw-input');
+      expect(input).toHaveAttribute('aria-invalid', 'false');
+      expect(screen.queryByTestId('schedule-raw-error')).toBeNull();
+
+      fireEvent.change(input, { target: { value: '0 2 * *' } });
+
+      const error = screen.getByTestId('schedule-raw-error');
+      expect(error).toHaveAttribute('role', 'alert');
+      expect(error.textContent).toMatch(/\S/);
+      expect(input).toHaveAttribute('aria-invalid', 'true');
+      expect(input).toHaveAttribute('aria-describedby', error.id);
+    });
+
+    it('shows no error for an expression that can run', () => {
+      renderPicker('0 2 * * *');
+      fireEvent.click(screen.getByTestId('schedule-toggle-advanced'));
+
+      fireEvent.change(screen.getByTestId('schedule-raw-input'), {
+        target: { value: '30 18 * * 1-5' },
+      });
+
+      expect(screen.queryByTestId('schedule-raw-error')).toBeNull();
+    });
+
+    it('limits "every N hours" to 23 — a larger step only ever fires at midnight', () => {
+      const { onChange } = renderPicker('0 */2 * * *');
+
+      fireEvent.change(screen.getByTestId('schedule-interval'), { target: { value: '30' } });
+
+      expect(onChange).toHaveBeenLastCalledWith('0 */23 * * *');
+    });
+
+    it('brings a large interval down when the frequency is switched to hourly', () => {
+      const { onChange } = renderPicker('*/45 * * * *');
+
+      fireEvent.change(screen.getByTestId('schedule-frequency'), { target: { value: 'hourly' } });
+
+      expect(onChange).toHaveBeenLastCalledWith('0 */23 * * *');
+    });
+
+    it('still allows every 45 minutes', () => {
+      const { onChange } = renderPicker('*/5 * * * *');
+
+      fireEvent.change(screen.getByTestId('schedule-interval'), { target: { value: '45' } });
+
+      expect(onChange).toHaveBeenLastCalledWith('*/45 * * * *');
+    });
+  });
 });

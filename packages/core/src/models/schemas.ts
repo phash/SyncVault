@@ -3,6 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { z } from 'zod';
+import cron from 'node-cron';
 import { JobType, TriggerType, RunStatus, LogLevel, ConflictStrategy } from './types.js';
 import { resolveSafePath } from './file-path-policy.js';
 
@@ -70,7 +71,15 @@ export const ManualTriggerSchema = z.object({
 
 export const ScheduleTriggerSchema = z.object({
   type: z.literal(TriggerType.Schedule),
-  cron: z.string().min(1),
+  // Review 2026-11-12 #50: checked with the validator of the library that
+  // arms it. A schedule that only fails when it is armed is saved, shown on
+  // the card and never fires.
+  cron: z
+    .string()
+    .min(1)
+    .refine((expression) => cron.validate(expression), {
+      message: 'Invalid schedule: not a cron expression the scheduler can run',
+    }),
 });
 
 const fileWatcherDebounce = z.number().int().nonnegative().optional();

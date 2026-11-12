@@ -81,6 +81,7 @@
       "destination": "Scegli una cartella di destinazione.",
       "sameAsSource": "La cartella di destinazione e di origine non possono essere identiche.",
       "cron": "Specifica una pianificazione.",
+      "cronInvalid": "Questa pianificazione non può essere eseguita. Correggila o passa alla vista semplice.",
       "save": "Salvataggio non riuscito. Riprova.",
       "nameTemplate": "Inserisci uno schema di nome per il backup.",
       "nameTemplateInvalid": "Lo schema del nome contiene un carattere non consentito nei nomi dei file.",
@@ -905,6 +906,7 @@
     "advanced": "Avanzate (cron)",
     "simpleMode": "Vista semplice",
     "complexCron": "Espressione cron complessa — modificare manualmente",
+    "invalidCron": "Questa non è una pianificazione valida. Sono previsti cinque campi, ad es. «0 2 * * *» per ogni giorno alle 02:00.",
     "days": {
       "mon": "Lun",
       "tue": "Mar",

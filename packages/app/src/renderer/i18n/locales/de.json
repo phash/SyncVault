@@ -81,6 +81,7 @@
       "destination": "Bitte wähle einen Zielordner.",
       "sameAsSource": "Ziel- und Quellordner dürfen nicht identisch sein.",
       "cron": "Bitte gib einen Zeitplan an.",
+      "cronInvalid": "Dieser Zeitplan kann nicht ausgeführt werden. Bitte korrigiere ihn oder wähle die einfache Ansicht.",
       "save": "Speichern fehlgeschlagen. Bitte erneut versuchen.",
       "nameTemplate": "Bitte gib ein Namensmuster für die Sicherung an.",
       "nameTemplateInvalid": "Das Namensmuster enthält ein in Dateinamen nicht erlaubtes Zeichen.",
@@ -905,6 +906,7 @@
     "advanced": "Erweitert (Cron)",
     "simpleMode": "Einfache Ansicht",
     "complexCron": "Komplexer Cron-Ausdruck — manuell bearbeiten",
+    "invalidCron": "Das ist kein gültiger Zeitplan. Erwartet werden fünf Felder, z. B. „0 2 * * *“ für täglich um 02:00 Uhr.",
     "days": {
       "mon": "Mo",
       "tue": "Di",
