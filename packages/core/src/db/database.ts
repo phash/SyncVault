@@ -296,7 +296,7 @@ function migrateV11(db: Database.Database): void {
 }
 
 /** The schema version the newest migration below produces. */
-const LATEST_SCHEMA_VERSION = 13;
+const LATEST_SCHEMA_VERSION = 14;
 
 function runMigrations(db: Database.Database): void {
   // CORE-8: V3–V5 and V11 rebuild tables via DROP TABLE + RENAME. With foreign keys
@@ -451,6 +451,18 @@ function migrateInTransaction(db: Database.Database): void {
         db.exec('ALTER TABLE runs ADD COLUMN error_code TEXT');
       }
       db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(13);
+    }
+
+    // Version 14: when an undo entry was written. The retention settings
+    // judged an entry by its run's start, and a resumed run keeps its first
+    // start — the restore copies its resumed pass wrote were purged at once
+    // as "older than the age limit". Existing rows keep NULL and fall back to
+    // the run start.
+    if (currentVersion < 14) {
+      if (hasTable(db, 'undo_items') && !hasColumn(db, 'undo_items', 'created_at')) {
+        db.exec('ALTER TABLE undo_items ADD COLUMN created_at INTEGER');
+      }
+      db.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(14);
     }
 
     // A rebuild that left a dangling reference must roll back, not commit a

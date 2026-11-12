@@ -22,14 +22,18 @@ interface UndoRow {
 const UNPAGINATED_SAFETY_CAP = 1000;
 
 /**
- * Age order of undo entries: the start of their run, then write order. Every
- * row has its run (ON DELETE CASCADE); the LEFT JOIN only keeps a row visible
- * should that ever not hold.
+ * Age of an undo entry: when it was written (`created_at`, schema v14). A
+ * row from before v14 has none and falls back to the start of its run. Not
+ * the run start alone: a resumed run keeps its first start, so what its
+ * resumed pass wrote today read as days old. Every row has its run (ON
+ * DELETE CASCADE); the LEFT JOIN only keeps a row visible should that ever
+ * not hold.
  */
 const BY_RUN_START = 'LEFT JOIN runs r ON r.id = u.run_id';
-const NEWEST_ORDER = 'ORDER BY COALESCE(r.started_at, 0) DESC, u.rowid DESC';
+const ENTRY_AGE = 'COALESCE(u.created_at, r.started_at)';
+const NEWEST_ORDER = `ORDER BY COALESCE(${ENTRY_AGE}, 0) DESC, u.rowid DESC`;
 const NEWEST_FIRST = `${BY_RUN_START} ${NEWEST_ORDER}`;
-const OLDEST_FIRST = `${BY_RUN_START} ORDER BY COALESCE(r.started_at, 0) ASC, u.rowid ASC`;
+const OLDEST_FIRST = `${BY_RUN_START} ORDER BY COALESCE(${ENTRY_AGE}, 0) ASC, u.rowid ASC`;
 
 function rowToUndoItem(row: UndoRow): UndoItem {
   return {
@@ -130,8 +134,9 @@ export class UndoRepository {
     this.db
       .prepare(
         `
-      INSERT INTO undo_items (id, run_id, original_path, backup_path, action, size, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO undo_items
+        (id, run_id, original_path, backup_path, action, size, expires_at, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `,
       )
       .run(
@@ -142,6 +147,7 @@ export class UndoRepository {
         data.action,
         data.size,
         data.expiresAt,
+        Date.now(),
       );
 
     return this.findById(id)!;
@@ -158,10 +164,12 @@ export class UndoRepository {
     if (items.length === 0) return;
 
     const insert = this.db.prepare(`
-      INSERT INTO undo_items (id, run_id, original_path, backup_path, action, size, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO undo_items
+        (id, run_id, original_path, backup_path, action, size, expires_at, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
+    const now = Date.now();
     this.db.transaction(() => {
       for (const item of items) {
         insert.run(
@@ -172,6 +180,7 @@ export class UndoRepository {
           item.action,
           item.size,
           item.expiresAt,
+          now,
         );
       }
     })();
@@ -197,17 +206,18 @@ export class UndoRepository {
    */
   /**
    * Review 2026-11-12 #13: the Undo page's "Maximalalter". Removes every entry
-   * whose run started at or before `cutoffMs` and returns the backup paths to
-   * unlink. Applies a LOWERED age to entries written under the old one (their
-   * `expires_at` still carries it); the run start stands in for the time the
-   * file was moved, so an entry may go up to one run's duration early.
+   * written at or before `cutoffMs` and returns the backup paths to unlink.
+   * Applies a LOWERED age to entries written under the old one (their
+   * `expires_at` still carries it). An entry from before schema v14 has no
+   * write time; its run start stands in, so such an entry may go up to one
+   * run's duration early.
    */
   purgeOlderThan(cutoffMs: number): string[] {
     return this.db.transaction(() => {
       const rows = this.db
         .prepare(
-          `SELECT u.id, u.backup_path FROM undo_items u JOIN runs r ON r.id = u.run_id
-           WHERE r.started_at <= ?`,
+          `SELECT u.id, u.backup_path FROM undo_items u ${BY_RUN_START}
+           WHERE ${ENTRY_AGE} <= ?`,
         )
         .all(cutoffMs) as { id: string; backup_path: string }[];
       const del = this.db.prepare('DELETE FROM undo_items WHERE id = ?');

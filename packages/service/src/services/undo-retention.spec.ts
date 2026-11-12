@@ -126,7 +126,6 @@ describe('undo retention settings (review 2026-11-12 #13)', () => {
       enabled: true,
     });
     const run = app.repos.runs.create({ jobId: job.id });
-    app.db.prepare('UPDATE runs SET started_at = ? WHERE id = ?').run(Date.now() - 3 * DAY, run.id);
     const backupPath = join(undoDir, run.id, 'old.txt');
     mkdirSync(join(undoDir, run.id), { recursive: true });
     writeFileSync(backupPath, 'old copy');
@@ -138,6 +137,10 @@ describe('undo retention settings (review 2026-11-12 #13)', () => {
       size: 8,
       expiresAt: Date.now() + 27 * DAY,
     });
+    // Written three days ago — the age the retention judges (not the run start).
+    app.db
+      .prepare('UPDATE undo_items SET created_at = ? WHERE id = ?')
+      .run(Date.now() - 3 * DAY, item.id);
 
     expect(await putSettings({ undoAgeLimitDays: '2' })).toBe(200);
 

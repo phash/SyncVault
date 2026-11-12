@@ -227,59 +227,63 @@ describe('UndoRepository', () => {
       return id;
     }
 
-    it('purgeOlderThan removes the entries of runs started before the cutoff', () => {
-      const oldRun = runStartedAt(1_000);
-      const newRun = runStartedAt(5_000);
+    function entry(run: string, path: string, size = 1): void {
       undoRepo.create({
-        runId: oldRun,
-        originalPath: '/a',
-        backupPath: '/old',
+        runId: run,
+        originalPath: path,
+        backupPath: path,
         action: 'overwrite',
-        size: 1,
+        size,
         expiresAt: 9e12,
       });
-      undoRepo.create({
-        runId: newRun,
-        originalPath: '/b',
-        backupPath: '/new',
-        action: 'overwrite',
-        size: 1,
-        expiresAt: 9e12,
-      });
+    }
+
+    /** When the entry was written — the age the retention settings judge. */
+    function writtenAt(path: string, at: number | null): void {
+      db.prepare('UPDATE undo_items SET created_at = ? WHERE backup_path = ?').run(at, path);
+    }
+
+    it('purgeOlderThan removes the entries written before the cutoff', () => {
+      const run = runStartedAt(1_000);
+      entry(run, '/old');
+      entry(run, '/new');
+      writtenAt('/old', 1_500);
+      writtenAt('/new', 5_000);
 
       expect(undoRepo.purgeOlderThan(2_000)).toEqual(['/old']);
       expect(undoRepo.findAll().map((i) => i.backupPath)).toEqual(['/new']);
     });
 
+    // Review: a run resumed after a long pause keeps its first start. The
+    // restore copies its resumed pass writes today are not "8 days old".
+    it('purgeOlderThan keeps what a resumed run wrote today although the run started long ago', () => {
+      const resumed = runStartedAt(1_000);
+      entry(resumed, '/today');
+
+      expect(undoRepo.purgeOlderThan(Date.now() - 7 * 86_400_000)).toEqual([]);
+      expect(undoRepo.findAll().map((i) => i.backupPath)).toEqual(['/today']);
+    });
+
+    it('an entry from before the write time was stored is judged by its run start', () => {
+      const oldRun = runStartedAt(1_000);
+      const newRun = runStartedAt(5_000);
+      entry(oldRun, '/old');
+      entry(newRun, '/new');
+      writtenAt('/old', null);
+      writtenAt('/new', null);
+
+      expect(undoRepo.purgeOlderThan(2_000)).toEqual(['/old']);
+    });
+
     it('purgeOldestUntilUnder drops the oldest entries until the rest fits', () => {
-      const r1 = runStartedAt(1_000);
-      const r2 = runStartedAt(2_000);
-      const r3 = runStartedAt(3_000);
-      // Written newest run first, so write order alone would pick the wrong ones.
-      undoRepo.create({
-        runId: r3,
-        originalPath: '/c',
-        backupPath: '/c',
-        action: 'overwrite',
-        size: 1_000,
-        expiresAt: 9e12,
-      });
-      undoRepo.create({
-        runId: r1,
-        originalPath: '/a',
-        backupPath: '/a',
-        action: 'overwrite',
-        size: 1_000,
-        expiresAt: 9e12,
-      });
-      undoRepo.create({
-        runId: r2,
-        originalPath: '/b',
-        backupPath: '/b',
-        action: 'overwrite',
-        size: 1_000,
-        expiresAt: 9e12,
-      });
+      const run = runStartedAt(1_000);
+      // Written newest first, so write order alone would pick the wrong ones.
+      entry(run, '/c', 1_000);
+      entry(run, '/a', 1_000);
+      entry(run, '/b', 1_000);
+      writtenAt('/c', 3_000);
+      writtenAt('/a', 1_000);
+      writtenAt('/b', 2_000);
 
       expect(undoRepo.purgeOldestUntilUnder(5_000)).toEqual([]);
       expect(undoRepo.purgeOldestUntilUnder(1_500)).toEqual(['/a', '/b']);

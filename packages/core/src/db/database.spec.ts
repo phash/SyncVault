@@ -82,12 +82,12 @@ describe('createDatabase', () => {
     expect(table?.name).toBe('schema_version');
   });
 
-  it('should set schema version to 13', () => {
+  it('should set schema version to 14', () => {
     const db = makeDb();
     const row = db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as {
       ver: number;
     };
-    expect(row.ver).toBe(13);
+    expect(row.ver).toBe(14);
   });
 
   it('V8 migration — creates the composite (job_id, status, started_at) runs index (DB-01)', () => {
@@ -506,7 +506,7 @@ describe('V11 migration — run owners and the archive hash (0.10.4)', () => {
   it('keeps every run, log, undo item and ledger row, with no dangling reference', () => {
     const db = openV10();
     try {
-      expect(versionOf(db)).toBe(13);
+      expect(versionOf(db)).toBe(14);
       expect(countOf(db, 'runs')).toBe(2);
       expect(countOf(db, 'logs')).toBe(1);
       expect(countOf(db, 'undo_items')).toBe(1);
@@ -663,7 +663,7 @@ describe('V11 migration — run owners and the archive hash (0.10.4)', () => {
 
     const again = createDatabase(dbPath);
     try {
-      expect(versionOf(again)).toBe(13);
+      expect(versionOf(again)).toBe(14);
       expect(again.prepare("SELECT workflow_id FROM runs WHERE id = 'w-run'").get()).toEqual({
         workflow_id: 'w1',
       });
@@ -741,7 +741,7 @@ describe('V12 migration — runs.throughput_bytes', () => {
     try {
       expect(
         (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
-      ).toBe(13);
+      ).toBe(14);
       expect(db.prepare("SELECT * FROM runs WHERE id = 'r1'").get()).toEqual({
         id: 'r1',
         job_id: 'j1',
@@ -811,11 +811,47 @@ describe('V13 migration — logs.code and runs.error_code', () => {
     try {
       expect(
         (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
-      ).toBe(13);
+      ).toBe(14);
       expect(db.prepare("SELECT error_code FROM runs WHERE id = 'r1'").get()).toEqual({
         error_code: 'X',
       });
       expect(db.prepare('SELECT code FROM logs').get()).toEqual({ code: null });
+    } finally {
+      db.close();
+    }
+  });
+});
+
+// V14 adds undo_items.created_at — the retention settings judge an entry by
+// when it was written, not by its run's start (a resumed run keeps that).
+describe('V14 migration — undo_items.created_at', () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  it('adds the column with NULL for existing rows, and runs twice without harm', () => {
+    dir = mkdtempSync(join(tmpdir(), 'sv-db-v14-'));
+    const dbPath = join(dir, 'v13.db');
+    const first = createDatabase(dbPath);
+    first.exec(`INSERT INTO jobs VALUES ('j1','Job',NULL,'backup','{}','{}','[]','{}','{}',1,1,1)`);
+    first.exec(`INSERT INTO runs (id, job_id, status, started_at) VALUES ('r1','j1','error',1)`);
+    first.exec(
+      `INSERT INTO undo_items (id, run_id, original_path, backup_path, action, size, expires_at)
+       VALUES ('u1','r1','/a','/b','delete',1,9)`,
+    );
+    first.prepare('DELETE FROM schema_version WHERE version >= 14').run();
+    first.close();
+
+    const db = createDatabase(dbPath);
+    try {
+      expect(
+        (db.prepare('SELECT MAX(version) AS ver FROM schema_version').get() as { ver: number }).ver,
+      ).toBe(14);
+      expect(db.prepare("SELECT created_at FROM undo_items WHERE id = 'u1'").get()).toEqual({
+        created_at: null,
+      });
     } finally {
       db.close();
     }
