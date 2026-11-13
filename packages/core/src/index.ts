@@ -96,16 +96,6 @@ export type {
   PhotoOrganizerOptions,
 } from './photo-sync/index.js';
 
-export { BackupVerifier } from './verification/index.js';
-export type {
-  FileVerificationStatus,
-  FileVerificationResult,
-  VerificationReport,
-  VerificationProgress,
-  BackupVerifierEvents,
-  VerifyRunOptions,
-} from './verification/index.js';
-
 export { SyncConfigManager, SyncConfigError } from './multi-sync/index.js';
 export type {
   PortableJobConfig,

@@ -262,7 +262,7 @@ export class PhotoOrganizer {
 
   /**
    * PERF-07: SHA-256 the file via `createReadStream` + incremental
-   * `hash.update`, mirroring `BackupVerifier.hashFile` and the scanner's
+   * `hash.update`, mirroring the scanner's
    * `computeFileHash`. The previous `readFile` buffered the entire image into
    * one Buffer — a 30–80 MB RAW per concurrent hash spiked RSS, and a file
    * over Node's buffer ceiling threw `ERR_FS_FILE_TOO_LARGE` outright.

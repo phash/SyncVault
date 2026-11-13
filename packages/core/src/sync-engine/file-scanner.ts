@@ -530,7 +530,7 @@ export class FileScanner {
    * hashing — a 4 GB media file threw `ERR_FS_FILE_TOO_LARGE` outright
    * and anything below that spiked RSS by the full file size per
    * concurrent hash. Streaming keeps memory flat regardless of file size
-   * and matches the pattern already used by `BackupVerifier`.
+   * and matches the other streaming SHA-256 helpers.
    */
   private computeFileHash(filePath: string, signal?: AbortSignal): Promise<string> {
     return new Promise<string>((resolve, reject) => {

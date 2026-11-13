@@ -14,7 +14,7 @@
 // and the artifact lifetime.
 //
 // `hashFile` is new rather than reused: the two SHA-256 helpers that exist
-// (`sha256File` in `move.ts`, `BackupVerifier.hashFile`) are module-private.
+// (`sha256File` in `move.ts`, `computeFileHash` in the scanner) are private.
 // ---------------------------------------------------------------------------
 
 import { execFile } from 'node:child_process';

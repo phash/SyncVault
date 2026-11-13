@@ -53,7 +53,10 @@ export const RATE_LIMIT_PHOTO_EXECUTE_MAX = 60;
  * part under 512 KiB; this leaves room for paths up to MAX_PATH_LEN.
  */
 export const PHOTO_EXECUTE_BODY_LIMIT = 4 * 1024 * 1024;
-/** POST /jobs/:id/verify: hashes every file on both sides of a job (SVC-23). */
+/**
+ * POST /workflows/:id/backups/:artifactId/verify: re-hashes a whole archive
+ * (#98). Before, the same limit guarded the removed job verify (SVC-23).
+ */
 export const RATE_LIMIT_VERIFY_MAX = 5;
 /**
  * GET /jobs/:id/compare (review 2026-11-12 #10): walks both folders of a job

@@ -31,7 +31,6 @@ import jobRoutes from './routes/job-routes.js';
 import runRoutes from './routes/run-routes.js';
 import settingsRoutes from './routes/settings-routes.js';
 import emailRoutes from './routes/email-routes.js';
-import verificationRoutes from './routes/verification-routes.js';
 import photoRoutes from './routes/photo-routes.js';
 import wsRoutes from './routes/ws-routes.js';
 import workflowRoutes from './routes/workflow-routes.js';
@@ -406,7 +405,6 @@ export async function createServer(options?: ServerOptions): Promise<FastifyInst
     app.register(runRoutes, { prefix: '/api' }),
     app.register(settingsRoutes, { prefix: '/api' }),
     app.register(emailRoutes, { prefix: '/api' }),
-    app.register(verificationRoutes, { prefix: '/api' }),
     app.register(photoRoutes, { prefix: '/api' }),
     app.register(wsRoutes),
     app.register(workflowRoutes, { prefix: '/api' }),
