@@ -29,7 +29,13 @@ export function isStrictlyInside(child: string, root: string): boolean {
 export type UndoBackupLocation =
   | { kind: 'ok'; path: string }
   | { kind: 'missing' }
-  | { kind: 'refused' };
+  /**
+   * `transient` (review 2026-11-12 #173): the path is inside the trash but
+   * could not be looked at just now (lstat / realpath failed with something
+   * other than ENOENT). The retention sweep keeps such a row and tries again;
+   * a refusal by containment or link is for good.
+   */
+  | { kind: 'refused'; transient?: true };
 
 /**
  * Locate an undo backup, or say why it cannot be used.
@@ -57,7 +63,7 @@ export async function locateUndoBackup(
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === 'ENOENT'
       ? { kind: 'missing' }
-      : { kind: 'refused' };
+      : { kind: 'refused', transient: true };
   }
   if (stat.isSymbolicLink() || !stat.isFile()) return { kind: 'refused' };
 
@@ -71,6 +77,6 @@ export async function locateUndoBackup(
     if (!isStrictlyInside(realCandidate, realRoot)) return { kind: 'refused' };
     return { kind: 'ok', path: realCandidate };
   } catch {
-    return { kind: 'refused' };
+    return { kind: 'refused', transient: true };
   }
 }

@@ -390,6 +390,65 @@ export class UndoRepository {
     })();
   }
 
+  /**
+   * Review 2026-11-12 #173: the rows the three purges above would remove —
+   * expired by their own `expires_at`, written at or before `olderThan`, then
+   * the oldest of the rest until it holds at most `maxBytes` — WITHOUT
+   * deleting anything. The retention sweep removes each file first and then
+   * deletes only the rows whose file is gone ({@link deleteByIds}): a file
+   * that could not be removed keeps its row and is tried again.
+   */
+  retentionCandidates(limits: {
+    olderThan: number;
+    maxBytes: number | null;
+    now?: number;
+  }): Array<{ id: string; backupPath: string }> {
+    const now = limits.now ?? Date.now();
+    return this.db.transaction(() => {
+      const picked = new Map<string, string>();
+      const expired = this.db
+        .prepare('SELECT id, backup_path FROM undo_items WHERE expires_at <= ?')
+        .all(now) as { id: string; backup_path: string }[];
+      const aged = this.db
+        .prepare('SELECT u.id, u.backup_path FROM undo_items u WHERE u.created_at <= ?')
+        .all(limits.olderThan) as { id: string; backup_path: string }[];
+      for (const row of [...expired, ...aged]) picked.set(row.id, row.backup_path);
+      if (limits.maxBytes !== null) {
+        let excess = this.totalSize() - limits.maxBytes;
+        const sizes = this.db.prepare('SELECT size FROM undo_items WHERE id = ?');
+        for (const id of picked.keys()) {
+          const row = sizes.get(id) as { size: number | null } | undefined;
+          excess -= row?.size ?? 0;
+        }
+        if (excess > 0) {
+          const rows = this.db
+            .prepare(`SELECT u.id, u.backup_path, u.size FROM undo_items u ${OLDEST_FIRST}`)
+            .iterate() as IterableIterator<{
+            id: string;
+            backup_path: string;
+            size: number | null;
+          }>;
+          for (const row of rows) {
+            if (excess <= 0) break;
+            if (picked.has(row.id)) continue;
+            picked.set(row.id, row.backup_path);
+            excess -= row.size ?? 0;
+          }
+        }
+      }
+      return [...picked].map(([id, backupPath]) => ({ id, backupPath }));
+    })();
+  }
+
+  /** #173: delete the given rows (the sweep removed their files), in one transaction. */
+  deleteByIds(ids: readonly string[]): void {
+    if (ids.length === 0) return;
+    const del = this.db.prepare('DELETE FROM undo_items WHERE id = ?');
+    this.db.transaction(() => {
+      for (const id of ids) del.run(id);
+    })();
+  }
+
   purgeExpired(): string[] {
     const now = Date.now();
     return this.db.transaction(() => {

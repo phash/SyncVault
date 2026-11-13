@@ -7,6 +7,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -158,7 +159,7 @@ describe('undo retention settings (review 2026-11-12 #13)', () => {
 
     it('runs a few seconds after start, not inside it', () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
-      const purge = vi.spyOn(app.repos.undo, 'purgeOlderThan');
+      const purge = vi.spyOn(app.repos.undo, 'retentionCandidates');
 
       app.syncEngine.start();
       expect(purge).not.toHaveBeenCalled();
@@ -169,7 +170,7 @@ describe('undo retention settings (review 2026-11-12 #13)', () => {
 
     it('does not run when the engine stops first', () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
-      const purge = vi.spyOn(app.repos.undo, 'purgeOlderThan');
+      const purge = vi.spyOn(app.repos.undo, 'retentionCandidates');
 
       app.syncEngine.start();
       app.syncEngine.stop();
@@ -261,6 +262,58 @@ describe('undo retention settings (review 2026-11-12 #13)', () => {
         expect(existsSync(keep)).toBe(true);
       },
     );
+
+    // Review 2026-11-12 #173: the rows went first. A copy that could not be
+    // removed at that moment (held open by a scanner, a backup agent) lost its
+    // row and stayed in the trash for good — invisible and outside the cap.
+    const posixUser = process.platform !== 'win32' && process.getuid?.() !== 0;
+
+    it.runIf(posixUser)('keeps the row of a copy it could not remove, and retries', async () => {
+      const { runId } = jobWithRun();
+      const folder = join(undoDir, runId);
+      mkdirSync(folder);
+      const stuck = join(folder, 'stuck.txt');
+      writeFileSync(stuck, 'held open');
+      const idStuck = expiredRow(runId, stuck);
+      const other = join(undoDir, 'other');
+      mkdirSync(other);
+      const free = join(other, 'free.txt');
+      writeFileSync(free, 'free');
+      const idFree = expiredRow(runId, free);
+      chmodSync(folder, 0o555); // the unlink fails, like a file held open
+      try {
+        await app.syncEngine.applyUndoRetention();
+      } finally {
+        chmodSync(folder, 0o755);
+      }
+
+      expect(app.repos.undo.findById(idStuck)).not.toBeNull();
+      expect(existsSync(stuck)).toBe(true);
+      expect(app.repos.undo.findById(idFree)).toBeNull();
+      expect(existsSync(free)).toBe(false);
+
+      await app.syncEngine.applyUndoRetention();
+
+      expect(app.repos.undo.findById(idStuck)).toBeNull();
+      expect(existsSync(stuck)).toBe(false);
+    });
+
+    it.runIf(posixUser)('keeps the row when the copy cannot even be looked at', async () => {
+      const { runId } = jobWithRun();
+      const folder = join(undoDir, runId);
+      mkdirSync(folder);
+      const copy = join(folder, 'a.txt');
+      writeFileSync(copy, 'old');
+      const id = expiredRow(runId, copy);
+      chmodSync(folder, 0o000); // lstat fails with EACCES — not "outside the trash"
+      try {
+        await app.syncEngine.applyUndoRetention();
+      } finally {
+        chmodSync(folder, 0o755);
+      }
+      expect(app.repos.undo.findById(id)).not.toBeNull();
+      expect(existsSync(copy)).toBe(true);
+    });
 
     it('deleting a job never removes the trash itself or what lies beside it', async () => {
       // Its own server whose trash sits inside `outside`: a run id of '..'

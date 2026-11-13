@@ -1673,58 +1673,79 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   }
 
   private async sweepUndoOnce(): Promise<void> {
-    let backupPaths: string[];
+    let candidates: Array<{ id: string; backupPath: string }>;
     try {
       // Expired by the age written with the entry, then (#13) by the age the
       // user set now (a lowered limit reaches older entries), then the size
-      // limit, oldest first.
+      // limit, oldest first. Review 2026-11-12 #173: only LISTED here — a row
+      // is deleted once its file is gone, so a file that could not be removed
+      // keeps its row and is tried again at the next sweep.
       const retention = parseUndoRetention((key) => this.repos.settings.get(key));
-      backupPaths = [
-        ...this.repos.undo.purgeExpired(),
-        ...this.repos.undo.purgeOlderThan(Date.now() - retention.ageMs),
-        ...(retention.maxBytes === null
-          ? []
-          : this.repos.undo.purgeOldestUntilUnder(retention.maxBytes)),
-      ];
+      candidates = this.repos.undo.retentionCandidates({
+        olderThan: Date.now() - retention.ageMs,
+        maxBytes: retention.maxBytes,
+      });
     } catch (err) {
       getFileLogger().warn('Undo retention sweep: DB purge failed', { err });
       return;
     }
-    if (backupPaths.length === 0) return;
+    if (candidates.length === 0) return;
 
     const dirsToTry = new Set<string>();
+    const gone: string[] = [];
     let removed = 0;
     let refused = 0;
-    for (const backupPath of backupPaths) {
+    let kept = 0;
+    for (const { id, backupPath } of candidates) {
       // #151: a row is data — a restored config DB can name any file. Only a
       // regular file inside the undo-trash (links resolved) is deleted; the
       // row of any other is dropped and the path left alone.
       const located = await locateUndoBackup(this.undoDir, backupPath);
       if (located.kind === 'missing') {
         removed++;
+        gone.push(id);
         continue;
       }
       if (located.kind === 'refused') {
+        if (located.transient === true) {
+          kept++;
+          continue;
+        }
         refused++;
+        gone.push(id);
         continue;
       }
       try {
         await rm(located.path, { force: true });
         removed++;
+        gone.push(id);
         const parent = dirname(backupPath);
         if (this.undoDir !== undefined && isStrictlyInside(parent, this.undoDir)) {
           dirsToTry.add(parent);
         }
       } catch (err) {
+        kept++;
         getFileLogger().warn('Undo retention sweep: could not remove backup file', {
           backupPath,
           err,
         });
       }
     }
+    try {
+      this.repos.undo.deleteByIds(gone);
+    } catch (err) {
+      // The files are gone; their rows point at nothing and the restore
+      // answers "missing". The next sweep finds them missing and drops them.
+      getFileLogger().warn('Undo retention sweep: could not delete the rows', { err });
+    }
     if (refused > 0) {
       getFileLogger().warn(
         `Undo retention sweep: left ${refused} file(s) alone that are not in the undo-trash`,
+      );
+    }
+    if (kept > 0) {
+      getFileLogger().warn(
+        `Undo retention sweep: ${kept} expired backup file(s) could not be removed now; tried again at the next sweep`,
       );
     }
 
@@ -1734,7 +1755,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     }
 
     getFileLogger().info(
-      `Undo retention sweep: removed ${removed}/${backupPaths.length} expired backup file(s)`,
+      `Undo retention sweep: removed ${removed}/${candidates.length} expired backup file(s)`,
     );
   }
 

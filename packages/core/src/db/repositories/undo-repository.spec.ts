@@ -500,6 +500,40 @@ describe('UndoRepository', () => {
       expect(undoRepo.findAll().map((i) => i.backupPath)).toEqual(['/c']);
       expect(undoRepo.totalSize()).toBe(1_000);
     });
+
+    // Review 2026-11-12 #173: the rows went before the files. A file that
+    // could not be removed at that moment stayed in the trash for good —
+    // invisible, outside the size cap. The sweep now lists the candidates,
+    // removes the files, and deletes only the rows whose file is gone.
+    it('retentionCandidates lists what the purges would take, and deletes nothing', () => {
+      const run = runStartedAt(1_000);
+      entry(run, '/expired', 1_000);
+      entry(run, '/old', 1_000);
+      entry(run, '/big', 3_000);
+      entry(run, '/keep', 1_000);
+      db.prepare('UPDATE undo_items SET expires_at = 1 WHERE backup_path = ?').run('/expired');
+      writtenAt('/expired', 9_000);
+      writtenAt('/old', 1_500);
+      writtenAt('/big', 3_000);
+      writtenAt('/keep', 5_000);
+
+      const candidates = undoRepo.retentionCandidates({ olderThan: 2_000, maxBytes: 1_500 });
+
+      expect(candidates.map((c) => c.backupPath).sort()).toEqual(['/big', '/expired', '/old']);
+      expect(new Set(candidates.map((c) => c.id)).size).toBe(3);
+      expect(undoRepo.findAll()).toHaveLength(4);
+    });
+
+    it('deleteByIds removes only the given rows', () => {
+      const run = runStartedAt(1_000);
+      entry(run, '/a');
+      entry(run, '/b');
+      const ids = undoRepo.findAll().map((i) => ({ id: i.id, path: i.backupPath }));
+      undoRepo.deleteByIds(ids.filter((i) => i.path === '/a').map((i) => i.id));
+      expect(undoRepo.findAll().map((i) => i.backupPath)).toEqual(['/b']);
+      undoRepo.deleteByIds([]);
+      expect(undoRepo.findAll()).toHaveLength(1);
+    });
   });
 
   describe('sortNewestFirst (#81)', () => {
