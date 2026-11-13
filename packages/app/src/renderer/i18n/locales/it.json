@@ -948,7 +948,21 @@
     "loadError": "Impossibile caricare il job. Non è stato modificato nulla.",
     "errorConvertPartial": "Il nuovo backup è stato salvato, ma non è stato possibile rimuovere il vecchio job. Salvando di nuovo verrà rimosso solo il vecchio job.",
     "errorConvertSyncMode": "Questo job esegue un mirroring o una sincronizzazione bidirezionale. Un workflow non può farlo – rimuovi i nuovi passaggi oppure crea un workflow separato per essi.",
-    "errorConflictSkipJob": "\"Salta\" esiste solo in un workflow. In \"Se il file di destinazione esiste già\" scegli \"Sovrascrivi\" o \"Sovrascrivi se più recente\"."
+    "errorConflictSkipJob": "\"Salta\" esiste solo in un workflow. In \"Se il file di destinazione esiste già\" scegli \"Sovrascrivi\" o \"Sovrascrivi se più recente\".",
+    "a11y": {
+      "nodeDescription": "Invio apre le impostazioni di questo passaggio. Canc lo elimina dopo una conferma.",
+      "nodeDescriptionMovable": "Invio apre le impostazioni di questo passaggio. Spostalo con i tasti freccia; Canc lo elimina dopo una conferma, Esc annulla.",
+      "nodeMoved": "Passaggio spostato {{direction}}. Nuova posizione: x {{x}}, y {{y}}.",
+      "direction": {
+        "up": "in alto",
+        "down": "in basso",
+        "left": "a sinistra",
+        "right": "a destra"
+      },
+      "edgeDescription": "Invio seleziona il collegamento. Poi Canc lo elimina, Esc annulla.",
+      "edgeLabel": "Collegamento da {{from}} a {{to}}",
+      "handle": "Punto di collegamento"
+    }
   },
   "common": {
     "loading": "Caricamento…",

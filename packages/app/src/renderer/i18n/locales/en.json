@@ -948,7 +948,21 @@
     "loadError": "The job could not be loaded. Nothing was changed.",
     "errorConvertPartial": "The new backup was saved, but the old job could not be removed. Saving again only removes the old job.",
     "errorConvertSyncMode": "This job mirrors or syncs both ways. A workflow cannot mirror or sync both ways – remove the new steps, or create a separate workflow for them.",
-    "errorConflictSkipJob": "\"Skip\" exists only in a workflow. Under \"If target file already exists\", choose \"Overwrite\" or \"Overwrite if newer\"."
+    "errorConflictSkipJob": "\"Skip\" exists only in a workflow. Under \"If target file already exists\", choose \"Overwrite\" or \"Overwrite if newer\".",
+    "a11y": {
+      "nodeDescription": "Enter opens the settings of this step. Delete removes it after a confirmation.",
+      "nodeDescriptionMovable": "Enter opens the settings of this step. Move it with the arrow keys; Delete removes it after a confirmation, Escape cancels.",
+      "nodeMoved": "Step moved {{direction}}. New position: x {{x}}, y {{y}}.",
+      "direction": {
+        "up": "up",
+        "down": "down",
+        "left": "left",
+        "right": "right"
+      },
+      "edgeDescription": "Enter selects the connection. Then Delete removes it, Escape cancels.",
+      "edgeLabel": "Connection from {{from}} to {{to}}",
+      "handle": "Connection point"
+    }
   },
   "common": {
     "loading": "Loading…",

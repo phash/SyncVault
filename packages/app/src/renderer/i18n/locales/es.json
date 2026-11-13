@@ -948,7 +948,21 @@
     "loadError": "No se pudo cargar la tarea. No se ha modificado nada.",
     "errorConvertPartial": "La nueva copia de seguridad se guardó, pero no se pudo eliminar la tarea antigua. Al guardar de nuevo solo se elimina la tarea antigua.",
     "errorConvertSyncMode": "Este trabajo hace un espejo o una sincronización bidireccional. Un flujo de trabajo no puede hacerlo: quita los pasos nuevos o crea un flujo de trabajo aparte para ellos.",
-    "errorConflictSkipJob": "«Omitir» solo existe en un flujo de trabajo. En «Si el archivo de destino ya existe», elige «Sobrescribir» o «Sobrescribir si es más reciente»."
+    "errorConflictSkipJob": "«Omitir» solo existe en un flujo de trabajo. En «Si el archivo de destino ya existe», elige «Sobrescribir» o «Sobrescribir si es más reciente».",
+    "a11y": {
+      "nodeDescription": "Intro abre los ajustes de este paso. Supr lo elimina tras una confirmación.",
+      "nodeDescriptionMovable": "Intro abre los ajustes de este paso. Muévelo con las flechas; Supr lo elimina tras una confirmación, Esc cancela.",
+      "nodeMoved": "Paso movido {{direction}}. Nueva posición: x {{x}}, y {{y}}.",
+      "direction": {
+        "up": "hacia arriba",
+        "down": "hacia abajo",
+        "left": "a la izquierda",
+        "right": "a la derecha"
+      },
+      "edgeDescription": "Intro selecciona la conexión. Después Supr la elimina, Esc cancela.",
+      "edgeLabel": "Conexión de {{from}} a {{to}}",
+      "handle": "Punto de conexión"
+    }
   },
   "common": {
     "loading": "Cargando…",

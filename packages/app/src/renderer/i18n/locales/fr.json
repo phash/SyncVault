@@ -948,7 +948,21 @@
     "loadError": "Impossible de charger la tâche. Rien n'a été modifié.",
     "errorConvertPartial": "La nouvelle sauvegarde a été enregistrée, mais l'ancienne tâche n'a pas pu être supprimée. Enregistrer à nouveau supprime uniquement l'ancienne tâche.",
     "errorConvertSyncMode": "Ce job fait un miroir ou une synchronisation bidirectionnelle. Un workflow ne sait pas le faire – supprimez les nouvelles étapes ou créez un workflow séparé pour elles.",
-    "errorConflictSkipJob": "« Ignorer » n'existe que dans un workflow. Sous « Si le fichier cible existe déjà », choisissez « Écraser » ou « Écraser si plus récent »."
+    "errorConflictSkipJob": "« Ignorer » n'existe que dans un workflow. Sous « Si le fichier cible existe déjà », choisissez « Écraser » ou « Écraser si plus récent ».",
+    "a11y": {
+      "nodeDescription": "Entrée ouvre les réglages de cette étape. Suppr la supprime après confirmation.",
+      "nodeDescriptionMovable": "Entrée ouvre les réglages de cette étape. Déplacez-la avec les flèches ; Suppr la supprime après confirmation, Échap annule.",
+      "nodeMoved": "Étape déplacée {{direction}}. Nouvelle position : x {{x}}, y {{y}}.",
+      "direction": {
+        "up": "vers le haut",
+        "down": "vers le bas",
+        "left": "vers la gauche",
+        "right": "vers la droite"
+      },
+      "edgeDescription": "Entrée sélectionne la liaison. Ensuite Suppr la supprime, Échap annule.",
+      "edgeLabel": "Liaison de {{from}} vers {{to}}",
+      "handle": "Point de liaison"
+    }
   },
   "common": {
     "loading": "Chargement…",

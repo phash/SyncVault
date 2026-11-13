@@ -672,3 +672,18 @@ describe('PipelineEditorPage — a node from the keyboard (#69)', () => {
     expect(node).toHaveFocus();
   });
 });
+
+// Review 2026-11-12 (2) #176: React Flow's own screen-reader texts were English.
+describe('PipelineEditorPage — screen-reader texts of the canvas (#176)', () => {
+  it('describes the nodes in German', async () => {
+    renderWithProviders('job-editor', { jobId: 'job-1' });
+    await screen.findByDisplayValue('Test Job');
+    const desc = await waitFor(() => {
+      const d = document.querySelector('[id^="react-flow__node-desc"]');
+      if (!d) throw new Error('no node description');
+      return d;
+    });
+    expect(desc.textContent).toContain('Eingabe öffnet die Einstellungen');
+    expect(desc.textContent).not.toMatch(/Press enter/);
+  });
+});

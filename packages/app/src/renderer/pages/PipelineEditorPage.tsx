@@ -50,6 +50,7 @@ import {
   validatePipeline,
 } from '../pipeline/compiler.js';
 import { getNodeDefinition } from '../pipeline/node-registry.js';
+import { buildFlowAriaLabels, withEdgeAriaLabels } from '../pipeline/flow-a11y.js';
 import { computeLayout } from '../pipeline/auto-layout.js';
 import { useUndoRedo } from '../hooks/useUndoRedo.js';
 import { runStartErrorKey } from '../utils/run-start-error.js';
@@ -848,6 +849,11 @@ function PipelineEditorInner(): React.JSX.Element {
     [nodes, isWorkflowEdit],
   );
 
+  // Review 2026-11-12 (2) #176: React Flow's screen-reader texts in the UI
+  // language, and edges named by the steps they connect.
+  const flowAriaLabels = useMemo(() => buildFlowAriaLabels(t), [t]);
+  const flowEdges = useMemo(() => withEdgeAriaLabels(edges, nodes, t), [edges, nodes, t]);
+
   // Context value for child node components
   const editorContextValue = useMemo(
     () => ({
@@ -1009,7 +1015,8 @@ function PipelineEditorInner(): React.JSX.Element {
           <PipelineEditorContext.Provider value={editorContextValue}>
             <ReactFlow
               nodes={nodes}
-              edges={edges}
+              edges={flowEdges}
+              ariaLabelConfig={flowAriaLabels}
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
               onConnect={onConnect}
