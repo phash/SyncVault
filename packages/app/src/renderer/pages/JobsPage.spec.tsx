@@ -1343,3 +1343,22 @@ describe('JobsPage — switch a job off and on (#39)', () => {
     });
   });
 });
+
+// Review 2026-11-12 #10: the preview page asks GET /api/jobs/:id/compare,
+// which the service does not have — every click ended in "Dienst nicht
+// erreichbar". Until that endpoint exists, the card offers no preview.
+describe('JobsPage — no preview without its endpoint (#10)', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    socket = createFakeWebSocket();
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('shows no preview button on a sync job card', async () => {
+    stubFetchJobsAndRuns();
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    expect(screen.queryByTestId('job-preview-job-1')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Vorschau/ })).toBeNull();
+  });
+});

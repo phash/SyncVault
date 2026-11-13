@@ -505,11 +505,10 @@ export function JobsPage(): React.JSX.Element {
     [api, t],
   );
 
-  // APP-27: the Compare (preview) view was unreachable from the UI.
-  const handlePreview = useCallback(
-    (jobId: string) => navigate('compare-view', { jobId }),
-    [navigate],
-  );
+  // APP-27 wired a preview button to the Compare view. Review 2026-11-12 #10:
+  // that view asks GET /api/jobs/:id/compare, which the service does not
+  // have — every click ended in "Dienst nicht erreichbar". The card offers no
+  // preview until the endpoint exists (pass `onPreview` again then).
 
   const handleEdit = useCallback(
     (id: string, isWorkflow: boolean) => {
@@ -799,7 +798,6 @@ export function JobsPage(): React.JSX.Element {
                       stopping={stoppingIds.has(job.id)}
                       pausing={pausingIds.has(job.id)}
                       onStart={handleStart}
-                      onPreview={handlePreview}
                       onEdit={handleEdit}
                       onDelete={handleCardDelete}
                       onStop={handleStop}
@@ -833,7 +831,6 @@ export function JobsPage(): React.JSX.Element {
                 stopping={stoppingIds.has(job.id)}
                 pausing={pausingIds.has(job.id)}
                 onStart={handleStart}
-                onPreview={handlePreview}
                 onEdit={handleEdit}
                 onDelete={handleCardDelete}
                 onStop={handleStop}
