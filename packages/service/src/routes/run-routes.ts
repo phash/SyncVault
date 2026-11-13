@@ -19,6 +19,7 @@ import {
   type PaginationQuery,
 } from '../pagination.js';
 import { logRouteError, logRouteWarn } from '../logger.js';
+import { locateUndoBackup } from '../services/undo-trash-path.js';
 import { z } from 'zod';
 
 // ---------------------------------------------------------------------------
@@ -35,61 +36,6 @@ const RestoreBatchBodySchema = z
     ids: z.array(z.string().min(1).max(100)).min(1).max(MAX_PAGE_LIMIT),
   })
   .strict();
-
-/** Case-folded on Windows, where `C:\\Data` and `c:\\data` are one path. */
-function samePathKey(p: string): string {
-  return process.platform === 'win32' ? p.toLowerCase() : p;
-}
-
-function isInside(child: string, root: string): boolean {
-  const c = samePathKey(child);
-  const r = samePathKey(root.endsWith(path.sep) ? root : root + path.sep);
-  return c.startsWith(r);
-}
-
-/**
- * Locate an undo backup, or say why it cannot be used.
- *
- * SVC-4 (review 2026-10-03): backups are written by the executor into the
- * undo-trash (`<data dir>/undo-trash`), which is never on the user's path
- * allowlist — ProgramData is even on the denylist — so validating the backup
- * against that allowlist refused every restore in production. The authority
- * for a backup is the undo-trash itself: the path must lie inside it both
- * lexically and after resolving every link, and the file itself must not be a
- * link. A DB row pointing anywhere else is refused, never followed.
- */
-async function locateUndoBackup(
-  undoDir: string,
-  backupPath: string,
-): Promise<{ kind: 'ok'; path: string } | { kind: 'missing' } | { kind: 'refused' }> {
-  if (!undoDir) return { kind: 'refused' };
-  const root = path.resolve(undoDir);
-  const candidate = path.resolve(backupPath);
-  if (!isInside(candidate, root)) return { kind: 'refused' };
-
-  let stat;
-  try {
-    stat = await fs.lstat(candidate);
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'ENOENT'
-      ? { kind: 'missing' }
-      : { kind: 'refused' };
-  }
-  if (stat.isSymbolicLink() || !stat.isFile()) return { kind: 'refused' };
-
-  // A linked directory on the way in (junction, symlink) would pass the
-  // lexical check above; the resolved path has to stay inside too.
-  try {
-    const [realRoot, realCandidate] = await Promise.all([
-      fs.realpath(root),
-      fs.realpath(candidate),
-    ]);
-    if (!isInside(realCandidate, realRoot)) return { kind: 'refused' };
-    return { kind: 'ok', path: realCandidate };
-  } catch {
-    return { kind: 'refused' };
-  }
-}
 
 /** A run as the API answers it. */
 type ApiRun = Omit<Run, 'remainingPlan'>;

@@ -4,8 +4,8 @@
 // ---------------------------------------------------------------------------
 
 import { EventEmitter } from 'node:events';
-import { stat, rm, rmdir } from 'node:fs/promises';
-import { dirname, join, resolve as resolvePath, sep } from 'node:path';
+import { lstat, stat, rm, rmdir } from 'node:fs/promises';
+import { dirname, join, resolve as resolvePath } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import cron, { type ScheduledTask } from 'node-cron';
 import { watch, type FSWatcher } from 'chokidar';
@@ -73,6 +73,7 @@ import { JobStateError, JobStateErrorCode } from './job-state-error.js';
 import { WorkflowRunLog } from './workflow-run-log.js';
 import { LiveLogLimiter } from './live-log-limiter.js';
 import { classifyDestinationRoot } from './destination-root.js';
+import { RUN_ID_PATTERN, isStrictlyInside, locateUndoBackup } from './undo-trash-path.js';
 
 // Perf audit (2026-05) C1: coalesce the per-file `job:progress` stream to at
 // most one emit per this interval before it fans out to WebSocket clients.
@@ -1284,17 +1285,38 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
     const dirsToTry = new Set<string>();
     let removed = 0;
+    let refused = 0;
     for (const backupPath of backupPaths) {
-      try {
-        await rm(backupPath, { force: true });
-        dirsToTry.add(dirname(backupPath));
+      // #151: a row is data — a restored config DB can name any file. Only a
+      // regular file inside the undo-trash (links resolved) is deleted; the
+      // row of any other is dropped and the path left alone.
+      const located = await locateUndoBackup(this.undoDir, backupPath);
+      if (located.kind === 'missing') {
         removed++;
+        continue;
+      }
+      if (located.kind === 'refused') {
+        refused++;
+        continue;
+      }
+      try {
+        await rm(located.path, { force: true });
+        removed++;
+        const parent = dirname(backupPath);
+        if (this.undoDir !== undefined && isStrictlyInside(parent, this.undoDir)) {
+          dirsToTry.add(parent);
+        }
       } catch (err) {
         getFileLogger().warn('Undo retention sweep: could not remove backup file', {
           backupPath,
           err,
         });
       }
+    }
+    if (refused > 0) {
+      getFileLogger().warn(
+        `Undo retention sweep: left ${refused} file(s) alone that are not in the undo-trash`,
+      );
     }
 
     // Best-effort: prune now-empty run directories under the undo-trash.
@@ -2917,7 +2939,6 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   private async removeUndoFilesOfJob(jobId: string): Promise<void> {
     if (!this.undoDir) return;
     const root = resolvePath(this.undoDir);
-    const inside = (p: string): boolean => resolvePath(p).startsWith(root + sep);
     // `findByJobId` pages (default 100) — walk every page.
     const runs = [];
     for (let offset = 0; ; offset += 200) {
@@ -2927,14 +2948,35 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     }
     for (const run of runs) {
       for (const item of this.repos.undo.findByRunId(run.id)) {
-        if (!inside(item.backupPath)) continue;
+        // #151: the same containment as restore and the retention sweep.
+        const located = await locateUndoBackup(this.undoDir, item.backupPath);
+        if (located.kind !== 'ok') continue;
         try {
-          await rm(item.backupPath, { force: true });
+          await rm(located.path, { force: true });
         } catch (err) {
           getFileLogger().warn('Job delete: could not remove an undo backup', { jobId, err });
         }
       }
+      // #151: a run id from a restored DB ('..', a path) must not turn the
+      // recursive delete onto the trash itself or anything outside it. The
+      // engine names run folders by UUID; a link there is never followed.
       const runDir = join(root, run.id);
+      if (!RUN_ID_PATTERN.test(run.id) || !isStrictlyInside(runDir, root)) {
+        getFileLogger().warn('Job delete: skipped an undo-trash folder with an unexpected name', {
+          jobId,
+        });
+        continue;
+      }
+      const linked = await lstat(runDir).then(
+        (st) => st.isSymbolicLink(),
+        () => false,
+      );
+      if (linked) {
+        getFileLogger().warn('Job delete: skipped an undo-trash run folder that is a link', {
+          jobId,
+        });
+        continue;
+      }
       await rm(runDir, { recursive: true, force: true }).catch((err: unknown) => {
         getFileLogger().warn('Job delete: could not remove an undo-trash run folder', {
           jobId,

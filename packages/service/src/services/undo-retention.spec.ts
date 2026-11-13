@@ -178,6 +178,110 @@ describe('undo retention settings (review 2026-11-12 #13)', () => {
     });
   });
 
+  // Review 2026-11-12 #151: a restored config DB can name any path in an undo
+  // row. The sweep and the job-delete cleanup deleted whatever it named.
+  describe('only ever deletes inside the undo-trash', () => {
+    let outside: string;
+    beforeEach(() => {
+      outside = mkdtempSync(join(tmpdir(), 'sv-ret-outside-'));
+    });
+    afterEach(() => {
+      rmSync(outside, { recursive: true, force: true });
+    });
+
+    function jobWithRun(runId?: string): { jobId: string; runId: string } {
+      const job = app.repos.jobs.create({
+        name: 'Crafted',
+        description: '',
+        type: 'backup' as never,
+        source: { type: 'local', path: src },
+        destination: { type: 'local', path: dst },
+        triggers: [],
+        filters: {},
+        options: { conflictStrategy: 'newer-wins' as never, deleteOrphans: false },
+        enabled: true,
+      });
+      const run = app.repos.runs.create({ jobId: job.id });
+      if (runId === undefined) return { jobId: job.id, runId: run.id };
+      app.db.prepare('UPDATE runs SET id = ? WHERE id = ?').run(runId, run.id);
+      return { jobId: job.id, runId };
+    }
+
+    function expiredRow(runId: string, backupPath: string): string {
+      return app.repos.undo.create({
+        runId,
+        originalPath: join(dst, 'x'),
+        backupPath,
+        action: 'delete',
+        size: 1,
+        expiresAt: Date.now() - DAY,
+      }).id;
+    }
+
+    it('drops a row that names a file outside the trash and leaves the file', async () => {
+      const keep = join(outside, 'keep.txt');
+      writeFileSync(keep, 'thesis');
+      const id = expiredRow(jobWithRun().runId, keep);
+
+      await app.syncEngine.applyUndoRetention();
+
+      expect(app.repos.undo.findById(id)).toBeNull();
+      expect(existsSync(keep)).toBe(true);
+      expect(existsSync(outside)).toBe(true);
+    });
+
+    it('still removes an expired copy inside the trash and its empty run folder', async () => {
+      const { runId } = jobWithRun();
+      mkdirSync(join(undoDir, runId));
+      const copy = join(undoDir, runId, 'a.txt');
+      writeFileSync(copy, 'old');
+      expiredRow(runId, copy);
+
+      await app.syncEngine.applyUndoRetention();
+
+      expect(existsSync(copy)).toBe(false);
+      expect(existsSync(join(undoDir, runId))).toBe(false);
+      expect(existsSync(undoDir)).toBe(true);
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'does not follow a link in the trash to a file outside it',
+      async () => {
+        const { symlinkSync } = await import('node:fs');
+        const keep = join(outside, 'keep.txt');
+        writeFileSync(keep, 'thesis');
+        const { runId } = jobWithRun();
+        mkdirSync(join(undoDir, runId));
+        const link = join(undoDir, runId, 'link');
+        symlinkSync(keep, link);
+        expiredRow(runId, link);
+
+        await app.syncEngine.applyUndoRetention();
+
+        expect(existsSync(keep)).toBe(true);
+      },
+    );
+
+    it('deleting a job never removes the trash itself or what lies beside it', async () => {
+      // Its own server whose trash sits inside `outside`: a run id of '..'
+      // must never reach anything above that folder, even with the bug.
+      await app.close();
+      const trash = join(outside, 'trash');
+      mkdirSync(trash);
+      app = await createTestServer({ undoDir: trash });
+      const sentinel = join(outside, 'sentinel.txt');
+      writeFileSync(sentinel, 'keep');
+      const { jobId, runId } = jobWithRun('..');
+      expect(app.repos.runs.findByJobId(jobId).map((r) => r.id)).toEqual([runId]);
+
+      const res = await app.inject({ method: 'DELETE', url: `/api/jobs/${jobId}` });
+      expect(res.statusCode).toBeLessThan(300);
+
+      expect(existsSync(trash)).toBe(true);
+      expect(existsSync(sentinel)).toBe(true);
+    });
+  });
+
   it('refuses values the engine could not apply', async () => {
     expect(await putSettings({ undoMaxSizeMb: 'abc' })).toBe(400);
     expect(await putSettings({ undoMaxSizeMb: '0' })).toBe(400);
