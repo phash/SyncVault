@@ -776,7 +776,7 @@
 
 .sv-input-with-browse__btn:hover {
   background: var(--sv-surface-sunken);
-  border-color: var(--sv-border-interactive);
+  border-color: var(--sv-border-strong);
 }
 
 .sv-select {
@@ -2638,7 +2638,7 @@
 .sv-pipeline-editor__fab:hover:not(:disabled) {
   background: var(--sv-surface-sunken);
   box-shadow: var(--sv-shadow-sm);
-  border-color: var(--sv-border-interactive);
+  border-color: var(--sv-border-strong);
 }
 
 /* ── Workspace (sidebar + canvas) ── */
@@ -2895,7 +2895,7 @@
 }
 .sv-pipeline-node__inline-config {
   padding: var(--sv-space-3) var(--sv-space-4);
-  border-top: 1px solid var(--sv-border);
+  border-top: 1px solid var(--sv-border-default);
 }
 .sv-node-config-fields--compact .sv-node-config-panel__field {
   margin-bottom: var(--sv-space-2);
@@ -3056,55 +3056,6 @@
   outline: 2px solid var(--sv-danger, #ef4444);
   outline-offset: 2px;
   opacity: 1;
-}
-
-/* ── Delete / generic confirm dialog ── */
-
-.sv-confirm-dialog {
-  position: fixed;
-  inset: 0;
-  z-index: 300;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.sv-confirm-dialog__backdrop {
-  position: absolute;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.5);
-}
-
-.sv-confirm-dialog__box {
-  position: relative;
-  z-index: 1;
-  background: var(--sv-surface-elevated);
-  border: 1px solid var(--sv-border-default);
-  border-radius: var(--sv-radius-lg);
-  padding: var(--sv-space-6);
-  max-width: 360px;
-  width: 90%;
-  box-shadow: var(--sv-shadow-lg);
-}
-
-.sv-confirm-dialog__title {
-  margin: 0 0 var(--sv-space-2);
-  font-size: var(--sv-font-size-base);
-  font-weight: 600;
-  color: var(--sv-text-primary);
-}
-
-.sv-confirm-dialog__desc {
-  margin: 0 0 var(--sv-space-5);
-  font-size: var(--sv-font-size-sm);
-  color: var(--sv-text-secondary);
-  line-height: 1.5;
-}
-
-.sv-confirm-dialog__actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--sv-space-2);
 }
 
 /* ── Danger button variant ── */
@@ -3405,7 +3356,7 @@
 
 .sv-node-config-panel__browse:hover {
   background: var(--sv-surface-sunken);
-  border-color: var(--sv-border-interactive);
+  border-color: var(--sv-border-strong);
 }
 
 /* ── Advanced (collapsible) section ── */
@@ -3628,7 +3579,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 /* Suggestion popup — smart sections */
 .sv-suggestion-popup__section {
-  border-bottom: 1px solid var(--sv-border);
+  border-bottom: 1px solid var(--sv-border-default);
 }
 .sv-suggestion-popup__section:last-child {
   border-bottom: none;
@@ -4022,7 +3973,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   gap: var(--sv-space-3);
   align-items: center;
   padding: var(--sv-space-3) var(--sv-space-4);
-  border-bottom: 1px solid var(--sv-border);
+  border-bottom: 1px solid var(--sv-border-default);
 }
 
 .sv-dashboard-job:last-child {
@@ -4711,7 +4662,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 .sv-node-sidebar {
   width: 220px;
   min-width: 200px;
-  border-right: 1px solid var(--sv-border);
+  border-right: 1px solid var(--sv-border-default);
   /* Review 2026-11-12 (3) #75: the page surface, not the always-dark app
      sidebar — the text below uses the theme's colours. */
   background: var(--sv-surface-card);
@@ -5121,7 +5072,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   align-items: center;
   justify-content: space-between;
   padding: var(--sv-space-3) var(--sv-space-4);
-  border-bottom: 1px solid var(--sv-border);
+  border-bottom: 1px solid var(--sv-border-default);
 }
 
 .sv-wizard__title {
@@ -5197,7 +5148,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   justify-content: flex-end;
   gap: var(--sv-space-2);
   padding-top: var(--sv-space-3);
-  border-top: 1px solid var(--sv-border);
+  border-top: 1px solid var(--sv-border-default);
 }
 
 /* ---------------------------------------------------------------------------
@@ -5225,7 +5176,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 .sv-modal {
-  background: var(--sv-bg-primary);
+  background: var(--sv-surface-elevated);
   border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius-lg);
   box-shadow: var(--sv-shadow-lg);
@@ -5251,13 +5202,13 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: var(--sv-space-md) var(--sv-space-lg);
-  border-bottom: 1px solid var(--sv-border);
+  padding: var(--sv-space-4) var(--sv-space-6);
+  border-bottom: 1px solid var(--sv-border-default);
   flex-shrink: 0;
 }
 
 .sv-modal__title {
-  font-size: var(--sv-font-lg);
+  font-size: var(--sv-font-size-lg);
   font-weight: 600;
   margin: 0;
 }
@@ -5274,7 +5225,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   border: none;
   cursor: pointer;
   color: var(--sv-text-secondary);
-  padding: var(--sv-space-xs);
+  padding: var(--sv-space-1);
   border-radius: var(--sv-radius-sm);
   display: flex;
   align-items: center;
@@ -5282,12 +5233,12 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 .sv-modal__close:hover {
-  background: var(--sv-bg-secondary);
+  background: var(--sv-surface-hover);
   color: var(--sv-text-primary);
 }
 
 .sv-modal__body {
-  padding: var(--sv-space-md) var(--sv-space-lg);
+  padding: var(--sv-space-4) var(--sv-space-6);
   overflow-y: auto;
   flex: 1;
 }
@@ -5303,8 +5254,8 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 .sv-run-log__entry {
   display: flex;
   align-items: flex-start;
-  gap: var(--sv-space-sm);
-  padding: var(--sv-space-xs) 0;
+  gap: var(--sv-space-2);
+  padding: var(--sv-space-1) 0;
   border-bottom: 1px solid var(--sv-border-light, rgba(255, 255, 255, 0.06));
   font-size: var(--sv-font-sm);
   font-family: var(--sv-font-mono, 'Cascadia Code', 'Fira Code', monospace);
@@ -5315,11 +5266,11 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 .sv-run-log__entry--warn {
-  color: var(--sv-warning);
+  color: var(--sv-status-warning);
 }
 
 .sv-run-log__entry--error {
-  color: var(--sv-error);
+  color: var(--sv-status-error);
 }
 
 .sv-run-log__time {
@@ -5337,7 +5288,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 .sv-run-log__empty {
   text-align: center;
   color: var(--sv-text-secondary);
-  padding: var(--sv-space-xl) 0;
+  padding: var(--sv-space-8) 0;
 }
 
 /* Review 2026-11-12 #59: the problems filter and the row count. */
@@ -5373,7 +5324,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 
 .sv-log-icon-btn:hover {
   color: var(--sv-accent);
-  background: var(--sv-bg-secondary);
+  background: var(--sv-surface-hover);
 }
 
 .sv-log-icon-btn:focus-visible {
@@ -5386,7 +5337,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
    ========================================================================== */
 
 .sv-confirm-dialog {
-  background: var(--sv-bg-primary);
+  background: var(--sv-surface-elevated);
   border: 1px solid var(--sv-border-default);
   border-radius: var(--sv-radius-lg);
   box-shadow: var(--sv-shadow-lg);
@@ -5418,7 +5369,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 .sv-confirm-dialog__message {
-  font-size: var(--sv-text-sm);
+  font-size: var(--sv-font-size-md);
   color: var(--sv-text-secondary);
   margin: 0;
   line-height: 1.5;
@@ -5458,18 +5409,18 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
   align-items: center;
   gap: var(--sv-space-3);
   padding-bottom: var(--sv-space-2);
-  border-bottom: 1px solid var(--sv-border);
+  border-bottom: 1px solid var(--sv-border-default);
 }
 
 .sv-schedule-group__title {
-  font-size: var(--sv-text-base);
+  font-size: var(--sv-font-size-base);
   font-weight: 600;
   color: var(--sv-text-primary);
   margin: 0;
 }
 
 .sv-schedule-group__count {
-  font-size: var(--sv-text-sm);
+  font-size: var(--sv-font-size-md);
   color: var(--sv-text-secondary);
   font-weight: 400;
 }
@@ -5503,12 +5454,12 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 .sv-next-job-card:hover {
-  border-color: var(--sv-primary);
+  border-color: var(--sv-accent);
 }
 
 .sv-next-job-card__name {
   font-weight: 600;
-  font-size: var(--sv-text-base);
+  font-size: var(--sv-font-size-base);
   color: var(--sv-text-primary);
   white-space: nowrap;
   overflow: hidden;
@@ -5516,7 +5467,7 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 .sv-next-job-card__desc {
-  font-size: var(--sv-text-sm);
+  font-size: var(--sv-font-size-md);
   color: var(--sv-text-secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -5533,13 +5484,13 @@ details.sv-node-config-panel__advanced[open] .sv-node-config-panel__advanced-sum
 }
 
 .sv-next-job-card__time {
-  font-size: var(--sv-text-sm);
+  font-size: var(--sv-font-size-md);
   font-weight: 500;
-  color: var(--sv-primary);
+  color: var(--sv-accent);
 }
 
 .sv-next-job-card__duration {
-  font-size: var(--sv-text-xs);
+  font-size: var(--sv-font-size-xs);
   color: var(--sv-text-secondary);
   font-style: italic;
 }
