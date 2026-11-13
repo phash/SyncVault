@@ -249,36 +249,54 @@ export class FileScanner {
     }
 
     options.signal?.throwIfAborted();
-    const tasks: Promise<void>[] = [];
-
-    for (const entry of entries) {
-      const name = entry.name;
-
-      // Skip hidden files/directories unless explicitly included.
-      if (!options.includeHidden && name.startsWith('.')) {
-        continue;
+    // Review 2026-11-12 #24: the entries go to a small pool of workers, not
+    // one task each. A folder of 150 000 files used to start 150 000
+    // processFile calls in one loop — 150 000 pending frames parked on the
+    // semaphore. Each worker finishes one entry (a subfolder walk included)
+    // before it takes the next; no permit is held across that recursion
+    // (PERF-03), so the pool cannot dead-lock the limiter.
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < entries.length) {
+        const entry = entries[next++];
+        if (entry === undefined) return;
+        options.signal?.throwIfAborted();
+        await this.processEntry(entry, dir, rootPath, options, result, limiter);
       }
+    };
+    const width = Math.min(entries.length, 2 * limiter.max);
+    await Promise.all(Array.from({ length: width }, worker));
+  }
 
-      // CORE-22: the executor's own staging files are not user data — nor a
-      // folder-check probe file that could not be removed (#115).
-      if (isExecutorTempName(name) || isAccessProbeName(name)) {
-        continue;
-      }
+  /** One readdir entry of `dir`: skipped, walked, scanned or looked at closer. */
+  private async processEntry(
+    entry: Dirent,
+    dir: string,
+    rootPath: string,
+    options: ScanOptions,
+    result: ScannedFileTree,
+    limiter: Semaphore,
+  ): Promise<void> {
+    const name = entry.name;
 
-      const fullPath = join(dir, name);
+    // Skip hidden files/directories unless explicitly included.
+    if (!options.includeHidden && name.startsWith('.')) return;
 
-      if (entry.isDirectory()) {
-        // #32: a folder a `<dir>/**` exclude removes completely is not walked.
-        if (this.excludesWholeDirectory(rootPath, fullPath, options)) continue;
-        tasks.push(this.walkDirectory(fullPath, rootPath, options, result, limiter));
-      } else if (entry.isFile()) {
-        tasks.push(this.processFile(fullPath, rootPath, options, result, limiter));
-      } else {
-        tasks.push(this.processOtherEntry(fullPath, rootPath, options, result, limiter));
-      }
+    // CORE-22: the executor's own staging files are not user data — nor a
+    // folder-check probe file that could not be removed (#115).
+    if (isExecutorTempName(name) || isAccessProbeName(name)) return;
+
+    const fullPath = join(dir, name);
+
+    if (entry.isDirectory()) {
+      // #32: a folder a `<dir>/**` exclude removes completely is not walked.
+      if (this.excludesWholeDirectory(rootPath, fullPath, options)) return;
+      await this.walkDirectory(fullPath, rootPath, options, result, limiter);
+    } else if (entry.isFile()) {
+      await this.processFile(fullPath, rootPath, options, result, limiter);
+    } else {
+      await this.processOtherEntry(fullPath, rootPath, options, result, limiter);
     }
-
-    await Promise.all(tasks);
   }
 
   /**
@@ -561,10 +579,18 @@ const DEFAULT_SCAN_CONCURRENCY = 32;
  * permits would dead-lock.
  */
 class Semaphore {
+  readonly max: number;
   private permits: number;
-  private readonly waiters: Array<() => void> = [];
+  /**
+   * Review 2026-11-12 #24: a FIFO read from `head`, not `shift()`ed — on a
+   * queue in V8's large-object space every shift moved the whole rest of the
+   * array, so draining 150 000 waiters was quadratic.
+   */
+  private waiters: Array<(() => void) | undefined> = [];
+  private head = 0;
 
   constructor(max: number) {
+    this.max = max;
     this.permits = max;
   }
 
@@ -578,12 +604,26 @@ class Semaphore {
     try {
       return await fn();
     } finally {
-      const next = this.waiters.shift();
+      const next = this.dequeue();
       if (next) {
         next(); // hand our permit straight to the next waiter
       } else {
         this.permits++;
       }
     }
+  }
+
+  private dequeue(): (() => void) | undefined {
+    if (this.head >= this.waiters.length) return undefined;
+    const next = this.waiters[this.head];
+    this.waiters[this.head++] = undefined;
+    if (this.head === this.waiters.length) {
+      this.waiters = [];
+      this.head = 0;
+    } else if (this.head > 1024 && this.head * 2 > this.waiters.length) {
+      this.waiters = this.waiters.slice(this.head);
+      this.head = 0;
+    }
+    return next;
   }
 }
