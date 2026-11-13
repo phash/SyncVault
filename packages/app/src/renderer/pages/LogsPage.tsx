@@ -146,6 +146,9 @@ export function LogsPage(): React.JSX.Element {
   /** The run whose details were just selected, to scroll them into view. */
   const scrollToDetailRef = useRef(false);
   const detailRef = useRef<HTMLDivElement>(null);
+  /** #145: the user opened the details — the focus follows them there. */
+  const focusDetailRef = useRef(false);
+  const detailHeadingRef = useRef<HTMLHeadingElement>(null);
   const [logModalRunId, setLogModalRunId] = useState<string | null>(null);
   const [logModalJobName, setLogModalJobName] = useState('');
 
@@ -268,10 +271,17 @@ export function LogsPage(): React.JSX.Element {
     if (!scrollToDetailRef.current || selectedRunId === null) return;
     scrollToDetailRef.current = false;
     detailRef.current?.scrollIntoView?.({ block: 'nearest', behavior: scrollBehavior() });
+    // #145: a click or Enter on the run name lands on its details; a deep
+    // link or a background reload never moves the focus.
+    if (focusDetailRef.current) {
+      focusDetailRef.current = false;
+      detailHeadingRef.current?.focus({ preventScroll: true });
+    }
   }, [selectedRunId]);
 
   const selectRun = useCallback((id: string | null): void => {
     scrollToDetailRef.current = id !== null;
+    focusDetailRef.current = id !== null;
     setSelectedRunId(id);
   }, []);
 
@@ -441,8 +451,14 @@ export function LogsPage(): React.JSX.Element {
         </div>
 
         <div className="sv-filter-bar__actions">
-          <button type="button" className="sv-btn sv-btn--primary" onClick={() => void loadData()}>
-            {t('logs.apply')}
+          {/* Review 2026-11-12 #134: the filters apply at once; this button
+              reloads and keeps the page the user is on. */}
+          <button
+            type="button"
+            className="sv-btn sv-btn--secondary"
+            onClick={() => void loadData(true)}
+          >
+            {t('logs.refresh')}
           </button>
           <button type="button" className="sv-btn sv-btn--secondary" onClick={handleResetFilters}>
             {t('logs.reset')}
@@ -500,7 +516,8 @@ export function LogsPage(): React.JSX.Element {
                   <th className="sv-table__th">{t('logs.bytesTotal')}</th>
                   <th className="sv-table__th">{t('logs.colAvgSpeed')}</th>
                   <th className="sv-table__th" style={{ width: 48 }}>
-                    {/* Log */}
+                    {/* #145: a named column, not a blank header. */}
+                    <span className="sv-sr-only">{t('runLog.title')}</span>
                   </th>
                 </tr>
               </thead>
@@ -512,30 +529,29 @@ export function LogsPage(): React.JSX.Element {
                     <tr
                       key={run.id}
                       className={`sv-table__row sv-table__row--clickable${isSelected ? ' sv-table__row--selected' : ''}`}
+                      // A mouse click anywhere on the row still opens it; the
+                      // keyboard and screen readers use the run-name button.
                       onClick={() => selectRun(isSelected ? null : run.id)}
-                      tabIndex={0}
-                      role="row"
-                      aria-selected={isSelected}
-                      aria-expanded={isSelected}
-                      onKeyDown={(e) => {
-                        // Review 2026-11-12 #67: keys on the log button inside
-                        // the row are the button's — preventing them here
-                        // cancelled its activation.
-                        if (e.target !== e.currentTarget) return;
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          selectRun(isSelected ? null : run.id);
-                        }
-                      }}
                     >
                       <td className="sv-table__td">
-                        <span style={{ fontWeight: 500 }}>{runName}</span>
+                        {/* Review 2026-11-12 #145: a static table has no
+                            selectable rows — aria-selected/expanded on a <tr>
+                            were never announced. */}
+                        <button
+                          type="button"
+                          className="sv-table__open-btn"
+                          aria-expanded={isSelected}
+                          aria-controls="sv-run-detail"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            selectRun(isSelected ? null : run.id);
+                          }}
+                        >
+                          {runName}
+                        </button>
                       </td>
                       <td className="sv-table__td">
-                        <span
-                          className={`sv-status ${statusColorClass(run.status)}`}
-                          aria-label={t(`jobs.${statusI18nKey(run.status)}`)}
-                        >
+                        <span className={`sv-status ${statusColorClass(run.status)}`}>
                           <span className="sv-status__icon" aria-hidden="true">
                             {statusIcon(run.status)}
                           </span>
@@ -647,22 +663,34 @@ export function LogsPage(): React.JSX.Element {
 
       {/* ── Run Detail Panel ────────────────────────────────────── */}
       {selectedRun && (
+        // Review 2026-11-12 #134/#145: a region named after the run (job and
+        // start time, not its id) that holds the run's details — not log
+        // entries. The heading takes the focus when the user opens it.
         <div
           ref={detailRef}
+          id="sv-run-detail"
+          role="region"
           className="sv-run-detail"
-          aria-label={`${t('logs.logEntries')}: ${selectedRun.id}`}
+          aria-labelledby="sv-run-detail-title sv-run-detail-name"
         >
-          <h3 className="sv-run-detail__title">{t('logs.logEntries')}</h3>
+          <h3
+            ref={detailHeadingRef}
+            id="sv-run-detail-title"
+            className="sv-run-detail__title"
+            tabIndex={-1}
+          >
+            {t('logs.runDetails')}
+          </h3>
+          <span id="sv-run-detail-name" className="sv-sr-only">
+            {`${nameMap.get(selectedRun.jobId) ?? selectedRun.jobId}, ${formatDate(selectedRun.startedAt)}`}
+          </span>
           {/* Review 2026-11-12 #166: what the user asks first (result, time
               taken, files) leads; the run id is for support and goes last. */}
           <dl className="sv-detail-list">
             <div className="sv-detail-list__item">
               <dt>{t('logs.status')}</dt>
               <dd>
-                <span
-                  className={`sv-status ${statusColorClass(selectedRun.status)}`}
-                  aria-label={t(`jobs.${statusI18nKey(selectedRun.status)}`)}
-                >
+                <span className={`sv-status ${statusColorClass(selectedRun.status)}`}>
                   <span className="sv-status__icon" aria-hidden="true">
                     {statusIcon(selectedRun.status)}
                   </span>

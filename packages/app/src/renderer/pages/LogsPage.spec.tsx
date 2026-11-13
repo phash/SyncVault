@@ -12,6 +12,7 @@ import { NavigationProvider } from '../context/NavigationContext.js';
 import { LogsPage } from './LogsPage.js';
 import { formatBytes } from '../utils/format.js';
 import { createFakeWebSocket, FakeWebSocketProvider } from '../test-utils/fake-web-socket.js';
+import { axe } from 'jest-axe';
 
 // ---------------------------------------------------------------------------
 // Wrapper
@@ -168,13 +169,13 @@ describe('LogsPage', () => {
     expect(document.querySelector('.sv-run-detail')).not.toBeInTheDocument();
   });
 
-  it('should open detail panel with Enter key on a row', async () => {
+  it("should open detail panel with Enter key on a row's run name", async () => {
     const user = userEvent.setup();
     mockFetchWith(sampleJobs, sampleRuns);
     render(<LogsPage />, { wrapper: Wrapper });
     await screen.findByRole('table');
-    const dataRow = screen.getByRole('row', { name: /Daily Backup/ });
-    dataRow.focus();
+    // #145: the run name is the keyboard's way into the details.
+    screen.getByRole('button', { name: 'Daily Backup' }).focus();
     await user.keyboard('{Enter}');
     expect(document.querySelector('.sv-run-detail')).toBeInTheDocument();
   });
@@ -196,12 +197,13 @@ describe('LogsPage', () => {
     expect(document.getElementById('filter-to')).toBeInTheDocument();
   });
 
-  it('should render the Apply and Reset filter buttons', async () => {
+  it('should render the Refresh and Reset filter buttons', async () => {
     mockFetchWith([], []);
     render(<LogsPage />, { wrapper: Wrapper });
     await screen.findByRole('heading', { name: 'Verlauf' });
-    // German: logs.apply = "Anwenden", logs.reset = "Zurücksetzen"
-    expect(screen.getByRole('button', { name: 'Anwenden' })).toBeInTheDocument();
+    // Review 2026-11-12 #134: filters apply at once; the button refreshes.
+    expect(screen.getByRole('button', { name: 'Aktualisieren' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Anwenden' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Zurücksetzen' })).toBeInTheDocument();
   });
 
@@ -319,7 +321,7 @@ describe('LogsPage', () => {
     // Review 2026-11-12 #58; a filter change loads nothing since #131.)
     emitWs({ type: 'job:finished', payload: { runId: 'r1', jobId: 'job-1', status: 'success' } });
     await waitFor(() => expect(runsResolvers[1]).toBeDefined());
-    fireEvent.click(screen.getByRole('button', { name: 'Anwenden' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Aktualisieren' }));
     await waitFor(() => expect(runsResolvers[2]).toBeDefined());
 
     // Resolve the NEWER fetch (#2) first, then the STALE one (#1) last. The
@@ -430,12 +432,12 @@ describe('LogsPage — live refresh and Sicherung runs', () => {
       expect(pageInfo()).toMatch(/^\D*1\D/);
     });
 
-    it('Apply refetches once', async () => {
+    it('Refresh refetches once', async () => {
       const fetchMock = stub(mixed());
       render(<LogsPage />, { wrapper: Wrapper });
       await screen.findByRole('table');
       const before = runsCallsOf(fetchMock);
-      fireEvent.click(screen.getByRole('button', { name: 'Anwenden' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Aktualisieren' }));
       await waitFor(() => expect(runsCallsOf(fetchMock)).toBe(before + 1));
       await new Promise((r) => setTimeout(r, 50));
       expect(runsCallsOf(fetchMock)).toBe(before + 1);
@@ -750,12 +752,66 @@ describe('LogsPage — run display (review 2026-11-12)', () => {
     renderLogs();
     await screen.findByRole('table');
     const row = within(screen.getByRole('table')).getAllByRole('row')[1] as HTMLElement;
-    const icon = within(row).getByRole('button', { name: 'Ausführungslog' });
+    const icon = within(row).getByRole('button', { name: /^Ausführungslog/ });
     expect(fireEvent.keyDown(icon, { key: 'Enter' })).toBe(true);
-    expect(row).toHaveAttribute('aria-selected', 'false');
-    // Enter on the row itself still selects it.
-    fireEvent.keyDown(row, { key: 'Enter' });
-    expect(row).toHaveAttribute('aria-selected', 'true');
+    const open = within(row).getByRole('button', { name: 'Daily Backup' });
+    expect(open).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  // Review 2026-11-12 #145: a static table has no selectable rows. The run
+  // name is the button that opens the details, the details are a labelled
+  // region that takes the focus, and the table passes axe.
+  it('the run name opens the details as a region and moves the focus there (#145)', async () => {
+    mockFetchWith(sampleJobs, [uxLogRun({ id: 'r1' })]);
+    renderLogs();
+    await screen.findByRole('table');
+    const row = within(screen.getByRole('table')).getAllByRole('row')[1] as HTMLElement;
+    expect(row).not.toHaveAttribute('aria-selected');
+    expect(row).not.toHaveAttribute('tabindex');
+    const open = within(row).getByRole('button', { name: 'Daily Backup' });
+    expect(open).toHaveAttribute('aria-expanded', 'false');
+    expect(open).toHaveAttribute('aria-controls', 'sv-run-detail');
+    open.focus();
+    await userEvent.keyboard('{Enter}');
+    expect(open).toHaveAttribute('aria-expanded', 'true');
+    const region = screen.getByRole('region', { name: /^Details zum Lauf/ });
+    expect(region).toHaveAttribute('id', 'sv-run-detail');
+    expect(region).toHaveAccessibleName(expect.stringContaining('Daily Backup'));
+    expect(region).not.toHaveAccessibleName(expect.stringContaining('r1'));
+    expect(document.activeElement).toBe(
+      within(region).getByRole('heading', { name: 'Details zum Lauf' }),
+    );
+    expect(screen.queryByRole('heading', { name: 'Log-Einträge' })).toBeNull();
+  });
+
+  it('the table passes axe: named log column, no ARIA on a static row (#145)', async () => {
+    mockFetchWith(sampleJobs, [uxLogRun({ id: 'r1' }), uxLogRun({ id: 'r2', status: 'error' })]);
+    renderLogs();
+    const table = await screen.findByRole('table');
+    const headers = within(table).getAllByRole('columnheader');
+    expect(headers[headers.length - 1]).toHaveAccessibleName('Ausführungslog');
+    fireEvent.click(within(table).getAllByRole('row')[1] as HTMLElement);
+    // jsdom has no CSS; the page renders without the app's landmarks here.
+    const results = await axe(document.body, {
+      rules: { 'color-contrast': { enabled: false }, region: { enabled: false } },
+    });
+    expect(results).toHaveNoViolations();
+  });
+
+  // Review 2026-11-12 #134: refreshing keeps the page the user is on.
+  it('Refresh keeps the current page (#134)', async () => {
+    const now = Date.now();
+    const runs = Array.from({ length: 45 }, (_, i) =>
+      uxLogRun({ id: `r${i}`, startedAt: now - i * 60_000 }),
+    );
+    mockFetchWith(sampleJobs, runs);
+    renderLogs();
+    await screen.findByRole('table');
+    fireEvent.click(screen.getByRole('button', { name: 'Weiter' }));
+    expect(screen.getByText('Seite 2 von 3')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Aktualisieren' }));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByText('Seite 2 von 3')).toBeInTheDocument();
   });
 
   // #166: duration, the order of the detail panel, a neutral reason label for
@@ -815,7 +871,7 @@ describe('LogsPage — run display (review 2026-11-12)', () => {
     renderLogs({ runId: 'r25' });
     await screen.findByRole('table');
     await waitFor(() => expect(screen.getByText('Seite 2 von 2')).toBeInTheDocument());
-    const selected = document.querySelector('tr[aria-selected="true"]');
+    const selected = document.querySelector('tr.sv-table__row--selected');
     expect(selected).not.toBeNull();
     expect(document.querySelector('.sv-run-detail')).toHaveTextContent('r25');
     expect(scroll).toHaveBeenCalled();
