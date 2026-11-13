@@ -71,6 +71,7 @@ import {
 import { ProgressThrottle, bigFileUrgency } from '../progress-throttle.js';
 import { JobStateError, JobStateErrorCode } from './job-state-error.js';
 import { WorkflowRunLog } from './workflow-run-log.js';
+import { LiveLogLimiter } from './live-log-limiter.js';
 import { classifyDestinationRoot } from './destination-root.js';
 
 // Perf audit (2026-05) C1: coalesce the per-file `job:progress` stream to at
@@ -1577,13 +1578,21 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     executor.on('step:progress', (event: StepProgressEvent) => {
       this.emit('step:progress', { ...event, workflowId });
     });
+    // Review 2026-11-12 #137: the LIVE stream of info lines is limited per
+    // step (a source with 20 000 unreadable files sent 20 000 WebSocket
+    // frames to every window). Every line still reaches the run's log rows;
+    // warn / error / coded lines are never held back.
+    const liveLog = new LiveLogLimiter<StepLogEvent>((event) => {
+      this.emit('step:log', { ...event, workflowId });
+    });
     executor.on('step:completed', (event: StepCompletedEvent) => {
       runLog.stepCompleted(event);
+      liveLog.flush(event.stepId);
       this.emit('step:completed', { ...event, workflowId });
     });
     executor.on('step:log', (event: StepLogEvent) => {
       runLog.stepLog(event);
-      this.emit('step:log', { ...event, workflowId });
+      liveLog.push(event);
       // Every level reaches the run's log rows above (0.10.4). Warn + error
       // ALSO go to the daily file log, which carries every other unattended
       // event of this service: the Sicherung step types decide to warn
@@ -1602,6 +1611,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     let summary: RunSummaryEvent | undefined;
     executor.on('run:summary', (event: RunSummaryEvent) => {
       summary = event;
+      liveLog.flushAll();
       this.emit('run:summary', event);
     });
     const startedAt = Date.now();
@@ -1636,6 +1646,12 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         logRouteError(this.app.log, 'Workflow execution error', { workflowId, runId, err });
       })
       .finally(() => {
+        // Held-back lines are said before the run's end; no timer survives it.
+        try {
+          liveLog.flushAll();
+        } finally {
+          liveLog.dispose();
+        }
         const status = workflowStatus();
         // The row first, while the id is still registered: `deleteWorkflow`
         // waits for the id to be released and must find the row final then.
