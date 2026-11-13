@@ -220,6 +220,32 @@ describe('WorkflowRunLog', () => {
     expect(rows()[0]?.params).toEqual({ position: '?', total: 3, type: 'copy' });
   });
 
+  // Follow-up: the end of an unknown step passed its id as the type, so the
+  // localized line read "Schritt ?/3 fertig: <uuid>".
+  it('the end of an unknown step takes the type its start named', () => {
+    const { log, rows } = makeLog();
+    log.stepStarted({
+      runId: 'run-1',
+      workflowId: 'wf',
+      stepId: 'ghost',
+      stepType: 'copy',
+      stepIndex: 9,
+      totalSteps: 3,
+    });
+    log.stepCompleted({ runId: 'run-1', stepId: 'ghost', status: 'success', durationMs: 5 });
+    log.flush();
+    expect(rows()[1]?.params).toEqual({ position: '?', total: 3, type: 'copy', durationMs: 5 });
+  });
+
+  it('the end of a step known nowhere keeps the English line, without values', () => {
+    const { log, rows } = makeLog();
+    log.stepCompleted({ runId: 'run-1', stepId: 'ghost', status: 'success', durationMs: 5 });
+    log.flush();
+    expect(rows()[0]?.message).toMatch(/^Step \?\/3 finished: ghost/);
+    expect(rows()[0]?.params).toBeUndefined();
+    expect(rows()[0]?.code).toBeUndefined();
+  });
+
   // #58: the run's own lines carry a code and values too.
   it('writes a coded line of the run itself with its values', () => {
     const { log, rows } = makeLog();

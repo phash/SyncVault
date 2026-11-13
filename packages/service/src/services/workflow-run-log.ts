@@ -83,6 +83,8 @@ export class WorkflowRunLog {
   private warningCode: string | undefined;
   /** The code of each step's last coded error line (the failure row does not repeat it). */
   private readonly lastErrorCodeByStep = new Map<string, string>();
+  /** The type each step's start event named (a step missing from the workflow). */
+  private readonly startedTypes = new Map<string, string>();
 
   constructor(private readonly options: WorkflowRunLogOptions) {
     this.batchSize = options.batchSize ?? 100;
@@ -125,6 +127,7 @@ export class WorkflowRunLog {
   }
 
   stepStarted(event: StepStartedEvent): void {
+    this.startedTypes.set(event.stepId, event.stepType);
     this.push(
       LogLevel.Info,
       `Step ${this.position(event.stepId)} started: ${this.label(event.stepId)}`,
@@ -161,13 +164,19 @@ export class WorkflowRunLog {
     const where = `Step ${this.position(event.stepId)}`;
     const what = this.label(event.stepId);
     if (event.status === 'success') {
-      this.push(
-        LogLevel.Info,
-        `${where} finished: ${what} (${formatDuration(event.durationMs)})`,
-        this.now(),
-        RUN_LOG_LINE_CODES.stepFinished,
-        { ...this.stepParams(event.stepId, event.stepId), durationMs: event.durationMs },
-      );
+      const message = `${where} finished: ${what} (${formatDuration(event.durationMs)})`;
+      // The type comes from the workflow, else from the step's start event.
+      // Never invent one: a step known nowhere keeps the English line.
+      const known = this.options.workflow.steps.find((s) => s.id === event.stepId)?.type;
+      const type = known ?? this.startedTypes.get(event.stepId);
+      if (type === undefined) {
+        this.push(LogLevel.Info, message, this.now());
+      } else {
+        this.push(LogLevel.Info, message, this.now(), RUN_LOG_LINE_CODES.stepFinished, {
+          ...this.stepParams(event.stepId, type),
+          durationMs: event.durationMs,
+        });
+      }
     } else {
       const error = event.error ?? 'unknown error';
       // The code of the failure itself — never the last coded line of an
