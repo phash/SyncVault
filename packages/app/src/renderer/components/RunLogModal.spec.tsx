@@ -403,6 +403,62 @@ describe('RunLogModal — problems first (#59)', () => {
     expect(screen.queryByRole('button', { name: 'Weitere Einträge laden' })).toBeNull();
   });
 
+  it('stays on all rows when the first page already holds every problem', async () => {
+    const page = [...entries(0, 3, LogLevel.Warn), ...entries(3, RUN_LOG_PAGE_SIZE - 3)];
+    mockFetchRunDetails.mockResolvedValue({
+      ...warnedRun,
+      total: 250,
+      problemCount: 3,
+      logs: page,
+    });
+    render(<RunLogModal runId="run-1" jobName="J" onClose={vi.fn()} />);
+    await screen.findByText('warn-0');
+    expect(screen.getByRole('checkbox', { name: /runLog.onlyProblems/ })).not.toBeChecked();
+    expect(mockFetchRunDetails).toHaveBeenCalledTimes(1);
+  });
+
+  it('while the filter switches, neither the old rows nor "load more" are offered', async () => {
+    mockFetchRunDetails.mockResolvedValueOnce({
+      ...warnedRun,
+      status: 'success',
+      problemCount: 4,
+      logs: entries(0, RUN_LOG_PAGE_SIZE),
+    });
+    render(<RunLogModal runId="run-1" jobName="J" onClose={vi.fn()} />);
+    const box = await screen.findByRole('checkbox', { name: /runLog.onlyProblems/ });
+    await screen.findByText('info-0');
+    mockFetchRunDetails.mockImplementationOnce(() => new Promise(() => undefined));
+    await userEvent.click(box);
+    expect(screen.queryByText('info-0')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Weitere Einträge laden' })).toBeNull();
+    expect(box).toBeInTheDocument();
+  });
+
+  it('a failed switch keeps the filter, so the user can switch back', async () => {
+    mockFetchRunDetails.mockResolvedValueOnce({
+      ...warnedRun,
+      status: 'success',
+      problemCount: 4,
+      logs: entries(0, RUN_LOG_PAGE_SIZE),
+    });
+    render(<RunLogModal runId="run-1" jobName="J" onClose={vi.fn()} />);
+    const box = await screen.findByRole('checkbox', { name: /runLog.onlyProblems/ });
+    await screen.findByText('info-0');
+    mockFetchRunDetails.mockRejectedValueOnce(new Error('offline'));
+    await userEvent.click(box);
+    await screen.findByText('Log konnte nicht geladen werden');
+    const again = screen.getByRole('checkbox', { name: /runLog.onlyProblems/ });
+    mockFetchRunDetails.mockResolvedValueOnce({
+      ...warnedRun,
+      status: 'success',
+      problemCount: 4,
+      logs: entries(0, RUN_LOG_PAGE_SIZE),
+    });
+    await userEvent.click(again);
+    expect(await screen.findByText('info-0')).toBeInTheDocument();
+    expect(screen.queryByText('Log konnte nicht geladen werden')).toBeNull();
+  });
+
   it('unticking the filter loads every row from the start; a late answer is dropped', async () => {
     const late: Array<(v: unknown) => void> = [];
     mockFetchRunDetails.mockImplementation((_id: string, opts: { levels?: string[] }) => {

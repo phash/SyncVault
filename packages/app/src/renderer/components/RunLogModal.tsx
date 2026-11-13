@@ -66,6 +66,8 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState(false);
+  /** The filter was switched and its first page is on the way. */
+  const [switching, setSwitching] = useState(false);
   /** #59: only the warnings and errors (a long run's problems sat at its end). */
   const [onlyProblems, setOnlyProblems] = useState(false);
 
@@ -98,7 +100,11 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
               mayAutoSwitch &&
               (data.status === RunStatus.Warning || data.status === RunStatus.Error) &&
               (data.problemCount ?? 0) > 0 &&
-              (data.total ?? data.logs.length) > data.logs.length
+              (data.total ?? data.logs.length) > data.logs.length &&
+              // Only when problems lie beyond this page: a run whose few
+              // warnings are all here keeps the rows around them.
+              data.logs.filter((l) => l.level === LogLevel.Warn || l.level === LogLevel.Error)
+                .length < (data.problemCount ?? 0)
             ) {
               setOnlyProblems(true);
               fetchFirst(true, false);
@@ -119,11 +125,13 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
                 : data.logs.length === RUN_LOG_PAGE_SIZE,
             );
             setLoading(false);
+            setSwitching(false);
           })
           .catch(() => {
             if (fetchId === fetchIdRef.current) {
               setError(true);
               setLoading(false);
+              setSwitching(false);
             }
           });
       };
@@ -145,6 +153,12 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
     (next: boolean): void => {
       setOnlyProblems(next);
       setLoadingMore(false);
+      // The old list (and its "load more", whose offset belongs to it) goes
+      // away until the new first page is in.
+      setSwitching(true);
+      setLogs([]);
+      setHasMore(false);
+      setError(false);
       loadFirstPage(next, false);
     },
     [loadFirstPage],
@@ -261,9 +275,10 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
         </div>
 
         <div className="sv-modal__body">
-          {loading && <p className="sv-run-log__empty">{t('runLog.loading')}</p>}
+          {(loading || switching) && <p className="sv-run-log__empty">{t('runLog.loading')}</p>}
           {error && <p className="sv-run-log__empty">{t('runLog.error')}</p>}
-          {!loading && !error && run && (run.problemCount ?? 0) > 0 && (
+          {/* Shown on a failed switch too: the user must be able to switch back. */}
+          {!loading && run && (run.problemCount ?? 0) > 0 && (
             <label className="sv-run-log__filter">
               <input
                 type="checkbox"
@@ -273,18 +288,23 @@ export function RunLogModal({ runId, jobName, onClose }: RunLogModalProps): Reac
               {t('runLog.onlyProblems', { count: run.problemCount ?? 0 })}
             </label>
           )}
-          {!loading && !error && run && run.total !== undefined && logs.length > 0 && (
-            <p className="sv-run-log__count" data-testid="run-log-count">
-              {t('runLog.showing', {
-                shown: logs.length.toLocaleString(),
-                total: run.total.toLocaleString(),
-              })}
-            </p>
-          )}
-          {!loading && !error && run && logs.length === 0 && (
+          {!loading &&
+            !switching &&
+            !error &&
+            run &&
+            run.total !== undefined &&
+            logs.length > 0 && (
+              <p className="sv-run-log__count" data-testid="run-log-count">
+                {t('runLog.showing', {
+                  shown: logs.length.toLocaleString(),
+                  total: run.total.toLocaleString(),
+                })}
+              </p>
+            )}
+          {!loading && !switching && !error && run && logs.length === 0 && (
             <p className="sv-run-log__empty">{t('runLog.noLogs')}</p>
           )}
-          {!loading && !error && run && logs.length > 0 && (
+          {!loading && !switching && !error && run && logs.length > 0 && (
             <>
               <ul className="sv-run-log" aria-label={t('runLog.title')}>
                 {rows}
