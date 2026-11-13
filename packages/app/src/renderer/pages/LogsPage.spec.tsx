@@ -836,4 +836,26 @@ describe('LogsPage — run display (review 2026-11-12)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Filter zurücksetzen' }));
     expect(await screen.findByRole('table')).toBeInTheDocument();
   });
+
+  it('exports a CSV German Excel opens in columns (#120)', async () => {
+    const blobs: Blob[] = [];
+    const createObjectURL = vi.fn((b: Blob) => {
+      blobs.push(b);
+      return 'blob:mock';
+    });
+    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL: vi.fn() });
+    mockFetchWith(sampleJobs, [uxLogRun({ id: 'r1', status: 'warning' })]);
+    renderLogs();
+    await screen.findByRole('table');
+    fireEvent.click(screen.getByRole('button', { name: 'Als CSV exportieren' }));
+    expect(blobs).toHaveLength(1);
+    const blob = blobs[0];
+    if (!blob) throw new Error('no blob');
+    // Blob.text() drops a BOM while decoding; the bytes keep it.
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    const text = await blob.text();
+    expect(text.split('\r\n')[0]).toContain('"Status";"Gestartet"');
+    expect(text).toContain('"Warnung"');
+  });
 });

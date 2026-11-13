@@ -397,7 +397,8 @@
     "openRunLog": "Abrir el registro de la ejecución",
     "problemsFilter": "Advertencias y errores",
     "duration": "Duración",
-    "reason": "Nota"
+    "reason": "Nota",
+    "csvBytes": "Bytes"
   },
   "runLog": {
     "title": "Registro de ejecución",

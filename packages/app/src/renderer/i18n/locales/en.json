@@ -397,7 +397,8 @@
     "openRunLog": "Open run log",
     "problemsFilter": "Warnings and errors",
     "duration": "Duration",
-    "reason": "Note"
+    "reason": "Note",
+    "csvBytes": "Bytes"
   },
   "runLog": {
     "title": "Run Log",

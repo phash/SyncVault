@@ -397,7 +397,8 @@
     "openRunLog": "Ouvrir le journal de l'exécution",
     "problemsFilter": "Avertissements et erreurs",
     "duration": "Durée",
-    "reason": "Remarque"
+    "reason": "Remarque",
+    "csvBytes": "Octets"
   },
   "runLog": {
     "title": "Journal d’exécution",

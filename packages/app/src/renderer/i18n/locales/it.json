@@ -397,7 +397,8 @@
     "openRunLog": "Apri il registro dell'esecuzione",
     "problemsFilter": "Avvisi ed errori",
     "duration": "Durata",
-    "reason": "Nota"
+    "reason": "Nota",
+    "csvBytes": "Byte"
   },
   "runLog": {
     "title": "Log esecuzione",

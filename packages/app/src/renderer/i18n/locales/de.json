@@ -397,7 +397,8 @@
     "openRunLog": "Ausführungslog öffnen",
     "problemsFilter": "Warnungen und Fehler",
     "duration": "Dauer",
-    "reason": "Hinweis"
+    "reason": "Hinweis",
+    "csvBytes": "Bytes"
   },
   "runLog": {
     "title": "Ausführungslog",

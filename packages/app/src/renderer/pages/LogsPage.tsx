@@ -18,6 +18,7 @@ import { RunLogModal } from '../components/RunLogModal.js';
 // UI-03: shared singleton formatters.
 import { formatBytes, formatDate, formatRunDuration } from '../utils/format.js';
 import { scrollBehavior } from '../utils/reduced-motion.js';
+import { buildRunsCsv, csvSeparatorFor } from './runs-csv.js';
 import { localDayEnd, localDayStart } from '../utils/local-day.js';
 import { stepLogCodeKey } from '../components/step-log-codes.js';
 import {
@@ -114,7 +115,7 @@ function renderAvgSpeed(run: Run): string {
 }
 
 export function LogsPage(): React.JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   // Review 2026-11-12 #99: the words for "not reachable" depend on the mode.
   const unavailableMessage = useServiceUnavailableMessage();
   const api = useServiceApi();
@@ -291,35 +292,8 @@ export function LogsPage(): React.JSX.Element {
   const selectedReasonKey = stepLogCodeKey(selectedRun?.errorCode);
 
   const handleExportCsv = useCallback(() => {
-    const headers = [
-      'Run ID',
-      'Job',
-      'Status',
-      'Started',
-      'Finished',
-      'Scanned',
-      'Copied',
-      'Deleted',
-      'Skipped',
-      'Bytes',
-      'Error',
-    ];
-    const rows = runs.map((r) => [
-      r.id,
-      nameMap.get(r.jobId) ?? r.jobId,
-      r.status,
-      formatDate(r.startedAt),
-      formatDate(r.finishedAt),
-      String(r.filesScanned),
-      String(r.filesCopied),
-      String(r.filesDeleted),
-      String(r.filesSkipped),
-      String(r.bytesTotal),
-      r.errorMessage ?? '',
-    ]);
-    const csv = [headers, ...rows]
-      .map((row) => row.map((c) => `"${c.replace(/"/g, '""')}"`).join(','))
-      .join('\n');
+    // Review 2026-11-12 #120: readable in Excel (see runs-csv.ts).
+    const csv = buildRunsCsv(runs, nameMap, t, csvSeparatorFor(i18n.language));
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -327,7 +301,7 @@ export function LogsPage(): React.JSX.Element {
     a.download = `syncvault-runs-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-  }, [runs, nameMap]);
+  }, [runs, nameMap, t, i18n.language]);
 
   const hasFilter = Boolean(filterJobId || filterStatus || filterFrom || filterTo);
 
