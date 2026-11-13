@@ -20,6 +20,7 @@ vi.mock('electron', () => ({
     exit: vi.fn(),
     getVersion: vi.fn().mockReturnValue('1.0.0'),
     getAppPath: vi.fn().mockReturnValue('/mock/app/path'),
+    getPath: vi.fn(),
     setLoginItemSettings: vi.fn(),
     getLoginItemSettings: vi.fn().mockReturnValue({ openAtLogin: false }),
   },
@@ -27,6 +28,7 @@ vi.mock('electron', () => ({
     openExternal: vi.fn().mockResolvedValue(undefined),
     openPath: vi.fn().mockResolvedValue(''),
   },
+  BrowserWindow: { fromWebContents: vi.fn().mockReturnValue(null) },
   dialog: {
     showOpenDialog: vi.fn().mockResolvedValue({ canceled: false, filePaths: ['/selected/path'] }),
   },
@@ -124,6 +126,18 @@ const stubHooks = {
 async function getHandler(channel: string): Promise<(...args: unknown[]) => unknown> {
   const { ipcMain } = await import('electron');
   const call = vi.mocked(ipcMain.handle).mock.calls.find((c) => c[0] === channel);
+  if (!call) throw new Error(`No handler registered for channel: ${channel}`);
+  const handler = call[1] as (...args: unknown[]) => unknown;
+  return (...args: unknown[]) => handler(args[0] ?? TRUSTED_EVENT, ...args.slice(1));
+}
+
+/** Like getHandler, for the most recent registration of `channel`. */
+async function getHandlerLatest(channel: string): Promise<(...args: unknown[]) => unknown> {
+  const { ipcMain } = await import('electron');
+  const call = vi
+    .mocked(ipcMain.handle)
+    .mock.calls.filter((c) => c[0] === channel)
+    .at(-1);
   if (!call) throw new Error(`No handler registered for channel: ${channel}`);
   const handler = call[1] as (...args: unknown[]) => unknown;
   return (...args: unknown[]) => handler(args[0] ?? TRUSTED_EVENT, ...args.slice(1));
@@ -415,6 +429,50 @@ describe('registerIpcHandlers', () => {
     registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
     const result = await (await getHandler('service:authToken'))();
     expect(result).toBe('test-token');
+  });
+
+  // Review 2026-11-12 #43: a packaged app with NODE_ENV=development in the
+  // user's environment must not read a token file or skip the folder picker.
+  describe('developer flags follow the run mode, not the environment', () => {
+    const saved = { ...process.env };
+    afterEach(() => {
+      process.env = { ...saved };
+    });
+
+    it('service:authToken reads no dev token file in production mode', async () => {
+      process.env['NODE_ENV'] = 'development';
+      const { app } = await import('electron');
+      await writeFile(path.join(startupPrefsDir, 'dev-auth-token'), 'planted-token');
+      vi.mocked(app.getPath).mockReturnValue(startupPrefsDir);
+      const deps = await import('./service-pairing-deps.js');
+      vi.mocked(deps.currentServiceToken).mockResolvedValueOnce(null);
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, {
+        ...stubHooks,
+        runMode: { dev: false, e2e: false, skipDialogs: false },
+      });
+      expect(await (await getHandler('service:authToken'))()).toBeNull();
+    });
+
+    it('dialog:openDirectory shows the picker unless the run mode skips dialogs', async () => {
+      process.env['SYNCVAULT_SKIP_DIALOGS'] = '1';
+      const { dialog } = await import('electron');
+      const { registerIpcHandlers } = await import('./ipc-handlers.js');
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, {
+        ...stubHooks,
+        runMode: { dev: false, e2e: false, skipDialogs: false },
+      });
+      expect(await (await getHandler('dialog:openDirectory'))()).toBe('/selected/path');
+      expect(dialog.showOpenDialog).toHaveBeenCalled();
+
+      vi.mocked(dialog.showOpenDialog).mockClear();
+      registerIpcHandlers(mockWindow as never, mockServiceManager as never, {
+        ...stubHooks,
+        runMode: { dev: false, e2e: true, skipDialogs: true },
+      });
+      expect(await (await getHandlerLatest('dialog:openDirectory'))()).toBeNull();
+      expect(dialog.showOpenDialog).not.toHaveBeenCalled();
+    });
   });
 
   // Review 2026-11-12 #1: the renderer's first requests asked for the token

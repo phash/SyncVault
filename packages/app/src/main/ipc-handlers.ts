@@ -38,6 +38,8 @@ import {
   writeStartupPrefs,
 } from './startup-mode.js';
 import { SERVICE_BASE_URL } from '../shared/service-endpoint.js';
+import { PRODUCTION_RUN_MODE } from './run-mode.js';
+import type { RunMode } from './run-mode.js';
 import {
   getUpdateStatus,
   triggerUpdateCheck,
@@ -134,6 +136,11 @@ export interface IpcHooks {
    * the user declined (e.g. syncs are running and they chose Cancel).
    */
   confirmInstall?: () => Promise<boolean>;
+  /**
+   * Review 2026-11-12 #43: developer flags, resolved once from
+   * `app.isPackaged` (run-mode.ts). Production when left out.
+   */
+  runMode?: RunMode;
 }
 
 export function registerIpcHandlers(
@@ -143,6 +150,7 @@ export function registerIpcHandlers(
 ): void {
   // Remove any stale handlers first so re-registration never throws.
   for (const ch of CHANNELS) ipcMain.removeHandler(ch);
+  const runMode = hooks.runMode ?? PRODUCTION_RUN_MODE;
 
   // SEC-16: every channel is registered through this wrapper, which refuses
   // an invocation whose frame is not the app's own renderer document (a
@@ -202,8 +210,8 @@ export function registerIpcHandlers(
     const current = await currentServiceToken(SERVICE_BASE_URL);
     if (current) return current;
 
-    // Development: read sidecar file written by the external dev service
-    if (process.env['NODE_ENV'] === 'development') {
+    // Development (unpackaged only): sidecar file of the external dev service
+    if (runMode.dev) {
       try {
         const tokenPath = path.join(app.getPath('userData'), 'dev-auth-token');
         return readFileSync(tokenPath, 'utf8').trim();
@@ -436,7 +444,7 @@ export function registerIpcHandlers(
   });
 
   ipcMainHandle('dialog:openDirectory', async (event: IpcMainInvokeEvent) => {
-    if (process.env['SYNCVAULT_SKIP_DIALOGS'] === '1') return null;
+    if (runMode.skipDialogs) return null;
     const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
     const result = await dialog.showOpenDialog(win, {
       properties: ['openDirectory'],

@@ -50,6 +50,7 @@ import { markServiceIdentityUnverified, setPairedClient } from './service-identi
 import { setServiceReadyPromise, setStartupPhaseProvider } from './service-state.js';
 import { mt, resolveMainLocale, setMainLocaleProvider } from './main-i18n.js';
 import { isTrustedRendererUrl, rendererTrustFor } from './renderer-trust.js';
+import { resolveRunMode } from './run-mode.js';
 import {
   createRendererRecovery,
   recoveryChoiceFor,
@@ -86,7 +87,9 @@ serviceManager.setDisconnectListener(markServiceIdentityUnverified);
 // app.quit() (→ before-quit drain) instead of destroying the window.
 const trayManager = new TrayManager({ onQuit: (): void => void requestQuit() });
 
-const isDevMode = process.env['NODE_ENV'] === 'development';
+// Review 2026-11-12 #43: developer flags count only in an unpackaged app.
+const runMode = resolveRunMode({ isPackaged: app.isPackaged, env: process.env });
+const isDevMode = runMode.dev;
 // SEC-16: the one document allowed to be shown in the window and to invoke
 // the IPC bridge (prod: this exact index.html; dev: the Vite origin).
 const RENDERER_INDEX_PATH = path.join(__dirname, '../renderer/index.html');
@@ -186,11 +189,11 @@ function logServiceError(message: string, err: unknown): void {
 type StartResult = { success: boolean; error?: string };
 
 async function startEmbeddedService(): Promise<StartResult> {
-  if (process.env['NODE_ENV'] === 'development') return { success: true };
+  if (runMode.dev) return { success: true };
   // Playwright e2e mode: tests use a renderer-side fetch mock. Skipping the
   // real Fastify server avoids port conflicts AND prevents teardown hangs
   // caused by the service's long-lived scheduler + file-watcher event loops.
-  if (process.env['SYNCVAULT_E2E'] === '1') return { success: true };
+  if (runMode.e2e) return { success: true };
   const timer = createStartupTimer();
   // One line per phase, written synchronously BEFORE the phase runs: a start
   // that hangs or is killed still says where (userData/startup.log), and
@@ -589,6 +592,7 @@ function createWindow(startHidden = false): void {
   registerIpcHandlers(mainWindow, serviceManager, {
     startupPrefsFile: startupPrefsFile(),
     trust: rendererTrust,
+    runMode,
     confirmInstall: () => confirmRunning('install'),
     restoreConfig: async (source: string) => {
       const { ConfigBackupService, createConsoleLogger } = await import('@syncvault/core');
@@ -664,7 +668,7 @@ function createWindow(startHidden = false): void {
   // embedded service failed to start), so the call is always safe.
   // The dynamic import reuses the module graph already loaded by
   // startEmbeddedService — effectively a cache lookup, not a second load.
-  if (process.env['NODE_ENV'] !== 'development' && process.env['SYNCVAULT_E2E'] !== '1') {
+  if (!runMode.dev && !runMode.e2e) {
     void import('@syncvault/service').then(({ getFileLogger }) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         setupAutoUpdater(mainWindow, getFileLogger(), async (version: string) => {
