@@ -64,7 +64,26 @@ export interface RestoreResult {
    * new token at its next start and paired apps must be paired again.
    */
   resetSettings: readonly string[];
+  /**
+   * Review 2026-11-12 #96: what happened to the backup ledger and the undo
+   * table. `carried-over`: the live rows replaced the snapshot's.
+   * `kept-from-snapshot`: the live database could not be read, so the
+   * snapshot's rows stand (logged as a warning). `none`: there was no live
+   * database with those tables.
+   */
+  operationalState: OperationalState;
 }
+
+export type OperationalState = 'carried-over' | 'kept-from-snapshot' | 'none';
+
+/**
+ * Tables that describe state on disk rather than configuration (#96): the
+ * archives a Sicherung wrote and the files in the undo trash. A restore
+ * takes them from the LIVE database, never from the snapshot — a snapshot's
+ * ledger forgets every archive made since (retention never prunes them, the
+ * history no longer lists them) and its undo table forgets every trash file.
+ */
+const OPERATIONAL_TABLES = ['backup_artifacts', 'undo_items'] as const;
 
 /**
  * Review 2026-11-12 #45: settings a restore never takes from the snapshot —
@@ -180,6 +199,106 @@ async function assertManifestMatches(folder: string, snapshot: string): Promise<
     const actual = await sha256File(snapshot);
     if (actual.sha256 !== sha256) throw new ConfigRestoreRefusedError('manifest-mismatch');
   }
+}
+
+function tableColumns(db: Database.Database, table: string): string[] {
+  return (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
+}
+
+type Row = Record<string, unknown>;
+
+function insertRow(db: Database.Database, table: string, row: Row, columns: string[]): void {
+  db.prepare(
+    `INSERT OR IGNORE INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`,
+  ).run(...columns.map((c) => row[c] ?? null));
+}
+
+/**
+ * #96: replace the backup ledger and the undo table of the restored copy at
+ * `target` with the rows of the moved-aside live database at `live`. The
+ * copy is migrated first, so its columns are the live ones. An undo entry
+ * keeps its run when that run's job or Sicherung exists in the restored
+ * configuration (the run row is carried along, without its log); otherwise
+ * it stays restorable without a run (`run_id` NULL — the Undo page joins
+ * runs with LEFT JOIN).
+ */
+function carryOverOperationalState(
+  live: string,
+  target: string,
+  logger: StructuredLogger,
+): OperationalState {
+  let rows: { artifacts: Row[]; undo: Row[]; runs: Map<string, Row> };
+  // Reading a WAL database creates a -shm (and maybe an empty -wal) beside
+  // it. The moved-aside database must stay exactly as it was — undoRestore
+  // puts it back with its own sidecars — so whatever the read created goes.
+  const createdSidecars = SIDECARS.filter((ext) => !fssync.existsSync(`${live}${ext}`));
+  try {
+    const source = new Database(live, { readonly: true, fileMustExist: true });
+    try {
+      const present = OPERATIONAL_TABLES.filter(
+        (t) =>
+          source.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(t) !==
+          undefined,
+      );
+      if (present.length !== OPERATIONAL_TABLES.length) return 'none';
+      const artifacts = source.prepare('SELECT * FROM backup_artifacts').all() as Row[];
+      const undo = source.prepare('SELECT * FROM undo_items').all() as Row[];
+      const runs = new Map<string, Row>();
+      const runById = source.prepare('SELECT * FROM runs WHERE id = ?');
+      for (const u of undo) {
+        if (typeof u.run_id === 'string' && !runs.has(u.run_id)) {
+          const run = runById.get(u.run_id) as Row | undefined;
+          if (run) runs.set(u.run_id, run);
+        }
+      }
+      rows = { artifacts, undo, runs };
+    } finally {
+      source.close();
+    }
+  } catch (err) {
+    // The damaged live database of #99 is exactly the case a restore is for.
+    logger.warn(
+      "Config restore: the backup ledger and undo entries of the current database could not be read; the snapshot's are kept",
+      { error: err instanceof Error ? err.message : String(err) },
+    );
+    return 'kept-from-snapshot';
+  } finally {
+    for (const ext of createdSidecars) fssync.rmSync(`${live}${ext}`, { force: true });
+  }
+
+  const db = createDatabase(target);
+  try {
+    const artifactColumns = tableColumns(db, 'backup_artifacts');
+    const undoColumns = tableColumns(db, 'undo_items');
+    const runColumns = tableColumns(db, 'runs');
+    const hasRun = db.prepare('SELECT 1 FROM runs WHERE id = ?');
+    const hasJob = db.prepare('SELECT 1 FROM jobs WHERE id = ?');
+    const hasWorkflow = db.prepare('SELECT 1 FROM workflows WHERE id = ?');
+    db.transaction(() => {
+      db.exec('DELETE FROM undo_items');
+      db.exec('DELETE FROM backup_artifacts');
+      for (const a of rows.artifacts) insertRow(db, 'backup_artifacts', a, artifactColumns);
+      for (const u of rows.undo) {
+        let runId = typeof u.run_id === 'string' ? u.run_id : null;
+        if (runId !== null && hasRun.get(runId) === undefined) {
+          const run = rows.runs.get(runId);
+          const owned =
+            run !== undefined &&
+            ((typeof run.job_id === 'string' && hasJob.get(run.job_id) !== undefined) ||
+              (typeof run.workflow_id === 'string' &&
+                hasWorkflow.get(run.workflow_id) !== undefined));
+          if (run !== undefined && owned) insertRow(db, 'runs', run, runColumns);
+          else runId = null;
+        }
+        insertRow(db, 'undo_items', { ...u, run_id: runId }, undoColumns);
+      }
+    })();
+    // One self-contained file again before it is moved into place.
+    db.pragma('journal_mode = DELETE');
+  } finally {
+    db.close();
+  }
+  return 'carried-over';
 }
 
 /**
@@ -466,13 +585,20 @@ export class ConfigBackupService {
         }
       }
 
+      // #96: the backup ledger and the undo table describe the disk as it is
+      // NOW — they come from the live database, not from the snapshot. A
+      // failure here (other than an unreadable live DB) rolls back below.
+      const operationalState =
+        preRestore === null ? 'none' : carryOverOperationalState(preRestore, tmp, logger);
+
       // Same directory: the restored file appears whole or not at all.
       await fsp.rename(tmp, dbPath);
-      logger.info('Config restored', { source: snapshot, dbPath, preRestore });
+      logger.info('Config restored', { source: snapshot, dbPath, preRestore, operationalState });
       return {
         restoredFrom: snapshot,
         preRestoreBackup: preRestore,
         resetSettings: RESTORE_RESET_SETTINGS,
+        operationalState,
       };
     } catch (err) {
       for (const ext of ['', ...SIDECARS]) {

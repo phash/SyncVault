@@ -514,7 +514,7 @@
       "restoring": "Restaurando …",
       "restored": "Restaurado. La aplicación se recargará. Si las notificaciones por correo están configuradas, vuelve a introducir la contraseña SMTP en «Notificaciones».",
       "restoreError": "Error al restaurar",
-      "restoreConfirm": "¿Reemplazar la configuración actual por esta copia? La base actual se renombra por seguridad.",
+      "restoreConfirm": "¿Reemplazar los trabajos y ajustes por esta copia? La lista de tus archivos de copia y las entradas de «Deshacer / Restaurar» se quedan como están ahora. La base actual se renombra por seguridad, no se elimina.",
       "keyringNote": "Nota: las contraseñas y claves (contraseña SMTP, claves API de IA) NO forman parte de esta copia. Tras una restauración hay que volver a introducirlas.",
       "restoreBlockedRunning": "La restauración está bloqueada mientras haya trabajos en ejecución.",
       "restoreServiceMode": "SyncVault se ejecuta como servicio de Windows: aquí no se puede restaurar. Un administrador restaura la copia con \"syncvault restore <backup> --service\" mientras el servicio está detenido.",

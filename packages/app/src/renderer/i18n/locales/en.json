@@ -514,7 +514,7 @@
       "restoring": "Restoring …",
       "restored": "Restored. The app will reload. If e-mail notifications are set up, enter the SMTP password again under “Notifications”.",
       "restoreError": "Restore failed",
-      "restoreConfirm": "Replace the current configuration with this backup? The current DB is renamed aside for safety.",
+      "restoreConfirm": "Replace jobs and settings with this backup? The list of your backup archives and the entries under “Undo / Restore” stay as they are now. The current database is renamed aside for safety, not deleted.",
       "keyringNote": "Note: Passwords and keys (SMTP password, AI API keys) are NOT part of this backup. After a restore they have to be entered again.",
       "restoreBlockedRunning": "Restore is locked while jobs are running.",
       "restoreServiceMode": "SyncVault runs as a Windows service – restoring is not possible here. An administrator restores the backup with \"syncvault restore <backup> --service\" while the service is stopped.",

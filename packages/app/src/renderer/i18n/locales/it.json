@@ -514,7 +514,7 @@
       "restoring": "Ripristino in corso …",
       "restored": "Ripristinato. L'app verrà ricaricata. Se le notifiche e-mail sono configurate, reinserire la password SMTP in “Notifiche”.",
       "restoreError": "Ripristino non riuscito",
-      "restoreConfirm": "Sostituire la configurazione attuale con questo backup? L'attuale DB viene rinominato per sicurezza.",
+      "restoreConfirm": "Sostituire job e impostazioni con questo backup? L'elenco degli archivi di backup e le voci di «Annulla / Ripristina» restano aggiornati come ora. Il database attuale viene rinominato per sicurezza, non eliminato.",
       "keyringNote": "Nota: password e chiavi (password SMTP, chiavi API AI) NON fanno parte di questo backup. Dopo un ripristino devono essere reinserite.",
       "restoreBlockedRunning": "Il ripristino è bloccato mentre ci sono job in esecuzione.",
       "restoreServiceMode": "SyncVault è in esecuzione come servizio Windows – qui non è possibile ripristinare. Un amministratore ripristina il backup con \"syncvault restore <backup> --service\" mentre il servizio è arrestato.",

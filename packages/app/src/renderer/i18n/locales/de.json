@@ -514,7 +514,7 @@
       "restoring": "Wird wiederhergestellt …",
       "restored": "Wiederhergestellt. Die App lädt neu. Falls E-Mail-Benachrichtigungen eingerichtet sind: das SMTP-Passwort unter „Benachrichtigungen“ neu eintragen.",
       "restoreError": "Wiederherstellung fehlgeschlagen",
-      "restoreConfirm": "Aktuelle Konfiguration durch diese Sicherung ersetzen? Die bisherige DB wird zur Sicherheit umbenannt.",
+      "restoreConfirm": "Jobs und Einstellungen durch diese Sicherung ersetzen? Die Liste Ihrer Sicherungsarchive und die Einträge unter „Wiederherstellen“ bleiben auf dem aktuellen Stand. Die bisherige Datenbank wird zur Sicherheit umbenannt, nicht gelöscht.",
       "keyringNote": "Hinweis: Passwörter und Schlüssel (SMTP-Passwort, KI-API-Schlüssel) sind NICHT Teil dieser Konfigurationssicherung. Nach einer Wiederherstellung müssen sie neu eingetragen werden.",
       "restoreBlockedRunning": "Wiederherstellen ist gesperrt, solange Jobs laufen.",
       "restoreServiceMode": "SyncVault läuft als Windows-Dienst – Wiederherstellen ist hier nicht möglich. Ein Administrator stellt die Sicherung mit „syncvault restore <Sicherung> --service“ wieder her, während der Dienst gestoppt ist.",
