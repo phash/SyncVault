@@ -82,7 +82,7 @@ function describeWhat(form: SimpleJobForm | null, t: TFunction): string | undefi
  * line, its first letter is upper-cased — correct for every shipped locale
  * (de, en, it, fr, es all capitalise the start of a line).
  */
-function describeWhen(triggers: readonly Trigger[], t: TFunction): string {
+export function describeWhen(triggers: readonly Trigger[], t: TFunction): string {
   const parts = new Set<string>();
   for (const trigger of triggers) {
     // `unknown` on purpose: a row of an older shape has no `cron` string.

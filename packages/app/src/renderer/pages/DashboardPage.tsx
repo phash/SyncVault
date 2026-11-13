@@ -26,8 +26,6 @@ import {
 import { currentRunForWorkflow } from '../hooks/useWorkflowProgress.js';
 import { RunLogModal } from '../components/RunLogModal.js';
 import {
-  parseCron,
-  describeSchedule,
   getNextCronDate,
   getMedianDuration,
   formatEstimatedDuration,
@@ -36,6 +34,7 @@ import { findLastRun, lastRunOf } from '../utils/run-utils.js';
 import { runStartErrorKey } from '../utils/run-start-error.js';
 import { apiErrorKey } from '../utils/api-error-key.js';
 import { findScheduleTrigger } from '../utils/trigger-utils.js';
+import { describeWhen } from '../utils/job-summary.js';
 // UI-03: shared singleton formatters (formatBytes/formatDate).
 import { formatDate, formatRelativeFromNow, formatTime } from '../utils/format.js';
 import { scrollBehavior } from '../utils/reduced-motion.js';
@@ -309,11 +308,10 @@ export function DashboardPage(): React.JSX.Element {
    * describe, a scan over the runs). The live parts stay in the JSX.
    */
   const listRows = useMemo(() => {
-    const scheduleLabelOf = (triggers: Job['triggers']): string => {
-      const cronStr = findScheduleTrigger(triggers)?.cron;
-      const scheduleConfig = cronStr ? parseCron(cronStr) : null;
-      return scheduleConfig ? describeSchedule(scheduleConfig, t) : (cronStr ?? '\u2014');
-    };
+    // Review 2026-11-12 #155: the wording of the Jobs card. Only schedules
+    // were read here: an automatic job showed '—' ("never runs") and a
+    // schedule parseCron cannot describe showed raw cron syntax.
+    const scheduleLabelOf = (triggers: Job['triggers']): string => describeWhen(triggers, t);
     const rows = new Map<
       string,
       { lastRun: Run | undefined; scheduleLabel: string; badge: string }

@@ -2010,4 +2010,45 @@ describe('DashboardPage — run display (review 2026-11-12)', () => {
     expect(scroll).toHaveBeenCalledWith(expect.objectContaining({ behavior }));
     Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
   });
+
+  // #155: the schedule column says what the Jobs card says.
+  it.each([
+    [[{ type: 'file-watcher' }], 'Automatisch bei Änderungen'],
+    [[{ type: 'schedule', cron: '0 2 * * 1-5' }], 'Nach Zeitplan'],
+    [[], 'Nur manuell'],
+  ])('schedule %j reads "%s" (#155)', async (triggers, label) => {
+    stubUx({ jobs: [uxJob({ triggers })], workflows: [] });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    const cell = jobRow('Praxisdaten').querySelector('.sv-dashboard-job__schedule');
+    expect(cell?.textContent).toMatch(new RegExp(label, 'i'));
+    expect(cell?.textContent).not.toMatch(/\* \*/);
+  });
+
+  it('a Sicherung without triggers reads as manual, a daily one as before (#155)', async () => {
+    stubUx({
+      jobs: [uxJob({ triggers: [{ type: 'schedule', cron: '0 2 * * *' }] })],
+      workflows: [
+        {
+          id: 'wf-1',
+          name: 'Fotos sichern',
+          description: '',
+          steps: [],
+          edges: [],
+          triggers: [],
+          enabled: true,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+    });
+    render(<DashboardPage />, { wrapper: Wrapper });
+    await screen.findByText('Dashboard');
+    expect(
+      jobRow('Fotos sichern').querySelector('.sv-dashboard-job__schedule')?.textContent,
+    ).toMatch(/Manuell/i);
+    expect(jobRow('Praxisdaten').querySelector('.sv-dashboard-job__schedule')?.textContent).toMatch(
+      /02:00/,
+    );
+  });
 });
