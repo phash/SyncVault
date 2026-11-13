@@ -30,6 +30,26 @@ export function isExecutorTempName(name: string): boolean {
   return EXECUTOR_TEMP_PATTERN.test(name);
 }
 
+/**
+ * Review 2026-11-12 #115: prefix of the probe file the service's folder check
+ * creates and removes (`<folder>/.syncvault-access-probe-<uuid>`). When the
+ * removal fails (create-only share, AV lock) the file stays behind; it is
+ * engine debris, never user data.
+ */
+export const ACCESS_PROBE_PREFIX = '.syncvault-access-probe-';
+
+/** Exactly the shape the folder check writes — a uuid after the prefix (ENG-7). */
+const ACCESS_PROBE_PATTERN =
+  /^\.syncvault-access-probe-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * True for a basename the folder check produced as its probe file. The
+ * scanner, the workflow source walk and the watchers skip these.
+ */
+export function isAccessProbeName(name: string): boolean {
+  return ACCESS_PROBE_PATTERN.test(name);
+}
+
 /** Name limit of NTFS (255 UTF-16 units) and of SMB / ext4 shares (255 bytes). */
 const MAX_NAME_UNITS = 255;
 const MAX_NAME_BYTES = 255;

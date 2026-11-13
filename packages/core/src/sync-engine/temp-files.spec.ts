@@ -7,7 +7,13 @@ import { describe, it, expect } from 'vitest';
 import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { executorTempPath, isExecutorTempName, sweepExecutorTempFiles } from './temp-files.js';
+import {
+  ACCESS_PROBE_PREFIX,
+  executorTempPath,
+  isAccessProbeName,
+  isExecutorTempName,
+  sweepExecutorTempFiles,
+} from './temp-files.js';
 
 const RUN = '0b9d6a3c-1f2e-4c5d-8e7f-1234567890ab';
 const fits = (name: string): boolean =>
@@ -67,5 +73,20 @@ describe('sweepExecutorTempFiles reports what it left (review 2026-11-12 #13)', 
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+});
+
+// Review 2026-11-12 #115: the folder check's probe file is engine debris, but
+// only in the exact shape the check writes — a user's own
+// `.syncvault-access-probe-notes` stays user data.
+describe('isAccessProbeName (#115)', () => {
+  it('matches the shape the folder check writes', () => {
+    expect(isAccessProbeName(`${ACCESS_PROBE_PREFIX}${RUN}`)).toBe(true);
+  });
+
+  it('never matches a user name that merely starts alike', () => {
+    expect(isAccessProbeName(`${ACCESS_PROBE_PREFIX}notes`)).toBe(false);
+    expect(isAccessProbeName(`x${ACCESS_PROBE_PREFIX}${RUN}`)).toBe(false);
+    expect(isAccessProbeName(`${ACCESS_PROBE_PREFIX}${RUN}.txt`)).toBe(false);
   });
 });

@@ -50,7 +50,7 @@ import {
 } from '../models/file-path-policy.js';
 import { assertPathUnchanged, mkdirAndReverify } from './operations/safe-fs.js';
 import { SyncVaultError, WorkflowAbortedError } from '../models/errors.js';
-import { isExecutorTempName } from '../sync-engine/temp-files.js';
+import { isAccessProbeName, isExecutorTempName } from '../sync-engine/temp-files.js';
 import {
   copyFileNoFollow,
   moveFileAcrossVolumes,
@@ -3501,6 +3501,8 @@ async function walkDirectory(
       // the destination, and a Sicherung over that folder must not archive
       // the torn file as a real one.
       else if (isExecutorTempName(entry.name)) continue;
+      // Nor a folder-check probe file that could not be removed (#115).
+      else if (isAccessProbeName(entry.name)) continue;
       else if (entry.isFile()) files.push(full);
       else {
         // ENG-3: never dropped silently. Windows types EVERY reparse point as

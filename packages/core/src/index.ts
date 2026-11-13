@@ -42,6 +42,8 @@ export {
   sweepExecutorTempFiles,
   isExecutorTempName,
   EXECUTOR_TEMP_INFIX,
+  isAccessProbeName,
+  ACCESS_PROBE_PREFIX,
   findSyncRootOverlap,
   assertSyncRootsDisjoint,
   describeOverlap,

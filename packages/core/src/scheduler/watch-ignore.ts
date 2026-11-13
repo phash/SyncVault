@@ -17,7 +17,7 @@
 import nodePath from 'node:path';
 import type { Minimatch } from 'minimatch';
 import type { FileFilter } from '../models/types.js';
-import { isExecutorTempName } from '../sync-engine/temp-files.js';
+import { isAccessProbeName, isExecutorTempName } from '../sync-engine/temp-files.js';
 import { compileScanPattern, wholeDirectoryExclude } from '../sync-engine/scan-patterns.js';
 import { isStagingWatchPath } from '../workflow/operations/backup.js';
 
@@ -36,9 +36,15 @@ function forwardSlashes(p: string): string {
   return p.split('\\').join('/');
 }
 
-/** Staging trees (WATCHER-B1) and the executor's temp files (CORE-22). */
+/**
+ * Staging trees (WATCHER-B1), the executor's temp files (CORE-22) and a
+ * folder-check probe file left behind (#115).
+ */
 function isEngineOwnPath(path: string, segments: readonly string[]): boolean {
-  return isStagingWatchPath(forwardSlashes(path)) || segments.some((s) => isExecutorTempName(s));
+  return (
+    isStagingWatchPath(forwardSlashes(path)) ||
+    segments.some((s) => isExecutorTempName(s) || isAccessProbeName(s))
+  );
 }
 
 /**

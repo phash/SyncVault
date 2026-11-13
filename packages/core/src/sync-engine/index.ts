@@ -28,7 +28,13 @@ export type {
   SyncExecutorFsOps,
 } from './sync-executor.js';
 export { PauseController } from './pause-controller.js';
-export { sweepExecutorTempFiles, isExecutorTempName, EXECUTOR_TEMP_INFIX } from './temp-files.js';
+export {
+  sweepExecutorTempFiles,
+  isExecutorTempName,
+  EXECUTOR_TEMP_INFIX,
+  isAccessProbeName,
+  ACCESS_PROBE_PREFIX,
+} from './temp-files.js';
 export type { SweepTempFilesOptions, SweepTempFilesResult } from './temp-files.js';
 export {
   findSyncRootOverlap,

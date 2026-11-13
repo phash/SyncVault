@@ -6,7 +6,7 @@ import type { Minimatch } from 'minimatch';
 import { compileScanPattern, wholeDirectoryExclude } from './scan-patterns.js';
 import type { FileInfo, FileTree } from '../models/types.js';
 import { createConsoleLogger, type StructuredLogger } from '../logging/structured-logger.js';
-import { isExecutorTempName } from './temp-files.js';
+import { isAccessProbeName, isExecutorTempName } from './temp-files.js';
 
 export type { FileInfo, FileTree };
 
@@ -259,8 +259,9 @@ export class FileScanner {
         continue;
       }
 
-      // CORE-22: the executor's own staging files are not user data.
-      if (isExecutorTempName(name)) {
+      // CORE-22: the executor's own staging files are not user data — nor a
+      // folder-check probe file that could not be removed (#115).
+      if (isExecutorTempName(name) || isAccessProbeName(name)) {
         continue;
       }
 

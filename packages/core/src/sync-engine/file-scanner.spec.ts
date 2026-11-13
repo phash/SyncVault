@@ -521,6 +521,16 @@ describe('FileScanner', () => {
       const tree = await scanner.scan(tempDir);
       expect([...tree.keys()]).toEqual(['a.txt']);
     });
+
+    // Review 2026-11-12 #115: a folder check whose probe file could not be
+    // removed (create-only share, AV lock) leaves it in the user's folder.
+    // With dot files included it must still not be synced.
+    it('skips a leftover folder-check probe file, even with dot files included', async () => {
+      await createFile('.hidden', 'h');
+      await createFile('sub/.syncvault-access-probe-3f2c9a1e-0000-4000-8000-000000000000', '');
+      const tree = await scanner.scan(tempDir, { includeHidden: true });
+      expect([...tree.keys()]).toEqual(['.hidden']);
+    });
   });
 
   // Review 2026-11-12 #47: Stop during the scan phase was not looked at

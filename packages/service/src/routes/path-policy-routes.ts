@@ -18,6 +18,7 @@ import {
   collectJobLocalPaths,
   collectWorkflowLocalPaths,
   isNetworkSharePath,
+  ACCESS_PROBE_PREFIX,
 } from '@syncvault/core';
 import { MAX_PATH_LEN } from '../constants.js';
 
@@ -160,7 +161,9 @@ export async function probeFolder(input: string, logger?: ProbeLogger): Promise<
   // and remove a probe file — exactly what a job will do.
   const read = await inspectFolder(input);
   if (!read.readable) return { ...read, writable: false };
-  const probe = path.join(input, `.syncvault-access-probe-${randomUUID()}`);
+  // The name core's scanner, Sicherung walk and watchers skip should the
+  // removal below fail (#115).
+  const probe = path.join(input, `${ACCESS_PROBE_PREFIX}${randomUUID()}`);
   try {
     const handle = await fs.open(probe, 'wx');
     await handle.close();

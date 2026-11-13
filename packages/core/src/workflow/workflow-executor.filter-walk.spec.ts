@@ -353,4 +353,22 @@ describe('source walk skips the engine staging files', () => {
         ?.outputPaths?.map((p) => relative(src, p)),
     ).toEqual(['befund.pdf']);
   });
+
+  // Review 2026-11-12 #115: a folder check that could not remove its probe
+  // file leaves it behind; a Sicherung must not pack it.
+  it('lists a dot file, not a leftover folder-check probe file', async () => {
+    await writeFile(join(src, '.hidden'), 'h');
+    await writeFile(join(src, '.syncvault-access-probe-0f8e2c1a-1b2c-4d3e-8f90-123456789abc'), '');
+    const executor = new WorkflowExecutor([tempDir]);
+    const result = await executor.execute(
+      makeWorkflow([step('source-1', 'source', { path: src })]),
+      'run-skip-probe',
+    );
+    expect(result.success).toBe(true);
+    expect(
+      result.stepResults
+        .find((r) => r.stepId === 'source-1')
+        ?.outputPaths?.map((p) => relative(src, p)),
+    ).toEqual(['.hidden']);
+  });
 });

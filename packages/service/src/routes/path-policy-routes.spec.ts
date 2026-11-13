@@ -7,7 +7,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
 import type { FastifyInstance } from 'fastify';
-import { JobType, TriggerType, ConflictStrategy } from '@syncvault/core';
+import { JobType, TriggerType, ConflictStrategy, isAccessProbeName } from '@syncvault/core';
 import { createTestServer } from '../test-helpers.js';
 import { probeAccess, probeFolder } from './path-policy-routes.js';
 
@@ -662,5 +662,19 @@ describe('POST /api/settings/allowed-roots/check — nothing is written outside 
     expect(JSON.stringify(warn.mock.calls[0])).toContain('EPERM');
     // The leftover is ours to clean up in the test.
     for (const n of fs.readdirSync(allowed)) fs.rmSync(path.join(allowed, n));
+  });
+
+  // Review 2026-11-12 #115: a leftover probe file is skipped by the scanner,
+  // the Sicherung walk and the watchers by NAME — the name the check writes
+  // must be the one core recognises.
+  it('names its probe file the way core recognises it', async () => {
+    vi.spyOn(fs.promises, 'unlink').mockRejectedValueOnce(
+      Object.assign(new Error('busy'), { code: 'EBUSY' }),
+    );
+    await probeFolder(allowed);
+    const left = fs.readdirSync(allowed);
+    expect(left).toHaveLength(1);
+    expect(isAccessProbeName(left[0] ?? '')).toBe(true);
+    for (const n of left) fs.rmSync(path.join(allowed, n));
   });
 });

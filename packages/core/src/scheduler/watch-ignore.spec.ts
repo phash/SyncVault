@@ -42,6 +42,14 @@ describe('createJobWatchIgnore (#33)', () => {
     expect(ignore(at('.sv-stage-abc', 'a.txt'))).toBe(true);
   });
 
+  it('ignores a leftover folder-check probe file, never an ordinary dot file (#115)', () => {
+    const ignore = createJobWatchIgnore(root, { includeHidden: true });
+    expect(
+      ignore(at('sub', '.syncvault-access-probe-0f8e2c1a-1b2c-4d3e-8f90-123456789abc'), file),
+    ).toBe(true);
+    expect(ignore(at('.gitignore'), file)).toBe(false);
+  });
+
   it('ignores a file an exclude pattern removes, but only once it is known to be a file', () => {
     const ignore = createJobWatchIgnore(root, { exclude: ['*.tmp', '~$*'] });
     expect(ignore(at('a.tmp'), file)).toBe(true);
@@ -102,5 +110,16 @@ describe('createWorkflowWatchIgnore (#33)', () => {
     );
     expect(ignore(path.join(root, '.git', 'index'), file)).toBe(false);
     expect(ignore(path.join(root, 'a.txt'), file)).toBe(false);
+  });
+
+  it('ignores a leftover folder-check probe file (#115)', () => {
+    const ignore = createWorkflowWatchIgnore();
+    const probe = path.join(
+      path.sep,
+      'data',
+      'src',
+      '.syncvault-access-probe-0f8e2c1a-1b2c-4d3e-8f90-123456789abc',
+    );
+    expect(ignore(probe, file)).toBe(true);
   });
 });
