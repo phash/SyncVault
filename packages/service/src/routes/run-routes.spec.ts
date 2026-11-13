@@ -677,6 +677,44 @@ describe('Run Routes', () => {
         await fs.rm(work, { recursive: true, force: true });
       });
 
+      // Review 2026-11-12 #154: a file written at the original path after the
+      // 409 pre-check (watcher job, another program) was replaced by the old
+      // backup, and the route answered 200.
+      it('refuses with 409 when a file appears after the pre-check (same volume)', async () => {
+        const work = await mkTmpDir('race');
+        const originalPath = path.join(work, 'doc.txt');
+        const backupPath = path.join(undoRoot, 'run-1', 'doc.txt');
+        await fs.mkdir(path.dirname(backupPath), { recursive: true });
+        await fs.writeFile(backupPath, 'OLD');
+        const item = await createUndoItem('delete', originalPath, backupPath);
+        const { vi } = await import('vitest');
+        const realMkdir = fs.mkdir.bind(fs);
+        const mkdirSpy = vi.spyOn(fs, 'mkdir').mockImplementation(async (p, o) => {
+          const r = await realMkdir(p, o);
+          await fs.writeFile(originalPath, 'NEW');
+          return r;
+        });
+
+        const single = await app.inject({ method: 'POST', url: `/api/undo/${item.id}/restore` });
+        await fs.rm(originalPath);
+        const batch = await app.inject({
+          method: 'POST',
+          url: '/api/undo/restore',
+          payload: { ids: [item.id] },
+        });
+        mkdirSpy.mockRestore();
+
+        expect(single.statusCode).toBe(409);
+        expect(single.json<{ code: string }>().code).toBe('target-exists');
+        expect(
+          batch.json<{ data: { results: Array<{ ok: boolean; code?: string }> } }>().data.results,
+        ).toEqual([{ id: item.id, ok: false, code: 'target-exists' }]);
+        expect(await fs.readFile(originalPath, 'utf8')).toBe('NEW');
+        expect(await fs.readFile(backupPath, 'utf8')).toBe('OLD');
+        expect(app.repos.undo.findById(item.id)).not.toBeNull();
+        await fs.rm(work, { recursive: true, force: true });
+      });
+
       it('should recreate the parent directory if it was also deleted', async () => {
         const work = await mkTmpDir('parentmkdir');
         const originalPath = path.join(work, 'orig', 'nested', 'deep', 'doc.txt');
@@ -937,7 +975,9 @@ describe('Run Routes', () => {
         it('copies across volumes, removes the backup and drops the row', async () => {
           const { work, originalPath, backupPath, id } = await setup('exdev-ok');
           const { vi } = await import('vitest');
-          const renameSpy = vi.spyOn(fs, 'rename').mockRejectedValueOnce(exdev());
+          // #154: a 'delete' undo is put back with a hard link (exclusive), and
+          // a cross-volume one falls back to an exclusive copy.
+          const renameSpy = vi.spyOn(fs, 'link').mockRejectedValueOnce(exdev());
 
           const res = await app.inject({ method: 'POST', url: `/api/undo/${id}/restore` });
 
@@ -952,7 +992,9 @@ describe('Run Routes', () => {
         it('treats a failed unlink of the backup as a successful restore', async () => {
           const { work, originalPath, backupPath, id } = await setup('exdev-unlink');
           const { vi } = await import('vitest');
-          const renameSpy = vi.spyOn(fs, 'rename').mockRejectedValueOnce(exdev());
+          // #154: a 'delete' undo is put back with a hard link (exclusive), and
+          // a cross-volume one falls back to an exclusive copy.
+          const renameSpy = vi.spyOn(fs, 'link').mockRejectedValueOnce(exdev());
           const unlinkSpy = vi
             .spyOn(fs, 'unlink')
             .mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }));
@@ -968,10 +1010,37 @@ describe('Run Routes', () => {
           await fs.rm(work, { recursive: true, force: true });
         });
 
+        // Review 2026-11-12 #154: the 409 used to rest on a check made before
+        // mkdir; a file written in between was replaced by the old backup.
+        it('refuses with 409 when a file appears between the check and an exclusive copy', async () => {
+          const { work, originalPath, backupPath, id } = await setup('exdev-race');
+          const { vi } = await import('vitest');
+          const linkSpy = vi.spyOn(fs, 'link').mockRejectedValueOnce(exdev());
+          const realMkdir = fs.mkdir.bind(fs);
+          const mkdirSpy = vi.spyOn(fs, 'mkdir').mockImplementation(async (p, o) => {
+            const r = await realMkdir(p, o);
+            await fs.writeFile(originalPath, 'NEW');
+            return r;
+          });
+
+          const res = await app.inject({ method: 'POST', url: `/api/undo/${id}/restore` });
+
+          mkdirSpy.mockRestore();
+          linkSpy.mockRestore();
+          expect(res.statusCode).toBe(409);
+          expect(res.json<{ code: string }>().code).toBe('target-exists');
+          expect(await fs.readFile(originalPath, 'utf8')).toBe('NEW');
+          expect(await fs.readFile(backupPath, 'utf8')).toBe('OLD bytes');
+          expect(app.repos.undo.findById(id)).not.toBeNull();
+          await fs.rm(work, { recursive: true, force: true });
+        });
+
         it('answers 500 and keeps the row when the cross-volume copy fails', async () => {
           const { work, backupPath, id } = await setup('exdev-copyfail');
           const { vi } = await import('vitest');
-          const renameSpy = vi.spyOn(fs, 'rename').mockRejectedValueOnce(exdev());
+          // #154: a 'delete' undo is put back with a hard link (exclusive), and
+          // a cross-volume one falls back to an exclusive copy.
+          const renameSpy = vi.spyOn(fs, 'link').mockRejectedValueOnce(exdev());
           const copySpy = vi
             .spyOn(fs, 'copyFile')
             .mockRejectedValueOnce(Object.assign(new Error('no space'), { code: 'ENOSPC' }));

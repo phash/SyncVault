@@ -2,7 +2,7 @@
 // SyncVault — Run & Log Routes
 // ---------------------------------------------------------------------------
 
-import { promises as fs } from 'node:fs';
+import { promises as fs, constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { Run } from '@syncvault/core';
@@ -21,6 +21,16 @@ import {
 import { logRouteError, logRouteWarn } from '../logger.js';
 import { locateUndoBackup } from '../services/undo-trash-path.js';
 import { z } from 'zod';
+
+/** `link` errors that mean "no hard link here", not "something is in the way" (#154). */
+const LINK_UNSUPPORTED: ReadonlySet<string> = new Set([
+  'EXDEV',
+  'EPERM',
+  'ENOTSUP',
+  'ENOSYS',
+  'EISDIR',
+  'EMLINK',
+]);
 
 // ---------------------------------------------------------------------------
 // Param/Query interfaces
@@ -272,6 +282,54 @@ export default function runRoutes(app: FastifyInstance): void {
    * Restores one undo entry. Shared by the single route and the batch route
    * (review 2026-11-12 #81), so both keep every guard below.
    */
+  /**
+   * #154: put a deleted file back only if nothing is at `target` — a hard
+   * link claims the name atomically; where links are not possible (another
+   * volume, FAT/exFAT, some shares) an exclusive copy does. EEXIST from
+   * either is the 409. The backup is removed afterwards, best-effort (an
+   * orphan in the trash is retention's to collect; a lost original is not
+   * possible here). A failed exclusive copy is not cleaned up by us: libuv
+   * removes a destination it created, and anything else there is not ours.
+   */
+  async function placeExclusive(
+    backup: string,
+    target: string,
+    undoId: string,
+  ): Promise<'ok' | RestoreAnswer> {
+    const targetExists = (): RestoreAnswer =>
+      restoreAnswer(409, {
+        error: 'A file already exists at the original path',
+        code: 'target-exists',
+      });
+    try {
+      await fs.link(backup, target);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'EEXIST') return targetExists();
+      if (!LINK_UNSUPPORTED.has(code ?? '')) {
+        logRouteError(app.log, 'Undo restore: link failed', { err, undoId });
+        return restoreAnswer(500, { error: 'Restore failed', code: code ?? 'LINK_FAILED' });
+      }
+      try {
+        await fs.copyFile(backup, target, fsConstants.COPYFILE_EXCL);
+      } catch (copyErr) {
+        const copyCode = (copyErr as NodeJS.ErrnoException).code;
+        if (copyCode === 'EEXIST') return targetExists();
+        logRouteError(app.log, 'Undo restore: cross-device copy failed', { err: copyErr, undoId });
+        return restoreAnswer(500, { error: 'Restore failed', code: copyCode ?? 'COPY_FAILED' });
+      }
+    }
+    try {
+      await fs.unlink(backup);
+    } catch (unlinkErr) {
+      logRouteWarn(app.log, 'Undo restore: unlink of backup copy failed (orphan left behind)', {
+        err: unlinkErr,
+        undoId,
+      });
+    }
+    return 'ok';
+  }
+
   async function restoreUndoItem(id: string): Promise<RestoreAnswer> {
     const item = repos.undo.findById(id);
     if (!item) {
@@ -395,6 +453,16 @@ export default function runRoutes(app: FastifyInstance): void {
     // a data-safety problem. Only the DELETE of the DB row must wait for
     // the successful write to originalPath.
     let copyOk = false;
+    if (item.action === 'delete') {
+      // Review 2026-11-12 #154: the pre-check above is only the fast path.
+      // A file written at the original path after it (a watcher job,
+      // another program) would be replaced by rename/copyFile — so the write
+      // itself is exclusive and a taken name is the same 409.
+      const placed = await placeExclusive(safeBackup, safeOriginal, item.id);
+      if (placed !== 'ok') return placed;
+      repos.undo.delete(item.id);
+      return restoreAnswer(200, { data: { restored: true, item } });
+    }
     try {
       await fs.rename(safeBackup, safeOriginal);
       copyOk = true;

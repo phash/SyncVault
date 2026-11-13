@@ -427,6 +427,9 @@ the user first. The re-enable commands are documented in
   before rename for `action='delete'` undos — if the user recreated
   a file there since the deletion, we return
   `{ error, code: 'target-exists' }` instead of silently clobbering.
+  The check is only the fast path: the write itself is exclusive (`link`,
+  else `copyFile` with `COPYFILE_EXCL`), so a file that appears after the
+  check is a 409 too (review 2026-11-12 #154).
   `action='overwrite'` undos DO overwrite (rolling back the sync
   overwrite is the entire point). EXDEV fallback: `copyFile` success
   is considered a successful restore; `unlink` of the backup is
