@@ -205,3 +205,48 @@ describe('moveFiles — cancel during the verify-and-remove phase (#105)', () =>
     expect(await readFile(join(destDir, 'a.txt'), 'utf8')).toBe(`content of ${files[0]}`);
   });
 });
+
+// Review follow-up of #2: the read side of a move was confined, but the
+// unlink phase hashed and removed the RAW source path — a subfolder swapped
+// for a link between the copy and the unlink made the (privileged) service
+// delete an outside file with the same bytes.
+describe.skipIf(process.platform === 'win32')('moveFiles unlink phase (#2)', () => {
+  let dir: string;
+  let srcRoot: string;
+  let destDir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'syncvault-move-unlink-'));
+    srcRoot = join(dir, 'src');
+    destDir = join(dir, 'dest');
+    await mkdir(join(srcRoot, 'x'), { recursive: true });
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('a source subfolder swapped for a link after the copy never removes the outside file', async () => {
+    const { moveFiles, MoveUnlinkError } = await import('./move.js');
+    const { resolveSafeReadPath } = await import('../../models/file-path-policy.js');
+    const { symlinkSync, rmSync } = await import('node:fs');
+    const outside = join(dir, 'outside');
+    await mkdir(outside);
+    await writeFile(join(outside, 'sys.dll'), 'SAME BYTES');
+    const f = join(srcRoot, 'x', 'sys.dll');
+    await writeFile(f, 'SAME BYTES');
+
+    const moving = moveFiles([f], destDir, [srcRoot], {
+      resolveSource: (src, root) => resolveSafeReadPath(src, { root }),
+      onFileCopied: () => {
+        // The copy is done; before the unlink, x becomes a link to outside.
+        rmSync(join(srcRoot, 'x'), { recursive: true, force: true });
+        symlinkSync(outside, join(srcRoot, 'x'));
+      },
+    });
+
+    await expect(moving).rejects.toBeInstanceOf(MoveUnlinkError);
+    expect(await readFile(join(outside, 'sys.dll'), 'utf8')).toBe('SAME BYTES');
+    expect(await readFile(join(destDir, 'x', 'sys.dll'), 'utf8')).toBe('SAME BYTES');
+  });
+});

@@ -250,7 +250,7 @@ function deepestRootOf(src: string, roots: readonly string[]): string | undefine
  * #2: the path `src` is read from — {@link CopyOptions.resolveSource} against
  * the root it lies in, or `src` itself without a resolver or a root.
  */
-function readPathOf(
+export function readPathOf(
   src: string,
   sourceRoot: string | readonly string[] | undefined,
   options: CopyOptions,

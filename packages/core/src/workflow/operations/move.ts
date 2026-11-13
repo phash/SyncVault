@@ -4,7 +4,7 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { copyFiles, sameContent } from './copy.js';
+import { copyFiles, readPathOf, sameContent } from './copy.js';
 import type { CopyOptions } from './copy.js';
 import { SyncVaultError, WorkflowAbortedError } from '../../models/errors.js';
 
@@ -61,6 +61,7 @@ export async function moveFiles(
     | 'onFileStart'
     | 'onFileCopied'
     | 'onFileSkipped'
+    | 'resolveSource'
   > = {},
 ): Promise<string[]> {
   // A cancel during the copy phase throws before any original is removed, so
@@ -85,17 +86,32 @@ export async function moveFiles(
     // the only copy there is.
     const dest = destPaths[index];
     if (dest !== undefined && path.resolve(dest) === path.resolve(src)) continue;
+    // #2: the read side was confined to the source root; the unlink must be
+    // too. A subfolder swapped for a link after the copy would otherwise make
+    // the hash and the unlink below follow it — and delete an outside file
+    // that happens to hold the same bytes. Re-validate against the root the
+    // file was found under and act ONLY on the path that check returns.
+    let original: string;
+    try {
+      original = readPathOf(src, sourceRoot, options);
+    } catch (err) {
+      unlinkFailures.push({
+        path: src,
+        message: `the source changed after the copy (${err instanceof Error ? err.message : String(err)}); source kept`,
+      });
+      continue;
+    }
     // The copy may have SKIPPED this file as "identical" on size and mtime
     // alone — metadata anyone with write access can forge. The source is
     // about to become the only copy that ever existed, so delete it only
     // when the destination provably holds the same bytes.
     let verified: boolean;
     try {
-      verified = dest !== undefined && (await sameContent(src, dest));
+      verified = dest !== undefined && (await sameContent(original, dest));
     } catch (err) {
       // ENOENT on the SOURCE means it is already gone — that satisfies
       // "moved". Anything else (destination missing, unreadable) keeps it.
-      if (!(await exists(src))) continue;
+      if (!(await exists(original))) continue;
       verified = false;
       unlinkFailures.push({
         path: src,
@@ -111,7 +127,7 @@ export async function moveFiles(
       continue;
     }
     try {
-      await fs.unlink(src);
+      await fs.unlink(original);
     } catch (err) {
       // ENOENT means the source is already gone — that satisfies "moved".
       const code = (err as NodeJS.ErrnoException).code;
