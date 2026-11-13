@@ -563,14 +563,45 @@ describe('assertNoLinksInDataDir', () => {
     );
   });
 
-  it('refuses a link planted anywhere inside the tree, naming it', () => {
+  it('refuses a link planted inside a service-written folder, naming it', () => {
     const dir = path.join(tmp, 'data');
-    fs.mkdirSync(path.join(dir, 'undo-trash', 'job-1'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'logs', 'winsw'), { recursive: true });
     const target = path.join(tmp, 'C-Windows');
     fs.mkdirSync(target);
-    const planted = path.join(dir, 'undo-trash', 'job-1', 'logs');
+    const planted = path.join(dir, 'logs', 'winsw', 'x');
     fs.symlinkSync(target, planted, 'junction');
     expect(() => assertNoLinksInDataDir(dir)).toThrow(planted);
+  });
+
+  // Review 2026-11-12 #95: the undo trash and the staging folder hold copies
+  // of the user's files — hundreds of thousands of them — and were walked
+  // synchronously on every start, before the port opened. A link that a race
+  // left deep in the trash stopped the service for good. Their own entries
+  // are still checked; their contents are not walked (the restore, the sweep
+  // and the executor refuse links themselves).
+  it.each(['undo-trash', 'staging'])('does not walk into %s', (tree) => {
+    const dir = path.join(tmp, 'data');
+    fs.mkdirSync(path.join(dir, tree, 'run1', 'sub'), { recursive: true });
+    const target = path.join(tmp, 'elsewhere');
+    fs.mkdirSync(target);
+    fs.symlinkSync(target, path.join(dir, tree, 'run1', 'sub', 'link'), 'junction');
+    const walked: string[] = [];
+    const readdir = (p: string): fs.Dirent[] => {
+      walked.push(p);
+      return fs.readdirSync(p, { withFileTypes: true });
+    };
+    expect(() => assertNoLinksInDataDir(dir, readdir)).not.toThrow();
+    expect(walked).toContain(path.resolve(dir));
+    expect(walked.some((p) => p.startsWith(path.join(dir, tree)))).toBe(false);
+  });
+
+  it.each(['undo-trash', 'staging'])('still refuses %s itself being a link', (tree) => {
+    const dir = path.join(tmp, 'data');
+    fs.mkdirSync(dir, { recursive: true });
+    const target = path.join(tmp, 'elsewhere');
+    fs.mkdirSync(target);
+    fs.symlinkSync(target, path.join(dir, tree), 'junction');
+    expect(() => assertNoLinksInDataDir(dir)).toThrow(DataDirIsLinkError);
   });
 });
 

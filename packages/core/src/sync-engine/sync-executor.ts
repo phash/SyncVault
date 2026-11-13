@@ -850,6 +850,20 @@ export class SyncExecutor extends EventEmitter {
     );
     await mkdir(dirname(backupPath), { recursive: true });
     await this.moveFile(filePath, backupPath, signal);
+    // Review 2026-11-12 #95: the lstat above and the rename are two steps. A
+    // user who can write the destination could swap the file for a link in
+    // between, and the link would sit in the service's undo trash. It is put
+    // back where it came from (or removed from the trash) and the file fails.
+    const moved = await lstat(backupPath);
+    if (moved.isSymbolicLink() || !moved.isFile()) {
+      try {
+        await this.fs.rename(backupPath, filePath);
+      } catch {
+        // rm without `recursive` removes a link itself, never its target.
+        await rm(backupPath, { force: true }).catch(() => undefined);
+      }
+      throw new Error(`refusing to back up ${filePath}: it is a symbolic link`);
+    }
     // ENG-6: announced synchronously, the moment the file is in the trash —
     // not later, when the operation commits. The service persists the undo
     // row in this listener, so no crash can leave a trashed file unlisted.

@@ -33,6 +33,7 @@ import {
   statSync,
   unlinkSync,
   writeFileSync,
+  type Dirent,
 } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { findBundledSevenZip, findSevenZip, SyncVaultError } from '@syncvault/core';
@@ -158,19 +159,35 @@ export function assertDataDirIsNotALink(dir: string): void {
  * longer create, rename or delete anything in the tree, and what this walk
  * sees is what the service will use. Nothing legitimate puts a link here.
  */
-export function assertNoLinksInDataDir(dir: string): void {
+export function assertNoLinksInDataDir(
+  dir: string,
+  readdir: (p: string) => Dirent[] = (p) => readdirSync(p, { withFileTypes: true }),
+): void {
   assertDataDirIsNotALink(dir);
-  const pending = [path.resolve(dir)];
+  const root = path.resolve(dir);
+  const pending = [root];
   for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
-    for (const entry of readdirSync(current, { withFileTypes: true })) {
+    for (const entry of readdir(current)) {
       const full = path.join(current, entry.name);
       // Dirent reports junctions and symlinks alike as symbolic links, and
       // never follows them — so a linked directory is not walked into.
       if (entry.isSymbolicLink()) throw new DataDirIsLinkError(dir, full);
+      // Review 2026-11-12 #95: the content trees are checked themselves (a
+      // junction NAMED undo-trash is refused above) but not walked.
+      if (current === root && DATA_DIR_CONTENT_TREES.has(entry.name.toLowerCase())) continue;
       if (entry.isDirectory()) pending.push(full);
     }
   }
 }
+
+/**
+ * Review 2026-11-12 #95: folders of the data dir that hold copies of the
+ * user's files — the undo trash and the default work folder for packed
+ * Sicherungen. They can hold hundreds of thousands of entries, so the
+ * start-up link walk does not descend into them; the undo restore, the
+ * sweep and the executor refuse links there themselves.
+ */
+export const DATA_DIR_CONTENT_TREES: ReadonlySet<string> = new Set(['undo-trash', 'staging']);
 
 /**
  * Written into the data directory once the recursive icacls walk succeeded,
@@ -641,7 +658,7 @@ export async function main(): Promise<void> {
   const dataDir = resolveDataDir();
   const dbPath = path.join(dataDir, 'syncvault.db');
   const logDir = path.join(dataDir, 'logs');
-  const undoDir = path.join(dataDir, 'undo-trash');
+  const undoDir = path.join(dataDir, 'undo-trash'); // a DATA_DIR_CONTENT_TREES entry
 
   // S4: BEFORE anything is created, opened or written. If the directory is
   // already there and this service cannot prove it is its own, it is not

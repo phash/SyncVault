@@ -508,3 +508,94 @@ describe('#9 — two copies onto one Windows name in one run', () => {
     expect(await readdir(dst)).toEqual(['Rechnung.pdf']);
   });
 });
+
+// ── #95 ─────────────────────────────────────────────────────────────────────
+// A user who can write the destination swapped the file for a link between
+// the lstat in backupIfExists and the rename into the undo trash. The link
+// landed in <data>\undo-trash, and the service refused to start from then on.
+describe('#95 — the undo trash never keeps a link', () => {
+  async function linksBelow(dir: string): Promise<string[]> {
+    const found: string[] = [];
+    let names: string[];
+    try {
+      names = (await readdir(dir, { recursive: true })).map(String);
+    } catch {
+      return found;
+    }
+    for (const name of names) {
+      if ((await fs.promises.lstat(join(dir, name))).isSymbolicLink()) found.push(name);
+    }
+    return found;
+  }
+
+  /** rename that swaps the source for a link right before moving it to the trash. */
+  function swapToLinkOnTrashMove(undoDir: string, outside: string) {
+    return async (from: string, to: string): Promise<void> => {
+      if (to.startsWith(undoDir)) {
+        await rm(from, { force: true });
+        await symlink(outside, from);
+      }
+      await fsRename(from, to);
+    };
+  }
+
+  it('an overwrite reports the file and keeps no link in the trash', async () => {
+    const undoDir = join(root, 'undo');
+    const outside = join(root, 'outside.txt');
+    await writeFile(outside, 'someone else');
+    await put(src, 'a.txt', 'new');
+    await put(dst, 'a.txt', 'old');
+    const moved: unknown[] = [];
+    const exec = new SyncExecutor({
+      undoDir,
+      fsOps: { rename: swapToLinkOnTrashMove(undoDir, outside) },
+    });
+    exec.on('undo-backup-moved', (e) => moved.push(e));
+
+    const result = await exec.execute(plan(copyAction('a.txt', 3)), src, dst, 'run-link');
+
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]!.error).toMatch(/symbolic link/);
+    expect(moved).toEqual([]);
+    expect(await linksBelow(undoDir)).toEqual([]);
+    expect(await readFile(outside, 'utf-8')).toBe('someone else');
+    // Not overwritten: what the user put there is still there.
+    expect((await fs.promises.lstat(join(dst, 'a.txt'))).isSymbolicLink()).toBe(true);
+  });
+
+  it('a delete reports the file and keeps no link in the trash', async () => {
+    const undoDir = join(root, 'undo');
+    const outside = join(root, 'outside.txt');
+    await writeFile(outside, 'someone else');
+    await put(dst, 'gone.txt', 'old');
+    const moved: unknown[] = [];
+    const exec = new SyncExecutor({
+      undoDir,
+      fsOps: { rename: swapToLinkOnTrashMove(undoDir, outside) },
+    });
+    exec.on('undo-backup-moved', (e) => moved.push(e));
+
+    const result = await exec.execute(
+      {
+        toCopy: [],
+        toDelete: [
+          {
+            type: 'delete',
+            destPath: 'gone.txt',
+            fileInfo: { relativePath: 'gone.txt', size: 3, mtime: Date.now() },
+          },
+        ],
+        toSkip: [],
+        conflicts: [],
+      },
+      src,
+      dst,
+      'run-link-del',
+    );
+
+    expect(result.errors).toHaveLength(1);
+    expect(moved).toEqual([]);
+    expect(await linksBelow(undoDir)).toEqual([]);
+    expect(await readFile(outside, 'utf-8')).toBe('someone else');
+  });
+});
