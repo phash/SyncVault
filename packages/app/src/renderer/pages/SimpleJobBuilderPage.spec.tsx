@@ -651,52 +651,64 @@ describe('Leaving with unsaved input', () => {
     vi.unstubAllGlobals();
   });
 
+  // Review 2026-11-12 #35: SyncVault's own dialog, never window.confirm.
+  async function answer(user: ReturnType<typeof userEvent.setup>, label: string): Promise<void> {
+    const dialog = await screen.findByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: label }));
+  }
+
   it('asks before Cancel drops typed input, and stays when declined', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const confirm = vi.spyOn(window, 'confirm');
     const user = userEvent.setup();
     renderBuilder();
     await gotoForm(user, 'custom');
     await user.type(screen.getByTestId('simple-name'), 'Halb fertig');
     await user.click(screen.getByTestId('simple-cancel'));
 
-    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(
+      i18n.t('simpleJob.discardConfirm'),
+    );
+    await answer(user, i18n.t('common.cancel'));
+    expect(confirm).not.toHaveBeenCalled();
     expect(screen.getByTestId('current-page')).toHaveTextContent('job-editor');
     expect(screen.getByTestId('simple-name')).toHaveValue('Halb fertig');
+    // The focus is back on the button that asked, and the field still types.
+    expect(screen.getByTestId('simple-cancel')).toHaveFocus();
+    await user.type(screen.getByTestId('simple-name'), '!');
+    expect(screen.getByTestId('simple-name')).toHaveValue('Halb fertig!');
   });
 
   it('leaves when the user agrees', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const user = userEvent.setup();
     renderBuilder();
     await gotoForm(user, 'custom');
     await user.type(screen.getByTestId('simple-name'), 'Weg damit');
     await user.click(screen.getByTestId('simple-cancel'));
+    await answer(user, i18n.t('nav.leaveConfirmOk'));
     expect(screen.getByTestId('current-page')).toHaveTextContent('jobs');
   });
 
   it('does not ask for an untouched form', async () => {
-    const confirm = vi.spyOn(window, 'confirm');
     const user = userEvent.setup();
     renderBuilder();
     await gotoForm(user, 'custom');
     await user.click(screen.getByTestId('simple-cancel'));
-    expect(confirm).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(screen.getByTestId('current-page')).toHaveTextContent('jobs');
   });
 
   it('asks before a navigation from outside the builder (sidebar, deep link)', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(false);
     const user = userEvent.setup();
     const { navigate } = renderWithNavigator(<SimpleJobBuilderPage />, {});
     await gotoForm(user, 'custom');
     await user.type(screen.getByTestId('simple-name'), 'Halb fertig');
     act(() => navigate('dashboard'));
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
     expect(screen.getByTestId('current-page')).toHaveTextContent('job-editor');
     expect(screen.getByTestId('simple-name')).toHaveValue('Halb fertig');
   });
 
   it('does not ask after a successful save', async () => {
-    const confirm = vi.spyOn(window, 'confirm');
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve({}) }),
@@ -710,18 +722,35 @@ describe('Leaving with unsaved input', () => {
     await user.click(screen.getByTestId('simple-when-manual'));
     await user.click(screen.getByTestId('simple-save'));
     await waitFor(() => expect(screen.getByTestId('current-page')).toHaveTextContent('jobs'));
-    expect(confirm).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
   it('asks only once when switching to the advanced editor', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const confirm = vi.spyOn(window, 'confirm');
     const user = userEvent.setup();
     renderBuilder();
     await gotoForm(user, 'custom');
     await user.type(screen.getByTestId('simple-name'), 'x');
     await user.click(screen.getByTestId('simple-advanced-link'));
-    expect(confirm).toHaveBeenCalledTimes(1);
+
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(
+      i18n.t('simpleJob.advancedEditorConfirm'),
+    );
+    await answer(user, i18n.t('simpleJob.advancedEditorOk'));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(confirm).not.toHaveBeenCalled();
     expect(screen.getByTestId('current-params')).toHaveTextContent('"advanced":"1"');
+  });
+
+  it('stays in the form when the switch to the advanced editor is cancelled', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'custom');
+    await user.type(screen.getByTestId('simple-name'), 'x');
+    await user.click(screen.getByTestId('simple-advanced-link'));
+    await answer(user, i18n.t('common.cancel'));
+    expect(screen.getByTestId('current-params')).not.toHaveTextContent('advanced');
+    expect(screen.getByTestId('simple-name')).toHaveValue('x');
   });
 });
 
@@ -1770,6 +1799,11 @@ describe('Changing a job into a Sicherung (cross-kind save)', () => {
     await user.click(screen.getByTestId('simple-mode-backup'));
     await user.type(screen.getByTestId('simple-name-template'), 'docs_%YYYY%MM%DD');
     await user.click(screen.getByTestId('simple-save'));
+    // The conversion deletes the job (and its Undo copies): confirmed in
+    // SyncVault's own dialog (#35).
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent(i18n.t('jobs.convertConfirm'));
+    await user.click(within(dialog).getByRole('button', { name: i18n.t('jobs.convertOk') }));
   }
 
   const count = (fetchMock: ReturnType<typeof vi.fn>, method: string, part: string): number =>
@@ -1778,8 +1812,6 @@ describe('Changing a job into a Sicherung (cross-kind save)', () => {
     ).length;
 
   it('tells the user about the partial success when deleting the old job fails', async () => {
-    // The conversion deletes the job (and its Undo copies): confirmed.
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const fetchMock = crossKindFetch(1);
     vi.stubGlobal('fetch', fetchMock);
     const user = userEvent.setup();
@@ -1793,8 +1825,6 @@ describe('Changing a job into a Sicherung (cross-kind save)', () => {
   });
 
   it('a retry after a failed delete repeats ONLY the delete — no second workflow', async () => {
-    // The conversion deletes the job (and its Undo copies): confirmed.
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const fetchMock = crossKindFetch(1);
     vi.stubGlobal('fetch', fetchMock);
     const user = userEvent.setup();
@@ -1809,10 +1839,27 @@ describe('Changing a job into a Sicherung (cross-kind save)', () => {
     expect(count(fetchMock, 'DELETE', '/api/jobs/j-1')).toBe(2);
   });
 
+  it('a cancelled conversion creates and deletes nothing (#35)', async () => {
+    const fetchMock = crossKindFetch(0);
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderBuilderWithParams({ jobId: 'j-1' });
+    await screen.findByTestId('simple-source-0');
+    await user.click(screen.getByTestId('simple-mode-backup'));
+    await user.type(screen.getByTestId('simple-name-template'), 'docs_%YYYY%MM%DD');
+    await user.click(screen.getByTestId('simple-save'));
+    const dialog = await screen.findByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: i18n.t('common.cancel') }));
+
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(count(fetchMock, 'POST', '/api/workflows')).toBe(0);
+    expect(count(fetchMock, 'DELETE', '/api/jobs/j-1')).toBe(0);
+    expect(screen.getByTestId('current-page')).toHaveTextContent('job-editor');
+  });
+
   // #46 follow-up: the old entity goes, its previous versions in the undo
   // trash stay restorable — the delete asks the service to keep them.
   it('deletes the old job keeping its Undo copies', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const fetchMock = crossKindFetch(0);
     vi.stubGlobal('fetch', fetchMock);
     const user = userEvent.setup();

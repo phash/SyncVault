@@ -209,6 +209,26 @@ function PipelineEditorInner(): React.JSX.Element {
   const [pendingNodeId, setPendingNodeId] = useState<string | null>(null);
   /** ID of node pending deletion confirmation. */
   const [deleteConfirmNodeId, setDeleteConfirmNodeId] = useState<string | null>(null);
+  // Review 2026-11-12 #35: the job → workflow conversion asks in the shared
+  // dialog (it used the native window.confirm); a save waits for the answer.
+  const [convertQuestion, setConvertQuestion] = useState(false);
+  const convertAnswerRef = useRef<((ok: boolean) => void) | null>(null);
+  const askConvert = useCallback(
+    (): Promise<boolean> =>
+      new Promise<boolean>((resolve) => {
+        convertAnswerRef.current = resolve;
+        setConvertQuestion(true);
+      }),
+    [],
+  );
+  const answerConvert = useCallback((ok: boolean): void => {
+    const resolve = convertAnswerRef.current;
+    convertAnswerRef.current = null;
+    setConvertQuestion(false);
+    resolve?.(ok);
+  }, []);
+  // Leaving the page with the question open is a "no".
+  useEffect(() => (): void => convertAnswerRef.current?.(false), []);
   /** Whether the pipeline has unsaved changes. */
   const [isDirty, setIsDirty] = useState(false);
   // Review 2026-11-12 #31 / #79: leaving with unsaved changes asks first
@@ -664,7 +684,7 @@ function PipelineEditorInner(): React.JSX.Element {
           }
           // The conversion deletes the job and its restore copies (Undo):
           // asked like a delete, before anything is created.
-          if (!window.confirm(t('jobs.convertConfirm'))) return;
+          if (!(await askConvert())) return;
           const created = await api.createWorkflow(compileWorkflow(realNodes, edges, metadata));
           convertedWorkflowIdRef.current = created.id;
           convertedId = created.id;
@@ -722,6 +742,7 @@ function PipelineEditorInner(): React.JSX.Element {
     navigate,
     setUnsavedWork,
     pickedFolders,
+    askConvert,
   ]);
 
   const handleCancel = useCallback(() => {
@@ -1191,6 +1212,18 @@ function PipelineEditorInner(): React.JSX.Element {
           cancelLabel={t('common.cancel')}
           onConfirm={handleDeleteNodeConfirm}
           onCancel={() => setDeleteConfirmNodeId(null)}
+        />
+      )}
+
+      {convertQuestion && (
+        <ConfirmDialog
+          variant="danger"
+          title={t('jobs.convertTitle')}
+          message={t('jobs.convertConfirm')}
+          confirmLabel={t('jobs.convertOk')}
+          cancelLabel={t('common.cancel')}
+          onConfirm={() => answerConvert(true)}
+          onCancel={() => answerConvert(false)}
         />
       )}
 

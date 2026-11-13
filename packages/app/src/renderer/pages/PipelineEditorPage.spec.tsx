@@ -123,6 +123,18 @@ function renderWithProviders(
   );
 }
 
+/**
+ * Review 2026-11-12 #35: the conversion and the leave question are the shared
+ * dialog, never window.confirm. Answers it with `label`.
+ */
+async function answerDialog(label: string): Promise<HTMLElement> {
+  const dialog = await screen.findByRole('alertdialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: label }));
+  return dialog;
+}
+const CONVERT_OK = (): string => i18n.t('jobs.convertOk');
+const CANCEL = (): string => i18n.t('common.cancel');
+
 describe('PipelineEditorPage', () => {
   it('renders the pipeline editor container', () => {
     renderWithProviders();
@@ -319,17 +331,18 @@ describe('PipelineEditorPage — unsaved input', () => {
   afterEach(() => vi.restoreAllMocks());
 
   it('asks before Cancel drops a changed pipeline, and stays when declined', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const confirm = vi.spyOn(window, 'confirm');
     renderWithProviders('job-editor', { jobId: 'job-1' });
     const input = await screen.findByDisplayValue('Test Job');
     fireEvent.change(input, { target: { value: 'Test Job 2' } });
     fireEvent.click(screen.getByRole('button', { name: 'Abbrechen' }));
-    expect(confirm).toHaveBeenCalledTimes(1);
+    await answerDialog(CANCEL());
+    expect(confirm).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(screen.getByTestId('pipeline-editor')).toBeInTheDocument();
   });
 
   it('does not ask after a successful save', async () => {
-    const confirm = vi.spyOn(window, 'confirm');
     requiresWorkflowApiOverride.value = false;
     renderWithProviders('job-editor', { jobId: 'job-1' });
     const input = await screen.findByDisplayValue('Test Job');
@@ -340,7 +353,7 @@ describe('PipelineEditorPage — unsaved input', () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(confirm).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 });
 
@@ -405,8 +418,8 @@ describe('PipelineEditorPage — workflow-only nodes on a job (APP-19)', () => {
 
   it('converts: creates a workflow, then deletes the job — never PATCHes /workflows/<jobId>', async () => {
     // The conversion deletes the job (and its Undo copies): confirmed.
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     await editJobAndSave();
+    await answerDialog(CONVERT_OK());
     await waitFor(() => expect(mockDeleteJob).toHaveBeenCalledWith('job-1'));
     expect(mockCreateWorkflow).toHaveBeenCalledTimes(1);
     expect(mockUpdateWorkflow).not.toHaveBeenCalled();
@@ -417,18 +430,21 @@ describe('PipelineEditorPage — workflow-only nodes on a job (APP-19)', () => {
   });
 
   it('converts nothing when the user declines losing the job and its restore copies', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const confirm = vi.spyOn(window, 'confirm');
     await editJobAndSave();
-    expect(window.confirm).toHaveBeenCalled();
+    const dialog = await answerDialog(CANCEL());
+    expect(dialog).toHaveTextContent(i18n.t('jobs.convertConfirm'));
+    expect(confirm).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(mockCreateWorkflow).not.toHaveBeenCalled();
     expect(mockDeleteJob).not.toHaveBeenCalled();
   });
 
   it('on a failed delete reports partial success, and the retry ONLY deletes (no duplicate workflow)', async () => {
     // The conversion deletes the job (and its Undo copies): confirmed.
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     mockDeleteJob.mockRejectedValueOnce(new Error('500'));
     await editJobAndSave();
+    await answerDialog(CONVERT_OK());
     expect(await screen.findByText(/alte Job konnte nicht entfernt werden/i)).toBeInTheDocument();
     expect(mockCreateWorkflow).toHaveBeenCalledTimes(1);
 
@@ -536,7 +552,6 @@ describe('PipelineEditorPage — saving an existing job (#4 / #6 / #39)', () => 
   afterEach(() => vi.restoreAllMocks());
 
   it('updates the job in place and keeps its mode, options and off state', async () => {
-    const confirm = vi.spyOn(window, 'confirm');
     mockFetchJob.mockResolvedValue(MIRROR_OFF);
     renderWithProviders('job-editor', { jobId: 'job-1' });
     const input = await screen.findByDisplayValue('Test Job');
@@ -552,13 +567,12 @@ describe('PipelineEditorPage — saving an existing job (#4 / #6 / #39)', () => 
         enabled: false,
       }),
     );
-    expect(confirm).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(mockCreateWorkflow).not.toHaveBeenCalled();
     expect(mockDeleteJob).not.toHaveBeenCalled();
   });
 
   it('refuses to turn a mirror into a workflow, which would drop its mode', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     requiresWorkflowApiOverride.value = true;
     mockFetchJob.mockResolvedValue(MIRROR_OFF);
     renderWithProviders('job-editor', { jobId: 'job-1' });
@@ -566,7 +580,7 @@ describe('PipelineEditorPage — saving an existing job (#4 / #6 / #39)', () => 
     fireEvent.change(input, { target: { value: 'Spiegel' } });
     fireEvent.click(screen.getByRole('button', { name: /Speichern/i }));
     expect(await screen.findByText(/Spiegeln oder Abgleichen/i)).toBeInTheDocument();
-    expect(confirm).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(mockCreateWorkflow).not.toHaveBeenCalled();
     expect(mockDeleteJob).not.toHaveBeenCalled();
   });
@@ -574,7 +588,6 @@ describe('PipelineEditorPage — saving an existing job (#4 / #6 / #39)', () => 
   // A Backup job never deletes at the destination, whatever deleteOrphans
   // says — it copies plainly, so it converts like any other Backup job.
   it('converts a Backup job stored with deleteOrphans after the confirm', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     requiresWorkflowApiOverride.value = true;
     mockFetchJob.mockResolvedValue({
       ...JOB_FIXTURE,
@@ -585,8 +598,8 @@ describe('PipelineEditorPage — saving an existing job (#4 / #6 / #39)', () => 
     const input = await screen.findByDisplayValue('Test Job');
     fireEvent.change(input, { target: { value: 'Kopie' } });
     fireEvent.click(screen.getByRole('button', { name: /Speichern/i }));
+    await answerDialog(CONVERT_OK());
     await waitFor(() => expect(mockCreateWorkflow).toHaveBeenCalledTimes(1));
-    expect(confirm).toHaveBeenCalled();
     expect(screen.queryByText(/Spiegeln oder Abgleichen/i)).not.toBeInTheDocument();
   });
 });
@@ -613,17 +626,16 @@ describe('PipelineEditorPage — converting a job with the integrity check (#175
   }
 
   it('refuses, names the reason and asks nothing', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     await convert(true);
     expect(await screen.findByText(/Integritätsprüfung/i)).toBeInTheDocument();
-    expect(confirm).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(mockCreateWorkflow).not.toHaveBeenCalled();
     expect(mockDeleteJob).not.toHaveBeenCalled();
   });
 
   it('converts a job without the check as before', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     await convert(false);
+    await answerDialog(CONVERT_OK());
     await waitFor(() => expect(mockCreateWorkflow).toHaveBeenCalledTimes(1));
     expect(screen.queryByText(/Integritätsprüfung/i)).not.toBeInTheDocument();
   });
@@ -755,12 +767,12 @@ describe('PipelineEditorPage — why a save was refused (#37)', () => {
   });
 
   it('names a loop the service refused', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     requiresWorkflowApiOverride.value = true;
     mockCreateWorkflow.mockRejectedValueOnce(
       new ServiceApiError(JSON.stringify({ error: 'x', code: 'WORKFLOW_CYCLE' }), 400),
     );
     await renameAndSave();
+    await answerDialog(CONVERT_OK());
     expect(await screen.findByText(/Schleife/i)).toBeInTheDocument();
   });
 

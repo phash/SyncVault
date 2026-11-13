@@ -40,6 +40,7 @@
     "cancel": "Abbrechen",
     "advancedEditor": "Erweiterter Pipeline-Editor",
     "advancedEditorConfirm": "Ungespeicherte Änderungen gehen verloren. Zum erweiterten Editor wechseln?",
+    "advancedEditorOk": "Wechseln",
     "legacyHint": "Dieser Job nutzt eine erweiterte Konfiguration und lässt sich nur im erweiterten Editor bearbeiten.",
     "loadError": "Der Job konnte nicht geladen werden. Bitte versuchen Sie es später erneut.",
     "openInAdvanced": "Im erweiterten Editor öffnen",
@@ -184,7 +185,9 @@
     "undo": "Wiederherstellen",
     "photoSync": "Foto-Sync",
     "update": "Updates",
-    "help": "Hilfe"
+    "help": "Hilfe",
+    "leaveConfirmTitle": "Ungespeicherte Eingaben",
+    "leaveConfirmOk": "Verlassen"
   },
   "dashboard": {
     "title": "Dashboard",
@@ -302,6 +305,8 @@
     "sort": "Sortieren",
     "cardPreview": "Vorschau (was würde synchronisiert?)",
     "convertConfirm": "Der Job wird dabei neu angelegt (als Sicherung bzw. erweiterter Job) und der bisherige samt Verlauf gelöscht. Seine Wiederherstellungskopien bleiben auf der Seite „Wiederherstellen“ erhalten. Quell- und Zieldateien bleiben unverändert. Fortfahren?",
+    "convertTitle": "Job umwandeln?",
+    "convertOk": "Umwandeln",
     "summary": {
       "copy": "Kopieren von {{from}} nach {{to}}",
       "mirror": "Spiegeln von {{from}} nach {{to}}",

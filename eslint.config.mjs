@@ -105,6 +105,34 @@ export default defineConfig(
     },
   },
 
+  // Review 2026-11-12 #35: no native browser dialogs in the renderer. Every
+  // question goes through ConfirmDialog (window.confirm could leave the
+  // form's text fields without a caret on Windows Electron). Guarded by
+  // packages/app/src/renderer/no-native-dialogs.spec.ts as well.
+  {
+    files: ['packages/app/src/renderer/**/*.ts', 'packages/app/src/renderer/**/*.tsx'],
+    ignores: ['**/*.spec.ts', '**/*.spec.tsx', '**/*.stories.tsx'],
+    rules: {
+      'no-restricted-globals': [
+        'error',
+        ...['confirm', 'alert', 'prompt'].map((name) => ({
+          name,
+          message: 'Use ConfirmDialog, not a native browser dialog (review 2026-11-12 #35).',
+        })),
+      ],
+      'no-restricted-properties': [
+        'error',
+        ...['window', 'globalThis'].flatMap((object) =>
+          ['confirm', 'alert', 'prompt'].map((property) => ({
+            object,
+            property,
+            message: 'Use ConfirmDialog, not a native browser dialog (review 2026-11-12 #35).',
+          })),
+        ),
+      ],
+    },
+  },
+
   // CLI files use console.log legitimately
   {
     files: ['**/cli/**/*.ts'],

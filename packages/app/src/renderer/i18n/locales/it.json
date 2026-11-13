@@ -40,6 +40,7 @@
     "cancel": "Annulla",
     "advancedEditor": "Editor pipeline avanzato",
     "advancedEditorConfirm": "Le modifiche non salvate andranno perse. Passare all'editor avanzato?",
+    "advancedEditorOk": "Passa",
     "legacyHint": "Questo job usa una configurazione avanzata e si può modificare solo nell'editor avanzato.",
     "loadError": "Impossibile caricare il job. Riprova più tardi.",
     "openInAdvanced": "Apri nell'editor avanzato",
@@ -184,7 +185,9 @@
     "undo": "Annulla / Ripristina",
     "photoSync": "Sincronizzazione foto",
     "update": "Aggiornamenti",
-    "help": "Guida"
+    "help": "Guida",
+    "leaveConfirmTitle": "Dati non salvati",
+    "leaveConfirmOk": "Esci"
   },
   "dashboard": {
     "title": "Dashboard",
@@ -302,6 +305,8 @@
     "sort": "Ordina",
     "cardPreview": "Anteprima (cosa verrebbe sincronizzato?)",
     "convertConfirm": "Il job viene ricreato (come backup o job avanzato) e quello precedente viene eliminato con la sua cronologia. Le sue copie di ripristino restano nella pagina «Annulla / Ripristina». I file di origine e di destinazione restano invariati. Continuare?",
+    "convertTitle": "Trasformare il job?",
+    "convertOk": "Trasforma",
     "summary": {
       "copy": "Copia da {{from}} a {{to}}",
       "mirror": "Rispecchia {{from}} su {{to}}",

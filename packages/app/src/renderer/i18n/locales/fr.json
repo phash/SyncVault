@@ -40,6 +40,7 @@
     "cancel": "Annuler",
     "advancedEditor": "Éditeur de pipeline avancé",
     "advancedEditorConfirm": "Les modifications non enregistrées seront perdues. Passer à l'éditeur avancé ?",
+    "advancedEditorOk": "Changer",
     "legacyHint": "Cette tâche utilise une configuration avancée et ne peut être modifiée que dans l'éditeur avancé.",
     "loadError": "Impossible de charger la tâche. Veuillez réessayer plus tard.",
     "openInAdvanced": "Ouvrir dans l'éditeur avancé",
@@ -184,7 +185,9 @@
     "undo": "Annuler / Restaurer",
     "photoSync": "Synchronisation photo",
     "update": "Mises à jour",
-    "help": "Aide"
+    "help": "Aide",
+    "leaveConfirmTitle": "Saisies non enregistrées",
+    "leaveConfirmOk": "Quitter"
   },
   "dashboard": {
     "title": "Tableau de bord",
@@ -302,6 +305,8 @@
     "sort": "Trier",
     "cardPreview": "Aperçu (qu’est-ce qui serait synchronisé ?)",
     "convertConfirm": "La tâche est recréée (comme sauvegarde ou tâche avancée) et l’ancienne est supprimée avec son historique. Ses copies de restauration restent sur la page « Annuler / Restaurer ». Les fichiers source et de destination restent inchangés. Continuer ?",
+    "convertTitle": "Transformer la tâche ?",
+    "convertOk": "Transformer",
     "summary": {
       "copy": "Copier {{from}} vers {{to}}",
       "mirror": "Mettre en miroir {{from}} vers {{to}}",

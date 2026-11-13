@@ -40,6 +40,7 @@
     "cancel": "Cancelar",
     "advancedEditor": "Editor de canalización avanzado",
     "advancedEditorConfirm": "Se perderán los cambios sin guardar. ¿Cambiar al editor avanzado?",
+    "advancedEditorOk": "Cambiar",
     "legacyHint": "Este trabajo usa una configuración avanzada y solo se puede editar en el editor avanzado.",
     "loadError": "No se pudo cargar la tarea. Inténtalo de nuevo más tarde.",
     "openInAdvanced": "Abrir en el editor avanzado",
@@ -184,7 +185,9 @@
     "undo": "Deshacer / Restaurar",
     "photoSync": "Sincronización de fotos",
     "update": "Actualizaciones",
-    "help": "Ayuda"
+    "help": "Ayuda",
+    "leaveConfirmTitle": "Datos sin guardar",
+    "leaveConfirmOk": "Salir"
   },
   "dashboard": {
     "title": "Panel",
@@ -302,6 +305,8 @@
     "sort": "Ordenar",
     "cardPreview": "Vista previa (¿qué se sincronizaría?)",
     "convertConfirm": "El trabajo se crea de nuevo (como copia de seguridad o trabajo avanzado) y el anterior se elimina con su historial. Sus copias de restauración permanecen en la página «Deshacer / Restaurar». Los archivos de origen y destino no cambian. ¿Continuar?",
+    "convertTitle": "¿Convertir el trabajo?",
+    "convertOk": "Convertir",
     "summary": {
       "copy": "Copiar {{from}} en {{to}}",
       "mirror": "Reflejar {{from}} en {{to}}",

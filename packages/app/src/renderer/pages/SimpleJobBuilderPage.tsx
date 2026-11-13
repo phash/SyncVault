@@ -61,12 +61,42 @@ async function pickFolder(): Promise<string | null> {
   }
 }
 
-/** What a save asks before it deletes something (review 2026-11-12 (2) #49 / #51). */
+/**
+ * What a save asks before it deletes something (review 2026-11-12 (2) #49 /
+ * #51), and — review 2026-11-12 #35 — the job → Sicherung conversion and the
+ * switch to the advanced editor, which used the native window.confirm.
+ */
 interface SaveQuestion {
-  kind: 'mirror' | 'fromBackup';
+  kind: 'mirror' | 'fromBackup' | 'toBackup' | 'advanced';
   /** The destination folder, as typed. */
   dest: string;
 }
+
+const QUESTION_TEXT: Record<
+  SaveQuestion['kind'],
+  { title: string; message: string; confirm: string }
+> = {
+  mirror: {
+    title: 'simpleJob.mirrorConfirmTitle',
+    message: 'simpleJob.mirrorConfirm',
+    confirm: 'simpleJob.mirrorConfirmOk',
+  },
+  fromBackup: {
+    title: 'simpleJob.convertFromBackupTitle',
+    message: 'simpleJob.convertFromBackupConfirm',
+    confirm: 'simpleJob.convertFromBackupOk',
+  },
+  toBackup: {
+    title: 'jobs.convertTitle',
+    message: 'jobs.convertConfirm',
+    confirm: 'jobs.convertOk',
+  },
+  advanced: {
+    title: 'nav.leaveConfirmTitle',
+    message: 'simpleJob.advancedEditorConfirm',
+    confirm: 'simpleJob.advancedEditorOk',
+  },
+};
 
 const MODES: SimpleMode[] = ['copy', 'mirror', 'two-way', 'backup'];
 const MODE_LABEL: Record<SimpleMode, string> = {
@@ -740,7 +770,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
           // Turning a job into a workflow deletes the job — and with it its
           // restore copies (Undo). Asked, like a delete, before anything is
           // created (regression review 2026-10-03).
-          if (jobId && !window.confirm(t('jobs.convertConfirm'))) return;
+          if (jobId && !(await ask({ kind: 'toBackup', dest }))) return;
           const created = await api.createWorkflow(result.payload);
           savedId = created.id;
           if (jobId) {
@@ -774,21 +804,20 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
     checkFolders,
     showErrors,
     ask,
-    t,
   ]);
 
   // Through the guarded `go`: unsaved input is asked about first.
   const handleCancel = useCallback(() => go('jobs'), [go]);
 
-  const openAdvanced = useCallback(() => {
-    if (isDirty && !window.confirm(t('simpleJob.advancedEditorConfirm'))) return;
+  const openAdvanced = useCallback(async () => {
+    if (isDirty && !(await ask({ kind: 'advanced', dest: '' }))) return;
     // Carry whichever id we were editing along so the advanced editor opens
     // showing this same job/workflow instead of a blank one.
     const idParam: Record<string, string> = {};
     if (jobId) idParam['jobId'] = jobId;
     else if (workflowId) idParam['workflowId'] = workflowId;
     navigate('job-editor', { ...idParam, advanced: '1' });
-  }, [isDirty, t, navigate, jobId, workflowId]);
+  }, [isDirty, ask, navigate, jobId, workflowId]);
 
   const browseSource = useCallback(
     async (idx: number) => {
@@ -861,7 +890,11 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
           <button type="button" className="sv-btn sv-btn--ghost" onClick={handleCancel}>
             {t('simpleJob.cancel')}
           </button>
-          <button type="button" className="sv-btn sv-btn--primary" onClick={openAdvanced}>
+          <button
+            type="button"
+            className="sv-btn sv-btn--primary"
+            onClick={() => void openAdvanced()}
+          >
             {t('simpleJob.openInAdvanced')}
           </button>
         </div>
@@ -1578,22 +1611,9 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
       {question && (
         <ConfirmDialog
           variant="danger"
-          title={t(
-            question.kind === 'mirror'
-              ? 'simpleJob.mirrorConfirmTitle'
-              : 'simpleJob.convertFromBackupTitle',
-          )}
-          message={t(
-            question.kind === 'mirror'
-              ? 'simpleJob.mirrorConfirm'
-              : 'simpleJob.convertFromBackupConfirm',
-            { dest: question.dest },
-          )}
-          confirmLabel={t(
-            question.kind === 'mirror'
-              ? 'simpleJob.mirrorConfirmOk'
-              : 'simpleJob.convertFromBackupOk',
-          )}
+          title={t(QUESTION_TEXT[question.kind].title)}
+          message={t(QUESTION_TEXT[question.kind].message, { dest: question.dest })}
+          confirmLabel={t(QUESTION_TEXT[question.kind].confirm)}
           cancelLabel={t('common.cancel')}
           onConfirm={() => answer(true)}
           onCancel={() => answer(false)}
@@ -1604,7 +1624,7 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
         type="button"
         className="sv-btn sv-btn--ghost sv-simple-job__advanced-link"
         data-testid="simple-advanced-link"
-        onClick={openAdvanced}
+        onClick={() => void openAdvanced()}
       >
         ⋯ {t('simpleJob.advancedEditor')}
       </button>

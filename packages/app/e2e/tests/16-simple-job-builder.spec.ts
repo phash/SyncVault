@@ -283,6 +283,41 @@ test.describe('SimpleJobBuilder — sentence-style job creation round-trip', () 
     }
   });
 
+  // Review 2026-11-12 #35: the leave question was the native window.confirm —
+  // Playwright dismisses that on its own, so no test ever saw it, and on
+  // Windows the form's fields could stay without a caret after "Abbrechen".
+  test('leaving with unsaved input asks in the app dialog, and the form still types', async () => {
+    const { app, page } = await launchRealApp(dirs.userDataDir, {
+      SYNCVAULT_SKIP_DIALOGS: '1',
+    });
+    const nativeDialogs: string[] = [];
+    page.on('dialog', (d) => {
+      nativeDialogs.push(d.message());
+      void d.dismiss();
+    });
+    try {
+      await page.keyboard.press('Control+2');
+      await page.waitForSelector('[data-testid="page-jobs"]', { timeout: 10_000 });
+      await page.getByTestId('jobs-new-btn').click();
+      await page.getByTestId('simple-template-custom').click();
+      await page.getByTestId('simple-name').fill('Halb fertig');
+
+      await page.keyboard.press('Control+3');
+      const dialog = page.getByRole('alertdialog');
+      await expect(dialog).toBeVisible({ timeout: 10_000 });
+      await dialog.getByRole('button', { name: 'Abbrechen' }).click();
+      await expect(dialog).toBeHidden();
+
+      await expect(page.getByTestId('simple-job-builder')).toBeVisible();
+      await page.getByTestId('simple-name').click();
+      await page.keyboard.type(' – weiter');
+      await expect(page.getByTestId('simple-name')).toHaveValue('Halb fertig – weiter');
+      expect(nativeDialogs).toEqual([]);
+    } finally {
+      await app.close();
+    }
+  });
+
   // Review 2026-11-12 #2: a one-way job that never deleted opened as "Spiegeln";
   // a rename + Save stored deleteOrphans: true and the next run deleted every
   // file that only the destination had.

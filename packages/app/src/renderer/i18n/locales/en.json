@@ -40,6 +40,7 @@
     "cancel": "Cancel",
     "advancedEditor": "Advanced pipeline editor",
     "advancedEditorConfirm": "Unsaved changes will be lost. Switch to the advanced editor?",
+    "advancedEditorOk": "Switch",
     "legacyHint": "This job uses an advanced configuration and can only be edited in the advanced editor.",
     "loadError": "The job could not be loaded. Please try again later.",
     "openInAdvanced": "Open in advanced editor",
@@ -184,7 +185,9 @@
     "undo": "Undo / Restore",
     "photoSync": "Photo Sync",
     "update": "Updates",
-    "help": "Help"
+    "help": "Help",
+    "leaveConfirmTitle": "Unsaved input",
+    "leaveConfirmOk": "Leave"
   },
   "dashboard": {
     "title": "Dashboard",
@@ -302,6 +305,8 @@
     "sort": "Sort",
     "cardPreview": "Preview (what would be synced?)",
     "convertConfirm": "The job is created anew (as a backup or advanced job) and the old one is deleted with its history. Its restore copies stay on the \"Undo / Restore\" page. Source and destination files stay unchanged. Continue?",
+    "convertTitle": "Convert the job?",
+    "convertOk": "Convert",
     "summary": {
       "copy": "Copy {{from}} to {{to}}",
       "mirror": "Mirror {{from}} to {{to}}",

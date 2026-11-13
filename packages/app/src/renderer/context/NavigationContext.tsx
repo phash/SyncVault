@@ -4,6 +4,8 @@
 
 import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
+import { ConfirmDialog } from '../components/ConfirmDialog.js';
 
 /** All navigable pages in the application. */
 export type Page =
@@ -79,22 +81,68 @@ export function NavigationProvider({
     setUnsavedFlag(confirmText !== null);
   }, []);
 
-  const navigate = useCallback((page: Page, nextParams?: Record<string, string>) => {
-    const question = unsavedRef.current;
-    if (question !== null && !window.confirm(question)) return;
+  const { t } = useTranslation();
+  /**
+   * Review 2026-11-12 #35: the leave question is SyncVault's own dialog. The
+   * native window.confirm looked unlike every other question, gave the focus
+   * nowhere back, and on Windows Electron could leave the form's text fields
+   * without a caret after "Abbrechen". `navigate` stays synchronous for its
+   * callers: the target waits here until the user answers; a second
+   * navigation while asking replaces it.
+   */
+  const [pending, setPending] = useState<{
+    page: Page;
+    params: Record<string, string>;
+    question: string;
+  } | null>(null);
+
+  const go = useCallback((page: Page, nextParams: Record<string, string>) => {
     // The input belongs to the page being left.
     unsavedRef.current = null;
     setUnsavedFlag(false);
     setCurrentPage(page);
-    setParams(nextParams ?? {});
+    setParams(nextParams);
   }, []);
+
+  const navigate = useCallback(
+    (page: Page, nextParams?: Record<string, string>) => {
+      const question = unsavedRef.current;
+      if (question !== null) {
+        setPending({ page, params: nextParams ?? {}, question });
+        return;
+      }
+      go(page, nextParams ?? {});
+    },
+    [go],
+  );
+
+  const leave = useCallback(() => {
+    if (pending === null) return;
+    setPending(null);
+    go(pending.page, pending.params);
+  }, [go, pending]);
 
   const value = useMemo<NavigationContextValue>(
     () => ({ currentPage, navigate, params, unsavedWork, setUnsavedWork }),
     [currentPage, navigate, params, unsavedWork, setUnsavedWork],
   );
 
-  return <NavigationContext.Provider value={value}>{children}</NavigationContext.Provider>;
+  return (
+    <NavigationContext.Provider value={value}>
+      {children}
+      {pending !== null && (
+        <ConfirmDialog
+          variant="danger"
+          title={t('nav.leaveConfirmTitle')}
+          message={pending.question}
+          confirmLabel={t('nav.leaveConfirmOk')}
+          cancelLabel={t('common.cancel')}
+          onConfirm={leave}
+          onCancel={() => setPending(null)}
+        />
+      )}
+    </NavigationContext.Provider>
+  );
 }
 
 // ---------------------------------------------------------------------------

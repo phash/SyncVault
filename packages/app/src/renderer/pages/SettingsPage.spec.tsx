@@ -1552,9 +1552,12 @@ describe('SettingsPage', () => {
       });
       expect(screen.getByTestId('probe')).toHaveTextContent('true');
 
-      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+      // Review 2026-11-12 #35: SyncVault's own dialog, not window.confirm.
+      const confirm = vi.spyOn(window, 'confirm');
       fireEvent.click(screen.getByRole('button', { name: 'probe-leave' }));
-      expect(confirm).toHaveBeenCalledTimes(1);
+      const dialog = await screen.findByRole('alertdialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('common.cancel') }));
+      expect(confirm).not.toHaveBeenCalled();
       expect(screen.getByTestId('probe-page')).toHaveTextContent('settings');
       expect(screen.getByLabelText(/SMTP-Host/i)).toHaveValue('other.example.com');
     });
