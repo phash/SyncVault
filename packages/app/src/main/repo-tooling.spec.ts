@@ -3084,6 +3084,45 @@ describe('scripts/check-bundle-size.mjs', () => {
 // Review 2026-11-12 #144 (and #142): z.nativeEnum and z.string().email()
 // piled up unnoticed, and `ci:local:security` printed PASS for an "ESLint
 // security" step that only re-ran the ordinary lint.
+// ---------------------------------------------------------------------------
+// Coverage thresholds live where `npm run coverage` reads them (#107)
+// ---------------------------------------------------------------------------
+// The root config defined its projects inline and had no coverage block, so
+// the thresholds in packages/*/vitest.config.ts never applied: `npm run
+// coverage` enforced nothing while code-quality.md said "erzwungen".
+describe('vitest coverage thresholds (#107)', () => {
+  type Coverage = {
+    provider?: string;
+    include?: string[];
+    thresholds?: Record<string, number>;
+  };
+  type VitestConfig = { test?: { projects?: unknown[]; coverage?: Coverage } };
+
+  it('the root config carries the coverage block with the documented thresholds', async () => {
+    // Test-only cast: the default export of our own vitest.config.ts.
+    const root = (await import('../../../../vitest.config.ts')).default as VitestConfig;
+    const coverage = root.test?.coverage;
+    expect(coverage?.provider).toBe('v8');
+    expect(coverage?.include).toContain('packages/*/src/**/*.{ts,tsx}');
+    expect(coverage?.thresholds?.['lines']).toBeGreaterThanOrEqual(70);
+    expect(coverage?.thresholds?.['statements']).toBeGreaterThanOrEqual(70);
+    expect(coverage?.thresholds?.['branches']).toBeGreaterThanOrEqual(70);
+    expect(coverage?.thresholds?.['functions']).toBeGreaterThanOrEqual(75);
+  });
+
+  it('runs every package config as a root project and keeps no coverage block there', async () => {
+    // Test-only cast: as above.
+    const root = (await import('../../../../vitest.config.ts')).default as VitestConfig;
+    const projects = root.test?.projects ?? [];
+    for (const pkg of ['core', 'service', 'app']) {
+      const rel = `packages/${pkg}/vitest.config.ts`;
+      expect(projects, `${rel} is a root project`).toContain(rel);
+      const src = readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      expect(src, `${rel} has no dead coverage block`).not.toMatch(/\bcoverage\s*:/);
+    }
+  });
+});
+
 describe('eslint.config.mjs and scripts/ci/security.sh', () => {
   it('errors on deprecated APIs in source files', async () => {
     const { ESLint } = await import('eslint');
