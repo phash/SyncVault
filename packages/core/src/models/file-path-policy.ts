@@ -262,6 +262,72 @@ function foldFor(host: PathPolicyHost): (s: string) => string {
 }
 
 /**
+ * The always-denied folders that are SyncVault's OWN data (its database, logs,
+ * config and update cache), as opposed to the user's secrets and the OS.
+ * Per profile on Windows, like {@link WIN_PER_PROFILE_DENIED}.
+ */
+const WIN_PER_PROFILE_OWN_DATA = [
+  'AppData\\Roaming\\SyncVault',
+  'AppData\\Roaming\\@syncvault',
+  'AppData\\Local\\syncvault-updater',
+];
+
+/**
+ * True when `input` lies in SyncVault's own data folders — a subset of the
+ * always-denied list (review 2026-11-12 #7).
+ *
+ * A NAME for a refusal, never a permission: whether a path may be used is
+ * decided by `resolveSafePath` alone. The workflow executor uses it to tell a
+ * backup of a whole profile that left out the app's own live database (by
+ * design, said at info level) from one that left out the user's `.ssh` (a
+ * Warning). Lexical on purpose: it is asked about paths the policy already
+ * refused, without touching the disk again.
+ */
+export function isOwnAppDataPath(
+  input: string,
+  host: PathPolicyHost = nodePathPolicyHost(),
+): boolean {
+  const p = pathFor(host);
+  const fold = foldFor(host);
+  const env = host.env;
+  const key = fold(p.resolve(input));
+  const roots: string[] = [];
+  const dataDir = env['SYNCVAULT_DATA_DIR'];
+  if (dataDir && p.isAbsolute(dataDir)) roots.push(dataDir);
+  if (host.platform === 'win32') {
+    const appData = env['APPDATA'];
+    if (appData) roots.push(p.join(appData, 'SyncVault'), p.join(appData, '@syncvault'));
+    const localAppData = env['LOCALAPPDATA'];
+    if (localAppData) roots.push(p.join(localAppData, 'syncvault-updater'));
+    const systemDrive = env['SystemDrive'] || 'C:';
+    const pub = env['PUBLIC'];
+    const profilesRoot = pub && p.isAbsolute(pub) ? p.dirname(pub) : `${systemDrive}\\Users`;
+    const profilesKey = fold(p.normalize(profilesRoot));
+    if (key !== profilesKey && isWithinOrEqual(p, key, profilesKey)) {
+      const profileName = p.relative(profilesKey, key).split(p.sep)[0] ?? '';
+      for (const rel of WIN_PER_PROFILE_OWN_DATA) {
+        if (isWithinOrEqual(p, key, fold(p.join(profilesKey, profileName, rel)))) return true;
+      }
+    }
+  } else {
+    const home = host.homedir();
+    if (home) {
+      roots.push(
+        p.join(home, '.config', 'SyncVault'),
+        p.join(home, '.local', 'share', 'SyncVault'),
+        p.join(home, '.local', 'state', 'syncvault'),
+        p.join(home, 'Library', 'Application Support', 'SyncVault'),
+      );
+    }
+    const xdgState = env['XDG_STATE_HOME'];
+    if (xdgState && p.isAbsolute(xdgState)) roots.push(p.join(xdgState, 'syncvault'));
+    const xdgConfig = env['XDG_CONFIG_HOME'];
+    if (xdgConfig && p.isAbsolute(xdgConfig)) roots.push(p.join(xdgConfig, 'SyncVault'));
+  }
+  return roots.some((root) => isWithinOrEqual(p, key, fold(p.normalize(root))));
+}
+
+/**
  * Returns true if `child` is equal to `parent` or nested within it. Both
  * arguments must already be folded with the host's case rule.
  */

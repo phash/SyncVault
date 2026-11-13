@@ -35,7 +35,10 @@ import type { BackupArtifactResult } from './operations/backup.js';
 import { assertValidNameTemplate, nameTemplatePrefix } from './operations/backup-name.js';
 import { planRetention } from './operations/retention.js';
 import {
+  isOwnAppDataPath,
   isPathWithinRoot,
+  PathNotAllowedError,
+  PathTraversalError,
   resolveSafePath,
   resolveSafeWritePath,
 } from '../models/file-path-policy.js';
@@ -126,6 +129,10 @@ const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   'root-unreachable',
   // The name template can never expand to a legal filename.
   'INVALID_NAME_TEMPLATE',
+  // Review 2026-11-12 #7: the path policy refused a destination, or every
+  // input of a step. Allow- and denylist do not change within a run.
+  'PATH_NOT_ALLOWED',
+  'PATH_TRAVERSAL',
   // All 999 name suffixes are taken. That is a property of the destination
   // folder's contents, and nothing about it changes within a run.
   'BACKUP_NAME_EXHAUSTED',
@@ -577,7 +584,7 @@ interface RunContext {
 // ── Executor ──────────────────────────────────────────────────────────────
 
 /**
- * How many paths `safeAllYielding` validates before handing the event loop
+ * How many paths `safeInputsYielding` validates before handing the event loop
  * back (L12).
  *
  * `resolveSafePath` is synchronous by design — it realpaths every path, and
@@ -613,6 +620,45 @@ export async function validatePathsYielding(
     out.push(validate(paths[i] as string));
   }
   return out;
+}
+
+/** One input the path policy refused, with the refusal's code. */
+export interface RefusedPath {
+  path: string;
+  code: string;
+  message: string;
+}
+
+/**
+ * Like {@link validatePathsYielding}, but a path the POLICY refuses
+ * (`PathNotAllowedError`, `PathTraversalError`) is set aside instead of
+ * failing the whole list (review 2026-11-12 #7). Any other error still
+ * throws. The policy itself is untouched: a refused path is never used.
+ */
+export async function partitionPathsYielding(
+  paths: readonly string[],
+  validate: (p: string) => string,
+  batch: number = PATH_VALIDATION_BATCH,
+): Promise<{ ok: string[]; refused: RefusedPath[] }> {
+  const ok: string[] = [];
+  const refused: RefusedPath[] = [];
+  const width = Math.max(1, batch);
+  for (let i = 0; i < paths.length; i++) {
+    if (i > 0 && i % width === 0) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    const p = paths[i] as string;
+    try {
+      ok.push(validate(p));
+    } catch (err) {
+      if (err instanceof PathNotAllowedError || err instanceof PathTraversalError) {
+        refused.push({ path: p, code: err.code, message: err.message });
+        continue;
+      }
+      throw err;
+    }
+  }
+  return { ok, refused };
 }
 
 /**
@@ -1270,9 +1316,61 @@ export class WorkflowExecutor extends EventEmitter {
    * a health check answers and a Stop is noticed while a 200 000-file source
    * is being validated. Total CPU is identical; the wall-clock cost is one
    * macrotask per batch.
+   *
+   * Review 2026-11-12 #7: for a step's INPUT files, a file the policy
+   * refuses is left out instead of failing the step: a Sicherung of a whole
+   * profile lists the app's own data folder (and `.ssh`), and the first such
+   * file used to fail the step — retried, then no backup at all, every run.
+   *
+   * Never silent. The app's own data folders are left out by design (a live
+   * database cannot be backed up consistently anyway): one info line names
+   * them. Anything else is a Warning — the paths go to `scanErrors`, the step
+   * is partial, one warn line names the first few. A step with NOTHING left
+   * throws the first refusal, as before, instead of going green on nothing.
    */
-  private async safeAllYielding(paths: string[]): Promise<string[]> {
-    return validatePathsYielding(paths, (p) => this.safe(p));
+  private async safeInputsYielding(
+    paths: string[],
+    runId: string,
+    step: WorkflowStep,
+    ctx: RunContext,
+  ): Promise<string[]> {
+    const { ok, refused } = await partitionPathsYielding(paths, (p) => this.safe(p));
+    if (refused.length === 0) return ok;
+    const first = refused[0];
+    if (ok.length === 0 && first !== undefined) {
+      throw first.code === 'PATH_TRAVERSAL'
+        ? new PathTraversalError(first.message)
+        : new PathNotAllowedError(first.message);
+    }
+    const own = refused.filter((r) => isOwnAppDataPath(r.path));
+    const other = refused.filter((r) => !isOwnAppDataPath(r.path));
+    if (own.length > 0) {
+      const folders = [...new Set(own.map((r) => path.dirname(r.path)))];
+      const shown = folders.slice(0, 3).join('; ');
+      const more = folders.length > 3 ? ` (and ${folders.length - 3} more)` : '';
+      this.emitStepLog(
+        runId,
+        step.id,
+        `${own.length} file(s) in SyncVault's own data folder were left out by design: ${shown}${more}`,
+      );
+    }
+    if (other.length > 0) {
+      const described = other.map(
+        (r) =>
+          `${r.path} (${r.code === 'PATH_TRAVERSAL' ? 'unsupported name' : 'protected location'} — not copied)`,
+      );
+      const shown = described.slice(0, 3).join('; ');
+      const more = described.length > 3 ? ` (and ${described.length - 3} more)` : '';
+      ctx.scanErrors.set(step.id, [...(ctx.scanErrors.get(step.id) ?? []), ...described]);
+      ctx.partial.add(step.id);
+      this.emitStepLog(
+        runId,
+        step.id,
+        `${other.length} file(s) are in a protected location or have a name Windows cannot use, and were left out: ${shown}${more}`,
+        'warn',
+      );
+    }
+    return ok;
   }
 
   /**
@@ -1754,7 +1852,7 @@ export class WorkflowExecutor extends EventEmitter {
         this.assertDestOutsideSources(step, workflow, destPath);
         // SEC-C2: validate destination path and all input paths
         const safeDest = await this.safeDestDir(destPath);
-        const safeInputs = await this.safeAllYielding(inputPaths);
+        const safeInputs = await this.safeInputsYielding(inputPaths, runId, step, ctx);
         this.emitStepLog(runId, step.id, `Copying ${safeInputs.length} file(s) to ${safeDest}`);
         const progress = this.copyProgress(runId, step.id, safeInputs.length, ctx);
         const result = await this.copyStepFiles(
@@ -1776,7 +1874,7 @@ export class WorkflowExecutor extends EventEmitter {
         this.assertDestOutsideSources(step, workflow, destPath);
         // SEC-C2: validate destination path and all input paths
         const safeDest = await this.safeDestDir(destPath);
-        const safeInputs = await this.safeAllYielding(inputPaths);
+        const safeInputs = await this.safeInputsYielding(inputPaths, runId, step, ctx);
         this.emitStepLog(runId, step.id, `Moving ${safeInputs.length} file(s) to ${safeDest}`);
         // No `onFileError` here: a move must fail BEFORE its unlink phase if
         // any copy did not happen, so it keeps `copyFiles`' throw-on-first.
@@ -1871,7 +1969,7 @@ export class WorkflowExecutor extends EventEmitter {
         if (!destPath || inputPaths.length === 0) return inputPaths;
         // SEC-C2: validate destination path and all input paths
         const safeDest = await this.safeDestDir(destPath);
-        const safeInputs = await this.safeAllYielding(inputPaths);
+        const safeInputs = await this.safeInputsYielding(inputPaths, runId, step, ctx);
         this.emitStepLog(runId, step.id, `Packing ${safeInputs.length} file(s) as ${format}`);
         // CORE-6: the writer drops an input it cannot open (locked by
         // another process, permission denied) instead of failing the whole
@@ -1951,7 +2049,7 @@ export class WorkflowExecutor extends EventEmitter {
         // must fail here rather than produce a surprising artifact name.
         assertValidNameTemplate(nameTemplate);
         const safeDest = await this.safeDestDir(destDir);
-        const safeInputs = await this.safeAllYielding(inputPaths);
+        const safeInputs = await this.safeInputsYielding(inputPaths, runId, step, ctx);
         const sourceRoots = this.resolveSourceRoots(step, workflow).map((r) => this.safe(r));
         const packed = cfg['packed'] !== false;
         // Narrowed, not cast. The Zod enum already rejects anything else on
@@ -2778,7 +2876,7 @@ export class WorkflowExecutor extends EventEmitter {
         // copy/move/pack branches so a standalone `destination` step cannot be
         // used to bypass the allowlist.
         const safeDest = await this.safeDestDir(destPath);
-        const safeInputs = await this.safeAllYielding(inputPaths);
+        const safeInputs = await this.safeInputsYielding(inputPaths, runId, step, ctx);
         this.emitStepLog(
           runId,
           step.id,
