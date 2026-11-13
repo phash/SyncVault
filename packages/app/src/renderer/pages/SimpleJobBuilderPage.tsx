@@ -155,6 +155,12 @@ function describedBy(...ids: Array<string | false | undefined>): string | undefi
   return shown.length > 0 ? shown.join(' ') : undefined;
 }
 
+/** The last segment of a folder path (`D:\\Praxisdaten\\` → `Praxisdaten`). */
+function folderName(path: string): string {
+  const parts = path.split(/[\\/]+/).filter(Boolean);
+  return (parts[parts.length - 1] ?? '').replace(/:$/, '');
+}
+
 /** A typed pattern list, split at commas. */
 function csvToList(s: string): string[] {
   return s
@@ -278,6 +284,9 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   // the same effect can't clobber a template already loaded from storage
   // before the user has touched anything.
   const [templateTouched, setTemplateTouched] = useState(isEditing);
+  // Review 2026-11-12 (2) #156: a new job is named after its first source
+  // folder until the user types a name. Never for a job being edited.
+  const nameTouchedRef = useRef(isEditing);
   // APP-10: the entity created by a cross-kind save (job ↔ Sicherung). Set
   // as soon as the create succeeded, BEFORE the old entity is deleted, so a
   // failed delete followed by "Save" again repeats only the delete instead
@@ -442,10 +451,11 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
   }, []);
 
   const setSource = useCallback((idx: number, value: string) => {
+    const autoName = idx === 0 && !nameTouchedRef.current ? folderName(value) : null;
     setForm((prev) => {
       const sources = [...prev.sources];
       sources[idx] = value;
-      return { ...prev, sources };
+      return autoName === null ? { ...prev, sources } : { ...prev, sources, name: autoName };
     });
     setIsDirty(true);
     setErrors((prev) => withoutErrors(prev, ['sources']));
@@ -830,7 +840,10 @@ export function SimpleJobBuilderPage(): React.JSX.Element {
           className="sv-input"
           value={form.name}
           placeholder={t('simpleJob.namePlaceholder')}
-          onChange={(e) => patch('name', e.target.value)}
+          onChange={(e) => {
+            nameTouchedRef.current = true;
+            patch('name', e.target.value);
+          }}
           aria-invalid={Boolean(errors.name)}
           aria-describedby={describedBy(errors.name && 'simple-name-error')}
         />

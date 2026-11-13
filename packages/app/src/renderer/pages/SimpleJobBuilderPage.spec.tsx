@@ -1824,6 +1824,8 @@ describe('Form errors and field names', () => {
     await gotoForm(user, 'custom');
     await user.type(screen.getByTestId('simple-source-0'), 'C:\\Docs');
     await user.type(screen.getByTestId('simple-destination'), 'E:\\Ziel');
+    // The name followed the source folder (#156); this test needs it empty.
+    await user.clear(screen.getByTestId('simple-name'));
     await user.click(screen.getByTestId('simple-save'));
   }
 
@@ -1959,5 +1961,63 @@ describe('How long the Sicherungen are kept', () => {
     await backupForm(user);
     fireEvent.change(screen.getByTestId('simple-keep-count'), { target: { value: '7' } });
     expect(screen.getByTestId('backup-preview')).toHaveTextContent(/7 Tage/);
+  });
+});
+
+// Review 2026-11-12 (2) #156: the two scheduled templates did not say what
+// differs, and a job had no name until the user typed one.
+describe('Choosing between a scheduled copy and a Sicherung', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.stubGlobal('fetch', fetchRouter({}));
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('the cards say one current copy vs. a full dated archive per run', () => {
+    renderBuilder();
+    expect(screen.getByTestId('simple-template-copy-schedule')).toHaveTextContent(/überschrieben/);
+    const backup = screen.getByTestId('simple-template-backup');
+    expect(backup).toHaveTextContent(/vollständig/);
+    expect(backup).toHaveTextContent(/3/);
+  });
+
+  it('names a new job after its source folder', async () => {
+    vi.stubGlobal('syncvault', {
+      dialog: { openDirectory: vi.fn().mockResolvedValue('/data/Dokumente') },
+    });
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'copy-schedule');
+    await user.click(screen.getByTestId('simple-browse-source-0'));
+    await waitFor(() => expect(screen.getByTestId('simple-name')).toHaveValue('Dokumente'));
+  });
+
+  it('follows a typed source folder too', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'copy-schedule');
+    await user.type(screen.getByTestId('simple-source-0'), 'D:\\Praxisdaten\\');
+    expect(screen.getByTestId('simple-name')).toHaveValue('Praxisdaten');
+  });
+
+  it('never replaces a name the user typed', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await gotoForm(user, 'copy-schedule');
+    await user.type(screen.getByTestId('simple-name'), 'Mein Job');
+    await user.type(screen.getByTestId('simple-source-0'), 'D:\\Praxisdaten');
+    expect(screen.getByTestId('simple-name')).toHaveValue('Mein Job');
+  });
+
+  it('never renames a job that is edited', async () => {
+    vi.stubGlobal('fetch', fetchRouter({ 'GET /api/jobs/j-1': jobFixture('j-1') }));
+    const user = userEvent.setup();
+    renderBuilderWithParams({ jobId: 'j-1' });
+    const source = await screen.findByTestId('simple-source-0');
+    await user.clear(source);
+    await user.type(source, 'D:\\Anders');
+    expect(screen.getByTestId('simple-name')).toHaveValue('Docs');
   });
 });
