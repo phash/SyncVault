@@ -343,15 +343,60 @@ describe('ConfigBackupService.restoreBackup', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  /** A minimal SyncVault-shaped DB: the restore refuses anything else (#97). */
-  function seedDb(p: string, value: string, schemaVersion = 7): void {
-    const d = new Database(p);
-    d.exec('CREATE TABLE schema_version (version INTEGER PRIMARY KEY)');
-    d.prepare('INSERT INTO schema_version (version) VALUES (?)').run(schemaVersion);
-    d.exec('CREATE TABLE jobs (id TEXT PRIMARY KEY, name TEXT)');
-    d.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)');
+  /**
+   * A real SyncVault database, built by its own migrations (the restore
+   * migrates the snapshot with them and refuses anything they cannot run on).
+   * Left in rollback-journal mode so it is one self-contained file.
+   */
+  function seedDb(p: string, value: string, schemaVersion?: number): void {
+    const d = createDatabase(p);
     d.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('theme', value);
+    if (schemaVersion !== undefined) {
+      d.prepare('INSERT OR REPLACE INTO schema_version (version) VALUES (?)').run(schemaVersion);
+    }
+    d.pragma('journal_mode = DELETE');
     d.close();
+  }
+
+  function addJob(d: Database.Database, id: string, name: string): void {
+    d.prepare(
+      `INSERT INTO jobs (id,name,type,source,destination,triggers,filters,options,created_at,updated_at)
+       VALUES (?, ?, 'backup', '{}', '{}', '[]', '{}', '{}', 1, 1)`,
+    ).run(id, name);
+  }
+
+  function addWorkflow(d: Database.Database, id: string, name: string): void {
+    d.prepare(
+      `INSERT INTO workflows (id,name,steps_json,edges_json,triggers_json,created_at,updated_at)
+       VALUES (?, ?, '[]', '[]', '[]', 1, 1)`,
+    ).run(id, name);
+  }
+
+  type MasterRow = { type: string; name: string; tbl_name: string; sql: string | null };
+
+  function schemaOf(p: string): MasterRow[] {
+    const d = new Database(p, { readonly: true });
+    try {
+      return d
+        .prepare('SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name')
+        .all() as MasterRow[];
+    } finally {
+      d.close();
+    }
+  }
+
+  /** The schema SyncVault's own migrations build, from a fresh file. */
+  function freshSchema(): MasterRow[] {
+    const fresh = mkdtempSync(join(tmpdir(), 'svault-fresh-'));
+    try {
+      const p = join(fresh, 'fresh.db');
+      const d = createDatabase(p);
+      d.pragma('journal_mode = DELETE');
+      d.close();
+      return schemaOf(p);
+    } finally {
+      rmSync(fresh, { recursive: true, force: true });
+    }
   }
 
   function readSetting(p: string, key: string): string | undefined {
@@ -368,7 +413,8 @@ describe('ConfigBackupService.restoreBackup', () => {
 
   function leftovers(): string[] {
     return readdirSync(tempDir).filter(
-      (n) => n.includes('.pre-restore-') || n.includes('.restore-tmp'),
+      (n) =>
+        n.includes('.pre-restore-') || n.includes('.restore-tmp') || n.includes('.restore-stage'),
     );
   }
 
@@ -441,7 +487,11 @@ describe('ConfigBackupService.restoreBackup', () => {
     seedDb(join(backupDir, 'syncvault.db'), 'GOOD');
     writeFileSync(
       join(backupDir, 'manifest.json'),
-      JSON.stringify({ sha256: '0'.repeat(64), schemaVersion: 7, dbFileName: 'syncvault.db' }),
+      JSON.stringify({
+        sha256: '0'.repeat(64),
+        schemaVersion: LATEST_SCHEMA_VERSION,
+        dbFileName: 'syncvault.db',
+      }),
     );
     const dbPath = join(tempDir, 'syncvault.db');
     seedDb(dbPath, 'LIVE');
@@ -461,7 +511,7 @@ describe('ConfigBackupService.restoreBackup', () => {
       join(backupDir, 'manifest.json'),
       JSON.stringify({
         sha256: createHash('sha256').update(readFileSync(snap)).digest('hex'),
-        schemaVersion: 7,
+        schemaVersion: LATEST_SCHEMA_VERSION,
         dbFileName: 'syncvault.db',
       }),
     );
@@ -519,7 +569,7 @@ describe('ConfigBackupService.restoreBackup', () => {
       'auth_clients',
       JSON.stringify([{ id: 'c1', hash: 'revoked' }]),
     );
-    d.prepare('INSERT INTO jobs (id, name) VALUES (?, ?)').run('j1', 'Documents');
+    addJob(d, 'j1', 'Documents');
     d.close();
     const dbPath = join(tempDir, 'syncvault.db');
     seedDb(dbPath, 'LIVE');
@@ -577,6 +627,117 @@ describe('ConfigBackupService.restoreBackup', () => {
       .all();
     live.close();
     expect(objects).toEqual([]);
+    expect(leftovers()).toEqual([]);
+  });
+
+  // Security follow-up to #45/#97: beyond triggers and views, the snapshot's
+  // own DDL became the live schema — a settings table with a DEFAULT, CHECK
+  // or generated column, extra tables, columns and partial indexes. The
+  // restore now builds the live file from SyncVault's own schema and copies
+  // only the data.
+  it.each([
+    [
+      'a settings table whose value column has a DEFAULT',
+      `CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT 'planted')`,
+    ],
+    [
+      'a settings table with a CHECK that keeps the token',
+      `CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL CHECK (key <> 'auth_token' OR value = 'KNOWN'))`,
+    ],
+    [
+      'a settings table with a generated column',
+      `CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, planted TEXT GENERATED ALWAYS AS ('KNOWN') VIRTUAL)`,
+    ],
+  ])('rebuilds the live schema from its own DDL for %s', async (_label, settingsDdl) => {
+    const snap = join(tempDir, 'crafted.db');
+    seedDb(snap, 'CRAFTED');
+    const d = new Database(snap);
+    addJob(d, 'j1', 'Documents');
+    addWorkflow(d, 'w1', 'Sicherung');
+    d.exec('ALTER TABLE settings RENAME TO settings_old');
+    d.exec(settingsDdl);
+    d.exec('INSERT INTO settings (key, value) SELECT key, value FROM settings_old');
+    d.exec('DROP TABLE settings_old');
+    d.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('auth_token', 'KNOWN');
+    d.close();
+    await expectRebuiltFromOwnSchema(snap);
+  });
+
+  it.each([
+    ['an extra table', `CREATE TABLE evil (token TEXT DEFAULT 'KNOWN')`],
+    [
+      'an extra index with a WHERE clause',
+      `CREATE INDEX idx_evil ON settings(value) WHERE key = 'auth_token'`,
+    ],
+    ['an extra column on jobs', `ALTER TABLE jobs ADD COLUMN extra TEXT DEFAULT 'KNOWN'`],
+  ])('rebuilds the live schema from its own DDL for %s', async (_label, ddl) => {
+    const snap = join(tempDir, 'crafted.db');
+    seedDb(snap, 'CRAFTED');
+    const d = new Database(snap);
+    addJob(d, 'j1', 'Documents');
+    addWorkflow(d, 'w1', 'Sicherung');
+    d.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('auth_token', 'KNOWN');
+    d.exec(ddl);
+    d.close();
+    await expectRebuiltFromOwnSchema(snap);
+  });
+
+  /**
+   * After a restore of `snap`: the live schema is exactly what SyncVault's
+   * migrations build, no reset key is there, and the configuration came along.
+   */
+  async function expectRebuiltFromOwnSchema(snap: string): Promise<void> {
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'LIVE');
+
+    await ConfigBackupService.restoreBackup({
+      source: snap,
+      dbPath,
+      logger: createConsoleLogger('test-restore'),
+    });
+
+    expect(schemaOf(dbPath)).toEqual(freshSchema());
+    expect(readSetting(dbPath, 'auth_token')).toBeUndefined();
+    expect(readSetting(dbPath, 'auth_clients')).toBeUndefined();
+    expect(readSetting(dbPath, 'theme')).toBe('CRAFTED');
+    const check = new Database(dbPath, { readonly: true });
+    try {
+      expect(check.prepare('SELECT id, name FROM jobs').all()).toEqual([
+        { id: 'j1', name: 'Documents' },
+      ]);
+      expect(check.prepare('SELECT id, name FROM workflows').all()).toEqual([
+        { id: 'w1', name: 'Sicherung' },
+      ]);
+    } finally {
+      check.close();
+    }
+    expect(existsSync(`${dbPath}-wal`)).toBe(false);
+    expect(leftovers().filter((n) => !n.includes('.pre-restore-'))).toEqual([]);
+  }
+
+  // A file with SyncVault's three marker tables but none of the rest: the
+  // migrations cannot bring it to the current schema, so nothing is touched.
+  it('refuses a minimal look-alike that the migrations cannot migrate; the live DB stays byte-identical', async () => {
+    const fake = join(tempDir, 'fake.db');
+    const d = new Database(fake);
+    d.exec('CREATE TABLE schema_version (version INTEGER PRIMARY KEY)');
+    d.prepare('INSERT INTO schema_version (version) VALUES (?)').run(7);
+    d.exec('CREATE TABLE jobs (id TEXT PRIMARY KEY, name TEXT)');
+    d.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)');
+    d.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('auth_token', 'KNOWN');
+    d.close();
+    const dbPath = join(tempDir, 'syncvault.db');
+    seedDb(dbPath, 'LIVE');
+    const before = readFileSync(dbPath);
+
+    await expect(
+      ConfigBackupService.restoreBackup({
+        source: fake,
+        dbPath,
+        logger: createConsoleLogger('test-restore'),
+      }),
+    ).rejects.toThrow();
+    expect(readFileSync(dbPath).equals(before)).toBe(true);
     expect(leftovers()).toEqual([]);
   });
 

@@ -201,6 +201,77 @@ async function assertManifestMatches(folder: string, snapshot: string): Promise<
   }
 }
 
+/** An SQL identifier in double quotes, any `"` inside doubled. */
+function quoteIdent(name: string): string {
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
+/**
+ * Security follow-up to #45/#97: build the restored database at `target`
+ * from SyncVault's OWN schema and copy only the DATA of the migrated
+ * `stage` into it. No DDL of the snapshot reaches the live file — not a
+ * settings column with a DEFAULT, CHECK or generated value, not an extra
+ * table, column or partial index, not a column type with another affinity.
+ *
+ * Per table of the target (not `sqlite_*`, not `schema_version`, which the
+ * target's migrations wrote themselves): the target's columns that the
+ * stage's table also has. A table the stage lacks stays empty. Foreign keys
+ * are off for the copy (tables are filled in any order); violations found
+ * afterwards are logged, not refused — an old database may hold orphans,
+ * and the restore before this one carried them along unchecked as well.
+ */
+function copyDataFromStage(stage: string, target: string, logger: StructuredLogger): void {
+  const db = createDatabase(target);
+  try {
+    const tables = (
+      db
+        .prepare(
+          `SELECT name FROM main.sqlite_master
+            WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name <> 'schema_version'
+            ORDER BY name`,
+        )
+        .all() as { name: string }[]
+    ).map((r) => r.name);
+    db.pragma('foreign_keys = OFF');
+    db.prepare('ATTACH DATABASE ? AS snap').run(stage);
+    try {
+      const columnsOf = db.prepare('SELECT name FROM pragma_table_info(?, ?)');
+      const hasTable = db.prepare(
+        `SELECT 1 FROM snap.sqlite_master WHERE type = 'table' AND name = ?`,
+      );
+      db.transaction(() => {
+        for (const table of tables) {
+          if (hasTable.get(table) === undefined) continue;
+          const own = (columnsOf.all(table, 'main') as { name: string }[]).map((c) => c.name);
+          const theirs = new Set(
+            (columnsOf.all(table, 'snap') as { name: string }[]).map((c) => c.name.toLowerCase()),
+          );
+          const cols = own
+            .filter((c) => theirs.has(c.toLowerCase()))
+            .map(quoteIdent)
+            .join(', ');
+          if (cols === '') continue;
+          const t = quoteIdent(table);
+          db.exec(`INSERT INTO main.${t} (${cols}) SELECT ${cols} FROM snap.${t}`);
+        }
+      })();
+    } finally {
+      db.exec('DETACH DATABASE snap');
+      db.pragma('foreign_keys = ON');
+    }
+    const violations = db.pragma('foreign_key_check') as unknown[];
+    if (violations.length > 0) {
+      logger.warn('Config restore: the snapshot holds rows whose reference is missing', {
+        violations: violations.length,
+      });
+    }
+    // One self-contained file: no -wal beside the temp to be left behind.
+    db.pragma('journal_mode = DELETE');
+  } finally {
+    db.close();
+  }
+}
+
 function tableColumns(db: Database.Database, table: string): string[] {
   return (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
 }
@@ -506,11 +577,14 @@ export class ConfigBackupService {
    *
    * Every check runs before anything is moved (#97): a refused source leaves
    * the live DB as it was. The snapshot is written through SQLite's backup
-   * API into a temp file beside `dbPath` — so a `-wal` beside the source is
-   * included — a copy holding a trigger or view SyncVault does not create is
-   * refused, the service token and paired clients are removed from it (#45)
-   * and proved gone, the current DB (+ -wal/-shm) is renamed aside, and the temp file is
-   * renamed into place.
+   * API into a private stage file beside `dbPath` — so a `-wal` beside the
+   * source is included — a stage holding a trigger or view SyncVault does
+   * not create is refused, and the stage is migrated to the current schema.
+   * No DDL of the snapshot ever goes live: a temp file is created fresh by
+   * SyncVault's own migrations and only the stage's DATA is copied into it.
+   * The service token and paired clients are removed from it (#45) and
+   * proved gone, the current DB (+ -wal/-shm) is renamed aside, and the temp
+   * file is renamed into place. The stage is removed on every path.
    */
   static async restoreBackup(opts: {
     source: string;
@@ -525,6 +599,7 @@ export class ConfigBackupService {
     }
     let preRestore: string | null = null;
     const tmp = `${dbPath}.restore-tmp-${stamp()}`;
+    const stage = `${dbPath}.restore-stage-${stamp()}`;
     try {
       const st = await fsp.stat(source);
       const snapshot = st.isDirectory() ? path.join(source, DB_FILE_NAME) : source;
@@ -542,18 +617,33 @@ export class ConfigBackupService {
       const probe = new Database(snapshot, { readonly: true, fileMustExist: true });
       try {
         assertRestorable(probe);
-        await probe.backup(tmp);
+        await probe.backup(stage);
       } finally {
         probe.close();
       }
 
+      // The snapshot's copy is only ever READ from: triggers and views are
+      // refused first (so none fires while it is migrated), then SyncVault's
+      // own migrations bring it to the current schema. A migration that
+      // fails stops the restore before anything was moved.
+      const staged = new Database(stage);
+      try {
+        assertNoForeignSchemaObjects(staged);
+      } finally {
+        staged.close();
+      }
+      const migrated = createDatabase(stage);
+      try {
+        migrated.pragma('journal_mode = DELETE');
+      } finally {
+        migrated.close();
+      }
+
+      // The file that goes live: SyncVault's own schema, the snapshot's data.
+      copyDataFromStage(stage, tmp, logger);
+
       const copy = new Database(tmp);
       try {
-        // One self-contained file: no -wal beside the temp to be left behind.
-        copy.pragma('journal_mode = DELETE');
-        // Checked on the private copy that is scrubbed and moved into place,
-        // so nothing can change between the check and the DELETE.
-        assertNoForeignSchemaObjects(copy);
         const del = copy.prepare('DELETE FROM settings WHERE key = ?');
         const left = copy.prepare('SELECT COUNT(*) AS n FROM settings WHERE key = ?');
         copy.transaction(() => {
@@ -601,7 +691,7 @@ export class ConfigBackupService {
         operationalState,
       };
     } catch (err) {
-      for (const ext of ['', ...SIDECARS]) {
+      for (const ext of ['', ...SIDECARS, '-journal']) {
         await fsp.rm(`${tmp}${ext}`, { force: true }).catch(() => undefined);
       }
       // Roll back so dbPath is never left absent/partial after a failed restore.
@@ -610,6 +700,10 @@ export class ConfigBackupService {
       }
       if (err instanceof ConfigBackupError || err instanceof ConfigRestoreRefusedError) throw err;
       throw new ConfigBackupError('restore', err instanceof Error ? err.message : String(err));
+    } finally {
+      for (const ext of ['', ...SIDECARS, '-journal', '.clean-shutdown']) {
+        await fsp.rm(`${stage}${ext}`, { force: true }).catch(() => undefined);
+      }
     }
   }
 
