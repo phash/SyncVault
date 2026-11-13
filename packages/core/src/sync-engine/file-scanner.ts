@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { stat, lstat, readdir } from 'node:fs/promises';
 import { createReadStream, type Dirent, type Stats } from 'node:fs';
 import { join, relative } from 'node:path';
-import { minimatch } from 'minimatch';
+import { Minimatch } from 'minimatch';
 import type { FileInfo, FileTree } from '../models/types.js';
 import { createConsoleLogger, type StructuredLogger } from '../logging/structured-logger.js';
 import { isExecutorTempName } from './temp-files.js';
@@ -161,6 +161,13 @@ const defaultScannerFs: ScannerFsOps = {
 export class FileScanner {
   private readonly logger: StructuredLogger;
   private readonly fs: ScannerFsOps;
+  /**
+   * Review 2026-11-12 #1: every pattern compiled once, not once per file.
+   * Keyed by the option flavour and the pattern; a scanner only ever sees the
+   * few patterns its jobs were saved with. `match` answers exactly as the
+   * `minimatch` function did.
+   */
+  private readonly compiled = new Map<string, Minimatch>();
 
   constructor(logger?: StructuredLogger, fsOps: Partial<ScannerFsOps> = {}) {
     this.logger = logger ?? createConsoleLogger('file-scanner');
@@ -460,7 +467,7 @@ export class FileScanner {
     // Include patterns — file must match at least one.
     if (options.includePatterns && options.includePatterns.length > 0) {
       const matched = options.includePatterns.some((pattern) =>
-        minimatch(relativePath, pattern, { dot: true, matchBase: true }),
+        this.matcher(pattern, true).match(relativePath),
       );
       if (!matched) return false;
     }
@@ -468,7 +475,7 @@ export class FileScanner {
     // Exclude patterns — any match means exclusion.
     if (options.excludePatterns && options.excludePatterns.length > 0) {
       const excluded = options.excludePatterns.some((pattern) =>
-        minimatch(relativePath, pattern, { dot: true, matchBase: true }),
+        this.matcher(pattern, true).match(relativePath),
       );
       if (excluded) return false;
     }
@@ -494,8 +501,19 @@ export class FileScanner {
         !pattern.startsWith('!') &&
         pattern.endsWith('/**') &&
         pattern.length > 3 &&
-        minimatch(dirRel, pattern.slice(0, -3), { dot: true }),
+        this.matcher(pattern.slice(0, -3), false).match(dirRel),
     );
+  }
+
+  /** The compiled form of `pattern` (`dot`, plus `matchBase` when asked). */
+  private matcher(pattern: string, matchBase: boolean): Minimatch {
+    const key = `${matchBase ? 'b' : 'd'}\0${pattern}`;
+    let m = this.compiled.get(key);
+    if (m === undefined) {
+      m = new Minimatch(pattern, matchBase ? { dot: true, matchBase: true } : { dot: true });
+      this.compiled.set(key, m);
+    }
+    return m;
   }
 
   /** Size window [minSize, maxSize]; split from the patterns for ENG-2. */

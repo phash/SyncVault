@@ -9,7 +9,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import { lstatSync } from 'node:fs';
 import path from 'node:path';
-import { minimatch } from 'minimatch';
+import { Minimatch } from 'minimatch';
 import type {
   Workflow,
   WorkflowEdge,
@@ -2617,8 +2617,13 @@ export class WorkflowExecutor extends EventEmitter {
         });
         const relativeForMatch = new Map<string, string>();
         for (const p of filtered) relativeForMatch.set(p, relativeToRoot(p, matchRoots));
-        const matchesAny = (p: string, patterns: string[]): boolean =>
-          patternsMatchPath(relativeForMatch.get(p) ?? path.basename(p), patterns);
+        const relOf = (p: string): string => relativeForMatch.get(p) ?? path.basename(p);
+
+        // Review 2026-11-12 #1: each pattern list is compiled ONCE per step and
+        // the list is walked in batches that hand the event loop back and see
+        // a cancel. One `minimatch()` call per file × pattern × ancestor folder
+        // inside a synchronous `Array.filter` froze the process (in embedded
+        // mode the whole window) for seconds on a large source.
 
         // Include patterns (comma-separated globs)
         const includeRaw = cfgStr(cfg['include']);
@@ -2628,7 +2633,12 @@ export class WorkflowExecutor extends EventEmitter {
             .map((s) => s.trim())
             .filter(Boolean);
           if (patterns.length > 0) {
-            filtered = filtered.filter((p) => matchesAny(p, patterns));
+            const matcher = new PathPatternMatcher(patterns);
+            filtered = await filterPathsYielding(
+              filtered,
+              (p) => matcher.matches(relOf(p)),
+              signal,
+            );
           }
         }
 
@@ -2640,7 +2650,12 @@ export class WorkflowExecutor extends EventEmitter {
             .map((s) => s.trim())
             .filter(Boolean);
           if (patterns.length > 0) {
-            filtered = filtered.filter((p) => !matchesAny(p, patterns));
+            const matcher = new PathPatternMatcher(patterns);
+            filtered = await filterPathsYielding(
+              filtered,
+              (p) => !matcher.matches(relOf(p)),
+              signal,
+            );
           }
         }
 
@@ -2654,19 +2669,34 @@ export class WorkflowExecutor extends EventEmitter {
           // for every file must not write one warn line per file there.
           const gone: string[] = [];
           const unmeasured: string[] = [];
-          for (const p of filtered) {
-            try {
-              const stat = await fs.stat(p);
-              if (minSize !== undefined && stat.size < minSize) continue;
-              if (maxSize !== undefined && stat.size > maxSize) continue;
+          // Review 2026-11-12 #30: the stats run a few at a time (a share
+          // answers each one a round trip later) and a cancel stops the loop.
+          // Their answers are judged below in input order, so the output and
+          // the log lines keep the order of the list.
+          const measured = await mapBounded(
+            filtered,
+            FS_PROBE_CONCURRENCY,
+            (p) =>
+              fs.stat(p).then(
+                (st): { size: number } | { err: unknown } => ({ size: st.size }),
+                (err: unknown) => ({ err }),
+              ),
+            signal,
+          );
+          for (const [i, p] of filtered.entries()) {
+            const outcome = measured[i];
+            if (outcome === undefined) continue;
+            if ('size' in outcome) {
+              if (minSize !== undefined && outcome.size < minSize) continue;
+              if (maxSize !== undefined && outcome.size > maxSize) continue;
               sizeFiltered.push(p);
-            } catch (err) {
+            } else {
               // Review 2026-11-12 #66: never drop a file silently. One that is
               // gone since the scan has nothing left to back up; any other
               // failure (access denied, I/O error) keeps the file, so the step
               // that reads it reports it per file instead of it quietly
               // missing from a green backup.
-              const code = errnoCode(err);
+              const code = errnoCode(outcome.err);
               if (code === 'ENOENT') {
                 this.emitStepLog(runId, step.id, `Size filter: ${p} no longer exists — left out`);
                 gone.push(p);
@@ -2864,16 +2894,65 @@ function relativeToRoot(file: string, roots: string[]): string {
  * `matchBase` keeps bare `*.tmp` working against a nested path; `dot` lets a
  * pattern address hidden files (the separate `includeHidden` toggle still has
  * the last word); `nocase` matches the primary target platform.
+ *
+ * Review 2026-11-12 #1: the patterns are compiled once, and the verdict for an
+ * ancestor folder is remembered — files of one folder share their ancestors.
+ * `new Minimatch` answers exactly as `minimatch()` did (a `#` comment pattern
+ * matches nothing, an invalid one throws), it only stops compiling the same
+ * pattern again for every file.
  */
-function patternsMatchPath(relPath: string, patterns: string[]): boolean {
-  const segments = relPath.split('/');
-  const candidates = [relPath];
-  for (let i = segments.length - 1; i > 0; i--) candidates.push(segments.slice(0, i).join('/'));
-  return patterns.some((pattern) =>
-    candidates.some((candidate) =>
-      minimatch(candidate, pattern, { dot: true, matchBase: true, nocase: true }),
-    ),
-  );
+class PathPatternMatcher {
+  private readonly matchers: Minimatch[];
+  private readonly folderVerdicts = new Map<string, boolean>();
+
+  constructor(patterns: readonly string[]) {
+    this.matchers = patterns.map(
+      (pattern) => new Minimatch(pattern, { dot: true, matchBase: true, nocase: true }),
+    );
+  }
+
+  matches(relPath: string): boolean {
+    if (this.matchesOne(relPath)) return true;
+    const segments = relPath.split('/');
+    for (let i = segments.length - 1; i > 0; i--) {
+      const folder = segments.slice(0, i).join('/');
+      let verdict = this.folderVerdicts.get(folder);
+      if (verdict === undefined) {
+        verdict = this.matchesOne(folder);
+        this.folderVerdicts.set(folder, verdict);
+      }
+      if (verdict) return true;
+    }
+    return false;
+  }
+
+  private matchesOne(candidate: string): boolean {
+    return this.matchers.some((m) => m.match(candidate));
+  }
+}
+
+/**
+ * `paths.filter(keep)`, handing the event loop back every `batch` entries and
+ * stopping with {@link WorkflowAbortedError} at a batch boundary once the run
+ * is cancelled (review 2026-11-12 #1). Order is kept.
+ */
+async function filterPathsYielding(
+  paths: readonly string[],
+  keep: (p: string) => boolean,
+  signal: AbortSignal | undefined,
+  batch: number = PATH_VALIDATION_BATCH,
+): Promise<string[]> {
+  const out: string[] = [];
+  const width = Math.max(1, batch);
+  for (let i = 0; i < paths.length; i++) {
+    if (i > 0 && i % width === 0) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (isAborted(signal)) throw new WorkflowAbortedError(i, paths.length);
+    }
+    const p = paths[i] as string;
+    if (keep(p)) out.push(p);
+  }
+  return out;
 }
 
 /** The errno string of a Node fs rejection, or `unknown` for anything else. */
@@ -2881,6 +2960,52 @@ function errnoCode(err: unknown): string {
   return err instanceof Error && 'code' in err && typeof err.code === 'string'
     ? err.code
     : 'unknown';
+}
+
+/**
+ * How many `readdir` / `stat` calls the source walk and the size filter keep in
+ * flight (review 2026-11-12 #30). On a network share every call costs a round
+ * trip; one at a time made a 20 000-folder listing take minutes. The legacy
+ * scanner's `FileScanner` keeps up to 32 in flight; half of that leaves room
+ * for a second run.
+ */
+const FS_PROBE_CONCURRENCY = 16;
+
+/**
+ * `items.map(task)` with at most `limit` tasks in flight, results in input
+ * order. A cancel stops the dispatch: the tasks already running settle, then
+ * {@link WorkflowAbortedError} names the first item that never started. A
+ * rejected task rejects the whole map once the running ones have settled.
+ */
+async function mapBounded<T, R>(
+  items: readonly T[],
+  limit: number,
+  task: (item: T) => Promise<R>,
+  signal: AbortSignal | undefined,
+): Promise<R[]> {
+  const results: R[] = new Array<R>(items.length);
+  let next = 0;
+  // The first reason to stop (a cancel or a failed task); set from workers.
+  const stops: { error: unknown }[] = [];
+  const worker = async (): Promise<void> => {
+    while (stops.length === 0 && next < items.length) {
+      if (isAborted(signal)) {
+        stops.push({ error: new WorkflowAbortedError(next, items.length) });
+        return;
+      }
+      const index = next++;
+      try {
+        results[index] = await task(items[index] as T);
+      } catch (err) {
+        stops.push({ error: err });
+      }
+    }
+  };
+  const width = Math.max(1, Math.min(limit, items.length));
+  await Promise.all(Array.from({ length: width }, () => worker()));
+  const stop = stops[0];
+  if (stop !== undefined) throw stop.error;
+  return results;
 }
 
 /** A folder the source walk could not list. */
@@ -2902,6 +3027,11 @@ interface WalkError {
  * so a link loop cannot make the walk run forever — the same set of files the
  * recursive form returned. Checks the abort signal per folder so a cancel is
  * not held up by a deep tree.
+ *
+ * Review 2026-11-12 #30: up to {@link FS_PROBE_CONCURRENCY} folders are listed
+ * at once, and every list comes back sorted, so the order (archive entries,
+ * log lines) does not depend on which folder answered first. A cancel never
+ * returns a partial list: it throws.
  */
 async function walkDirectory(
   dir: string,
@@ -2912,16 +3042,24 @@ async function walkDirectory(
   const unsupported: string[] = [];
   const links: string[] = [];
   const pending: string[] = [dir];
-  for (;;) {
-    const current = pending.pop();
-    if (current === undefined) break;
-    if (isAborted(signal)) throw new WorkflowAbortedError(files.length, files.length);
+  let busy = 0;
+  // The first reason to stop (a cancel or an unexpected throw); set from workers.
+  const stops: { error: unknown }[] = [];
+  // Workers that ran out of folders wait here for one that is still listing.
+  let wake: (() => void)[] = [];
+  const wakeAll = (): void => {
+    const waiting = wake;
+    wake = [];
+    for (const w of waiting) w();
+  };
+
+  const visit = async (current: string): Promise<void> => {
     let entries;
     try {
       entries = await fs.readdir(current, { withFileTypes: true });
     } catch (err) {
       errors.push({ path: current, code: errnoCode(err) });
-      continue;
+      return;
     }
     for (const entry of entries) {
       const full = path.join(current, entry.name);
@@ -2946,8 +3084,48 @@ async function walkDirectory(
         else unsupported.push(full);
       }
     }
-  }
-  return { files, errors, unsupported, links };
+  };
+
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      if (stops.length > 0) return;
+      const current = pending.pop();
+      if (current === undefined) {
+        if (busy === 0) {
+          wakeAll();
+          return;
+        }
+        await new Promise<void>((resolve) => wake.push(resolve));
+        continue;
+      }
+      if (isAborted(signal)) {
+        stops.push({ error: new WorkflowAbortedError(files.length, files.length) });
+        wakeAll();
+        return;
+      }
+      busy++;
+      try {
+        await visit(current);
+      } catch (err) {
+        stops.push({ error: err });
+      } finally {
+        busy--;
+        wakeAll();
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: FS_PROBE_CONCURRENCY }, () => worker()));
+  const stop = stops[0];
+  if (stop !== undefined) throw stop.error;
+  const byPath = (a: WalkError, b: WalkError): number =>
+    a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+  return {
+    files: files.sort(),
+    errors: errors.sort(byPath),
+    unsupported: unsupported.sort(),
+    links: links.sort(),
+  };
 }
 
 /** Sleep `ms`, returning early when `signal` aborts (CORE-9). */
