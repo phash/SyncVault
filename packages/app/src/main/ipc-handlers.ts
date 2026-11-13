@@ -17,7 +17,12 @@ import {
   setServiceLinkState,
   setUnreachableJobFolders,
 } from './auth-state.js';
-import { pairWithService, PairingFailedError, PAIR_HARDEN_FIRST_EXIT } from './service-pairing.js';
+import {
+  pairWithService,
+  PairingFailedError,
+  PAIR_DIR_FOREIGN_EXIT,
+  PAIR_HARDEN_FIRST_EXIT,
+} from './service-pairing.js';
 import { setPairedClient } from './service-identity.js';
 import {
   createPairingDeps,
@@ -561,9 +566,13 @@ export function registerIpcHandlers(
  * the elevated `service pair` ran and failed — retrying the prompt cannot
  * change that, so it must not read "cancelled".
  */
-function pairingError(err: unknown): 'cancelled' | 'refused' | 'failed' | 'harden-first' {
+function pairingError(
+  err: unknown,
+): 'cancelled' | 'refused' | 'failed' | 'harden-first' | 'dir-foreign' {
   if (!(err instanceof PairingFailedError)) return 'failed';
   if (err.exitCode === 1223) return 'cancelled';
+  // Review 2026-11-12 #163: the pairing folder belongs to another user.
+  if (err.exitCode === PAIR_DIR_FOREIGN_EXIT) return 'dir-foreign';
   // Review 2026-11-12 #1: the service still runs as LocalSystem.
   if (err.exitCode === PAIR_HARDEN_FIRST_EXIT) return 'harden-first';
   return err.exitCode === -1 ? 'failed' : 'refused';

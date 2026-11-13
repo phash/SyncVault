@@ -26,7 +26,7 @@ export interface SyncVaultAPI {
     /** Ask an administrator (UAC) to pair this user with the Windows Service. */
     pair: () => Promise<{
       state: string;
-      error?: 'cancelled' | 'refused' | 'failed' | 'harden-first';
+      error?: 'cancelled' | 'refused' | 'failed' | 'harden-first' | 'dir-foreign';
     }>;
     /** SEC-6: let the service account reach these folders (UAC). */
     grant: (folders: string[]) => Promise<{

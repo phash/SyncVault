@@ -24,7 +24,11 @@
 
 import path from 'node:path';
 import type { StructuredLogger } from '@syncvault/core';
-import { prepareAdminOnlyDir, type AdminOnlyDirDeps } from './pairing.js';
+import {
+  ForeignOwnedAdminDirError,
+  prepareAdminOnlyDir,
+  type AdminOnlyDirDeps,
+} from './pairing.js';
 import { createScrubbedBackup } from './scrubbed-backup.js';
 
 /** The folder below ProgramData that holds one subfolder per uninstall. */
@@ -72,7 +76,11 @@ export interface UninstallBackupDeps {
 
 export interface UninstallBackupResult {
   /** nothing: no database found, nothing created. partial: some copies failed. */
-  outcome: 'nothing' | 'done' | 'partial' | 'failed';
+  /**
+   * `target-foreign` (#163): the backup root or its parent is owned by
+   * someone other than SYSTEM / Administrators — nothing was written.
+   */
+  outcome: 'nothing' | 'done' | 'partial' | 'failed' | 'target-foreign';
   copies: Array<{ label: UninstallBackupLabel; backupDir: string }>;
   errors: string[];
 }
@@ -131,7 +139,11 @@ export async function runUninstallBackup(
     if (deps.dir.exists(target)) throw new Error(`${target} already exists`);
     prepareAdminOnlyDir(target, deps.dir);
   } catch (err) {
-    return { outcome: 'failed', copies: [], errors: [message(err)] };
+    return {
+      outcome: err instanceof ForeignOwnedAdminDirError ? 'target-foreign' : 'failed',
+      copies: [],
+      errors: [message(err)],
+    };
   }
 
   const copies: UninstallBackupResult['copies'] = [];

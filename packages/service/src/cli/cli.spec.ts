@@ -3567,6 +3567,27 @@ describe('service pair', () => {
   });
 });
 
+// Review 2026-11-12 #163: a pairing or backup folder another user created
+// first has its own exit code, so the app and the uninstaller can say which
+// folder it is and what to do.
+describe('exit codes for a foreign-owned admin folder (#163)', () => {
+  it('pair exits 6 for it, 1 for anything else', async () => {
+    const { pairingFailureExit } = await import('./cli.js');
+    const { ForeignOwnedAdminDirError } = await import('../pairing.js');
+    expect(pairingFailureExit(new ForeignOwnedAdminDirError('C:\\ProgramData\\x', null))).toBe(6);
+    expect(pairingFailureExit(new Error('icacls failed'))).toBe(1);
+  });
+
+  it('uninstall-backup exits 6 for a foreign backup root', async () => {
+    const { uninstallBackupExitCode } = await import('./cli.js');
+    expect(uninstallBackupExitCode('target-foreign')).toBe(6);
+    expect(uninstallBackupExitCode('done')).toBe(0);
+    expect(uninstallBackupExitCode('nothing')).toBe(4);
+    expect(uninstallBackupExitCode('partial')).toBe(5);
+    expect(uninstallBackupExitCode('failed')).toBe(1);
+  });
+});
+
 // Review 2026-11-12 #164: `syncvault --version` answered 0.1.0 on 0.10.8.
 describe('CLI version', () => {
   it('reports the version of the service package', async () => {

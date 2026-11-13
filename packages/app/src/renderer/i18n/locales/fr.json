@@ -1434,6 +1434,7 @@
     "hardenFirst": "Le service SyncVault fonctionne encore avec le compte système (LocalSystem). Les utilisateurs connectés le contrôleraient avec tous les droits système ; SyncVault ne se connecte donc qu’une fois le service renforcé. Un administrateur peut le faire ici maintenant.",
     "hardened": "Le service est renforcé. Cliquez maintenant sur « Se connecter au service ».",
     "hardenNotReady": "Pas encore possible : au moins un dossier de vos tâches n’est pas autorisé pour le compte du service, n’existe pas ou se trouve sur un lecteur réseau. Pour voir lesquels, exécutez « syncvault service reconfigure » dans une invite de commandes administrateur.",
+    "pairDirForeign": "Connexion impossible : le dossier %ProgramData%\\SyncVault-pairing a été créé par un autre utilisateur. Un administrateur le supprime dans une invite de commandes administrateur avec « rmdir /s %ProgramData%\\SyncVault-pairing ». Connectez-vous ensuite à nouveau.",
     "foreign": "Le port 7432 est utilisé par un autre programme ou une autre instance de SyncVault. L'application ne peut pas démarrer son service. Fermez l'autre programme et redémarrez SyncVault.",
     "unreachableTitle_one": "Le service n'atteint pas {{count}} dossier de vos sauvegardes",
     "unreachableTitle_other": "Le service n'atteint pas {{count}} dossiers de vos sauvegardes",

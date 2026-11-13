@@ -27,6 +27,7 @@ import { getAppDbPath, getDbPath, resolveDataDir } from '../paths.js';
 import { SERVICE_VERSION } from '../version.js';
 import { system32Binary, windowsPowerShell } from '../windows-binaries.js';
 import {
+  ForeignOwnedAdminDirError,
   isUserSid,
   pairingDir,
   pairingFileAclArgs,
@@ -2976,19 +2977,41 @@ async function uninstallBackup(): Promise<void> {
     console.log(chalk.green(`Backed up (without credentials): ${copy.backupDir}`));
   }
   for (const error of result.errors) console.error(chalk.red(`  ✗ ${error}`));
-  switch (result.outcome) {
-    case 'done':
-      return;
-    case 'nothing':
-      console.log('No SyncVault database found; nothing to back up.');
-      process.exit(EXIT_UNINSTALL_BACKUP_NOTHING);
-      break;
-    case 'partial':
-      process.exit(EXIT_UNINSTALL_BACKUP_PARTIAL);
-      break;
-    case 'failed':
-      process.exit(EXIT_ERROR);
+  if (result.outcome === 'nothing') {
+    console.log('No SyncVault database found; nothing to back up.');
   }
+  const code = uninstallBackupExitCode(result.outcome);
+  if (code !== EXIT_SUCCESS) process.exit(code);
+}
+
+/**
+ * `service uninstall-backup` / `service pair`: the admin-only folder (the
+ * backup root or the pairing folder) is owned by another user (#163). The
+ * uninstaller and the app name the folder and the remedy.
+ */
+export const EXIT_ADMIN_DIR_FOREIGN = 6;
+
+/** The exit code of `service uninstall-backup` for its outcome. */
+export function uninstallBackupExitCode(
+  outcome: 'nothing' | 'done' | 'partial' | 'failed' | 'target-foreign',
+): number {
+  switch (outcome) {
+    case 'done':
+      return EXIT_SUCCESS;
+    case 'nothing':
+      return EXIT_UNINSTALL_BACKUP_NOTHING;
+    case 'partial':
+      return EXIT_UNINSTALL_BACKUP_PARTIAL;
+    case 'target-foreign':
+      return EXIT_ADMIN_DIR_FOREIGN;
+    case 'failed':
+      return EXIT_ERROR;
+  }
+}
+
+/** The exit code of a `service pair` whose hand-over failed. */
+export function pairingFailureExit(err: unknown): number {
+  return err instanceof ForeignOwnedAdminDirError ? EXIT_ADMIN_DIR_FOREIGN : EXIT_ERROR;
 }
 
 interface PairOptions {
@@ -3131,7 +3154,7 @@ async function pairClient(opts: PairOptions): Promise<void> {
     // a credential nobody holds.
     await apiFetch(`/api/auth/clients/${encodeURIComponent(res.data.id)}`, { method: 'DELETE' });
     console.error(chalk.red(`Pairing failed: ${err instanceof Error ? err.message : String(err)}`));
-    process.exit(EXIT_ERROR);
+    process.exit(pairingFailureExit(err));
   }
 }
 

@@ -5,6 +5,8 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import {
+  ForeignOwnedAdminDirError,
+  prepareAdminOnlyDir,
   isUserSid,
   pairingDir,
   pairingFileAclArgs,
@@ -228,6 +230,29 @@ describe('preparePairingDir (F8)', () => {
 
     const stuck = deps({ securityOf: () => ({ ...locked, protected: false }) });
     expect(() => preparePairingDir(DIR, stuck.d)).toThrow(/protected/);
+  });
+
+  // Review 2026-11-12 #163: a standard user who creates the folder first
+  // blocks pairing for everyone. The refusal names the folder and the remedy
+  // — nothing is taken over automatically (that would cross the privilege
+  // boundary).
+  it('names a foreign-owned folder and the remedy in its own error', () => {
+    for (const owner of ['S-1-5-21-1-2-3-1001', null]) {
+      const { d } = deps({
+        securityOf: () => (owner === null ? null : { owner, protected: false, aces: [] }),
+      });
+      let caught: unknown;
+      try {
+        prepareAdminOnlyDir(DIR, d);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(ForeignOwnedAdminDirError);
+      const text = (caught as Error).message;
+      expect(text).toContain(DIR);
+      expect(text).toMatch(/rmdir/);
+      expect(text).toMatch(/\/setowner \*S-1-5-32-544/);
+    }
   });
 
   it('removes entries not created by SYSTEM/Administrators, and links, before writing', () => {

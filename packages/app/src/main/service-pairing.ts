@@ -132,6 +132,12 @@ export class PairingFailedError extends Error {
  */
 export const PAIR_HARDEN_FIRST_EXIT = 7;
 
+/**
+ * Exit code of `syncvault service pair` when %ProgramData%\SyncVault-pairing
+ * belongs to another user (review 2026-11-12 #163).
+ */
+export const PAIR_DIR_FOREIGN_EXIT = 6;
+
 /** `serviceAccount` from /health; null when it cannot be read. */
 async function readServiceAccount(baseUrl: string, deps: PairingDeps): Promise<string | null> {
   const abort = new AbortController();

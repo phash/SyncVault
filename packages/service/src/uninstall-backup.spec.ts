@@ -233,7 +233,8 @@ describe('runUninstallBackup (#115)', () => {
       { target, sources, appVersion: '0.10.8' },
       deps({ securityOf: () => ({ ...LOCKED, owner: 'S-1-5-21-1-2-3-1001' }) }),
     );
-    expect(userOwned.outcome).toBe('failed');
+    // Review 2026-11-12 #163: its own outcome, so the uninstaller can say why.
+    expect(userOwned.outcome).toBe('target-foreign');
     expect(existsSync(target)).toBe(false);
 
     rmSync(root, { recursive: true, force: true });

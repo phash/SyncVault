@@ -397,6 +397,8 @@ describe('registerIpcHandlers', () => {
     [-1, 'failed'],
     // Review 2026-11-12 #1: the service still runs as LocalSystem.
     [7, 'harden-first'],
+    // Review 2026-11-12 #163: the pairing folder belongs to another user.
+    [6, 'dir-foreign'],
   ] as const)('service:pair maps exit code %s to "%s"', async (code, error) => {
     const { PairingFailedError } = await import('./service-pairing.js');
     pairing.pairWithService.mockRejectedValueOnce(new PairingFailedError(code));

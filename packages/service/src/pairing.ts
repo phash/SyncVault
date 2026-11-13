@@ -81,6 +81,27 @@ export interface PairingDirDeps extends AdminOnlyDirDeps {
  * re-locked if it is not protected. Shared by the pairing hand-over folder
  * and the uninstall backup (#115).
  */
+/**
+ * Review 2026-11-12 #163: an administrator-only folder that someone else
+ * owns — typically created first by a standard user, which blocks pairing
+ * (or the uninstall backup) for everyone. Never taken over automatically:
+ * re-owning a folder a user planted, with what is in it, would cross the
+ * privilege boundary. The message names the folder and the remedy.
+ */
+export class ForeignOwnedAdminDirError extends Error {
+  constructor(
+    readonly dir: string,
+    readonly owner: string | null,
+  ) {
+    super(
+      `${dir} is owned by ${owner ?? 'an unreadable owner'}, not by Administrators — another ` +
+        `user created it. Delete it as an administrator (rmdir /s "${dir}") or take ownership ` +
+        `(icacls "${dir}" /setowner *S-1-5-32-544 /L), then run this again.`,
+    );
+    this.name = 'ForeignOwnedAdminDirError';
+  }
+}
+
 export function prepareAdminOnlyDir(dir: string, deps: AdminOnlyDirDeps): void {
   if (!deps.exists(dir)) deps.createProtected(dir);
   if (deps.isLink(dir)) throw new Error(`${dir} is a link`);
@@ -90,9 +111,7 @@ export function prepareAdminOnlyDir(dir: string, deps: AdminOnlyDirDeps): void {
   const allowed = [...ADMIN_OWNERS];
   let security = deps.securityOf(dir);
   if (security === null || !ADMIN_OWNERS.has(security.owner)) {
-    throw new Error(
-      `${dir} is owned by ${security?.owner ?? 'an unreadable owner'}, not by Administrators`,
-    );
+    throw new ForeignOwnedAdminDirError(dir, security?.owner ?? null);
   }
   if (!isLockedDown(security, allowed)) {
     deps.reapplyAcl(dir);

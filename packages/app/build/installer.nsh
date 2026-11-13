@@ -972,6 +972,12 @@ FunctionEnd
       DetailPrint "Settings only partly backed up to $R0 (administrators only)"
       !insertmacro svLog "uninstall backup PARTLY written to $R0"
       MessageBox MB_OK|MB_ICONEXCLAMATION "Ein Teil Ihrer SyncVault-Einstellungen wurde gesichert in:$\r$\n$R0$\r$\n$\r$\nNicht alles ließ sich sichern. Ihre Einstellungen bleiben auf diesem Computer erhalten, solange Sie sie nicht ausdrücklich löschen.$\r$\n$\r$\nPart of your SyncVault settings was backed up to:$\r$\n$R0$\r$\n$\r$\nNot everything could be backed up. Your settings stay on this computer unless you choose to delete them." /SD IDOK
+    ${ElseIf} $0 == 6
+      ; Review 2026-11-12 #163: the backup root was created by another user.
+      ; Not taken over (privilege boundary) — named, with the remedy.
+      DetailPrint "Settings NOT backed up: $R8\SyncVault-backup belongs to another user"
+      !insertmacro svLog "uninstall backup refused: $R8\SyncVault-backup is owned by another user"
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Ihre SyncVault-Einstellungen konnten nicht gesichert werden: Der Ordner $R8\SyncVault-backup wurde von einem anderen Benutzer angelegt. Löschen Sie ihn als Administrator (rmdir /s $\"$R8\SyncVault-backup$\"). Ihre Einstellungen bleiben auf diesem Computer erhalten, solange Sie sie nicht ausdrücklich löschen.$\r$\n$\r$\nYour SyncVault settings could not be backed up: the folder $R8\SyncVault-backup was created by another user. Delete it as an administrator (rmdir /s $\"$R8\SyncVault-backup$\"). Your settings stay on this computer unless you choose to delete them." /SD IDOK
     ${ElseIf} $0 == ""
     ${AndIfNot} ${FileExists} "$APPDATA\@syncvault\app\syncvault.db"
     ${AndIfNot} ${FileExists} "$APPDATA\SyncVault\syncvault.db"

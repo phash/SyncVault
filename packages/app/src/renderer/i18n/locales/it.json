@@ -1434,6 +1434,7 @@
     "hardenFirst": "Il servizio SyncVault funziona ancora con l’account di sistema (LocalSystem). Gli utenti connessi lo controllerebbero con pieni diritti di sistema, quindi SyncVault si connette solo dopo che il servizio è stato protetto. Un amministratore può farlo qui ora.",
     "hardened": "Il servizio è protetto. Ora fai clic su “Connetti al servizio”.",
     "hardenNotReady": "Non ancora possibile: almeno una cartella dei tuoi job non è condivisa con l’account del servizio, non esiste o si trova su un’unità di rete. Per vedere quali cartelle, esegui “syncvault service reconfigure” in un prompt dei comandi di amministratore.",
+    "pairDirForeign": "Connessione non possibile: la cartella %ProgramData%\\SyncVault-pairing è stata creata da un altro utente. Un amministratore la elimina in un prompt dei comandi di amministratore con “rmdir /s %ProgramData%\\SyncVault-pairing”. Poi connettiti di nuovo.",
     "foreign": "La porta 7432 è occupata da un altro programma o da un'altra istanza di SyncVault. L'app non può avviare il suo servizio. Chiudi l'altro programma e riavvia SyncVault.",
     "unreachableTitle_one": "Il servizio non raggiunge {{count}} cartella dei tuoi backup",
     "unreachableTitle_other": "Il servizio non raggiunge {{count}} cartelle dei tuoi backup",

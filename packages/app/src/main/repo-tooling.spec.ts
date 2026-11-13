@@ -1832,6 +1832,18 @@ describe('build/installer.nsh service-mode update', () => {
       }
     });
 
+    // Review 2026-11-12 #163: a backup root another user created made every
+    // uninstall say "could not be backed up (Code 1)" with no reason.
+    it('names a backup root another user created (exit 6)', () => {
+      const body = macroBody('customUnInstall');
+      const branch = body.indexOf('${ElseIf} $0 == 6');
+      expect(branch).toBeGreaterThan(-1);
+      const next = body.indexOf('${ElseIf}', branch + 1);
+      const text = body.slice(branch, next);
+      expect(text).toMatch(/MessageBox[^\n]*SyncVault-backup[^\n]*rmdir[^\n]*\/SD IDOK/);
+      expect(text).toMatch(/svLog/);
+    });
+
     it('is used wherever the service data dir is needed', () => {
       for (const name of [
         'customUnInstall',

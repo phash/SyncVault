@@ -1434,6 +1434,7 @@
     "hardenFirst": "The SyncVault service still runs with the system account (LocalSystem). Connected users would control it with full system rights, so SyncVault connects only once the service is hardened. An administrator can do that here now.",
     "hardened": "The service is hardened. Now click “Connect to service”.",
     "hardenNotReady": "Not possible yet: at least one folder of your jobs is not granted to the service account, does not exist, or is on a network drive. To see which folders, run “syncvault service reconfigure” in an administrator command prompt.",
+    "pairDirForeign": "Connecting is not possible: the folder %ProgramData%\\SyncVault-pairing was created by another user. An administrator deletes it in an administrator command prompt with “rmdir /s %ProgramData%\\SyncVault-pairing”. Then connect again.",
     "foreign": "Port 7432 is used by another program or another SyncVault instance. The app cannot start its service. Close the other program and restart SyncVault.",
     "unreachableTitle_one": "The service cannot reach {{count}} folder of your backups",
     "unreachableTitle_other": "The service cannot reach {{count}} folders of your backups",

@@ -1434,6 +1434,7 @@
     "hardenFirst": "Der SyncVault-Dienst läuft noch mit dem Systemkonto (LocalSystem). Verbundene Benutzer würden ihn mit vollen Systemrechten steuern, deshalb verbindet SyncVault erst, wenn der Dienst gehärtet ist. Ein Administrator kann das jetzt hier erledigen.",
     "hardened": "Der Dienst ist gehärtet. Klicken Sie jetzt auf „Mit Dienst verbinden“.",
     "hardenNotReady": "Noch nicht möglich: Mindestens ein Ordner Ihrer Jobs ist für das Dienstkonto nicht freigegeben, existiert nicht oder liegt auf einem Netzlaufwerk. Welche Ordner es sind, zeigt „syncvault service reconfigure“ in einer Administrator-Eingabeaufforderung.",
+    "pairDirForeign": "Die Verbindung ist nicht möglich: Der Ordner %ProgramData%\\SyncVault-pairing wurde von einem anderen Benutzer angelegt. Ein Administrator löscht ihn in einer Administrator-Eingabeaufforderung mit „rmdir /s %ProgramData%\\SyncVault-pairing“. Danach erneut verbinden.",
     "foreign": "Port 7432 wird von einem anderen Programm oder einer anderen SyncVault-Instanz belegt. Die App kann ihren Dienst nicht starten. Beenden Sie das andere Programm und starten Sie SyncVault neu.",
     "unreachableTitle_one": "Der Dienst erreicht {{count}} Ordner Ihrer Sicherungen nicht",
     "unreachableTitle_other": "Der Dienst erreicht {{count}} Ordner Ihrer Sicherungen nicht",

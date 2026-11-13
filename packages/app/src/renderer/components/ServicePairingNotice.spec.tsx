@@ -120,6 +120,19 @@ describe('ServicePairingNotice', () => {
     );
   });
 
+  // Review 2026-11-12 #163: a pairing folder another user created first.
+  it('names the pairing folder and the remedy when another user owns it', async () => {
+    stubBridge(
+      'needs-pairing',
+      vi.fn().mockResolvedValue({ state: 'needs-pairing', error: 'dir-foreign' }),
+    );
+    render(<ServicePairingNotice onPaired={reload} />);
+    await userEvent.click(await screen.findByRole('button', { name: /Mit Dienst verbinden/ }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/SyncVault-pairing/);
+    expect(alert).toHaveTextContent(/rmdir/);
+  });
+
   it('says the installed service is down instead of silently using another database', async () => {
     stubBridge('unreachable');
     render(<ServicePairingNotice onPaired={reload} />);

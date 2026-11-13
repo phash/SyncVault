@@ -34,7 +34,14 @@ export function ServicePairingNotice({
   const previousLink = useRef<ServiceLink | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<
-    'cancelled' | 'refused' | 'failed' | 'unsupported-name' | 'mapped-drive' | 'harden-first' | null
+    | 'cancelled'
+    | 'refused'
+    | 'failed'
+    | 'unsupported-name'
+    | 'mapped-drive'
+    | 'harden-first'
+    | 'dir-foreign'
+    | null
   >(null);
   // Review 2026-11-12 #1: what the "Jetzt härten" offered after a refused
   // pairing came back with.
@@ -250,7 +257,8 @@ export function ServicePairingNotice({
       setProblem(
         result?.error === 'cancelled' ||
           result?.error === 'refused' ||
-          result?.error === 'harden-first'
+          result?.error === 'harden-first' ||
+          result?.error === 'dir-foreign'
           ? result.error
           : 'failed',
       );
@@ -307,7 +315,9 @@ export function ServicePairingNotice({
                 ? 'servicePairing.pairRefused'
                 : problem === 'harden-first'
                   ? 'servicePairing.hardenFirst'
-                  : 'servicePairing.failed',
+                  : problem === 'dir-foreign'
+                    ? 'servicePairing.pairDirForeign'
+                    : 'servicePairing.failed',
           )}
           {problem === 'harden-first' && hardenProblemKey !== null && <> {t(hardenProblemKey)}</>}
         </p>
