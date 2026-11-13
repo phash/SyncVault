@@ -8,7 +8,10 @@
 // plaintext for the length of a run, so it gets checks only this route
 // applies — absolute, no UNC/device path, not on the OS denylist, not inside a
 // folder a job or Sicherung reads or writes, and writable by this process.
-// The folder is NOT created here; the first packed run creates it.
+// A missing folder is created for the check and removed again (review
+// 2026-11-12 #116 — before, the probe file went into the first EXISTING
+// ancestor, up to the drive root, a folder the user never named); the first
+// packed run creates it for good.
 // ---------------------------------------------------------------------------
 
 import path from 'node:path';
@@ -18,7 +21,7 @@ import { z } from 'zod';
 import { resolveSafePath } from '@syncvault/core';
 import { MAX_PATH_LEN } from '../constants.js';
 import { BACKUP_STAGING_SETTING, findStagingConflicts } from '../backup-staging-root.js';
-import { probeAccess } from './path-policy-routes.js';
+import { accessOf, probeFolder, type ProbeLogger } from './path-policy-routes.js';
 
 const PutStagingBodySchema = z
   .object({
@@ -38,6 +41,52 @@ function canonicalStagingPath(input: string): string | null {
     return resolveSafePath(input);
   } catch {
     return null;
+  }
+}
+
+const NO_ACCESS_CODES = new Set(['EACCES', 'EPERM', 'EROFS', 'ENOTDIR', 'EEXIST']);
+
+/**
+ * Whether this process can create files in the work folder `canonical`
+ * (#116). An existing folder is probed in place. A missing one is created
+ * (only the path the user named), re-validated (A-1: `mkdir` may have resolved
+ * through a link planted on the way), probed, and every folder `mkdir`
+ * created is removed again. A missing drive stays acceptable, as before: the
+ * run re-validates the folder and creates it.
+ */
+async function probeStagingFolder(
+  canonical: string,
+  log: ProbeLogger,
+): Promise<'ok' | 'no-access' | 'missing' | 'changed'> {
+  const isDir = await fs.stat(canonical).then(
+    (st) => st.isDirectory(),
+    () => false,
+  );
+  if (isDir) return accessOf(await probeFolder(canonical, log));
+  let created: string | undefined;
+  try {
+    created = await fs.mkdir(canonical, { recursive: true });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code ?? '';
+    return NO_ACCESS_CODES.has(code) ? 'no-access' : 'missing';
+  }
+  try {
+    if (canonicalStagingPath(canonical) !== canonical) return 'changed';
+    return accessOf(await probeFolder(canonical, log));
+  } finally {
+    if (created !== undefined) {
+      // From the named folder up to the first one `mkdir` created; `rmdir`
+      // removes only empty folders, so nothing else can go with them.
+      for (let dir = canonical; ; dir = path.dirname(dir)) {
+        await fs.rmdir(dir).catch((err: unknown) => {
+          log.warn(
+            { code: (err as NodeJS.ErrnoException).code ?? 'UNKNOWN' },
+            'Work folder check: a folder created for the check could not be removed',
+          );
+        });
+        if (dir === created || path.dirname(dir) === dir) break;
+      }
+    }
   }
 }
 
@@ -89,18 +138,15 @@ export default function backupStagingRoutes(app: FastifyInstance): void {
       }
       // SEC-6 analogue: the policy may accept a folder this process cannot
       // write — in service mode the virtual account reaches only granted folders.
-      let probeDir = canonical;
-      while (
-        !(await fs.stat(probeDir).then(
-          (s) => s.isDirectory(),
-          () => false,
-        ))
-      ) {
-        const up = path.dirname(probeDir);
-        if (up === probeDir) break;
-        probeDir = up;
+      const access = await probeStagingFolder(canonical, request.log);
+      if (access === 'changed') {
+        return reply.status(400).send({
+          error:
+            'This folder cannot be used as the work folder (network path, device path or protected system folder)',
+          code: 'staging-not-usable',
+        });
       }
-      if ((await probeAccess(probeDir)) === 'no-access') {
+      if (access === 'no-access') {
         return reply.status(400).send({
           error: 'The service cannot create files in this folder',
           code: 'staging-no-access',

@@ -2,7 +2,7 @@
 // SyncVault — Work folder for archives routes (0.10.4 §C.1)
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -30,6 +30,7 @@ describe('Backup staging routes (0.10.4 §C.1)', () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await app.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   });
@@ -163,6 +164,34 @@ describe('Backup staging routes (0.10.4 §C.1)', () => {
     } finally {
       fs.chmodSync(locked, 0o700);
     }
+  });
+
+  // Review 2026-11-12 #116: a missing work folder was checked by writing a
+  // probe file into the first EXISTING ancestor — up to the drive root, a
+  // folder the user never named (as LocalSystem: anyone's profile). Now only
+  // the named folder itself is created, probed and removed again.
+  it('writes nothing into an existing ancestor of a missing work folder', async () => {
+    const before = fs.readdirSync(tmp);
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    const target = path.join(tmp, 'a', 'b', 'arbeit');
+    expect((await put(target)).statusCode).toBe(204);
+    const opened = openSpy.mock.calls.map(([p]) => (typeof p === 'string' ? p : ''));
+    expect(opened.filter((p) => path.dirname(p) === tmp)).toEqual([]);
+    expect(opened.some((p) => path.dirname(p) === target)).toBe(true);
+    // The folders created for the check are gone again.
+    expect(fs.readdirSync(tmp)).toEqual(before);
+    expect((await get()).stored).toBe(target);
+  });
+
+  it('logs a probe file it could not remove from an existing work folder', async () => {
+    const target = path.join(tmp, 'arbeit');
+    fs.mkdirSync(target);
+    vi.spyOn(fs.promises, 'unlink').mockRejectedValueOnce(
+      Object.assign(new Error('busy'), { code: 'EBUSY' }),
+    );
+    const warn = vi.spyOn(app.log, 'warn');
+    expect((await put(target)).statusCode).toBe(204);
+    expect(JSON.stringify(warn.mock.calls)).toContain('EBUSY');
   });
 
   it('the generic PUT /api/settings refuses the key', async () => {
