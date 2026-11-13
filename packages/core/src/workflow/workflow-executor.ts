@@ -1446,7 +1446,7 @@ export class WorkflowExecutor extends EventEmitter {
    * move / destination step READS. `resolveSafePath` follows links, so a
    * source folder swapped for a link after the scan used to hand the copy a
    * canonical path outside the job. A file inside one of `roots` (the step's
-   * configured source roots, as written) goes through `resolveSafeReadPath`
+   * source roots, canonical like the walk's paths) goes through `resolveSafeReadPath`
    * instead: parent resolved, a link at the leaf refused, the result required
    * inside that root. Anything else (another step's product) as before.
    */
@@ -1962,9 +1962,12 @@ export class WorkflowExecutor extends EventEmitter {
   }
 
   /**
-   * The roots of {@link resolveRelativeRoots} as configured, not resolved —
-   * the form the source walk's paths start with, so #2's read check can tell
-   * which root a listed file was found under.
+   * The roots of {@link resolveRelativeRoots} as configured, not resolved.
+   * NOT the form the source walk's paths start with — the walk lists the
+   * canonical form (`this.safe(sourcePath)`), so #2's read check matches
+   * against {@link resolveRelativeRoots}: a configured root through a link,
+   * a subst drive or an 8.3 name would match nothing and fall back to the
+   * link-following check.
    */
   private configuredRelativeRoots(step: WorkflowStep, workflow: Workflow): string[] {
     const roots: string[] = [];
@@ -2144,7 +2147,7 @@ export class WorkflowExecutor extends EventEmitter {
           runId,
           step,
           ctx,
-          this.configuredRelativeRoots(step, workflow),
+          this.resolveRelativeRoots(step, workflow),
         );
         this.emitStepLog(runId, step.id, `Copying ${safeInputs.length} file(s) to ${safeDest}`);
         const progress = this.copyProgress(runId, step.id, safeInputs.length, ctx);
@@ -2173,7 +2176,7 @@ export class WorkflowExecutor extends EventEmitter {
           runId,
           step,
           ctx,
-          this.configuredRelativeRoots(step, workflow),
+          this.resolveRelativeRoots(step, workflow),
         );
         this.emitStepLog(runId, step.id, `Moving ${safeInputs.length} file(s) to ${safeDest}`);
         // No `onFileError` here: a move must fail BEFORE its unlink phase if
@@ -3179,7 +3182,7 @@ export class WorkflowExecutor extends EventEmitter {
           runId,
           step,
           ctx,
-          this.configuredRelativeRoots(step, workflow),
+          this.resolveRelativeRoots(step, workflow),
         );
         this.emitStepLog(
           runId,

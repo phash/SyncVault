@@ -94,4 +94,38 @@ describe.skipIf(!posix)('#2 — workflow copy read side', () => {
       expect(await readFile(join(outside, 'f.xlsx'), 'utf8')).toBe('ADMIN ONLY');
     });
   }
+
+  // The configured root is not canonical (a link in its path, subst drive,
+  // 8.3 name, macOS /var). The walk lists canonical paths, so the read check
+  // must match them against the CANONICAL roots, or it falls back to the
+  // link-following check and reads the outside file.
+  for (const type of ['copy', 'destination', 'move'] as const) {
+    it(`${type}: the same holds when the configured source root goes through a link`, async () => {
+      const srcViaLink = join(tempDir, 'src-link');
+      symlinkSync(src, srcViaLink);
+      const cfg = type === 'destination' ? { path: dest } : { destPath: dest };
+      const workflow: Workflow = {
+        id: `wf-readconf-link-${type}`,
+        name: 'Read confinement via link',
+        description: '',
+        steps: [step('source-1', 'source', { path: srcViaLink }), step('out-1', type, cfg)],
+        edges: [{ id: 'e1', from: 'source-1', to: 'out-1', condition: 'always' }],
+        triggers: [],
+        enabled: true,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      const executor = new WorkflowExecutor();
+      executor.on('step:completed', (e: StepCompletedEvent) => {
+        if (e.stepId !== 'source-1') return;
+        rmSync(join(src, 'x'), { recursive: true, force: true });
+        symlinkSync(outside, join(src, 'x'));
+      });
+
+      await executor.execute(workflow, `run-readconf-link-${type}`);
+
+      expect(await contentsBelow(dest)).not.toContain('ADMIN ONLY');
+      expect(await readFile(join(outside, 'f.xlsx'), 'utf8')).toBe('ADMIN ONLY');
+    });
+  }
 });
