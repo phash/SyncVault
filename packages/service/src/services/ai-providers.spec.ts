@@ -19,6 +19,7 @@ import {
   AI_CHAT_TIMEOUT_MS,
   AI_MAX_RESPONSE_BYTES,
   AI_TEST_TIMEOUT_MS,
+  SYNCVAULT_SYSTEM_PROMPT,
   anthropicProviderChat,
   openAiCompatibleChat,
   testAnthropicProvider,
@@ -177,5 +178,42 @@ describe('a provider answer is read only up to AI_MAX_RESPONSE_BYTES (#178)', ()
     await expect(openAiCompatibleChat('https://api.example.com/v1', 'k', 'm', [])).resolves.toBe(
       'hallo',
     );
+  });
+});
+
+// Review 2026-11-12 #118: the system prompt described an older app — job
+// types the "Neuer Job" form does not have, the removed VSS, two languages
+// and no "Ordner & Zugriff" — so the assistant sent users the wrong way.
+describe('the system prompt matches the current app (#118)', () => {
+  const de = JSON.parse(
+    readFileSync(
+      new URL('../../../app/src/renderer/i18n/locales/de.json', import.meta.url),
+      'utf8',
+    ),
+  ) as {
+    simpleJob: Record<string, unknown>;
+    jobs: { newJob: string };
+    settings: { paths: { tab: string } };
+  };
+
+  it('names the four modes of the job form exactly as the form does', () => {
+    for (const key of ['modeCopy', 'modeMirror', 'modeTwoWay', 'modeBackup']) {
+      const label = de.simpleJob[key];
+      expect(typeof label).toBe('string');
+      expect(SYNCVAULT_SYSTEM_PROMPT).toContain(String(label));
+    }
+  });
+
+  it('points to the job form and the folder-access tab', () => {
+    expect(SYNCVAULT_SYSTEM_PROMPT).toContain(de.jobs.newJob);
+    expect(SYNCVAULT_SYSTEM_PROMPT).toContain(de.settings.paths.tab);
+    expect(SYNCVAULT_SYSTEM_PROMPT).toMatch(/UNC/);
+  });
+
+  it('claims no removed feature and no outdated language list', () => {
+    expect(SYNCVAULT_SYSTEM_PROMPT).not.toMatch(/VSS|Shadow Copy/i);
+    expect(SYNCVAULT_SYSTEM_PROMPT).not.toMatch(/Einweg-Sync/);
+    expect(SYNCVAULT_SYSTEM_PROMPT).not.toMatch(/\(DE\/EN\)/);
+    expect(SYNCVAULT_SYSTEM_PROMPT).not.toMatch(/German or English/);
   });
 });
