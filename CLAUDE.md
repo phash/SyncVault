@@ -145,6 +145,7 @@ Short form:
 ```bash
 taskkill //F //IM SyncVault.exe && taskkill //F //IM electron.exe
 node packages/app/scripts/prep-wincodesign.mjs
+npm run clean --workspaces --if-present
 npm run build --workspaces --if-present
 cd packages/app && CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist
 ```

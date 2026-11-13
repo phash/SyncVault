@@ -10,6 +10,7 @@ links here.
 taskkill //F //IM SyncVault.exe          # kill the tray app (holds port 7432)
 taskkill //F //IM electron.exe           # kill zombie test workers (hold .node file locks)
 node packages/app/scripts/prep-wincodesign.mjs
+npm run clean --workspaces --if-present  # dist + tsbuildinfo; a stale dist stops predist
 npm run build --workspaces --if-present
 cd packages/app && CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist
 ```

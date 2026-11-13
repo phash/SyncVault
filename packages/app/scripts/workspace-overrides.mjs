@@ -14,7 +14,7 @@
 // for it, and anything wrong throws — the build stops.
 // ---------------------------------------------------------------------------
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, sep } from 'node:path';
 
@@ -86,4 +86,31 @@ export function resolveWorkspaceOverrides({ rootDir, workspaceDir, names, onHois
     }
   }
   return plan;
+}
+
+/**
+ * Compiled `.js` files under `<pkgDir>/dist` with no `.ts`/`.tsx` source under
+ * `<pkgDir>/src` — left behind by an incremental build after the source was
+ * deleted (review 2026-11-12 #208). Paths relative to `pkgDir`, sorted.
+ */
+export function findStaleDist(pkgDir) {
+  const stale = [];
+  const walk = (rel) => {
+    const dir = join(pkgDir, 'dist', rel);
+    if (!existsSync(dir)) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const child = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        walk(child);
+      } else if (entry.name.endsWith('.js')) {
+        const base = child.slice(0, -'.js'.length);
+        const hasSource = ['.ts', '.tsx'].some((ext) =>
+          existsSync(join(pkgDir, 'src', `${base}${ext}`)),
+        );
+        if (!hasSource) stale.push(`dist/${child}`);
+      }
+    }
+  };
+  walk('');
+  return stale.sort();
 }

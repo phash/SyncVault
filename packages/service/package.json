@@ -20,6 +20,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "clean": "node -e \"for (const p of ['dist','tsconfig.build.tsbuildinfo']) require('fs').rmSync(p,{recursive:true,force:true})\"",
     "dev": "tsc -p tsconfig.build.json && node dist/start.js",
     "start": "node dist/start.js"
   },

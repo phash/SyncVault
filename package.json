@@ -24,7 +24,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "prepare": "husky",
-    "dist": "npm run build && npm run dist -w packages/app",
+    "dist": "npm run clean --workspaces --if-present && npm run build && npm run dist -w packages/app",
     "storybook": "npm run storybook -w packages/app",
     "check:bundle-size": "node scripts/check-bundle-size.mjs",
     "ci:local": "bash scripts/ci/all.sh",

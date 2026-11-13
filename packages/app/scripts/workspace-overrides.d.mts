@@ -18,3 +18,5 @@ export declare function resolveWorkspaceOverrides(args: {
   names: readonly string[];
   onHoisted?: (name: string, version: string) => void;
 }): OverrideCopy[];
+
+export declare function findStaleDist(pkgDir: string): string[];

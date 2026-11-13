@@ -14,7 +14,7 @@ import { cpSync, mkdirSync, rmSync, lstatSync, existsSync, readFileSync } from '
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { rebuildAll } from './native-modules.mjs';
-import { resolveWorkspaceOverrides } from './workspace-overrides.mjs';
+import { findStaleDist, resolveWorkspaceOverrides } from './workspace-overrides.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP_DIR = join(__dirname, '..');
@@ -34,6 +34,20 @@ const OVERRIDE_DEPS = ['minimatch'];
 
 const scopeDir = join(LOCAL_NM, '@syncvault');
 mkdirSync(scopeDir, { recursive: true });
+
+// --- Refuse a stale dist (review #208) ---
+// An incremental build keeps compiled files whose source was deleted; the
+// Linux packages once shipped the removed SFTP/S3/OneDrive adapters this way.
+for (const pkg of WORKSPACE_PACKAGES) {
+  const stale = findStaleDist(pkg.src);
+  if (stale.length > 0) {
+    console.error(
+      `  ✗ @syncvault/${pkg.name}: dist/ has files without a source:\n    ${stale.join('\n    ')}\n` +
+        '    Run `npm run clean --workspaces --if-present && npm run build` — stopping the build.',
+    );
+    process.exit(1);
+  }
+}
 
 // --- Copy workspace packages ---
 for (const pkg of WORKSPACE_PACKAGES) {

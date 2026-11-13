@@ -38,7 +38,9 @@ else
 fi
 
 if [[ -z "${CI_SKIP_BUILD:-}" ]]; then
-  run_step_fatal "Build workspaces" bash -c 'npm run build --workspaces --if-present'
+  # clean first: copy-workspace-deps refuses a dist with files whose source
+  # is gone (review 2026-11-12 #208).
+  run_step_fatal "Build workspaces" bash -c 'npm run clean --workspaces --if-present && npm run build --workspaces --if-present'
   run_step_fatal "Build renderer (Vite)" bash -c 'cd packages/app && npx vite build'
 else
   skip "Build workspaces (CI_SKIP_BUILD)"

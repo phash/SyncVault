@@ -2466,3 +2466,55 @@ describe('afterPack: packed content', () => {
     expect(src).toMatch(/\.\.\.verifyPackedContents\(/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Release builds pack a clean dist (review 2026-11-12 #208)
+// ---------------------------------------------------------------------------
+// The Linux .deb/AppImage were packed from the host's incremental dist/, which
+// still held compiled SFTP/S3/OneDrive adapters, VSS and CryptoProvider —
+// removed for security reasons and gone from src/ for weeks.
+describe('stale dist files', () => {
+  const load = () => import('../../scripts/workspace-overrides.mjs');
+
+  it('names a compiled file whose source is gone', async () => {
+    const { findStaleDist } = await load();
+    const root = mkdtempSync(path.join(tmpdir(), 'sv-stale-'));
+    try {
+      for (const rel of ['src/a.ts', 'src/ui/b.tsx', 'dist/a.js', 'dist/a.d.ts', 'dist/a.js.map']) {
+        mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+        writeFileSync(path.join(root, rel), '');
+      }
+      expect(findStaleDist(root)).toEqual([]);
+      for (const rel of ['dist/ui/b.js', 'dist/vss/index.js', 'dist/gone.js']) {
+        mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+        writeFileSync(path.join(root, rel), '');
+      }
+      expect(findStaleDist(root)).toEqual(['dist/gone.js', 'dist/vss/index.js']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to copy a stale workspace dist into the package', () => {
+    const src = readFileSync(path.join(APP_DIR, 'scripts', 'copy-workspace-deps.mjs'), 'utf8');
+    expect(src).toMatch(/findStaleDist\(pkg\.src\)/);
+  });
+
+  it('cleans dist AND the build info before the release build', () => {
+    // Test-only cast: the repo's own package.json files.
+    const read = (rel: string): { scripts: Record<string, string> } =>
+      JSON.parse(readFileSync(path.join(REPO_ROOT, rel), 'utf8')) as {
+        scripts: Record<string, string>;
+      };
+    expect(read('package.json').scripts['dist']).toMatch(
+      /^npm run clean --workspaces --if-present && npm run build && /,
+    );
+    for (const pkg of ['core', 'service']) {
+      const clean = read(`packages/${pkg}/package.json`).scripts['clean'] ?? '';
+      // Without the tsbuildinfo, tsc -b thinks the outputs are current and
+      // emits nothing — a silently empty package.
+      expect(clean, pkg).toContain("'dist'");
+      expect(clean, pkg).toContain("'tsconfig.build.tsbuildinfo'");
+    }
+  });
+});
