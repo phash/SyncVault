@@ -1284,6 +1284,7 @@
     "action": "Mit Dienst verbinden",
     "cancelled": "Die Freigabe wurde abgebrochen. Ohne Administrator-Bestätigung kann die App den Dienst nicht steuern.",
     "failed": "Die Verbindung mit dem Dienst ist fehlgeschlagen. Bitte prüfen Sie, ob der Dienst läuft, und versuchen Sie es erneut.",
+    "pairRefused": "Ein Administrator hat die Verbindung bestätigt, sie ist aber im Dienst fehlgeschlagen. Eine Wiederholung hilft meist nicht. Ein Administrator sieht den Grund, wenn er „syncvault service pair --user-sid <SID>“ in einer Administrator-Konsole ausführt.",
     "foreign": "Port 7432 wird von einem anderen Programm oder einer anderen SyncVault-Instanz belegt. Die App kann ihren Dienst nicht starten. Beenden Sie das andere Programm und starten Sie SyncVault neu.",
     "unreachableTitle": "Der Dienst erreicht {{count}} Ordner Ihrer Sicherungen nicht",
     "unreachableExplain": "Der SyncVault-Dienst läuft mit einem eingeschränkten Konto und braucht für jeden Ordner eine Freigabe. Wählen Sie nur Ordner aus, die Sie selbst für Ihre Sicherungen eingerichtet haben.",

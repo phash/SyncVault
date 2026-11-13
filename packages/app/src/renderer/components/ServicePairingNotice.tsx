@@ -238,7 +238,9 @@ export function ServicePairingNotice({
         requestReload();
         return;
       }
-      setProblem(result?.error === 'cancelled' ? 'cancelled' : 'failed');
+      setProblem(
+        result?.error === 'cancelled' || result?.error === 'refused' ? result.error : 'failed',
+      );
     } catch {
       setProblem('failed');
     } finally {
@@ -259,7 +261,13 @@ export function ServicePairingNotice({
       <p>{t('servicePairing.explain')}</p>
       {problem !== null && (
         <p role="alert" className="sv-pairing-notice__problem">
-          {t(problem === 'cancelled' ? 'servicePairing.cancelled' : 'servicePairing.failed')}
+          {t(
+            problem === 'cancelled'
+              ? 'servicePairing.cancelled'
+              : problem === 'refused'
+                ? 'servicePairing.pairRefused'
+                : 'servicePairing.failed',
+          )}
         </p>
       )}
       <Button variant="primary" loading={busy} disabled={busy} onClick={() => void pair()}>

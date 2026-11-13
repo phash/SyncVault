@@ -67,7 +67,7 @@ contextBridge.exposeInMainWorld('syncvault', {
     getLink: (): Promise<'embedded' | 'paired' | 'needs-pairing' | 'foreign' | 'unreachable'> =>
       ipcRenderer.invoke('service:link'),
     /** Ask an administrator (UAC) to pair this user with the Windows Service. */
-    pair: (): Promise<{ state: string; error?: 'cancelled' | 'failed' }> =>
+    pair: (): Promise<{ state: string; error?: 'cancelled' | 'refused' | 'failed' }> =>
       ipcRenderer.invoke('service:pair'),
     /** SEC-6: let the service account reach these folders (UAC). */
     grant: (

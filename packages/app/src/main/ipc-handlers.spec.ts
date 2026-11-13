@@ -382,6 +382,19 @@ describe('registerIpcHandlers', () => {
   });
 
   // SEC-6: folder paths cross into an elevated process — validate first.
+  // Review 2026-11-12 #81: the elevated pair ran and failed — not "cancelled".
+  it.each([
+    [1, 'refused'],
+    [2, 'refused'],
+    [-1, 'failed'],
+  ] as const)('service:pair maps exit code %s to "%s"', async (code, error) => {
+    const { PairingFailedError } = await import('./service-pairing.js');
+    pairing.pairWithService.mockRejectedValueOnce(new PairingFailedError(code));
+    const { registerIpcHandlers } = await import('./ipc-handlers.js');
+    registerIpcHandlers(mockWindow as never, mockServiceManager as never, stubHooks);
+    expect(await (await getHandler('service:pair'))()).toMatchObject({ error });
+  });
+
   it('service:grant refuses anything but absolute local folder paths', async () => {
     const deps = await import('./service-pairing-deps.js');
     const { registerIpcHandlers } = await import('./ipc-handlers.js');

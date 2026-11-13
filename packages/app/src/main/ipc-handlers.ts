@@ -252,10 +252,7 @@ export function registerIpcHandlers(
       setServiceLinkState(link.state);
       return { state: link.state };
     } catch (err) {
-      return {
-        state: getServiceLinkState(),
-        error: err instanceof PairingFailedError ? 'cancelled' : 'failed',
-      };
+      return { state: getServiceLinkState(), error: pairingError(err) };
     }
   });
 
@@ -530,6 +527,18 @@ export function registerIpcHandlers(
       return { success: false, error: err instanceof Error ? err.message : String(err) };
     }
   });
+}
+
+/**
+ * Review 2026-11-12 #81: 1223 is the declined UAC prompt; -1 means no prompt
+ * was shown (no SID). Any other exit code: the administrator approved and
+ * the elevated `service pair` ran and failed — retrying the prompt cannot
+ * change that, so it must not read "cancelled".
+ */
+function pairingError(err: unknown): 'cancelled' | 'refused' | 'failed' {
+  if (!(err instanceof PairingFailedError)) return 'failed';
+  if (err.exitCode === 1223) return 'cancelled';
+  return err.exitCode === -1 ? 'failed' : 'refused';
 }
 
 function invalidRestoreSource(): { success: false; code: 'invalid-source'; error: string } {

@@ -69,6 +69,20 @@ describe('ServicePairingNotice', () => {
     expect(reload).not.toHaveBeenCalled();
   });
 
+  // Review 2026-11-12 #81: the administrator approved, the pairing failed in
+  // the service — saying "abgebrochen" sent them round the same prompt.
+  it('says the approved pairing failed in the service and how to see why', async () => {
+    stubBridge(
+      'needs-pairing',
+      vi.fn().mockResolvedValue({ state: 'needs-pairing', error: 'refused' }),
+    );
+    render(<ServicePairingNotice onPaired={reload} />);
+    await userEvent.click(await screen.findByRole('button', { name: /Mit Dienst verbinden/ }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).not.toHaveTextContent(/abgebrochen/);
+    expect(alert).toHaveTextContent(/syncvault service pair/);
+  });
+
   it('says the installed service is down instead of silently using another database', async () => {
     stubBridge('unreachable');
     render(<ServicePairingNotice onPaired={reload} />);

@@ -1284,6 +1284,7 @@
     "action": "Se connecter au service",
     "cancelled": "L'autorisation a été annulée. Sans la confirmation d'un administrateur, l'application ne peut pas contrôler le service.",
     "failed": "La connexion au service a échoué. Vérifiez que le service est en cours d'exécution et réessayez.",
+    "pairRefused": "Un administrateur a approuvé la connexion, mais elle a échoué dans le service. Réessayer n’aide généralement pas. Un administrateur voit la raison en exécutant « syncvault service pair --user-sid <SID> » dans une console administrateur.",
     "foreign": "Le port 7432 est utilisé par un autre programme ou une autre instance de SyncVault. L'application ne peut pas démarrer son service. Fermez l'autre programme et redémarrez SyncVault.",
     "unreachableTitle": "Le service n'atteint pas {{count}} dossiers de vos sauvegardes",
     "unreachableExplain": "Le service SyncVault s'exécute avec un compte restreint et a besoin d'une autorisation pour chaque dossier. Ne sélectionnez que les dossiers que vous avez configurés vous-même pour vos sauvegardes.",

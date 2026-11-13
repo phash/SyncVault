@@ -22,7 +22,7 @@ export interface SyncVaultAPI {
     /** SVC-6: how the app is connected to port 7432. */
     getLink: () => Promise<'embedded' | 'paired' | 'needs-pairing' | 'foreign' | 'unreachable'>;
     /** Ask an administrator (UAC) to pair this user with the Windows Service. */
-    pair: () => Promise<{ state: string; error?: 'cancelled' | 'failed' }>;
+    pair: () => Promise<{ state: string; error?: 'cancelled' | 'refused' | 'failed' }>;
     /** SEC-6: let the service account reach these folders (UAC). */
     grant: (folders: string[]) => Promise<{
       ok: boolean;

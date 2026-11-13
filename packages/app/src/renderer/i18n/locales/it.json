@@ -1284,6 +1284,7 @@
     "action": "Connetti al servizio",
     "cancelled": "L'autorizzazione è stata annullata. Senza la conferma di un amministratore l'app non può controllare il servizio.",
     "failed": "Connessione al servizio non riuscita. Verifica che il servizio sia in esecuzione e riprova.",
+    "pairRefused": "Un amministratore ha confermato la connessione, ma nel servizio non è riuscita. Riprovare di solito non serve. Un amministratore vede il motivo eseguendo “syncvault service pair --user-sid <SID>” in una console di amministratore.",
     "foreign": "La porta 7432 è occupata da un altro programma o da un'altra istanza di SyncVault. L'app non può avviare il suo servizio. Chiudi l'altro programma e riavvia SyncVault.",
     "unreachableTitle": "Il servizio non raggiunge {{count}} cartelle dei tuoi backup",
     "unreachableExplain": "Il servizio SyncVault usa un account con privilegi limitati e ha bisogno di un'autorizzazione per ogni cartella. Seleziona solo le cartelle che hai configurato tu per i tuoi backup.",

@@ -1284,6 +1284,7 @@
     "action": "Connect to service",
     "cancelled": "The approval was cancelled. Without an administrator's confirmation the app cannot control the service.",
     "failed": "Connecting to the service failed. Check that the service is running and try again.",
+    "pairRefused": "An administrator approved the connection, but it failed in the service. Trying again usually does not help. An administrator sees the reason by running “syncvault service pair --user-sid <SID>” in an administrator console.",
     "foreign": "Port 7432 is used by another program or another SyncVault instance. The app cannot start its service. Close the other program and restart SyncVault.",
     "unreachableTitle": "The service cannot reach {{count}} folders of your backups",
     "unreachableExplain": "The SyncVault service runs with a restricted account and needs access granted for each folder. Select only folders you set up for your own backups.",
