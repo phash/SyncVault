@@ -92,6 +92,12 @@ export interface CopyOptions {
    */
   resolveSource?: (src: string, root: string) => string;
   /**
+   * A staging file (`<dest>.svtmp-<uuid>`) of a copy that failed could not
+   * be removed (a lock). Reporting only: the workflow executor passes it on,
+   * so the service queues the folder for its start-up temp sweep.
+   */
+  onTempLeftBehind?: (tmp: string) => void;
+  /**
    * Per-file failures go here instead of aborting the batch. Without it the
    * first failure throws, which is what `moveFiles` relies on: no original
    * may be unlinked after a copy that did not happen.
@@ -481,9 +487,9 @@ async function copyFileToChecked(
     // existing file truncates it first, so a copy failing halfway (full disk,
     // dropped share) destroyed the previous version AND left a torn file.
     // The temp name has the executor's staging shape, so neither the scanner
-    // nor the workflow source walk lists it. The startup sweep walks only
-    // job folders: a temp a crash leaves in a workflow destination stays
-    // until removed by hand.
+    // nor the workflow source walk lists it. The service's start-up sweep
+    // walks the copy / move / destination folders of a workflow whose run
+    // was cut short or reported a temp it could not remove.
     // #198: shortened when a long name would push it past the name limit.
     const tmp = executorTempPath(dest, randomUUID());
     // Asked only when someone listens: one more stat per file otherwise.
@@ -493,7 +499,7 @@ async function copyFileToChecked(
       copiedSize = await stageCopy(src, tmp);
       await replaceWith(tmp, dest);
     } catch (err) {
-      await fs.rm(tmp, { force: true }).catch(() => undefined);
+      await discardTemp(tmp, options);
       throw err;
     }
     if (replacing) options.onFileReplaced?.(src, dest);
@@ -526,11 +532,20 @@ async function copyFileToChecked(
     size = await stageCopy(src, tmp);
     await claimNameExclusive(tmp, dest);
   } catch (err) {
-    await fs.rm(tmp, { force: true }).catch(() => undefined);
+    await discardTemp(tmp, options);
     throw err;
   }
   options.onFileCopied?.(src, size ?? 0);
   return dest;
+}
+
+/** Remove the staging file of a failed copy; a failure is reported, never thrown. */
+async function discardTemp(tmp: string, options: CopyOptions): Promise<void> {
+  try {
+    await fs.rm(tmp, { force: true });
+  } catch {
+    options.onTempLeftBehind?.(tmp);
+  }
 }
 
 /**

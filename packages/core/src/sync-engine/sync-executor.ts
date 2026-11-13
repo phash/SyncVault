@@ -66,6 +66,12 @@ export interface SyncExecutorFsOps {
    * the name made the service change an outside file's mode).
    */
   chmod(handle: FileHandle, mode: number, path: string): Promise<void>;
+  /**
+   * Remove a staging file after a failed copy. A failure (a lock held by an
+   * antivirus scanner, say) is reported as `temp-left-behind`, so the service
+   * queues the folder for its start-up sweep.
+   */
+  removeTemp(path: string): Promise<void>;
 }
 
 const defaultExecutorFs: SyncExecutorFsOps = {
@@ -77,6 +83,7 @@ const defaultExecutorFs: SyncExecutorFsOps = {
   utimes: (p, atime, mtime) => utimes(p, atime, mtime),
   datasync: (h, p) => defaultHandleOps.datasync(h, p),
   chmod: (h, mode, p) => defaultHandleOps.chmod(h, mode, p),
+  removeTemp: (p) => rm(p, { force: true }),
 };
 
 /**
@@ -225,6 +232,9 @@ export const BIG_FILE_BYTES = 64 * 1024 * 1024;
  *   operation it backs commits (ENG-6). A listener that persists the undo row
  *   synchronously here leaves no window in which a crash strands a file in
  *   the trash with no row pointing at it.
+ * - Emits `'temp-left-behind'` — `{ path }` when the staging file of a copy
+ *   that did not commit could not be removed (the service queues the folder
+ *   for its start-up temp sweep).
  * - Emits `'undo-backup-restored'` — `{ backupPath }` when a failed overwrite
  *   moved that backup back into place: the row from `undo-backup-moved` is
  *   void.
@@ -676,7 +686,7 @@ export class SyncExecutor extends EventEmitter {
       };
       await flushStagedFile(tmpPath, handleOps);
     } catch (err) {
-      await rm(tmpPath, { force: true }).catch(() => undefined);
+      await this.discardTemp(tmpPath);
       throw err;
     }
 
@@ -697,7 +707,7 @@ export class SyncExecutor extends EventEmitter {
       // The new content never committed. Clean up the temp file and, if the
       // original was already moved into the trash, restore it so the
       // destination is never left empty.
-      await rm(tmpPath, { force: true }).catch(() => undefined);
+      await this.discardTemp(tmpPath);
       if (backup) {
         try {
           // No signal: a cancel stops new work, never the restore of the
@@ -759,6 +769,20 @@ export class SyncExecutor extends EventEmitter {
     }
 
     return { source: readPath, dest: writePath, size: copiedBytes };
+  }
+
+  /**
+   * Remove the staging file of a copy that did not commit. When that fails
+   * (a lock), the temp stays — and a run that otherwise ends normally is not
+   * one the service's start-up sweep would look at. `temp-left-behind` tells
+   * it to queue this folder (fix-up of review 2026-11-12 run 3).
+   */
+  private async discardTemp(tmpPath: string): Promise<void> {
+    try {
+      await this.fs.removeTemp(tmpPath);
+    } catch {
+      this.emit('temp-left-behind', { path: tmpPath });
+    }
   }
 
   /**

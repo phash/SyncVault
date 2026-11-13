@@ -229,6 +229,51 @@ describe.skipIf(isRoot || process.platform === 'win32')(
   },
 );
 
+// ── fix-up of run 3: a temp the executor could not remove is reported ──────
+// The catch path's rm(tmp) failing on a lock left the temp behind after a run
+// that ended normally — and only interrupted runs were queued for the sweep.
+describe('a staging file the executor could not remove is reported', () => {
+  it('emits temp-left-behind with the temp path; the destination is untouched', async () => {
+    await put(src, 'a.txt', 'new');
+    await put(dst, 'a.txt', 'previous');
+    const left: string[] = [];
+    const exec = new SyncExecutor({
+      fsOps: {
+        datasync: async () => {
+          throw Object.assign(new Error('EIO: flush failed'), { code: 'EIO' });
+        },
+        removeTemp: async () => {
+          throw Object.assign(new Error('EBUSY: locked'), { code: 'EBUSY' });
+        },
+      },
+    });
+    exec.on('temp-left-behind', (e: { path: string }) => left.push(e.path));
+
+    const result = await exec.execute(plan(copyAction('a.txt', 3)), src, dst, 'run-left');
+
+    expect(result.errors).toHaveLength(1);
+    expect(left).toHaveLength(1);
+    expect(left[0]).toContain('.svtmp-');
+    expect(await readFile(join(dst, 'a.txt'), 'utf-8')).toBe('previous');
+  });
+
+  it('says nothing when the temp is removed', async () => {
+    await put(src, 'a.txt', 'new');
+    const left: string[] = [];
+    const exec = new SyncExecutor({
+      fsOps: {
+        datasync: async () => {
+          throw Object.assign(new Error('EIO: flush failed'), { code: 'EIO' });
+        },
+      },
+    });
+    exec.on('temp-left-behind', (e: { path: string }) => left.push(e.path));
+    await exec.execute(plan(copyAction('a.txt', 3)), src, dst, 'run-clean');
+    expect(left).toEqual([]);
+    expect(await leftovers(dst)).toEqual([]);
+  });
+});
+
 // ── #103 ────────────────────────────────────────────────────────────────────
 // verifyAfterWrite compared the staged copy with the SCAN-time size, so a
 // file that grew between scan and copy (a log, a mailbox) failed every run.

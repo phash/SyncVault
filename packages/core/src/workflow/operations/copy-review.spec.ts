@@ -486,6 +486,36 @@ describe.skipIf(process.platform === 'win32')('resolveSource (review 2026-11-12 
   });
 });
 
+// ── fix-up of run 3: a temp that could not be removed is reported ────────
+
+describe('onTempLeftBehind', () => {
+  it('is told the temp a failed replace could not remove', async () => {
+    const f = join(srcRoot, 'a.txt');
+    const d = join(destDir, 'a.txt');
+    await writeFile(d, 'old');
+    await writeFile(f, 'new');
+    vi.spyOn(fsp, 'rename').mockRejectedValue(
+      Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' }),
+    );
+    const realRm = fsp.rm.bind(fsp);
+    vi.spyOn(fsp, 'rm').mockImplementation(async (p, o) => {
+      if (typeof p === 'string' && isExecutorTempName(basename(p))) {
+        throw Object.assign(new Error('EBUSY: locked'), { code: 'EBUSY' });
+      }
+      return realRm(p, o);
+    });
+    const left: string[] = [];
+
+    await expect(
+      copyFileTo(f, d, { overwrite: true, onTempLeftBehind: (t) => left.push(t) }),
+    ).rejects.toMatchObject({ code: 'EBUSY' });
+
+    expect(left).toHaveLength(1);
+    expect(isExecutorTempName(basename(left[0] ?? ''))).toBe(true);
+    expect(await readFile(d, 'utf8')).toBe('old');
+  });
+});
+
 // ── #4: two inputs of one run never share a target silently ──────────────
 
 describe('claimTarget (review 2026-11-12 #4)', () => {

@@ -10,8 +10,9 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import fsp from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { RunStatus } from '@syncvault/core';
 import { createTestServer } from '../test-helpers.js';
@@ -25,6 +26,20 @@ vi.mock('../logger.js', async (importOriginal) => {
     ...actual,
     getFileLogger: () => quiet as unknown as ReturnType<typeof actual.getFileLogger>,
   };
+});
+
+// Fix-up of run 3: a legacy run whose executor could not remove a temp.
+// The real executor only reports it on a lock; this one says so up front.
+const leftBehind = vi.hoisted(() => ({ on: false }));
+vi.mock('@syncvault/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@syncvault/core')>();
+  class ReportingExecutor extends actual.SyncExecutor {
+    override execute(...args: Parameters<InstanceType<typeof actual.SyncExecutor>['execute']>) {
+      if (leftBehind.on) this.emit('temp-left-behind', { path: 'locked.svtmp-x' });
+      return super.execute(...args);
+    }
+  }
+  return { ...actual, SyncExecutor: ReportingExecutor };
 });
 
 const DEAD_RUN = '00000000-0000-4000-8000-00000000dead';
@@ -43,6 +58,7 @@ describe('SyncEngineService — scoped temp-file sweep (#13)', () => {
   });
 
   afterEach(async () => {
+    leftBehind.on = false;
     syncEngine.stop();
     vi.restoreAllMocks();
     await app.close();
@@ -159,6 +175,122 @@ describe('SyncEngineService — scoped temp-file sweep (#13)', () => {
     await settle();
     expect(existsSync(young)).toBe(true);
     expect(pending()).toEqual([idA]);
+  });
+
+  // ── fix-up of run 3 ──────────────────────────────────────────────────────
+
+  function copyWorkflow(name: string): { id: string; src: string; copyDst: string; dst: string } {
+    const src = join(base, `${name}-wsrc`);
+    const copyDst = join(base, `${name}-wcopy`);
+    const dst = join(base, `${name}-wdst`);
+    for (const d of [src, copyDst, dst]) mkdirSync(d);
+    writeFileSync(join(src, 'a.txt'), 'a');
+    const wf = repos.workflows.create({
+      name,
+      description: '',
+      steps: [
+        { id: 'source-1', type: 'source', config: { path: src }, retryCount: 0, retryDelayMs: 0 },
+        {
+          id: 'copy-1',
+          type: 'copy',
+          config: { destPath: copyDst },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+        {
+          id: 'dest-1',
+          type: 'destination',
+          config: { path: dst },
+          retryCount: 0,
+          retryDelayMs: 0,
+        },
+      ],
+      edges: [
+        { id: 'e1', from: 'source-1', to: 'copy-1', condition: 'always' },
+        { id: 'e2', from: 'copy-1', to: 'dest-1', condition: 'always' },
+      ],
+      triggers: [],
+      enabled: false,
+    });
+    return { id: wf.id, src, copyDst, dst };
+  }
+
+  it('sweeps the copy and destination folders of an interrupted workflow, not its source', async () => {
+    const w = copyWorkflow('w');
+    repos.settings.set('temp_sweep_full_done', '1');
+    repos.settings.set('temp_sweep_workflows_full_done', '1');
+    repos.runs.create({ workflowId: w.id });
+    const inCopy = stale(w.copyDst);
+    const inDest = stale(w.dst);
+    const inSrc = stale(w.src);
+
+    syncEngine.start();
+    await vi.waitFor(() => {
+      expect(existsSync(inCopy)).toBe(false);
+      expect(existsSync(inDest)).toBe(false);
+    });
+    await vi.waitFor(() => expect(pending()).toEqual([]));
+    expect(existsSync(inSrc)).toBe(true);
+  });
+
+  it('queues every workflow once on the first start that knows about them', async () => {
+    const w = copyWorkflow('w');
+    repos.settings.set('temp_sweep_full_done', '1');
+    const inDest = stale(w.dst);
+    syncEngine.start();
+    await vi.waitFor(() => expect(existsSync(inDest)).toBe(false));
+    expect(repos.settings.get('temp_sweep_workflows_full_done')).toBe('1');
+  });
+
+  it('a workflow folder outside the allowlist is never swept', async () => {
+    const w = copyWorkflow('w');
+    repos.settings.set('temp_sweep_full_done', '1');
+    repos.settings.set('temp_sweep_workflows_full_done', '1');
+    repos.settings.set('file_path_allowed_roots', JSON.stringify([w.src]));
+    repos.runs.create({ workflowId: w.id });
+    const inDest = stale(w.dst);
+    syncEngine.start();
+    await vi.waitFor(() => expect(pending()).toEqual([]));
+    expect(existsSync(inDest)).toBe(true);
+  });
+
+  it('a legacy run that ended normally but left a temp queues its job', async () => {
+    const a = folders('a');
+    writeFileSync(join(a.src, 'f.txt'), 'f');
+    const idA = job('A', 'sync-one', a);
+    repos.settings.set('temp_sweep_full_done', '1');
+    repos.settings.set('temp_sweep_workflows_full_done', '1');
+    leftBehind.on = true;
+    const done = new Promise<void>((resolve) => {
+      syncEngine.once('job:finished', () => resolve());
+    });
+    syncEngine.runJob(idA);
+    await done;
+    expect(pending()).toEqual([idA]);
+  });
+
+  it('a workflow copy that left a temp queues the workflow', async () => {
+    const w = copyWorkflow('w');
+    repos.settings.set('temp_sweep_full_done', '1');
+    repos.settings.set('temp_sweep_workflows_full_done', '1');
+    const isTemp = (p: unknown): boolean =>
+      typeof p === 'string' && basename(p).includes('.svtmp-');
+    const realOpen = fsp.open.bind(fsp);
+    vi.spyOn(fsp, 'open').mockImplementation((async (p: string, ...rest: unknown[]) => {
+      if (isTemp(p)) throw Object.assign(new Error('EIO: flush failed'), { code: 'EIO' });
+      return realOpen(p, ...(rest as [number]));
+    }) as typeof fsp.open);
+    const realRm = fsp.rm.bind(fsp);
+    vi.spyOn(fsp, 'rm').mockImplementation(async (p, o) => {
+      if (isTemp(p)) throw Object.assign(new Error('EBUSY: locked'), { code: 'EBUSY' });
+      return realRm(p, o);
+    });
+    const finished = new Promise<void>((resolve) => {
+      syncEngine.once('workflow:finished', () => resolve());
+    });
+    await syncEngine.runWorkflow(w.id);
+    await finished;
+    expect(pending()).toEqual([`workflow:${w.id}`]);
   });
 
   it('queues every job once on the first start after the update', async () => {

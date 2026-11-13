@@ -91,6 +91,12 @@ export interface WorkflowExecutorEvents {
   'step:completed': (event: StepCompletedEvent) => void;
   'step:log': (event: StepLogEvent) => void;
   'run:summary': (event: RunSummaryEvent) => void;
+  /**
+   * A copy / move / destination step could not remove the staging file of a
+   * failed copy (a lock). The service queues the workflow's folders for its
+   * start-up temp sweep.
+   */
+  'temp:left-behind': (event: { stepId: string; path: string }) => void;
 }
 
 // ── Retry policy ──────────────────────────────────────────────────────────
@@ -1712,6 +1718,13 @@ export class WorkflowExecutor extends EventEmitter {
       // #2: the read side gets the same rules, against the root it is read from.
       resolveSource: (src, root) =>
         resolveSafeReadPath(src, { allowedRoots: this.allowedRoots, root }),
+      onTempLeftBehind: (tmp) => {
+        try {
+          this.emit('temp:left-behind', { stepId: step.id, path: tmp });
+        } catch {
+          // Reporting only: a throwing listener never fails the copy.
+        }
+      },
       claimTarget: (src, target) => {
         const key = foldForFs(target);
         const first = ctx.claims.get(key);

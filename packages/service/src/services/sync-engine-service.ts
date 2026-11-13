@@ -109,6 +109,37 @@ const UNDO_START_SWEEP_DELAY_MS = 5_000;
 const TEMP_SWEEP_PENDING_KEY = 'temp_sweep_pending_jobs';
 /** Set once every job has been queued for one full sweep (installs before #13). */
 const TEMP_SWEEP_FULL_DONE_KEY = 'temp_sweep_full_done';
+/**
+ * Fix-up of review 2026-11-12 run 3: workflow copy / move / destination
+ * folders are swept too. A workflow is queued as `workflow:<id>` in the same
+ * list, and once every workflow on the first start that knows about them.
+ */
+const TEMP_SWEEP_WORKFLOWS_FULL_DONE_KEY = 'temp_sweep_workflows_full_done';
+const WORKFLOW_SWEEP_PREFIX = 'workflow:';
+
+function workflowSweepEntry(workflowId: string): string {
+  return `${WORKFLOW_SWEEP_PREFIX}${workflowId}`;
+}
+
+/**
+ * The folders a workflow's copy, move and destination steps write their
+ * staging files into, as configured. Sources are read only — never swept.
+ */
+function workflowWriteFolders(workflow: Workflow): string[] {
+  const out: string[] = [];
+  for (const step of workflow.steps) {
+    const key =
+      step.type === 'destination'
+        ? 'path'
+        : step.type === 'copy' || step.type === 'move'
+          ? 'destPath'
+          : null;
+    if (key === null) continue;
+    const value = step.config[key];
+    if (typeof value === 'string' && value.trim() !== '') out.push(value);
+  }
+  return out;
+}
 
 // REL-07: persisted paused-run state. A paused run may only be resumed
 // against the SAME roots it was started with, so the resolved source/dest
@@ -1020,7 +1051,15 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
     }
     // #13: only an interrupted run can leave staging files behind — its job's
     // folders are queued for the temp-file sweep below (persisted first).
-    this.queueTempSweep(orphans.flatMap((r) => (r.jobId === null ? [] : [r.jobId])));
+    this.queueTempSweep(
+      orphans.flatMap((r) =>
+        r.jobId !== null
+          ? [r.jobId]
+          : r.workflowId !== null
+            ? [workflowSweepEntry(r.workflowId)]
+            : [],
+      ),
+    );
 
     const enabledJobs = this.repos.jobs.findEnabled();
     this.scheduler.start(enabledJobs);
@@ -1088,7 +1127,22 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   }
 
   /**
-   * #13: add `jobIds` to the persisted sweep list. On the first start after
+   * Fix-up of run 3: a run that ENDED (not one cut short) still left a
+   * staging file, because removing it failed (a lock). Its folders are queued
+   * for the next start's sweep like an interrupted run's — once per run.
+   */
+  private tempLeftBehindHandler(entry: string): () => void {
+    let queued = false;
+    return () => {
+      if (queued) return;
+      queued = true;
+      this.queueTempSweep([entry]);
+    };
+  }
+
+  /**
+   * #13: add `jobIds` to the persisted sweep list (`workflow:<id>` for a
+   * workflow). On the first start after
    * this change every job is queued once (debris from before it may exist
    * anywhere). Best effort: a settings failure is logged, never thrown.
    */
@@ -1098,9 +1152,13 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       if (this.repos.settings.get(TEMP_SWEEP_FULL_DONE_KEY) === null) {
         for (const job of this.repos.jobs.findAll()) pending.add(job.id);
       }
+      if (this.repos.settings.get(TEMP_SWEEP_WORKFLOWS_FULL_DONE_KEY) === null) {
+        for (const wf of this.repos.workflows.findAll()) pending.add(workflowSweepEntry(wf.id));
+      }
       for (const id of jobIds) pending.add(id);
       this.repos.settings.set(TEMP_SWEEP_PENDING_KEY, JSON.stringify([...pending]));
       this.repos.settings.set(TEMP_SWEEP_FULL_DONE_KEY, '1');
+      this.repos.settings.set(TEMP_SWEEP_WORKFLOWS_FULL_DONE_KEY, '1');
     } catch (err) {
       getFileLogger().warn('Temp-file sweep: could not record the jobs to sweep', { err });
     }
@@ -1115,7 +1173,9 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
    * are walked (the persisted list from {@link queueTempSweep}) — not every
    * source and destination of every job at every start, NAS included: the
    * destination of every job type, and the source only for a two-way job,
-   * whose reverse copies stage there. A job leaves the list once all its
+   * whose reverse copies stage there. A queued workflow (`workflow:<id>`)
+   * contributes the folders its copy, move and destination steps write to —
+   * never its sources — through the same guards. A job leaves the list once all its
    * folders were walked to the end with nothing left behind (or are gone /
    * no longer allowed); a folder on a silent drive, a walk cut short by the
    * entry limit, a staging file too young to remove or an entry that failed
@@ -1145,8 +1205,15 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       );
       const candidates = new Set<string>();
       for (const id of pending) {
-        const job = this.repos.jobs.findById(id);
         const mine: string[] = [];
+        if (id.startsWith(WORKFLOW_SWEEP_PREFIX)) {
+          const workflow = this.repos.workflows.findById(id.slice(WORKFLOW_SWEEP_PREFIX.length));
+          if (workflow) mine.push(...workflowWriteFolders(workflow));
+          jobRoots.set(id, mine);
+          for (const root of mine) candidates.add(root);
+          continue;
+        }
+        const job = this.repos.jobs.findById(id);
         if (job) {
           if (job.destination.type === 'local' && job.destination.path) {
             mine.push(job.destination.path);
@@ -1679,6 +1746,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
 
     // Forward step-level events to WebSocket clients — after recording them,
     // so a throwing listener cannot cost the run its log line.
+    executor.on('temp:left-behind', this.tempLeftBehindHandler(workflowSweepEntry(workflowId)));
     executor.on('step:started', (event: StepStartedEvent) => {
       runLog.stepStarted(event);
       this.emit('step:started', event);
@@ -2704,6 +2772,7 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         action: 'overwrite' | 'delete';
         size: number;
       };
+      executor.on('temp-left-behind', this.tempLeftBehindHandler(job.id));
       executor.on('undo-backup-moved', (event: UndoEvent) => persistUndo(event));
       executor.on('undo-backup-restored', (event: { backupPath: string }) =>
         dropUndo(event.backupPath),

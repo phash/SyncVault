@@ -1763,7 +1763,7 @@ describe('CLI', () => {
           ['user-owned', 'a work folder owned by a standard user'],
           ['link', 'a work folder that is a link'],
           ['link-in-path', 'a link on the path to the work folder'],
-        ] as const)('refuses %s (%s) with no icacls call', async (verdict) => {
+        ] as const)('refuses %s (%s) with no icacls call', async (verdict, _label) => {
           const work = join(tmp, 'work');
           const lock = join(work, 'SyncVault');
           mkdirSync(lock, { recursive: true });
