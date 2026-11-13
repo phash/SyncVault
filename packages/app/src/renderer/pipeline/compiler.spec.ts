@@ -1265,6 +1265,7 @@ describe('dot-files from the advanced editor (#10)', () => {
   it('a loaded copy job that includes them shows no filter node and keeps them on save', () => {
     const job: Job = {
       id: 'job-dot',
+      description: '',
       name: 'Copy',
       type: JobType.Backup,
       source: { type: 'local', path: 'C:\\Source' },
@@ -1284,6 +1285,7 @@ describe('dot-files from the advanced editor (#10)', () => {
   it('removing the filter node of a loaded copy job that includes them keeps them', () => {
     const job: Job = {
       id: 'job-dot2',
+      description: '',
       name: 'Copy',
       type: JobType.Backup,
       source: { type: 'local', path: 'C:\\Source' },
@@ -1311,6 +1313,7 @@ describe('dot-files from the advanced editor (#10)', () => {
   it('a loaded mirror that includes them shows the filter node, ticked', () => {
     const job: Job = {
       id: 'job-dot3',
+      description: '',
       name: 'Mirror',
       type: JobType.SyncOne,
       source: { type: 'local', path: 'C:\\Source' },
