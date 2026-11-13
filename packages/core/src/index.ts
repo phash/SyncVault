@@ -40,8 +40,16 @@ export {
   describeOverlap,
   SyncRootsOverlapError,
   SYNC_ROOTS_OVERLAP_CODE,
+  buildComparePreview,
+  DEFAULT_COMPARE_PREVIEW_MAX_ITEMS,
 } from './sync-engine/index.js';
 export type {
+  ComparePreview,
+  ComparePreviewItem,
+  ComparePreviewKind,
+  ComparePreviewSide,
+  ComparePreviewTotals,
+  ComparePreviewOptions,
   ScanOptions,
   ScanError,
   ScanIssues,

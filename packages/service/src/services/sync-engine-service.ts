@@ -40,9 +40,13 @@ import {
   parseUndoRetention,
   collectJobLocalPaths,
   collectWorkflowLocalPaths,
+  buildComparePreview,
 } from '@syncvault/core';
 import type {
+  ComparePreview,
   DiffPlan,
+  FileTree,
+  ScannedFileTree,
   SyncPlan,
   RootProber,
   RootProbeResult,
@@ -77,6 +81,7 @@ import { WorkflowRunLog } from './workflow-run-log.js';
 import { LiveLogLimiter } from './live-log-limiter.js';
 import { classifyDestinationRoot } from './destination-root.js';
 import { RUN_ID_PATTERN, isStrictlyInside, locateUndoBackup } from './undo-trash-path.js';
+import { COMPARE_PREVIEW_MAX_ITEMS } from '../constants.js';
 
 // Perf audit (2026-05) C1: coalesce the per-file `job:progress` stream to at
 // most one emit per this interval before it fans out to WebSocket clients.
@@ -420,6 +425,30 @@ function reuseProbe(done: StagingProbe, prober: RootProber): RootProber {
       ? Promise.resolve(done.probe)
       : prober(paths);
 }
+
+/**
+ * What `planJob` found: the plan with the trees and roots it was built from,
+ * a refusal the run reports as its Error (`code` for the UI), or a cancel.
+ */
+type PlanOutcome =
+  | {
+      kind: 'planned';
+      plan: DiffPlan;
+      sourceTree: ScannedFileTree;
+      destTree: FileTree;
+      sourceRoot: string;
+      destRoot: string;
+      allowedRoots: string[];
+    }
+  | { kind: 'refused'; message: string; code?: string }
+  | { kind: 'aborted' };
+
+/** Answer of `previewJob` (review 2026-11-12 #10). */
+export type PreviewOutcome =
+  | { kind: 'planned'; preview: ComparePreview }
+  | { kind: 'refused'; message: string; code?: string }
+  | { kind: 'aborted' }
+  | { kind: 'not-found' };
 
 interface RunningEntry {
   kind: 'job' | 'workflow';
@@ -2379,6 +2408,199 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
   }
 
   /**
+   * Scan both roots and diff them exactly as a run does — drive probe, path
+   * policy, nested-roots refusal, destination check, filters, integrity
+   * hashing — and change nothing. Shared by `executeRun` and the read-only
+   * preview (review 2026-11-12 #10), so the preview can never show a plan
+   * the run would not execute. A scan failure throws.
+   */
+  private async planJob(job: Job, signal: AbortSignal): Promise<PlanOutcome> {
+    const sourceRoot = job.source.type === 'local' ? job.source.path : '';
+    const destRoot = job.destination.type === 'local' ? job.destination.path : '';
+    if (!sourceRoot || !destRoot) {
+      return { kind: 'refused', message: 'Only local-to-local sync is currently supported' };
+    }
+
+    // SEC-C2 / FILE-POLICY-H1: enforce the allowlist at run time, with the
+    // safe-default fallback so an unset setting still means "restricted".
+    const configuredRoots = resolveAllowedRootsForSync(
+      this.repos.settings.get('file_path_allowed_roots'),
+    );
+
+    // Review 2026-11-12 #0: everything from here to the scan is synchronous
+    // path policy (`realpathSync`), and this method runs on the caller's
+    // thread up to its first await — inside `start()` for a system-start
+    // job, inside the quit drain for a shutdown job. Ask the drives on the
+    // thread pool first: a sleeping network drive is woken there, and one
+    // that does not answer ends the run as an Error instead of freezing
+    // the app. The probe decides nothing about what is allowed.
+    // Raced against the signal: a cancel must not wait out the probe
+    // timeout on a silent drive with the job still registered.
+    // #87: the allowed folders are optional — one on a dead NAS that this
+    // job does not use is given a short wait, not the full 30 s.
+    const drives = await probeUnlessAborted(this.rootProber, [sourceRoot, destRoot], signal, {
+      optional: configuredRoots,
+    });
+    if (drives === undefined || signal.aborted || this.stopped) {
+      return { kind: 'aborted' };
+    }
+    const silent = [sourceRoot, destRoot].find((root) => !drives.isReachable(root));
+    if (silent !== undefined) {
+      return {
+        kind: 'refused',
+        message: new RootUnreachableError(volumeRootOf(silent)).message,
+        code: ROOT_UNREACHABLE_CODE,
+      };
+    }
+    // Narrowing only: an allowed folder on a silent drive is left out, so
+    // the policy never has to canonicalise it.
+    const allowedRoots = configuredRoots.filter((root) => drives.isReachable(root));
+    try {
+      resolveSafePath(sourceRoot, { allowedRoots });
+      resolveSafePath(destRoot, { allowedRoots });
+    } catch (err) {
+      return {
+        kind: 'refused',
+        message: err instanceof Error ? err.message : 'Path not allowed by FilePathPolicy',
+        ...(err instanceof SyncVaultError ? { code: err.code } : {}),
+      };
+    }
+
+    // ENG-1: source and destination must not be the same folder or nested.
+    // The job routes refuse such a job at save time; this guards every job
+    // saved before that check existed and every link created after saving.
+    // With the destination containing the source, a mirror deleted the
+    // source files as destination "orphans" — and reported Success.
+    const overlap = findSyncRootOverlap(sourceRoot, destRoot);
+    if (overlap !== undefined) {
+      return {
+        kind: 'refused',
+        message: `${describeOverlap(overlap)} (${SYNC_ROOTS_OVERLAP_CODE})`,
+        code: SYNC_ROOTS_OVERLAP_CODE,
+      };
+    }
+
+    if (signal.aborted) {
+      return { kind: 'aborted' };
+    }
+
+    // Review 2026-11-12 #19: a destination that is MISSING is the normal
+    // state before the first run (empty tree, everything gets copied). One
+    // that cannot be reached — a path below a file, a folder that answers
+    // with an I/O error, a drive letter that is not there — used to be
+    // read as "missing" too: the whole source was planned, every file
+    // failed at its own mkdir, and the run ended as a Warning with one
+    // error row per file. Refuse it here, once, as an Error.
+    const destination = await classifyDestinationRoot(destRoot);
+    if (signal.aborted || this.stopped) {
+      return { kind: 'aborted' };
+    }
+    if (destination.state === 'unreachable') {
+      return {
+        kind: 'refused',
+        message: `Destination is not reachable: ${destRoot} (${destination.reason})`,
+        code: RUN_REASON_CODES.destinationUnreachable,
+      };
+    }
+
+    const scanOptions = {
+      includePatterns: job.filters.include,
+      excludePatterns: job.filters.exclude,
+      minSize: job.filters.minSize,
+      maxSize: job.filters.maxSize,
+      includeHidden: job.filters.includeHidden,
+      // FIND-2 / review 2026-11-12 #134: with integrity verification on,
+      // the content hash is authoritative in the diff (FUNC-H-01) — but it
+      // is computed after the scans, and only for pairs present on both
+      // sides with the same size (hashEqualSizePairs below). Hashing every
+      // file during the scan read new and resized files twice.
+      computeHash: false,
+      // Review 2026-11-12 #47: Stop reaches the scan. Before, both trees
+      // were walked to the end (and hashed) after the user had stopped the
+      // run. An aborted scan rejects; the catch below leaves quietly.
+      signal,
+    };
+
+    // Review 2026-11-12 #31: the two trees are independent reads, usually
+    // on different devices (local disk → NAS) — scanned at the same time,
+    // the scan phase costs max(source, destination) instead of the sum.
+    // A failure on one side stops the other, and only complete trees ever
+    // reach the diff. The error reported is the FIRST real failure — never
+    // the abort it caused on the other side (which may surface as an
+    // AbortError from a stream rather than the abort reason). A Stop
+    // reaches both scans (#47).
+    const scanAbort = new AbortController();
+    const bothScans = { ...scanOptions, signal: AbortSignal.any([signal, scanAbort.signal]) };
+    let firstFailure: Error | undefined;
+    const stopSiblingOnError = <T>(scan: Promise<T>): Promise<T> =>
+      scan.catch((err: unknown) => {
+        if (!scanAbort.signal.aborted) {
+          firstFailure = err instanceof Error ? err : new Error(String(err));
+          scanAbort.abort(err);
+        }
+        throw err;
+      });
+    // A missing DESTINATION is the normal state before the first run: an
+    // empty tree, everything gets copied. A missing SOURCE fails in its
+    // scan — you cannot back up from nothing. Regression-guarded.
+    const [sourceScan, destScan] = await Promise.allSettled([
+      stopSiblingOnError(this.scanner.scan(sourceRoot, bothScans)),
+      destination.state === 'present'
+        ? stopSiblingOnError(this.scanner.scan(destRoot, bothScans))
+        : Promise.resolve(new Map<string, never>()),
+    ]);
+    if (signal.aborted) {
+      return { kind: 'aborted' };
+    }
+    if (sourceScan.status === 'rejected' || destScan.status === 'rejected') {
+      // Every rejection passed `stopSiblingOnError`, so the first is known.
+      throw firstFailure ?? new Error('The scan of a job folder failed');
+    }
+    const sourceTree = sourceScan.value;
+    const destTree = destScan.value;
+    if (job.options.verifyIntegrity === true && destination.state === 'present') {
+      // A cancel rejects here and the catch below leaves quietly (#47).
+      await hashEqualSizePairs(sourceRoot, destRoot, sourceTree, destTree, { signal });
+      if (signal.aborted) {
+        return { kind: 'aborted' };
+      }
+    }
+
+    // CORE-1: the plan carries every scan error of either tree; paths the
+    // scan could not see are never planned as deletions.
+    const plan: DiffPlan = this.diffCalc.calculate(
+      sourceTree,
+      destTree,
+      job.type,
+      job.options.conflictStrategy,
+      // FIND-1: honour the user's deleteOrphans toggle for one-way sync.
+      job.options.deleteOrphans,
+    );
+    return { kind: 'planned', plan, sourceTree, destTree, sourceRoot, destRoot, allowedRoots };
+  }
+
+  /**
+   * Review 2026-11-12 #10: the plan the next run of `jobId` would execute,
+   * as a bounded list for the compare view. Writes no run row, no log, no
+   * undo entry and touches no file. `signal` ends the scan when the client
+   * goes away or the time limit is reached.
+   */
+  async previewJob(jobId: string, signal: AbortSignal): Promise<PreviewOutcome> {
+    const job = this.repos.jobs.findById(jobId);
+    if (!job) return { kind: 'not-found' };
+    if (this.stopped) return { kind: 'aborted' };
+    const planned = await this.planJob(job, signal);
+    if (planned.kind !== 'planned') return planned;
+    return {
+      kind: 'planned',
+      preview: buildComparePreview(planned.plan, planned.sourceTree, planned.destTree, {
+        platform: process.platform,
+        maxItems: COMPARE_PREVIEW_MAX_ITEMS,
+      }),
+    };
+  }
+
+  /**
    * One sync pass: scan, diff, execute, record. Used for a fresh run and for
    * a resumed one (`resumed`), which re-plans on the same run row and adds
    * its copies/deletes/bytes to what the paused pass already recorded.
@@ -2568,170 +2790,16 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
         });
       }
 
-      const sourceRoot = job.source.type === 'local' ? job.source.path : '';
-      const destRoot = job.destination.type === 'local' ? job.destination.path : '';
-      if (!sourceRoot || !destRoot) {
-        failEarly('Only local-to-local sync is currently supported');
-        return;
-      }
-
-      // SEC-C2 / FILE-POLICY-H1: enforce the allowlist at run time, with the
-      // safe-default fallback so an unset setting still means "restricted".
-      const configuredRoots = resolveAllowedRootsForSync(
-        this.repos.settings.get('file_path_allowed_roots'),
-      );
-
-      // Review 2026-11-12 #0: everything from here to the scan is synchronous
-      // path policy (`realpathSync`), and this method runs on the caller's
-      // thread up to its first await — inside `start()` for a system-start
-      // job, inside the quit drain for a shutdown job. Ask the drives on the
-      // thread pool first: a sleeping network drive is woken there, and one
-      // that does not answer ends the run as an Error instead of freezing
-      // the app. The probe decides nothing about what is allowed.
-      // Raced against the signal: a cancel must not wait out the probe
-      // timeout on a silent drive with the job still registered.
-      // #87: the allowed folders are optional — one on a dead NAS that this
-      // job does not use is given a short wait, not the full 30 s.
-      const drives = await probeUnlessAborted(this.rootProber, [sourceRoot, destRoot], signal, {
-        optional: configuredRoots,
-      });
-      if (drives === undefined || signal.aborted || this.stopped) {
+      const planning = await this.planJob(job, signal);
+      if (planning.kind === 'aborted') {
         abandon();
         return;
       }
-      const silent = [sourceRoot, destRoot].find((root) => !drives.isReachable(root));
-      if (silent !== undefined) {
-        failEarly(new RootUnreachableError(volumeRootOf(silent)).message, ROOT_UNREACHABLE_CODE);
+      if (planning.kind === 'refused') {
+        failEarly(planning.message, planning.code);
         return;
       }
-      // Narrowing only: an allowed folder on a silent drive is left out, so
-      // the policy never has to canonicalise it.
-      const allowedRoots = configuredRoots.filter((root) => drives.isReachable(root));
-      try {
-        resolveSafePath(sourceRoot, { allowedRoots });
-        resolveSafePath(destRoot, { allowedRoots });
-      } catch (err) {
-        failEarly(
-          err instanceof Error ? err.message : 'Path not allowed by FilePathPolicy',
-          err instanceof SyncVaultError ? err.code : undefined,
-        );
-        return;
-      }
-
-      // ENG-1: source and destination must not be the same folder or nested.
-      // The job routes refuse such a job at save time; this guards every job
-      // saved before that check existed and every link created after saving.
-      // With the destination containing the source, a mirror deleted the
-      // source files as destination "orphans" — and reported Success.
-      const overlap = findSyncRootOverlap(sourceRoot, destRoot);
-      if (overlap !== undefined) {
-        failEarly(
-          `${describeOverlap(overlap)} (${SYNC_ROOTS_OVERLAP_CODE})`,
-          SYNC_ROOTS_OVERLAP_CODE,
-        );
-        return;
-      }
-
-      if (signal.aborted) {
-        abandon();
-        return;
-      }
-
-      // Review 2026-11-12 #19: a destination that is MISSING is the normal
-      // state before the first run (empty tree, everything gets copied). One
-      // that cannot be reached — a path below a file, a folder that answers
-      // with an I/O error, a drive letter that is not there — used to be
-      // read as "missing" too: the whole source was planned, every file
-      // failed at its own mkdir, and the run ended as a Warning with one
-      // error row per file. Refuse it here, once, as an Error.
-      const destination = await classifyDestinationRoot(destRoot);
-      if (signal.aborted || this.stopped) {
-        abandon();
-        return;
-      }
-      if (destination.state === 'unreachable') {
-        failEarly(
-          `Destination is not reachable: ${destRoot} (${destination.reason})`,
-          RUN_REASON_CODES.destinationUnreachable,
-        );
-        return;
-      }
-
-      const scanOptions = {
-        includePatterns: job.filters.include,
-        excludePatterns: job.filters.exclude,
-        minSize: job.filters.minSize,
-        maxSize: job.filters.maxSize,
-        includeHidden: job.filters.includeHidden,
-        // FIND-2 / review 2026-11-12 #134: with integrity verification on,
-        // the content hash is authoritative in the diff (FUNC-H-01) — but it
-        // is computed after the scans, and only for pairs present on both
-        // sides with the same size (hashEqualSizePairs below). Hashing every
-        // file during the scan read new and resized files twice.
-        computeHash: false,
-        // Review 2026-11-12 #47: Stop reaches the scan. Before, both trees
-        // were walked to the end (and hashed) after the user had stopped the
-        // run. An aborted scan rejects; the catch below leaves quietly.
-        signal,
-      };
-
-      // Review 2026-11-12 #31: the two trees are independent reads, usually
-      // on different devices (local disk → NAS) — scanned at the same time,
-      // the scan phase costs max(source, destination) instead of the sum.
-      // A failure on one side stops the other, and only complete trees ever
-      // reach the diff. The error reported is the FIRST real failure — never
-      // the abort it caused on the other side (which may surface as an
-      // AbortError from a stream rather than the abort reason). A Stop
-      // reaches both scans (#47).
-      const scanAbort = new AbortController();
-      const bothScans = { ...scanOptions, signal: AbortSignal.any([signal, scanAbort.signal]) };
-      let firstFailure: Error | undefined;
-      const stopSiblingOnError = <T>(scan: Promise<T>): Promise<T> =>
-        scan.catch((err: unknown) => {
-          if (!scanAbort.signal.aborted) {
-            firstFailure = err instanceof Error ? err : new Error(String(err));
-            scanAbort.abort(err);
-          }
-          throw err;
-        });
-      // A missing DESTINATION is the normal state before the first run: an
-      // empty tree, everything gets copied. A missing SOURCE fails in its
-      // scan — you cannot back up from nothing. Regression-guarded.
-      const [sourceScan, destScan] = await Promise.allSettled([
-        stopSiblingOnError(this.scanner.scan(sourceRoot, bothScans)),
-        destination.state === 'present'
-          ? stopSiblingOnError(this.scanner.scan(destRoot, bothScans))
-          : Promise.resolve(new Map<string, never>()),
-      ]);
-      if (signal.aborted) {
-        abandon();
-        return;
-      }
-      if (sourceScan.status === 'rejected' || destScan.status === 'rejected') {
-        // Every rejection passed `stopSiblingOnError`, so the first is known.
-        throw firstFailure ?? new Error('The scan of a job folder failed');
-      }
-      const sourceTree = sourceScan.value;
-      const destTree = destScan.value;
-      if (job.options.verifyIntegrity === true && destination.state === 'present') {
-        // A cancel rejects here and the catch below leaves quietly (#47).
-        await hashEqualSizePairs(sourceRoot, destRoot, sourceTree, destTree, { signal });
-        if (signal.aborted) {
-          abandon();
-          return;
-        }
-      }
-
-      // CORE-1: the plan carries every scan error of either tree; paths the
-      // scan could not see are never planned as deletions.
-      const plan: DiffPlan = this.diffCalc.calculate(
-        sourceTree,
-        destTree,
-        job.type,
-        job.options.conflictStrategy,
-        // FIND-1: honour the user's deleteOrphans toggle for one-way sync.
-        job.options.deleteOrphans,
-      );
+      const { plan, sourceTree, sourceRoot, destRoot, allowedRoots } = planning;
       const plannedFiles =
         plan.toCopy.length + plan.toDelete.length + plan.toSkip.length + plan.conflicts.length;
       this.repos.runs.updateStats(run.id, { filesScanned: plannedFiles });

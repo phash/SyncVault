@@ -11,6 +11,15 @@ export { DiffCalculator } from './diff-calculator.js';
 export { hashEqualSizePairs } from './pair-hasher.js';
 export type { PairHashOptions } from './pair-hasher.js';
 export type { DiffPlan, DiffCalculatorOptions } from './diff-calculator.js';
+export { buildComparePreview, DEFAULT_COMPARE_PREVIEW_MAX_ITEMS } from './compare-preview.js';
+export type {
+  ComparePreview,
+  ComparePreviewItem,
+  ComparePreviewKind,
+  ComparePreviewSide,
+  ComparePreviewTotals,
+  ComparePreviewOptions,
+} from './compare-preview.js';
 
 export { SyncExecutor } from './sync-executor.js';
 export type {

@@ -13,11 +13,17 @@ import {
   findSyncRootOverlap,
   describeOverlap,
   SYNC_ROOTS_OVERLAP_CODE,
+  ROOT_UNREACHABLE_CODE,
 } from '@syncvault/core';
 import type { Location } from '@syncvault/core';
 import { redactJobSecrets, redactJobListSecrets } from '../redact-job.js';
 import { JobStateError, JobStateErrorCode } from '../services/job-state-error.js';
-import { RATE_LIMIT_RUN_MAX, RATE_LIMIT_WINDOW_MS } from '../constants.js';
+import {
+  COMPARE_PREVIEW_TIMEOUT_MS,
+  RATE_LIMIT_COMPARE_MAX,
+  RATE_LIMIT_RUN_MAX,
+  RATE_LIMIT_WINDOW_MS,
+} from '../constants.js';
 import { logRouteError } from '../logger.js';
 
 /**
@@ -74,6 +80,19 @@ function rejectOverlappingRoots(
     overlap,
   });
 }
+
+/**
+ * Review 2026-11-12 #10: how a refused preview answers. The run's own refusal
+ * messages name absolute paths; the client gets a fixed text and the code
+ * (global error-handler rule), the UI words it in the user's language.
+ */
+const COMPARE_REFUSALS: Record<string, { status: number; error: string }> = {
+  [ROOT_UNREACHABLE_CODE]: { status: 409, error: 'A drive of this job does not answer' },
+  RUN_DESTINATION_UNREACHABLE: { status: 409, error: 'The destination is not reachable' },
+  PATH_NOT_ALLOWED: { status: 403, error: 'A folder of this job is not allowed' },
+  PATH_TRAVERSAL: { status: 403, error: 'A folder of this job is not allowed' },
+  [SYNC_ROOTS_OVERLAP_CODE]: { status: 400, error: 'Source and destination are nested' },
+};
 
 // ---------------------------------------------------------------------------
 // Request schemas
@@ -261,6 +280,69 @@ export default function jobRoutes(app: FastifyInstance): void {
         const code = (err as NodeJS.ErrnoException).code;
         return reply.status(500).send({ error: 'Job run failed', code });
       }
+    },
+  );
+
+  // ── GET /jobs/:id/compare ─────────────────────────────────────────────
+  // Review 2026-11-12 #10: the plan the next run would execute — same scan,
+  // same diff, same refusals — and nothing executed. Ends when the client
+  // goes away or after COMPARE_PREVIEW_TIMEOUT_MS.
+  app.get<{ Params: IdParams }>(
+    '/jobs/:id/compare',
+    { config: { rateLimit: { max: RATE_LIMIT_COMPARE_MAX, timeWindow: RATE_LIMIT_WINDOW_MS } } },
+    async (request, reply) => {
+      if (!repos.jobs.findById(request.params.id)) {
+        return reply.status(404).send({ error: 'Job not found', code: 'job-not-found' });
+      }
+      const clientGone = new AbortController();
+      const onClose = (): void => {
+        if (!reply.raw.writableEnded) clientGone.abort();
+      };
+      reply.raw.on('close', onClose);
+      const timeout = AbortSignal.timeout(COMPARE_PREVIEW_TIMEOUT_MS);
+      const signal = AbortSignal.any([clientGone.signal, timeout]);
+      try {
+        const outcome = await syncEngine.previewJob(request.params.id, signal);
+        switch (outcome.kind) {
+          case 'planned':
+            return reply.send({ data: outcome.preview });
+          case 'not-found':
+            return reply.status(404).send({ error: 'Job not found', code: 'job-not-found' });
+          case 'refused': {
+            const known = outcome.code === undefined ? undefined : COMPARE_REFUSALS[outcome.code];
+            return reply.status(known?.status ?? 400).send({
+              error: known?.error ?? 'This job cannot be previewed',
+              code: known === undefined ? 'compare-refused' : outcome.code,
+            });
+          }
+          case 'aborted':
+            break;
+        }
+      } catch (err: unknown) {
+        if (!signal.aborted) {
+          // A scan failure names the folder in its message: log it here,
+          // send only the errno code.
+          logRouteError(app.log, 'Job compare failed', { err, jobId: request.params.id });
+          const cause = err instanceof Error ? err.cause : undefined;
+          const errno =
+            (cause as NodeJS.ErrnoException | undefined)?.code ??
+            (err as NodeJS.ErrnoException).code;
+          return reply.status(409).send({
+            error: 'A folder of this job could not be read',
+            code: 'scan-failed',
+            ...(errno === undefined ? {} : { errno }),
+          });
+        }
+      } finally {
+        reply.raw.off('close', onClose);
+      }
+      if (timeout.aborted) {
+        return reply
+          .status(504)
+          .send({ error: 'The comparison took too long', code: 'compare-timeout' });
+      }
+      // The client left (or the service is stopping): nobody to answer.
+      return reply.status(503).send({ error: 'Comparison stopped', code: 'compare-aborted' });
     },
   );
 

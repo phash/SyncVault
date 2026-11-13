@@ -55,6 +55,16 @@ export const RATE_LIMIT_PHOTO_EXECUTE_MAX = 60;
 export const PHOTO_EXECUTE_BODY_LIMIT = 4 * 1024 * 1024;
 /** POST /jobs/:id/verify: hashes every file on both sides of a job (SVC-23). */
 export const RATE_LIMIT_VERIFY_MAX = 5;
+/**
+ * GET /jobs/:id/compare (review 2026-11-12 #10): walks both folders of a job
+ * (and hashes equal-size pairs when integrity checking is on) without
+ * changing anything. Same budget as a run start.
+ */
+export const RATE_LIMIT_COMPARE_MAX = 20;
+/** The compare preview gives up after this long (a slow NAS, a huge tree). */
+export const COMPARE_PREVIEW_TIMEOUT_MS = 120_000;
+/** Rows in one compare preview; the totals always count the whole plan. */
+export const COMPARE_PREVIEW_MAX_ITEMS = 2000;
 /** config-backup POST /backup: triggers a DB hot-snapshot + fs writes. */
 export const RATE_LIMIT_BACKUP_MAX = 10;
 
