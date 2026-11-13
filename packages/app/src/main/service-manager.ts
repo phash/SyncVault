@@ -5,7 +5,7 @@ import { EndedRuns } from '../shared/ended-runs.js';
 export type ServiceStatus = 'running' | 'stopped' | 'error';
 
 /** Activity state derived from the WS job events (FUNC-S-59). */
-export type ActivityStatus = 'idle' | 'running' | 'error';
+export type ActivityStatus = 'idle' | 'running' | 'error' | 'paused';
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
@@ -67,6 +67,12 @@ export class ServiceManager {
    * nothing. Rebuilt from the service's run history on every connect.
    */
   private readonly failedOwners = new Set<string>();
+  /**
+   * Review 2026-11-12 #127: owners with a paused run. Their automatic runs
+   * are held back (up to 24 h); the tray says so instead of "Bereit".
+   * Cleared when the owner runs again, ends, or is deleted / switched off.
+   */
+  private readonly pausedOwners = new Set<string>();
   /** #165: job / Sicherung names by id, from the connect snapshot and lookups. */
   private readonly ownerNames = new Map<string, string>();
   /** #165: the token of the open connection, for name lookups. */
@@ -111,7 +117,12 @@ export class ServiceManager {
   private reportActivity(): void {
     const activity = this.currentActivity();
     // #165: a new name for the red tray is a change too.
-    const summary = activity === 'error' ? this.failedSummary() : null;
+    const summary =
+      activity === 'error'
+        ? this.failedSummary()
+        : activity === 'paused'
+          ? this.pausedSummary()
+          : null;
     const key = summary ? `${activity}|${summary.count}|${summary.name ?? ''}` : activity;
     if (key === this.lastReported) return;
     this.lastReported = key;
@@ -124,6 +135,16 @@ export class ServiceManager {
    */
   failedSummary(): FailedSummary {
     const owners = [...this.failedOwners];
+    for (let i = owners.length - 1; i >= 0; i -= 1) {
+      const name = this.ownerNames.get(owners[i] ?? '');
+      if (name !== undefined) return { name, count: owners.length };
+    }
+    return { name: null, count: owners.length };
+  }
+
+  /** #127: the paused owner with a known name (most recent first) and the count. */
+  pausedSummary(): FailedSummary {
+    const owners = [...this.pausedOwners];
     for (let i = owners.length - 1; i >= 0; i -= 1) {
       const name = this.ownerNames.get(owners[i] ?? '');
       if (name !== undefined) return { name, count: owners.length };
@@ -288,6 +309,7 @@ export class ServiceManager {
       switch (type) {
         case 'job:started':
         case 'job:resumed':
+          this.pausedOwners.delete(ownerOf(fields));
           if (runId) {
             this.endedRuns.delete(runId);
             this.activeRuns.add(runId);
@@ -316,11 +338,15 @@ export class ServiceManager {
             this.endedRuns.add(runId);
           }
           this.seedTouched?.add(ownerOf(fields));
+          this.pausedOwners.delete(ownerOf(fields));
           this.addFailed(ownerOf(fields), 'job');
           break;
         case 'job:paused':
           // APP-30: a paused run is no longer copying.
           if (runId) this.activeRuns.delete(runId);
+          // #127: … but its automatic runs wait — not "Bereit".
+          this.seedTouched?.add(ownerOf(fields));
+          this.pausedOwners.add(ownerOf(fields));
           break;
         case 'job:skipped':
           // Nothing started; re-report so the tray reflects the real state.
@@ -335,6 +361,7 @@ export class ServiceManager {
           ) {
             this.seedTouched?.add(owner);
             this.failedOwners.delete(owner);
+            this.pausedOwners.delete(owner);
           }
           break;
         }
@@ -366,6 +393,8 @@ export class ServiceManager {
   }
 
   private recordEnd(owner: string, status: unknown, kind: 'job' | 'workflow'): void {
+    // #127: an ended run (cancelled included) is no longer paused.
+    if (kind === 'job') this.pausedOwners.delete(owner);
     if (status === undefined || status === 'cancelled') return;
     this.seedTouched?.add(owner);
     if (status === 'success') this.failedOwners.delete(owner);
@@ -418,18 +447,23 @@ export class ServiceManager {
     for (const owner of [...this.failedOwners]) {
       if (!touched.has(owner)) this.failedOwners.delete(owner);
     }
+    for (const owner of [...this.pausedOwners]) {
+      if (!touched.has(owner)) this.pausedOwners.delete(owner);
+    }
     for (const run of latest) {
       const r = asRecord(run);
       const owner = r['jobId'];
       if (typeof owner !== 'string' || !enabled.has(owner) || touched.has(owner)) continue;
       if (r['status'] === 'error' || r['status'] === 'warning') this.failedOwners.add(owner);
+      else if (r['status'] === 'paused') this.pausedOwners.add(owner);
     }
     this.reportActivity();
   }
 
   private currentActivity(): ActivityStatus {
     if (this.activeRuns.size > 0) return 'running';
-    return this.failedOwners.size > 0 ? 'error' : 'idle';
+    if (this.failedOwners.size > 0) return 'error';
+    return this.pausedOwners.size > 0 ? 'paused' : 'idle';
   }
 
   /**

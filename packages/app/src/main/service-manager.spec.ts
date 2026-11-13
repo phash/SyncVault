@@ -555,7 +555,9 @@ describe('ServiceManager', () => {
     });
     // APP-30: paused / skipped were ignored — a paused run left the tray on
     // "running" until the next unrelated event.
-    it('returns to "idle" when the only running job is paused', () => {
+    // Review 2026-11-12 #127: no longer copying, but not "Bereit" either —
+    // automatic runs of that job wait for up to 24 h.
+    it('reports "paused" when the only running job is paused', () => {
       const activity = vi.fn();
       tokenManager.setActivityListener(activity);
       tokenManager.connectWebSocket();
@@ -566,7 +568,7 @@ describe('ServiceManager', () => {
       mockWs.emit('message', {
         data: JSON.stringify({ type: 'job:paused', payload: { runId: 'r1', jobId: 'j1' } }),
       });
-      expect(activity).toHaveBeenLastCalledWith('idle');
+      expect(activity).toHaveBeenLastCalledWith('paused');
       expect(tokenManager.getActiveRunCount()).toBe(0);
     });
 
@@ -907,6 +909,46 @@ describe('ServiceManager', () => {
       release();
       await new Promise((resolve) => setTimeout(resolve, 10));
       expect(activity).toHaveBeenLastCalledWith('idle');
+    });
+
+    // Review 2026-11-12 #127: a paused job shows in the tray until it runs again.
+    it('paused → resumed → finished goes paused, running, idle', () => {
+      send('job:started', { runId: 'r1', jobId: 'A' });
+      send('job:paused', { runId: 'r1', jobId: 'A' });
+      expect(activity).toHaveBeenLastCalledWith('paused');
+      send('job:resumed', { runId: 'r1', jobId: 'A' });
+      expect(activity).toHaveBeenLastCalledWith('running');
+      send('job:finished', { runId: 'r1', jobId: 'A', status: 'success' });
+      expect(activity).toHaveBeenLastCalledWith('idle');
+    });
+
+    it('an error of another owner ranks above a pause', () => {
+      send('job:started', { runId: 'r1', jobId: 'A' });
+      send('job:paused', { runId: 'r1', jobId: 'A' });
+      send('job:error', { runId: 'r2', jobId: 'B', error: 'x' });
+      expect(activity).toHaveBeenLastCalledWith('error');
+      send('job:finished', { runId: 'r3', jobId: 'B', status: 'success' });
+      expect(activity).toHaveBeenLastCalledWith('paused');
+    });
+
+    it('a deleted paused job no longer keeps the tray at "paused"', () => {
+      send('job:paused', { runId: 'r1', jobId: 'A' });
+      expect(activity).toHaveBeenLastCalledWith('paused');
+      send('owners:changed', { ownerId: 'A', change: 'deleted' });
+      expect(activity).toHaveBeenLastCalledWith('idle');
+    });
+
+    it('a cancelled paused run is no longer paused', () => {
+      send('job:paused', { runId: 'r1', jobId: 'A' });
+      send('job:finished', { runId: 'r1', jobId: 'A', status: 'cancelled' });
+      expect(activity).toHaveBeenLastCalledWith('idle');
+    });
+
+    it('takes a paused run from the service when connected', async () => {
+      seed([{ jobId: 'A', status: 'paused' }], [{ id: 'A', enabled: true, name: 'Praxisdaten' }]);
+      mockWs.emit('open');
+      await vi.waitFor(() => expect(activity).toHaveBeenLastCalledWith('paused'));
+      expect(tokenManager.pausedSummary()).toEqual({ name: 'Praxisdaten', count: 1 });
     });
 
     // Review 2026-11-12 #26: a closed socket's token is not reused for a

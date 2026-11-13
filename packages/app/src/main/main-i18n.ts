@@ -19,6 +19,8 @@ const DE = {
   'tray.status': 'Status: {status}',
   'tray.statusIdle': 'Bereit',
   'tray.statusRunning': 'Synchronisiert…',
+  'tray.statusPaused': 'Pausiert – automatische Läufe warten',
+  'tray.statusPausedNamed': '„{name}“ pausiert – automatische Läufe warten',
   'tray.statusError': 'Letzter Lauf mit Problemen – Verlauf in SyncVault ansehen',
   'tray.statusErrorNamed': 'Probleme bei „{name}“ – Verlauf in SyncVault ansehen',
   'tray.statusErrorNamedMore':
@@ -114,6 +116,8 @@ const EN: StringTable = {
   'tray.status': 'Status: {status}',
   'tray.statusIdle': 'Idle',
   'tray.statusRunning': 'Syncing…',
+  'tray.statusPaused': 'Paused – automatic runs are waiting',
+  'tray.statusPausedNamed': '"{name}" paused – automatic runs are waiting',
   'tray.statusError': 'Last run had problems – see the history in SyncVault',
   'tray.statusErrorNamed': 'Problems in "{name}" – see the history in SyncVault',
   'tray.statusErrorNamedMore':
@@ -205,6 +209,8 @@ const IT: StringTable = {
   'tray.status': 'Stato: {status}',
   'tray.statusIdle': 'Pronto',
   'tray.statusRunning': 'Sincronizzazione…',
+  'tray.statusPaused': 'In pausa – le esecuzioni automatiche attendono',
+  'tray.statusPausedNamed': '«{name}» in pausa – le esecuzioni automatiche attendono',
   'tray.statusError': 'Ultima esecuzione con problemi – vedi la cronologia in SyncVault',
   'tray.statusErrorNamed': 'Problemi in «{name}» – vedi la cronologia in SyncVault',
   'tray.statusErrorNamedMore':
@@ -297,6 +303,8 @@ const FR: StringTable = {
   'tray.status': 'État : {status}',
   'tray.statusIdle': 'Prêt',
   'tray.statusRunning': 'Synchronisation…',
+  'tray.statusPaused': 'En pause – les exécutions automatiques attendent',
+  'tray.statusPausedNamed': '« {name} » en pause – les exécutions automatiques attendent',
   'tray.statusError': 'Dernière exécution avec des problèmes – voir l’historique dans SyncVault',
   'tray.statusErrorNamed': 'Problèmes dans « {name} » – voir l’historique dans SyncVault',
   'tray.statusErrorNamedMore':
@@ -388,6 +396,8 @@ const ES: StringTable = {
   'tray.status': 'Estado: {status}',
   'tray.statusIdle': 'Listo',
   'tray.statusRunning': 'Sincronizando…',
+  'tray.statusPaused': 'En pausa – las ejecuciones automáticas esperan',
+  'tray.statusPausedNamed': '«{name}» en pausa – las ejecuciones automáticas esperan',
   'tray.statusError': 'La última ejecución tuvo problemas – mira el historial en SyncVault',
   'tray.statusErrorNamed': 'Problemas en «{name}» – mira el historial en SyncVault',
   'tray.statusErrorNamedMore':

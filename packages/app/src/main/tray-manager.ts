@@ -5,7 +5,8 @@ import { mt } from './main-i18n.js';
 import type { MainStringKey } from './main-i18n.js';
 import type { FailedSummary } from './service-manager.js';
 
-export type TrayStatus = 'idle' | 'running' | 'error';
+/** #127: 'paused' — a job is paused and its automatic runs wait. */
+export type TrayStatus = 'idle' | 'running' | 'error' | 'paused';
 
 const ICON_DIR = path.join(__dirname, '../../assets');
 
@@ -15,6 +16,8 @@ function getIconPath(status: TrayStatus): string {
       return path.join(ICON_DIR, 'tray-running.png');
     case 'error':
       return path.join(ICON_DIR, 'tray-error.png');
+    // #127: no own icon; the text (tooltip and menu line) says "paused".
+    case 'paused':
     case 'idle':
     default:
       return path.join(ICON_DIR, 'tray-idle.png');
@@ -25,6 +28,7 @@ const STATUS_KEY: Record<TrayStatus, MainStringKey> = {
   idle: 'tray.statusIdle',
   running: 'tray.statusRunning',
   error: 'tray.statusError',
+  paused: 'tray.statusPaused',
 };
 
 /**
@@ -54,6 +58,9 @@ function statusLabel(
     return failed.count === 1
       ? mt('tray.statusErrorNamed', { name })
       : mt('tray.statusErrorNamedMore', { name, count: failed.count - 1 });
+  }
+  if (status === 'paused' && failed !== null && failed.name !== null && failed.count === 1) {
+    return mt('tray.statusPausedNamed', { name: shortName(failed.name) });
   }
   return mt(STATUS_KEY[status]);
 }

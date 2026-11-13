@@ -321,6 +321,21 @@ describe('TrayManager', () => {
     );
   });
 
+  // Review 2026-11-12 #127: a paused job is not "Bereit".
+  it('a paused job gets its own text, with the job name when known', async () => {
+    setMainLocaleProvider(() => 'de');
+    const { TrayManager } = await import('./tray-manager.js');
+    const manager = new TrayManager();
+    manager.create(mockWindow as never);
+    vi.clearAllMocks();
+    manager.updateStatus('paused', mockWindow as never);
+    const plain = String(mockTrayMethods.setToolTip.mock.calls.at(-1)?.[0]);
+    expect(plain).toContain('Pausiert');
+    expect(plain).not.toContain('Bereit');
+    manager.updateStatus('paused', mockWindow as never, null, { name: 'Praxisdaten', count: 1 });
+    expect(String(mockTrayMethods.setToolTip.mock.calls.at(-1)?.[0])).toContain('Praxisdaten');
+  });
+
   // Review 2026-11-12 #74: the same status again must not rebuild the tray
   // (it came ~10 times a second during a sync).
   it('updateStatus with an unchanged status touches nothing', async () => {

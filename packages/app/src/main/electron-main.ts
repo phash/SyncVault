@@ -485,8 +485,16 @@ function refreshTray(): void {
   });
   // #165: the red tray names the job that failed, unless a backend problem
   // (detailKey) is what it reports.
-  const failed = status === 'error' && detailKey === null ? serviceManager.failedSummary() : null;
-  trayManager.updateStatus(status, mainWindow, detailKey, failed);
+  // #127: a paused tray names the paused job the same way.
+  const owners =
+    detailKey !== null
+      ? null
+      : status === 'error'
+        ? serviceManager.failedSummary()
+        : status === 'paused'
+          ? serviceManager.pausedSummary()
+          : null;
+  trayManager.updateStatus(status, mainWindow, detailKey, owners);
 }
 
 onServiceLinkStateChange((state) => {
