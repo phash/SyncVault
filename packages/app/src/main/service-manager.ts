@@ -2,6 +2,13 @@ import type { BrowserWindow } from 'electron';
 import { SERVICE_BASE_URL } from '../shared/service-endpoint.js';
 import { EndedRuns } from '../shared/ended-runs.js';
 
+/**
+ * How long a pause holds back automatic starts — core's PAUSE_AUTO_LIFT_MS
+ * (review 2026-11-12 #15), repeated here so the main process does not load
+ * the core at start; service-manager.spec.ts checks the two agree.
+ */
+export const PAUSE_AUTO_LIFT_MS = 24 * 60 * 60 * 1000;
+
 export type ServiceStatus = 'running' | 'stopped' | 'error';
 
 /** Activity state derived from the WS job events (FUNC-S-59). */
@@ -87,6 +94,8 @@ export class ServiceManager {
    * Cleared when the owner runs again, ends, or is deleted / switched off.
    */
   private readonly pausedOwners = new Set<string>();
+  /** A seeded pause leaves the tray when it lifts itself (#15). */
+  private readonly pauseLiftTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** #165: job / Sicherung names by id, from the connect snapshot and lookups. */
   private readonly ownerNames = new Map<string, string>();
   /** #165: the token of the open connection, for name lookups. */
@@ -382,7 +391,14 @@ export class ServiceManager {
           if (runId) this.activeRuns.delete(runId);
           // #127: … but its automatic runs wait — not "Bereit".
           this.seedTouched?.add(ownerOf(fields));
-          this.pausedOwners.add(ownerOf(fields));
+          {
+            // A live pause starts its own 24 h: a seeded lift timer no longer applies.
+            const owner = ownerOf(fields);
+            const lift = this.pauseLiftTimers.get(owner);
+            if (lift !== undefined) clearTimeout(lift);
+            this.pauseLiftTimers.delete(owner);
+            this.pausedOwners.add(owner);
+          }
           break;
         case 'job:skipped':
           // Nothing started; re-report so the tray reflects the real state.
@@ -491,9 +507,30 @@ export class ServiceManager {
       const owner = r['jobId'];
       if (typeof owner !== 'string' || !enabled.has(owner) || touched.has(owner)) continue;
       if (r['status'] === 'error' || r['status'] === 'warning') this.failedOwners.add(owner);
-      else if (r['status'] === 'paused') this.pausedOwners.add(owner);
+      else if (r['status'] === 'paused') this.seedPaused(owner, r['pausedAt']);
     }
     this.reportActivity();
+  }
+
+  /**
+   * #127 / #15: a pause holds automatic runs back for 24 h only; the service
+   * ends the paused run at the next automatic start. A lifted pause is not
+   * "automatic runs wait" — not seeded, and dropped from the tray when it
+   * lifts while the app runs.
+   */
+  private seedPaused(owner: string, pausedAt: unknown): void {
+    const endsAt = (typeof pausedAt === 'number' ? pausedAt : 0) + PAUSE_AUTO_LIFT_MS;
+    const left = endsAt - Date.now();
+    if (left <= 0) return;
+    this.pausedOwners.add(owner);
+    const previous = this.pauseLiftTimers.get(owner);
+    if (previous !== undefined) clearTimeout(previous);
+    const timer = setTimeout(() => {
+      this.pauseLiftTimers.delete(owner);
+      if (this.pausedOwners.delete(owner)) this.reportActivity();
+    }, left);
+    timer.unref?.();
+    this.pauseLiftTimers.set(owner, timer);
   }
 
   private currentActivity(): ActivityStatus {
@@ -534,6 +571,8 @@ export class ServiceManager {
     this.stopped = true;
     this.generation++;
     this.clearReconnectTimer();
+    for (const timer of this.pauseLiftTimers.values()) clearTimeout(timer);
+    this.pauseLiftTimers.clear();
     if (this.ws) {
       this.ws.close();
       this.ws = null;

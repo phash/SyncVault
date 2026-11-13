@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
-import { ServiceManager } from './service-manager.js';
+import { PAUSE_AUTO_LIFT_MS as CORE_PAUSE_AUTO_LIFT_MS } from '@syncvault/core';
+import { PAUSE_AUTO_LIFT_MS, ServiceManager } from './service-manager.js';
 
 // Mock electron
 vi.mock('electron', () => ({
@@ -738,7 +739,7 @@ describe('ServiceManager', () => {
     }
 
     function seed(
-      latest: Array<{ jobId: string; status: string }>,
+      latest: Array<{ jobId: string; status: string; pausedAt?: number }>,
       jobs: Array<{ id: string; enabled: boolean; name?: string }> = [],
       workflows: Array<{ id: string; enabled: boolean; name?: string }> = [],
     ): void {
@@ -1023,10 +1024,46 @@ describe('ServiceManager', () => {
     });
 
     it('takes a paused run from the service when connected', async () => {
-      seed([{ jobId: 'A', status: 'paused' }], [{ id: 'A', enabled: true, name: 'Praxisdaten' }]);
+      seed(
+        [{ jobId: 'A', status: 'paused', pausedAt: Date.now() - 60_000 }],
+        [{ id: 'A', enabled: true, name: 'Praxisdaten' }],
+      );
       mockWs.emit('open');
       await vi.waitFor(() => expect(activity).toHaveBeenLastCalledWith('paused'));
       expect(tokenManager.pausedSummary()).toEqual({ name: 'Praxisdaten', count: 1 });
+    });
+
+    // Review of fix run 4: a pause lifts itself after 24 h (#15), but the
+    // paused run is ended only at the next automatic start. The tray said
+    // "automatic runs wait" although nothing was held back any more.
+    it('does not seed a pause that has already lifted itself', async () => {
+      seed(
+        [{ jobId: 'A', status: 'paused', pausedAt: Date.now() - PAUSE_AUTO_LIFT_MS - 60_000 }],
+        [{ id: 'A', enabled: true, name: 'Praxisdaten' }],
+      );
+      mockWs.emit('open');
+      await vi.waitFor(() => expect(activity).toHaveBeenLastCalledWith('idle'));
+      expect(tokenManager.pausedSummary()).toEqual({ name: null, count: 0 });
+    });
+
+    it('a seeded pause leaves the tray when it lifts itself', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        seed(
+          [{ jobId: 'A', status: 'paused', pausedAt: Date.now() - PAUSE_AUTO_LIFT_MS + 5_000 }],
+          [{ id: 'A', enabled: true, name: 'Praxisdaten' }],
+        );
+        mockWs.emit('open');
+        await vi.waitFor(() => expect(activity).toHaveBeenLastCalledWith('paused'));
+        await vi.advanceTimersByTimeAsync(6_000);
+        expect(activity).toHaveBeenLastCalledWith('idle');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('uses the same pause length as the service', () => {
+      expect(PAUSE_AUTO_LIFT_MS).toBe(CORE_PAUSE_AUTO_LIFT_MS);
     });
 
     // Review 2026-11-12 #26: a closed socket's token is not reused for a
