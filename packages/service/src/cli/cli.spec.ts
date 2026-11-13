@@ -1174,6 +1174,72 @@ describe('CLI', () => {
         expect(consoleLogs.join('\n')).toMatch(/Service is running/);
       });
 
+      // Review 2026-11-12 #89 / #94: an admin set the service to log on as a
+      // domain account (NAS access). `service install` re-registered it as
+      // LocalSystem and then switched it — the account (and its password)
+      // was gone without a word. Owner decision: keep the existing account.
+      describe('a custom (domain) service account (#89, #94)', () => {
+        const ACCOUNT = 'CONTOSO\\svc-backup';
+
+        it('install refuses before re-registering and names the account', async () => {
+          await emptyServiceDb();
+          mockExecFileSync.mockImplementation(fakeWindowsTools('Running', { account: ACCOUNT }));
+          nodeWindowsLifecycle.length = 0;
+          nodeWindowsInstallEvents.length = 0;
+          nodeWindowsInstallEvents.push('alreadyinstalled', 'install');
+          mockExecFileSync.mockClear();
+
+          await expect(runCommand(['service', 'install'])).rejects.toThrow('process.exit');
+
+          expect(mockExit).toHaveBeenCalledWith(1);
+          expect(nodeWindowsLifecycle).toEqual([]);
+          expect(lastAccountCall()).toBeUndefined();
+          expect(consoleErrors.join('\n')).toContain(ACCOUNT);
+          expect(consoleErrors.join('\n')).toMatch(/--force/);
+          nodeWindowsInstallEvents.length = 0;
+        });
+
+        it('install --force replaces it and says so by name', async () => {
+          await emptyServiceDb();
+          const svc = liveService({ account: ACCOUNT, healthy: () => true });
+          nodeWindowsInstallEvents.length = 0;
+          nodeWindowsInstallEvents.push('alreadyinstalled', 'install');
+          try {
+            await runCommand(['service', 'install', '--force']);
+          } finally {
+            svc.restore();
+          }
+          expect(lastAccountCall()).toContain('NT SERVICE\\syncvault.exe');
+          const all = [...consoleLogs, ...consoleErrors].join('\n');
+          expect(all).toMatch(new RegExp(`${ACCOUNT.replace(/\\/g, '\\\\')}.*replaced`));
+        });
+
+        it('a rollback after install --force names the account, never "()"', async () => {
+          await emptyServiceDb();
+          const svc = liveService({ account: ACCOUNT, healthy: (onVirtual) => !onVirtual });
+          nodeWindowsInstallEvents.length = 0;
+          nodeWindowsInstallEvents.push('alreadyinstalled', 'install');
+          try {
+            await runCommand(['service', 'install', '--force']).catch(() => undefined);
+          } finally {
+            svc.restore();
+          }
+          const errors = consoleErrors.join('\n');
+          expect(errors).toContain(ACCOUNT);
+          expect(errors).not.toMatch(/\(\)/);
+        });
+
+        it('reconfigure keeps it: refuses without --force, switching nothing', async () => {
+          await emptyServiceDb();
+          mockExecFileSync.mockImplementation(fakeWindowsTools('Running', { account: ACCOUNT }));
+          mockExecFileSync.mockClear();
+          await expect(runCommand(['service', 'reconfigure'])).rejects.toThrow('process.exit');
+          expect(mockExit).toHaveBeenCalledWith(1);
+          expect(lastAccountCall()).toBeUndefined();
+          expect(consoleErrors.join('\n')).toContain(ACCOUNT);
+        });
+      });
+
       it('a fresh install whose start fails never falls back to LocalSystem', async () => {
         await emptyServiceDb();
         const svc = liveService({ account: '', healthy: (onVirtual) => !onVirtual });

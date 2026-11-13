@@ -443,17 +443,40 @@ export interface SecureDataDirDeps {
  * directory missing or not locked down. Code: `DATA_DIR_NOT_PREPARED`.
  */
 export class DataDirNotPreparedError extends SyncVaultError {
-  constructor(dir: string, reason: string) {
+  /**
+   * @param accountSid Review 2026-11-12 #94: set when the service runs as an
+   *   account an administrator chose (not LocalSystem, not the virtual
+   *   account); the message then names it and the grant that lets it in,
+   *   instead of sending the admin to `reconfigure`, which would replace it.
+   */
+  constructor(dir: string, reason: string, accountSid?: string) {
     super(
-      `Refusing to start: the data directory "${dir}" is not prepared for the SyncVault service ` +
-        `account (${reason}). The service runs as ${SERVICE_ACCOUNT}, which may use but never ` +
-        'change the permissions of its own directory. Run "syncvault service install" (or ' +
-        '"syncvault service reconfigure") from an administrator prompt.',
+      accountSid === undefined
+        ? `Refusing to start: the data directory "${dir}" is not prepared for the SyncVault ` +
+            `service account (${reason}). The service runs as ${SERVICE_ACCOUNT}, which may use ` +
+            'but never change the permissions of its own directory. Run "syncvault service ' +
+            'install" (or "syncvault service reconfigure") from an administrator prompt.'
+        : `Refusing to start: the data directory "${dir}" is not prepared for the account the ` +
+            `service logs on as (${accountSid}; ${reason}). That account is kept. Give it access ` +
+            `from an administrator prompt: icacls "${dir}" /grant "*${accountSid}:(OI)(CI)M" /L ` +
+            '- then start the service again.',
       'DATA_DIR_NOT_PREPARED',
-      { dir, reason },
+      { dir, reason, ...(accountSid === undefined ? {} : { accountSid }) },
     );
     this.name = 'DataDirNotPreparedError';
   }
+}
+
+/**
+ * Review 2026-11-12 #94: which identity the service process has. LocalSystem
+ * hardens its own data directory; the virtual account and any other account
+ * only verify what an administrator prepared. An unreadable identity keeps
+ * the strict virtual-account check.
+ */
+export function classifyProcessIdentity(sid: string | null): 'localsystem' | 'virtual' | 'other' {
+  if (sid === SID_LOCAL_SYSTEM.slice(1)) return 'localsystem';
+  if (sid === null || sid === serviceSid()) return 'virtual';
+  return 'other';
 }
 
 export interface PreparedDataDirDeps {
@@ -470,14 +493,26 @@ export interface PreparedDataDirDeps {
  * The elevated `syncvault service install`/`reconfigure` prepares the
  * directory; at runtime the service only VERIFIES and refuses anything else.
  */
-export function verifyPreparedDataDir(dir: string, deps: PreparedDataDirDeps): string[] {
-  if (!deps.exists(dir)) throw new DataDirNotPreparedError(dir, 'it does not exist');
+export function verifyPreparedDataDir(
+  dir: string,
+  deps: PreparedDataDirDeps,
+  /** #94: the SID of a custom account the service runs as; it may hold an entry too. */
+  accountSid?: string,
+): string[] {
+  if (!deps.exists(dir)) throw new DataDirNotPreparedError(dir, 'it does not exist', accountSid);
   const report = deps.readAclReport(dir);
-  if (report === null) throw new DataDirNotPreparedError(dir, 'its permissions cannot be read');
+  if (report === null) {
+    throw new DataDirNotPreparedError(dir, 'its permissions cannot be read', accountSid);
+  }
   const sid = serviceSid();
-  const allowed = [SID_LOCAL_SYSTEM.slice(1), SID_ADMINISTRATORS.slice(1), sid];
+  const allowed = [
+    SID_LOCAL_SYSTEM.slice(1),
+    SID_ADMINISTRATORS.slice(1),
+    sid,
+    ...(accountSid === undefined ? [] : [accountSid]),
+  ];
   if (!isLockedDown(report, allowed)) {
-    throw new DataDirNotPreparedError(dir, 'its permissions are not the expected ones');
+    throw new DataDirNotPreparedError(dir, 'its permissions are not the expected ones', accountSid);
   }
   // F9: the service SID needs Modify only. Installs prepared before that
   // grant it FullControl — WRITE_DAC / WRITE_OWNER on its own directory. The
@@ -674,9 +709,19 @@ export async function main(): Promise<void> {
   // NT SERVICE\syncvault.exe it cannot, and only verifies what the elevated
   // install prepared. An unreadable identity counts as unprivileged.
   const hardeningWarnings: Array<[string, Record<string, unknown>]> = [];
-  const runsAsSystem = !isWindows || readProcessSid() === SID_LOCAL_SYSTEM.slice(1);
+  // #94: a third kind — an account an administrator chose (a domain account
+  // for NAS access) runs like the virtual account: it verifies, and its own
+  // SID may hold an entry in the prepared directory.
+  const processSid = isWindows ? readProcessSid() : null;
+  const identity = isWindows ? classifyProcessIdentity(processSid) : 'localsystem';
+  const runsAsSystem = identity === 'localsystem';
   if (isWindows && !trustEscape && !runsAsSystem) {
-    for (const warning of verifyPreparedDataDir(dataDir, { exists: existsSync, readAclReport })) {
+    const accountSid = identity === 'other' && processSid !== null ? processSid : undefined;
+    for (const warning of verifyPreparedDataDir(
+      dataDir,
+      { exists: existsSync, readAclReport },
+      accountSid,
+    )) {
       hardeningWarnings.push([warning, { dataDir }]);
     }
     assertNoLinksInDataDir(dataDir);
@@ -779,7 +824,7 @@ export async function main(): Promise<void> {
     app = await createServer({
       dbPath,
       mode: 'service',
-      ...(isWindows ? { serviceAccount: runsAsSystem ? 'localsystem' : 'virtual' } : {}),
+      ...(isWindows ? { serviceAccount: identity } : {}),
       logger: { level: 'info' },
       logDir,
       undoDir,

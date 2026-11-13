@@ -24,6 +24,7 @@ import {
   DataDirHardeningError,
   DataDirIsLinkError,
   DataDirNotPreparedError,
+  classifyProcessIdentity,
   verifyPreparedDataDir,
   protectedDirectoryAclScript,
   isAddressInUse,
@@ -777,6 +778,60 @@ describe('verifyPreparedDataDir (virtual service account)', () => {
     expect(
       verifyPreparedDataDir(DIR, { exists: () => true, readAclReport: () => current }),
     ).toEqual([]);
+  });
+});
+
+// Review 2026-11-12 #94: an administrator set the service to log on as a
+// domain account (NAS access). Its token is not S-1-5-18, so the service took
+// the virtual-account path, refused the data dir and told the admin to run
+// reconfigure — which would replace that account. Owner decision: such an
+// account can run the service once the data dir lets it in.
+describe('a service running as another account (#94)', () => {
+  const DIR = 'C:\\ProgramData\\SyncVault';
+  const DOMAIN = 'S-1-5-21-111-222-333-1105';
+  const sid = serviceSid();
+
+  it('classifies the process identity three ways', () => {
+    expect(classifyProcessIdentity('S-1-5-18')).toBe('localsystem');
+    expect(classifyProcessIdentity(sid)).toBe('virtual');
+    expect(classifyProcessIdentity(DOMAIN)).toBe('other');
+    // An unreadable identity keeps the strict virtual-account check.
+    expect(classifyProcessIdentity(null)).toBe('virtual');
+  });
+
+  it("accepts a prepared data dir that also lets the account's own SID in", () => {
+    const report = {
+      owner: 'S-1-5-32-544',
+      protected: true,
+      aces: [
+        { sid: 'S-1-5-18', type: 'Allow' },
+        { sid: 'S-1-5-32-544', type: 'Allow' },
+        { sid: DOMAIN, type: 'Allow', rights: 0x1301bf },
+      ],
+    };
+    expect(() =>
+      verifyPreparedDataDir(DIR, { exists: () => true, readAclReport: () => report }, DOMAIN),
+    ).not.toThrow();
+    // The same entry is a stranger's for the virtual account.
+    expect(() =>
+      verifyPreparedDataDir(DIR, { exists: () => true, readAclReport: () => report }),
+    ).toThrow(DataDirNotPreparedError);
+  });
+
+  it('names the account and the grant that lets it in, not the virtual account', () => {
+    let message = '';
+    try {
+      verifyPreparedDataDir(DIR, { exists: () => true, readAclReport: () => null }, DOMAIN);
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    }
+    expect(message).toContain(DOMAIN);
+    expect(message).toContain(`*${DOMAIN}:(OI)(CI)M`);
+    expect(message).toContain('/L');
+    expect(message).not.toMatch(/\/T\b/);
+    expect(message).not.toContain('which may use but never');
+    // Read back from the winsw log: ASCII only.
+    expect(/^[\x20-\x7e]*$/.test(message)).toBe(true);
   });
 });
 

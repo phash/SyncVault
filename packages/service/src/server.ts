@@ -93,7 +93,7 @@ export interface ServerOptions {
    * desktop app can offer the switch to the virtual account ("Dienst
    * härten") while it still runs as LocalSystem.
    */
-  serviceAccount?: 'localsystem' | 'virtual';
+  serviceAccount?: 'localsystem' | 'virtual' | 'other';
   /**
    * Fastify logger configuration. Pass `false` to disable (default for the
    * embedded Electron server) or a Pino config object to customize serializers

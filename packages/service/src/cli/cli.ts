@@ -1108,7 +1108,35 @@ async function verifyServiceRegistered(
   }
 }
 
-async function installWindowsService(): Promise<void> {
+/**
+ * Review 2026-11-12 #89 / #94: the service logs on as an account an
+ * administrator chose (a domain account that may write to the NAS). Its
+ * password cannot be read back, so re-registering or switching would lose it
+ * for good. Owner decision: keep it — nothing is changed unless `--force`.
+ */
+function refuseCustomAccount(startName: string, command: 'install' | 'reconfigure'): never {
+  const account = startName || 'a custom account';
+  console.error(
+    chalk.red(
+      `The SyncVault service logs on as ${account}. Nothing was changed: ` +
+        (command === 'install'
+          ? 're-registering it would replace that account (and its password, which cannot be ' +
+            'restored) with LocalSystem or NT SERVICE\\syncvault.exe.'
+          : `switching to ${SERVICE_ACCOUNT} would replace that account (and its password, ` +
+            'which cannot be restored).'),
+    ),
+  );
+  console.error(
+    chalk.gray(
+      `  To keep ${account}, do nothing — the service runs as it is. To replace it anyway, ` +
+        `re-run "syncvault service ${command} --force", then check the account in Services ` +
+        '(services.msc).',
+    ),
+  );
+  process.exit(EXIT_ERROR);
+}
+
+async function installWindowsService(force = false): Promise<void> {
   const nw = await loadNodeWindows();
   if (!nw) {
     if (process.platform !== 'win32') {
@@ -1155,9 +1183,13 @@ async function installWindowsService(): Promise<void> {
   // F6: what an existing service runs as — read BEFORE the re-registration
   // below, which registers it as LocalSystem and so erases the answer.
   const scmKey = scmServiceName(svc as unknown as { id?: unknown; _exe?: unknown }, options.name);
-  const previousAccount = readServiceAccount(scmKey).kind;
+  const previousAccount = readServiceAccount(scmKey);
   // The re-registration erases the answer: refuse while it cannot be read (#187).
-  if (previousAccount === 'unknown') refuseUnknownAccount();
+  if (previousAccount.kind === 'unknown') refuseUnknownAccount();
+  // #89: a custom account is kept — refused before anything changes.
+  if (previousAccount.kind === 'other' && !force) {
+    refuseCustomAccount(previousAccount.startName, 'install');
+  }
 
   // SVC-12: an existing registration is NOT left as it is. Its winsw XML
   // carries the script path, working directory and environment of whatever
@@ -1216,7 +1248,21 @@ async function installWindowsService(): Promise<void> {
   // SEC-6: never start it as LocalSystem — switch to the virtual account and
   // prepare what that account cannot prepare itself, first. An existing
   // virtual service stays virtual (F6).
-  const account = await reconfigureService({ fromInstall: true, previousAccount });
+  const account = await reconfigureService({
+    fromInstall: true,
+    previousAccount,
+    ...(force ? { force: true } : {}),
+  });
+  if (previousAccount.kind === 'other') {
+    // #89: --force was given; say by name what was replaced.
+    console.error(
+      chalk.yellow(
+        `  The previous service account ${previousAccount.startName || '(custom)'} was replaced ` +
+          `(now ${account === 'not-ready' ? 'LocalSystem' : SERVICE_ACCOUNT}). Set it again in ` +
+          'Services (services.msc) if the service needs it.',
+      ),
+    );
+  }
   if (account === 'switched-running') {
     // Started and confirmed (fresh /health, stability window) by reconfigure (#5).
     console.log(chalk.green('Service is running.'));
@@ -1913,7 +1959,7 @@ interface ReconfigureOptions {
    * (node-windows registers as LocalSystem). Read by the caller, because the
    * re-registration has already erased it by the time this runs (F6).
    */
-  previousAccount?: ServiceAccountKind;
+  previousAccount?: { kind: ServiceAccountKind; startName: string };
 }
 
 async function reconfigureService(
@@ -1944,12 +1990,15 @@ async function reconfigureService(
     process.exit(EXIT_ERROR);
   }
   // F5: what the service runs as NOW, so a rollback goes back to it.
-  const previous =
-    opts.previousAccount !== undefined
-      ? { kind: opts.previousAccount, startName: '' }
-      : readServiceAccount(scmName);
+  // #89: from `service install`, read by the caller before the
+  // re-registration erased it — with its name, for every message below.
+  const previous = opts.previousAccount ?? readServiceAccount(scmName);
   // Before ANY change — no directory, no ACL, no stop (#187).
   if (previous.kind === 'unknown') refuseUnknownAccount();
+  // #94: a custom account is kept unless --force (its password is lost).
+  if (previous.kind === 'other' && opts.force !== true) {
+    refuseCustomAccount(previous.startName, 'reconfigure');
+  }
   if (previous.kind === 'not-installed' && opts.fromInstall !== true) {
     console.error(
       chalk.red('The SyncVault service is not installed. Run "syncvault service install".'),
@@ -2356,9 +2405,9 @@ async function rollBackAccountSwitch(ctx: {
       );
     }
   } else if (ctx.previous.kind === 'other') {
-    account = ctx.previous.startName;
+    account = ctx.previous.startName || 'its previous custom account';
     problems.push(
-      `the previous service account (${ctx.previous.startName}) needs its password and cannot be ` +
+      `the previous service account (${ctx.previous.startName || 'unknown name'}) needs its password and cannot be ` +
         'restored automatically — set it again in Services (services.msc)',
     );
   } else if (ctx.previous.kind === 'unknown') {
@@ -2835,7 +2884,7 @@ async function manageService(
       break;
     }
     case 'install': {
-      await installWindowsService();
+      await installWindowsService(opts.force === true);
       break;
     }
     case 'uninstall': {
@@ -3301,7 +3350,11 @@ export function createProgram(): Command {
     .argument('[args...]', 'unpair: client id; grant: folders')
     .option('--user-sid <sid>', 'pair: the SID of the user whose desktop app may connect')
     .option('--name <name>', 'pair: a label for the paired client')
-    .option('--force', 'reconfigure: switch even if job folders would stop working')
+    .option(
+      '--force',
+      'reconfigure: switch even if job folders would stop working, or away from a custom ' +
+        'service account; install: re-register over a custom service account',
+    )
     .action(async (action: string, args: string[], opts: PairOptions) => {
       await manageService(action, args[0], opts, args);
     });
