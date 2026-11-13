@@ -256,6 +256,87 @@ describe('SyncEngineService — drives and destinations that do not answer', () 
       await vi.waitFor(() => expect(syncEngine.getRunningJobs()).toEqual([]), { timeout: 1000 });
     });
 
+    // Review 2026-11-12 #186: with a stored work folder for archives, the
+    // Sicherung first asks the drives of every job's folders. That wait did
+    // not listen to Stop — Start again answered "still stopping" and a delete
+    // "still running" for up to the probe timeout.
+    describe('a Sicherung waiting on the work-folder probe (#186)', () => {
+      function stagedSicherung(): ReturnType<Repositories['workflows']['create']> {
+        repos.settings.set('backup_staging_dir', base);
+        return repos.workflows.create({
+          name: 'Sicherung',
+          description: '',
+          steps: [
+            {
+              id: 'source-1',
+              type: 'source',
+              config: { path: src },
+              retryCount: 0,
+              retryDelayMs: 0,
+            },
+          ],
+          edges: [],
+          triggers: [],
+          enabled: true,
+        });
+      }
+
+      it('a cancel releases it at once and ends it as cancelled', async () => {
+        syncEngine.useRootProber(() => new Promise(() => undefined));
+        const workflow = stagedSicherung();
+        const finished: { cancelled: boolean; status?: RunStatus }[] = [];
+        syncEngine.on('workflow:finished', (e) => finished.push(e));
+        let settled = false;
+        const started = syncEngine.runWorkflow(workflow.id, 'manual').then((id) => {
+          settled = true;
+          return id;
+        });
+        await tick();
+        syncEngine.cancelJob(workflow.id);
+
+        await vi.waitFor(() => expect(syncEngine.getRunningJobs()).toEqual([]), { timeout: 500 });
+        const runId = await started;
+        expect(settled).toBe(true);
+        expect(finished).toEqual([
+          expect.objectContaining({ cancelled: true, status: RunStatus.Cancelled }),
+        ]);
+        expect(repos.runs.findById(runId)?.status).toBe(RunStatus.Cancelled);
+      });
+
+      it('a delete right after the cancel succeeds', async () => {
+        syncEngine.useRootProber(() => new Promise(() => undefined));
+        const workflow = stagedSicherung();
+        void syncEngine.runWorkflow(workflow.id, 'manual');
+        await tick();
+        syncEngine.cancelJob(workflow.id);
+
+        expect(await syncEngine.deleteWorkflow(workflow.id, 500)).toBe('deleted');
+      });
+
+      it('starts no executor when the engine stopped during the probe', async () => {
+        let answer: (() => void) | undefined;
+        syncEngine.useRootProber(
+          () =>
+            new Promise((resolve) => {
+              answer = (): void => resolve({ unreachable: [], isReachable: () => true });
+            }),
+        );
+        const workflow = stagedSicherung();
+        const steps: unknown[] = [];
+        syncEngine.on('step:started', (e) => steps.push(e));
+        const started = syncEngine.runWorkflow(workflow.id, 'manual');
+        await vi.waitFor(() => expect(answer).toBeDefined());
+
+        syncEngine.stop();
+        answer?.();
+        const runId = await started;
+        await tick(50);
+
+        expect(steps).toEqual([]);
+        expect(repos.runs.findById(runId)?.status).toBe(RunStatus.Cancelled);
+      });
+    });
+
     it('the quit drain is bounded although a shutdown job waits for a silent drive', async () => {
       // Before: the synchronous realpath ran inside runJob, BEFORE the
       // deadline loop, so the budget could not bound it.

@@ -1470,6 +1470,39 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       }
       return Promise.reject(error);
     };
+    // #186: cancelled (or the engine stopped) before the executor existed.
+    // cancelJob / stop() already closed the row as Cancelled; the guarded
+    // update below only covers a row nobody closed. Same order as failStart:
+    // row final, id free, then the workflow's terminal event.
+    const abandonStart = (): Promise<string> => {
+      if (this.runningJobs.get(workflowId) === entry) this.runningJobs.delete(workflowId);
+      try {
+        this.repos.runs.markAsFinished(
+          run.id,
+          RunStatus.Cancelled,
+          'Cancelled by user',
+          RUN_REASON_CODES.cancelled,
+        );
+      } catch {
+        // The DB may already be closed in the tail end of shutdown.
+      }
+      try {
+        this.emit('workflow:finished', {
+          workflowId,
+          runId: run.id,
+          summary: failedWorkflowSummary(workflowId, run.id, 0),
+          cancelled: true,
+          status: RunStatus.Cancelled,
+        });
+      } catch (listenerError) {
+        logRouteError(this.app.log, 'workflow:finished listener threw', {
+          workflowId,
+          runId: run.id,
+          err: listenerError,
+        });
+      }
+      return Promise.resolve(run.id);
+    };
     const start = (staging?: StagingProbe): Promise<string> => {
       try {
         return this.startWorkflowRun(workflow, entry, staging);
@@ -1486,8 +1519,14 @@ export class SyncEngineService extends EventEmitter<SyncEngineEvents> {
       const stored = this.repos.settings.get(BACKUP_STAGING_SETTING)?.trim() ?? '';
       if (stored === '') return start();
       const paths = [stored, ...this.allConfiguredLocalPaths()];
-      return this.rootProber(paths).then(
-        (probe) => start({ paths, probe }),
+      // #186: Stop (and stop()) end the wait at once — a silent drive takes up
+      // to the probe timeout, and meanwhile the id stayed registered.
+      const signal = entry.abortController.signal;
+      return probeUnlessAborted(this.rootProber, paths, signal).then(
+        (probe) =>
+          probe === undefined || signal.aborted || this.stopped
+            ? abandonStart()
+            : start({ paths, probe }),
         (err: unknown) => failStart(err),
       );
     } catch (err) {
