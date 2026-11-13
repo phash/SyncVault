@@ -806,7 +806,7 @@ describe('a service running as another account (#94)', () => {
       aces: [
         { sid: 'S-1-5-18', type: 'Allow' },
         { sid: 'S-1-5-32-544', type: 'Allow' },
-        { sid: DOMAIN, type: 'Allow', rights: 0x1301bf },
+        { sid: DOMAIN, type: 'Allow', rights: 0x1301bf, inheritance: 3 },
       ],
     };
     expect(() =>
@@ -832,6 +832,101 @@ describe('a service running as another account (#94)', () => {
     expect(message).not.toContain('which may use but never');
     // Read back from the winsw log: ASCII only.
     expect(/^[\x20-\x7e]*$/.test(message)).toBe(true);
+  });
+});
+
+// Follow-up of #94: the check only ALLOWED the account's SID; a data dir
+// prepared for the virtual account passed for a domain account without any
+// entry, and the service then died at the DB open. And one remedy (the
+// grant) was printed for every reason, though it fixes only one of them.
+describe('a service running as another account: each reason has its own remedy', () => {
+  const DIR = 'C:\\ProgramData\\SyncVault';
+  const DOMAIN = 'S-1-5-21-111-222-333-1105';
+  const USERS = 'S-1-5-32-545';
+  const sid = serviceSid();
+  const base = {
+    owner: 'S-1-5-32-544',
+    protected: true,
+    aces: [
+      { sid: 'S-1-5-18', type: 'Allow', rights: 0x1f01ff, inheritance: 3 },
+      { sid: 'S-1-5-32-544', type: 'Allow', rights: 0x1f01ff, inheritance: 3 },
+    ],
+  };
+  const grant = `*${DOMAIN}:(OI)(CI)M`;
+
+  function messageOf(report: unknown, exists = true): string {
+    try {
+      verifyPreparedDataDir(
+        DIR,
+        { exists: () => exists, readAclReport: () => report as never },
+        DOMAIN,
+      );
+    } catch (err) {
+      expect(err).toBeInstanceOf(DataDirNotPreparedError);
+      const msg = err instanceof Error ? err.message : String(err);
+      expect(/^[\x20-\x7e]*$/.test(msg)).toBe(true);
+      return msg;
+    }
+    return '';
+  }
+
+  it("refuses the virtual account's data dir that has no entry for the account, with the grant", () => {
+    const msg = messageOf({
+      ...base,
+      aces: [...base.aces, { sid, type: 'Allow', rights: 0x1301bf, inheritance: 3 }],
+    });
+    expect(msg).toMatch(/no entry for/);
+    expect(msg).toContain(grant);
+  });
+
+  it('refuses a read-only entry for the account (the database needs Modify)', () => {
+    const msg = messageOf({
+      ...base,
+      aces: [...base.aces, { sid: DOMAIN, type: 'Allow', rights: 0x1200a9, inheritance: 3 }],
+    });
+    expect(msg).toContain(grant);
+  });
+
+  it('accepts a Modify entry inherited by files and subfolders', () => {
+    expect(
+      messageOf({
+        ...base,
+        aces: [...base.aces, { sid: DOMAIN, type: 'Allow', rights: 0x1301bf, inheritance: 3 }],
+      }),
+    ).toBe('');
+  });
+
+  it('a missing dir is not fixed by a grant: it names the elevated reconfigure', () => {
+    const msg = messageOf(base, false);
+    expect(msg).toMatch(/does not exist/);
+    expect(msg).toContain('syncvault service reconfigure --force');
+    expect(msg).toContain('services.msc');
+    // The grant comes only after the folder exists again.
+    expect(msg.indexOf('reconfigure --force')).toBeLessThan(msg.indexOf(grant));
+  });
+
+  it('a foreign entry is named, with the command that removes it, not a grant', () => {
+    const msg = messageOf({
+      ...base,
+      aces: [
+        ...base.aces,
+        { sid: DOMAIN, type: 'Allow', rights: 0x1301bf, inheritance: 3 },
+        { sid: USERS, type: 'Allow', rights: 0x1200a9, inheritance: 3 },
+      ],
+    });
+    expect(msg).toContain(USERS);
+    expect(msg).toContain(`/remove:g "*${USERS}" /L`);
+    expect(msg).not.toContain(grant);
+  });
+
+  it('an unprotected dir is told to stop inheriting, not to add a grant', () => {
+    const msg = messageOf({
+      ...base,
+      protected: false,
+      aces: [...base.aces, { sid: DOMAIN, type: 'Allow', rights: 0x1301bf, inheritance: 3 }],
+    });
+    expect(msg).toContain('/inheritance:d /L');
+    expect(msg).not.toContain(grant);
   });
 });
 

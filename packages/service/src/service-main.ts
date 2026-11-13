@@ -42,6 +42,7 @@ import { system32Binary, windowsPowerShell } from './windows-binaries.js';
 import {
   ACL_TARGET_ENV,
   aclReportScript,
+  grantsModify,
   grantsRepermission,
   isLockedDown,
   parseAclReport,
@@ -449,7 +450,7 @@ export class DataDirNotPreparedError extends SyncVaultError {
    *   account); the message then names it and the grant that lets it in,
    *   instead of sending the admin to `reconfigure`, which would replace it.
    */
-  constructor(dir: string, reason: string, accountSid?: string) {
+  constructor(dir: string, reason: string, accountSid?: string, remedy?: string) {
     super(
       accountSid === undefined
         ? `Refusing to start: the data directory "${dir}" is not prepared for the SyncVault ` +
@@ -457,14 +458,64 @@ export class DataDirNotPreparedError extends SyncVaultError {
             'but never change the permissions of its own directory. Run "syncvault service ' +
             'install" (or "syncvault service reconfigure") from an administrator prompt.'
         : `Refusing to start: the data directory "${dir}" is not prepared for the account the ` +
-            `service logs on as (${accountSid}; ${reason}). That account is kept. Give it access ` +
-            `from an administrator prompt: icacls "${dir}" /grant "*${accountSid}:(OI)(CI)M" /L ` +
-            '- then start the service again.',
+            `service logs on as (${accountSid}; ${reason}). That account is kept. ` +
+            `${remedy ?? grantRemedy(dir, accountSid)} - then start the service again.`,
       'DATA_DIR_NOT_PREPARED',
       { dir, reason, ...(accountSid === undefined ? {} : { accountSid }) },
     );
     this.name = 'DataDirNotPreparedError';
   }
+}
+
+/** The grant that lets a custom service account into its data dir (#94). */
+function grantRemedy(dir: string, accountSid: string): string {
+  return (
+    'Give it access from an administrator prompt: ' +
+    `icacls "${dir}" /grant "*${accountSid}:(OI)(CI)M" /L`
+  );
+}
+
+/**
+ * Follow-up of #94: what is wrong with a data dir a custom account found,
+ * and the remedy for exactly that. A grant fixes only a missing entry (and an
+ * unreadable ACL — the account without an entry cannot read it); a foreign
+ * entry, inheritance or a wrong owner each need their own command.
+ */
+function customAccountProblem(
+  dir: string,
+  report: AclReport,
+  allowed: readonly string[],
+  accountSid: string,
+): { reason: string; remedy: string } | null {
+  const owners = [SID_LOCAL_SYSTEM.slice(1), SID_ADMINISTRATORS.slice(1)];
+  const foreign = [...new Set(report.aces.map((a) => a.sid))].filter((s) => !allowed.includes(s));
+  const steps: string[] = [];
+  const reasons: string[] = [];
+  if (!report.protected) {
+    reasons.push('it inherits permissions from its parent');
+    steps.push(`icacls "${dir}" /inheritance:d /L`);
+  }
+  if (!owners.includes(report.owner)) {
+    reasons.push(`it is owned by ${report.owner}`);
+    steps.push(`icacls "${dir}" /setowner "*${SID_ADMINISTRATORS.slice(1)}" /L`);
+  }
+  if (foreign.length > 0) {
+    reasons.push(`it has entries for ${foreign.join(', ')}`);
+    for (const sid of foreign) steps.push(`icacls "${dir}" /remove:g "*${sid}" /L`);
+  }
+  if (steps.length > 0) {
+    return {
+      reason: `its permissions are not the expected ones: ${reasons.join('; ')}`,
+      remedy: `Lock it down from an administrator prompt: ${steps.join(' ; ')}`,
+    };
+  }
+  if (!report.aces.some((ace) => ace.sid === accountSid && grantsModify(ace))) {
+    return {
+      reason: 'it has no entry for this account with read/write access',
+      remedy: grantRemedy(dir, accountSid),
+    };
+  }
+  return null;
 }
 
 /**
@@ -499,7 +550,20 @@ export function verifyPreparedDataDir(
   /** #94: the SID of a custom account the service runs as; it may hold an entry too. */
   accountSid?: string,
 ): string[] {
-  if (!deps.exists(dir)) throw new DataDirNotPreparedError(dir, 'it does not exist', accountSid);
+  if (!deps.exists(dir)) {
+    throw new DataDirNotPreparedError(
+      dir,
+      'it does not exist',
+      accountSid,
+      // A grant on a missing folder fails. Only the elevated reconfigure
+      // creates and locks it — and it replaces the account, so say so.
+      accountSid === undefined
+        ? undefined
+        : 'Create and lock it from an administrator prompt with "syncvault service reconfigure ' +
+            `--force" (that switches the service to ${SERVICE_ACCOUNT}), set the account again ` +
+            `in Services (services.msc), then: icacls "${dir}" /grant "*${accountSid}:(OI)(CI)M" /L`,
+    );
+  }
   const report = deps.readAclReport(dir);
   if (report === null) {
     throw new DataDirNotPreparedError(dir, 'its permissions cannot be read', accountSid);
@@ -511,6 +575,14 @@ export function verifyPreparedDataDir(
     sid,
     ...(accountSid === undefined ? [] : [accountSid]),
   ];
+  if (accountSid !== undefined) {
+    // Allowed is not enough: the account must have its own read/write entry,
+    // or the service dies at the database open without this guidance.
+    const problem = customAccountProblem(dir, report, allowed, accountSid);
+    if (problem !== null) {
+      throw new DataDirNotPreparedError(dir, problem.reason, accountSid, problem.remedy);
+    }
+  }
   if (!isLockedDown(report, allowed)) {
     throw new DataDirNotPreparedError(dir, 'its permissions are not the expected ones', accountSid);
   }
