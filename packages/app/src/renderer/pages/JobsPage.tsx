@@ -823,10 +823,24 @@ export function JobsPage(): React.JSX.Element {
           icon={!hasAnyJobs ? '\uD83D\uDCC1' : '\uD83D\uDD0D'}
           title={!hasAnyJobs ? t('emptyStates.noJobsTitle') : t('emptyStates.noResultsTitle')}
           description={
-            !hasAnyJobs ? t('emptyStates.noJobsDescription') : t('emptyStates.noResultsDescription')
+            !hasAnyJobs
+              ? t('emptyStates.noJobsDescription')
+              : searchQuery.trim()
+                ? t('emptyStates.noResultsDescription')
+                : // Review 2026-11-12 #121: no search — the filter found nothing.
+                  t('emptyStates.noJobsFilteredDescription', {
+                    filter: t(filter === 'disabled' ? 'jobs.filterDisabled' : 'jobs.filterActive'),
+                  })
           }
-          actionLabel={!hasAnyJobs ? t('jobs.newJob') : undefined}
-          onAction={!hasAnyJobs ? (): void => navigate('job-editor') : undefined}
+          actionLabel={!hasAnyJobs ? t('jobs.newJob') : t('emptyStates.noLogsFilteredAction')}
+          onAction={
+            !hasAnyJobs
+              ? (): void => navigate('job-editor')
+              : (): void => {
+                  setSearchQuery('');
+                  setFilter('all');
+                }
+          }
         />
       ) : sortKey === 'schedule' && groupedJobs ? (
         /* Grouped schedule view */

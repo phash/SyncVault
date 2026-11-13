@@ -757,6 +757,7 @@
     "noJobsDescription": "Erstellen Sie einen neuen Job, um Dateien zu synchronisieren oder zu sichern.",
     "noResultsTitle": "Keine Ergebnisse",
     "noResultsDescription": "Ihre Suche hat keine Jobs gefunden. Versuchen Sie andere Suchbegriffe.",
+    "noJobsFilteredDescription": "Kein Job passt zum Filter „{{filter}}“.",
     "noLogsTitle": "Keine Aufzeichnungen",
     "noLogsDescription": "Sobald Jobs ausgeführt werden, erscheinen hier die Ergebnisse.",
     "noUndoTitle": "Keine Wiederherstellungseinträge",

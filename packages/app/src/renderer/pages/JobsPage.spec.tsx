@@ -953,6 +953,49 @@ describe('JobsPage — opened from the dashboard (0.10.4)', () => {
   });
 });
 
+// Review 2026-11-12 #121: a filter without hits is not a failed search; the
+// empty state says which filter and offers to reset it.
+describe('JobsPage — empty filter result (#121)', () => {
+  beforeEach(() => vi.restoreAllMocks());
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('names the filter, not a search, and resets it', async () => {
+    // Only an enabled job: "Deaktiviert" finds nothing.
+    const enabledOnly = sampleJobs.filter((j) => j.enabled);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        const payload = url.includes('/api/workflows')
+          ? { data: [] }
+          : url.includes('/api/jobs')
+            ? enabledOnly
+            : [];
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+      }),
+    );
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    fireEvent.click(screen.getByRole('radio', { name: 'Deaktiviert' }));
+    const empty = await screen.findByText(/Kein Job passt zum Filter/);
+    expect(empty).toHaveTextContent('„Deaktiviert“');
+    expect(screen.queryByText(/Ihre Suche/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Filter zurücksetzen' }));
+    expect(await screen.findByText('Daily Backup')).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Alle' })).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('a search without hits keeps its text and the reset clears the search', async () => {
+    stubFetchJobsAndRuns();
+    render(<JobsPage />, { wrapper: Wrapper });
+    await screen.findByText('Daily Backup');
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zzz-nothing' } });
+    expect(await screen.findByText(/Ihre Suche hat keine Jobs gefunden/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Filter zurücksetzen' }));
+    expect(await screen.findByText('Daily Backup')).toBeInTheDocument();
+    expect(screen.getByRole('searchbox')).toHaveValue('');
+  });
+});
+
 // Final review I-5 (and the A6 follow-up: the list/latest merge had no spec).
 // A trigger that lands during a long run writes a skipped row with a NEWER
 // startedAt; the card must still show the run's own outcome.

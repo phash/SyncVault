@@ -757,6 +757,7 @@
     "noJobsDescription": "Create a new job to start syncing or backing up your files.",
     "noResultsTitle": "No results found",
     "noResultsDescription": "Your search did not match any jobs. Try different search terms.",
+    "noJobsFilteredDescription": "No job matches the filter “{{filter}}”.",
     "noLogsTitle": "No records yet",
     "noLogsDescription": "Once jobs have been run, their results will appear here.",
     "noUndoTitle": "No undo entries",

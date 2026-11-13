@@ -757,6 +757,7 @@
     "noJobsDescription": "Créez une nouvelle tâche pour commencer à synchroniser ou sauvegarder vos fichiers.",
     "noResultsTitle": "Aucun résultat trouvé",
     "noResultsDescription": "Votre recherche ne correspond à aucune tâche. Essayez d’autres termes de recherche.",
+    "noJobsFilteredDescription": "Aucune tâche ne correspond au filtre « {{filter}} ».",
     "noLogsTitle": "Aucun enregistrement pour l’instant",
     "noLogsDescription": "Une fois les tâches exécutées, leurs résultats apparaîtront ici.",
     "noUndoTitle": "Aucune entrée d’annulation",

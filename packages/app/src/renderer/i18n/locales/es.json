@@ -757,6 +757,7 @@
     "noJobsDescription": "Crea un nuevo trabajo para empezar a sincronizar o hacer copias de seguridad de tus archivos.",
     "noResultsTitle": "No se encontraron resultados",
     "noResultsDescription": "Tu búsqueda no coincidió con ningún trabajo. Prueba con otros términos.",
+    "noJobsFilteredDescription": "Ningún trabajo coincide con el filtro «{{filter}}».",
     "noLogsTitle": "Aún no hay registros",
     "noLogsDescription": "Una vez que se ejecuten los trabajos, sus resultados aparecerán aquí.",
     "noUndoTitle": "No hay entradas para deshacer",

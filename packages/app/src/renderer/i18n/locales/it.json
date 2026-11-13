@@ -757,6 +757,7 @@
     "noJobsDescription": "Crea un nuovo job per iniziare a sincronizzare o fare il backup dei tuoi file.",
     "noResultsTitle": "Nessun risultato trovato",
     "noResultsDescription": "La ricerca non corrisponde ad alcun job. Provare altri termini di ricerca.",
+    "noJobsFilteredDescription": "Nessun job corrisponde al filtro «{{filter}}».",
     "noLogsTitle": "Nessun record ancora",
     "noLogsDescription": "Una volta eseguiti i job, i risultati appariranno qui.",
     "noUndoTitle": "Nessuna voce di annullamento",
