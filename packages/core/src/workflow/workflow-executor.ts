@@ -823,12 +823,15 @@ export class WorkflowExecutor extends EventEmitter {
     // Review 2026-11-12 #87: the allowed folders are optional — one on a dead
     // NAS that no step uses gets a short wait instead of holding the run for
     // the full timeout. Not answering in time only narrows the allowlist.
-    this.rootProbe = (await probeUnlessAborted(
-      probe,
-      [...workflowFolderPaths(workflow), ...this.recordedDestDirs(workflow)],
-      signal,
-      { optional: this.configuredAllowedRoots ?? [] },
-    )) ?? { unreachable: [], isReachable: (): boolean => false };
+    // Recorded destination folders of earlier runs that no step names (an
+    // old USB drive replaced since) are optional too: retention only skips a
+    // silent one, and as required folders they held every run for the full
+    // deadline.
+    const required = workflowFolderPaths(workflow);
+    const recorded = this.recordedDestDirs(workflow).filter((d) => !required.includes(d));
+    this.rootProbe = (await probeUnlessAborted(probe, required, signal, {
+      optional: [...(this.configuredAllowedRoots ?? []), ...recorded],
+    })) ?? { unreachable: [], isReachable: (): boolean => false };
     const reachable = this.rootProbe;
     this.allowedRoots = this.configuredAllowedRoots?.filter((root) => reachable.isReachable(root));
     const stepResults = new Map<string, StepResult>();
@@ -1021,9 +1024,13 @@ export class WorkflowExecutor extends EventEmitter {
     const answers = (p: string): boolean => volumes.has(volumeRootOf(p)) && fresh.isReachable(p);
     const back = silent.filter(answers);
     if (back.length === 0) return;
+    // Merged into the state as it is NOW: a parallel branch may have merged
+    // another drive while this probe was waiting, and the snapshot taken
+    // before it would mark that drive silent again.
+    const latest = this.rootProbe ?? current;
     this.rootProbe = {
-      unreachable: current.unreachable.filter((v) => !answers(v)),
-      isReachable: (p) => current.isReachable(p) || answers(p),
+      unreachable: latest.unreachable.filter((v) => !answers(v)),
+      isReachable: (p) => latest.isReachable(p) || answers(p),
     };
     const merged = this.rootProbe;
     this.allowedRoots = this.configuredAllowedRoots?.filter((root) => merged.isReachable(root));

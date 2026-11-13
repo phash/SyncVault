@@ -260,6 +260,48 @@ describe('WorkflowExecutor — a drive that does not answer (review 2026-11-12 #
 
   // Review 2026-11-12 #87: an allowed folder on a dead NAS that no step uses
   // held every Sicherung for the full probe timeout.
+  // A recorded folder of an earlier run (an old USB drive replaced since)
+  // that no step names: required, it held every run for the full 30 s
+  // deadline; retention only skips it anyway.
+  it('asks about recorded destination folders no step names as optional', async () => {
+    const asks: { paths: readonly string[]; optional: readonly string[] }[] = [];
+    const { probe } = proberWithOfflineVolume();
+    const recording: RootProber = (paths, request) => {
+      asks.push({ paths, optional: request?.optional ?? [] });
+      return probe(paths, request);
+    };
+    const db = createDatabase(':memory:');
+    const ledger = new BackupArtifactRepository(db);
+    db.prepare(
+      "INSERT INTO workflows (id, name, steps_json, edges_json, triggers_json, enabled, created_at, updated_at) VALUES ('wf1','x','[]','[]','[]',1,1,1)",
+    ).run();
+    db.prepare(
+      "INSERT INTO runs (id, workflow_id, status, started_at) VALUES ('r0','wf1','success',1)",
+    ).run();
+    ledger.insert({
+      id: 'old',
+      workflowId: 'wf1',
+      runId: 'r0',
+      path: join(offline, 'usb', 'sich_1'),
+      kind: 'directory',
+      namePrefix: 'sich_',
+      destDir: join(offline, 'usb'),
+      size: 1,
+      createdAt: 1,
+    });
+    const executor = new WorkflowExecutor([tempDir], ledger, { probeRoots: recording });
+
+    await executor.execute(
+      makeWorkflow([step('retention-1', 'retention', { destDir: dest, keepCount: 1 })]),
+      'run-1',
+    );
+
+    expect(asks[0]?.paths).toContain(dest);
+    expect(asks[0]?.paths).not.toContain(join(offline, 'usb'));
+    expect(asks[0]?.optional).toContain(join(offline, 'usb'));
+    db.close();
+  });
+
   it('asks about the allowed folders as optional, the workflow folders as required', async () => {
     const { probe, optional } = proberWithOfflineVolume();
     const asks: { paths: readonly string[]; optional: readonly string[] }[] = [];
