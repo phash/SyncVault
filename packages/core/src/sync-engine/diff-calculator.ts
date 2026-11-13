@@ -36,11 +36,6 @@ export interface DiffCalculatorOptions {
   platform?: NodeJS.Platform;
 }
 
-/** True when `rel` is `prefix` itself or lies below it (`''` = everything). */
-function isAtOrBelow(rel: string, prefix: string): boolean {
-  return prefix === '' || rel === prefix || rel.startsWith(`${prefix}/`);
-}
-
 /** #9: the scan issue reported for each name of a case-twin set. */
 function caseCollision(rel: string, names: string[]): ScanError {
   return {
@@ -123,11 +118,22 @@ export class DiffCalculator {
     // CORE-1: folders/files a scan could not see. Nothing at or below them may
     // be treated as "absent on that side": that is how an unreadable source
     // folder used to turn into a delete of every destination file under it.
-    const sourceBlind = sourceIssues.unscannedPaths.map(this.fold);
-    const destBlind = destIssues.unscannedPaths.map(this.fold);
-    const inBlind = (rel: string, blind: string[]): boolean => {
-      const key = this.fold(rel);
-      return blind.some((prefix) => isAtOrBelow(key, prefix));
+    // #135: a set of folded prefixes, looked up per ancestor of the path —
+    // O(depth) per file instead of O(blind paths). With 20 000 junctions in a
+    // pnpm tree and as many destination-only files, the old `some()` scan
+    // froze the main process for seconds on every run.
+    const sourceBlind = new Set(sourceIssues.unscannedPaths.map(this.fold));
+    const destBlind = new Set(destIssues.unscannedPaths.map(this.fold));
+    const inBlind = (rel: string, blind: Set<string>): boolean => {
+      if (blind.size === 0) return false;
+      if (blind.has('')) return true; // the whole root was unreadable
+      let key = this.fold(rel);
+      for (;;) {
+        if (blind.has(key)) return true;
+        const cut = key.lastIndexOf('/');
+        if (cut === -1) return false;
+        key = key.slice(0, cut);
+      }
     };
 
     // CORE-3: index the destination by folded key (identity off win32). A

@@ -123,3 +123,84 @@ describe('#9 — names that differ only in case (win32)', () => {
     expect(plan.scanErrors).toHaveLength(3);
   });
 });
+
+// ── #135 ────────────────────────────────────────────────────────────────────
+// The blind-path check compared every destination-only file with every
+// unscanned path: 20 000 × 20 000 checks froze the main process for seconds.
+describe('#135 — blind paths at scale', () => {
+  function blindSource(blind: string[]): ScannedFileTree {
+    const t = new ScannedFileTree();
+    t.set('keep.txt', { relativePath: 'keep.txt', size: 1, mtime: 1 });
+    t.unscannedPaths.push(...blind);
+    return t;
+  }
+
+  it('plans 20 000 destination-only files against 20 000 blind paths quickly', () => {
+    const blind = Array.from({ length: 20_000 }, (_, i) => `pkgs/p${i}/node_modules/dep`);
+    const dest = tree(
+      ...Array.from({ length: 20_000 }, (_, i): [string, number] => [`old/f${i}.txt`, 1]),
+    );
+    const started = performance.now();
+    const plan = new DiffCalculator({ platform: 'linux' }).calculate(
+      blindSource(blind),
+      dest,
+      JobType.SyncOne,
+      ConflictStrategy.SourceWins,
+    );
+    expect(performance.now() - started).toBeLessThan(300);
+    expect(plan.toDelete).toHaveLength(20_000);
+  });
+
+  it('keeps the semantics: exact path or ancestor on a / boundary', () => {
+    const plan = new DiffCalculator({ platform: 'linux' }).calculate(
+      blindSource(['a/b']),
+      tree(['a/b', 1], ['a/b/c/d.txt', 1], ['a/bc.txt', 1], ['a/b2/x', 1]),
+      JobType.SyncOne,
+      ConflictStrategy.SourceWins,
+    );
+    expect(plan.toDelete.map((a) => a.fileInfo.relativePath).sort()).toEqual([
+      'a/b2/x',
+      'a/bc.txt',
+    ]);
+  });
+
+  it("treats '' as everything blind", () => {
+    const plan = new DiffCalculator({ platform: 'linux' }).calculate(
+      blindSource(['']),
+      tree(['x/y.txt', 1]),
+      JobType.SyncOne,
+      ConflictStrategy.SourceWins,
+    );
+    expect(plan.toDelete).toEqual([]);
+  });
+
+  it('folds case on win32 only', () => {
+    const dest = tree(['a/b/x.txt', 1]);
+    const win = new DiffCalculator({ platform: 'win32' }).calculate(
+      blindSource(['A/B']),
+      dest,
+      JobType.SyncOne,
+      ConflictStrategy.SourceWins,
+    );
+    expect(win.toDelete).toEqual([]);
+    const linux = new DiffCalculator({ platform: 'linux' }).calculate(
+      blindSource(['A/B']),
+      dest,
+      JobType.SyncOne,
+      ConflictStrategy.SourceWins,
+    );
+    expect(linux.toDelete).toHaveLength(1);
+  });
+
+  it('does not copy a source-only file under a blind destination folder (two-way)', () => {
+    const dst = new ScannedFileTree();
+    dst.unscannedPaths.push('docs');
+    const plan = new DiffCalculator({ platform: 'linux' }).calculate(
+      tree(['docs/new.txt', 1]),
+      dst,
+      JobType.SyncTwo,
+      ConflictStrategy.NewerWins,
+    );
+    expect(plan.toCopy).toEqual([]);
+  });
+});
